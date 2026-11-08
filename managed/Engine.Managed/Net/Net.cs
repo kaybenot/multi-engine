@@ -21,7 +21,7 @@ public sealed unsafe class ServerNet
         {
             message.Write(ref w);
             fixed (byte* p = w.WrittenSpan)
-                Native.Api->ServerSend(_server, to.Id, T.RpcId, p, (uint)w.Length, T.Reliable ? 1 : 0);
+                Native.Api->ServerSend(_server, to.Id, T.RpcId, p, (uint)w.Length, T.RpcReliable ? 1 : 0);
         }
         finally { w.Dispose(); }
     }
@@ -35,7 +35,7 @@ public sealed unsafe class ServerNet
         {
             message.Write(ref w);
             fixed (byte* p = w.WrittenSpan)
-                Native.Api->ServerSendNearby(_server, center.Value, T.RpcId, p, (uint)w.Length, T.Reliable ? 1 : 0);
+                Native.Api->ServerSendNearby(_server, center.Value, T.RpcId, p, (uint)w.Length, T.RpcReliable ? 1 : 0);
         }
         finally { w.Dispose(); }
     }
@@ -48,7 +48,7 @@ public sealed unsafe class ServerNet
         {
             message.Write(ref w);
             fixed (byte* p = w.WrittenSpan)
-                Native.Api->ServerBroadcast(_server, T.RpcId, p, (uint)w.Length, T.Reliable ? 1 : 0);
+                Native.Api->ServerBroadcast(_server, T.RpcId, p, (uint)w.Length, T.RpcReliable ? 1 : 0);
         }
         finally { w.Dispose(); }
     }
@@ -90,7 +90,7 @@ public sealed unsafe class ClientNet
         {
             message.Write(ref w);
             fixed (byte* p = w.WrittenSpan)
-                Native.Api->ClientSend(_client, T.RpcId, p, (uint)w.Length, T.Reliable ? 1 : 0);
+                Native.Api->ClientSend(_client, T.RpcId, p, (uint)w.Length, T.RpcReliable ? 1 : 0);
         }
         finally { w.Dispose(); }
     }
@@ -111,8 +111,8 @@ internal static class RpcChecks
 {
     public static void Expect<T>(RpcDirection direction) where T : IRpcMessage<T>
     {
-        if (T.Direction != direction)
+        if (T.RpcDirection != direction)
             throw new InvalidOperationException(
-                $"{T.RpcName} is a {(T.Direction == RpcDirection.ToServer ? "[ServerRpc] (client -> server)" : "[ClientRpc] (server -> client)")} message");
+                $"{T.RpcName} is a {(T.RpcDirection == RpcDirection.ToServer ? "[ServerRpc] (client -> server)" : "[ClientRpc] (server -> client)")} message");
     }
 }

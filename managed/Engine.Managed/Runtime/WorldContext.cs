@@ -168,7 +168,7 @@ internal static class HandlerBinder
 
     private static (uint, RawHandler) BindServer<TMessage>(GameSystem system, MethodInfo method) where TMessage : IRpcMessage<TMessage>
     {
-        if (TMessage.Direction != RpcDirection.ToServer)
+        if (TMessage.RpcDirection != RpcDirection.ToServer)
             throw new InvalidOperationException($"{TMessage.RpcName} is a [ClientRpc]; the server cannot receive it");
         var call = method.CreateDelegate<Action<Player, TMessage>>(system);
         RawHandler handler = (from, payload) =>
@@ -182,7 +182,7 @@ internal static class HandlerBinder
 
     private static (uint, RawHandler) BindClient<TMessage>(GameSystem system, MethodInfo method) where TMessage : IRpcMessage<TMessage>
     {
-        if (TMessage.Direction != RpcDirection.ToClient)
+        if (TMessage.RpcDirection != RpcDirection.ToClient)
             throw new InvalidOperationException($"{TMessage.RpcName} is a [ServerRpc]; clients cannot receive it");
         var call = method.CreateDelegate<Action<TMessage>>(system);
         RawHandler handler = (from, payload) =>

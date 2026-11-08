@@ -1,6 +1,9 @@
 # Multi Engine
 
-Szkielet silnika pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest w C++, a gameplay piszesz w C# po obu stronach. Tryb play w edytorze uruchamia serwer i N klientów w jednym procesie, połączonych siecią w pamięci z symulowanym lagiem i utratą pakietów.
+Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest w C++, a gameplay piszesz w C# po obu stronach. To repozytorium to tylko silnik i edytor. Każda gra jest osobnym projektem we własnym folderze i własnym repozytorium Git, jak w Unity.
+
+- **Tryb gry w edytorze (F5)**: serwer i N klientów w jednym procesie, sieć w pamięci z symulowanym lagiem i utratą pakietów.
+- **Build gry**: osobny serwer dedykowany (bez okna) i osobny klient z oknem, łączące się przez UDP (ENet).
 
 ```
 ┌────────────────────────────────────────────────────────────┐
@@ -12,7 +15,7 @@ Szkielet silnika pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, r
 │ ServerHost / ClientHost: replikacja, AOI, ACK, RPC  (C++)  │
 │ World + ComponentRegistry: komponenty jako surowe bajty    │
 │ BitStream: pakowanie bitowe, varinty, kwantyzacja          │
-│ ITransport: LoopbackNetwork (edytor/testy) | UDP (TODO)    │
+│ ITransport: LoopbackNetwork (edytor/testy) | ENet (UDP)    │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -21,21 +24,18 @@ Szkielet silnika pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, r
 Wymagania: .NET 8+ SDK, CMake 3.20+ i kompilator MSVC. Wystarczą darmowe „Build Tools for Visual Studio 2022” z komponentem C++. Pełne IDE nie jest potrzebne. `build.bat` sam znajduje MSVC przez `vswhere` i ustawia środowisko.
 
 ```bat
-build.bat                 :: C# + C++ (Debug)
-build.bat release         :: wersja Release
-build.bat test            :: buduje i uruchamia testy silnika
-build.bat play --clients 3 --latency 80 --loss 5   :: buduje i uruchamia grę w C#
-build.bat cs              :: tylko C# (np. dla hot reloadu)
+build.bat                  :: silnik C# + C++ (Debug): edytor, GameServer, GameClient, testy
+build.bat release          :: to samo w Release
+build.bat test             :: buduje i uruchamia testy silnika
+build.bat editor           :: buduje i uruchamia edytor (opcjonalnie --project D:\Gry\MojaGra)
 build.bat clean
 ```
 
-Pliki wynikowe trafiają do `build\<Config>\bin\` (C++) oraz `bin\managed\` (C#). `build.bat` kompiluje też skrypty przykładowego projektu (`projects\SampleGame`).
-
-`build.bat play` uruchamia grę bez okna (serwer + klienci w konsoli): `--project <folder>`, `--scene Assets/Scenes/X.scene`, `--clients N`, `--seconds S`, `--latency`, `--jitter`, `--loss`, `--realtime`.
+Pliki wynikowe trafiają do `build\<Config>\bin\` (C++) oraz `bin\managed\` (C#). Edytor można też przebudować z poziomu edytora: **Silnik → Przebuduj edytor ze źródeł** (zamyka się, buduje i uruchamia ponownie z tym samym projektem). Skrypty gier i buildy gier robi edytor, `build.bat` ich nie dotyka.
 
 ## Projekty gier
 
-Silnik i gra są osobno, jak w Unity/Unreal. Projekt to folder:
+Silnik i gra są osobno, jak w Unity/Unreal. Projekt to folder w dowolnym miejscu na dysku (np. obok silnika), zwykle z własnym repozytorium Git:
 
 ```
 MojaGra/
@@ -45,8 +45,11 @@ MojaGra/
   Scripts/Shared/       komponenty i wiadomości (serwer + klient)  -> Game.Shared.dll
   Scripts/Server/       systemy serwera (+ komponenty tylko serwera) -> Game.Server.dll
   Scripts/Client/       systemy klienta                             -> Game.Client.dll
-  Library/              generowane: skompilowane skrypty, zaimportowane modele (można usunąć)
+  Library/              generowane: skompilowane skrypty, zaimportowane modele (nie idzie do gita)
+  Builds/               buildy gry z edytora: serwer + klient (nie idzie do gita)
 ```
+
+Projekt nie zawiera ścieżki do silnika. Edytor przy otwarciu zapisuje ją w `Library/Engine.props`. Bez edytora (np. na serwerze CI) wystarczy zmienna środowiskowa `MULTI_ENGINE_DIR`.
 
 Każdy plik w `Assets/` dostaje plik `.meta` ze stałym id (jak w Unity). Komponenty odwołują się do modeli i prefabów przez to id (`AssetRef` w C#), więc zmiana nazwy albo przeniesienie pliku nic nie psuje. Nowy projekt tworzysz w edytorze (Plik → Nowy projekt), z szablonu w `templates/`.
 
@@ -56,7 +59,9 @@ Każdy plik w `Assets/` dostaje plik `.meta` ze stałym id (jak w Unity). Kompon
 build.bat editor
 ```
 
-Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, Dear ImGui, ImGuizmo, assimp, Slang). Trwa to kilka minut, kolejne budowania są przyrostowe. Edytor otwiera ostatni projekt (na start `projects/SampleGame`). Język zmienisz w Edycja → Language / Język (English, Polski).
+Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, Dear ImGui, ImGuizmo, assimp, Slang, ENet). Trwa to kilka minut, kolejne budowania są przyrostowe. Język zmienisz w Edycja → Language / Język (English, Polski).
+
+**Hub projektów.** Edytor startuje od listy projektów (jak Unity Hub): otwórz, utwórz nowy z szablonu, dodaj istniejący folder albo sklonuj repozytorium z gita. Plik → Projekty wraca do huba. W ustawieniach huba można włączyć otwieranie ostatniego projektu od razu.
 
 **Tryb edycji.** Scena to lista encji z komponentami. Nie ma klas obiektów jak w Unity: przeciwnik z respawnem to encja z komponentami `ServerOnly` + `Spawner` (prefab, ile naraz, co ile sekund), a zachowanie robią systemy C#, które takie encje czytają.
 
@@ -69,6 +74,8 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Ustawienia gry** | Liczba klientów, tickrate, zasięg widzenia; opóźnienie, jitter, utrata pakietów (na żywo). Kompilacja skryptów. |
 | **Konsola** | Logi silnika, C# i kompilacji. Dwuklik na błędzie kompilacji otwiera plik w tej linii. |
 | **Sieć** | W trybie gry: kB/s, widoczne encje i snapshoty per klient. |
+| **Kontrola wersji** | Git projektu: zmiany (zaznacz pliki, opis, Zatwierdź / Zatwierdź i wypchnij), historia z grafem gałęzi, gałęzie (nowa, przełącz, scal), zdalne repo (adres origin albo „Opublikuj na GitHub” przez GitHub CLI), Pobierz / Ściągnij / Wypchnij. Projekt bez gita można jednym kliknięciem zainicjować. Pliki zmienione od ostatniego commita są oznaczone w panelu Projekt, a gałąź widać na pasku u góry. Logowanie do GitHuba obsługuje sam git (Git Credential Manager). |
+| **Budowanie i uruchamianie** | Zbuduj grę (Ctrl+Shift+B): skrypty + gotowe foldery `Builds/<Platforma>/<Gra>Server` i `Builds/<Platforma>/<Gra>`. Zbuduj i uruchom (F7): build, potem serwer i ustawiona liczba klientów, każdy w osobnym procesie, przez prawdziwy UDP. Można też uruchomić sam serwer, dodać klienta albo zatrzymać wszystko. |
 
 **Skrypty C#.** Nowy skrypt powstaje z szablonu i otwiera się w edytorze kodu (Ustawienia: VS Code, Cursor, Rider albo domyślna aplikacja). Po zapisaniu pliku edytor sam kompiluje projekt (`dotnet build`) i przeładowuje kod: nowy komponent od razu jest na liście „Dodaj komponent”. Jeśli usuniesz albo zepsujesz skrypt, jego komponenty zostają w scenie jako „brak skryptu” z zachowanymi danymi.
 
@@ -78,7 +85,16 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 
 **Tryb gry** (F5) zapisuje scenę do pamięci, uruchamia serwer z tą sceną i N klientów. Edytowana scena się nie zmienia: po Stop wraca wszystko jak było. Hierarchia przełącza się między światami (Serwer, Klient N), więc widać, co naprawdę dotarło do każdego klienta. W trakcie gry zmiana kodu systemów przeładowuje się na żywo, zmiana komponentów działa po Stop.
 
-Skróty: Ctrl+S zapis sceny, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+N nowa scena, Ctrl+B kompilacja skryptów, F5 graj/stop, F6 pauza. Ustawienia edytora są w `editor_settings.json`, układ okien w `editor_layout.ini`.
+**Build gry.** Serwer (`<Gra>Server.exe`, bez okna) dostaje `Game.Shared` i `Game.Server`, klient (`<Gra>.exe`) dostaje `Game.Shared` i `Game.Client`. Kod serwera nigdy nie trafia do folderu klienta. Oba foldery mają silnik, zawartość gry i działają bez edytora:
+
+```
+SampleGameServer.exe --port 7777 [--bind 0.0.0.0] [--scene Assets/Scenes/X.scene]
+SampleGame.exe --connect 192.168.1.10:7777
+```
+
+W kliencie (SampleGame): WASD ruch, PPM obrót kamery, kółko zoom, Spacja albo LPM atak, F1 pomoc. Do uruchomienia potrzebny jest .NET 8+ (runtime).
+
+Skróty: Ctrl+S zapis sceny, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+N nowa scena, Ctrl+B kompilacja skryptów, Ctrl+Shift+B build gry, F7 zbuduj i uruchom, F5 graj/stop, F6 pauza. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
 
 ### Renderer (`engine/render`)
 
@@ -160,26 +176,28 @@ Komponenty bez pól `[Sync]` nigdy nie opuszczają serwera. Mogą istnieć tylko
 
 ```
 engine/              rdzeń C++ (biblioteka me_engine)
-  include/me/net/          BitStream, ITransport, LoopbackNetwork
+  include/me/net/          BitStream, ITransport, LoopbackNetwork, EnetTransport (UDP)
   include/me/world/        ComponentRegistry, World, Transform/Model/Name/ServerOnly
   include/me/replication/  ServerHost, ClientHost, Protocol, SpatialGrid, RpcRegistry
   include/me/assets/       AssetDatabase (.meta + id), Scene/prefab (JSON), Mesh (.mesh)
-  include/me/runtime/      IGameModule, PlaySession (= przycisk Play), Project
+  include/me/runtime/      IGameModule, PlaySession (= przycisk Play), Project, GameRuntime
   include/me/scripting/    DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
-engine/render/       renderer Vulkan 1.3 (edytor i klient; serwer go nie linkuje)
-editor/              edytor (ImGui + ImGuizmo, import modeli przez assimp)
+  include/me/core/         Log, Hash, Input
+engine/render/       renderer Vulkan 1.3, okno aplikacji, widok świata (edytor i klient; serwer go nie linkuje)
+runtime/server/      GameServer: serwer dedykowany (w buildzie gry jako <Gra>Server.exe)
+runtime/client/      GameClient: klient gry z oknem (w buildzie gry jako <Gra>.exe)
+editor/              edytor: hub, scena, inspektor, projekt, git, build & run, import modeli (assimp)
 managed/             C#: Engine.Managed (API dla gry), Engine.Generators (generator kodu)
 templates/           szablony nowego projektu i skryptów
-projects/SampleGame/ przykładowa gra: gracze, goblin spawnery, walka
-tools/playmode/      konsolowy „Play” bez okna
-tests/               testy silnika (+ mała gra w C++ używana tylko w testach)
+tests/               testy silnika, w tym gra przez prawdziwy UDP (+ mała gra w C++ tylko do testów)
 ```
+
+Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silnika): gracze sterowani WASD, goblin spawnery, walka.
 
 ## Co dalej
 
-1. **Transport UDP.** Zaimplementować `ITransport` na Valve GameNetworkingSockets albo ENet. Wtedy powstanie osobny `server.exe` (headless) i `client.exe`. Kod gry się nie zmienia.
-2. **Klient gry** z kamerą za graczem i sterowaniem, plus predykcja ruchu własnej postaci (input z numerem sekwencji, korekta po odpowiedzi serwera).
-3. **Tekstury i materiały** dla modeli, animacje szkieletowe.
-4. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii, panel systemów C# z czasami wykonania.
-5. **Bezpieczeństwo.** Rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
-6. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
+1. **Predykcja ruchu własnej postaci.** Klient symuluje ruch od razu i koryguje go po odpowiedzi serwera (input z numerem sekwencji). Teraz ruch idzie przez serwer, więc przy dużym pingu czuć opóźnienie.
+2. **Tekstury i materiały** dla modeli, animacje szkieletowe, kolizja kamery z otoczeniem.
+3. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii, panel systemów C# z czasami wykonania.
+4. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
+5. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.

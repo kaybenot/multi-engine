@@ -89,13 +89,13 @@ internal static unsafe class Registration
     private static bool RegisterMessage<T>(IntPtr registry) where T : IRpcMessage<T>
     {
         using var name = new Utf8String(T.RpcName);
-        return Native.Api->RegisterRpc((void*)registry, name.Ptr, T.RpcId, (int)T.Direction) == 1;
+        return Native.Api->RegisterRpc((void*)registry, name.Ptr, T.RpcId, (int)T.RpcDirection) == 1;
     }
 
     private static string DescribeComponent<T>(IntPtr _) where T : unmanaged, IComponent =>
         $"{T.ComponentName}:{Unsafe.SizeOf<T>()}:" + string.Join(",", T.GetFieldLayout().Select(f => f.ToString()));
 
     private static string DescribeMessage<T>(IntPtr _) where T : IRpcMessage<T> =>
-        $"{T.RpcName}:{T.RpcId}:{T.Direction}:{T.Reliable}:" +
+        $"{T.RpcName}:{T.RpcId}:{T.RpcDirection}:{T.RpcReliable}:" +
         string.Join(",", typeof(T).GetConstructors().SelectMany(c => c.GetParameters()).Select(p => p.ParameterType.FullName));
 }

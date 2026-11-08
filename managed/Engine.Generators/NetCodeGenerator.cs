@@ -289,9 +289,9 @@ namespace MultiEngine.Generators
             sb.AppendLine("{");
             sb.Append("    public static uint RpcId => 0x").Append(Fnv1a32(name).ToString("X8", CultureInfo.InvariantCulture)).AppendLine("u;");
             sb.Append("    public static string RpcName => \"").Append(name).AppendLine("\";");
-            sb.Append("    public static ").Append(Ns).Append("RpcDirection Direction => ").Append(Ns)
+            sb.Append("    public static ").Append(Ns).Append("RpcDirection RpcDirection => ").Append(Ns)
               .Append(toServer ? "RpcDirection.ToServer" : "RpcDirection.ToClient").AppendLine(";");
-            sb.Append("    public static bool Reliable => ").Append(reliable ? "true" : "false").AppendLine(";");
+            sb.Append("    public static bool RpcReliable => ").Append(reliable ? "true" : "false").AppendLine(";");
             sb.AppendLine();
             sb.Append("    public void Write(ref ").Append(Ns).AppendLine("NetWriter w)");
             sb.AppendLine("    {");

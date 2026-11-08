@@ -43,8 +43,8 @@ public interface IRpcMessage<TSelf> : IRpcMessage where TSelf : IRpcMessage<TSel
     /// <summary>FNV-1a hash of <see cref="RpcName"/> — the same formula the C++ side uses.</summary>
     static abstract uint RpcId { get; }
     static abstract string RpcName { get; }
-    static abstract RpcDirection Direction { get; }
-    static abstract bool Reliable { get; }
+    static abstract RpcDirection RpcDirection { get; }
+    static abstract bool RpcReliable { get; }
     void Write(ref NetWriter writer);
     static abstract TSelf Read(ref NetReader reader);
 }
