@@ -1,0 +1,16 @@
+# Build output (rebuilt by build.bat)
+build/
+bin/
+obj/
+out/
+compile_commands.json
+
+# IDEs
+.vs/
+.idea/
+*.user
+*.suo
+
+# Claude's helper for running builds on this machine (not part of the engine)
+.agent/
+scripts/agent-runner.bat

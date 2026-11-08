@@ -1,0 +1,107 @@
+#include "me/assets/Mesh.h"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <limits>
+
+namespace me {
+namespace {
+constexpr uint32_t kMagic = 0x484D454D;  // "MEMH"
+constexpr uint32_t kVersion = 1;
+
+struct Header {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t vertexCount;
+    uint32_t indexCount;
+    float boundsMin[3];
+    float boundsMax[3];
+};
+}  // namespace
+
+void computeBounds(MeshData& mesh) {
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    Vec3 mn{inf, inf, inf}, mx{-inf, -inf, -inf};
+    for (const MeshVertex& v : mesh.vertices) {
+        mn = {std::min(mn.x, v.position[0]), std::min(mn.y, v.position[1]), std::min(mn.z, v.position[2])};
+        mx = {std::max(mx.x, v.position[0]), std::max(mx.y, v.position[1]), std::max(mx.z, v.position[2])};
+    }
+    if (mesh.vertices.empty()) mn = mx = Vec3{};
+    mesh.boundsMin = mn;
+    mesh.boundsMax = mx;
+}
+
+bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::string* error) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        if (error) *error = "cannot write " + path.string();
+        return false;
+    }
+    Header h{kMagic, kVersion, static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()),
+             {mesh.boundsMin.x, mesh.boundsMin.y, mesh.boundsMin.z},
+             {mesh.boundsMax.x, mesh.boundsMax.y, mesh.boundsMax.z}};
+    out.write(reinterpret_cast<const char*>(&h), sizeof(h));
+    out.write(reinterpret_cast<const char*>(mesh.vertices.data()), static_cast<std::streamsize>(mesh.vertices.size() * sizeof(MeshVertex)));
+    out.write(reinterpret_cast<const char*>(mesh.indices.data()), static_cast<std::streamsize>(mesh.indices.size() * sizeof(uint32_t)));
+    return static_cast<bool>(out);
+}
+
+bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        if (error) *error = "cannot open " + path.string();
+        return false;
+    }
+    Header h{};
+    in.read(reinterpret_cast<char*>(&h), sizeof(h));
+    if (!in || h.magic != kMagic || h.version != kVersion || h.vertexCount > (1u << 26) || h.indexCount > (1u << 28)) {
+        if (error) *error = "not a valid .mesh file: " + path.string();
+        return false;
+    }
+    mesh.vertices.resize(h.vertexCount);
+    mesh.indices.resize(h.indexCount);
+    in.read(reinterpret_cast<char*>(mesh.vertices.data()), static_cast<std::streamsize>(h.vertexCount * sizeof(MeshVertex)));
+    in.read(reinterpret_cast<char*>(mesh.indices.data()), static_cast<std::streamsize>(h.indexCount * sizeof(uint32_t)));
+    if (!in) {
+        if (error) *error = "truncated .mesh file: " + path.string();
+        return false;
+    }
+    for (uint32_t i : mesh.indices)
+        if (i >= h.vertexCount) {
+            if (error) *error = "index out of range in " + path.string();
+            return false;
+        }
+    mesh.boundsMin = {h.boundsMin[0], h.boundsMin[1], h.boundsMin[2]};
+    mesh.boundsMax = {h.boundsMax[0], h.boundsMax[1], h.boundsMax[2]};
+    return true;
+}
+
+MeshData makeCubeMesh() {
+    // 6 faces x 4 vertices (flat normals), base on y = 0.
+    static const float n[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    static const int corners[6][4] = {{1, 3, 7, 5}, {0, 4, 6, 2}, {2, 6, 7, 3}, {0, 1, 5, 4}, {4, 5, 7, 6}, {0, 2, 3, 1}};
+    MeshData mesh;
+    for (int f = 0; f < 6; ++f) {
+        uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
+        for (int k = 0; k < 4; ++k) {
+            int c = corners[f][k];
+            MeshVertex v{};
+            v.position[0] = static_cast<float>(c & 1) - 0.5f;
+            v.position[1] = static_cast<float>((c >> 1) & 1);
+            v.position[2] = static_cast<float>((c >> 2) & 1) - 0.5f;
+            std::memcpy(v.normal, n[f], sizeof(v.normal));
+            v.color = 0xFFFFFFFF;
+            v.uv[0] = (k == 1 || k == 2) ? 1.0f : 0.0f;
+            v.uv[1] = (k >= 2) ? 1.0f : 0.0f;
+            mesh.vertices.push_back(v);
+        }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) mesh.indices.push_back(base + i);
+    }
+    computeBounds(mesh);
+    return mesh;
+}
+
+}  // namespace me

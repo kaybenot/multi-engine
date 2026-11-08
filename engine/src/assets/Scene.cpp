@@ -1,0 +1,275 @@
+#include "me/assets/Scene.h"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <mutex>
+
+#include <nlohmann/json.hpp>
+
+#include "me/core/Log.h"
+#include "me/world/Builtins.h"
+
+namespace me::scene {
+using nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace {
+
+template <class T>
+T load(const uint8_t* p) {
+    T v;
+    std::memcpy(&v, p, sizeof(T));
+    return v;
+}
+template <class T>
+void store(uint8_t* p, T v) {
+    std::memcpy(p, &v, sizeof(T));
+}
+
+json fieldToJson(const FieldDesc& f, const uint8_t* p) {
+    switch (f.kind) {
+        case FieldKind::Bool: return *p != 0;
+        case FieldKind::Int:
+            switch (f.size) {
+                case 1: return load<int8_t>(p);
+                case 2: return load<int16_t>(p);
+                case 4: return load<int32_t>(p);
+                default: return load<int64_t>(p);
+            }
+        case FieldKind::UInt:
+            switch (f.size) {
+                case 1: return load<uint8_t>(p);
+                case 2: return load<uint16_t>(p);
+                case 4: return load<uint32_t>(p);
+                default: return load<uint64_t>(p);
+            }
+        case FieldKind::Float: return f.size == 8 ? json(load<double>(p)) : json(load<float>(p));
+        case FieldKind::Vec3: return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8)});
+        case FieldKind::Asset: return AssetDatabase::idToString(load<uint64_t>(p));
+        case FieldKind::String: return std::string(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), f.size));
+        case FieldKind::Raw:
+        default: {
+            std::string hex;
+            static const char* digits = "0123456789abcdef";
+            for (uint32_t i = 0; i < f.size; ++i) {
+                hex += digits[p[i] >> 4];
+                hex += digits[p[i] & 15];
+            }
+            return hex;
+        }
+    }
+}
+
+bool jsonToField(const FieldDesc& f, const json& v, uint8_t* p) {
+    try {
+        switch (f.kind) {
+            case FieldKind::Bool: *p = v.get<bool>() ? 1 : 0; return true;
+            case FieldKind::Int:
+                switch (f.size) {
+                    case 1: store(p, v.get<int8_t>()); break;
+                    case 2: store(p, v.get<int16_t>()); break;
+                    case 4: store(p, v.get<int32_t>()); break;
+                    default: store(p, v.get<int64_t>()); break;
+                }
+                return true;
+            case FieldKind::UInt:
+                switch (f.size) {
+                    case 1: store(p, v.get<uint8_t>()); break;
+                    case 2: store(p, v.get<uint16_t>()); break;
+                    case 4: store(p, v.get<uint32_t>()); break;
+                    default: store(p, v.get<uint64_t>()); break;
+                }
+                return true;
+            case FieldKind::Float:
+                if (f.size == 8) store(p, v.get<double>());
+                else store(p, v.get<float>());
+                return true;
+            case FieldKind::Vec3:
+                if (!v.is_array() || v.size() != 3) return false;
+                for (int i = 0; i < 3; ++i) store(p + i * 4, v[i].get<float>());
+                return true;
+            case FieldKind::Asset: store(p, AssetDatabase::idFromString(v.get<std::string>())); return true;
+            case FieldKind::String: {
+                std::string s = v.get<std::string>();
+                std::memset(p, 0, f.size);
+                std::memcpy(p, s.data(), std::min<size_t>(s.size(), f.size - 1));
+                return true;
+            }
+            case FieldKind::Raw:
+            default: {
+                std::string hex = v.get<std::string>();
+                if (hex.size() != f.size * 2) return false;
+                auto nibble = [](char c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; };
+                for (uint32_t i = 0; i < f.size; ++i) p[i] = static_cast<uint8_t>(nibble(hex[i * 2]) << 4 | nibble(hex[i * 2 + 1]));
+                return true;
+            }
+        }
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+}  // namespace
+
+json saveEntity(const World& world, EntityId entity, bool withId) {
+    json components = json::object();
+    if (const auto* list = world.componentsOf(entity)) {
+        for (ComponentId c : *list) {
+            const ComponentDesc& desc = world.registry().get(c);
+            const auto* data = static_cast<const uint8_t*>(world.get(c, entity));
+            json fields = json::object();
+            for (const FieldDesc& f : desc.fields) fields[f.name] = fieldToJson(f, data + f.offset);
+            components[desc.name] = std::move(fields);
+        }
+    }
+    json out = json::object();
+    if (withId) out["id"] = entity;
+    out["components"] = std::move(components);
+    return out;
+}
+
+json saveWorld(const World& world, bool withIds) {
+    std::vector<EntityId> ids;
+    world.forEachEntity([&](EntityId e) { ids.push_back(e); });
+    std::sort(ids.begin(), ids.end());
+    json entities = json::array();
+    for (EntityId e : ids) entities.push_back(saveEntity(world, e, withIds));
+    return json{{"version", kVersion}, {"entities", std::move(entities)}};
+}
+
+namespace {
+
+bool validEntity(const json& data) {
+    return data.is_object() && data.contains("components") && data["components"].is_object();
+}
+
+EntityId storedId(const json& data) {
+    auto it = data.find("id");
+    if (it == data.end() || !it->is_number_unsigned()) return kInvalidEntity;
+    return it->get<EntityId>();
+}
+
+void fillEntity(World& world, EntityId e, const json& data, std::vector<std::string>* warnings) {
+    const ComponentRegistry& reg = world.registry();
+    for (const auto& [name, fields] : data["components"].items()) {
+        const ComponentDesc* desc = reg.find(name);
+        if (!desc) {
+            if (warnings) warnings->push_back("unknown component " + name);
+            continue;
+        }
+        auto* bytes = static_cast<uint8_t*>(world.add(desc->id, e));
+        if (!fields.is_object()) continue;
+        for (const FieldDesc& f : desc->fields) {
+            auto it = fields.find(f.name);
+            if (it == fields.end()) continue;  // keep the default
+            if (!jsonToField(f, *it, bytes + f.offset) && warnings)
+                warnings->push_back("bad value for " + name + "." + f.name);
+        }
+        for (const auto& [fieldName, value] : fields.items()) {
+            bool known = std::any_of(desc->fields.begin(), desc->fields.end(), [&](const FieldDesc& f) { return f.name == fieldName; });
+            if (!known && warnings) warnings->push_back("unknown field " + name + "." + fieldName);
+        }
+    }
+}
+
+}  // namespace
+
+EntityId loadEntity(World& world, const json& data, std::vector<std::string>* warnings, bool keepId) {
+    if (!validEntity(data)) return kInvalidEntity;
+    EntityId e = keepId ? storedId(data) : kInvalidEntity;
+    if (e == kInvalidEntity || !world.createWithId(e)) e = world.create();
+    fillEntity(world, e, data, warnings);
+    return e;
+}
+
+bool loadWorld(World& world, const json& scene, std::vector<EntityId>* created, std::vector<std::string>* warnings,
+               bool keepIds) {
+    if (!scene.is_object() || !scene.contains("entities") || !scene["entities"].is_array()) return false;
+    const json& list = scene["entities"];
+    // With keepIds, reserve every stored id first so entities without one cannot take them.
+    std::vector<EntityId> ids(list.size(), kInvalidEntity);
+    if (keepIds) {
+        for (size_t i = 0; i < list.size(); ++i) {
+            EntityId id = validEntity(list[i]) ? storedId(list[i]) : kInvalidEntity;
+            if (id != kInvalidEntity && world.createWithId(id)) ids[i] = id;
+        }
+    }
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (!validEntity(list[i])) continue;
+        EntityId e = ids[i] != kInvalidEntity ? ids[i] : world.create();
+        fillEntity(world, e, list[i], warnings);
+        if (created) created->push_back(e);
+    }
+    return true;
+}
+
+bool readJson(const fs::path& path, json& out, std::string* error) {
+    std::ifstream in(path);
+    if (!in) {
+        if (error) *error = "cannot open " + path.string();
+        return false;
+    }
+    try {
+        out = json::parse(in);
+        return true;
+    } catch (const std::exception& e) {
+        if (error) *error = path.string() + ": " + e.what();
+        return false;
+    }
+}
+
+bool writeJson(const fs::path& path, const json& data, std::string* error) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) {
+        if (error) *error = "cannot write " + path.string();
+        return false;
+    }
+    out << data.dump(2) << "\n";
+    return static_cast<bool>(out);
+}
+
+EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, float yaw, std::string* error) {
+    struct Cached {
+        fs::file_time_type stamp;
+        json data;
+    };
+    static std::mutex mutex;
+    static std::unordered_map<AssetId, Cached> cache;
+
+    const AssetInfo* info = assets.find(prefab);
+    if (!info || info->type != AssetType::Prefab) {
+        if (error) *error = "prefab " + AssetDatabase::idToString(prefab) + " not found";
+        return kInvalidEntity;
+    }
+    std::error_code ec;
+    auto stamp = fs::last_write_time(info->path, ec);
+    const json* data = nullptr;
+    {
+        std::lock_guard lock(mutex);
+        auto it = cache.find(prefab);
+        if (it == cache.end() || it->second.stamp != stamp) {
+            json j;
+            if (!readJson(info->path, j, error)) return kInvalidEntity;
+            it = cache.insert_or_assign(prefab, Cached{stamp, std::move(j)}).first;
+        }
+        data = &it->second.data;
+    }
+    const json* entity = data;
+    if (data->contains("entities") && (*data)["entities"].is_array() && !(*data)["entities"].empty()) entity = &(*data)["entities"][0];
+
+    EntityId e = loadEntity(world, *entity);
+    if (e == kInvalidEntity) {
+        if (error) *error = "malformed prefab " + info->relative;
+        return kInvalidEntity;
+    }
+    ComponentId tid = world.registry().idOf(kTransformName);
+    auto* t = static_cast<Transform*>(world.add(tid, e));
+    t->position = position;
+    t->yaw = yaw;
+    return e;
+}
+
+}  // namespace me::scene

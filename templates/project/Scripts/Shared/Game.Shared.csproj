@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shared by server and client: components and messages. -->
+  <PropertyGroup>
+    <AssemblyName>Game.Shared</AssemblyName>
+    <RootNamespace>{{NAMESPACE}}</RootNamespace>
+  </PropertyGroup>
+</Project>

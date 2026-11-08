@@ -1,0 +1,118 @@
+using System.Numerics;
+using MultiEngine.Interop;
+
+namespace MultiEngine;
+
+/// <summary>Server-side networking: send messages, choose what each player "sees".</summary>
+public sealed unsafe class ServerNet
+{
+    private readonly void* _server;
+
+    internal ServerNet(void* server) { _server = server; }
+
+    /// <summary>Current server tick (advances by 1 every 1/tickRate seconds).</summary>
+    public uint Tick => Native.Api->ServerTick(_server);
+
+    public void Send<T>(Player to, T message) where T : IRpcMessage<T>
+    {
+        RpcChecks.Expect<T>(RpcDirection.ToClient);
+        var w = new NetWriter(64);
+        try
+        {
+            message.Write(ref w);
+            fixed (byte* p = w.WrittenSpan)
+                Native.Api->ServerSend(_server, to.Id, T.RpcId, p, (uint)w.Length, T.Reliable ? 1 : 0);
+        }
+        finally { w.Dispose(); }
+    }
+
+    /// <summary>To every player that currently sees <paramref name="center"/> (interest management).</summary>
+    public void SendNearby<T>(EntityId center, T message) where T : IRpcMessage<T>
+    {
+        RpcChecks.Expect<T>(RpcDirection.ToClient);
+        var w = new NetWriter(64);
+        try
+        {
+            message.Write(ref w);
+            fixed (byte* p = w.WrittenSpan)
+                Native.Api->ServerSendNearby(_server, center.Value, T.RpcId, p, (uint)w.Length, T.Reliable ? 1 : 0);
+        }
+        finally { w.Dispose(); }
+    }
+
+    public void Broadcast<T>(T message) where T : IRpcMessage<T>
+    {
+        RpcChecks.Expect<T>(RpcDirection.ToClient);
+        var w = new NetWriter(64);
+        try
+        {
+            message.Write(ref w);
+            fixed (byte* p = w.WrittenSpan)
+                Native.Api->ServerBroadcast(_server, T.RpcId, p, (uint)w.Length, T.Reliable ? 1 : 0);
+        }
+        finally { w.Dispose(); }
+    }
+
+    /// <summary>The entity whose position decides what this player sees (usually their character).</summary>
+    public void SetViewer(Player player, EntityId entity) => Native.Api->ServerSetViewer(_server, player.Id, entity.Value);
+    public EntityId ViewerOf(Player player) => new(Native.Api->ServerViewerOf(_server, player.Id));
+
+    public void Kick(Player player, string reason)
+    {
+        using var text = new Utf8String(reason);
+        Native.Api->ServerKick(_server, player.Id, text.Ptr);
+    }
+}
+
+/// <summary>Client-side networking.</summary>
+public sealed unsafe class ClientNet
+{
+    private readonly void* _client;
+    private readonly World _world;
+
+    internal ClientNet(void* client, World world)
+    {
+        _client = client;
+        _world = world;
+    }
+
+    /// <summary>This client, as the server knows it. Invalid until connected.</summary>
+    public Player Self => new(Native.Api->ClientId(_client));
+
+    /// <summary>True if the server gave this client ownership of the entity (e.g. its own character).</summary>
+    public bool IsMine(EntityId entity) => Self.IsValid && _world.OwnerOf(entity) == Self;
+
+    public void Send<T>(T message) where T : IRpcMessage<T>
+    {
+        RpcChecks.Expect<T>(RpcDirection.ToServer);
+        var w = new NetWriter(64);
+        try
+        {
+            message.Write(ref w);
+            fixed (byte* p = w.WrittenSpan)
+                Native.Api->ClientSend(_client, T.RpcId, p, (uint)w.Length, T.Reliable ? 1 : 0);
+        }
+        finally { w.Dispose(); }
+    }
+
+    /// <summary>Smoothed position for rendering (slightly in the past, interpolated between server updates).</summary>
+    public bool TryGetInterpolated(EntityId entity, out Vector3 position, out float yaw)
+    {
+        float* pos = stackalloc float[3];
+        float y;
+        bool ok = Native.Api->ClientSampleTransform(_client, entity.Value, pos, &y) != 0;
+        position = ok ? new Vector3(pos[0], pos[1], pos[2]) : default;
+        yaw = ok ? y : 0f;
+        return ok;
+    }
+}
+
+internal static class RpcChecks
+{
+    public static void Expect<T>(RpcDirection direction) where T : IRpcMessage<T>
+    {
+        if (T.Direction != direction)
+            throw new InvalidOperationException(
+                $"{T.RpcName} is a {(T.Direction == RpcDirection.ToServer ? "[ServerRpc] (client -> server)" : "[ClientRpc] (server -> client)")} message");
+    }
+}

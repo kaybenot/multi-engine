@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The C# half of the engine: interop with C++, World/Net API, systems, hot reload.
+       EnableDynamicLoading produces Engine.Managed.runtimeconfig.json, which the native
+       host (hostfxr) needs to start the runtime. -->
+  <PropertyGroup>
+    <RootNamespace>MultiEngine</RootNamespace>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+</Project>

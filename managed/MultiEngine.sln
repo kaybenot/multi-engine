@@ -1,0 +1,25 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Engine.Generators", "Engine.Generators\Engine.Generators.csproj", "{9451E34D-0637-5DEB-96A2-C2B96BB547ED}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Engine.Managed", "Engine.Managed\Engine.Managed.csproj", "{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{9451E34D-0637-5DEB-96A2-C2B96BB547ED}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9451E34D-0637-5DEB-96A2-C2B96BB547ED}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9451E34D-0637-5DEB-96A2-C2B96BB547ED}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9451E34D-0637-5DEB-96A2-C2B96BB547ED}.Release|Any CPU.Build.0 = Release|Any CPU
+		{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

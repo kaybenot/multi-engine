@@ -1,0 +1,73 @@
+#pragma once
+// Project assets. Every file under <project>/Assets gets a stable 64-bit id stored next to it
+// in "<file>.meta" (like Unity), so components can reference assets (AssetRef / FieldKind::Asset)
+// and the reference survives renames and moves. Derived data (imported meshes) lives in
+// <project>/Library/Imported and can always be regenerated.
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace me {
+
+using AssetId = uint64_t;  // 0 = none
+
+enum class AssetType : uint8_t { Unknown, Folder, Model, Texture, Scene, Prefab, Script, Audio, Text };
+
+struct AssetInfo {
+    AssetId id = 0;
+    AssetType type = AssetType::Unknown;
+    std::filesystem::path path;  // absolute
+    std::string relative;        // relative to the project root, '/' separators
+};
+
+class AssetDatabase {
+public:
+    // Scans <projectRoot>/Assets and creates missing .meta files.
+    bool open(const std::filesystem::path& projectRoot, std::string* error = nullptr);
+    void close();
+    bool isOpen() const { return !root_.empty(); }
+    void refresh();  // rescan after files were added/removed outside the editor
+
+    const AssetInfo* find(AssetId id) const;
+    const AssetInfo* findByPath(const std::filesystem::path& absolutePath) const;
+    // Registers a file (creating its .meta if needed) and returns its id.
+    AssetId ensure(const std::filesystem::path& absolutePath);
+    std::vector<const AssetInfo*> all() const;
+
+    // Moves/renames a file or folder together with its .meta files. Ids stay the same.
+    bool move(const std::filesystem::path& from, const std::filesystem::path& to, std::string* error = nullptr);
+    // Deletes a file or folder, its .meta files and imported data.
+    bool remove(const std::filesystem::path& path, std::string* error = nullptr);
+
+    const std::filesystem::path& root() const { return root_; }
+    std::filesystem::path assetsDir() const { return root_ / "Assets"; }
+    std::filesystem::path libraryDir() const { return root_ / "Library"; }
+    // Where imported data for an asset is cached, e.g. Library/Imported/<id>.mesh
+    std::filesystem::path importedPath(AssetId id, const char* extension) const;
+
+    std::string displayName(AssetId id) const;  // file name, or "(missing)"
+
+    static AssetType typeFromExtension(const std::filesystem::path& path);
+    static const char* typeName(AssetType type);
+    static std::string idToString(AssetId id);
+    static AssetId idFromString(std::string_view text);
+    static AssetId newId();
+
+private:
+    void scanDirectory(const std::filesystem::path& dir);
+    AssetId readOrCreateMeta(const std::filesystem::path& file, AssetType type);
+    void index(AssetId id, AssetType type, const std::filesystem::path& path);
+
+    std::filesystem::path root_;
+    std::unordered_map<AssetId, AssetInfo> byId_;
+    std::unordered_map<std::string, AssetId> byPath_;  // generic absolute path string -> id
+};
+
+// The asset database of the open project (set by the editor / game), used by systems that
+// have no other way to reach it — e.g. prefab instantiation requested from C#.
+AssetDatabase* activeAssets();
+void setActiveAssets(AssetDatabase* assets);
+
+}  // namespace me

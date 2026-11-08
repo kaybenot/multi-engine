@@ -1,0 +1,127 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <typeindex>
+#include <unordered_map>
+#include <vector>
+
+#include "me/core/Types.h"
+
+namespace me {
+
+// How a field is encoded on the wire. Values must match MultiEngine.FieldKind in C#.
+enum class FieldKind : uint8_t {
+    Raw = 0,    // bytes copied as-is (any POD struct)
+    Bool = 1,   // 1 bit
+    Int = 2,    // signed, size 1/2/4/8 -> zigzag varint
+    UInt = 3,   // unsigned, size 1/2/4/8 -> varint
+    Float = 4,  // size 4 or 8; quantized if quantBits > 0 (size 4 only)
+    Vec3 = 5,   // 3 x float32; each axis quantized if quantBits > 0
+    Asset = 6,  // 64-bit asset id (a model, prefab, ... from the project's AssetDatabase)
+    String = 7, // fixed-size UTF-8 buffer, zero terminated (names, short labels)
+};
+
+// How (and to whom) a field is replicated. Values must match MultiEngine.SyncMode in C#.
+enum class SyncMode : uint8_t {
+    None = 0,        // server-only / local data, never sent
+    Unreliable = 1,  // sent on change over the unreliable channel; resent until acknowledged
+    Reliable = 2,    // sent on change over the reliable channel (ordered, guaranteed)
+    OwnerOnly = 3,   // like Reliable, but only to the client that owns the entity
+};
+
+struct FieldDesc {
+    std::string name;
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    FieldKind kind = FieldKind::Raw;
+    SyncMode mode = SyncMode::None;
+    uint8_t quantBits = 0;
+    float quantMin = 0.0f;
+    float quantMax = 0.0f;
+};
+
+inline constexpr size_t kMaxFieldsPerComponent = 64;  // field masks are uint64_t
+
+struct ComponentDesc {
+    std::string name;
+    ComponentId id = kInvalidComponent;
+    uint32_t size = 0;
+    uint32_t stride = 0;  // size rounded up for storage alignment
+    std::vector<FieldDesc> fields;
+    std::vector<uint8_t> defaults;  // initial bytes of a freshly added component (empty = zeros)
+
+    uint64_t unreliableMask = 0;
+    uint64_t reliableMask = 0;  // Reliable fields
+    uint64_t ownerOnlyMask = 0;
+    bool replicated() const { return (unreliableMask | reliableMask | ownerOnlyMask) != 0; }
+    uint64_t allFieldsMask() const { return fields.size() >= 64 ? ~uint64_t{0} : (uint64_t{1} << fields.size()) - 1; }
+};
+
+// Describes every component type known to the game. Server and client must register the
+// same set (they do, because it comes from shared code); the schema hash is exchanged on
+// connect and a mismatch is rejected.
+//
+// Registration order does not matter: finalize() sorts and assigns ids. Only replicated
+// components take part in the schema hash, so server-only components may exist on the
+// server alone.
+class ComponentRegistry {
+public:
+    // Returns false (and logs why) if the description is invalid.
+    bool add(ComponentDesc desc);
+
+    template <class T>
+    bool add(std::string name, std::vector<FieldDesc> fields) {
+        ComponentDesc d;
+        d.name = std::move(name);
+        d.size = static_cast<uint32_t>(sizeof(T));
+        d.fields = std::move(fields);
+        const T defaults{};
+        d.defaults.assign(reinterpret_cast<const uint8_t*>(&defaults), reinterpret_cast<const uint8_t*>(&defaults) + sizeof(T));
+        std::string key = d.name;
+        if (!add(std::move(d))) return false;
+        nativeTypes_.emplace(std::type_index(typeid(T)), std::move(key));
+        return true;
+    }
+
+    void finalize();
+    bool finalized() const { return finalized_; }
+
+    size_t count() const { return components_.size(); }
+    const ComponentDesc& get(ComponentId id) const { return components_[id]; }
+    const ComponentDesc* find(std::string_view name) const;
+    ComponentId idOf(std::string_view name) const;
+    uint64_t schemaHash() const { return schemaHash_; }
+
+    // For components registered from C++ with add<T>().
+    template <class T>
+    ComponentId id() const {
+        auto it = nativeIds_.find(std::type_index(typeid(T)));
+        return it == nativeIds_.end() ? kInvalidComponent : it->second;
+    }
+
+private:
+    std::vector<ComponentDesc> components_;
+    std::unordered_map<std::string, ComponentId> byName_;
+    std::unordered_map<std::type_index, std::string> nativeTypes_;
+    std::unordered_map<std::type_index, ComponentId> nativeIds_;
+    uint64_t schemaHash_ = 0;
+    bool finalized_ = false;
+};
+
+}  // namespace me
+
+// Helpers for describing C++ components:
+//   reg.add<Health>("Health", { ME_FIELD(Health, current, Int, Reliable), ... });
+#define ME_FIELD(Type, member, kind, mode)                                                          \
+    ::me::FieldDesc {                                                                                \
+        #member, static_cast<uint32_t>(offsetof(Type, member)), static_cast<uint32_t>(sizeof(Type::member)), \
+            ::me::FieldKind::kind, ::me::SyncMode::mode                                              \
+    }
+
+#define ME_FIELD_Q(Type, member, kind, mode, bits, minValue, maxValue)                              \
+    ::me::FieldDesc {                                                                                \
+        #member, static_cast<uint32_t>(offsetof(Type, member)), static_cast<uint32_t>(sizeof(Type::member)), \
+            ::me::FieldKind::kind, ::me::SyncMode::mode, static_cast<uint8_t>(bits), (minValue), (maxValue)  \
+    }

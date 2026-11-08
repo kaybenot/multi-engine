@@ -1,0 +1,271 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using MultiEngine.Runtime;
+
+namespace MultiEngine.Interop;
+
+/// <summary>
+/// Entry points called by the C++ engine (engine/src/scripting/ManagedModule.cpp).
+/// Every export catches all exceptions: an exception crossing into native code would crash the process.
+/// </summary>
+public static unsafe class Bootstrap
+{
+    private static readonly Dictionary<long, WorldContext> s_worlds = new();
+    private static long s_nextHandle = 1;
+    private static string s_directory = "";
+    private static GameAssemblySet? s_game;
+
+    // Signature uses void* so this public entry point doesn't expose the internal interop structs.
+    [UnmanagedCallersOnly]
+    public static int Init(void* nativeApi, byte* gameDirectory, void* managedExports)
+    {
+        var api = (NativeApi*)nativeApi;
+        var exports = (ManagedExports*)managedExports;
+        try
+        {
+            if (api->StructSize != (uint)sizeof(NativeApi) || api->Version != NativeApi.CurrentVersion)
+            {
+                Console.Error.WriteLine("Engine.Managed: native API mismatch - rebuild the engine and the C# projects together");
+                return 2;
+            }
+            Native.Api = api;
+            // Called again when the editor opens another project: drop the previous game code.
+            if (s_game is not null)
+            {
+                foreach (var context in s_worlds.Values) context.ClearSystems();
+                s_worlds.Clear();
+                ComponentTypes.Reset();
+                s_game.Unload();
+                s_game = null;
+            }
+            s_directory = Marshal.PtrToStringUTF8((IntPtr)gameDirectory) ?? "";
+            s_game = GameAssemblySet.Load(s_directory);
+
+            exports->RegisterTypes = &RegisterTypes;
+            exports->CreateServerWorld = &CreateServerWorld;
+            exports->CreateClientWorld = &CreateClientWorld;
+            exports->DestroyWorld = &DestroyWorld;
+            exports->Start = &Start;
+            exports->Tick = &Tick;
+            exports->PlayerConnected = &PlayerConnected;
+            exports->PlayerDisconnected = &PlayerDisconnected;
+            exports->Rpc = &Rpc;
+            exports->EntitySpawned = &EntitySpawned;
+            exports->EntityDespawned = &EntityDespawned;
+            exports->ComponentChanged = &ComponentChanged;
+            exports->ComponentRemoved = &ComponentRemoved;
+            exports->Reload = &Reload;
+
+            Log.Info($"C# ready ({RuntimeInformation.FrameworkDescription}): " +
+                     string.Join(", ", s_game.Assemblies.Select(a => a.GetName().Name)));
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Fail("Init", ex);
+            return 1;
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static int RegisterTypes(void* components, void* rpcs)
+    {
+        try { return Registration.RegisterAll(s_game!.Types, components, rpcs) ? 1 : 0; }
+        catch (Exception ex) { Fail("RegisterTypes", ex); return 0; }
+    }
+
+    [UnmanagedCallersOnly]
+    private static long CreateServerWorld(void* server, void* world)
+    {
+        try
+        {
+            var context = new ServerContext(server, world);
+            context.Build(s_game!.Types);
+            return Add(context);
+        }
+        catch (Exception ex) { Fail("CreateServerWorld", ex); return 0; }
+    }
+
+    [UnmanagedCallersOnly]
+    private static long CreateClientWorld(void* client, void* world, int index)
+    {
+        try
+        {
+            var context = new ClientContext(client, world, index);
+            context.Build(s_game!.Types);
+            context.ForEach<ClientSystem>(nameof(GameSystem.OnStart), s => s.OnStart());
+            return Add(context);
+        }
+        catch (Exception ex) { Fail("CreateClientWorld", ex); return 0; }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void DestroyWorld(long handle)
+    {
+        try
+        {
+            if (!s_worlds.Remove(handle, out var context)) return;
+            context.ForEach<GameSystem>(nameof(GameSystem.OnStop), s => s.OnStop());
+            context.ClearSystems();
+        }
+        catch (Exception ex) { Fail("DestroyWorld", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void Start(long handle)
+    {
+        try { Get(handle)?.ForEach<GameSystem>(nameof(GameSystem.OnStart), s => s.OnStart()); }
+        catch (Exception ex) { Fail("Start", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void Tick(long handle, float dt)
+    {
+        try { Get(handle)?.ForEach<GameSystem>(nameof(GameSystem.OnTick), s => s.OnTick(dt)); }
+        catch (Exception ex) { Fail("Tick", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void PlayerConnected(long handle, uint client)
+    {
+        try
+        {
+            var context = Get(handle);
+            var player = new Player(client);
+            if (context is ServerContext)
+                context.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerConnected), s => s.OnPlayerConnected(player));
+            else
+                context?.ForEach<ClientSystem>(nameof(ClientSystem.OnConnected), s => s.OnConnected(player));
+        }
+        catch (Exception ex) { Fail("PlayerConnected", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void PlayerDisconnected(long handle, uint client)
+    {
+        try
+        {
+            var context = Get(handle);
+            var player = new Player(client);
+            if (context is ServerContext)
+                context.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerDisconnected), s => s.OnPlayerDisconnected(player));
+            else
+                context?.ForEach<ClientSystem>(nameof(ClientSystem.OnDisconnected), s => s.OnDisconnected());
+        }
+        catch (Exception ex) { Fail("PlayerDisconnected", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void Rpc(long handle, uint from, uint rpcId, byte* data, int length)
+    {
+        try { Get(handle)?.Dispatch(from, rpcId, new ReadOnlySpan<byte>(data, length)); }
+        catch (Exception ex) { Fail("Rpc", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void EntitySpawned(long handle, uint entity)
+    {
+        try { Get(handle)?.ForEach<ClientSystem>(nameof(ClientSystem.OnEntitySpawned), s => s.OnEntitySpawned(new EntityId(entity))); }
+        catch (Exception ex) { Fail("EntitySpawned", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void EntityDespawned(long handle, uint entity)
+    {
+        try { Get(handle)?.ForEach<ClientSystem>(nameof(ClientSystem.OnEntityDespawned), s => s.OnEntityDespawned(new EntityId(entity))); }
+        catch (Exception ex) { Fail("EntityDespawned", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void ComponentChanged(long handle, uint entity, ushort component, ulong mask)
+    {
+        try
+        {
+            var context = Get(handle);
+            if (context is null) return;
+            var type = new ComponentType(component, context.World.Handle);
+            context.ForEach<ClientSystem>(nameof(ClientSystem.OnComponentChanged), s => s.OnComponentChanged(new EntityId(entity), type, mask));
+        }
+        catch (Exception ex) { Fail("ComponentChanged", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void ComponentRemoved(long handle, uint entity, ushort component)
+    {
+        try
+        {
+            var context = Get(handle);
+            if (context is null) return;
+            var type = new ComponentType(component, context.World.Handle);
+            context.ForEach<ClientSystem>(nameof(ClientSystem.OnComponentRemoved), s => s.OnComponentRemoved(new EntityId(entity), type));
+        }
+        catch (Exception ex) { Fail("ComponentRemoved", ex); }
+    }
+
+    /// <summary>
+    /// Hot reload: load the freshly built Game.*.dll next to the running ones, and if component and
+    /// message definitions are unchanged, swap them in and re-create all systems. World data
+    /// (native memory) is untouched. Returns 1 on success.
+    /// </summary>
+    [UnmanagedCallersOnly]
+    private static int Reload(int allowSchemaChange)
+    {
+        try
+        {
+            var oldCode = SwapGameCode(allowSchemaChange != 0);
+            if (oldCode is null) return 0;
+            // The old assemblies can only be collected once nothing references them any more.
+            for (int i = 0; i < 10 && oldCode.IsAlive; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            Log.Info(oldCode.IsAlive
+                ? "hot reload: done (old code is still referenced somewhere - a static field holding game objects?)"
+                : "hot reload: done");
+            return 1;
+        }
+        catch (Exception ex) { Fail("Reload", ex); return 0; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference? SwapGameCode(bool allowSchemaChange)
+    {
+        var fresh = GameAssemblySet.Load(s_directory);
+        bool schemaChanged = Registration.Fingerprint(fresh.Types) != Registration.Fingerprint(s_game!.Types);
+        // With live worlds the component memory layout must not change under them.
+        if (schemaChanged && (!allowSchemaChange || s_worlds.Count > 0))
+        {
+            Log.Error("hot reload: components or messages changed - stop play mode to apply them (code kept as it was)");
+            fresh.Unload();
+            return null;
+        }
+
+        foreach (var context in s_worlds.Values) context.ClearSystems();
+        ComponentTypes.Reset();
+        var oldCode = s_game.Unload();
+        s_game = fresh;
+
+        foreach (var context in s_worlds.Values)
+        {
+            context.Build(fresh.Types);
+            context.ForEach<GameSystem>(nameof(GameSystem.OnReload), s => s.OnReload());
+        }
+        return oldCode;
+    }
+
+    private static long Add(WorldContext context)
+    {
+        long handle = s_nextHandle++;
+        s_worlds[handle] = context;
+        return handle;
+    }
+
+    private static WorldContext? Get(long handle) => s_worlds.TryGetValue(handle, out var c) ? c : null;
+
+    private static void Fail(string where, Exception ex)
+    {
+        try { Log.Error($"C# {where}: {ex}"); }
+        catch { /* never let anything escape into native code */ }
+    }
+}

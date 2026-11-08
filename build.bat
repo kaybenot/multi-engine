@@ -1,0 +1,104 @@
+@echo off
+rem ===========================================================================
+rem  Multi Engine - budowanie silnika i edytora ze zrodel, bez IDE
+rem
+rem    build.bat                  silnik C# + C++ (Debug): edytor, GameServer, GameClient, testy
+rem    build.bat release          to samo w Release
+rem    build.bat test             buduje i uruchamia testy silnika
+rem    build.bat editor [args]    buduje i uruchamia edytor (np. --project D:\Gry\MojaGra)
+rem    build.bat clean            usuwa build\ i bin\
+rem
+rem  Gry (projekty) nie sa czescia silnika: ich skrypty i buildy robi edytor.
+rem
+rem  Wymaga: .NET 8+ SDK, CMake 3.20+, kompilator MSVC (Visual Studio 2022
+rem  albo darmowe "Build Tools for Visual Studio 2022" z komponentem C++).
+rem  Ninja jest uzywany jesli jest dostepny (VS Build Tools go zawiera).
+rem ===========================================================================
+setlocal EnableDelayedExpansion
+cd /d "%~dp0"
+
+set "CONFIG=Debug"
+set "ACTION=build"
+set "EDITORARGS="
+:args
+if "%~1"=="" goto args_done
+if /i "%~1"=="release" ( set "CONFIG=Release" & shift & goto args )
+if /i "%~1"=="debug"   ( set "CONFIG=Debug"   & shift & goto args )
+if /i "%~1"=="test"    ( set "ACTION=test"    & shift & goto args )
+if /i "%~1"=="clean"   ( set "ACTION=clean"   & shift & goto args )
+if /i "%~1"=="editor"  ( set "ACTION=editor"  & shift & goto collect_editor )
+echo Nieznany argument: %~1
+exit /b 2
+:collect_editor
+if "%~1"=="" goto args_done
+set "EDITORARGS=!EDITORARGS! %1"
+shift
+goto collect_editor
+:args_done
+
+if /i "%ACTION%"=="clean" (
+    if exist build rmdir /s /q build
+    if exist bin rmdir /s /q bin
+    echo Wyczyszczono.
+    exit /b 0
+)
+
+rem ---------------------------------------------------------------- C#
+echo.
+echo === [1/3] C# silnika (dotnet build, %CONFIG%) ===
+where dotnet >nul 2>nul || ( echo BLAD: nie znaleziono dotnet w PATH. Zainstaluj .NET 8 SDK. & exit /b 1 )
+dotnet build managed\MultiEngine.sln -c %CONFIG% -nologo -v:minimal || ( echo BLAD: kompilacja C# silnika nie powiodla sie. & exit /b 1 )
+
+rem ---------------------------------------------------------------- MSVC
+echo.
+echo === [2/3] Srodowisko MSVC ===
+where cl >nul 2>nul && goto have_msvc
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSWHERE%" ( echo BLAD: nie znaleziono Visual Studio / Build Tools ^(vswhere.exe^). & exit /b 1 )
+set "VSDIR="
+for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+if not defined VSDIR ( echo BLAD: Visual Studio jest, ale bez narzedzi C++ ^(komponent "MSVC x64/x86 build tools"^). & exit /b 1 )
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul || ( echo BLAD: vcvars64.bat & exit /b 1 )
+:have_msvc
+where cl
+rem An RC variable left over in the environment breaks CMake's resource-compiler detection.
+set "RC="
+rem vcvars sets Platform=x64, which breaks "dotnet build" of a .sln started later (e.g. by the editor).
+set "Platform="
+rem Prefer the CMake/Ninja bundled with Visual Studio (always new enough for its MSVC).
+if defined VSINSTALLDIR if exist "%VSINSTALLDIR%Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" (
+    set "PATH=%VSINSTALLDIR%Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%VSINSTALLDIR%Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;!PATH!"
+)
+
+rem ---------------------------------------------------------------- C++
+echo.
+echo === [3/3] C++ (CMake, %CONFIG%) ===
+where cmake >nul 2>nul || ( echo BLAD: nie znaleziono cmake. & exit /b 1 )
+set "BUILDDIR=build\%CONFIG%"
+set "GEN="
+where ninja >nul 2>nul && set "GEN=-G Ninja"
+cmake --version | findstr /b "cmake"
+cmake -S . -B "%BUILDDIR%" %GEN% -DCMAKE_BUILD_TYPE=%CONFIG% >nul || (
+    echo Konfiguracja nieudana - czyszcze %BUILDDIR% i probuje jeszcze raz z pelnym logiem:
+    rmdir /s /q "%BUILDDIR%" 2>nul
+    cmake -S . -B "%BUILDDIR%" %GEN% -DCMAKE_BUILD_TYPE=%CONFIG% || ( echo BLAD: konfiguracja CMake. & exit /b 1 )
+)
+cmake --build "%BUILDDIR%" --config %CONFIG% || ( echo BLAD: kompilacja C++. & exit /b 1 )
+
+rem With Ninja binaries land in build\<Config>\bin, with the VS generator in build\<Config>\bin\<Config>.
+set "BIN=%BUILDDIR%\bin"
+if exist "%BIN%\%CONFIG%\editor.exe" set "BIN=%BIN%\%CONFIG%"
+echo.
+echo Gotowe: %BIN%
+
+if /i "%ACTION%"=="test" (
+    echo.
+    echo === Testy ===
+    "%BIN%\engine_tests.exe" || exit /b 1
+)
+if /i "%ACTION%"=="editor" (
+    echo.
+    echo === Edytor ===
+    start "Multi Engine Editor" "%BIN%\editor.exe" !EDITORARGS!
+)
+exit /b 0

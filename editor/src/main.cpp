@@ -1,0 +1,101 @@
+// Multi Engine editor.
+//   editor.exe [--project <folder>] [--validation] [--no-vsync]
+// Without --project the project hub opens (pick, create or clone a project).
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <string>
+
+#include <SDL3/SDL.h>
+#define SDL_MAIN_HANDLED  // our own main(); SDL only needs SDL_SetMainReady()
+#include <SDL3/SDL_main.h>
+
+#include "EditorApp.h"
+#include "LogBuffer.h"
+#include "Platform.h"
+#include "me/core/Log.h"
+#include "me/render/AppWindow.h"
+
+using namespace me;
+
+int main(int argc, char** argv) {
+    editor::LogBuffer::instance().install();
+    SDL_SetMainReady();
+
+    render::AppWindowSettings settings;
+    settings.title = "Multi Engine";
+    settings.maximized = true;
+    settings.docking = true;
+    settings.shaderDirectory = ME_SHADER_DIR;
+
+    editor::EditorOptions options;
+    options.engineDir = ME_SOURCE_DIR;
+    options.managedDir = ME_MANAGED_DIR;
+    options.shaderDir = ME_SHADER_DIR;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
+        else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
+        else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) options.project = editor::pathFromUtf8(argv[++i]);
+    }
+
+    // Per-user settings (%APPDATA%\MultiEngine\Editor on Windows), never inside the engine or a project.
+    if (char* pref = SDL_GetPrefPath("MultiEngine", "Editor")) {
+        options.userDir = editor::pathFromUtf8(pref);
+        SDL_free(pref);
+    } else {
+        options.userDir = std::filesystem::temp_directory_path() / "MultiEngine";
+    }
+    if (char* base = const_cast<char*>(SDL_GetBasePath())) options.binDir = editor::pathFromUtf8(base);
+    settings.imguiIniFile = editor::pathToUtf8(options.userDir / "layout.ini");
+
+    render::AppWindow window;
+    std::string error;
+    if (!window.init(settings, &error)) {
+        logError("{}", error);
+        return 1;
+    }
+
+    editor::EditorApp app;
+    app.init(window, options);
+    window.show();
+    std::string title;
+
+    auto last = std::chrono::steady_clock::now();
+    while (window.pollEvents([&](const SDL_Event& event) {
+        switch (event.type) {
+            case SDL_EVENT_QUIT: app.requestQuit(); break;  // asks to save the scene first
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                if (event.window.windowID == SDL_GetWindowID(window.window())) app.requestQuit();
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_GAINED: app.onFocusGained(); break;
+            case SDL_EVENT_DROP_FILE: app.onFileDropped(event.drop.data); break;  // files dragged from Explorer
+            default: break;
+        }
+    })) {
+        if (app.wantsQuit()) window.requestQuit();
+        if (std::string t = app.title(); t != title) {
+            title = t;
+            SDL_SetWindowTitle(window.window(), title.c_str());
+        }
+
+        auto now = std::chrono::steady_clock::now();
+        float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
+        last = now;
+        app.update(dt);
+
+        if (window.minimized()) {
+            SDL_Delay(16);
+            continue;
+        }
+        window.beginUi();
+        app.beginUiFrame();
+        app.drawUi();
+        window.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) { app.renderScene(cmd, frameIndex); });
+    }
+
+    window.context().waitIdle();
+    app.shutdown();
+    window.shutdown();
+    editor::LogBuffer::instance().uninstall();
+    return 0;
+}

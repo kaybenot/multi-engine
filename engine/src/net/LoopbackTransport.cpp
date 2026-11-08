@@ -1,0 +1,176 @@
+#include "me/net/LoopbackTransport.h"
+
+#include <algorithm>
+
+namespace me {
+
+// ---------------------------------------------------------------- endpoints
+
+class LoopbackNetwork::ServerEndpoint final : public ITransport {
+public:
+    explicit ServerEndpoint(LoopbackNetwork& net) : net_(net) {}
+
+    void send(ConnectionId c, Channel ch, std::span<const uint8_t> data) override {
+        net_.transmit(c, /*toServer*/ false, ch, data);
+    }
+    bool poll(NetEvent& out) override {
+        net_.deliverDue();
+        if (inbox_.empty()) return false;
+        out = std::move(inbox_.front());
+        inbox_.pop_front();
+        return true;
+    }
+    void disconnect(ConnectionId c) override { net_.closeFromServer(c); }
+
+    std::deque<NetEvent> inbox_;
+
+private:
+    LoopbackNetwork& net_;
+};
+
+class LoopbackNetwork::ClientEndpoint final : public ITransport {
+public:
+    ClientEndpoint(LoopbackNetwork& net, ConnectionId link) : net_(net), link_(link) {}
+    ~ClientEndpoint() override { net_.closeFromClient(link_); }
+
+    void send(ConnectionId, Channel ch, std::span<const uint8_t> data) override {
+        net_.transmit(link_, /*toServer*/ true, ch, data);
+    }
+    bool poll(NetEvent& out) override {
+        net_.deliverDue();
+        if (inbox_.empty()) return false;
+        out = std::move(inbox_.front());
+        inbox_.pop_front();
+        return true;
+    }
+    void disconnect(ConnectionId) override { net_.closeFromClient(link_); }
+
+    std::deque<NetEvent> inbox_;
+
+private:
+    LoopbackNetwork& net_;
+    ConnectionId link_;
+};
+
+// ---------------------------------------------------------------- network
+
+LoopbackNetwork::LoopbackNetwork(uint64_t seed) : rng_(seed), server_(std::make_unique<ServerEndpoint>(*this)) {}
+
+LoopbackNetwork::~LoopbackNetwork() {
+    // Endpoints that are still alive must not call back into a dead network.
+    for (auto& [id, link] : links_) link.client = nullptr;
+}
+
+ITransport& LoopbackNetwork::server() { return *server_; }
+
+std::unique_ptr<ITransport> LoopbackNetwork::connect() {
+    ConnectionId id = nextLink_++;
+    auto endpoint = std::make_unique<ClientEndpoint>(*this, id);
+    Link link;
+    link.client = endpoint.get();
+    links_[id] = link;
+    // Server learns about the connection after one trip, the client after a full round trip.
+    double oneWay = conditions_.latencyMs / 1000.0;
+    transmitControl(id, true, NetEvent::Type::Connected, oneWay);
+    transmitControl(id, false, NetEvent::Type::Connected, oneWay * 2);
+    return endpoint;
+}
+
+double LoopbackNetwork::randomDelay() {
+    std::uniform_real_distribution<double> jitter(-1.0, 1.0);
+    double ms = conditions_.latencyMs + conditions_.jitterMs * jitter(rng_);
+    return std::max(0.0, ms) / 1000.0;
+}
+
+bool LoopbackNetwork::roll(double percent) {
+    if (percent <= 0.0) return false;
+    std::uniform_real_distribution<double> d(0.0, 100.0);
+    return d(rng_) < percent;
+}
+
+void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel channel, std::span<const uint8_t> data) {
+    auto it = links_.find(linkId);
+    if (it == links_.end() || !it->second.open) return;
+    Link& link = it->second;
+
+    ++stats_.packetsSent;
+    (toServer ? stats_.bytesToServer : stats_.bytesToClients) += data.size();
+
+    double deliverAt;
+    if (channel == Channel::Unreliable) {
+        if (roll(conditions_.lossPercent)) {
+            ++stats_.packetsDropped;
+            return;
+        }
+        deliverAt = now_ + randomDelay();  // independent delays => may reorder
+    } else {
+        double t = now_ + randomDelay();
+        // A "lost" reliable packet arrives later, after a simulated resend (~1 RTT + timeout).
+        while (roll(conditions_.lossPercent)) t += 2.0 * conditions_.latencyMs / 1000.0 + 0.03;
+        double& last = toServer ? link.lastReliableToServer : link.lastReliableToClient;
+        deliverAt = std::max(t, last);  // reliable stays in order
+        last = deliverAt;
+    }
+
+    NetEvent ev;
+    ev.type = NetEvent::Type::Message;
+    ev.connection = toServer ? linkId : 1;  // the client only ever sees "connection 1" (the server)
+    ev.channel = channel;
+    ev.data.assign(data.begin(), data.end());
+    inFlight_.push(InFlight{deliverAt, seq_++, linkId, toServer, std::move(ev)});
+}
+
+void LoopbackNetwork::transmitControl(ConnectionId linkId, bool toServer, NetEvent::Type type, double delay) {
+    auto it = links_.find(linkId);
+    if (it == links_.end()) return;
+    double& last = toServer ? it->second.lastReliableToServer : it->second.lastReliableToClient;
+    double deliverAt = std::max(now_ + delay, last);
+    last = deliverAt;
+    NetEvent ev;
+    ev.type = type;
+    ev.connection = toServer ? linkId : 1;
+    inFlight_.push(InFlight{deliverAt, seq_++, linkId, toServer, std::move(ev)});
+}
+
+void LoopbackNetwork::deliverDue() {
+    while (!inFlight_.empty() && inFlight_.top().deliverAt <= now_) {
+        InFlight packet = std::move(const_cast<InFlight&>(inFlight_.top()));
+        inFlight_.pop();
+        auto it = links_.find(packet.link);
+        if (it == links_.end()) continue;
+        Link& link = it->second;
+        if (packet.toServer) {
+            if (!link.open && packet.event.type != NetEvent::Type::Disconnected) continue;
+            bool last = packet.event.type == NetEvent::Type::Disconnected;
+            server_->inbox_.push_back(std::move(packet.event));
+            if (last) links_.erase(it);
+        } else {
+            if (link.client) link.client->inbox_.push_back(std::move(packet.event));
+        }
+    }
+}
+
+void LoopbackNetwork::closeFromClient(ConnectionId linkId) {
+    auto it = links_.find(linkId);
+    if (it == links_.end() || !it->second.open) return;
+    // Stop accepting new traffic; the server is told after the usual delay (in order).
+    transmitControl(linkId, true, NetEvent::Type::Disconnected, conditions_.latencyMs / 1000.0);
+    it->second.open = false;
+    it->second.client = nullptr;
+}
+
+void LoopbackNetwork::closeFromServer(ConnectionId linkId) {
+    auto it = links_.find(linkId);
+    if (it == links_.end()) return;
+    if (it->second.client) {
+        transmitControl(linkId, false, NetEvent::Type::Disconnected, conditions_.latencyMs / 1000.0);
+    }
+    it->second.open = false;
+    // The server gets its own Disconnected right away, so it has a single cleanup path.
+    NetEvent ev;
+    ev.type = NetEvent::Type::Disconnected;
+    ev.connection = linkId;
+    server_->inbox_.push_back(std::move(ev));
+}
+
+}  // namespace me

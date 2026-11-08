@@ -1,0 +1,17 @@
+# Text files: normalized line endings in the repository
+* text=auto
+*.sln text eol=crlf
+*.bat text eol=crlf
+
+# Binary assets (consider Git LFS for big ones: git lfs track "*.fbx")
+*.fbx binary
+*.glb binary
+*.blend binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.tga binary
+*.psd binary
+*.wav binary
+*.ogg binary
+*.mp3 binary

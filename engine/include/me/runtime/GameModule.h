@@ -1,0 +1,27 @@
+#pragma once
+#include <memory>
+
+#include "me/replication/ClientHost.h"
+#include "me/replication/ServerHost.h"
+
+namespace me {
+
+// A game plugs into the engine through this interface. There are two implementations:
+//  - native C++ (tests/native_demo, used by the engine tests),
+//  - ManagedModule, which forwards everything to C# gameplay code (see scripting/).
+//
+// The same module instance serves the server and every client of a play session, so it
+// must not keep per-world state itself: listeners hold it.
+class IGameModule {
+public:
+    virtual ~IGameModule() = default;
+    virtual const char* name() const = 0;
+
+    // Called once per session, before any world exists. Register every component and RPC.
+    virtual bool registerTypes(ComponentRegistry& components, RpcRegistry& rpcs) = 0;
+
+    virtual std::unique_ptr<IServerListener> createServerListener(ServerHost& server) = 0;
+    virtual std::unique_ptr<IClientListener> createClientListener(ClientHost& client, int clientIndex) = 0;
+};
+
+}  // namespace me

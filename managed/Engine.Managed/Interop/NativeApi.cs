@@ -1,0 +1,99 @@
+using System.Runtime.InteropServices;
+
+namespace MultiEngine.Interop;
+
+// Mirrors engine/include/me/scripting/NativeApi.h field for field. Change both together.
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeFieldDesc
+{
+    public byte* Name;
+    public uint Offset;
+    public uint Size;
+    public byte Kind;
+    public byte Mode;
+    public byte QuantBits;
+    public byte Reserved;
+    public float QuantMin;
+    public float QuantMax;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeApi
+{
+    public const uint CurrentVersion = 3;
+
+    public uint StructSize;
+    public uint Version;
+
+    public delegate* unmanaged<int, byte*, void> Log;
+
+    public delegate* unmanaged<void*, byte*, uint, NativeFieldDesc*, uint, void*, int> RegisterComponent;
+    public delegate* unmanaged<void*, byte*, uint, int, int> RegisterRpc;
+
+    public delegate* unmanaged<void*, byte*, int> ComponentId;
+    public delegate* unmanaged<void*, uint> CreateEntity;
+    public delegate* unmanaged<void*, uint, void> DestroyEntity;
+    public delegate* unmanaged<void*, uint, int> IsAlive;
+    public delegate* unmanaged<void*, uint, int, void*> GetComponent;
+    public delegate* unmanaged<void*, uint, int, void*> AddComponent;
+    public delegate* unmanaged<void*, uint, int, void> RemoveComponent;
+    public delegate* unmanaged<void*, int, uint*, uint, uint> Query;
+    public delegate* unmanaged<void*, uint, uint, void> SetOwner;
+    public delegate* unmanaged<void*, uint, uint> GetOwner;
+
+    public delegate* unmanaged<void*, uint, uint, byte*, uint, int, void> ServerSend;
+    public delegate* unmanaged<void*, uint, uint, byte*, uint, int, void> ServerSendNearby;
+    public delegate* unmanaged<void*, uint, byte*, uint, int, void> ServerBroadcast;
+    public delegate* unmanaged<void*, uint, uint, void> ServerSetViewer;
+    public delegate* unmanaged<void*, uint, uint> ServerViewerOf;
+    public delegate* unmanaged<void*, uint> ServerTick;
+    public delegate* unmanaged<void*, uint, byte*, void> ServerKick;
+
+    public delegate* unmanaged<void*, uint, byte*, uint, int, void> ClientSend;
+    public delegate* unmanaged<void*, uint> ClientId;
+    public delegate* unmanaged<void*, uint, float*, float*, int> ClientSampleTransform;
+
+    public delegate* unmanaged<void*, ulong, float*, float, uint> Instantiate;
+
+    public delegate* unmanaged<void*, void*> ClientInput;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct ManagedExports
+{
+    public delegate* unmanaged<void*, void*, int> RegisterTypes;
+    public delegate* unmanaged<void*, void*, long> CreateServerWorld;
+    public delegate* unmanaged<void*, void*, int, long> CreateClientWorld;
+    public delegate* unmanaged<long, void> DestroyWorld;
+    public delegate* unmanaged<long, void> Start;
+    public delegate* unmanaged<long, float, void> Tick;
+    public delegate* unmanaged<long, uint, void> PlayerConnected;
+    public delegate* unmanaged<long, uint, void> PlayerDisconnected;
+    public delegate* unmanaged<long, uint, uint, byte*, int, void> Rpc;
+    public delegate* unmanaged<long, uint, void> EntitySpawned;
+    public delegate* unmanaged<long, uint, void> EntityDespawned;
+    public delegate* unmanaged<long, uint, ushort, ulong, void> ComponentChanged;
+    public delegate* unmanaged<long, uint, ushort, void> ComponentRemoved;
+    public delegate* unmanaged<int, int> Reload;
+}
+
+internal static unsafe class Native
+{
+    public static NativeApi* Api;
+
+    public static void Log(int level, string message)
+    {
+        if (Api == null) { Console.WriteLine(message); return; }
+        using var text = new Utf8String(message);
+        Api->Log(level, text.Ptr);
+    }
+}
+
+/// <summary>Temporary null-terminated UTF-8 copy of a string for passing to native code.</summary>
+internal readonly unsafe struct Utf8String : IDisposable
+{
+    public readonly byte* Ptr;
+    public Utf8String(string text) { Ptr = (byte*)Marshal.StringToCoTaskMemUTF8(text); }
+    public void Dispose() => Marshal.FreeCoTaskMem((IntPtr)Ptr);
+}

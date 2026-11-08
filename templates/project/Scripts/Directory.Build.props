@@ -1,0 +1,33 @@
+<Project>
+  <!-- Shared settings for this project's C# scripts. -->
+
+  <!-- Where the engine is on this machine. The editor writes this file when it opens the
+       project (it is in Library/, so it never goes into git). Without the editor, set the
+       MULTI_ENGINE_DIR environment variable instead. -->
+  <Import Project="$(MSBuildThisFileDirectory)..\Library\Engine.props" Condition="Exists('$(MSBuildThisFileDirectory)..\Library\Engine.props')" />
+  <PropertyGroup>
+    <MultiEngineDir Condition="'$(MultiEngineDir)' == ''">$(MULTI_ENGINE_DIR)</MultiEngineDir>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RollForward>LatestMajor</RollForward>
+    <!-- Built scripts go to Library/Managed, where the editor and the game build take them from. -->
+    <OutputPath>$(MSBuildThisFileDirectory)..\Library\Managed\</OutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\Library\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Engine.Managed">
+      <HintPath>$(MultiEngineDir)\bin\managed\Engine.Managed.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Generates networking/serialization code for [Component] and [ServerRpc]/[ClientRpc]. -->
+    <Analyzer Include="$(MultiEngineDir)\bin\generators\Engine.Generators.dll" />
+  </ItemGroup>
+  <Target Name="MultiEngineCheck" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(MultiEngineDir)\bin\managed\Engine.Managed.dll')">
+    <Error Text="Multi Engine not found (MultiEngineDir='$(MultiEngineDir)'). Open the project once in the Multi Engine editor, or set MULTI_ENGINE_DIR to the engine folder and build the engine (build.bat)." />
+  </Target>
+</Project>
