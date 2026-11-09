@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/modules/Module.h"
 #include "me/runtime/GameModule.h"
 #include "me/world/World.h"
 
@@ -20,9 +21,10 @@ public:
     EditScene();
     ~EditScene();
 
-    // (Re)builds the registry from the engine builtins + the game module (may be null) and
-    // reloads the current content into the new world (by component and field names).
-    void rebuildTypes(IGameModule* module);
+    // (Re)builds the registry from the engine builtins + the enabled engine modules + the game
+    // module (both may be null) and reloads the current content into the new world (by
+    // component and field names). Components that are gone are kept as missing data.
+    void rebuildTypes(IGameModule* module, const ModuleSet* modules = nullptr);
 
     ComponentRegistry& registry() { return *registry_; }
     World& world() { return *world_; }

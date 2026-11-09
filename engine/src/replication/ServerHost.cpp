@@ -6,6 +6,8 @@
 
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
+#include "me/physics/PhysicsComponents.h"
 #include "me/replication/Protocol.h"
 #include "me/world/Builtins.h"
 
@@ -24,7 +26,6 @@ ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& component
       rpcs_(rpcs),
       settings_(settings),
       world_(components),
-      physics_(std::make_unique<PhysicsWorld>(PhysicsWorld::Role::Server)),
       grid_(settings.gridCellSize) {
     transformId_ = components.idOf(kTransformName);
     serverOnlyId_ = components.idOf(kServerOnlyName);
@@ -45,19 +46,42 @@ void ServerHost::start() {
 }
 
 void ServerHost::tick() {
-    transport_.update();
-    NetEvent ev;
-    while (transport_.poll(ev)) handleEvent(ev);
-
+    ME_PROFILE_FRAME("Server");
+    {
+        ME_PROFILE_SCOPE("Network: receive");
+        transport_.update();
+        NetEvent ev;
+        while (transport_.poll(ev)) handleEvent(ev);
+    }
     const float dt = tickInterval();
-    physics_->sync(world_, dt);  // entities created / moved since the last tick
-    moveCharacters();
-    if (listener_) listener_->onTick(dt);
-    physics_->sync(world_, dt);  // ...and what gameplay just changed
-    physics_->step(world_, dt);
+    if (physics_) {
+        ME_PROFILE_SCOPE("Physics: sync");
+        physics_->sync(world_, dt);  // entities created / moved since the last tick
+    }
+    {
+        ME_PROFILE_SCOPE("Characters");
+        moveCharacters();
+    }
+    if (listener_) {
+        ME_PROFILE_SCOPE("Gameplay (server)");
+        listener_->onTick(dt);
+    }
+    if (physics_) {
+        ME_PROFILE_SCOPE("Physics: step");
+        physics_->sync(world_, dt);  // ...and what gameplay just changed
+        physics_->step(world_, dt);
+    }
     ++tick_;
-    replicate();
-    transport_.flush();
+    {
+        ME_PROFILE_SCOPE("Replication");
+        replicate();
+    }
+    {
+        ME_PROFILE_SCOPE("Network: send");
+        transport_.flush();
+    }
+    ME_PROFILE_COUNTER("Server entities", world_.entityCount());
+    ME_PROFILE_COUNTER("Clients", clients_.size());
 }
 
 // ---------------------------------------------------------------- characters
@@ -85,13 +109,13 @@ void ServerHost::handleInput(Client& c, BitReader& r) {
 }
 
 EntityId ServerHost::controlledCharacter(const Client& c) {
-    if (characterId_ == kInvalidComponent || c.viewer == kInvalidEntity) return kInvalidEntity;
+    if (!physics_ || characterId_ == kInvalidComponent || c.viewer == kInvalidEntity) return kInvalidEntity;
     if (world_.owner(c.viewer) != c.id || !world_.has(characterId_, c.viewer) || !physics_->hasCharacter(c.viewer)) return kInvalidEntity;
     return c.viewer;
 }
 
 void ServerHost::moveCharacters() {
-    if (characterId_ == kInvalidComponent) return;
+    if (!physics_ || characterId_ == kInvalidComponent) return;
     const float tickDt = tickInterval();
     // Players: their commands, at most as many per tick as real time allows (+ a little slack
     // for jitter). Extra ones wait for the next tick, so a hacked client cannot run faster.

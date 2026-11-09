@@ -1,0 +1,25 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Capsule": "Kapsuła",
+    "Character push strength (N)": "Siła pchania postaci (N)",
+    "Collision steps per second. Higher is more precise (fast objects) and costs more CPU.": "Kroki kolizji na sekundę. Więcej = dokładniej (szybkie obiekty), ale więcej CPU.",
+    "Dynamic": "Dynamiczne",
+    "Fit to model": "Dopasuj do modelu",
+    "Gravity (m/s²)": "Grawitacja (m/s²)",
+    "How hard characters push dynamic bodies (crates, barrels).": "Jak mocno postacie pchają ciała dynamiczne (skrzynie, beczki).",
+    "Kinematic": "Kinematyczne",
+    "Max bodies (server)": "Maks. ciał (serwer)",
+    "Needs a Collider (the shape that collides).": "Potrzebny jest Collider (kształt, który się zderza).",
+    "Reset to defaults": "Przywróć domyślne",
+    "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody and CharacterController components and client-side prediction of the player's character.": "Ciała sztywne, kolizje i ruch postaci na Jolt Physics. Dodaje komponenty Collider, RigidBody i CharacterController oraz predykcję postaci gracza po stronie klienta.",
+    "Sets the size and center from the model's bounds.": "Ustawia rozmiar i środek według wymiarów modelu.",
+    "Show all colliders": "Pokazuj wszystkie kształty kolizji",
+    "Simulation rate (Hz)": "Częstotliwość symulacji (Hz)",
+    "Static": "Statyczne",
+    "Static: never moves. Kinematic: moved by game code (doors, platforms), pushes others.\nDynamic: simulated on the server (falls, collides, can be pushed).": "Statyczne: nigdy się nie rusza. Kinematyczne: porusza je kod gry (drzwi, platformy), popycha inne.\nDynamiczne: symulowane na serwerze (spada, zderza się, można je pchać).",
+    "Used by the server and by client-side prediction. Changes apply the next time you press Play (and in new game builds).": "Używane przez serwer i predykcję klienta. Zmiany działają po następnym Graj (i w nowych buildach gry)."
+  }
+}

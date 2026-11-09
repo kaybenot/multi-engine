@@ -27,6 +27,16 @@
     <!-- Generates networking/serialization code for [Component] and [ServerRpc]/[ClientRpc]. -->
     <Analyzer Include="$(MultiEngineDir)\bin\generators\Engine.Generators.dll" />
   </ItemGroup>
+  <!-- Packages installed into the project (Packages/<id>/Scripts/...) compile with the game:
+       Scripts/Shared into Game.Shared, Scripts/Server into Game.Server, Scripts/Client into Game.Client. -->
+  <PropertyGroup>
+    <MultiEnginePackageArea Condition="'$(MSBuildProjectName)' == 'Game.Shared'">Shared</MultiEnginePackageArea>
+    <MultiEnginePackageArea Condition="'$(MSBuildProjectName)' == 'Game.Server'">Server</MultiEnginePackageArea>
+    <MultiEnginePackageArea Condition="'$(MSBuildProjectName)' == 'Game.Client'">Client</MultiEnginePackageArea>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MultiEnginePackageArea)' != ''">
+    <Compile Include="$(MSBuildThisFileDirectory)..\Packages\*\Scripts\$(MultiEnginePackageArea)\**\*.cs" />
+  </ItemGroup>
   <Target Name="MultiEngineCheck" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(MultiEngineDir)\bin\managed\Engine.Managed.dll')">
     <Error Text="Multi Engine not found (MultiEngineDir='$(MultiEngineDir)'). Open the project once in the Multi Engine editor, or set MULTI_ENGINE_DIR to the engine folder and build the engine (build.bat)." />
   </Target>

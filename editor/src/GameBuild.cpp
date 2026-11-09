@@ -1,19 +1,17 @@
 #include "GameBuild.h"
 
-#include "Platform.h"
+#include <algorithm>
+#include <sstream>
+
 #include "me/assets/AssetDatabase.h"
+#include "me/editor/Git.h"
+#include "me/editor/Platform.h"
 #include "me/runtime/GameRuntime.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
 
 namespace {
-
-#ifdef _WIN32
-constexpr const char* kExe = ".exe";
-#else
-constexpr const char* kExe = "";
-#endif
 
 bool copyFile(const fs::path& from, const fs::path& to, std::string* error) {
     std::error_code ec;
@@ -57,28 +55,136 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
 
 }  // namespace
 
-const char* platformFolder() {
+// ---------------------------------------------------------------- platforms
+
+const std::vector<PlatformInfo>& gamePlatforms() {
+    static const std::vector<PlatformInfo> list = {
+        {GamePlatform::Windows, "Windows", "Windows", ".exe"},
+        {GamePlatform::Linux, "Linux", "Linux", ""},
+        {GamePlatform::MacOS, "macOS", "macOS", ""},
+    };
+    return list;
+}
+
+const PlatformInfo& platformInfo(GamePlatform platform) {
+    for (const PlatformInfo& p : gamePlatforms())
+        if (p.id == platform) return p;
+    return gamePlatforms().front();
+}
+
+GamePlatform hostPlatform() {
 #ifdef _WIN32
-    return "Windows";
+    return GamePlatform::Windows;
 #elif defined(__APPLE__)
-    return "macOS";
+    return GamePlatform::MacOS;
 #else
-    return "Linux";
+    return GamePlatform::Linux;
 #endif
 }
 
-GameBuildOutput gameBuildPaths(const Project& project, const fs::path& outputDir) {
-    const fs::path base = outputDir / platformFolder();
-    GameBuildOutput out;
-    out.serverExe = base / (project.name + "Server") / (project.name + "Server" + kExe);
-    out.clientExe = base / project.name / (project.name + kExe);
+namespace {
+
+// `wsl -l -q` prints UTF-16; keep the ASCII bytes.
+std::string narrow(const std::string& bytes) {
+    std::string out;
+    for (char c : bytes)
+        if (c != 0 && c != '\r') out += c;
     return out;
 }
+
+// Windows path -> path inside WSL (/mnt/d/...)
+std::string wslPath(const fs::path& path) {
+    std::string p = pathToUtf8(fs::absolute(path).lexically_normal());
+    std::replace(p.begin(), p.end(), '\\', '/');
+    if (p.size() >= 2 && p[1] == ':') p = "/mnt/" + std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(p[0])))) + p.substr(2);
+    return p;
+}
+
+}  // namespace
+
+ToolchainStatus checkToolchain(GamePlatform platform) {
+    ToolchainStatus s;
+    s.checked = true;
+    if (platform == hostPlatform()) {
+        s.available = true;
+        s.summary = "This machine (the editor's own engine build)";
+        return s;
+    }
+    if (platform == GamePlatform::MacOS) {
+        s.summary = "Not supported yet";
+        s.help = "macOS builds need a Mac with Xcode and MoltenVK (Vulkan on Metal). Build the engine on a Mac when this is supported.";
+        return s;
+    }
+    if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows) {
+        // Linux on Windows: a WSL distribution with cmake, a C++20 compiler and ninja.
+        std::string list;
+        if (GitClient::exec("wsl.exe -l -q", list) != 0) {
+            s.summary = "WSL is not installed";
+            s.help = "Install WSL (wsl --install -d Ubuntu), then in Ubuntu: sudo apt install build-essential cmake ninja-build "
+                     "libx11-dev libxext-dev libwayland-dev libxkbcommon-dev (the last ones only for the client).";
+            return s;
+        }
+        std::istringstream lines(narrow(list));
+        std::string distro, problems;
+        while (std::getline(lines, distro)) {
+            while (!distro.empty() && (distro.back() == ' ' || distro.back() == '\n')) distro.pop_back();
+            if (distro.empty() || distro.rfind("docker-desktop", 0) == 0) continue;
+            std::string out;
+            int rc = GitClient::exec("wsl.exe -d " + distro + " -e sh -c \"command -v cmake && command -v c++ && command -v ninja\"", out);
+            if (rc == 0) {
+                s.available = true;
+                s.wslDistro = distro;
+                s.summary = "WSL: " + distro + " (cmake, c++, ninja)";
+                return s;
+            }
+            problems += (problems.empty() ? "" : ", ") + distro;
+        }
+        s.summary = problems.empty() ? "WSL has no Linux distribution" : "WSL distributions without build tools (or not starting): " + problems;
+        s.help = "In a WSL distribution (e.g. wsl --install -d Ubuntu): sudo apt install build-essential cmake ninja-build "
+                 "libx11-dev libxext-dev libwayland-dev libxkbcommon-dev. Then press Check again.";
+        return s;
+    }
+    s.summary = "Cross-compiling to this platform is not supported";
+    s.help = "Build the engine on that platform and make the game build there.";
+    return s;
+}
+
+GameBuildOutput gameBuildPaths(const Project& project, const fs::path& outputDir, GamePlatform platform) {
+    const PlatformInfo& info = platformInfo(platform);
+    const fs::path base = outputDir / info.folder;
+    GameBuildOutput out;
+    out.serverExe = base / (project.name + "Server") / (project.name + "Server" + info.exeSuffix);
+    out.clientExe = base / project.name / (project.name + info.exeSuffix);
+    return out;
+}
+
+namespace {
+
+// Builds GameServer (+ GameClient) for Linux inside WSL with build.sh. Returns the bin folder.
+bool buildRuntimesInWsl(const GameBuildInput& in, fs::path& binDir, const std::function<void(const std::string&)>& log, std::string* error) {
+    const std::string engine = wslPath(in.engineDir);
+    const std::string target = in.serverOnly ? "server" : "runtime";
+    std::string cmd = "wsl.exe -d " + in.toolchain.wslDistro + " -e bash -lc \"cd '" + engine + "' && ./build.sh release " + target + "\"";
+    log("build: Linux runtime in WSL (" + in.toolchain.wslDistro + "): ./build.sh release " + target);
+    int rc = runCaptured(cmd, [&](std::string_view line) {
+        if (!line.empty()) log("[linux] " + std::string(line));
+    });
+    if (rc != 0) {
+        if (error) *error = "the Linux engine build failed (see the console)";
+        return false;
+    }
+    binDir = in.engineDir / "build" / "linux-release" / "bin";
+    return true;
+}
+
+}  // namespace
 
 bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::function<void(const std::string&)>& log,
                std::string* error) {
     const Project& p = in.project;
-    out = gameBuildPaths(p, in.outputDir);
+    const PlatformInfo& platform = platformInfo(in.platform);
+    const std::string kExe = platform.exeSuffix;
+    out = gameBuildPaths(p, in.outputDir, in.platform);
     const fs::path serverDir = out.serverExe.parent_path();
     const fs::path clientDir = out.clientExe.parent_path();
     const fs::path scripts = p.managedDir();
@@ -92,15 +198,26 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (error) *error = "the project has no startup scene (File > Set as startup scene)";
         return false;
     }
-    const fs::path serverBin = in.runtimeBinDir / (std::string("GameServer") + kExe);
-    const fs::path clientBin = in.runtimeBinDir / (std::string("GameClient") + kExe);
-    if (!fs::exists(serverBin, ec) || !fs::exists(clientBin, ec)) {
-        if (error) *error = "GameServer/GameClient not found next to the editor (" + pathToUtf8(in.runtimeBinDir) + "): build the engine";
+    // Native executables: the editor's own for its platform, a separate engine build otherwise.
+    fs::path binDir = in.runtimeBinDir;
+    if (in.platform != hostPlatform()) {
+        if (!in.toolchain.available) {
+            if (error) *error = platform.name + std::string(" builds are not available on this machine: ") + in.toolchain.summary;
+            return false;
+        }
+        if (!buildRuntimesInWsl(in, binDir, log, error)) return false;
+    }
+    const fs::path serverBin = binDir / ("GameServer" + kExe);
+    const fs::path clientBin = binDir / ("GameClient" + kExe);
+    if (!fs::exists(serverBin, ec) || (!in.serverOnly && !fs::exists(clientBin, ec))) {
+        if (error) *error = "GameServer/GameClient not found in " + pathToUtf8(binDir) + ": build the engine";
         return false;
     }
 
     // Fresh folders: no files from older builds (removed assets, renamed scripts).
-    for (const fs::path& dir : {serverDir, clientDir}) {
+    std::vector<fs::path> dirs = {serverDir};
+    if (!in.serverOnly) dirs.push_back(clientDir);
+    for (const fs::path& dir : dirs) {
         fs::remove_all(dir, ec);
         if (ec) {
             if (error) *error = "cannot clean " + pathToUtf8(dir) + " (is the game still running?): " + ec.message();
@@ -112,10 +229,8 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     GameConfig config;
     config.name = p.name;
     config.startupScene = p.startupScene;
-    config.port = p.port;
-    config.tickRate = p.tickRate;
-    config.interestRadius = p.interestRadius;
     config.engineVersion = kEngineVersion;
+    config.settings = p.settings;  // network, physics, enabled modules, ...
 
     struct Side {
         const char* label;
@@ -126,6 +241,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     } sides[] = {{"server", serverDir, out.serverExe, serverBin, "Game.Server."}, {"client", clientDir, out.clientExe, clientBin, "Game.Client."}};
 
     for (const Side& side : sides) {
+        if (in.serverOnly && side.dir == clientDir) continue;
         log(std::string("build: ") + side.label + " -> " + pathToUtf8(side.dir));
         if (!copyFile(side.bin, side.exe, error)) return false;
         const fs::path managed = side.dir / "Managed";
@@ -141,6 +257,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         log("build:   " + std::to_string(files) + " content files");
     }
 
+    if (in.serverOnly) return true;
     // Client only: converted meshes and shaders.
     int meshes = 0;
     for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {

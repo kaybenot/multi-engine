@@ -2,24 +2,57 @@
 // Packages a project into a runnable game: a server folder and a client folder, each with the
 // engine runtime, the right C# assemblies and the content (layout: me/runtime/GameRuntime.h).
 //
-//   <project>/Builds/<Platform>/<Game>Server/<Game>Server.exe
-//   <project>/Builds/<Platform>/<Game>/<Game>.exe
+//   <project>/Builds/<Platform>/<Game>Server/<Game>Server(.exe)
+//   <project>/Builds/<Platform>/<Game>/<Game>(.exe)
 //
 // Server code (Game.Server.dll) is never copied into the client folder.
+//
+// Platforms: the C# assemblies, content and shaders are the same everywhere; only the native
+// executables (GameServer / GameClient) differ. They come from the editor's own build for the
+// platform the editor runs on, and from a separate engine build for other platforms (Linux on
+// Windows through WSL). macOS needs a Mac (and MoltenVK) and is not supported yet.
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "me/runtime/Project.h"
 
 namespace me::editor {
 
+enum class GamePlatform { Windows, Linux, MacOS };
+
+struct PlatformInfo {
+    GamePlatform id;
+    const char* name;       // "Windows"
+    const char* folder;     // Builds/<folder>
+    const char* exeSuffix;  // ".exe" or ""
+};
+const std::vector<PlatformInfo>& gamePlatforms();
+const PlatformInfo& platformInfo(GamePlatform platform);
+GamePlatform hostPlatform();
+
+// Can this machine build for `platform`? Checking may take a few seconds (starts WSL), so the
+// editor runs it on a worker thread and caches the answer.
+struct ToolchainStatus {
+    bool checked = false;
+    bool available = false;
+    std::string summary;  // English, e.g. "WSL: Ubuntu (cmake, c++, ninja)"
+    std::string help;     // what to install when it is not available
+    std::string wslDistro;  // Linux on Windows: the distribution to build in
+};
+ToolchainStatus checkToolchain(GamePlatform platform);
+
 struct GameBuildInput {
     Project project;
-    std::filesystem::path runtimeBinDir;     // where GameServer / GameClient executables are
+    GamePlatform platform = GamePlatform::Windows;
+    bool serverOnly = false;                 // dedicated server only (no client, no renderer)
+    std::filesystem::path engineDir;         // engine sources (for builds of other platforms)
+    std::filesystem::path runtimeBinDir;     // where GameServer / GameClient executables are (host platform)
     std::filesystem::path engineManagedDir;  // Engine.Managed.dll (+ runtimeconfig)
     std::filesystem::path shaderDir;         // compiled shaders
     std::filesystem::path outputDir;         // <project>/Builds
+    ToolchainStatus toolchain;               // for builds of other platforms
 };
 
 struct GameBuildOutput {
@@ -27,10 +60,8 @@ struct GameBuildOutput {
     std::filesystem::path clientExe;
 };
 
-const char* platformFolder();  // "Windows", "Linux", "macOS"
-
 // Expected executables of a build (they exist after a successful build).
-GameBuildOutput gameBuildPaths(const Project& project, const std::filesystem::path& outputDir);
+GameBuildOutput gameBuildPaths(const Project& project, const std::filesystem::path& outputDir, GamePlatform platform);
 
 bool buildGame(const GameBuildInput& input, GameBuildOutput& output, const std::function<void(const std::string&)>& log,
                std::string* error);

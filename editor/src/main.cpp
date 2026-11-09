@@ -10,9 +10,13 @@
 #define SDL_MAIN_HANDLED  // our own main(); SDL only needs SDL_SetMainReady()
 #include <SDL3/SDL_main.h>
 
+#include <imgui.h>
+
+#include "CrashHandler.h"
 #include "EditorApp.h"
 #include "LogBuffer.h"
-#include "Platform.h"
+#include "me/core/Profiler.h"
+#include "me/editor/Platform.h"
 #include "me/core/Log.h"
 #include "me/render/AppWindow.h"
 
@@ -54,8 +58,12 @@ int main(int argc, char** argv) {
         logError("{}", error);
         return 1;
     }
+    // UI mistakes (unbalanced Push/Pop, ...) are reported and repaired instead of asserting.
+    ImGui::GetIO().ConfigErrorRecoveryEnableAssert = false;
 
     editor::EditorApp app;
+    // A crash anywhere: report in the user folder + an emergency copy of the unsaved scene.
+    editor::installCrashHandler(options.userDir / "CrashReports", [&app] { app.writeRecoveryCopy(); });
     app.init(window, options);
     window.show();
     std::string title;
@@ -78,18 +86,26 @@ int main(int argc, char** argv) {
             SDL_SetWindowTitle(window.window(), title.c_str());
         }
 
+        ME_PROFILE_FRAME("Editor");
         auto now = std::chrono::steady_clock::now();
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
         last = now;
-        app.update(dt);
+        {
+            ME_PROFILE_SCOPE("Editor: update");
+            app.update(dt);
+        }
 
         if (window.minimized()) {
             SDL_Delay(16);
             continue;
         }
-        window.beginUi();
-        app.beginUiFrame();
-        app.drawUi();
+        {
+            ME_PROFILE_SCOPE("Editor: UI");
+            window.beginUi();
+            app.beginUiFrame();
+            app.drawUi();
+        }
+        ME_PROFILE_SCOPE("Editor: render + present");
         window.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) { app.renderScene(cmd, frameIndex); });
     }
 

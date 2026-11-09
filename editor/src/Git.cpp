@@ -1,4 +1,4 @@
-#include "Git.h"
+#include "me/editor/Git.h"
 
 #include <algorithm>
 #include <cctype>
@@ -7,8 +7,9 @@
 #include <fstream>
 #include <sstream>
 
-#include "Platform.h"
 #include "me/core/Log.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -338,6 +339,24 @@ fs::path GitClient::writeTemp(const std::string& name, const std::string& text) 
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     out << text;
     return file;
+}
+
+void initRepository(GitClient& git, const std::filesystem::path& root, const std::filesystem::path& engineDir, bool commit) {
+    namespace fs = std::filesystem;
+    // .gitignore / .gitattributes from the template if the project has none (older projects)
+    for (auto [templ, name] : {std::pair{"gitignore.txt", ".gitignore"}, std::pair{"gitattributes.txt", ".gitattributes"}}) {
+        std::error_code ec;
+        if (!fs::exists(root / name, ec)) fs::copy_file(engineDir / "templates" / "project" / templ, root / name, ec);
+    }
+    // runIn: works whether or not this client has the project open (the hub's has none)
+    auto done = [](bool ok, const std::string&) {
+        if (ok) logInfo("{}", tr("Git repository created."));
+    };
+    git.runIn(root, {"init", "-b", "main"}, "init", commit ? GitClient::Done{} : done);
+    if (commit) {
+        git.runIn(root, {"add", "-A"}, "add");
+        git.runIn(root, {"commit", "-q", "-m", "Initial commit"}, "commit", done);
+    }
 }
 
 }  // namespace me::editor

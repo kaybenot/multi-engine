@@ -63,6 +63,11 @@ void ClientHost::showPredicted() {
 }
 
 void ClientHost::predict(float dt) {
+    if (!physics_) {  // no physics module: the server moves nothing, there is nothing to predict
+        predicted_ = kInvalidEntity;
+        ack_.pending = false;
+        return;
+    }
     // Collision shapes around us, placed where we see them (other players, moving bodies).
     const EntityId own = settings_.predictCharacter ? findOwnCharacter() : kInvalidEntity;
     const PhysicsWorld::PoseSource pose = [this](EntityId e, Transform& t) { return sampleTransform(e, t); };

@@ -83,7 +83,9 @@ public:
     // jump. Call every frame (game code: from keys / gamepad); jump is kept until the next step.
     void setMoveIntent(float x, float z, bool jump);
     EntityId predictedEntity() const { return predicted_; }
-    PhysicsWorld& physics() { return *physics_; }
+    // Installed by the physics module; without it there is no prediction (null).
+    PhysicsWorld* physics() { return physics_.get(); }
+    void setPhysics(std::unique_ptr<PhysicsWorld> physics) { physics_ = std::move(physics); }
     struct PredictionStats {
         uint64_t commandsSent = 0;
         uint64_t corrections = 0;   // times the server disagreed and we replayed

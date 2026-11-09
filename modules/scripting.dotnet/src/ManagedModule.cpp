@@ -1,0 +1,246 @@
+#include "me/scripting/ManagedModule.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include "me/assets/Scene.h"
+#include "me/core/Log.h"
+#include "me/core/Profiler.h"
+#include "me/scripting/DotNetHost.h"
+#include "me/world/Builtins.h"
+
+namespace me {
+namespace {
+
+DotNetHost& host() {
+    static DotNetHost h;  // the CLR lives for the whole process
+    return h;
+}
+
+std::span<const uint8_t> bytes(const uint8_t* data, uint32_t length) { return {data, length}; }
+
+// ---------------------------------------------------------------- C ABI exposed to C#
+
+const abi::NativeApi& nativeApi() {
+    static const abi::NativeApi api = [] {
+        abi::NativeApi a{};
+        a.structSize = sizeof(abi::NativeApi);
+        a.version = abi::kApiVersion;
+
+        a.log = [](int32_t level, const char* msg) {
+            logMessage(static_cast<LogLevel>(std::clamp(level, 0, 3)), msg ? msg : "");
+        };
+
+        a.registerComponent = [](void* reg, const char* name, uint32_t size, const abi::NativeFieldDesc* fields,
+                                 uint32_t count, const void* defaults) -> int32_t {
+            ComponentDesc d;
+            d.name = name;
+            d.size = size;
+            if (defaults) d.defaults.assign(static_cast<const uint8_t*>(defaults), static_cast<const uint8_t*>(defaults) + size);
+            for (uint32_t i = 0; i < count; ++i) {
+                FieldDesc f;
+                f.name = fields[i].name;
+                f.offset = fields[i].offset;
+                f.size = fields[i].size;
+                f.kind = static_cast<FieldKind>(fields[i].kind);
+                f.mode = static_cast<SyncMode>(fields[i].mode);
+                f.quantBits = fields[i].quantBits;
+                f.quantMin = fields[i].quantMin;
+                f.quantMax = fields[i].quantMax;
+                d.fields.push_back(std::move(f));
+            }
+            return static_cast<ComponentRegistry*>(reg)->add(std::move(d)) ? 1 : 0;
+        };
+        a.registerRpc = [](void* reg, const char* name, uint32_t id, int32_t direction) -> int32_t {
+            RpcDesc d;
+            d.name = name;
+            d.id = id;
+            d.direction = static_cast<RpcDirection>(direction);
+            return static_cast<RpcRegistry*>(reg)->add(std::move(d)) ? 1 : 0;
+        };
+
+        a.componentId = [](void* world, const char* name) -> int32_t {
+            ComponentId id = static_cast<World*>(world)->registry().idOf(name);
+            return id == kInvalidComponent ? -1 : id;
+        };
+        a.createEntity = [](void* world) -> uint32_t { return static_cast<World*>(world)->create(); };
+        a.destroyEntity = [](void* world, uint32_t e) { static_cast<World*>(world)->destroy(e); };
+        a.isAlive = [](void* world, uint32_t e) -> int32_t { return static_cast<World*>(world)->alive(e) ? 1 : 0; };
+        a.getComponent = [](void* world, uint32_t e, int32_t c) -> void* {
+            return c < 0 ? nullptr : static_cast<World*>(world)->get(static_cast<ComponentId>(c), e);
+        };
+        a.addComponent = [](void* world, uint32_t e, int32_t c) -> void* {
+            return c < 0 ? nullptr : static_cast<World*>(world)->add(static_cast<ComponentId>(c), e);
+        };
+        a.removeComponent = [](void* world, uint32_t e, int32_t c) {
+            if (c >= 0) static_cast<World*>(world)->remove(static_cast<ComponentId>(c), e);
+        };
+        a.query = [](void* world, int32_t c, uint32_t* out, uint32_t capacity) -> uint32_t {
+            if (c < 0) return 0;
+            const auto& list = static_cast<World*>(world)->entitiesWith(static_cast<ComponentId>(c));
+            uint32_t n = std::min<uint32_t>(capacity, static_cast<uint32_t>(list.size()));
+            if (n && out) std::memcpy(out, list.data(), n * sizeof(uint32_t));
+            return static_cast<uint32_t>(list.size());
+        };
+        a.setOwner = [](void* world, uint32_t e, uint32_t client) { static_cast<World*>(world)->setOwner(e, client); };
+        a.getOwner = [](void* world, uint32_t e) -> uint32_t { return static_cast<World*>(world)->owner(e); };
+
+        a.serverSend = [](void* s, uint32_t client, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
+            static_cast<ServerHost*>(s)->sendRpc(client, rpc, bytes(data, len), rel != 0);
+        };
+        a.serverSendNearby = [](void* s, uint32_t e, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
+            static_cast<ServerHost*>(s)->sendRpcNearby(e, rpc, bytes(data, len), rel != 0);
+        };
+        a.serverBroadcast = [](void* s, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
+            static_cast<ServerHost*>(s)->broadcastRpc(rpc, bytes(data, len), rel != 0);
+        };
+        a.serverSetViewer = [](void* s, uint32_t client, uint32_t e) { static_cast<ServerHost*>(s)->setViewer(client, e); };
+        a.serverViewerOf = [](void* s, uint32_t client) -> uint32_t { return static_cast<ServerHost*>(s)->viewerOf(client); };
+        a.serverTick = [](void* s) -> uint32_t { return static_cast<ServerHost*>(s)->currentTick(); };
+        a.serverKick = [](void* s, uint32_t client, const char* reason) {
+            static_cast<ServerHost*>(s)->kick(client, reason ? reason : "");
+        };
+
+        a.clientSend = [](void* c, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
+            static_cast<ClientHost*>(c)->sendRpc(rpc, bytes(data, len), rel != 0);
+        };
+        a.clientId = [](void* c) -> uint32_t { return static_cast<ClientHost*>(c)->id(); };
+        a.clientSampleTransform = [](void* c, uint32_t e, float* pos, float* yaw) -> int32_t {
+            Transform t;
+            if (!static_cast<ClientHost*>(c)->sampleTransform(e, t)) return 0;
+            pos[0] = t.position.x;
+            pos[1] = t.position.y;
+            pos[2] = t.position.z;
+            *yaw = t.yaw;
+            return 1;
+        };
+        a.instantiate = [](void* world, uint64_t prefab, const float* pos, float yaw) -> uint32_t {
+            AssetDatabase* assets = activeAssets();
+            if (!assets) {
+                logError("Instantiate: no project assets loaded");
+                return kInvalidEntity;
+            }
+            std::string error;
+            EntityId e = scene::instantiatePrefab(*static_cast<World*>(world), *assets, prefab, {pos[0], pos[1], pos[2]}, yaw, &error);
+            if (e == kInvalidEntity) logError("Instantiate: {}", error);
+            return e;
+        };
+        a.clientInput = [](void* c) -> const void* { return &static_cast<ClientHost*>(c)->input(); };
+        a.raycast = [](void* host, int32_t isServer, const float* o, const float* d, float maxDistance, uint32_t ignore,
+                       float* out, uint32_t* entity) -> int32_t {
+            PhysicsWorld* physics = isServer ? static_cast<ServerHost*>(host)->physics() : static_cast<ClientHost*>(host)->physics();
+            RaycastHit hit;
+            if (!physics || !physics->raycast({o[0], o[1], o[2]}, {d[0], d[1], d[2]}, maxDistance, hit, ignore)) return 0;
+            const float values[7] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance};
+            std::memcpy(out, values, sizeof(values));
+            *entity = hit.entity;
+            return 1;
+        };
+        a.addImpulse = [](void* s, uint32_t e, const float* impulse) {
+            if (PhysicsWorld* physics = static_cast<ServerHost*>(s)->physics()) physics->addImpulse(e, {impulse[0], impulse[1], impulse[2]});
+        };
+        a.clientSetMoveIntent = [](void* c, float x, float z, int32_t jump) {
+            static_cast<ClientHost*>(c)->setMoveIntent(x, z, jump != 0);
+        };
+        a.profileActive = []() -> int32_t { return profiling::sink() ? 1 : 0; };
+        a.profileName = [](const char* name) { return profiling::intern(name ? name : "?"); };
+        a.profileBegin = [](const char* name) {
+            if (profiling::Sink* s = profiling::sink()) s->begin(name);
+        };
+        a.profileEnd = []() {
+            if (profiling::Sink* s = profiling::sink()) s->end();
+        };
+        return a;
+    }();
+    return api;
+}
+
+// ---------------------------------------------------------------- listeners -> C#
+
+class ManagedServerListener final : public IServerListener {
+public:
+    ManagedServerListener(const abi::ManagedExports& x, int64_t handle) : x_(x), h_(handle) {}
+    ~ManagedServerListener() override { x_.destroyWorld(h_); }
+    void onStart() override { x_.start(h_); }
+    void onClientConnected(ClientId c) override { x_.playerConnected(h_, c); }
+    void onClientDisconnected(ClientId c) override { x_.playerDisconnected(h_, c); }
+    void onRpc(ClientId from, RpcId id, std::span<const uint8_t> p) override {
+        x_.rpc(h_, from, id, p.data(), static_cast<int32_t>(p.size()));
+    }
+    void onTick(float dt) override { x_.tick(h_, dt); }
+
+private:
+    const abi::ManagedExports& x_;
+    int64_t h_;
+};
+
+class ManagedClientListener final : public IClientListener {
+public:
+    ManagedClientListener(const abi::ManagedExports& x, int64_t handle, ClientHost& host) : x_(x), h_(handle), host_(host) {}
+    ~ManagedClientListener() override { x_.destroyWorld(h_); }
+    void onConnected(ClientId self) override { x_.playerConnected(h_, self); }
+    void onDisconnected(std::string_view) override { x_.playerDisconnected(h_, host_.id()); }
+    void onEntitySpawned(EntityId e) override { x_.entitySpawned(h_, e); }
+    void onEntityDespawned(EntityId e) override { x_.entityDespawned(h_, e); }
+    void onComponentChanged(EntityId e, ComponentId c, uint64_t mask) override { x_.componentChanged(h_, e, c, mask); }
+    void onComponentRemoved(EntityId e, ComponentId c) override { x_.componentRemoved(h_, e, c); }
+    void onRpc(RpcId id, std::span<const uint8_t> p) override {
+        x_.rpc(h_, kNoClient, id, p.data(), static_cast<int32_t>(p.size()));
+    }
+    void onTick(float dt) override { x_.tick(h_, dt); }
+
+private:
+    const abi::ManagedExports& x_;
+    int64_t h_;
+    ClientHost& host_;
+};
+
+}  // namespace
+
+std::unique_ptr<ManagedModule> ManagedModule::load(const std::filesystem::path& engineManagedDir,
+                                                   const std::filesystem::path& gameDir, std::string* error) {
+    namespace fs = std::filesystem;
+    const fs::path dll = engineManagedDir / "Engine.Managed.dll";
+    const fs::path config = engineManagedDir / "Engine.Managed.runtimeconfig.json";
+    std::error_code ec;
+    if (!fs::exists(dll, ec) || !fs::exists(config, ec)) {
+        if (error) *error = "Engine.Managed.dll not found in " + engineManagedDir.string() + " - run build.bat";
+        return nullptr;
+    }
+    if (!host().initialize(config, error)) return nullptr;
+
+    // [UnmanagedCallersOnly] entry point; the runtime caches it, so a second load returns the same.
+    static abi::ManagedInitFn init = nullptr;
+    if (!init) {
+        init = reinterpret_cast<abi::ManagedInitFn>(
+            host().getFunction(dll, "MultiEngine.Interop.Bootstrap, Engine.Managed", "Init", error));
+        if (!init) return nullptr;
+    }
+
+    std::unique_ptr<ManagedModule> module(new ManagedModule());
+    std::string dir = gameDir.string();
+    int32_t rc = init(&nativeApi(), dir.c_str(), &module->exports_);
+    if (rc != 0) {
+        if (error) *error = "managed Init failed (code " + std::to_string(rc) + "), see log above";
+        return nullptr;
+    }
+    return module;
+}
+
+bool ManagedModule::registerTypes(ComponentRegistry& components, RpcRegistry& rpcs) {
+    return exports_.registerTypes(&components, &rpcs) == 1;
+}
+
+std::unique_ptr<IServerListener> ManagedModule::createServerListener(ServerHost& server) {
+    int64_t h = exports_.createServerWorld(&server, &server.world());
+    return std::make_unique<ManagedServerListener>(exports_, h);
+}
+
+std::unique_ptr<IClientListener> ManagedModule::createClientListener(ClientHost& client, int clientIndex) {
+    int64_t h = exports_.createClientWorld(&client, &client.world(), clientIndex);
+    return std::make_unique<ManagedClientListener>(exports_, h, client);
+}
+
+bool ManagedModule::reload(bool allowSchemaChange) { return exports_.reload(allowSchemaChange ? 1 : 0) == 1; }
+
+}  // namespace me

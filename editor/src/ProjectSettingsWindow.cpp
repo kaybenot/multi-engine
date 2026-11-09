@@ -1,0 +1,155 @@
+// Edit > Project Settings: settings of the game (ProjectSettings/*.json). Core pages here,
+// module pages (Physics, ...) come from the modules.
+#include <algorithm>
+#include <cstring>
+
+#include "EditorApp.h"
+#include "me/core/Log.h"
+
+namespace me::editor {
+
+namespace {
+
+bool inputText(const char* label, std::string& value, size_t capacity = 128) {
+    std::vector<char> buf(capacity, 0);
+    std::strncpy(buf.data(), value.c_str(), capacity - 1);
+    if (!ImGui::InputText(label, buf.data(), capacity)) return false;
+    value = buf.data();
+    return true;
+}
+
+void help(const char* text) {
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
+}
+
+}  // namespace
+
+void EditorApp::drawProjectSettings() {
+    ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(windowTitle("Project Settings", "ProjectSettings").c_str(), &windowOpen("ProjectSettings"))) {
+        ImGui::End();
+        return;
+    }
+    // pages: the engine's, then those of the enabled modules
+    struct Page {
+        std::string name;
+        EditorModule* module;
+    };
+    std::vector<Page> pages = {{"Player", nullptr}, {"Network", nullptr}, {"Prediction", nullptr}, {"Rendering", nullptr}, {"Packages", nullptr}};
+    for (ActiveModule& m : editorModules_) {
+        if (m.faulted || !m.module) continue;
+        std::vector<std::string> names;
+        guard("settingsPages", [&] { names = m.module->settingsPages(); });
+        for (auto& n : names) pages.push_back({n, m.module.get()});
+    }
+    if (std::none_of(pages.begin(), pages.end(), [&](const Page& p) { return p.name == settingsPage_; })) settingsPage_ = "Player";
+
+    if (ImGui::BeginChild("pages", ImVec2(170, 0), ImGuiChildFlags_Borders)) {
+        for (const Page& p : pages)
+            if (ImGui::Selectable(tr(p.name.c_str()), settingsPage_ == p.name)) settingsPage_ = p.name;
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("page");
+    ImGui::TextUnformatted(tr(settingsPage_.c_str()));
+    ImGui::Separator();
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+
+    ProjectSettings& s = project_.settings;
+    bool changed = false;
+    if (settingsPage_ == "Player") {
+        ImGui::TextWrapped("%s", tr("How the game presents itself: the name players see and the game window."));
+        changed |= inputText(tr("Product name"), s.player.productName);
+        help(tr("Window title and the name of the game. Empty: the project name."));
+        changed |= inputText(tr("Company"), s.player.company);
+        changed |= inputText(tr("Version"), s.player.version, 32);
+        ImGui::SeparatorText(tr("Window"));
+        changed |= ImGui::DragInt(tr("Width"), &s.player.windowWidth, 4.0f, 320, 16384);
+        changed |= ImGui::DragInt(tr("Height"), &s.player.windowHeight, 4.0f, 240, 16384);
+        changed |= ImGui::Checkbox(tr("Fullscreen"), &s.player.fullscreen);
+        changed |= ImGui::Checkbox(tr("V-Sync"), &s.player.vsync);
+        help(tr("Wait for the monitor's refresh: no tearing, frame rate limited to the refresh rate."));
+    } else if (settingsPage_ == "Network") {
+        NetworkSettings& n = s.network;
+        ImGui::TextWrapped("%s", tr("The authoritative server and replication. Used in play mode and by game builds."));
+        int port = n.port;
+        if (ImGui::InputInt(tr("UDP port"), &port, 0) && port > 0 && port < 65536) {
+            n.port = static_cast<uint16_t>(port);
+            changed = true;
+        }
+        int tick = static_cast<int>(n.tickRate);
+        if (ImGui::SliderInt(tr("Tick rate"), &tick, 5, 128, "%d Hz")) {
+            n.tickRate = static_cast<uint32_t>(tick);
+            changed = true;
+        }
+        help(tr("Server simulation and send rate. Higher: smoother and more responsive, more CPU and bandwidth."));
+        changed |= ImGui::SliderFloat(tr("View distance"), &n.interestRadius, 10.0f, 2000.0f, "%.0f m");
+        help(tr("Clients receive entities closer than this to their player (interest management)."));
+        int maxClients = static_cast<int>(n.maxClients);
+        if (ImGui::DragInt(tr("Max players"), &maxClients, 1.0f, 1, 100000)) {
+            n.maxClients = static_cast<uint32_t>(std::max(1, maxClients));
+            changed = true;
+        }
+        int budget = static_cast<int>(n.snapshotBudgetBytes);
+        if (ImGui::DragInt(tr("Snapshot budget (bytes per tick)"), &budget, 10.0f, 200, 60000)) {
+            n.snapshotBudgetBytes = static_cast<uint32_t>(std::clamp(budget, 200, 60000));
+            changed = true;
+        }
+        help(tr("Unreliable data per client per tick. About one network packet (1200) is safe on the internet."));
+        float delayMs = n.interpolationDelay * 1000.0f;
+        if (ImGui::SliderFloat(tr("Interpolation delay"), &delayMs, 0.0f, 500.0f, "%.0f ms")) {
+            n.interpolationDelay = delayMs / 1000.0f;
+            changed = true;
+        }
+        help(tr("How far behind the server clients show other entities. About two ticks hides lost packets."));
+        ImGui::TextDisabled("%s", trf("Two ticks at {} Hz = {:.0f} ms", n.tickRate, 2000.0f / static_cast<float>(std::max(1u, n.tickRate))).c_str());
+    } else if (settingsPage_ == "Prediction") {
+        PredictionSettings& p = s.prediction;
+        ImGui::TextWrapped("%s", tr("Client-side prediction: the player's own character moves immediately on the client; the server checks every input and corrects the client when they disagree. Needs the physics module (CharacterController)."));
+        changed |= ImGui::Checkbox(tr("Predict the player's character"), &p.enabled);
+        ImGui::BeginDisabled(!p.enabled);
+        float threshold = p.correctionThreshold * 100.0f;
+        if (ImGui::SliderFloat(tr("Correction threshold"), &threshold, 0.1f, 50.0f, "%.1f cm")) {
+            p.correctionThreshold = threshold / 100.0f;
+            changed = true;
+        }
+        help(tr("A difference to the server smaller than this is ignored."));
+        changed |= ImGui::SliderFloat(tr("Correction smoothing"), &p.correctionSmoothing, 0.0f, 50.0f, "%.1f /s");
+        help(tr("How fast a correction is blended into what the player sees (0 = jumps at once)."));
+        changed |= ImGui::SliderFloat(tr("Snap distance"), &p.snapDistance, 0.1f, 50.0f, "%.1f m");
+        help(tr("Bigger corrections (teleports) are applied at once instead of blended."));
+        ImGui::EndDisabled();
+    } else if (settingsPage_ == "Rendering") {
+        RenderingSettings& r = s.rendering;
+        changed |= ImGui::SliderFloat(tr("Field of view"), &r.fieldOfView, 30.0f, 120.0f, "%.0f°");
+        changed |= ImGui::ColorEdit3(tr("Background"), r.clearColor);
+        ImGui::TextDisabled("%s", tr("Used by the game client and in the editor when you look through a player's camera."));
+    } else if (settingsPage_ == "Packages") {
+        ImGui::TextWrapped("%s", tr("Engine modules and packages used by this project are managed in the Package Manager."));
+        if (ImGui::Button(tr("Open Package Manager"))) focusWindow("PackageManager");
+        ImGui::Spacing();
+        for (const std::string& id : modules_.enabledIds()) ImGui::BulletText("%s", id.c_str());
+        for (const auto& p : s.packages.packages) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());
+    } else {
+        for (const Page& p : pages)
+            if (p.name == settingsPage_ && p.module) {
+                EditorModule* module = p.module;
+                guard("Project settings", [&] { changed |= module->drawSettingsPage(p.name, s); });
+            }
+    }
+    ImGui::PopItemWidth();
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextDisabled("%s", trf("Saved in {}", pathToUtf8(project_.settingsDir().lexically_relative(project_.root))).c_str());
+    if (session_) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Changes apply the next time you press Play."));
+    ImGui::EndChild();
+    // written when the edit is finished (not every frame of a drag)
+    if (changed) projectSettingsDirty_ = true;
+    if (projectSettingsDirty_ && !ImGui::IsAnyItemActive()) {
+        projectSettingsDirty_ = false;
+        saveProjectSettings();
+    }
+    ImGui::End();
+}
+
+}  // namespace me::editor

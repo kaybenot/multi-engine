@@ -17,11 +17,11 @@
 // clang-format on
 
 #include "LogBuffer.h"
-#include "ModelImporter.h"
-#include "Platform.h"
+#include "me/editor/Platform.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 #include "me/world/Builtins.h"
 
 #ifdef ME_WITH_DOTNET
@@ -106,7 +106,15 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     scene_ = &window.scene();
     options_ = options;
     settingsFile_ = options_.userDir / "settings.json";
-    if (!settings_.load(settingsFile_)) {  // first start
+    settings_.load(settingsFile_);
+
+    // Translations: the editor's own and those of every module (modules/<m>/locales).
+    std::vector<fs::path> localeFolders = {options_.engineDir / "editor" / "locales"};
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(options_.engineDir / "modules", ec))
+        if (fs::is_directory(entry.path() / "locales", ec)) localeFolders.push_back(entry.path() / "locales");
+    loadLanguages(localeFolders);
+    if (settings_.language.empty()) {  // first start: the system's language if we have it
         settings_.language = systemLanguage();
         saveSettings();
     }
@@ -114,7 +122,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
 
     playSettings_.clientCount = 2;
     playSettings_.network = {.latencyMs = 60, .jitterMs = 10, .lossPercent = 2};
-    for (int i = 0; i < 3; ++i) dialogRequests_[i] = {this, static_cast<DialogKind>(i)};
+    for (int i = 0; i < kDialogKinds; ++i) dialogRequests_[i] = {this, static_cast<DialogKind>(i)};
     // New projects go next to the last one by default (or next to the engine).
     fs::path location = options_.engineDir.parent_path();
     if (!settings_.recentProjects.empty()) location = pathFromUtf8(settings_.recentProjects.front()).parent_path();
@@ -132,11 +140,15 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
 
 void EditorApp::shutdown() {
     if (buildThread_.joinable()) buildThread_.join();
+    if (registryThread_.joinable()) registryThread_.join();
     stopPlay();
     savePrefabIfChanged();
     prefabWorld_.reset();
     if (gameBuildThread_.joinable()) gameBuildThread_.join();
+    unloadModules();
     git_.close();
+    std::error_code ec;
+    if (projectOpen_ && !edit_.dirty()) fs::remove(recoveryFile(), ec);  // a clean exit needs no recovery
     saveSettings();
     setActiveAssets(nullptr);
     managedModule_.reset();
@@ -164,7 +176,7 @@ void EditorApp::onFocusGained() {
     // Files may have been added/changed outside the editor (Explorer, VS Code, git, ...).
     if (projectOpen_) {
         refreshAssets();
-        git_.refresh();
+        forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::FilesChanged); });
     }
 }
 
@@ -189,9 +201,7 @@ bool EditorApp::openProject(const fs::path& folder) {
         project_.save();
     }
     writeEngineProps();
-    playSettings_.server.tickRate = project_.tickRate;
-    playSettings_.server.interestRadius = project_.interestRadius;
-    git_.open(project_.root);
+    if (!fs::exists(project_.settingsDir())) project_.saveSettings();  // projects from engine 0.2: settings move out of the .meproject
     if (!assets_.open(project_.root, &error)) {
         logError("{}", trf("Cannot open project: {}", error));
         return false;
@@ -200,6 +210,7 @@ bool EditorApp::openProject(const fs::path& folder) {
     scene_->invalidateAllMeshes();
     projectOpen_ = true;
     contentFolder_ = project_.assetsDir();
+    loadModules();  // before the first refresh: importers are modules
     refreshAssets();
     settings_.addRecent(project_.root);
     saveSettings();
@@ -209,6 +220,7 @@ bool EditorApp::openProject(const fs::path& folder) {
     std::error_code ec;
     if (!project_.startupScene.empty() && fs::exists(startup, ec)) openScene(startup);
     else newScene();
+    checkRecovery();
 
     scriptStamp_ = newestScriptTime();
     if (scriptsOutdated()) {
@@ -221,7 +233,6 @@ bool EditorApp::openProject(const fs::path& folder) {
 
 void EditorApp::closeProject() {
     stopPlay();
-    git_.close();
     if (buildThread_.joinable()) buildThread_.join();
     buildState_ = 0;
     savePrefabIfChanged();
@@ -231,6 +242,9 @@ void EditorApp::closeProject() {
     selected_ = kInvalidEntity;
     selectedAsset_.clear();
     inspectAsset_ = false;
+    unloadModules();
+    std::error_code ec;
+    if (projectOpen_) fs::remove(recoveryFile(), ec);
     setActiveAssets(nullptr);
     assets_.close();
     scene_->invalidateAllMeshes();
@@ -250,9 +264,9 @@ void EditorApp::rebuildTypes() {
     savePrefabIfChanged();
     prefabWorld_.reset();
 #ifdef ME_WITH_DOTNET
-    edit_.rebuildTypes(managedModule_.get());
+    edit_.rebuildTypes(managedModule_.get(), &modules_);
 #else
-    edit_.rebuildTypes(nullptr);
+    edit_.rebuildTypes(nullptr, &modules_);
 #endif
     if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
     if (!prefabFile_.empty()) loadPrefabForEditing(prefabFile_);
@@ -277,6 +291,17 @@ bool EditorApp::openScene(const fs::path& file) {
     }
     selected_ = kInvalidEntity;
     logInfo("{}", trf("Scene opened: {} ({} entities)", pathToUtf8(file.filename()), edit_.world().entityCount()));
+    forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::SceneOpened); });
+    return true;
+}
+
+bool EditorApp::reloadScene() {
+    if (session_ || edit_.file().empty()) return false;
+    std::error_code ec;
+    if (!fs::exists(edit_.file(), ec)) return false;
+    const EntityId keep = selected_;
+    if (!openScene(edit_.file())) return false;
+    if (edit_.world().alive(keep)) selected_ = keep;
     return true;
 }
 
@@ -294,6 +319,9 @@ bool EditorApp::saveScene() {
     }
     assets_.ensure(edit_.file());
     logInfo("{}", trf("Scene saved: {}", pathToUtf8(edit_.file().filename())));
+    std::error_code ec;
+    fs::remove(recoveryFile(), ec);
+    forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::SceneSaved); });
     return true;
 }
 
@@ -309,7 +337,9 @@ void EditorApp::runOrAskToSave(std::function<void()> action) {
 // ============================================================================ scripts
 
 fs::file_time_type EditorApp::newestScriptTime() const {
-    return projectOpen_ ? newestIn(project_.scriptsDir(), true) : fs::file_time_type{};
+    if (!projectOpen_) return fs::file_time_type{};
+    // the project's scripts and those of its packages (Packages/<id>/Scripts)
+    return std::max(newestIn(project_.scriptsDir(), true), newestIn(project_.packagesDir(), true));
 }
 
 bool EditorApp::scriptsOutdated() const {
@@ -391,7 +421,7 @@ void EditorApp::onScriptBuildFinished(bool ok) {
         buildAfterScripts_ = false;
         startGameBuild(runAfterBuild_, true);
     }
-    git_.refresh();
+    forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::ScriptsBuilt); });
 }
 
 // ============================================================================ assets
@@ -400,8 +430,12 @@ bool EditorApp::inAssets(const fs::path& path) const { return projectOpen_ && is
 
 void EditorApp::refreshAssets() {
     if (!assets_.isOpen()) return;
+    ME_PROFILE_SCOPE("Editor: refresh assets");
     assets_.refresh();
-    for (AssetId id : importOutdatedModels(assets_)) scene_->invalidateMesh(id);
+    // importers (model import module, ...) convert what changed
+    forEachModule("importAssets", [this](EditorModule& m) {
+        for (AssetId id : m.importAssets(assets_, false)) scene_->invalidateMesh(id);
+    });
     std::error_code ec;
     if (!selectedAsset_.empty() && !fs::exists(selectedAsset_, ec)) {
         selectedAsset_.clear();
@@ -678,6 +712,16 @@ void EditorApp::showOpenDialog(DialogKind kind) {
             dialogDefault_ = pathToUtf8(contentFolder_);
             SDL_ShowOpenFileDialog(&EditorApp::dialogCallback, request, window_, nullptr, 0, nullptr, true);
             break;
+        case DialogKind::OpenScene: {
+            static const SDL_DialogFileFilter filter{"Scene", "scene"};
+            dialogDefault_ = pathToUtf8(project_.assetsDir());
+            SDL_ShowOpenFileDialog(&EditorApp::dialogCallback, request, window_, &filter, 1, dialogDefault_.c_str(), false);
+            break;
+        }
+        case DialogKind::PackageFolder:
+            dialogDefault_ = pathToUtf8(project_.root.parent_path());
+            SDL_ShowOpenFolderDialog(&EditorApp::dialogCallback, request, window_, dialogDefault_.c_str(), false);
+            break;
     }
 }
 
@@ -703,6 +747,12 @@ void EditorApp::processDialogResults() {
                 importAssetFiles(paths, contentFolder_);
                 break;
             }
+            case DialogKind::OpenScene: {
+                fs::path file = pathFromUtf8(files[0]);
+                if (!session_) runOrAskToSave([this, file] { openScene(file); });
+                break;
+            }
+            case DialogKind::PackageFolder: addPackageFromFolder(pathFromUtf8(files[0])); break;
         }
     }
 }
@@ -757,8 +807,14 @@ void EditorApp::startPlay() {
     savePrefabIfChanged();
     edit_.commit();
     playSettings_.sceneJson = edit_.save().dump();
-    session_ = std::make_unique<PlaySession>(*managedModule_, playSettings_);
-    if (!session_->start()) {
+    playSettings_.server = project_.settings.serverSettings();
+    playSettings_.client = project_.settings.clientSettings();
+    modules_.configure(project_.settings);
+    session_ = std::make_unique<PlaySession>(*managedModule_, playSettings_, &modules_);
+    if (!guard("Play", [this] {
+            if (!session_->start()) session_.reset();
+        }) ||
+        !session_) {
         session_.reset();
         return;
     }
@@ -770,6 +826,7 @@ void EditorApp::startPlay() {
     std::fill(std::begin(reliableKBs_), std::end(reliableKBs_), 0.0f);
     std::fill(std::begin(unreliableKBs_), std::end(unreliableKBs_), 0.0f);
     logInfo("{}", trf("Play: server + {} client(s)", playSettings_.clientCount));
+    forEachModule("onPlayStarted", [](EditorModule& m) { m.onPlayStarted(); });
 #else
     logError("{}", tr("This editor was built without .NET - C# gameplay is not available."));
 #endif
@@ -778,7 +835,9 @@ void EditorApp::startPlay() {
 void EditorApp::stopPlay() {
     if (!session_) return;
     inputClient_ = nullptr;
+    guard("Stop", [this] { session_.reset(); });
     session_.reset();
+    forEachModule("onPlayStopped", [](EditorModule& m) { m.onPlayStopped(); });
     if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
     logInfo("{}", tr("Stop"));
 }
@@ -817,14 +876,16 @@ void EditorApp::update(float dt) {
         onScriptBuildFinished(state == 2);
     }
     pollScriptChanges(dt);
+    git_.update();  // hub: clone / init results
 
-    // git: results of finished commands; a light refresh now and then (files change outside too)
-    git_.update();
-    gitTimer_ += dt;
-    if (projectOpen_ && gitTimer_ > 10.0f) {
-        gitTimer_ = 0;
-        git_.refresh();
+    // modules enabled or disabled in the Package Manager: applied between frames
+    if (modulesDirty_) {
+        modulesDirty_ = false;
+        reloadModules();
     }
+    forEachModule("update", [dt](EditorModule& m) { m.update(dt); });
+    autosave(dt);
+
     // game build + processes started from the editor
     int gameState = gameBuildState_.load();
     if (gameState == 2 || gameState == 3) {
@@ -846,7 +907,13 @@ void EditorApp::update(float dt) {
     updatePlayInput(viewportActive_);
     if (!paused_ || stepOnce_) {
         float step = stepOnce_ ? 1.0f / 60.0f : dt * timeScale_;
-        session_->update(std::min(step, 0.1f));
+        // Game code (C++ modules, C# is guarded on its side) failing in play mode stops play
+        // mode instead of the editor.
+        if (!guard("Play mode", [&] { session_->update(std::min(step, 0.1f)); })) {
+            logError("{}", tr("Play mode stopped after an error (see above). The edited scene is not affected."));
+            stopPlay();
+            return;
+        }
         stepOnce_ = false;
     }
     playInput_.endFrame();
@@ -883,24 +950,31 @@ void EditorApp::beginUiFrame() {
 }
 
 void EditorApp::drawUi() {
-    drawMainMenu();
+    // Every panel is guarded: an exception in one (e.g. a broken file) shows an error and the
+    // rest of the editor keeps working. ImGui's own error recovery handles push/pop mistakes.
+    guard("Menu", [this] { drawMainMenu(); });
     if (projectOpen_) {
         drawDockLayout();
-        drawPlaySettings();
-        drawHierarchy();
-        drawInspector();
-        drawViewport();
-        drawContentBrowser();
-        drawNetworkPanel();
-        drawConsole();
-        if (showVersionControl_) drawVersionControl();
-        if (showBuild_) drawBuildWindow();
+        auto panel = [this](const char* id, bool byDefault, const char* what, void (EditorApp::*draw)()) {
+            if (windowOpen(id, byDefault)) guard(what, [this, draw] { (this->*draw)(); });
+        };
+        panel("PlaySettings", true, "Play settings", &EditorApp::drawPlaySettings);
+        panel("Hierarchy", true, "Hierarchy", &EditorApp::drawHierarchy);
+        panel("Inspector", true, "Inspector", &EditorApp::drawInspector);
+        guard("Scene view", [this] { drawViewport(); });  // always there: the dock space's center
+        panel("Content", true, "Project", &EditorApp::drawContentBrowser);
+        panel("Network", true, "Network", &EditorApp::drawNetworkPanel);
+        panel("Console", true, "Console", &EditorApp::drawConsole);
+        panel("BuildSettings", false, "Build settings", &EditorApp::drawBuildSettings);
+        panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
+        panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);
+        forEachModule("drawWindows", [](EditorModule& m) { m.drawWindows(); });
     } else {
-        drawHub();
+        guard("Hub", [this] { drawHub(); });
     }
-    if (showPreferences_) drawPreferences();
+    if (windowOpen("Preferences", false)) guard("Preferences", [this] { drawPreferences(); });
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
-    drawModals();
+    guard("Dialogs", [this] { drawModals(); });
     handleShortcuts();
 
     // One undo step per finished interaction (not per frame of a drag).
@@ -908,283 +982,11 @@ void EditorApp::drawUi() {
     if (!ImGui::IsAnyItemActive()) savePrefabIfChanged();
 }
 
-void EditorApp::handleShortcuts() {
-    ImGuiIO& io = ImGui::GetIO();
-    if (io.WantTextInput || !projectOpen_) return;
-    const bool ctrl = io.KeyCtrl;
-    if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) session_ ? stopPlay() : startPlay();
-    if (ImGui::IsKeyPressed(ImGuiKey_F6, false) && session_) paused_ = !paused_;
-    if (ctrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_B, false)) startScriptBuild();
-    if (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_B, false) && gameBuildState_ != 1) startGameBuild(false);
-    if (ImGui::IsKeyPressed(ImGuiKey_F7, false) && gameBuildState_ != 1) startGameBuild(true);
-    if (session_) return;
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) saveScene();
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) runOrAskToSave([this] { newScene(); });
-    if (ctrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) {
-        if (edit_.undo() && selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-    }
-    if ((ctrl && ImGui::IsKeyPressed(ImGuiKey_Y)) || (ctrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z))) {
-        if (edit_.redo() && selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-    }
-}
-
-void EditorApp::drawMainMenu() {
-    if (!ImGui::BeginMainMenuBar()) return;
-    const bool editing = projectOpen_ && !session_;
-
-    if (ImGui::BeginMenu(tr("File"))) {
-        if (ImGui::MenuItem(tr("Projects (hub)..."), nullptr, false, projectOpen_)) runOrAskToSave([this] { closeProject(); });
-        if (ImGui::MenuItem(tr("New project..."))) runOrAskToSave([this] { openModal(Modal::NewProject); });
-        if (ImGui::MenuItem(tr("Open project..."))) showOpenDialog(DialogKind::OpenProject);
-        if (ImGui::MenuItem(tr("Clone project from git..."))) runOrAskToSave([this] { openModal(Modal::CloneProject); });
-        if (ImGui::BeginMenu(tr("Recent projects"), !settings_.recentProjects.empty())) {
-            for (const auto& p : settings_.recentProjects) {
-                if (ImGui::MenuItem(p.c_str())) {
-                    fs::path folder = pathFromUtf8(p);
-                    runOrAskToSave([this, folder] { openProject(folder); });
-                }
-            }
-            ImGui::EndMenu();
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("New scene"), "Ctrl+N", false, editing)) runOrAskToSave([this] { newScene(); });
-        if (ImGui::MenuItem(tr("Save scene"), "Ctrl+S", false, editing)) saveScene();
-        if (ImGui::MenuItem(tr("Save scene as..."), nullptr, false, editing)) {
-            std::strncpy(nameBuffer_, sceneDisplayName().c_str(), sizeof(nameBuffer_) - 1);
-            openModal(Modal::SaveSceneAs);
-        }
-        if (ImGui::MenuItem(tr("Set as startup scene"), nullptr, false, editing && !edit_.file().empty())) {
-            project_.startupScene = pathToUtf8(edit_.file().lexically_relative(project_.root).generic_u8string());
-            std::string error;
-            if (!project_.save(&error)) logError("{}", error);
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("Open scripts in code editor"), nullptr, false, projectOpen_))
-            openInScriptEditor(settings_.scriptEditor, project_.root, project_.solution());
-        if (ImGui::MenuItem(tr("Show project folder"), nullptr, false, projectOpen_)) revealInFileManager(project_.root);
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("Exit"), "Alt+F4")) requestQuit();
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu(tr("Build"), projectOpen_)) {
-        const bool idle = gameBuildState_ != 1;
-        if (ImGui::MenuItem(tr("Build scripts"), "Ctrl+B", false, buildState_ != 1)) startScriptBuild();
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("Build game"), "Ctrl+Shift+B", false, idle)) startGameBuild(false);
-        if (ImGui::MenuItem(tr("Build and run"), "F7", false, idle)) startGameBuild(true);
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("Run server"), nullptr, false, idle)) runServer();
-        if (ImGui::MenuItem(tr("Run client"), nullptr, false, idle)) runClient();
-        if (ImGui::MenuItem(tr("Stop game"), nullptr, false, !running_.empty())) stopGame();
-        ImGui::Separator();
-        ImGui::MenuItem(tr("Build & run window"), nullptr, &showBuild_);
-        if (ImGui::MenuItem(tr("Show builds folder"))) {
-            std::error_code ec;
-            fs::create_directories(project_.buildsDir(), ec);
-            revealInFileManager(project_.buildsDir());
-        }
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu(tr("Engine"))) {
-        if (ImGui::MenuItem(tr("Rebuild editor from source"))) runOrAskToSave([this] { rebuildEditorFromSource(); });
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", tr("Closes the editor, compiles the engine and the editor (build.bat) and starts it again."));
-        if (ImGui::MenuItem(tr("Show engine folder"))) revealInFileManager(options_.engineDir);
-        ImGui::Separator();
-        ImGui::TextDisabled("Multi Engine %s", kEngineVersion);
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu(tr("Edit"))) {
-        if (ImGui::MenuItem(tr("Undo"), "Ctrl+Z", false, editing && edit_.canUndo())) edit_.undo();
-        if (ImGui::MenuItem(tr("Redo"), "Ctrl+Y", false, editing && edit_.canRedo())) edit_.redo();
-        ImGui::Separator();
-        const bool hasEntity = editing && selected_ != kInvalidEntity && !inspectAsset_;
-        if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D", false, hasEntity)) selected_ = edit_.duplicate(selected_);
-        if (ImGui::MenuItem(tr("Delete"), "Del", false, hasEntity)) {
-            edit_.destroy(selected_);
-            selected_ = kInvalidEntity;
-        }
-        ImGui::Separator();
-        if (ImGui::BeginMenu("Language / Język")) {
-            for (int i = 0; i < kLanguageCount; ++i) {
-                Language l = static_cast<Language>(i);
-                if (ImGui::MenuItem(languageNativeName(l), nullptr, language() == l)) {
-                    setLanguage(l);
-                    settings_.language = l;
-                    saveSettings();
-                }
-            }
-            ImGui::EndMenu();
-        }
-        if (ImGui::MenuItem(tr("Preferences..."))) showPreferences_ = true;
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu(tr("Entity"), editing)) {
-        Vec3 at = placementPoint();
-        if (ImGui::MenuItem(tr("Empty entity"))) {
-            selected_ = edit_.createEntity("Entity");
-            edit_.world().get<Transform>(selected_)->position = at;
-            inspectAsset_ = false;
-        }
-        if (ImGui::MenuItem(tr("3D object (cube)"))) {
-            selected_ = edit_.createEntity("Object");
-            edit_.world().get<Transform>(selected_)->position = at;
-            edit_.world().add<Model>(selected_);
-            inspectAsset_ = false;
-        }
-        if (ImGui::MenuItem(tr("Server-only marker (spawner, start point, ...)"))) {
-            selected_ = edit_.createEntity("Marker");
-            edit_.world().get<Transform>(selected_)->position = at;
-            edit_.world().add(edit_.registry().idOf(kServerOnlyName), selected_);
-            inspectAsset_ = false;
-        }
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu(tr("View"))) {
-        if (ImGui::MenuItem(tr("Reset window layout"))) {
-            layoutBuilt_ = false;
-            forceLayout_ = true;
-        }
-        if (ImGui::MenuItem(tr("Show server-only markers"), nullptr, &settings_.showServerMarkers)) saveSettings();
-        if (ImGui::MenuItem(tr("Show all colliders"), nullptr, &settings_.showColliders)) saveSettings();
-        ImGui::MenuItem(tr("Version control"), nullptr, &showVersionControl_);
-        ImGui::MenuItem(tr("Build & run window"), nullptr, &showBuild_);
-        ImGui::MenuItem(tr("ImGui demo"), nullptr, &showDemo_);
-        ImGui::EndMenu();
-    }
-
-    // Play controls, centered
-    float width = 330.0f;
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX() + 20.0f, (ImGui::GetWindowWidth() - width) * 0.5f));
-    ImGui::BeginDisabled(!projectOpen_);
-    if (!session_) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.95f, 0.45f, 1));
-        if (ImGui::MenuItem(playAfterBuild_ ? tr("> Play (waiting for build)") : tr("> Play (F5)"))) startPlay();
-        ImGui::PopStyleColor();
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.45f, 0.4f, 1));
-        if (ImGui::MenuItem(tr("[] Stop (F5)"))) stopPlay();
-        ImGui::PopStyleColor();
-        if (ImGui::MenuItem(paused_ ? tr("|> Resume (F6)") : tr("|| Pause (F6)"))) paused_ = !paused_;
-        if (paused_ && ImGui::MenuItem(tr(">| Step"))) stepOnce_ = true;
-    }
-    ImGui::EndDisabled();
-
-    std::string status = !projectOpen_ ? std::string() : session_ ? (paused_ ? tr("paused") : tr("playing")) : tr("editing");
-    std::string build;
-    ImVec4 buildColor(0.6f, 0.6f, 0.6f, 1);
-    if (buildState_ == 1) {
-        build = tr("C#: building...");
-        buildColor = ImVec4(1.0f, 0.8f, 0.35f, 1);
-    } else if (lastBuildFailed_) {
-        build = tr("C#: errors");
-        buildColor = ImVec4(1.0f, 0.45f, 0.4f, 1);
-    }
-    if (gameBuildState_ == 1) {
-        build = tr("building game...");
-        buildColor = ImVec4(1.0f, 0.8f, 0.35f, 1);
-    }
-    std::string right = std::format("{} | {:.0f} FPS | {}", status, fps_, ctx_->gpuName());
-    if (projectOpen_ && git_.state().isRepo) {
-        const GitState& g = git_.state();
-        std::string branch = "git: " + g.branch;
-        if (!g.changes.empty()) branch += std::format(" *{}", g.changes.size());
-        if (g.ahead) branch += std::format(" ^{}", g.ahead);
-        if (g.behind) branch += std::format(" v{}", g.behind);
-        right = branch + " | " + right;
-    }
-    float buildWidth = build.empty() ? 0.0f : ImGui::CalcTextSize(build.c_str()).x + 16.0f;
-    float textWidth = ImGui::CalcTextSize(right.c_str()).x;
-    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - textWidth - buildWidth - 16.0f);
-    if (!build.empty()) {
-        ImGui::TextColored(buildColor, "%s", build.c_str());
-        if (ImGui::IsItemClicked()) ImGui::SetWindowFocus("###Console");
-        ImGui::SameLine(0, 16.0f);
-    }
-    ImGui::TextDisabled("%s", right.c_str());
-    ImGui::EndMainMenuBar();
-}
-
-void EditorApp::drawDockLayout() {
-    ImGuiID dockspace = ImGui::DockSpaceOverViewport(ImGui::GetID("MainDock"), ImGui::GetMainViewport());
-    if (layoutBuilt_) return;
-    layoutBuilt_ = true;
-    // Default layout only when there is no saved one (editor_layout.ini), or on "reset layout".
-    ImGuiDockNode* node = ImGui::DockBuilderGetNode(dockspace);
-    if (!forceLayout_ && node && node->IsSplitNode()) return;
-    forceLayout_ = false;
-
-    ImGui::DockBuilderRemoveNode(dockspace);
-    ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
-    ImGuiID center = dockspace;
-    ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.19f, nullptr, &center);
-    ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.27f, nullptr, &center);
-    ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, nullptr, &center);
-    ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.42f, nullptr, &left);
-    ImGui::DockBuilderDockWindow("###Hierarchy", left);
-    ImGui::DockBuilderDockWindow("###PlaySettings", leftBottom);
-    ImGui::DockBuilderDockWindow("###Build", leftBottom);
-    ImGui::DockBuilderDockWindow("###Inspector", right);
-    ImGui::DockBuilderDockWindow("###Git", right);
-    ImGui::DockBuilderDockWindow("###Viewport", center);
-    ImGui::DockBuilderDockWindow("###Content", bottom);
-    ImGui::DockBuilderDockWindow("###Console", bottom);
-    ImGui::DockBuilderDockWindow("###Network", bottom);
-    ImGui::DockBuilderFinish(dockspace);
-}
-
-void EditorApp::drawPreferences() {
-    ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Preferences", "Preferences").c_str(), &showPreferences_, ImGuiWindowFlags_NoDocking)) {
-        ImGui::End();
-        return;
-    }
-    bool changed = false;
-    int lang = static_cast<int>(language());
-    const char* names[kLanguageCount];
-    for (int i = 0; i < kLanguageCount; ++i) names[i] = languageNativeName(static_cast<Language>(i));
-    if (ImGui::Combo(tr("Language"), &lang, names, kLanguageCount)) {
-        settings_.language = static_cast<Language>(lang);
-        setLanguage(settings_.language);
-        changed = true;
-    }
-
-    ImGui::SeparatorText(tr("Scripts"));
-    const char* presets[] = {"code", "cursor", "rider", ""};
-    const char* presetNames[] = {"Visual Studio Code", "Cursor", "JetBrains Rider", tr("System default app")};
-    int preset = -1;
-    for (int i = 0; i < 4; ++i)
-        if (settings_.scriptEditor == presets[i]) preset = i;
-    if (ImGui::BeginCombo(tr("Code editor"), preset >= 0 ? presetNames[preset] : settings_.scriptEditor.c_str())) {
-        for (int i = 0; i < 4; ++i)
-            if (ImGui::Selectable(presetNames[i], preset == i)) {
-                settings_.scriptEditor = presets[i];
-                changed = true;
-            }
-        ImGui::EndCombo();
-    }
-    char command[256];
-    std::strncpy(command, settings_.scriptEditor.c_str(), sizeof(command) - 1);
-    command[sizeof(command) - 1] = 0;
-    if (ImGui::InputText(tr("Command"), command, sizeof(command))) {
-        settings_.scriptEditor = command;
-        changed = true;
-    }
-    ImGui::TextDisabled("%s", tr("Opened as: <command> <project folder> -g <file>:<line>"));
-    changed |= ImGui::Checkbox(tr("Build scripts automatically when they change"), &settings_.autoBuildScripts);
-
-    ImGui::SeparatorText(tr("Scene view"));
-    changed |= ImGui::Checkbox(tr("Show server-only markers"), &settings_.showServerMarkers);
-    changed |= ImGui::Checkbox(tr("Show all colliders"), &settings_.showColliders);
-    if (changed) saveSettings();
-    ImGui::End();
-}
-
 // ============================================================================ modals
 
 void EditorApp::drawModals() {
-    static const char* ids[] = {"", "###mNewProject", "###mCreate", "###mDelete", "###mSaveAs", "###mUnsaved", "###mClone"};
+    static const char* ids[] = {"",          "###mNewProject", "###mCreate",     "###mDelete", "###mSaveAs",
+                                "###mUnsaved", "###mClone",      "###mAddPackage", "###mAbout",  "###mRecovery"};
     if (requestedModal_ != Modal::None) {
         ImGui::OpenPopup(ids[static_cast<int>(requestedModal_)]);
         requestedModal_ = Modal::None;
@@ -1214,7 +1016,7 @@ void EditorApp::drawModals() {
             std::string error;
             if (createProject(options_.engineDir, pathFromUtf8(newProjectLocation_), newProjectName_, created, &error)) {
                 logInfo("{}", trf("Project created: {}", pathToUtf8(created.root)));
-                if (openProject(created.root) && newProjectGit_) initRepository(created.root, true);
+                if (openProject(created.root) && newProjectGit_) initRepository(git_, created.root, options_.engineDir, true);
                 ImGui::CloseCurrentPopup();
             } else {
                 logError("{}", trf("Cannot create project: {}", error));
@@ -1420,6 +1222,66 @@ void EditorApp::drawModals() {
         ImGui::SameLine();
         if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
             afterSave_ = nullptr;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    // ---- add a package (Package Manager)
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal((std::string(tr("Add package from git")) + " " + ids[7]).c_str(), nullptr, flags)) {
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(460);
+        ImGui::InputTextWithHint(tr("URL"), "https://github.com/user/package.git#v1.0", packageUrl_, sizeof(packageUrl_));
+        ImGui::TextDisabled("%s", tr("Optional: #tag or #branch at the end picks a version."));
+        ImGui::Checkbox(tr("Engine module (C++ code: added to the engine, needs an editor rebuild)"), &packageAsEngineModule_);
+        ImGui::TextWrapped("%s", packageAsEngineModule_ ? tr("Cloned into <engine>/modules/. After Tools > Rebuild editor from source it appears in the Package Manager like the built-in modules.")
+                                                        : tr("Cloned into Packages/ of this project. Its C# scripts (Scripts/Shared, Server, Client) are compiled with the game."));
+        ImGui::BeginDisabled(packageUrl_[0] == 0 || git_.busy());
+        if (ImGui::Button(tr("Add"), ImVec2(120, 0))) {
+            addPackageFromGit(packageUrl_, packageAsEngineModule_);
+            packageUrl_[0] = 0;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    // ---- about
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal((std::string(tr("About Multi Engine")) + " " + ids[8]).c_str(), nullptr, flags)) {
+        drawAbout();
+        if (ImGui::Button(tr("Close"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    // ---- recovery of unsaved changes after a crash
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal((std::string(tr("Recover unsaved changes")) + " " + ids[9]).c_str(), nullptr, flags)) {
+        std::error_code ec;
+        ImGui::TextUnformatted(tr("The editor did not close normally last time."));
+        ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", sceneDisplayName(),
+                                   formatFileTime(fs::last_write_time(recoveryCandidate_, ec)))
+                                   .c_str());
+        if (ImGui::Button(tr("Restore"), ImVec2(160, 0))) {
+            nlohmann::json data;
+            std::string error;
+            if (scene::readJson(recoveryCandidate_, data, &error) && data.contains("scene")) {
+                fs::path file = pathFromUtf8(data.value("file", std::string()));
+                edit_.load(data["scene"]);
+                edit_.setFile(file);
+                edit_.markChanged();  // restored but not saved yet
+                logInfo("{}", tr("Unsaved changes restored. Save the scene to keep them."));
+            } else {
+                logError("{}", error);
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Discard"), ImVec2(160, 0))) {
+            fs::remove(recoveryCandidate_, ec);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

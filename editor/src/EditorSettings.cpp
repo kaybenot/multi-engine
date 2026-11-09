@@ -2,41 +2,45 @@
 
 #include <algorithm>
 
-#include <SDL3/SDL_locale.h>
-#include <nlohmann/json.hpp>
-
-#include "Platform.h"
 #include "me/assets/Scene.h"
+#include "me/editor/Platform.h"
 
 namespace me::editor {
 
 bool EditorSettings::load(const std::filesystem::path& file) {
     nlohmann::json j;
     if (!scene::readJson(file, j) || !j.is_object()) return false;
-    language = languageFromCode(j.value("language", std::string(languageCode(language))));
+    language = j.value("language", language);
     scriptEditor = j.value("scriptEditor", scriptEditor);
     autoBuildScripts = j.value("autoBuildScripts", autoBuildScripts);
     showServerMarkers = j.value("showServerMarkers", showServerMarkers);
-    showColliders = j.value("showColliders", showColliders);
     openLastProject = j.value("openLastProject", openLastProject);
     runClients = j.value("runClients", runClients);
+    autosaveSeconds = j.value("autosaveSeconds", autosaveSeconds);
     recentProjects.clear();
     if (auto it = j.find("recentProjects"); it != j.end() && it->is_array())
         for (const auto& p : *it)
             if (p.is_string()) recentProjects.push_back(p.get<std::string>());
+    windows.clear();
+    if (auto it = j.find("windows"); it != j.end() && it->is_object())
+        for (const auto& [id, open] : it->items())
+            if (open.is_boolean()) windows[id] = open.get<bool>();
+    if (auto it = j.find("modules"); it != j.end() && it->is_object()) modules = *it;
     return true;
 }
 
 void EditorSettings::save(const std::filesystem::path& file) const {
     nlohmann::json j;
-    j["language"] = languageCode(language);
+    j["language"] = language;
     j["scriptEditor"] = scriptEditor;
     j["autoBuildScripts"] = autoBuildScripts;
     j["showServerMarkers"] = showServerMarkers;
-    j["showColliders"] = showColliders;
     j["openLastProject"] = openLastProject;
     j["runClients"] = runClients;
+    j["autosaveSeconds"] = autosaveSeconds;
     j["recentProjects"] = recentProjects;
+    j["windows"] = windows;
+    j["modules"] = modules;
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
     scene::writeJson(file, j);
@@ -55,22 +59,9 @@ void EditorSettings::removeRecent(const std::string& projectFolder) {
     recentProjects.erase(std::remove(recentProjects.begin(), recentProjects.end(), projectFolder), recentProjects.end());
 }
 
-Language systemLanguage() {
-    int count = 0;
-    SDL_Locale** locales = SDL_GetPreferredLocales(&count);
-    Language result = Language::English;
-    if (locales) {
-        for (int i = 0; i < count && locales[i]; ++i) {
-            std::string_view lang = locales[i]->language ? locales[i]->language : "";
-            if (lang == "pl") {
-                result = Language::Polish;
-                break;
-            }
-            if (lang == "en") break;
-        }
-        SDL_free(locales);
-    }
-    return result;
+bool EditorSettings::windowOpen(const std::string& id, bool byDefault) const {
+    auto it = windows.find(id);
+    return it == windows.end() ? byDefault : it->second;
 }
 
 }  // namespace me::editor

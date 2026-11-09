@@ -1,4 +1,5 @@
 using System.Reflection;
+using MultiEngine.Interop;
 
 namespace MultiEngine.Runtime;
 
@@ -67,15 +68,43 @@ internal abstract unsafe class WorldContext
         }
     }
 
-    /// <summary>Runs <paramref name="action"/> for every system; an exception in one system doesn't stop the others.</summary>
-    public void ForEach<TSystem>(string what, Action<TSystem> action) where TSystem : GameSystem
+    /// <summary>Runs <paramref name="action"/> for every system; an exception in one system doesn't stop the others.
+    /// While the profiler records, every call is a zone named "System.Method".</summary>
+    public unsafe void ForEach<TSystem>(string what, Action<TSystem> action) where TSystem : GameSystem
     {
+        bool profile = Native.Api->ProfileActive() != 0;
         foreach (var s in Systems)
         {
             if (s is not TSystem typed) continue;
+            if (profile) Native.Api->ProfileBegin(ProfileName(s, what));
             try { action(typed); }
-            catch (Exception ex) { Log.Error($"[{Name}] {s.GetType().Name}.{what} threw: {ex}"); }
+            catch (Exception ex) { ReportError(s, what, ex); }
+            finally { if (profile) Native.Api->ProfileEnd(); }
         }
+    }
+
+    // The same error every tick would flood the console: each one is shown once per world.
+    private readonly HashSet<string> _reportedErrors = new();
+
+    private void ReportError(GameSystem system, string what, Exception ex)
+    {
+        string key = $"{system.GetType().FullName}.{what}:{ex.GetType().FullName}:{ex.Message}";
+        if (_reportedErrors.Count < 1000 && _reportedErrors.Add(key))
+            Log.Error($"[{Name}] {system.GetType().Name}.{what} threw: {ex}\n(the same error is not shown again)");
+    }
+
+    private static readonly Dictionary<(Type, string), IntPtr> s_profileNames = new();
+
+    private static unsafe byte* ProfileName(GameSystem system, string what)
+    {
+        var key = (system.GetType(), what);
+        if (!s_profileNames.TryGetValue(key, out var name))
+        {
+            using var text = new Utf8String($"{system.GetType().Name}.{what}");
+            name = (IntPtr)Native.Api->ProfileName(text.Ptr);
+            s_profileNames[key] = name;
+        }
+        return (byte*)name;
     }
 
     private void BindHandlers(GameSystem system)

@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/ServerHost.h"  // combinedSchemaHash
 
@@ -18,8 +19,7 @@ ClientHost::ClientHost(std::unique_ptr<ITransport> transport, const ComponentReg
       components_(components),
       rpcs_(rpcs),
       settings_(settings),
-      world_(components),
-      physics_(std::make_unique<PhysicsWorld>(PhysicsWorld::Role::Client)) {
+      world_(components) {
     world_.useLocalIdRange();
     transformId_ = components.idOf(kTransformName);
     characterId_ = components.idOf(kCharacterControllerName);
@@ -58,28 +58,31 @@ void ClientHost::update(float dt) {
     time_ += dt;
     if (closed_) return;
 
-    transport_->update();
-    NetEvent ev;
-    while (!closed_ && transport_->poll(ev)) {
-        switch (ev.type) {
-            case NetEvent::Type::Connected: {
-                BitWriter w;
-                proto::writeMsg(w, Msg::Hello);
-                w.writeU32(proto::kVersion);
-                w.writeBits(combinedSchemaHash(components_, rpcs_), 64);
-                proto::writeMsg(w, Msg::End);
-                transport_->send(1, Channel::Reliable, w.bytes());
-                break;
+    {
+        ME_PROFILE_SCOPE("Network: receive");
+        transport_->update();
+        NetEvent ev;
+        while (!closed_ && transport_->poll(ev)) {
+            switch (ev.type) {
+                case NetEvent::Type::Connected: {
+                    BitWriter w;
+                    proto::writeMsg(w, Msg::Hello);
+                    w.writeU32(proto::kVersion);
+                    w.writeBits(combinedSchemaHash(components_, rpcs_), 64);
+                    proto::writeMsg(w, Msg::End);
+                    transport_->send(1, Channel::Reliable, w.bytes());
+                    break;
+                }
+                case NetEvent::Type::Disconnected:
+                    connected_ = false;
+                    closed_ = true;
+                    if (listener_) listener_->onDisconnected("connection closed");
+                    break;
+                case NetEvent::Type::Message:
+                    stats_.bytesReceived += ev.data.size();
+                    handleMessage(ev.channel, ev.data);
+                    break;
             }
-            case NetEvent::Type::Disconnected:
-                connected_ = false;
-                closed_ = true;
-                if (listener_) listener_->onDisconnected("connection closed");
-                break;
-            case NetEvent::Type::Message:
-                stats_.bytesReceived += ev.data.size();
-                handleMessage(ev.channel, ev.data);
-                break;
         }
     }
 
@@ -99,8 +102,15 @@ void ClientHost::update(float dt) {
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
 
     showPredicted();  // snapshots may have overwritten the own character with older server state
-    if (listener_) listener_->onTick(dt);
-    predict(dt);
+    if (listener_) {
+        ME_PROFILE_SCOPE("Gameplay (client)");
+        listener_->onTick(dt);
+    }
+    {
+        ME_PROFILE_SCOPE("Prediction");
+        predict(dt);
+    }
+    ME_PROFILE_SCOPE("Network: send");
     flush();
 }
 

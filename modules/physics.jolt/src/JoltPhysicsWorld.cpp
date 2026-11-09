@@ -1,0 +1,610 @@
+#include "me/physics/JoltPhysics.h"
+
+// clang-format off
+#include <Jolt/Jolt.h>
+// clang-format on
+#include <Jolt/Core/Factory.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
+#include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/PhysicsSettings.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/RegisterTypes.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "me/core/Hash.h"
+#include "me/core/Log.h"
+#include "me/world/World.h"
+
+namespace me {
+
+namespace {
+
+// ---------------------------------------------------------------- layers
+// Two object layers are enough for now: things that never move, and everything else.
+namespace Layers {
+constexpr JPH::ObjectLayer kStatic = 0;
+constexpr JPH::ObjectLayer kMoving = 1;
+constexpr JPH::ObjectLayer kCount = 2;
+}  // namespace Layers
+namespace BroadPhaseLayers {
+constexpr JPH::BroadPhaseLayer kStatic(0);
+constexpr JPH::BroadPhaseLayer kMoving(1);
+constexpr unsigned kCount = 2;
+}  // namespace BroadPhaseLayers
+
+class BroadPhaseLayerMap final : public JPH::BroadPhaseLayerInterface {
+public:
+    unsigned GetNumBroadPhaseLayers() const override { return BroadPhaseLayers::kCount; }
+    JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
+        return layer == Layers::kStatic ? BroadPhaseLayers::kStatic : BroadPhaseLayers::kMoving;
+    }
+#if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
+    const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer layer) const override {
+        return layer == BroadPhaseLayers::kStatic ? "Static" : "Moving";
+    }
+#endif
+};
+
+class ObjectVsBroadPhase final : public JPH::ObjectVsBroadPhaseLayerFilter {
+public:
+    bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer bp) const override {
+        return layer == Layers::kStatic ? bp == BroadPhaseLayers::kMoving : true;
+    }
+};
+
+class ObjectPairs final : public JPH::ObjectLayerPairFilter {
+public:
+    bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
+        return a == Layers::kMoving || b == Layers::kMoving;  // static vs static never
+    }
+};
+
+// Ignores bodies that belong to one entity (raycast "ignore").
+class IgnoreEntityFilter final : public JPH::BodyFilter {
+public:
+    explicit IgnoreEntityFilter(EntityId e) : entity_(e) {}
+    bool ShouldCollideLocked(const JPH::Body& body) const override { return body.GetUserData() != entity_; }
+
+private:
+    EntityId entity_;
+};
+
+// ---------------------------------------------------------------- process-wide Jolt setup
+
+struct JoltGlobals {
+    std::unique_ptr<JPH::JobSystemThreadPool> jobs;
+    BroadPhaseLayerMap broadPhaseLayers;
+    ObjectVsBroadPhase objectVsBroadPhase;
+    ObjectPairs objectPairs;
+};
+
+JoltGlobals& jolt() {
+    static JoltGlobals* globals = [] {
+        JPH::RegisterDefaultAllocator();
+        JPH::Factory::sInstance = new JPH::Factory();
+        JPH::RegisterTypes();
+        auto* g = new JoltGlobals();  // lives until the process ends (worlds may outlive statics)
+        int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 2u, 9u)) - 1;
+        g->jobs = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, threads);
+        return g;
+    }();
+    return *globals;
+}
+
+// ---------------------------------------------------------------- conversions
+
+JPH::Vec3 toJ(Vec3 v) { return JPH::Vec3(v.x, v.y, v.z); }
+JPH::RVec3 toJR(Vec3 v) { return JPH::RVec3(v.x, v.y, v.z); }
+Vec3 fromJ(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
+#ifdef JPH_DOUBLE_PRECISION
+Vec3 fromJ(JPH::RVec3Arg v) { return {float(v.GetX()), float(v.GetY()), float(v.GetZ())}; }
+#endif
+
+// Engine convention: R = Ry(yaw) * Rx(pitch) * Rz(roll) (same as the shaders and the editor).
+JPH::Quat toQuat(float yaw, float pitch, float roll) {
+    return JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw) * JPH::Quat::sRotation(JPH::Vec3::sAxisX(), pitch) *
+           JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), roll);
+}
+
+void fromQuat(JPH::QuatArg q, float& yaw, float& pitch, float& roll) {
+    JPH::Mat44 m = JPH::Mat44::sRotation(q.Normalized());
+    // m(row, col); see the decomposition in the editor viewport.
+    pitch = std::asin(std::clamp(-m(1, 2), -1.0f, 1.0f));
+    yaw = std::atan2(m(0, 2), m(2, 2));
+    roll = std::atan2(m(1, 0), m(1, 1));
+}
+
+bool nearlyEqual(Vec3 a, Vec3 b, float eps = 1e-5f) {
+    return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
+}
+
+float maxAbs(float a, float b) { return std::max(std::abs(a), std::abs(b)); }
+
+// Shape of a Collider at a given scale; the shape's local origin is the entity origin.
+JPH::RefConst<JPH::Shape> makeShape(const Collider& c, Vec3 scale) {
+    const float minSize = 0.01f;
+    JPH::ShapeSettings::ShapeResult inner;
+    switch (static_cast<ColliderShape>(c.shape)) {
+        case ColliderShape::Sphere: {
+            float r = std::max(minSize, c.radius * std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}));
+            inner = JPH::SphereShapeSettings(r).Create();
+            break;
+        }
+        case ColliderShape::Capsule: {
+            float r = std::max(minSize, c.radius * maxAbs(scale.x, scale.z));
+            float h = std::max(2.0f * r, c.height * std::abs(scale.y));
+            float halfCylinder = 0.5f * h - r;
+            if (halfCylinder < 1e-3f) inner = JPH::SphereShapeSettings(r).Create();
+            else inner = JPH::CapsuleShapeSettings(halfCylinder, r).Create();
+            break;
+        }
+        default: {
+            JPH::Vec3 half(std::max(minSize, 0.5f * std::abs(c.size.x * scale.x)), std::max(minSize, 0.5f * std::abs(c.size.y * scale.y)),
+                           std::max(minSize, 0.5f * std::abs(c.size.z * scale.z)));
+            float convex = std::min(JPH::cDefaultConvexRadius, 0.5f * half.ReduceMin());
+            inner = JPH::BoxShapeSettings(half, convex).Create();
+            break;
+        }
+    }
+    if (inner.HasError()) {
+        logError("physics: bad collider: {}", inner.GetError().c_str());
+        inner = JPH::BoxShapeSettings(JPH::Vec3::sReplicate(0.5f)).Create();
+    }
+    Vec3 offset{c.center.x * scale.x, c.center.y * scale.y, c.center.z * scale.z};
+    if (nearlyEqual(offset, Vec3{}, 1e-6f)) return inner.Get();
+    auto shifted = JPH::RotatedTranslatedShapeSettings(toJ(offset), JPH::Quat::sIdentity(), inner.Get()).Create();
+    return shifted.HasError() ? inner.Get() : shifted.Get();
+}
+
+// Capsule standing on the entity origin (feet at y = 0).
+JPH::RefConst<JPH::Shape> makeCharacterShape(float radius, float height) {
+    radius = std::max(0.05f, radius);
+    height = std::max(2.0f * radius, height);
+    float halfCylinder = 0.5f * height - radius;
+    JPH::ShapeSettings::ShapeResult inner =
+        halfCylinder < 1e-3f ? JPH::SphereShapeSettings(radius).Create() : JPH::CapsuleShapeSettings(halfCylinder, radius).Create();
+    return JPH::RotatedTranslatedShapeSettings(JPH::Vec3(0, 0.5f * height, 0), JPH::Quat::sIdentity(), inner.Get()).Create().Get();
+}
+
+uint64_t hashBytes(const void* data, size_t size) {
+    return fnv1a64(std::string_view(static_cast<const char*>(data), size));
+}
+
+uint64_t colliderKey(const Collider& c, Vec3 scale, uint32_t motion) {
+    uint64_t h = hashBytes(&c, sizeof(c));
+    h = hashCombine(h, hashBytes(&scale, sizeof(scale)));
+    return hashCombine(h, motion);
+}
+
+}  // namespace
+
+// ============================================================================ Impl
+
+struct JoltPhysicsWorld::Impl {
+    struct BodyRec {
+        JPH::BodyID id;
+        uint64_t key = 0;
+        JPH::EMotionType motion = JPH::EMotionType::Static;
+        bool lockRotation = false;
+        Vec3 position;  // what physics last wrote / was told, to notice changes made by game code
+        float yaw = 0, pitch = 0, roll = 0;
+        Vec3 velocity;
+        bool seen = false;
+    };
+    struct CharRec {
+        JPH::Ref<JPH::CharacterVirtual> character;
+        float radius = 0, height = 0;
+        float yaw = 0;
+        Vec3 position;  // last written into the Transform
+        Vec3 velocity;  // last written into CharacterController.velocity
+        bool seen = false;
+    };
+
+    JoltGlobals& globals;  // first: Jolt (allocator, factory) must be set up before any member below
+    Role role;
+    PhysicsSettings settings;
+    JPH::TempAllocatorImpl temp;
+    JPH::PhysicsSystem system;
+    std::unordered_map<EntityId, BodyRec> bodies;
+    std::unordered_map<EntityId, CharRec> characters;
+    size_t addedSinceOptimize = 0;
+
+    Impl(Role r, const PhysicsSettings& s)
+        : globals(jolt()), role(r), settings(s), temp(r == Role::Server ? 16u * 1024 * 1024 : 2u * 1024 * 1024) {
+        JoltGlobals& g = globals;
+        // Clients only hold proxies of what is around them.
+        const unsigned maxBodies = role == Role::Server ? settings.maxBodies : std::max(1024u, settings.maxBodies / 4);
+        system.Init(maxBodies, 0, maxBodies, maxBodies / 2, g.broadPhaseLayers, g.objectVsBroadPhase, g.objectPairs);
+        system.SetGravity(toJ(settings.gravity));
+    }
+
+    ~Impl() {
+        characters.clear();  // removes inner bodies through CharacterVirtual's destructor
+        JPH::BodyInterface& bi = system.GetBodyInterface();
+        for (auto& [e, rec] : bodies) {
+            bi.RemoveBody(rec.id);
+            bi.DestroyBody(rec.id);
+        }
+    }
+
+    JPH::BodyInterface& bi() { return system.GetBodyInterface(); }
+
+    void removeBody(BodyRec& rec) {
+        bi().RemoveBody(rec.id);
+        bi().DestroyBody(rec.id);
+    }
+
+    // ---- bodies
+
+    void syncBody(EntityId e, const Collider& collider, const Transform& t, RigidBody* rb, bool characterProxy,
+                  const CharacterController* cc, float dt) {
+        JPH::EMotionType motion = JPH::EMotionType::Static;
+        if (characterProxy) motion = JPH::EMotionType::Kinematic;
+        else if (rb) motion = static_cast<BodyMotion>(rb->motion) == BodyMotion::Dynamic   ? JPH::EMotionType::Dynamic
+                              : static_cast<BodyMotion>(rb->motion) == BodyMotion::Kinematic ? JPH::EMotionType::Kinematic
+                                                                                             : JPH::EMotionType::Static;
+        // Clients simulate nothing: whatever moves on the server is a kinematic proxy here.
+        if (role == Role::Client && motion == JPH::EMotionType::Dynamic) motion = JPH::EMotionType::Kinematic;
+
+        uint64_t key = characterProxy ? hashCombine(hashBytes(cc, 2 * sizeof(float)), 0xC4A2u)
+                                      : colliderKey(collider, t.scale, static_cast<uint32_t>(motion));
+        key = hashCombine(key, rb ? rb->lockRotation : 0u);
+        auto it = bodies.find(e);
+        if (it != bodies.end() && it->second.key != key) {  // shape / motion edited: rebuild
+            removeBody(it->second);
+            bodies.erase(it);
+            it = bodies.end();
+        }
+
+        const JPH::Quat rotation = toQuat(t.yaw, t.pitch, t.roll);
+        if (it == bodies.end()) {
+            JPH::RefConst<JPH::Shape> shape = characterProxy ? makeCharacterShape(cc->radius, cc->height) : makeShape(collider, t.scale);
+            JPH::BodyCreationSettings s(shape, toJR(t.position), rotation, motion,
+                                        motion == JPH::EMotionType::Static ? Layers::kStatic : Layers::kMoving);
+            s.mUserData = e;
+            if (rb && !characterProxy) {
+                s.mFriction = rb->friction;
+                s.mRestitution = rb->restitution;
+                s.mLinearDamping = rb->linearDamping;
+                s.mAngularDamping = rb->angularDamping;
+                s.mGravityFactor = rb->gravityScale;
+                if (rb->lockRotation)
+                    s.mAllowedDOFs = JPH::EAllowedDOFs::TranslationX | JPH::EAllowedDOFs::TranslationY | JPH::EAllowedDOFs::TranslationZ |
+                                     JPH::EAllowedDOFs::RotationY;
+                if (rb->mass > 0.0f) {
+                    s.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                    s.mMassPropertiesOverride.mMass = rb->mass;
+                }
+                s.mLinearVelocity = toJ(rb->velocity);
+            }
+            JPH::Body* body = bi().CreateBody(s);
+            if (!body) {
+                logError("physics: body limit reached, entity {} has no collision", e);
+                return;
+            }
+            bi().AddBody(body->GetID(), motion == JPH::EMotionType::Static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
+            ++addedSinceOptimize;
+            BodyRec rec;
+            rec.id = body->GetID();
+            rec.key = key;
+            rec.motion = motion;
+            rec.lockRotation = rb && rb->lockRotation;
+            rec.position = t.position;
+            rec.yaw = t.yaw;
+            rec.pitch = t.pitch;
+            rec.roll = t.roll;
+            rec.velocity = rb ? rb->velocity : Vec3{};
+            rec.seen = true;
+            bodies.emplace(e, rec);
+            return;
+        }
+
+        BodyRec& rec = it->second;
+        rec.seen = true;
+        const bool moved = !nearlyEqual(t.position, rec.position) || t.yaw != rec.yaw || t.pitch != rec.pitch || t.roll != rec.roll;
+        if (moved) {
+            if (motion == JPH::EMotionType::Kinematic && role == Role::Server) {
+                bi().MoveKinematic(rec.id, toJR(t.position), rotation, std::max(dt, 1e-4f));  // pushes what is in the way
+            } else {
+                // static (rare), client proxies (just placed), dynamic teleported by game code
+                bi().SetPositionAndRotation(rec.id, toJR(t.position), rotation,
+                                            motion == JPH::EMotionType::Dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+            }
+            rec.position = t.position;
+            rec.yaw = t.yaw;
+            rec.pitch = t.pitch;
+            rec.roll = t.roll;
+        }
+        if (rb && motion == JPH::EMotionType::Dynamic && !nearlyEqual(rb->velocity, rec.velocity)) {
+            bi().SetLinearVelocity(rec.id, toJ(rb->velocity));  // game code pushed it
+            rec.velocity = rb->velocity;
+        }
+    }
+
+    // ---- characters
+
+    CharRec* createCharacter(EntityId e, const CharacterController& cc, const Transform& t) {
+        auto shape = makeCharacterShape(cc.radius, cc.height);
+        JPH::Ref<JPH::CharacterVirtualSettings> s = new JPH::CharacterVirtualSettings();
+        s->mShape = shape;
+        s->mMaxSlopeAngle = cc.maxSlope;
+        s->mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -std::max(0.05f, cc.radius));  // lower cap supports
+        s->mMaxStrength = settings.characterPushStrength;  // N: how hard it pushes dynamic bodies
+        s->mCharacterPadding = 0.02f;
+        s->mPenetrationRecoverySpeed = 1.0f;
+        s->mPredictiveContactDistance = 0.1f;
+        if (role == Role::Server) {  // a kinematic body inside, so rigid bodies and other characters collide with it
+            s->mInnerBodyShape = shape;
+            s->mInnerBodyLayer = Layers::kMoving;
+        }
+        CharRec rec;
+        rec.character = new JPH::CharacterVirtual(s, toJR(t.position), JPH::Quat::sIdentity(), e, &system);
+        rec.radius = cc.radius;
+        rec.height = cc.height;
+        rec.yaw = t.yaw;
+        rec.position = t.position;
+        rec.velocity = cc.velocity;
+        rec.character->SetLinearVelocity(toJ(cc.velocity));
+        rec.seen = true;
+        return &characters.insert_or_assign(e, std::move(rec)).first->second;
+    }
+
+    void syncCharacter(EntityId e, const CharacterController& cc, const Transform& t) {
+        auto it = characters.find(e);
+        if (it != characters.end() && (it->second.radius != cc.radius || it->second.height != cc.height)) {
+            JPH::Ref<JPH::CharacterVirtual> old = it->second.character;
+            CharRec* rec = createCharacter(e, cc, t);
+            rec->character->SetLinearVelocity(old->GetLinearVelocity());
+            return;
+        }
+        if (it == characters.end()) {
+            createCharacter(e, cc, t);
+            return;
+        }
+        CharRec& rec = it->second;
+        rec.seen = true;
+        if (role != Role::Server) return;  // the predicted character's state is owned by prediction
+        if (!nearlyEqual(t.position, rec.position)) {  // teleported by game code
+            rec.character->SetPosition(toJR(t.position));
+            rec.position = t.position;
+        }
+        if (!nearlyEqual(cc.velocity, rec.velocity)) {  // knockback, launch pad, ...
+            rec.character->SetLinearVelocity(toJ(cc.velocity));
+            rec.velocity = cc.velocity;
+        }
+        rec.yaw = t.yaw;
+    }
+};
+
+// ============================================================================ JoltPhysicsWorld
+
+JoltPhysicsWorld::JoltPhysicsWorld(Role role, const PhysicsSettings& settings) : impl_(std::make_unique<Impl>(role, settings)) {}
+JoltPhysicsWorld::~JoltPhysicsWorld() = default;
+
+PhysicsWorld::Role JoltPhysicsWorld::role() const { return impl_->role; }
+size_t JoltPhysicsWorld::bodyCount() const { return impl_->bodies.size(); }
+size_t JoltPhysicsWorld::characterCount() const { return impl_->characters.size(); }
+bool JoltPhysicsWorld::hasCharacter(EntityId e) const { return impl_->characters.count(e) != 0; }
+
+void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, EntityId predicted) {
+    Impl& im = *impl_;
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId transformId = reg.idOf(kTransformName);
+    const ComponentId colliderId = reg.idOf(kColliderName);
+    const ComponentId rigidBodyId = reg.idOf(kRigidBodyName);
+    const ComponentId characterId = reg.idOf(kCharacterControllerName);
+    if (transformId == kInvalidComponent || colliderId == kInvalidComponent) return;
+
+    for (auto& [e, rec] : im.bodies) rec.seen = false;
+    for (auto& [e, rec] : im.characters) rec.seen = false;
+
+    // Characters: simulated on the server and for the predicted one; kinematic capsules otherwise.
+    if (characterId != kInvalidComponent) {
+        for (EntityId e : world.entitiesWith(characterId)) {
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!t) continue;
+            const auto* cc = static_cast<const CharacterController*>(world.get(characterId, e));
+            if (im.role == Role::Server || e == predicted) {
+                im.syncCharacter(e, *cc, *t);
+            } else {
+                Transform shown = *t;
+                if (pose && *pose) (*pose)(e, shown);
+                im.syncBody(e, Collider{}, shown, nullptr, true, cc, dt);
+            }
+        }
+    }
+
+    for (EntityId e : world.entitiesWith(colliderId)) {
+        if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
+        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+        if (!t) continue;
+        const auto* collider = static_cast<const Collider*>(world.get(colliderId, e));
+        auto* rb = rigidBodyId != kInvalidComponent ? static_cast<RigidBody*>(world.get(rigidBodyId, e)) : nullptr;
+        Transform shown = *t;
+        if (im.role == Role::Client && rb && rb->motion != static_cast<uint32_t>(BodyMotion::Static) && pose && *pose) (*pose)(e, shown);
+        im.syncBody(e, *collider, shown, rb, false, nullptr, dt);
+    }
+
+    for (auto it = im.bodies.begin(); it != im.bodies.end();) {
+        if (!it->second.seen) {
+            im.removeBody(it->second);
+            it = im.bodies.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = im.characters.begin(); it != im.characters.end();) {
+        if (!it->second.seen) it = im.characters.erase(it);
+        else ++it;
+    }
+
+    if (im.addedSinceOptimize > 256) {  // many new bodies (scene load): rebuild the broadphase tree
+        im.system.OptimizeBroadPhase();
+        im.addedSinceOptimize = 0;
+    }
+}
+
+void JoltPhysicsWorld::step(World& world, float dt) {
+    Impl& im = *impl_;
+    if (im.role != Role::Server || dt <= 0.0f) return;
+    const int collisionSteps = std::clamp(static_cast<int>(std::ceil(dt * im.settings.simulationRate - 1e-3f)), 1, 64);
+    JPH::EPhysicsUpdateError err = im.system.Update(dt, collisionSteps, &im.temp, jolt().jobs.get());
+    if (err != JPH::EPhysicsUpdateError::None) logWarn("physics: update error {} (raise the body pair / contact limits?)", static_cast<int>(err));
+
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId transformId = reg.idOf(kTransformName);
+    const ComponentId rigidBodyId = reg.idOf(kRigidBodyName);
+    for (auto& [e, rec] : im.bodies) {
+        if (rec.motion != JPH::EMotionType::Dynamic || !im.bi().IsActive(rec.id)) continue;
+        auto* t = static_cast<Transform*>(world.get(transformId, e));
+        if (!t) continue;
+        JPH::RVec3 p;
+        JPH::Quat q;
+        im.bi().GetPositionAndRotation(rec.id, p, q);
+        t->position = fromJ(p);
+        fromQuat(q, t->yaw, t->pitch, t->roll);
+        if (rec.lockRotation) t->pitch = t->roll = 0.0f;
+        rec.position = t->position;
+        rec.yaw = t->yaw;
+        rec.pitch = t->pitch;
+        rec.roll = t->roll;
+        if (auto* rb = rigidBodyId != kInvalidComponent ? static_cast<RigidBody*>(world.get(rigidBodyId, e)) : nullptr) {
+            rb->velocity = fromJ(im.bi().GetLinearVelocity(rec.id));
+            rec.velocity = rb->velocity;
+        }
+    }
+}
+
+CharacterState JoltPhysicsWorld::moveCharacter(EntityId e, const CharacterController& cc, const MoveIntent& intent, float dt) {
+    Impl& im = *impl_;
+    auto it = im.characters.find(e);
+    if (it == im.characters.end()) return {};
+    JPH::CharacterVirtual& ch = *it->second.character;
+
+    // Wanted horizontal velocity (never more than full speed, whatever the client sent).
+    float x = std::isfinite(intent.x) ? intent.x : 0.0f;
+    float z = std::isfinite(intent.z) ? intent.z : 0.0f;
+    float len = std::sqrt(x * x + z * z);
+    if (len > 1.0f) {
+        x /= len;
+        z /= len;
+    }
+    const JPH::Vec3 wish(x * cc.moveSpeed, 0.0f, z * cc.moveSpeed);
+    const JPH::Vec3 gravity = im.system.GetGravity() * cc.gravityScale;
+
+    ch.UpdateGroundVelocity();
+    const JPH::Vec3 current = ch.GetLinearVelocity();
+    const JPH::Vec3 ground = ch.GetGroundVelocity();
+    const bool onGround = ch.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+    const bool towardsGround = (current.GetY() - ground.GetY()) < 0.1f;
+
+    JPH::Vec3 velocity;
+    if (onGround && towardsGround) {
+        velocity = ground + wish;
+        if (intent.jump && cc.jumpSpeed > 0.0f) velocity += JPH::Vec3(0, cc.jumpSpeed, 0);
+    } else {
+        JPH::Vec3 horizontal(current.GetX(), 0, current.GetZ());
+        float k = std::clamp(cc.airControl * 10.0f * dt, 0.0f, 1.0f);
+        velocity = horizontal + (wish - horizontal) * k + JPH::Vec3(0, current.GetY(), 0);
+    }
+    velocity += gravity * dt;
+    ch.SetLinearVelocity(velocity);
+
+    JPH::CharacterVirtual::ExtendedUpdateSettings update;
+    update.mStickToFloorStepDown = JPH::Vec3(0, -std::max(0.0f, cc.stepHeight), 0);
+    update.mWalkStairsStepUp = JPH::Vec3(0, std::max(0.0f, cc.stepHeight), 0);
+    const JoltGlobals& g = jolt();
+    ch.ExtendedUpdate(dt, gravity, update, JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, Layers::kMoving),
+                      JPH::DefaultObjectLayerFilter(g.objectPairs, Layers::kMoving), {}, {}, im.temp);
+
+    if (len > 0.01f) it->second.yaw = std::atan2(x, z);  // models face +Z
+    return characterState(e);
+}
+
+CharacterState JoltPhysicsWorld::characterState(EntityId e) const {
+    auto it = impl_->characters.find(e);
+    if (it == impl_->characters.end()) return {};
+    const JPH::CharacterVirtual& ch = *it->second.character;
+    CharacterState s;
+    s.position = fromJ(ch.GetPosition());
+    s.velocity = fromJ(ch.GetLinearVelocity());
+    s.yaw = it->second.yaw;
+    s.grounded = ch.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+    return s;
+}
+
+void JoltPhysicsWorld::setCharacterState(EntityId e, const CharacterState& state) {
+    auto it = impl_->characters.find(e);
+    if (it == impl_->characters.end()) return;
+    JPH::CharacterVirtual& ch = *it->second.character;
+    ch.SetPosition(toJR(state.position));
+    ch.SetLinearVelocity(toJ(state.velocity));
+    it->second.yaw = state.yaw;
+    // Ground contacts belong to the old position: find them again so the next step starts from
+    // the same situation as on the server.
+    const JoltGlobals& g = jolt();
+    ch.RefreshContacts(JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, Layers::kMoving),
+                       JPH::DefaultObjectLayerFilter(g.objectPairs, Layers::kMoving), {}, {}, impl_->temp);
+}
+
+void JoltPhysicsWorld::writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) {
+    auto it = impl_->characters.find(e);
+    if (it == impl_->characters.end()) return;
+    if (auto* t = world.get<Transform>(e)) {
+        t->position = state.position;
+        t->yaw = state.yaw;
+    }
+    if (auto* cc = world.get<CharacterController>(e)) {
+        cc->velocity = state.velocity;
+        cc->grounded = state.grounded ? 1u : 0u;
+        cc->move = move;
+    }
+    it->second.position = state.position;
+    it->second.velocity = state.velocity;
+}
+
+bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore) const {
+    float len = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
+    if (len < 1e-6f || maxDistance <= 0.0f) return false;
+    JPH::Vec3 dir = toJ(direction) / len;
+    JPH::RRayCast ray{toJR(origin), dir * maxDistance};
+    JPH::RayCastResult result;
+    IgnoreEntityFilter filter(ignore);
+    const JPH::BodyFilter defaultFilter;
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, ignore != kInvalidEntity ? filter : defaultFilter)) return false;
+    JPH::RVec3 point = ray.GetPointOnRay(result.mFraction);
+    JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), result.mBodyID);
+    if (!lock.Succeeded()) return false;
+    const JPH::Body& body = lock.GetBody();
+    hit.entity = static_cast<EntityId>(body.GetUserData());
+    hit.point = fromJ(point);
+    hit.normal = fromJ(body.GetWorldSpaceSurfaceNormal(result.mSubShapeID2, point));
+    hit.distance = result.mFraction * maxDistance;
+    return true;
+}
+
+void JoltPhysicsWorld::addImpulse(EntityId e, Vec3 impulse) {
+    auto it = impl_->bodies.find(e);
+    if (it == impl_->bodies.end() || it->second.motion != JPH::EMotionType::Dynamic) return;
+    impl_->bi().AddImpulse(it->second.id, toJ(impulse));
+    impl_->bi().ActivateBody(it->second.id);
+}
+
+}  // namespace me

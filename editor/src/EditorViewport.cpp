@@ -10,24 +10,16 @@
 // clang-format on
 
 #include "EditorApp.h"
+#include "me/core/Profiler.h"
+#include "me/physics/PhysicsComponents.h"
+#include "me/render/SceneRenderer.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
 
 namespace {
 
-// R = Ry(yaw) * Rx(pitch) * Rz(roll) — the same order as the shaders.
-void rotationMatrix(float yaw, float pitch, float roll, float r[3][3]) {
-    float ca = std::cos(yaw), sa = std::sin(yaw);
-    float cb = std::cos(pitch), sb = std::sin(pitch);
-    float cc = std::cos(roll), sc = std::sin(roll);
-    const float yx[3][3] = {{ca, sa * sb, sa * cb}, {0, cb, -sb}, {-sa, ca * sb, ca * cb}};
-    for (int i = 0; i < 3; ++i) {
-        r[i][0] = yx[i][0] * cc + yx[i][1] * sc;
-        r[i][1] = -yx[i][0] * sc + yx[i][1] * cc;
-        r[i][2] = yx[i][2];
-    }
-}
+using render::rotationMatrix;
 
 render::Mat4 compose(const Transform& t) {
     float r[3][3];
@@ -201,7 +193,7 @@ bool EditorApp::drawGizmo() {
 void EditorApp::drawViewportToolbar() {
     if (session_) return;
     const float pad = 8.0f;
-    const float width = 410.0f;
+    const float width = 480.0f;
     ImGui::SetCursorScreenPos(ImVec2(viewportOrigin_.x + viewportSize_.x - width - pad, viewportOrigin_.y + pad));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8, 4));
     const char* names[] = {tr("Move (W)"), tr("Rotate (E)"), tr("Scale (R)")};
@@ -215,9 +207,12 @@ void EditorApp::drawViewportToolbar() {
     ImGui::SameLine(0, 8);
     if (ImGui::Button(gizmoLocal_ ? tr("Local") : tr("World"))) gizmoLocal_ = !gizmoLocal_;
     ImGui::SameLine(0, 8);
-    if (snap_) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    // `active` is read once: toggling snap_ inside the button must not unbalance Push/Pop
+    // (that mismatch used to crash the editor).
+    const bool snapActive = snap_;
+    if (snapActive) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
     if (ImGui::Button(tr("Snap"))) snap_ = !snap_;
-    if (snap_) ImGui::PopStyleColor();
+    if (snapActive) ImGui::PopStyleColor();
     if (ImGui::BeginPopupContextItem("snap")) {
         ImGui::SetNextItemWidth(120);
         ImGui::DragFloat(tr("move"), &snapMove_, 0.05f, 0.01f, 100.0f, "%.2f");
@@ -228,6 +223,14 @@ void EditorApp::drawViewportToolbar() {
         ImGui::EndPopup();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Right-click: snap steps"));
+    // Gizmos: what is drawn on top of the scene (core + modules)
+    ImGui::SameLine(0, 8);
+    if (ImGui::Button(tr("Gizmos"))) ImGui::OpenPopup("gizmos");
+    if (ImGui::BeginPopup("gizmos")) {
+        if (ImGui::MenuItem(tr("Show server-only markers"), nullptr, &settings_.showServerMarkers)) saveSettings();
+        forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Gizmos); });
+        ImGui::EndPopup();
+    }
     ImGui::PopStyleVar();
 }
 
@@ -265,7 +268,18 @@ void EditorApp::drawViewport() {
         ImGui::EndDragDropTarget();
     }
 
-    drawColliderShapes(draw);
+    // --- what modules draw in the scene (collider wireframes, ...)
+    {
+        SceneOverlay overlay;
+        overlay.draw = draw;
+        overlay.viewProj = lastViewProj_;
+        overlay.origin = viewportOrigin_;
+        overlay.size = viewportSize_;
+        overlay.world = viewedWorld();
+        overlay.selected = inspectAsset_ ? kInvalidEntity : selected_;
+        overlay.playing = session_ != nullptr;
+        forEachModule("drawSceneOverlay", [&](EditorModule& m) { m.drawSceneOverlay(overlay); });
+    }
 
     // --- labels of server-only markers (spawners, start points, ...)
     if (!session_ && settings_.showServerMarkers) {
@@ -359,115 +373,10 @@ void EditorApp::drawViewport() {
     ImGui::End();
 }
 
-// ============================================================================ collider wireframes
-
-void EditorApp::drawColliderShapes(ImDrawList* draw) {
-    World* world = viewedWorld();
-    if (!world) return;
-    const ComponentRegistry& reg = world->registry();
-    const ComponentId transformId = reg.idOf(kTransformName);
-    const ComponentId colliderId = reg.idOf(kColliderName);
-    const ComponentId bodyId = reg.idOf(kRigidBodyName);
-    const ComponentId characterId = reg.idOf(kCharacterControllerName);
-    if (transformId == kInvalidComponent || colliderId == kInvalidComponent) return;
-    ClientHost* viewer = session_ ? playClient(viewedPlayWorld_) : nullptr;
-
-    auto drawEntity = [&](EntityId e) {
-        Transform t = *static_cast<const Transform*>(world->get(transformId, e));
-        if (viewer) viewer->sampleTransform(e, t);
-        float r[3][3];
-        rotationMatrix(t.yaw, t.pitch, t.roll, r);
-        auto toWorld = [&](Vec3 v) {  // v: local, already scaled
-            return Vec3{t.position.x + r[0][0] * v.x + r[0][1] * v.y + r[0][2] * v.z, t.position.y + r[1][0] * v.x + r[1][1] * v.y + r[1][2] * v.z,
-                        t.position.z + r[2][0] * v.x + r[2][1] * v.y + r[2][2] * v.z};
-        };
-        auto line = [&](Vec3 a, Vec3 b, ImU32 color) {
-            float ax, ay, ad, bx, by, bd;
-            Vec3 wa = toWorld(a), wb = toWorld(b);
-            if (!render::projectToScreen(lastViewProj_, wa, ax, ay, ad) || !render::projectToScreen(lastViewProj_, wb, bx, by, bd)) return;
-            draw->AddLine(ImVec2(viewportOrigin_.x + ax * viewportSize_.x, viewportOrigin_.y + ay * viewportSize_.y),
-                          ImVec2(viewportOrigin_.x + bx * viewportSize_.x, viewportOrigin_.y + by * viewportSize_.y), color, 1.5f);
-        };
-        // circle around `c` in the plane spanned by u and v
-        auto circle = [&](Vec3 c, Vec3 u, Vec3 v, float radius, ImU32 color, float from = 0.0f, float to = 6.2831853f) {
-            const int n = 24;
-            Vec3 prev{};
-            for (int i = 0; i <= n; ++i) {
-                float a = from + (to - from) * static_cast<float>(i) / n;
-                Vec3 p = c + u * (std::cos(a) * radius) + v * (std::sin(a) * radius);
-                if (i) line(prev, p, color);
-                prev = p;
-            }
-        };
-        auto capsule = [&](Vec3 center, float radius, float height, ImU32 color) {
-            float half = std::max(0.0f, 0.5f * height - radius);
-            Vec3 top = center + Vec3{0, half, 0}, bottom = center - Vec3{0, half, 0};
-            const Vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
-            circle(top, X, Z, radius, color);
-            circle(bottom, X, Z, radius, color);
-            for (Vec3 d : {X, Z, X * -1.0f, Z * -1.0f}) line(top + d * radius, bottom + d * radius, color);
-            circle(top, X, Y, radius, color, 0.0f, 3.1415927f);
-            circle(top, Z, Y, radius, color, 0.0f, 3.1415927f);
-            circle(bottom, X, Y, radius, color, 3.1415927f, 6.2831853f);
-            circle(bottom, Z, Y, radius, color, 3.1415927f, 6.2831853f);
-        };
-
-        const bool selectedOne = e == selected_ && !inspectAsset_;
-        if (const auto* cc = characterId != kInvalidComponent ? static_cast<const CharacterController*>(world->get(characterId, e)) : nullptr) {
-            capsule({0, 0.5f * std::max(cc->height, 2.0f * cc->radius), 0}, cc->radius, std::max(cc->height, 2.0f * cc->radius),
-                    selectedOne ? IM_COL32(120, 230, 255, 255) : IM_COL32(120, 230, 255, 150));
-            return;
-        }
-        const auto* c = static_cast<const Collider*>(world->get(colliderId, e));
-        if (!c) return;
-        const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world->get(bodyId, e)) : nullptr;
-        ImU32 color = IM_COL32(110, 230, 110, 255);                                                      // static
-        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic)) color = IM_COL32(110, 160, 255, 255);    // dynamic
-        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Kinematic)) color = IM_COL32(255, 180, 80, 255);   // kinematic
-        if (!selectedOne) color = (color & 0x00FFFFFFu) | (150u << 24);
-        const Vec3 s = t.scale;
-        const Vec3 center{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z};
-        switch (static_cast<ColliderShape>(c->shape)) {
-            case ColliderShape::Sphere: {
-                float radius = c->radius * std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
-                circle(center, {1, 0, 0}, {0, 0, 1}, radius, color);
-                circle(center, {1, 0, 0}, {0, 1, 0}, radius, color);
-                circle(center, {0, 0, 1}, {0, 1, 0}, radius, color);
-                break;
-            }
-            case ColliderShape::Capsule: {
-                float radius = c->radius * std::max(std::abs(s.x), std::abs(s.z));
-                capsule(center, radius, std::max(c->height * std::abs(s.y), 2.0f * radius), color);
-                break;
-            }
-            default: {
-                Vec3 h{0.5f * c->size.x * s.x, 0.5f * c->size.y * s.y, 0.5f * c->size.z * s.z};
-                Vec3 p[8];
-                for (int i = 0; i < 8; ++i) p[i] = center + Vec3{(i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z};
-                const int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-                for (const auto& edge : edges) line(p[edge[0]], p[edge[1]], color);
-                break;
-            }
-        }
-    };
-
-    const ComponentId modelId = reg.idOf(kModelName);
-    if (settings_.showColliders) {
-        for (EntityId e : world->entitiesWith(colliderId)) drawEntity(e);
-        if (characterId != kInvalidComponent)
-            for (EntityId e : world->entitiesWith(characterId))
-                if (!world->has(colliderId, e)) drawEntity(e);
-        return;
-    }
-    // Collision-only entities (no model) are invisible otherwise: always show their outline.
-    for (EntityId e : world->entitiesWith(colliderId))
-        if (e != selected_ && (modelId == kInvalidComponent || !world->has(modelId, e))) drawEntity(e);
-    if (selected_ != kInvalidEntity && !inspectAsset_ && world->alive(selected_) && world->has(transformId, selected_)) drawEntity(selected_);
-}
-
 // ============================================================================ rendering
 
 void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
+    ME_PROFILE_SCOPE("Editor: scene view");
     drawItems_.clear();
     drawn_.clear();
 
@@ -534,8 +443,19 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
         view.cameraPosition = camera_.position;
     }
     view.gridExtent = std::max(400.0f, camera_.position.y * 8.0f);
+    if (controllingPlayer()) {  // looking through a player's eyes: the game's camera settings
+        const RenderingSettings& r = project_.settings.rendering;
+        followCamera_.fovY = r.fieldOfView * 3.14159265f / 180.0f;
+        view.viewProj = followCamera_.viewProj(aspect);
+        for (int i = 0; i < 3; ++i) view.clearColor[i] = r.clearColor[i];
+    }
     lastViewProj_ = view.viewProj;
     scene_->render(cmd, frameIndex, view, drawItems_);
+    const render::RenderStats& stats = scene_->stats();
+    ME_PROFILE_COUNTER("Draw calls", stats.drawCalls);
+    ME_PROFILE_COUNTER("Triangles", stats.triangles);
+    ME_PROFILE_COUNTER("Instances", stats.instances);
+    if (stats.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", stats.gpuMs);
 }
 
 }  // namespace me::editor

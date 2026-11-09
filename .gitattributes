@@ -2,6 +2,7 @@
 * text=auto
 *.sln text eol=crlf
 *.bat text eol=crlf
+*.sh text eol=lf
 
 # Binary assets (consider Git LFS for big ones: git lfs track "*.fbx")
 *.fbx binary

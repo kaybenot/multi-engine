@@ -1,0 +1,85 @@
+#pragma once
+// Collects profiling data while recording (the engine's profiling Sink, me/core/Profiler.h).
+//
+// Every thread writes into its own buffer (the lock is only ever contended while a frame is
+// being closed). A frame of the chosen track (e.g. "Editor") closes the current frame: the
+// zones finished since the previous one move into it. The newest `maxFrames` frames are kept.
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "me/core/Profiler.h"
+#include "me/profiler/Capture.h"
+
+namespace me::profiler {
+
+class Recorder final : public profiling::Sink, public profiling::Controller {
+public:
+    // One per process: profiling scopes may run on any thread at any time.
+    static Recorder& instance();
+
+    // ---- Controller
+    bool recording() const override { return recording_; }
+    void start(const char* frameTrack, uint32_t maxFrames) override;
+    bool stop(const std::filesystem::path& file, std::string* error) override;
+
+    void stop();  // keeps the data (snapshot() still works)
+    void clear();
+    void setSource(std::string source) { source_ = std::move(source); }
+    uint32_t maxFrames() const { return maxFrames_; }
+    size_t frameCount() const;
+    uint64_t framesRecorded() const { return framesRecorded_; }  // ever, including dropped ones
+    // Everything recorded so far (or since the last clear) as a capture.
+    Capture snapshot() const;
+
+    // ---- Sink
+    void begin(const char* name) override;
+    void end() override;
+    void counter(const char* name, double value) override;
+    void frame(const char* track) override;
+
+private:
+    Recorder() = default;
+    struct RecZone {
+        const char* name;
+        uint64_t start, end;
+        uint16_t depth, thread;
+    };
+    struct ThreadBuffer {
+        std::mutex mutex;
+        uint16_t index = 0;
+        uint32_t generation = 0;  // recordings started; old data is dropped on a new one
+        std::vector<std::pair<const char*, uint64_t>> open;  // stack: name, start
+        std::vector<RecZone> done;
+        std::vector<std::pair<const char*, double>> counters;
+    };
+    struct RecFrame {
+        uint64_t start = 0, end = 0;
+        std::vector<RecZone> zones;
+        std::vector<std::pair<const char*, double>> counters;
+    };
+
+    ThreadBuffer& buffer();
+    uint64_t now() const;
+
+    std::atomic<bool> recording_{false};
+    std::string source_ = "Engine";
+    const char* frameTrack_ = "";
+    uint32_t maxFrames_ = 600;
+    std::atomic<uint32_t> generation_{0};
+    std::chrono::steady_clock::time_point origin_{};
+    uint64_t frameStart_ = 0;
+    uint64_t framesRecorded_ = 0;
+    mutable std::mutex mutex_;  // frames_, threads_
+    std::deque<RecFrame> frames_;
+    std::vector<std::unique_ptr<ThreadBuffer>> threads_;  // never shrinks: thread_local pointers stay valid
+};
+
+// "2026-11-09 14:03:12" and "20261109-140312" (file names) for captures.
+std::string localTimeText(bool forFileName);
+
+}  // namespace me::profiler

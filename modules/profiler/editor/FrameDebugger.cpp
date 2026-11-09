@@ -1,0 +1,89 @@
+// Frame Debugger: the draw calls of the scene view's last frame. Step through them to see the
+// image being built call by call (the view draws only up to the selected one).
+#include <algorithm>
+#include <format>
+
+#include "ProfilerEditor.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/render/SceneRenderer.h"
+
+namespace me::editor {
+
+void ProfilerEditor::drawFrameDebugger(bool& open) {
+    ImGui::SetNextWindowSize(ImVec2(560, 520), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(windowTitle("Frame Debugger", "FrameDebugger").c_str(), &open)) {
+        ImGui::End();
+        return;
+    }
+    render::SceneRenderer& renderer = context_->renderer();
+    const render::RenderStats& stats = renderer.stats();
+
+    if (ImGui::Checkbox(tr("Step through draw calls"), &frameDebugging_)) {
+        drawLimit_ = frameDebugging_ ? static_cast<int>(stats.drawCalls) : -1;
+        renderer.setDrawLimit(drawLimit_);
+        selectedCall_ = drawLimit_ - 1;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The scene view draws only the calls up to the selected one."));
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", trf("{} draw calls, {} instances, {} triangles", stats.drawCalls, stats.instances, stats.triangles).c_str());
+    if (stats.gpuMs >= 0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", trf("| GPU {:.2f} ms", stats.gpuMs).c_str());
+    }
+
+    if (frameDebugging_) {
+        int count = static_cast<int>(stats.calls.size());
+        drawLimit_ = std::clamp(drawLimit_, 0, count);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::SliderInt("##limit", &drawLimit_, 0, count, tr("%d calls drawn"))) {
+            renderer.setDrawLimit(drawLimit_);
+            selectedCall_ = drawLimit_ - 1;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && ImGui::IsWindowFocused() && drawLimit_ < count) renderer.setDrawLimit(++drawLimit_);
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && ImGui::IsWindowFocused() && drawLimit_ > 0) renderer.setDrawLimit(--drawLimit_);
+    }
+
+    if (ImGui::BeginTable("calls", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                          ImVec2(0, ImGui::GetContentRegionAvail().y - 80))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 36);
+        ImGui::TableSetupColumn(tr("Mesh"), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(tr("Instances"), ImGuiTableColumnFlags_WidthFixed, 70);
+        ImGui::TableSetupColumn(tr("Triangles"), ImGuiTableColumnFlags_WidthFixed, 80);
+        ImGui::TableSetupColumn(tr("First instance"), ImGuiTableColumnFlags_WidthFixed, 90);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < stats.calls.size(); ++i) {
+            const render::DrawCallInfo& c = stats.calls[i];
+            ImGui::TableNextRow();
+            const bool drawn = !frameDebugging_ || static_cast<int>(i) < drawLimit_;
+            if (!drawn) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1));
+            ImGui::TableNextColumn();
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(std::to_string(i + 1).c_str(), selectedCall_ == static_cast<int>(i), ImGuiSelectableFlags_SpanAllColumns)) {
+                selectedCall_ = static_cast<int>(i);
+                if (frameDebugging_) {
+                    drawLimit_ = static_cast<int>(i) + 1;
+                    renderer.setDrawLimit(drawLimit_);
+                }
+            }
+            ImGui::PopID();
+            ImGui::TableNextColumn();
+            std::string name = c.grid ? std::string(tr("Grid (editor)")) : c.asset == 0 ? std::string(tr("Cube (built-in)")) : context_->assets().displayName(c.asset);
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%u", c.instances);
+            ImGui::TableNextColumn();
+            ImGui::Text("%llu", static_cast<unsigned long long>(c.grid ? 2 : uint64_t{c.indices / 3} * c.instances));
+            ImGui::TableNextColumn();
+            ImGui::Text("%u", c.firstInstance);
+            if (!drawn) ImGui::PopStyleColor();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextWrapped("%s", tr("Every mesh is one instanced draw call: entities with the same model are drawn together. Many different models mean many draw calls."));
+    ImGui::End();
+}
+
+}  // namespace me::editor

@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Vulkan 1.3 renderer, window and input (SDL3) and the Dear ImGui interface. Used by the game client and the editor; the dedicated server never contains it.": "Renderer Vulkan 1.3, okno i wejście (SDL3) oraz interfejs Dear ImGui. Używa go klient gry i edytor; serwer dedykowany nigdy go nie zawiera."
+  }
+}

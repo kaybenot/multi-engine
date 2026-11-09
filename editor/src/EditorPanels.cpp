@@ -9,10 +9,10 @@
 
 #include "EditorApp.h"
 #include "LogBuffer.h"
-#include "ModelImporter.h"
-#include "Platform.h"
+#include "me/editor/Platform.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/render/SceneRenderer.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
@@ -131,18 +131,15 @@ void EditorApp::drawPlaySettings() {
     ImGui::SeparatorText(tr("Session"));
     ImGui::BeginDisabled(running);
     ImGui::SliderInt(tr("Clients"), &playSettings_.clientCount, 0, 16);
-    // Server settings belong to the project (game builds use them too).
-    int tickRate = static_cast<int>(playSettings_.server.tickRate);
-    if (ImGui::SliderInt(tr("Server tick rate"), &tickRate, 5, 60, "%d Hz")) playSettings_.server.tickRate = static_cast<uint32_t>(tickRate);
-    bool serverChanged = ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SliderFloat(tr("View distance"), &playSettings_.server.interestRadius, 20.0f, 500.0f, "%.0f m");
-    serverChanged |= ImGui::IsItemDeactivatedAfterEdit();
-    if (serverChanged) {
-        project_.tickRate = playSettings_.server.tickRate;
-        project_.interestRadius = playSettings_.server.interestRadius;
-        project_.save();
-    }
     ImGui::EndDisabled();
+    // Server settings belong to the project (game builds use them too).
+    const NetworkSettings& net = project_.settings.network;
+    ImGui::TextDisabled("%s", trf("Server: {} Hz, view distance {:.0f} m", net.tickRate, net.interestRadius).c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Project Settings..."))) {
+        settingsPage_ = "Network";
+        focusWindow("ProjectSettings");
+    }
 
     ImGui::SeparatorText(tr("Simulated network (live)"));
     float latency = static_cast<float>(playSettings_.network.latencyMs);
@@ -173,7 +170,7 @@ void EditorApp::drawPlaySettings() {
 
     ImGui::SeparatorText("C#");
     ImGui::BeginDisabled(buildState_ == 1);
-    if (ImGui::Button(buildState_ == 1 ? tr("Building...") : tr("Build scripts (Ctrl+B)"))) startScriptBuild();
+    if (ImGui::Button(buildState_ == 1 ? tr("Building...") : tr("Build scripts (Ctrl+R)"))) startScriptBuild();
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Checkbox(tr("automatically"), &settings_.autoBuildScripts)) saveSettings();
@@ -382,20 +379,18 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
     }
     const bool isTransform = desc.name == kTransformName;
     const bool isModel = desc.name == kModelName;
-    const bool isCollider = desc.name == kColliderName;
-    const bool isRigidBody = desc.name == kRigidBodyName;
-    const bool isCharacter = desc.name == kCharacterControllerName;
     ImGui::BeginDisabled(readOnly);
     for (size_t i = 0; i < desc.fields.size(); ++i) {
         const FieldDesc& f = desc.fields[i];
         uint8_t* p = data + f.offset;
-        // Collider: only the sizes the chosen shape uses.
-        if (isCollider) {
-            const auto shape = static_cast<ColliderShape>(reinterpret_cast<const Collider*>(data)->shape);
-            if ((f.name == "size" && shape != ColliderShape::Box) || (f.name == "radius" && shape == ColliderShape::Box) ||
-                (f.name == "height" && shape != ColliderShape::Capsule))
-                continue;
-        }
+        // How to show the field: core components here, module components ask their module.
+        FieldWidget widget;
+        if (isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) widget.kind = FieldWidget::Kind::Degrees;
+        else if (isModel && f.name == "tint") widget.kind = FieldWidget::Kind::Color;
+        else
+            for (const ActiveModule& m : editorModules_)
+                if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
+        if (widget.kind == FieldWidget::Kind::Hidden) continue;
         ImGui::PushID(static_cast<int>(i));
 
         ImGui::TextColored(syncColor(f.mode), "%s", syncLetter(f.mode));
@@ -430,22 +425,19 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             }
             case FieldKind::Int: changed |= ImGui::DragScalar(label, intType(f.size, true), p, 0.2f); break;
             case FieldKind::UInt:
-                if ((isCollider && f.name == "shape") || (isRigidBody && f.name == "motion")) {
-                    static const char* shapes[] = {"Box", "Sphere", "Capsule"};
-                    static const char* motions[] = {"Static", "Kinematic", "Dynamic"};
-                    const char** names = isCollider ? shapes : motions;
+                if (widget.kind == FieldWidget::Kind::Enum && f.size == 4 && !widget.options.empty()) {
                     uint32_t v;
                     std::memcpy(&v, p, 4);
-                    int index = static_cast<int>(std::min<uint32_t>(v, 2));
-                    const char* shown[3] = {tr(names[0]), tr(names[1]), tr(names[2])};
-                    if (ImGui::Combo(label, &index, shown, 3)) {
+                    const int count = static_cast<int>(widget.options.size());
+                    int index = static_cast<int>(std::min<uint32_t>(v, static_cast<uint32_t>(count - 1)));
+                    std::vector<const char*> shown;
+                    for (const char* o : widget.options) shown.push_back(tr(o));
+                    if (ImGui::Combo(label, &index, shown.data(), count)) {
                         v = static_cast<uint32_t>(index);
                         std::memcpy(p, &v, 4);
                         changed = true;
                     }
-                    if (isRigidBody && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                        ImGui::SetTooltip("%s", tr("Static: never moves. Kinematic: moved by game code (doors, platforms), pushes others.\nDynamic: simulated on the server (falls, collides, can be pushed)."));
-                } else if ((isRigidBody && f.name == "lockRotation") || (isCharacter && f.name == "grounded")) {
+                } else if (widget.kind == FieldWidget::Kind::Checkbox && f.size == 4) {
                     uint32_t v;
                     std::memcpy(&v, p, 4);
                     bool b = v != 0;
@@ -454,7 +446,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                         std::memcpy(p, &v, 4);
                         changed = true;
                     }
-                } else if (isModel && f.name == "tint") {
+                } else if (widget.kind == FieldWidget::Kind::Color && f.size == 4) {
                     uint32_t c;
                     std::memcpy(&c, p, 4);
                     float rgba[4] = {(c & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, ((c >> 16) & 255) / 255.0f, ((c >> 24) & 255) / 255.0f};
@@ -470,7 +462,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             case FieldKind::Float:
                 if (f.size == 8) {
                     changed |= ImGui::DragScalar(label, ImGuiDataType_Double, p, 0.05f);
-                } else if ((isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) || (isCharacter && f.name == "maxSlope")) {
+                } else if (widget.kind == FieldWidget::Kind::Degrees) {
                     float radians;
                     std::memcpy(&radians, p, 4);
                     float degrees = radians * kRadToDeg;
@@ -556,6 +548,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                 break;
             }
         }
+        if (widget.tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr(widget.tooltip));
         if (differs) {
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -584,9 +577,7 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         if (!open) toRemove = c;
         if (expanded) {
             changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false);
-            if (desc.name == kColliderName) changed |= drawColliderTools(world, e);
-            if (desc.name == kRigidBodyName && !world.get<Collider>(e))
-                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Needs a Collider (the shape that collides)."));
+            forEachModule("drawComponentExtras", [&](EditorModule& m) { changed |= m.drawComponentExtras(world, e, desc); });
         }
         ImGui::PopID();
     }
@@ -670,32 +661,6 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         ImGui::EndPopup();
     }
     return changed;
-}
-
-bool EditorApp::drawColliderTools(World& world, EntityId e) {
-    // Size the collider from the model's bounds (in the model's own space; Transform.scale is
-    // applied on top by physics, like for the mesh).
-    const Model* model = world.get<Model>(e);
-    if (!model || !model->mesh) return false;
-    ImGui::BeginDisabled(scene_->meshFor(model->mesh) == 0);
-    bool clicked = ImGui::Button(tr("Fit to model"));
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Sets the size and center from the model's bounds."));
-    if (!clicked) return false;
-    Vec3 mn, mx;
-    scene_->meshBounds(scene_->meshFor(model->mesh), mn, mx);
-    Collider* c = world.get<Collider>(e);
-    Vec3 size{mx.x - mn.x, mx.y - mn.y, mx.z - mn.z};
-    c->center = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
-    switch (static_cast<ColliderShape>(c->shape)) {
-        case ColliderShape::Sphere: c->radius = 0.5f * std::max({size.x, size.y, size.z}); break;
-        case ColliderShape::Capsule:
-            c->radius = 0.5f * std::max(size.x, size.z);
-            c->height = std::max(size.y, 2.0f * c->radius);
-            break;
-        default: c->size = size; break;
-    }
-    return true;
 }
 
 void EditorApp::drawInspector() {
@@ -817,23 +782,11 @@ void EditorApp::drawAssetInspector() {
     switch (type) {
         case AssetType::Model: {
             if (!info) break;
-            ImportSettings importSettings = readImportSettings(path);
-            ImGui::SeparatorText(tr("Import"));
-            ImGui::DragFloat(tr("Scale"), &importSettings.scale, 0.01f, 0.0001f, 1000.0f, "%.4f");
-            if (ImGui::IsItemDeactivatedAfterEdit()) {
-                writeImportSettings(path, importSettings);
-                refreshAssets();  // re-imports because the .meta is newer than the mesh
-            }
-            if (ImGui::Button(tr("Reimport"))) {
-                MeshData mesh;
-                std::string error;
-                if (importModel(path, importSettings, mesh, &error) && writeMesh(assets_.importedPath(info->id, ".mesh"), mesh, &error)) {
-                    scene_->invalidateMesh(info->id);
-                    logInfo("{}", trf("Reimported {} ({} triangles)", pathToUtf8(path.filename()), mesh.indices.size() / 3));
-                } else {
-                    logError("{}", trf("Import failed: {}", error));
-                }
-            }
+            // import settings come from the importer (model import module)
+            bool drawn = false;
+            forEachModule("drawAssetInspector", [&](EditorModule& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (!drawn)
+                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("No importer for models: enable \"Model import (assimp)\" in the Package Manager."));
             render::MeshHandle mesh = scene_->meshFor(info->id);
             Vec3 mn, mx;
             scene_->meshBounds(mesh, mn, mx);

@@ -21,13 +21,14 @@ EditScene::~EditScene() {
     world_.reset();  // the world references the registry
 }
 
-void EditScene::rebuildTypes(IGameModule* module) {
+void EditScene::rebuildTypes(IGameModule* module, const ModuleSet* modules) {
     json content = world_ ? save() : json{{"version", scene::kVersion}, {"entities", json::array()}};
     const bool wasClean = !world_ || !dirty();
 
     auto registry = std::make_unique<ComponentRegistry>();
     auto rpcs = std::make_unique<RpcRegistry>();
     registerBuiltins(*registry);
+    if (modules) modules->registerComponents(*registry);
     if (module && !module->registerTypes(*registry, *rpcs)) logError("C#: registering components failed (see above)");
     registry->finalize();
 
@@ -67,7 +68,7 @@ bool EditScene::loadFile(const fs::path& file, std::string* error) {
         if (w.rfind("unknown component", 0) != 0) logWarn("scene: {}", w);
     size_t missingCount = 0;
     for (const auto& [e, comps] : missing_) missingCount += comps.size();
-    if (missingCount) logWarn("scene: {} component(s) without a C# type - data kept (build the scripts?)", missingCount);
+    if (missingCount) logWarn("scene: {} component(s) of unknown type - data kept (scripts not built, or a package is disabled?)", missingCount);
     file_ = file;
     resetHistory();
     return true;

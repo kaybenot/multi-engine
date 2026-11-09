@@ -1,439 +1,201 @@
-#include "I18n.h"
+#include "me/editor/I18n.h"
 
-#include <cstring>
-#include <string_view>
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <regex>
+#include <sstream>
 #include <unordered_map>
 
+#include <SDL3/SDL_locale.h>
+#include <nlohmann/json.hpp>
+
+#include "me/core/Log.h"
+
 namespace me::editor {
+namespace fs = std::filesystem;
 
 namespace {
 
-Language g_language = Language::English;
-
-struct Entry {
-    const char* en;
-    const char* text;
+struct Table {
+    LanguageInfo info;
+    std::unordered_map<std::string, std::string> strings;    // English -> translation (node-based: stable)
+    std::unordered_map<std::string_view, const char*> lookup;  // views of `strings` (non-empty translations)
 };
 
-// Polish. Keys are the exact English strings used in the code (including {} placeholders,
-// which must stay in the same order).
-const Entry kPolish[] = {
-    {"Box", "Prostopadłościan"},
-    {"Sphere", "Kula"},
-    {"Capsule", "Kapsuła"},
-    {"Static", "Statyczne"},
-    {"Kinematic", "Kinematyczne"},
-    {"Dynamic", "Dynamiczne"},
-    {"Fit to model", "Dopasuj do modelu"},
-    {"Sets the size and center from the model's bounds.", "Ustawia rozmiar i środek według wymiarów modelu."},
-    {"Needs a Collider (the shape that collides).", "Potrzebny jest Collider (kształt, który się zderza)."},
-    {"Show all colliders", "Pokazuj wszystkie kształty kolizji"},
-    {"Prediction (corrections / waiting)", "Predykcja (korekty / oczekujące)"},
-    {"Corrections: the server disagreed with the prediction and the client replayed its inputs.\nWaiting: inputs not yet confirmed (about the round trip time x 60).\nLast correction: {:.3f} m",
-     "Korekty: serwer nie zgodził się z predykcją i klient powtórzył swoje wejścia.\nOczekujące: wejścia jeszcze niepotwierdzone (mniej więcej ping x 60).\nOstatnia korekta: {:.3f} m"},
-    {"Static: never moves. Kinematic: moved by game code (doors, platforms), pushes others.\nDynamic: simulated on the server (falls, collides, can be pushed).",
-     "Statyczne: nigdy się nie rusza. Kinematyczne: porusza je kod gry (drzwi, platformy), popycha inne.\nDynamiczne: symulowane na serwerze (spada, zderza się, można je pchać)."},
-    {" (connecting...)", " (łączy się...)"},
-    {"(missing script)", "(brak skryptu)"},
-    {"(no fields)", "(brak pól)"},
-    {"(none)", "(brak)"},
-    {"+ Create", "+ Utwórz"},
-    {"+ add client", "+ dodaj klienta"},
-    {"- remove last", "- usuń ostatniego"},
-    {"3D object (cube)", "Obiekt 3D (sześcian)"},
-    {"> Play (F5)", "> Graj (F5)"},
-    {"> Play (waiting for build)", "> Graj (czeka na kompilację)"},
-    {">| Step", ">| Krok"},
-    {"A client system runs on each client: presentation, input, effects.",
-     "System klienta działa na każdym kliencie: wygląd, sterowanie, efekty."},
-    {"A component is data attached to entities. Fields with [Sync] are sent to clients. Put it in Scripts/Server if only the server needs it.",
-     "Komponent to dane dołączone do encji. Pola z [Sync] są wysyłane do klientów. Umieść go w Scripts/Server, jeśli potrzebuje go tylko serwer."},
-    {"A message (RPC) is sent between client and server; the serialization is generated.",
-     "Wiadomość (RPC) jest przesyłana między klientem a serwerem; serializacja jest generowana."},
-    {"A server system runs game logic on the server every tick (authoritative).",
-     "System serwera wykonuje logikę gry na serwerze w każdym ticku (serwer decyduje)."},
-    {"Add component", "Dodaj komponent"},
-    {"Audio", "Dźwięk"},
-    {"Auto-scroll", "Przewijaj"},
-    {"Browse...", "Wybierz..."},
-    {"Build scripts (Ctrl+B)", "Kompiluj skrypty (Ctrl+B)"},
-    {"Build scripts automatically when they change", "Kompiluj skrypty automatycznie po zmianie"},
-    {"Build scripts", "Kompiluj skrypty"},
-    {"Building scripts: {}", "Kompilacja skryptów: {}"},
-    {"Building...", "Kompiluję..."},
-    {"C# Client System", "System klienta C#"},
-    {"C# Component", "Komponent C#"},
-    {"C# Message (RPC)", "Wiadomość C# (RPC)"},
-    {"C# Server System", "System serwera C#"},
-    {"C# could not be loaded: {}", "Nie udało się wczytać C#: {}"},
-    {"C# is not loaded - build the engine with build.bat (it needs the .NET SDK).",
-     "C# nie jest wczytany - zbuduj silnik przez build.bat (potrzebny .NET SDK)."},
-    {"C# namespace: {}", "Przestrzeń nazw C#: {}"},
-    {"C#: building...", "C#: kompilacja..."},
-    {"C#: errors", "C#: błędy"},
-    {"Cancel", "Anuluj"},
-    {"Cannot create project: {}", "Nie można utworzyć projektu: {}"},
-    {"Cannot delete {}: {}", "Nie można usunąć {}: {}"},
-    {"Cannot import {}: {}", "Nie można zaimportować {}: {}"},
-    {"Cannot open project: {}", "Nie można otworzyć projektu: {}"},
-    {"Cannot open scene: {}", "Nie można otworzyć sceny: {}"},
-    {"Cannot read this prefab.", "Nie można odczytać tego prefabu."},
-    {"Cannot save scene: {}", "Nie można zapisać sceny: {}"},
-    {"Changed components appear in the inspector after the build.", "Zmienione komponenty pojawią się w inspektorze po kompilacji."},
-    {"Changes are saved to the prefab file. Spawners and World.Instantiate use the new values; entities already placed in scenes are copies and stay as they are.",
-     "Zmiany zapisują się w pliku prefabu. Spawnery i World.Instantiate użyją nowych wartości; encje już postawione na scenach są kopiami i się nie zmienią."},
-    {"Clear", "Wyczyść"},
-    {"Client {} (player {})", "Klient {} (gracz {})"},
-    {"Client", "Klient"},
-    {"Client: read only (state from the server).", "Klient: tylko podgląd (stan od serwera)."},
-    {"Clients", "Klienci"},
-    {"Code editor", "Edytor kodu"},
-    {"Command", "Polecenie"},
-    {"Components of this script stay in scenes as missing data until you remove them.",
-     "Komponenty tego skryptu zostaną w scenach jako brakujące dane, dopóki ich nie usuniesz."},
-    {"Console", "Konsola"},
-    {"Copy path", "Kopiuj ścieżkę"},
-    {"Copy", "Kopiuj"},
-    {"Create prefab", "Utwórz prefab"},
-    {"Create", "Utwórz"},
-    {"Created {}", "Utworzono {}"},
-    {"Delete \"{}\"?", "Usunąć \"{}\"?"},
-    {"Delete", "Usuń"},
-    {"Differs from the server: the update has not arrived yet\n(or the field is OwnerOnly and this client is not the owner).",
-     "Różni się od serwera: aktualizacja jeszcze nie dotarła\n(albo pole jest OwnerOnly, a ten klient nie jest właścicielem)."},
-    {"Don't save", "Nie zapisuj"},
-    {"Drag a file here from the content browser, click to pick, right-click to clear.",
-     "Przeciągnij tu plik z przeglądarki projektu, kliknij, aby wybrać, prawy przycisk czyści."},
-    {"Duplicate", "Duplikuj"},
-    {"Edit", "Edycja"},
-    {"Empty entity", "Pusta encja"},
-    {"Empty. Drop files here from Explorer, or right-click > Create.",
-     "Pusto. Upuść tu pliki z Eksploratora albo prawy przycisk > Utwórz."},
-    {"Empty. Right-click: Create > C# Component / System.", "Pusto. Prawy przycisk: Utwórz > Komponent / System C#."},
-    {"Engine", "Silnik"},
-    {"Entity #{}", "Encja #{}"},
-    {"Entity", "Encja"},
-    {"Exit", "Wyjdź"},
-    {"File", "Plik"},
-    {"Files can only be moved within Assets or within Scripts.", "Pliki można przenosić tylko w obrębie Assets albo w obrębie Scripts."},
-    {"Folder", "Folder"},
-    {"Game (C#)", "Gra (C#)"},
-    {"Hierarchy", "Hierarchia"},
-    {"ImGui demo", "Demo ImGui"},
-    {"Import failed: {}", "Import nie powiódł się: {}"},
-    {"Import files...", "Importuj pliki..."},
-    {"Import", "Import"},
-    {"Import...", "Importuj..."},
-    {"Imported {}", "Zaimportowano {}"},
-    {"In: {}", "W: {}"},
-    {"Inspector", "Inspektor"},
-    {"Invalid name.", "Nieprawidłowa nazwa."},
-    {"It will be moved to the recycle bin.", "Trafi do kosza."},
-    {"Language", "Język"},
-    {"Latency", "Opóźnienie"},
-    {"Local", "Lokalnie"},
-    {"Location", "Lokalizacja"},
-    {"Model", "Model"},
-    {"Move (W)", "Przesuń (W)"},
-    {"Moved to the recycle bin: {}", "Przeniesiono do kosza: {}"},
-    {"Name", "Nazwa"},
-    {"Namespace: {}", "Przestrzeń nazw: {}"},
-    {"Network", "Sieć"},
-    {"New C# component...", "Nowy komponent C#..."},
-    {"New folder", "Nowy folder"},
-    {"New prefab", "Nowy prefab"},
-    {"New project", "Nowy projekt"},
-    {"New project...", "Nowy projekt..."},
-    {"New scene", "Nowa scena"},
-    {"Not imported (see the console). A cube is shown instead.", "Nie zaimportowano (zobacz konsolę). Zamiast niego widać sześcian."},
-    {"Nothing found.", "Nic nie znaleziono."},
-    {"Open in code editor", "Otwórz w edytorze kodu"},
-    {"Open project...", "Otwórz projekt..."},
-    {"Open scripts in code editor", "Otwórz skrypty w edytorze kodu"},
-    {"Open", "Otwórz"},
-    {"Opened as: <command> <project folder> -g <file>:<line>", "Uruchamiane jako: <polecenie> <folder projektu> -g <plik>:<linia>"},
-    {"OwnerOnly: sent only to the client that owns the entity", "OwnerOnly: wysyłane tylko do klienta, który jest właścicielem encji"},
-    {"Packet loss", "Utrata pakietów"},
-    {"Place in scene", "Postaw na scenie"},
-    {"Play settings", "Ustawienia gry"},
-    {"Play: server + {} client(s)", "Gra: serwer + klienci: {}"},
-    {"Player", "Gracz"},
-    {"Playing: code changes reload live, component changes apply after Stop.",
-     "W trakcie gry: zmiany kodu wczytują się na żywo, zmiany komponentów po Stop."},
-    {"Prefab created: {}", "Utworzono prefab: {}"},
-    {"Prefab", "Prefab"},
-    {"Preferences", "Ustawienia"},
-    {"Preferences...", "Ustawienia..."},
-    {"Project created: {}", "Utworzono projekt: {}"},
-    {"Project opened: {} ({})", "Otwarto projekt: {} ({})"},
-    {"Project", "Projekt"},
-    {"RMB + WASD/QE: fly   LMB: select   W/E/R: move/rotate/scale   F: focus   drop models here",
-     "PPM + WASD/QE: lot   LPM: wybór   W/E/R: przesuń/obróć/skaluj   F: pokaż   upuść tu modele"},
-    {"RMB + WASD/QE: fly   wheel: speed   LMB: select   F: focus", "PPM + WASD/QE: lot   kółko: prędkość   LPM: wybór   F: pokaż"},
-    {"Received", "Odebrane"},
-    {"Recent projects", "Ostatnie projekty"},
-    {"Redo", "Ponów"},
-    {"Refresh", "Odśwież"},
-    {"Reimport", "Importuj ponownie"},
-    {"Reimported {} ({} triangles)", "Ponownie zaimportowano {} (trójkątów: {})"},
-    {"Reliable: sent on change over the reliable channel", "Reliable: wysyłane przy zmianie kanałem niezawodnym"},
-    {"Rename", "Zmień nazwę"},
-    {"Reset window layout", "Przywróć układ okien"},
-    {"Right-click: snap steps", "Prawy przycisk: kroki przyciągania"},
-    {"Rotate (E)", "Obróć (E)"},
-    {"Save changes to scene \"{}\"?", "Zapisać zmiany w scenie \"{}\"?"},
-    {"Save scene as", "Zapisz scenę jako"},
-    {"Save scene as...", "Zapisz scenę jako..."},
-    {"Save scene", "Zapisz scenę"},
-    {"Save", "Zapisz"},
-    {"Scale (R)", "Skaluj (R)"},
-    {"Scale", "Skala"},
-    {"Scene opened: {} ({} entities)", "Otwarto scenę: {} (encji: {})"},
-    {"Scene saved: {}", "Zapisano scenę: {}"},
-    {"Scene view", "Widok sceny"},
-    {"Scene", "Scena"},
-    {"Script build failed ({} errors). Double-click an error to open it.",
-     "Kompilacja skryptów nie powiodła się (błędów: {}). Kliknij dwukrotnie błąd, aby go otworzyć."},
-    {"Script", "Skrypt"},
-    {"Scripts (C#)", "Skrypty (C#)"},
-    {"Scripts built.", "Skrypty skompilowane."},
-    {"Scripts changed since the last build - building...", "Skrypty zmieniły się od ostatniej kompilacji - kompiluję..."},
-    {"Scripts", "Skrypty"},
-    {"Sees entities", "Widzi encji"},
-    {"Select an entity in the hierarchy or click it in the view.", "Wybierz encję w hierarchii albo kliknij ją w widoku."},
-    {"Select an entity in the hierarchy or the view, or a file in the content browser.",
-     "Wybierz encję w hierarchii lub w widoku albo plik w przeglądarce projektu."},
-    {"Server only: never sent to clients", "Tylko serwer: nigdy nie jest wysyłane do klientów"},
-    {"Server tick / render tick", "Tick serwera / renderu"},
-    {"Server tick rate", "Tickrate serwera"},
-    {"Server", "Serwer"},
-    {"Server-only marker (spawner, start point, ...)", "Znacznik tylko dla serwera (spawner, punkt startu, ...)"},
-    {"Server: changes to [Sync] fields are sent to clients. Play mode changes are not saved.",
-     "Serwer: zmiany pól [Sync] trafią do klientów. Zmiany w trybie gry nie są zapisywane."},
-    {"Server: tick {}  |  sent: {:.1f} kB/s reliable, {:.1f} kB/s unreliable  |  snapshots cut by budget: {}",
-     "Serwer: tick {}  |  wysłane: {:.1f} kB/s niezawodne, {:.1f} kB/s zawodne  |  snapshoty ucięte przez budżet: {}"},
-    {"Session", "Sesja"},
-    {"Set as startup scene", "Ustaw jako scenę startową"},
-    {"Show in Explorer", "Pokaż w Eksploratorze"},
-    {"Show in content browser", "Pokaż w przeglądarce projektu"},
-    {"Show in folder", "Pokaż w folderze"},
-    {"Show in view", "Pokaż w widoku"},
-    {"Show project folder", "Pokaż folder projektu"},
-    {"Show server-only markers", "Pokazuj znaczniki serwera"},
-    {"Simulated network (live)", "Symulowana sieć (na żywo)"},
-    {"Size: {:.2f} x {:.2f} x {:.2f}", "Rozmiar: {:.2f} x {:.2f} x {:.2f}"},
-    {"Snap", "Przyciągaj"},
-    {"Snapshots (applied / discarded)", "Snapshoty (zastosowane / odrzucone)"},
-    {"Startup scene of the project.", "Scena startowa projektu."},
-    {"Statistics appear in play mode.", "Statystyki pojawią się w trybie gry."},
-    {"Stop", "Stop"},
-    {"System default app", "Domyślna aplikacja systemu"},
-    {"Text", "Tekst"},
-    {"Texture", "Tekstura"},
-    {"The C# type {} does not exist (renamed, deleted or not compiled). Its data is kept: build the scripts or remove the component.",
-     "Typ C# {} nie istnieje (zmieniona nazwa, usunięty albo nieskompilowany). Dane są zachowane: skompiluj skrypty albo usuń komponent."},
-    {"The file exists and will be overwritten.", "Plik istnieje i zostanie nadpisany."},
-    {"This client does not see it (out of view range, server-only, or not arrived yet).",
-     "Ten klient jej nie widzi (poza zasięgiem, tylko serwer albo jeszcze nie dotarła)."},
-    {"This editor was built without .NET - C# gameplay is not available.", "Ten edytor zbudowano bez .NET - rozgrywka w C# jest niedostępna."},
-    {"This entity exists only on the server (never sent to clients).", "Ta encja istnieje tylko na serwerze (nigdy nie trafia do klientów)."},
-    {"This scene is open.", "Ta scena jest otwarta."},
-    {"Time scale", "Prędkość czasu"},
-    {"Tip: drag the model into the view to place it.", "Wskazówka: przeciągnij model do widoku, aby go postawić."},
-    {"Undo", "Cofnij"},
-    {"Unreliable: sent on change over the unreliable channel, resent until acknowledged",
-     "Unreliable: wysyłane przy zmianie kanałem zawodnym, ponawiane do potwierdzenia"},
-    {"Unsaved changes", "Niezapisane zmiany"},
-    {"Untitled", "Bez nazwy"},
-    {"Use letters, digits and _ (a C# type name).", "Użyj liter, cyfr i _ (nazwa typu C#)."},
-    {"Use", "Użycie"},
-    {"View distance", "Zasięg widzenia"},
-    {"View", "Widok"},
-    {"Waiting for the script build to finish...", "Czekam na koniec kompilacji skryptów..."},
-    {"World", "Świat"},
-    {"You can also drag files from Explorer into the editor window.", "Możesz też przeciągnąć pliki z Eksploratora do okna edytora."},
-    {"[] Stop (F5)", "[] Stop (F5)"},
-    {"\nreplicated to clients", "\nwysyłany do klientów"},
-    {"\nserver only", "\ntylko serwer"},
-    {"automatically", "automatycznie"},
-    {"collect debug", "zbieraj debug"},
-    {"does not exist in: {}", "nie istnieje w: {}"},
-    {"editing", "edycja"},
-    {"interpolation", "interpolacja"},
-    {"move", "przesuń"},
-    {"name", "nazwa"},
-    {"nothing found", "nic nie znaleziono"},
-    {"owner: player {}", "właściciel: gracz {}"},
-    {"paused", "pauza"},
-    {"playing", "gra"},
-    {"reliable kB/s", "niezawodne kB/s"},
-    {"replicated to clients", "wysyłany do klientów"},
-    {"rotate", "obrót"},
-    {"scale", "skala"},
-    {"search (name, component, #id)", "szukaj (nazwa, komponent, #id)"},
-    {"search in project", "szukaj w projekcie"},
-    {"search", "szukaj"},
-    {"server only", "tylko serwer"},
-    {"unreliable kB/s", "zawodne kB/s"},
-    {"visible on {} of {} clients", "widoczna u {} z {} klientów"},
-    {"{}  |  {} objects", "{}  |  obiektów: {}"},
-    {"{} -> drop on a folder to make a prefab", "{} -> upuść na folder, aby zrobić prefab"},
-    {"{} / {} entities", "{} / {} encji"},
-    {"{} KB", "{} KB"},
-    {"{} already exists there", "{} już tam istnieje"},
-    {"{}: {} entities", "{}: encji: {}"},
-    {"(local only)", "(tylko lokalnie)"},
-    {"(missing)", "(brak folderu)"},
-    {"(not pushed yet)", "(jeszcze nie wypchnięte)"},
-    {"+ client", "+ klient"},
-    {"A git repository keeps the history of every change and lets you share the project (GitHub, GitLab, ...).",
-     "Repozytorium git przechowuje historię każdej zmiany i pozwala udostępnić projekt (GitHub, GitLab, ...)."},
-    {"Add existing project...", "Dodaj istniejący projekt..."},
-    {"Branches", "Gałęzie"},
-    {"Build & run window", "Okno budowania i uruchamiania"},
-    {"Build & run", "Budowanie i uruchamianie"},
-    {"Build (Ctrl+Shift+B)", "Zbuduj (Ctrl+Shift+B)"},
-    {"Build and run (F7)", "Zbuduj i uruchom (F7)"},
-    {"Build and run", "Zbuduj i uruchom"},
-    {"Build game", "Zbuduj grę"},
-    {"Build", "Budowanie"},
-    {"Building {}...", "Budowanie {}..."},
-    {"Cannot start {}: {}", "Nie można uruchomić {}: {}"},
-    {"Changes ({})", "Zmiany ({})"},
-    {"Changes committed.", "Zmiany zatwierdzone."},
-    {"Choose the game project to work on. The engine and every project are separate folders (and git repositories).",
-     "Wybierz projekt gry, nad którym chcesz pracować. Silnik i każdy projekt to osobne foldery (i osobne repozytoria git)."},
-    {"Client {}", "Klient {}"},
-    {"Clients with Build and run", "Klientów przy Zbuduj i uruchom"},
-    {"Clone from git...", "Sklonuj z git..."},
-    {"Clone project from git", "Sklonuj projekt z git"},
-    {"Clone project from git...", "Sklonuj projekt z git..."},
-    {"Clone", "Sklonuj"},
-    {"Cloned, but the repository has no .meproject: it is not a Multi Engine project.",
-     "Sklonowano, ale repozytorium nie ma pliku .meproject: to nie jest projekt Multi Engine."},
-    {"Closes the editor, compiles the engine and the editor (build.bat) and starts it again.",
-     "Zamyka edytor, kompiluje silnik i edytor (build.bat) i uruchamia go ponownie."},
-    {"Commit ({})", "Zatwierdź ({})"},
-    {"Commit and push", "Zatwierdź i wypchnij"},
-    {"Commit message (what changed and why)", "Opis zmian (co się zmieniło i dlaczego)"},
-    {"Commit something first.", "Najpierw zatwierdź jakieś zmiany."},
-    {"Copy hash", "Kopiuj hash"},
-    {"Create a git repository (version control)", "Utwórz repozytorium git (kontrola wersji)"},
-    {"Create and switch", "Utwórz i przełącz"},
-    {"Create git repository", "Utwórz repozytorium git"},
-    {"Discard changes", "Odrzuć zmiany"},
-    {"Download and apply commits from the remote (fast-forward only).", "Pobierz i zastosuj commity ze zdalnego repozytorium (tylko fast-forward)."},
-    {"Fetch", "Pobierz"},
-    {"Game build cancelled: fix the script errors first.", "Budowanie gry przerwane: najpierw popraw błędy w skryptach."},
-    {"Game build failed: {}", "Budowanie gry nie powiodło się: {}"},
-    {"Game build waits for the script build...", "Budowanie gry czeka na kompilację skryptów..."},
-    {"Game build", "Build gry"},
-    {"Game built: {}", "Gra zbudowana: {}"},
-    {"Git repository created.", "Utworzono repozytorium git."},
-    {"Git was not found. Install Git for Windows (git-scm.com) and restart the editor.",
-     "Nie znaleziono gita. Zainstaluj Git for Windows (git-scm.com) i uruchom edytor ponownie."},
-    {"History", "Historia"},
-    {"Install GitHub CLI (cli.github.com) and run \"gh auth login\" once to publish projects to GitHub from here. Or create an empty repository on github.com and paste its URL above.",
-     "Zainstaluj GitHub CLI (cli.github.com) i raz wykonaj \"gh auth login\", aby publikować projekty na GitHub stąd. Albo utwórz puste repozytorium na github.com i wklej jego adres powyżej."},
-    {"Last build: {}", "Ostatni build: {}"},
-    {"Merge into current", "Scal do bieżącej"},
-    {"Merge stopped (conflicts?). Resolve them in your code editor, then commit.",
-     "Scalanie zatrzymane (konflikty?). Rozwiąż je w edytorze kodu, potem zatwierdź."},
-    {"Modified", "Zmieniony"},
-    {"No changes since the last commit.", "Brak zmian od ostatniego commita."},
-    {"No commits yet.", "Jeszcze nie ma commitów."},
-    {"No game build yet: Build > Build game.", "Nie ma jeszcze buildu gry: Budowanie > Zbuduj grę."},
-    {"No projects yet: create one, add an existing folder or clone a repository.",
-     "Nie ma jeszcze projektów: utwórz nowy, dodaj istniejący folder albo sklonuj repozytorium."},
-    {"No remote repository: set its URL in Version control > Remote.", "Brak zdalnego repozytorium: ustaw jego adres w Kontrola wersji > Zdalne."},
-    {"Nothing running. Clients connect to 127.0.0.1; on other PCs: <Game>.exe --connect <server IP>",
-     "Nic nie działa. Klienci łączą się z 127.0.0.1; na innych komputerach: <Gra>.exe --connect <IP serwera>"},
-    {"Open folder", "Otwórz folder"},
-    {"Open the last project at start", "Otwieraj ostatni projekt przy starcie"},
-    {"Play as client 0", "Graj jako klient 0"},
-    {"Private", "Prywatne"},
-    {"Project upgraded to engine version {}", "Projekt zaktualizowany do wersji silnika {}"},
-    {"Projects (hub)...", "Projekty (hub)..."},
-    {"Publish to GitHub", "Opublikuj na GitHub"},
-    {"Pull", "Ściągnij"},
-    {"Push ({})", "Wypchnij ({})"},
-    {"Push", "Wypchnij"},
-    {"Rebuild editor from source", "Przebuduj edytor ze źródeł"},
-    {"Rebuild the editor with CMake in the engine folder (cmake --build).", "Przebuduj edytor przez CMake w folderze silnika (cmake --build)."},
-    {"Rebuilding the editor: it closes now and starts again when the build is done.",
-     "Przebudowa edytora: zamyka się teraz i uruchomi ponownie po kompilacji."},
-    {"Remote repository (origin)", "Zdalne repozytorium (origin)"},
-    {"Remote", "Zdalne"},
-    {"Remove from list", "Usuń z listy"},
-    {"Repository name", "Nazwa repozytorium"},
-    {"Run client", "Uruchom klienta"},
-    {"Run server", "Uruchom serwer"},
-    {"Run", "Uruchamianie"},
-    {"Server started (UDP port {}).", "Serwer uruchomiony (port UDP {})."},
-    {"Show builds folder", "Pokaż folder buildów"},
-    {"Show engine folder", "Pokaż folder silnika"},
-    {"Sign-in is handled by git (Git Credential Manager opens a browser window the first time).",
-     "Logowanie obsługuje git (za pierwszym razem Git Credential Manager otworzy okno przeglądarki)."},
-    {"Stop all", "Zatrzymaj wszystko"},
-    {"Stop game", "Zatrzymaj grę"},
-    {"Switch", "Przełącz"},
-    {"The folder already exists.", "Folder już istnieje."},
-    {"The repository is {} (above the project).", "Repozytorium to {} (nad projektem)."},
-    {"The scene has unsaved changes (they are saved when you commit).", "Scena ma niezapisane zmiany (zapiszą się przy zatwierdzaniu)."},
-    {"The server is already running.", "Serwer już działa."},
-    {"This project already has a remote repository.", "Ten projekt ma już zdalne repozytorium."},
-    {"This project is not under version control yet.", "Ten projekt nie jest jeszcze pod kontrolą wersji."},
-    {"Tick rate {} Hz, view distance {:.0f} m (Play settings)", "Tickrate {} Hz, zasięg widzenia {:.0f} m (Ustawienia gry)"},
-    {"UDP port", "Port UDP"},
-    {"URL", "Adres"},
-    {"Uncommitted changes go with you to the other branch (if they do not conflict).",
-     "Niezatwierdzone zmiany przechodzą z tobą na drugą gałąź (jeśli nie ma konfliktu)."},
-    {"Version control", "Kontrola wersji"},
-    {"You control this player: WASD walk, Space/LMB attack, RMB turn camera, wheel zoom",
-     "Sterujesz tym graczem: WASD chodzenie, Spacja/LPM atak, PPM obrót kamery, kółko zoom"},
-    {"added", "dodany"},
-    {"all", "wszystkie"},
-    {"building game...", "budowanie gry..."},
-    {"conflict", "konflikt"},
-    {"control player", "steruj graczem"},
-    {"deleted", "usunięty"},
-    {"failed - is \"gh auth login\" done?", "nie udało się - czy wykonano \"gh auth login\"?"},
-    {"git: changed since the last commit", "git: zmieniony od ostatniego commita"},
-    {"git: new file", "git: nowy plik"},
-    {"modified", "zmieniony"},
-    {"new branch name", "nazwa nowej gałęzi"},
-    {"new", "nowy"},
-    {"none", "żadne"},
-    {"renamed", "przemianowany"},
-    {"stop", "zatrzymaj"},
-    {"{} exited (code {})", "{} zakończył działanie (kod {})"},
-    {"|> Resume (F6)", "|> Wznów (F6)"},
-    {"|| Pause (F6)", "|| Pauza (F6)"},
+struct State {
+    std::map<std::string, std::unique_ptr<Table>> tables;  // by code
+    std::vector<LanguageInfo> list;
+    const Table* current = nullptr;  // nullptr = English
+    std::string code = "en";
 };
 
-const std::unordered_map<std::string_view, const char*>& polish() {
-    static const std::unordered_map<std::string_view, const char*> table = [] {
-        std::unordered_map<std::string_view, const char*> t;
-        for (const Entry& e : kPolish) t.emplace(e.en, e.text);
-        return t;
-    }();
-    return table;
+State& state() {
+    static State s;
+    return s;
+}
+
+void rebuildLookup(Table& t) {
+    t.lookup.clear();
+    size_t translated = 0;
+    for (const auto& [en, text] : t.strings) {
+        if (text.empty()) continue;
+        t.lookup.emplace(en, text.c_str());
+        ++translated;
+    }
+    t.info.translated = translated;
+}
+
+bool readFile(const fs::path& file, nlohmann::json& out) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return false;
+    out = nlohmann::json::parse(in, nullptr, false);
+    return !out.is_discarded() && out.is_object();
 }
 
 }  // namespace
 
-void setLanguage(Language language) { g_language = language; }
-Language language() { return g_language; }
+void loadLanguages(const std::vector<fs::path>& folders) {
+    State& s = state();
+    s.tables.clear();
+    s.current = nullptr;
+    for (const fs::path& folder : folders) {
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(folder, ec)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+            nlohmann::json j;
+            if (!readFile(entry.path(), j)) {
+                logWarn("translations: cannot read {}", entry.path().string());
+                continue;
+            }
+            std::string code = j.value("code", entry.path().stem().string());
+            if (code.empty() || code == "en") continue;  // English is the source language
+            auto& table = s.tables[code];
+            if (!table) table = std::make_unique<Table>();
+            table->info.code = code;
+            if (j.contains("name")) table->info.name = j.value("name", code);
+            if (j.contains("englishName")) table->info.englishName = j.value("englishName", code);
+            if (table->info.name.empty()) table->info.name = code;
+            if (auto it = j.find("strings"); it != j.end() && it->is_object())
+                for (const auto& [en, text] : it->items())
+                    if (text.is_string() && (!text.get<std::string>().empty() || !table->strings.count(en))) table->strings[en] = text.get<std::string>();
+        }
+    }
+    s.list.clear();
+    s.list.push_back({"en", "English", "English", 0});
+    for (auto& [code, table] : s.tables) {
+        rebuildLookup(*table);
+        s.list.push_back(table->info);
+    }
+    setLanguage(s.code);
+}
 
-const char* languageCode(Language language) { return language == Language::Polish ? "pl" : "en"; }
-const char* languageNativeName(Language language) { return language == Language::Polish ? "Polski" : "English"; }
-Language languageFromCode(std::string_view code) { return code == "pl" ? Language::Polish : Language::English; }
+const std::vector<LanguageInfo>& languages() {
+    State& s = state();
+    if (s.list.empty()) s.list.push_back({"en", "English", "English", 0});
+    return s.list;
+}
+
+void setLanguage(std::string_view code) {
+    State& s = state();
+    auto it = s.tables.find(std::string(code));
+    s.current = it == s.tables.end() ? nullptr : it->second.get();
+    s.code = s.current ? std::string(code) : std::string("en");
+}
+
+const std::string& language() { return state().code; }
+
+std::string systemLanguage() {
+    int count = 0;
+    SDL_Locale** locales = SDL_GetPreferredLocales(&count);
+    std::string result = "en";
+    if (locales) {
+        for (int i = 0; i < count && locales[i]; ++i) {
+            std::string lang = locales[i]->language ? locales[i]->language : "";
+            if (lang == "en") break;
+            if (state().tables.count(lang)) {
+                result = lang;
+                break;
+            }
+        }
+        SDL_free(locales);
+    }
+    return result;
+}
 
 const char* tr(const char* english) {
-    if (g_language == Language::English || !english) return english;
-    const auto& table = polish();
-    auto it = table.find(english);
-    return it == table.end() ? english : it->second;
+    const Table* t = state().current;
+    if (!t || !english) return english;
+    auto it = t->lookup.find(english);
+    return it == t->lookup.end() ? english : it->second;
+}
+
+// ============================================================================ tooling
+
+std::vector<std::string> collectSourceStrings(const std::vector<fs::path>& sourceFolders) {
+    // tr("..."), trf("...", ...), windowTitle("...", id), TR_NOOP("...")
+    static const std::regex call(R"re(\b(?:tr|trf|windowTitle|TR_NOOP)\(\s*"((?:[^"\\]|\\.)*)")re");
+    std::vector<std::string> keys;
+    for (const fs::path& folder : sourceFolders) {
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            const fs::path& p = it->path();
+            if (p.extension() != ".cpp" && p.extension() != ".h") continue;
+            std::ifstream in(p, std::ios::binary);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            const std::string text = ss.str();
+            for (std::sregex_iterator m(text.begin(), text.end(), call), end; m != end; ++m) {
+                const std::string raw = (*m)[1].str();
+                std::string key;
+                for (size_t i = 0; i < raw.size(); ++i) {
+                    if (raw[i] != '\\' || i + 1 == raw.size()) {
+                        key += raw[i];
+                        continue;
+                    }
+                    char c = raw[++i];
+                    key += c == 'n' ? '\n' : c == 't' ? '\t' : c;  // \" \\ and the rest: the character itself
+                }
+                if (!key.empty()) keys.push_back(std::move(key));
+            }
+        }
+    }
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    return keys;
+}
+
+size_t writeLanguageTemplate(const fs::path& folder, const std::string& code, const std::string& name, const std::string& englishName,
+                             const std::vector<std::string>& keys, std::string* error) {
+    const fs::path file = folder / (code + ".json");
+    nlohmann::json existing;
+    std::map<std::string, std::string> strings;
+    if (readFile(file, existing))
+        if (auto it = existing.find("strings"); it != existing.end() && it->is_object())
+            for (const auto& [en, text] : it->items())
+                if (text.is_string()) strings[en] = text.get<std::string>();
+    for (const std::string& k : keys) strings.emplace(k, "");  // keeps translations, adds new keys
+    size_t missing = 0;
+    nlohmann::ordered_json j;
+    j["code"] = code;
+    j["name"] = existing.is_object() ? existing.value("name", name) : name;
+    j["englishName"] = existing.is_object() ? existing.value("englishName", englishName) : englishName;
+    nlohmann::ordered_json s = nlohmann::ordered_json::object();
+    for (const auto& [en, text] : strings) {
+        s[en] = text;
+        missing += text.empty() ? 1 : 0;
+    }
+    j["strings"] = std::move(s);
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        if (error) *error = "cannot write " + file.string();
+        return missing;
+    }
+    out << j.dump(2) << "\n";
+    return missing;
 }
 
 }  // namespace me::editor

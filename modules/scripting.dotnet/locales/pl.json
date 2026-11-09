@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Hosts the .NET runtime and runs the game's C# components, systems and messages on the server and the clients.": "Uruchamia środowisko .NET i kod gry w C# (komponenty, systemy, wiadomości) na serwerze i klientach."
+  }
+}

@@ -8,8 +8,7 @@
 #include <imgui_internal.h>
 
 #include "EditorApp.h"
-#include "ModelImporter.h"
-#include "Platform.h"
+#include "me/editor/Platform.h"
 #include "me/core/Log.h"
 
 namespace me::editor {
@@ -126,24 +125,46 @@ void EditorApp::drawFolderTree(const fs::path& folder, const char* label) {
     }
 }
 
-void EditorApp::drawContentContextMenu(const fs::path& folder) {
-    auto create = [&](CreateKind kind, ScriptKind scriptKind, const char* defaultName) {
-        createKind_ = kind;
-        createScriptKind_ = scriptKind;
-        createFolder_ = folder;
-        if (kind != CreateKind::Script && kind != CreateKind::Folder && !inAssets(folder / "x")) createFolder_ = project_.assetsDir();
-        std::strncpy(nameBuffer_, defaultName, sizeof(nameBuffer_) - 1);
-        openModal(Modal::CreateItem);
+void EditorApp::beginCreate(CreateKind kind, ScriptKind script) {
+    const fs::path folder = contentFolder_.empty() ? project_.assetsDir() : contentFolder_;
+    createKind_ = kind;
+    createScriptKind_ = script;
+    createFolder_ = folder;
+    if (kind != CreateKind::Script && kind != CreateKind::Folder && !inAssets(folder / "x")) createFolder_ = project_.assetsDir();
+    const char* name = "NewComponent";
+    switch (kind) {
+        case CreateKind::Folder: name = "New Folder"; break;
+        case CreateKind::Scene: name = "NewScene"; break;
+        case CreateKind::Prefab: name = "NewPrefab"; break;
+        case CreateKind::Script:
+            name = script == ScriptKind::ServerSystem ? "NewServerSystem"
+                   : script == ScriptKind::ClientSystem ? "NewClientSystem"
+                   : script == ScriptKind::Message      ? "NewMessage"
+                                                        : "NewComponent";
+            break;
+    }
+    std::strncpy(nameBuffer_, name, sizeof(nameBuffer_) - 1);
+    openModal(Modal::CreateItem);
+}
+
+void EditorApp::drawCreateMenuItems(const fs::path& folder) {
+    auto create = [&](CreateKind kind, ScriptKind scriptKind) {
+        contentFolder_ = folder;
+        beginCreate(kind, scriptKind);
     };
+    if (ImGui::MenuItem(tr("Folder"))) create(CreateKind::Folder, ScriptKind::Component);
+    if (ImGui::MenuItem(tr("Scene"))) create(CreateKind::Scene, ScriptKind::Component);
+    if (ImGui::MenuItem(tr("Prefab"))) create(CreateKind::Prefab, ScriptKind::Component);
+    ImGui::Separator();
+    if (ImGui::MenuItem(tr("C# Component"))) create(CreateKind::Script, ScriptKind::Component);
+    if (ImGui::MenuItem(tr("C# Server System"))) create(CreateKind::Script, ScriptKind::ServerSystem);
+    if (ImGui::MenuItem(tr("C# Client System"))) create(CreateKind::Script, ScriptKind::ClientSystem);
+    if (ImGui::MenuItem(tr("C# Message (RPC)"))) create(CreateKind::Script, ScriptKind::Message);
+}
+
+void EditorApp::drawContentContextMenu(const fs::path& folder) {
     if (ImGui::BeginMenu(tr("Create"))) {
-        if (ImGui::MenuItem(tr("Folder"))) create(CreateKind::Folder, ScriptKind::Component, "New Folder");
-        if (ImGui::MenuItem(tr("Scene"))) create(CreateKind::Scene, ScriptKind::Component, "NewScene");
-        if (ImGui::MenuItem(tr("Prefab"))) create(CreateKind::Prefab, ScriptKind::Component, "NewPrefab");
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("C# Component"))) create(CreateKind::Script, ScriptKind::Component, "NewComponent");
-        if (ImGui::MenuItem(tr("C# Server System"))) create(CreateKind::Script, ScriptKind::ServerSystem, "NewServerSystem");
-        if (ImGui::MenuItem(tr("C# Client System"))) create(CreateKind::Script, ScriptKind::ClientSystem, "NewClientSystem");
-        if (ImGui::MenuItem(tr("C# Message (RPC)"))) create(CreateKind::Script, ScriptKind::Message, "NewMessage");
+        drawCreateMenuItems(folder);
         ImGui::EndMenu();
     }
     if (ImGui::MenuItem(tr("Import files..."))) showOpenDialog(DialogKind::ImportFiles);
@@ -345,13 +366,16 @@ void EditorApp::drawContentGrid() {
             draw->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f), IM_COL32(255, 255, 255, 235), style.tag.c_str());
         }
 
-        // git: changed since the last commit (yellow), new (green), conflict (red)
-        if (char st = git_.statusOf(path)) {
-            ImU32 c = st == '?' || st == 'A' ? IM_COL32(110, 220, 110, 255) : st == 'U' ? IM_COL32(255, 80, 80, 255) : IM_COL32(255, 200, 80, 255);
+        // badges from modules (version control: changed since the last commit, new, conflict)
+        for (const ActiveModule& m : editorModules_) {
+            if (m.faulted || !m.module) continue;
+            ImU32 c = 0;
+            const char* tip = nullptr;
+            if (!m.module->fileBadge(path, c, tip)) continue;
             draw->AddCircleFilled(ImVec2(b.x - 2.0f, a.y + 2.0f), 4.5f, c);
-            if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-                ImGui::SetTooltip("%s\n%s", pathToUtf8(path.lexically_relative(project_.root).generic_u8string()).c_str(),
-                                  st == '?' ? tr("git: new file") : tr("git: changed since the last commit"));
+            if (hovered && tip && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+                ImGui::SetTooltip("%s\n%s", pathToUtf8(path.lexically_relative(project_.root).generic_u8string()).c_str(), tip);
+            break;
         }
 
         // name (or inline rename)

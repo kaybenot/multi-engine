@@ -140,14 +140,21 @@ void EditorApp::drawHub() {
     ImGui::Spacing();
     if (ImGui::Checkbox(tr("Open the last project at start"), &settings_.openLastProject)) saveSettings();
     ImGui::SameLine(0, 30);
-    int lang = static_cast<int>(language());
-    const char* names[kLanguageCount];
-    for (int i = 0; i < kLanguageCount; ++i) names[i] = languageNativeName(static_cast<Language>(i));
-    ImGui::SetNextItemWidth(140);
-    if (ImGui::Combo("##language", &lang, names, kLanguageCount)) {
-        settings_.language = static_cast<Language>(lang);
-        setLanguage(settings_.language);
-        saveSettings();
+    // language (also in Edit > Preferences); the label is in the current language
+    ImGui::TextUnformatted(tr("Language"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160);
+    const LanguageInfo* current = &languages().front();
+    for (const LanguageInfo& l : languages())
+        if (l.code == language()) current = &l;
+    if (ImGui::BeginCombo("##language", current->name.c_str())) {
+        for (const LanguageInfo& l : languages())
+            if (ImGui::Selectable(l.name.c_str(), l.code == language())) {
+                setLanguage(l.code);
+                settings_.language = l.code;
+                saveSettings();
+            }
+        ImGui::EndCombo();
     }
     std::vector<std::string> problems;
     LogBuffer::instance().forEach([&](const LogBuffer::Line& line) {

@@ -1,0 +1,72 @@
+#pragma once
+// What the editor offers to the editor parts of modules (EditorModule::context_).
+#include <filesystem>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "me/assets/AssetDatabase.h"
+#include "me/core/Types.h"
+#include "me/runtime/Project.h"
+#include "me/world/ComponentRegistry.h"
+
+namespace me {
+class World;
+class PlaySession;
+class ClientHost;
+class ModuleSet;
+}  // namespace me
+namespace me::render {
+class SceneRenderer;
+}
+
+namespace me::editor {
+
+class EditorContext {
+public:
+    virtual ~EditorContext() = default;
+
+    // ---- project
+    virtual const Project& project() const = 0;
+    virtual ProjectSettings& projectSettings() = 0;
+    virtual void saveProjectSettings() = 0;  // writes ProjectSettings/ and applies the change
+    virtual const ModuleSet& modules() const = 0;
+    virtual const std::filesystem::path& engineDir() const = 0;
+    virtual const std::filesystem::path& userDir() const = 0;  // per-user editor data (settings, crash reports)
+
+    // ---- per-user preferences of a module (saved with the editor settings)
+    virtual nlohmann::json& moduleSettings(const std::string& moduleId) = 0;
+    virtual void saveEditorSettings() = 0;
+
+    // ---- scene being edited
+    virtual World& editWorld() = 0;
+    virtual const ComponentRegistry& registry() const = 0;
+    virtual EntityId selectedEntity() const = 0;  // kInvalidEntity when a file is selected
+    virtual void selectEntity(EntityId entity) = 0;
+    // New entity (Transform + Name) in front of the camera, selected, as one undo step.
+    virtual EntityId createEntity(const char* name) = 0;
+    virtual void markSceneChanged() = 0;  // after changing the edit world (undo step, dirty flag)
+    virtual bool sceneDirty() const = 0;
+    virtual bool saveScene() = 0;
+    virtual bool reloadScene() = 0;  // after the file changed on disk (git pull / switch)
+
+    // ---- play mode
+    virtual PlaySession* playSession() = 0;  // nullptr when not playing
+    virtual World* viewedWorld() = 0;        // play world in the view, or the edit world
+    virtual ClientHost* viewedClient() = 0;  // the client whose world is in the view (or nullptr)
+
+    // ---- assets and rendering
+    virtual AssetDatabase& assets() = 0;
+    virtual void refreshAssets() = 0;  // rescan Assets/ and run importers
+    virtual void selectFile(const std::filesystem::path& file) = 0;
+    virtual void openFile(const std::filesystem::path& file) = 0;  // scene: opens it; script: code editor; ...
+    virtual render::SceneRenderer& renderer() = 0;
+    virtual const std::string& gpuName() const = 0;
+
+    // ---- windows
+    // Open / closed state of a window, remembered across sessions (id = the ImGui id after ###).
+    virtual bool& windowOpen(const std::string& id, bool openByDefault = false) = 0;
+    virtual void focusWindow(const std::string& id) = 0;
+};
+
+}  // namespace me::editor

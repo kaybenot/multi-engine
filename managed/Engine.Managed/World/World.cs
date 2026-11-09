@@ -114,7 +114,7 @@ internal static unsafe class ComponentTypes
     {
         if (s_ids.TryGetValue(typeof(T), out int id)) return id;
         using (var name = new Utf8String(T.ComponentName)) id = Native.Api->ComponentId(world, name.Ptr);
-        if (id < 0) throw new InvalidOperationException($"component {T.ComponentName} is not registered");
+        if (id < 0) throw new InvalidOperationException($"component {T.ComponentName} is not registered (is the module that provides it disabled in the Package Manager, or are the scripts not built?)");
         s_ids[typeof(T)] = id;
         return id;
     }

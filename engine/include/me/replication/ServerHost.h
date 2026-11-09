@@ -40,7 +40,7 @@ public:
 // Authoritative server. Each tick():
 //   1. reads network messages (handshakes, acks, movement commands, RPCs),
 //   2. moves characters: players by their commands (the same steps their client predicted),
-//      NPCs by CharacterController.move,
+//      NPCs by CharacterController.move (physics module),
 //   3. runs gameplay (listener->onTick),
 //   4. simulates physics (rigid bodies) and writes the results into the components,
 //   5. replicates: for every client, figures out which entities it should see (AOI) and
@@ -57,7 +57,10 @@ public:
     void tick();   // advance exactly one fixed step (1 / tickRate)
 
     World& world() { return world_; }
-    PhysicsWorld& physics() { return *physics_; }
+    // Physics comes from the physics module (null when the project does not use it). Install
+    // it before the first tick.
+    PhysicsWorld* physics() { return physics_.get(); }
+    void setPhysics(std::unique_ptr<PhysicsWorld> physics) { physics_ = std::move(physics); }
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }

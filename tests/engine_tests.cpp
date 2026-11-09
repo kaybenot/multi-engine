@@ -1,4 +1,5 @@
 // Minimal self-contained test runner (no external deps). Run: build/bin/engine_tests
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -24,7 +25,10 @@
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
 #include "me/net/LoopbackTransport.h"
-#include "me/physics/PhysicsWorld.h"
+#include "me/modules/Module.h"
+#include "me/physics/JoltPhysics.h"
+#include "me/profiler/Recorder.h"
+#include "me/runtime/ProjectSettings.h"
 #include "me/runtime/PlaySession.h"
 #include "me/world/Builtins.h"
 
@@ -631,9 +635,10 @@ static EntityId addBox(World& w, Vec3 position, Vec3 size, BodyMotion motion, bo
 static void testPhysicsWorld() {
     ComponentRegistry reg;
     registerBuiltins(reg);
+    registerPhysicsComponents(reg);
     reg.finalize();
     World world(reg);
-    PhysicsWorld physics(PhysicsWorld::Role::Server);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
 
     EntityId ground = addBox(world, {0, -1, 0}, {100, 1, 100}, BodyMotion::Static, false);  // top at y = 0
     EntityId crate = addBox(world, {0, 5, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
@@ -735,7 +740,9 @@ static void testCharacterPrediction() {
     ps.clientCount = 2;
     ps.network = {.latencyMs = 80, .jitterMs = 15, .lossPercent = 5};
     ps.seed = 7;
-    PlaySession session(module, ps);
+    ModuleSet modules;  // default project: physics on
+    modules.load(ProjectSettings{}, kModuleServer | kModuleClient);
+    PlaySession session(module, ps, &modules);
     CHECK(session.start());
     const float frame = 1.0f / 60;
     auto run = [&](float seconds) {
@@ -802,6 +809,135 @@ static void testCharacterPrediction() {
     CHECK(std::sqrt(distanceSq(seen.position, serverPos())) < 0.2f);
 }
 
+// Modules: what a project enables, dependency resolution, and that a disabled module really is
+// gone (no physics components, no PhysicsWorld, no prediction). Project settings round trip.
+static void testModulesAndSettings() {
+    namespace fs = std::filesystem;
+    const ModuleCatalog& catalog = ModuleCatalog::instance();
+    CHECK(catalog.find("me.physics") != nullptr);
+    CHECK(catalog.find("me.net.enet") != nullptr && catalog.find("me.net.enet")->info.required);
+
+    ProjectSettings settings;
+    std::vector<std::string> warnings;
+    auto enabled = resolveEnabledModules(catalog, settings, &warnings);
+    auto has = [](const std::vector<std::string>& v, const char* id) { return std::find(v.begin(), v.end(), id) != v.end(); };
+    CHECK(has(enabled, "me.physics") && has(enabled, "me.net.enet"));
+    CHECK(warnings.empty());
+
+    settings.packages.modules["me.physics"] = false;
+    settings.packages.modules["me.net.enet"] = false;   // required: stays on
+    settings.packages.modules["com.example.missing"] = true;
+    warnings.clear();
+    enabled = resolveEnabledModules(catalog, settings, &warnings);
+    CHECK(!has(enabled, "me.physics"));
+    CHECK(has(enabled, "me.net.enet"));
+    CHECK(warnings.size() == 1);  // the missing module
+
+    // Physics off: the components are not registered and nothing is predicted.
+    ModuleSet modules;
+    modules.load(settings, kModuleServer | kModuleClient);
+    CHECK(!modules.enabled("me.physics") && modules.find("me.physics") == nullptr);
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    modules.registerComponents(reg);
+    reg.finalize();
+    CHECK(reg.find(kColliderName) == nullptr && reg.find(kTransformName) != nullptr);
+    LoopbackNetwork net(3);
+    RpcRegistry rpcs;
+    ServerHost server(net.server(), reg, rpcs);
+    modules.serverCreated(server);
+    CHECK(server.physics() == nullptr);
+    for (int i = 0; i < 3; ++i) server.tick();  // runs fine without physics
+
+    // Physics on (the default): every world gets one.
+    ModuleSet withPhysics;
+    withPhysics.load(ProjectSettings{}, kModuleServer | kModuleClient);
+    ComponentRegistry reg2;
+    registerBuiltins(reg2);
+    withPhysics.registerComponents(reg2);
+    reg2.finalize();
+    CHECK(reg2.find(kCharacterControllerName) != nullptr);
+    LoopbackNetwork net2(4);
+    ServerHost server2(net2.server(), reg2, rpcs);
+    withPhysics.serverCreated(server2);
+    CHECK(server2.physics() != nullptr && server2.physics()->role() == PhysicsWorld::Role::Server);
+
+    // Settings: one file per section, unknown (module) sections kept, values clamped.
+    fs::path dir = fs::temp_directory_path() / "me_test_settings";
+    fs::remove_all(dir);
+    ProjectSettings a;
+    a.network.port = 7800;
+    a.network.tickRate = 30;
+    a.physics.gravity = {0, -20, 0};
+    a.player.productName = "Test Game";
+    a.packages.modules["me.profiler"] = false;
+    a.packages.packages.push_back({"com.example.inventory", "git+https://example.com/inventory.git#v1"});
+    a.section("MyModule") = nlohmann::json{{"answer", 42}};
+    CHECK(a.save(dir));
+    CHECK(fs::exists(dir / "Network.json") && fs::exists(dir / "Physics.json") && fs::exists(dir / "MyModule.json"));
+    ProjectSettings b;
+    CHECK(b.load(dir));
+    CHECK(b.network.port == 7800 && b.network.tickRate == 30 && b.physics.gravity.y == -20.0f);
+    CHECK(b.player.productName == "Test Game");
+    CHECK(b.packages.modules.count("me.profiler") && !b.packages.modules["me.profiler"]);
+    CHECK(b.packages.packages.size() == 1 && b.packages.packages[0].id == "com.example.inventory");
+    CHECK(b.findSection("MyModule") && (*b.findSection("MyModule"))["answer"] == 42);
+    ProjectSettings c;
+    c.fromJson(b.toJson());  // game.json path
+    CHECK(c.network.port == 7800 && c.findSection("MyModule"));
+    c.fromJson(nlohmann::json{{"Network", {{"tickRate", 100000}, {"port", "oops"}}}});
+    CHECK(c.network.tickRate == 240 && c.network.port == 7800);  // clamped; wrong type ignored
+    CHECK(c.serverSettings().tickRate == 240 && c.clientSettings().predictCharacter);
+    fs::remove_all(dir);
+}
+
+// Profiler: nothing is recorded without a recording; with one, server ticks become frames with
+// nested zones and counters, and captures survive a save / load.
+static void testProfiler() {
+    namespace fs = std::filesystem;
+    ModuleSet modules;
+    modules.load(ProjectSettings{}, kModuleServer | kModuleClient);
+    CHECK(modules.enabled("me.profiler"));
+    profiling::Controller* control = profiling::controller();
+    CHECK(control != nullptr);
+    if (!control) return;
+    CHECK(profiling::sink() == nullptr && !control->recording());  // free until a recording starts
+
+    demo::NativeDemoModule demo;
+    PlaySettings ps;
+    ps.clientCount = 2;
+    PlaySession session(demo, ps, &modules);
+    CHECK(session.start());
+    auto& recorder = profiler::Recorder::instance();
+    recorder.setSource("tests");
+    control->start("Server", 100);
+    CHECK(profiling::sink() != nullptr);
+    for (int i = 0; i < 150; ++i) session.update(1.0f / 60);  // ~50 server ticks at 20 Hz
+    profiler::Capture capture = recorder.snapshot();
+    CHECK(capture.frames.size() >= 40 && capture.frames.size() <= 51);
+    int tick = capture.findName("Replication");
+    int entities = capture.findName("Server entities");
+    CHECK(tick >= 0 && entities >= 0);
+    if (!capture.frames.empty() && entities >= 0) CHECK(capture.counter(capture.frames.back(), static_cast<uint32_t>(entities)) > 0);
+    auto stats = profiler::summarize(capture, 0, capture.frames.size());
+    CHECK(!stats.empty());
+    bool clientZones = false;
+    for (const auto& z : stats) clientZones |= capture.names[z.name] == "Client update";
+    CHECK(clientZones);  // client updates happen between server ticks: they belong to its frames
+
+    fs::path file = fs::temp_directory_path() / "me_test.meprof";
+    std::string error;
+    CHECK(control->stop(file, &error));
+    CHECK(profiling::sink() == nullptr);
+    profiler::Capture loaded;
+    CHECK(profiler::Capture::load(file, loaded, &error));
+    CHECK(loaded.frames.size() == capture.frames.size() && loaded.zones.size() == capture.zones.size());
+    CHECK(loaded.exportChromeTrace(fs::temp_directory_path() / "me_test.trace.json", &error));
+    fs::remove(file);
+    fs::remove(fs::temp_directory_path() / "me_test.trace.json");
+    session.stop();
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -817,6 +953,8 @@ int main() {
         {"scenes, prefabs and assets", testScenesAndAssets},
         {"physics world (Jolt)", testPhysicsWorld},
         {"character prediction and correction", testCharacterPrediction},
+        {"modules and project settings", testModulesAndSettings},
+        {"profiler", testProfiler},
     };
     setLogLevel(LogLevel::Warn);
     for (auto& t : tests) {

@@ -7,6 +7,10 @@
 #include "me/runtime/GameModule.h"
 
 namespace me {
+class ModuleSet;
+}
+
+namespace me {
 
 struct PlaySettings {
     int clientCount = 1;
@@ -21,9 +25,11 @@ struct PlaySettings {
 // What the editor runs when you press Play: one server and N clients in the same process,
 // each with its own World, talking through an in-memory network. Nothing is shared between
 // them except the (immutable) type registries — exactly like separate machines.
+// `modules` (the project's enabled engine modules) add components and hook into every world;
+// it must outlive the session.
 class PlaySession {
 public:
-    PlaySession(IGameModule& module, PlaySettings settings);
+    PlaySession(IGameModule& module, PlaySettings settings, const ModuleSet* modules = nullptr);
     ~PlaySession();
 
     bool start();
@@ -48,6 +54,7 @@ public:
 
 private:
     IGameModule& module_;
+    const ModuleSet* modules_;
     PlaySettings settings_;
     ComponentRegistry components_;
     RpcRegistry rpcs_;

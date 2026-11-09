@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace MultiEngine.Interop;
 
-// Mirrors engine/include/me/scripting/NativeApi.h field for field. Change both together.
+// Mirrors modules/scripting.dotnet/include/me/scripting/NativeApi.h field for field. Change both together.
 
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeFieldDesc
@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 4;
+    public const uint CurrentVersion = 5;
 
     public uint StructSize;
     public uint Version;
@@ -61,6 +61,11 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, int, float*, float*, float, uint, float*, uint*, int> Raycast;
     public delegate* unmanaged<void*, uint, float*, void> AddImpulse;
     public delegate* unmanaged<void*, float, float, int, void> ClientSetMoveIntent;
+
+    public delegate* unmanaged<int> ProfileActive;
+    public delegate* unmanaged<byte*, byte*> ProfileName;
+    public delegate* unmanaged<byte*, void> ProfileBegin;
+    public delegate* unmanaged<void> ProfileEnd;
 }
 
 [StructLayout(LayoutKind.Sequential)]

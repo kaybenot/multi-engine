@@ -6,6 +6,7 @@ target_link_libraries(me_native_demo PUBLIC me_engine)
 me_warnings(me_native_demo)
 
 add_executable(engine_tests engine_tests.cpp)
-target_link_libraries(engine_tests PRIVATE me_engine me_native_demo)
+target_link_libraries(engine_tests PRIVATE me_engine me_native_demo me_physics me_profiler)
+me_link_modules(engine_tests server)  # headless: the modules a dedicated server has
 me_warnings(engine_tests)
 add_test(NAME engine_tests COMMAND engine_tests)

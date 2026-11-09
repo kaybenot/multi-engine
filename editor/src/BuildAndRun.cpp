@@ -1,20 +1,69 @@
-// Build & Run: packaging the game (server + client), starting it, rebuilding the editor.
+// Build Settings: packaging the game (server + client) for a platform, starting it, rebuilding
+// the editor.
 #include <chrono>
 #include <cstring>
 #include <ctime>
 #include <format>
 #include <fstream>
+#include <future>
+#include <map>
 
 #include "EditorApp.h"
-#include "ModelImporter.h"
 #include "me/core/Log.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
 
+namespace {
+
+// Toolchain checks run once per platform on a worker (WSL can take seconds to start).
+struct ToolchainCache {
+    std::mutex mutex;
+    std::map<GamePlatform, ToolchainStatus> done;
+    std::map<GamePlatform, std::future<ToolchainStatus>> pending;
+
+    ToolchainStatus get(GamePlatform p, bool recheck = false) {
+        std::lock_guard lock(mutex);
+        if (recheck) done.erase(p);
+        if (auto it = done.find(p); it != done.end()) return it->second;
+        auto it = pending.find(p);
+        if (it == pending.end()) {
+            pending.emplace(p, std::async(std::launch::async, [p] { return checkToolchain(p); }));
+            return {};
+        }
+        if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return {};
+        ToolchainStatus s = it->second.get();
+        pending.erase(it);
+        done[p] = s;
+        return s;
+    }
+};
+
+ToolchainCache& toolchains() {
+    static ToolchainCache* cache = new ToolchainCache();  // checks may still run at exit
+    return *cache;
+}
+
+GamePlatform targetPlatform(int index) {
+    const auto& list = gamePlatforms();
+    return list[static_cast<size_t>(std::clamp(index, 0, static_cast<int>(list.size()) - 1))].id;
+}
+
+}  // namespace
+
 void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
     if (!projectOpen_ || gameBuildState_ == 1) return;
-    showBuild_ = true;
+    windowOpen("BuildSettings") = true;
+    const GamePlatform platform = targetPlatform(buildTarget_);
+    const ToolchainStatus toolchain = toolchains().get(platform);
+    if (platform != hostPlatform() && !toolchain.available) {
+        logError("{}", trf("{} builds are not available here: {}", platformInfo(platform).name, toolchain.checked ? toolchain.summary : tr("still checking...")));
+        return;
+    }
+    if (runAfter && platform != hostPlatform()) {
+        logWarn("{}", trf("Build And Run starts games only for this machine; the {} build is only built.", platformInfo(platform).name));
+        runAfter = false;
+    }
     // The build takes what is on disk: save first, compile changed scripts first.
     runOrAskToSave([this, runAfter, scriptsJustBuilt] {
         savePrefabIfChanged();
@@ -29,6 +78,10 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         if (gameBuildThread_.joinable()) gameBuildThread_.join();
         GameBuildInput input;
         input.project = project_;
+        input.platform = targetPlatform(buildTarget_);
+        input.serverOnly = serverOnlyBuild_;
+        input.engineDir = options_.engineDir;
+        input.toolchain = toolchains().get(input.platform);
         input.runtimeBinDir = options_.binDir;
         input.engineManagedDir = options_.managedDir;
         input.shaderDir = options_.shaderDir;
@@ -54,9 +107,12 @@ void EditorApp::onGameBuildFinished(bool ok) {
         runAfterBuild_ = false;
         return;
     }
-    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir());
-    logInfo("{}", trf("Game built: {}", pathToUtf8(out.clientExe.parent_path().parent_path())));
-    git_.refresh();
+    const GamePlatform platform = targetPlatform(buildTarget_);
+    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
+    logInfo("{}", trf("Game built: {}", pathToUtf8(out.serverExe.parent_path().parent_path())));
+    if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows)
+        logInfo("{}", tr("Linux: copy the folder to the server, then chmod +x the executables (the .NET 8 runtime must be installed there)."));
+    forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::GameBuilt); });
     if (runAfterBuild_) {
         runAfterBuild_ = false;
         runServer();
@@ -65,7 +121,7 @@ void EditorApp::onGameBuildFinished(bool ok) {
 }
 
 void EditorApp::runServer() {
-    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir());
+    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), hostPlatform());
     std::error_code ec;
     if (!fs::exists(out.serverExe, ec)) {
         logWarn("{}", tr("No game build yet: Build > Build game."));
@@ -85,12 +141,12 @@ void EditorApp::runServer() {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.serverExe.filename()), error));
         return;
     }
-    logInfo("{}", trf("Server started (UDP port {}).", project_.port));
+    logInfo("{}", trf("Server started (UDP port {}).", project_.settings.network.port));
     running_.push_back(std::move(game));
 }
 
 void EditorApp::runClient() {
-    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir());
+    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), hostPlatform());
     std::error_code ec;
     if (!fs::exists(out.clientExe, ec)) {
         logWarn("{}", tr("No game build yet: Build > Build game."));
@@ -102,7 +158,7 @@ void EditorApp::runClient() {
     game.label = trf("Client {}", clients + 1);
     game.process = std::make_unique<ChildProcess>();
     std::string error;
-    std::vector<std::string> args = {"--connect", std::format("127.0.0.1:{}", project_.port)};
+    std::vector<std::string> args = {"--connect", std::format("127.0.0.1:{}", project_.settings.network.port)};
     if (!game.process->start(out.clientExe, args, out.clientExe.parent_path(), false, &error)) {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.clientExe.filename()), error));
         return;
@@ -144,43 +200,81 @@ void EditorApp::rebuildEditorFromSource() {
 
 // ============================================================================ window
 
-void EditorApp::drawBuildWindow() {
-    if (!ImGui::Begin(windowTitle("Build & run", "Build").c_str(), &showBuild_)) {
+void EditorApp::drawBuildSettings() {
+    ImGui::SetNextWindowSize(ImVec2(640, 520), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(windowTitle("Build Settings", "BuildSettings").c_str(), &windowOpen("BuildSettings"))) {
         ImGui::End();
         return;
     }
     const bool building = gameBuildState_ == 1 || buildAfterScripts_;
-    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir());
     std::error_code ec;
-    const bool built = fs::exists(out.serverExe, ec) && fs::exists(out.clientExe, ec);
 
-    ImGui::SeparatorText(tr("Game build"));
-    ImGui::TextDisabled("%s", pathToUtf8(out.clientExe.parent_path().parent_path()).c_str());
-    ImGui::BeginDisabled(building);
-    if (ImGui::Button(building ? tr("Building...") : tr("Build (Ctrl+Shift+B)"))) startGameBuild(false);
+    // ---- platforms (left) and their status (right)
+    ImGui::SeparatorText(tr("Platform"));
+    if (ImGui::BeginChild("platforms", ImVec2(180, 130), ImGuiChildFlags_Borders)) {
+        const auto& list = gamePlatforms();
+        for (size_t i = 0; i < list.size(); ++i) {
+            const bool host = list[i].id == hostPlatform();
+            std::string label = std::string(list[i].name) + (host ? std::string("  ") + tr("(this PC)") : std::string());
+            if (ImGui::Selectable(label.c_str(), buildTarget_ == static_cast<int>(i))) buildTarget_ = static_cast<int>(i);
+        }
+    }
+    ImGui::EndChild();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Build and run (F7)"))) startGameBuild(true);
+    const GamePlatform platform = targetPlatform(buildTarget_);
+    const PlatformInfo& info = platformInfo(platform);
+    ImGui::BeginGroup();
+    ToolchainStatus status = toolchains().get(platform);
+    ImGui::Text("%s", info.name);
+    if (!status.checked) {
+        ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Checking the tools for this platform..."));
+    } else if (status.available) {
+        ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("Ready"));
+        ImGui::TextDisabled("%s", status.summary.c_str());
+    } else {
+        ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Not available on this machine"));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 420);
+        ImGui::TextDisabled("%s", status.summary.c_str());
+        if (!status.help.empty()) ImGui::TextWrapped("%s", status.help.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    if (platform != hostPlatform() && status.checked && ImGui::SmallButton(tr("Check again"))) toolchains().get(platform, true);
+    ImGui::EndGroup();
+
+    ImGui::SeparatorText(tr("Options"));
+    ImGui::Checkbox(tr("Dedicated server only"), &serverOnlyBuild_);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Builds only <Game>Server (no client, no renderer): what a Linux server machine needs."));
+    ImGui::TextDisabled("%s", trf("Game name: {}  |  version {}  (Project Settings > Player)", project_.productName(), project_.settings.player.version).c_str());
+
+    // ---- build
+    ImGui::SeparatorText(tr("Build"));
+    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
+    const bool built = fs::exists(out.serverExe, ec) && (serverOnlyBuild_ || fs::exists(out.clientExe, ec));
+    ImGui::TextDisabled("%s", pathToUtf8(out.serverExe.parent_path().parent_path()).c_str());
+    ImGui::BeginDisabled(building || !status.available);
+    if (ImGui::Button(building ? tr("Building...") : tr("Build"), ImVec2(120, 0))) startGameBuild(false);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(platform != hostPlatform());
+    if (ImGui::Button(tr("Build And Run (Ctrl+B)"))) startGameBuild(true);
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button(tr("Open folder"))) {
         fs::create_directories(project_.buildsDir(), ec);
-        revealInFileManager(built ? out.clientExe.parent_path().parent_path() : project_.buildsDir());
+        revealInFileManager(built ? out.serverExe.parent_path().parent_path() : project_.buildsDir());
     }
-    if (built) {
-        ImGui::TextDisabled("%s", trf("Last build: {}", formatFileTime(fs::last_write_time(out.clientExe, ec))).c_str());
-    }
+    if (built) ImGui::TextDisabled("%s", trf("Last build: {}", formatFileTime(fs::last_write_time(out.serverExe, ec))).c_str());
 
-    ImGui::SeparatorText(tr("Server"));
-    int port = project_.port;
+    // ---- run (this machine only)
+    ImGui::SeparatorText(tr("Run on this PC"));
+    GameBuildOutput local = gameBuildPaths(project_, project_.buildsDir(), hostPlatform());
+    const bool localBuilt = fs::exists(local.serverExe, ec) && fs::exists(local.clientExe, ec);
+    ImGui::TextDisabled("%s", trf("UDP port {}, {} Hz, view distance {:.0f} m (Project Settings > Network)", project_.settings.network.port,
+                                  project_.settings.network.tickRate, project_.settings.network.interestRadius)
+                                  .c_str());
     ImGui::SetNextItemWidth(120);
-    if (ImGui::InputInt(tr("UDP port"), &port, 0) && port > 0 && port < 65536) project_.port = static_cast<uint16_t>(port);
-    if (ImGui::IsItemDeactivatedAfterEdit()) project_.save();
-    ImGui::TextDisabled("%s", trf("Tick rate {} Hz, view distance {:.0f} m (Play settings)", project_.tickRate, project_.interestRadius).c_str());
-
-    ImGui::SeparatorText(tr("Run"));
-    ImGui::SetNextItemWidth(120);
-    if (ImGui::SliderInt(tr("Clients with Build and run"), &settings_.runClients, 0, 8)) saveSettings();
-    ImGui::BeginDisabled(!built || building);
+    if (ImGui::SliderInt(tr("Clients with Build And Run"), &settings_.runClients, 0, 8)) saveSettings();
+    ImGui::BeginDisabled(!localBuilt || building);
     if (ImGui::Button(tr("Run server"))) runServer();
     ImGui::SameLine();
     if (ImGui::Button(tr("+ client"))) runClient();

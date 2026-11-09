@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/Scene.h"
+#include "me/core/Log.h"
 
 namespace me {
 namespace fs = std::filesystem;
@@ -29,20 +30,21 @@ bool Project::load(const fs::path& folderOrFile, Project& out, std::string* erro
     out.name = j.value("name", file.stem().string());
     out.startupScene = j.value("startupScene", "");
     out.engineVersion = j.value("engineVersion", "");
-    if (auto server = j.find("server"); server != j.end() && server->is_object()) {
-        out.port = static_cast<uint16_t>(server->value("port", static_cast<int>(out.port)));
-        out.tickRate = server->value("tickRate", out.tickRate);
-        out.interestRadius = server->value("interestRadius", out.interestRadius);
+    // Engine 0.2 kept the server settings in the .meproject: they become Network settings.
+    if (auto server = j.find("server"); server != j.end() && server->is_object() && !fs::exists(out.settingsDir() / "Network.json", ec)) {
+        out.settings.fromJson(nlohmann::json{{"Network", *server}});
     }
+    std::string settingsError;
+    out.settings.load(out.settingsDir(), &settingsError);
+    if (!settingsError.empty()) logWarn("project settings: {}", settingsError);  // the rest still loads
     return true;
 }
 
 bool Project::save(std::string* error) const {
-    nlohmann::json j{{"name", name},
-                     {"engineVersion", kEngineVersion},
-                     {"startupScene", startupScene},
-                     {"server", {{"port", port}, {"tickRate", tickRate}, {"interestRadius", interestRadius}}}};
+    nlohmann::json j{{"name", name}, {"engineVersion", kEngineVersion}, {"startupScene", startupScene}};
     return scene::writeJson(file(), j, error);
 }
+
+bool Project::saveSettings(std::string* error) const { return settings.save(settingsDir(), error); }
 
 }  // namespace me

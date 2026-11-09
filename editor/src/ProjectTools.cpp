@@ -155,7 +155,8 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
     out.name = name;
     out.root = root;
     out.startupScene = "Assets/Scenes/Main.scene";
-    return out.save(error);
+    // ProjectSettings/: defaults, so the files are there to look at and commit
+    return out.save(error) && out.saveSettings(error);
 }
 
 const char* scriptKindName(ScriptKind kind) {

@@ -16,11 +16,15 @@
 #include "EditorCamera.h"
 #include "EditorSettings.h"
 #include "GameBuild.h"
-#include "Git.h"
-#include "Platform.h"
 #include "ProjectTools.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Input.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorModule.h"
+#include "me/editor/Git.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/modules/Module.h"
 #include "me/render/AppWindow.h"
 #include "me/render/WorldView.h"
 #include "me/runtime/PlaySession.h"
@@ -35,7 +39,7 @@ class ManagedModule;
 namespace me::editor {
 
 struct EditorOptions {
-    std::filesystem::path engineDir;   // engine source folder: templates/, build.bat
+    std::filesystem::path engineDir;   // engine source folder: templates/, modules/, build.bat
     std::filesystem::path managedDir;  // bin/managed (Engine.Managed.dll)
     std::filesystem::path shaderDir;   // compiled shaders
     std::filesystem::path binDir;      // folder of editor.exe (GameServer / GameClient are next to it)
@@ -51,10 +55,14 @@ struct EditorOptions {
 //
 // Play mode serializes the edited scene into a fresh server world and starts N clients; the
 // edited scene itself is never touched by play mode.
-class EditorApp {
+//
+// Engine modules (physics, profiler, version control, model import, ...) plug in through
+// EditorModule; the editor is their EditorContext. A module that throws is switched off for
+// the session instead of taking the editor down (see guard()).
+class EditorApp final : public EditorContext {
 public:
     EditorApp();
-    ~EditorApp();
+    ~EditorApp() override;
 
     bool init(render::AppWindow& window, const EditorOptions& options);
     void shutdown();
@@ -69,11 +77,44 @@ public:
     void onFocusGained();
     void onFileDropped(const char* path);
     std::string title() const;
+    // Crash handler: writes an emergency copy of the unsaved scene (best effort).
+    void writeRecoveryCopy() noexcept;
+
+    // ---- EditorContext
+    const Project& project() const override { return project_; }
+    ProjectSettings& projectSettings() override { return project_.settings; }
+    void saveProjectSettings() override;
+    const ModuleSet& modules() const override { return modules_; }
+    const std::filesystem::path& engineDir() const override { return options_.engineDir; }
+    const std::filesystem::path& userDir() const override { return options_.userDir; }
+    nlohmann::json& moduleSettings(const std::string& moduleId) override;
+    void saveEditorSettings() override { saveSettings(); }
+    World& editWorld() override { return edit_.world(); }
+    const ComponentRegistry& registry() const override { return const_cast<EditScene&>(edit_).registry(); }
+    EntityId selectedEntity() const override { return inspectAsset_ ? kInvalidEntity : selected_; }
+    void selectEntity(EntityId entity) override;
+    EntityId createEntity(const char* name) override;
+    void markSceneChanged() override { edit_.markChanged(); }
+    bool sceneDirty() const override { return edit_.dirty(); }
+    bool saveScene() override;
+    bool reloadScene() override;
+    PlaySession* playSession() override { return session_.get(); }
+    World* viewedWorld() override;
+    ClientHost* viewedClient() override { return session_ ? playClient(viewedPlayWorld_) : nullptr; }
+    AssetDatabase& assets() override { return assets_; }
+    void refreshAssets() override;
+    void selectFile(const std::filesystem::path& file) override { selectAsset(file); }
+    void openFile(const std::filesystem::path& file) override { openPath(file); }
+    render::SceneRenderer& renderer() override { return *scene_; }
+    const std::string& gpuName() const override;
+    bool& windowOpen(const std::string& id, bool openByDefault = false) override;
+    void focusWindow(const std::string& id) override;
 
 private:
-    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject };
+    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery };
     enum class CreateKind { Folder, Scene, Prefab, Script };
-    enum class DialogKind { OpenProject, ProjectLocation, ImportFiles };
+    enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };
+    static constexpr int kDialogKinds = 5;
     struct RunningGame {  // server / client started from the editor
         std::string label;
         std::unique_ptr<ChildProcess> process;
@@ -89,6 +130,11 @@ private:
         render::SceneInstance instance;
         bool marker;  // ServerOnly entity (drawn as a marker with its name)
     };
+    struct ActiveModule {  // editor part of an enabled module
+        std::string id;
+        std::unique_ptr<EditorModule> module;
+        bool faulted = false;  // threw: switched off until the project is opened again
+    };
 
     // ---- project
     bool openProject(const std::filesystem::path& folder);
@@ -98,12 +144,24 @@ private:
     void saveSettings();
     void writeEngineProps();  // Library/Engine.props: where this machine's engine is
 
+    // ---- modules (EditorModules.cpp)
+    void loadModules();    // runtime + editor parts of the project's enabled modules
+    void unloadModules();
+    void reloadModules();  // after enabling / disabling one (stops play mode)
+    void setModuleEnabled(const std::string& id, bool enabled);
+    // Calls fn(module) for every working editor module; one that throws is switched off.
+    void forEachModule(const char* what, const std::function<void(EditorModule&)>& fn);
+    // Runs `fn`, turning a C++ exception into an error message (and a restored ImGui state).
+    bool guard(const char* what, const std::function<void()>& fn);
+
     // ---- scenes
     void newScene();
     bool openScene(const std::filesystem::path& file);
-    bool saveScene();  // asks for a name when the scene has no file yet
     void runOrAskToSave(std::function<void()> action);
     std::string sceneDisplayName() const;
+    void autosave(float dt);
+    std::filesystem::path recoveryFile() const;
+    void checkRecovery();
 
     // ---- scripts
     void startScriptBuild();
@@ -113,7 +171,6 @@ private:
     bool scriptsOutdated() const;
 
     // ---- assets
-    void refreshAssets();
     void importAssetFiles(const std::vector<std::filesystem::path>& files, const std::filesystem::path& folder);
     void selectAsset(const std::filesystem::path& path);
     bool createPrefabFromEntity(EntityId e, const std::filesystem::path& folder);
@@ -128,6 +185,7 @@ private:
     void showOpenDialog(DialogKind kind);
     void processDialogResults();
     static void dialogCallback(void* userdata, const char* const* files, int filter);
+    void beginCreate(CreateKind kind, ScriptKind script = ScriptKind::Component);
 
     // ---- prefab editing (inspector)
     void loadPrefabForEditing(const std::filesystem::path& file);
@@ -140,11 +198,21 @@ private:
     ClientHost* playClient(int index);
     std::string playWorldName(int index) const;
     int playWorldCount() const;
-    World* viewedWorld();  // play world being looked at, or the edit world
+
+    // ---- menus and windows (Menus.cpp)
+    void drawMainMenu();
+    void drawHubMenu();
+    void drawPlayControls();
+    void drawStatus();
+    void drawWindowMenu();
+    void drawComponentMenu();
+    void drawEntityMenu();
+    void drawAssetsMenu();
+    void handleShortcuts();
+    void drawDockLayout();
+    void drawAbout();
 
     // ---- panels
-    void drawMainMenu();
-    void drawDockLayout();
     void drawHub();
     void drawPlaySettings();
     void drawHierarchy();
@@ -158,10 +226,9 @@ private:
     // Component editor shared by the scene, prefab and play inspectors. Returns true if changed.
     bool drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly);
     // Components of one entity with add/remove (scene + prefab). Returns true if changed.
-    bool drawColliderTools(World& world, EntityId e);  // "fit to model"
-    void drawColliderShapes(ImDrawList* draw);  // wireframes in the scene view
     bool drawEditableComponents(World& world, EntityId e, const nlohmann::json* missing,
                                 const std::function<void(const std::string&)>& removeMissing);
+    bool addComponentList(World& world, EntityId e);  // the "Add component" choices
     void drawViewport();
     void drawViewportToolbar();
     bool drawGizmo();
@@ -169,6 +236,7 @@ private:
     void drawFolderTree(const std::filesystem::path& folder, const char* label);
     void drawContentGrid();
     void drawContentContextMenu(const std::filesystem::path& folder);
+    void drawCreateMenuItems(const std::filesystem::path& folder);
     void drawItemContextMenu(const std::filesystem::path& path);
     bool acceptMoveDrop(const std::filesystem::path& targetFolder);
     void drawNetworkPanel();
@@ -176,20 +244,19 @@ private:
     void drawPreferences();
     void drawModals();
     void openModal(Modal modal) { requestedModal_ = modal; }
-    void handleShortcuts();
 
-    // ---- version control (git)
-    void drawVersionControl();
-    void drawGitChanges();
-    void drawGitHistory();
-    void drawGitBranches();
-    void drawGitRemote();
-    void initRepository(const std::filesystem::path& root, bool commit);
-    void commitChanges(bool push);
-    void pushCurrentBranch();
+    // ---- project settings, packages (ProjectSettingsWindow.cpp, PackageManager.cpp)
+    void drawProjectSettings();
+    void drawPackageManager();
+    void drawPackageDetails();
+    void addPackageFromGit(const std::string& url, bool engineModule);
+    void addPackageFromFolder(const std::filesystem::path& folder);
+    void removePackage(const std::string& id);
+    void updatePackage(const std::string& id);
+    void fetchRegistry();
 
-    // ---- build & run
-    void drawBuildWindow();
+    // ---- build settings & run (BuildAndRun.cpp)
+    void drawBuildSettings();
     void startGameBuild(bool runAfter, bool scriptsJustBuilt = false);
     void onGameBuildFinished(bool ok);
     void runServer();
@@ -219,19 +286,14 @@ private:
     std::filesystem::path settingsFile_;
     bool quit_ = false;
 
-    // version control
+    // modules
+    ModuleSet modules_;
+    std::vector<ActiveModule> editorModules_;
+    std::vector<std::string> moduleWarnings_;
+    bool modulesDirty_ = false;  // reload requested (applied between frames)
+
+    // git: hub operations (clone, init of new projects); the project's git is a module
     GitClient git_;
-    char commitMessage_[2048] = {};
-    std::vector<std::string> unchecked_;  // changed files left out of the next commit (repo-relative)
-    int selectedCommit_ = -1;
-    std::string commitDetails_;
-    char newBranch_[96] = {};
-    char remoteUrl_[512] = {};
-    char githubName_[96] = {};
-    bool githubPrivate_ = true;
-    bool ghAvailable_ = false;
-    float gitTimer_ = 0;
-    bool showVersionControl_ = true;
 
     // build & run
     std::thread gameBuildThread_;
@@ -241,7 +303,8 @@ private:
     bool buildAfterScripts_ = false;
     bool newProjectGit_ = true;
     std::vector<RunningGame> running_;
-    bool showBuild_ = false;
+    int buildTarget_ = 0;  // index into gamePlatforms()
+    bool serverOnlyBuild_ = false;
 
     // hub
     char hubFilter_[64] = {};
@@ -253,6 +316,7 @@ private:
     AssetDatabase assets_;
     std::unique_ptr<ManagedModule> managedModule_;  // the CLR stays loaded for the whole process
     EditScene edit_;
+    float autosaveTimer_ = 0;
 
     // scripts (dotnet build on a worker thread)
     std::thread buildThread_;
@@ -298,7 +362,7 @@ private:
     char renameBuffer_[256] = {};
     bool renameFocus_ = false;
     float tileSize_ = 84.0f;
-    std::string assetFilter_;  // asset picker popup
+    std::string assetFilter_;  // asset / component picker popups
 
     // viewport
     EditorCamera camera_;
@@ -317,6 +381,20 @@ private:
     float snapMove_ = 1.0f, snapAngle_ = 15.0f, snapScale_ = 0.1f;
     bool gizmoWasUsing_ = false;
 
+    // project settings / package manager windows
+    std::string settingsPage_ = "Player";
+    bool projectSettingsDirty_ = false;
+    std::string selectedPackage_;
+    char packageUrl_[512] = {};
+    bool packageAsEngineModule_ = false;
+    nlohmann::json registryIndex_;
+    std::string registryStatus_;
+    std::atomic<int> registryState_{0};  // 0 idle, 1 loading, 2 done
+    std::thread registryThread_;
+    std::mutex registryMutex_;
+    std::string languageCode_;  // Preferences: new translation file
+    std::string languageName_;
+
     // modals
     Modal requestedModal_ = Modal::None;
     std::function<void()> afterSave_;  // Unsaved: what to do after save / discard
@@ -327,11 +405,12 @@ private:
     std::filesystem::path deleteTarget_;
     char newProjectName_[64] = "MyGame";
     char newProjectLocation_[512] = {};
+    std::filesystem::path recoveryCandidate_;
 
     // OS dialogs (callbacks may come from another thread)
     std::mutex dialogMutex_;
     std::vector<std::pair<DialogKind, std::vector<std::string>>> dialogResults_;
-    DialogRequest dialogRequests_[3];
+    DialogRequest dialogRequests_[kDialogKinds];
     std::string dialogDefault_;
 
     // network stats (one sample per second)
@@ -346,7 +425,6 @@ private:
     // ui
     bool layoutBuilt_ = false;
     bool forceLayout_ = false;
-    bool showPreferences_ = false;
     bool showDemo_ = false;
     bool consoleAutoScroll_ = true;
     int consoleMinLevel_ = 1;

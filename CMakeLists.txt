@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MultiEngine VERSION 0.1.0 LANGUAGES C CXX)
+project(MultiEngine VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,7 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ME_BUILD_TESTS "Build engine tests" ON)
 option(ME_BUILD_GRAPHICS "Build the Vulkan renderer, the editor and the game client (downloads SDL3, Vulkan headers, volk, VMA, Dear ImGui, assimp, Slang)" ON)
-option(ME_WITH_DOTNET "Build the C# scripting bridge (needs the .NET 8+ runtime at run time, nothing at build time)" ON)
+option(ME_WITH_DOTNET "Build the C# scripting module (needs the .NET 8+ runtime at run time, nothing at build time)" ON)
 
 # Everything runnable lands in build/bin (per configuration on multi-config generators).
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -26,18 +26,24 @@ function(me_warnings target)
 endfunction()
 
 include(cmake/DependenciesCore.cmake)
-add_subdirectory(engine)
-if(ME_WITH_DOTNET)
-    add_subdirectory(runtime/server)    # GameServer: dedicated server (headless)
-endif()
+include(cmake/Modules.cmake)
 
+# engine/   the core (always built)
+# modules/  optional and platform parts: physics, renderer, networking, C#, editor tools, ...
+# runtime/  the game executables (dedicated server, client)
+# editor/   the editor
+add_subdirectory(engine)
 if(ME_BUILD_GRAPHICS)
     include(cmake/Dependencies.cmake)
-    add_subdirectory(engine/render)
-    if(ME_WITH_DOTNET)
-        add_subdirectory(runtime/client)  # GameClient: the game window
-        add_subdirectory(editor)
-    endif()
+    # What editor parts of modules build against: the editor's public headers + ImGui.
+    add_library(me_editor_api INTERFACE)
+    target_include_directories(me_editor_api INTERFACE editor/include)
+    target_link_libraries(me_editor_api INTERFACE me_engine me_render me_imgui nlohmann_json::nlohmann_json)
+endif()
+add_subdirectory(modules)
+add_subdirectory(runtime)
+if(ME_BUILD_GRAPHICS AND ME_WITH_DOTNET)
+    add_subdirectory(editor)
 endif()
 
 if(ME_BUILD_TESTS)

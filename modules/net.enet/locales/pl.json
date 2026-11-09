@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Reliable and unreliable UDP channels between the game server and its clients (ENet). Play mode in the editor uses an in-memory network instead.": "Niezawodne i zawodne kanały UDP między serwerem gry a klientami (ENet). Tryb gry w edytorze używa zamiast tego sieci w pamięci."
+  }
+}

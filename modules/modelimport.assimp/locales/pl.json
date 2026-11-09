@@ -1,0 +1,12 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Import": "Import",
+    "Import failed: {}": "Import nie powiódł się: {}",
+    "Imports 3D models (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) through assimp and converts them into the engine's .mesh format in Library/Imported. Editor only: games load the converted meshes and never contain assimp.": "Importuje modele 3D (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) przez assimp i zamienia je na format .mesh silnika w Library/Imported. Tylko edytor: gry wczytują przekonwertowane siatki i nie zawierają assimp.",
+    "Reimported {} ({} triangles)": "Ponownie zaimportowano {} (trójkątów: {})",
+    "Scale": "Skala"
+  }
+}

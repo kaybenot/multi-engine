@@ -1,0 +1,108 @@
+#pragma once
+#include <cstdint>
+
+// The C ABI between the engine and C#. It is mirrored field-for-field in
+// managed/Engine.Managed/Interop/NativeApi.cs — change both together and bump the version.
+//
+// Handles (void*) are opaque on the C# side:
+//   registry -> me::ComponentRegistry* / me::RpcRegistry*
+//   world    -> me::World*
+//   server   -> me::ServerHost*
+//   client   -> me::ClientHost*
+namespace me::abi {
+
+inline constexpr uint32_t kApiVersion = 5;
+
+struct NativeFieldDesc {
+    const char* name;  // UTF-8
+    uint32_t offset;
+    uint32_t size;
+    uint8_t kind;  // me::FieldKind
+    uint8_t mode;  // me::SyncMode
+    uint8_t quantBits;
+    uint8_t reserved;
+    float quantMin;
+    float quantMax;
+};
+
+struct NativeApi {
+    uint32_t structSize;
+    uint32_t version;
+
+    void (*log)(int32_t level, const char* utf8);
+
+    // registration (only valid inside ManagedExports::registerTypes)
+    int32_t (*registerComponent)(void* components, const char* name, uint32_t size, const NativeFieldDesc* fields,
+                                 uint32_t fieldCount, const void* defaults);
+    int32_t (*registerRpc)(void* rpcs, const char* name, uint32_t id, int32_t direction);
+
+    // world
+    int32_t (*componentId)(void* world, const char* name);  // -1 if unknown
+    uint32_t (*createEntity)(void* world);
+    void (*destroyEntity)(void* world, uint32_t entity);
+    int32_t (*isAlive)(void* world, uint32_t entity);
+    void* (*getComponent)(void* world, uint32_t entity, int32_t component);
+    void* (*addComponent)(void* world, uint32_t entity, int32_t component);
+    void (*removeComponent)(void* world, uint32_t entity, int32_t component);
+    uint32_t (*query)(void* world, int32_t component, uint32_t* out, uint32_t capacity);  // returns total count
+    void (*setOwner)(void* world, uint32_t entity, uint32_t client);
+    uint32_t (*getOwner)(void* world, uint32_t entity);
+
+    // server
+    void (*serverSend)(void* server, uint32_t client, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
+    void (*serverSendNearby)(void* server, uint32_t entity, uint32_t rpc, const uint8_t* data, uint32_t length,
+                             int32_t reliable);
+    void (*serverBroadcast)(void* server, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
+    void (*serverSetViewer)(void* server, uint32_t client, uint32_t entity);
+    uint32_t (*serverViewerOf)(void* server, uint32_t client);
+    uint32_t (*serverTick)(void* server);
+    void (*serverKick)(void* server, uint32_t client, const char* reason);
+
+    // client
+    void (*clientSend)(void* client, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
+    uint32_t (*clientId)(void* client);
+    int32_t (*clientSampleTransform)(void* client, uint32_t entity, float* position3, float* yaw);
+
+    // assets (v2)
+    uint32_t (*instantiate)(void* world, uint64_t prefab, const float* position3, float yaw);  // 0 on failure
+
+    // input (v3): me::InputState of a client (never null; all zero when it has no input)
+    const void* (*clientInput)(void* client);
+
+    // physics (v4). host = ServerHost* when isServer != 0, else ClientHost*.
+    // outHit7 = point xyz, normal xyz, distance. Returns 1 on hit.
+    int32_t (*raycast)(void* host, int32_t isServer, const float* origin3, const float* direction3, float maxDistance,
+                       uint32_t ignore, float* outHit7, uint32_t* outEntity);
+    void (*addImpulse)(void* server, uint32_t entity, const float* impulse3);
+    void (*clientSetMoveIntent)(void* client, float x, float z, int32_t jump);
+
+    // profiling (v5): per-system zones while the profiler records (me/core/Profiler.h)
+    int32_t (*profileActive)();                  // 1 while recording
+    const char* (*profileName)(const char* utf8);  // interned copy, valid until the process ends
+    void (*profileBegin)(const char* name);        // name from profileName
+    void (*profileEnd)();
+};
+
+// Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
+struct ManagedExports {
+    int32_t (*registerTypes)(void* components, void* rpcs);
+    int64_t (*createServerWorld)(void* server, void* world);
+    int64_t (*createClientWorld)(void* client, void* world, int32_t clientIndex);
+    void (*destroyWorld)(int64_t handle);
+    void (*start)(int64_t handle);
+    void (*tick)(int64_t handle, float dt);
+    void (*playerConnected)(int64_t handle, uint32_t client);
+    void (*playerDisconnected)(int64_t handle, uint32_t client);
+    void (*rpc)(int64_t handle, uint32_t from, uint32_t rpc, const uint8_t* data, int32_t length);
+    void (*entitySpawned)(int64_t handle, uint32_t entity);
+    void (*entityDespawned)(int64_t handle, uint32_t entity);
+    void (*componentChanged)(int64_t handle, uint32_t entity, uint16_t component, uint64_t mask);
+    void (*componentRemoved)(int64_t handle, uint32_t entity, uint16_t component);
+    int32_t (*reload)(int32_t allowSchemaChange);  // 1 = ok
+};
+
+// int Init(NativeApi* api, const char* gameAssemblyDirUtf8, ManagedExports* exports) — returns 0 on success.
+// Engine.Managed.dll is loaded from the engine; Game.*.dll from the project's Library/Managed.
+using ManagedInitFn = int32_t (*)(const NativeApi* api, const char* gameDir, ManagedExports* exports);
+
+}  // namespace me::abi

@@ -10,13 +10,16 @@ Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest
 │ Gameplay (C#)  Game.Shared / Game.Server / Game.Client     │  ← tu dodajesz funkcje
 ├────────────────────────────────────────────────────────────┤
 │ Engine.Managed (C#): World, Net, systemy, hot reload       │
-│ Engine.Generators: generuje serializację w czasie kompilacji│
+│ Engine.Generators: serializacja generowana przy kompilacji │
 ├──────────────────────── C ABI (NativeApi.h) ───────────────┤
 │ ServerHost / ClientHost: replikacja, AOI, ACK, RPC  (C++)  │
 │ World + ComponentRegistry: komponenty jako surowe bajty    │
-│ PhysicsWorld (Jolt): kolizje, ciała, postacie, predykcja   │
+│ PhysicsWorld (interfejs), Profiler, ProjectSettings        │
 │ BitStream: pakowanie bitowe, varinty, kwantyzacja          │
-│ ITransport: LoopbackNetwork (edytor/testy) | ENet (UDP)    │
+│ ITransport: LoopbackNetwork (edytor/testy)                 │
+├──────────────── moduły (modules/, włączane per projekt) ───┤
+│ Jolt Physics · ENet (UDP) · .NET · Vulkan · Profiler ·     │
+│ Git (edytor) · import modeli assimp (edytor) · ...         │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -32,7 +35,21 @@ build.bat editor           :: buduje i uruchamia edytor (opcjonalnie --project D
 build.bat clean
 ```
 
-Pliki wynikowe trafiają do `build\<Config>\bin\` (C++) oraz `bin\managed\` (C#). Edytor można też przebudować z poziomu edytora: **Silnik → Przebuduj edytor ze źródeł** (zamyka się, buduje i uruchamia ponownie z tym samym projektem). Skrypty gier i buildy gier robi edytor, `build.bat` ich nie dotyka.
+Pliki wynikowe trafiają do `build\<Config>\bin\` (C++) oraz `bin\managed\` (C#). Edytor można też przebudować z poziomu edytora: **Narzędzia → Przebuduj edytor ze źródeł** (zamyka się, buduje i uruchamia ponownie z tym samym projektem). Skrypty gier i buildy gier robi edytor, `build.bat` ich nie dotyka.
+
+### Linux
+
+`build.sh` to odpowiednik `build.bat` (gcc 13+ albo clang 17+, CMake, Ninja albo make, .NET 8 SDK; dla klienta i edytora także nagłówki X11/Wayland, których potrzebuje SDL3):
+
+```sh
+./build.sh                 # Debug: wszystko
+./build.sh release server  # tylko serwer dedykowany (bez okna i Vulkana): to, czego potrzeba na serwerze Linux
+./build.sh release runtime # serwer + klient gry
+./build.sh test
+ME_CMAKE_ARGS="-DCMAKE_CXX_COMPILER=clang++" ./build.sh
+```
+
+Z edytora na Windows build gry pod Linuksa idzie przez WSL (szczegóły w „Platformy”).
 
 ## Projekty gier
 
@@ -41,6 +58,8 @@ Silnik i gra są osobno, jak w Unity/Unreal. Projekt to folder w dowolnym miejsc
 ```
 MojaGra/
   MojaGra.meproject     nazwa, scena startowa
+  ProjectSettings/      ustawienia projektu (Player, Network, Physics, ...) i lista pakietów, idzie do gita
+  Packages/             pakiety projektu (C# z gita, folderu albo rejestru), każdy z package.json
   MojaGra.sln           skrypty C# (otwórz w VS Code / Rider, jeśli chcesz)
   Assets/               wszystko, czego gra używa: sceny, prefaby, modele, tekstury...
   Scripts/Shared/       komponenty i wiadomości (serwer + klient)  -> Game.Shared.dll
@@ -52,7 +71,7 @@ MojaGra/
 
 Projekt nie zawiera ścieżki do silnika. Edytor przy otwarciu zapisuje ją w `Library/Engine.props`. Bez edytora (np. na serwerze CI) wystarczy zmienna środowiskowa `MULTI_ENGINE_DIR`.
 
-Każdy plik w `Assets/` dostaje plik `.meta` ze stałym id (jak w Unity). Komponenty odwołują się do modeli i prefabów przez to id (`AssetRef` w C#), więc zmiana nazwy albo przeniesienie pliku nic nie psuje. Nowy projekt tworzysz w edytorze (Plik → Nowy projekt), z szablonu w `templates/`.
+Każdy plik w `Assets/` dostaje plik `.meta` ze stałym id (jak w Unity). Komponenty odwołują się do modeli i prefabów przez to id (`AssetRef` w C#), więc zmiana nazwy albo przeniesienie pliku nic nie psuje. Nowy projekt tworzysz w edytorze (Plik → Nowy projekt...), z szablonu w `templates/`.
 
 ## Edytor
 
@@ -60,9 +79,24 @@ Każdy plik w `Assets/` dostaje plik `.meta` ze stałym id (jak w Unity). Kompon
 build.bat editor
 ```
 
-Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, Dear ImGui, ImGuizmo, assimp, Slang, ENet, Jolt Physics). Trwa to kilka minut, kolejne budowania są przyrostowe. Język zmienisz w Edycja → Language / Język (English, Polski).
+Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, Dear ImGui, ImGuizmo, assimp, Slang, ENet, Jolt Physics). Trwa to kilka minut, kolejne budowania są przyrostowe. Język zmienisz w Edycja → Ustawienia... → Język (nazwy języków są pisane w nich samych, a etykiety w bieżącym języku).
 
-**Hub projektów.** Edytor startuje od listy projektów (jak Unity Hub): otwórz, utwórz nowy z szablonu, dodaj istniejący folder albo sklonuj repozytorium z gita. Plik → Projekty wraca do huba. W ustawieniach huba można włączyć otwieranie ostatniego projektu od razu.
+**Menu** jest ułożone jak w Unity:
+
+| Menu | Zawartość |
+|---|---|
+| **Plik** | Sceny (nowa, otwórz, zapisz, zapisz jako, ustaw jako startową), projekty (nowy, otwórz, sklonuj, ostatnie, zamknij → hub), Ustawienia buildu (Ctrl+Shift+B), Zbuduj i uruchom (Ctrl+B / F7), Wyjście |
+| **Edycja** | Cofnij/Ponów, Duplikuj, Usuń, Pokaż zaznaczoną, Zmień nazwę, Graj/Pauza/Krok, **Ustawienia projektu...**, **Ustawienia...** (edytora) |
+| **Zasoby** | Utwórz (folder, scena, prefab, skrypty C#), Pokaż w Eksploratorze, Otwórz, Usuń, Importuj nowy zasób, Odśwież (Ctrl+R, razem z kompilacją skryptów), Importuj wszystko ponownie, Otwórz projekt C# |
+| **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
+| **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
+| **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, okna modułów (Analiza → Profiler, Debugger klatki; Kontrola wersji), Przywróć układ okien |
+| **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje modułów |
+| **Pomoc** | O programie, dokumentacja (ten plik), folder silnika, logi i raporty awarii |
+
+Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszystkie kształty kolizji” robi moduł fizyki).
+
+**Hub projektów.** Edytor startuje od listy projektów (jak Unity Hub): otwórz, utwórz nowy z szablonu, dodaj istniejący folder albo sklonuj repozytorium z gita. Plik → Zamknij projekt (hub) wraca do huba. W ustawieniach huba można włączyć otwieranie ostatniego projektu od razu.
 
 **Tryb edycji.** Scena to lista encji z komponentami. Nie ma klas obiektów jak w Unity: przeciwnik z respawnem to encja z komponentami `ServerOnly` + `Spawner` (prefab, ile naraz, co ile sekund), a zachowanie robią systemy C#, które takie encje czytają.
 
@@ -72,11 +106,14 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Inspektor** | Komponenty encji, generowane z ich opisu w C#. Dodaj komponent (lista komponentów silnika i gry), X usuwa komponent. Pola: liczby, wektory, kąty w stopniach, kolor, tekst. Pole typu asset (model, prefab) przyjmuje plik przeciągnięty z Projektu albo wybór z listy. Literka przy polu: U/R/O = wysyłane do klientów, S = tylko serwer. Dla zaznaczonego pliku pokazuje jego ustawienia: skala importu modelu, edycja prefabu, podgląd skryptu. |
 | **Scena** | Widok 3D (Vulkan). PPM + WASD/QE: lot. LPM: wybór. W/E/R: przesuń/obróć/skaluj (gizmo), Świat/Lokalnie, Przyciągaj (PPM: kroki). F: pokaż zaznaczoną. Modele i prefaby z Projektu przeciągasz prosto na ziemię. |
 | **Projekt** | Pliki projektu: Assets i Scripts. Tworzenie (folder, scena, prefab, komponent C#, system serwera/klienta, wiadomość RPC), zmiana nazwy (F2), duplikowanie, usuwanie (do kosza), przenoszenie przeciąganiem, wyszukiwanie. Pliki przeciągnięte z Eksploratora do okna edytora są kopiowane do bieżącego folderu. Dwuklik: scena się otwiera, skrypt otwiera się w edytorze kodu. |
-| **Ustawienia gry** | Liczba klientów, tickrate, zasięg widzenia; opóźnienie, jitter, utrata pakietów (na żywo). Kompilacja skryptów. |
+| **Ustawienia gry** | Liczba klientów i symulowana sieć: opóźnienie, jitter, utrata pakietów (na żywo). Port, tickrate i zasięg widzenia są w Ustawieniach projektu. Kompilacja skryptów. |
 | **Konsola** | Logi silnika, C# i kompilacji. Dwuklik na błędzie kompilacji otwiera plik w tej linii. |
 | **Sieć** | W trybie gry: kB/s, widoczne encje i snapshoty per klient. |
 | **Kontrola wersji** | Git projektu: zmiany (zaznacz pliki, opis, Zatwierdź / Zatwierdź i wypchnij), historia z grafem gałęzi, gałęzie (nowa, przełącz, scal), zdalne repo (adres origin albo „Opublikuj na GitHub” przez GitHub CLI), Pobierz / Ściągnij / Wypchnij. Projekt bez gita można jednym kliknięciem zainicjować. Pliki zmienione od ostatniego commita są oznaczone w panelu Projekt, a gałąź widać na pasku u góry. Logowanie do GitHuba obsługuje sam git (Git Credential Manager). |
-| **Budowanie i uruchamianie** | Zbuduj grę (Ctrl+Shift+B): skrypty + gotowe foldery `Builds/<Platforma>/<Gra>Server` i `Builds/<Platforma>/<Gra>`. Zbuduj i uruchom (F7): build, potem serwer i ustawiona liczba klientów, każdy w osobnym procesie, przez prawdziwy UDP. Można też uruchomić sam serwer, dodać klienta albo zatrzymać wszystko. |
+| **Ustawienia buildu** | Platforma (Windows, Linux, macOS) ze stanem narzędzi, „tylko serwer dedykowany”, Zbuduj: skrypty + gotowe foldery `Builds/<Platforma>/<Gra>Server` i `Builds/<Platforma>/<Gra>`. Zbuduj i uruchom (Ctrl+B / F7): build, potem serwer i ustawiona liczba klientów, każdy w osobnym procesie, przez prawdziwy UDP. Można też uruchomić sam serwer, dodać klienta albo zatrzymać wszystko. |
+| **Menedżer pakietów** | Moduły silnika (włącz / wyłącz dla projektu) i pakiety projektu (dodaj z gita, folderu albo rejestru, aktualizuj, usuń). Opis niżej. |
+| **Ustawienia projektu** | Player, Network, Prediction, Rendering, Packages i strony modułów (Physics). Opis niżej. |
+| **Profiler / Debugger klatki** | Okno → Analiza. Opis niżej. |
 
 **Skrypty C#.** Nowy skrypt powstaje z szablonu i otwiera się w edytorze kodu (Ustawienia: VS Code, Cursor, Rider albo domyślna aplikacja). Po zapisaniu pliku edytor sam kompiluje projekt (`dotnet build`) i przeładowuje kod: nowy komponent od razu jest na liście „Dodaj komponent”. Jeśli usuniesz albo zepsujesz skrypt, jego komponenty zostają w scenie jako „brak skryptu” z zachowanymi danymi.
 
@@ -95,13 +132,13 @@ SampleGame.exe --connect 192.168.1.10:7777
 
 W kliencie (SampleGame): WASD ruch, Spacja skok, LPM albo F atak, PPM obrót kamery, kółko zoom, F1 pomoc. Do uruchomienia potrzebny jest .NET 8+ (runtime).
 
-Skróty: Ctrl+S zapis sceny, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+N nowa scena, Ctrl+B kompilacja skryptów, Ctrl+Shift+B build gry, F7 zbuduj i uruchom, F5 graj/stop, F6 pauza. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
+Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5 Scena/Inspektor/Hierarchia/Projekt, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
 
-### Renderer (`engine/render`)
+### Renderer (`modules/render.vulkan`)
 
 - **Vulkan 1.3 bez SDK.** volk ładuje sterownik w czasie działania. Używane są tylko nowoczesne mechanizmy: dynamic rendering (bez render passów i framebufferów) oraz synchronization2. Oba odpowiadają 1:1 pojęciom z D3D12 i Metal, więc kolejne backendy będą proste.
 - **Klatki w locie.** Kilka klatek jest nagrywanych równolegle z pracą GPU. Zasoby usuwane są przez `defer()` dopiero wtedy, gdy GPU na pewno z nich nie korzysta.
-- **Shadery w Slangu** (`engine/render/shaders`). Kompilują się do SPIR-V podczas budowania, a później z tego samego źródła można generować kod dla Metal i D3D12.
+- **Shadery w Slangu** (`modules/render.vulkan/shaders`). Kompilują się do SPIR-V podczas budowania, a później z tego samego źródła można generować kod dla Metal i D3D12.
 - **Kontrakt na przyszłość:** świat → lista instancji → `SceneRenderer::render`. Kostki zostaną zastąpione siatkami i materiałami, potem dojdą culling na GPU i frame graph, a ten podział zostaje.
 
 ## Jak dodać nową funkcję
@@ -158,7 +195,7 @@ Nie piszesz serializacji, ID pakietów ani rejestracji. Robi to generator (`Engi
 
 | Mechanizm | Jak |
 |---|---|
-| **Tickrate** | Serwer liczy symulację w stałym kroku (domyślnie 20 Hz, `ServerSettings.tickRate`) i co tick wysyła zmiany. Klient aktualizuje się co klatkę. |
+| **Tickrate** | Serwer liczy symulację w stałym kroku (domyślnie 20 Hz, Ustawienia projektu → Network) i co tick wysyła zmiany. Klient aktualizuje się co klatkę. |
 | **Delta** | Serwer trzyma per klient i per encja „cień”, czyli to, co klient już potwierdził. Wysyła tylko pola, które się od niego różnią. |
 | **Pola `Unreliable`** (pozycja) | Kanał zawodny. Pole jest wysyłane, dopóki klient nie potwierdzi (ACK: najnowszy tick + maska bitowa 32 poprzednich). Zgubiony pakiet nic nie psuje, nie ma retransmisji całych pakietów. |
 | **Pola `Reliable` / `OwnerOnly`** (HP, złoto) | Kanał niezawodny i uporządkowany, wysyłane tylko przy zmianie. |
@@ -175,7 +212,7 @@ Komponenty bez pól `[Sync]` nigdy nie opuszczają serwera. Mogą istnieć tylko
 
 ## Fizyka (Jolt Physics)
 
-Fizykę liczy [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: wielowątkowy, deterministyczny, używany w Horizon Forbidden West i domyślny w Godot 4.6. Komponenty ECS są źródłem prawdy, a Jolt tylko wykonuje obliczenia. Silnik co tick tworzy, zmienia i usuwa ciała tak, żeby zgadzały się z komponentami, a wyniki zapisuje z powrotem do `Transform`. Kod gry nigdy nie widzi typów Jolt.
+Fizyka to moduł `me.physics` (`modules/physics.jolt`), który można wyłączyć w projekcie bez fizyki. Fizykę liczy [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: wielowątkowy, deterministyczny, używany w Horizon Forbidden West i domyślny w Godot 4.6. Komponenty ECS są źródłem prawdy, a Jolt tylko wykonuje obliczenia. Silnik co tick tworzy, zmienia i usuwa ciała tak, żeby zgadzały się z komponentami, a wyniki zapisuje z powrotem do `Transform`. Kod gry nigdy nie widzi typów Jolt.
 
 | Komponent | Co robi |
 |---|---|
@@ -186,7 +223,7 @@ Fizykę liczy [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: wielow�
 
 Z kodu gry (`Physics` w każdym systemie): `Physics.Raycast(origin, direction, maxDistance, out hit)` na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
 
-W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, turkusowa postać. Widok → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
+W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, turkusowa postać. Gizmo (pasek widoku sceny) → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
 
 ## Predykcja ruchu gracza
 
@@ -195,37 +232,182 @@ Bez predykcji klient wysyła „chcę iść w prawo”, serwer przesuwa postać 
 1. Kod klienta co klatkę mówi, czego chce gracz: `Net.SetMoveIntent(kierunek, jump)`.
 2. Silnik zamienia to na komendy w stałym rytmie (60/s, niezależnie od FPS i tickrate serwera), od razu liczy ruch tym samym kodem fizyki co serwer i wysyła komendy. Każda leci w kilku kolejnych pakietach, więc zgubiony pakiet nic nie kosztuje.
 3. Serwer wykonuje te same komendy (maksymalnie tyle, ile pozwala czas, więc przyspieszony klient nic nie zyska) i co tick odsyła stan postaci po ostatniej komendzie.
-4. Klient porównuje ten stan ze swoją predykcją dla tej komendy. Jeśli różnica przekracza 2 cm (zablokował go inny gracz, popchnęło coś, serwer go teleportował), wraca do stanu serwera i powtarza komendy, których serwer jeszcze nie widział. Widoczny skok jest wygładzany (`ClientSettings::correctionSmoothing`), a duże różnice (teleport) przeskakują od razu.
+4. Klient porównuje ten stan ze swoją predykcją dla tej komendy. Jeśli różnica przekracza 2 cm (zablokował go inny gracz, popchnęło coś, serwer go teleportował), wraca do stanu serwera i powtarza komendy, których serwer jeszcze nie widział. Widoczny skok jest wygładzany (Ustawienia projektu → Prediction), a duże różnice (teleport) przeskakują od razu.
 
 Inni gracze i NPC są nadal interpolowani ze snapshotów, bez predykcji, więc nie ma ryzyka ich „przewidzenia” w złym miejscu. Panel Sieć w edytorze pokazuje dla każdego klienta liczbę korekt i niepotwierdzonych komend. Test `character prediction and correction` sprawdza całość przy 80 ms lagu, jitterze i 5% utraty pakietów. Postać rusza się od razu, po zatrzymaniu zgadza się z serwerem z dokładnością do 1 cm, nie ma ani jednej korekty, a teleport z serwera jest poprawiony.
+
+## Moduły i pakiety
+
+Silnik składa się z małego rdzenia (`engine/`: świat, replikacja, sieć w pamięci, zasoby, interfejsy) i **modułów** w `modules/`. Każdy moduł to folder z `module.json` i `CMakeLists.txt`. CMake znajduje je sam, a każdy plik wykonywalny dostaje tylko moduły swojego kontekstu: serwer dedykowany nie ma renderera, a części edytorowe są tylko w edytorze.
+
+| Moduł | Id | Gdzie | Co daje |
+|---|---|---|---|
+| `physics.jolt` | `me.physics` | serwer, klient, edytor | Jolt Physics: `Collider`, `RigidBody`, `CharacterController`, raycast, predykcja ruchu. W edytorze: kontury kolizji, „Dopasuj do modelu”, strona Physics w Ustawieniach projektu. |
+| `net.enet` | `me.net.enet` (wymagany) | serwer, klient | Transport UDP (ENet) dla buildów gry. |
+| `scripting.dotnet` | `me.scripting.dotnet` (wymagany) | wszędzie | Hosting .NET i ABI z C# (`NativeApi.h`). |
+| `render.vulkan` | `me.render.vulkan` (wymagany) | klient, edytor | Renderer Vulkan 1.3, okno, statystyki rysowania, czas GPU. |
+| `profiler` | `me.profiler` | wszędzie | Nagrywanie klatek, okno Profiler, Debugger klatki. |
+| `versioncontrol.git` | `me.versioncontrol.git` | edytor | Okno Kontrola wersji, znaczniki zmienionych plików, gałąź na pasku. |
+| `modelimport.assimp` | `me.modelimport.assimp` | edytor | Import FBX/glTF/OBJ/... do `.mesh` i jego ustawienia w inspektorze. |
+
+```jsonc
+// modules/<folder>/module.json
+{
+  "id": "me.profiler", "name": "Profiler", "version": "0.3.0", "category": "Tools",
+  "description": "...", "author": "...", "url": "...",
+  "dependencies": [],                        // id innych modułów (włączane razem z tym)
+  "contexts": ["server", "client", "editor"],
+  "required": false,                         // true = nie da się wyłączyć
+  "enabledByDefault": true
+}
+```
+
+```cmake
+# modules/<folder>/CMakeLists.txt
+add_library(me_moj_modul STATIC src/MojModul.cpp)           # część runtime (serwer/klient)
+target_link_libraries(me_moj_modul PUBLIC me_engine)
+add_library(me_moj_modul_editor STATIC editor/MojModulEditor.cpp)  # opcjonalna część edytora
+target_link_libraries(me_moj_modul_editor PRIVATE me_editor_api me_moj_modul)
+me_register_module(RUNTIME_TARGET me_moj_modul RUNTIME_FACTORY createMojModul
+                   EDITOR_TARGET me_moj_modul_editor EDITOR_FACTORY createMojModulEditor)
+```
+
+Część runtime dziedziczy po `me::RuntimeModule` (`engine/include/me/modules/Module.h`): `configure(ProjectSettings)`, `registerComponents`, `onServerCreated/Destroyed`, `onClientCreated/Destroyed`. Część edytora dziedziczy po `me::editor::EditorModule` (`editor/include/me/editor/EditorModule.h`) i przez `EditorContext` dokłada pozycje menu, okna, strony Ustawień projektu, widżety pól w inspektorze, rysunki w widoku sceny, znaczniki plików, importery zasobów i tekst na pasku stanu. Najprostszy przykład to `modules/versioncontrol.git`, pełny to `modules/physics.jolt`.
+
+**Menedżer pakietów** (Okno → Menedżer pakietów, jak w Unity) ma dwie części:
+
+- **Moduły silnika** włączasz i wyłączasz per projekt. Wybór jest zapisany w `ProjectSettings/Packages.json`, wymagane moduły są zablokowane, a zależności włączają się same. Zmiana działa od razu (bez przebudowy). Komponenty wyłączonego modułu zostają w scenie z danymi, oznaczone „?”, i wracają po ponownym włączeniu. Build gry dostaje ten sam wybór.
+- **Pakiety projektu** to kod C# (i zawartość) w `Packages/<id>/`, kompilowany razem ze skryptami gry (`Packages/<id>/Scripts/Shared|Server|Client`). Dodajesz je z gita (adres, opcjonalnie `#tag` albo gałąź), z folderu na dysku albo z rejestru. Skąd pochodzi pakiet, jest zapisane w `Packages.json`, więc po sklonowaniu projektu „Przywróć” pobiera brakujące pakiety. Jest też Aktualizuj i Usuń (do kosza).
+
+```jsonc
+// Packages/<id>/package.json
+{ "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0",
+  "description": "...", "author": "...", "url": "...", "dependencies": ["me.physics"] }
+```
+
+**Rejestr** to jeden plik JSON na dowolnym serwerze WWW (np. GitHub Pages). Jego adres wpisujesz na dole Menedżera pakietów, a pakiety z listy instalujesz jednym kliknięciem. Pakiet z `"engineModule": true` to moduł C++: trafia do `modules/` silnika i działa po przebudowie edytora (Narzędzia → Przebuduj edytor ze źródeł). Tak samo działa + Dodaj → „Moduł silnika (C++) z adresu gita...”.
+
+```jsonc
+{ "packages": [
+  { "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0", "author": "...",
+    "description": "...", "git": "https://github.com/example/inventory.git", "tag": "v1.0.0" },
+  { "id": "me.audio", "name": "Audio", "version": "0.1.0", "git": "https://github.com/example/me-audio.git",
+    "engineModule": true }
+] }
+```
+
+## Ustawienia projektu
+
+Edycja → Ustawienia projektu (jak Project Settings w Unity). Każda sekcja to osobny plik w `ProjectSettings/`, więc zmiany dobrze widać w diffie i łatwo je scalić w gicie:
+
+| Plik | Zawartość |
+|---|---|
+| `Player.json` | nazwa gry dla graczy (tytuł okna, nazwa exe), firma, wersja, rozmiar okna, pełny ekran, vsync |
+| `Network.json` | port, tickrate, zasięg widzenia (AOI), maks. klientów, budżet snapshotu, opóźnienie interpolacji |
+| `Prediction.json` | predykcja postaci gracza: włączona, próg korekty, wygładzanie, odległość teleportu |
+| `Physics.json` | grawitacja, kroki symulacji na sekundę, limit ciał, siła pchania przez postacie (strona dodawana przez moduł fizyki) |
+| `Rendering.json` | pole widzenia kamery, kolor tła |
+| `Packages.json` | włączone moduły, pakiety projektu i ich źródła, adres rejestru |
+| `<Inna>.json` | sekcje modułów (silnik zachowuje je, nawet jeśli nie zna modułu) |
+
+Wartości są sprawdzane i przycinane do sensownych zakresów. Tryb gry w edytorze i buildy używają tych samych ustawień: build dostaje je w `game.json`, więc serwer i klient działają dokładnie z tym, co projekt miał w chwili budowania. Stary blok `server` z `.meproject` jest przenoszony automatycznie przy pierwszym otwarciu.
+
+## Profiler i debugger klatki
+
+Moduł `me.profiler`, okno Okno → Analiza → Profiler (Ctrl+7):
+
+- **Nagrywaj / Stop** zapisuje każdą klatkę edytora, każdy tick serwera i każdą klatkę klientów w trybie gry. Bufor jest pierścieniowy: przy długim nagraniu najstarsze klatki wypadają.
+- **Wykres klatek** pokazuje czas każdej klatki dla wybranej ścieżki (Editor, Server, Client N). Kliknięcie wybiera klatkę.
+- **Oś czasu** pokazuje strefy zagnieżdżone per wątek. Kółko przybliża, przeciąganie przesuwa, a najechanie pokazuje czas.
+- **Hierarchia** zbiera wszystkie strefy wybranej klatki (albo kilku ostatnich klatek do niej) w tabelę: łączny i własny czas, % klatki, liczba wywołań. Systemy C# mają osobne strefy (`Gameplay (server)` → `SpawnerSystem.OnTick`).
+- **Liczniki**: encje serwera, klienci, wywołania rysowania, instancje, trójkąty, czas GPU.
+- **Zapisz / Otwórz** plik `.meprof`. **Eksportuj dla Perfetto** zapisuje format Chrome trace do otwarcia w [ui.perfetto.dev](https://ui.perfetto.dev) albo `chrome://tracing`.
+
+Okno → Analiza → **Debugger klatki** zatrzymuje obraz na wybranym wywołaniu rysowania i pokazuje listę wywołań klatki (siatka, liczba instancji, trójkąty), więc widać, co i w jakiej kolejności się rysuje. Czas GPU jest mierzony zapytaniami timestamp.
+
+W buildach gry: klient nagrywa po wciśnięciu **F9** (drugie F9 zapisuje `Profiles/client-<data>.meprof`), serwer z `--profile [sekundy]` zapisuje `Profiles/server-<data>.meprof` po upływie czasu albo przy zamknięciu. Pliki otwierasz w edytorze.
+
+Własne strefy w C++: `ME_PROFILE_SCOPE("Nazwa")`, `ME_PROFILE_COUNTER("Nazwa", wartość)` (`me/core/Profiler.h`). Gdy nic nie nagrywa, makro kosztuje jedno sprawdzenie wskaźnika. W C# systemy są mierzone automatycznie.
+
+## Platformy
+
+| Platforma | Edytor | Build gry |
+|---|---|---|
+| Windows | tak | tak (MSVC) |
+| Linux | kod jest przenośny, `build.sh` buduje wszystko na Linuksie | z edytora na Windows przez **WSL**: Ustawienia buildu → Linux pokazuje, czy jest dystrybucja z `cmake`, `c++` i `ninja`, i co doinstalować. Opcja „tylko serwer dedykowany” nie potrzebuje bibliotek okienkowych, czyli dokładnie to, czego zwykle potrzeba na serwerze Linux. |
+| macOS | nie | jeszcze nie: potrzebny Mac z Xcode i MoltenVK. Platforma jest na liście, ale oznaczona jako niewspierana. |
+
+Build pod Linuksa kompiluje silnik w WSL (`./build.sh release server|runtime`) i składa foldery `Builds/Linux/<Gra>Server` i `Builds/Linux/<Gra>`. C# jest przenośny, więc skrypty gry są te same. Na serwerze potrzebny jest .NET 8 runtime.
+
+## Odporność na błędy
+
+Pełny „sandbox” (np. każdy moduł w osobnym procesie) spowolniłby każde wywołanie i bardzo utrudnił pisanie kodu, więc silnik ma lekkie warstwy, które w normalnej pracy nic nie kosztują:
+
+1. **Błędy ImGui** (np. niedomknięte `Push/Pop`, przez które wcześniej wywracał edytor przycisk Przyciągaj) nie zatrzymują programu. Edytor zgłasza je w konsoli i naprawia stos UI.
+2. **Kod C# gry**: wyjątek systemu jest łapany na granicy C#/C++, wypisany raz (bez spamowania co tick) z pełnym stosem, a gra działa dalej.
+3. **Moduły i tryb gry**: każde wywołanie modułu i aktualizacja sesji gry idzie przez `guard()`. Wyjątek C++ albo błąd sprzętowy (np. zły wskaźnik, na Windows przez SEH) kończy tylko tę część: moduł jest wyłączany do ponownego otwarcia projektu, tryb gry się zatrzymuje, raport z minidumpem trafia do `%APPDATA%\MultiEngine\Editor\CrashReports`, a edytor działa dalej. `try` bez wyjątku nic nie kosztuje, a `guard` jest na granicach (raz na moduł na klatkę), nie w gorących pętlach.
+4. **Prawdziwy crash** (poza tymi granicami) zapisuje raport i minidump, kopię otwartej sceny z niezapisanymi zmianami i pokazuje komunikat. Niezależnie od tego co ustawiony czas (Ustawienia → domyślnie 60 s) niezapisana scena jest kopiowana do `Library/Recovery`. Przy następnym otwarciu projektu edytor proponuje jej przywrócenie.
+
+Minidump otwierasz w Visual Studio albo WinDbg obok `editor.pdb`. Pomoc → „Pokaż logi edytora i raporty awarii” otwiera folder z raportami.
+
+## Tłumaczenia
+
+Teksty edytora są pisane po angielsku w kodzie (`tr("Save")`, `trf("{} entities", n)`), a tłumaczenia leżą w plikach JSON:
+
+```
+editor/locales/<kod>.json            teksty edytora
+modules/<moduł>/locales/<kod>.json   teksty modułu (przychodzą razem z modułem)
+```
+
+```json
+{ "code": "de", "name": "Deutsch", "englishName": "German",
+  "strings": { "Save": "Speichern", "{} entities": "{} Entitäten" } }
+```
+
+Nowy język: Edycja → Ustawienia... → „Dodaj lub uzupełnij tłumaczenie”, wpisz kod (np. `de`) i nazwę. Edytor zbiera wszystkie teksty z kodu edytora i modułów i zapisuje `editor/locales/de.json` z pustymi wartościami (istniejące tłumaczenia zostają, więc to samo uzupełnia brakujące teksty po aktualizacji silnika). Po wypełnieniu i ponownym uruchomieniu edytora język jest na liście, bez przebudowy. Brakujący tekst pokazuje się po angielsku. Placeholdery `{}` i `%d` muszą zostać w tłumaczeniu.
 
 ## Struktura
 
 ```
-engine/              rdzeń C++ (biblioteka me_engine)
-  include/me/net/          BitStream, ITransport, LoopbackNetwork, EnetTransport (UDP)
-  include/me/world/        ComponentRegistry, World, Transform/Model/Name/ServerOnly
+engine/              rdzeń C++ (biblioteka me_engine, zależy tylko od nlohmann_json)
+  include/me/net/          BitStream, ITransport, LoopbackNetwork
+  include/me/world/        ComponentRegistry, World, Transform/Model/Name/ServerOnly/AlwaysRelevant
   include/me/replication/  ServerHost, ClientHost (+ predykcja), Protocol, SpatialGrid, RpcRegistry
-  include/me/physics/      PhysicsWorld (Jolt): ciała, postacie, raycast
+  include/me/physics/      PhysicsWorld (interfejs) i komponenty fizyki; implementacja w module
   include/me/assets/       AssetDatabase (.meta + id), Scene/prefab (JSON), Mesh (.mesh)
-  include/me/runtime/      IGameModule, PlaySession (= przycisk Play), Project, GameRuntime
-  include/me/scripting/    DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
-  include/me/core/         Log, Hash, Input
-engine/render/       renderer Vulkan 1.3, okno aplikacji, widok świata (edytor i klient; serwer go nie linkuje)
+  include/me/runtime/      IGameModule, PlaySession (= przycisk Play), Project, ProjectSettings
+  include/me/modules/      RuntimeModule, ModuleCatalog, ModuleSet (moduły włączone w projekcie)
+  include/me/core/         Log, Hash, Input, Profiler (makra ME_PROFILE_*)
+modules/             moduły silnika (każdy: module.json, CMakeLists.txt, src/, editor/, locales/)
+  physics.jolt/            Jolt Physics + narzędzia fizyki w edytorze
+  net.enet/                transport UDP (ENet)
+  scripting.dotnet/        DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
+  render.vulkan/           renderer Vulkan 1.3, okno, shadery Slang (edytor i klient; serwer go nie ma)
+  profiler/                nagrywanie, okna Profiler i Debugger klatki
+  versioncontrol.git/      okno Kontrola wersji (tylko edytor)
+  modelimport.assimp/      import modeli (tylko edytor)
+cmake/Modules.cmake  wykrywanie i rejestracja modułów (me_register_module, me_link_modules)
+runtime/common/      GameRuntime: wczytanie gry z buildu (game.json, ustawienia, moduły)
 runtime/server/      GameServer: serwer dedykowany (w buildzie gry jako <Gra>Server.exe)
 runtime/client/      GameClient: klient gry z oknem (w buildzie gry jako <Gra>.exe)
-editor/              edytor: hub, scena, inspektor, projekt, git, build & run, import modeli (assimp)
+editor/              edytor: hub, menu, scena, inspektor, projekt, menedżer pakietów, ustawienia projektu,
+                     build & run, obsługa awarii
+  include/me/editor/       API dla części edytorowych modułów (EditorModule, EditorContext, I18n, Git)
+  locales/                 tłumaczenia edytora (<kod>.json)
 managed/             C#: Engine.Managed (API dla gry), Engine.Generators (generator kodu)
 templates/           szablony nowego projektu i skryptów
 tests/               testy silnika, w tym gra przez prawdziwy UDP (+ mała gra w C++ tylko do testów)
+build.bat / build.sh budowanie na Windows / Linux
 ```
 
 Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silnika): gracze sterowani WASD, goblin spawnery, walka.
 
 ## Co dalej
 
-1. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
-2. **Tekstury i materiały** dla modeli, animacje szkieletowe, kolizja kamery z otoczeniem.
-3. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii, panel systemów C# z czasami wykonania.
-4. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
-5. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
+1. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
+2. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
+3. **Tekstury i materiały** dla modeli, animacje szkieletowe, kolizja kamery z otoczeniem.
+4. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
+5. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
+6. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
+7. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), wersje i zależności między pakietami, moduły C++ jako gotowe biblioteki bez przebudowy edytora.

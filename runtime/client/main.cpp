@@ -2,12 +2,16 @@
 //
 //   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync]
 //
+// F9 starts / stops a profiler recording (profiler module), written to Profiles/client-*.meprof.
+//
 // Connects to a game server over UDP, receives the world through replication, renders it
 // with a camera behind the player and passes keyboard/mouse to the C# client systems
 // (ClientSystem.Input). Reconnects automatically if the server is not there (yet).
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <format>
 #include <memory>
 #include <string>
@@ -20,6 +24,7 @@
 #include "me/assets/Mesh.h"
 #include "me/core/Input.h"
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
 #include "me/render/AppWindow.h"
 #include "me/render/WorldView.h"
@@ -92,18 +97,21 @@ int main(int argc, char** argv) {
     SDL_SetMainReady();
     GameRuntime game;
     std::string error;
-    if (!game.load(executableDirectory(), &error)) {
+    if (!game.load(executableDirectory(), kModuleClient, &error)) {
         logError("cannot start: {}", error);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game", error.c_str(), nullptr);
         return 1;
     }
 
+    const ProjectSettings& project = game.config().settings;
     std::string serverHost = "127.0.0.1";
-    uint16_t serverPort = game.config().port;
+    uint16_t serverPort = project.network.port;
     render::AppWindowSettings settings;
-    settings.title = game.config().name;
-    settings.width = 1280;
-    settings.height = 720;
+    settings.title = game.config().productName();
+    settings.width = project.player.windowWidth;
+    settings.height = project.player.windowHeight;
+    settings.fullscreen = project.player.fullscreen;
+    settings.context.vsync = project.player.vsync;
     settings.shaderDirectory = (game.directory() / "shaders").string();
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) parseAddress(argv[++i], serverHost, serverPort);
@@ -123,14 +131,21 @@ int main(int argc, char** argv) {
     input.clear();
     input.focused = 1;
     render::FollowCamera camera;
+    camera.fovY = project.rendering.fieldOfView * 3.14159265f / 180.0f;
     bool cameraPlaced = false;
     Connection connection;
     std::vector<render::DrawItem> items;
     double time = 0;
     bool showHelp = true;
+    bool toggleProfile = false;
 
-    auto connect = [&] {
+    auto disconnect = [&] {
+        if (!connection.host) return;
+        game.modules().clientDestroyed(*connection.host);
         connection.host.reset();
+    };
+    auto connect = [&] {
+        disconnect();
         std::string err;
         auto transport = connectEnet(serverHost, serverPort, &err);
         if (!transport) {
@@ -138,7 +153,8 @@ int main(int argc, char** argv) {
             connection.retryAt = time + 3.0;
             return;
         }
-        connection.host = std::make_unique<ClientHost>(std::move(transport), game.components(), game.rpcs());
+        connection.host = std::make_unique<ClientHost>(std::move(transport), game.components(), game.rpcs(), project.clientSettings());
+        game.modules().clientCreated(*connection.host);
         connection.host->setListener(game.module().createClientListener(*connection.host, 0));
         connection.host->setInput(&input);
         connection.status = std::format("connecting to {}:{}...", serverHost, serverPort);
@@ -150,43 +166,63 @@ int main(int argc, char** argv) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
         applyEvent(e, input);
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F1 && !e.key.repeat) showHelp = !showHelp;
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
         // Hold the right mouse button to turn the camera (cursor hidden and captured meanwhile).
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) SDL_SetWindowRelativeMouseMode(app.window(), true);
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT) SDL_SetWindowRelativeMouseMode(app.window(), false);
     })) {
+        ME_PROFILE_FRAME("Client");
         auto now = std::chrono::steady_clock::now();
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
         last = now;
         time += dt;
-
-        // --- network + game code
-        camera.handleInput(input);
-        input.cameraYaw = camera.yaw;
-        if (connection.host) {
-            connection.host->update(dt);
-            if (connection.host->connected())
-                connection.status = std::format("{}:{}  player {}", serverHost, serverPort, connection.host->id());
-            if (connection.host->closed()) {
-                connection.status = "disconnected - reconnecting...";
-                connection.host.reset();
-                connection.retryAt = time + 3.0;
-                cameraPlaced = false;
-            }
-        } else if (time >= connection.retryAt) {
-            connect();
-        }
-        input.endFrame();
-
-        // --- camera follows our character
-        if (connection.host) {
-            EntityId own = render::findOwnEntity(connection.host->world(), *connection.host);
-            Transform t;
-            if (own != kInvalidEntity && connection.host->sampleTransform(own, t)) {
-                if (!cameraPlaced) {
-                    camera.target = t.position;
-                    cameraPlaced = true;
+        if (toggleProfile) {
+            toggleProfile = false;
+            if (profiling::Controller* control = profiling::controller()) {
+                if (!control->recording()) {
+                    control->start("Client", 3600);  // the last minute at 60 FPS
+                } else {
+                    std::time_t t = std::time(nullptr);
+                    char stamp[32];
+                    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&t));
+                    std::filesystem::path file = game.directory() / "Profiles" / (std::string("client-") + stamp + ".meprof");
+                    std::string err;
+                    if (control->stop(file, &err)) logInfo("profile written: {}", file.string());
+                    else logError("profile: {}", err);
                 }
-                camera.follow(t.position, dt);
+            }
+        }
+
+        {  // --- network + game code
+            ME_PROFILE_SCOPE("Game update");
+            camera.handleInput(input);
+            input.cameraYaw = camera.yaw;
+            if (connection.host) {
+                connection.host->update(dt);
+                if (connection.host->connected())
+                    connection.status = std::format("{}:{}  player {}", serverHost, serverPort, connection.host->id());
+                if (connection.host->closed()) {
+                    connection.status = "disconnected - reconnecting...";
+                    disconnect();
+                    connection.retryAt = time + 3.0;
+                    cameraPlaced = false;
+                }
+            } else if (time >= connection.retryAt) {
+                connect();
+            }
+            input.endFrame();
+
+            // --- camera follows our character
+            if (connection.host) {
+                EntityId own = render::findOwnEntity(connection.host->world(), *connection.host);
+                Transform t;
+                if (own != kInvalidEntity && connection.host->sampleTransform(own, t)) {
+                    if (!cameraPlaced) {
+                        camera.target = t.position;
+                        cameraPlaced = true;
+                    }
+                    camera.follow(t.position, dt);
+                }
             }
         }
 
@@ -207,21 +243,29 @@ int main(int argc, char** argv) {
         ImGui::SetNextWindowBgAlpha(0.45f);
         ImGui::Begin("##overlay", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().name.c_str(), connection.status.c_str(), ImGui::GetIO().Framerate);
-        if (showHelp) ImGui::TextDisabled("WASD: move   RMB: camera   wheel: zoom   F1: help");
+        ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), connection.status.c_str(), ImGui::GetIO().Framerate);
+        if (showHelp) ImGui::TextDisabled("WASD: move   RMB: camera   wheel: zoom   F1: help   F9: profile");
+        if (profiling::Controller* control = profiling::controller(); control && control->recording())
+            ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
         ImGui::End();
 
         items.clear();
+        ME_PROFILE_SCOPE("Render");
         if (connection.host) render::collectDrawItems(connection.host->world(), app.scene(), connection.host.get(), items);
         app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) {
             render::SceneView view;
             view.viewProj = camera.viewProj(static_cast<float>(width) / static_cast<float>(std::max(height, 1u)));
             view.cameraPosition = camera.position();
+            for (int i = 0; i < 3; ++i) view.clearColor[i] = project.rendering.clearColor[i];
             app.scene().render(cmd, frame, view, items);
         });
+        const render::RenderStats& rs = app.scene().stats();
+        ME_PROFILE_COUNTER("Draw calls", rs.drawCalls);
+        ME_PROFILE_COUNTER("Triangles", rs.triangles);
+        if (rs.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", rs.gpuMs);
     }
 
-    connection.host.reset();  // disconnect before the C# runtime and the window go away
+    disconnect();  // before the C# runtime and the window go away
     app.shutdown();
     return 0;
 }

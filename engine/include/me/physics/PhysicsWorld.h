@@ -1,21 +1,22 @@
 #pragma once
-// Physics for one World, on top of Jolt Physics (https://github.com/jrouwe/JoltPhysics).
+// Physics of one World, as the rest of the engine sees it. The implementation comes from a
+// module (modules/physics.jolt, on top of Jolt Physics); with the physics module disabled a
+// server / client simply has no PhysicsWorld (ServerHost::physics() returns nullptr).
 //
 // ECS stays the source of truth: entities describe what they are with components (Collider,
-// RigidBody, CharacterController) and Transform; sync() creates, updates and removes Jolt
-// bodies to match, step() simulates and writes the results back into the components.
-// Nothing outside this file sees Jolt types.
+// RigidBody, CharacterController) and Transform; sync() creates, updates and removes bodies
+// to match, step() simulates and writes the results back into the components.
 //
 // Two roles:
-//  - Server: everything is simulated. Characters are Jolt CharacterVirtual (+ an inner body so
-//    rigid bodies collide with them), moved per input command with moveCharacter().
+//  - Server: everything is simulated. Characters are moved per input command with
+//    moveCharacter().
 //  - Client: nothing is simulated. Bodies are static / kinematic proxies placed where the
-//    client sees them; only the client's own character is a real CharacterVirtual, used to
-//    predict its movement against the same collision shapes the server has.
+//    client sees them; only the client's own character is simulated, to predict its movement
+//    against the same collision shapes the server has.
 #include <functional>
-#include <memory>
 
 #include "me/core/Types.h"
+#include "me/physics/PhysicsComponents.h"
 #include "me/world/Builtins.h"
 
 namespace me {
@@ -47,12 +48,9 @@ struct CharacterState {
 class PhysicsWorld {
 public:
     enum class Role { Server, Client };
-    explicit PhysicsWorld(Role role);
-    ~PhysicsWorld();
-    PhysicsWorld(const PhysicsWorld&) = delete;
-    PhysicsWorld& operator=(const PhysicsWorld&) = delete;
+    virtual ~PhysicsWorld() = default;
 
-    Role role() const;
+    virtual Role role() const = 0;
 
     // Where the client currently shows an entity (interpolated server state).
     using PoseSource = std::function<bool(EntityId, Transform&)>;
@@ -61,32 +59,28 @@ public:
     // last call (moved / teleported entities, new velocities, edited shapes). `dt` is the time
     // kinematic bodies have to reach a new pose.
     // Client: `pose` places proxies; `predicted` is the one character simulated locally.
-    void sync(World& world, float dt, const PoseSource* pose = nullptr, EntityId predicted = kInvalidEntity);
+    virtual void sync(World& world, float dt, const PoseSource* pose = nullptr, EntityId predicted = kInvalidEntity) = 0;
 
     // Server: simulate rigid bodies for dt seconds and write Transform / RigidBody.velocity back.
-    void step(World& world, float dt);
+    virtual void step(World& world, float dt) = 0;
 
     // ---- characters
-    bool hasCharacter(EntityId e) const;
+    virtual bool hasCharacter(EntityId e) const = 0;
     // One movement step. Does not touch the World: the caller writes the returned state where
     // it belongs (the server into Transform / CharacterController, prediction into its history).
-    CharacterState moveCharacter(EntityId e, const CharacterController& params, const MoveIntent& intent, float dt);
-    CharacterState characterState(EntityId e) const;
-    void setCharacterState(EntityId e, const CharacterState& state);
+    virtual CharacterState moveCharacter(EntityId e, const CharacterController& params, const MoveIntent& intent, float dt) = 0;
+    virtual CharacterState characterState(EntityId e) const = 0;
+    virtual void setCharacterState(EntityId e, const CharacterState& state) = 0;
     // Server: store a character's state in its components (and remember it as "ours", so
     // changes made later by game code are recognized as teleports / knockback).
-    void writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move);
+    virtual void writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) = 0;
 
     // ---- queries and forces
-    bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity) const;
-    void addImpulse(EntityId e, Vec3 impulse);  // dynamic bodies (server)
+    virtual bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity) const = 0;
+    virtual void addImpulse(EntityId e, Vec3 impulse) = 0;  // dynamic bodies (server)
 
-    size_t bodyCount() const;
-    size_t characterCount() const;
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+    virtual size_t bodyCount() const = 0;
+    virtual size_t characterCount() const = 0;
 };
 
 // Fixed step of player movement commands (client prediction and the server use the same).

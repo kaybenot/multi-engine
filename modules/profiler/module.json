@@ -1,0 +1,10 @@
+{
+  "id": "me.profiler",
+  "name": "Profiler",
+  "version": "0.3.0",
+  "category": "Tools",
+  "description": "Records what the engine does every frame: CPU timeline of the editor, server ticks and clients, counters, GPU time and draw calls (frame debugger). Captures can be saved, opened later and exported for Perfetto / chrome://tracing. Game builds record with F9 (client) or --profile (server). Costs nothing while not recording.",
+  "author": "Multi Engine",
+  "contexts": ["server", "client", "editor"],
+  "enabledByDefault": true
+}
