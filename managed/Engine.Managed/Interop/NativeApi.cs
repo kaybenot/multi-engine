@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 3;
+    public const uint CurrentVersion = 4;
 
     public uint StructSize;
     public uint Version;
@@ -57,6 +57,10 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, ulong, float*, float, uint> Instantiate;
 
     public delegate* unmanaged<void*, void*> ClientInput;
+
+    public delegate* unmanaged<void*, int, float*, float*, float, uint, float*, uint*, int> Raycast;
+    public delegate* unmanaged<void*, uint, float*, void> AddImpulse;
+    public delegate* unmanaged<void*, float, float, int, void> ClientSetMoveIntent;
 }
 
 [StructLayout(LayoutKind.Sequential)]

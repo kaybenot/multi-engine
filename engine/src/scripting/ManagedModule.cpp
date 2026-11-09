@@ -125,6 +125,22 @@ const abi::NativeApi& nativeApi() {
             return e;
         };
         a.clientInput = [](void* c) -> const void* { return &static_cast<ClientHost*>(c)->input(); };
+        a.raycast = [](void* host, int32_t isServer, const float* o, const float* d, float maxDistance, uint32_t ignore,
+                       float* out, uint32_t* entity) -> int32_t {
+            PhysicsWorld& physics = isServer ? static_cast<ServerHost*>(host)->physics() : static_cast<ClientHost*>(host)->physics();
+            RaycastHit hit;
+            if (!physics.raycast({o[0], o[1], o[2]}, {d[0], d[1], d[2]}, maxDistance, hit, ignore)) return 0;
+            const float values[7] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance};
+            std::memcpy(out, values, sizeof(values));
+            *entity = hit.entity;
+            return 1;
+        };
+        a.addImpulse = [](void* s, uint32_t e, const float* impulse) {
+            static_cast<ServerHost*>(s)->physics().addImpulse(e, {impulse[0], impulse[1], impulse[2]});
+        };
+        a.clientSetMoveIntent = [](void* c, float x, float z, int32_t jump) {
+            static_cast<ClientHost*>(c)->setMoveIntent(x, z, jump != 0);
+        };
         return a;
     }();
     return api;

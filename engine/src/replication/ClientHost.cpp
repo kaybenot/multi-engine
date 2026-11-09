@@ -14,12 +14,20 @@ using proto::Msg;
 
 ClientHost::ClientHost(std::unique_ptr<ITransport> transport, const ComponentRegistry& components,
                        const RpcRegistry& rpcs, ClientSettings settings)
-    : transport_(std::move(transport)), components_(components), rpcs_(rpcs), settings_(settings), world_(components) {
+    : transport_(std::move(transport)),
+      components_(components),
+      rpcs_(rpcs),
+      settings_(settings),
+      world_(components),
+      physics_(std::make_unique<PhysicsWorld>(PhysicsWorld::Role::Client)) {
     world_.useLocalIdRange();
     transformId_ = components.idOf(kTransformName);
+    characterId_ = components.idOf(kCharacterControllerName);
 }
 
-ClientHost::~ClientHost() = default;
+ClientHost::~ClientHost() {
+    listener_.reset();  // gameplay goes first: it may still look at the world / physics
+}
 
 void ClientHost::setListener(std::unique_ptr<IClientListener> listener) { listener_ = std::move(listener); }
 
@@ -90,7 +98,9 @@ void ClientHost::update(float dt) {
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
 
+    showPredicted();  // snapshots may have overwritten the own character with older server state
     if (listener_) listener_->onTick(dt);
+    predict(dt);
     flush();
 }
 
@@ -192,6 +202,7 @@ void ClientHost::handleMessage(Channel, std::span<const uint8_t> data) {
                 break;
             }
             case Msg::Snapshot: applySnapshot(r); break;
+            case Msg::CharacterAck: readCharacterAck(r); break;
             case Msg::RpcToClient: {
                 RpcId id = r.readU32();
                 auto payload = r.readBlob();
@@ -373,6 +384,10 @@ void ClientHost::recordTransform(EntityId e, Tick tick) {
 }
 
 bool ClientHost::sampleTransform(EntityId e, Transform& out) const {
+    if (e == predicted_ && hasPredictedPose_) {  // own character: predicted, not interpolated
+        out = predictedPose_;
+        return true;
+    }
     auto it = history_.find(e);
     if (it == history_.end() || it->second.empty()) {
         const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));

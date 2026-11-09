@@ -8,11 +8,13 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
     const ComponentRegistry& reg = world.registry();
     const ComponentId transformId = reg.idOf(kTransformName);
     const ComponentId modelId = reg.idOf(kModelName);
+    const ComponentId colliderId = reg.idOf(kColliderName);
     if (transformId == kInvalidComponent) return;
     for (EntityId e : world.entitiesWith(transformId)) {
+        const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
+        if (!model && colliderId != kInvalidComponent && world.has(colliderId, e)) continue;  // collision only: invisible
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (client) client->sampleTransform(e, t);
-        const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
         out.push_back(makeDrawItem(renderer, t, model));
     }
 }

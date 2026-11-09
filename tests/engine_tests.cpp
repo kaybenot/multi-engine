@@ -24,6 +24,7 @@
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
 #include "me/net/LoopbackTransport.h"
+#include "me/physics/PhysicsWorld.h"
 #include "me/runtime/PlaySession.h"
 #include "me/world/Builtins.h"
 
@@ -609,6 +610,198 @@ static void testScenesAndAssets() {
     fs::remove_all(root);
 }
 
+
+// ---------------------------------------------------------------- physics (Jolt)
+
+static EntityId addBox(World& w, Vec3 position, Vec3 size, BodyMotion motion, bool body) {
+    EntityId e = w.create();
+    w.add<Transform>(e)->position = position;
+    auto* c = w.add<Collider>(e);
+    *c = Collider{};
+    c->size = size;
+    c->center = {0, size.y * 0.5f, 0};
+    if (body) {
+        auto* rb = w.add<RigidBody>(e);
+        *rb = RigidBody{};
+        rb->motion = static_cast<uint32_t>(motion);
+    }
+    return e;
+}
+
+static void testPhysicsWorld() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    reg.finalize();
+    World world(reg);
+    PhysicsWorld physics(PhysicsWorld::Role::Server);
+
+    EntityId ground = addBox(world, {0, -1, 0}, {100, 1, 100}, BodyMotion::Static, false);  // top at y = 0
+    EntityId crate = addBox(world, {0, 5, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    EntityId wall = addBox(world, {0, 0, 5}, {10, 3, 1}, BodyMotion::Static, false);  // z = 4.5 .. 5.5
+    physics.sync(world, 1.0f / 20);
+    CHECK(physics.bodyCount() == 3);
+
+    // a dynamic box falls and comes to rest on the ground
+    for (int i = 0; i < 60; ++i) {
+        physics.sync(world, 1.0f / 20);
+        physics.step(world, 1.0f / 20);
+    }
+    const Transform* ct = world.get<Transform>(crate);
+    CHECK(std::abs(ct->position.y) < 0.05f);
+    CHECK(std::abs(ct->position.x) < 0.05f && std::abs(ct->position.z) < 0.05f);
+
+    // game code throws it: velocity written into the component is picked up
+    world.get<RigidBody>(crate)->velocity = {0, 8, 0};
+    physics.sync(world, 1.0f / 20);
+    physics.step(world, 1.0f / 20);
+    CHECK(world.get<Transform>(crate)->position.y > 0.2f);
+
+    // raycast down hits the ground (or the crate when aimed at it)
+    RaycastHit hit;
+    CHECK(physics.raycast({-10, 10, -10}, {0, -1, 0}, 50, hit) && hit.entity == ground && std::abs(hit.point.y) < 0.01f &&
+          hit.normal.y > 0.99f);
+    CHECK(!physics.raycast({-10, 10, -10}, {0, 1, 0}, 50, hit));
+    CHECK(physics.raycast({-3, 0.5f, 0}, {0, 0, 1}, 50, hit) && hit.entity == wall && std::abs(hit.point.z - 4.5f) < 0.01f);
+
+    // a character: falls onto the ground, walks into the wall and stops there, jumps
+    EntityId hero = world.create();
+    world.add<Transform>(hero)->position = {-3, 2, 0};  // next to the crate
+    auto* cc = world.add<CharacterController>(hero);
+    *cc = CharacterController{};
+    physics.sync(world, 1.0f / 20);
+    CHECK(physics.hasCharacter(hero));
+    CharacterState s;
+    for (int i = 0; i < 90; ++i) s = physics.moveCharacter(hero, *cc, {}, kCommandDt);
+    CHECK(s.grounded && std::abs(s.position.y) < 0.05f);
+    for (int i = 0; i < 180; ++i) s = physics.moveCharacter(hero, *cc, {0, 1, false}, kCommandDt);  // 3 s towards +Z
+    CHECK(s.position.z > 3.5f && s.position.z < 4.5f - cc->radius + 0.05f);  // blocked by the wall
+    CHECK(std::abs(s.yaw) < 0.01f);  // faces +Z
+    s = physics.moveCharacter(hero, *cc, {0, 0, true}, kCommandDt);
+    float peak = s.position.y;
+    for (int i = 0; i < 30; ++i) peak = std::max(peak, physics.moveCharacter(hero, *cc, {}, kCommandDt).position.y);
+    CHECK(peak > 1.0f);  // v^2 / 2g = 36 / 19.6 ~ 1.8 m
+    for (int i = 0; i < 120; ++i) s = physics.moveCharacter(hero, *cc, {}, kCommandDt);
+    CHECK(s.grounded && std::abs(s.position.y) < 0.05f);
+
+    // removing the component removes the body
+    world.remove(reg.idOf(kColliderName), wall);
+    physics.sync(world, 1.0f / 20);
+    CHECK(physics.bodyCount() == 2);
+}
+
+// The server spawns a character for every player (owned by that player) on a ground with a
+// wall; the test drives client 0 like a player would.
+class PredictionTestModule final : public IGameModule {
+public:
+    const char* name() const override { return "prediction-test"; }
+    bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
+
+    class Server final : public IServerListener {
+    public:
+        explicit Server(ServerHost& s) : s_(s) {}
+        void onStart() override {
+            World& w = s_.world();
+            EntityId ground = addBox(w, {0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
+            w.add<AlwaysRelevant>(ground);
+            addBox(w, {0, 0, 12}, {20, 3, 1}, BodyMotion::Static, false);  // wall at z = 11.5
+        }
+        void onClientConnected(ClientId c) override {
+            World& w = s_.world();
+            EntityId e = w.create();
+            w.add<Transform>(e)->position = {0, 0, -3.0f * static_cast<float>(c)};  // in a row, out of each other's way
+            *w.add<CharacterController>(e) = CharacterController{};
+            w.setOwner(e, c);
+            s_.setViewer(c, e);
+            players[c] = e;
+        }
+        std::unordered_map<ClientId, EntityId> players;
+
+    private:
+        ServerHost& s_;
+    };
+
+    std::unique_ptr<IServerListener> createServerListener(ServerHost& s) override {
+        auto l = std::make_unique<Server>(s);
+        server = l.get();
+        return l;
+    }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    Server* server = nullptr;
+};
+
+static void testCharacterPrediction() {
+    PredictionTestModule module;
+    PlaySettings ps;
+    ps.clientCount = 2;
+    ps.network = {.latencyMs = 80, .jitterMs = 15, .lossPercent = 5};
+    ps.seed = 7;
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    const float frame = 1.0f / 60;
+    auto run = [&](float seconds) {
+        for (int i = 0; i < static_cast<int>(seconds / frame + 0.5f); ++i) session.update(frame);
+    };
+    run(1.0f);  // connect, spawn, land
+
+    ClientHost& client = session.client(0);
+    EntityId own = client.predictedEntity();
+    CHECK(own != kInvalidEntity);
+    if (own == kInvalidEntity) return;
+    EntityId serverEntity = module.server->players[client.id()];
+    CHECK(serverEntity == own);
+    World& sw = session.server().world();
+    auto clientPos = [&] { return client.world().get<Transform>(own)->position; };
+    auto serverPos = [&] { return sw.get<Transform>(own)->position; };
+
+    // Responsiveness: the character moves on the client in the first frames of input, long
+    // before the server (80 ms away) could have heard about it.
+    Vec3 start = clientPos();
+    client.setMoveIntent(1, 0, false);  // +X
+    run(0.05f);
+    CHECK(clientPos().x - start.x > 0.15f);
+    CHECK(std::abs(serverPos().x - start.x) < 0.01f);
+
+    run(1.0f);
+    client.setMoveIntent(0, 0, false);
+    run(1.0f);  // stop and let everything arrive
+    CHECK(clientPos().x - start.x > 5.0f);
+    float diff = std::sqrt(distanceSq(clientPos(), serverPos()));
+    CHECK(diff < 0.05f);
+    std::printf("  walked %.2f m, client/server difference %.4f m, corrections %llu, commands %llu\n", clientPos().x - start.x, diff,
+                static_cast<unsigned long long>(client.predictionStats().corrections),
+                static_cast<unsigned long long>(client.predictionStats().commandsSent));
+    CHECK(client.predictionStats().corrections <= 2);  // nothing disagreed (same physics on both sides)
+
+    // Walking into a wall: blocked the same way on both sides, never through it.
+    client.setMoveIntent(0, 1, false);
+    run(3.0f);
+    client.setMoveIntent(0, 0, false);
+    run(0.5f);
+    CHECK(clientPos().z < 11.5f && serverPos().z < 11.5f && clientPos().z > 10.5f);
+    CHECK(std::abs(clientPos().z - serverPos().z) < 0.05f);
+
+    // Jump: the client sees it immediately.
+    float ground = clientPos().y;
+    client.setMoveIntent(0, 0, true);
+    run(0.15f);
+    CHECK(clientPos().y > ground + 0.3f);
+    run(1.5f);
+    CHECK(std::abs(clientPos().y - ground) < 0.05f);
+
+    // The server disagrees (teleport by game code): the client is corrected.
+    uint64_t corrections = client.predictionStats().corrections;
+    sw.get<Transform>(own)->position.x += 10.0f;
+    run(1.0f);
+    CHECK(client.predictionStats().corrections > corrections);
+    CHECK(distanceSq(clientPos(), serverPos()) < 0.05f * 0.05f);
+
+    // The other client sees this player (interpolated), not predicted.
+    ClientHost& other = session.client(1);
+    Transform seen;
+    CHECK(other.predictedEntity() != own && other.sampleTransform(own, seen));
+    CHECK(std::sqrt(distanceSq(seen.position, serverPos())) < 0.2f);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -622,6 +815,8 @@ int main() {
         {"native demo gameplay", testNativeDemoGameplay},
         {"gameplay over UDP (ENet)", testEnetGameplay},
         {"scenes, prefabs and assets", testScenesAndAssets},
+        {"physics world (Jolt)", testPhysicsWorld},
+        {"character prediction and correction", testCharacterPrediction},
     };
     setLogLevel(LogLevel::Warn);
     for (auto& t : tests) {

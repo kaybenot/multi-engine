@@ -265,6 +265,8 @@ void EditorApp::drawViewport() {
         ImGui::EndDragDropTarget();
     }
 
+    drawColliderShapes(draw);
+
     // --- labels of server-only markers (spawners, start points, ...)
     if (!session_ && settings_.showServerMarkers) {
         const ComponentId nameId = edit_.registry().idOf(kNameName);
@@ -357,6 +359,112 @@ void EditorApp::drawViewport() {
     ImGui::End();
 }
 
+// ============================================================================ collider wireframes
+
+void EditorApp::drawColliderShapes(ImDrawList* draw) {
+    World* world = viewedWorld();
+    if (!world) return;
+    const ComponentRegistry& reg = world->registry();
+    const ComponentId transformId = reg.idOf(kTransformName);
+    const ComponentId colliderId = reg.idOf(kColliderName);
+    const ComponentId bodyId = reg.idOf(kRigidBodyName);
+    const ComponentId characterId = reg.idOf(kCharacterControllerName);
+    if (transformId == kInvalidComponent || colliderId == kInvalidComponent) return;
+    ClientHost* viewer = session_ ? playClient(viewedPlayWorld_) : nullptr;
+
+    auto drawEntity = [&](EntityId e) {
+        Transform t = *static_cast<const Transform*>(world->get(transformId, e));
+        if (viewer) viewer->sampleTransform(e, t);
+        float r[3][3];
+        rotationMatrix(t.yaw, t.pitch, t.roll, r);
+        auto toWorld = [&](Vec3 v) {  // v: local, already scaled
+            return Vec3{t.position.x + r[0][0] * v.x + r[0][1] * v.y + r[0][2] * v.z, t.position.y + r[1][0] * v.x + r[1][1] * v.y + r[1][2] * v.z,
+                        t.position.z + r[2][0] * v.x + r[2][1] * v.y + r[2][2] * v.z};
+        };
+        auto line = [&](Vec3 a, Vec3 b, ImU32 color) {
+            float ax, ay, ad, bx, by, bd;
+            Vec3 wa = toWorld(a), wb = toWorld(b);
+            if (!render::projectToScreen(lastViewProj_, wa, ax, ay, ad) || !render::projectToScreen(lastViewProj_, wb, bx, by, bd)) return;
+            draw->AddLine(ImVec2(viewportOrigin_.x + ax * viewportSize_.x, viewportOrigin_.y + ay * viewportSize_.y),
+                          ImVec2(viewportOrigin_.x + bx * viewportSize_.x, viewportOrigin_.y + by * viewportSize_.y), color, 1.5f);
+        };
+        // circle around `c` in the plane spanned by u and v
+        auto circle = [&](Vec3 c, Vec3 u, Vec3 v, float radius, ImU32 color, float from = 0.0f, float to = 6.2831853f) {
+            const int n = 24;
+            Vec3 prev{};
+            for (int i = 0; i <= n; ++i) {
+                float a = from + (to - from) * static_cast<float>(i) / n;
+                Vec3 p = c + u * (std::cos(a) * radius) + v * (std::sin(a) * radius);
+                if (i) line(prev, p, color);
+                prev = p;
+            }
+        };
+        auto capsule = [&](Vec3 center, float radius, float height, ImU32 color) {
+            float half = std::max(0.0f, 0.5f * height - radius);
+            Vec3 top = center + Vec3{0, half, 0}, bottom = center - Vec3{0, half, 0};
+            const Vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
+            circle(top, X, Z, radius, color);
+            circle(bottom, X, Z, radius, color);
+            for (Vec3 d : {X, Z, X * -1.0f, Z * -1.0f}) line(top + d * radius, bottom + d * radius, color);
+            circle(top, X, Y, radius, color, 0.0f, 3.1415927f);
+            circle(top, Z, Y, radius, color, 0.0f, 3.1415927f);
+            circle(bottom, X, Y, radius, color, 3.1415927f, 6.2831853f);
+            circle(bottom, Z, Y, radius, color, 3.1415927f, 6.2831853f);
+        };
+
+        const bool selectedOne = e == selected_ && !inspectAsset_;
+        if (const auto* cc = characterId != kInvalidComponent ? static_cast<const CharacterController*>(world->get(characterId, e)) : nullptr) {
+            capsule({0, 0.5f * std::max(cc->height, 2.0f * cc->radius), 0}, cc->radius, std::max(cc->height, 2.0f * cc->radius),
+                    selectedOne ? IM_COL32(120, 230, 255, 255) : IM_COL32(120, 230, 255, 150));
+            return;
+        }
+        const auto* c = static_cast<const Collider*>(world->get(colliderId, e));
+        if (!c) return;
+        const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world->get(bodyId, e)) : nullptr;
+        ImU32 color = IM_COL32(110, 230, 110, 255);                                                      // static
+        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic)) color = IM_COL32(110, 160, 255, 255);    // dynamic
+        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Kinematic)) color = IM_COL32(255, 180, 80, 255);   // kinematic
+        if (!selectedOne) color = (color & 0x00FFFFFFu) | (150u << 24);
+        const Vec3 s = t.scale;
+        const Vec3 center{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z};
+        switch (static_cast<ColliderShape>(c->shape)) {
+            case ColliderShape::Sphere: {
+                float radius = c->radius * std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
+                circle(center, {1, 0, 0}, {0, 0, 1}, radius, color);
+                circle(center, {1, 0, 0}, {0, 1, 0}, radius, color);
+                circle(center, {0, 0, 1}, {0, 1, 0}, radius, color);
+                break;
+            }
+            case ColliderShape::Capsule: {
+                float radius = c->radius * std::max(std::abs(s.x), std::abs(s.z));
+                capsule(center, radius, std::max(c->height * std::abs(s.y), 2.0f * radius), color);
+                break;
+            }
+            default: {
+                Vec3 h{0.5f * c->size.x * s.x, 0.5f * c->size.y * s.y, 0.5f * c->size.z * s.z};
+                Vec3 p[8];
+                for (int i = 0; i < 8; ++i) p[i] = center + Vec3{(i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z};
+                const int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+                for (const auto& edge : edges) line(p[edge[0]], p[edge[1]], color);
+                break;
+            }
+        }
+    };
+
+    const ComponentId modelId = reg.idOf(kModelName);
+    if (settings_.showColliders) {
+        for (EntityId e : world->entitiesWith(colliderId)) drawEntity(e);
+        if (characterId != kInvalidComponent)
+            for (EntityId e : world->entitiesWith(characterId))
+                if (!world->has(colliderId, e)) drawEntity(e);
+        return;
+    }
+    // Collision-only entities (no model) are invisible otherwise: always show their outline.
+    for (EntityId e : world->entitiesWith(colliderId))
+        if (e != selected_ && (modelId == kInvalidComponent || !world->has(modelId, e))) drawEntity(e);
+    if (selected_ != kInvalidEntity && !inspectAsset_ && world->alive(selected_) && world->has(transformId, selected_)) drawEntity(selected_);
+}
+
 // ============================================================================ rendering
 
 void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
@@ -368,6 +476,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
         const ComponentId transformId = reg.idOf(kTransformName);
         const ComponentId modelId = reg.idOf(kModelName);
         const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
+        const ComponentId colliderId = reg.idOf(kColliderName);
         ClientHost* viewer = session_ ? playClient(viewedPlayWorld_) : nullptr;
         const bool selectionVisible = !inspectAsset_;
 
@@ -376,6 +485,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             if (viewer && interpolate_) viewer->sampleTransform(e, t);
             const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world->get(modelId, e)) : nullptr;
             const bool marker = serverOnlyId != kInvalidComponent && world->has(serverOnlyId, e);
+            if (!model && !marker && colliderId != kInvalidComponent && world->has(colliderId, e)) continue;  // collision only: wireframe
             if (marker && !session_ && !settings_.showServerMarkers) continue;
 
             render::DrawItem item;

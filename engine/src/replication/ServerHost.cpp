@@ -1,6 +1,7 @@
 #include "me/replication/ServerHost.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "me/core/Hash.h"
@@ -23,14 +24,19 @@ ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& component
       rpcs_(rpcs),
       settings_(settings),
       world_(components),
+      physics_(std::make_unique<PhysicsWorld>(PhysicsWorld::Role::Server)),
       grid_(settings.gridCellSize) {
     transformId_ = components.idOf(kTransformName);
     serverOnlyId_ = components.idOf(kServerOnlyName);
+    alwaysRelevantId_ = components.idOf(kAlwaysRelevantName);
+    characterId_ = components.idOf(kCharacterControllerName);
     schemaHash_ = combinedSchemaHash(components, rpcs);
     if (settings_.tickRate == 0) settings_.tickRate = 20;
 }
 
-ServerHost::~ServerHost() = default;
+ServerHost::~ServerHost() {
+    listener_.reset();  // gameplay goes first: it may still look at the world / physics
+}
 
 void ServerHost::setListener(std::unique_ptr<IServerListener> listener) { listener_ = std::move(listener); }
 
@@ -43,10 +49,90 @@ void ServerHost::tick() {
     NetEvent ev;
     while (transport_.poll(ev)) handleEvent(ev);
 
-    if (listener_) listener_->onTick(tickInterval());
+    const float dt = tickInterval();
+    physics_->sync(world_, dt);  // entities created / moved since the last tick
+    moveCharacters();
+    if (listener_) listener_->onTick(dt);
+    physics_->sync(world_, dt);  // ...and what gameplay just changed
+    physics_->step(world_, dt);
     ++tick_;
     replicate();
     transport_.flush();
+}
+
+// ---------------------------------------------------------------- characters
+
+void ServerHost::handleInput(Client& c, BitReader& r) {
+    int count = r.readU8();
+    uint32_t first = r.readU32();
+    if (!r.ok() || count > proto::kMaxCommandsPerMessage) {
+        r.fail();
+        return;
+    }
+    for (int i = 0; i < count; ++i) {
+        proto::MoveCommand cmd;
+        cmd.sequence = first + static_cast<uint32_t>(i);
+        cmd.x = static_cast<int8_t>(r.readU8());
+        cmd.z = static_cast<int8_t>(r.readU8());
+        cmd.buttons = r.readU8();
+        if (!r.ok()) return;
+        if (cmd.sequence <= c.lastQueuedCommand) continue;  // already have it (commands are sent several times)
+        c.lastQueuedCommand = cmd.sequence;
+        c.commands.push_back(cmd);
+    }
+    // A client cannot bank commands to move faster later: keep only the newest ones.
+    while (c.commands.size() > 32) c.commands.pop_front();
+}
+
+EntityId ServerHost::controlledCharacter(const Client& c) {
+    if (characterId_ == kInvalidComponent || c.viewer == kInvalidEntity) return kInvalidEntity;
+    if (world_.owner(c.viewer) != c.id || !world_.has(characterId_, c.viewer) || !physics_->hasCharacter(c.viewer)) return kInvalidEntity;
+    return c.viewer;
+}
+
+void ServerHost::moveCharacters() {
+    if (characterId_ == kInvalidComponent) return;
+    const float tickDt = tickInterval();
+    // Players: their commands, at most as many per tick as real time allows (+ a little slack
+    // for jitter). Extra ones wait for the next tick, so a hacked client cannot run faster.
+    const size_t perTick = static_cast<size_t>(std::ceil(kCommandRate * tickDt)) + 2;
+    std::vector<EntityId> playerControlled;
+    for (auto& [conn, c] : clients_) {
+        if (!c.welcomed) continue;
+        EntityId e = controlledCharacter(c);
+        if (e == kInvalidEntity) {
+            c.commands.clear();
+            continue;
+        }
+        playerControlled.push_back(e);
+        for (size_t n = 0; n < perTick && !c.commands.empty(); ++n) {
+            proto::MoveCommand cmd = c.commands.front();
+            c.commands.pop_front();
+            const auto* cc = static_cast<const CharacterController*>(world_.get(characterId_, e));
+            MoveIntent intent{proto::axisValue(cmd.x), proto::axisValue(cmd.z), (cmd.buttons & proto::kButtonJump) != 0};
+            CharacterState state = physics_->moveCharacter(e, *cc, intent, kCommandDt);
+            physics_->writeCharacter(world_, e, state, Vec3{intent.x, 0.0f, intent.z});
+            c.lastProcessedCommand = cmd.sequence;
+        }
+        // Where the character is after the last command: the client compares it with its prediction.
+        CharacterState s = physics_->characterState(e);
+        BitWriter& w = c.unreliableRpcs;
+        proto::writeMsg(w, Msg::CharacterAck);
+        w.writeVarUInt(e);
+        w.writeU32(c.lastProcessedCommand);
+        for (float v : {s.position.x, s.position.y, s.position.z, s.velocity.x, s.velocity.y, s.velocity.z, s.yaw}) w.writeFloat(v);
+        w.writeBool(s.grounded);
+    }
+
+    // Everything else with a CharacterController (NPCs): one step per tick towards `move`.
+    std::vector<EntityId> npcs(world_.entitiesWith(characterId_).begin(), world_.entitiesWith(characterId_).end());
+    for (EntityId e : npcs) {
+        if (std::find(playerControlled.begin(), playerControlled.end(), e) != playerControlled.end() || !physics_->hasCharacter(e)) continue;
+        const auto* cc = static_cast<const CharacterController*>(world_.get(characterId_, e));
+        Vec3 move = cc->move;
+        CharacterState state = physics_->moveCharacter(e, *cc, MoveIntent{move.x, move.z, false}, tickDt);
+        physics_->writeCharacter(world_, e, state, move);
+    }
 }
 
 // ---------------------------------------------------------------- connections & input
@@ -125,6 +211,11 @@ void ServerHost::handleMessage(Client& c, Channel ch, std::span<const uint8_t> d
                 uint32_t bits = r.readU32();
                 if (!r.ok()) return;
                 handleAck(c, newest, bits);
+                break;
+            }
+            case Msg::Input: {
+                handleInput(c, r);
+                if (!r.ok()) return;
                 break;
             }
             case Msg::RpcToServer: {
@@ -279,7 +370,7 @@ void ServerHost::writeSpawn(BitWriter& w, Client& c, EntityId e) {
 
 void ServerHost::replicate() {
     // One pass over the world: index positioned entities into the grid and collect
-    // "global" entities (replicated but without a Transform) and owned entities.
+    // "global" entities (replicated but without a Transform, or AlwaysRelevant) and owned entities.
     grid_.clear();
     std::vector<EntityId> globals;
     std::unordered_map<ClientId, std::vector<EntityId>> owned;
@@ -294,7 +385,8 @@ void ServerHost::replicate() {
             }
         if (!replicated) return;
         if (ClientId o = world_.owner(e); o != kNoClient) owned[o].push_back(e);
-        if (const auto* t = static_cast<const Transform*>(world_.get(transformId_, e))) grid_.insert(e, t->position);
+        const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));
+        if (t && !(alwaysRelevantId_ != kInvalidComponent && world_.has(alwaysRelevantId_, e))) grid_.insert(e, t->position);
         else globals.push_back(e);
     });
 

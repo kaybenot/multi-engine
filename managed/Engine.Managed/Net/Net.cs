@@ -82,6 +82,15 @@ public sealed unsafe class ClientNet
     /// <summary>True if the server gave this client ownership of the entity (e.g. its own character).</summary>
     public bool IsMine(EntityId entity) => Self.IsValid && _world.OwnerOf(entity) == Self;
 
+    /// <summary>
+    /// Where the player wants to walk: a direction on the ground (world space, length 0..1) and
+    /// whether to jump. Call it every frame. The engine moves your CharacterController right away
+    /// (prediction, no waiting for the server) and sends the same input to the server, which
+    /// corrects the character if the result differs (blocked, pushed, teleported).
+    /// </summary>
+    public void SetMoveIntent(Vector3 direction, bool jump = false) =>
+        Native.Api->ClientSetMoveIntent(_client, direction.X, direction.Z, jump ? 1 : 0);
+
     public void Send<T>(T message) where T : IRpcMessage<T>
     {
         RpcChecks.Expect<T>(RpcDirection.ToServer);

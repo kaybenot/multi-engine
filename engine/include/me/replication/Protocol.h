@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include "me/net/BitStream.h"
@@ -6,7 +8,7 @@
 
 namespace me::proto {
 
-inline constexpr uint32_t kVersion = 1;
+inline constexpr uint32_t kVersion = 2;
 
 // Every transport message is a sequence of [MsgType:8][body] records terminated by End.
 // Batching many records into one message per tick keeps packet count (and overhead) low.
@@ -17,6 +19,7 @@ enum class Msg : uint8_t {
     Hello = 1,      // reliable:   version, schema hash
     Ack = 2,        // unreliable: newest snapshot tick + bitfield of the 32 before it
     RpcToServer = 3,
+    Input = 4,      // unreliable: newest movement commands (each one repeated a few times against loss)
 
     // server -> client
     Welcome = 16,          // reliable: client id, tick rate, current tick
@@ -28,7 +31,25 @@ enum class Msg : uint8_t {
     ReliableUpdate = 22,   // reliable: entity, component, field mask, values
     Snapshot = 23,         // unreliable: tick, then per entity: changed unreliable fields
     RpcToClient = 24,
+    CharacterAck = 25,     // unreliable: state of your character after your last processed command
 };
+
+// One step of player movement (kCommandRate per second). Quantized the same way on both
+// sides, so the client predicts with exactly the values the server will use.
+struct MoveCommand {
+    uint32_t sequence = 0;
+    int8_t x = 0;  // wanted direction on the ground, -127..127 = -1..1
+    int8_t z = 0;
+    uint8_t buttons = 0;
+};
+inline constexpr uint8_t kButtonJump = 1;
+inline constexpr int kMaxCommandsPerMessage = 8;  // a lost packet's commands arrive with the next ones
+
+inline int8_t quantizeAxis(float v) {
+    if (!std::isfinite(v)) return 0;
+    return static_cast<int8_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f));
+}
+inline float axisValue(int8_t q) { return static_cast<float>(q) / 127.0f; }
 
 inline void writeMsg(BitWriter& w, Msg m) { w.writeU8(static_cast<uint8_t>(m)); }
 

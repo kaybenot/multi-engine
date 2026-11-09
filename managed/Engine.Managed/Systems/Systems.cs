@@ -12,6 +12,8 @@ namespace MultiEngine;
 public abstract class GameSystem
 {
     public World World { get; internal set; } = null!;
+    /// <summary>Raycasts (both sides) and forces (server). Bodies come from Collider / RigidBody components.</summary>
+    public Physics Physics { get; internal set; } = null!;
     internal WorldContext Context { get; set; } = null!;
 
     public T GetSystem<T>() where T : GameSystem => Context.GetSystem<T>();

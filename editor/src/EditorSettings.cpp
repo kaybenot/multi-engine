@@ -17,6 +17,7 @@ bool EditorSettings::load(const std::filesystem::path& file) {
     scriptEditor = j.value("scriptEditor", scriptEditor);
     autoBuildScripts = j.value("autoBuildScripts", autoBuildScripts);
     showServerMarkers = j.value("showServerMarkers", showServerMarkers);
+    showColliders = j.value("showColliders", showColliders);
     openLastProject = j.value("openLastProject", openLastProject);
     runClients = j.value("runClients", runClients);
     recentProjects.clear();
@@ -32,6 +33,7 @@ void EditorSettings::save(const std::filesystem::path& file) const {
     j["scriptEditor"] = scriptEditor;
     j["autoBuildScripts"] = autoBuildScripts;
     j["showServerMarkers"] = showServerMarkers;
+    j["showColliders"] = showColliders;
     j["openLastProject"] = openLastProject;
     j["runClients"] = runClients;
     j["recentProjects"] = recentProjects;

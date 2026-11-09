@@ -11,7 +11,7 @@
 //   client   -> me::ClientHost*
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 3;
+inline constexpr uint32_t kApiVersion = 4;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -68,6 +68,13 @@ struct NativeApi {
 
     // input (v3): me::InputState of a client (never null; all zero when it has no input)
     const void* (*clientInput)(void* client);
+
+    // physics (v4). host = ServerHost* when isServer != 0, else ClientHost*.
+    // outHit7 = point xyz, normal xyz, distance. Returns 1 on hit.
+    int32_t (*raycast)(void* host, int32_t isServer, const float* origin3, const float* direction3, float maxDistance,
+                       uint32_t ignore, float* outHit7, uint32_t* outEntity);
+    void (*addImpulse)(void* server, uint32_t entity, const float* impulse3);
+    void (*clientSetMoveIntent)(void* client, float x, float z, int32_t jump);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

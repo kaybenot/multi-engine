@@ -105,11 +105,22 @@ internal sealed unsafe class ServerContext : WorldContext
 {
     public readonly ServerNet Net;
 
-    public ServerContext(void* server, void* world) : base(world) { Net = new ServerNet(server); }
+    public readonly Physics Physics;
+
+    public ServerContext(void* server, void* world) : base(world)
+    {
+        Net = new ServerNet(server);
+        Physics = new Physics(server, server: true);
+    }
 
     public override string Name => "server";
     protected override Type SystemBase => typeof(ServerSystem);
-    protected override void Attach(GameSystem system) => ((ServerSystem)system).Net = Net;
+
+    protected override void Attach(GameSystem system)
+    {
+        ((ServerSystem)system).Net = Net;
+        system.Physics = Physics;
+    }
 }
 
 internal sealed unsafe class ClientContext : WorldContext
@@ -118,9 +129,12 @@ internal sealed unsafe class ClientContext : WorldContext
     public readonly Input Input;
     public readonly int Index;
 
+    public readonly Physics Physics;
+
     public ClientContext(void* client, void* world, int index) : base(world)
     {
         Net = new ClientNet(client, World);
+        Physics = new Physics(client, server: false);
         Input = new Input(client);
         Index = index;
     }
@@ -134,6 +148,7 @@ internal sealed unsafe class ClientContext : WorldContext
         s.Net = Net;
         s.Input = Input;
         s.ClientIndex = Index;
+        s.Physics = Physics;
     }
 }
 

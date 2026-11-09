@@ -15,6 +15,7 @@ struct EditorSettings {
     std::string scriptEditor = "code";        // command used to open .cs files; empty = system default app
     bool autoBuildScripts = true;             // rebuild C# when files in Scripts/ change
     bool showServerMarkers = true;            // draw ServerOnly entities (spawners, ...) in edit mode
+    bool showColliders = false;               // collision shapes of all entities (the selected one: always)
     bool openLastProject = false;             // skip the hub at start
     int runClients = 2;                       // Build & Run: clients started with the server
 

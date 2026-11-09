@@ -382,10 +382,20 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
     }
     const bool isTransform = desc.name == kTransformName;
     const bool isModel = desc.name == kModelName;
+    const bool isCollider = desc.name == kColliderName;
+    const bool isRigidBody = desc.name == kRigidBodyName;
+    const bool isCharacter = desc.name == kCharacterControllerName;
     ImGui::BeginDisabled(readOnly);
     for (size_t i = 0; i < desc.fields.size(); ++i) {
         const FieldDesc& f = desc.fields[i];
         uint8_t* p = data + f.offset;
+        // Collider: only the sizes the chosen shape uses.
+        if (isCollider) {
+            const auto shape = static_cast<ColliderShape>(reinterpret_cast<const Collider*>(data)->shape);
+            if ((f.name == "size" && shape != ColliderShape::Box) || (f.name == "radius" && shape == ColliderShape::Box) ||
+                (f.name == "height" && shape != ColliderShape::Capsule))
+                continue;
+        }
         ImGui::PushID(static_cast<int>(i));
 
         ImGui::TextColored(syncColor(f.mode), "%s", syncLetter(f.mode));
@@ -420,7 +430,31 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             }
             case FieldKind::Int: changed |= ImGui::DragScalar(label, intType(f.size, true), p, 0.2f); break;
             case FieldKind::UInt:
-                if (isModel && f.name == "tint") {
+                if ((isCollider && f.name == "shape") || (isRigidBody && f.name == "motion")) {
+                    static const char* shapes[] = {"Box", "Sphere", "Capsule"};
+                    static const char* motions[] = {"Static", "Kinematic", "Dynamic"};
+                    const char** names = isCollider ? shapes : motions;
+                    uint32_t v;
+                    std::memcpy(&v, p, 4);
+                    int index = static_cast<int>(std::min<uint32_t>(v, 2));
+                    const char* shown[3] = {tr(names[0]), tr(names[1]), tr(names[2])};
+                    if (ImGui::Combo(label, &index, shown, 3)) {
+                        v = static_cast<uint32_t>(index);
+                        std::memcpy(p, &v, 4);
+                        changed = true;
+                    }
+                    if (isRigidBody && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("%s", tr("Static: never moves. Kinematic: moved by game code (doors, platforms), pushes others.\nDynamic: simulated on the server (falls, collides, can be pushed)."));
+                } else if ((isRigidBody && f.name == "lockRotation") || (isCharacter && f.name == "grounded")) {
+                    uint32_t v;
+                    std::memcpy(&v, p, 4);
+                    bool b = v != 0;
+                    if (ImGui::Checkbox(label, &b)) {
+                        v = b ? 1u : 0u;
+                        std::memcpy(p, &v, 4);
+                        changed = true;
+                    }
+                } else if (isModel && f.name == "tint") {
                     uint32_t c;
                     std::memcpy(&c, p, 4);
                     float rgba[4] = {(c & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, ((c >> 16) & 255) / 255.0f, ((c >> 24) & 255) / 255.0f};
@@ -436,7 +470,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             case FieldKind::Float:
                 if (f.size == 8) {
                     changed |= ImGui::DragScalar(label, ImGuiDataType_Double, p, 0.05f);
-                } else if (isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) {
+                } else if ((isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) || (isCharacter && f.name == "maxSlope")) {
                     float radians;
                     std::memcpy(&radians, p, 4);
                     float degrees = radians * kRadToDeg;
@@ -548,7 +582,12 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s\n%s", desc.name.c_str(), desc.replicated() ? tr("replicated to clients") : tr("server only"));
         if (!open) toRemove = c;
-        if (expanded) changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false);
+        if (expanded) {
+            changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false);
+            if (desc.name == kColliderName) changed |= drawColliderTools(world, e);
+            if (desc.name == kRigidBodyName && !world.get<Collider>(e))
+                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Needs a Collider (the shape that collides)."));
+        }
         ImGui::PopID();
     }
     if (toRemove != kInvalidComponent) {
@@ -631,6 +670,32 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         ImGui::EndPopup();
     }
     return changed;
+}
+
+bool EditorApp::drawColliderTools(World& world, EntityId e) {
+    // Size the collider from the model's bounds (in the model's own space; Transform.scale is
+    // applied on top by physics, like for the mesh).
+    const Model* model = world.get<Model>(e);
+    if (!model || !model->mesh) return false;
+    ImGui::BeginDisabled(scene_->meshFor(model->mesh) == 0);
+    bool clicked = ImGui::Button(tr("Fit to model"));
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Sets the size and center from the model's bounds."));
+    if (!clicked) return false;
+    Vec3 mn, mx;
+    scene_->meshBounds(scene_->meshFor(model->mesh), mn, mx);
+    Collider* c = world.get<Collider>(e);
+    Vec3 size{mx.x - mn.x, mx.y - mn.y, mx.z - mn.z};
+    c->center = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
+    switch (static_cast<ColliderShape>(c->shape)) {
+        case ColliderShape::Sphere: c->radius = 0.5f * std::max({size.x, size.y, size.z}); break;
+        case ColliderShape::Capsule:
+            c->radius = 0.5f * std::max(size.x, size.z);
+            c->height = std::max(size.y, 2.0f * c->radius);
+            break;
+        default: c->size = size; break;
+    }
+    return true;
 }
 
 void EditorApp::drawInspector() {
@@ -867,13 +932,14 @@ void EditorApp::drawNetworkPanel() {
     ImGui::SameLine();
     ImGui::PlotLines("##rel", reliableKBs_, kHistory, statsOffset_, tr("reliable kB/s"), 0, maxValue * 1.1f, ImVec2(plotWidth, 60));
 
-    if (ImGui::BeginTable("clients", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+    if (ImGui::BeginTable("clients", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn(tr("Client"));
         ImGui::TableSetupColumn(tr("Player"));
         ImGui::TableSetupColumn(tr("Sees entities"));
         ImGui::TableSetupColumn(tr("Snapshots (applied / discarded)"));
         ImGui::TableSetupColumn(tr("Received"));
         ImGui::TableSetupColumn(tr("Server tick / render tick"));
+        ImGui::TableSetupColumn(tr("Prediction (corrections / waiting)"));
         ImGui::TableHeadersRow();
         for (int c = 0; c < session_->clientCount(); ++c) {
             ClientHost& client = session_->client(c);
@@ -891,6 +957,15 @@ void EditorApp::drawNetworkPanel() {
             ImGui::Text("%.1f kB", client.stats().bytesReceived / 1024.0);
             ImGui::TableNextColumn();
             ImGui::Text("%u / %.1f", client.latestServerTick(), client.renderTick());
+            ImGui::TableNextColumn();
+            if (client.predictedEntity() != kInvalidEntity) {
+                const auto& ps = client.predictionStats();
+                ImGui::Text("%llu / %u", static_cast<unsigned long long>(ps.corrections), ps.unacknowledged);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", trf("Corrections: the server disagreed with the prediction and the client replayed its inputs.\nWaiting: inputs not yet confirmed (about the round trip time x 60).\nLast correction: {:.3f} m", ps.lastError).c_str());
+            } else {
+                ImGui::TextDisabled("-");
+            }
         }
         ImGui::EndTable();
     }

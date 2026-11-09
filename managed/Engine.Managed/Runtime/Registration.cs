@@ -9,7 +9,10 @@ namespace MultiEngine.Runtime;
 internal static unsafe class Registration
 {
     // Registered by the engine itself (C++ side); the C# mirror only has to match it.
-    private static readonly HashSet<string> s_builtin = new(StringComparer.Ordinal) { "MultiEngine.Transform", "MultiEngine.Model" };
+    private static readonly HashSet<string> s_builtin = new(StringComparer.Ordinal) {
+        "MultiEngine.Transform", "MultiEngine.Model", "MultiEngine.Collider", "MultiEngine.RigidBody",
+        "MultiEngine.CharacterController", "MultiEngine.AlwaysRelevant",
+    };
 
     public static bool RegisterAll(IReadOnlyList<Type> types, void* components, void* rpcs)
     {

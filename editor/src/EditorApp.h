@@ -158,6 +158,8 @@ private:
     // Component editor shared by the scene, prefab and play inspectors. Returns true if changed.
     bool drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly);
     // Components of one entity with add/remove (scene + prefab). Returns true if changed.
+    bool drawColliderTools(World& world, EntityId e);  // "fit to model"
+    void drawColliderShapes(ImDrawList* draw);  // wireframes in the scene view
     bool drawEditableComponents(World& world, EntityId e, const nlohmann::json* missing,
                                 const std::function<void(const std::string&)>& removeMissing);
     void drawViewport();

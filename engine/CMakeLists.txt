@@ -11,6 +11,8 @@ add_library(me_engine STATIC
     src/replication/ServerHost.cpp
     src/replication/ClientHost.cpp
     src/runtime/PlaySession.cpp
+    src/physics/PhysicsWorld.cpp
+    src/replication/ClientPrediction.cpp
     src/assets/AssetDatabase.cpp
     src/assets/Mesh.cpp
     src/assets/Scene.cpp
@@ -28,5 +30,5 @@ if(ME_WITH_DOTNET)
 endif()
 
 target_include_directories(me_engine PUBLIC include)
-target_link_libraries(me_engine PUBLIC nlohmann_json::nlohmann_json PRIVATE me_enet)
+target_link_libraries(me_engine PUBLIC nlohmann_json::nlohmann_json PRIVATE me_enet Jolt)
 me_warnings(me_engine)

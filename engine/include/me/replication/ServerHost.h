@@ -5,7 +5,11 @@
 #include <unordered_map>
 #include <vector>
 
+#include <deque>
+
 #include "me/net/BitStream.h"
+#include "me/physics/PhysicsWorld.h"
+#include "me/replication/Protocol.h"
 #include "me/net/Transport.h"
 #include "me/replication/RpcRegistry.h"
 #include "me/replication/SpatialGrid.h"
@@ -34,10 +38,14 @@ public:
 };
 
 // Authoritative server. Each tick():
-//   1. reads network messages (handshakes, acks, RPCs),
-//   2. runs gameplay (listener->onTick),
-//   3. replicates: for every client, figures out which entities it should see (AOI) and
-//      sends only what changed since the client last confirmed it.
+//   1. reads network messages (handshakes, acks, movement commands, RPCs),
+//   2. moves characters: players by their commands (the same steps their client predicted),
+//      NPCs by CharacterController.move,
+//   3. runs gameplay (listener->onTick),
+//   4. simulates physics (rigid bodies) and writes the results into the components,
+//   5. replicates: for every client, figures out which entities it should see (AOI) and
+//      sends only what changed since the client last confirmed it, plus the state of its own
+//      character after its last command (for prediction).
 class ServerHost {
 public:
     ServerHost(ITransport& transport, const ComponentRegistry& components, const RpcRegistry& rpcs,
@@ -49,6 +57,7 @@ public:
     void tick();   // advance exactly one fixed step (1 / tickRate)
 
     World& world() { return world_; }
+    PhysicsWorld& physics() { return *physics_; }
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }
@@ -106,11 +115,18 @@ private:
         std::array<SentSnapshot, kSnapshotHistory> history;
         BitWriter reliableRpcs;    // queued during gameplay, flushed after replication
         BitWriter unreliableRpcs;
+        // movement commands for the client's character (its viewer entity)
+        std::deque<proto::MoveCommand> commands;
+        uint32_t lastQueuedCommand = 0;
+        uint32_t lastProcessedCommand = 0;
     };
 
     void handleEvent(NetEvent& ev);
     void handleMessage(Client& c, Channel ch, std::span<const uint8_t> data);
     void handleAck(Client& c, Tick newest, uint32_t bits);
+    void handleInput(Client& c, BitReader& r);
+    void moveCharacters();
+    EntityId controlledCharacter(const Client& c);
     void applyAck(Client& c, Tick tick);
     void replicate();
     void replicateTo(Client& c);
@@ -126,10 +142,13 @@ private:
     const RpcRegistry& rpcs_;
     ServerSettings settings_;
     World world_;
+    std::unique_ptr<PhysicsWorld> physics_;
     std::unique_ptr<IServerListener> listener_;
     SpatialGrid grid_;
     ComponentId transformId_ = kInvalidComponent;
     ComponentId serverOnlyId_ = kInvalidComponent;
+    ComponentId alwaysRelevantId_ = kInvalidComponent;
+    ComponentId characterId_ = kInvalidComponent;
     uint64_t schemaHash_ = 0;
 
     Tick tick_ = 0;

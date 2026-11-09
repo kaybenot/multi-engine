@@ -14,6 +14,7 @@ Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest
 ├──────────────────────── C ABI (NativeApi.h) ───────────────┤
 │ ServerHost / ClientHost: replikacja, AOI, ACK, RPC  (C++)  │
 │ World + ComponentRegistry: komponenty jako surowe bajty    │
+│ PhysicsWorld (Jolt): kolizje, ciała, postacie, predykcja   │
 │ BitStream: pakowanie bitowe, varinty, kwantyzacja          │
 │ ITransport: LoopbackNetwork (edytor/testy) | ENet (UDP)    │
 └────────────────────────────────────────────────────────────┘
@@ -59,7 +60,7 @@ Każdy plik w `Assets/` dostaje plik `.meta` ze stałym id (jak w Unity). Kompon
 build.bat editor
 ```
 
-Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, Dear ImGui, ImGuizmo, assimp, Slang, ENet). Trwa to kilka minut, kolejne budowania są przyrostowe. Język zmienisz w Edycja → Language / Język (English, Polski).
+Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, Dear ImGui, ImGuizmo, assimp, Slang, ENet, Jolt Physics). Trwa to kilka minut, kolejne budowania są przyrostowe. Język zmienisz w Edycja → Language / Język (English, Polski).
 
 **Hub projektów.** Edytor startuje od listy projektów (jak Unity Hub): otwórz, utwórz nowy z szablonu, dodaj istniejący folder albo sklonuj repozytorium z gita. Plik → Projekty wraca do huba. W ustawieniach huba można włączyć otwieranie ostatniego projektu od razu.
 
@@ -92,7 +93,7 @@ SampleGameServer.exe --port 7777 [--bind 0.0.0.0] [--scene Assets/Scenes/X.scene
 SampleGame.exe --connect 192.168.1.10:7777
 ```
 
-W kliencie (SampleGame): WASD ruch, PPM obrót kamery, kółko zoom, Spacja albo LPM atak, F1 pomoc. Do uruchomienia potrzebny jest .NET 8+ (runtime).
+W kliencie (SampleGame): WASD ruch, Spacja skok, LPM albo F atak, PPM obrót kamery, kółko zoom, F1 pomoc. Do uruchomienia potrzebny jest .NET 8+ (runtime).
 
 Skróty: Ctrl+S zapis sceny, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+N nowa scena, Ctrl+B kompilacja skryptów, Ctrl+Shift+B build gry, F7 zbuduj i uruchom, F5 graj/stop, F6 pauza. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
 
@@ -172,13 +173,40 @@ Komponenty bez pól `[Sync]` nigdy nie opuszczają serwera. Mogą istnieć tylko
 
 `tests/engine_tests.cpp` sprawdza najważniejszą gwarancję: przy 15% utracie pakietów, jitterze, małym budżecie pasma, dodawaniu i usuwaniu komponentów oraz późnym dołączeniu klienta każdy klient dochodzi dokładnie do stanu serwera, który wolno mu widzieć. Sprawdza też, że pola `OwnerOnly` nie wyciekają do innych graczy.
 
+## Fizyka (Jolt Physics)
+
+Fizykę liczy [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: wielowątkowy, deterministyczny, używany w Horizon Forbidden West i domyślny w Godot 4.6. Komponenty ECS są źródłem prawdy, a Jolt tylko wykonuje obliczenia. Silnik co tick tworzy, zmienia i usuwa ciała tak, żeby zgadzały się z komponentami, a wyniki zapisuje z powrotem do `Transform`. Kod gry nigdy nie widzi typów Jolt.
+
+| Komponent | Co robi |
+|---|---|
+| `Collider` | Kształt: prostopadłościan, kula albo kapsuła (rozmiar razy `Transform.Scale`, przesunięcie `Center`). Bez `RigidBody` to obiekt statyczny: ściana, drzewo, podłoga. Encja z kolizją, ale bez modelu, jest w grze niewidoczna (sam obszar kolizji). W edytorze jest pokazana konturem. |
+| `RigidBody` | Ruch: `Static`, `Kinematic` (przesuwa go kod gry przez `Transform`, np. drzwi czy platformy, i pcha inne ciała) albo `Dynamic` (symulowany: spada, zderza się, można go pchać). Masa, tarcie, sprężystość, tłumienie, grawitacja, blokada obrotu. `Velocity` można zapisać, żeby rzucić ciałem. |
+| `CharacterController` | Postać chodząca (Jolt CharacterVirtual): zbocza (`MaxSlope`), schody (`StepHeight`), grawitacja, skok, kontrola w powietrzu, pchanie skrzynek. Gracze sterują nią przez wejście z predykcją (niżej). NPC idą tam, gdzie kod serwera ustawi `Move`. Zapis `Velocity` na serwerze to odrzut. |
+| `AlwaysRelevant` | Encja trafia do każdego klienta niezależnie od odległości (podłoga, teren, duże kolizje). |
+
+Z kodu gry (`Physics` w każdym systemie): `Physics.Raycast(origin, direction, maxDistance, out hit)` na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
+
+W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, turkusowa postać. Widok → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
+
+## Predykcja ruchu gracza
+
+Bez predykcji klient wysyła „chcę iść w prawo”, serwer przesuwa postać przy najbliższym ticku, a klient widzi to dopiero w kolejnym snapshocie. Przy 20 Hz i interpolacji daje to opóźnienie rzędu 100–200 ms plus ping. Z predykcją postać rusza się w tej samej klatce, w której gracz nacisnął klawisz:
+
+1. Kod klienta co klatkę mówi, czego chce gracz: `Net.SetMoveIntent(kierunek, jump)`.
+2. Silnik zamienia to na komendy w stałym rytmie (60/s, niezależnie od FPS i tickrate serwera), od razu liczy ruch tym samym kodem fizyki co serwer i wysyła komendy. Każda leci w kilku kolejnych pakietach, więc zgubiony pakiet nic nie kosztuje.
+3. Serwer wykonuje te same komendy (maksymalnie tyle, ile pozwala czas, więc przyspieszony klient nic nie zyska) i co tick odsyła stan postaci po ostatniej komendzie.
+4. Klient porównuje ten stan ze swoją predykcją dla tej komendy. Jeśli różnica przekracza 2 cm (zablokował go inny gracz, popchnęło coś, serwer go teleportował), wraca do stanu serwera i powtarza komendy, których serwer jeszcze nie widział. Widoczny skok jest wygładzany (`ClientSettings::correctionSmoothing`), a duże różnice (teleport) przeskakują od razu.
+
+Inni gracze i NPC są nadal interpolowani ze snapshotów, bez predykcji, więc nie ma ryzyka ich „przewidzenia” w złym miejscu. Panel Sieć w edytorze pokazuje dla każdego klienta liczbę korekt i niepotwierdzonych komend. Test `character prediction and correction` sprawdza całość przy 80 ms lagu, jitterze i 5% utraty pakietów. Postać rusza się od razu, po zatrzymaniu zgadza się z serwerem z dokładnością do 1 cm, nie ma ani jednej korekty, a teleport z serwera jest poprawiony.
+
 ## Struktura
 
 ```
 engine/              rdzeń C++ (biblioteka me_engine)
   include/me/net/          BitStream, ITransport, LoopbackNetwork, EnetTransport (UDP)
   include/me/world/        ComponentRegistry, World, Transform/Model/Name/ServerOnly
-  include/me/replication/  ServerHost, ClientHost, Protocol, SpatialGrid, RpcRegistry
+  include/me/replication/  ServerHost, ClientHost (+ predykcja), Protocol, SpatialGrid, RpcRegistry
+  include/me/physics/      PhysicsWorld (Jolt): ciała, postacie, raycast
   include/me/assets/       AssetDatabase (.meta + id), Scene/prefab (JSON), Mesh (.mesh)
   include/me/runtime/      IGameModule, PlaySession (= przycisk Play), Project, GameRuntime
   include/me/scripting/    DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
@@ -196,7 +224,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 
 ## Co dalej
 
-1. **Predykcja ruchu własnej postaci.** Klient symuluje ruch od razu i koryguje go po odpowiedzi serwera (input z numerem sekwencji). Teraz ruch idzie przez serwer, więc przy dużym pingu czuć opóźnienie.
+1. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
 2. **Tekstury i materiały** dla modeli, animacje szkieletowe, kolizja kamery z otoczeniem.
 3. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii, panel systemów C# z czasami wykonania.
 4. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.

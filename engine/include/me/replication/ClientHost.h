@@ -9,6 +9,8 @@
 #include "me/core/Input.h"
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
+#include "me/physics/PhysicsWorld.h"
+#include "me/replication/Protocol.h"
 #include "me/replication/RpcRegistry.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -18,6 +20,10 @@ namespace me {
 struct ClientSettings {
     float interpolationDelay = 0.1f;  // seconds behind the newest server state (~2 ticks at 20 Hz)
     float pendingTimeout = 5.0f;      // drop early data for entities whose spawn never arrived
+    bool predictCharacter = true;     // predict the own CharacterController (off = wait for the server)
+    float correctionThreshold = 0.02f;  // m: server/prediction difference that triggers a correction
+    float correctionSmoothing = 12.0f;  // 1/s: how fast a corrected position is blended in visually
+    float snapDistance = 3.0f;          // m: bigger corrections (teleports) are not blended
 };
 
 class IClientListener {
@@ -35,6 +41,13 @@ public:
 
 // Client side of replication: applies server state to a local World mirror, acknowledges
 // snapshots, keeps a short Transform history for smooth interpolation, and sends RPCs.
+//
+// Prediction: the client's own character (the entity it owns that has a CharacterController)
+// is not interpolated. Movement intent (setMoveIntent) is turned into commands at a fixed rate
+// (kCommandRate), simulated immediately with the same physics code the server uses, and sent.
+// The server answers with the character's state after the last command it processed; if that
+// differs from what was predicted for that command, the client goes back to the server state
+// and replays the commands the server has not seen yet. The visible jump is blended out.
 class ClientHost {
 public:
     ClientHost(std::unique_ptr<ITransport> transport, const ComponentRegistry& components, const RpcRegistry& rpcs,
@@ -65,6 +78,20 @@ public:
     };
     const Stats& stats() const { return stats_; }
 
+    // ---- prediction
+    // Where the player wants to go (ground direction, length 0..1, world space) and whether to
+    // jump. Call every frame (game code: from keys / gamepad); jump is kept until the next step.
+    void setMoveIntent(float x, float z, bool jump);
+    EntityId predictedEntity() const { return predicted_; }
+    PhysicsWorld& physics() { return *physics_; }
+    struct PredictionStats {
+        uint64_t commandsSent = 0;
+        uint64_t corrections = 0;   // times the server disagreed and we replayed
+        float lastError = 0.0f;     // m, size of the last correction
+        uint32_t unacknowledged = 0;  // commands the server has not confirmed yet (~ RTT * 60)
+    };
+    const PredictionStats& predictionStats() const { return predictionStats_; }
+
     // Player input for this client (read by C# client systems). nullptr = no input (all zero).
     // The InputState must outlive the host or be reset to nullptr first.
     void setInput(const InputState* input) { input_ = input; }
@@ -92,6 +119,11 @@ private:
     void recordTransform(EntityId e, Tick tick);
     void forgetEntity(EntityId e);
     void flush();
+    void readCharacterAck(BitReader& r);
+    EntityId findOwnCharacter() const;
+    void predict(float dt);
+    void reconcile();
+    void showPredicted();  // own character's Transform = predicted pose (after snapshots overwrote it)
 
     std::unique_ptr<ITransport> transport_;
     const ComponentRegistry& components_;
@@ -122,6 +154,33 @@ private:
     BitWriter outReliable_;
     BitWriter outUnreliable_;
     Stats stats_;
+
+    // ---- prediction
+    struct PredictedStep {
+        proto::MoveCommand command;
+        CharacterState after;  // predicted state after this command
+    };
+    struct CharacterAck {
+        EntityId entity = kInvalidEntity;
+        uint32_t command = 0;
+        CharacterState state;
+        bool pending = false;
+    };
+    std::unique_ptr<PhysicsWorld> physics_;
+    ComponentId characterId_ = kInvalidComponent;
+    EntityId predicted_ = kInvalidEntity;
+    std::deque<PredictedStep> steps_;  // not yet confirmed by the server
+    uint32_t nextCommand_ = 1;
+    uint32_t lastAckedCommand_ = 0;
+    double commandAccumulator_ = 0.0;
+    CharacterState previous_, current_;  // last two predicted steps (rendering blends between them)
+    Vec3 renderOffset_;                  // visual remainder of a correction, fades out
+    Transform predictedPose_;
+    bool hasPredictedPose_ = false;
+    float intentX_ = 0.0f, intentZ_ = 0.0f;
+    bool jumpRequested_ = false;
+    CharacterAck ack_;
+    PredictionStats predictionStats_;
 };
 
 }  // namespace me

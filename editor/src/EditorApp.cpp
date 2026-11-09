@@ -1046,6 +1046,7 @@ void EditorApp::drawMainMenu() {
             forceLayout_ = true;
         }
         if (ImGui::MenuItem(tr("Show server-only markers"), nullptr, &settings_.showServerMarkers)) saveSettings();
+        if (ImGui::MenuItem(tr("Show all colliders"), nullptr, &settings_.showColliders)) saveSettings();
         ImGui::MenuItem(tr("Version control"), nullptr, &showVersionControl_);
         ImGui::MenuItem(tr("Build & run window"), nullptr, &showBuild_);
         ImGui::MenuItem(tr("ImGui demo"), nullptr, &showDemo_);
@@ -1175,6 +1176,7 @@ void EditorApp::drawPreferences() {
 
     ImGui::SeparatorText(tr("Scene view"));
     changed |= ImGui::Checkbox(tr("Show server-only markers"), &settings_.showServerMarkers);
+    changed |= ImGui::Checkbox(tr("Show all colliders"), &settings_.showColliders);
     if (changed) saveSettings();
     ImGui::End();
 }
