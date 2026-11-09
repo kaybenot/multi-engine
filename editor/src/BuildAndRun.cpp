@@ -9,6 +9,7 @@
 #include <map>
 
 #include "EditorApp.h"
+#include "me/editor/Widgets.h"
 #include "me/core/Log.h"
 
 namespace me::editor {
@@ -273,7 +274,7 @@ void EditorApp::drawBuildSettings() {
                                   project_.settings.network.tickRate, project_.settings.network.interestRadius)
                                   .c_str());
     ImGui::SetNextItemWidth(120);
-    if (ImGui::SliderInt(tr("Clients with Build And Run"), &settings_.runClients, 0, 8)) saveSettings();
+    if (ui::sliderInt(tr("Clients with Build And Run"), &settings_.runClients, 0, 8, "%d", 0, 64)) saveSettings();
     ImGui::BeginDisabled(!localBuilt || building);
     if (ImGui::Button(tr("Run server"))) runServer();
     ImGui::SameLine();

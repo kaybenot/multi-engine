@@ -88,7 +88,7 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Plik** | Sceny (nowa, otwórz, zapisz, zapisz jako, ustaw jako startową), projekty (nowy, otwórz, sklonuj, ostatnie, zamknij → hub), Ustawienia buildu (Ctrl+Shift+B), Zbuduj i uruchom (Ctrl+B / F7), Wyjście |
 | **Edycja** | Cofnij/Ponów, Duplikuj, Usuń, Pokaż zaznaczoną, Zmień nazwę, Graj/Pauza/Krok, **Ustawienia projektu...**, **Ustawienia...** (edytora) |
 | **Zasoby** | Utwórz (folder, scena, prefab, skrypty C#), Pokaż w Eksploratorze, Otwórz, Usuń, Importuj nowy zasób, Odśwież (Ctrl+R, razem z kompilacją skryptów), Importuj wszystko ponownie, Otwórz projekt C# |
-| **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
+| **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, Światło (słońce, ambient, punktowe, reflektor, powierzchniowe), znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
 | **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
 | **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, okna modułów (Analiza → Profiler, Debugger klatki; Kontrola wersji), Przywróć układ okien |
 | **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje modułów |
@@ -105,7 +105,7 @@ Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 | **Hierarchia** | Encje sceny. + Utwórz: pusta encja, obiekt 3D, znacznik serwera (spawner, punkt startu). PPM: zmień nazwę, duplikuj (Ctrl+D), usuń (Del), utwórz prefab. Przeciągnięcie encji na folder w Projekcie robi z niej prefab. |
 | **Inspektor** | Komponenty encji, generowane z ich opisu w C#. Dodaj komponent (lista komponentów silnika i gry), X usuwa komponent. Pola: liczby, wektory, kąty w stopniach, kolor, tekst. Pole typu asset (model, prefab) przyjmuje plik przeciągnięty z Projektu albo wybór z listy. Literka przy polu: U/R/O = wysyłane do klientów, S = tylko serwer. Dla zaznaczonego pliku pokazuje jego ustawienia: skala importu modelu, edycja prefabu, podgląd skryptu. |
 | **Scena** | Widok 3D (Vulkan). PPM + WASD/QE: lot. LPM: wybór. W/E/R: przesuń/obróć/skaluj (gizmo), Świat/Lokalnie, Przyciągaj (PPM: kroki). F: pokaż zaznaczoną. Modele i prefaby z Projektu przeciągasz prosto na ziemię. |
-| **Projekt** | Pliki projektu: Assets i Scripts. Tworzenie (folder, scena, prefab, komponent C#, system serwera/klienta, wiadomość RPC), zmiana nazwy (F2), duplikowanie, usuwanie (do kosza), przenoszenie przeciąganiem, wyszukiwanie. Pliki przeciągnięte z Eksploratora do okna edytora są kopiowane do bieżącego folderu. Dwuklik: scena się otwiera, skrypt otwiera się w edytorze kodu. |
+| **Projekt** | Pliki projektu: Assets i Scripts. Tworzenie (folder, scena, prefab, komponent C#, system serwera/klienta, wiadomość RPC), zmiana nazwy (F2), duplikowanie, usuwanie (do kosza), przenoszenie przeciąganiem, wyszukiwanie. Pliki przeciągnięte z Eksploratora do okna edytora są kopiowane do bieżącego folderu. Dwuklik: scena się otwiera, skrypt otwiera się w edytorze kodu. Modele, materiały, shader graphy, prefaby i tekstury mają miniatury zamiast ikon (renderowane w tle po kilka na klatkę, odświeżane, gdy zmienią się ich pliki). |
 | **Ustawienia gry** | Liczba klientów i symulowana sieć: opóźnienie, jitter, utrata pakietów (na żywo). Port, tickrate i zasięg widzenia są w Ustawieniach projektu. Kompilacja skryptów. |
 | **Konsola** | Logi silnika, C# i kompilacji. Dwuklik na błędzie kompilacji otwiera plik w tej linii. |
 | **Sieć** | W trybie gry: kB/s, widoczne encje i snapshoty per klient. |
@@ -139,7 +139,57 @@ Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 g
 - **Vulkan 1.3 bez SDK.** volk ładuje sterownik w czasie działania. Używane są tylko nowoczesne mechanizmy: dynamic rendering (bez render passów i framebufferów) oraz synchronization2. Oba odpowiadają 1:1 pojęciom z D3D12 i Metal, więc kolejne backendy będą proste.
 - **Klatki w locie.** Kilka klatek jest nagrywanych równolegle z pracą GPU. Zasoby usuwane są przez `defer()` dopiero wtedy, gdy GPU na pewno z nich nie korzysta.
 - **Shadery w Slangu** (`modules/render.vulkan/shaders`). Kompilują się do SPIR-V podczas budowania, a później z tego samego źródła można generować kod dla Metal i D3D12.
-- **Kontrakt na przyszłość:** świat → lista instancji → `SceneRenderer::render`. Kostki zostaną zastąpione siatkami i materiałami, potem dojdą culling na GPU i frame graph, a ten podział zostaje.
+- **Materiały.** Każdy obiekt rysuje skompilowany shader (shader graph albo domyślny materiał silnika) + blok wartości właściwości + do 16 tekstur. Wszystkie shadery dzielą te same bindingi: dane klatki (kamera, macierze, czas, ekran, słońce, ambient), blok materiału i tekstury. Nieprzezroczyste obiekty są grupowane po materiale i siatce (instancing), przezroczyste rysowane od tyłu do przodu.
+- **Światło jest w ECS.** Komponenty: `DirectionalLight` (słońce: kolor, natężenie; kierunek z obrotu `Transform`), `AmbientLight` (niebo / horyzont / ziemia), `PointLight` (kolor, natężenie, zasięg), `SpotLight` (+ kąt wewnętrzny i zewnętrzny stożka) i `AreaLight` (prostokąt albo dysk o podanym rozmiarze, jedno- lub dwustronne: miękkie odblaski jak od okna czy ekranu). Światła świecą wzdłuż osi „do przodu” encji (-Z), więc kierunek ustawia się obrotem. Pierwsze `DirectionalLight` to główne światło (słońce), kolejne działają jak dodatkowe. Słońce i ambient trafiają do każdego klienta niezależnie od odległości, pozostałe światła jak zwykłe encje (zasięg widzenia, interpolacja). Encja → Światło dodaje je w edytorze; zaznaczone światło pokazuje zasięg, stożek albo powierzchnię.
+- **Ścieżka renderowania: clustered forward.** Widok jest dzielony na siatkę klastrów 16 × 9 kafelków × 24 warstwy głębokości (wykładniczo: blisko cienkie, daleko grube). W każdej klatce CPU przypisuje każde światło do klastrów, do których sięga jego zasięg (prostokąt na ekranie + zakres warstw, potem test kula–AABB klastra), a piksel liczy tylko światła swojego klastra. Dzięki temu tysiące świateł nie spowalniają każdego piksela, a przezroczyste materiały i każdy shader graph działają bez zmian (to nadal forward). Ścieżkę wybiera się w Ustawieniach projektu → Rendering (`RenderPath`): dziś jest jedna, a kolejne (zwykły forward, deferred) dochodzą w `SceneRenderer` jako nowa wartość tego wyboru. Tam też jest limit świateł w widoku (najbliższe wygrywają). Kod: `src/ClusteredForward.cpp` (CPU) i `shaders/lib/me_lighting.slang` (shader).
+- **Kilka renderów na klatkę.** Dane każdego `render()` (klatka, materiały, światła, klastry, instancje) są dopisywane do bufora pierścieniowego klatki i dostają własny zestaw deskryptorów, więc jedna klatka może narysować scenę, podglądy i miniatury.
+- **Kontrakt na przyszłość:** świat → lista instancji → `SceneRenderer::render`. Potem dojdą cienie, culling na GPU i frame graph, a ten podział zostaje.
+
+## Shadery i materiały (Shader Graph)
+
+Moduł `me.shadergraph` (tylko edytor). Shadery układa się z bloków jak w Unity / Unreal, a gra dostaje gotowy SPIR-V: nie kompiluje niczego w trakcie działania.
+
+```
+Assets/Woda.shadergraph   graf (JSON)        -> Library/Imported/<id>.shader  (SPIR-V + lista właściwości)
+Assets/Woda.mat           graf + wartości    (np. inny kolor, inna tekstura)
+Assets/Fale.png           tekstura            -> Library/Imported/<id>.tex     (RGBA8 + mipmapy)
+Assets/MojeNody.slang     własne node'y       (funkcje oznaczone // @node)
+```
+
+**Tworzenie i użycie.** Projekt → Utwórz → Shader → Shader Graph (Lit / Unlit), potem Utwórz → Materiał (albo PPM na grafie → Utwórz materiał). Materiał przypisujesz w komponencie `Model` (pole `material`) albo przeciągając go z panelu Projekt na model w widoku sceny. `Model.material` może też wskazywać bezpośrednio graf (wtedy z wartościami domyślnymi). Brak materiału = domyślny materiał silnika (kolory wierzchołków × tint).
+
+**Okno Shader Graph** (dwuklik na `.shadergraph`):
+
+| Część | Co robi |
+|---|---|
+| **Płótno** | PPM albo Spacja: dodaj node (wyszukiwarka, kategorie). Przeciągnięcie z pinu: połączenie; upuszczenie w pustym miejscu otwiera wyszukiwarkę z node'ami pasującymi typem i od razu je łączy. Przeciągnięcie podłączonego wejścia odpina link. Alt+klik na linku: usuń. Środkowy / prawy przycisk: przesuwanie, kółko: zoom, F: pokaż zaznaczone. Ctrl+C/V/X/D, Delete, Ctrl+Z/Y, Ctrl+S. Niepodłączone wejścia mają pola wartości na node'ach. |
+| **Vertex / Fragment** | Węzły wyjściowe. Vertex mówi tylko, gdzie jest wierzchołek w przestrzeni obiektu (domyślnie bez zmian): przekształcenie obiekt → świat → ekran silnik robi sam. Fragment: Base Color, Normal, Metallic, Smoothness, Emission, Ambient Occlusion, Alpha, Alpha Clip (Lit), a w Unlit kolor końcowy. |
+| **Blackboard** | Właściwości materiału (kolor, tekstura, float, wektory, int, bool). Przeciągnij na płótno, żeby użyć. Nazwa referencyjna (`_BaseColor`) jest kluczem w plikach `.mat`. |
+| **Wejścia silnika** | Pod Blackboardem: wartości, które silnik daje każdemu shaderowi, pogrupowane (Kamera, Główne światło, Światła, Otoczenie, Czas, Ekran, Obiekt, Macierze). Przeciągnij na płótno (albo dwuklik), a powstanie mały node z jednym wyjściem, np. „Main Light Direction” czy „Camera Position”. Są też w wyszukiwarce node'ów. |
+| **Inspektor grafu** | Graf: Lit/Unlit, nieprzezroczysty/przezroczysty, tryb mieszania, rysowane strony (przód / tył / obie), zapis i test głębi, alpha clipping, przestrzeń normalnej, kolejka. Node: jego ustawienia (np. kod Custom Function). Właściwość: typ, wartość domyślna, suwak, HDR, filtrowanie i zawijanie tekstur. |
+| **Podgląd** | Kula / sześcian / płaszczyzna z aktualnym grafem, kompilowanym w tle przy każdej zmianie struktury (obrót: przeciąganie, zoom: kółko). Zmiana samej wartości (pole na node'ie, wartość domyślna właściwości, tekstura) nie kompiluje niczego: podgląd kompiluje się z tymi wartościami jako ukrytymi parametrami materiału, więc reaguje na żywo w trakcie przeciągania. Zapisany shader ma je jako stałe. „Podgląd zaznaczonego node'a" pokazuje wynik jednego node'a. Błędy są przypisane do node'ów (czerwona ramka + opis). „Pokaż wygenerowany kod" pokazuje Slang. |
+
+**Node'y** (ok. 160): Input (stałe, kolor, czas, pozycja / normalna / tangent / kierunek widoku w różnych przestrzeniach, UV, kolor wierzchołka, pozycja na ekranie, ID instancji, przód/tył), **Input > Scene: wartości silnika** (Camera, Main Light = słońce, Ambient, Screen, Object = Transform i tint encji, Transformation Matrix: model / widok / projekcja i odwrotności, Object To Clip), tekstury (Sample Texture 2D / LOD, Triplanar, Texel Size, Texture Asset), Math (basic, advanced, range, round, trygonometria, wektory z Transform między przestrzeniami, Fresnel, Rotate About Axis, interpolacja, pochodne, macierze, fale), Artistic (kontrast, hue, nasycenie, white balance, channel mixer, 22 tryby Blend, maski, normal mapy: blend / strength / from height / from texture / unpack), Procedural (gradient / simple / simplex / fractal noise, Voronoi, elipsa, prostokąt, wielokąt, szachownica), UV (Tiling And Offset, Rotate, Twirl, Spherize, Radial Shear, Polar, Flipbook, Parallax), Channel (Split, Combine, Swizzle, Flip), Logic (Branch, Comparison, And/Or/Not, ...), Lighting (Lit Shading, Main Light Diffuse / Specular, Additional Lights: światła punktowe / reflektory / powierzchniowe z klastra piksela; własne oświetlenie w grafach Unlit, np. toon). Lit Shading i master Lit uwzględniają wszystkie światła.
+
+**Własne node'y**, dwa sposoby:
+
+1. **Custom Function** w grafie: wejścia i wyjścia jako lista typów (`float3 Color, float Amount`), a kod w Slangu wpisany w inspektorze albo funkcja z pliku `.slang`.
+2. **Biblioteka node'ów**: dowolny plik `.slang` w Assets (Utwórz → Shader → Biblioteka node'ów Slang daje przykład). Każda funkcja oznaczona komentarzem pojawia się w menu node'ów w kategorii Custom, parametry są wejściami, `out` i wartość zwracana wyjściami:
+
+```hlsl
+#include "me_nodes.slang"   // pomocnicze funkcje silnika (szum, blend, kolory); me_core.slang: kamera, słońce, macierze
+
+// @node Effects/Dissolve: Wypala powierzchnię wzdłuż szumu.
+float4 Dissolve(float4 Color, float Noise, float Amount /*= 0.5*/, out float Alpha)
+{
+    Alpha = step(Amount, Noise);
+    return Color;
+}
+```
+
+**Materiały i tekstury w inspektorze.** `.mat`: wybór grafu, wartości jego widocznych właściwości (zmiany widać w scenie i w podglądzie już w trakcie przeciągania, plik zapisuje się po puszczeniu), „reset" wraca do wartości z grafu, podgląd na kuli. Tekstury: typ (kolor sRGB / normal map / dane liniowe), mipmapy, maksymalny rozmiar, podgląd.
+
+**Jak to działa.** Graf jest zamieniany na kod Slang (`CodeGen.cpp`), który definiuje tylko `sgVertex()` i `sgSurface()` i dołącza `shaders/lib/me_graph_main.slang`: tam są punkty wejścia, przekształcenia i oświetlenie (PBR: GGX + Lambert, słońce + ambient + światła z klastra), wspólne z domyślnym materiałem. Po zmianie biblioteki shaderów silnika grafy kompilują się ponownie przy otwarciu projektu. `slangc` (pobierany przy budowaniu silnika) kompiluje go do SPIR-V. Biblioteka shaderów silnika: `modules/render.vulkan/shaders/lib` (`me_core.slang`, `me_lighting.slang`, `me_nodes.slang`, `me_graph_main.slang`). Test `shadergraph_tests` kompiluje każdy node w obu etapach (vertex i fragment).
 
 ## Jak dodać nową funkcję
 
@@ -249,6 +299,7 @@ Silnik składa się z małego rdzenia (`engine/`: świat, replikacja, sieć w pa
 | `profiler` | `me.profiler` | wszędzie | Nagrywanie klatek, okno Profiler, Debugger klatki. |
 | `versioncontrol.git` | `me.versioncontrol.git` | edytor | Okno Kontrola wersji, znaczniki zmienionych plików, gałąź na pasku. |
 | `modelimport.assimp` | `me.modelimport.assimp` | edytor | Import FBX/glTF/OBJ/... do `.mesh` i jego ustawienia w inspektorze. |
+| `shadergraph` | `me.shadergraph` | edytor | Shader Graph (node'y, własne node'y w Slangu), materiały `.mat`, import tekstur do `.tex`. Gry dostają skompilowane shadery i tekstury. |
 
 ```jsonc
 // modules/<folder>/module.json
@@ -306,11 +357,11 @@ Edycja → Ustawienia projektu (jak Project Settings w Unity). Każda sekcja to 
 | `Network.json` | port, tickrate, zasięg widzenia (AOI), maks. klientów, budżet snapshotu, opóźnienie interpolacji |
 | `Prediction.json` | predykcja postaci gracza: włączona, próg korekty, wygładzanie, odległość teleportu |
 | `Physics.json` | grawitacja, kroki symulacji na sekundę, limit ciał, siła pchania przez postacie (strona dodawana przez moduł fizyki) |
-| `Rendering.json` | pole widzenia kamery, kolor tła |
+| `Rendering.json` | pole widzenia kamery, kolor tła, ścieżka renderowania (clustered forward), maks. liczba świateł w widoku |
 | `Packages.json` | włączone moduły, pakiety projektu i ich źródła, adres rejestru |
 | `<Inna>.json` | sekcje modułów (silnik zachowuje je, nawet jeśli nie zna modułu) |
 
-Wartości są sprawdzane i przycinane do sensownych zakresów. Tryb gry w edytorze i buildy używają tych samych ustawień: build dostaje je w `game.json`, więc serwer i klient działają dokładnie z tym, co projekt miał w chwili budowania. Stary blok `server` z `.meproject` jest przenoszony automatycznie przy pierwszym otwarciu.
+Ustawienia z suwakiem mają obok pole liczbowe: suwak obejmuje typowy zakres, a w polu (przeciągnij albo dwuklik i wpisz) można ustawić każdą wartość w granicach, które silnik naprawdę obsługuje. Wartości są sprawdzane i przycinane do tych granic. Tryb gry w edytorze i buildy używają tych samych ustawień: build dostaje je w `game.json`, więc serwer i klient działają dokładnie z tym, co projekt miał w chwili budowania. Stary blok `server` z `.meproject` jest przenoszony automatycznie przy pierwszym otwarciu.
 
 ## Profiler i debugger klatki
 
@@ -386,6 +437,7 @@ modules/             moduły silnika (każdy: module.json, CMakeLists.txt, src/,
   profiler/                nagrywanie, okna Profiler i Debugger klatki
   versioncontrol.git/      okno Kontrola wersji (tylko edytor)
   modelimport.assimp/      import modeli (tylko edytor)
+  shadergraph/             Shader Graph, materiały, import tekstur (tylko edytor) + testy wszystkich node'ów
 cmake/Modules.cmake  wykrywanie i rejestracja modułów (me_register_module, me_link_modules)
 runtime/common/      GameRuntime: wczytanie gry z buildu (game.json, ustawienia, moduły)
 runtime/server/      GameServer: serwer dedykowany (w buildzie gry jako <Gra>Server.exe)
@@ -406,7 +458,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 
 1. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
 2. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
-3. **Tekstury i materiały** dla modeli, animacje szkieletowe, kolizja kamery z otoczeniem.
+3. **Grafika.** Cienie (słońce, potem światła punktowe i reflektory), przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), animacje szkieletowe, kolizja kamery z otoczeniem.
 4. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
 5. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
 6. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.

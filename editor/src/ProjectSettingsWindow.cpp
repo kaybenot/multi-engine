@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "EditorApp.h"
+#include "me/editor/Widgets.h"
 #include "me/core/Log.h"
 
 namespace me::editor {
@@ -78,12 +79,12 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         int tick = static_cast<int>(n.tickRate);
-        if (ImGui::SliderInt(tr("Tick rate"), &tick, 5, 128, "%d Hz")) {
+        if (ui::sliderInt(tr("Tick rate"), &tick, 5, 128, "%d Hz", 1, 240)) {
             n.tickRate = static_cast<uint32_t>(tick);
             changed = true;
         }
         help(tr("Server simulation and send rate. Higher: smoother and more responsive, more CPU and bandwidth."));
-        changed |= ImGui::SliderFloat(tr("View distance"), &n.interestRadius, 10.0f, 2000.0f, "%.0f m");
+        changed |= ui::sliderFloat(tr("View distance"), &n.interestRadius, 10.0f, 2000.0f, "%.0f m", 1.0f, 1000000.0f, 1.0f);
         help(tr("Clients receive entities closer than this to their player (interest management)."));
         int maxClients = static_cast<int>(n.maxClients);
         if (ImGui::DragInt(tr("Max players"), &maxClients, 1.0f, 1, 100000)) {
@@ -97,7 +98,7 @@ void EditorApp::drawProjectSettings() {
         }
         help(tr("Unreliable data per client per tick. About one network packet (1200) is safe on the internet."));
         float delayMs = n.interpolationDelay * 1000.0f;
-        if (ImGui::SliderFloat(tr("Interpolation delay"), &delayMs, 0.0f, 500.0f, "%.0f ms")) {
+        if (ui::sliderFloat(tr("Interpolation delay"), &delayMs, 0.0f, 500.0f, "%.0f ms", 0.0f, 1000.0f, 1.0f)) {
             n.interpolationDelay = delayMs / 1000.0f;
             changed = true;
         }
@@ -109,21 +110,52 @@ void EditorApp::drawProjectSettings() {
         changed |= ImGui::Checkbox(tr("Predict the player's character"), &p.enabled);
         ImGui::BeginDisabled(!p.enabled);
         float threshold = p.correctionThreshold * 100.0f;
-        if (ImGui::SliderFloat(tr("Correction threshold"), &threshold, 0.1f, 50.0f, "%.1f cm")) {
+        if (ui::sliderFloat(tr("Correction threshold"), &threshold, 0.1f, 50.0f, "%.2f cm", 0.0f, 100000.0f, 0.05f)) {
             p.correctionThreshold = threshold / 100.0f;
             changed = true;
         }
         help(tr("A difference to the server smaller than this is ignored."));
-        changed |= ImGui::SliderFloat(tr("Correction smoothing"), &p.correctionSmoothing, 0.0f, 50.0f, "%.1f /s");
+        changed |= ui::sliderFloat(tr("Correction smoothing"), &p.correctionSmoothing, 0.0f, 50.0f, "%.2f /s", 0.0f, 10000.0f, 0.05f);
         help(tr("How fast a correction is blended into what the player sees (0 = jumps at once)."));
-        changed |= ImGui::SliderFloat(tr("Snap distance"), &p.snapDistance, 0.1f, 50.0f, "%.1f m");
+        changed |= ui::sliderFloat(tr("Snap distance"), &p.snapDistance, 0.1f, 50.0f, "%.2f m", 0.0f, 100000.0f, 0.05f);
         help(tr("Bigger corrections (teleports) are applied at once instead of blended."));
         ImGui::EndDisabled();
     } else if (settingsPage_ == "Rendering") {
         RenderingSettings& r = s.rendering;
-        changed |= ImGui::SliderFloat(tr("Field of view"), &r.fieldOfView, 30.0f, 120.0f, "%.0f°");
+        changed |= ui::sliderFloat(tr("Field of view"), &r.fieldOfView, 30.0f, 120.0f, "%.1f°", 1.0f, 179.0f, 0.2f);
         changed |= ImGui::ColorEdit3(tr("Background"), r.clearColor);
         ImGui::TextDisabled("%s", tr("Used by the game client and in the editor when you look through a player's camera."));
+        ImGui::Spacing();
+        // Render path: how lights reach the pixels. A list so more paths (forward, deferred) can be added.
+        struct PathItem {
+            RenderPath path;
+            const char* label;
+            const char* help;
+        };
+        static const PathItem paths[] = {
+            {RenderPath::ClusteredForward, "Clustered Forward",
+             "The view is split into a 3D grid of clusters; each frame lights are assigned to the clusters they reach and every pixel "
+             "only evaluates the lights of its own cluster. Handles thousands of point, spot and area lights, works with transparent "
+             "materials and any shader graph."},
+        };
+        const PathItem* current = &paths[0];
+        for (const PathItem& p : paths)
+            if (p.path == r.renderPath) current = &p;
+        if (ImGui::BeginCombo(tr("Render path"), tr(current->label))) {
+            for (const PathItem& p : paths)
+                if (ImGui::Selectable(tr(p.label), p.path == r.renderPath)) {
+                    r.renderPath = p.path;
+                    changed = true;
+                }
+            ImGui::EndCombo();
+        }
+        help(tr(current->help));
+        int maxLights = static_cast<int>(r.maxLights);
+        if (ui::sliderInt(tr("Max lights"), &maxLights, 16, 8192, "%d", 1, 65536)) {
+            r.maxLights = static_cast<uint32_t>(maxLights);
+            changed = true;
+        }
+        help(tr("Most lights drawn at once in one view (the nearest win). Directional lights count too."));
     } else if (settingsPage_ == "Packages") {
         ImGui::TextWrapped("%s", tr("Engine modules and packages used by this project are managed in the Package Manager."));
         if (ImGui::Button(tr("Open Package Manager"))) focusWindow("PackageManager");

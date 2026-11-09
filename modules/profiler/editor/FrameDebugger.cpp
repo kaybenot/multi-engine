@@ -71,6 +71,8 @@ void ProfilerEditor::drawFrameDebugger(bool& open) {
             ImGui::PopID();
             ImGui::TableNextColumn();
             std::string name = c.grid ? std::string(tr("Grid (editor)")) : c.asset == 0 ? std::string(tr("Cube (built-in)")) : context_->assets().displayName(c.asset);
+            if (c.material) name += "  [" + context_->assets().displayName(c.material) + "]";
+            if (c.transparent && !c.grid) name += std::string("  ") + tr("(transparent)");
             ImGui::TextUnformatted(name.c_str());
             ImGui::TableNextColumn();
             ImGui::Text("%u", c.instances);

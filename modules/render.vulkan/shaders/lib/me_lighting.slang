@@ -1,0 +1,337 @@
+// Multi Engine shader library: lighting (the "Lit" master of shader graphs and the default
+// material). Metallic workflow, GGX specular; main light (sun) + hemisphere ambient + any number
+// of point, spot and area lights.
+//
+// Render path: clustered forward. The view frustum is split into a grid of clusters (tiles on
+// screen x exponential depth slices); every frame the renderer assigns lights to the clusters
+// they touch (CPU, ClusteredForward.cpp), and a pixel only loops over the lights of its cluster.
+#pragma once
+#include "me_core.slang"
+
+struct MESurface
+{
+    float3 baseColor;   // linear albedo
+    float3 normalWS;    // normalized
+    float metallic;
+    float smoothness;
+    float3 emission;    // linear, added on top
+    float occlusion;    // ambient occlusion 0..1
+    float alpha;
+};
+
+// ------------------------------------------------------------------------------ light data
+static const uint ME_LIGHT_POINT = 0;
+static const uint ME_LIGHT_SPOT = 1;
+static const uint ME_LIGHT_RECT = 2;         // area light, rectangle
+static const uint ME_LIGHT_DISC = 3;         // area light, disc
+static const uint ME_LIGHT_DIRECTIONAL = 4;  // extra directional lights (the first one is the main light)
+
+// Must match GpuLight in modules/render.vulkan/src/ClusteredForward.h.
+struct MELight
+{
+    float4 positionRange;  // xyz = world position, w = range (0 for directional)
+    float4 colorType;      // rgb = linear color * intensity, w = type (ME_LIGHT_*)
+    float4 directionCos;   // xyz = where the light points (spot / area / directional), w = cos(outer angle)
+    float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided
+    float4 right;          // area: xyz = right axis
+    float4 up;             // area: xyz = up axis
+};
+
+[[vk::binding(2, 0)]] StructuredBuffer<MELight> meLights;
+[[vk::binding(3, 0)]] StructuredBuffer<uint2> meClusters;    // x = first index into meLightIndices, y = count
+[[vk::binding(4, 0)]] StructuredBuffer<uint> meLightIndices;
+
+uint meGlobalLightCount() { return uint(meFrame.clusterGrid.w); }
+uint meLightCount() { return uint(meFrame.clusterDepth.z); }
+
+// The cluster a world position falls in (both stages: works from the position alone).
+uint meClusterIndex(float3 positionWS)
+{
+    uint3 grid = uint3(meFrame.clusterGrid.xyz);
+    float4 clip = meWorldToClip(positionWS);
+    float2 ndc = clip.xy / max(abs(clip.w), 1e-6) * sign(clip.w + 1e-12);
+    float2 uv = saturate(ndc * 0.5 + 0.5);
+    float depth = max(-meWorldToView(positionWS).z, 1e-4);
+    int slice = int(floor(log(depth) * meFrame.clusterDepth.x + meFrame.clusterDepth.y));
+    uint z = uint(clamp(slice, 0, int(grid.z) - 1));
+    uint x = min(uint(uv.x * grid.x), grid.x - 1);
+    uint y = min(uint(uv.y * grid.y), grid.y - 1);
+    return (z * grid.y + y) * grid.x + x;
+}
+
+// ------------------------------------------------------------------------------ main light, ambient
+// Main light (the scene's first DirectionalLight).
+float3 meMainLightDirection() { return normalize(meFrame.sunDir.xyz); }  // towards the light
+float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
+
+// Ambient light from a direction: ground -> equator -> sky.
+float3 meAmbient(float3 n)
+{
+    float up = n.y;
+    return up >= 0 ? lerp(meFrame.ambientEquator.rgb, meFrame.ambientSky.rgb, up)
+                   : lerp(meFrame.ambientEquator.rgb, meFrame.ambientGround.rgb, -up);
+}
+
+// ------------------------------------------------------------------------------ BRDF
+float meD_GGX(float NdotH, float a2)
+{
+    float d = (NdotH * a2 - NdotH) * NdotH + 1.0;
+    return a2 / (ME_PI * d * d + 1e-7);
+}
+float meV_SmithGGXCorrelated(float NdotV, float NdotL, float a)
+{
+    float lv = NdotL * (NdotV * (1.0 - a) + a);
+    float ll = NdotV * (NdotL * (1.0 - a) + a);
+    return 0.5 / max(lv + ll, 1e-5);
+}
+float3 meF_Schlick(float3 f0, float VdotH)
+{
+    float f = pow(1.0 - VdotH, 5.0);
+    return f0 + (1.0 - f0) * f;
+}
+// Split-sum environment BRDF approximation (Karis, "Physically Based Shading on Mobile").
+float3 meEnvBRDF(float3 f0, float roughness, float NdotV)
+{
+    const float4 c0 = float4(-1, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1, 0.0425, 1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// What every light needs to know about the shaded surface.
+struct MEBrdf
+{
+    float3 n;
+    float3 v;
+    float NdotV;
+    float3 diffuseColor;
+    float3 f0;
+    float perceptual;  // perceptual roughness
+    float a;           // roughness
+};
+
+MEBrdf meBrdf(MESurface s, float3 viewDirWS)
+{
+    MEBrdf b;
+    b.n = s.normalWS;
+    b.v = viewDirWS;
+    b.NdotV = max(abs(dot(b.n, b.v)), 1e-4);
+    b.perceptual = clamp(1.0 - s.smoothness, 0.045, 1.0);
+    b.a = b.perceptual * b.perceptual;
+    float metallic = saturate(s.metallic);
+    b.f0 = lerp(float3(0.04, 0.04, 0.04), s.baseColor, metallic);
+    b.diffuseColor = s.baseColor * (1.0 - metallic);
+    return b;
+}
+
+// Light arriving from direction l (towards the light) with the given radiance. Intensity 1 =
+// albedo at full light, as in most engines (no 1/PI on diffuse). specularL / specularA: the
+// direction and (widened) roughness used for the highlight (area lights use a representative point).
+float3 meDirect(MEBrdf b, float3 l, float3 specularL, float specularA, float specularNorm, float3 radiance)
+{
+    float NdotL = saturate(dot(b.n, l));
+    float3 h = normalize(specularL + b.v);
+    float NdotH = saturate(dot(b.n, h));
+    float VdotH = saturate(dot(b.v, h));
+    float specNdotL = saturate(dot(b.n, specularL));
+    float3 F = meF_Schlick(b.f0, VdotH);
+    float3 specular = meD_GGX(NdotH, specularA * specularA) * meV_SmithGGXCorrelated(b.NdotV, specNdotL, specularA) * F * ME_PI * specularNorm;
+    return (b.diffuseColor * (1.0 - F) * NdotL + specular * specNdotL) * radiance;
+}
+
+// Smooth window so a light reaches exactly zero at its range (Karis, "Real Shading in UE4").
+float meRangeWindow(float distanceSq, float range)
+{
+    float r = distanceSq / max(range * range, 1e-6);
+    float w = saturate(1.0 - r * r);
+    return w * w;
+}
+
+// Closest point to p on an area light (rectangle or disc).
+float3 meClosestOnArea(MELight light, float3 p)
+{
+    float3 c = light.positionRange.xyz;
+    float3 d = p - c;
+    float x = dot(d, light.right.xyz);
+    float y = dot(d, light.up.xyz);
+    if (uint(light.colorType.w) == ME_LIGHT_DISC)
+    {
+        float2 q = float2(x, y);
+        float len = length(q);
+        if (len > light.params.x)
+            q *= light.params.x / len;
+        return c + light.right.xyz * q.x + light.up.xyz * q.y;
+    }
+    return c + light.right.xyz * clamp(x, -light.params.x, light.params.x) + light.up.xyz * clamp(y, -light.params.y, light.params.y);
+}
+
+// What one light delivers to a surface point.
+struct MELightSample
+{
+    float3 l;          // towards the light (diffuse)
+    float3 specularL;  // towards the highlight (area lights: representative point)
+    float specularA;   // roughness for the highlight (widened by the light's size)
+    float specularNorm;
+    float3 radiance;   // color * intensity * attenuation (0: not lit)
+};
+
+// One light of the list (point / spot / area / extra directional) at a surface point.
+MELightSample meSampleLight(MEBrdf b, MELight light, float3 p)
+{
+    MELightSample o;
+    o.specularA = b.a;
+    o.specularNorm = 1.0;
+    o.radiance = 0;
+    uint type = uint(light.colorType.w);
+    float3 color = light.colorType.rgb;
+    if (type == ME_LIGHT_DIRECTIONAL)
+    {
+        o.l = -light.directionCos.xyz;
+        o.specularL = o.l;
+        o.radiance = color;
+        return o;
+    }
+    float range = light.positionRange.w;
+    float3 fromCenter = p - light.positionRange.xyz;
+    if (type == ME_LIGHT_RECT || type == ME_LIGHT_DISC)
+    {
+        float3 facing = light.directionCos.xyz;
+        float3 q = meClosestOnArea(light, p);
+        float3 toLight = q - p;
+        float d2 = max(dot(toLight, toLight), 1e-6);
+        o.l = toLight * rsqrt(d2);
+        o.specularL = o.l;
+        bool twoSided = light.params.z > 0.5;
+        // one-sided lights only shine forward
+        if (!twoSided && dot(fromCenter, facing) <= 0)
+            return o;
+        float cosLight = dot(-o.l, facing);
+        cosLight = twoSided ? abs(cosLight) : saturate(cosLight);
+        float atten = meRangeWindow(dot(fromCenter, fromCenter), range) / (d2 + 1.0) * cosLight;
+        // highlight: where the reflection ray hits the light's plane, clamped to the shape
+        float3 r = reflect(-b.v, b.n);
+        float3 specP = q;
+        float denom = dot(r, facing);
+        if (abs(denom) > 1e-4)
+        {
+            float t = dot(light.positionRange.xyz - p, facing) / denom;
+            if (t > 0)
+                specP = meClosestOnArea(light, p + r * t);
+        }
+        float3 toSpec = specP - p;
+        float specD = max(length(toSpec), 1e-4);
+        o.specularL = toSpec / specD;
+        float size = max(light.params.x, light.params.y);
+        o.specularA = saturate(b.a + size / (2.0 * specD));
+        o.specularNorm = (b.a / o.specularA) * (b.a / o.specularA);
+        o.radiance = color * atten;
+        return o;
+    }
+    float3 toLight = -fromCenter;
+    float d2 = max(dot(toLight, toLight), 1e-4);
+    o.l = toLight * rsqrt(d2);
+    o.specularL = o.l;
+    float atten = meRangeWindow(d2, range) / d2;
+    if (type == ME_LIGHT_SPOT)
+    {
+        float cosAngle = dot(-o.l, light.directionCos.xyz);
+        float cosOuter = light.directionCos.w, cosInner = light.params.x;
+        float s = saturate((cosAngle - cosOuter) / max(cosInner - cosOuter, 1e-4));
+        atten *= s * s;
+    }
+    o.radiance = color * atten;
+    return o;
+}
+
+float3 meShadeLight(MEBrdf b, MELight light, float3 p)
+{
+    MELightSample s = meSampleLight(b, light, p);
+    if (all(s.radiance <= 0))
+        return 0;
+    return meDirect(b, s.l, s.specularL, s.specularA, s.specularNorm, s.radiance);
+}
+
+// Sum of every point / spot / area / extra directional light at a surface point.
+float3 meAdditionalLights(MEBrdf b, float3 positionWS)
+{
+    float3 sum = 0;
+    uint globals = meGlobalLightCount();
+    for (uint i = 0; i < globals; ++i)
+        sum += meShadeLight(b, meLights[i], positionWS);
+    if (meLightCount() > globals)
+    {
+        uint2 cluster = meClusters[meClusterIndex(positionWS)];
+        for (uint i = 0; i < cluster.y; ++i)
+            sum += meShadeLight(b, meLights[meLightIndices[cluster.x + i]], positionWS);
+    }
+    return sum;
+}
+
+// Diffuse-only light of the additional lights (shader graph nodes, toon shading):
+// sum of light color * attenuation * N.L, and the same without N.L (for custom ramps).
+void meAdditionalLightsDiffuse(float3 positionWS, float3 normalWS, out float3 lit, out float3 radiance)
+{
+    MEBrdf b;
+    b.n = normalize(normalWS);
+    b.v = b.n;
+    b.NdotV = 1;
+    b.diffuseColor = 1;
+    b.f0 = 0;
+    b.perceptual = 1;
+    b.a = 1;
+    lit = 0;
+    radiance = 0;
+    uint globals = meGlobalLightCount();
+    for (uint i = 0; i < globals; ++i)
+    {
+        MELightSample s = meSampleLight(b, meLights[i], positionWS);
+        lit += s.radiance * saturate(dot(b.n, s.l));
+        radiance += s.radiance;
+    }
+    if (meLightCount() > globals)
+    {
+        uint2 cluster = meClusters[meClusterIndex(positionWS)];
+        for (uint i = 0; i < cluster.y; ++i)
+        {
+            MELightSample s = meSampleLight(b, meLights[meLightIndices[cluster.x + i]], positionWS);
+            lit += s.radiance * saturate(dot(b.n, s.l));
+            radiance += s.radiance;
+        }
+    }
+}
+
+// Lit shading of one pixel, in linear color.
+float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
+{
+    MEBrdf b = meBrdf(s, viewDirWS);
+
+    // main light
+    float3 l = meMainLightDirection();
+    float3 direct = meDirect(b, l, l, b.a, 1.0, meMainLightColor());
+    // point / spot / area lights of this pixel's cluster
+    direct += meAdditionalLights(b, positionWS);
+
+    // ambient: diffuse from the normal, specular from the reflection direction
+    float3 r = reflect(-b.v, b.n);
+    float3 ambientDiffuse = b.diffuseColor * meAmbient(b.n);
+    float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * meAmbient(r);
+    float3 ambient = (ambientDiffuse + ambientSpecular) * saturate(s.occlusion);
+
+    return direct + ambient + s.emission;
+}
+
+// Single-value forms of meAdditionalLightsDiffuse (shader graph engine inputs).
+float3 meAdditionalLightsLit(float3 positionWS, float3 normalWS)
+{
+    float3 lit, radiance;
+    meAdditionalLightsDiffuse(positionWS, normalWS, lit, radiance);
+    return lit;
+}
+float3 meAdditionalLightsRadiance(float3 positionWS, float3 normalWS)
+{
+    float3 lit, radiance;
+    meAdditionalLightsDiffuse(positionWS, normalWS, lit, radiance);
+    return radiance;
+}

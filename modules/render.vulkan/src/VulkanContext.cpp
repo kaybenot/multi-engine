@@ -434,6 +434,16 @@ void VulkanContext::waitIdle() const {
     if (device_) vkDeviceWaitIdle(device_);
 }
 
+void VulkanContext::flushDeferred() {
+    if (!device_) return;
+    vkDeviceWaitIdle(device_);
+    for (FrameData& f : frames_) {
+        auto deletions = std::move(f.deletions);  // a deletion may defer more work
+        f.deletions.clear();
+        for (auto& fn : deletions) fn();
+    }
+}
+
 void VulkanContext::shutdown() {
     if (!instance_) return;
     if (device_) {

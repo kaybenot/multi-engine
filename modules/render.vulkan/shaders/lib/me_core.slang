@@ -1,0 +1,194 @@
+// Multi Engine shader library: what every material shader shares with the renderer.
+// The C++ side of this contract is modules/render.vulkan/src/SceneRenderer.cpp (FrameData,
+// pipeline layout, vertex inputs). Shader graphs are compiled against these files; you can
+// #include them in your own .slang files too (custom function nodes).
+#pragma once
+
+// ------------------------------------------------------------------------------ frame data
+// set 0, binding 0. Everything is float4, matrices are 4 columns.
+struct MEFrame
+{
+    float4 view[4];
+    float4 proj[4];
+    float4 viewProj[4];
+    float4 invView[4];
+    float4 invProj[4];
+    float4 invViewProj[4];
+    float4 cameraPos;     // xyz, w = 1 orthographic / 0 perspective
+    float4 cameraDir;     // xyz = forward, w = vertical field of view (radians)
+    float4 cameraParams;  // near, far, 1 / far, aspect
+    float4 screen;        // width, height, 1 / width, 1 / height (pixels)
+    float4 time;          // time, sin(time), cos(time), delta time
+    float4 sunDir;        // xyz = towards the light, w = intensity
+    float4 sunColor;      // linear rgb
+    float4 ambientSky;    // linear rgb (intensity applied)
+    float4 ambientEquator;
+    float4 ambientGround;
+    float4 clusterGrid;   // clusters x, y, z, global lights (extra directional lights, first in meLights)
+    float4 clusterDepth;  // slice = log(view depth) * x + y; z = lights in total
+};
+
+[[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;
+
+static const float ME_PI = 3.14159265358979;
+
+// A float4x4 from four columns (HLSL constructors take rows).
+float4x4 meColumns(float4 c0, float4 c1, float4 c2, float4 c3)
+{
+    return float4x4(c0.x, c1.x, c2.x, c3.x,
+                    c0.y, c1.y, c2.y, c3.y,
+                    c0.z, c1.z, c2.z, c3.z,
+                    c0.w, c1.w, c2.w, c3.w);
+}
+float4x4 meViewMatrix() { return meColumns(meFrame.view[0], meFrame.view[1], meFrame.view[2], meFrame.view[3]); }
+float4x4 meProjMatrix() { return meColumns(meFrame.proj[0], meFrame.proj[1], meFrame.proj[2], meFrame.proj[3]); }
+float4x4 meViewProjMatrix() { return meColumns(meFrame.viewProj[0], meFrame.viewProj[1], meFrame.viewProj[2], meFrame.viewProj[3]); }
+float4x4 meInvViewMatrix() { return meColumns(meFrame.invView[0], meFrame.invView[1], meFrame.invView[2], meFrame.invView[3]); }
+float4x4 meInvProjMatrix() { return meColumns(meFrame.invProj[0], meFrame.invProj[1], meFrame.invProj[2], meFrame.invProj[3]); }
+float4x4 meInvViewProjMatrix() { return meColumns(meFrame.invViewProj[0], meFrame.invViewProj[1], meFrame.invViewProj[2], meFrame.invViewProj[3]); }
+
+// ------------------------------------------------------------------------------ color spaces
+float3 meSRGBToLinear(float3 c)
+{
+    float3 lo = c / 12.92;
+    float3 hi = pow((max(c, 0.0) + 0.055) / 1.055, float3(2.4, 2.4, 2.4));
+    return select(c <= 0.04045, lo, hi);
+}
+float3 meLinearToSRGB(float3 c)
+{
+    c = max(c, 0.0);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(c, float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
+    return select(c <= 0.0031308, lo, hi);
+}
+
+// ------------------------------------------------------------------------------ the drawn object
+// One per instance (SceneInstance in C++). R = Ry(yaw) * Rx(pitch) * Rz(roll), then scale.
+struct MEInstance
+{
+    float3 position;
+    float yaw;
+    float3 scale;
+    float pitch;
+    float4 tint;      // linear rgba
+    float roll;
+    float highlight;  // editor selection glow 0..1
+};
+
+float3 meRotate(float3 v, float yaw, float pitch, float roll)
+{
+    float sr = sin(roll), cr = cos(roll);
+    v = float3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+    float sp = sin(pitch), cp = cos(pitch);
+    v = float3(v.x, v.y * cp - v.z * sp, v.y * sp + v.z * cp);
+    float sy = sin(yaw), cy = cos(yaw);
+    return float3(v.x * cy + v.z * sy, v.y, -v.x * sy + v.z * cy);
+}
+float3 meUnrotate(float3 v, float yaw, float pitch, float roll)
+{
+    float sy = sin(yaw), cy = cos(yaw);
+    v = float3(v.x * cy - v.z * sy, v.y, v.x * sy + v.z * cy);
+    float sp = sin(pitch), cp = cos(pitch);
+    v = float3(v.x, v.y * cp + v.z * sp, -v.y * sp + v.z * cp);
+    float sr = sin(roll), cr = cos(roll);
+    return float3(v.x * cr + v.y * sr, -v.x * sr + v.y * cr, v.z);
+}
+float3 meSafeScale(float3 s) { return select(abs(s) < 1e-6, float3(1e-6, 1e-6, 1e-6), s); }
+
+// Object <-> world (positions, directions, normals).
+float3 meObjectToWorld(MEInstance o, float3 p) { return o.position + meRotate(p * o.scale, o.yaw, o.pitch, o.roll); }
+float3 meWorldToObject(MEInstance o, float3 p) { return meUnrotate(p - o.position, o.yaw, o.pitch, o.roll) / meSafeScale(o.scale); }
+float3 meObjectToWorldDir(MEInstance o, float3 d) { return meRotate(d * o.scale, o.yaw, o.pitch, o.roll); }
+float3 meWorldToObjectDir(MEInstance o, float3 d) { return meUnrotate(d, o.yaw, o.pitch, o.roll) / meSafeScale(o.scale); }
+float3 meObjectToWorldNormal(MEInstance o, float3 n) { return normalize(meRotate(n / meSafeScale(o.scale), o.yaw, o.pitch, o.roll)); }
+float3 meWorldToObjectNormal(MEInstance o, float3 n) { return normalize(meUnrotate(n, o.yaw, o.pitch, o.roll) * o.scale); }
+
+float4x4 meModelMatrix(MEInstance o)
+{
+    float3 x = meRotate(float3(o.scale.x, 0, 0), o.yaw, o.pitch, o.roll);
+    float3 y = meRotate(float3(0, o.scale.y, 0), o.yaw, o.pitch, o.roll);
+    float3 z = meRotate(float3(0, 0, o.scale.z), o.yaw, o.pitch, o.roll);
+    return meColumns(float4(x, 0), float4(y, 0), float4(z, 0), float4(o.position, 1));
+}
+float4x4 meInverseModelMatrix(MEInstance o)
+{
+    float3 s = meSafeScale(o.scale);
+    // rows of the inverse = rotated axes / scale
+    float3 x = meRotate(float3(1, 0, 0), o.yaw, o.pitch, o.roll) / s.x;
+    float3 y = meRotate(float3(0, 1, 0), o.yaw, o.pitch, o.roll) / s.y;
+    float3 z = meRotate(float3(0, 0, 1), o.yaw, o.pitch, o.roll) / s.z;
+    return float4x4(float4(x, -dot(x, o.position)),
+                    float4(y, -dot(y, o.position)),
+                    float4(z, -dot(z, o.position)),
+                    float4(0, 0, 0, 1));
+}
+
+// World <-> view <-> clip.
+float4 meWorldToClip(float3 p) { return mul(meViewProjMatrix(), float4(p, 1)); }
+float3 meWorldToView(float3 p) { return mul(meViewMatrix(), float4(p, 1)).xyz; }
+float3 meViewToWorld(float3 p) { return mul(meInvViewMatrix(), float4(p, 1)).xyz; }
+float3 meWorldToViewDir(float3 d) { return mul((float3x3)meViewMatrix(), d); }
+float3 meViewToWorldDir(float3 d) { return mul((float3x3)meInvViewMatrix(), d); }
+float4 meViewToClip(float3 p) { return mul(meProjMatrix(), float4(p, 1)); }
+float3 meCameraPosition() { return meFrame.cameraPos.xyz; }
+// Direction from a world position towards the camera (normalized).
+float3 meViewDirection(float3 positionWS)
+{
+    return meFrame.cameraPos.w > 0.5 ? -meFrame.cameraDir.xyz : normalize(meFrame.cameraPos.xyz - positionWS);
+}
+
+// ------------------------------------------------------------------------------ graph inputs
+// Everything a shader graph can read about the current vertex / pixel (both stages; in the
+// vertex stage the screen position comes from the clip position, tangents are approximate).
+struct MEGraphInput
+{
+    float3 positionOS;
+    float3 positionWS;
+    float3 normalOS;
+    float3 normalWS;
+    float3 tangentOS;
+    float3 tangentWS;
+    float3 bitangentOS;
+    float3 bitangentWS;
+    float3 viewDirWS;    // normalized, towards the camera
+    float3 viewVectorWS; // camera position - position (not normalized)
+    float4 uv0;
+    float4 vertexColor;  // the mesh's vertex color (linear)
+    float4 color;        // vertex color * the entity's tint (linear): what the default material shows
+    float4 clipPos;
+    float4 screenPos;    // xy = 0..1 (0,0 = bottom left), z = depth, w = 1
+    float4 pixelPos;     // xy = pixel coordinates (0,0 = top left)
+    bool frontFace;
+    uint instanceId;
+    uint vertexId;
+    MEInstance instance;
+};
+
+// A tangent frame without mesh tangents: any vector perpendicular to the normal.
+float3 meFallbackTangent(float3 n)
+{
+    float3 t = abs(n.y) < 0.999 ? cross(float3(0, 1, 0), n) : cross(n, float3(1, 0, 0));
+    return normalize(t);
+}
+
+// Per-pixel tangent frame from screen-space derivatives of position and uv
+// (C. Schueler, "Followup: Normal Mapping Without Precomputed Tangents"). Fragment stage only.
+void meCotangentFrame(float3 n, float3 p, float2 uv, out float3 t, out float3 b)
+{
+    float3 dp1 = ddx(p);
+    float3 dp2 = ddy(p);
+    float2 duv1 = ddx(uv);
+    float2 duv2 = ddy(uv);
+    float3 dp2perp = cross(dp2, n);
+    float3 dp1perp = cross(n, dp1);
+    float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    t = T * invmax;
+    b = B * invmax;
+    if (dot(t, t) < 1e-8)
+    {
+        t = meFallbackTangent(n);
+        b = cross(n, t);
+    }
+}

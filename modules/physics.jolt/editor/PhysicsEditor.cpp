@@ -6,6 +6,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorModule.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Widgets.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/render/SceneRenderer.h"
 #include "me/replication/ClientHost.h"
@@ -111,7 +112,7 @@ public:
         bool changed = false;
         ImGui::TextWrapped("%s", tr("Used by the server and by client-side prediction. Changes apply the next time you press Play (and in new game builds)."));
         ImGui::Spacing();
-        changed |= ImGui::DragFloat3(tr("Gravity (m/s²)"), &p.gravity.x, 0.05f, -100.0f, 100.0f, "%.2f");
+        changed |= ImGui::DragFloat3(tr("Gravity (m/s²)"), &p.gravity.x, 0.05f, -10000.0f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
         changed |= ImGui::DragFloat(tr("Simulation rate (Hz)"), &p.simulationRate, 1.0f, 10.0f, 1000.0f, "%.0f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Collision steps per second. Higher is more precise (fast objects) and costs more CPU."));
         int maxBodies = static_cast<int>(p.maxBodies);
@@ -119,7 +120,7 @@ public:
             p.maxBodies = static_cast<uint32_t>(std::max(256, maxBodies));
             changed = true;
         }
-        changed |= ImGui::DragFloat(tr("Character push strength (N)"), &p.characterPushStrength, 5.0f, 0.0f, 100000.0f, "%.0f");
+        changed |= ui::dragFloat(tr("Character push strength (N)"), &p.characterPushStrength, 5.0f, 0.0f, 1.0e9f, "%.1f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How hard characters push dynamic bodies (crates, barrels)."));
         if (ImGui::Button(tr("Reset to defaults"))) {
             p = PhysicsSettings{};
@@ -155,10 +156,7 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
             return Vec3{t.position.x + r[0][0] * v.x + r[0][1] * v.y + r[0][2] * v.z, t.position.y + r[1][0] * v.x + r[1][1] * v.y + r[1][2] * v.z,
                         t.position.z + r[2][0] * v.x + r[2][1] * v.y + r[2][2] * v.z};
         };
-        auto line = [&](Vec3 a, Vec3 b, ImU32 color) {
-            ImVec2 sa, sb;
-            if (view.project(toWorld(a), sa) && view.project(toWorld(b), sb)) view.draw->AddLine(sa, sb, color, 1.5f);
-        };
+        auto line = [&](Vec3 a, Vec3 b, ImU32 color) { view.line(toWorld(a), toWorld(b), color); };
         // circle around `c` in the plane spanned by u and v
         auto circle = [&](Vec3 c, Vec3 u, Vec3 v, float radius, ImU32 color, float from = 0.0f, float to = 6.2831853f) {
             const int n = 24;

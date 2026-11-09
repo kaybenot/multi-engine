@@ -33,18 +33,24 @@ public partial struct Transform : IComponent
     }
 }
 
-/// <summary>What to draw: a model from the project's Assets (drag it onto the field in the editor).</summary>
+/// <summary>
+/// What to draw: a model from the project's Assets (drag it onto the field in the editor) and its
+/// material: a .mat file or a .shadergraph (used with its default values). No material = the
+/// engine's default lit material.
+/// </summary>
 [Component("MultiEngine.Model")]
 public partial struct Model : IComponent
 {
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
     [Sync(SyncMode.Reliable)] public uint Tint;   // RGBA8, multiplied with the model colors
     [Sync(SyncMode.Reliable)] public uint Flags;
+    [Sync(SyncMode.Reliable)] public AssetRef Material;
 
     public Model()
     {
         Mesh = default;
         Tint = 0xFFFFFFFF;
         Flags = 0;
+        Material = default;
     }
 }

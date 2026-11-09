@@ -9,6 +9,7 @@
 #include "me/editor/EditorModule.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/Widgets.h"
 #include "me/render/SceneRenderer.h"
 
 namespace me::editor {
@@ -27,7 +28,7 @@ public:
         const fs::path& path = info.path;
         ImportSettings settings = readImportSettings(path);
         ImGui::SeparatorText(tr("Import"));
-        ImGui::DragFloat(tr("Scale"), &settings.scale, 0.01f, 0.0001f, 1000.0f, "%.4f");
+        ui::dragFloat(tr("Scale"), &settings.scale, 0.01f, 0.000001f, 1000000.0f, "%.6g");
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             writeImportSettings(path, settings);
             context_->refreshAssets();  // re-imports: the .meta is newer than the mesh

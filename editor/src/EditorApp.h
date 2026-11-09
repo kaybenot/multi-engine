@@ -17,6 +17,7 @@
 #include "EditorSettings.h"
 #include "GameBuild.h"
 #include "ProjectTools.h"
+#include "Thumbnails.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Input.h"
 #include "me/editor/EditorContext.h"
@@ -45,6 +46,7 @@ struct EditorOptions {
     std::filesystem::path binDir;      // folder of editor.exe (GameServer / GameClient are next to it)
     std::filesystem::path userDir;     // per-user settings (AppData)
     std::filesystem::path project;     // project to open at start (optional; else the hub)
+    std::filesystem::path open;        // then a file of it to open (optional)
 };
 
 // The editor. ECS workflow: entities are ids with components (pure data, defined in C# as
@@ -106,6 +108,11 @@ public:
     void selectFile(const std::filesystem::path& file) override { selectAsset(file); }
     void openFile(const std::filesystem::path& file) override { openPath(file); }
     render::SceneRenderer& renderer() override { return *scene_; }
+    // An asset changed on disk: the scene and the thumbnails reload it.
+    void assetChanged(AssetId id) {
+        scene_->invalidateAsset(id);
+        if (thumbnails_) thumbnails_->invalidate(id);
+    }
     const std::string& gpuName() const override;
     bool& windowOpen(const std::string& id, bool openByDefault = false) override;
     void focusWindow(const std::string& id) override;
@@ -267,6 +274,13 @@ private:
     // ---- play mode: controlling a player from the viewport
     void updatePlayInput(bool viewportActive);
     bool controllingPlayer();
+    render::SceneView currentSceneView();  // camera + lighting of the scene view right now
+    bool overlayProject(Vec3 world, ImVec2& screen) const;  // false when behind or far off screen
+    struct LightIcon {
+        EntityId entity;
+        ImVec2 screen;
+    };
+    std::vector<LightIcon> lightIcons_;  // drawn this frame, for picking
 
     // ---- viewport helpers
     bool viewportRay(ImVec2 mouse, Vec3& origin, Vec3& direction) const;
@@ -281,6 +295,7 @@ private:
     SDL_Window* window_ = nullptr;
     render::VulkanContext* ctx_ = nullptr;
     render::SceneRenderer* scene_ = nullptr;
+    std::unique_ptr<Thumbnails> thumbnails_;  // content browser pictures (null if they failed to start)
     EditorOptions options_;
     EditorSettings settings_;
     std::filesystem::path settingsFile_;
@@ -372,6 +387,9 @@ private:
     ImVec2 requestedViewportSize_{640, 360};
     ImVec2 viewportOrigin_{0, 0};
     render::Mat4 lastViewProj_;
+    render::SceneView frameView_;     // camera of this frame, fixed before the overlays are drawn
+    bool frameViewValid_ = false;
+    double editorTime_ = 0.0;         // seconds since start (shader Time node in the scene view)
     std::vector<render::DrawItem> drawItems_;
     std::vector<DrawRef> drawn_;
     bool flying_ = false;

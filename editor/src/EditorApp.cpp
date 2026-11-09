@@ -131,9 +131,21 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     scene_->setMeshLoader([this](uint64_t id, MeshData& out) {
         return assets_.isOpen() && readMesh(assets_.importedPath(id, ".mesh"), out);
     });
+    scene_->setAssetLoader(render::defaultAssetLoader(assets_));  // materials, compiled shader graphs, textures
+    thumbnails_ = std::make_unique<Thumbnails>();
+    if (std::string error; !thumbnails_->init(*ctx_, pathToUtf8(options_.shaderDir), &error)) {
+        logWarn("content browser thumbnails are off: {}", error);
+        thumbnails_.reset();
+    }
 
     // A project from the command line, the last one (if set in preferences), or the hub.
-    if (!options_.project.empty()) openProject(options_.project);
+    if (!options_.project.empty()) {
+        if (openProject(options_.project) && !options_.open.empty()) {
+            fs::path file = options_.open;
+            if (file.is_relative()) file = project_.root / file;
+            openPath(file);
+        }
+    }
     else if (settings_.openLastProject && !settings_.recentProjects.empty()) openProject(pathFromUtf8(settings_.recentProjects.front()));
     return true;
 }
@@ -152,6 +164,8 @@ void EditorApp::shutdown() {
     saveSettings();
     setActiveAssets(nullptr);
     managedModule_.reset();
+    if (thumbnails_) thumbnails_->shutdown();
+    thumbnails_.reset();
 }
 
 void EditorApp::saveSettings() { settings_.save(settingsFile_); }
@@ -207,7 +221,8 @@ bool EditorApp::openProject(const fs::path& folder) {
         return false;
     }
     setActiveAssets(&assets_);
-    scene_->invalidateAllMeshes();
+    scene_->invalidateAllAssets();
+    if (thumbnails_) thumbnails_->setAssets(&assets_);
     projectOpen_ = true;
     contentFolder_ = project_.assetsDir();
     loadModules();  // before the first refresh: importers are modules
@@ -247,7 +262,8 @@ void EditorApp::closeProject() {
     if (projectOpen_) fs::remove(recoveryFile(), ec);
     setActiveAssets(nullptr);
     assets_.close();
-    scene_->invalidateAllMeshes();
+    scene_->invalidateAllAssets();
+    if (thumbnails_) thumbnails_->setAssets(nullptr);
     projectOpen_ = false;
 }
 
@@ -434,7 +450,7 @@ void EditorApp::refreshAssets() {
     assets_.refresh();
     // importers (model import module, ...) convert what changed
     forEachModule("importAssets", [this](EditorModule& m) {
-        for (AssetId id : m.importAssets(assets_, false)) scene_->invalidateMesh(id);
+        for (AssetId id : m.importAssets(assets_, false)) assetChanged(id);
     });
     std::error_code ec;
     if (!selectedAsset_.empty() && !fs::exists(selectedAsset_, ec)) {
@@ -672,6 +688,11 @@ void EditorApp::openPath(const fs::path& path) {
         contentFolder_ = path;
         return;
     }
+    if (const AssetInfo* info = assets_.findByPath(path)) {  // modules first: e.g. the shader graph editor
+        bool handled = false;
+        forEachModule("openAsset", [&](EditorModule& m) { handled = handled || m.openAsset(*info); });
+        if (handled) return;
+    }
     switch (AssetDatabase::typeFromExtension(path)) {
         case AssetType::Scene: {
             if (session_) stopPlay();
@@ -679,6 +700,8 @@ void EditorApp::openPath(const fs::path& path) {
             return;
         }
         case AssetType::Prefab:
+        case AssetType::Material:
+        case AssetType::Texture:
         case AssetType::Model: selectAsset(path); return;
         default: break;
     }
@@ -903,6 +926,7 @@ void EditorApp::update(float dt) {
     }
 
     fps_ = fps_ * 0.95f + (dt > 0 ? 1.0f / dt : 0) * 0.05f;
+    editorTime_ += dt;
     if (!session_) return;
     updatePlayInput(viewportActive_);
     if (!paused_ || stepOnce_) {

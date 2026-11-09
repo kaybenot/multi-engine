@@ -30,6 +30,9 @@ ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& component
     transformId_ = components.idOf(kTransformName);
     serverOnlyId_ = components.idOf(kServerOnlyName);
     alwaysRelevantId_ = components.idOf(kAlwaysRelevantName);
+    // Scene-wide lights matter wherever the player is: replicated like AlwaysRelevant.
+    directionalLightId_ = components.idOf(kDirectionalLightName);
+    ambientLightId_ = components.idOf(kAmbientLightName);
     characterId_ = components.idOf(kCharacterControllerName);
     schemaHash_ = combinedSchemaHash(components, rpcs);
     if (settings_.tickRate == 0) settings_.tickRate = 20;
@@ -410,7 +413,10 @@ void ServerHost::replicate() {
         if (!replicated) return;
         if (ClientId o = world_.owner(e); o != kNoClient) owned[o].push_back(e);
         const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));
-        if (t && !(alwaysRelevantId_ != kInvalidComponent && world_.has(alwaysRelevantId_, e))) grid_.insert(e, t->position);
+        const bool global = (alwaysRelevantId_ != kInvalidComponent && world_.has(alwaysRelevantId_, e)) ||
+                            (directionalLightId_ != kInvalidComponent && world_.has(directionalLightId_, e)) ||
+                            (ambientLightId_ != kInvalidComponent && world_.has(ambientLightId_, e));
+        if (t && !global) grid_.insert(e, t->position);
         else globals.push_back(e);
     });
 

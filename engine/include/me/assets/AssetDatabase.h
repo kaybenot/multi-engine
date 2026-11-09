@@ -13,7 +13,7 @@ namespace me {
 
 using AssetId = uint64_t;  // 0 = none
 
-enum class AssetType : uint8_t { Unknown, Folder, Model, Texture, Scene, Prefab, Script, Audio, Text };
+enum class AssetType : uint8_t { Unknown, Folder, Model, Texture, Scene, Prefab, Script, Audio, Text, ShaderGraph, Material };
 
 struct AssetInfo {
     AssetId id = 0;

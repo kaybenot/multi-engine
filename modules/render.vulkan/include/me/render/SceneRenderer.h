@@ -1,19 +1,48 @@
 #pragma once
 // Draws a world into an offscreen color+depth target (the editor shows it as a texture; the
-// game client will present it).
+// game client presents it).
 //
-// Input is a flat list of DrawItems (mesh + per-instance data) extracted from a World each
-// frame. Items are sorted by mesh and drawn with one instanced draw call per mesh. Meshes are
-// loaded on first use through a loader callback (the editor reads imported .mesh files).
+// Input is a flat list of DrawItems (mesh + material + per-instance data) extracted from a World
+// each frame. Opaque items are grouped by material and mesh and drawn with one instanced draw
+// call per group; transparent items are drawn afterwards, back to front. Meshes, materials,
+// compiled shaders and textures are loaded on first use through loader callbacks (the editor
+// and the game read the files imported into Library/Imported).
+//
+// Shading: every material is a compiled shader (a shader graph, or the built-in default) plus a
+// block of property values and up to 16 textures. All shaders share the same bindings:
+//   set 0, binding 0  frame data: camera matrices, time, screen, sun, ambient, cluster grid
+//   set 0, binding 1  the material's property block (dynamic offset into a per-frame buffer)
+//   set 0, binding 2  lights (point / spot / area / extra directional), storage buffer
+//   set 0, binding 3  clusters: first index + count into binding 4, storage buffer
+//   set 0, binding 4  light indices, storage buffer
+//   set 1, binding N  the material's texture in slot N (combined image sampler)
+//   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance
+// The shader side of this contract is modules/render.vulkan/shaders/lib/me_core.slang and
+// me_lighting.slang.
+//
+// Render path (how lights reach pixels) is chosen with setRenderPath(); today there is one:
+// clustered forward (ClusteredForward.h) - the view frustum is split into a 3D grid of clusters,
+// every frame each light is assigned to the clusters its range touches, and a pixel only loops
+// over the lights of its own cluster. Other paths (plain forward, deferred) would plug in here.
+//
+// render() may be called several times per frame (e.g. scene + thumbnails): per-frame data is
+// appended to a ring buffer and every call gets its own descriptor set.
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/render/Math.h"
 #include "me/render/VulkanContext.h"
+#include "me/runtime/ProjectSettings.h"
+
+namespace me {
+class AssetDatabase;
+}
 
 namespace me::render {
 
@@ -22,17 +51,21 @@ struct SceneInstance {
     float yaw;
     float scale[3];
     float pitch;
-    float color[4];  // multiplied with vertex colors
+    float color[4];  // tint (sRGB), multiplied with vertex colors
     float roll;
     float highlight;  // 0..1, selection glow
     float pad[2];
 };
 static_assert(sizeof(SceneInstance) == 64);
 
-using MeshHandle = uint32_t;  // 0 = built-in cube
+using MeshHandle = uint32_t;      // 0 = built-in cube
+using MaterialHandle = uint32_t;  // 0 = the default lit material (vertex colors x tint)
+using ShaderHandle = uint32_t;    // 0 = the default shader
+using TextureHandle = uint32_t;   // 0..3 = built-in white, black, gray, flat normal
 
 struct DrawItem {
     MeshHandle mesh = 0;
+    MaterialHandle material = 0;
     SceneInstance instance{};
 };
 
@@ -40,10 +73,12 @@ struct DrawItem {
 struct DrawCallInfo {
     MeshHandle mesh = 0;
     uint64_t asset = 0;          // asset id of the mesh (0 = built-in cube)
+    uint64_t material = 0;       // asset id of the material (0 = default / preview)
     uint32_t instances = 0;
     uint32_t indices = 0;        // per instance
     uint32_t firstInstance = 0;  // into the sorted instance list
     bool grid = false;           // the editor grid, not a mesh
+    bool transparent = false;
 };
 
 // What the last render() did. Always collected (cheap); used by the profiler and the frame
@@ -56,33 +91,122 @@ struct RenderStats {
     std::vector<DrawCallInfo> calls;
 };
 
+enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
+
+// A light other than the main directional light (linear color).
+struct SceneLight {
+    LightType type = LightType::Point;
+    Vec3 position;
+    Vec3 direction{0, 0, -1};            // where it points (spot, area, directional)
+    Vec3 right{1, 0, 0}, up{0, 1, 0};    // area: the plane's axes
+    float color[3] = {1, 1, 1};
+    float intensity = 1.0f;
+    float range = 10.0f;
+    float innerAngle = 0.35f;            // spot: half angles (radians)
+    float outerAngle = 0.55f;
+    float width = 1.0f, height = 1.0f;   // area (disc: width = diameter)
+    bool twoSided = false;
+};
+
+// Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
+// components by collectLighting() (WorldView.h); these defaults are used when a scene has none.
+struct SceneLighting {
+    Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
+    float sunColor[3] = {1.0f, 0.888f, 0.784f};
+    float sunIntensity = 1.0f;
+    float ambientSky[3] = {0.188f, 0.305f, 0.485f};
+    float ambientEquator[3] = {0.141f, 0.156f, 0.171f};
+    float ambientGround[3] = {0.061f, 0.051f, 0.042f};
+    float ambientIntensity = 1.0f;
+    std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
+};
+
 struct SceneView {
-    Mat4 viewProj;
+    Mat4 view = Mat4::identity();
+    Mat4 projection = Mat4::identity();  // Vulkan clip space (perspective() in Math.h)
     Vec3 cameraPosition;
+    float fovY = 1.0472f;
+    float nearPlane = 0.1f;
+    float farPlane = 1000.0f;
+    bool orthographic = false;
+    float time = 0.0f;       // seconds (shader Time node)
+    float deltaTime = 0.0f;
+    SceneLighting lighting;
     float gridExtent = 400.0f;
     bool drawGrid = true;
     float clearColor[4] = {0.11f, 0.12f, 0.14f, 1.0f};
+
+    Mat4 viewProj() const { return projection * view; }
 };
+
+// Where materials, shaders and textures come from (by asset id). The editor and the game set
+// this up with defaultAssetLoader(); previews create materials directly instead.
+struct AssetLoader {
+    // A .mat file, or a .shadergraph (out.shader = the id itself, no overrides).
+    std::function<bool(uint64_t assetId, MaterialFile& out)> material;
+    std::function<bool(uint64_t shaderAsset, CompiledShader& out)> shader;
+    std::function<bool(uint64_t textureAsset, TextureData& out)> texture;
+};
+// Reads Assets/*.mat and Library/Imported/<id>.shader / <id>.tex of a project (or game build).
+AssetLoader defaultAssetLoader(const AssetDatabase& assets);
+
+class ClusteredLights;
 
 class SceneRenderer {
 public:
+    SceneRenderer();
+    ~SceneRenderer();
+    SceneRenderer(const SceneRenderer&) = delete;
+    SceneRenderer& operator=(const SceneRenderer&) = delete;
+
     static constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
     static constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 
     // Loads mesh data for an asset id (e.g. from Library/Imported/<id>.mesh). Return false if missing.
     using MeshLoader = std::function<bool(uint64_t assetId, MeshData& out)>;
 
-    bool init(VulkanContext& context, const std::string& shaderDirectory, std::string* error);
+    // maxMaterials: how many materials can exist at once (previews need only a few).
+    bool init(VulkanContext& context, const std::string& shaderDirectory, std::string* error, uint32_t maxMaterials = 4096);
     void shutdown();
     void setMeshLoader(MeshLoader loader) { loader_ = std::move(loader); }
+    void setAssetLoader(AssetLoader loader) { assetLoader_ = std::move(loader); }
+    VulkanContext& context() { return *ctx_; }
+
+    // How lights are applied (Project Settings > Rendering). Only clustered forward exists today.
+    void setRenderPath(RenderPath path) { renderPath_ = path; }
+    RenderPath renderPath() const { return renderPath_; }
+    // At most this many lights per view (the nearest win); directional lights count too.
+    void setMaxLights(uint32_t count) { maxLights_ = count; }
 
     // GPU mesh for an asset (loaded on first use; the cube if the asset has no mesh).
     MeshHandle meshFor(uint64_t assetId);
+    // A mesh that is not an asset (previews). Stays until shutdown.
+    MeshHandle addMesh(const MeshData& mesh);
     // Drop a cached mesh (after re-import) so the next meshFor() loads it again.
     void invalidateMesh(uint64_t assetId);
     void invalidateAllMeshes();
     // Local-space bounds of a mesh (for picking / framing).
     void meshBounds(MeshHandle mesh, Vec3& min, Vec3& max) const;
+
+    // Material of a .mat / .shadergraph asset (loaded on first use; 0 = default when missing or
+    // broken: a broken material never stops the scene from drawing).
+    MaterialHandle materialFor(uint64_t assetId);
+    // Something changed on disk (re-import, edited material): drops what was loaded from this
+    // asset (mesh, texture, shader, material) and every material that may depend on it.
+    void invalidateAsset(uint64_t assetId);
+    void invalidateAllAssets();
+    // A texture asset as loaded for drawing (VK_NULL_HANDLE if missing), e.g. for UI previews.
+    VkImageView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
+    // Why the last attempt to load this material failed ("" if it did not).
+    std::string materialError(uint64_t assetId) const;
+
+    // Materials that are not assets (shader graph / material previews). `shader` is created
+    // from a CompiledShader that has not been written to disk; values as in a .mat file.
+    ShaderHandle createShader(const CompiledShader& shader, std::string* error = nullptr);
+    void destroyShader(ShaderHandle shader);
+    MaterialHandle createMaterial(ShaderHandle shader, const MaterialFile& values);
+    void updateMaterial(MaterialHandle material, const MaterialFile& values);  // textures by asset id
+    void destroyMaterial(MaterialHandle material);
 
     // (Re)creates the target if the size changed. Returns true when it was recreated — the
     // previous image view stays valid until the GPU is done with it (deferred destruction).
@@ -97,6 +221,7 @@ public:
     const RenderStats& stats() const { return stats_; }
 
     VkImageView colorView() const { return color_.view; }
+    VkImage colorImage() const { return color_.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
 
@@ -119,29 +244,90 @@ private:
         uint64_t asset = 0;
         Vec3 boundsMin, boundsMax;
     };
+    struct GpuTexture {
+        Image image;
+        uint32_t width = 1, height = 1;
+        uint64_t asset = 0;
+    };
+    struct GpuShader {
+        std::shared_ptr<const CompiledShader> meta;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        uint64_t asset = 0;  // 0: built-in or transient
+        bool alive = false;
+    };
+    struct GpuMaterial {
+        ShaderHandle shader = 0;
+        MaterialFile values;
+        std::vector<uint8_t> block;       // property values (texel sizes filled in)
+        VkDescriptorSet textures = VK_NULL_HANDLE;
+        uint64_t asset = 0;               // 0: default or transient
+        bool alive = false;
+        bool dirty = true;                // descriptor set / block to (re)build
+    };
+    // Per frame in flight: everything the frame's render() calls upload (frame data, material
+    // blocks, lights, clusters, instances), and the pools their descriptor sets come from.
+    struct FrameRing {
+        Buffer buffer;
+        size_t used = 0;
+        uint64_t frame = UINT64_MAX;  // VulkanContext::frameNumber() of the data in it
+        std::vector<VkDescriptorPool> pools;
+        size_t pool = 0;              // pools[pool] is the one being allocated from
+        bool timed = false;           // GPU timestamps taken by this frame's first render()
+    };
 
-    bool createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect);
+    bool createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
+                     uint32_t mips = 1);
     void destroyImageLater(Image& image);
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
-    VkPipeline createPipeline(VkShaderModule vs, VkShaderModule ps, bool meshes, bool blend, bool depthWrite);
-    void ensureInstanceCapacity(uint32_t frameIndex, size_t count);
+    VkPipeline createPipeline(VkShaderModule vs, VkShaderModule ps, const char* vsEntry, const char* psEntry, bool meshes,
+                              const ShaderRenderState& state);
+    VkPipeline createShaderPipeline(const CompiledShader& shader, std::string* error);
+    void beginRingFrame(uint32_t frameIndex);
+    uint8_t* reserve(uint32_t frameIndex, size_t bytes, size_t& offset);  // nullptr when out of memory
+    VkDescriptorSet allocateFrameSet(uint32_t frameIndex);
+    TextureHandle textureFor(uint64_t assetId);
+    TextureHandle uploadTexture(const TextureData& data, uint64_t asset);
+    void destroyTexture(GpuTexture& texture);
+    ShaderHandle shaderFor(uint64_t assetId, std::string* error);
+    MaterialHandle allocMaterial();
+    void prepareMaterial(GpuMaterial& material);
+    VkSampler samplerFor(SamplerFilter filter, SamplerWrap wrap) const;
+    void dropAssetMaterials();
+    void freeSetLater(VkDescriptorSet set);
 
     VulkanContext* ctx_ = nullptr;
     MeshLoader loader_;
+    AssetLoader assetLoader_;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkPipeline meshPipeline_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout frameSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout textureSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
+    std::shared_ptr<VkDescriptorPool> poolRef_;  // shared with deferred frees
+    VkSampler samplers_[3][3] = {};  // [filter][wrap]
     VkPipeline gridPipeline_ = VK_NULL_HANDLE;
+    std::vector<uint32_t> defaultVS_, defaultPS_;  // SPIR-V of the default shader
     Image color_;
     Image depth_;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
-    Buffer instances_[VulkanContext::kFramesInFlight];
+    FrameRing rings_[VulkanContext::kFramesInFlight];
+    size_t alignment_ = 256;  // uniform / storage buffer offsets
+    RenderPath renderPath_ = RenderPath::ClusteredForward;
+    uint32_t maxLights_ = 4096;
+    std::unique_ptr<ClusteredLights> clusters_;
     std::vector<GpuMesh> meshes_;                        // index = MeshHandle (0 = cube)
     std::unordered_map<uint64_t, MeshHandle> byAsset_;   // asset id -> handle (0 when missing)
+    std::vector<GpuTexture> textures_;                   // index = TextureHandle (0..3 built-in)
+    std::unordered_map<uint64_t, TextureHandle> texturesByAsset_;
+    std::vector<GpuShader> shaders_;                     // index = ShaderHandle (0 = default)
+    std::unordered_map<uint64_t, ShaderHandle> shadersByAsset_;
+    std::vector<GpuMaterial> materials_;                 // index = MaterialHandle (0 = default)
+    std::unordered_map<uint64_t, MaterialHandle> materialsByAsset_;
+    std::unordered_map<uint64_t, std::string> materialErrors_;
     std::vector<DrawItem> sorted_;
-    std::vector<SceneInstance> packed_;
+    std::vector<size_t> materialOffsets_;                // per material: offset of its block this frame
     RenderStats stats_;
     int drawLimit_ = -1;
     // GPU timing: two timestamps per frame in flight

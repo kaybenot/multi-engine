@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <volk.h>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Types.h"
@@ -58,6 +59,14 @@ struct SceneOverlay {
         out = ImVec2(origin.x + sx * size.x, origin.y + sy * size.y);
         return true;
     }
+    // A world-space line, clipped to the view: the part in front of the camera is drawn even
+    // when an end is behind it or far off screen (use this for outlines, not project() twice).
+    void line(Vec3 a, Vec3 b, ImU32 color, float thickness = 1.5f) const {
+        float ax, ay, bx, by;
+        if (!render::clipSegmentToScreen(viewProj, a, b, ax, ay, bx, by)) return;
+        draw->AddLine(ImVec2(origin.x + ax * size.x, origin.y + ay * size.y), ImVec2(origin.x + bx * size.x, origin.y + by * size.y), color,
+                      thickness);
+    }
 };
 
 // How the inspector shows one field of a component (customizeField()).
@@ -86,6 +95,9 @@ public:
     virtual void drawWindows() {}            // the module's own windows
     // Status bar text (right side of the menu bar), e.g. the git branch. Empty = nothing.
     virtual std::string statusText() const { return {}; }
+    // True while a window of the module is focused and handles Ctrl+S / Ctrl+Z / ... itself
+    // (the editor then leaves the scene's shortcuts alone).
+    virtual bool wantsShortcuts() const { return false; }
 
     // ---- inspector
     // Custom widget for a field of a component (return true if `out` was filled).
@@ -100,8 +112,19 @@ public:
     // A badge next to a file in the content browser (e.g. git status). 0 = none.
     virtual char fileBadge(const std::filesystem::path& /*file*/, ImU32& /*color*/, const char*& /*tooltip*/) const { return 0; }
 
+    // ---- files the module owns
+    // Double-click / Open on a file (e.g. opens an editor window). Return true if handled.
+    virtual bool openAsset(const AssetInfo& /*asset*/) { return false; }
+    // Items of the "Create" menus (Project panel, Assets > Create): new files in `folder`.
+    virtual void drawCreateMenu(const std::filesystem::path& /*folder*/) {}
+    // Extra items of a file's right-click menu.
+    virtual void drawFileContextMenu(const AssetInfo& /*asset*/) {}
+
     // ---- scene view
     virtual void drawSceneOverlay(const SceneOverlay& /*view*/) {}
+    // Rendering into the module's own offscreen targets (previews), once per frame before the
+    // scene view is rendered. Inside the frame's command buffer.
+    virtual void renderOffscreen(VkCommandBuffer /*cmd*/, uint32_t /*frameIndex*/) {}
 
     // ---- project settings (Edit > Project Settings): pages with English names
     virtual std::vector<std::string> settingsPages() const { return {}; }

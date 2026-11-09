@@ -20,6 +20,7 @@ add_library(me_engine STATIC
     src/modules/Module.cpp
     src/assets/AssetDatabase.cpp
     src/assets/Mesh.cpp
+    src/assets/Material.cpp
     src/assets/Scene.cpp
 )
 target_include_directories(me_engine PUBLIC include)

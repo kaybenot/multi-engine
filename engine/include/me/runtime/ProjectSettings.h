@@ -60,10 +60,17 @@ struct PhysicsSettings {
     float characterPushStrength = 200.0f;  // N: how hard characters push dynamic bodies
 };
 
+// How the renderer lights the scene. Only clustered forward exists today; the setting is there
+// so other paths (plain forward, deferred) can be added without changing projects.
+enum class RenderPath : uint8_t { ClusteredForward };
+
 struct RenderingSettings {
     float fieldOfView = 60.0f;           // degrees (vertical)
     float clearColor[3] = {0.11f, 0.12f, 0.14f};
+    RenderPath renderPath = RenderPath::ClusteredForward;
+    uint32_t maxLights = 4096;           // point / spot / area lights drawn per frame (nearest first)
 };
+const char* renderPathName(RenderPath path);  // "clusteredForward" (as saved)
 
 // A package installed into the project (Packages/<id>): C# scripts and content from git,
 // a folder or a registry.

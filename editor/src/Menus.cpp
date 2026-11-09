@@ -12,6 +12,7 @@
 // clang-format on
 
 #include "EditorApp.h"
+#include "me/editor/Widgets.h"
 #include "me/core/Log.h"
 #include "me/render/SceneRenderer.h"
 #include "me/world/Builtins.h"
@@ -211,7 +212,7 @@ void EditorApp::drawAssetsMenu() {
     }
     if (ImGui::MenuItem(tr("Reimport All"))) {
         forEachModule("importAssets", [this](EditorModule& m) {
-            for (AssetId id : m.importAssets(assets_, true)) scene_->invalidateMesh(id);
+            for (AssetId id : m.importAssets(assets_, true)) assetChanged(id);
         });
     }
     forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Assets); });
@@ -228,6 +229,44 @@ void EditorApp::drawEntityMenu() {
         if (ImGui::MenuItem(tr("Cube"))) {
             EntityId e = createEntity("Cube");
             edit_.world().add<Model>(e);
+        }
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Light"))) {
+        if (ImGui::MenuItem(tr("Directional Light (sun)"))) {
+            EntityId e = createEntity("Sun");
+            if (Transform* t = edit_.world().get<Transform>(e)) {
+                t->position.y += 10.0f;
+                t->yaw = 0.6f;     // from the side and above, like late morning
+                t->pitch = -0.9f;
+            }
+            edit_.world().add<DirectionalLight>(e);
+        }
+        if (ImGui::MenuItem(tr("Ambient Light (sky)"))) {
+            EntityId e = createEntity("Ambient");
+            edit_.world().add<AmbientLight>(e);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Point Light"))) {
+            EntityId e = createEntity("Point Light");
+            if (Transform* t = edit_.world().get<Transform>(e)) t->position.y += 2.0f;
+            edit_.world().add<PointLight>(e);
+        }
+        if (ImGui::MenuItem(tr("Spot Light"))) {
+            EntityId e = createEntity("Spot Light");
+            if (Transform* t = edit_.world().get<Transform>(e)) {
+                t->position.y += 4.0f;
+                t->pitch = -1.5708f;  // shines down (lights point along the entity's forward axis, -Z)
+            }
+            edit_.world().add<SpotLight>(e);
+        }
+        if (ImGui::MenuItem(tr("Area Light"))) {
+            EntityId e = createEntity("Area Light");
+            if (Transform* t = edit_.world().get<Transform>(e)) {
+                t->position.y += 3.0f;
+                t->pitch = -1.5708f;
+            }
+            edit_.world().add<AreaLight>(e);
         }
         ImGui::EndMenu();
     }
@@ -381,7 +420,10 @@ void EditorApp::handleShortcuts() {
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_4)) focusWindow("Hierarchy");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_5)) focusWindow("Content");
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C)) focusWindow("Console");
-    if (session_) return;
+    // a module window with its own editing keys is focused (shader graph: Ctrl+S/Z/Y are its own)
+    bool moduleKeys = false;
+    forEachModule("wantsShortcuts", [&](EditorModule& m) { moduleKeys = moduleKeys || m.wantsShortcuts(); });
+    if (moduleKeys || session_) return;
     // scene editing
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_S)) saveScene();
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) {
@@ -494,7 +536,7 @@ void EditorApp::drawPreferences() {
     ImGui::SeparatorText(tr("Projects"));
     changed |= ImGui::Checkbox(tr("Open the last project at start"), &settings_.openLastProject);
     ImGui::SetNextItemWidth(120);
-    changed |= ImGui::SliderInt(tr("Recovery copy of unsaved scenes"), &settings_.autosaveSeconds, 0, 600, settings_.autosaveSeconds ? "%d s" : tr("off"));
+    changed |= ui::sliderInt(tr("Recovery copy of unsaved scenes"), &settings_.autosaveSeconds, 0, 600, settings_.autosaveSeconds ? "%d s" : tr("off"), 0, 86400);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A copy of the open scene with unsaved changes is written to Library/Recovery.\nAfter a crash the editor offers to restore it."));
 
     ImGui::SeparatorText(tr("Scripts"));

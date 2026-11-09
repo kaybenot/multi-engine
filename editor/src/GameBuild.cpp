@@ -35,8 +35,9 @@ int copyMatching(const fs::path& dir, const std::string& prefix, const fs::path&
     return count;
 }
 
-// Assets the game needs at run time: everything except model sources (converted to .mesh)
-// and scripts (compiled). .meta files come along: they hold the asset ids.
+// Assets the game needs at run time: everything except model and texture sources (converted to
+// .mesh / .tex), scripts (compiled) and Slang node libraries (compiled into shaders). .meta files
+// come along: they hold the asset ids.
 bool copyContent(const fs::path& project, const fs::path& to, int& files, std::string* error) {
     const fs::path assets = project / "Assets";
     std::error_code ec;
@@ -46,7 +47,7 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
         fs::path source = file;
         if (file.extension() == ".meta") source = fs::path(file).replace_extension();  // the meta's asset
         AssetType type = fs::is_directory(source, ec) ? AssetType::Folder : AssetDatabase::typeFromExtension(source);
-        if (type == AssetType::Model || source.extension() == ".cs") continue;
+        if (type == AssetType::Model || type == AssetType::Texture || source.extension() == ".cs" || source.extension() == ".slang") continue;
         if (!copyFile(file, to / "Assets" / file.lexically_relative(assets), error)) return false;
         ++files;
     }
@@ -258,12 +259,13 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     }
 
     if (in.serverOnly) return true;
-    // Client only: converted meshes and shaders.
-    int meshes = 0;
+    // Client only: converted meshes, textures, compiled shader graphs, and the engine's shaders.
+    int meshes = 0, textures = 0, materials = 0;
     for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
-        if (entry.path().extension() != ".mesh") continue;
+        const fs::path ext = entry.path().extension();
+        if (ext != ".mesh" && ext != ".tex" && ext != ".shader") continue;
         if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
-        ++meshes;
+        ++(ext == ".mesh" ? meshes : ext == ".tex" ? textures : materials);
     }
     int shaders = 0;
     for (const auto& entry : fs::directory_iterator(in.shaderDir, ec)) {
@@ -275,7 +277,8 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (error) *error = "no compiled shaders in " + pathToUtf8(in.shaderDir);
         return false;
     }
-    log("build:   " + std::to_string(meshes) + " meshes, " + std::to_string(shaders) + " shaders");
+    log("build:   " + std::to_string(meshes) + " meshes, " + std::to_string(textures) + " textures, " + std::to_string(materials) +
+        " shader graphs, " + std::to_string(shaders) + " engine shaders");
     return true;
 }
 

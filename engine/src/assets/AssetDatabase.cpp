@@ -45,6 +45,8 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".dds")
         return AssetType::Texture;
     if (ext == ".scene") return AssetType::Scene;
+    if (ext == ".shadergraph") return AssetType::ShaderGraph;
+    if (ext == ".mat") return AssetType::Material;
     if (ext == ".prefab") return AssetType::Prefab;
     if (ext == ".cs") return AssetType::Script;
     if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac") return AssetType::Audio;
@@ -62,6 +64,8 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::Script: return "script";
         case AssetType::Audio: return "audio";
         case AssetType::Text: return "text";
+        case AssetType::ShaderGraph: return "shader graph";
+        case AssetType::Material: return "material";
         default: return "file";
     }
 }

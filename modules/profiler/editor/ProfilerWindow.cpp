@@ -178,7 +178,7 @@ void ProfilerEditor::drawToolbar() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::SetNextItemWidth(110);
-    if (ImGui::DragInt(tr("frames kept"), &maxFrames_, 10.0f, 60, 20000)) {
+    if (ImGui::DragInt(tr("frames kept"), &maxFrames_, 10.0f, 60, 100000, "%d", ImGuiSliderFlags_AlwaysClamp)) {
         context_->moduleSettings("me.profiler")["maxFrames"] = maxFrames_;
         context_->saveEditorSettings();
     }

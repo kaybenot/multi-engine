@@ -49,6 +49,9 @@ public:
 
     // Runs `fn` once the GPU is guaranteed to be done with everything submitted so far.
     void defer(std::function<void()> fn);
+    // Waits for the GPU and runs every deferred destruction now (before shutting down systems
+    // that deferred work refers to, e.g. the ImGui backend's textures).
+    void flushDeferred();
     // Records and submits a one-off command buffer and waits for it (uploads, setup).
     void immediate(const std::function<void(VkCommandBuffer)>& record);
 

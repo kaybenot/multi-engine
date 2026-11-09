@@ -8,6 +8,7 @@
 #include <regex>
 
 #include "EditorApp.h"
+#include "me/editor/Widgets.h"
 #include "LogBuffer.h"
 #include "me/editor/Platform.h"
 #include "me/assets/Scene.h"
@@ -112,6 +113,8 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::Script: return tr("Script");
         case AssetType::Audio: return tr("Audio");
         case AssetType::Text: return tr("Text");
+        case AssetType::ShaderGraph: return tr("Shader Graph");
+        case AssetType::Material: return tr("Material");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -130,7 +133,7 @@ void EditorApp::drawPlaySettings() {
 
     ImGui::SeparatorText(tr("Session"));
     ImGui::BeginDisabled(running);
-    ImGui::SliderInt(tr("Clients"), &playSettings_.clientCount, 0, 16);
+    ui::sliderInt(tr("Clients"), &playSettings_.clientCount, 0, 16, "%d", 0, 256);
     ImGui::EndDisabled();
     // Server settings belong to the project (game builds use them too).
     const NetworkSettings& net = project_.settings.network;
@@ -145,14 +148,14 @@ void EditorApp::drawPlaySettings() {
     float latency = static_cast<float>(playSettings_.network.latencyMs);
     float jitter = static_cast<float>(playSettings_.network.jitterMs);
     float loss = static_cast<float>(playSettings_.network.lossPercent);
-    bool changed = ImGui::SliderFloat(tr("Latency"), &latency, 0, 500, "%.0f ms");
-    changed |= ImGui::SliderFloat("Jitter", &jitter, 0, 200, "%.0f ms");
-    changed |= ImGui::SliderFloat(tr("Packet loss"), &loss, 0, 50, "%.1f %%");
+    bool changed = ui::sliderFloat(tr("Latency"), &latency, 0, 500, "%.0f ms", 0, 60000, 1.0f);
+    changed |= ui::sliderFloat("Jitter", &jitter, 0, 200, "%.0f ms", 0, 10000, 1.0f);
+    changed |= ui::sliderFloat(tr("Packet loss"), &loss, 0, 50, "%.1f %%", 0, 100, 0.1f);
     if (changed) {
         playSettings_.network = {.latencyMs = latency, .jitterMs = jitter, .lossPercent = loss};
         if (session_) session_->setNetworkConditions(playSettings_.network);
     }
-    ImGui::SliderFloat(tr("Time scale"), &timeScale_, 0.1f, 4.0f, "x%.2f");
+    ui::sliderFloat(tr("Time scale"), &timeScale_, 0.1f, 4.0f, "x%.3f", 0.001f, 100.0f, 0.01f);
 
     if (running) {
         ImGui::SeparatorText(tr("Clients"));
@@ -379,6 +382,9 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
     }
     const bool isTransform = desc.name == kTransformName;
     const bool isModel = desc.name == kModelName;
+    const bool isLight = desc.name == kDirectionalLightName || desc.name == kAmbientLightName || desc.name == kPointLightName ||
+                         desc.name == kSpotLightName || desc.name == kAreaLightName;
+    static const std::vector<const char*> kAreaShapes = {"Rectangle", "Disc"};
     ImGui::BeginDisabled(readOnly);
     for (size_t i = 0; i < desc.fields.size(); ++i) {
         const FieldDesc& f = desc.fields[i];
@@ -387,6 +393,12 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
         FieldWidget widget;
         if (isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) widget.kind = FieldWidget::Kind::Degrees;
         else if (isModel && f.name == "tint") widget.kind = FieldWidget::Kind::Color;
+        else if (isLight && f.name.find("olor") != std::string::npos) widget.kind = FieldWidget::Kind::Color;
+        else if (isLight && f.name.find("Angle") != std::string::npos) widget.kind = FieldWidget::Kind::Degrees;
+        else if (isLight && f.name == "shape") {
+            widget.kind = FieldWidget::Kind::Enum;
+            widget.options = kAreaShapes;
+        } else if (isLight && f.name == "twoSided") widget.kind = FieldWidget::Kind::Checkbox;
         else
             for (const ActiveModule& m : editorModules_)
                 if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
@@ -466,11 +478,13 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                     float radians;
                     std::memcpy(&radians, p, 4);
                     float degrees = radians * kRadToDeg;
-                    if (ImGui::DragFloat(label, &degrees, 0.5f, -360.0f, 360.0f, "%.1f°")) {
+                    if (ImGui::DragFloat(label, &degrees, 0.5f, 0.0f, 0.0f, "%.1f°")) {
                         radians = degrees / kRadToDeg;
                         std::memcpy(p, &radians, 4);
                         changed = true;
                     }
+                } else if (isLight) {  // intensity, range, sizes: never negative
+                    changed |= ui::dragFloat(label, reinterpret_cast<float*>(p), 0.05f, 0.0f, FLT_MAX, "%.3f");
                 } else {
                     changed |= ImGui::DragFloat(label, reinterpret_cast<float*>(p), 0.05f);
                 }
@@ -523,6 +537,8 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                     ImGui::BeginChild("list", ImVec2(420, 300));
                     for (const AssetInfo* info : list) {
                         if (info->type == AssetType::Folder) continue;
+                        if (f.name == "material" && info->type != AssetType::Material && info->type != AssetType::ShaderGraph) continue;
+                        if (f.name == "mesh" && info->type != AssetType::Model) continue;
                         if (!fl.empty() && lower(info->relative).find(fl) == std::string::npos) continue;
                         std::string row = info->relative + "  [" + assetTypeLabel(info->type) + "]";
                         if (ImGui::Selectable(row.c_str(), info->id == id)) {
@@ -799,6 +815,14 @@ void EditorApp::drawAssetInspector() {
             ImGui::SameLine();
             if (ImGui::Button(tr("Create prefab"))) createPrefabFromModel(info->id, project_.assetsDir() / "Prefabs");
             ImGui::TextDisabled("%s", tr("Tip: drag the model into the view to place it."));
+            break;
+        }
+        case AssetType::Material:
+        case AssetType::Texture:
+        case AssetType::ShaderGraph: {
+            bool drawn = false;
+            if (info) forEachModule("drawAssetInspector", [&](EditorModule& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"Shader Graph\" in the Package Manager to edit this file."));
             break;
         }
         case AssetType::Prefab:

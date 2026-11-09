@@ -12,6 +12,7 @@ target_link_libraries(me_vma PUBLIC me_volk)
 add_library(me_render STATIC
     src/VulkanContext.cpp
     src/SceneRenderer.cpp
+    src/ClusteredForward.cpp
     src/AppWindow.cpp
     src/WorldView.cpp
 )
@@ -19,21 +20,25 @@ target_include_directories(me_render PUBLIC include)
 target_link_libraries(me_render PUBLIC me_engine me_vma me_volk me_imgui SDL3::SDL3-static)
 me_warnings(me_render)
 
-# --- shaders: scene.slang -> one SPIR-V file per entry point
+# --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
+# material (default.slang, built on the shader library in shaders/lib that shader graphs use too)
 set(ME_SHADER_OUTPUT_DIR ${CMAKE_BINARY_DIR}/shaders CACHE INTERNAL "")
-set(_scene ${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene.slang)
+set(ME_SHADER_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lib CACHE INTERNAL "")
+file(GLOB _shader_lib CONFIGURE_DEPENDS ${ME_SHADER_LIB_DIR}/*.slang)
 set(_spv_outputs)
-foreach(entry_stage meshVS:vertex meshPS:fragment gridVS:vertex gridPS:fragment)
-    string(REPLACE ":" ";" _pair ${entry_stage})
-    list(GET _pair 0 _entry)
-    list(GET _pair 1 _stage)
-    set(_out ${ME_SHADER_OUTPUT_DIR}/scene.${_entry}.spv)
+foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment)
+    string(REPLACE ":" ";" _parts ${entry})
+    list(GET _parts 0 _file)
+    list(GET _parts 1 _entry)
+    list(GET _parts 2 _stage)
+    set(_src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_file}.slang)
+    set(_out ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.spv)
     add_custom_command(
         OUTPUT ${_out}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${ME_SHADER_OUTPUT_DIR}
-        COMMAND ${ME_SLANGC} ${_scene} -target spirv -fvk-use-entrypoint-name -entry ${_entry} -stage ${_stage} -o ${_out}
-        DEPENDS ${_scene}
-        COMMENT "slangc scene.slang (${_entry})"
+        COMMAND ${ME_SLANGC} ${_src} -I ${ME_SHADER_LIB_DIR} -target spirv -fvk-use-entrypoint-name -entry ${_entry} -stage ${_stage} -o ${_out}
+        DEPENDS ${_src} ${_shader_lib}
+        COMMENT "slangc ${_file}.slang (${_entry})"
         VERBATIM)
     list(APPEND _spv_outputs ${_out})
 endforeach()

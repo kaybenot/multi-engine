@@ -10,9 +10,11 @@
 // clang-format on
 
 #include "EditorApp.h"
+#include "me/editor/Widgets.h"
 #include "me/core/Profiler.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/render/SceneRenderer.h"
+#include "me/render/WorldView.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
@@ -151,6 +153,13 @@ void EditorApp::focusOn(EntityId e) {
     }
 }
 
+bool EditorApp::overlayProject(Vec3 p, ImVec2& out) const {
+    float sx, sy, depth;
+    if (!render::projectToScreen(lastViewProj_, p, sx, sy, depth) || sx < -0.1f || sx > 1.1f || sy < -0.1f || sy > 1.1f) return false;
+    out = ImVec2(viewportOrigin_.x + sx * viewportSize_.x, viewportOrigin_.y + sy * viewportSize_.y);
+    return true;
+}
+
 // ============================================================================ gizmo + toolbar
 
 bool EditorApp::drawGizmo() {
@@ -215,11 +224,11 @@ void EditorApp::drawViewportToolbar() {
     if (snapActive) ImGui::PopStyleColor();
     if (ImGui::BeginPopupContextItem("snap")) {
         ImGui::SetNextItemWidth(120);
-        ImGui::DragFloat(tr("move"), &snapMove_, 0.05f, 0.01f, 100.0f, "%.2f");
+        ui::dragFloat(tr("move"), &snapMove_, 0.05f, 0.0001f, 100000.0f, "%.3f");
         ImGui::SetNextItemWidth(120);
-        ImGui::DragFloat(tr("rotate"), &snapAngle_, 0.5f, 1.0f, 90.0f, "%.0f°");
+        ui::dragFloat(tr("rotate"), &snapAngle_, 0.5f, 0.01f, 360.0f, "%.2f°");
         ImGui::SetNextItemWidth(120);
-        ImGui::DragFloat(tr("scale"), &snapScale_, 0.01f, 0.01f, 10.0f, "%.2f");
+        ui::dragFloat(tr("scale"), &snapScale_, 0.01f, 0.0001f, 1000.0f, "%.3f");
         ImGui::EndPopup();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Right-click: snap steps"));
@@ -251,19 +260,65 @@ void EditorApp::drawViewport() {
     const bool hovered = ImGui::IsItemHovered();
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* draw = ImGui::GetWindowDrawList();
+    const bool controlling = controllingPlayer();
 
-    // --- drop models / prefabs from the content browser onto the ground
+    // --- camera first: everything drawn on top of the scene below (gizmo, collider outlines,
+    // labels) must use the same camera as the scene image rendered at the end of this frame,
+    // otherwise the overlays trail one frame behind while the camera moves.
+    // Hold RMB to fly (when not controlling a player: then RMB turns its camera).
+    if (!controlling && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) flying_ = true;
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) flying_ = false;
+    if (flying_) {
+        ImGui::SetWindowFocus();
+        camera_.rotate(io.MouseDelta.x, io.MouseDelta.y);
+        float f = (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
+        float r = (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
+        float u = (ImGui::IsKeyDown(ImGuiKey_E) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_Q) ? 1.0f : 0.0f);
+        camera_.move(f, r, u, io.DeltaTime, io.KeyShift);
+        if (io.MouseWheel != 0) camera_.speed = std::clamp(camera_.speed * (io.MouseWheel > 0 ? 1.2f : 1.0f / 1.2f), 0.01f, 100000.0f);
+    } else if (!controlling && hovered && io.MouseWheel != 0) {
+        camera_.move(io.MouseWheel * 8.0f, 0, 0, 1.0f / 60.0f, io.KeyShift);
+    }
+    if (focusRequested_) {  // F / menu: applied before the view is fixed for this frame
+        focusRequested_ = false;
+        focusOn(selected_);
+    }
+    frameView_ = currentSceneView();
+    frameViewValid_ = true;
+    lastViewProj_ = frameView_.viewProj();
+
+    // --- drop models / prefabs from the content browser onto the ground, materials onto models
     if (!session_ && ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET", ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
-            Vec3 at = groundPointUnder(ImGui::GetMousePos());
-            float sx, sy, depth;
-            if (render::projectToScreen(lastViewProj_, at, sx, sy, depth)) {
-                ImVec2 c(viewportOrigin_.x + sx * viewportSize_.x, viewportOrigin_.y + sy * viewportSize_.y);
-                draw->AddCircle(c, 10.0f, IM_COL32(255, 210, 60, 255), 24, 2.0f);
-                draw->AddLine(ImVec2(c.x - 14, c.y), ImVec2(c.x + 14, c.y), IM_COL32(255, 210, 60, 200));
-                draw->AddLine(ImVec2(c.x, c.y - 14), ImVec2(c.x, c.y + 14), IM_COL32(255, 210, 60, 200));
+            const AssetId dropped = *static_cast<const AssetId*>(p->Data);
+            const AssetInfo* droppedInfo = assets_.find(dropped);
+            const ImU32 yellow = IM_COL32(255, 210, 60, 255);
+            if (droppedInfo && (droppedInfo->type == AssetType::Material || droppedInfo->type == AssetType::ShaderGraph)) {
+                // the entity under the cursor gets a ring; dropping assigns the material to its Model
+                const EntityId target = pick(ImGui::GetMousePos());
+                Model* model = target != kInvalidEntity ? edit_.world().get<Model>(target) : nullptr;
+                for (const DrawRef& ref : drawn_) {
+                    if (!model || ref.entity != target) continue;
+                    ImVec2 c;
+                    if (overlayProject(Vec3{ref.instance.position[0], ref.instance.position[1], ref.instance.position[2]}, c))
+                        draw->AddCircle(c, 16.0f, yellow, 24, 2.5f);
+                }
+                if (model && p->IsDelivery()) {
+                    model->material = dropped;
+                    edit_.markChanged();
+                    selected_ = target;
+                    inspectAsset_ = false;
+                }
+            } else {
+                Vec3 at = groundPointUnder(ImGui::GetMousePos());
+                ImVec2 c;
+                if (overlayProject(at, c)) {
+                    draw->AddCircle(c, 10.0f, yellow, 24, 2.0f);
+                    draw->AddLine(ImVec2(c.x - 14, c.y), ImVec2(c.x + 14, c.y), IM_COL32(255, 210, 60, 200));
+                    draw->AddLine(ImVec2(c.x, c.y - 14), ImVec2(c.x, c.y + 14), IM_COL32(255, 210, 60, 200));
+                }
+                if (p->IsDelivery()) placeAsset(dropped, at);
             }
-            if (p->IsDelivery()) placeAsset(*static_cast<const AssetId*>(p->Data), at);
         }
         ImGui::EndDragDropTarget();
     }
@@ -279,6 +334,110 @@ void EditorApp::drawViewport() {
         overlay.selected = inspectAsset_ ? kInvalidEntity : selected_;
         overlay.playing = session_ != nullptr;
         forEachModule("drawSceneOverlay", [&](EditorModule& m) { m.drawSceneOverlay(overlay); });
+    }
+
+    // --- lights have no mesh: an icon to see and click them; the selected one shows its shape
+    // (sun: direction, point: range, spot: cone, area: the emitting surface)
+    lightIcons_.clear();
+    if (World* world = viewedWorld()) {
+        const ComponentRegistry& reg = world->registry();
+        const ComponentId transformId = reg.idOf(kTransformName);
+        const ComponentId modelId = reg.idOf(kModelName);
+        const ComponentId sunId = reg.idOf(kDirectionalLightName);
+        const ComponentId pointId = reg.idOf(kPointLightName);
+        const ComponentId spotId = reg.idOf(kSpotLightName);
+        const ComponentId areaId = reg.idOf(kAreaLightName);
+        auto line3 = [&](Vec3 a, Vec3 b, ImU32 color, float thickness) {
+            float ax, ay, bx, by;
+            if (render::clipSegmentToScreen(lastViewProj_, a, b, ax, ay, bx, by))
+                draw->AddLine(ImVec2(viewportOrigin_.x + ax * viewportSize_.x, viewportOrigin_.y + ay * viewportSize_.y),
+                              ImVec2(viewportOrigin_.x + bx * viewportSize_.x, viewportOrigin_.y + by * viewportSize_.y), color, thickness);
+        };
+        // circle in the plane of axes u, v
+        auto circle3 = [&](Vec3 center, Vec3 u, Vec3 v, float radius, ImU32 color) {
+            constexpr int kSegments = 48;
+            for (int i = 0; i < kSegments; ++i) {
+                const float a0 = static_cast<float>(i) / kSegments * 6.2831853f, a1 = static_cast<float>(i + 1) / kSegments * 6.2831853f;
+                line3(center + u * (std::cos(a0) * radius) + v * (std::sin(a0) * radius),
+                      center + u * (std::cos(a1) * radius) + v * (std::sin(a1) * radius), color, 1.5f);
+            }
+        };
+        auto lightColor = [](uint32_t c, int alpha) { return IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, alpha); };
+        if (transformId != kInvalidComponent) {
+            for (EntityId e : world->entitiesWith(transformId)) {
+                if (!render::isLightOnly(*world, e, modelId)) continue;
+                Transform t = *static_cast<const Transform*>(world->get(transformId, e));
+                if (ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr) viewer->sampleTransform(e, t);
+                ImVec2 c;
+                if (!overlayProject(t.position, c)) continue;
+                const bool selectedOne = e == selected_ && !inspectAsset_;
+                const ImU32 color = selectedOne ? IM_COL32(255, 220, 90, 255) : IM_COL32(255, 220, 90, 170);
+                const ImU32 shapeColor = selectedOne ? IM_COL32(255, 220, 90, 200) : IM_COL32(255, 220, 90, 70);
+                float r[3][3];
+                render::rotationMatrix(t.yaw, t.pitch, t.roll, r);
+                const Vec3 right{r[0][0], r[1][0], r[2][0]}, up{r[0][1], r[1][1], r[2][1]}, forward{-r[0][2], -r[1][2], -r[2][2]};
+                const auto* point = pointId != kInvalidComponent ? static_cast<const PointLight*>(world->get(pointId, e)) : nullptr;
+                const auto* spot = spotId != kInvalidComponent ? static_cast<const SpotLight*>(world->get(spotId, e)) : nullptr;
+                const auto* area = areaId != kInvalidComponent ? static_cast<const AreaLight*>(world->get(areaId, e)) : nullptr;
+                if (sunId != kInvalidComponent && world->has(sunId, e)) {
+                    draw->AddCircle(c, 7.0f, color, 16, 2.0f);
+                    for (int i = 0; i < 8; ++i) {
+                        float a = static_cast<float>(i) * 0.785398f;
+                        ImVec2 d(std::cos(a), std::sin(a));
+                        draw->AddLine(ImVec2(c.x + d.x * 10, c.y + d.y * 10), ImVec2(c.x + d.x * 14, c.y + d.y * 14), color, 1.5f);
+                    }
+                    const float length = 3.0f * std::max({t.scale.x, t.scale.y, t.scale.z, 1.0f});
+                    line3(t.position, t.position + forward * length, color, 2.0f);
+                } else if (point) {
+                    draw->AddCircleFilled(c, 6.0f, lightColor(point->color, 255), 16);
+                    draw->AddCircle(c, 8.5f, color, 16, 1.5f);
+                    if (selectedOne) {  // range: three great circles
+                        circle3(t.position, Vec3{1, 0, 0}, Vec3{0, 1, 0}, point->range, shapeColor);
+                        circle3(t.position, Vec3{1, 0, 0}, Vec3{0, 0, 1}, point->range, shapeColor);
+                        circle3(t.position, Vec3{0, 1, 0}, Vec3{0, 0, 1}, point->range, shapeColor);
+                    }
+                } else if (spot) {
+                    draw->AddTriangleFilled(ImVec2(c.x, c.y - 8), ImVec2(c.x - 7, c.y + 6), ImVec2(c.x + 7, c.y + 6), lightColor(spot->color, 255));
+                    draw->AddTriangle(ImVec2(c.x, c.y - 9), ImVec2(c.x - 8, c.y + 7), ImVec2(c.x + 8, c.y + 7), color, 1.5f);
+                    // selected: the cone, the outer angle up to the range (inner angle fainter)
+                    const float range = spot->range;
+                    for (int pass = 0; pass < (selectedOne ? 2 : 0); ++pass) {
+                        const float angle = std::clamp(pass == 0 ? spot->outerAngle : spot->innerAngle, 0.0f, 1.55f);
+                        const float radius = std::tan(angle) * range;
+                        const Vec3 end = t.position + forward * range;
+                        const ImU32 col = pass == 0 ? shapeColor : (selectedOne ? IM_COL32(255, 220, 90, 90) : 0);
+                        if (!col) continue;
+                        circle3(end, right, up, radius, col);
+                        if (pass == 0)
+                            for (int i = 0; i < 4; ++i) {
+                                const float a = static_cast<float>(i) * 1.5707963f;
+                                line3(t.position, end + right * (std::cos(a) * radius) + up * (std::sin(a) * radius), col, 1.5f);
+                            }
+                    }
+                } else if (area) {
+                    draw->AddRectFilled(ImVec2(c.x - 6, c.y - 6), ImVec2(c.x + 6, c.y + 6), lightColor(area->color, 255), 2.0f);
+                    draw->AddRect(ImVec2(c.x - 8, c.y - 8), ImVec2(c.x + 8, c.y + 8), color, 2.0f, 1.5f);
+                    // the emitting surface (always: it is the light's size) + where it shines
+                    const ImU32 col = selectedOne ? color : IM_COL32(255, 220, 90, 120);
+                    if (area->shape == static_cast<uint32_t>(AreaShape::Disc)) {
+                        circle3(t.position, right, up, area->width * 0.5f, col);
+                    } else {
+                        const Vec3 hw = right * (area->width * 0.5f), hh = up * (area->height * 0.5f);
+                        const Vec3 p0 = t.position - hw - hh, p1 = t.position + hw - hh, p2 = t.position + hw + hh, p3 = t.position - hw + hh;
+                        line3(p0, p1, col, 1.5f);
+                        line3(p1, p2, col, 1.5f);
+                        line3(p2, p3, col, 1.5f);
+                        line3(p3, p0, col, 1.5f);
+                    }
+                    line3(t.position, t.position + forward * std::max(1.0f, std::min(area->range * 0.25f, 3.0f)), col, 1.5f);
+                    if (area->twoSided) line3(t.position, t.position - forward * 1.0f, col, 1.0f);
+                } else {  // ambient
+                    draw->AddCircleFilled(c, 8.0f, IM_COL32(120, 150, 190, selectedOne ? 255 : 170), 16);
+                    draw->AddCircle(c, 8.0f, color, 16, 1.5f);
+                }
+                lightIcons_.push_back({e, c});
+            }
+        }
     }
 
     // --- labels of server-only markers (spawners, start points, ...)
@@ -304,29 +463,17 @@ void EditorApp::drawViewport() {
     gizmoWasUsing_ = ImGuizmo::IsUsing();
     drawViewportToolbar();
     const bool overUi = ImGui::IsAnyItemHovered();
-    const bool controlling = controllingPlayer();
     viewportActive_ = hovered || ImGui::IsWindowFocused();
     if (controlling && hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
         ImGui::SetWindowFocus();  // keyboard goes to the player from now on
 
-    // --- camera: hold RMB to fly (when not controlling a player: then RMB turns its camera)
-    if (!controlling && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) flying_ = true;
-    if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) flying_ = false;
-    if (flying_) {
-        ImGui::SetWindowFocus();
-        camera_.rotate(io.MouseDelta.x, io.MouseDelta.y);
-        float f = (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0f : 0.0f);
-        float r = (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0f : 0.0f);
-        float u = (ImGui::IsKeyDown(ImGuiKey_E) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_Q) ? 1.0f : 0.0f);
-        camera_.move(f, r, u, io.DeltaTime, io.KeyShift);
-        if (io.MouseWheel != 0) camera_.speed = std::clamp(camera_.speed * (io.MouseWheel > 0 ? 1.2f : 1.0f / 1.2f), 2.0f, 2000.0f);
-    } else if (!controlling && hovered && io.MouseWheel != 0) {
-        camera_.move(io.MouseWheel * 8.0f, 0, 0, 1.0f / 60.0f, io.KeyShift);
-    }
-
     // --- picking
     if (!controlling && hovered && !overUi && !overGizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         selected_ = pick(ImGui::GetMousePos());
+        const ImVec2 mouse = ImGui::GetMousePos();
+        for (const LightIcon& icon : lightIcons_)  // icons are on top of the scene
+            if ((icon.screen.x - mouse.x) * (icon.screen.x - mouse.x) + (icon.screen.y - mouse.y) * (icon.screen.y - mouse.y) < 14.0f * 14.0f)
+                selected_ = icon.entity;
         inspectAsset_ = false;
         ImGui::SetWindowFocus();
     }
@@ -348,11 +495,6 @@ void EditorApp::drawViewport() {
             }
         }
     }
-    if (focusRequested_) {
-        focusRequested_ = false;
-        focusOn(selected_);
-    }
-
     // --- overlay
     std::string info = session_ ? trf("{}  |  {} objects", playWorldName(viewedPlayWorld_), drawn_.size())
                                 : trf("{}  |  {} objects", sceneDisplayName(), drawn_.size());
@@ -375,8 +517,41 @@ void EditorApp::drawViewport() {
 
 // ============================================================================ rendering
 
+render::SceneView EditorApp::currentSceneView() {
+    render::SceneView view;
+    const float aspect = viewportSize_.y > 0 ? viewportSize_.x / viewportSize_.y : 1.0f;
+    if (controllingPlayer()) {  // looking through a player's eyes: the game's camera settings
+        const RenderingSettings& r = project_.settings.rendering;
+        followCamera_.fovY = r.fieldOfView * 3.14159265f / 180.0f;
+        view.view = followCamera_.view();
+        view.projection = followCamera_.projection(aspect);
+        view.cameraPosition = followCamera_.position();
+        view.fovY = followCamera_.fovY;
+        view.nearPlane = render::FollowCamera::kNear;
+        view.farPlane = render::FollowCamera::kFar;
+        for (int i = 0; i < 3; ++i) view.clearColor[i] = r.clearColor[i];
+    } else {
+        view.view = camera_.view();
+        view.projection = camera_.projection(aspect);
+        view.cameraPosition = camera_.position;
+        view.fovY = camera_.fovY;
+        view.nearPlane = camera_.zNear;
+        view.farPlane = camera_.zFar;
+    }
+    view.gridExtent = std::max(400.0f, camera_.position.y * 8.0f);
+    view.time = static_cast<float>(editorTime_);
+    view.deltaTime = ImGui::GetIO().DeltaTime;
+    if (const World* world = viewedWorld()) {
+        const ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr;
+        render::collectLighting(*world, view.lighting, viewer);
+    }
+    return view;
+}
+
 void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     ME_PROFILE_SCOPE("Editor: scene view");
+    scene_->setRenderPath(project_.settings.rendering.renderPath);  // Project Settings > Rendering
+    scene_->setMaxLights(project_.settings.rendering.maxLights);
     drawItems_.clear();
     drawn_.clear();
 
@@ -395,6 +570,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world->get(modelId, e)) : nullptr;
             const bool marker = serverOnlyId != kInvalidComponent && world->has(serverOnlyId, e);
             if (!model && !marker && colliderId != kInvalidComponent && world->has(colliderId, e)) continue;  // collision only: wireframe
+            if (!model && !marker && render::isLightOnly(*world, e, modelId)) continue;  // lights: icon overlay
             if (marker && !session_ && !settings_.showServerMarkers) continue;
 
             render::DrawItem item;
@@ -411,6 +587,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             in.color[0] = in.color[1] = in.color[2] = in.color[3] = 1.0f;
             if (model) {
                 item.mesh = scene_->meshFor(model->mesh);
+                item.material = scene_->materialFor(model->material);
                 unpackColor(model->tint, in.color);
             } else if (marker) {  // spawners, player starts, ...: a small purple block
                 in.scale[0] *= 0.8f;
@@ -433,23 +610,13 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
         }
     }
 
-    render::SceneView view;
-    float aspect = viewportSize_.y > 0 ? viewportSize_.x / viewportSize_.y : 1.0f;
-    if (controllingPlayer()) {
-        view.viewProj = followCamera_.viewProj(aspect);
-        view.cameraPosition = followCamera_.position();
-    } else {
-        view.viewProj = camera_.viewProj(aspect);
-        view.cameraPosition = camera_.position;
-    }
-    view.gridExtent = std::max(400.0f, camera_.position.y * 8.0f);
-    if (controllingPlayer()) {  // looking through a player's eyes: the game's camera settings
-        const RenderingSettings& r = project_.settings.rendering;
-        followCamera_.fovY = r.fieldOfView * 3.14159265f / 180.0f;
-        view.viewProj = followCamera_.viewProj(aspect);
-        for (int i = 0; i < 3; ++i) view.clearColor[i] = r.clearColor[i];
-    }
-    lastViewProj_ = view.viewProj;
+    // The view fixed by drawViewport() this frame (the overlays used the same one).
+    render::SceneView view = frameViewValid_ ? frameView_ : currentSceneView();
+    frameViewValid_ = false;
+    lastViewProj_ = view.viewProj();
+    // module previews (shader graph, materials) render into their own targets first
+    forEachModule("renderOffscreen", [&](EditorModule& m) { m.renderOffscreen(cmd, frameIndex); });
+    if (thumbnails_) thumbnails_->render(cmd, frameIndex);  // content browser pictures (a few per frame)
     scene_->render(cmd, frameIndex, view, drawItems_);
     const render::RenderStats& stats = scene_->stats();
     ME_PROFILE_COUNTER("Draw calls", stats.drawCalls);

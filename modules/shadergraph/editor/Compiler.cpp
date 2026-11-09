@@ -1,0 +1,218 @@
+#include "Compiler.h"
+
+#include <fstream>
+#include <regex>
+#include <sstream>
+
+#include "me/core/Log.h"
+#include "me/editor/Platform.h"
+
+namespace me::shadergraph {
+namespace fs = std::filesystem;
+
+std::filesystem::path slangcPath() {
+#ifdef ME_SLANGC
+    return editor::pathFromUtf8(ME_SLANGC);
+#else
+    return "slangc";
+#endif
+}
+
+std::filesystem::path shaderLibraryDir() {
+#ifdef ME_SHADER_LIB_DIR
+    return editor::pathFromUtf8(ME_SHADER_LIB_DIR);
+#else
+    return {};
+#endif
+}
+
+namespace {
+
+bool readWords(const fs::path& path, std::vector<uint32_t>& out) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const size_t size = static_cast<size_t>(in.tellg());
+    if (size == 0 || size % 4) return false;
+    out.resize(size / 4);
+    in.seekg(0);
+    in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
+    return static_cast<bool>(in);
+}
+
+// slangc reports "error[E123]: message" followed by " --> file:line:col". Errors in the
+// generated file are attributed to the node whose code is on that line.
+void parseDiagnostics(const std::string& log, const std::string& sourceName, const CodeGenResult& gen, std::vector<CodeGenError>& out) {
+    static const std::regex location(R"(-->\s*(.+):(\d+):(\d+))");
+    std::istringstream in(log);
+    std::string line, message;
+    bool anyError = false;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("error", 0) == 0) {
+            const size_t colon = line.find("]: ");
+            message = colon != std::string::npos ? line.substr(colon + 3) : line;
+            anyError = true;
+            continue;
+        }
+        std::smatch m;
+        if (!message.empty() && std::regex_search(line, m, location)) {
+            const std::string file = m[1].str();
+            const int lineNumber = std::atoi(m[2].str().c_str());
+            CodeGenError e;
+            if (file.find(sourceName) != std::string::npos) {
+                e.node = gen.nodeAtLine(lineNumber);
+                e.message = message;
+            } else {
+                e.message = message + " (" + fs::path(file).filename().string() + ":" + m[2].str() + ")";
+            }
+            out.push_back(e);
+            message.clear();
+        }
+    }
+    if (!message.empty()) out.push_back({kNoNode, message});
+    if (!anyError && out.empty()) {
+        std::string first = log.substr(0, 400);
+        out.push_back({kNoNode, first.empty() ? std::string("slangc failed") : first});
+    }
+}
+
+}  // namespace
+
+CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, const fs::path& workDir, const std::string& baseName) {
+    CompileResult result;
+    CodeGenResult gen = generate(graph, options);
+    result.source = gen.source;
+    result.shader = gen.shader;
+    result.errors = gen.errors;
+    if (!gen.ok()) return result;
+
+    std::error_code ec;
+    fs::create_directories(workDir, ec);
+    const fs::path source = workDir / (baseName + ".slang");
+    {
+        std::ofstream out(source, std::ios::trunc);
+        out << gen.source;
+        if (!out) {
+            result.errors.push_back({kNoNode, "cannot write " + editor::pathToUtf8(source)});
+            return result;
+        }
+    }
+    const fs::path slangc = slangcPath();
+    const fs::path lib = shaderLibraryDir();
+    for (int stage = 0; stage < 2; ++stage) {
+        const std::string entry = stage == 0 ? "vsMain" : "psMain";
+        const fs::path spv = workDir / (baseName + "." + entry + ".spv");
+        fs::remove(spv, ec);
+        std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) +
+                              " -target spirv -fvk-use-entrypoint-name -entry " + entry + " -stage " + (stage == 0 ? "vertex" : "fragment") +
+                              " -o " + editor::quoted(spv);
+        std::string log;
+        const int code = editor::runCaptured(command, [&](std::string_view l) {
+            log += l;
+            log += '\n';
+        });
+        std::vector<uint32_t>& words = stage == 0 ? result.shader.vertexSpirv : result.shader.fragmentSpirv;
+        if (code != 0 || !readWords(spv, words)) {
+            parseDiagnostics(log, source.filename().string(), gen, result.errors);
+            return result;
+        }
+    }
+    result.ok = true;
+    return result;
+}
+
+bool importGraph(AssetDatabase& assets, const AssetInfo& info, std::vector<CodeGenError>* errors) {
+    Graph graph;
+    std::string error;
+    if (!loadGraph(info.path, graph, &error)) {
+        logError("shader graph {}: {}", info.relative, error);
+        if (errors) errors->push_back({kNoNode, error});
+        return false;
+    }
+    CodeGenOptions options;
+    options.name = editor::pathToUtf8(info.path.stem());
+    options.assetPath = [&assets](uint64_t id) {
+        const AssetInfo* a = assets.find(id);
+        return a ? a->path : fs::path();
+    };
+    CompileResult r = compileGraph(graph, options, assets.libraryDir() / "ShaderGraph", AssetDatabase::idToString(info.id));
+    if (errors) *errors = r.errors;
+    if (!r.ok) {
+        for (const CodeGenError& e : r.errors)
+            logError("shader graph {}: {}{}", info.relative, e.node ? "node " + std::to_string(e.node) + ": " : std::string(), e.message);
+        return false;
+    }
+    if (!writeCompiledShader(assets.importedPath(info.id, ".shader"), r.shader, &error)) {
+        logError("shader graph {}: {}", info.relative, error);
+        return false;
+    }
+    logInfo("shader graph: {} ({} properties, {} textures)", info.relative, r.shader.properties.size(), r.shader.textureCount);
+    return true;
+}
+
+std::vector<AssetId> importOutdatedGraphs(AssetDatabase& assets, bool force) {
+    std::vector<AssetId> changed;
+    // A newer engine shader library (new bindings, lighting) makes every compiled graph outdated.
+    fs::file_time_type library{};
+    std::error_code libError;
+    for (const auto& entry : fs::directory_iterator(shaderLibraryDir(), libError))
+        if (entry.path().extension() == ".slang") library = std::max(library, entry.last_write_time(libError));
+    for (const AssetInfo* info : assets.all()) {
+        if (info->type != AssetType::ShaderGraph) continue;
+        const fs::path target = assets.importedPath(info->id, ".shader");
+        std::error_code ec;
+        bool outdated = force || !fs::exists(target, ec);
+        if (!outdated) {
+            const auto built = fs::last_write_time(target, ec);
+            outdated = fs::last_write_time(info->path, ec) > built || library > built;
+        }
+        if (outdated && importGraph(assets, *info)) changed.push_back(info->id);
+    }
+    return changed;
+}
+
+// ------------------------------------------------------------------------------------ background
+
+BackgroundCompiler::~BackgroundCompiler() {
+    if (thread_.joinable()) thread_.join();
+}
+
+void BackgroundCompiler::request(const Graph& graph, const CodeGenOptions& options, const fs::path& workDir, const std::string& baseName,
+                                 uint64_t tag) {
+    {
+        std::lock_guard lock(mutex_);
+        pending_ = std::make_unique<Job>(Job{graph, options, workDir, baseName, tag});
+    }
+    if (!busy_.exchange(true)) {
+        if (thread_.joinable()) thread_.join();
+        thread_ = std::thread([this] { run(); });
+    }
+}
+
+void BackgroundCompiler::run() {
+    for (;;) {
+        std::unique_ptr<Job> job;
+        {
+            std::lock_guard lock(mutex_);
+            job = std::move(pending_);
+            if (!job) {
+                busy_ = false;
+                return;
+            }
+        }
+        auto result = std::make_unique<CompileResult>(compileGraph(job->graph, job->options, job->workDir, job->baseName));
+        result->tag = job->tag;
+        std::lock_guard lock(mutex_);
+        done_ = std::move(result);
+    }
+}
+
+bool BackgroundCompiler::poll(CompileResult& out) {
+    std::lock_guard lock(mutex_);
+    if (!done_) return false;
+    out = std::move(*done_);
+    done_.reset();
+    return true;
+}
+
+}  // namespace me::shadergraph

@@ -125,6 +125,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     app.scene().setMeshLoader([&game](uint64_t id, MeshData& out) { return readMesh(game.assets().importedPath(id, ".mesh"), out); });
+    app.scene().setAssetLoader(render::defaultAssetLoader(game.assets()));
+    app.scene().setRenderPath(project.rendering.renderPath);
+    app.scene().setMaxLights(project.rendering.maxLights);
     app.show();
 
     InputState input;
@@ -253,9 +256,10 @@ int main(int argc, char** argv) {
         ME_PROFILE_SCOPE("Render");
         if (connection.host) render::collectDrawItems(connection.host->world(), app.scene(), connection.host.get(), items);
         app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) {
-            render::SceneView view;
-            view.viewProj = camera.viewProj(static_cast<float>(width) / static_cast<float>(std::max(height, 1u)));
-            view.cameraPosition = camera.position();
+            render::SceneView view = camera.sceneView(static_cast<float>(width) / static_cast<float>(std::max(height, 1u)));
+            view.time = static_cast<float>(time);
+            view.deltaTime = dt;
+            if (connection.host) render::collectLighting(connection.host->world(), view.lighting, connection.host.get());
             for (int i = 0; i < 3; ++i) view.clearColor[i] = project.rendering.clearColor[i];
             app.scene().render(cmd, frame, view, items);
         });

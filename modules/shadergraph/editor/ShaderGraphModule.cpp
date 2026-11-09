@@ -1,0 +1,509 @@
+// Shader Graph module (editor part): node-based shaders, materials and texture import.
+//
+//   .shadergraph  edited in the Shader Graph window, compiled to Library/Imported/<id>.shader
+//   .mat          a shader graph + property values, edited in the inspector
+//   .png/.jpg/... imported to Library/Imported/<id>.tex (settings in the inspector)
+//   .slang        node libraries: functions marked "// @node" become nodes (CustomNodes.h)
+//
+// Materials are assigned in the Model component (field "material"), or by dragging a material
+// from the Project panel onto a model in the scene view.
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <set>
+
+#include <imgui_impl_vulkan.h>
+
+#include "Compiler.h"
+#include "CustomNodes.h"
+#include "GraphEditor.h"
+#include "Preview.h"
+#include "TextureImporter.h"
+#include "me/core/Log.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorModule.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/render/SceneRenderer.h"
+
+namespace me::editor {
+namespace fs = std::filesystem;
+using namespace me::shadergraph;
+
+namespace {
+
+fs::path uniqueFile(const fs::path& folder, const std::string& stem, const std::string& extension) {
+    std::error_code ec;
+    fs::path p = folder / pathFromUtf8(stem + extension);
+    for (int i = 1; fs::exists(p, ec); ++i) p = folder / pathFromUtf8(stem + " " + std::to_string(i) + extension);
+    return p;
+}
+
+constexpr const char* kNodeLibraryTemplate = R"(// Custom Shader Graph nodes. Every function marked with "@node" shows up in the Shader Graph
+// node menu under Custom/<path>. Parameters are the node's inputs ("/*= value*/" sets the
+// default shown on the node); "out" parameters and the return value ("Out") are its outputs.
+// Types: float, float2, float3, float4, bool, float3x3, float4x4, Sampler2D (a texture).
+//
+// Engine helpers you can use: me_core.slang (camera / sun / time: meFrame, transforms) and
+// me_nodes.slang (noise, blend modes, color functions) - see modules/render.vulkan/shaders/lib.
+#include "me_nodes.slang"
+
+// @node Effects/Dissolve: Burns the surface away along a noise pattern with a glowing edge.
+float4 Dissolve(float4 Color, float Noise, float Amount /*= 0.5*/, float EdgeWidth /*= 0.05*/,
+                float4 EdgeColor /*= float4(1, 0.45, 0.1, 1)*/, out float Alpha)
+{
+    Alpha = step(Amount, Noise);
+    float edge = step(Amount, Noise + EdgeWidth) - Alpha;
+    return lerp(Color, EdgeColor, edge);
+}
+
+// @node Effects/Toon Steps: Quantizes lighting into flat bands.
+float ToonSteps(float NdotL, float Steps /*= 3*/)
+{
+    return floor(saturate(NdotL * 0.5 + 0.5) * Steps) / max(Steps - 1.0, 1.0);
+}
+)";
+
+// A texture shown in the inspector (ImGui descriptor for the renderer's image).
+struct TexturePreview {
+    AssetId asset = 0;
+    VkImageView view = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    uint32_t width = 0, height = 0;
+};
+
+class ShaderGraphModule final : public EditorModule {
+public:
+    void attach(EditorContext& context) override {
+        EditorModule::attach(context);
+        rescanNodes();
+        materialPreview_.init(context.renderer().context(), render::defaultAssetLoader(context.assets()));
+    }
+
+    void detach() override {
+        for (auto& g : graphs_)
+            if (g->dirty()) {
+                g->save();
+                logInfo("{}", trf("Shader graph saved on close: {}", g->title()));
+            }
+        graphs_.clear();
+        materialPreview_.shutdown();
+        releaseTexturePreview();
+    }
+
+    void update(float dt) override { time_ += dt; }
+
+    // ------------------------------------------------------------------ import
+    bool importsFile(const fs::path& file) const override {
+        const AssetType t = AssetDatabase::typeFromExtension(file);
+        return t == AssetType::Texture || t == AssetType::ShaderGraph;
+    }
+
+    std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override {
+        rescanNodes();  // graphs may use the project's custom nodes
+        std::vector<AssetId> changed = importOutdatedTextures(assets, force);
+        for (AssetId id : importOutdatedGraphs(assets, force)) changed.push_back(id);
+        if (!changed.empty()) {
+            for (AssetId id : changed) materialPreview_.invalidate(id);
+            for (auto& g : graphs_) g->onAssetsChanged();
+            releaseTexturePreview();
+        }
+        return changed;
+    }
+
+    void onEvent(EditorEvent event) override {
+        if (event != EditorEvent::FilesChanged) return;
+        rescanNodes();
+        // materials edited outside the editor (git pull, text editor)
+        for (const AssetInfo* info : context_->assets().all()) {
+            if (info->type != AssetType::Material) continue;
+            std::error_code ec;
+            const auto time = fs::last_write_time(info->path, ec);
+            auto [it, inserted] = materialTimes_.try_emplace(info->id, time);
+            if (!inserted && it->second != time) {
+                it->second = time;
+                context_->renderer().invalidateAsset(info->id);
+                materialPreview_.invalidate(info->id);
+                cachedMaterialPath_.clear();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ files
+    bool openAsset(const AssetInfo& asset) override {
+        if (asset.type != AssetType::ShaderGraph) return false;
+        openGraph(asset.id);
+        return true;
+    }
+
+    void drawCreateMenu(const fs::path& folder) override {
+        ImGui::Separator();
+        if (ImGui::BeginMenu(tr("Shader"))) {
+            if (ImGui::MenuItem(tr("Lit Shader Graph"))) createGraph(folder, MaterialModel::Lit);
+            if (ImGui::MenuItem(tr("Unlit Shader Graph"))) createGraph(folder, MaterialModel::Unlit);
+            if (ImGui::MenuItem(tr("Slang Node Library (custom nodes)"))) createNodeLibrary(folder);
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem(tr("Material"))) createMaterial(folder, 0);
+    }
+
+    void drawFileContextMenu(const AssetInfo& asset) override {
+        if (asset.type == AssetType::ShaderGraph) {
+            if (ImGui::MenuItem(tr("Open Shader Graph"))) openGraph(asset.id);
+            if (ImGui::MenuItem(tr("Create Material"))) createMaterial(asset.path.parent_path(), asset.id);
+        }
+        if (asset.type == AssetType::Texture && ImGui::MenuItem(tr("Reimport"))) reimport(asset);
+    }
+
+    // ------------------------------------------------------------------ windows
+    void drawWindows() override {
+        for (auto it = graphs_.begin(); it != graphs_.end();) {
+            if ((*it)->draw()) ++it;
+            else it = graphs_.erase(it);
+        }
+    }
+
+    bool wantsShortcuts() const override {
+        return std::any_of(graphs_.begin(), graphs_.end(), [](const auto& g) { return g->focused(); });
+    }
+
+    void renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex) override {
+        for (auto& g : graphs_) g->renderOffscreen(cmd, frameIndex, time_);
+        materialPreview_.renderOffscreen(cmd, frameIndex, time_);
+    }
+
+    // ------------------------------------------------------------------ inspector
+    bool drawAssetInspector(const AssetInfo& asset) override {
+        switch (asset.type) {
+            case AssetType::Material: drawMaterialInspector(asset); return true;
+            case AssetType::Texture: drawTextureInspector(asset); return true;
+            case AssetType::ShaderGraph: drawGraphInspector(asset); return true;
+            default: return false;
+        }
+    }
+
+private:
+    void rescanNodes() {
+        if (!context_) return;
+        std::vector<std::string> problems;
+        NodeLibrary::instance().setProjectNodes(scanNodeLibraries(context_->assets(), &problems));
+        for (const std::string& p : problems)
+            if (reportedProblems_.insert(p).second) logWarn("custom shader node: {}", p);
+    }
+
+    void openGraph(AssetId id) {
+        for (auto& g : graphs_)
+            if (g->asset() == id) {
+                g->focus();
+                return;
+            }
+        auto editor = std::make_unique<GraphEditor>(*context_, id);
+        std::string error;
+        if (!editor->load(&error)) {
+            logError("{}", trf("Cannot open the shader graph: {}", error));
+            return;
+        }
+        graphs_.push_back(std::move(editor));
+    }
+
+    void createGraph(const fs::path& folder, MaterialModel model) {
+        const fs::path file = uniqueFile(folder, model == MaterialModel::Lit ? "New Lit Shader Graph" : "New Unlit Shader Graph", ".shadergraph");
+        std::string error;
+        if (!saveGraph(file, makeDefaultGraph(model), &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        context_->selectFile(file);
+        if (const AssetInfo* info = context_->assets().findByPath(file)) openGraph(info->id);
+    }
+
+    void createMaterial(const fs::path& folder, AssetId shader) {
+        std::string stem = "New Material";
+        if (const AssetInfo* graph = shader ? context_->assets().find(shader) : nullptr) stem = pathToUtf8(graph->path.stem()) + " Material";
+        const fs::path file = uniqueFile(folder, stem, ".mat");
+        MaterialFile m;
+        m.shader = shader;
+        std::string error;
+        if (!writeMaterialFile(file, m, &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        context_->selectFile(file);
+    }
+
+    void createNodeLibrary(const fs::path& folder) {
+        const fs::path file = uniqueFile(folder, "CustomNodes", ".slang");
+        std::ofstream(file) << kNodeLibraryTemplate;
+        context_->refreshAssets();
+        context_->selectFile(file);
+        context_->openFile(file);
+    }
+
+    void reimport(const AssetInfo& asset) {
+        std::error_code ec;
+        fs::remove(context_->assets().importedPath(asset.id, ".tex"), ec);
+        context_->refreshAssets();
+    }
+
+    // ------------------------------------------------------------------ material inspector
+    void loadMaterial(const AssetInfo& asset) {
+        std::error_code ec;
+        const auto time = fs::last_write_time(asset.path, ec);
+        if (cachedMaterialPath_ == asset.path && cachedMaterialTime_ == time) return;
+        cachedMaterialPath_ = asset.path;
+        cachedMaterialTime_ = time;
+        material_ = MaterialFile{};
+        std::string error;
+        if (!readMaterialFile(asset.path, material_, &error)) logWarn("{}", error);
+        materialDirty_ = false;
+    }
+
+    void saveMaterial(const AssetInfo& asset) {
+        std::string error;
+        if (!writeMaterialFile(asset.path, material_, &error)) {
+            logError("{}", error);
+            return;
+        }
+        std::error_code ec;
+        cachedMaterialTime_ = fs::last_write_time(asset.path, ec);
+        materialTimes_[asset.id] = cachedMaterialTime_;
+        materialDirty_ = false;
+    }
+
+    const CompiledShader* shaderOf(AssetId graph) {
+        const fs::path file = context_->assets().importedPath(graph, ".shader");
+        std::error_code ec;
+        const auto time = fs::last_write_time(file, ec);
+        if (ec) return nullptr;
+        if (cachedShaderId_ != graph || cachedShaderTime_ != time) {
+            cachedShaderId_ = graph;
+            cachedShaderTime_ = time;
+            cachedShaderOk_ = readCompiledShader(file, cachedShader_);
+        }
+        return cachedShaderOk_ ? &cachedShader_ : nullptr;
+    }
+
+    void drawMaterialInspector(const AssetInfo& asset) {
+        loadMaterial(asset);
+        render::SceneRenderer& renderer = context_->renderer();
+        bool changed = false, write = false;
+
+        ImGui::SeparatorText(tr("Material"));
+        const std::string current = material_.shader ? context_->assets().displayName(material_.shader) : std::string(tr("(pick a shader graph)"));
+        if (ImGui::BeginCombo(tr("Shader graph"), current.c_str())) {
+            for (const AssetInfo* info : context_->assets().all()) {
+                if (info->type != AssetType::ShaderGraph) continue;
+                if (ImGui::Selectable(info->relative.c_str(), info->id == material_.shader)) {
+                    material_.shader = info->id;
+                    write = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) {
+                const AssetId id = *static_cast<const AssetId*>(p->Data);
+                const AssetInfo* info = context_->assets().find(id);
+                if (info && info->type == AssetType::ShaderGraph) material_.shader = id, write = true;
+            }
+            ImGui::EndDragDropTarget();
+        }
+        if (material_.shader) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Edit"))) openGraph(material_.shader);
+        }
+
+        const CompiledShader* shader = material_.shader ? shaderOf(material_.shader) : nullptr;
+        if (!material_.shader) {
+            ImGui::TextWrapped("%s", tr("A material is a shader graph plus values for its properties. Pick a graph, or create one with Create > Shader > Lit Shader Graph."));
+        } else if (!shader) {
+            ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("The shader graph is not compiled yet or has errors: open it to see why."));
+        } else {
+            ImGui::SeparatorText(tr("Properties"));
+            int shown = 0;
+            for (const ShaderProperty& p : shader->properties) {
+                if (!p.exposed) continue;
+                ++shown;
+                ImGui::PushID(p.reference.c_str());
+                const bool overridden = material_.values.count(p.reference) || material_.textures.count(p.reference);
+                if (p.type == ShaderPropertyType::Texture2D) {
+                    AssetId t = material_.textures.count(p.reference) ? material_.textures[p.reference] : p.texture;
+                    const std::string label = t ? context_->assets().displayName(t) : std::string(tr("(none)"));
+                    ImGui::SetNextItemWidth(ImGui::CalcItemWidth());
+                    if (ImGui::BeginCombo("##tex", label.c_str())) {
+                        if (ImGui::Selectable(tr("(none)"), t == 0)) material_.textures[p.reference] = 0, write = true;
+                        for (const AssetInfo* info : context_->assets().all())
+                            if (info->type == AssetType::Texture && ImGui::Selectable(info->relative.c_str(), info->id == t))
+                                material_.textures[p.reference] = info->id, write = true;
+                        ImGui::EndCombo();
+                    }
+                    if (ImGui::BeginDragDropTarget()) {
+                        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ME_ASSET")) {
+                            const AssetId id = *static_cast<const AssetId*>(payload->Data);
+                            const AssetInfo* info = context_->assets().find(id);
+                            if (info && info->type == AssetType::Texture) material_.textures[p.reference] = id, write = true;
+                        }
+                        ImGui::EndDragDropTarget();
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted(p.name.c_str());
+                } else {
+                    std::array<float, 4> v = material_.values.count(p.reference) ? material_.values[p.reference] : p.value;
+                    bool c = false;
+                    switch (p.type) {
+                        case ShaderPropertyType::Float:
+                            c = p.slider ? ImGui::SliderFloat(p.name.c_str(), &v[0], p.rangeMin, p.rangeMax)
+                                         : ImGui::DragFloat(p.name.c_str(), &v[0], 0.01f);
+                            break;
+                        case ShaderPropertyType::Vector2: c = ImGui::DragFloat2(p.name.c_str(), v.data(), 0.01f); break;
+                        case ShaderPropertyType::Vector3: c = ImGui::DragFloat3(p.name.c_str(), v.data(), 0.01f); break;
+                        case ShaderPropertyType::Vector4: c = ImGui::DragFloat4(p.name.c_str(), v.data(), 0.01f); break;
+                        case ShaderPropertyType::Color:
+                            c = ImGui::ColorEdit4(p.name.c_str(), v.data(), p.hdr ? (ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float) : 0);
+                            break;
+                        case ShaderPropertyType::Int: {
+                            int i = static_cast<int>(v[0]);
+                            if ((c = ImGui::DragInt(p.name.c_str(), &i))) v[0] = static_cast<float>(i);
+                            break;
+                        }
+                        case ShaderPropertyType::Bool: {
+                            bool b = v[0] != 0;
+                            if ((c = ImGui::Checkbox(p.name.c_str(), &b))) v[0] = b ? 1.0f : 0.0f;
+                            break;
+                        }
+                        default: break;
+                    }
+                    if (c) {
+                        material_.values[p.reference] = v;
+                        changed = true;
+                    }
+                    if (ImGui::IsItemDeactivatedAfterEdit()) write = true;
+                    if (p.type == ShaderPropertyType::Bool && c) write = true;
+                }
+                if (overridden) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(tr("reset"))) {
+                        material_.values.erase(p.reference);
+                        material_.textures.erase(p.reference);
+                        write = true;
+                    }
+                    ImGui::SetItemTooltip("%s", tr("Back to the shader graph's default value."));
+                }
+                ImGui::PopID();
+            }
+            if (!shown) ImGui::TextDisabled("%s", tr("The shader graph has no exposed properties (add them on its Blackboard)."));
+        }
+        // live: the scene and the preview see edits while dragging; the file is written when the edit ends
+        if (changed || write) {
+            renderer.updateMaterial(renderer.materialFor(asset.id), material_);
+            materialPreview_.setAsset(asset.id);
+            materialPreview_.setValues(material_);  // the preview has its own renderer
+            materialDirty_ = true;
+        }
+        if (write) {
+            saveMaterial(asset);
+            renderer.invalidateAsset(asset.id);
+            materialPreview_.invalidate(asset.id);
+        }
+        const std::string error = renderer.materialError(asset.id);
+        if (!error.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", error.c_str());
+
+        ImGui::SeparatorText(tr("Preview"));
+        materialPreview_.setAsset(asset.id);
+        const float size = std::min(ImGui::GetContentRegionAvail().x, 260.0f);
+        materialPreview_.draw(ImVec2(size, size));
+        ImGui::TextDisabled("%s", tr("Use: drag the material onto a model in the scene, or set Model > material."));
+    }
+
+    // ------------------------------------------------------------------ texture inspector
+    void releaseTexturePreview() {
+        if (texturePreview_.set && context_) {
+            VkDescriptorSet old = texturePreview_.set;
+            context_->renderer().context().defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
+        }
+        texturePreview_ = TexturePreview{};
+    }
+
+    void drawTextureInspector(const AssetInfo& asset) {
+        TextureSettings s = readTextureSettings(asset.path);
+        bool c = false;
+        ImGui::SeparatorText(tr("Import"));
+        int kind = static_cast<int>(s.kind);
+        const char* kinds[] = {tr("Color (sRGB)"), tr("Normal map"), tr("Data (linear: masks, roughness, ...)")};
+        if (ImGui::Combo(tr("Texture type"), &kind, kinds, 3)) s.kind = static_cast<TextureKind>(kind), c = true;
+        c |= ImGui::Checkbox(tr("Mipmaps"), &s.mipmaps);
+        static const int sizes[] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384};
+        int index = 7;
+        for (int i = 0; i < 10; ++i)
+            if (sizes[i] == s.maxSize) index = i;
+        const char* sizeNames[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096", "8192", "16384"};
+        if (ImGui::Combo(tr("Max size"), &index, sizeNames, 10)) s.maxSize = sizes[index], c = true;
+        if (c) {
+            writeTextureSettings(asset.path, s);
+            context_->refreshAssets();  // re-imports: the .meta is newer than the texture
+        }
+        if (ImGui::Button(tr("Reimport"))) reimport(asset);
+
+        // preview
+        if (texturePreview_.asset != asset.id || !texturePreview_.set) {
+            releaseTexturePreview();
+            texturePreview_.asset = asset.id;
+            texturePreview_.view = context_->renderer().textureView(asset.id, &texturePreview_.width, &texturePreview_.height);
+            if (texturePreview_.view) texturePreview_.set = ImGui_ImplVulkan_AddTexture(texturePreview_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        if (texturePreview_.set) {
+            ImGui::TextDisabled("%s", trf("{} x {}", texturePreview_.width, texturePreview_.height).c_str());
+            const float w = std::min(ImGui::GetContentRegionAvail().x, 320.0f);
+            const float h = w * static_cast<float>(texturePreview_.height) / static_cast<float>(std::max(texturePreview_.width, 1u));
+            ImGui::Image(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(texturePreview_.set))), ImVec2(w, h));
+        } else {
+            ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not imported (see the console)."));
+        }
+    }
+
+    // ------------------------------------------------------------------ shader graph inspector
+    void drawGraphInspector(const AssetInfo& asset) {
+        ImGui::SeparatorText(tr("Shader Graph"));
+        if (ImGui::Button(tr("Open Shader Graph"))) openGraph(asset.id);
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Create Material"))) createMaterial(asset.path.parent_path(), asset.id);
+        const CompiledShader* shader = shaderOf(asset.id);
+        if (!shader) {
+            ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not compiled (errors?): open it to see them."));
+            return;
+        }
+        ImGui::TextDisabled("%s", trf("{}, {}", shader->state.transparent ? tr("Transparent") : tr("Opaque"),
+                                      shader->state.cull == CullMode::Off ? tr("two-sided") : tr("one-sided"))
+                                      .c_str());
+        ImGui::SeparatorText(tr("Properties"));
+        for (const ShaderProperty& p : shader->properties)
+            if (p.exposed) ImGui::BulletText("%s  (%s, %s)", p.name.c_str(), p.reference.c_str(), propertyTypeName(p.type));
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", tr("Use it directly in Model > material (default values), or make materials with different values."));
+    }
+
+    std::vector<std::unique_ptr<GraphEditor>> graphs_;
+    Preview materialPreview_;
+    float time_ = 0.0f;
+    std::set<std::string> reportedProblems_;
+    std::map<AssetId, fs::file_time_type> materialTimes_;
+    // material inspector cache
+    fs::path cachedMaterialPath_;
+    fs::file_time_type cachedMaterialTime_{};
+    MaterialFile material_;
+    bool materialDirty_ = false;
+    AssetId cachedShaderId_ = 0;
+    fs::file_time_type cachedShaderTime_{};
+    CompiledShader cachedShader_;
+    bool cachedShaderOk_ = false;
+    TexturePreview texturePreview_;
+};
+
+}  // namespace
+
+std::unique_ptr<EditorModule> createShaderGraphEditorModule() { return std::make_unique<ShaderGraphModule>(); }
+
+}  // namespace me::editor

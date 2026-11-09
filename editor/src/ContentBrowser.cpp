@@ -44,6 +44,8 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
         case AssetType::Audio: return {"SND", IM_COL32(200, 90, 110, 255)};
         case AssetType::Text: return {"TXT", IM_COL32(130, 130, 130, 255)};
         case AssetType::Script: return {"CODE", IM_COL32(110, 160, 90, 255)};
+        case AssetType::ShaderGraph: return {"SHADER", IM_COL32(70, 170, 120, 255)};
+        case AssetType::Material: return {"MAT", IM_COL32(200, 160, 60, 255)};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
             for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -160,6 +162,9 @@ void EditorApp::drawCreateMenuItems(const fs::path& folder) {
     if (ImGui::MenuItem(tr("C# Server System"))) create(CreateKind::Script, ScriptKind::ServerSystem);
     if (ImGui::MenuItem(tr("C# Client System"))) create(CreateKind::Script, ScriptKind::ClientSystem);
     if (ImGui::MenuItem(tr("C# Message (RPC)"))) create(CreateKind::Script, ScriptKind::Message);
+    // modules: shader graphs, materials, ...
+    const fs::path target = inAssets(folder / "x") ? folder : project_.assetsDir();
+    forEachModule("drawCreateMenu", [&](EditorModule& m) { m.drawCreateMenu(target); });
 }
 
 void EditorApp::drawContentContextMenu(const fs::path& folder) {
@@ -187,9 +192,10 @@ void EditorApp::drawItemContextMenu(const fs::path& path) {
             fs::path mesh = assets_.importedPath(info->id, ".mesh");
             fs::remove(mesh, ec);  // forces the import
             refreshAssets();
-            scene_->invalidateMesh(info->id);
+            assetChanged(info->id);
         }
     }
+    if (info) forEachModule("drawFileContextMenu", [&](EditorModule& m) { m.drawFileContextMenu(*info); });
     if (type == AssetType::Prefab && info && ImGui::MenuItem(tr("Place in scene"), nullptr, false, !session_))
         placeAsset(info->id, placementPoint());
     if (type == AssetType::Scene && ImGui::MenuItem(tr("Set as startup scene"))) {
@@ -354,11 +360,20 @@ void EditorApp::drawContentGrid() {
         if (selected || hovered)
             draw->AddRectFilled(p, ImVec2(p.x + cell.x, p.y + cell.y), selected ? IM_COL32(60, 95, 140, 200) : IM_COL32(255, 255, 255, 22), 4.0f);
         const TypeStyle style = styleFor(path, isDir);
+        ImVec2 uv0, uv1;
         ImVec2 a(p.x + 6.0f + tile * 0.12f, p.y + 6.0f + tile * 0.12f);
         ImVec2 b(p.x + 6.0f + tile * 0.88f, p.y + 6.0f + tile * 0.88f);
         if (isDir) {  // folder shape
             draw->AddRectFilled(ImVec2(a.x, a.y + tile * 0.08f), ImVec2(a.x + tile * 0.32f, a.y + tile * 0.2f), style.color, 3.0f);
             draw->AddRectFilled(ImVec2(a.x, a.y + tile * 0.16f), b, style.color, 4.0f);
+        } else if (ImTextureRef picture; info && thumbnails_ && thumbnails_->get(*info, picture, uv0, uv1)) {
+            // what the asset looks like, with its type as a small tag in the corner
+            const ImVec2 pa(p.x + 6.0f, p.y + 6.0f), pb(p.x + 6.0f + tile, p.y + 6.0f + tile);
+            draw->AddImageRounded(picture, pa, pb, uv0, uv1, IM_COL32_WHITE, 6.0f);
+            const ImVec2 ts = ImGui::CalcTextSize(style.tag.c_str());
+            const ImVec2 tagMin(pa.x + 3.0f, pb.y - ts.y - 5.0f);
+            draw->AddRectFilled(tagMin, ImVec2(tagMin.x + ts.x + 6.0f, pb.y - 2.0f), (style.color & 0x00FFFFFFu) | 0xE0000000u, 3.0f);
+            draw->AddText(ImVec2(tagMin.x + 3.0f, tagMin.y + 1.0f), IM_COL32(255, 255, 255, 240), style.tag.c_str());
         } else {
             draw->AddRectFilled(a, b, style.color, 6.0f);
             draw->AddRectFilled(a, ImVec2(b.x, a.y + (b.y - a.y) * 0.18f), IM_COL32(255, 255, 255, 40), 6.0f, ImDrawFlags_RoundTop);

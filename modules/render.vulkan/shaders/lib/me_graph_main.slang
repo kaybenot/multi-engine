@@ -1,0 +1,215 @@
+// Multi Engine shader library: the entry points around a shader graph (and the default material).
+//
+// The including file defines, before including this:
+//   struct SGVertexOut { float3 position; float3 normal; float3 tangent; };   object space
+//   SGVertexOut sgVertex(MEGraphInput IN);
+//   struct SGSurface { float3 baseColor; float3 normal; float metallic; float smoothness;
+//                      float3 emission; float occlusion; float alpha; float alphaClip; };
+//   SGSurface sgSurface(MEGraphInput IN);
+// and optionally these switches (0/1 unless noted):
+//   ME_UNLIT, ME_ALPHA_CLIP, ME_TRANSPARENT, ME_PREMULTIPLY, ME_TWO_SIDED (flip normals of back
+//   faces), ME_HAS_NORMAL (the surface normal is connected), ME_NORMAL_SPACE (0 tangent,
+//   1 object, 2 world).
+//
+// The vertex stage of a graph only says where a vertex is in object space (default: unchanged);
+// the object -> world -> clip transform is always done here, so a graph never has to build it.
+#pragma once
+#include "me_core.slang"
+#include "me_lighting.slang"
+
+#ifndef ME_UNLIT
+#define ME_UNLIT 0
+#endif
+#ifndef ME_ALPHA_CLIP
+#define ME_ALPHA_CLIP 0
+#endif
+#ifndef ME_TRANSPARENT
+#define ME_TRANSPARENT 0
+#endif
+#ifndef ME_PREMULTIPLY
+#define ME_PREMULTIPLY 0
+#endif
+#ifndef ME_TWO_SIDED
+#define ME_TWO_SIDED 0
+#endif
+#ifndef ME_HAS_NORMAL
+#define ME_HAS_NORMAL 0
+#endif
+#ifndef ME_NORMAL_SPACE
+#define ME_NORMAL_SPACE 0
+#endif
+
+struct MEVertexInput
+{
+    // per vertex (MeshVertex)
+    [[vk::location(0)]] float3 position;
+    [[vk::location(1)]] float3 normal;
+    [[vk::location(2)]] float4 color;     // RGBA8 unorm, sRGB
+    [[vk::location(3)]] float2 uv;
+    // per instance (SceneInstance)
+    [[vk::location(4)]] float4 positionYaw;
+    [[vk::location(5)]] float4 scalePitch;
+    [[vk::location(6)]] float4 tint;      // sRGB
+    [[vk::location(7)]] float4 rollHighlight;
+};
+
+struct MEVaryings
+{
+    float4 position : SV_Position;
+    float3 positionWS;
+    float3 positionOS;
+    float3 normalWS;
+    float3 normalOS;
+    float4 uv0;
+    float4 vertexColor;
+    nointerpolation float4 instPosYaw;
+    nointerpolation float4 instScalePitch;
+    nointerpolation float4 instTint;
+    nointerpolation float4 instRollHighlight;
+    nointerpolation uint instanceId;
+};
+
+MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight)
+{
+    MEInstance o;
+    o.position = positionYaw.xyz;
+    o.yaw = positionYaw.w;
+    o.scale = scalePitch.xyz;
+    o.pitch = scalePitch.w;
+    o.tint = tint;
+    o.roll = rollHighlight.x;
+    o.highlight = rollHighlight.y;
+    return o;
+}
+
+float4 meScreenFromClip(float4 clip)
+{
+    float2 ndc = clip.xy / max(abs(clip.w), 1e-6) * sign(clip.w + 1e-12);
+    // Vulkan NDC: y = -1 is the top; screen position (0,0) is the bottom left like other engines
+    return float4(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, clip.z / max(abs(clip.w), 1e-6), 1);
+}
+
+[shader("vertex")]
+MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint instanceId : SV_VulkanInstanceID)
+{
+    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight);
+
+    MEGraphInput g;
+    g.instance = inst;
+    g.positionOS = input.position;
+    g.normalOS = normalize(input.normal);
+    g.tangentOS = meFallbackTangent(g.normalOS);
+    g.bitangentOS = cross(g.normalOS, g.tangentOS);
+    g.positionWS = meObjectToWorld(inst, g.positionOS);
+    g.normalWS = meObjectToWorldNormal(inst, g.normalOS);
+    g.tangentWS = normalize(meObjectToWorldDir(inst, g.tangentOS));
+    g.bitangentWS = cross(g.normalWS, g.tangentWS);
+    g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
+    g.viewDirWS = meViewDirection(g.positionWS);
+    g.uv0 = float4(input.uv, 0, 0);
+    g.vertexColor = float4(meSRGBToLinear(input.color.rgb), input.color.a);
+    g.color = g.vertexColor * inst.tint;
+    g.clipPos = meWorldToClip(g.positionWS);
+    g.screenPos = meScreenFromClip(g.clipPos);
+    g.pixelPos = float4(g.screenPos.x * meFrame.screen.x, (1.0 - g.screenPos.y) * meFrame.screen.y, g.screenPos.z, 1);
+    g.frontFace = true;
+    g.instanceId = instanceId;
+    g.vertexId = vertexId;
+
+    SGVertexOut vo = sgVertex(g);
+
+    MEVaryings o;
+    o.positionOS = vo.position;
+    o.positionWS = meObjectToWorld(inst, vo.position);
+    o.normalOS = vo.normal;
+    o.normalWS = meObjectToWorldNormal(inst, vo.normal);
+    o.position = meWorldToClip(o.positionWS);
+    o.uv0 = g.uv0;
+    o.vertexColor = g.vertexColor;
+    o.instPosYaw = input.positionYaw;
+    o.instScalePitch = input.scalePitch;
+    o.instTint = inst.tint;
+    o.instRollHighlight = input.rollHighlight;
+    o.instanceId = instanceId;
+    return o;
+}
+
+[shader("fragment")]
+float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
+{
+    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight);
+
+    MEGraphInput g;
+    g.instance = inst;
+    g.positionOS = v.positionOS;
+    g.positionWS = v.positionWS;
+    g.normalWS = normalize(v.normalWS);
+    g.normalOS = normalize(v.normalOS);
+#if ME_TWO_SIDED
+    if (!frontFace)
+    {
+        g.normalWS = -g.normalWS;
+        g.normalOS = -g.normalOS;
+    }
+#endif
+    g.uv0 = v.uv0;
+    float3 t, b;
+    meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);
+    g.tangentWS = t;
+    g.bitangentWS = b;
+    g.tangentOS = normalize(meWorldToObjectDir(inst, t));
+    g.bitangentOS = normalize(meWorldToObjectDir(inst, b));
+    g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
+    g.viewDirWS = meViewDirection(g.positionWS);
+    g.vertexColor = v.vertexColor;
+    g.color = v.vertexColor * inst.tint;
+    g.clipPos = meWorldToClip(g.positionWS);
+    g.pixelPos = float4(v.position.xy, v.position.z, 1);
+    g.screenPos = float4(v.position.x * meFrame.screen.z, 1.0 - v.position.y * meFrame.screen.w, v.position.z, 1);
+    g.frontFace = frontFace;
+    g.instanceId = v.instanceId;
+    g.vertexId = 0;
+
+    SGSurface s = sgSurface(g);
+
+#if ME_ALPHA_CLIP
+    if (s.alpha < s.alphaClip)
+        discard;
+#endif
+
+#if ME_UNLIT
+    float3 color = s.baseColor;
+#else
+    MESurface surface;
+    surface.baseColor = max(s.baseColor, 0.0);
+    surface.metallic = s.metallic;
+    surface.smoothness = s.smoothness;
+    surface.emission = s.emission;
+    surface.occlusion = s.occlusion;
+    surface.alpha = s.alpha;
+#if ME_HAS_NORMAL
+#if ME_NORMAL_SPACE == 1
+    surface.normalWS = meObjectToWorldNormal(inst, s.normal);
+#elif ME_NORMAL_SPACE == 2
+    surface.normalWS = normalize(s.normal);
+#else
+    surface.normalWS = normalize(t * s.normal.x + b * s.normal.y + g.normalWS * s.normal.z);
+#endif
+#else
+    surface.normalWS = g.normalWS;
+#endif
+    float3 color = meShadeLit(surface, g.positionWS, g.viewDirWS);
+#endif
+
+    float3 outColor = meLinearToSRGB(color);
+    outColor = lerp(outColor, float3(1.0, 0.82, 0.25), inst.highlight * 0.45);  // editor selection
+#if ME_TRANSPARENT
+    float alpha = saturate(s.alpha);
+#if ME_PREMULTIPLY
+    outColor *= alpha;
+#endif
+#else
+    float alpha = 1.0;
+#endif
+    return float4(outColor, alpha);
+}

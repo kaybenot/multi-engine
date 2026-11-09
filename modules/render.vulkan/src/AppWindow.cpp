@@ -128,7 +128,7 @@ void AppWindow::show() {
 }
 
 void AppWindow::shutdown() {
-    if (context_.device()) context_.waitIdle();
+    if (context_.device()) context_.flushDeferred();  // e.g. ImGui textures released by previews: while ImGui still exists
     if (imgui_) {
         if (sceneTexture_) ImGui_ImplVulkan_RemoveTexture(sceneTexture_);
         sceneTexture_ = VK_NULL_HANDLE;

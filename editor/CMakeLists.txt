@@ -18,6 +18,7 @@ add_executable(editor
     src/Platform.cpp
     src/ProjectTools.cpp
     src/CrashHandler.cpp
+    src/Thumbnails.cpp
 )
 target_include_directories(editor PRIVATE include)
 target_link_libraries(editor PRIVATE me_engine me_render me_scripting me_game_runtime nlohmann_json::nlohmann_json)

@@ -105,12 +105,29 @@ void physicsFrom(const json& j, PhysicsSettings& s) {
     s.characterPushStrength = std::max(0.0f, s.characterPushStrength);
 }
 
+}  // namespace
+
+const char* renderPathName(RenderPath path) {
+    switch (path) {
+        case RenderPath::ClusteredForward: return "clusteredForward";
+    }
+    return "clusteredForward";
+}
+
+namespace {
+
 json renderingJson(const RenderingSettings& s) {
-    return {{"fieldOfView", s.fieldOfView}, {"clearColor", json::array({s.clearColor[0], s.clearColor[1], s.clearColor[2]})}};
+    return {{"fieldOfView", s.fieldOfView},
+            {"clearColor", json::array({s.clearColor[0], s.clearColor[1], s.clearColor[2]})},
+            {"renderPath", renderPathName(s.renderPath)},
+            {"maxLights", s.maxLights}};
 }
 void renderingFrom(const json& j, RenderingSettings& s) {
     read(j, "fieldOfView", s.fieldOfView);
-    s.fieldOfView = std::clamp(s.fieldOfView, 10.0f, 150.0f);
+    read(j, "maxLights", s.maxLights);
+    s.maxLights = std::clamp<uint32_t>(s.maxLights, 1, 65536);
+    s.renderPath = RenderPath::ClusteredForward;  // the only path so far (unknown names fall back to it)
+    s.fieldOfView = std::clamp(s.fieldOfView, 1.0f, 179.0f);
     if (j.is_object() && j.contains("clearColor")) {
         Vec3 c = vec3(j["clearColor"], {s.clearColor[0], s.clearColor[1], s.clearColor[2]});
         s.clearColor[0] = std::clamp(c.x, 0.0f, 1.0f);

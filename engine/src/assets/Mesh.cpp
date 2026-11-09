@@ -1,6 +1,7 @@
 #include "me/assets/Mesh.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -100,6 +101,60 @@ MeshData makeCubeMesh() {
         }
         for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) mesh.indices.push_back(base + i);
     }
+    computeBounds(mesh);
+    return mesh;
+}
+
+MeshData makeSphereMesh(float radius, int segments, int rings) {
+    MeshData mesh;
+    constexpr float kPi = 3.14159265358979f;
+    for (int r = 0; r <= rings; ++r) {
+        const float v = static_cast<float>(r) / static_cast<float>(rings);
+        const float phi = v * kPi;  // 0 at the top
+        for (int s = 0; s <= segments; ++s) {
+            const float u = static_cast<float>(s) / static_cast<float>(segments);
+            const float theta = u * 2.0f * kPi;
+            MeshVertex vert{};
+            const float nx = std::sin(phi) * std::sin(theta), ny = std::cos(phi), nz = std::sin(phi) * std::cos(theta);
+            vert.position[0] = nx * radius;
+            vert.position[1] = ny * radius;
+            vert.position[2] = nz * radius;
+            vert.normal[0] = nx;
+            vert.normal[1] = ny;
+            vert.normal[2] = nz;
+            vert.color = 0xFFFFFFFF;
+            vert.uv[0] = u;
+            vert.uv[1] = v;
+            mesh.vertices.push_back(vert);
+        }
+    }
+    const uint32_t row = static_cast<uint32_t>(segments + 1);
+    for (uint32_t r = 0; r < static_cast<uint32_t>(rings); ++r)
+        for (uint32_t s = 0; s < static_cast<uint32_t>(segments); ++s) {
+            const uint32_t a = r * row + s, b = a + row;  // a: upper row, b: lower row
+            // counter-clockwise seen from outside
+            for (uint32_t i : {a, b, a + 1, a + 1, b, b + 1}) mesh.indices.push_back(i);
+        }
+    computeBounds(mesh);
+    return mesh;
+}
+
+MeshData makePlaneMesh(float size) {
+    MeshData mesh;
+    const float h = size * 0.5f;
+    const float corners[4][2] = {{-h, h}, {h, h}, {h, -h}, {-h, -h}};  // x, z
+    const float uvs[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+    for (int i = 0; i < 4; ++i) {
+        MeshVertex v{};
+        v.position[0] = corners[i][0];
+        v.position[2] = corners[i][1];
+        v.normal[1] = 1.0f;
+        v.color = 0xFFFFFFFF;
+        v.uv[0] = uvs[i][0];
+        v.uv[1] = uvs[i][1];
+        mesh.vertices.push_back(v);
+    }
+    for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) mesh.indices.push_back(i);
     computeBounds(mesh);
     return mesh;
 }

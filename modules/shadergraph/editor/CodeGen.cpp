@@ -1,0 +1,651 @@
+#include "CodeGen.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <sstream>
+
+#include "NodeLibrary.h"
+
+namespace me::shadergraph {
+
+namespace {
+
+float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+
+int matrixSize(PortType t) { return t == PortType::Mat2 ? 2 : t == PortType::Mat3 ? 3 : 4; }
+PortType matrixOf(int n) { return n <= 2 ? PortType::Mat2 : n == 3 ? PortType::Mat3 : PortType::Mat4; }
+
+struct Resolved {
+    std::vector<PortDef> ins, outs;          // definition ports
+    std::vector<PortType> inTypes, outTypes;  // dynamic types resolved
+    bool done = false;
+};
+
+class Generator;
+
+class Context final : public EmitContext {
+public:
+    Context(Generator& gen, const Node& node, const NodeDef& def, const Resolved& res) : gen_(gen), node_(node), def_(def), res_(res) {}
+    const Node& node() const override { return node_; }
+    bool vertexStage() const override;
+    std::string input(int index) const override;
+    bool connected(int index) const override;
+    PortType inputType(int index) const override {
+        return index >= 0 && index < static_cast<int>(res_.inTypes.size()) ? res_.inTypes[static_cast<size_t>(index)] : PortType::Float;
+    }
+    std::string output(int index) const override;
+    PortType outputType(int index) const override {
+        return index >= 0 && index < static_cast<int>(res_.outTypes.size()) ? res_.outTypes[static_cast<size_t>(index)] : PortType::Float;
+    }
+    std::string texture(int inputIndex) const override;
+    std::string texel(int inputIndex) const override;
+    std::string unique() const override { return "n" + std::to_string(node_.id); }
+    int choice(const std::string& option) const override {
+        // "$cOutputSpace" finds the option "Output Space": compare without spaces
+        auto squash = [](std::string s) {
+            s.erase(std::remove(s.begin(), s.end(), ' '), s.end());
+            return s;
+        };
+        const std::string key = squash(option);
+        for (const auto& [name, value] : node_.choices)
+            if (squash(name) == key) return value;
+        for (const OptionDef& o : def_.options)
+            if (squash(o.name) == key) return o.defaultChoice;
+        return 0;
+    }
+    std::string text(const std::string& option) const override {
+        auto it = node_.texts.find(option);
+        if (it != node_.texts.end()) return it->second;
+        for (const OptionDef& o : def_.options)
+            if (o.name == option) return o.defaultText;
+        return {};
+    }
+    void line(const std::string& code) override;
+    void global(const std::string& key, const std::string& code) override;
+    void error(const std::string& message) override;
+    std::string expand(const std::string& code) const override;
+    void setTextureOutput(int outputIndex, int propertyIndex) override;
+    int textureInput(int inputIndex) override { return textureProperty(inputIndex); }
+    int propertyIndex(const std::string& propertyId) const override;
+    const Graph& graph() const override;
+    std::string assetPath(uint64_t asset) const override;
+
+private:
+    int textureProperty(int inputIndex) const;
+    Generator& gen_;
+    const Node& node_;
+    const NodeDef& def_;
+    const Resolved& res_;
+};
+
+class Generator {
+public:
+    Generator(const Graph& g, const CodeGenOptions& o) : graph(g), options(o), lib(NodeLibrary::instance()) {}
+
+    const Graph& graph;
+    const CodeGenOptions& options;
+    NodeLibrary& lib;
+    CodeGenResult result;
+    std::map<NodeId, Resolved> resolved;
+    std::vector<ShaderProperty> properties;  // user properties, then hidden ones (inline textures)
+    std::map<std::string, int> propertyById;
+    std::map<std::pair<NodeId, int>, int> inlineTextures;
+    std::map<std::pair<NodeId, int>, int> liveSlots;
+    std::vector<std::string> globalOrder;
+    std::map<std::string, std::string> globals;
+    // per stage
+    bool vertex = false;
+    std::set<NodeId> emitted, visiting;
+    std::vector<std::string> lines;
+    std::map<std::pair<NodeId, int>, std::string> outExpr;
+
+    void err(NodeId node, const std::string& message) {
+        for (const CodeGenError& e : result.errors)
+            if (e.node == node && e.message == message) return;
+        result.errors.push_back({node, message});
+    }
+
+    void addUserProperties() {
+        for (const Property& p : graph.properties) {
+            ShaderProperty sp;
+            sp.name = p.name;
+            sp.reference = p.reference;
+            sp.type = p.type;
+            sp.value = p.value;
+            sp.hdr = p.hdr;
+            sp.slider = p.slider;
+            sp.rangeMin = p.rangeMin;
+            sp.rangeMax = p.rangeMax;
+            sp.exposed = p.exposed;
+            sp.texture = p.texture;
+            sp.textureDefault = p.textureDefault;
+            sp.filter = p.filter;
+            sp.wrap = p.wrap;
+            propertyById[p.id] = static_cast<int>(properties.size());
+            properties.push_back(std::move(sp));
+        }
+    }
+
+    int inlineTexture(const Node& node, int input) {
+        auto key = std::make_pair(node.id, input);
+        auto it = inlineTextures.find(key);
+        if (it != inlineTextures.end()) return it->second;
+        ShaderProperty sp;
+        sp.name = "Texture (node " + std::to_string(node.id) + ")";
+        sp.reference = "_Tex" + std::to_string(node.id) + "_" + std::to_string(input);
+        sp.type = ShaderPropertyType::Texture2D;
+        sp.exposed = false;
+        auto t = node.textures.find(input);
+        sp.texture = t != node.textures.end() ? t->second : 0;
+        // the node can say what an empty slot samples (Sample Texture 2D: Type = Normal -> flat normal)
+        auto d = node.choices.find("Default");
+        if (d != node.choices.end()) sp.textureDefault = static_cast<TextureDefault>(std::clamp(d->second, 0, 3));
+        auto f = node.choices.find("Filter");
+        if (f != node.choices.end()) sp.filter = static_cast<SamplerFilter>(std::clamp(f->second, 0, 2));
+        auto w = node.choices.find("Wrap");
+        if (w != node.choices.end()) sp.wrap = static_cast<SamplerWrap>(std::clamp(w->second, 0, 2));
+        const int index = static_cast<int>(properties.size());
+        properties.push_back(std::move(sp));
+        inlineTextures[key] = index;
+        return index;
+    }
+
+    Resolved& resolve(NodeId id) {
+        Resolved& res = resolved[id];
+        if (res.done) return res;
+        res.done = true;  // also guards against loops
+        const Node* node = graph.find(id);
+        if (!node) return res;
+        lib.portsOf(*node, res.ins, res.outs, &graph);
+        int width = 0, matrix = 0;
+        for (size_t i = 0; i < res.ins.size(); ++i) {
+            const Link* link = graph.linkTo(id, static_cast<int>(i));
+            if (!link) continue;
+            Resolved& src = resolve(link->fromNode);
+            if (link->fromPort < 0 || link->fromPort >= static_cast<int>(src.outTypes.size())) continue;
+            const PortType t = src.outTypes[static_cast<size_t>(link->fromPort)];
+            if (res.ins[i].type == PortType::Dynamic) width = std::max(width, std::max(1, components(t)));
+            if (res.ins[i].type == PortType::DynamicMatrix && isMatrix(t)) matrix = std::max(matrix, matrixSize(t));
+        }
+        if (width == 0) width = 1;
+        if (matrix == 0) matrix = 4;
+        auto concrete = [&](PortType t) {
+            if (t == PortType::Dynamic) return vectorOf(width);
+            if (t == PortType::DynamicMatrix) return matrixOf(matrix);
+            return t;
+        };
+        for (const PortDef& p : res.ins) res.inTypes.push_back(concrete(p.type));
+        for (const PortDef& p : res.outs) res.outTypes.push_back(concrete(p.type));
+        return res;
+    }
+
+    std::string bindingExpr(Binding b, PortType want) {
+        std::string expr;
+        PortType type = PortType::Vec3;
+        switch (b) {
+            case Binding::UV0: expr = "IN.uv0", type = PortType::Vec4; break;
+            case Binding::PositionOS: expr = "IN.positionOS"; break;
+            case Binding::PositionWS: expr = "IN.positionWS"; break;
+            case Binding::NormalOS: expr = "IN.normalOS"; break;
+            case Binding::NormalWS: expr = "IN.normalWS"; break;
+            case Binding::TangentOS: expr = "IN.tangentOS"; break;
+            case Binding::TangentWS: expr = "IN.tangentWS"; break;
+            case Binding::ViewDirWS: expr = "IN.viewDirWS"; break;
+            case Binding::VertexColor: expr = "IN.vertexColor", type = PortType::Vec4; break;
+            case Binding::TintedColor: expr = "IN.color", type = PortType::Vec4; break;
+            case Binding::TintedAlpha: expr = "IN.color.a", type = PortType::Float; break;
+            case Binding::ScreenPos: expr = "IN.screenPos", type = PortType::Vec4; break;
+            default: return literal(want, {0, 0, 0, 0});
+        }
+        return convert(expr, type, want);
+    }
+
+    std::array<float, 4> inputValue(const Node& node, int index, const PortDef& port) const {
+        auto it = node.values.find(index);
+        std::array<float, 4> v = it != node.values.end() ? it->second : port.value;
+        if (port.color)
+            for (int i = 0; i < 3; ++i) v[static_cast<size_t>(i)] = srgbToLinear(std::clamp(v[static_cast<size_t>(i)], 0.0f, 1.0f));
+        return v;
+    }
+
+    std::string inputExpr(const Node& node, const Resolved& res, int index) {
+        if (index < 0 || index >= static_cast<int>(res.ins.size())) return "0";
+        const PortType want = res.inTypes[static_cast<size_t>(index)];
+        if (const Link* link = graph.linkTo(node.id, index)) {
+            auto it = outExpr.find({link->fromNode, link->fromPort});
+            const Resolved& src = resolved[link->fromNode];
+            if (it != outExpr.end() && link->fromPort < static_cast<int>(src.outTypes.size()))
+                return convert(it->second, src.outTypes[static_cast<size_t>(link->fromPort)], want);
+        }
+        const PortDef& port = res.ins[static_cast<size_t>(index)];
+        if (port.binding != Binding::None) return bindingExpr(port.binding, want);
+        if (options.liveConstants && (isVector(want) || want == PortType::Bool)) {
+            const int k = liveSlot(node, index, port);
+            if (k >= 0) {
+                const std::string v = "meMaterial.p[" + std::to_string(k) + "]";
+                switch (want) {
+                    case PortType::Float: return v + ".x";
+                    case PortType::Vec2: return v + ".xy";
+                    case PortType::Vec3: return v + ".xyz";
+                    case PortType::Bool: return "(" + v + ".x != 0.0)";
+                    default: return v;
+                }
+            }
+        }
+        return literal(want, inputValue(node, index, port));
+    }
+
+    // The hidden property holding a live constant (-1 when the material block is full: literal).
+    int liveSlot(const Node& node, int input, const PortDef& port) {
+        const auto key = std::make_pair(node.id, input);
+        if (auto it = liveSlots.find(key); it != liveSlots.end()) return it->second;
+        if (properties.size() + 16 >= kMaxMaterialBytes / 16) return -1;  // keep room for textures
+        ShaderProperty sp;
+        sp.name = "Value (node " + std::to_string(node.id) + ")";
+        sp.reference = liveReference(node.id, input);
+        sp.type = ShaderPropertyType::Vector4;  // already linear (colors converted here)
+        sp.value = inputValue(node, input, port);
+        sp.exposed = false;
+        const int index = static_cast<int>(properties.size());
+        properties.push_back(std::move(sp));
+        liveSlots[key] = index;
+        return index;
+    }
+
+    void emit(NodeId id) {
+        if (emitted.count(id)) return;
+        if (visiting.count(id)) {
+            err(id, "the graph has a loop here");
+            return;
+        }
+        const Node* node = graph.find(id);
+        if (!node) return;
+        visiting.insert(id);
+        Resolved& res = resolve(id);
+        for (size_t i = 0; i < res.ins.size(); ++i)
+            if (const Link* link = graph.linkTo(id, static_cast<int>(i))) emit(link->fromNode);
+        visiting.erase(id);
+        emitted.insert(id);
+
+        const NodeDef* def = lib.find(node->type);
+        if (!def) {
+            err(id, "unknown node type '" + node->type + "' (a custom node whose .slang file is gone?)");
+            for (size_t k = 0; k < res.outTypes.size(); ++k) outExpr[{id, static_cast<int>(k)}] = literal(res.outTypes[k], {0, 0, 0, 0});
+            return;
+        }
+        if (def->stage == StageRule::FragmentOnly && vertex)
+            err(id, def->name + " works only in the fragment stage (it is connected to the Vertex outputs)");
+        if (def->stage == StageRule::VertexOnly && !vertex)
+            err(id, def->name + " works only in the vertex stage (it is connected to the Fragment outputs)");
+
+        lines.push_back("    // #node " + std::to_string(id) + " " + def->name);
+        for (size_t k = 0; k < res.outTypes.size(); ++k) {
+            const PortType t = res.outTypes[k];
+            if (t == PortType::Texture2D) continue;  // set by the node (setTextureOutput)
+            const std::string name = "n" + std::to_string(id) + "_" + std::to_string(k);
+            lines.push_back("    " + std::string(typeName(t)) + " " + name + " = " + literal(t, {0, 0, 0, 0}) + ";");
+            outExpr[{id, static_cast<int>(k)}] = name;
+        }
+        Context ctx(*this, *node, *def, res);
+        if (def->emit) def->emit(ctx);
+        else if (!def->code.empty()) ctx.line(ctx.expand(def->code));
+    }
+
+    // The value feeding a master node input (in the current stage).
+    std::string masterInput(NodeId master, int index) {
+        const Node* node = graph.find(master);
+        if (!node) return "0";
+        Resolved& res = resolve(master);
+        if (const Link* link = graph.linkTo(master, index)) emit(link->fromNode);
+        return inputExpr(*node, res, index);
+    }
+
+    std::string stageBody() {
+        std::string s;
+        for (const std::string& l : lines) s += l + "\n";
+        return s;
+    }
+
+    void beginStage(bool v) {
+        vertex = v;
+        emitted.clear();
+        visiting.clear();
+        lines.clear();
+        outExpr.clear();
+    }
+
+    std::string generateSource() {
+        addUserProperties();
+        const GraphSettings& s = graph.settings;
+        const bool preview = options.previewNode != kNoNode;
+        const NodeId vm = graph.master(true), fm = graph.master(false);
+        const bool lit = s.model == MaterialModel::Lit && !preview;
+
+        // --- vertex stage
+        beginStage(true);
+        std::string vertexOut;
+        if (vm) {
+            vertexOut += "    o.position = " + masterInput(vm, 0) + ";\n";
+            vertexOut += "    o.normal = " + masterInput(vm, 1) + ";\n";
+            vertexOut += "    o.tangent = " + masterInput(vm, 2) + ";\n";
+        } else {
+            vertexOut = "    o.position = IN.positionOS;\n    o.normal = IN.normalOS;\n    o.tangent = IN.tangentOS;\n";
+        }
+        const std::string vertexBody = stageBody() + "    // #node " + std::to_string(vm) + " Vertex\n" + vertexOut;
+
+        // --- fragment stage
+        beginStage(false);
+        std::string surface;
+        bool hasNormal = false;
+        if (preview) {
+            const Node* pn = graph.find(options.previewNode);
+            Resolved& res = resolve(options.previewNode);
+            std::string color = "float3(0, 0, 0)";
+            if (pn && !res.outTypes.empty()) {
+                emit(options.previewNode);
+                const PortType t = res.outTypes[0];
+                auto it = outExpr.find({options.previewNode, 0});
+                if (it != outExpr.end() && (isVector(t) || t == PortType::Bool)) {
+                    color = convert(it->second, t, t == PortType::Float || t == PortType::Bool ? PortType::Float : PortType::Vec3);
+                    if (t == PortType::Float || t == PortType::Bool) color = "float3(" + color + ", " + color + ", " + color + ")";
+                    else if (t == PortType::Vec2) color = "float3((" + it->second + ").xy, 0)";
+                }
+            }
+            surface = "    s.baseColor = " + color + ";\n    s.alpha = 1.0;\n";
+        } else if (fm) {
+            // fragment master inputs: 0 Base Color, 1 Normal, 2 Metallic, 3 Smoothness, 4 Emission,
+            // 5 Ambient Occlusion, 6 Alpha, 7 Alpha Clip Threshold
+            surface += "    s.baseColor = " + masterInput(fm, 0) + ";\n";
+            if (lit) {
+                hasNormal = graph.linkTo(fm, 1) != nullptr;
+                if (hasNormal) surface += "    s.normal = " + masterInput(fm, 1) + ";\n";
+                surface += "    s.metallic = " + masterInput(fm, 2) + ";\n";
+                surface += "    s.smoothness = " + masterInput(fm, 3) + ";\n";
+                surface += "    s.emission = " + masterInput(fm, 4) + ";\n";
+                surface += "    s.occlusion = " + masterInput(fm, 5) + ";\n";
+            }
+            surface += "    s.alpha = " + masterInput(fm, 6) + ";\n";
+            surface += "    s.alphaClip = " + masterInput(fm, 7) + ";\n";
+        }
+        const std::string fragmentBody = stageBody() + "    // #node " + std::to_string(preview ? options.previewNode : fm) + " Fragment\n" + surface;
+
+        // --- properties: one float4 each; texture slots in order
+        int slots = 0;
+        for (size_t i = 0; i < properties.size(); ++i) {
+            properties[i].offset = static_cast<uint32_t>(i * 16);
+            if (properties[i].type == ShaderPropertyType::Texture2D) properties[i].slot = slots++;
+        }
+        if (properties.size() * 16 > kMaxMaterialBytes)
+            err(kNoNode, "too many properties (at most " + std::to_string(kMaxMaterialBytes / 16) + ")");
+        if (slots > static_cast<int>(kMaxMaterialTextures))
+            err(kNoNode, "too many textures (at most " + std::to_string(kMaxMaterialTextures) + " per shader)");
+
+        std::ostringstream src;
+        src << "// Generated by the Multi Engine shader graph from \"" << options.name << "\" - do not edit.\n";
+        src << "#define ME_UNLIT " << (lit ? 0 : 1) << "\n";
+        src << "#define ME_ALPHA_CLIP " << (s.alphaClip && !preview ? 1 : 0) << "\n";
+        src << "#define ME_TRANSPARENT " << (s.transparent && !preview ? 1 : 0) << "\n";
+        src << "#define ME_PREMULTIPLY " << (s.transparent && s.blend == BlendMode::Premultiply && !preview ? 1 : 0) << "\n";
+        src << "#define ME_TWO_SIDED " << (s.cull == CullMode::Off ? 1 : 0) << "\n";
+        src << "#define ME_HAS_NORMAL " << (hasNormal ? 1 : 0) << "\n";
+        src << "#define ME_NORMAL_SPACE " << static_cast<int>(s.normalSpace) << "\n";
+        src << "#include \"me_core.slang\"\n#include \"me_lighting.slang\"\n#include \"me_nodes.slang\"\n\n";
+        src << "struct MEMaterial\n{\n    float4 p[" << std::max<size_t>(1, properties.size()) << "];\n};\n";
+        src << "[[vk::binding(1, 0)]] ConstantBuffer<MEMaterial> meMaterial;\n";
+        for (const ShaderProperty& p : properties)
+            if (p.type == ShaderPropertyType::Texture2D)
+                src << "[[vk::binding(" << p.slot << ", 1)]] Sampler2D meTexture" << p.slot << ";  // " << p.reference << "\n";
+        src << "\n";
+        for (const std::string& key : globalOrder) src << globals[key] << "\n";
+        src << "struct SGVertexOut\n{\n    float3 position;\n    float3 normal;\n    float3 tangent;\n};\n\n";
+        src << "SGVertexOut sgVertex(MEGraphInput IN)\n{\n    SGVertexOut o;\n" << vertexBody << "    return o;\n}\n\n";
+        src << "struct SGSurface\n{\n    float3 baseColor;\n    float3 normal;\n    float metallic;\n    float smoothness;\n    float3 emission;\n"
+               "    float occlusion;\n    float alpha;\n    float alphaClip;\n};\n\n";
+        src << "SGSurface sgSurface(MEGraphInput IN)\n{\n    SGSurface s;\n    s.baseColor = float3(0.5, 0.5, 0.5);\n    s.normal = float3(0, 0, 1);\n"
+               "    s.metallic = 0.0;\n    s.smoothness = 0.5;\n    s.emission = float3(0, 0, 0);\n    s.occlusion = 1.0;\n    s.alpha = 1.0;\n"
+               "    s.alphaClip = 0.5;\n"
+            << fragmentBody << "    return s;\n}\n\n";
+        src << "#include \"me_graph_main.slang\"\n";
+        return src.str();
+    }
+};
+
+bool Context::vertexStage() const { return gen_.vertex; }
+std::string Context::input(int index) const { return gen_.inputExpr(node_, res_, index); }
+bool Context::connected(int index) const { return gen_.graph.linkTo(node_.id, index) != nullptr; }
+std::string Context::output(int index) const {
+    auto it = gen_.outExpr.find({node_.id, index});
+    return it != gen_.outExpr.end() ? it->second : "n" + std::to_string(node_.id) + "_" + std::to_string(index);
+}
+void Context::line(const std::string& code) {
+    std::istringstream in(code);
+    std::string l;
+    while (std::getline(in, l)) gen_.lines.push_back("    " + l);
+}
+void Context::global(const std::string& key, const std::string& code) {
+    if (gen_.globals.count(key)) return;
+    gen_.globals[key] = code;
+    gen_.globalOrder.push_back(key);
+}
+void Context::error(const std::string& message) { gen_.err(node_.id, message); }
+const Graph& Context::graph() const { return gen_.graph; }
+std::string Context::assetPath(uint64_t asset) const {
+    if (!gen_.options.assetPath || asset == 0) return {};
+    std::string p = gen_.options.assetPath(asset).generic_string();
+    return p;
+}
+int Context::propertyIndex(const std::string& propertyId) const {
+    auto it = gen_.propertyById.find(propertyId);
+    return it == gen_.propertyById.end() ? -1 : it->second;
+}
+void Context::setTextureOutput(int outputIndex, int propertyIndex) { gen_.outExpr[{node_.id, outputIndex}] = "#" + std::to_string(propertyIndex); }
+
+int Context::textureProperty(int inputIndex) const {
+    if (const Link* link = gen_.graph.linkTo(node_.id, inputIndex)) {
+        auto it = gen_.outExpr.find({link->fromNode, link->fromPort});
+        if (it != gen_.outExpr.end() && !it->second.empty() && it->second[0] == '#') return std::atoi(it->second.c_str() + 1);
+    }
+    return gen_.inlineTexture(node_, inputIndex);
+}
+// Slots are assigned after all nodes ran: refer to the property, patched into the slot below.
+std::string Context::texture(int inputIndex) const { return "meTexture@" + std::to_string(textureProperty(inputIndex)) + "@"; }
+std::string Context::texel(int inputIndex) const { return "meMaterial.p[" + std::to_string(textureProperty(inputIndex)) + "]"; }
+
+std::string Context::expand(const std::string& code) const {
+    std::string outText;
+    outText.reserve(code.size() + 64);
+    for (size_t i = 0; i < code.size();) {
+        if (code[i] != '$') {
+            outText += code[i++];
+            continue;
+        }
+        size_t j = i + 1;
+        while (j < code.size() && std::isalpha(static_cast<unsigned char>(code[j]))) ++j;
+        const std::string word = code.substr(i + 1, j - i - 1);
+        size_t k = j;
+        while (k < code.size() && std::isdigit(static_cast<unsigned char>(code[k]))) ++k;
+        const bool hasNumber = k > j;
+        const int number = hasNumber ? std::atoi(code.substr(j, k - j).c_str()) : 0;
+        if (word == "i" && hasNumber) outText += "(" + input(number) + ")", i = k;
+        else if (word == "o" && hasNumber) outText += output(number), i = k;
+        else if (word == "texel" && hasNumber) outText += texel(number), i = k;
+        else if (word == "tex" && hasNumber) outText += texture(number), i = k;
+        else if (word == "T") outText += typeName(outputType(0)), i = j;
+        else if (word == "N") outText += unique(), i = j;
+        else if (word == "IN") outText += "IN", i = j;
+        else if (word == "VS") outText += vertexStage() ? "1" : "0", i = j;
+        else if (word.size() > 1 && word[0] == 'c') outText += std::to_string(choice(word.substr(1))), i = j;
+        else outText += code[i++];
+    }
+    return outText;
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------ helpers
+
+std::string floatLiteral(float v) {
+    if (!std::isfinite(v)) v = 0.0f;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.9g", static_cast<double>(v));
+    std::string s = buf;
+    if (s.find_first_of(".eEn") == std::string::npos) s += ".0";
+    return s;
+}
+
+std::string liveReference(NodeId node, int input) { return "_Live" + std::to_string(node) + "_" + std::to_string(input); }
+
+bool parseLiveReference(const std::string& reference, NodeId& node, int& input) {
+    if (reference.rfind("_Live", 0) != 0) return false;
+    const size_t sep = reference.find('_', 5);
+    if (sep == std::string::npos) return false;
+    try {
+        node = static_cast<NodeId>(std::stoul(reference.substr(5, sep - 5)));
+        input = std::stoi(reference.substr(sep + 1));
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+bool liveConstantValue(const Graph& graph, NodeId nodeId, int input, std::array<float, 4>& out) {
+    const Node* node = graph.find(nodeId);
+    if (!node || input < 0) return false;
+    std::vector<PortDef> ins, outs;
+    NodeLibrary::instance().portsOf(*node, ins, outs, &graph);
+    if (input >= static_cast<int>(ins.size())) return false;
+    const PortDef& port = ins[static_cast<size_t>(input)];
+    auto it = node->values.find(input);
+    out = it != node->values.end() ? it->second : port.value;
+    if (port.color)
+        for (int i = 0; i < 3; ++i) out[static_cast<size_t>(i)] = srgbToLinear(std::clamp(out[static_cast<size_t>(i)], 0.0f, 1.0f));
+    return true;
+}
+
+MaterialFile livePreviewValues(const Graph& graph, const CompiledShader& shader) {
+    MaterialFile m;
+    for (const ShaderProperty& p : shader.properties) {
+        NodeId node = kNoNode;
+        int input = 0;
+        if (parseLiveReference(p.reference, node, input)) {
+            std::array<float, 4> v;
+            if (liveConstantValue(graph, node, input, v)) m.values[p.reference] = v;
+        } else if (p.reference.rfind("_Tex", 0) == 0) {  // a texture picked on a node: _Tex<node>_<input>
+            const size_t sep = p.reference.find('_', 4);
+            if (sep == std::string::npos) continue;
+            const Node* n = graph.find(static_cast<NodeId>(std::strtoul(p.reference.c_str() + 4, nullptr, 10)));
+            if (!n) continue;
+            auto t = n->textures.find(std::atoi(p.reference.c_str() + sep + 1));
+            m.textures[p.reference] = t != n->textures.end() ? t->second : 0;
+        } else {
+            for (const Property& gp : graph.properties)
+                if (gp.reference == p.reference) {
+                    if (gp.type == ShaderPropertyType::Texture2D) m.textures[p.reference] = gp.texture;
+                    else m.values[p.reference] = gp.value;
+                }
+        }
+    }
+    return m;
+}
+
+std::string literal(PortType type, const std::array<float, 4>& v) {
+    switch (type) {
+        case PortType::Float: return floatLiteral(v[0]);
+        case PortType::Bool: return v[0] != 0.0f ? "true" : "false";
+        case PortType::Vec2: return "float2(" + floatLiteral(v[0]) + ", " + floatLiteral(v[1]) + ")";
+        case PortType::Vec3: return "float3(" + floatLiteral(v[0]) + ", " + floatLiteral(v[1]) + ", " + floatLiteral(v[2]) + ")";
+        case PortType::Vec4:
+            return "float4(" + floatLiteral(v[0]) + ", " + floatLiteral(v[1]) + ", " + floatLiteral(v[2]) + ", " + floatLiteral(v[3]) + ")";
+        case PortType::Mat2: return "float2x2(1, 0, 0, 1)";
+        case PortType::Mat3: return "float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1)";
+        case PortType::Mat4:
+        case PortType::DynamicMatrix: return "float4x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)";
+        default: return "0";
+    }
+}
+
+std::string convert(const std::string& expr, PortType from, PortType to) {
+    if (from == to || to == PortType::Texture2D) return expr;
+    if (to == PortType::Bool) {
+        if (from == PortType::Float) return "((" + expr + ") != 0.0)";
+        if (isVector(from)) return "((" + expr + ").x != 0.0)";
+        return "false";
+    }
+    if (from == PortType::Bool) {
+        const std::string f = "((" + expr + ") ? 1.0 : 0.0)";
+        return to == PortType::Float ? f : "((" + std::string(typeName(to)) + ")" + f + ")";
+    }
+    if (isMatrix(from) && isMatrix(to)) {
+        const int a = matrixSize(from), b = matrixSize(to);
+        if (b < a) return "((" + std::string(typeName(to)) + ")(" + expr + "))";
+        // grow: identity in the new rows / columns
+        if (a == 2 && b == 3) return "meMat2To3(" + expr + ")";
+        if (a == 2 && b == 4) return "meMat3To4(meMat2To3(" + expr + "))";
+        return "meMat3To4(" + expr + ")";
+    }
+    if (!isVector(from) || !isVector(to)) return literal(to, {0, 0, 0, 0});
+    const int a = components(from), b = components(to);
+    if (a == 1) return "((" + std::string(typeName(to)) + ")(" + expr + "))";  // splat
+    static const char* swizzles[] = {"", "x", "xy", "xyz", "xyzw"};
+    if (b < a) return "(" + expr + ")." + swizzles[b];
+    std::string r = std::string(typeName(to)) + "(" + expr;
+    for (int i = a; i < b; ++i) r += ", 0";
+    return r + ")";
+}
+
+NodeId CodeGenResult::nodeAtLine(int line) const {
+    NodeId best = kNoNode;
+    for (const auto& [l, node] : nodeLines)
+        if (l <= line) best = node;
+    return best;
+}
+
+CodeGenResult generate(const Graph& graph, const CodeGenOptions& options) {
+    Generator gen(graph, options);
+    std::string source = gen.generateSource();
+    // texture placeholders -> slots
+    for (size_t at = source.find("meTexture@"); at != std::string::npos; at = source.find("meTexture@", at)) {
+        const size_t end = source.find('@', at + 10);
+        if (end == std::string::npos) break;
+        const int property = std::atoi(source.substr(at + 10, end - at - 10).c_str());
+        const int slot = property >= 0 && property < static_cast<int>(gen.properties.size()) ? gen.properties[static_cast<size_t>(property)].slot : 0;
+        source.replace(at, end - at + 1, "meTexture" + std::to_string(std::max(slot, 0)));
+    }
+    CodeGenResult& r = gen.result;
+    r.source = std::move(source);
+    // where each node's code starts (compile errors -> nodes)
+    {
+        std::istringstream in(r.source);
+        std::string l;
+        int number = 0;
+        while (std::getline(in, l)) {
+            ++number;
+            const size_t at = l.find("// #node ");
+            if (at != std::string::npos) r.nodeLines.push_back({number, static_cast<NodeId>(std::strtoul(l.c_str() + at + 9, nullptr, 10))});
+        }
+    }
+    CompiledShader& sh = r.shader;
+    sh.name = options.name;
+    const GraphSettings& s = graph.settings;
+    const bool preview = options.previewNode != kNoNode;
+    sh.state.transparent = s.transparent && !preview;
+    sh.state.blend = s.blend;
+    sh.state.cull = s.cull;
+    sh.state.depthWrite = s.depthWrite == 1 || (s.depthWrite == 0 && !sh.state.transparent);
+    sh.state.depthTest = s.depthTest;
+    sh.state.alphaClip = s.alphaClip;
+    sh.state.queue = s.queue;
+    sh.properties = gen.properties;
+    sh.uniformBytes = static_cast<uint32_t>(std::max<size_t>(1, gen.properties.size()) * 16);
+    sh.textureCount = 0;
+    for (const ShaderProperty& p : gen.properties)
+        if (p.type == ShaderPropertyType::Texture2D) ++sh.textureCount;
+    return r;
+}
+
+}  // namespace me::shadergraph

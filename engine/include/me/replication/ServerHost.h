@@ -151,6 +151,8 @@ private:
     ComponentId transformId_ = kInvalidComponent;
     ComponentId serverOnlyId_ = kInvalidComponent;
     ComponentId alwaysRelevantId_ = kInvalidComponent;
+    ComponentId directionalLightId_ = kInvalidComponent;
+    ComponentId ambientLightId_ = kInvalidComponent;
     ComponentId characterId_ = kInvalidComponent;
     uint64_t schemaHash_ = 0;
 

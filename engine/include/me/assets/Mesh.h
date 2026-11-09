@@ -32,6 +32,9 @@ void computeBounds(MeshData& mesh);
 
 // Placeholder: unit cube standing on the ground (y from 0 to 1), white.
 MeshData makeCubeMesh();
+// Previews (material / shader graph): a UV sphere around the origin and a flat square (+Y up).
+MeshData makeSphereMesh(float radius = 0.5f, int segments = 48, int rings = 24);
+MeshData makePlaneMesh(float size = 1.0f);
 
 inline uint32_t packColor(float r, float g, float b, float a = 1.0f) {
     auto c = [](float v) { return static_cast<uint32_t>(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f); };

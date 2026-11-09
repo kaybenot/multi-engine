@@ -33,6 +33,7 @@ inline DrawItem makeDrawItem(SceneRenderer& renderer, const Transform& t, const 
     in.scale[2] = t.scale.z;
     if (model) {
         item.mesh = renderer.meshFor(model->mesh);
+        item.material = renderer.materialFor(model->material);
         for (int i = 0; i < 4; ++i) in.color[i] = static_cast<float>((model->tint >> (i * 8)) & 255) / 255.0f;
     } else {
         in.color[0] = in.color[1] = 0.62f;
@@ -43,7 +44,18 @@ inline DrawItem makeDrawItem(SceneRenderer& renderer, const Transform& t, const 
 }
 
 // Every entity with a Transform. With a client, positions are interpolated (what the player sees).
+// Entities with lights only (DirectionalLight / AmbientLight and no Model) are not drawn.
 void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientHost* client, std::vector<DrawItem>& out);
+
+// True for entities that are only a light (any light component, no Model).
+bool isLightOnly(const World& world, EntityId e, ComponentId modelId);
+
+// Lights of a world: the first DirectionalLight is the main light (its Transform's rotation aims
+// it: lights shine along the entity's forward axis, -Z), the first AmbientLight the ambient;
+// point / spot / area lights and further directional lights go to out.lights. Missing main /
+// ambient lights keep the defaults of SceneLighting. With a client, light positions are
+// interpolated like everything else.
+void collectLighting(const World& world, SceneLighting& out, const ClientHost* client = nullptr);
 
 // The entity this client controls (owned by it, with a Transform), or kInvalidEntity.
 EntityId findOwnEntity(const World& world, const ClientHost& client);
@@ -72,7 +84,22 @@ struct FollowCamera {
     Vec3 forward() const { return {-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)}; }
     Vec3 position() const { return target + Vec3{0, 1.5f, 0} - forward() * distance; }
     Mat4 view() const { return lookAt(position(), target + Vec3{0, 1.5f, 0}, {0, 1, 0}); }
-    Mat4 viewProj(float aspect) const { return perspective(fovY, aspect, 0.1f, 2000.0f) * view(); }
+    static constexpr float kNear = 0.1f;
+    static constexpr float kFar = 2000.0f;
+    Mat4 projection(float aspect) const { return perspective(fovY, aspect, kNear, kFar); }
+    Mat4 viewProj(float aspect) const { return projection(aspect) * view(); }
+
+    // The scene view of this camera (lighting is filled separately: collectLighting()).
+    SceneView sceneView(float aspect) const {
+        SceneView v;
+        v.view = view();
+        v.projection = projection(aspect);
+        v.cameraPosition = position();
+        v.fovY = fovY;
+        v.nearPlane = kNear;
+        v.farPlane = kFar;
+        return v;
+    }
 };
 
 }  // namespace me::render

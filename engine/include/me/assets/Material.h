@@ -1,0 +1,128 @@
+#pragma once
+// Materials, compiled shaders and textures as the game loads them.
+//
+//   Assets/Foo.shadergraph   shader graph (JSON, edited in the editor's Shader Graph window)
+//      -> Library/Imported/<id>.shader   CompiledShader: SPIR-V + property list + render state
+//   Assets/Foo.mat           MaterialFile (JSON): a shader graph + values for its properties
+//   Assets/Foo.png           texture source
+//      -> Library/Imported/<id>.tex      TextureData: RGBA8 with mipmaps
+//
+// Like meshes, shader graphs and textures are converted in the editor only: games never compile
+// shaders or decode PNGs at run time. A Model component points at a .mat (or directly at a
+// .shadergraph, which then uses its default values).
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "me/assets/AssetDatabase.h"
+
+namespace me {
+
+// ------------------------------------------------------------------------------------------------
+// Compiled shader
+
+enum class ShaderPropertyType : uint8_t { Float, Vector2, Vector3, Vector4, Color, Int, Bool, Texture2D };
+// What an unassigned texture property samples.
+enum class TextureDefault : uint8_t { White, Black, Gray, Normal };
+enum class SamplerFilter : uint8_t { Point, Linear, Trilinear };
+enum class SamplerWrap : uint8_t { Repeat, Clamp, Mirror };
+
+struct ShaderProperty {
+    std::string name;       // shown in the material inspector
+    std::string reference;  // identifier in the shader and key in .mat files (e.g. "_BaseColor")
+    ShaderPropertyType type = ShaderPropertyType::Float;
+    std::array<float, 4> value{0, 0, 0, 0};  // default (colors: sRGB unless hdr)
+    bool hdr = false;                        // Color: stored linear, may exceed 1
+    bool slider = false;                     // Float: shown as a slider in [rangeMin, rangeMax]
+    float rangeMin = 0.0f;
+    float rangeMax = 1.0f;
+    bool exposed = true;  // false: internal (e.g. a texture picked directly on a graph node)
+    // Texture2D
+    AssetId texture = 0;
+    TextureDefault textureDefault = TextureDefault::White;
+    SamplerFilter filter = SamplerFilter::Trilinear;
+    SamplerWrap wrap = SamplerWrap::Repeat;
+    // Layout: every property owns one float4 of the material block at `offset` (textures put
+    // their texel size there: 1/width, 1/height, width, height). Textures are bound at `slot`.
+    uint32_t offset = 0;
+    int32_t slot = -1;
+};
+
+enum class BlendMode : uint8_t { Alpha, Premultiply, Additive, Multiply };
+enum class CullMode : uint8_t { Back, Front, Off };
+enum class DepthTest : uint8_t { LessEqual, Less, Equal, GreaterEqual, Greater, NotEqual, Always, Never };
+
+struct ShaderRenderState {
+    bool transparent = false;  // drawn after opaque geometry, sorted back to front, blended
+    BlendMode blend = BlendMode::Alpha;
+    CullMode cull = CullMode::Back;
+    bool depthWrite = true;
+    DepthTest depthTest = DepthTest::LessEqual;
+    bool alphaClip = false;
+    int32_t queue = 0;  // draw order inside opaque / transparent (lower first)
+};
+
+struct CompiledShader {
+    std::string name;
+    ShaderRenderState state;
+    std::vector<ShaderProperty> properties;
+    uint32_t uniformBytes = 16;  // size of the material block (multiple of 16)
+    uint32_t textureCount = 0;
+    std::vector<uint32_t> vertexSpirv;    // entry point "vsMain"
+    std::vector<uint32_t> fragmentSpirv;  // entry point "psMain"
+
+    const ShaderProperty* find(const std::string& reference) const {
+        for (const ShaderProperty& p : properties)
+            if (p.reference == reference) return &p;
+        return nullptr;
+    }
+};
+
+inline constexpr uint32_t kMaxMaterialTextures = 16;
+inline constexpr uint32_t kMaxMaterialBytes = 2048;  // 128 properties
+
+bool writeCompiledShader(const std::filesystem::path& path, const CompiledShader& shader, std::string* error = nullptr);
+bool readCompiledShader(const std::filesystem::path& path, CompiledShader& shader, std::string* error = nullptr);
+
+// ------------------------------------------------------------------------------------------------
+// Material (.mat): a shader graph and values for some of its properties (the rest keep the
+// graph's defaults). Values are keyed by the property's reference name, so they survive
+// reordering properties in the graph.
+
+struct MaterialFile {
+    AssetId shader = 0;
+    std::map<std::string, std::array<float, 4>> values;
+    std::map<std::string, AssetId> textures;
+};
+
+bool readMaterialFile(const std::filesystem::path& path, MaterialFile& out, std::string* error = nullptr);
+bool writeMaterialFile(const std::filesystem::path& path, const MaterialFile& material, std::string* error = nullptr);
+
+// The material block for `shader`: defaults, overridden by `material` (may be null). Colors are
+// converted from sRGB to linear here; texture texel sizes are left at zero (the renderer
+// writes them when it binds the textures).
+void buildMaterialBlock(const CompiledShader& shader, const MaterialFile* material, std::vector<uint8_t>& out);
+// The texture each slot uses (0 = the property's default texture).
+void materialTextures(const CompiledShader& shader, const MaterialFile* material, std::vector<AssetId>& outBySlot);
+
+const char* propertyTypeName(ShaderPropertyType type);
+
+// ------------------------------------------------------------------------------------------------
+// Texture (.tex): RGBA8, with its mip chain.
+
+struct TextureData {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool srgb = true;  // color data (false for normal maps, masks, data)
+    std::vector<std::vector<uint8_t>> mips;  // mips[0] = width*height*4 bytes, then halves
+};
+
+bool writeTexture(const std::filesystem::path& path, const TextureData& texture, std::string* error = nullptr);
+bool readTexture(const std::filesystem::path& path, TextureData& texture, std::string* error = nullptr);
+// Box-filters mips[0] down to 1x1 (keeps mips[0]); sRGB data is averaged in linear space.
+void generateMips(TextureData& texture);
+
+}  // namespace me

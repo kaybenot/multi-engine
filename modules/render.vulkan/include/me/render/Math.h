@@ -5,6 +5,10 @@
 
 namespace me::render {
 
+// sRGB <-> linear for one color channel (colors picked in the editor are sRGB; lighting is linear).
+inline float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+inline float linearToSrgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f; }
+
 // Column-major 4x4 matrix (m[column][row]), matching what shaders receive.
 struct Mat4 {
     float m[4][4] = {};
@@ -72,6 +76,76 @@ inline bool projectToScreen(const Mat4& viewProj, Vec3 p, float& sx, float& sy, 
     sy = (y / w) * 0.5f + 0.5f;
     depth = z / w;
     return true;
+}
+
+// Clips the segment a-b to what the camera sees (near plane and the four screen edges, done in
+// clip space before the perspective divide) and returns the visible part in [0,1] screen space.
+// Unlike projecting both ends, this keeps lines that pass behind the camera or off screen:
+// a huge ground outline seen from inside still shows the part in front of the camera.
+inline bool clipSegmentToScreen(const Mat4& viewProj, Vec3 a, Vec3 b, float& ax, float& ay, float& bx, float& by) {
+    auto toClip = [&](Vec3 p, float c[4]) {
+        for (int r = 0; r < 4; ++r) c[r] = viewProj.m[0][r] * p.x + viewProj.m[1][r] * p.y + viewProj.m[2][r] * p.z + viewProj.m[3][r];
+    };
+    float ca[4], cb[4];
+    toClip(a, ca);
+    toClip(b, cb);
+    // Signed distances to the planes: x >= -w, x <= w, y >= -w, y <= w, z >= 0 (Vulkan depth 0..1).
+    auto distances = [](const float c[4], float d[5]) {
+        d[0] = c[3] + c[0];
+        d[1] = c[3] - c[0];
+        d[2] = c[3] + c[1];
+        d[3] = c[3] - c[1];
+        d[4] = c[2];
+    };
+    float da[5], db[5];
+    distances(ca, da);
+    distances(cb, db);
+    float t0 = 0.0f, t1 = 1.0f;
+    for (int i = 0; i < 5; ++i) {
+        if (da[i] < 0.0f && db[i] < 0.0f) return false;  // completely outside this plane
+        if (da[i] < 0.0f) t0 = std::fmax(t0, da[i] / (da[i] - db[i]));
+        else if (db[i] < 0.0f) t1 = std::fmin(t1, da[i] / (da[i] - db[i]));
+        if (t0 > t1) return false;
+    }
+    float pa[4], pb[4];
+    for (int r = 0; r < 4; ++r) {
+        pa[r] = ca[r] + (cb[r] - ca[r]) * t0;
+        pb[r] = ca[r] + (cb[r] - ca[r]) * t1;
+    }
+    if (pa[3] <= 1e-7f || pb[3] <= 1e-7f) return false;
+    ax = (pa[0] / pa[3]) * 0.5f + 0.5f;
+    ay = (pa[1] / pa[3]) * 0.5f + 0.5f;
+    bx = (pb[0] / pb[3]) * 0.5f + 0.5f;
+    by = (pb[1] / pb[3]) * 0.5f + 0.5f;
+    return true;
+}
+
+// Inverse of a general 4x4 matrix (identity if it is singular).
+inline Mat4 inverse(const Mat4& a) {
+    const float* m = &a.m[0][0];
+    float inv[16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    float det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if (std::fabs(det) < 1e-30f) return Mat4::identity();
+    Mat4 r;
+    float* o = &r.m[0][0];
+    for (int i = 0; i < 16; ++i) o[i] = inv[i] / det;
+    return r;
 }
 
 // Rotation of an entity as a 3x3 matrix r[row][col]: R = Ry(yaw) * Rx(pitch) * Rz(roll)

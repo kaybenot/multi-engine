@@ -1,5 +1,6 @@
 // Multi Engine editor.
-//   editor.exe [--project <folder>] [--validation] [--no-vsync]
+//   editor.exe [--project <folder>] [--open <file>] [--validation] [--no-vsync]
+//   --open: a file of the project to open at start (scene, shader graph, ...), as a double-click would
 // Without --project the project hub opens (pick, create or clone a project).
 #include <chrono>
 #include <cstring>
@@ -40,6 +41,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
         else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) options.project = editor::pathFromUtf8(argv[++i]);
+        else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) options.open = editor::pathFromUtf8(argv[++i]);
     }
 
     // Per-user settings (%APPDATA%\MultiEngine\Editor on Windows), never inside the engine or a project.

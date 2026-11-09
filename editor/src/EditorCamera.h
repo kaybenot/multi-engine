@@ -12,7 +12,7 @@ struct EditorCamera {
     Vec3 position{0.0f, 60.0f, 90.0f};
     float yaw = 0.0f;      // 0 = looking towards -Z
     float pitch = -0.6f;
-    float speed = 40.0f;   // units per second
+    float speed = 40.0f;   // units per second (wheel while flying: 0.01 .. 100000)
     float fovY = 1.0472f;  // 60 degrees
     float zNear = 0.1f;
     float zFar = 4000.0f;
@@ -34,7 +34,8 @@ struct EditorCamera {
     void focus(Vec3 target, float distance = 25.0f) { position = target - forward() * distance; }
 
     render::Mat4 view() const { return render::lookAt(position, position + forward(), {0.0f, 1.0f, 0.0f}); }
-    render::Mat4 viewProj(float aspect) const { return render::perspective(fovY, aspect, zNear, zFar) * view(); }
+    render::Mat4 projection(float aspect) const { return render::perspective(fovY, aspect, zNear, zFar); }
+    render::Mat4 viewProj(float aspect) const { return projection(aspect) * view(); }
 
     // OpenGL-style projection (Y up, depth -1..1) for ImGuizmo, which assumes GL conventions.
     render::Mat4 projectionGL(float aspect) const {

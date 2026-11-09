@@ -1,51 +1,173 @@
 #include "me/render/SceneRenderer.h"
 
+#include "ClusteredForward.h"
+
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <vector>
 
+#include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 
 namespace me::render {
 namespace {
 
+// Push constants of the editor grid (the only pipeline that does not use the frame data).
 struct PushData {
     float c0[4], c1[4], c2[4], c3[4];  // view-projection matrix, column by column
     float cameraPos[4];                // xyz = camera position, w = grid extent
 };
 static_assert(sizeof(PushData) == 80);
 
-VkShaderModule loadShader(VkDevice device, const std::string& path, std::string* error) {
+// set 0, binding 0. Must match MEFrame in shaders/lib/me_core.slang (everything is float4, so
+// the layout is the same under every buffer layout rule).
+struct FrameData {
+    float view[16], proj[16], viewProj[16], invView[16], invProj[16], invViewProj[16];  // column-major
+    float cameraPos[4];     // xyz, w = 1 orthographic / 0 perspective
+    float cameraDir[4];     // xyz = forward, w = vertical field of view (radians)
+    float cameraParams[4];  // near, far, 1 / far, aspect
+    float screen[4];        // width, height, 1 / width, 1 / height (pixels)
+    float time[4];          // time, sin(time), cos(time), delta time
+    float sunDir[4];        // xyz = towards the light, w = intensity
+    float sunColor[4];      // linear rgb
+    float ambientSky[4];    // linear rgb * intensity
+    float ambientEquator[4];
+    float ambientGround[4];
+    float clusterGrid[4];   // clusters x, y, z, global (directional) lights
+    float clusterDepth[4];  // slice = log(depth) * x + y; z = lights in total
+};
+static_assert(sizeof(FrameData) == 576);
+
+constexpr uint32_t kSetsPerPool = 16;
+
+std::vector<uint32_t> readSpirv(const std::string& path, std::string* error) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         if (error) *error = "shader not found: " + path;
-        return VK_NULL_HANDLE;
+        return {};
     }
-    std::vector<char> bytes(static_cast<size_t>(file.tellg()));
-    file.seekg(0);
-    file.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (bytes.size() % 4 != 0 || bytes.empty()) {
+    const size_t size = static_cast<size_t>(file.tellg());
+    if (size == 0 || size % 4 != 0) {
         if (error) *error = "invalid SPIR-V: " + path;
-        return VK_NULL_HANDLE;
+        return {};
     }
+    std::vector<uint32_t> words(size / 4);
+    file.seekg(0);
+    file.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(size));
+    return words;
+}
+
+VkShaderModule createModule(VkDevice device, const std::vector<uint32_t>& code) {
+    if (code.empty()) return VK_NULL_HANDLE;
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    ci.codeSize = bytes.size();
-    ci.pCode = reinterpret_cast<const uint32_t*>(bytes.data());
+    ci.codeSize = code.size() * 4;
+    ci.pCode = code.data();
     VkShaderModule module = VK_NULL_HANDLE;
-    if (vkCreateShaderModule(device, &ci, nullptr, &module) != VK_SUCCESS && error) *error = "vkCreateShaderModule: " + path;
+    if (vkCreateShaderModule(device, &ci, nullptr, &module) != VK_SUCCESS) return VK_NULL_HANDLE;
     return module;
 }
 
+size_t alignUp(size_t v, size_t a) { return (v + a - 1) / a * a; }
+
+VkCompareOp compareOp(DepthTest t) {
+    switch (t) {
+        case DepthTest::Less: return VK_COMPARE_OP_LESS;
+        case DepthTest::Equal: return VK_COMPARE_OP_EQUAL;
+        case DepthTest::GreaterEqual: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+        case DepthTest::Greater: return VK_COMPARE_OP_GREATER;
+        case DepthTest::NotEqual: return VK_COMPARE_OP_NOT_EQUAL;
+        case DepthTest::Always: return VK_COMPARE_OP_ALWAYS;
+        case DepthTest::Never: return VK_COMPARE_OP_NEVER;
+        default: return VK_COMPARE_OP_LESS_OR_EQUAL;
+    }
+}
+
+void copyMatrix(const Mat4& m, float out[16]) { std::memcpy(out, &m.m[0][0], sizeof(float) * 16); }
+
 }  // namespace
 
-bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirectory, std::string* error) {
+// ================================================================================== asset loader
+
+AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
+    const AssetDatabase* db = &assets;
+    AssetLoader loader;
+    loader.material = [db](uint64_t id, MaterialFile& out) {
+        const AssetInfo* info = db->find(id);
+        if (!info) return false;
+        if (info->type == AssetType::ShaderGraph) {
+            out = MaterialFile{};
+            out.shader = id;
+            return true;
+        }
+        return info->type == AssetType::Material && readMaterialFile(info->path, out);
+    };
+    loader.shader = [db](uint64_t id, CompiledShader& out) { return readCompiledShader(db->importedPath(id, ".shader"), out); };
+    loader.texture = [db](uint64_t id, TextureData& out) { return readTexture(db->importedPath(id, ".tex"), out); };
+    return loader;
+}
+
+// ================================================================================== init
+
+SceneRenderer::SceneRenderer() : clusters_(std::make_unique<ClusteredLights>()) {}
+SceneRenderer::~SceneRenderer() = default;
+
+bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirectory, std::string* error, uint32_t maxMaterials) {
     ctx_ = &context;
     VkDevice device = ctx_->device();
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(ctx_->physicalDevice(), &props);
+    alignment_ = std::max({size_t{16}, static_cast<size_t>(props.limits.minUniformBufferOffsetAlignment),
+                           static_cast<size_t>(props.limits.minStorageBufferOffsetAlignment)});
 
+    // --- descriptor set layouts: frame (+ material block, lights, clusters), material textures
+    {
+        const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutBinding b[5]{};
+        b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr};
+        b[1] = {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, stages, nullptr};
+        for (uint32_t i = 2; i < 5; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
+        VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        ci.bindingCount = 5;
+        ci.pBindings = b;
+        if (vkCreateDescriptorSetLayout(device, &ci, nullptr, &frameSetLayout_) != VK_SUCCESS) {
+            if (error) *error = "vkCreateDescriptorSetLayout (frame)";
+            return false;
+        }
+    }
+    {
+        VkDescriptorSetLayoutBinding b[kMaxMaterialTextures]{};
+        for (uint32_t i = 0; i < kMaxMaterialTextures; ++i)
+            b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        ci.bindingCount = kMaxMaterialTextures;
+        ci.pBindings = b;
+        if (vkCreateDescriptorSetLayout(device, &ci, nullptr, &textureSetLayout_) != VK_SUCCESS) {
+            if (error) *error = "vkCreateDescriptorSetLayout (textures)";
+            return false;
+        }
+    }
+    {
+        const uint32_t kMaxSets = std::max(maxMaterials, 4u);
+        VkDescriptorPoolSize sizes[1] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxSets * kMaxMaterialTextures}};
+        VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        ci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+        ci.maxSets = kMaxSets;
+        ci.poolSizeCount = 1;
+        ci.pPoolSizes = sizes;
+        if (vkCreateDescriptorPool(device, &ci, nullptr, &descriptorPool_) != VK_SUCCESS) {
+            if (error) *error = "vkCreateDescriptorPool";
+            return false;
+        }
+        poolRef_ = std::make_shared<VkDescriptorPool>(descriptorPool_);
+    }
     VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushData)};
+    VkDescriptorSetLayout setLayouts[2] = {frameSetLayout_, textureSetLayout_};
     VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    lci.setLayoutCount = 2;
+    lci.pSetLayouts = setLayouts;
     lci.pushConstantRangeCount = 1;
     lci.pPushConstantRanges = &range;
     if (vkCreatePipelineLayout(device, &lci, nullptr, &layout_) != VK_SUCCESS) {
@@ -53,44 +175,92 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
         return false;
     }
 
-    const std::string dir = shaderDirectory + "/";
-    VkShaderModule meshVS = loadShader(device, dir + "scene.meshVS.spv", error);
-    VkShaderModule meshPS = loadShader(device, dir + "scene.meshPS.spv", error);
-    VkShaderModule gridVS = loadShader(device, dir + "scene.gridVS.spv", error);
-    VkShaderModule gridPS = loadShader(device, dir + "scene.gridPS.spv", error);
-    bool ok = meshVS && meshPS && gridVS && gridPS;
-    if (ok) {
-        meshPipeline_ = createPipeline(meshVS, meshPS, /*meshes*/ true, /*blend*/ false, /*depthWrite*/ true);
-        gridPipeline_ = createPipeline(gridVS, gridPS, /*meshes*/ false, /*blend*/ true, /*depthWrite*/ false);
-        ok = meshPipeline_ && gridPipeline_;
-        if (!ok && error) *error = "pipeline creation failed";
+    // --- samplers [filter][wrap]
+    for (int f = 0; f < 3; ++f)
+        for (int w = 0; w < 3; ++w) {
+            VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            si.magFilter = f == 0 ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+            si.minFilter = si.magFilter;
+            si.mipmapMode = f == 2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            const VkSamplerAddressMode mode = w == 0   ? VK_SAMPLER_ADDRESS_MODE_REPEAT
+                                              : w == 1 ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+                                                       : VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+            si.addressModeU = si.addressModeV = si.addressModeW = mode;
+            si.maxLod = VK_LOD_CLAMP_NONE;
+            if (vkCreateSampler(device, &si, nullptr, &samplers_[f][w]) != VK_SUCCESS) {
+                if (error) *error = "vkCreateSampler";
+                return false;
+            }
+        }
+
+    // --- built-in textures: white, black, gray, flat normal (1x1)
+    const uint8_t pixels[4][4] = {{255, 255, 255, 255}, {0, 0, 0, 255}, {128, 128, 128, 255}, {128, 128, 255, 255}};
+    for (const auto& p : pixels) {
+        TextureData t;
+        t.width = t.height = 1;
+        t.srgb = false;
+        t.mips.push_back(std::vector<uint8_t>(p, p + 4));
+        uploadTexture(t, 0);
     }
-    for (VkShaderModule m : {meshVS, meshPS, gridVS, gridPS})
-        if (m) vkDestroyShaderModule(device, m, nullptr);
-    if (ok) upload(makeCubeMesh());  // handle 0
+
+    // --- shaders: the grid and the default material
+    const std::string dir = shaderDirectory + "/";
+    const std::vector<uint32_t> gridVS = readSpirv(dir + "scene.gridVS.spv", error);
+    const std::vector<uint32_t> gridPS = readSpirv(dir + "scene.gridPS.spv", error);
+    defaultVS_ = readSpirv(dir + "default.vsMain.spv", error);
+    defaultPS_ = readSpirv(dir + "default.psMain.spv", error);
+    if (gridVS.empty() || gridPS.empty() || defaultVS_.empty() || defaultPS_.empty()) return false;
+    {
+        VkShaderModule vs = createModule(device, gridVS), ps = createModule(device, gridPS);
+        ShaderRenderState grid;
+        grid.transparent = true;
+        grid.cull = CullMode::Off;
+        grid.depthWrite = false;
+        if (vs && ps) gridPipeline_ = createPipeline(vs, ps, "gridVS", "gridPS", /*meshes*/ false, grid);
+        if (vs) vkDestroyShaderModule(device, vs, nullptr);
+        if (ps) vkDestroyShaderModule(device, ps, nullptr);
+    }
+    auto defaultShader = std::make_shared<CompiledShader>();
+    defaultShader->name = "Default";
+    defaultShader->state.cull = CullMode::Off;  // imported models are not guaranteed to be closed / consistently wound
+    defaultShader->vertexSpirv = defaultVS_;
+    defaultShader->fragmentSpirv = defaultPS_;
+    GpuShader shader;
+    shader.meta = defaultShader;
+    shader.pipeline = createShaderPipeline(*defaultShader, error);
+    shader.alive = true;
+    shaders_.push_back(shader);
+    GpuMaterial material;
+    material.shader = 0;
+    material.alive = true;
+    materials_.push_back(material);
+    if (!gridPipeline_ || !shaders_[0].pipeline) {
+        if (error && error->empty()) *error = "pipeline creation failed";
+        return false;
+    }
+    upload(makeCubeMesh());  // handle 0
 
     // GPU timing of the scene pass (optional: some devices have no timestamps on this queue).
-    VkPhysicalDeviceProperties props{};
-    vkGetPhysicalDeviceProperties(ctx_->physicalDevice(), &props);
     if (props.limits.timestampComputeAndGraphics && props.limits.timestampPeriod > 0.0f) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         qi.queryCount = 2 * VulkanContext::kFramesInFlight;
         if (vkCreateQueryPool(device, &qi, nullptr, &timestamps_) == VK_SUCCESS) timestampPeriodNs_ = props.limits.timestampPeriod;
     }
-    return ok;
+    return true;
 }
 
-VkPipeline SceneRenderer::createPipeline(VkShaderModule vs, VkShaderModule ps, bool meshes, bool blend, bool depthWrite) {
+VkPipeline SceneRenderer::createPipeline(VkShaderModule vs, VkShaderModule ps, const char* vsEntry, const char* psEntry, bool meshes,
+                                         const ShaderRenderState& state) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vs;
-    stages[0].pName = meshes ? "meshVS" : "gridVS";
+    stages[0].pName = vsEntry;
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = ps;
-    stages[1].pName = meshes ? "meshPS" : "gridPS";
+    stages[1].pName = psEntry;
 
     VkVertexInputBindingDescription bindings[2] = {
         {0, sizeof(MeshVertex), VK_VERTEX_INPUT_RATE_VERTEX},
@@ -121,25 +291,45 @@ VkPipeline SceneRenderer::createPipeline(VkShaderModule vs, VkShaderModule ps, b
     viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = VK_CULL_MODE_NONE;  // imported models are not guaranteed to be closed / consistently wound
+    raster.cullMode = state.cull == CullMode::Back ? VK_CULL_MODE_BACK_BIT : state.cull == CullMode::Front ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     raster.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     depth.depthTestEnable = VK_TRUE;
-    depth.depthWriteEnable = depthWrite ? VK_TRUE : VK_FALSE;
-    depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    depth.depthWriteEnable = state.depthWrite ? VK_TRUE : VK_FALSE;
+    depth.depthCompareOp = compareOp(state.depthTest);
     VkPipelineColorBlendAttachmentState blendState{};
     blendState.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    if (blend) {
+    if (state.transparent) {
         blendState.blendEnable = VK_TRUE;
-        blendState.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blendState.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blendState.colorBlendOp = VK_BLEND_OP_ADD;
+        blendState.alphaBlendOp = VK_BLEND_OP_ADD;
         blendState.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blendState.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        blendState.alphaBlendOp = VK_BLEND_OP_ADD;
+        switch (state.blend) {
+            case BlendMode::Premultiply:
+                blendState.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                blendState.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                break;
+            case BlendMode::Additive:
+                blendState.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                blendState.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                blendState.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                blendState.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                break;
+            case BlendMode::Multiply:
+                blendState.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+                blendState.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+                blendState.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                blendState.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                break;
+            default:
+                blendState.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                blendState.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                break;
+        }
     }
     VkPipelineColorBlendStateCreateInfo colorBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     colorBlend.attachmentCount = 1;
@@ -174,7 +364,19 @@ VkPipeline SceneRenderer::createPipeline(VkShaderModule vs, VkShaderModule ps, b
     return pipeline;
 }
 
-// ---------------------------------------------------------------- buffers & meshes
+VkPipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std::string* error) {
+    VkDevice device = ctx_->device();
+    VkShaderModule vs = createModule(device, shader.vertexSpirv);
+    VkShaderModule ps = createModule(device, shader.fragmentSpirv);
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (vs && ps) pipeline = createPipeline(vs, ps, "vsMain", "psMain", /*meshes*/ true, shader.state);
+    if (vs) vkDestroyShaderModule(device, vs, nullptr);
+    if (ps) vkDestroyShaderModule(device, ps, nullptr);
+    if (!pipeline && error) *error = "cannot create the pipeline of shader '" + shader.name + "' (invalid SPIR-V?)";
+    return pipeline;
+}
+
+// ================================================================================== buffers & meshes
 
 bool SceneRenderer::createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible) {
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -235,6 +437,8 @@ MeshHandle SceneRenderer::upload(const MeshData& mesh) {
     return static_cast<MeshHandle>(meshes_.size() - 1);
 }
 
+MeshHandle SceneRenderer::addMesh(const MeshData& mesh) { return upload(mesh); }
+
 MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
     if (assetId == 0) return 0;
     auto it = byAsset_.find(assetId);
@@ -271,27 +475,352 @@ void SceneRenderer::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
     mx = meshes_.empty() ? Vec3{0.5f, 1, 0.5f} : meshes_[mesh].boundsMax;
 }
 
-// ---------------------------------------------------------------- target
+// ================================================================================== textures
 
-bool SceneRenderer::createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect) {
+TextureHandle SceneRenderer::uploadTexture(const TextureData& data, uint64_t asset) {
+    GpuTexture tex;
+    tex.width = data.width;
+    tex.height = data.height;
+    tex.asset = asset;
+    const uint32_t mips = static_cast<uint32_t>(data.mips.size());
+    const VkFormat format = data.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    size_t total = 0;
+    for (const auto& m : data.mips) total += m.size();
+    Buffer staging;
+    if (mips == 0 || !createImage(tex.image, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                                  data.width, data.height, mips) ||
+        !createBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) {
+        logError("texture upload failed ({}x{})", data.width, data.height);
+        destroyImageLater(tex.image);
+        destroyBufferLater(staging);
+        return 0;
+    }
+    std::vector<VkBufferImageCopy> copies;
+    size_t offset = 0;
+    uint32_t w = data.width, h = data.height;
+    for (uint32_t i = 0; i < mips; ++i) {
+        std::memcpy(static_cast<uint8_t*>(staging.mapped) + offset, data.mips[i].data(), data.mips[i].size());
+        VkBufferImageCopy c{};
+        c.bufferOffset = offset;
+        c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
+        c.imageExtent = {w, h, 1};
+        copies.push_back(c);
+        offset += data.mips[i].size();
+        w = std::max(1u, w / 2);
+        h = std::max(1u, h / 2);
+    }
+    vmaFlushAllocation(ctx_->allocator(), staging.allocation, 0, total);
+    VkImage image = tex.image.image;
+    VkBuffer src = staging.buffer;
+    ctx_->immediate([&](VkCommandBuffer cmd) {
+        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.imageMemoryBarrierCount = 1;
+        dep.pImageMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(cmd, &dep);
+        vkCmdCopyBufferToImage(cmd, src, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(copies.size()), copies.data());
+        b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+        b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier2(cmd, &dep);
+    });
+    vmaDestroyBuffer(ctx_->allocator(), staging.buffer, staging.allocation);  // immediate() waited
+    textures_.push_back(tex);
+    return static_cast<TextureHandle>(textures_.size() - 1);
+}
+
+void SceneRenderer::destroyTexture(GpuTexture& texture) {
+    destroyImageLater(texture.image);
+    texture = GpuTexture{};
+}
+
+TextureHandle SceneRenderer::textureFor(uint64_t assetId) {
+    if (assetId == 0) return 0;
+    auto it = texturesByAsset_.find(assetId);
+    if (it != texturesByAsset_.end()) return it->second;
+    TextureHandle handle = 0;
+    TextureData data;
+    if (assetLoader_.texture && assetLoader_.texture(assetId, data) && !data.mips.empty()) {
+        // reuse a free slot (a texture dropped after re-import)
+        for (TextureHandle i = 4; i < textures_.size(); ++i)
+            if (!textures_[i].image.image) {
+                TextureHandle fresh = uploadTexture(data, assetId);
+                if (fresh) {
+                    textures_[i] = textures_[fresh];
+                    textures_.pop_back();
+                    handle = i;
+                }
+                break;
+            }
+        if (!handle) handle = uploadTexture(data, assetId);
+    }
+    texturesByAsset_[assetId] = handle;
+    return handle;
+}
+
+VkImageView SceneRenderer::textureView(uint64_t assetId, uint32_t* width, uint32_t* height) {
+    const TextureHandle t = textureFor(assetId);
+    if (t == 0 || t >= textures_.size()) return VK_NULL_HANDLE;
+    if (width) *width = textures_[t].width;
+    if (height) *height = textures_[t].height;
+    return textures_[t].image.view;
+}
+
+VkSampler SceneRenderer::samplerFor(SamplerFilter filter, SamplerWrap wrap) const {
+    return samplers_[std::min<int>(static_cast<int>(filter), 2)][std::min<int>(static_cast<int>(wrap), 2)];
+}
+
+// ================================================================================== shaders & materials
+
+ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error) {
+    auto it = shadersByAsset_.find(assetId);
+    if (it != shadersByAsset_.end()) return it->second;
+    auto meta = std::make_shared<CompiledShader>();
+    ShaderHandle handle = 0;
+    if (!assetLoader_.shader || !assetLoader_.shader(assetId, *meta)) {
+        if (error) *error = "the shader graph is not compiled (open it and fix its errors, or reimport it)";
+    } else if (VkPipeline pipeline = createShaderPipeline(*meta, error)) {
+        GpuShader s;
+        s.meta = meta;
+        s.pipeline = pipeline;
+        s.asset = assetId;
+        s.alive = true;
+        handle = static_cast<ShaderHandle>(shaders_.size());
+        for (ShaderHandle i = 1; i < shaders_.size(); ++i)
+            if (!shaders_[i].alive && !shaders_[i].pipeline) {
+                handle = i;
+                break;
+            }
+        if (handle == shaders_.size()) shaders_.push_back(s);
+        else shaders_[handle] = s;
+    }
+    shadersByAsset_[assetId] = handle;  // 0 = failed (cached until invalidated)
+    return handle;
+}
+
+ShaderHandle SceneRenderer::createShader(const CompiledShader& shader, std::string* error) {
+    VkPipeline pipeline = createShaderPipeline(shader, error);
+    if (!pipeline) return 0;
+    GpuShader s;
+    s.meta = std::make_shared<CompiledShader>(shader);
+    s.pipeline = pipeline;
+    s.alive = true;
+    for (ShaderHandle i = 1; i < shaders_.size(); ++i)
+        if (!shaders_[i].alive && !shaders_[i].pipeline) {
+            shaders_[i] = s;
+            return i;
+        }
+    shaders_.push_back(s);
+    return static_cast<ShaderHandle>(shaders_.size() - 1);
+}
+
+void SceneRenderer::destroyShader(ShaderHandle handle) {
+    if (handle == 0 || handle >= shaders_.size() || !shaders_[handle].alive) return;
+    GpuShader& s = shaders_[handle];
+    VkDevice device = ctx_->device();
+    VkPipeline pipeline = s.pipeline;
+    if (pipeline) ctx_->defer([device, pipeline] { vkDestroyPipeline(device, pipeline, nullptr); });
+    s = GpuShader{};
+    // materials still pointing at it fall back to the default shader
+    for (GpuMaterial& m : materials_)
+        if (m.alive && m.shader == handle) {
+            m.shader = 0;
+            m.dirty = true;
+        }
+}
+
+MaterialHandle SceneRenderer::allocMaterial() {
+    for (MaterialHandle i = 1; i < materials_.size(); ++i)
+        if (!materials_[i].alive && !materials_[i].textures) return i;
+    materials_.emplace_back();
+    return static_cast<MaterialHandle>(materials_.size() - 1);
+}
+
+MaterialHandle SceneRenderer::materialFor(uint64_t assetId) {
+    if (assetId == 0 || !ctx_) return 0;
+    auto it = materialsByAsset_.find(assetId);
+    if (it != materialsByAsset_.end()) return it->second;
+    MaterialHandle handle = 0;
+    std::string error;
+    MaterialFile file;
+    if (!assetLoader_.material || !assetLoader_.material(assetId, file)) {
+        error = "not a material or shader graph";
+    } else if (file.shader == 0) {
+        error = "the material has no shader graph";
+    } else if (ShaderHandle shader = shaderFor(file.shader, &error)) {
+        handle = allocMaterial();
+        GpuMaterial& m = materials_[handle];
+        m = GpuMaterial{};
+        m.shader = shader;
+        m.values = std::move(file);
+        m.asset = assetId;
+        m.alive = true;
+    }
+    if (handle == 0) {
+        auto [entry, inserted] = materialErrors_.insert_or_assign(assetId, error);
+        if (inserted) logWarn("material {}: {} (drawn with the default material)", AssetDatabase::idToString(assetId), error);
+    } else {
+        materialErrors_.erase(assetId);
+    }
+    materialsByAsset_[assetId] = handle;
+    return handle;
+}
+
+std::string SceneRenderer::materialError(uint64_t assetId) const {
+    auto it = materialErrors_.find(assetId);
+    return it == materialErrors_.end() ? std::string() : it->second;
+}
+
+MaterialHandle SceneRenderer::createMaterial(ShaderHandle shader, const MaterialFile& values) {
+    MaterialHandle handle = allocMaterial();
+    GpuMaterial& m = materials_[handle];
+    m = GpuMaterial{};
+    m.shader = shader < shaders_.size() && shaders_[shader].alive ? shader : 0;
+    m.values = values;
+    m.alive = true;
+    return handle;
+}
+
+void SceneRenderer::updateMaterial(MaterialHandle handle, const MaterialFile& values) {
+    if (handle == 0 || handle >= materials_.size() || !materials_[handle].alive) return;
+    materials_[handle].values = values;
+    materials_[handle].dirty = true;
+}
+
+void SceneRenderer::freeSetLater(VkDescriptorSet set) {
+    if (!set) return;
+    // The pool may be gone by the time this runs (shutdown): the shared handle says so.
+    VkDevice device = ctx_->device();
+    std::shared_ptr<VkDescriptorPool> pool = poolRef_;
+    ctx_->defer([device, pool, set] {
+        if (*pool) vkFreeDescriptorSets(device, *pool, 1, &set);
+    });
+}
+
+void SceneRenderer::destroyMaterial(MaterialHandle handle) {
+    if (handle == 0 || handle >= materials_.size() || !materials_[handle].alive) return;
+    GpuMaterial& m = materials_[handle];
+    freeSetLater(m.textures);
+    m = GpuMaterial{};
+}
+
+void SceneRenderer::dropAssetMaterials() {
+    for (MaterialHandle i = 1; i < materials_.size(); ++i) {
+        if (!materials_[i].alive) continue;
+        if (materials_[i].asset) destroyMaterial(i);
+        else materials_[i].dirty = true;  // previews: re-resolve their textures
+    }
+    materialsByAsset_.clear();
+    materialErrors_.clear();
+}
+
+void SceneRenderer::invalidateAsset(uint64_t assetId) {
+    if (!ctx_ || assetId == 0) return;
+    invalidateMesh(assetId);
+    if (auto it = texturesByAsset_.find(assetId); it != texturesByAsset_.end()) {
+        if (it->second >= 4) destroyTexture(textures_[it->second]);
+        texturesByAsset_.erase(it);
+    }
+    if (auto it = shadersByAsset_.find(assetId); it != shadersByAsset_.end()) {
+        if (it->second) destroyShader(it->second);
+        shadersByAsset_.erase(it);
+    }
+    dropAssetMaterials();
+}
+
+void SceneRenderer::invalidateAllAssets() {
+    if (!ctx_) return;
+    invalidateAllMeshes();
+    for (auto& [id, h] : texturesByAsset_)
+        if (h >= 4) destroyTexture(textures_[h]);
+    texturesByAsset_.clear();
+    for (auto& [id, h] : shadersByAsset_)
+        if (h) destroyShader(h);
+    shadersByAsset_.clear();
+    dropAssetMaterials();
+}
+
+void SceneRenderer::prepareMaterial(GpuMaterial& m) {
+    if (!m.dirty) return;
+    m.dirty = false;
+    const CompiledShader& shader = *shaders_[m.shader].meta;
+    buildMaterialBlock(shader, &m.values, m.block);
+    std::vector<AssetId> ids;
+    materialTextures(shader, &m.values, ids);
+
+    VkDescriptorImageInfo images[kMaxMaterialTextures];
+    for (uint32_t i = 0; i < kMaxMaterialTextures; ++i)
+        images[i] = {samplers_[1][0], textures_[0].image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    for (const ShaderProperty& p : shader.properties) {
+        if (p.type != ShaderPropertyType::Texture2D || p.slot < 0 || p.slot >= static_cast<int32_t>(kMaxMaterialTextures)) continue;
+        const AssetId id = static_cast<size_t>(p.slot) < ids.size() ? ids[static_cast<size_t>(p.slot)] : 0;
+        TextureHandle t = textureFor(id);
+        if (t == 0 || !textures_[t].image.view) t = static_cast<TextureHandle>(p.textureDefault);  // built-in 0..3
+        const GpuTexture& tex = textures_[t];
+        images[p.slot] = {samplerFor(p.filter, p.wrap), tex.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        if (p.offset + 16 <= m.block.size()) {
+            const float texel[4] = {1.0f / static_cast<float>(tex.width), 1.0f / static_cast<float>(tex.height), static_cast<float>(tex.width),
+                                    static_cast<float>(tex.height)};
+            std::memcpy(m.block.data() + p.offset, texel, sizeof(texel));
+        }
+    }
+
+    // A set in use by a frame in flight must not change: always write a fresh one.
+    VkDevice device = ctx_->device();
+    freeSetLater(m.textures);
+    m.textures = VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = descriptorPool_;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &textureSetLayout_;
+    if (vkAllocateDescriptorSets(device, &ai, &m.textures) != VK_SUCCESS) {
+        logError("out of material descriptor sets");
+        m.textures = VK_NULL_HANDLE;
+        return;
+    }
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = m.textures;
+    write.dstBinding = 0;
+    write.descriptorCount = kMaxMaterialTextures;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = images;
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+}
+
+// ================================================================================== target
+
+bool SceneRenderer::createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width,
+                                uint32_t height, uint32_t mips) {
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = format;
-    ici.extent = {width_, height_, 1};
-    ici.mipLevels = 1;
+    ici.extent = {width, height, 1};
+    ici.mipLevels = mips;
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = usage;
     VmaAllocationCreateInfo aci{};
     aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    aci.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    if (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))
+        aci.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &out.image, &out.allocation, nullptr) != VK_SUCCESS) return false;
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = out.image;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = format;
-    vci.subresourceRange = {aspect, 0, 1, 0, 1};
+    vci.subresourceRange = {aspect, 0, mips, 0, 1};
     return vkCreateImageView(ctx_->device(), &vci, nullptr, &out.view) == VK_SUCCESS;
 }
 
@@ -302,7 +831,7 @@ void SceneRenderer::destroyImageLater(Image& image) {
     VkDevice device = ctx_->device();
     VmaAllocator allocator = ctx_->allocator();
     ctx_->defer([device, allocator, old] {
-        vkDestroyImageView(device, old.view, nullptr);
+        if (old.view) vkDestroyImageView(device, old.view, nullptr);
         vmaDestroyImage(allocator, old.image, old.allocation);
     });
 }
@@ -315,9 +844,9 @@ bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
     destroyImageLater(depth_);
     width_ = width;
     height_ = height;
-    if (!createImage(color_, kColorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                     VK_IMAGE_ASPECT_COLOR_BIT) ||
-        !createImage(depth_, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT)) {
+    if (!createImage(color_, kColorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, width_,
+                     height_) ||
+        !createImage(depth_, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, width_, height_)) {
         logError("failed to create a {}x{} scene target", width, height);
         return true;
     }
@@ -331,25 +860,81 @@ bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
     return true;
 }
 
-void SceneRenderer::ensureInstanceCapacity(uint32_t frameIndex, size_t count) {
-    Buffer& buf = instances_[frameIndex];
-    if (buf.capacity >= count * sizeof(SceneInstance) && buf.buffer) return;
-    destroyBufferLater(buf);
-    size_t capacity = 1024;
-    while (capacity < count) capacity *= 2;
-    if (!createBuffer(buf, capacity * sizeof(SceneInstance), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true))
-        logError("instance buffer allocation failed");
+void SceneRenderer::beginRingFrame(uint32_t frameIndex) {
+    FrameRing& ring = rings_[frameIndex];
+    const uint64_t frame = ctx_->frameNumber();
+    if (ring.frame == frame) return;
+    // This frame slot's previous commands are finished (its fence was waited): reuse everything.
+    ring.frame = frame;
+    ring.used = 0;
+    ring.timed = false;
+    for (VkDescriptorPool pool : ring.pools) vkResetDescriptorPool(ctx_->device(), pool, 0);
+    ring.pool = 0;
 }
 
-// ---------------------------------------------------------------- render
+uint8_t* SceneRenderer::reserve(uint32_t frameIndex, size_t bytes, size_t& offset) {
+    FrameRing& ring = rings_[frameIndex];
+    size_t start = alignUp(ring.used, alignment_);
+    if (!ring.buffer.buffer || start + bytes > ring.buffer.capacity) {
+        // Earlier render() calls of this frame keep using the old buffer: it is destroyed only
+        // after the GPU is done with this frame.
+        size_t capacity = std::max<size_t>(ring.buffer.capacity * 2, 256 * 1024);
+        while (capacity < bytes) capacity *= 2;
+        destroyBufferLater(ring.buffer);
+        if (!createBuffer(ring.buffer, capacity,
+                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true)) {
+            logError("frame buffer allocation failed ({} bytes)", capacity);
+            return nullptr;
+        }
+        start = 0;
+    }
+    ring.used = start + bytes;
+    offset = start;
+    return static_cast<uint8_t*>(ring.buffer.mapped) + start;
+}
+
+VkDescriptorSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
+    FrameRing& ring = rings_[frameIndex];
+    for (;;) {
+        if (ring.pool == ring.pools.size()) {
+            VkDescriptorPoolSize sizes[3] = {
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetsPerPool},
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerPool},
+                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 3},
+            };
+            VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            ci.maxSets = kSetsPerPool;
+            ci.poolSizeCount = 3;
+            ci.pPoolSizes = sizes;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            if (vkCreateDescriptorPool(ctx_->device(), &ci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+            ring.pools.push_back(pool);
+        }
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = ring.pools[ring.pool];
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &frameSetLayout_;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        const VkResult r = vkAllocateDescriptorSets(ctx_->device(), &ai, &set);
+        if (r == VK_SUCCESS) return set;
+        if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) return VK_NULL_HANDLE;
+        ++ring.pool;  // full: next pool
+    }
+}
+
+// ================================================================================== render
 
 void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
     ME_PROFILE_SCOPE("Render: scene");
     if (!color_.image) return;
 
-    // GPU time of this frame slot's previous use (its fence was waited before recording began).
+    beginRingFrame(frameIndex);
+    FrameRing& ring = rings_[frameIndex];
+    // GPU time of the scene pass: the first render() of a frame (later ones are thumbnails etc.).
+    // Read when this frame slot comes around again (its fence was waited before recording began).
     const uint32_t q = frameIndex * 2;
-    if (timestamps_ && timestampsWritten_[frameIndex]) {
+    const bool timed = timestamps_ && !ring.timed;
+    if (timed && timestampsWritten_[frameIndex]) {
         uint64_t t[2] = {};
         if (vkGetQueryPoolResults(ctx_->device(), timestamps_, q, 2, sizeof(t), t, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] >= t[0])
             stats_.gpuMs = static_cast<float>(static_cast<double>(t[1] - t[0]) * timestampPeriodNs_ / 1e6);
@@ -358,9 +943,164 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     stats_.instances = 0;
     stats_.triangles = 0;
     stats_.calls.clear();
-    if (timestamps_) {
+    if (timed) {
+        ring.timed = true;
         vkCmdResetQueryPool(cmd, timestamps_, q, 2);
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timestamps_, q);
+    }
+
+    // --- sort: opaque by (queue, shader, material, mesh) for instancing, then transparent back to front
+    auto validMaterial = [&](MaterialHandle m) {
+        return m < materials_.size() && materials_[m].alive && shaders_[materials_[m].shader].alive && shaders_[materials_[m].shader].pipeline ? m : 0;
+    };
+    sorted_.assign(items.begin(), items.end());
+    for (DrawItem& item : sorted_) item.material = validMaterial(item.material);
+    auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
+    auto transparent = [&](const DrawItem& i) { return shaderOf(i).meta->state.transparent; };
+    const auto firstTransparent = std::stable_partition(sorted_.begin(), sorted_.end(), [&](const DrawItem& i) { return !transparent(i); });
+    std::stable_sort(sorted_.begin(), firstTransparent, [&](const DrawItem& a, const DrawItem& b) {
+        const int qa = shaderOf(a).meta->state.queue, qb = shaderOf(b).meta->state.queue;
+        if (qa != qb) return qa < qb;
+        const ShaderHandle sa = materials_[a.material].shader, sb = materials_[b.material].shader;
+        if (sa != sb) return sa < sb;
+        if (a.material != b.material) return a.material < b.material;
+        return a.mesh < b.mesh;
+    });
+    const Vec3 eye = view.cameraPosition;
+    auto distance2 = [&](const DrawItem& i) {
+        const float dx = i.instance.position[0] - eye.x, dy = i.instance.position[1] - eye.y, dz = i.instance.position[2] - eye.z;
+        return dx * dx + dy * dy + dz * dz;
+    };
+    std::stable_sort(firstTransparent, sorted_.end(), [&](const DrawItem& a, const DrawItem& b) {
+        const int qa = shaderOf(a).meta->state.queue, qb = shaderOf(b).meta->state.queue;
+        if (qa != qb) return qa < qb;
+        return distance2(a) > distance2(b);
+    });
+    const size_t opaqueCount = static_cast<size_t>(firstTransparent - sorted_.begin());
+
+    // --- uniforms: frame data, then the block of every material used this frame
+    materialOffsets_.assign(materials_.size(), SIZE_MAX);
+    std::vector<MaterialHandle> used;
+    for (const DrawItem& item : sorted_)
+        if (materialOffsets_[item.material] == SIZE_MAX) {
+            materialOffsets_[item.material] = 0;
+            used.push_back(item.material);
+        }
+    for (MaterialHandle m : used) prepareMaterial(materials_[m]);  // may add textures: before writing uniforms
+
+    // --- lights -> clusters (the render path)
+    switch (renderPath_) {
+        case RenderPath::ClusteredForward:
+        default: clusters_->build(view, view.lighting.lights, maxLights_); break;
+    }
+    const ClusteredLights& cl = *clusters_;
+    const bool clustered = cl.lights().size() > cl.globalCount();
+
+    // --- this call's data in the frame ring: frame, material blocks, lights, clusters, indices, instances
+    const size_t frameBytes = alignUp(sizeof(FrameData), alignment_);
+    const size_t blockStride = alignUp(kMaxMaterialBytes, alignment_);
+    const size_t lightBytes = std::max<size_t>(cl.lights().size() * sizeof(GpuLight), sizeof(GpuLight));
+    const size_t clusterBytes = clustered ? cl.clusters().size() * sizeof(uint32_t) : 16;
+    const size_t indexBytes = std::max<size_t>(cl.indices().size() * sizeof(uint32_t), 16);
+    const size_t instanceBytes = sorted_.size() * sizeof(SceneInstance);
+    const size_t oMaterials = frameBytes;
+    const size_t oLights = oMaterials + used.size() * blockStride;
+    const size_t oClusters = alignUp(oLights + lightBytes, alignment_);
+    const size_t oIndices = alignUp(oClusters + clusterBytes, alignment_);
+    const size_t oInstances = alignUp(oIndices + indexBytes, alignment_);
+    size_t base = 0;
+    uint8_t* data = reserve(frameIndex, oInstances + instanceBytes, base);
+    VkDescriptorSet frameSet = data ? allocateFrameSet(frameIndex) : VK_NULL_HANDLE;
+    if (!data || !frameSet) return;
+    {
+        FrameData fd{};
+        const Mat4 viewProj = view.viewProj();
+        const Mat4 invView = inverse(view.view);
+        copyMatrix(view.view, fd.view);
+        copyMatrix(view.projection, fd.proj);
+        copyMatrix(viewProj, fd.viewProj);
+        copyMatrix(invView, fd.invView);
+        copyMatrix(inverse(view.projection), fd.invProj);
+        copyMatrix(inverse(viewProj), fd.invViewProj);
+        fd.cameraPos[0] = view.cameraPosition.x;
+        fd.cameraPos[1] = view.cameraPosition.y;
+        fd.cameraPos[2] = view.cameraPosition.z;
+        fd.cameraPos[3] = view.orthographic ? 1.0f : 0.0f;
+        const Vec3 forward = normalize(Vec3{-invView.m[2][0], -invView.m[2][1], -invView.m[2][2]});
+        fd.cameraDir[0] = forward.x;
+        fd.cameraDir[1] = forward.y;
+        fd.cameraDir[2] = forward.z;
+        fd.cameraDir[3] = view.fovY;
+        fd.cameraParams[0] = view.nearPlane;
+        fd.cameraParams[1] = view.farPlane;
+        fd.cameraParams[2] = view.farPlane > 0 ? 1.0f / view.farPlane : 0.0f;
+        fd.cameraParams[3] = static_cast<float>(width_) / static_cast<float>(std::max(height_, 1u));
+        fd.screen[0] = static_cast<float>(width_);
+        fd.screen[1] = static_cast<float>(height_);
+        fd.screen[2] = 1.0f / static_cast<float>(std::max(width_, 1u));
+        fd.screen[3] = 1.0f / static_cast<float>(std::max(height_, 1u));
+        fd.time[0] = view.time;
+        fd.time[1] = std::sin(view.time);
+        fd.time[2] = std::cos(view.time);
+        fd.time[3] = view.deltaTime;
+        const SceneLighting& l = view.lighting;
+        const Vec3 sun = normalize(l.sunDirection);
+        fd.sunDir[0] = sun.x;
+        fd.sunDir[1] = sun.y;
+        fd.sunDir[2] = sun.z;
+        fd.sunDir[3] = l.sunIntensity;
+        for (int i = 0; i < 3; ++i) {
+            fd.sunColor[i] = l.sunColor[i];
+            fd.ambientSky[i] = l.ambientSky[i] * l.ambientIntensity;
+            fd.ambientEquator[i] = l.ambientEquator[i] * l.ambientIntensity;
+            fd.ambientGround[i] = l.ambientGround[i] * l.ambientIntensity;
+        }
+        fd.clusterGrid[0] = static_cast<float>(ClusteredLights::kX);
+        fd.clusterGrid[1] = static_cast<float>(ClusteredLights::kY);
+        fd.clusterGrid[2] = static_cast<float>(ClusteredLights::kZ);
+        fd.clusterGrid[3] = static_cast<float>(cl.globalCount());
+        fd.clusterDepth[0] = cl.depthScale();
+        fd.clusterDepth[1] = cl.depthBias();
+        fd.clusterDepth[2] = static_cast<float>(cl.lights().size());
+        std::memcpy(data, &fd, sizeof(fd));
+        size_t offset = oMaterials;
+        for (MaterialHandle m : used) {
+            const std::vector<uint8_t>& block = materials_[m].block;
+            std::memset(data + offset, 0, kMaxMaterialBytes);
+            std::memcpy(data + offset, block.data(), std::min<size_t>(block.size(), kMaxMaterialBytes));
+            materialOffsets_[m] = base + offset;
+            offset += blockStride;
+        }
+        std::memset(data + oLights, 0, lightBytes);
+        if (!cl.lights().empty()) std::memcpy(data + oLights, cl.lights().data(), cl.lights().size() * sizeof(GpuLight));
+        std::memset(data + oClusters, 0, clusterBytes);
+        if (clustered) std::memcpy(data + oClusters, cl.clusters().data(), clusterBytes);
+        std::memset(data + oIndices, 0, indexBytes);
+        if (!cl.indices().empty()) std::memcpy(data + oIndices, cl.indices().data(), cl.indices().size() * sizeof(uint32_t));
+        for (size_t i = 0; i < sorted_.size(); ++i)
+            std::memcpy(data + oInstances + i * sizeof(SceneInstance), &sorted_[i].instance, sizeof(SceneInstance));
+        vmaFlushAllocation(ctx_->allocator(), ring.buffer.allocation, base, oInstances + instanceBytes);
+
+        const VkBuffer buffer = ring.buffer.buffer;
+        VkDescriptorBufferInfo infos[5] = {
+            {buffer, base, sizeof(FrameData)},
+            {buffer, 0, kMaxMaterialBytes},  // + dynamic offset per material
+            {buffer, base + oLights, lightBytes},
+            {buffer, base + oClusters, clusterBytes},
+            {buffer, base + oIndices, indexBytes},
+        };
+        VkWriteDescriptorSet writes[5]{};
+        for (uint32_t i = 0; i < 5; ++i) {
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[i].dstSet = frameSet;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = i == 0   ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                       : i == 1 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
+                                                : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(ctx_->device(), 5, writes, 0, nullptr);
     }
 
     VulkanContext::imageBarrier(cmd, color_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -398,65 +1138,75 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    PushData push{};
-    for (int c = 0; c < 4; ++c) {
-        float* dst = c == 0 ? push.c0 : c == 1 ? push.c1 : c == 2 ? push.c2 : push.c3;
-        for (int r = 0; r < 4; ++r) dst[r] = view.viewProj.m[c][r];
-    }
-    push.cameraPos[0] = view.cameraPosition.x;
-    push.cameraPos[1] = view.cameraPosition.y;
-    push.cameraPos[2] = view.cameraPosition.z;
-    push.cameraPos[3] = view.gridExtent;
-    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-
-    if (!items.empty()) {
-        // Sort by mesh so each mesh is one instanced draw call.
-        sorted_.assign(items.begin(), items.end());
-        std::stable_sort(sorted_.begin(), sorted_.end(), [](const DrawItem& a, const DrawItem& b) { return a.mesh < b.mesh; });
-        packed_.resize(sorted_.size());
-        for (size_t i = 0; i < sorted_.size(); ++i) packed_[i] = sorted_[i].instance;
-
-        ensureInstanceCapacity(frameIndex, packed_.size());
-        Buffer& buf = instances_[frameIndex];
-        if (buf.buffer) {
-            const size_t bytes = packed_.size() * sizeof(SceneInstance);
-            std::memcpy(buf.mapped, packed_.data(), bytes);
-            vmaFlushAllocation(ctx_->allocator(), buf.allocation, 0, bytes);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipeline_);
-            VkDeviceSize zero = 0;
-            vkCmdBindVertexBuffers(cmd, 1, 1, &buf.buffer, &zero);
-            size_t first = 0;
-            while (first < sorted_.size()) {
-                size_t last = first;
-                while (last < sorted_.size() && sorted_[last].mesh == sorted_[first].mesh) ++last;
-                MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
-                const GpuMesh& m = meshes_[h];
-                const uint32_t count = static_cast<uint32_t>(last - first);
-                stats_.calls.push_back({h, m.asset, count, m.indexCount, static_cast<uint32_t>(first), false});
-                if (drawLimit_ < 0 || static_cast<int>(stats_.drawCalls) < drawLimit_) {
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &m.vertices.buffer, &zero);
-                    vkCmdBindIndexBuffer(cmd, m.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexed(cmd, m.indexCount, count, 0, 0, static_cast<uint32_t>(first));
-                    stats_.instances += count;
-                    stats_.triangles += uint64_t{m.indexCount / 3} * count;
+    // --- meshes
+    const VkBuffer instanceBuffer = ring.buffer.buffer;
+    const VkDeviceSize instanceOffset = base + oInstances;
+    VkPipeline boundPipeline = VK_NULL_HANDLE;
+    MaterialHandle boundMaterial = UINT32_MAX;
+    auto drawRange = [&](size_t begin, size_t end, bool transparentPass) {
+        if (begin >= end) return;
+        const VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 1, 1, &instanceBuffer, &instanceOffset);
+        size_t first = begin;
+        while (first < end) {
+            size_t last = first;
+            while (last < end && sorted_[last].mesh == sorted_[first].mesh && sorted_[last].material == sorted_[first].material) ++last;
+            const MaterialHandle mat = sorted_[first].material;
+            MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
+            const GpuMesh& mesh = meshes_[h];
+            const uint32_t count = static_cast<uint32_t>(last - first);
+            stats_.calls.push_back({h, mesh.asset, materials_[mat].asset, count, mesh.indexCount, static_cast<uint32_t>(first), false, transparentPass});
+            if ((drawLimit_ < 0 || static_cast<int>(stats_.drawCalls) < drawLimit_) && materials_[mat].textures) {
+                const VkPipeline pipeline = shaders_[materials_[mat].shader].pipeline;
+                if (pipeline != boundPipeline) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                    boundPipeline = pipeline;
+                    boundMaterial = UINT32_MAX;
                 }
-                ++stats_.drawCalls;
-                first = last;
+                if (mat != boundMaterial) {
+                    const uint32_t dynamicOffset = static_cast<uint32_t>(materialOffsets_[mat]);
+                    VkDescriptorSet sets[2] = {frameSet, materials_[mat].textures};
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 1, &dynamicOffset);
+                    boundMaterial = mat;
+                }
+                vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.vertices.buffer, &zero);
+                vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexed(cmd, mesh.indexCount, count, 0, 0, static_cast<uint32_t>(first));
+                stats_.instances += count;
+                stats_.triangles += uint64_t{mesh.indexCount / 3} * count;
             }
+            ++stats_.drawCalls;
+            first = last;
         }
-    }
+    };
+    drawRange(0, opaqueCount, false);
 
+    // --- editor grid (between opaque and transparent geometry)
     if (view.drawGrid) {
-        stats_.calls.push_back({0, 0, 1, 6, 0, true});
+        stats_.calls.push_back({0, 0, 0, 1, 6, 0, true, true});
         if (drawLimit_ < 0 || static_cast<int>(stats_.drawCalls) < drawLimit_) {
+            PushData push{};
+            const Mat4 viewProj = view.viewProj();
+            for (int c = 0; c < 4; ++c) {
+                float* dst = c == 0 ? push.c0 : c == 1 ? push.c1 : c == 2 ? push.c2 : push.c3;
+                for (int r = 0; r < 4; ++r) dst[r] = viewProj.m[c][r];
+            }
+            push.cameraPos[0] = view.cameraPosition.x;
+            push.cameraPos[1] = view.cameraPosition.y;
+            push.cameraPos[2] = view.cameraPosition.z;
+            push.cameraPos[3] = view.gridExtent;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gridPipeline_);
+            boundPipeline = gridPipeline_;
+            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
             vkCmdDraw(cmd, 6, 1, 0, 0);
         }
         ++stats_.drawCalls;
     }
 
+    drawRange(opaqueCount, sorted_.size(), true);
+
     vkCmdEndRendering(cmd);
-    if (timestamps_) {
+    if (timed) {
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamps_, q + 1);
         timestampsWritten_[frameIndex] = true;
     }
@@ -472,20 +1222,44 @@ void SceneRenderer::shutdown() {
     ctx_->waitIdle();
     destroyImageLater(color_);
     destroyImageLater(depth_);
-    for (Buffer& b : instances_) destroyBufferLater(b);
+    for (FrameRing& r : rings_) {
+        destroyBufferLater(r.buffer);
+        for (VkDescriptorPool pool : r.pools) vkDestroyDescriptorPool(device, pool, nullptr);
+    }
     for (GpuMesh& m : meshes_) {
         destroyBufferLater(m.vertices);
         destroyBufferLater(m.indices);
     }
+    for (GpuTexture& t : textures_) destroyTexture(t);
+    for (GpuShader& s : shaders_)
+        if (s.pipeline) vkDestroyPipeline(device, s.pipeline, nullptr);
     meshes_.clear();
     byAsset_.clear();
-    if (meshPipeline_) vkDestroyPipeline(device, meshPipeline_, nullptr);
+    textures_.clear();
+    texturesByAsset_.clear();
+    shaders_.clear();
+    shadersByAsset_.clear();
+    materials_.clear();
+    materialsByAsset_.clear();
     if (gridPipeline_) vkDestroyPipeline(device, gridPipeline_, nullptr);
+    for (auto& row : samplers_)
+        for (VkSampler& s : row) {
+            if (s) vkDestroySampler(device, s, nullptr);
+            s = VK_NULL_HANDLE;
+        }
+    if (descriptorPool_) vkDestroyDescriptorPool(device, descriptorPool_, nullptr);  // frees every set
+    if (poolRef_) *poolRef_ = VK_NULL_HANDLE;  // pending deferred frees: nothing left to free
+    poolRef_.reset();
+    if (frameSetLayout_) vkDestroyDescriptorSetLayout(device, frameSetLayout_, nullptr);
+    if (textureSetLayout_) vkDestroyDescriptorSetLayout(device, textureSetLayout_, nullptr);
     if (layout_) vkDestroyPipelineLayout(device, layout_, nullptr);
     if (timestamps_) vkDestroyQueryPool(device, timestamps_, nullptr);
     timestamps_ = VK_NULL_HANDLE;
-    meshPipeline_ = gridPipeline_ = VK_NULL_HANDLE;
+    gridPipeline_ = VK_NULL_HANDLE;
+    descriptorPool_ = VK_NULL_HANDLE;
+    frameSetLayout_ = textureSetLayout_ = VK_NULL_HANDLE;
     layout_ = VK_NULL_HANDLE;
+    for (FrameRing& r : rings_) r = FrameRing{};
     ctx_ = nullptr;
 }
 
