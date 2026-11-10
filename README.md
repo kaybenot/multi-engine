@@ -94,9 +94,9 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Plik** | Sceny (nowa, otwórz, zapisz, zapisz jako, ustaw jako startową), projekty (nowy, otwórz, sklonuj, ostatnie, zamknij → hub), Ustawienia buildu (Ctrl+Shift+B), Zbuduj i uruchom (Ctrl+B / F7), Wyjście |
 | **Edycja** | Cofnij/Ponów, Duplikuj, Usuń, Pokaż zaznaczoną, Zmień nazwę, Graj/Pauza/Krok, **Ustawienia projektu...**, **Ustawienia...** (edytora) |
 | **Zasoby** | Utwórz (folder, scena, prefab, skrypty C#), Pokaż w Eksploratorze, Otwórz, Usuń, Importuj nowy zasób, Odśwież (Ctrl+R, razem z kompilacją skryptów), Importuj wszystko ponownie, Otwórz projekt C# |
-| **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, Światło (słońce, ambient, punktowe, reflektor, powierzchniowe), znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
+| **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, Światło (słońce, ambient, punktowe, reflektor, powierzchniowe), Kamera, znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
 | **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
-| **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; Prefs; okna pakietów: Profiler, Debugger klatki), Baza danych (Ctrl+9), Kontrola wersji, Przywróć układ okien |
+| **Okno** | Ogólne (Scena, Gra, Inspektor, Hierarchia, Projekt, Konsola, Akcje wejścia), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; Prefs; okna pakietów: Profiler, Debugger klatki), Baza danych (Ctrl+9), Kontrola wersji, Przywróć układ okien |
 | **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje pakietów |
 | **Okno → Asystenci AI (MCP)** | Serwer MCP edytora: jak podłączyć Claude Code / Claude Desktop / Cursor / VS Code, podłączeni klienci, włączanie i wyłączanie narzędzi, tryb tylko do odczytu, historia wywołań (opis w „Asystenci AI (MCP)”) |
 | **Pomoc** | Dokumentacja, dokumentacja API C#, przewodnik po skryptach, przewodnik po silniku (ten plik), O programie, folder silnika, logi i raporty awarii |
@@ -111,7 +111,9 @@ Pakiety dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 |---|---|
 | **Hierarchia** | Encje sceny. + Utwórz: pusta encja, obiekt 3D, znacznik serwera (spawner, punkt startu). PPM: zmień nazwę, duplikuj (Ctrl+D), usuń (Del), utwórz prefab. Przeciągnięcie encji na folder w Projekcie robi z niej prefab. |
 | **Inspektor** | Komponenty encji, generowane z ich opisu w C#. Dodaj komponent (lista komponentów silnika i gry), X usuwa komponent. Pola: liczby, wektory, kąty w stopniach, kolor, tekst. Pole typu asset (model, prefab) przyjmuje plik przeciągnięty z Projektu albo wybór z listy. Literka przy polu: U/R/O = wysyłane do klientów, S = tylko serwer. Dla zaznaczonego pliku pokazuje jego ustawienia: skala importu modelu, edycja prefabu, podgląd skryptu. |
-| **Scena** | Widok 3D (Vulkan). PPM + WASD/QE: lot. LPM: wybór. W/E/R: przesuń/obróć/skaluj (gizmo), Świat/Lokalnie, Przyciągaj (PPM: kroki). F: pokaż zaznaczoną. Modele i prefaby z Projektu przeciągasz prosto na ziemię. |
+| **Scena** | Widok 3D (Vulkan) z kamerą edytora, także w trybie gry. PPM + WASD/QE: lot. LPM: wybór. W/E/R: przesuń/obróć/skaluj (gizmo), Świat/Lokalnie, Przyciągaj (PPM: kroki). F: pokaż zaznaczoną. Modele i prefaby z Projektu przeciągasz prosto na ziemię. Światła i kamery mają ikony, a zaznaczona kamera pokazuje, co widzi (frustum). |
+| **Gra** | To, co widzi gracz: kamera ze sceny (tryb edycji) albo kamera klienta (tryb gry; przy kilku klientach wybór na pasku okna), bez siatki i nakładek edytora, w wybranych proporcjach (dowolne, 16:9, 16:10, 4:3, 21:9). W trybie gry to okno gracza: kliknięcie w nie daje klawiaturę, mysz i pada temu klientowi, Esc oddaje zablokowaną mysz. Bez kamery: „No cameras rendering”. Zakładka obok Sceny (Ctrl+6); przeciągnięta obok niej pozwala grać i zaznaczać naraz. |
+| **Akcje wejścia** | Okno → Ogólne → Akcje wejścia: mapy akcji, akcje i ich bindingi (klawiatura, mysz, pad, „Nasłuchuj”), kompozyty (góra/dół/lewo/prawo, ujemny/dodatni, z modyfikatorem), interakcje (wciśnięcie, puszczenie, przytrzymanie, stuknięcie, wielokrotne stuknięcie), skala. Opis w „Wejście i kamery”. |
 | **Projekt** | Pliki projektu: Assets i Scripts. Tworzenie (folder, scena, prefab, komponent C#, system serwera/klienta, wiadomość RPC, zdarzenie), zmiana nazwy (F2), duplikowanie, usuwanie (do kosza), przenoszenie przeciąganiem, wyszukiwanie. Pliki przeciągnięte z Eksploratora do okna edytora są kopiowane do bieżącego folderu. Dwuklik: scena się otwiera, skrypt otwiera się w edytorze kodu. Modele, materiały, shader graphy, prefaby i tekstury mają miniatury zamiast ikon (renderowane w tle po kilka na klatkę, odświeżane, gdy zmienią się ich pliki). |
 | **Ustawienia gry** | Liczba klientów i symulowana sieć: opóźnienie, jitter, utrata pakietów (na żywo). Port, tickrate i zasięg widzenia są w Ustawieniach projektu. Kompilacja skryptów. |
 | **Konsola** | Logi silnika, C# i kompilacji. Dwuklik na błędzie kompilacji otwiera plik w tej linii. |
@@ -131,7 +133,7 @@ Pakiety dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 
 **Prefaby** to pliki z jedną encją. Spawner tworzy przeciwników z prefabu (`World.Instantiate(prefab, pozycja, obrót)` w C#), a zmiana prefabu w inspektorze działa przy następnym respawnie. Encje postawione na scenie są kopiami (bez zagnieżdżonych prefabów na razie).
 
-**Tryb gry** (F5) zapisuje scenę do pamięci, uruchamia serwer z tą sceną i N klientów. Edytowana scena się nie zmienia: po Stop wraca wszystko jak było. Hierarchia przełącza się między światami (Serwer, Klient N), więc widać, co naprawdę dotarło do każdego klienta. W trakcie gry zmiana kodu systemów przeładowuje się na żywo, zmiana komponentów działa po Stop.
+**Tryb gry** (F5) zapisuje scenę do pamięci, uruchamia serwer z tą sceną i N klientów, a okno Gra pokazuje (i steruje) pierwszego klienta. Edytowana scena się nie zmienia: po Stop wraca wszystko jak było. Hierarchia i Scena przełączają się między światami (Serwer, Klient N), więc widać, co naprawdę dotarło do każdego klienta, a encje można zaznaczać i przesuwać także w trakcie gry (zmiany znikają po Stop). W trakcie gry zmiana kodu systemów przeładowuje się na żywo, zmiana komponentów działa po Stop.
 
 **Build gry.** Serwer (`<Gra>Server.exe`, bez okna) dostaje `Game.Shared` i `Game.Server`, klient (`<Gra>.exe`) dostaje `Game.Shared` i `Game.Client`. Kod serwera nigdy nie trafia do folderu klienta. Oba foldery mają silnik, zawartość gry i działają bez edytora:
 
@@ -140,9 +142,9 @@ SampleGameServer.exe --port 7777 [--bind 0.0.0.0] [--scene Assets/Scenes/X.scene
 SampleGame.exe --connect 192.168.1.10:7777 [--user-data D:\Gracz2]
 ```
 
-W kliencie (SampleGame): WASD ruch, Spacja skok, LPM albo F atak, PPM obrót kamery, kółko zoom, F1 pomoc. Do uruchomienia potrzebny jest .NET 8+ (runtime).
+Sterowanie i kamera należą do gry (akcje wejścia z Ustawień projektu, kamera jako encja sceny), więc klient nie ma własnych skrótów poza F9 (nagrywanie profilera). Do uruchomienia potrzebny jest .NET 8+ (runtime).
 
-Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5 Scena/Inspektor/Hierarchia/Projekt, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+9 baza danych, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
+Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5/6 Scena/Inspektor/Hierarchia/Projekt/Gra, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+9 baza danych, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
 
 ### Edytor kodu, podpowiedzi i linter
 
@@ -348,6 +350,22 @@ C++ (pakiety silnika, np. przyszłe wyzwalacze fizyki) używa tej samej szyny: `
 
 Nagrywanie działa tylko wtedy, gdy okno jest otwarte (albo jest ustawiona pauza na typie). Bez tego zdarzenia kosztują tylko kopię do kolejki. Profiler pokazuje liczniki `Server events` / `Client events` i osobne strefy handlerów.
 
+## Wejście i kamery
+
+Silnik nie ma wbudowanego sterowania ani kamery gracza. Daje **akcje wejścia** i **kamery jako encje**, a gra łączy je w systemach klienta (pełny opis: Pomoc → Dokumentacja → Wejście i kamery).
+
+**Akcje wejścia** (`ProjectSettings/Input.json`, okno Okno → Ogólne → Akcje wejścia). Akcja to czynność gracza (`Jump`, `Move`, `Look`) typu `Button`, `Axis` albo `Vector2`, z bindingami: klawisz, przycisk myszy, ruch myszy, kółko, gałka, spust, przycisk pada (`Keyboard/Space`, `Mouse/Delta`, `Gamepad/LeftStick`, ...). Kompozyty: `2DVector` (WASD jako wektor), `1DAxis` (dwa klawisze jako oś) i `Modifier` (binding działa tylko z przytrzymanym modyfikatorem, np. PPM + ruch myszy). Interakcje przycisków: wciśnięcie, puszczenie, przytrzymanie (`HoldProgress`), stuknięcie, wielokrotne stuknięcie. Binding może mieć skalę (ujemna odwraca oś), gałki mają martwą strefę.
+
+```csharp
+Vector2 move = Input.Action("Move").Vector;
+if (Input.Action("Jump").Triggered) ...
+if (Input.PressedControl is { } c) Input.Action("Jump").SetBinding(0, c);   // klawisze gracza, zapisywane w Prefs
+```
+
+Jest jeden sposób użycia: system klienta czyta stan akcji w `OnTick`. Silnik liczy wszystkie akcje raz na klatkę, zanim ruszy pierwszy system, więc każdy system widzi te same wartości, bez callbacków i bez alokacji. Zdarzenia nie pasują do wartości ciągłych (ruch, rozglądanie się), a przyciski i tak mają pola „w tej klatce” (`Triggered`, `WasPressed`, `WasReleased`). C# liczy akcje z `InputState` (`core/include/me/core/Input.h`: klawisze, mysz, pad z SDL3), który wypełnia okno klienta albo okno Gra w edytorze (`me.graphics`: `InputCollector`). Dla rzeczy, które nie są akcjami, zostaje dostęp do urządzeń (`Input.MousePosition`, `Input.IsDown(Key.F3)`), a `Input.CursorLocked` blokuje kursor do obracania kamerą.
+
+**Kamery** (`Camera` w `me.rendering`): encja z `Camera` (perspektywa / ortograficzna, pole widzenia, zakres, priorytet, kolor tła) i `Transform`. Klient rysuje kamerę o najwyższym priorytecie, patrzącą wzdłuż -Z encji. Kamera jest po stronie klienta: w scenie ma komponent **`ClientOnly`** (`me.netcode`), więc serwer jej nie tworzy, a każdy klient tworzy własną kopię z lokalnym id, zanim wystartuje kod gry (tryb gry: `PlaySession`, build: klient czyta scenę startową). Systemy klienta przesuwają ją dowolnie (`Camera.FindActive(World)`, `Transform.LookAt`, `Camera.ScreenPointToRay`). Bez kamery klient pokazuje „No camera”. Renderer rysuje kilka widoków jednym zestawem zasobów (`SceneRenderer::createTarget` / `setTarget`): tak edytor ma okna Scena i Gra, a później kamery będą mogły rysować do tekstur.
+
 ## Zapis danych: baza danych i Prefs
 
 Komponenty żyją tak długo jak świat. To, co ma przetrwać restart, zapisują dwa mechanizmy (pełny opis z przykładami: strona pakietu Baza danych i rozdział „Zapis danych” podręcznika):
@@ -521,7 +539,7 @@ Przy ładowaniu silnik sprawdza wersję ABI pakietu (`kPackageAbiVersion`), wię
 
 ## Asystenci AI (MCP)
 
-Edytor ma wbudowany serwer **MCP** (Model Context Protocol) na `http://127.0.0.1:47100/mcp`, tylko dla tego komputera. Asystent AI (Claude Code, Claude Desktop, Cursor, VS Code) podłączony do edytora korzysta z jego narzędzi. Może przeglądać i zmieniać scenę i komponenty (każda zmiana to krok cofania), pisać skrypty C# i kompilować je z listą błędów, uruchamiać tryb gry i podglądać świat serwera, robić zrzuty widoku sceny, budować grę i czytać dokumentację oraz API C#. Serwer działa od startu edytora, także w hubie.
+Edytor ma wbudowany serwer **MCP** (Model Context Protocol) na `http://127.0.0.1:47100/mcp`, tylko dla tego komputera. Asystent AI (Claude Code, Claude Desktop, Cursor, VS Code) podłączony do edytora korzysta z jego narzędzi. Może przeglądać i zmieniać scenę i komponenty (każda zmiana to krok cofania), pisać skrypty C# i kompilować je z listą błędów, uruchamiać tryb gry i podglądać świat serwera, robić zrzuty okien Scena i Gra, budować grę i czytać dokumentację oraz API C#. Serwer działa od startu edytora, także w hubie.
 
 ```text
 claude mcp add --transport http multi-engine http://127.0.0.1:47100/mcp     (Claude Code)
@@ -541,10 +559,11 @@ Edycja → Ustawienia projektu (jak Project Settings w Unity). Każda sekcja to 
 | Plik | Zawartość |
 |---|---|
 | `Player.json` | nazwa gry dla graczy (tytuł okna, nazwa exe), firma, wersja, rozmiar okna, pełny ekran, vsync, gdzie klient trzyma Prefs (folder użytkownika albo folder gry) |
+| `Input.json` | akcje wejścia: mapy, akcje, bindingi, kompozyty, interakcje, martwa strefa gałek, próg wciśnięcia (okno Akcje wejścia) |
 | `Network.json` | port, tickrate, zasięg widzenia (AOI), maks. klientów, budżet snapshotu, opóźnienie interpolacji |
 | `Prediction.json` | predykcja postaci gracza: włączona, próg korekty, wygładzanie, odległość teleportu |
 | `Physics.json` | grawitacja, kroki symulacji na sekundę, limit ciał, siła pchania przez postacie (strona dodawana przez pakiet fizyki) |
-| `Rendering.json` | pole widzenia kamery, kolor tła, ścieżka renderowania (clustered forward), maks. liczba świateł w widoku, cienie (`shadows`: filtr, jądro PCF, precyzja głębi, kaskady, zasięg, atlas, pamięć cieni, bias) |
+| `Rendering.json` | ścieżka renderowania (clustered forward), maks. liczba świateł w widoku, cienie (`shadows`: filtr, jądro PCF, precyzja głębi, kaskady, zasięg, atlas, pamięć cieni, bias) |
 | `Packages.json` | włączone pakiety silnika, pakiety projektu i ich źródła, adres rejestru |
 | `Database.json` | baza danych trybu gry i serwera z buildu (rodzaj, connection string), co ile zapisywać, jak długo czekać przy zamykaniu (strona dodawana przez pakiet bazy danych) |
 | `<Inna>.json` | sekcje pakietów (silnik zachowuje je, nawet jeśli nie zna pakietu) |
@@ -652,15 +671,16 @@ tests/               testy silnika, w tym gra przez prawdziwy UDP, i sdk_project
 build.bat / build.sh budowanie na Windows / Linux (+ instalacja SDK)
 ```
 
-Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silnika): gracze sterowani WASD, goblin spawnery, walka.
+Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silnika): gracze sterowani akcjami wejścia (WASD / pad), kamera za postacią jako encja sceny, goblin spawnery, walka.
 
 ## Co dalej
 
 1. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
 2. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
 3. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
-4. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
-5. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
-6. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
-7. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
-8. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
+4. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), dźwięk przypisany do kamery, symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
+5. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
+6. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
+7. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
+8. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
+9. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).

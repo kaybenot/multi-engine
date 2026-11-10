@@ -150,7 +150,7 @@ const abi::NativeApi& nativeApi() {
             if (e == kInvalidEntity) logError("Instantiate: {}", error);
             return e;
         };
-        a.clientInput = [](void* c) -> const void* { return &static_cast<ClientHost*>(c)->input(); };
+        a.clientInput = [](void* c) -> void* { return &static_cast<ClientHost*>(c)->input(); };
         a.clientSetMoveIntent = [](void* c, float x, float z, int32_t jump) {
             static_cast<ClientHost*>(c)->setMoveIntent(x, z, jump != 0);
         };

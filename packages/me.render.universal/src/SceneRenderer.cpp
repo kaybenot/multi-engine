@@ -1243,25 +1243,46 @@ void SceneRenderer::destroyImageLater(Image& image) {
     });
 }
 
+SceneRenderer::TargetHandle SceneRenderer::createTarget() {
+    for (size_t i = 1; i < targets_.size(); ++i)
+        if (!targets_[i].used) {
+            targets_[i] = Target{.used = true};
+            return static_cast<TargetHandle>(i);
+        }
+    targets_.push_back(Target{.used = true});
+    return static_cast<TargetHandle>(targets_.size() - 1);
+}
+
+void SceneRenderer::destroyTarget(TargetHandle target) {
+    if (target == 0 || target >= targets_.size() || !targets_[target].used) return;
+    destroyImageLater(targets_[target].color);
+    destroyImageLater(targets_[target].depth);
+    targets_[target] = Target{};
+    if (current_ == target) current_ = 0;
+}
+
+void SceneRenderer::setTarget(TargetHandle target) { current_ = target < targets_.size() && targets_[target].used ? target : 0; }
+
 bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
     width = width ? width : 1;
     height = height ? height : 1;
-    if (width == width_ && height == height_ && color_.image) return false;
-    destroyImageLater(color_);
-    destroyImageLater(depth_);
-    width_ = width;
-    height_ = height;
+    Target& t = targets_[current_];
+    if (width == t.width && height == t.height && t.color.image) return false;
+    destroyImageLater(t.color);
+    destroyImageLater(t.depth);
+    t.width = width;
+    t.height = height;
     // TRANSFER_SRC: the image may be copied (thumbnails atlas, tests reading pixels back)
-    if (!createImage(color_, kColorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                     VK_IMAGE_ASPECT_COLOR_BIT, width_, height_) ||
+    if (!createImage(t.color, kColorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                     VK_IMAGE_ASPECT_COLOR_BIT, t.width, t.height) ||
         // SAMPLED: renderer features read the depth (Scene Depth in full-screen passes)
-        !createImage(depth_, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
-                     width_, height_)) {
+        !createImage(t.depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+                     t.width, t.height)) {
         logError("failed to create a {}x{} scene target", width, height);
         return true;
     }
     // Start in the layout the UI samples from, so it is valid even before the first render.
-    VkImage image = color_.image;
+    VkImage image = t.color.image;
     ctx_->immediate([image](VkCommandBuffer cmd) {
         VulkanContext::imageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
@@ -1380,7 +1401,9 @@ MaterialHandle SceneRenderer::builtinEffect(BuiltinEffect effect) const {
 
 void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
     ME_PROFILE_SCOPE("Render: scene");
-    if (!color_.image) return;
+    const Target& target = targets_[current_];
+    if (!target.color.image) return;
+    const uint32_t width_ = target.width, height_ = target.height;
 
     beginRingFrame(frameIndex);
     FrameRing& ring = rings_[frameIndex];
@@ -1470,8 +1493,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     graph_.begin(frameIndex);
     {
         RGImportedTexture color;
-        color.image = color_.image;
-        color.view = color_.view;
+        color.image = target.color.image;
+        color.view = target.color.view;
         color.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;  // where every frame leaves it (the UI samples it)
         color.stages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         color.access = 0;
@@ -1480,8 +1503,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         color.finalAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
         build_.output = build_.color = graph_.importTexture("Camera Color", {width_, height_, kColorFormat}, color);
         RGImportedTexture depth;
-        depth.image = depth_.image;
-        depth.view = depth_.view;
+        depth.image = target.depth.image;
+        depth.view = target.depth.view;
         depth.layout = VK_IMAGE_LAYOUT_UNDEFINED;  // cleared every frame
         depth.stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         build_.depth = graph_.importTexture("Camera Depth", {width_, height_, kDepthFormat}, depth);
@@ -2406,8 +2429,12 @@ void SceneRenderer::shutdown() {
     ctx_->waitIdle();
     destroyFeatures();
     graph_.shutdown();
-    destroyImageLater(color_);
-    destroyImageLater(depth_);
+    for (Target& t : targets_) {
+        destroyImageLater(t.color);
+        destroyImageLater(t.depth);
+    }
+    targets_.assign(1, Target{.used = true});
+    current_ = 0;
     for (FrameRing& r : rings_) {
         destroyBufferLater(r.buffer);
         for (VkDescriptorPool pool : r.pools) vkDestroyDescriptorPool(device, pool, nullptr);

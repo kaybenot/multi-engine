@@ -37,4 +37,40 @@ public partial struct Transform : IComponent
         Yaw = Pitch = Roll = 0;
         Scale = Vector3.One;
     }
+
+    /// <summary>The direction the entity faces (its -Z axis), length 1. Cameras and lights look along it.</summary>
+    public readonly Vector3 Forward
+    {
+        get
+        {
+            float cp = MathF.Cos(Pitch);
+            return new Vector3(-MathF.Sin(Yaw) * cp, MathF.Sin(Pitch), -MathF.Cos(Yaw) * cp);
+        }
+    }
+
+    /// <summary>The entity's right (its +X axis), length 1.</summary>
+    public readonly Vector3 Right
+    {
+        get
+        {
+            float cy = MathF.Cos(Yaw), sy = MathF.Sin(Yaw), cr = MathF.Cos(Roll), sr = MathF.Sin(Roll);
+            float sp = MathF.Sin(Pitch), cp = MathF.Cos(Pitch);
+            return new Vector3(cy * cr + sy * sp * sr, cp * sr, -sy * cr + cy * sp * sr);
+        }
+    }
+
+    /// <summary>The entity's up (its +Y axis), length 1.</summary>
+    public readonly Vector3 Up => Vector3.Cross(Right, Forward);
+
+    /// <summary>Turns the entity (yaw and pitch, no roll) so it faces <paramref name="target"/>, e.g. a camera looking at the player.</summary>
+    /// <param name="target">The point to face.</param>
+    public void LookAt(Vector3 target)
+    {
+        Vector3 d = target - Position;
+        float length = d.Length();
+        if (length < 1e-5f) return;
+        Yaw = MathF.Atan2(-d.X, -d.Z);
+        Pitch = MathF.Asin(Math.Clamp(d.Y / length, -1f, 1f));
+        Roll = 0;
+    }
 }

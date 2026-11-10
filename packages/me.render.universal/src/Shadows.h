@@ -39,8 +39,6 @@ struct Frustum {
     bool intersects(const Sphere& s, bool skipNear) const;
 };
 
-// Orthographic projection for a view looking down -Z; Vulkan depth 0..1, Y flipped like perspective().
-Mat4 orthographic(float left, float right, float bottom, float top, float zNear, float zFar);
 // A view matrix looking along `direction` from `eye`, with any stable up vector.
 Mat4 lookAlong(Vec3 eye, Vec3 direction);
 

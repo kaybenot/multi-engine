@@ -1,0 +1,276 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using MultiEngine.Interop;
+using MultiEngine.Runtime;
+
+namespace MultiEngine;
+
+/// <summary>
+/// Input of this client's player: the game window, or the editor's Game view in play mode.
+/// </summary>
+/// <remarks>
+/// <para>Read <b>actions</b>: named things the player does (Jump, Move, Look), bound to keys, mouse
+/// buttons and gamepad sticks in Project Settings > Input, where the bindings are edited
+/// graphically (with hold / tap / double tap and composites for 1D axes and 2D vectors).
+/// The engine evaluates every action once per frame, before any client system runs, so every
+/// system sees the same values in that frame; there are no input callbacks to subscribe to.</para>
+/// <para>The device members (<see cref="IsDown(Key)"/>, <see cref="MousePosition"/>, ...) read the
+/// hardware directly: for things that are not actions, such as the cursor position for picking,
+/// typing or developer shortcuts. Without focus everything reads as not pressed and zero.</para>
+/// </remarks>
+/// <example>
+/// <code>
+/// public sealed class PlayerInput : ClientSystem
+/// {
+///     public override void OnTick(float dt)
+///     {
+///         Vector2 move = Input.Action("Move").Vector;         // WASD, arrows or the left stick
+///         if (Input.Action("Jump").Triggered) ...              // Space or South (A / Cross)
+///         if (Input.Action("Interact").Triggered) ...          // held for 0.5 s (a Hold action)
+///     }
+/// }
+/// </code>
+/// </example>
+public sealed unsafe class Input
+{
+    private readonly void* _client;
+    private readonly WorldContext? _context;
+    private List<InputActionMap> _maps = new();
+    private InputControls.Shaping _shaping = new(0.15f, 0.5f);
+    private JsonObject? _settings;
+    private bool _settingsRead;
+    private readonly HashSet<string> _reportedMissing = new();
+    private const string OverridesKey = "input.bindings";
+
+    internal Input(void* client, WorldContext? context = null)
+    {
+        _client = client;
+        _context = context;
+    }
+
+    private NativeInput* State => (NativeInput*)Native.Api->ClientInput(_client);
+
+    // ------------------------------------------------------------------ actions
+
+    /// <summary>
+    /// An action by name: <c>"Jump"</c> (the first map that has it) or <c>"Player/Jump"</c>.
+    /// An unknown name logs an error once and gives an action that is never pressed, so a typo
+    /// does not stop the game.
+    /// </summary>
+    /// <param name="name">The action's name, optionally with its map: <c>Map/Action</c>.</param>
+    public InputAction Action(string name)
+    {
+        EnsureSettings();
+        int slash = name.IndexOf('/');
+        if (slash >= 0)
+        {
+            if (Map(name[..slash])?.Find(name[(slash + 1)..]) is { } found) return found;
+        }
+        else
+        {
+            foreach (var map in _maps)
+                if (map.Find(name) is { } found) return found;
+        }
+        if (_reportedMissing.Add(name))
+            Log.Error($"Input.Action(\"{name}\"): no such action - add it in Project Settings > Input " +
+                      $"(actions: {string.Join(", ", _maps.SelectMany(m => m.Actions).Select(a => a.Key).DefaultIfEmpty("none"))})");
+        return Missing;
+    }
+
+    /// <summary>An action map by name (enable / disable a group of actions), or null.</summary>
+    /// <param name="name">The map's name, e.g. <c>Player</c>.</param>
+    public InputActionMap? Map(string name)
+    {
+        EnsureSettings();
+        return _maps.FirstOrDefault(m => m.Name == name);
+    }
+
+    /// <summary>Every action map of the project.</summary>
+    public IReadOnlyList<InputActionMap> Maps
+    {
+        get
+        {
+            EnsureSettings();
+            return _maps;
+        }
+    }
+
+    /// <summary>
+    /// The control that went down this frame as a binding path (<c>Keyboard/E</c>, <c>Mouse/Right</c>,
+    /// <c>Gamepad/South</c>, a stick pushed far), or null. For key rebinding menus:
+    /// <c>if (Input.PressedControl is { } c) action.SetBinding(0, c);</c>
+    /// </summary>
+    public string? PressedControl { get; private set; }
+
+    /// <summary>Puts every binding back as it is in Project Settings (forgets the player's changes).</summary>
+    public void ResetBindings()
+    {
+        _context?.Prefs.Delete(OverridesKey);
+        _settingsRead = false;
+        EnsureSettings();
+    }
+
+    // ------------------------------------------------------------------ devices
+
+    /// <summary>
+    /// True while this client's window (or, in play mode, the editor's Game view showing this
+    /// client) has the keyboard and mouse. Without focus every other member reads as zero.
+    /// </summary>
+    public bool HasFocus => State->Focused != 0;
+
+    /// <summary>True while the key is held down.</summary>
+    /// <param name="key">The physical key.</param>
+    public bool IsDown(Key key) => (uint)key < NativeInput.KeyCount && State->Keys[(int)key] != 0;
+
+    /// <summary>True only in the frame the key went down.</summary>
+    /// <param name="key">The physical key.</param>
+    public bool WasPressed(Key key) => (uint)key < NativeInput.KeyCount && State->Pressed[(int)key] != 0;
+
+    /// <summary>True only in the frame the key went up.</summary>
+    /// <param name="key">The physical key.</param>
+    public bool WasReleased(Key key) => (uint)key < NativeInput.KeyCount && State->Released[(int)key] != 0;
+
+    /// <summary>True while the mouse button is held down.</summary>
+    /// <param name="button">Which button.</param>
+    public bool IsDown(MouseButton button) => (State->MouseButtons & (1u << (int)button)) != 0;
+
+    /// <summary>True only in the frame the mouse button went down.</summary>
+    /// <param name="button">Which button.</param>
+    public bool WasPressed(MouseButton button) => (State->MousePressed & (1u << (int)button)) != 0;
+
+    /// <summary>True only in the frame the mouse button went up.</summary>
+    /// <param name="button">Which button.</param>
+    public bool WasReleased(MouseButton button) => (State->MouseReleased & (1u << (int)button)) != 0;
+
+    /// <summary>True while the gamepad button is held down.</summary>
+    /// <param name="button">Which button.</param>
+    public bool IsDown(GamepadButton button) => (State->GamepadButtons & (1u << (int)button)) != 0;
+
+    /// <summary>True only in the frame the gamepad button went down.</summary>
+    /// <param name="button">Which button.</param>
+    public bool WasPressed(GamepadButton button) => (State->GamepadPressed & (1u << (int)button)) != 0;
+
+    /// <summary>True only in the frame the gamepad button went up.</summary>
+    /// <param name="button">Which button.</param>
+    public bool WasReleased(GamepadButton button) => (State->GamepadReleased & (1u << (int)button)) != 0;
+
+    /// <summary>The cursor in the game view, in pixels from its top-left corner.</summary>
+    public Vector2 MousePosition => new(State->MouseX, State->MouseY);
+
+    /// <summary>How far the mouse moved since the last frame, in pixels (X right, Y down).</summary>
+    public Vector2 MouseDelta => new(State->MouseDeltaX, State->MouseDeltaY);
+
+    /// <summary>Mouse wheel movement since the last frame: positive away from the user (scroll up), negative towards.</summary>
+    public float Wheel => State->Wheel;
+
+    /// <summary>Size of the game view in pixels (the window, or the editor's Game view).</summary>
+    public Vector2 ViewSize => new(State->ViewWidth, State->ViewHeight);
+
+    /// <summary>True while a gamepad is connected.</summary>
+    public bool GamepadConnected => State->GamepadConnected != 0;
+
+    /// <summary>
+    /// Hides the cursor and keeps it in the view while true, so moving the mouse only turns the
+    /// camera (mouse look). Released while the view does not have focus; in the editor Esc
+    /// releases it too.
+    /// </summary>
+    public bool CursorLocked
+    {
+        get => State->CursorLocked != 0;
+        set => State->CursorLocked = value ? 1 : 0;
+    }
+
+    // ------------------------------------------------------------------ engine side
+
+    internal static readonly InputAction Missing = new(new InputActionMap(null!, "(missing)"), "(missing)", InputActionType.Button);
+
+    /// <summary>Once per frame before the client systems: evaluates every action.</summary>
+    internal void Update(float dt)
+    {
+        EnsureSettings();
+        var s = State;
+        bool focused = s->Focused != 0;
+        PressedControl = focused ? InputControls.FirstPressed(s) : null;
+        Evaluate(s, dt, focused);
+    }
+
+    internal void Evaluate(NativeInput* s, float dt, bool focused)
+    {
+        foreach (var map in _maps)
+            foreach (var action in map.ActionList)
+            {
+                if (!map.Enabled || !focused) action.Reset();
+                else action.Update(s, dt, _shaping);
+            }
+    }
+
+    /// <summary>Reads the Input settings again when they changed (the editor sends them after every change).</summary>
+    private void EnsureSettings()
+    {
+        var section = EngineEnvironment.Section("Input");
+        if (_settingsRead && ReferenceEquals(section, _settings)) return;
+        LoadSettings(section);
+    }
+
+    internal void LoadSettings(JsonObject? section)
+    {
+        var enabled = _maps.ToDictionary(m => m.Name, m => m.Enabled);
+        _settings = section;
+        _settingsRead = true;
+        _shaping = InputSettingsReader.Shaping(section);
+        _maps = InputSettingsReader.Maps(this, section);
+        foreach (var map in _maps)
+        {
+            if (enabled.TryGetValue(map.Name, out bool on)) map.Enabled = on;
+            foreach (var action in map.ActionList)
+                foreach (var b in action.BindingList)
+                    b.Resolve();
+        }
+        ApplyOverrides();
+    }
+
+    // The player's own bindings: Prefs "input.bindings" = { "Player/Jump#0": "Keyboard/E", "Player/Move#0.up": "Keyboard/I" }
+    private void ApplyOverrides()
+    {
+        if (_context is null || !_context.Prefs.TryGet(OverridesKey, out Dictionary<string, string>? overrides) || overrides is null) return;
+        foreach (var (key, path) in overrides)
+        {
+            int hash = key.LastIndexOf('#');
+            if (hash < 0 || InputControls.Find(path) is null) continue;
+            string rest = key[(hash + 1)..];
+            string? part = null;
+            int dot = rest.IndexOf('.');
+            if (dot >= 0)
+            {
+                part = rest[(dot + 1)..];
+                rest = rest[..dot];
+            }
+            int slash = key.IndexOf('/');
+            if (slash < 0 || slash > hash || !int.TryParse(rest, out int index)) continue;
+            var action = Map(key[..slash])?.Find(key[(slash + 1)..hash]);
+            if (action is null || (uint)index >= (uint)action.BindingList.Count) continue;
+            var b = action.BindingList[index];
+            if (part is null && b.Composite is null) b.Path = path;
+            else if (part is not null && b.PartsByName.ContainsKey(part)) b.PartsByName[part] = path;
+            b.Resolve();
+        }
+    }
+
+    internal void SaveOverrides()
+    {
+        if (_context is null) return;
+        var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var map in _maps)
+            foreach (var action in map.ActionList)
+                for (int i = 0; i < action.BindingList.Count && i < action.Defaults.Count; i++)
+                {
+                    var now = action.BindingList[i];
+                    var was = action.Defaults[i];
+                    if (now.Composite is null && now.Path != was.Path && now.Path != null) overrides[$"{action.Key}#{i}"] = now.Path;
+                    foreach (var (part, path) in now.PartsByName)
+                        if (was.PartsByName.GetValueOrDefault(part) != path) overrides[$"{action.Key}#{i}.{part}"] = path;
+                }
+        if (overrides.Count == 0) _context.Prefs.Delete(OverridesKey);
+        else _context.Prefs.Set(OverridesKey, overrides);
+    }
+}

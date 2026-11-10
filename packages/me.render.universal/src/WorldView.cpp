@@ -1,5 +1,6 @@
 #include "me/render/WorldView.h"
 
+#include "me/netcode/NetComponents.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
 
@@ -12,6 +13,12 @@ void unpackLinear(uint32_t rgba8, float out[3]) {
 }
 
 }  // namespace
+
+bool isCameraOnly(const World& world, EntityId e, ComponentId modelId) {
+    if (modelId != kInvalidComponent && world.has(modelId, e)) return false;
+    const ComponentId cameraId = world.registry().idOf(kCameraName);
+    return cameraId != kInvalidComponent && world.has(cameraId, e);
+}
 
 bool isLightOnly(const World& world, EntityId e, ComponentId modelId) {
     const ComponentRegistry& reg = world.registry();
@@ -28,11 +35,13 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
     const ComponentId transformId = reg.idOf(kTransformName);
     const ComponentId modelId = reg.idOf(kModelName);
     const ComponentId colliderId = reg.idOf(kColliderName);
+    const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
     if (transformId == kInvalidComponent) return;
     for (EntityId e : world.entitiesWith(transformId)) {
+        if (serverOnlyId != kInvalidComponent && world.has(serverOnlyId, e)) continue;  // never on clients (the editor's Game view of a scene)
         const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
         if (!model && colliderId != kInvalidComponent && world.has(colliderId, e)) continue;  // collision only: invisible
-        if (!model && isLightOnly(world, e, modelId)) continue;                              // lights are not drawn
+        if (!model && (isLightOnly(world, e, modelId) || isCameraOnly(world, e, modelId))) continue;  // lights and cameras are not drawn
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (client) client->sampleTransform(e, t);
         DrawItem item = makeDrawItem(renderer, t, model);
@@ -152,13 +161,67 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         }
 }
 
-EntityId findOwnEntity(const World& world, const ClientHost& client) {
-    if (client.id() == kNoClient) return kInvalidEntity;
-    const ComponentId transformId = world.registry().idOf(kTransformName);
-    if (transformId == kInvalidComponent) return kInvalidEntity;
-    for (EntityId e : world.entitiesWith(transformId))
-        if (world.owner(e) == client.id()) return e;
-    return kInvalidEntity;
+EntityId findActiveCamera(const World& world) {
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId cameraId = reg.idOf(kCameraName);
+    const ComponentId transformId = reg.idOf(kTransformName);
+    if (cameraId == kInvalidComponent || transformId == kInvalidComponent) return kInvalidEntity;
+    EntityId best = kInvalidEntity;
+    int32_t bestPriority = 0;
+    for (EntityId e : world.entitiesWith(cameraId)) {
+        if (!world.has(transformId, e)) continue;
+        const int32_t priority = static_cast<const Camera*>(world.get(cameraId, e))->priority;
+        if (best == kInvalidEntity || priority > bestPriority || (priority == bestPriority && e < best)) {
+            best = e;
+            bestPriority = priority;
+        }
+    }
+    return best;
+}
+
+SceneView cameraView(const Transform& t, const Camera& c, float aspect) {
+    SceneView v;
+    float r[3][3];
+    rotationMatrix(t.yaw, t.pitch, t.roll, r);
+    // The inverse of the camera's placement (rotation transposed, no scale).
+    Mat4 view = Mat4::identity();
+    const float p[3] = {t.position.x, t.position.y, t.position.z};
+    for (int col = 0; col < 3; ++col)
+        for (int row = 0; row < 3; ++row) view.m[col][row] = r[col][row];
+    for (int row = 0; row < 3; ++row) view.m[3][row] = -(r[0][row] * p[0] + r[1][row] * p[1] + r[2][row] * p[2]);
+    v.view = view;
+    const float zNear = std::max(c.nearClip, 0.001f);
+    const float zFar = std::max(c.farClip, zNear + 0.01f);
+    aspect = aspect > 0 ? aspect : 1.0f;
+    if (c.projection == static_cast<uint32_t>(CameraProjection::Orthographic)) {
+        const float h = std::max(c.orthographicSize, 0.001f);
+        v.projection = orthographic(-h * aspect, h * aspect, -h, h, zNear, zFar);
+        v.orthographic = true;
+    } else {
+        v.projection = perspective(std::clamp(c.fieldOfView, 1.0f, 179.0f) * 3.14159265f / 180.0f, aspect, zNear, zFar);
+    }
+    v.cameraPosition = t.position;
+    v.fovY = std::clamp(c.fieldOfView, 1.0f, 179.0f) * 3.14159265f / 180.0f;
+    v.nearPlane = zNear;
+    v.farPlane = zFar;
+    v.drawGrid = false;
+    for (int i = 0; i < 4; ++i) v.clearColor[i] = static_cast<float>((c.clearColor >> (i * 8)) & 255) / 255.0f;
+    v.clearColor[3] = 1.0f;
+    return v;
+}
+
+bool cameraView(const World& world, EntityId camera, float aspect, SceneView& out, const ClientHost* client) {
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId cameraId = reg.idOf(kCameraName);
+    const ComponentId transformId = reg.idOf(kTransformName);
+    if (cameraId == kInvalidComponent || transformId == kInvalidComponent) return false;
+    const auto* c = static_cast<const Camera*>(world.get(cameraId, camera));
+    const auto* stored = static_cast<const Transform*>(world.get(transformId, camera));
+    if (!c || !stored) return false;
+    Transform t = *stored;
+    if (client) client->sampleTransform(camera, t);
+    out = cameraView(t, *c, aspect);
+    return true;
 }
 
 }  // namespace me::render

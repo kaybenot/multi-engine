@@ -66,18 +66,6 @@ bool Frustum::intersects(const Sphere& s, bool skipNear) const {
     return true;
 }
 
-Mat4 orthographic(float left, float right, float bottom, float top, float zNear, float zFar) {
-    Mat4 r;
-    r.m[0][0] = 2.0f / (right - left);
-    r.m[1][1] = -2.0f / (top - bottom);  // flipped like perspective(): same triangle winding as the camera
-    r.m[2][2] = -1.0f / (zFar - zNear);
-    r.m[3][0] = -(right + left) / (right - left);
-    r.m[3][1] = (top + bottom) / (top - bottom);
-    r.m[3][2] = -zNear / (zFar - zNear);
-    r.m[3][3] = 1.0f;
-    return r;
-}
-
 Mat4 lookAlong(Vec3 eye, Vec3 direction) {
     const Vec3 d = normalize(direction);
     const Vec3 up = std::abs(d.y) > 0.99f ? Vec3{0, 0, 1} : Vec3{0, 1, 0};

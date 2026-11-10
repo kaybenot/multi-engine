@@ -5,6 +5,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
+#include "me/netcode/NetComponents.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
 #include "me/world/Builtins.h"
@@ -35,14 +36,17 @@ bool PlaySession::start() {
     server_ = std::make_unique<ServerHost>(network_->server(), components_, rpcs_, settings_.server);
     notifyServerCreated(modules_, *server_);
     if (!settings_.sceneJson.empty()) {
-        // The scene becomes the server's initial state; clients receive it through replication.
+        // The scene becomes the server's initial state; clients receive it through replication
+        // (and create its ClientOnly entities themselves, see addClient()).
         try {
+            scene_ = nlohmann::json::parse(settings_.sceneJson);
             std::vector<EntityId> created;
             std::vector<std::string> warnings;
-            scene::loadWorld(server_->world(), nlohmann::json::parse(settings_.sceneJson), &created, &warnings, true);
+            scene::loadWorld(server_->world(), withoutClientOnly(scene_), &created, &warnings, true);
             for (const auto& w : warnings) logWarn("scene: {}", w);
             logInfo("play: scene loaded ({} entities)", created.size());
         } catch (const std::exception& e) {
+            scene_ = nullptr;
             logError("play: invalid scene: {}", e.what());
         }
     }
@@ -57,6 +61,7 @@ bool PlaySession::start() {
 int PlaySession::addClient() {
     auto client = std::make_unique<ClientHost>(network_->connect(), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
+    if (scene_.is_object()) loadClientOnlyEntities(client->world(), scene_);  // before game code starts: cameras are there for OnStart
     client->setListener(module_.createClientListener(*client, nextClientIndex_++));
     clients_.push_back(std::move(client));
     return static_cast<int>(clients_.size()) - 1;

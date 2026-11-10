@@ -72,6 +72,8 @@ Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyśl
 | wysłać do jednego gracza / wszystkich blisko encji / wszystkich | [ServerNet.Send](api:ServerNet.Send), [SendNearby](api:ServerNet.SendNearby), [Broadcast](api:ServerNet.Broadcast) |
 | z której encji patrzy gracz (środek zasięgu widzenia) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
 | encję wysyłaną wszystkim bez względu na odległość | komponent [AlwaysRelevant](api:AlwaysRelevant) |
+| encję sceny tylko na serwerze (spawner, punkt startu) | komponent `ServerOnly` (Encja → Znacznik serwera) |
+| encję sceny tylko u klientów, każdy z własną kopią (kamera, dekoracje, efekty) | komponent `ClientOnly` (Encja → Kamera dodaje go sama): serwer jej nie tworzy, klient tworzy ją z lokalnym id przed startem kodu gry |
 | ruch postaci gracza z predykcją | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + CharacterController ([Fizyka](package:me.physics)) |
 | płynną pozycję cudzej encji między snapshotami | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
 

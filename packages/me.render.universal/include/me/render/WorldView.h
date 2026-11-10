@@ -1,11 +1,10 @@
 #pragma once
-// Turning a World into draw items, and a third-person camera that follows the player.
-// Used by the game client and by the editor (play mode, "control player").
+// Turning a World into draw items, lights and the view of its camera entity.
+// Used by the game client and by the editor (Scene and Game views).
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
-#include "me/core/Input.h"
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rendering/RenderComponents.h"
@@ -77,11 +76,13 @@ inline void appendModelItems(SceneRenderer& renderer, const DrawItem& item, cons
 }
 
 // Every entity with a Transform. With a client, positions are interpolated (what the player sees).
-// Entities with lights only (DirectionalLight / AmbientLight and no Model) are not drawn.
+// Entities that are only a light or a camera (no Model) and ServerOnly entities are not drawn.
 void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientHost* client, std::vector<DrawItem>& out);
 
 // True for entities that are only a light (any light component, no Model).
 bool isLightOnly(const World& world, EntityId e, ComponentId modelId);
+// True for entities that are only a camera (a Camera, no Model).
+bool isCameraOnly(const World& world, EntityId e, ComponentId modelId);
 
 // Lights of a world: the first DirectionalLight is the main light (its Transform's rotation aims
 // it: lights shine along the entity's forward axis, -Z), the first AmbientLight the ambient;
@@ -90,49 +91,16 @@ bool isLightOnly(const World& world, EntityId e, ComponentId modelId);
 // interpolated like everything else.
 void collectLighting(const World& world, SceneLighting& out, const ClientHost* client = nullptr);
 
-// The entity this client controls (owned by it, with a Transform), or kInvalidEntity.
-EntityId findOwnEntity(const World& world, const ClientHost& client);
+// The camera that draws: an entity with a Camera and a Transform, the highest priority first
+// (ties: the lowest id). kInvalidEntity when the world has no camera.
+EntityId findActiveCamera(const World& world);
 
-// Third-person camera orbiting a target. Hold the right mouse button to look around, the
-// wheel zooms.
-struct FollowCamera {
-    Vec3 target{0, 0, 0};
-    float yaw = 0.0f;     // 0 = looking towards -Z (same convention as InputState::cameraYaw)
-    float pitch = -0.45f;
-    float distance = 14.0f;
-    float fovY = 1.0472f;
-
-    void handleInput(const InputState& input) {
-        if (input.mouseButtons & 2u) {
-            yaw -= input.mouseDeltaX * 0.005f;
-            pitch = std::clamp(pitch - input.mouseDeltaY * 0.005f, -1.4f, 0.2f);
-        }
-        if (input.wheel != 0) distance = std::clamp(distance * (input.wheel > 0 ? 0.88f : 1.0f / 0.88f), 3.0f, 80.0f);
-    }
-    // Smoothly follows the target (dt in seconds).
-    void follow(Vec3 newTarget, float dt) {
-        float k = 1.0f - std::exp(-dt * 12.0f);
-        target = target + (newTarget - target) * k;
-    }
-    Vec3 forward() const { return {-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)}; }
-    Vec3 position() const { return target + Vec3{0, 1.5f, 0} - forward() * distance; }
-    Mat4 view() const { return lookAt(position(), target + Vec3{0, 1.5f, 0}, {0, 1, 0}); }
-    static constexpr float kNear = 0.1f;
-    static constexpr float kFar = 2000.0f;
-    Mat4 projection(float aspect) const { return perspective(fovY, aspect, kNear, kFar); }
-    Mat4 viewProj(float aspect) const { return projection(aspect) * view(); }
-
-    // The scene view of this camera (lighting is filled separately: collectLighting()).
-    SceneView sceneView(float aspect) const {
-        SceneView v;
-        v.view = view();
-        v.projection = projection(aspect);
-        v.cameraPosition = position();
-        v.fovY = fovY;
-        v.nearPlane = kNear;
-        v.farPlane = kFar;
-        return v;
-    }
-};
+// What a camera sees (aspect = width / height): view and projection from its Transform (looking
+// along -Z) and its Camera settings, its background, no editor grid. Lighting is filled
+// separately (collectLighting()).
+SceneView cameraView(const Transform& transform, const Camera& camera, float aspect);
+// The same for a camera entity; false if it is not one. With a client, the camera's Transform is
+// what the client shows (interpolated when the camera is a replicated entity).
+bool cameraView(const World& world, EntityId camera, float aspect, SceneView& out, const ClientHost* client = nullptr);
 
 }  // namespace me::render

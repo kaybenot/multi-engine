@@ -165,6 +165,24 @@ EntityId EditorApp::createEntity(const char* name) {
     return e;
 }
 
+EntityId EditorApp::createCamera() {
+    if (session_ || !projectOpen_) return kInvalidEntity;
+    World& world = edit_.world();
+    const ComponentId cameraId = edit_.registry().idOf(kCameraName);
+    const bool first = cameraId == kInvalidComponent || world.entitiesWith(cameraId).empty();
+    EntityId e = edit_.createEntity(first ? "Main Camera" : "Camera");
+    // where the Scene view looks from: the new camera sees what you see
+    Transform* t = world.get<Transform>(e);
+    t->position = camera_.position;
+    t->yaw = camera_.yaw;
+    t->pitch = camera_.pitch;
+    world.add<Camera>(e);
+    world.add(edit_.registry().idOf(kClientOnlyName), e);  // every client gets its own copy; the server none
+    edit_.markChanged();
+    selectEntity(e);
+    return e;
+}
+
 const std::string& EditorApp::gpuName() const { return ctx_->gpuName(); }
 
 bool& EditorApp::windowOpen(const std::string& id, bool openByDefault) {

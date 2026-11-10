@@ -393,8 +393,8 @@ void SceneRenderer::runFeatures(InjectionPoint point) {
     ctx.renderer_ = this;
     ctx.view_ = build_.view;
     ctx.point_ = point;
-    ctx.width_ = width_;
-    ctx.height_ = height_;
+    ctx.width_ = width();  // of the target being rendered
+    ctx.height_ = height();
     ctx.frameIndex_ = build_.frameIndex;
     for (ActiveFeature& f : features_) {
         if (!f.entry.enabled || f.failed || f.point != point || !f.feature) continue;

@@ -29,7 +29,12 @@ Never edit or delete `.meta` files; move and rename assets with `file_move` so t
 - Messages: `[ServerRpc]` (client to server) / `[ClientRpc]` (server to clients) on a `partial record`,
   received by `[Handler]` methods of a system on the receiving side. Validate everything a client sends.
 - Events (`[Event] partial struct : IEvent`) stay inside one world; they never cross the network.
-- Server-only scene objects (spawners, player starts, triggers) get the `ServerOnly` component.
+- Server-only scene objects (spawners, player starts, triggers) get the `ServerOnly` component; client-only ones
+  (the camera, decoration, effects) get `ClientOnly`: every client creates its own copy, the server none.
+- Input: client systems read the input actions of `ProjectSettings/Input.json` (Project Settings > Input):
+  `Input.Action("Jump").Triggered`, `Input.Action("Move").Vector`. Add actions there, not hard-coded keys.
+- Camera: an entity with `Camera` + `ClientOnly` in the scene; a client system moves it
+  (`Camera.FindActive(World)`, `Transform.LookAt`). Keep its state (orbit angles, distance) in a component on it.
 - Units: metres, Y is up, angles in radians.
 
 ## Working with the editor's tools
@@ -42,7 +47,7 @@ Never edit or delete `.meta` files; move and rename assets with `file_move` so t
 4. Scenes: `scene_create_entities`, `scene_update_entities`, `scene_duplicate_entity` with `positions`:
    many entities in one call and one undo step. `scene_save` when the change should be kept.
 5. Testing: `play_run` starts play mode, runs it for a few seconds and reports errors, log lines and what
-   changed; `view_screenshot` shows the scene view.
+   changed; `view_screenshot` shows the Scene view, `view_screenshot(view='game')` what the player sees.
 6. Engine API: `csharp_api_search`; the manual: `docs_list` / `docs_read`.
 
 ## This project

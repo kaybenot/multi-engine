@@ -33,6 +33,7 @@
 #include "me/net/EnetTransport.h"
 #include "me/replication/ServerHost.h"
 #include "me/runtime/GameRuntime.h"
+#include "me/netcode/NetComponents.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/netcode/NetworkSettings.h"
 #include "me/scripting/ManagedModule.h"
@@ -92,7 +93,7 @@ int main(int argc, char** argv) {
         if (scene::readJson(game.directory() / "Content" / config.startupScene, scene, &error)) {
             std::vector<EntityId> created;
             std::vector<std::string> warnings;
-            scene::loadWorld(server.world(), scene, &created, &warnings, true);
+            scene::loadWorld(server.world(), withoutClientOnly(scene), &created, &warnings, true);  // ClientOnly: the clients' part
             for (const auto& w : warnings) logWarn("scene: {}", w);
             logInfo("scene {}: {} entities", config.startupScene, created.size());
         } else {

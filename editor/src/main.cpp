@@ -72,6 +72,7 @@ int main(int argc, char** argv) {
 
     auto last = std::chrono::steady_clock::now();
     while (window.pollEvents([&](const SDL_Event& event) {
+        app.onSdlEvent(event);  // the Game view's input, "Listen" for input bindings
         switch (event.type) {
             case SDL_EVENT_QUIT: app.requestQuit(); break;  // asks to save the scene first
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:

@@ -3,6 +3,7 @@
 # finds, loads and switches packages. Everything else is a package (packages/).
 add_library(me_core SHARED
     src/core/Log.cpp
+    src/core/InputControls.cpp
     src/core/Profiler.cpp
     src/world/ComponentRegistry.cpp
     src/world/World.cpp

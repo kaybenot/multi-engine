@@ -72,6 +72,8 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 | send to one player / everybody near an entity / everybody | [ServerNet.Send](api:ServerNet.Send), [SendNearby](api:ServerNet.SendNearby), [Broadcast](api:ServerNet.Broadcast) |
 | which entity a player looks from (view distance center) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
 | an entity sent to everybody regardless of distance | the [AlwaysRelevant](api:AlwaysRelevant) component |
+| a scene entity on the server only (spawner, start point) | the `ServerOnly` component (Entity → Server-only Marker) |
+| a scene entity on clients only, each with its own copy (camera, decoration, effects) | the `ClientOnly` component (Entity → Camera adds it): the server does not create it, every client creates it with a local id before the game code starts |
 | move the player's character with prediction | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + a CharacterController ([Physics](package:me.physics)) |
 | a smooth position of a remote entity between snapshots | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
 

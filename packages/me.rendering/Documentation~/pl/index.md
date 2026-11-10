@@ -8,6 +8,7 @@ Jak wygląda świat, jako zwykłe dane wspólne dla wszystkich procesów. Ten pa
 | [DirectionalLight](api:DirectionalLight) | słońce: równoległe światło z kaskadowymi cieniami |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | światła lokalne o zasięgu, opcjonalnie z cieniami |
 | [AmbientLight](api:AmbientLight) | kolory nieba / horyzontu / ziemi, lekko oświetlające wszystko |
+| [Camera](api:Camera) | widok gracza: perspektywa albo ortograficzna, pole widzenia, zakres, priorytet, kolor tła. Tylko u klientów (encja `ClientOnly` albo tworzona przez kod klienta), nic nie jest replikowane; rysuje kamera o najwyższym priorytecie. Zob. [Wejście i kamery](input-and-cameras.md) |
 
 Zasoby: `.mesh` (zaimportowane modele, zob. [Import modeli](package:me.modelimport.assimp)), materiały `.mat` i shader graphy ([Shader Graph](package:me.shadergraph)).
 

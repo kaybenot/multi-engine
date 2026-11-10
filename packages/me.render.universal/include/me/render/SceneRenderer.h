@@ -277,7 +277,17 @@ public:
     MaterialHandle createMaterialFrom(uint64_t assetId);
     void setMaterialValue(MaterialHandle material, const std::string& reference, std::array<float, 4> value);
 
-    // (Re)creates the target if the size changed. Returns true when it was recreated — the
+    // Render targets: the color + depth images render() draws into. Every renderer has target 0;
+    // more of them (the editor's Game view next to its Scene view, later cameras that draw into
+    // textures) share the renderer's meshes, materials and textures. ensureTarget(), render(),
+    // colorView(), width(), ... act on the current target (setTarget()).
+    using TargetHandle = uint32_t;
+    TargetHandle createTarget();
+    void destroyTarget(TargetHandle target);  // not 0; the images go once the GPU is done with them
+    void setTarget(TargetHandle target);      // an unknown handle selects target 0
+    TargetHandle target() const { return current_; }
+
+    // (Re)creates the current target if the size changed. Returns true when it was recreated — the
     // previous image view stays valid until the GPU is done with it (deferred destruction).
     bool ensureTarget(uint32_t width, uint32_t height);
 
@@ -317,11 +327,11 @@ public:
     int drawLimit() const { return drawLimit_; }
     const RenderStats& stats() const { return stats_; }
 
-    VkImageView colorView() const { return color_.view; }
-    VkImageView depthView() const { return depth_.view; }
-    VkImage colorImage() const { return color_.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
-    uint32_t width() const { return width_; }
-    uint32_t height() const { return height_; }
+    VkImageView colorView() const { return targets_[current_].color.view; }
+    VkImageView depthView() const { return targets_[current_].depth.view; }
+    VkImage colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
+    uint32_t width() const { return targets_[current_].width; }
+    uint32_t height() const { return targets_[current_].height; }
 
 private:
     struct Image {
@@ -521,10 +531,15 @@ private:
     VkSampler samplers_[3][3] = {};  // [filter][wrap]
     VkPipeline gridPipeline_ = VK_NULL_HANDLE;
     std::vector<uint32_t> defaultVS_, defaultPS_;  // SPIR-V of the default shader
-    Image color_;
-    Image depth_;
-    uint32_t width_ = 0;
-    uint32_t height_ = 0;
+    struct Target {
+        Image color;
+        Image depth;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        bool used = false;
+    };
+    std::vector<Target> targets_ = std::vector<Target>(1, Target{.used = true});
+    TargetHandle current_ = 0;
     FrameRing rings_[VulkanContext::kFramesInFlight];
     size_t alignment_ = 256;  // uniform / storage buffer offsets
     RenderPath renderPath_ = RenderPath::ClusteredForward;

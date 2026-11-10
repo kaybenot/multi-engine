@@ -836,6 +836,7 @@ void EditorApp::registerPlayTools() {
         out["worlds"] = std::move(worlds);
         out["serverEntities"] = session_->server().world().entityCount();
         out["viewedWorld"] = viewedPlayWorld_ == 0 ? std::string("server") : "client" + std::to_string(viewedPlayWorld_ - 1);
+        out["gameClient"] = gameClient_;
         return out;
     };
 
@@ -892,12 +893,14 @@ void EditorApp::registerPlayTools() {
         .name = "play_control",
         .title = "Pause / step / view",
         .description = "Controls running play mode: pause or resume, advance one frame while paused, change the time scale, "
-                       "and choose which world the scene view shows (and view_screenshot captures).",
+                       "choose which world the Scene view and the Hierarchy show, and which client the Game view shows "
+                       "(view_screenshot captures either).",
         .input = ToolSchema()
                      .boolean("paused", "Pause (true) or resume (false)")
                      .boolean("step", "Advance one frame (while paused)")
                      .number("timeScale", "Game speed, 1 = normal")
-                     .string("view", "World to show: 'server' or 'client0', 'client1', ..."),
+                     .string("view", "World in the Scene view: 'server' or 'client0', 'client1', ...")
+                     .integer("gameClient", "Client in the Game view (0, 1, ...): its camera, and it gets the keyboard / mouse"),
         .handler =
             [this, playStatus](const ToolArgs& args, ToolCall&) {
                 requireProject();
@@ -911,6 +914,12 @@ void EditorApp::registerPlayTools() {
                     else if (view.rfind("client", 0) == 0 && std::atoi(view.c_str() + 6) < session_->clientCount())
                         viewedPlayWorld_ = 1 + std::atoi(view.c_str() + 6);
                     else throw ToolError("view must be 'server' or 'client0'..'client" + std::to_string(session_->clientCount() - 1) + "'");
+                }
+                if (args.has("gameClient")) {
+                    const int64_t client = args.integer("gameClient");
+                    if (client < 0 || client >= session_->clientCount())
+                        throw ToolError("gameClient must be 0.." + std::to_string(session_->clientCount() - 1));
+                    gameClient_ = static_cast<int>(client);
                 }
                 return ToolResult::json(playStatus());
             },
@@ -1068,12 +1077,14 @@ void EditorApp::registerPlayTools() {
 
     tools_.add({
         .name = "view_screenshot",
-        .title = "Screenshot of the scene view",
+        .title = "Screenshot of the scene or game view",
         .description =
-            "A PNG picture of the 3D scene view (the edited scene, or the play mode world shown in it) without editor overlays. "
-            "Optionally from another camera (position/lookAt, restored afterwards) or framing an entity. Use it to check "
-            "what you built.",
+            "A PNG picture of the Scene view (the edited scene, or the play mode world shown in it, from the editor's camera, "
+            "without editor overlays) or of the Game view (view = 'game': what the player sees through the scene's camera entity; "
+            "in play mode the camera of the client in the Game view). Scene view pictures can come from another camera "
+            "(position/lookAt, restored afterwards) or frame an entity. Use it to check what you built.",
         .input = ToolSchema()
+                     .choice("view", "'scene' (default) or 'game'", {"scene", "game"})
                      .integer("maxWidth", "Scale down to at most this width in pixels (default 1024)")
                      .vec3("position", "Camera position for this picture")
                      .vec3("lookAt", "Point to look at for this picture")
@@ -1087,7 +1098,9 @@ void EditorApp::registerPlayTools() {
                     throw ToolError("The editor window is minimized: nothing is rendered.");
                 ScreenshotJob job;
                 job.maxWidth = static_cast<uint32_t>(std::clamp<int64_t>(args.integer("maxWidth", 1024), 64, 4096));
+                job.game = args.string("view", "scene") == "game";
                 const bool moves = args.has("position") || args.has("lookAt") || args.has("entity");
+                if (job.game && moves) throw ToolError("position / lookAt / entity move the Scene view's camera: the Game view shows the scene's camera entity.");
                 if (moves) {
                     job.restoreCamera = true;
                     job.savedCamera = camera_;
@@ -1110,7 +1123,6 @@ void EditorApp::registerPlayTools() {
                         }
                     }
                 }
-                if (moves) ++freeCameraShots_;  // in play mode too: this camera, not the player's follow camera
                 job.reply = call.defer();
                 screenshots_.push_back(std::move(job));
                 return ToolResult{};

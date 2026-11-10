@@ -34,6 +34,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
+#include "me/render/InputCollector.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/render/WorldView.h"
 #include "me/runtime/PlaySession.h"
@@ -85,6 +86,9 @@ public:
     void drawUi();
     void renderScene(VkCommandBuffer cmd, uint32_t frameIndex);
 
+    // Every SDL event of the editor window (keys, mouse, gamepads): the Game view's input and
+    // "Listen" when assigning input bindings.
+    void onSdlEvent(const SDL_Event& event);
     void requestQuit();  // asks to save first (scripts, then the scene)
     bool wantsQuit() const { return quit_; }
     void onFocusGained();
@@ -107,6 +111,7 @@ public:
     EntityId selectedEntity() const override { return inspectAsset_ ? kInvalidEntity : selected_; }
     void selectEntity(EntityId entity) override;
     EntityId createEntity(const char* name) override;
+    EntityId createCamera();  // Entity > Camera: Camera + ClientOnly, looking at the view's center
     void markSceneChanged() override { edit_.markChanged(); }
     bool sceneDirty() const override { return edit_.dirty(); }
     bool saveScene() override;
@@ -262,6 +267,13 @@ private:
     void drawViewport();
     void drawViewportToolbar();
     bool drawGizmo();
+    // Game view (GameView.cpp): what the player sees through the active camera entity of a
+    // client (play mode) or of the edited scene (edit mode). In play mode it has the input.
+    void drawGameView();
+    // Input actions (InputActionsWindow.cpp): Window > General > Input Actions
+    void drawInputActionsWindow();
+    bool controlPicker(const char* id, nlohmann::json& owner, const char* key, const std::string& actionType, bool compositePart,
+                       bool modifierPart);
     void drawContentBrowser();
     void drawFolderTree(const std::filesystem::path& folder, const char* label);
     void drawContentGrid();
@@ -299,14 +311,15 @@ private:
         ToolReply reply;
         int frames = 2;
         uint32_t maxWidth = 1024;
+        bool game = false;  // the Game view instead of the Scene view
         bool restoreCamera = false;
         EditorCamera savedCamera;
         std::string caption;
     };
     void updateScreenshots();
-    std::string captureSceneView(uint32_t maxWidth, uint32_t& width, uint32_t& height, std::string* error);  // PNG bytes
+    // PNG bytes of the Scene view's (target 0) or the Game view's image
+    std::string captureView(render::SceneRenderer::TargetHandle target, uint32_t maxWidth, uint32_t& width, uint32_t& height, std::string* error);
     std::vector<ScreenshotJob> screenshots_;
-    int freeCameraShots_ = 0;  // screenshots with a camera of their own: play mode stops following the player meanwhile
     // play_run: play mode watched for a while, then a summary (what was logged, what changed)
     struct PlayWatch {
         ToolReply reply;
@@ -372,9 +385,10 @@ private:
     void stopGame();
     void rebuildEditorFromSource();
 
-    // ---- play mode: controlling a player from the viewport
-    void updatePlayInput(bool viewportActive);
-    bool controllingPlayer();
+    // ---- play mode: the Game view's input goes to the client it shows
+    void updateGameInput();
+    ClientHost* gameClient();  // the client the Game view shows (play mode), or null
+    World* gameWorld();        // its world; in edit mode the edited scene
     render::SceneView currentSceneView();  // camera + lighting of the scene view right now
     bool overlayProject(Vec3 world, ImVec2& screen) const;  // false when behind or far off screen
     struct LightIcon {
@@ -473,12 +487,37 @@ private:
     bool paused_ = false;
     bool stepOnce_ = false;
     float timeScale_ = 1.0f;
-    int viewedPlayWorld_ = 0;
+    int viewedPlayWorld_ = 0;     // Scene view + Hierarchy: 0 = server, 1.. = clients
     bool interpolate_ = true;
-    bool controlPlayer_ = true;   // viewing a client: camera behind its player, WASD controls it
-    InputState playInput_{};
-    render::FollowCamera followCamera_;
+    InputState playInput_{};      // the Game view's keyboard / mouse / gamepad
+    render::InputCollector gameInput_;
     ClientHost* inputClient_ = nullptr;
+    bool cursorReleased_ = false;  // Esc while the game had the cursor locked: free until the next click into the view
+
+    // Game view
+    int gameClient_ = 0;  // which client it shows (0-based)
+    render::SceneRenderer::TargetHandle gameTarget_ = 0;
+    VkDescriptorSet gameTexture_ = VK_NULL_HANDLE;
+    VkImageView gameTextureView_ = VK_NULL_HANDLE;
+    ImVec2 gameOrigin_{0, 0};
+    ImVec2 gameSize_{0, 0};
+    ImVec2 requestedGameSize_{640, 360};
+    bool gameVisible_ = false;  // drawn this frame (hidden tabs are not rendered)
+    bool gameFocused_ = false;
+    int gameAspect_ = 0;        // 0 free, 1 16:9, 2 16:10, 3 4:3, 4 21:9
+    render::SceneView gameView_;
+    bool gameHasCamera_ = false;
+    std::vector<render::DrawItem> gameItems_;
+    ImGuiID sceneDockId_ = 0;  // the Game view opens as a tab next to the Scene view
+
+    // Input actions window
+    int inputMap_ = 0;
+    int inputAction_ = -1;
+    int inputBinding_ = -1;  // -1: the action itself is selected
+    bool inputSettingsDirty_ = false;
+    bool listening_ = false;    // "Listen": the next control pressed goes to the binding
+    std::string heardControl_;
+    char controlFilter_[64] = {};
 
     // selection
     EntityId selected_ = kInvalidEntity;
@@ -514,6 +553,7 @@ private:
     render::Mat4 lastViewProj_;
     render::SceneView frameView_;     // camera of this frame, fixed before the overlays are drawn
     bool frameViewValid_ = false;
+    bool sceneVisible_ = false;       // the Scene view was drawn this frame (hidden tabs are not rendered)
     double editorTime_ = 0.0;         // seconds since start (shader Time node in the scene view)
     std::vector<render::DrawItem> drawItems_;
     std::vector<DrawRef> drawn_;

@@ -7,9 +7,10 @@
 //
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 //
-// Connects to a game server over UDP, receives the world through replication, renders it
-// with a camera behind the player and passes keyboard/mouse to the C# client systems
-// (ClientSystem.Input). Reconnects automatically if the server is not there (yet).
+// Connects to a game server over UDP, receives the world through replication (plus the startup
+// scene's ClientOnly entities, created locally: the camera), renders what the active camera entity
+// sees and passes keyboard, mouse and gamepad to the C# client systems (ClientSystem.Input, which
+// evaluates the input actions). Reconnects automatically if the server is not there (yet).
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -24,13 +25,18 @@
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
 
+#include <nlohmann/json.hpp>
+
 #include "me/assets/Mesh.h"
+#include "me/assets/Scene.h"
 #include "me/core/Input.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
 #include "me/netcode/NetworkSettings.h"
+#include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
+#include "me/render/InputCollector.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/render/WorldView.h"
 #include "me/replication/ClientHost.h"
@@ -56,45 +62,6 @@ void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
     }
     host = text.substr(0, colon);
     port = static_cast<uint16_t>(std::atoi(text.c_str() + colon + 1));
-}
-
-void applyEvent(const SDL_Event& e, InputState& input) {
-    switch (e.type) {
-        case SDL_EVENT_KEY_DOWN:
-            if (e.key.scancode < InputState::kKeyCount) {
-                if (!e.key.repeat) input.pressed[e.key.scancode] = 1;
-                input.keys[e.key.scancode] = 1;
-            }
-            break;
-        case SDL_EVENT_KEY_UP:
-            if (e.key.scancode < InputState::kKeyCount) input.keys[e.key.scancode] = 0;
-            break;
-        case SDL_EVENT_MOUSE_MOTION:
-            input.mouseDeltaX += e.motion.xrel;
-            input.mouseDeltaY += e.motion.yrel;
-            break;
-        case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        case SDL_EVENT_MOUSE_BUTTON_UP: {
-            int bit = e.button.button == SDL_BUTTON_LEFT ? 0 : e.button.button == SDL_BUTTON_RIGHT ? 1 : e.button.button == SDL_BUTTON_MIDDLE ? 2 : -1;
-            if (bit < 0) break;
-            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-                input.mouseButtons |= 1u << bit;
-                input.mousePressed |= 1u << bit;
-            } else {
-                input.mouseButtons &= ~(1u << bit);
-            }
-            break;
-        }
-        case SDL_EVENT_MOUSE_WHEEL: input.wheel += e.wheel.y; break;
-        case SDL_EVENT_WINDOW_FOCUS_GAINED: input.focused = 1; break;
-        case SDL_EVENT_WINDOW_FOCUS_LOST: {  // release everything: no stuck keys
-            std::memset(input.keys, 0, sizeof(input.keys));
-            input.mouseButtons = 0;
-            input.focused = 0;
-            break;
-        }
-        default: break;
-    }
 }
 
 }  // namespace
@@ -145,16 +112,21 @@ int main(int argc, char** argv) {
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features
     app.show();
 
+    // The startup scene's ClientOnly entities (the camera, ...) are created in every new client world.
+    nlohmann::json scene;
+    if (!game.config().startupScene.empty() &&
+        !scene::readJson(game.directory() / "Content" / game.config().startupScene, scene, &error)) {
+        logWarn("{}", error);
+        scene = nullptr;
+    }
+
     InputState input;
     input.clear();
     input.focused = 1;
-    render::FollowCamera camera;
-    camera.fovY = rendering.fieldOfView * 3.14159265f / 180.0f;
-    bool cameraPlaced = false;
+    render::InputCollector inputCollector;
     Connection connection;
     std::vector<render::DrawItem> items;
     double time = 0;
-    bool showHelp = true;
     bool toggleProfile = false;
 
     auto disconnect = [&] {
@@ -173,6 +145,11 @@ int main(int argc, char** argv) {
         }
         connection.host = std::make_unique<ClientHost>(std::move(transport), game.components(), game.rpcs(), clientSettings(project));
         notifyClientCreated(&game.packages(), *connection.host);
+        if (scene.is_object()) {  // before the game code starts: the camera is there in OnStart
+            std::vector<std::string> warnings;
+            loadClientOnlyEntities(connection.host->world(), scene, &warnings);
+            for (const auto& w : warnings) logWarn("scene: {}", w);
+        }
         connection.host->setListener(game.module().createClientListener(*connection.host, 0));
         connection.host->setInput(&input);
         connection.status = std::format("connecting to {}:{}...", serverHost, serverPort);
@@ -182,12 +159,13 @@ int main(int argc, char** argv) {
     auto last = std::chrono::steady_clock::now();
     while (app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
-        applyEvent(e, input);
-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F1 && !e.key.repeat) showHelp = !showHelp;
+        inputCollector.handleEvent(e, input);
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) input.focused = 1;
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {  // everything held goes up: no stuck keys
+            input.releaseAll();
+            input.focused = 0;
+        }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
-        // Hold the right mouse button to turn the camera (cursor hidden and captured meanwhile).
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) SDL_SetWindowRelativeMouseMode(app.window(), true);
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT) SDL_SetWindowRelativeMouseMode(app.window(), false);
     })) {
         ME_PROFILE_FRAME("Client");
         auto now = std::chrono::steady_clock::now();
@@ -213,8 +191,14 @@ int main(int argc, char** argv) {
 
         {  // --- network + game code
             ME_PROFILE_SCOPE("Game update");
-            camera.handleInput(input);
-            input.cameraYaw = camera.yaw;
+            {
+                float mx = 0, my = 0;
+                int pw = 0, ph = 0;
+                SDL_GetMouseState(&mx, &my);
+                SDL_GetWindowSizeInPixels(app.window(), &pw, &ph);
+                const float density = SDL_GetWindowPixelDensity(app.window());
+                inputCollector.update(input, mx * density, my * density, static_cast<float>(pw), static_cast<float>(ph));
+            }
             if (connection.host) {
                 connection.host->update(dt);
                 if (connection.host->connected())
@@ -223,25 +207,12 @@ int main(int argc, char** argv) {
                     connection.status = "disconnected - reconnecting...";
                     disconnect();
                     connection.retryAt = time + 3.0;
-                    cameraPlaced = false;
                 }
             } else if (time >= connection.retryAt) {
                 connect();
             }
+            inputCollector.applyCursor(app.window(), input);  // the game asked for mouse look (Input.CursorLocked)
             input.endFrame();
-
-            // --- camera follows our character
-            if (connection.host) {
-                EntityId own = render::findOwnEntity(connection.host->world(), *connection.host);
-                Transform t;
-                if (own != kInvalidEntity && connection.host->sampleTransform(own, t)) {
-                    if (!cameraPlaced) {
-                        camera.target = t.position;
-                        cameraPlaced = true;
-                    }
-                    camera.follow(t.position, dt);
-                }
-            }
         }
 
         if (app.minimized()) {
@@ -263,22 +234,35 @@ int main(int argc, char** argv) {
         ImGui::Begin("##overlay", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
         ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), connection.status.c_str(), ImGui::GetIO().Framerate);
-        if (showHelp) ImGui::TextDisabled("WASD: move   RMB: camera   wheel: zoom   F1: help   F9: profile");
         if (profiling::Controller* control = profiling::controller(); control && control->recording())
             ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
         ImGui::End();
 
+        // --- what the active camera entity sees (the game moves it); without one: "No camera"
         items.clear();
         ME_PROFILE_SCOPE("Render");
-        if (connection.host) render::collectDrawItems(connection.host->world(), renderer, connection.host.get(), items);
-        app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) {
-            render::SceneView view = camera.sceneView(static_cast<float>(width) / static_cast<float>(std::max(height, 1u)));
-            view.time = static_cast<float>(time);
-            view.deltaTime = dt;
-            if (connection.host) render::collectLighting(connection.host->world(), view.lighting, connection.host.get());
-            for (int i = 0; i < 3; ++i) view.clearColor[i] = rendering.clearColor[i];
-            renderer.render(cmd, frame, view, items);
-        });
+        render::SceneView view;
+        view.drawGrid = false;
+        view.clearColor[0] = view.clearColor[1] = view.clearColor[2] = 0.0f;
+        bool hasCamera = false;
+        if (connection.host) {
+            World& world = connection.host->world();
+            const float aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
+            hasCamera = render::cameraView(world, render::findActiveCamera(world), aspect, view, connection.host.get());
+            if (hasCamera) {
+                render::collectDrawItems(world, renderer, connection.host.get(), items);
+                render::collectLighting(world, view.lighting, connection.host.get());
+            }
+        }
+        if (!hasCamera && connection.host && connection.host->connected()) {
+            const char* text = "No camera";
+            const ImVec2 size = ImGui::CalcTextSize(text);
+            ImGui::GetForegroundDrawList()->AddText(ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
+                                                    IM_COL32(200, 200, 200, 255), text);
+        }
+        view.time = static_cast<float>(time);
+        view.deltaTime = dt;
+        app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
         const render::RenderStats& rs = renderer.stats();
         ME_PROFILE_COUNTER("Draw calls", rs.drawCalls);
         ME_PROFILE_COUNTER("Triangles", rs.triangles);

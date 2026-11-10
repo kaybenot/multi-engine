@@ -166,8 +166,10 @@ bool EditorApp::overlayProject(Vec3 p, ImVec2& out) const {
 // ============================================================================ gizmo + toolbar
 
 bool EditorApp::drawGizmo() {
-    if (session_ || selected_ == kInvalidEntity || inspectAsset_) return false;
-    Transform* t = edit_.world().get<Transform>(selected_);
+    // Play mode: the world in the Scene view (changes are live and gone after Stop, like any play mode change).
+    World* world = viewedWorld();
+    if (!world || selected_ == kInvalidEntity || inspectAsset_ || !world->alive(selected_)) return false;
+    Transform* t = world->get<Transform>(selected_);
     if (!t) return false;
 
     ImGuizmo::SetOrthographic(false);
@@ -197,13 +199,12 @@ bool EditorApp::drawGizmo() {
             t->roll = roll;
         }
         if (op == ImGuizmo::SCALE) t->scale = scale;
-        edit_.markChanged();
+        if (!session_) edit_.markChanged();
     }
     return ImGuizmo::IsOver() || ImGuizmo::IsUsing();
 }
 
 void EditorApp::drawViewportToolbar() {
-    if (session_) return;
     const float pad = 8.0f;
     const float width = 480.0f;
     ImGui::SetCursorScreenPos(ImVec2(viewportOrigin_.x + viewportSize_.x - width - pad, viewportOrigin_.y + pad));
@@ -252,7 +253,9 @@ void EditorApp::drawViewport() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     bool open = ImGui::Begin(windowTitle("Scene", "Viewport").c_str());
     ImGui::PopStyleVar();
-    if (!open) {
+    sceneVisible_ = false;
+    if (!open) {  // a hidden tab (e.g. the Game view in front): not rendered
+        viewportActive_ = false;
         ImGui::End();
         return;
     }
@@ -263,13 +266,15 @@ void EditorApp::drawViewport() {
     const bool hovered = ImGui::IsItemHovered();
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const bool controlling = controllingPlayer();
+    sceneDockId_ = ImGui::GetWindowDockID();
+    sceneVisible_ = true;
 
     // --- camera first: everything drawn on top of the scene below (gizmo, collider outlines,
     // labels) must use the same camera as the scene image rendered at the end of this frame,
     // otherwise the overlays trail one frame behind while the camera moves.
-    // Hold RMB to fly (when not controlling a player: then RMB turns its camera).
-    if (!controlling && hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) flying_ = true;
+    // Hold RMB to fly. The Scene view always has the editor's camera, in play mode too (the
+    // player's view is the Game view).
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) flying_ = true;
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) flying_ = false;
     if (flying_) {
         ImGui::SetWindowFocus();
@@ -279,7 +284,7 @@ void EditorApp::drawViewport() {
         float u = (ImGui::IsKeyDown(ImGuiKey_E) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(ImGuiKey_Q) ? 1.0f : 0.0f);
         camera_.move(f, r, u, io.DeltaTime, io.KeyShift);
         if (io.MouseWheel != 0) camera_.speed = std::clamp(camera_.speed * (io.MouseWheel > 0 ? 1.2f : 1.0f / 1.2f), 0.01f, 100000.0f);
-    } else if (!controlling && hovered && io.MouseWheel != 0) {
+    } else if (hovered && io.MouseWheel != 0) {
         camera_.move(io.MouseWheel * 8.0f, 0, 0, 1.0f / 60.0f, io.KeyShift);
     }
     if (focusRequested_) {  // F / menu: applied before the view is fixed for this frame
@@ -350,6 +355,7 @@ void EditorApp::drawViewport() {
         const ComponentId pointId = reg.idOf(kPointLightName);
         const ComponentId spotId = reg.idOf(kSpotLightName);
         const ComponentId areaId = reg.idOf(kAreaLightName);
+        const ComponentId cameraId = reg.idOf(kCameraName);
         auto line3 = [&](Vec3 a, Vec3 b, ImU32 color, float thickness) {
             float ax, ay, bx, by;
             if (render::clipSegmentToScreen(lastViewProj_, a, b, ax, ay, bx, by))
@@ -368,12 +374,47 @@ void EditorApp::drawViewport() {
         auto lightColor = [](uint32_t c, int alpha) { return IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, alpha); };
         if (transformId != kInvalidComponent) {
             for (EntityId e : world->entitiesWith(transformId)) {
-                if (!render::isLightOnly(*world, e, modelId)) continue;
+                const bool isCamera = render::isCameraOnly(*world, e, modelId);
+                if (!isCamera && !render::isLightOnly(*world, e, modelId)) continue;
                 Transform t = *static_cast<const Transform*>(world->get(transformId, e));
                 if (ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr) viewer->sampleTransform(e, t);
                 ImVec2 c;
                 if (!overlayProject(t.position, c)) continue;
                 const bool selectedOne = e == selected_ && !inspectAsset_;
+                if (isCamera) {  // a small camera; the selected one shows what it sees (its frustum, up to a few meters)
+                    const ImU32 color = selectedOne ? IM_COL32(150, 210, 255, 255) : IM_COL32(150, 210, 255, 170);
+                    draw->AddRectFilled(ImVec2(c.x - 8, c.y - 5), ImVec2(c.x + 4, c.y + 5), color, 2.0f);
+                    draw->AddTriangleFilled(ImVec2(c.x + 4, c.y), ImVec2(c.x + 10, c.y - 5), ImVec2(c.x + 10, c.y + 5), color);
+                    const auto* cam = cameraId != kInvalidComponent ? static_cast<const Camera*>(world->get(cameraId, e)) : nullptr;
+                    if (selectedOne && cam) {
+                        float r[3][3];
+                        render::rotationMatrix(t.yaw, t.pitch, t.roll, r);
+                        const Vec3 right{r[0][0], r[1][0], r[2][0]}, up{r[0][1], r[1][1], r[2][1]}, forward{-r[0][2], -r[1][2], -r[2][2]};
+                        const float aspect = requestedGameSize_.y > 0 ? requestedGameSize_.x / requestedGameSize_.y : 16.0f / 9.0f;
+                        const bool ortho = cam->projection == static_cast<uint32_t>(CameraProjection::Orthographic);
+                        const float tanHalf = std::tan(std::clamp(cam->fieldOfView, 1.0f, 179.0f) * 3.14159265f / 360.0f);
+                        auto rect = [&](float d, Vec3 out[4]) {
+                            const float h = ortho ? cam->orthographicSize : tanHalf * d, w = h * aspect;
+                            const Vec3 center = t.position + forward * d;
+                            out[0] = center - right * w - up * h;
+                            out[1] = center + right * w - up * h;
+                            out[2] = center + right * w + up * h;
+                            out[3] = center - right * w + up * h;
+                        };
+                        Vec3 nearRect[4], farRect[4];
+                        const float nearD = std::max(cam->nearClip, 0.01f);
+                        rect(nearD, nearRect);
+                        rect(std::clamp(cam->farClip, nearD + 0.01f, nearD + 4.0f), farRect);
+                        const ImU32 lineColor = IM_COL32(150, 210, 255, 200);
+                        for (int i = 0; i < 4; ++i) {
+                            line3(nearRect[i], nearRect[(i + 1) % 4], lineColor, 1.5f);
+                            line3(farRect[i], farRect[(i + 1) % 4], lineColor, 1.5f);
+                            line3(ortho ? nearRect[i] : t.position, farRect[i], lineColor, 1.0f);
+                        }
+                    }
+                    lightIcons_.push_back({e, c});
+                    continue;
+                }
                 const ImU32 color = selectedOne ? IM_COL32(255, 220, 90, 255) : IM_COL32(255, 220, 90, 170);
                 const ImU32 shapeColor = selectedOne ? IM_COL32(255, 220, 90, 200) : IM_COL32(255, 220, 90, 70);
                 float r[3][3];
@@ -467,11 +508,9 @@ void EditorApp::drawViewport() {
     drawViewportToolbar();
     const bool overUi = ImGui::IsAnyItemHovered();
     viewportActive_ = hovered || ImGui::IsWindowFocused();
-    if (controlling && hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
-        ImGui::SetWindowFocus();  // keyboard goes to the player from now on
 
-    // --- picking
-    if (!controlling && hovered && !overUi && !overGizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    // --- picking (play mode too: the entities of the world in the view)
+    if (hovered && !overUi && !overGizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         selected_ = pick(ImGui::GetMousePos());
         const ImVec2 mouse = ImGui::GetMousePos();
         for (const LightIcon& icon : lightIcons_)  // icons are on top of the scene
@@ -482,9 +521,9 @@ void EditorApp::drawViewport() {
     }
 
     // --- keys (view hovered or focused)
-    if (viewportActive_ && !controlling && !flying_ && !io.WantTextInput) {
+    if (viewportActive_ && !flying_ && !io.WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_F)) focusRequested_ = true;
-        if (!session_ && !io.KeyCtrl) {
+        if (!io.KeyCtrl) {
             if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmoOperation_ = 0;
             if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmoOperation_ = 1;
             if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmoOperation_ = 2;
@@ -498,22 +537,14 @@ void EditorApp::drawViewport() {
             }
         }
     }
-    // --- overlay
+    // --- overlay: which world this is (play mode: server or a client, chosen in the Hierarchy)
     std::string info = session_ ? trf("{}  |  {} objects", playWorldName(viewedPlayWorld_), drawn_.size())
                                 : trf("{}  |  {} objects", sceneDisplayName(), drawn_.size());
     draw->AddText(ImVec2(viewportOrigin_.x + 10, viewportOrigin_.y + 8), IM_COL32(230, 230, 230, 220), info.c_str());
-    draw->AddText(ImVec2(viewportOrigin_.x + 10, viewportOrigin_.y + 26), IM_COL32(170, 170, 170, 180),
-                  controlling ? tr("You control this player: WASD walk, Space/LMB attack, RMB turn camera, wheel zoom")
-                  : session_  ? tr("RMB + WASD/QE: fly   wheel: speed   LMB: select   F: focus")
-                              : tr("RMB + WASD/QE: fly   LMB: select   W/E/R: move/rotate/scale   F: focus   drop models here"));
     if (session_ && viewedPlayWorld_ > 0) {
-        ImGui::SetCursorScreenPos(ImVec2(viewportOrigin_.x + 10, viewportOrigin_.y + 46));
-        ImGui::Checkbox(tr("control player"), &controlPlayer_);
-        ImGui::SameLine();
+        ImGui::SetCursorScreenPos(ImVec2(viewportOrigin_.x + 10, viewportOrigin_.y + 26));
         ImGui::Checkbox(tr("interpolation"), &interpolate_);
-    } else if (session_) {
-        ImGui::SetCursorScreenPos(ImVec2(viewportOrigin_.x + 10, viewportOrigin_.y + 46));
-        if (ImGui::SmallButton(tr("Play as client 0"))) viewedPlayWorld_ = 1;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Show the client's smoothed positions (what its player sees) instead of the last received ones."));
     }
     ImGui::End();
 }
@@ -523,24 +554,12 @@ void EditorApp::drawViewport() {
 render::SceneView EditorApp::currentSceneView() {
     render::SceneView view;
     const float aspect = viewportSize_.y > 0 ? viewportSize_.x / viewportSize_.y : 1.0f;
-    if (controllingPlayer()) {  // looking through a player's eyes: the game's camera settings
-        const RenderingSettings& r = project_.settings.get<RenderingSettings>();
-        followCamera_.fovY = r.fieldOfView * 3.14159265f / 180.0f;
-        view.view = followCamera_.view();
-        view.projection = followCamera_.projection(aspect);
-        view.cameraPosition = followCamera_.position();
-        view.fovY = followCamera_.fovY;
-        view.nearPlane = render::FollowCamera::kNear;
-        view.farPlane = render::FollowCamera::kFar;
-        for (int i = 0; i < 3; ++i) view.clearColor[i] = r.clearColor[i];
-    } else {
-        view.view = camera_.view();
-        view.projection = camera_.projection(aspect);
-        view.cameraPosition = camera_.position;
-        view.fovY = camera_.fovY;
-        view.nearPlane = camera_.zNear;
-        view.farPlane = camera_.zFar;
-    }
+    view.view = camera_.view();
+    view.projection = camera_.projection(aspect);
+    view.cameraPosition = camera_.position;
+    view.fovY = camera_.fovY;
+    view.nearPlane = camera_.zNear;
+    view.farPlane = camera_.zFar;
     view.gridExtent = std::max(400.0f, camera_.position.y * 8.0f);
     view.time = static_cast<float>(editorTime_);
     view.deltaTime = ImGui::GetIO().DeltaTime;
@@ -575,7 +594,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world->get(modelId, e)) : nullptr;
             const bool marker = serverOnlyId != kInvalidComponent && world->has(serverOnlyId, e);
             if (!model && !marker && colliderId != kInvalidComponent && world->has(colliderId, e)) continue;  // collision only: wireframe
-            if (!model && !marker && render::isLightOnly(*world, e, modelId)) continue;  // lights: icon overlay
+            if (!model && !marker && (render::isLightOnly(*world, e, modelId) || render::isCameraOnly(*world, e, modelId))) continue;  // icon overlay
             if (marker && !session_ && !settings_.showServerMarkers) continue;
 
             render::DrawItem item;
@@ -626,7 +645,24 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     // module previews (shader graph, materials) render into their own targets first
     forEachPackage("renderOffscreen", [&](EditorPackage& m) { m.renderOffscreen(cmd, frameIndex); });
     if (thumbnails_) thumbnails_->render(cmd, frameIndex);  // content browser pictures (a few per frame)
-    scene_->render(cmd, frameIndex, view, drawItems_);
+    // Scene view (target 0), then the Game view (its own target): only the ones on screen.
+    if (sceneVisible_) scene_->render(cmd, frameIndex, view, drawItems_);
+    if (gameVisible_) {
+        gameItems_.clear();
+        World* world = gameWorld();
+        ClientHost* client = session_ && interpolate_ ? gameClient() : nullptr;
+        render::SceneView game = gameView_;
+        if (!gameHasCamera_ || !world) {  // nothing to look through: black
+            game = render::SceneView{};
+            game.drawGrid = false;
+            game.clearColor[0] = game.clearColor[1] = game.clearColor[2] = 0.0f;
+        } else {
+            render::collectDrawItems(*world, *scene_, client, gameItems_);
+        }
+        scene_->setTarget(gameTarget_);
+        scene_->render(cmd, frameIndex, game, gameItems_);
+        scene_->setTarget(0);
+    }
     const render::RenderStats& stats = scene_->stats();
     ME_PROFILE_COUNTER("Draw calls", stats.drawCalls);
     ME_PROFILE_COUNTER("Triangles", stats.triangles);
@@ -635,63 +671,6 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     ME_PROFILE_COUNTER("Shadow tiles rendered", stats.shadowViews);
     if (stats.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", stats.gpuMs);
     if (stats.shadowGpuMs >= 0) ME_PROFILE_COUNTER("Shadow GPU ms", stats.shadowGpuMs);
-}
-
-}  // namespace me::editor
-
-namespace me::editor {
-
-// ============================================================================ play input
-
-bool EditorApp::controllingPlayer() {
-    return session_ && controlPlayer_ && freeCameraShots_ == 0 && viewedPlayWorld_ > 0 && playClient(viewedPlayWorld_) != nullptr;
-}
-
-void EditorApp::updatePlayInput(bool viewportActive) {
-    // The viewed client gets the keyboard/mouse; every other client none.
-    ClientHost* target = controllingPlayer() ? playClient(viewedPlayWorld_) : nullptr;
-    if (target != inputClient_) {
-        for (int i = 0; i < session_->clientCount(); ++i) session_->client(i).setInput(nullptr);
-        if (target) target->setInput(&playInput_);
-        if (target && !inputClient_) followCamera_.yaw = camera_.yaw;  // start looking the same way
-        inputClient_ = target;
-        playInput_.clear();
-    }
-    if (!target) return;
-
-    static const std::pair<ImGuiKey, int> keys[] = {
-        {ImGuiKey_A, 4}, {ImGuiKey_B, 5}, {ImGuiKey_C, 6}, {ImGuiKey_D, 7}, {ImGuiKey_E, 8}, {ImGuiKey_F, 9}, {ImGuiKey_G, 10},
-        {ImGuiKey_H, 11}, {ImGuiKey_I, 12}, {ImGuiKey_J, 13}, {ImGuiKey_K, 14}, {ImGuiKey_L, 15}, {ImGuiKey_M, 16}, {ImGuiKey_N, 17},
-        {ImGuiKey_O, 18}, {ImGuiKey_P, 19}, {ImGuiKey_Q, 20}, {ImGuiKey_R, 21}, {ImGuiKey_S, 22}, {ImGuiKey_T, 23}, {ImGuiKey_U, 24},
-        {ImGuiKey_V, 25}, {ImGuiKey_W, 26}, {ImGuiKey_X, 27}, {ImGuiKey_Y, 28}, {ImGuiKey_Z, 29}, {ImGuiKey_1, 30}, {ImGuiKey_2, 31},
-        {ImGuiKey_3, 32}, {ImGuiKey_4, 33}, {ImGuiKey_5, 34}, {ImGuiKey_6, 35}, {ImGuiKey_7, 36}, {ImGuiKey_8, 37}, {ImGuiKey_9, 38},
-        {ImGuiKey_0, 39}, {ImGuiKey_Enter, 40}, {ImGuiKey_Escape, 41}, {ImGuiKey_Backspace, 42}, {ImGuiKey_Tab, 43},
-        {ImGuiKey_Space, 44}, {ImGuiKey_F1, 58}, {ImGuiKey_F2, 59}, {ImGuiKey_F3, 60}, {ImGuiKey_F4, 61}, {ImGuiKey_F8, 65},
-        {ImGuiKey_F9, 66}, {ImGuiKey_F10, 67}, {ImGuiKey_F11, 68}, {ImGuiKey_F12, 69}, {ImGuiKey_RightArrow, 79},
-        {ImGuiKey_LeftArrow, 80}, {ImGuiKey_DownArrow, 81}, {ImGuiKey_UpArrow, 82}, {ImGuiKey_LeftCtrl, 224},
-        {ImGuiKey_LeftShift, 225}, {ImGuiKey_LeftAlt, 226}, {ImGuiKey_RightCtrl, 228}, {ImGuiKey_RightShift, 229},
-        {ImGuiKey_RightAlt, 230}};
-    ImGuiIO& io = ImGui::GetIO();
-    const bool focused = viewportActive && !io.WantTextInput;
-    for (auto [key, code] : keys) {
-        const bool down = focused && ImGui::IsKeyDown(key);
-        if (down && !playInput_.keys[code]) playInput_.pressed[code] = 1;
-        playInput_.keys[code] = down ? 1 : 0;
-    }
-    playInput_.mouseButtons = 0;
-    for (int b = 0; b < 3; ++b) {
-        if (!focused) break;
-        if (ImGui::IsMouseDown(b)) playInput_.mouseButtons |= 1u << b;
-        if (ImGui::IsMouseClicked(b)) playInput_.mousePressed |= 1u << b;
-    }
-    if (focused) {
-        playInput_.mouseDeltaX += io.MouseDelta.x;
-        playInput_.mouseDeltaY += io.MouseDelta.y;
-        playInput_.wheel += io.MouseWheel;
-        followCamera_.handleInput(playInput_);
-    }
-    playInput_.focused = focused ? 1 : 0;
-    playInput_.cameraYaw = followCamera_.yaw;
 }
 
 }  // namespace me::editor

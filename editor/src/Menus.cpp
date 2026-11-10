@@ -279,6 +279,7 @@ void EditorApp::drawEntityMenu() {
         }
         ImGui::EndMenu();
     }
+    if (ImGui::MenuItem(tr("Camera"))) selectEntity(createCamera());
     if (ImGui::MenuItem(tr("Server-only Marker (spawner, start point, ...)"))) {
         EntityId e = createEntity("Marker");
         edit_.world().add(edit_.registry().idOf(kServerOnlyName), e);
@@ -331,11 +332,13 @@ void EditorApp::drawComponentMenu() {
 void EditorApp::drawWindowMenu() {
     if (ImGui::BeginMenu(tr("General"))) {
         ImGui::MenuItem(tr("Scene"), "Ctrl+1", true, false);  // always open: the center of the layout
+        ImGui::MenuItem(tr("Game"), "Ctrl+6", &windowOpen("Game", true));
         ImGui::MenuItem(tr("Code Editor"), "Ctrl+2", &windowOpen("CodeEditor", false));
         ImGui::MenuItem(tr("Inspector"), "Ctrl+3", &windowOpen("Inspector", true));
         ImGui::MenuItem(tr("Hierarchy"), "Ctrl+4", &windowOpen("Hierarchy", true));
         ImGui::MenuItem(tr("Project"), "Ctrl+5", &windowOpen("Content", true));
         ImGui::MenuItem(tr("Console"), "Ctrl+Shift+C", &windowOpen("Console", true));
+        ImGui::MenuItem(tr("Input Actions"), nullptr, &windowOpen("InputActions", false));
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Multiplayer"))) {
@@ -450,6 +453,7 @@ void EditorApp::handleShortcuts() {
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_3)) focusWindow("Inspector");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_4)) focusWindow("Hierarchy");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_5)) focusWindow("Content");
+    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_6)) focusWindow("Game");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_8)) focusWindow("Events");
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C)) focusWindow("Console");
     // a module window with its own editing keys is focused (shader graph: Ctrl+S/Z/Y are its own)
@@ -502,6 +506,7 @@ void EditorApp::drawDockLayout() {
     ImGui::DockBuilderDockWindow("###PlaySettings", leftBottom);
     ImGui::DockBuilderDockWindow("###Inspector", right);
     ImGui::DockBuilderDockWindow("###Git", right);
+    ImGui::DockBuilderDockWindow("###Game", center);  // a tab next to the Scene view (Unity's layout)
     ImGui::DockBuilderDockWindow("###Viewport", center);
     ImGui::DockBuilderDockWindow("###Content", bottom);
     ImGui::DockBuilderDockWindow("###Console", bottom);

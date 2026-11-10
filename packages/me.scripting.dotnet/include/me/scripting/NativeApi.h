@@ -12,7 +12,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 8;
+inline constexpr uint32_t kApiVersion = 9;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -67,8 +67,10 @@ struct NativeApi {
     // assets (v2)
     uint32_t (*instantiate)(void* world, uint64_t prefab, const float* position3, float yaw);  // 0 on failure
 
-    // input (v3): me::InputState of a client (never null; all zero when it has no input)
-    const void* (*clientInput)(void* client);
+    // input (v3; v9: InputState with gamepad, mouse position, released keys, cursor lock): the
+    // me::InputState of a client (never null; all zero when it has no input). C# writes its
+    // cursorLocked field.
+    void* (*clientInput)(void* client);
 
     // (v8: raycast / addImpulse moved to package me.physics: its C# assembly calls mePhysicsRaycast
     // and mePhysicsAddImpulse in me.physics.dll directly)

@@ -23,6 +23,8 @@
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/Hash.h"
+#include "me/core/Input.h"
+#include "me/core/InputControls.h"
 #include "me/core/Log.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
@@ -1111,6 +1113,95 @@ static void testEventsInHosts() {
 // A package built outside the engine against its SDK (build.bat test builds
 // tests/sdk_project/Packages/com.example.hello into <project>/Library/PackageBuilds): the
 // engine finds it in the project, loads its library and the package adds its component.
+// ClientOnly entities of a scene (cameras, ...) are not created on the server; every client makes
+// its own copy with a local id. Through a whole play session too.
+static void testClientOnlyEntities() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World edit(reg);
+    const EntityId ground = edit.create();
+    edit.add<Transform>(ground);
+    const EntityId camera = edit.create();
+    edit.add<Transform>(camera)->position = {0, 5, 10};
+    edit.add<Camera>(camera)->priority = 2;
+    edit.add(reg.idOf(kClientOnlyName), camera);
+    const nlohmann::json scene = scene::saveWorld(edit, true);
+    CHECK(scene["entities"].size() == 2);
+    CHECK(!isClientOnlyEntity(scene["entities"][0]) && isClientOnlyEntity(scene["entities"][1]));
+
+    World server(reg);
+    std::vector<EntityId> created;
+    CHECK(scene::loadWorld(server, withoutClientOnly(scene), &created, nullptr, true));
+    CHECK(created.size() == 1 && server.get<Camera>(ground) == nullptr);
+
+    World client(reg);
+    client.useLocalIdRange();
+    const std::vector<EntityId> local = loadClientOnlyEntities(client, scene);
+    CHECK(local.size() == 1);
+    if (local.size() == 1) {
+        CHECK(local[0] >= kFirstLocalEntity);  // never collides with the server's ids
+        CHECK(client.get<Camera>(local[0]) && client.get<Camera>(local[0])->priority == 2);
+        CHECK(client.get<Transform>(local[0]) && client.get<Transform>(local[0])->position.z == 10.0f);
+    }
+
+    // A play session: the server without the camera, every client with its own.
+    struct SceneModule : IGameModule {
+        const char* name() const override { return "scene"; }
+        bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+            registerNetComponents(c);
+            registerRenderComponents(c);
+            return true;
+        }
+        std::unique_ptr<IServerListener> createServerListener(ServerHost&) override { return std::make_unique<IServerListener>(); }
+        std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    } module;
+    PlaySettings settings;
+    settings.clientCount = 2;
+    settings.sceneJson = scene.dump();
+    PlaySession session(module, settings);
+    CHECK(session.start());
+    if (session.running()) {
+        const ComponentId cameraId = session.components().idOf(kCameraName);
+        CHECK(session.server().world().entitiesWith(cameraId).empty());
+        for (int i = 0; i < session.clientCount(); ++i) {
+            const auto& cams = session.client(i).world().entitiesWith(cameraId);
+            CHECK(cams.size() == 1 && cams[0] >= kFirstLocalEntity);
+        }
+        for (int i = 0; i < 30; ++i) session.update(1.0f / 30.0f);
+        for (int i = 0; i < session.clientCount(); ++i) CHECK(session.client(i).world().entitiesWith(cameraId).size() == 1);  // replication leaves it alone
+    }
+}
+
+// The control table the editor binds input actions to (the C# side has the same one).
+static void testInputControls() {
+    CHECK(sizeof(InputState) == 1628);
+    const InputControlInfo* space = findInputControl("Keyboard/Space");
+    CHECK(space && space->code == 44 && space->kind == InputControlKind::Button);
+    CHECK(keyboardControl(26) && std::string_view(keyboardControl(26)->path) == "Keyboard/W");
+    CHECK(mouseButtonControl(kMouseRight) && std::string_view(mouseButtonControl(kMouseRight)->path) == "Mouse/Right");
+    CHECK(gamepadButtonControl(kGamepadSouth) && std::string_view(gamepadButtonControl(kGamepadSouth)->path) == "Gamepad/South");
+    const InputControlInfo* stick = findInputControl("Gamepad/LeftStick");
+    CHECK(stick && stick->kind == InputControlKind::Vector2);
+    CHECK(findInputControl("Keyboard/Nope") == nullptr);
+    // paths are unique
+    std::vector<std::string_view> paths;
+    for (const InputControlInfo& c : inputControls()) paths.push_back(c.path);
+    std::sort(paths.begin(), paths.end());
+    CHECK(std::adjacent_find(paths.begin(), paths.end()) == paths.end());
+    // releaseAll: held things go up in this frame
+    InputState s;
+    s.clear();
+    s.keys[26] = 1;
+    s.mouseButtons = 1u << kMouseLeft;
+    s.releaseAll();
+    CHECK(s.keys[26] == 0 && s.released[26] == 1 && s.mouseButtons == 0 && (s.mouseReleased & 1u) != 0);
+    s.endFrame();
+    CHECK(s.released[26] == 0 && s.mouseReleased == 0);
+}
+
 static void testSdkPackage(const std::filesystem::path& project) {
     PackageCatalog& catalog = PackageCatalog::instance();
     catalog.scanProject(project);
@@ -1155,6 +1246,8 @@ int main(int argc, char** argv) {
         {"profiler", testProfiler},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
+        {"client-only scene entities (cameras)", testClientOnlyEntities},
+        {"input controls", testInputControls},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
              else testSdkPackage(sdkProject);

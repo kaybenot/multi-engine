@@ -28,7 +28,10 @@ const char* kInstructions =
     "- The world is ECS: entities are ids with components (plain data structs); behaviour lives in C# systems. "
     "Components and network messages go to Scripts/Shared, server systems to Scripts/Server, client systems to Scripts/Client.\n"
     "- The editor edits a scene (a list of entities with component values). Server-side things (spawners, player starts) "
-    "are entities with the ServerOnly component that server systems read. Play mode runs a server and N clients inside the editor.\n"
+    "are entities with the ServerOnly component that server systems read; client-only things (the camera) have ClientOnly. "
+    "Play mode runs a server and N clients inside the editor.\n"
+    "- Controls are input actions (ProjectSettings/Input.json: maps, actions, bindings) that client systems read with "
+    "Input.Action(\"Name\"); the camera is an entity with Camera + ClientOnly moved by a client system.\n"
     "- Start with project_info; the project's AGENTS.md (if there is one) has its conventions. Read components_list before "
     "creating or changing entities. Before writing C# for the first time, read docs_read('manual/02-scripting') and look "
     "things up with csharp_api_search.\n"
@@ -37,7 +40,7 @@ const char* kInstructions =
     "scripts_build only to load the code; scene_create_entities / scene_update_entities for many entities at once; "
     "play_run to test (runs play mode and reports errors, log and what changed) instead of polling.\n"
     "- Every scene change is one undo step (scene_undo). Save with scene_save when the user wants it kept.\n"
-    "- Check your work: play_run, view_screenshot (the scene view), console_read.\n"
+    "- Check your work: play_run, view_screenshot (the Scene view; view='game' for what the player sees), console_read.\n"
     "- Units: metres, Y is up, angles in radians. Asset references accept project paths like 'Assets/Models/Tree.fbx'.\n"
     "- Packages (physics, rendering, database, version control, profiler, ...) add tools with their own prefixes.";
 

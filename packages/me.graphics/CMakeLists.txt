@@ -9,6 +9,7 @@ me_add_package(
     SOURCES
         src/VulkanContext.cpp
         src/AppWindow.cpp
+        src/InputCollector.cpp
         src/VmaImpl.cpp
         src/RenderGraph.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp

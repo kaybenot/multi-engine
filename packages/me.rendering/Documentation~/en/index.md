@@ -8,6 +8,7 @@ What the world looks like, as plain data that every process shares. This package
 | [DirectionalLight](api:DirectionalLight) | the sun: parallel light with cascaded shadows |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed |
 | [AmbientLight](api:AmbientLight) | sky / equator / ground colors lighting everything a little |
+| [Camera](api:Camera) | the player's view: perspective or orthographic, field of view, range, priority, background. Clients only (a `ClientOnly` entity or created by client code), nothing is replicated; the camera with the highest priority draws. See [Input and cameras](input-and-cameras.md) |
 
 Assets: `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
 

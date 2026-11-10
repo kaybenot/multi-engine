@@ -16,6 +16,8 @@ add_library(me_editor SHARED
     src/EventsWindow.cpp
     src/PrefsWindow.cpp
     src/EditorViewport.cpp
+    src/GameView.cpp
+    src/InputActionsWindow.cpp
     src/ContentBrowser.cpp
     src/BuildAndRun.cpp
     src/GameBuild.cpp

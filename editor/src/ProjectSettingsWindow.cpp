@@ -147,7 +147,8 @@ void EditorApp::drawProjectSettings() {
         std::string name;
         EditorPackage* module;
     };
-    std::vector<Page> pages = {{"Player", nullptr}, {"Network", nullptr}, {"Prediction", nullptr}, {"Rendering", nullptr}, {"Packages", nullptr}};
+    std::vector<Page> pages = {{"Player", nullptr},    {"Input", nullptr},    {"Network", nullptr},
+                               {"Prediction", nullptr}, {"Rendering", nullptr}, {"Packages", nullptr}};
     for (ActivePackage& m : editorPackages_) {
         if (m.faulted || !m.module) continue;
         std::vector<std::string> names;
@@ -186,6 +187,19 @@ void EditorApp::drawProjectSettings() {
         help(tr("Off: each player's settings (Prefs in C#) are in their user folder, e.g. %APPDATA%\\Company\\Game\\prefs.json. "
                 "On: in Saved/prefs.json next to the game, for portable games. The game folder may be read-only (Program Files) "
                 "and is replaced by updates, so leave it off unless the game is portable."));
+    } else if (settingsPage_ == "Input") {
+        ImGui::TextWrapped("%s", tr("Input actions: what the player does (Jump, Move, Look) and the keys, buttons and sticks bound to it, with hold / tap interactions and composites for axes. Client systems read them with Input.Action(\"Name\")."));
+        if (ImGui::Button(tr("Open Input Actions"))) focusWindow("InputActions");
+        ImGui::Spacing();
+        if (const nlohmann::json* input = s.findSection("Input"); input && input->contains("maps") && (*input)["maps"].is_array()) {
+            for (const auto& map : (*input)["maps"]) {
+                if (!map.is_object()) continue;
+                const size_t actions = map.contains("actions") && map["actions"].is_array() ? map["actions"].size() : 0;
+                ImGui::BulletText("%s", trf("{}: {} actions", map.value("name", std::string("?")), actions).c_str());
+            }
+        } else {
+            ImGui::TextDisabled("%s", tr("No actions yet."));
+        }
     } else if (settingsPage_ == "Network") {
         NetworkSettings n = s.get<NetworkSettings>();
         ImGui::TextWrapped("%s", tr("The authoritative server and replication. Used in play mode and by game builds."));
@@ -240,9 +254,7 @@ void EditorApp::drawProjectSettings() {
         if (changed) s.set(p);
     } else if (settingsPage_ == "Rendering") {
         RenderingSettings r = s.get<RenderingSettings>();
-        changed |= ui::sliderFloat(tr("Field of view"), &r.fieldOfView, 30.0f, 120.0f, "%.1f°", 1.0f, 179.0f, 0.2f);
-        changed |= ImGui::ColorEdit3(tr("Background"), r.clearColor);
-        ImGui::TextDisabled("%s", tr("Used by the game client and in the editor when you look through a player's camera."));
+        ImGui::TextDisabled("%s", tr("Field of view and background are set on each camera (the Camera component)."));
         ImGui::Spacing();
         // Render path: how lights reach the pixels. A list so more paths (forward, deferred) can be added.
         struct PathItem {

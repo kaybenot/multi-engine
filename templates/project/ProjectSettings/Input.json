@@ -1,0 +1,75 @@
+{
+  "maps": [
+    {
+      "actions": [
+        {
+          "bindings": [
+            {
+              "composite": "2DVector",
+              "parts": {
+                "down": "Keyboard/S",
+                "left": "Keyboard/A",
+                "right": "Keyboard/D",
+                "up": "Keyboard/W"
+              }
+            },
+            {
+              "composite": "2DVector",
+              "parts": {
+                "down": "Keyboard/Down",
+                "left": "Keyboard/Left",
+                "right": "Keyboard/Right",
+                "up": "Keyboard/Up"
+              }
+            },
+            {
+              "path": "Gamepad/LeftStick"
+            }
+          ],
+          "name": "Move",
+          "type": "vector2"
+        },
+        {
+          "bindings": [
+            {
+              "path": "Mouse/Delta",
+              "scaleX": 0.005,
+              "scaleY": 0.005
+            }
+          ],
+          "name": "Look",
+          "type": "vector2"
+        },
+        {
+          "bindings": [
+            {
+              "path": "Keyboard/Space"
+            },
+            {
+              "path": "Gamepad/South"
+            }
+          ],
+          "interaction": "press",
+          "name": "Jump",
+          "type": "button"
+        },
+        {
+          "bindings": [
+            {
+              "path": "Mouse/Left"
+            },
+            {
+              "path": "Gamepad/RightTrigger"
+            }
+          ],
+          "interaction": "press",
+          "name": "Fire",
+          "type": "button"
+        }
+      ],
+      "name": "Player"
+    }
+  ],
+  "pressPoint": 0.5,
+  "stickDeadzone": 0.15
+}

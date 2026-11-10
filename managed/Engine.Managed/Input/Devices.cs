@@ -1,0 +1,197 @@
+using System.Runtime.InteropServices;
+
+namespace MultiEngine;
+
+/// <summary>
+/// Keyboard keys, for binding paths (<c>Keyboard/Space</c>) and <see cref="Input.IsDown(Key)"/>.
+/// The values are SDL scancodes: physical key positions, so <see cref="W"/> is the key where W is
+/// on a US keyboard whatever the layout (WASD stays WASD on AZERTY).
+/// </summary>
+/// <remarks>
+/// <see cref="A"/>–<see cref="Z"/> are the letter keys, <see cref="D0"/>–<see cref="D9"/> the digits
+/// of the main row, <see cref="F1"/>–<see cref="F12"/> the function keys and
+/// <see cref="Keypad0"/>–<see cref="Keypad9"/> the digits of the numeric keypad.
+/// </remarks>
+public enum Key
+{
+#pragma warning disable CS1591 // letters, digits, F-keys and keypad digits explain themselves (see the remarks)
+    A = 4, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    D1 = 30, D2, D3, D4, D5, D6, D7, D8, D9, D0,
+    F1 = 58, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+    Keypad1 = 89, Keypad2, Keypad3, Keypad4, Keypad5, Keypad6, Keypad7, Keypad8, Keypad9, Keypad0,
+#pragma warning restore CS1591
+    /// <summary>Enter (the main one, not the keypad's).</summary>
+    Return = 40,
+    /// <summary>Esc.</summary>
+    Escape = 41,
+    /// <summary>Backspace.</summary>
+    Backspace = 42,
+    /// <summary>Tab.</summary>
+    Tab = 43,
+    /// <summary>Space bar.</summary>
+    Space = 44,
+    /// <summary>The - key of the main row.</summary>
+    Minus = 45,
+    /// <summary>The = key.</summary>
+    Equals = 46,
+    /// <summary>The [ key.</summary>
+    LeftBracket = 47,
+    /// <summary>The ] key.</summary>
+    RightBracket = 48,
+    /// <summary>The \ key.</summary>
+    Backslash = 49,
+    /// <summary>The ; key.</summary>
+    Semicolon = 51,
+    /// <summary>The ' key.</summary>
+    Apostrophe = 52,
+    /// <summary>The ` key (left of 1; the console key in many games).</summary>
+    Backquote = 53,
+    /// <summary>The , key.</summary>
+    Comma = 54,
+    /// <summary>The . key.</summary>
+    Period = 55,
+    /// <summary>The / key.</summary>
+    Slash = 56,
+    /// <summary>Caps Lock.</summary>
+    CapsLock = 57,
+    /// <summary>Print Screen.</summary>
+    PrintScreen = 70,
+    /// <summary>Scroll Lock.</summary>
+    ScrollLock = 71,
+    /// <summary>Pause / Break.</summary>
+    Pause = 72,
+    /// <summary>Insert.</summary>
+    Insert = 73,
+    /// <summary>Home.</summary>
+    Home = 74,
+    /// <summary>Page Up.</summary>
+    PageUp = 75,
+    /// <summary>Delete.</summary>
+    Delete = 76,
+    /// <summary>End.</summary>
+    End = 77,
+    /// <summary>Page Down.</summary>
+    PageDown = 78,
+    /// <summary>Right arrow.</summary>
+    Right = 79,
+    /// <summary>Left arrow.</summary>
+    Left = 80,
+    /// <summary>Down arrow.</summary>
+    Down = 81,
+    /// <summary>Up arrow.</summary>
+    Up = 82,
+    /// <summary>Num Lock.</summary>
+    NumLock = 83,
+    /// <summary>/ on the keypad.</summary>
+    KeypadDivide = 84,
+    /// <summary>* on the keypad.</summary>
+    KeypadMultiply = 85,
+    /// <summary>- on the keypad.</summary>
+    KeypadMinus = 86,
+    /// <summary>+ on the keypad.</summary>
+    KeypadPlus = 87,
+    /// <summary>Enter on the keypad.</summary>
+    KeypadEnter = 88,
+    /// <summary>. (or ,) on the keypad.</summary>
+    KeypadPeriod = 99,
+    /// <summary>The context menu key.</summary>
+    Menu = 101,
+    /// <summary>Left Ctrl.</summary>
+    LeftCtrl = 224,
+    /// <summary>Left Shift.</summary>
+    LeftShift = 225,
+    /// <summary>Left Alt.</summary>
+    LeftAlt = 226,
+    /// <summary>Left Windows key (Cmd on a Mac).</summary>
+    LeftMeta = 227,
+    /// <summary>Right Ctrl.</summary>
+    RightCtrl = 228,
+    /// <summary>Right Shift.</summary>
+    RightShift = 229,
+    /// <summary>Right Alt (AltGr on many European layouts).</summary>
+    RightAlt = 230,
+    /// <summary>Right Windows key (Cmd on a Mac).</summary>
+    RightMeta = 231,
+}
+
+/// <summary>Mouse buttons, for binding paths (<c>Mouse/Left</c>) and <see cref="Input.IsDown(MouseButton)"/>.</summary>
+public enum MouseButton
+{
+    /// <summary>The primary (usually left) button.</summary>
+    Left = 0,
+    /// <summary>The secondary (usually right) button.</summary>
+    Right = 1,
+    /// <summary>The wheel button.</summary>
+    Middle = 2,
+    /// <summary>The side button that goes back in a browser (X1).</summary>
+    Back = 3,
+    /// <summary>The side button that goes forward in a browser (X2).</summary>
+    Forward = 4,
+}
+
+/// <summary>
+/// Gamepad buttons by position, for binding paths (<c>Gamepad/South</c>) and <see cref="Input.IsDown(GamepadButton)"/>.
+/// South is A on an Xbox pad and Cross on a PlayStation pad, East is B / Circle, West X / Square, North Y / Triangle.
+/// </summary>
+public enum GamepadButton
+{
+    /// <summary>The bottom face button: A (Xbox), Cross (PlayStation), B (Nintendo).</summary>
+    South = 0,
+    /// <summary>The right face button: B (Xbox), Circle (PlayStation), A (Nintendo).</summary>
+    East = 1,
+    /// <summary>The left face button: X (Xbox), Square (PlayStation), Y (Nintendo).</summary>
+    West = 2,
+    /// <summary>The top face button: Y (Xbox), Triangle (PlayStation), X (Nintendo).</summary>
+    North = 3,
+    /// <summary>Back / View / Share / Select.</summary>
+    Back = 4,
+    /// <summary>The logo button (Guide / PS / Home).</summary>
+    Guide = 5,
+    /// <summary>Start / Menu / Options.</summary>
+    Start = 6,
+    /// <summary>Pressing the left stick in.</summary>
+    LeftStick = 7,
+    /// <summary>Pressing the right stick in.</summary>
+    RightStick = 8,
+    /// <summary>Left bumper (LB / L1).</summary>
+    LeftShoulder = 9,
+    /// <summary>Right bumper (RB / R1).</summary>
+    RightShoulder = 10,
+    /// <summary>D-pad up.</summary>
+    DpadUp = 11,
+    /// <summary>D-pad down.</summary>
+    DpadDown = 12,
+    /// <summary>D-pad left.</summary>
+    DpadLeft = 13,
+    /// <summary>D-pad right.</summary>
+    DpadRight = 14,
+}
+
+/// <summary>Mirrors me::InputState (core/include/me/core/Input.h) field for field.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeInput
+{
+    public const int KeyCount = 512;
+    public const int Size = 1628;  // sizeof(me::InputState)
+    public fixed byte Keys[KeyCount];
+    public fixed byte Pressed[KeyCount];
+    public fixed byte Released[KeyCount];
+    public float MouseX;
+    public float MouseY;
+    public float MouseDeltaX;
+    public float MouseDeltaY;
+    public float Wheel;
+    public float WheelX;
+    public uint MouseButtons;
+    public uint MousePressed;
+    public uint MouseReleased;
+    public uint GamepadButtons;
+    public uint GamepadPressed;
+    public uint GamepadReleased;
+    public fixed float GamepadAxes[6];  // left x, left y (+ up), right x, right y (+ up), left trigger, right trigger
+    public float ViewWidth;
+    public float ViewHeight;
+    public int GamepadConnected;
+    public int Focused;
+    public int CursorLocked;
+}

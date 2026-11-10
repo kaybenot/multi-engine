@@ -3,6 +3,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "me/net/LoopbackTransport.h"
 #include "me/runtime/GameModule.h"
 
@@ -15,7 +17,8 @@ namespace me {
 struct PlaySettings {
     int clientCount = 1;
     std::string sceneJson;  // scene loaded into the server world before systems start (may be empty);
-                            // entity ids stored in it are kept (editor selection carries over)
+                            // entity ids stored in it are kept (editor selection carries over).
+                            // Its ClientOnly entities (cameras, ...) go to every client instead.
     NetConditions network;  // simulated lag / jitter / loss between server and clients
     ServerSettings server;
     ClientSettings client;
@@ -56,6 +59,7 @@ private:
     IGameModule& module_;
     const PackageSet* modules_;
     PlaySettings settings_;
+    nlohmann::json scene_;  // settings_.sceneJson parsed (null when empty or invalid)
     ComponentRegistry components_;
     RpcRegistry rpcs_;
     std::unique_ptr<LoopbackNetwork> network_;

@@ -61,7 +61,7 @@ public sealed class GraphicsSettings
     public bool Fullscreen;
 }
 
-internal static class Program
+internal static partial class Program
 {
     private static int s_failed;
     private static int s_passed;
@@ -80,6 +80,10 @@ internal static class Program
         Test("prefs: damaged file falls back to the backup", () => PrefsBackup(root));
         Test("await: continues on the world's thread, not after Close", AwaitContinuations);
         Test("query translation", () => Translation());
+        Test("input: buttons, a press and release inside one frame", InputButtons);
+        Test("input: hold, tap, multi tap", InputInteractions);
+        Test("input: composites, dead zone, strongest binding, modifier", InputValues);
+        Test("input: disabled maps, focus, unknown actions, rebinding", InputMapsAndRebinding);
 
         var providers = new List<(string Name, string Connection)> { ("sqlite", $"Data Source={Path.Combine(root, "test.db")}") };
         if (Environment.GetEnvironmentVariable("ME_TEST_POSTGRES") is { Length: > 0 } pg) providers.Add(("postgres", pg));

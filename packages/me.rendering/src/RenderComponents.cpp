@@ -49,6 +49,16 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                       ME_FIELD(AmbientLight, groundColor, UInt, Reliable),
                                                       ME_FIELD(AmbientLight, intensity, Float, Reliable),
                                                   });
+    // Client-side only (ClientOnly entities, or created by client code): nothing is replicated.
+    registry.add<Camera>(kCameraName, {
+                                          ME_FIELD(Camera, projection, UInt, None),
+                                          ME_FIELD(Camera, fieldOfView, Float, None),
+                                          ME_FIELD(Camera, orthographicSize, Float, None),
+                                          ME_FIELD(Camera, nearClip, Float, None),
+                                          ME_FIELD(Camera, farClip, Float, None),
+                                          ME_FIELD(Camera, priority, Int, None),
+                                          ME_FIELD(Camera, clearColor, UInt, None),
+                                      });
     // The sun and the ambient light light the whole world: every client gets them.
     registry.setAlwaysRelevant(kDirectionalLightName);
     registry.setAlwaysRelevant(kAmbientLightName);

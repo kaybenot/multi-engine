@@ -44,7 +44,7 @@ The assistant gets the list of tools with their descriptions. The editor's tools
 | Files and assets | `assets_list`, `assets_refresh`, `files_list`, `files_search` (text in files), `file_read`, `file_write`, `file_edit` (only the changed parts), `file_delete` (to the recycle bin), `file_move` (asset ids are kept) |
 | C# scripts | `scripts_create` (from the templates), `csharp_check` (errors and the engine's rules in a second, without building), `csharp_outline` (types and members with line numbers), `csharp_find` (where something is declared and used), `scripts_build` (waits and returns the errors with file and line), `csharp_api_search` (the engine's API reference) |
 | Play mode | `play_run` (runs play mode for a while and reports errors, log and what changed), `play_start`, `play_stop`, `play_status`, `play_control` (pause, step, speed, which world is shown); the world `server` / `client0` in the scene tools |
-| View and diagnostics | `view_screenshot` (PNG of the scene view), `view_camera`, `console_read` |
+| View and diagnostics | `view_screenshot` (PNG of the Scene or Game view), `view_camera`, `console_read` |
 | Build | `game_build` (optionally starting the server and clients), `game_stop` |
 | Documentation | `docs_list`, `docs_read` (this manual and the package pages); the same pages are MCP resources too (`multi-engine://docs/...`) |
 

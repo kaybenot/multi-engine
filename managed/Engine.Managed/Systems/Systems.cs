@@ -86,7 +86,10 @@ public abstract class ClientSystem : GameSystem
 {
     /// <summary>Sending messages to the server, ownership and smoothed positions.</summary>
     public ClientNet Net { get; internal set; } = null!;
-    /// <summary>Keyboard / mouse of this client's player (all zero when it has no focus).</summary>
+    /// <summary>
+    /// Input of this client's player: <c>Input.Action("Jump").Triggered</c>, <c>Input.Action("Move").Vector</c>
+    /// (actions are set up in Project Settings > Input), and the devices themselves. All zero without focus.
+    /// </summary>
     public Input Input { get; internal set; } = null!;
     /// <summary>Which client of the play session this is (0, 1, ...). Handy for debugging.</summary>
     public int ClientIndex { get; internal set; }

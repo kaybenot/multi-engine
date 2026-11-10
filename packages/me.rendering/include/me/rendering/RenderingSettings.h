@@ -59,8 +59,6 @@ struct RendererFeatureEntry {
 
 struct RenderingSettings {
     static constexpr const char* kSection = "Rendering";
-    float fieldOfView = 60.0f;           // degrees (vertical)
-    float clearColor[3] = {0.11f, 0.12f, 0.14f};
     RenderPath renderPath = RenderPath::ClusteredForward;
     uint32_t maxLights = 4096;           // point / spot / area lights drawn per frame (nearest first)
     ShadowSettings shadows;

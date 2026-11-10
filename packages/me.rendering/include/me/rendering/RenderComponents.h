@@ -83,12 +83,31 @@ struct AmbientLight {
     float intensity = 1.0f;
 };
 
+enum class CameraProjection : uint32_t { Perspective = 0, Orthographic = 1 };
+
+// A view of the world: the client draws what its camera entity sees, from the entity's Transform
+// (looking along its forward axis, -Z). Cameras are client-side: put them in scenes as ClientOnly
+// entities (Entity > Camera does that) or create them from client systems, so every player has
+// their own and game code moves it (follow the player, orbit, cutscenes). With several cameras
+// the one with the highest priority draws; ties go to the oldest entity. Without any camera the
+// client shows "No camera".
+struct Camera {
+    uint32_t projection = 0;          // CameraProjection
+    float fieldOfView = 60.0f;        // degrees, vertical (perspective)
+    float orthographicSize = 5.0f;    // half of the view's height in meters (orthographic)
+    float nearClip = 0.1f;            // meters
+    float farClip = 2000.0f;
+    int32_t priority = 0;             // the highest draws
+    uint32_t clearColor = 0xFF241F1C; // background, RGBA8 (sRGB)
+};
+
 inline constexpr const char* kModelName = "MultiEngine.Model";
 inline constexpr const char* kDirectionalLightName = "MultiEngine.DirectionalLight";
 inline constexpr const char* kAmbientLightName = "MultiEngine.AmbientLight";
 inline constexpr const char* kPointLightName = "MultiEngine.PointLight";
 inline constexpr const char* kSpotLightName = "MultiEngine.SpotLight";
 inline constexpr const char* kAreaLightName = "MultiEngine.AreaLight";
+inline constexpr const char* kCameraName = "MultiEngine.Camera";
 
 void registerRenderComponents(ComponentRegistry& registry);
 

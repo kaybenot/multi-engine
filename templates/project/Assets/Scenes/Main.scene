@@ -1,4 +1,38 @@
 {
-  "version": 1,
-  "entities": []
+  "entities": [
+    {
+      "components": {
+        "MultiEngine.Camera": {
+          "clearColor": 4280557340,
+          "farClip": 2000.0,
+          "fieldOfView": 60.0,
+          "nearClip": 0.1,
+          "orthographicSize": 5.0,
+          "priority": 0,
+          "projection": 0
+        },
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Main Camera"
+        },
+        "MultiEngine.Transform": {
+          "pitch": -0.4,
+          "position": [
+            0.0,
+            6.0,
+            12.0
+          ],
+          "roll": 0.0,
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "yaw": 0.0
+        }
+      },
+      "id": 1
+    }
+  ],
+  "version": 1
 }

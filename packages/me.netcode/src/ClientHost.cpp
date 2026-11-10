@@ -45,13 +45,10 @@ void ClientHost::sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliab
     w.writeBlob(payload);
 }
 
-const InputState& ClientHost::input() const {
-    static const InputState none = [] {
-        InputState s;
-        s.clear();
-        return s;
-    }();
-    return input_ ? *input_ : none;
+InputState& ClientHost::input() {
+    if (input_) return *input_;
+    noInput_.clear();  // game code may have written into it
+    return noInput_;
 }
 
 void ClientHost::update(float dt) {

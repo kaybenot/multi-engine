@@ -97,16 +97,13 @@ json featuresJson(const std::vector<RendererFeatureEntry>& features) {
 
 json RenderingSettings::write() const {
     const RenderingSettings& s = *this;
-    return {{"fieldOfView", s.fieldOfView},
-            {"clearColor", json::array({s.clearColor[0], s.clearColor[1], s.clearColor[2]})},
-            {"renderPath", renderPathName(s.renderPath)},
+    return {{"renderPath", renderPathName(s.renderPath)},
             {"maxLights", s.maxLights},
             {"shadows", s.shadows.write()},
             {"features", featuresJson(s.features)}};
 }
 void RenderingSettings::read(const json& j) {
     RenderingSettings& s = *this;
-    jsonRead(j, "fieldOfView", s.fieldOfView);
     jsonRead(j, "maxLights", s.maxLights);
     if (j.is_object() && j.contains("shadows")) s.shadows.read(j["shadows"]);
     s.features.clear();
@@ -123,13 +120,7 @@ void RenderingSettings::read(const json& j) {
         }
     s.maxLights = std::clamp<uint32_t>(s.maxLights, 1, 65536);
     s.renderPath = RenderPath::ClusteredForward;  // the only path so far (unknown names fall back to it)
-    s.fieldOfView = std::clamp(s.fieldOfView, 1.0f, 179.0f);
-    if (j.is_object() && j.contains("clearColor")) {
-        Vec3 c = jsonVec3(j["clearColor"], {s.clearColor[0], s.clearColor[1], s.clearColor[2]});
-        s.clearColor[0] = std::clamp(c.x, 0.0f, 1.0f);
-        s.clearColor[1] = std::clamp(c.y, 0.0f, 1.0f);
-        s.clearColor[2] = std::clamp(c.z, 0.0f, 1.0f);
-    }
+    // (field of view and background are per camera now: the Camera component)
 }
 
 }  // namespace me

@@ -66,6 +66,19 @@ inline Mat4 perspective(float fovYRadians, float aspect, float zNear, float zFar
     return r;
 }
 
+// Vulkan clip space like perspective(): depth 0..1, Y flipped (same triangle winding).
+inline Mat4 orthographic(float left, float right, float bottom, float top, float zNear, float zFar) {
+    Mat4 r;
+    r.m[0][0] = 2.0f / (right - left);
+    r.m[1][1] = -2.0f / (top - bottom);
+    r.m[2][2] = -1.0f / (zFar - zNear);
+    r.m[3][0] = -(right + left) / (right - left);
+    r.m[3][1] = (top + bottom) / (top - bottom);
+    r.m[3][2] = -zNear / (zFar - zNear);
+    r.m[3][3] = 1.0f;
+    return r;
+}
+
 // Projects a world point; returns false if behind the camera. Output in [0,1] screen space.
 inline bool projectToScreen(const Mat4& viewProj, Vec3 p, float& sx, float& sy, float& depth) {
     float x = viewProj.m[0][0] * p.x + viewProj.m[1][0] * p.y + viewProj.m[2][0] * p.z + viewProj.m[3][0];
@@ -175,6 +188,7 @@ using me::linearToSrgb;
 using me::lookAt;
 using me::Mat4;
 using me::normalize;
+using me::orthographic;
 using me::perspective;
 using me::projectToScreen;
 using me::rotationMatrix;

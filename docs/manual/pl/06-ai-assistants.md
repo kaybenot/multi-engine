@@ -44,7 +44,7 @@ Asystent dostaje listę narzędzi z opisami. Narzędzia edytora:
 | Pliki i zasoby | `assets_list`, `assets_refresh`, `files_list`, `files_search` (tekst w plikach), `file_read`, `file_write`, `file_edit` (tylko zmienione fragmenty), `file_delete` (do kosza), `file_move` (id zasobów zostają) |
 | Skrypty C# | `scripts_create` (z szablonów), `csharp_check` (błędy i reguły silnika w sekundę, bez budowania), `csharp_outline` (typy i składowe z numerami linii), `csharp_find` (gdzie coś jest zadeklarowane i użyte), `scripts_build` (czeka na wynik i zwraca błędy z plikiem i linią), `csharp_api_search` (dokumentacja API silnika) |
 | Tryb gry | `play_run` (uruchamia tryb gry na chwilę i zwraca błędy, log i to, co się zmieniło), `play_start`, `play_stop`, `play_status`, `play_control` (pauza, krok, prędkość, który świat widać); świat `server` / `client0` w narzędziach sceny |
-| Widok i diagnostyka | `view_screenshot` (PNG widoku sceny), `view_camera`, `console_read` |
+| Widok i diagnostyka | `view_screenshot` (PNG okna Scena albo Gra), `view_camera`, `console_read` |
 | Build | `game_build` (opcjonalnie z uruchomieniem serwera i klientów), `game_stop` |
 | Dokumentacja | `docs_list`, `docs_read` (ten podręcznik i strony pakietów); te same strony są też zasobami MCP (`multi-engine://docs/...`) |
 

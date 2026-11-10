@@ -126,6 +126,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
         }
     }
     scene_ = sceneRenderer_.get();
+    gameTarget_ = scene_->createTarget();  // the Game view draws with the same renderer (meshes, materials)
     options_ = options;
     // Tools for AI assistants (served by the MCP package): the editor's own, packages add theirs.
     tools_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
@@ -214,6 +215,8 @@ void EditorApp::shutdown() {
     thumbnails_.reset();
     if (sceneRenderer_) {
         ctx_->waitIdle();
+        if (gameTexture_) ImGui_ImplVulkan_RemoveTexture(gameTexture_);
+        gameTexture_ = VK_NULL_HANDLE;
         sceneRenderer_->shutdown();
         sceneRenderer_.reset();
         scene_ = nullptr;
@@ -1014,8 +1017,13 @@ void EditorApp::startPlay() {
     }
     paused_ = false;
     inputClient_ = nullptr;
-    // Like a real game: you start as the first client's player (the server world is one click away).
+    playInput_.clear();
+    cursorReleased_ = false;
+    // Like a real game: the Game view shows (and controls) the first client; the Scene view and the
+    // Hierarchy show the same client's world (the server world is one click away).
+    gameClient_ = 0;
     viewedPlayWorld_ = session_->clientCount() > 0 ? 1 : 0;
+    focusWindow("Game");
     lastReliable_ = lastUnreliable_ = 0;
     std::fill(std::begin(reliableKBs_), std::end(reliableKBs_), 0.0f);
     std::fill(std::begin(unreliableKBs_), std::end(unreliableKBs_), 0.0f);
@@ -1029,6 +1037,8 @@ void EditorApp::startPlay() {
 void EditorApp::stopPlay() {
     if (!session_) return;
     inputClient_ = nullptr;
+    playInput_.clear();
+    gameInput_.applyCursor(window_, playInput_);  // the mouse is the editor's again
     eventsSeen_.clear();
     eventsSelectedRecord_ = 0;
     guard("Stop", [this] { session_.reset(); });
@@ -1113,7 +1123,7 @@ void EditorApp::update(float dt) {
     fps_ = fps_ * 0.95f + (dt > 0 ? 1.0f / dt : 0) * 0.05f;
     editorTime_ += dt;
     if (!session_) return;
-    updatePlayInput(viewportActive_);
+    updateGameInput();
     if (!paused_ || stepOnce_) {
         float step = stepOnce_ ? 1.0f / 60.0f : dt * timeScale_;
         // Game code (C++ modules, C# is guarded on its side) failing in play mode stops play
@@ -1126,13 +1136,11 @@ void EditorApp::update(float dt) {
         stepOnce_ = false;
     }
     guard("Events", [this] { updateEventTracing(); });
+    // the game may have asked for mouse look (Input.CursorLocked); Esc in the Game view frees the mouse
+    InputState cursor = playInput_;
+    if (cursorReleased_) cursor.cursorLocked = 0;
+    gameInput_.applyCursor(window_, cursor);
     playInput_.endFrame();
-    // camera behind the controlled player
-    if (ClientHost* client = controllingPlayer() ? playClient(viewedPlayWorld_) : nullptr) {
-        EntityId own = render::findOwnEntity(client->world(), *client);
-        Transform t;
-        if (own != kInvalidEntity && client->sampleTransform(own, t)) followCamera_.follow(t.position, dt);
-    }
     sampleStats(dt);
 }
 
@@ -1158,6 +1166,21 @@ void EditorApp::beginUiFrame() {
     scene_->ensureTarget(w, h);
     viewportTexture_ = app_->sceneTexture(scene_->colorView());
     viewportSize_ = {static_cast<float>(w), static_cast<float>(h)};
+    // The Game view's target likewise; its ImGui texture is made again when the image changed.
+    scene_->setTarget(gameTarget_);
+    const uint32_t gw = static_cast<uint32_t>(std::max(1.0f, requestedGameSize_.x));
+    const uint32_t gh = static_cast<uint32_t>(std::max(1.0f, requestedGameSize_.y));
+    const bool recreated = scene_->ensureTarget(gw, gh);
+    if (recreated || scene_->colorView() != gameTextureView_ || !gameTexture_) {
+        if (gameTexture_) {
+            VkDescriptorSet old = gameTexture_;
+            ctx_->defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
+        }
+        gameTextureView_ = scene_->colorView();
+        gameTexture_ = gameTextureView_ ? ImGui_ImplVulkan_AddTexture(gameTextureView_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) : VK_NULL_HANDLE;
+    }
+    gameSize_ = {static_cast<float>(gw), static_cast<float>(gh)};
+    scene_->setTarget(0);
 }
 
 void EditorApp::drawUi() {
@@ -1173,6 +1196,8 @@ void EditorApp::drawUi() {
         panel("Hierarchy", true, "Hierarchy", &EditorApp::drawHierarchy);
         panel("Inspector", true, "Inspector", &EditorApp::drawInspector);
         guard("Scene view", [this] { drawViewport(); });  // always there: the dock space's center
+        panel("Game", true, "Game view", &EditorApp::drawGameView);
+        panel("InputActions", false, "Input actions", &EditorApp::drawInputActionsWindow);
         panel("Content", true, "Project", &EditorApp::drawContentBrowser);
         panel("Network", true, "Network", &EditorApp::drawNetworkPanel);
         panel("Console", true, "Console", &EditorApp::drawConsole);

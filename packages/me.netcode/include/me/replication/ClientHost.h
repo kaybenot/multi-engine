@@ -103,13 +103,15 @@ public:
     };
     const PredictionStats& predictionStats() const { return predictionStats_; }
 
-    // Player input for this client (read by C# client systems). nullptr = no input (all zero).
-    // The InputState must outlive the host or be reset to nullptr first.
-    void setInput(const InputState* input) { input_ = input; }
-    const InputState& input() const;
+    // Player input for this client (read by C# client systems, which also write cursorLocked
+    // into it). nullptr = no input (all zero). The InputState must outlive the host or be reset
+    // to nullptr first.
+    void setInput(InputState* input) { input_ = input; }
+    InputState& input();
 
 private:
-    const InputState* input_ = nullptr;
+    InputState* input_ = nullptr;
+    InputState noInput_{};  // what input() gives without input (cleared every frame)
     struct PendingComp {
         Tick tick = 0;
         uint64_t mask = 0;

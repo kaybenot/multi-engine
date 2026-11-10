@@ -1,0 +1,294 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using MultiEngine;
+using MultiEngine.Runtime;
+
+namespace MultiEngine.Tests;
+
+// Input actions without the C++ engine: a NativeInput filled by hand, evaluated frame by frame.
+internal static partial class Program
+{
+    private const string InputSettings = """
+    {
+      "stickDeadzone": 0.2,
+      "maps": [
+        { "name": "Player", "actions": [
+          { "name": "Jump", "type": "button", "bindings": [ { "path": "Keyboard/Space" }, { "path": "Gamepad/South" } ] },
+          { "name": "Use", "type": "button", "interaction": "hold", "holdTime": 0.5, "bindings": [ { "path": "Keyboard/E" } ] },
+          { "name": "Shoot", "type": "button", "interaction": "tap", "tapTime": 0.2, "bindings": [ { "path": "Mouse/Left" } ] },
+          { "name": "Dodge", "type": "button", "interaction": "multiTap", "tapCount": 2, "tapTime": 0.2, "tapGap": 0.3,
+            "bindings": [ { "path": "Keyboard/Q" } ] },
+          { "name": "Drop", "type": "button", "interaction": "release", "bindings": [ { "path": "Keyboard/G" } ] },
+          { "name": "Move", "type": "vector2", "bindings": [
+            { "composite": "2DVector", "parts": { "up": "Keyboard/W", "down": "Keyboard/S", "left": "Keyboard/A", "right": "Keyboard/D" } },
+            { "path": "Gamepad/LeftStick" } ] },
+          { "name": "Zoom", "type": "axis", "bindings": [
+            { "composite": "1DAxis", "parts": { "negative": "Keyboard/Minus", "positive": "Keyboard/Equals" } },
+            { "path": "Mouse/ScrollY", "scaleX": 0.5 } ] },
+          { "name": "Look", "type": "vector2", "bindings": [
+            { "composite": "Modifier", "parts": { "modifier": "Mouse/Right", "binding": "Mouse/Delta" }, "scaleX": 0.1, "scaleY": 0.1 } ] }
+        ] },
+        { "name": "UI", "actions": [ { "name": "Jump", "type": "button", "bindings": [ { "path": "Keyboard/Return" } ] } ] }
+      ]
+    }
+    """;
+
+    private sealed unsafe class InputRig
+    {
+        public readonly Input Input;
+        public NativeInput State;  // a field: its address stays put (the rig is a heap object, pinned while used)
+
+        public InputRig()
+        {
+            EngineEnvironment.Set(EngineRole.Client, "", new JsonObject { ["Input"] = JsonNode.Parse(InputSettings) });
+            Input = new Input(null);
+            _ = Input.Maps;  // reads the settings
+        }
+
+        public InputAction this[string name] => Input.Action(name);
+
+        public void Frame(float dt = 1 / 60f, bool focused = true)
+        {
+            fixed (NativeInput* s = &State) Input.Evaluate(s, dt, focused);
+            // what InputState::endFrame does
+            fixed (NativeInput* s = &State)
+            {
+                for (int i = 0; i < NativeInput.KeyCount; i++) s->Pressed[i] = s->Released[i] = 0;
+                s->MouseDeltaX = s->MouseDeltaY = s->Wheel = s->WheelX = 0;
+                s->MousePressed = s->MouseReleased = s->GamepadPressed = s->GamepadReleased = 0;
+            }
+        }
+
+        public void Key(Key key, bool down)
+        {
+            fixed (NativeInput* s = &State)
+            {
+                int k = (int)key;
+                if (down && s->Keys[k] == 0) s->Pressed[k] = 1;
+                if (!down && s->Keys[k] != 0) s->Released[k] = 1;
+                s->Keys[k] = (byte)(down ? 1 : 0);
+            }
+        }
+
+        public void Mouse(MouseButton b, bool down)
+        {
+            uint bit = 1u << (int)b;
+            if (down && (State.MouseButtons & bit) == 0) State.MousePressed |= bit;
+            if (!down && (State.MouseButtons & bit) != 0) State.MouseReleased |= bit;
+            State.MouseButtons = down ? State.MouseButtons | bit : State.MouseButtons & ~bit;
+        }
+
+        public void Stick(float x, float y)
+        {
+            fixed (NativeInput* s = &State)
+            {
+                s->GamepadAxes[0] = x;
+                s->GamepadAxes[1] = y;
+            }
+        }
+    }
+
+    private static unsafe void InputButtons()
+    {
+        Equal(NativeInput.Size, sizeof(NativeInput), "NativeInput mirrors me::InputState");
+        var rig = new InputRig();
+        rig.Key(Key.Space, true);
+        rig.Frame();
+        var jump = rig["Jump"];
+        Check(jump.Triggered && jump.WasPressed && jump.IsPressed && !jump.WasReleased, "pressed");
+        Equal(1f, jump.Value, "button value");
+        rig.Frame();
+        Check(!jump.Triggered && !jump.WasPressed && jump.IsPressed, "held: triggered only once");
+        rig.Key(Key.Space, false);
+        rig.Frame();
+        Check(!jump.IsPressed && jump.WasReleased && !jump.Triggered, "released");
+
+        // down and up between two frames (a slow frame): it still counts as a press and a release
+        rig.Key(Key.Space, true);
+        rig.Key(Key.Space, false);
+        rig.Frame();
+        Check(jump.Triggered && jump.WasPressed && jump.WasReleased && !jump.IsPressed, "press + release in one frame");
+
+        // a second binding of the same action
+        fixed (NativeInput* s = &rig.State)
+        {
+            s->GamepadButtons = 1u << (int)GamepadButton.South;
+            s->GamepadPressed = s->GamepadButtons;
+        }
+        rig.Frame();
+        Check(jump.Triggered, "gamepad binding");
+        rig.State.GamepadButtons = 0;
+        rig.State.GamepadReleased = 1u << (int)GamepadButton.South;
+        rig.Frame();
+
+        // Release interaction
+        var drop = rig["Drop"];
+        rig.Key(Key.G, true);
+        rig.Frame();
+        Check(!drop.Triggered && drop.IsPressed, "release: not on press");
+        rig.Key(Key.G, false);
+        rig.Frame();
+        Check(drop.Triggered, "release: on release");
+
+        // "Map/Action" picks the map; plain names the first map that has it
+        rig.Key(Key.Return, true);
+        rig.Frame();
+        Check(rig["UI/Jump"].Triggered && !rig["Jump"].Triggered, "same action name in two maps");
+        rig.Key(Key.Return, false);
+        rig.Frame();
+    }
+
+    private static void InputInteractions()
+    {
+        var rig = new InputRig();
+        // Hold: triggers once, after 0.5 s
+        var use = rig["Use"];
+        rig.Key(Key.E, true);
+        int triggered = 0;
+        for (int i = 0; i < 10; i++)  // 1/8 s per frame: exact in binary
+        {
+            rig.Frame(0.125f);
+            if (use.Triggered) triggered++;
+            if (i == 2) Check(MathF.Abs(use.HoldProgress - 0.5f) < 1e-5f, $"hold progress {use.HoldProgress}");
+            if (i == 3) Equal(0, triggered, "held 0.375 s: not yet");
+            if (i == 4) Equal(1, triggered, "held 0.5 s: triggered");
+        }
+        Equal(1, triggered, "hold triggers once");
+        rig.Key(Key.E, false);
+        rig.Frame(0.1f);
+        Check(!use.Triggered && use.HoldProgress == 0, "let go");
+        rig.Key(Key.E, true);
+        rig.Frame(0.1f);
+        rig.Key(Key.E, false);
+        rig.Frame(0.1f);
+        Check(!use.Triggered, "too short for a hold");
+
+        // Tap: let go quickly
+        var shoot = rig["Shoot"];
+        rig.Mouse(MouseButton.Left, true);
+        rig.Frame(0.05f);
+        Check(!shoot.Triggered, "tap: not on press");
+        rig.Mouse(MouseButton.Left, false);
+        rig.Frame(0.05f);
+        Check(shoot.Triggered, "tap: quick release");
+        rig.Mouse(MouseButton.Left, true);
+        for (int i = 0; i < 5; i++) rig.Frame(0.1f);
+        rig.Mouse(MouseButton.Left, false);
+        rig.Frame(0.1f);
+        Check(!shoot.Triggered, "tap: held too long");
+
+        // Multi tap: two quick taps
+        var dodge = rig["Dodge"];
+        rig.Key(Key.Q, true);
+        rig.Frame(0.05f);
+        rig.Key(Key.Q, false);
+        rig.Frame(0.05f);
+        Check(!dodge.Triggered, "first tap");
+        rig.Frame(0.1f);
+        rig.Key(Key.Q, true);
+        rig.Frame(0.05f);
+        rig.Key(Key.Q, false);
+        rig.Frame(0.05f);
+        Check(dodge.Triggered, "double tap");
+        // too slow: a new series
+        rig.Key(Key.Q, true);
+        rig.Frame(0.05f);
+        rig.Key(Key.Q, false);
+        rig.Frame(0.05f);
+        for (int i = 0; i < 5; i++) rig.Frame(0.1f);
+        rig.Key(Key.Q, true);
+        rig.Frame(0.05f);
+        rig.Key(Key.Q, false);
+        rig.Frame(0.05f);
+        Check(!dodge.Triggered, "pause too long between taps");
+    }
+
+    private static void InputValues()
+    {
+        var rig = new InputRig();
+        var move = rig["Move"];
+        rig.Key(Key.W, true);
+        rig.Key(Key.D, true);
+        rig.Frame();
+        Check(Vector2.Distance(move.Vector, Vector2.Normalize(new Vector2(1, 1))) < 1e-5f, $"diagonal is normalized: {move.Vector}");
+        Check(move.Triggered && MathF.Abs(move.Value - 1) < 1e-5f, "vector length");
+        rig.Key(Key.W, false);
+        rig.Key(Key.D, false);
+        rig.Stick(0.1f, 0.1f);
+        rig.Frame();
+        Equal(Vector2.Zero, move.Vector, "inside the dead zone");
+        Check(!move.Triggered, "zero is not triggered");
+        rig.Stick(0.6f, 0);
+        rig.Frame();
+        Check(MathF.Abs(move.Vector.X - 0.5f) < 1e-5f, $"rescaled past the dead zone: {move.Vector}");  // (0.6 - 0.2) / 0.8
+        rig.Key(Key.A, true);
+        rig.Frame();
+        Equal(new Vector2(-1, 0), move.Vector, "the strongest binding wins");
+        rig.Key(Key.A, false);
+        rig.Stick(0, 0);
+
+        var zoom = rig["Zoom"];
+        rig.Key(Key.Equals, true);
+        rig.Frame();
+        Equal(1f, zoom.Value, "1D axis positive");
+        rig.Key(Key.Equals, false);
+        rig.Key(Key.Minus, true);
+        rig.Frame();
+        Equal(-1f, zoom.Value, "1D axis negative");
+        rig.Key(Key.Minus, false);
+        rig.State.Wheel = 4;
+        rig.Frame();
+        Equal(2f, zoom.Value, "scale of a binding");
+
+        var look = rig["Look"];
+        rig.State.MouseDeltaX = 10;
+        rig.State.MouseDeltaY = 20;
+        rig.Frame();
+        Equal(Vector2.Zero, look.Vector, "modifier not held");
+        rig.Mouse(MouseButton.Right, true);
+        rig.State.MouseDeltaX = 10;
+        rig.State.MouseDeltaY = 20;
+        rig.Frame();
+        Check(Vector2.Distance(look.Vector, new Vector2(1, -2)) < 1e-5f, $"mouse delta (Y up) scaled: {look.Vector}");
+    }
+
+    private static unsafe void InputMapsAndRebinding()
+    {
+        var rig = new InputRig();
+        var jump = rig["Jump"];
+        rig.Input.Map("Player")!.Enabled = false;
+        rig.Key(Key.Space, true);
+        rig.Frame();
+        Check(!jump.Triggered && !jump.IsPressed && !jump.Enabled, "disabled map reads as nothing");
+        rig.Input.Map("Player")!.Enabled = true;
+        rig.Frame(focused: false);
+        Check(!jump.IsPressed, "no focus reads as nothing");
+        rig.Key(Key.Space, false);
+        rig.Frame();
+
+        var missing = rig["NoSuchAction"];
+        Check(!missing.Triggered && missing.Value == 0, "an unknown action is inert");
+
+        jump.SetBinding(0, "Keyboard/J");
+        Equal("J", jump.Bindings[0].DisplayName, "display name");
+        rig.Key(Key.J, true);
+        rig.Frame();
+        Check(jump.Triggered, "rebound");
+        rig.Key(Key.J, false);
+        rig.Frame();
+        rig["Move"].SetBinding(0, "Keyboard/I", "up");
+        Equal("I/S/A/D", rig["Move"].Bindings[0].DisplayName, "composite part rebound");
+        jump.ResetBinding(0);
+        Equal("Keyboard/Space", jump.Bindings[0].Path, "reset");
+        bool threw = false;
+        try { jump.SetBinding(0, "Keyboard/Nope"); }
+        catch (ArgumentException) { threw = true; }
+        Check(threw, "unknown control rejected");
+
+        fixed (NativeInput* s = &rig.State)
+        {
+            s->Pressed[(int)Key.K] = 1;
+            Equal("Keyboard/K", InputControls.FirstPressed(s), "pressed control");
+        }
+    }
+}

@@ -13,7 +13,11 @@
 
 #include "Shadows.h"
 #include "me/core/Log.h"
+#include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
+#include "me/render/WorldView.h"
+#include "me/rendering/RenderComponents.h"
+#include "me/world/Builtins.h"
 
 using namespace me;
 using namespace me::render;
@@ -592,6 +596,55 @@ int testGpu(const std::string& outPrefix, bool validation) {
 
 }  // namespace
 
+// Camera entities: the one with the highest priority draws, and its view looks along -Z of its Transform.
+void testCameras() {
+    std::printf("cameras\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World world(reg);
+    CHECK(findActiveCamera(world) == kInvalidEntity);
+    const EntityId a = world.create(), b = world.create(), noTransform = world.create();
+    world.add<Transform>(a)->position = {0, 2, 10};
+    world.add<Camera>(a);
+    world.add<Transform>(b);
+    world.add<Camera>(b)->priority = -1;
+    world.add<Camera>(noTransform)->priority = 100;  // without a Transform it cannot draw
+    CHECK(findActiveCamera(world) == a);
+    world.get<Camera>(b)->priority = 3;
+    CHECK(findActiveCamera(world) == b);
+
+    // Looking along -Z from (0, 2, 10): the origin is straight ahead, in the middle of the screen.
+    Transform t;
+    t.position = {0, 2, 10};
+    Camera cam;
+    SceneView v = cameraView(t, cam, 16.0f / 9.0f);
+    float sx = 0, sy = 0, depth = 0;
+    CHECK(projectToScreen(v.viewProj(), Vec3{0, 2, 0}, sx, sy, depth) && std::abs(sx - 0.5f) < 1e-4f && std::abs(sy - 0.5f) < 1e-4f);
+    CHECK(projectToScreen(v.viewProj(), Vec3{1, 2, 0}, sx, sy, depth) && sx > 0.5f);   // +X is right
+    CHECK(projectToScreen(v.viewProj(), Vec3{0, 3, 0}, sx, sy, depth) && sy < 0.5f);   // +Y is up (screen y down)
+    CHECK(!projectToScreen(v.viewProj(), Vec3{0, 2, 20}, sx, sy, depth));             // behind the camera
+    CHECK(!v.drawGrid && std::abs(v.fovY - 60.0f * 3.14159265f / 180.0f) < 1e-5f);
+    // Turned 90° left (yaw +90°): looks along -X.
+    t.yaw = 1.5707963f;
+    v = cameraView(t, cam, 1.0f);
+    CHECK(projectToScreen(v.viewProj(), Vec3{-5, 2, 10}, sx, sy, depth) && std::abs(sx - 0.5f) < 1e-3f && std::abs(sy - 0.5f) < 1e-3f);
+    // Orthographic: the size does not depend on the distance.
+    cam.projection = static_cast<uint32_t>(CameraProjection::Orthographic);
+    cam.orthographicSize = 5.0f;
+    t.yaw = 0;
+    v = cameraView(t, cam, 1.0f);
+    CHECK(v.orthographic);
+    CHECK(projectToScreen(v.viewProj(), Vec3{0, 7, 0}, sx, sy, depth) && std::abs(sy - 0.0f) < 1e-4f);    // 5 m up = the top edge
+    CHECK(projectToScreen(v.viewProj(), Vec3{0, 7, -50}, sx, sy, depth) && std::abs(sy - 0.0f) < 1e-4f);  // also far away
+    // clear color: RGBA8 unpacked as is
+    cam.clearColor = 0xFF0080FF;
+    v = cameraView(t, cam, 1.0f);
+    CHECK(std::abs(v.clearColor[0] - 1.0f) < 1e-6f && std::abs(v.clearColor[1] - 128.0f / 255.0f) < 1e-6f && v.clearColor[2] == 0.0f);
+}
+
 int main(int argc, char** argv) {
     std::string gpuOut;
     bool validation = false;
@@ -603,6 +656,7 @@ int main(int argc, char** argv) {
     testAtlas();
     testCache();
     testCulling();
+    testCameras();
     if (!gpuOut.empty()) testGpu(gpuOut, validation);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

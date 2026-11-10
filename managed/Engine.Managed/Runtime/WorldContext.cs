@@ -286,7 +286,7 @@ internal sealed unsafe class ClientContext : WorldContext
     {
         _client = client;
         Net = new ClientNet(client, World);
-        Input = new Input(client);
+        Input = new Input(client, this);
         Index = index;
     }
 

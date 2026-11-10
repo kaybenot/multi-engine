@@ -168,6 +168,7 @@ public static unsafe class Bootstrap
             if (context is null) return;
             using var scope = WorldContext.Enter(context);
             context.Update();  // code waiting after an await, prefs autosave
+            if (context is ClientContext client) client.Input.Update(dt);  // input actions: once, before every system
             context.ForEach<GameSystem>(nameof(GameSystem.OnTick), s => s.OnTick(dt));
         }
         catch (Exception ex) { Fail("Tick", ex); }

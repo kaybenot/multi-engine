@@ -78,7 +78,7 @@ int componentRank(std::string_view name) {
     if (name == kNameName) return 0;
     if (name == kTransformName) return 1;
     if (name == kModelName) return 2;
-    if (name == kServerOnlyName) return 3;
+    if (name == kServerOnlyName || name == kClientOnlyName) return 3;
     return 4;
 }
 
@@ -214,6 +214,7 @@ void EditorApp::drawEditHierarchy() {
             make("Object");
             world.add<Model>(selected_);
         }
+        if (ImGui::MenuItem(tr("Camera"))) selected_ = createCamera();
         if (ImGui::MenuItem(tr("Server-only marker (spawner, start point, ...)"))) {
             make("Marker");
             world.add(edit_.registry().idOf(kServerOnlyName), selected_);
@@ -383,7 +384,9 @@ FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f
     const bool isModel = desc.name == kModelName;
     const bool isLight = desc.name == kDirectionalLightName || desc.name == kAmbientLightName || desc.name == kPointLightName ||
                          desc.name == kSpotLightName || desc.name == kAreaLightName;
+    const bool isCamera = desc.name == kCameraName;
     static const std::vector<const char*> kAreaShapes = {"Rectangle", "Disc"};
+    static const std::vector<const char*> kProjections = {"Perspective", "Orthographic"};
     FieldWidget widget;
     if (isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) widget.kind = FieldWidget::Kind::Degrees;
     else if (isModel && f.name == "tint") widget.kind = FieldWidget::Kind::Color;
@@ -393,6 +396,11 @@ FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f
         widget.kind = FieldWidget::Kind::Enum;
         widget.options = kAreaShapes;
     } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
+    else if (isCamera && f.name == "projection") {
+        widget.kind = FieldWidget::Kind::Enum;
+        widget.options = kProjections;
+    } else if (isCamera && f.name == "clearColor") widget.kind = FieldWidget::Kind::Color;
+    else if (isCamera && f.name == "priority") widget.tooltip = "With several cameras the one with the highest priority draws.";
     else
         for (const ActivePackage& m : editorPackages_)
             if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
@@ -402,8 +410,9 @@ FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f
 bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync) {
     bool changed = false;
     if (desc.fields.empty()) {
-        ImGui::TextDisabled("%s", desc.name == kServerOnlyName ? tr("This entity exists only on the server (never sent to clients).")
-                                                               : tr("(no fields)"));
+        ImGui::TextDisabled("%s", desc.name == kServerOnlyName   ? tr("This entity exists only on the server (never sent to clients).")
+                                  : desc.name == kClientOnlyName ? tr("This entity exists only on clients: each client creates its own copy (cameras, client-side effects).")
+                                                                 : tr("(no fields)"));
         return false;
     }
     const bool isModel = desc.name == kModelName;
@@ -623,6 +632,9 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
     bool changed = false;
     const ComponentRegistry& reg = world.registry();
     ComponentId toRemove = kInvalidComponent;
+    // A ClientOnly entity never goes through the network: no "sent to clients / server only" marks.
+    const ComponentId clientOnlyId = reg.idOf(kClientOnlyName);
+    const bool clientOnly = clientOnlyId != kInvalidComponent && world.has(clientOnlyId, e);
     for (ComponentId c : sortedComponents(world, e)) {
         const ComponentDesc& desc = reg.get(c);
         if (desc.name == kNameName) continue;  // edited in the header
@@ -631,10 +643,10 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         std::string header = std::string(shortName(desc.name)) + "##hdr";
         bool expanded = ImGui::CollapsingHeader(header.c_str(), &open, ImGuiTreeNodeFlags_DefaultOpen);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s\n%s", desc.name.c_str(), desc.replicated() ? tr("replicated to clients") : tr("server only"));
+            ImGui::SetTooltip("%s\n%s", desc.name.c_str(), clientOnly ? tr("only on clients") : desc.replicated() ? tr("replicated to clients") : tr("server only"));
         if (!open) toRemove = c;
         if (expanded) {
-            changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false);
+            changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false, !clientOnly);
             forEachPackage("drawComponentExtras", [&](EditorPackage& m) { changed |= m.drawComponentExtras(world, e, desc); });
         }
         ImGui::PopID();
@@ -753,6 +765,19 @@ void EditorApp::drawEditEntityInspector(EntityId e) {
     ImGui::TextDisabled("#%u", e);
     ImGui::Separator();
 
+    // A camera on a server entity would never reach the players: cameras are client-side.
+    const ComponentId cameraId = edit_.registry().idOf(kCameraName), clientOnlyId = edit_.registry().idOf(kClientOnlyName);
+    if (cameraId != kInvalidComponent && clientOnlyId != kInvalidComponent && world.has(cameraId, e) && !world.has(clientOnlyId, e)) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
+        ImGui::TextWrapped("%s", tr("Cameras are client-side: without ClientOnly this entity is created on the server and the players never get its camera."));
+        ImGui::PopStyleColor();
+        if (ImGui::SmallButton(tr("Add ClientOnly"))) {
+            world.add(clientOnlyId, e);
+            edit_.markChanged();
+        }
+        ImGui::Separator();
+    }
+
     bool changed = drawEditableComponents(world, e, edit_.missing(e), [this, e](const std::string& n) { edit_.removeMissing(e, n); });
     if (changed) edit_.markChanged();
 }
@@ -781,17 +806,19 @@ void EditorApp::drawPlayEntityInspector() {
             if (session_->server().knows(session_->client(c).id(), selected_)) ++visibleOn;
         ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, session_->clientCount()).c_str());
     }
+    const bool local = !isServer && selected_ >= kFirstLocalEntity;  // ClientOnly from the scene, or made by client code
     ImGui::TextDisabled("%s", isServer ? tr("Server: changes to [Sync] fields are sent to clients. Play mode changes are not saved.")
+                              : local  ? tr("This client's own entity (ClientOnly, or created by client code): changes stay on this client.")
                                        : tr("Client: read only (state from the server)."));
     ImGui::Separator();
 
-    World* server = isServer ? nullptr : playWorld(0);
+    World* server = isServer || local ? nullptr : playWorld(0);
     for (ComponentId c : sortedComponents(*world, selected_)) {
         const ComponentDesc& desc = world->registry().get(c);
         ImGui::PushID(c);
         if (ImGui::CollapsingHeader((std::string(shortName(desc.name)) + "##h").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
             const uint8_t* serverData = server && server->alive(selected_) ? static_cast<const uint8_t*>(server->get(c, selected_)) : nullptr;
-            drawComponentFields(desc, static_cast<uint8_t*>(world->get(c, selected_)), serverData, !isServer);
+            drawComponentFields(desc, static_cast<uint8_t*>(world->get(c, selected_)), serverData, !isServer && !local, !local);
         }
         ImGui::PopID();
     }
