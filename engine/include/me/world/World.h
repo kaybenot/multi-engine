@@ -5,6 +5,7 @@
 
 #include "me/core/Types.h"
 #include "me/world/ComponentRegistry.h"
+#include "me/world/EventBus.h"
 
 namespace me {
 
@@ -55,6 +56,11 @@ public:
     // Client worlds hand out local ids from a separate range (see kFirstLocalEntity).
     void useLocalIdRange() { nextId_ = kFirstLocalEntity; }
 
+    // Local events of this world (gameplay, UI, modules). The host (ServerHost / ClientHost)
+    // dispatches them during the frame and calls endFrame() once per tick / frame.
+    EventBus& events() { return events_; }
+    const EventBus& events() const { return events_; }
+
 private:
     struct Pool {
         uint32_t stride = 0;
@@ -71,6 +77,7 @@ private:
     std::vector<Pool> pools_;
     std::unordered_map<EntityId, EntityRecord> entities_;
     EntityId nextId_ = 1;
+    EventBus events_;
     static const std::vector<EntityId> kEmpty;
 };
 

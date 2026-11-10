@@ -6,6 +6,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <imgui.h>
@@ -230,8 +232,9 @@ private:
     void drawPlayEntityInspector();
     void drawAssetInspector();
     void drawPrefabInspector();
-    // Component editor shared by the scene, prefab and play inspectors. Returns true if changed.
-    bool drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly);
+    // Component editor shared by the scene, prefab and play inspectors (and event values in the
+    // Events window: showSync = false). Returns true if changed.
+    bool drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync = true);
     // Components of one entity with add/remove (scene + prefab). Returns true if changed.
     bool drawEditableComponents(World& world, EntityId e, const nlohmann::json* missing,
                                 const std::function<void(const std::string&)>& removeMissing);
@@ -248,6 +251,9 @@ private:
     bool acceptMoveDrop(const std::filesystem::path& targetFolder);
     void drawNetworkPanel();
     void drawConsole();
+    // Events window (EventsWindow.cpp)
+    void drawEventsWindow();
+    void updateEventTracing();  // tracing in play worlds while it records; "pause on emit"
     void drawPreferences();
     void drawModals();
     void openModal(Modal modal) { requestedModal_ = modal; }
@@ -439,6 +445,20 @@ private:
     float unreliableKBs_[kHistory] = {};
     int statsOffset_ = 0;
     float fps_ = 0;
+
+    // events window
+    int eventsWorld_ = -1;  // play world index; -1 = the one in the scene view
+    bool eventsRecording_ = true;
+    bool eventsAutoScroll_ = true;
+    bool eventsScrollToSelection_ = false;
+    int eventsCapacity_ = 5000;
+    char eventsFilter_[96] = {};
+    uint32_t eventsSelectedType_ = 0;    // type hash (same in every world); 0 = all
+    uint64_t eventsSelectedRecord_ = 0;  // trace record id
+    std::unordered_set<uint32_t> eventsHidden_;  // type hashes left out of the log
+    std::unordered_set<uint32_t> eventsBreak_;   // type hashes that pause play mode when emitted
+    std::unordered_map<uint32_t, std::vector<uint8_t>> eventsDraft_;  // "Send" values per type
+    std::vector<uint64_t> eventsSeen_;  // per play world: newest trace id checked for "pause on emit"
 
     // ui
     bool layoutBuilt_ = false;

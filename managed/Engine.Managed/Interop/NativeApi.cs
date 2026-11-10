@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 5;
+    public const uint CurrentVersion = 6;
 
     public uint StructSize;
     public uint Version;
@@ -66,6 +66,25 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<byte*, byte*> ProfileName;
     public delegate* unmanaged<byte*, void> ProfileBegin;
     public delegate* unmanaged<void> ProfileEnd;
+
+    public delegate* unmanaged<void*, byte*, uint, NativeFieldDesc*, uint, void*, int> EventRegister;
+    public delegate* unmanaged<void*, int, EventChannelView*> EventChannel;
+    public delegate* unmanaged<void*, uint*> EventPending;
+    public delegate* unmanaged<void*, int, void*, byte*, void> EventEmit;
+    public delegate* unmanaged<void*, int, delegate* unmanaged<long, void*, void>, long, byte*, ulong> EventSubscribe;
+    public delegate* unmanaged<void*, int, byte*, ulong> EventAddReader;
+    public delegate* unmanaged<void*, ulong, void> EventUnsubscribe;
+    public delegate* unmanaged<void*, void> EventDispatch;
+}
+
+/// <summary>Mirrors me::EventChannelView: the still readable events of one type, oldest first.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct EventChannelView
+{
+    public byte* Data;
+    public uint Count;
+    public uint Stride;
+    public ulong FirstSeq;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -96,6 +115,24 @@ internal static unsafe class Native
         if (Api == null) { Console.WriteLine(message); return; }
         using var text = new Utf8String(message);
         Api->Log(level, text.Ptr);
+    }
+}
+
+/// <summary>
+/// Native copies of strings that live until the process ends (event sources, subscriber names).
+/// Uses the profiler's string table, so the same pointer also names profiler zones.
+/// </summary>
+internal static unsafe class Interned
+{
+    private static readonly Dictionary<string, IntPtr> s_strings = new(StringComparer.Ordinal);
+
+    public static byte* Get(string text)
+    {
+        if (s_strings.TryGetValue(text, out var p)) return (byte*)p;
+        using var utf8 = new Utf8String(text);
+        p = (IntPtr)Native.Api->ProfileName(utf8.Ptr);
+        s_strings[text] = p;
+        return (byte*)p;
     }
 }
 

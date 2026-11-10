@@ -14,6 +14,7 @@ Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest
 ├──────────────────────── C ABI (NativeApi.h) ───────────────┤
 │ ServerHost / ClientHost: replikacja, AOI, ACK, RPC  (C++)  │
 │ World + ComponentRegistry: komponenty jako surowe bajty    │
+│ EventBus: lokalne zdarzenia świata (gameplay, UI, moduły)  │
 │ PhysicsWorld (interfejs), Profiler, ProjectSettings        │
 │ BitStream: pakowanie bitowe, varinty, kwantyzacja          │
 │ ITransport: LoopbackNetwork (edytor/testy)                 │
@@ -90,7 +91,7 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Zasoby** | Utwórz (folder, scena, prefab, skrypty C#), Pokaż w Eksploratorze, Otwórz, Usuń, Importuj nowy zasób, Odśwież (Ctrl+R, razem z kompilacją skryptów), Importuj wszystko ponownie, Otwórz projekt C# |
 | **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, Światło (słońce, ambient, punktowe, reflektor, powierzchniowe), znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
 | **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
-| **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, okna modułów (Analiza → Profiler, Debugger klatki; Kontrola wersji), Przywróć układ okien |
+| **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; okna modułów: Profiler, Debugger klatki), Kontrola wersji, Przywróć układ okien |
 | **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje modułów |
 | **Pomoc** | O programie, dokumentacja (ten plik), folder silnika, logi i raporty awarii |
 
@@ -105,7 +106,7 @@ Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 | **Hierarchia** | Encje sceny. + Utwórz: pusta encja, obiekt 3D, znacznik serwera (spawner, punkt startu). PPM: zmień nazwę, duplikuj (Ctrl+D), usuń (Del), utwórz prefab. Przeciągnięcie encji na folder w Projekcie robi z niej prefab. |
 | **Inspektor** | Komponenty encji, generowane z ich opisu w C#. Dodaj komponent (lista komponentów silnika i gry), X usuwa komponent. Pola: liczby, wektory, kąty w stopniach, kolor, tekst. Pole typu asset (model, prefab) przyjmuje plik przeciągnięty z Projektu albo wybór z listy. Literka przy polu: U/R/O = wysyłane do klientów, S = tylko serwer. Dla zaznaczonego pliku pokazuje jego ustawienia: skala importu modelu, edycja prefabu, podgląd skryptu. |
 | **Scena** | Widok 3D (Vulkan). PPM + WASD/QE: lot. LPM: wybór. W/E/R: przesuń/obróć/skaluj (gizmo), Świat/Lokalnie, Przyciągaj (PPM: kroki). F: pokaż zaznaczoną. Modele i prefaby z Projektu przeciągasz prosto na ziemię. |
-| **Projekt** | Pliki projektu: Assets i Scripts. Tworzenie (folder, scena, prefab, komponent C#, system serwera/klienta, wiadomość RPC), zmiana nazwy (F2), duplikowanie, usuwanie (do kosza), przenoszenie przeciąganiem, wyszukiwanie. Pliki przeciągnięte z Eksploratora do okna edytora są kopiowane do bieżącego folderu. Dwuklik: scena się otwiera, skrypt otwiera się w edytorze kodu. Modele, materiały, shader graphy, prefaby i tekstury mają miniatury zamiast ikon (renderowane w tle po kilka na klatkę, odświeżane, gdy zmienią się ich pliki). |
+| **Projekt** | Pliki projektu: Assets i Scripts. Tworzenie (folder, scena, prefab, komponent C#, system serwera/klienta, wiadomość RPC, zdarzenie), zmiana nazwy (F2), duplikowanie, usuwanie (do kosza), przenoszenie przeciąganiem, wyszukiwanie. Pliki przeciągnięte z Eksploratora do okna edytora są kopiowane do bieżącego folderu. Dwuklik: scena się otwiera, skrypt otwiera się w edytorze kodu. Modele, materiały, shader graphy, prefaby i tekstury mają miniatury zamiast ikon (renderowane w tle po kilka na klatkę, odświeżane, gdy zmienią się ich pliki). |
 | **Ustawienia gry** | Liczba klientów i symulowana sieć: opóźnienie, jitter, utrata pakietów (na żywo). Port, tickrate i zasięg widzenia są w Ustawieniach projektu. Kompilacja skryptów. |
 | **Konsola** | Logi silnika, C# i kompilacji. Dwuklik na błędzie kompilacji otwiera plik w tej linii. |
 | **Sieć** | W trybie gry: kB/s, widoczne encje i snapshoty per klient. |
@@ -113,6 +114,7 @@ Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 | **Ustawienia buildu** | Platforma (Windows, Linux, macOS) ze stanem narzędzi, „tylko serwer dedykowany”, Zbuduj: skrypty + gotowe foldery `Builds/<Platforma>/<Gra>Server` i `Builds/<Platforma>/<Gra>`. Zbuduj i uruchom (Ctrl+B / F7): build, potem serwer i ustawiona liczba klientów, każdy w osobnym procesie, przez prawdziwy UDP. Można też uruchomić sam serwer, dodać klienta albo zatrzymać wszystko. |
 | **Menedżer pakietów** | Moduły silnika (włącz / wyłącz dla projektu) i pakiety projektu (dodaj z gita, folderu albo rejestru, aktualizuj, usuń). Opis niżej. |
 | **Ustawienia projektu** | Player, Network, Prediction, Rendering, Packages i strony modułów (Physics). Opis niżej. |
+| **Zdarzenia** | Okno → Analiza → Zdarzenia (Ctrl+8). W trybie gry: zdarzenia każdego świata na żywo, kto je wysłał, kto odebrał, pauza przy wybranym zdarzeniu, ręczne wysłanie. Opis w „Zdarzenia (Event Bus)”. |
 | **Profiler / Debugger klatki** | Okno → Analiza. Opis niżej. |
 
 **Skrypty C#.** Nowy skrypt powstaje z szablonu i otwiera się w edytorze kodu (Ustawienia: VS Code, Cursor, Rider albo domyślna aplikacja). Po zapisaniu pliku edytor sam kompiluje projekt (`dotnet build`) i przeładowuje kod: nowy komponent od razu jest na liście „Dodaj komponent”. Jeśli usuniesz albo zepsujesz skrypt, jego komponenty zostają w scenie jako „brak skryptu” z zachowanymi danymi.
@@ -132,7 +134,7 @@ SampleGame.exe --connect 192.168.1.10:7777
 
 W kliencie (SampleGame): WASD ruch, Spacja skok, LPM albo F atak, PPM obrót kamery, kółko zoom, F1 pomoc. Do uruchomienia potrzebny jest .NET 8+ (runtime).
 
-Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5 Scena/Inspektor/Hierarchia/Projekt, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
+Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5 Scena/Inspektor/Hierarchia/Projekt, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
 
 ### Renderer (`modules/render.vulkan`)
 
@@ -250,6 +252,61 @@ public sealed class HealFx : ClientSystem
 ```
 
 Nie piszesz serializacji, ID pakietów ani rejestracji. Robi to generator (`Engine.Generators`) i odkrywanie typów przy starcie. Systemy są tworzone automatycznie dla każdej klasy dziedziczącej po `ServerSystem` lub `ClientSystem`.
+
+## Zdarzenia (Event Bus)
+
+Komponent to **stan** (trwa, jest zapisywany w scenie, replikowany), RPC to **wiadomość między serwerem a klientem**. Zdarzenie to trzecia rzecz: jednorazowa informacja „to się stało” dla wszystkich zainteresowanych **w tym samym świecie** (serwer albo jeden klient): inne systemy, UI, dźwięk, questy, statystyki. Bez dodawania na chwilę komponentów do encji tylko po to, żeby przekazać dane.
+
+| Potrzebujesz | Użyj |
+|---|---|
+| dane, które trwają i mają być widoczne w edytorze / u klientów (HP, ekwipunek) | komponent |
+| powiedzieć coś drugiej stronie (klient → serwer, serwer → klienci) | RPC |
+| powiedzieć coś reszcie tej samej strony (gracz podniósł przedmiot, przeciwnik zginął, kliknięto przycisk w UI) | zdarzenie |
+
+Typowa interakcja w świecie łączy oba: klient wysyła RPC („otwieram skrzynię”), handler na serwerze sprawdza i emituje zdarzenie `ChestOpened`, a łup, questy i logi reagują na nie każdy u siebie, nie wiedząc o sobie nawzajem.
+
+```csharp
+// Scripts/Shared (albo Server / Client, jeśli używa go tylko jedna strona). Projekt → Utwórz → Zdarzenie C#
+[Event]
+public partial struct ItemPicked : IEvent
+{
+    public EntityId Player;
+    public AssetRef Item;
+    public int Count;
+}
+
+// emitowanie: w systemie albo w dowolnym kodzie, który ma World
+Events.Emit(new ItemPicked { Player = self, Item = item, Count = 1 });
+
+// push: metoda w dowolnym systemie tej strony
+[Handler] void OnItemPicked(in ItemPicked e) { ... }
+
+// pull: każdy system ma własny kursor i widzi każde zdarzenie dokładnie raz
+foreach (ref readonly var e in Events.Read<ItemPicked>()) { ... }
+
+// obiekt spoza systemów (np. okno UI)
+var sub = World.Events.Subscribe<ItemPicked>(OnPicked, "InventoryWindow");
+sub.Dispose();  // koniec subskrypcji
+```
+
+Dlaczego tak, a nie klasyczny event bus z natychmiastowymi callbackami:
+
+- **Odroczone.** `Emit` tylko kopiuje zdarzenie do kolejki. Handlery uruchamiają się zaraz po tym, jak system, który je wyemitował, skończy swoje wywołanie (i na końcu klatki), w kolejności emisji. Handler może więc tworzyć i usuwać encje, a `ref` do komponentu, który emitujący kod jeszcze trzyma, nadal jest ważny. Zdarzenia wyemitowane w handlerze dochodzą w tym samym przebiegu, po już czekających. Pętla A → B → A jest przerywana po 65 536 zdarzeniach z ostrzeżeniem.
+- **Dane jak komponenty.** Struktura bez referencji (liczby, `Vector3`, `EntityId`, `AssetRef`, `FixedString64` na krótki tekst), opisana przez generator. Bez alokacji, czytane w miejscu (`ref readonly`), a edytor pokazuje pola każdego zdarzenia bez dodatkowego kodu.
+- **Push i pull.** `[Handler]` do reakcji, `Read<T>()` do przetwarzania partiami w `OnTick` (np. wszystkie trafienia w tej klatce). Zdarzenie można czytać w klatce, w której powstało, i w następnej, potem znika. Dzięki temu czytelnik widzi je niezależnie od tego, czy działa przed czy po emitującym systemie.
+- **Lokalne.** Każdy świat ma własną szynę (`World.Events`), nic nie idzie przez sieć i nic nie trafia do hasha schematu. Zmiana struktury zdarzenia działa przy hot reloadzie bez zatrzymywania gry. Subskrypcje z `[Handler]` są podpinane od nowa automatycznie, a te z `Subscribe` zrób ponownie w `OnReload`.
+
+C++ (moduły silnika, np. przyszłe wyzwalacze fizyki) używa tej samej szyny: `world.events().registerType<T>("Nazwa", {ME_FIELD(...)})`, `emit(T{...}, "Moduł")`, `subscribe<T>(fn, "nazwa")`. Odpowiednik w C# to `[Event]` o tej samej nazwie i układzie pól.
+
+**Podgląd w edytorze:** Okno → Analiza → **Zdarzenia** (Ctrl+8), w trybie gry:
+
+- wybór świata (serwer, każdy klient, domyślnie ten w widoku sceny),
+- lista typów: ile było w ostatniej klatce, ilu handlerów i czytelników (`R`) ma każdy typ; kliknięcie pokazuje tylko ten typ, jego handlery (liczba wywołań, średni czas) i czytelników,
+- dziennik na żywo: klatka, zdarzenie, **kto je wysłał** (`System.Metoda`, moduł albo „Editor”), do ilu handlerów dotarło (pomarańczowe 0 to zdarzenie, którego nikt nie obsłużył), wartości pól; filtr tekstowy, ukrywanie typów, szczegóły zaznaczonego zdarzenia,
+- **Pauza** przy typie zatrzymuje tryb gry, gdy takie zdarzenie zostanie wyemitowane w dowolnym świecie, i zaznacza je w dzienniku,
+- **Wyślij**: wpisz wartości i wyemituj zdarzenie ręcznie (albo „Emituj ponownie” zaznaczone), np. żeby sprawdzić UI bez grania.
+
+Nagrywanie działa tylko wtedy, gdy okno jest otwarte (albo jest ustawiona pauza na typie). Bez tego zdarzenia kosztują tylko kopię do kolejki. Profiler pokazuje liczniki `Server events` / `Client events` i osobne strefy handlerów.
 
 ## Jak działa sieć
 
@@ -432,7 +489,7 @@ Nowy język: Edycja → Ustawienia... → „Dodaj lub uzupełnij tłumaczenie�
 ```
 engine/              rdzeń C++ (biblioteka me_engine, zależy tylko od nlohmann_json)
   include/me/net/          BitStream, ITransport, LoopbackNetwork
-  include/me/world/        ComponentRegistry, World, Transform/Model/Name/ServerOnly/AlwaysRelevant
+  include/me/world/        ComponentRegistry, World, EventBus, Transform/Model/Name/ServerOnly/AlwaysRelevant
   include/me/replication/  ServerHost, ClientHost (+ predykcja), Protocol, SpatialGrid, RpcRegistry
   include/me/physics/      PhysicsWorld (interfejs) i komponenty fizyki; implementacja w module
   include/me/assets/       AssetDatabase (.meta + id), Scene/prefab (JSON), Mesh (.mesh)

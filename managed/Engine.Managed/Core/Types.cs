@@ -34,6 +34,13 @@ public interface IComponent
     static abstract FieldLayout[] GetFieldLayout();
 }
 
+/// <summary>Implemented by the source generator for every [Event] struct.</summary>
+public interface IEvent
+{
+    static abstract string EventName { get; }
+    static abstract FieldLayout[] GetFieldLayout();
+}
+
 /// <summary>Non-generic marker, used to discover messages by reflection.</summary>
 public interface IRpcMessage { }
 

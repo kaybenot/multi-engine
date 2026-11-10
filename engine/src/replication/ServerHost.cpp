@@ -56,6 +56,8 @@ void ServerHost::tick() {
         NetEvent ev;
         while (transport_.poll(ev)) handleEvent(ev);
     }
+    EventBus& events = world_.events();
+    events.dispatch();  // what connect / RPC handlers emitted
     const float dt = tickInterval();
     if (physics_) {
         ME_PROFILE_SCOPE("Physics: sync");
@@ -69,10 +71,19 @@ void ServerHost::tick() {
         ME_PROFILE_SCOPE("Gameplay (server)");
         listener_->onTick(dt);
     }
+    if (events.pending()) {
+        ME_PROFILE_SCOPE("Events");
+        events.dispatch();  // before physics and replication see the world
+    }
     if (physics_) {
         ME_PROFILE_SCOPE("Physics: step");
         physics_->sync(world_, dt);  // ...and what gameplay just changed
         physics_->step(world_, dt);
+    }
+    ME_PROFILE_COUNTER("Server events", events.emittedThisFrame());
+    {
+        ME_PROFILE_SCOPE("Events");
+        events.endFrame();  // delivers what physics emitted; events older than a tick are dropped
     }
     ++tick_;
     {

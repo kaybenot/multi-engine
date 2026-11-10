@@ -373,7 +373,7 @@ void EditorApp::drawPlayHierarchy() {
 
 // ============================================================================ inspector
 
-bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly) {
+bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync) {
     bool changed = false;
     if (desc.fields.empty()) {
         ImGui::TextDisabled("%s", desc.name == kServerOnlyName ? tr("This entity exists only on the server (never sent to clients).")
@@ -405,9 +405,11 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
         if (widget.kind == FieldWidget::Kind::Hidden) continue;
         ImGui::PushID(static_cast<int>(i));
 
-        ImGui::TextColored(syncColor(f.mode), "%s", syncLetter(f.mode));
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", syncDescription(f.mode));
-        ImGui::SameLine();
+        if (showSync) {
+            ImGui::TextColored(syncColor(f.mode), "%s", syncLetter(f.mode));
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", syncDescription(f.mode));
+            ImGui::SameLine();
+        }
 
         // Play mode, client world: highlight values that have not arrived from the server yet.
         bool differs = serverData && f.mode != SyncMode::None && std::memcmp(p, serverData + f.offset, f.size) != 0;

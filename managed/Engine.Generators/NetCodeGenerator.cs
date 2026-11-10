@@ -13,6 +13,7 @@ namespace MultiEngine.Generators
     /// Generates, at compile time:
     ///  - for [Component] structs: ComponentName + GetFieldLayout() (exact field offsets/sizes,
     ///    wire encoding and sync mode), which the C++ engine uses to replicate them generically;
+    ///  - for [Event] structs: EventName + GetFieldLayout() (the editor shows any event's fields);
     ///  - for [ServerRpc]/[ClientRpc] records: RpcId, Write(ref NetWriter), Read(ref NetReader).
     /// So adding a networked feature never requires hand-written serialization code.
     /// </summary>
@@ -27,8 +28,14 @@ namespace MultiEngine.Generators
             var components = context.SyntaxProvider.ForAttributeWithMetadataName(
                 "MultiEngine.ComponentAttribute",
                 static (node, _) => node is StructDeclarationSyntax,
-                static (ctx, ct) => BuildComponent(ctx, ct));
+                static (ctx, ct) => BuildComponent(ctx, ct, isEvent: false));
             context.RegisterSourceOutput(components, static (spc, output) => output.Emit(spc));
+
+            var events = context.SyntaxProvider.ForAttributeWithMetadataName(
+                "MultiEngine.EventAttribute",
+                static (node, _) => node is StructDeclarationSyntax,
+                static (ctx, ct) => BuildComponent(ctx, ct, isEvent: true));
+            context.RegisterSourceOutput(events, static (spc, output) => output.Emit(spc));
 
             var serverRpcs = context.SyntaxProvider.ForAttributeWithMetadataName(
                 "MultiEngine.ServerRpcAttribute",
@@ -52,7 +59,7 @@ namespace MultiEngine.Generators
             "ME002", "Unsupported declaration", "'{0}' must be a top-level, non-generic type",
             "MultiEngine", DiagnosticSeverity.Error, true);
         private static readonly DiagnosticDescriptor BadComponentField = new DiagnosticDescriptor(
-            "ME003", "Unsupported component field", "Field '{0}' of type '{1}' cannot be in a component because components may contain only unmanaged data such as numbers, bool, Vector3, EntityId, enums or unmanaged structs",
+            "ME003", "Unsupported component field", "Field '{0}' of type '{1}' cannot be in a component or an event: they may contain only unmanaged data such as numbers, bool, Vector3, EntityId, FixedString64, enums or unmanaged structs",
             "MultiEngine", DiagnosticSeverity.Error, true);
         private static readonly DiagnosticDescriptor BadMessageParameter = new DiagnosticDescriptor(
             "ME004", "Unsupported message parameter", "Parameter '{0}' of type '{1}' is not supported in messages (use numbers, bool, string, Vector3, EntityId, enums, unmanaged structs or arrays of those)",
@@ -60,6 +67,9 @@ namespace MultiEngine.Generators
         private static readonly DiagnosticDescriptor NoPrimaryConstructor = new DiagnosticDescriptor(
             "ME005", "Message needs parameters", "'{0}' must be declared with a parameter list, for example partial record {0}(EntityId Target)",
             "MultiEngine", DiagnosticSeverity.Error, true);
+        private static readonly DiagnosticDescriptor SyncOnEvent = new DiagnosticDescriptor(
+            "ME007", "[Sync] / [Quantize] on an event", "[{0}] on '{1}' has no effect: events stay in the world that emitted them (send an RPC to reach the other side)",
+            "MultiEngine", DiagnosticSeverity.Warning, true);
         private static readonly DiagnosticDescriptor BadQuantize = new DiagnosticDescriptor(
             "ME006", "Invalid [Quantize]", "[Quantize] on '{0}': only float and Vector3 fields can be quantized, with 1 to 32 bits and max greater than min",
             "MultiEngine", DiagnosticSeverity.Error, true);
@@ -71,10 +81,12 @@ namespace MultiEngine.Generators
             public string HintName = "";
             public string Source = "";
             public readonly List<Diagnostic> Diagnostics = new List<Diagnostic>();
+            public readonly List<Diagnostic> Warnings = new List<Diagnostic>();
 
             public void Emit(SourceProductionContext spc)
             {
                 foreach (var d in Diagnostics) spc.ReportDiagnostic(d);
+                foreach (var d in Warnings) spc.ReportDiagnostic(d);
                 if (Diagnostics.Count == 0 && Source.Length > 0) spc.AddSource(HintName, Source);
             }
         }
@@ -113,7 +125,8 @@ namespace MultiEngine.Generators
 
         // ------------------------------------------------------------------ components
 
-        private static Output BuildComponent(GeneratorAttributeSyntaxContext ctx, CancellationToken ct)
+        /// <summary>[Component] and [Event] structs: both are unmanaged data described field by field.</summary>
+        private static Output BuildComponent(GeneratorAttributeSyntaxContext ctx, CancellationToken ct, bool isEvent)
         {
             var output = new Output();
             var syntax = (StructDeclarationSyntax)ctx.TargetNode;
@@ -147,6 +160,13 @@ namespace MultiEngine.Generators
                 foreach (var a in field.GetAttributes())
                 {
                     string? attrName = a.AttributeClass?.ToDisplayString();
+                    if (isEvent && (attrName == "MultiEngine.SyncAttribute" || attrName == "MultiEngine.QuantizeAttribute"))
+                    {
+                        // Warnings do not stop generation (Output.Emit drops sources only on errors).
+                        output.Warnings.Add(Diagnostic.Create(SyncOnEvent, location,
+                            attrName == "MultiEngine.SyncAttribute" ? "Sync" : "Quantize", field.Name));
+                        continue;
+                    }
                     if (attrName == "MultiEngine.SyncAttribute")
                     {
                         int value = a.ConstructorArguments.Length > 0 && a.ConstructorArguments[0].Value is object v
@@ -183,9 +203,10 @@ namespace MultiEngine.Generators
             var sb = new StringBuilder();
             OpenNamespace(sb, symbol);
             sb.Append(symbol.IsReadOnly ? "readonly " : "").Append("partial struct ").Append(symbol.Name)
-              .Append(" : ").Append(Ns).AppendLine("IComponent");
+              .Append(" : ").Append(Ns).AppendLine(isEvent ? "IEvent" : "IComponent");
             sb.AppendLine("{");
-            sb.Append("    public static string ComponentName => \"").Append(componentName).AppendLine("\";");
+            sb.Append(isEvent ? "    public static string EventName => \"" : "    public static string ComponentName => \"")
+              .Append(componentName).AppendLine("\";");
             sb.AppendLine();
             sb.Append("    public static ").Append(Ns).AppendLine("FieldLayout[] GetFieldLayout()");
             sb.AppendLine("    {");
@@ -198,7 +219,7 @@ namespace MultiEngine.Generators
             sb.AppendLine("    }");
             sb.AppendLine("}");
 
-            output.HintName = MetadataName(symbol) + ".Component.g.cs";
+            output.HintName = MetadataName(symbol) + (isEvent ? ".Event.g.cs" : ".Component.g.cs");
             output.Source = sb.ToString();
             return output;
         }
@@ -220,6 +241,7 @@ namespace MultiEngine.Generators
             if (display == "System.Numerics.Vector3") return "Vec3";
             if (display == "MultiEngine.EntityId") return "UInt";
             if (display == "MultiEngine.AssetRef") return "Asset";
+            if (display == "MultiEngine.FixedString64") return "String";
             return type.IsUnmanagedType ? "Raw" : null;
         }
 
@@ -364,6 +386,12 @@ namespace MultiEngine.Generators
             {
                 w.Append("w.Write").Append(method).Append("(").Append(value).Append(");");
                 r.Append("r.Read").Append(method).Append("()");
+                return true;
+            }
+            if (type.ToDisplayString() == "MultiEngine.FixedString64")
+            {
+                w.Append("w.WriteString(").Append(value).Append(".ToString());");
+                r.Append("new global::MultiEngine.FixedString64(r.ReadString())");
                 return true;
             }
             if (type.SpecialType == SpecialType.System_Char)

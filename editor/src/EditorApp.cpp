@@ -858,6 +858,8 @@ void EditorApp::startPlay() {
 void EditorApp::stopPlay() {
     if (!session_) return;
     inputClient_ = nullptr;
+    eventsSeen_.clear();
+    eventsSelectedRecord_ = 0;
     guard("Stop", [this] { session_.reset(); });
     session_.reset();
     forEachModule("onPlayStopped", [](EditorModule& m) { m.onPlayStopped(); });
@@ -940,6 +942,7 @@ void EditorApp::update(float dt) {
         }
         stepOnce_ = false;
     }
+    guard("Events", [this] { updateEventTracing(); });
     playInput_.endFrame();
     // camera behind the controlled player
     if (ClientHost* client = controllingPlayer() ? playClient(viewedPlayWorld_) : nullptr) {
@@ -989,6 +992,7 @@ void EditorApp::drawUi() {
         panel("Content", true, "Project", &EditorApp::drawContentBrowser);
         panel("Network", true, "Network", &EditorApp::drawNetworkPanel);
         panel("Console", true, "Console", &EditorApp::drawConsole);
+        panel("Events", false, "Events", &EditorApp::drawEventsWindow);
         panel("BuildSettings", false, "Build settings", &EditorApp::drawBuildSettings);
         panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
         panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);
@@ -1116,6 +1120,9 @@ void EditorApp::drawModals() {
                     break;
                 case ScriptKind::Message:
                     ImGui::TextWrapped("%s", tr("A message (RPC) is sent between client and server; the serialization is generated."));
+                    break;
+                case ScriptKind::Event:
+                    ImGui::TextWrapped("%s", tr("An event tells systems and UI of the same world that something happened (emit, [Handler], Read). It never goes over the network. Put it in Shared if both sides use it."));
                     break;
             }
         }

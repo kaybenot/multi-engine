@@ -164,6 +164,7 @@ const char* scriptKindName(ScriptKind kind) {
         case ScriptKind::Component: return "C# Component";
         case ScriptKind::ServerSystem: return "C# Server System";
         case ScriptKind::ClientSystem: return "C# Client System";
+        case ScriptKind::Event: return "C# Event";
         default: return "C# Message (RPC)";
     }
 }
@@ -174,6 +175,7 @@ const char* templateFile(ScriptKind kind) {
         case ScriptKind::Component: return "Component.cs";
         case ScriptKind::ServerSystem: return "ServerSystem.cs";
         case ScriptKind::ClientSystem: return "ClientSystem.cs";
+        case ScriptKind::Event: return "Event.cs";
         default: return "Message.cs";
     }
 }
@@ -194,6 +196,7 @@ fs::path scriptFolderFor(const Project& project, ScriptKind kind, const fs::path
             return (area == "Shared" || area == "Server") ? preferred : project.scriptsDir() / "Shared";
         case ScriptKind::ServerSystem: return area == "Server" ? preferred : project.scriptsDir() / "Server";
         case ScriptKind::ClientSystem: return area == "Client" ? preferred : project.scriptsDir() / "Client";
+        case ScriptKind::Event: return area.empty() ? project.scriptsDir() / "Shared" : preferred;  // any side
         default: return area == "Shared" ? preferred : project.scriptsDir() / "Shared";
     }
 }

@@ -56,6 +56,14 @@ const InputState& ClientHost::input() const {
 
 void ClientHost::update(float dt) {
     time_ += dt;
+    // Local events: whatever is still queued is delivered and the frame ends, on every path out.
+    struct EventFrame {
+        EventBus& events;
+        ~EventFrame() {
+            ME_PROFILE_COUNTER("Client events", events.emittedThisFrame());
+            events.endFrame();
+        }
+    } eventFrame{world_.events()};
     if (closed_) return;
 
     {
@@ -92,6 +100,7 @@ void ClientHost::update(float dt) {
         else ++it;
     }
 
+    world_.events().dispatch();  // what spawn / change / RPC handlers emitted
     if (!connected_) return;
 
     // Render time follows an estimate of the server clock (advanced locally, pulled forward by
@@ -105,6 +114,10 @@ void ClientHost::update(float dt) {
     if (listener_) {
         ME_PROFILE_SCOPE("Gameplay (client)");
         listener_->onTick(dt);
+    }
+    if (world_.events().pending()) {
+        ME_PROFILE_SCOPE("Events");
+        world_.events().dispatch();
     }
     {
         ME_PROFILE_SCOPE("Prediction");

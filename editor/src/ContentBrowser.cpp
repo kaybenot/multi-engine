@@ -142,6 +142,7 @@ void EditorApp::beginCreate(CreateKind kind, ScriptKind script) {
             name = script == ScriptKind::ServerSystem ? "NewServerSystem"
                    : script == ScriptKind::ClientSystem ? "NewClientSystem"
                    : script == ScriptKind::Message      ? "NewMessage"
+                   : script == ScriptKind::Event        ? "NewEvent"
                                                         : "NewComponent";
             break;
     }
@@ -162,6 +163,7 @@ void EditorApp::drawCreateMenuItems(const fs::path& folder) {
     if (ImGui::MenuItem(tr("C# Server System"))) create(CreateKind::Script, ScriptKind::ServerSystem);
     if (ImGui::MenuItem(tr("C# Client System"))) create(CreateKind::Script, ScriptKind::ClientSystem);
     if (ImGui::MenuItem(tr("C# Message (RPC)"))) create(CreateKind::Script, ScriptKind::Message);
+    if (ImGui::MenuItem(tr("C# Event"))) create(CreateKind::Script, ScriptKind::Event);
     // modules: shader graphs, materials, ...
     const fs::path target = inAssets(folder / "x") ? folder : project_.assetsDir();
     forEachModule("drawCreateMenu", [&](EditorModule& m) { m.drawCreateMenu(target); });

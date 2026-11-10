@@ -6,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -31,6 +32,7 @@
 #include "me/runtime/ProjectSettings.h"
 #include "me/runtime/PlaySession.h"
 #include "me/world/Builtins.h"
+#include "me/world/EventBus.h"
 
 using namespace me;
 
@@ -938,6 +940,162 @@ static void testProfiler() {
     session.stop();
 }
 
+// ---------------------------------------------------------------- events
+
+struct TestDamage {
+    EntityId target = 0;
+    int32_t amount = 0;
+};
+struct TestChain {
+    int32_t depth = 0;
+};
+
+static void testEventBus() {
+    EventBus bus;
+    const std::vector<FieldDesc> damageFields = {ME_FIELD(TestDamage, target, UInt, None), ME_FIELD(TestDamage, amount, Int, None)};
+    const int32_t dmg = bus.registerType<TestDamage>("Test.Damage", damageFields);
+    const int32_t chain = bus.registerType<TestChain>("Test.Chain", {ME_FIELD(TestChain, depth, Int, None)});
+    CHECK(dmg == 0 && chain == 1);
+    CHECK(bus.registerType<TestDamage>("Test.Damage", damageFields) == dmg);  // same name, same layout: same type
+    CHECK(bus.find("Test.Chain") == chain && bus.findHash(fnv1a32("Test.Damage")) == dmg);
+    CHECK(bus.type(static_cast<uint32_t>(dmg)).layout.fields.size() == 2);
+
+    // Deferred: nothing runs inside emit(); dispatch() delivers in emission order, and what a
+    // subscriber emits comes after what was already queued, in the same dispatch.
+    std::vector<std::string> order;
+    int total = 0;
+    bus.subscribe<TestDamage>([&](const TestDamage& e) {
+        total += e.amount;
+        order.push_back("dmg" + std::to_string(e.amount));
+    }, "sum");
+    bus.subscribe<TestChain>([&](const TestChain& e) {
+        order.push_back("chain" + std::to_string(e.depth));
+        if (e.depth < 3) bus.emit(TestChain{e.depth + 1});
+    }, "chain");
+    bus.emit(TestDamage{5, 10}, "test");
+    bus.emit(TestChain{0});
+    bus.emit(TestDamage{6, 1});
+    CHECK(total == 0 && bus.pending() == 3 && *bus.pendingCounter() == 3);
+    CHECK(bus.dispatch() == 6);
+    CHECK(total == 11);
+    CHECK((order == std::vector<std::string>{"dmg10", "chain0", "dmg1", "chain1", "chain2", "chain3"}));
+    CHECK(bus.pending() == 0 && *bus.pendingCounter() == 0);
+    CHECK(bus.dispatch() == 0);
+
+    // Pull: every reader sees each event once; events stay readable for this and the next frame.
+    const EventChannelView* ch = bus.channel(static_cast<uint32_t>(dmg));
+    CHECK(ch && ch->count == 2 && ch->stride == sizeof(TestDamage));
+    auto readNew = [&](uint64_t& cursor) {
+        std::vector<int> out;
+        for (uint64_t seq = std::max(cursor, ch->firstSeq); seq < ch->firstSeq + ch->count; ++seq)
+            out.push_back(reinterpret_cast<const TestDamage*>(ch->data)[seq - ch->firstSeq].amount);
+        cursor = ch->firstSeq + ch->count;
+        return out;
+    };
+    uint64_t early = 0;
+    CHECK((readNew(early) == std::vector<int>{10, 1}));
+    bus.endFrame();
+    CHECK(ch->count == 2);  // still there during the next frame
+    bus.emit(TestDamage{7, 3});
+    CHECK((readNew(early) == std::vector<int>{3}));  // only what is new for this reader
+    uint64_t late = 0;
+    CHECK(readNew(late).size() == 3);  // a reader that starts now gets everything still kept
+    bus.endFrame();
+    CHECK(ch->count == 1 && reinterpret_cast<const TestDamage*>(ch->data)[0].amount == 3);
+    CHECK(total == 14);  // endFrame() dispatched the last one
+    bus.endFrame();
+    CHECK(ch->count == 0 && bus.frame() == 3);
+
+    // Unsubscribing inside a callback; a subscriber added during dispatch starts with the next event.
+    int once = 0, added = 0;
+    EventBus::SubscriptionId onceId = 0;
+    onceId = bus.subscribe<TestChain>([&](const TestChain&) {
+        ++once;
+        bus.unsubscribe(onceId);
+        bus.subscribe<TestChain>([&](const TestChain&) { ++added; }, "added");
+    }, "once");
+    bus.emit(TestChain{10});
+    bus.emit(TestChain{10});
+    bus.dispatch();
+    CHECK(once == 1 && added == 1);
+
+    // A throwing subscriber does not stop the others (and nothing escapes dispatch()).
+    int after = 0;
+    bus.subscribe<TestDamage>([](const TestDamage&) { throw std::runtime_error("boom"); }, "thrower");
+    bus.subscribe<TestDamage>([&](const TestDamage&) { ++after; }, "after");
+    setLogSink([](LogLevel, std::string_view) {});
+    bus.emit(TestDamage{1, 1});
+    bus.dispatch();
+    setLogSink(nullptr);
+    CHECK(after == 1);
+
+    // Tracing (the editor's Events window): source, handler count, capacity.
+    bus.setTracing(true, 16);
+    bus.emit(TestDamage{2, 2}, "Tester");
+    CHECK(bus.trace().size() == 1 && !bus.trace().back().dispatched && std::string(bus.trace().back().source) == "Tester");
+    setLogSink([](LogLevel, std::string_view) {});
+    bus.dispatch();
+    setLogSink(nullptr);
+    CHECK(bus.trace().back().dispatched && bus.trace().back().handlers == 3);  // sum, thrower, after
+    for (int i = 0; i < 40; ++i) bus.emit(TestChain{100});
+    CHECK(bus.trace().size() == 16);
+    size_t readers = 0, handlers = 0;
+    bus.addReader(static_cast<uint32_t>(dmg), "Hud (Read)");
+    bus.forEachSubscriber([&](const EventBus::Subscriber& sub) { ++(sub.reader ? readers : handlers); });
+    CHECK(readers == 1 && handlers == 5);  // sum, chain, added, thrower, after
+    bus.setTracing(false);
+    bus.endFrame();
+
+    // A changed layout (hot reload) keeps the index and drops the queued events of the old one.
+    const int before = total;
+    bus.emit(TestDamage{3, 3});
+    ComponentDesc bigger;
+    bigger.name = "Test.Damage";
+    bigger.size = 16;
+    CHECK(bus.registerType(bigger) == dmg);
+    CHECK(bus.channel(static_cast<uint32_t>(dmg))->count == 0 && bus.channel(static_cast<uint32_t>(dmg))->stride == 16);
+    bus.dispatch();
+    CHECK(total == before);
+
+    // Two subscribers that keep emitting each other's event are cut off (and the rest waits).
+    EventBus loop;
+    loop.registerType<TestChain>("Test.Loop");
+    size_t calls = 0;
+    loop.subscribe<TestChain>([&](const TestChain& e) {
+        ++calls;
+        loop.emit(TestChain{e.depth + 1});
+    }, "forever");
+    loop.emit(TestChain{0});
+    setLogSink([](LogLevel, std::string_view) {});
+    CHECK(loop.dispatch() == EventBus::kMaxDispatchPerCall);
+    setLogSink(nullptr);
+    CHECK(calls == EventBus::kMaxDispatchPerCall && loop.pending() == 1);
+}
+
+// Hosts dispatch what gameplay emits during the tick and end the event frame.
+static void testEventsInHosts() {
+    demo::NativeDemoModule module({.npcCount = 10, .areaSize = 50.0f});
+    PlaySettings ps;
+    ps.clientCount = 1;
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    EventBus& server = session.server().world().events();
+    const int32_t type = server.registerType<TestDamage>("Test.Damage");
+    int received = 0;
+    server.subscribe<TestDamage>([&](const TestDamage& e) { received += e.amount; }, "test");
+    server.emit(TestDamage{1, 7});
+    const uint64_t frame = server.frame();
+    for (int i = 0; i < 10; ++i) session.update(1.0f / 60.0f);  // > 1 server tick
+    CHECK(received == 7);
+    CHECK(server.frame() > frame);
+    CHECK(server.channel(static_cast<uint32_t>(type))->count == 0);  // dropped after two ticks
+
+    EventBus& client = session.client(0).world().events();
+    const uint64_t clientFrame = client.frame();
+    session.update(1.0f / 60.0f);
+    CHECK(client.frame() == clientFrame + 1);  // one event frame per client frame
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -955,6 +1113,8 @@ int main() {
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
+        {"event bus", testEventBus},
+        {"events in server / client hosts", testEventsInHosts},
     };
     setLogLevel(LogLevel::Warn);
     for (auto& t : tests) {

@@ -3,6 +3,7 @@ add_executable(editor
     src/EditorApp.cpp
     src/EditorModules.cpp
     src/EditorPanels.cpp
+    src/EventsWindow.cpp
     src/EditorViewport.cpp
     src/ContentBrowser.cpp
     src/BuildAndRun.cpp

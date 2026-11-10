@@ -58,36 +58,11 @@ internal static unsafe class Registration
     private static bool RegisterComponent<T>(IntPtr registry) where T : unmanaged, IComponent
     {
         if (s_builtin.Contains(T.ComponentName)) return true;
-        var layout = T.GetFieldLayout();
-        var names = new Utf8String[layout.Length];
-        var fields = new NativeFieldDesc[layout.Length];
-        try
-        {
-            for (int i = 0; i < layout.Length; i++)
-            {
-                names[i] = new Utf8String(layout[i].Name);
-                fields[i] = new NativeFieldDesc
-                {
-                    Name = names[i].Ptr,
-                    Offset = layout[i].Offset,
-                    Size = layout[i].Size,
-                    Kind = (byte)layout[i].Kind,
-                    Mode = (byte)layout[i].Mode,
-                    QuantBits = layout[i].QuantBits,
-                    QuantMin = layout[i].QuantMin,
-                    QuantMax = layout[i].QuantMax,
-                };
-            }
-            using var name = new Utf8String(T.ComponentName);
-            T defaults = new T();  // runs the struct's parameterless constructor, if it has one
-            fixed (NativeFieldDesc* p = fields)
-                return Native.Api->RegisterComponent((void*)registry, name.Ptr, (uint)Unsafe.SizeOf<T>(), p, (uint)fields.Length, &defaults) == 1;
-        }
-        finally
-        {
-            foreach (var n in names)
-                if (n.Ptr != null) n.Dispose();
-        }
+        using var fields = new NativeFields(T.GetFieldLayout());
+        using var name = new Utf8String(T.ComponentName);
+        T defaults = new T();  // runs the struct's parameterless constructor, if it has one
+        fixed (NativeFieldDesc* p = fields.Descs)
+            return Native.Api->RegisterComponent((void*)registry, name.Ptr, (uint)Unsafe.SizeOf<T>(), p, (uint)fields.Descs.Length, &defaults) == 1;
     }
 
     private static bool RegisterMessage<T>(IntPtr registry) where T : IRpcMessage<T>
@@ -102,4 +77,38 @@ internal static unsafe class Registration
     private static string DescribeMessage<T>(IntPtr _) where T : IRpcMessage<T> =>
         $"{T.RpcName}:{T.RpcId}:{T.RpcDirection}:{T.RpcReliable}:" +
         string.Join(",", typeof(T).GetConstructors().SelectMany(c => c.GetParameters()).Select(p => p.ParameterType.FullName));
+}
+
+/// <summary>A field layout as native descriptions (names as temporary UTF-8 copies).</summary>
+internal sealed unsafe class NativeFields : IDisposable
+{
+    public readonly NativeFieldDesc[] Descs;
+    private readonly Utf8String[] _names;
+
+    public NativeFields(FieldLayout[] layout)
+    {
+        Descs = new NativeFieldDesc[layout.Length];
+        _names = new Utf8String[layout.Length];
+        for (int i = 0; i < layout.Length; i++)
+        {
+            _names[i] = new Utf8String(layout[i].Name);
+            Descs[i] = new NativeFieldDesc
+            {
+                Name = _names[i].Ptr,
+                Offset = layout[i].Offset,
+                Size = layout[i].Size,
+                Kind = (byte)layout[i].Kind,
+                Mode = (byte)layout[i].Mode,
+                QuantBits = layout[i].QuantBits,
+                QuantMin = layout[i].QuantMin,
+                QuantMax = layout[i].QuantMax,
+            };
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (var n in _names)
+            if (n.Ptr != null) n.Dispose();
+    }
 }

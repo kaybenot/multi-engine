@@ -19,6 +19,28 @@ DotNetHost& host() {
 
 std::span<const uint8_t> bytes(const uint8_t* data, uint32_t length) { return {data, length}; }
 
+ComponentDesc describe(const char* name, uint32_t size, const abi::NativeFieldDesc* fields, uint32_t count, const void* defaults) {
+    ComponentDesc d;
+    d.name = name ? name : "";
+    d.size = size;
+    if (defaults) d.defaults.assign(static_cast<const uint8_t*>(defaults), static_cast<const uint8_t*>(defaults) + size);
+    for (uint32_t i = 0; i < count; ++i) {
+        FieldDesc f;
+        f.name = fields[i].name;
+        f.offset = fields[i].offset;
+        f.size = fields[i].size;
+        f.kind = static_cast<FieldKind>(fields[i].kind);
+        f.mode = static_cast<SyncMode>(fields[i].mode);
+        f.quantBits = fields[i].quantBits;
+        f.quantMin = fields[i].quantMin;
+        f.quantMax = fields[i].quantMax;
+        d.fields.push_back(std::move(f));
+    }
+    return d;
+}
+
+EventBus& eventsOf(void* world) { return static_cast<World*>(world)->events(); }
+
 // ---------------------------------------------------------------- C ABI exposed to C#
 
 const abi::NativeApi& nativeApi() {
@@ -33,23 +55,7 @@ const abi::NativeApi& nativeApi() {
 
         a.registerComponent = [](void* reg, const char* name, uint32_t size, const abi::NativeFieldDesc* fields,
                                  uint32_t count, const void* defaults) -> int32_t {
-            ComponentDesc d;
-            d.name = name;
-            d.size = size;
-            if (defaults) d.defaults.assign(static_cast<const uint8_t*>(defaults), static_cast<const uint8_t*>(defaults) + size);
-            for (uint32_t i = 0; i < count; ++i) {
-                FieldDesc f;
-                f.name = fields[i].name;
-                f.offset = fields[i].offset;
-                f.size = fields[i].size;
-                f.kind = static_cast<FieldKind>(fields[i].kind);
-                f.mode = static_cast<SyncMode>(fields[i].mode);
-                f.quantBits = fields[i].quantBits;
-                f.quantMin = fields[i].quantMin;
-                f.quantMax = fields[i].quantMax;
-                d.fields.push_back(std::move(f));
-            }
-            return static_cast<ComponentRegistry*>(reg)->add(std::move(d)) ? 1 : 0;
+            return static_cast<ComponentRegistry*>(reg)->add(describe(name, size, fields, count, defaults)) ? 1 : 0;
         };
         a.registerRpc = [](void* reg, const char* name, uint32_t id, int32_t direction) -> int32_t {
             RpcDesc d;
@@ -150,6 +156,29 @@ const abi::NativeApi& nativeApi() {
         a.profileEnd = []() {
             if (profiling::Sink* s = profiling::sink()) s->end();
         };
+
+        a.eventRegister = [](void* world, const char* name, uint32_t size, const abi::NativeFieldDesc* fields, uint32_t count,
+                             const void* defaults) -> int32_t {
+            return eventsOf(world).registerType(describe(name, size, fields, count, defaults));
+        };
+        a.eventChannel = [](void* world, int32_t type) -> const void* {
+            return type < 0 ? nullptr : eventsOf(world).channel(static_cast<uint32_t>(type));
+        };
+        a.eventPending = [](void* world) -> const uint32_t* { return eventsOf(world).pendingCounter(); };
+        a.eventEmit = [](void* world, int32_t type, const void* data, const char* source) {
+            if (type >= 0) eventsOf(world).emit(static_cast<uint32_t>(type), data, source);
+        };
+        a.eventSubscribe = [](void* world, int32_t type, void (*callback)(int64_t, const void*), int64_t user,
+                              const char* name) -> uint64_t {
+            if (type < 0 || !callback) return 0;
+            return eventsOf(world).subscribe(
+                static_cast<uint32_t>(type), [callback, user](const void* e) { callback(user, e); }, name ? name : "C#");
+        };
+        a.eventAddReader = [](void* world, int32_t type, const char* name) -> uint64_t {
+            return type < 0 ? 0 : eventsOf(world).addReader(static_cast<uint32_t>(type), name ? name : "C#");
+        };
+        a.eventUnsubscribe = [](void* world, uint64_t id) { eventsOf(world).unsubscribe(id); };
+        a.eventDispatch = [](void* world) { eventsOf(world).dispatch(); };
         return a;
     }();
     return api;

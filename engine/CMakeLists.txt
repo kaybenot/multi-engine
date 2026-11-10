@@ -8,6 +8,7 @@ add_library(me_engine STATIC
     src/net/LoopbackTransport.cpp
     src/world/ComponentRegistry.cpp
     src/world/World.cpp
+    src/world/EventBus.cpp
     src/world/Builtins.cpp
     src/replication/Protocol.cpp
     src/replication/RpcRegistry.cpp

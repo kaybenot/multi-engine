@@ -13,18 +13,28 @@ internal abstract unsafe class WorldContext
     private readonly Dictionary<uint, List<RawHandler>> _handlers = new();
     private readonly Dictionary<Type, GameSystem> _byType = new();
 
-    protected WorldContext(void* world) { World = new World(world); }
+    public readonly EventBus Events;
+
+    protected WorldContext(void* world)
+    {
+        World = new World(world);
+        Events = new EventBus(world, this);
+        World.Events = Events;
+    }
 
     public abstract string Name { get; }
     protected abstract Type SystemBase { get; }
     protected abstract void Attach(GameSystem system);
 
     /// <summary>Instantiates every system of this side and binds its [Handler] methods.</summary>
-    public void Build(IReadOnlyList<Type> allTypes)
+    /// <param name="reloading">Hot reload: event readers start after what the old systems already saw.</param>
+    public void Build(IReadOnlyList<Type> allTypes, bool reloading = false)
     {
         Systems.Clear();
         _handlers.Clear();
         _byType.Clear();
+        Events.Reset();
+        EventTypes.RegisterAll(Events, allTypes);
         var types = allTypes
             .Where(t => t.IsClass && !t.IsAbstract && t.IsSubclassOf(SystemBase) && t.GetConstructor(Type.EmptyTypes) != null)
             .OrderBy(t => t.GetCustomAttribute<UpdateOrderAttribute>()?.Order ?? 0)
@@ -36,6 +46,7 @@ internal abstract unsafe class WorldContext
             catch (Exception ex) { Log.Error($"[{Name}] cannot create {type.FullName}: {ex.InnerException?.Message ?? ex.Message}"); continue; }
             system.World = World;
             system.Context = this;
+            system.Events = new SystemEvents(Events, system, reloading);
             Attach(system);
             Systems.Add(system);
             _byType[type] = system;
@@ -45,6 +56,7 @@ internal abstract unsafe class WorldContext
 
     public void ClearSystems()
     {
+        Events.Reset();  // subscriptions hold delegates into the game code
         Systems.Clear();
         _handlers.Clear();
         _byType.Clear();
@@ -60,11 +72,19 @@ internal abstract unsafe class WorldContext
             Log.Warn($"[{Name}] no [Handler] for message {rpcId:x8}");
             return;
         }
-        foreach (var handler in list)
+        try
         {
-            try { handler(from, payload); }
-            catch (NetReadException ex) { Log.Warn($"[{Name}] malformed message {rpcId:x8} from {from}: {ex.Message}"); return; }
-            catch (Exception ex) { Log.Error($"[{Name}] handler for {rpcId:x8} threw: {ex}"); }
+            foreach (var handler in list)
+            {
+                try { handler(from, payload); }
+                catch (NetReadException ex) { Log.Warn($"[{Name}] malformed message {rpcId:x8} from {from}: {ex.Message}"); return; }
+                catch (Exception ex) { Log.Error($"[{Name}] handler for {rpcId:x8} threw: {ex}"); }
+            }
+        }
+        finally
+        {
+            Events.ClearSource();
+            Events.Dispatch();
         }
     }
 
@@ -77,25 +97,38 @@ internal abstract unsafe class WorldContext
         {
             if (s is not TSystem typed) continue;
             if (profile) Native.Api->ProfileBegin(ProfileName(s, what));
+            Events.SetSource(s, what);
             try { action(typed); }
             catch (Exception ex) { ReportError(s, what, ex); }
-            finally { if (profile) Native.Api->ProfileEnd(); }
+            finally
+            {
+                if (profile) Native.Api->ProfileEnd();
+                Events.ClearSource();
+            }
+            // Event handlers run right after the system that emitted the events.
+            Events.Dispatch();
         }
     }
 
     // The same error every tick would flood the console: each one is shown once per world.
     private readonly HashSet<string> _reportedErrors = new();
 
-    private void ReportError(GameSystem system, string what, Exception ex)
+    private void ReportError(GameSystem system, string what, Exception ex) => ReportError($"{system.GetType().Name}.{what}", ex);
+
+    internal void ReportError(string where, Exception ex)
     {
-        string key = $"{system.GetType().FullName}.{what}:{ex.GetType().FullName}:{ex.Message}";
+        string key = $"{where}:{ex.GetType().FullName}:{ex.Message}";
         if (_reportedErrors.Count < 1000 && _reportedErrors.Add(key))
-            Log.Error($"[{Name}] {system.GetType().Name}.{what} threw: {ex}\n(the same error is not shown again)");
+            Log.Error($"[{Name}] {where} threw: {ex}\n(the same error is not shown again)");
     }
 
     private static readonly Dictionary<(Type, string), IntPtr> s_profileNames = new();
 
-    private static unsafe byte* ProfileName(GameSystem system, string what)
+    /// <summary>Hot reload: the cache holds game types, which would keep the old assemblies loaded.</summary>
+    public static void ClearNameCache() => s_profileNames.Clear();
+
+    /// <summary>Interned "System.Method": profiler zone and source of the events it emits.</summary>
+    internal static unsafe byte* ProfileName(GameSystem system, string what)
     {
         var key = (system.GetType(), what);
         if (!s_profileNames.TryGetValue(key, out var name))
@@ -117,7 +150,18 @@ internal abstract unsafe class WorldContext
                 if (method.GetCustomAttribute<HandlerAttribute>() is null) continue;
                 try
                 {
-                    var (rpcId, handler) = HandlerBinder.Bind(system, method, this is ServerContext);
+                    if (HandlerBinder.EventTypeOf(method) is { } eventType)
+                    {
+                        HandlerBinder.BindEvent(system, method, eventType, Events);
+                        continue;
+                    }
+                    var (rpcId, raw) = HandlerBinder.Bind(system, method, this is ServerContext);
+                    string what = method.Name;
+                    RawHandler handler = (from, payload) =>
+                    {
+                        Events.SetSource(system, what);  // events emitted by the handler come from it
+                        raw(from, payload);
+                    };
                     if (!_handlers.TryGetValue(rpcId, out var list)) _handlers[rpcId] = list = new List<RawHandler>();
                     list.Add(handler);
                 }
@@ -181,9 +225,42 @@ internal sealed unsafe class ClientContext : WorldContext
     }
 }
 
-/// <summary>Turns a [Handler] method into a raw (bytes in) handler, using the generated Read().</summary>
+/// <summary>Turns a [Handler] method into a raw (bytes in) handler, using the generated Read(), or into an event subscription.</summary>
 internal static class HandlerBinder
 {
+    /// <summary>The event type of <c>void Name(in TEvent e)</c> / <c>void Name(TEvent e)</c>, or null.</summary>
+    public static Type? EventTypeOf(MethodInfo method)
+    {
+        var parameters = method.GetParameters();
+        if (parameters.Length != 1) return null;
+        var type = parameters[0].ParameterType;
+        if (type.IsByRef) type = type.GetElementType()!;
+        return type.IsValueType && typeof(IEvent).IsAssignableFrom(type) ? type : null;
+    }
+
+    public static void BindEvent(GameSystem system, MethodInfo method, Type eventType, EventBus bus)
+    {
+        if (method.ReturnType != typeof(void)) throw new InvalidOperationException("handlers must return void");
+        if (method.GetParameters()[0].IsOut) throw new InvalidOperationException("event handlers take the event as `in TEvent e`");
+        var binder = typeof(HandlerBinder).GetMethod(nameof(BindEventOf), BindingFlags.Static | BindingFlags.NonPublic)!;
+        binder.MakeGenericMethod(eventType).Invoke(null, new object[] { system, method, bus });
+    }
+
+    private static void BindEventOf<T>(GameSystem system, MethodInfo method, EventBus bus) where T : unmanaged, IEvent
+    {
+        EventCallback<T> callback;
+        if (method.GetParameters()[0].ParameterType.IsByRef)
+        {
+            callback = method.CreateDelegate<EventCallback<T>>(system);
+        }
+        else
+        {
+            var byValue = method.CreateDelegate<Action<T>>(system);
+            callback = (in T e) => byValue(e);
+        }
+        bus.SubscribeAs(callback, $"{system.GetType().Name}.{method.Name}");
+    }
+
     public static (uint RpcId, RawHandler Handler) Bind(GameSystem system, MethodInfo method, bool server)
     {
         var parameters = method.GetParameters();

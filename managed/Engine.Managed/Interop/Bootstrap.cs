@@ -35,6 +35,7 @@ public static unsafe class Bootstrap
                 foreach (var context in s_worlds.Values) context.ClearSystems();
                 s_worlds.Clear();
                 ComponentTypes.Reset();
+                WorldContext.ClearNameCache();
                 s_game.Unload();
                 s_game = null;
             }
@@ -243,12 +244,13 @@ public static unsafe class Bootstrap
 
         foreach (var context in s_worlds.Values) context.ClearSystems();
         ComponentTypes.Reset();
+        WorldContext.ClearNameCache();
         var oldCode = s_game.Unload();
         s_game = fresh;
 
         foreach (var context in s_worlds.Values)
         {
-            context.Build(fresh.Types);
+            context.Build(fresh.Types, reloading: true);
             context.ForEach<GameSystem>(nameof(GameSystem.OnReload), s => s.OnReload());
         }
         return oldCode;

@@ -14,6 +14,11 @@ public abstract class GameSystem
     public World World { get; internal set; } = null!;
     /// <summary>Raycasts (both sides) and forces (server). Bodies come from Collider / RigidBody components.</summary>
     public Physics Physics { get; internal set; } = null!;
+    /// <summary>
+    /// Local events: <c>Events.Emit(new ItemPicked(...))</c>, <c>foreach (ref readonly var e in Events.Read&lt;ItemPicked&gt;())</c>,
+    /// or a <c>[Handler] void OnItemPicked(in ItemPicked e)</c> method. See <see cref="EventBus"/>.
+    /// </summary>
+    public SystemEvents Events { get; internal set; } = null!;
     internal WorldContext Context { get; set; } = null!;
 
     public T GetSystem<T>() where T : GameSystem => Context.GetSystem<T>();

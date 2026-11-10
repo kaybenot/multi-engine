@@ -18,6 +18,9 @@ public sealed unsafe class World
 
     internal World(void* handle) { Handle = handle; }
 
+    /// <summary>Local events of this world: see <see cref="EventBus"/>. In systems, <c>Events</c> also reads.</summary>
+    public EventBus Events { get; internal set; } = null!;
+
     public EntityId Create() => new(Native.Api->CreateEntity(Handle));
     public void Destroy(EntityId entity) => Native.Api->DestroyEntity(Handle, entity.Value);
     public bool IsAlive(EntityId entity) => entity.IsValid && Native.Api->IsAlive(Handle, entity.Value) != 0;

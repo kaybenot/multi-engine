@@ -16,8 +16,8 @@ bool isIdentifier(std::string_view text);
 bool createProject(const std::filesystem::path& engineDir, const std::filesystem::path& parentFolder,
                    const std::string& name, Project& out, std::string* error);
 
-enum class ScriptKind { Component, ServerSystem, ClientSystem, Message };
-inline constexpr int kScriptKindCount = 4;
+enum class ScriptKind { Component, ServerSystem, ClientSystem, Message, Event };
+inline constexpr int kScriptKindCount = 5;
 const char* scriptKindName(ScriptKind kind);  // English UI name, e.g. "C# Component"
 
 // The folder a script of this kind belongs to. Components may live in Shared (replicated or

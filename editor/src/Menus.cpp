@@ -333,6 +333,11 @@ void EditorApp::drawWindowMenu() {
         ImGui::MenuItem(tr("Network"), nullptr, &windowOpen("Network", true));
         ImGui::EndMenu();
     }
+    // modules add their own windows to this menu too (Profiler, Frame Debugger)
+    if (ImGui::BeginMenu(tr("Analysis"))) {
+        ImGui::MenuItem(tr("Events"), "Ctrl+8", &windowOpen("Events", false));
+        ImGui::EndMenu();
+    }
     ImGui::MenuItem(tr("Package Manager"), nullptr, &windowOpen("PackageManager", false));
     ImGui::MenuItem(tr("Build Settings"), "Ctrl+Shift+B", &windowOpen("BuildSettings", false));
     ImGui::MenuItem(tr("Project Settings"), nullptr, &windowOpen("ProjectSettings", false));
@@ -419,6 +424,7 @@ void EditorApp::handleShortcuts() {
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_3)) focusWindow("Inspector");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_4)) focusWindow("Hierarchy");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_5)) focusWindow("Content");
+    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_8)) focusWindow("Events");
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C)) focusWindow("Console");
     // a module window with its own editing keys is focused (shader graph: Ctrl+S/Z/Y are its own)
     bool moduleKeys = false;
@@ -475,6 +481,7 @@ void EditorApp::drawDockLayout() {
     ImGui::DockBuilderDockWindow("###Console", bottom);
     ImGui::DockBuilderDockWindow("###Network", bottom);
     ImGui::DockBuilderDockWindow("###Profiler", bottom);
+    ImGui::DockBuilderDockWindow("###Events", bottom);
     ImGui::DockBuilderFinish(dockspace);
 }
 

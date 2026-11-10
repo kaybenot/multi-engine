@@ -9,9 +9,10 @@
 //   world    -> me::World*
 //   server   -> me::ServerHost*
 //   client   -> me::ClientHost*
+//   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 5;
+inline constexpr uint32_t kApiVersion = 6;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -81,6 +82,19 @@ struct NativeApi {
     const char* (*profileName)(const char* utf8);  // interned copy, valid until the process ends
     void (*profileBegin)(const char* name);        // name from profileName
     void (*profileEnd)();
+
+    // events (v6): the world's local EventBus (me/world/EventBus.h). type = index from eventRegister.
+    int32_t (*eventRegister)(void* world, const char* name, uint32_t size, const NativeFieldDesc* fields, uint32_t fieldCount,
+                             const void* defaults);  // index, or -1
+    const void* (*eventChannel)(void* world, int32_t type);  // me::EventChannelView*, valid while the world exists
+    const uint32_t* (*eventPending)(void* world);            // number of undispatched events
+    void (*eventEmit)(void* world, int32_t type, const void* data, const char* source);  // source: interned (profileName)
+    // callback(user, event) runs during dispatch. Returns the subscription id (0 on failure).
+    uint64_t (*eventSubscribe)(void* world, int32_t type, void (*callback)(int64_t user, const void* event), int64_t user,
+                               const char* name);
+    uint64_t (*eventAddReader)(void* world, int32_t type, const char* name);  // listed in the editor, no callback
+    void (*eventUnsubscribe)(void* world, uint64_t subscription);
+    void (*eventDispatch)(void* world);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

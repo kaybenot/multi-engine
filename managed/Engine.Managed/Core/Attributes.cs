@@ -31,6 +31,20 @@ public sealed class ComponentAttribute : Attribute
     public string? Name { get; }
 }
 
+/// <summary>
+/// Marks a struct as an event: something that happened, told to whoever is interested in this
+/// world (other systems, UI) — see <see cref="EventBus"/>. The struct must be <c>partial</c> and
+/// unmanaged, like a component. Events never leave their world; to tell the other side, send an RPC.
+/// </summary>
+[AttributeUsage(AttributeTargets.Struct, Inherited = false)]
+public sealed class EventAttribute : Attribute
+{
+    public EventAttribute() { }
+    /// <param name="name">Event name (shown in the editor); defaults to the full type name.</param>
+    public EventAttribute(string name) { Name = name; }
+    public string? Name { get; }
+}
+
 /// <summary>Replicates this component field to clients. Fields without [Sync] stay on the server.</summary>
 [AttributeUsage(AttributeTargets.Field)]
 public sealed class SyncAttribute : Attribute
@@ -64,8 +78,10 @@ public sealed class ClientRpcAttribute : Attribute
 }
 
 /// <summary>
-/// Marks a system method as a message handler.
-/// Server: <c>void Name(Player from, TMessage msg)</c>. Client: <c>void Name(TMessage msg)</c>.
+/// Marks a system method as a message or event handler.
+/// Messages — server: <c>void Name(Player from, TMessage msg)</c>, client: <c>void Name(TMessage msg)</c>.
+/// Events (both sides): <c>void Name(in TEvent e)</c>; called when the event is dispatched (after the
+/// system that emitted it has finished its callback), never in the middle of the emitter.
 /// </summary>
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class HandlerAttribute : Attribute { }
