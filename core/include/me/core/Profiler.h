@@ -1,5 +1,5 @@
 #pragma once
-// Profiling scopes for the whole engine (and modules, and C# through the native API).
+// Profiling scopes for the whole engine and its packages.
 //
 //   void ServerHost::tick() {
 //       ME_PROFILE_SCOPE("Server tick");
@@ -11,8 +11,8 @@
 // ("Server") / ("Client"). A recording uses one of these tracks to cut the timeline into frames
 // (the editor's frames contain the play-mode server ticks and client updates).
 //
-// The data goes to a Sink, which the profiler module (modules/profiler) installs while it is
-// recording. Without a sink - profiler module disabled, or not recording - a scope costs one
+// The data goes to a Sink, which the profiler package (packages/me.profiler) installs while it is
+// recording. Without a sink - profiler package switched off, or not recording - a scope costs one
 // predictable branch on a global pointer, nothing else. Define ME_PROFILING=0 to compile the
 // scopes out completely.
 #include <atomic>

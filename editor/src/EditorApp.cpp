@@ -228,7 +228,12 @@ void EditorApp::writeEngineProps() {
         text << "    <Reference Include=\"" << pathToUtf8(assembly.stem()) << "\">\n      <HintPath>" << pathToUtf8(fs::absolute(assembly).make_preferred())
              << "</HintPath>\n      <Private>false</Private>\n    </Reference>\n";
 #endif
-    text << "  </ItemGroup>\n</Project>\n";
+    text << "  </ItemGroup>\n"
+            "  <!-- Samples imported from packages (Package Manager > Samples > Import) compile with the game:\n"
+            "       Assets/Samples/<package>/<sample>/Scripts/Shared|Server|Client like Scripts/. -->\n"
+            "  <ItemGroup Condition=\"'$(MultiEnginePackageArea)' != ''\">\n"
+            "    <Compile Include=\"$(MSBuildThisFileDirectory)..\\Assets\\Samples\\**\\Scripts\\$(MultiEnginePackageArea)\\**\\*.cs\" />\n"
+            "  </ItemGroup>\n</Project>\n";
     // rewritten only when it changes (a new timestamp would rebuild the scripts)
     const fs::path file = project_.libraryDir() / "Engine.props";
     std::ifstream in(file, std::ios::binary);
@@ -465,8 +470,9 @@ void EditorApp::runOrAskToSave(std::function<void()> action) {
 
 fs::file_time_type EditorApp::newestScriptTime() const {
     if (!projectOpen_) return fs::file_time_type{};
-    // the project's scripts and those of its packages (Packages/<id>/Scripts)
-    return std::max(newestIn(project_.scriptsDir(), true), newestIn(project_.packagesDir(), true));
+    // the project's scripts, those of its packages (Packages/<id>/Scripts) and of imported samples
+    return std::max({newestIn(project_.scriptsDir(), true), newestIn(project_.packagesDir(), true),
+                     newestIn(project_.assetsDir() / "Samples", true)});
 }
 
 bool EditorApp::scriptsOutdated() const {

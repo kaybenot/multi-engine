@@ -5,6 +5,7 @@
   "strings": {
     " (first 1000 shown)": " (pokazano pierwsze 1000)",
     "A playing server overwrites the row when it saves the record again.": "Grający serwer nadpisze ten wiersz, gdy znowu zapisze rekord.",
+    "A record class and a server system that loads, updates and saves it when a player connects, plus a query (top 3) and a single stored value. Run Play twice: the counts are kept.": "Klasa rekordu i system serwera, który wczytuje, zmienia i zapisuje ją, gdy gracz się łączy, do tego zapytanie (top 3) i pojedyncza zapisana wartość. Uruchom Play dwa razy: liczniki zostają.",
     "Cancel": "Anuluj",
     "Clear table...": "Wyczyść tabelę...",
     "Close": "Zamknij",

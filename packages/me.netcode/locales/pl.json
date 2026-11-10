@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Client to server and server to clients messages: a [ServerRpc] the server validates and a [ClientRpc] it broadcasts. Press T in a game view during Play.": "Wiadomości od klienta do serwera i od serwera do klientów: [ServerRpc], który serwer sprawdza, i [ClientRpc], który rozsyła. W trybie Play naciśnij T w widoku gry."
+  }
+}

@@ -5,7 +5,7 @@
 // Languages are JSON files, so adding one needs no code and no rebuild:
 //
 //   editor/locales/de.json          the editor's texts
-//   modules/<module>/locales/de.json  texts of a module's editor part (merged in)
+//   packages/<id>/locales/de.json   texts of a package's editor part (merged in)
 //
 //   { "code": "de", "name": "Deutsch", "englishName": "German",
 //     "strings": { "Save scene": "Szene speichern", "{} entities": "{} Entitäten", ... } }

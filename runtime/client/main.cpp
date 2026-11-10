@@ -5,7 +5,7 @@
 // --user-data: where Prefs (C#) are stored instead of the player's user folder, e.g. to run
 // several clients on one machine with different settings.
 //
-// F9 starts / stops a profiler recording (profiler module), written to Profiles/client-*.meprof.
+// F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 //
 // Connects to a game server over UDP, receives the world through replication, renders it
 // with a camera behind the player and passes keyboard/mouse to the C# client systems

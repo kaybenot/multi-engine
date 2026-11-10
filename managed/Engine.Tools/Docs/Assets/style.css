@@ -125,3 +125,11 @@ body.chooser main { margin: 15vh auto; text-align: center; font-size: 18px; }
   main { padding: 20px 16px 48px; }
   .brand span { display: none; }
 }
+/* package pages */
+table.pkg { border-collapse: collapse; margin: 1em 0 1.6em; font-size: 14px; width: 100%; }
+table.pkg th { text-align: left; white-space: nowrap; color: var(--muted); font-weight: 600; padding: 5px 16px 5px 0; vertical-align: top; width: 1%; }
+table.pkg td { padding: 5px 0; }
+table.pkg tr + tr th, table.pkg tr + tr td { border-top: 1px solid var(--line); }
+.card code.pkgid { font-size: 12px; color: var(--muted); background: none; padding: 0; }
+.files { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+.files code { font-size: 12px; }

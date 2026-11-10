@@ -47,7 +47,7 @@ constexpr const char* kNodeLibraryTemplate = R"(// Custom Shader Graph nodes. Ev
 // Types: float, float2, float3, float4, bool, float3x3, float4x4, Sampler2D (a texture).
 //
 // Engine helpers you can use: me_core.slang (camera / sun / time: meFrame, transforms) and
-// me_nodes.slang (noise, blend modes, color functions) - see modules/render.vulkan/shaders/lib.
+// me_nodes.slang (noise, blend modes, color functions) - see packages/me.render.universal/shaders/lib.
 #include "me_nodes.slang"
 
 // @node Effects/Dissolve: Burns the surface away along a noise pattern with a glowing edge.

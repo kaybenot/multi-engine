@@ -22,7 +22,7 @@
 //   set 0, binding 8  comparison sampler (hardware PCF), binding 9: point sampler (PCSS search)
 //   set 1, binding N  the material's texture in slot N (combined image sampler)
 //   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance
-// The shader side of this contract is modules/render.vulkan/shaders/lib/me_core.slang,
+// The shader side of this contract is packages/me.render.universal/shaders/lib/me_core.slang,
 // me_lighting.slang and me_shadows.slang.
 //
 // Shadows (setShadowSettings, Project Settings > Rendering): before the camera pass every frame

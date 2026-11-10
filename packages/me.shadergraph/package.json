@@ -10,7 +10,18 @@
   "dependencies": {
     "me.render.universal": "^0.4.0"
   },
-  "contexts": ["editor"],
+  "contexts": [
+    "editor"
+  ],
   "enabledByDefault": true,
-  "native": ["editor"]
+  "native": [
+    "editor"
+  ],
+  "samples": [
+    {
+      "displayName": "Effect Nodes",
+      "description": "A node library in Slang (Posterize, Scanlines, Pixelate UV, Vignette, Rim): the functions appear as nodes under Custom/. With Blit Source they make a retro Full Screen graph for a Full Screen Pass.",
+      "path": "Samples~/EffectNodes"
+    }
+  ]
 }

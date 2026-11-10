@@ -10,20 +10,23 @@ Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest
 │ Gameplay (C#)  Game.Shared / Game.Server / Game.Client     │  ← tu dodajesz funkcje
 ├────────────────────────────────────────────────────────────┤
 │ Engine.Managed (C#): World, Net, systemy, hot reload       │
-│ Engine.Generators: serializacja generowana przy kompilacji │
-├──────────────────────── C ABI (NativeApi.h) ───────────────┤
-│ ServerHost / ClientHost: replikacja, AOI, ACK, RPC  (C++)  │
+│ + assembly pakietów: MultiEngine.Physics / .Rendering /    │
+│   .Rendering.Universal / .Database                         │
+├──────────── pakiety (packages/, biblioteki .dll) ──────────┤
+│ me.netcode: replikacja, AOI, RPC, predykcja, tryb Play     │
+│ me.net.enet (UDP) · me.scripting.dotnet (.NET, NativeApi)  │
+│ me.physics (Jolt) · me.rendering (dane) · me.graphics      │
+│ (Vulkan, render graph) · me.render.universal (URP,         │
+│ renderer features) · me.database · me.profiler ·           │
+│ edytor: me.shadergraph · me.modelimport.assimp · git       │
+├────────────── rdzeń (core/, me.core.dll) ──────────────────┤
 │ World + ComponentRegistry: komponenty jako surowe bajty    │
-│ EventBus: lokalne zdarzenia świata (gameplay, UI, moduły)  │
-│ PhysicsWorld (interfejs), Profiler, ProjectSettings        │
-│ BitStream: pakowanie bitowe, varinty, kwantyzacja          │
-│ ITransport: LoopbackNetwork (edytor/testy)                 │
-├──────────────── moduły (modules/, włączane per projekt) ───┤
-│ Jolt Physics · ENet (UDP) · .NET · Vulkan · Profiler ·     │
-│ Baza danych (SQLite / PostgreSQL / MySQL) · Git (edytor) · │
-│ import modeli assimp (edytor) · ...                        │
+│ EventBus, zasoby i sceny, ProjectSettings, Profiler (makra)│
+│ system pakietów: katalog, zależności, ładowanie bibliotek  │
 └────────────────────────────────────────────────────────────┘
 ```
+
+Rdzeń jest prawie pusty: wszystko poza nim to **pakiety**, które projekt włącza i wyłącza, a każdy pakiet ma własną dokumentację z przykładem użycia (zob. [Pakiety](#pakiety)).
 
 ## Budowanie (Windows, bez IDE)
 
@@ -93,11 +96,11 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Zasoby** | Utwórz (folder, scena, prefab, skrypty C#), Pokaż w Eksploratorze, Otwórz, Usuń, Importuj nowy zasób, Odśwież (Ctrl+R, razem z kompilacją skryptów), Importuj wszystko ponownie, Otwórz projekt C# |
 | **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, Światło (słońce, ambient, punktowe, reflektor, powierzchniowe), znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
 | **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
-| **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; Prefs; okna modułów: Profiler, Debugger klatki), Baza danych (Ctrl+9), Kontrola wersji, Przywróć układ okien |
-| **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje modułów |
+| **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; Prefs; okna pakietów: Profiler, Debugger klatki), Baza danych (Ctrl+9), Kontrola wersji, Przywróć układ okien |
+| **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje pakietów |
 | **Pomoc** | Dokumentacja, dokumentacja API C#, przewodnik po skryptach, przewodnik po silniku (ten plik), O programie, folder silnika, logi i raporty awarii |
 
-Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszystkie kształty kolizji” robi moduł fizyki).
+Pakiety dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszystkie kształty kolizji” robi pakiet fizyki).
 
 **Hub projektów.** Edytor startuje od listy projektów (jak Unity Hub): otwórz, utwórz nowy z szablonu, dodaj istniejący folder albo sklonuj repozytorium z gita. Plik → Zamknij projekt (hub) wraca do huba. W ustawieniach huba można włączyć otwieranie ostatniego projektu od razu.
 
@@ -114,8 +117,8 @@ Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 | **Sieć** | W trybie gry: kB/s, widoczne encje i snapshoty per klient. |
 | **Kontrola wersji** | Git projektu: zmiany (zaznacz pliki, opis, Zatwierdź / Zatwierdź i wypchnij), historia z grafem gałęzi, gałęzie (nowa, przełącz, scal), zdalne repo (adres origin albo „Opublikuj na GitHub” przez GitHub CLI), Pobierz / Ściągnij / Wypchnij. Projekt bez gita można jednym kliknięciem zainicjować. Pliki zmienione od ostatniego commita są oznaczone w panelu Projekt, a gałąź widać na pasku u góry. Logowanie do GitHuba obsługuje sam git (Git Credential Manager). |
 | **Ustawienia buildu** | Platforma (Windows, Linux, macOS) ze stanem narzędzi, „tylko serwer dedykowany”, Zbuduj: skrypty + gotowe foldery `Builds/<Platforma>/<Gra>Server` i `Builds/<Platforma>/<Gra>`. Zbuduj i uruchom (Ctrl+B / F7): build, potem serwer i ustawiona liczba klientów, każdy w osobnym procesie, przez prawdziwy UDP. Można też uruchomić sam serwer, dodać klienta albo zatrzymać wszystko. |
-| **Menedżer pakietów** | Moduły silnika (włącz / wyłącz dla projektu) i pakiety projektu (dodaj z gita, folderu albo rejestru, aktualizuj, usuń). Opis niżej. |
-| **Ustawienia projektu** | Player, Network, Prediction, Rendering, Packages i strony modułów (Physics). Opis niżej. |
+| **Menedżer pakietów** | Pakiety silnika (włącz / wyłącz dla projektu) i pakiety projektu (dodaj z gita, folderu albo rejestru, aktualizuj, usuń, zbuduj C++, importuj przykłady). Opis niżej. |
+| **Ustawienia projektu** | Player, Network, Prediction, Rendering, Packages i strony pakietów (Physics, Database). Opis niżej. |
 | **Zdarzenia** | Okno → Analiza → Zdarzenia (Ctrl+8). W trybie gry: zdarzenia każdego świata na żywo, kto je wysłał, kto odebrał, pauza przy wybranym zdarzeniu, ręczne wysłanie. Opis w „Zdarzenia (Event Bus)”. |
 | **Profiler / Debugger klatki** | Okno → Analiza. Opis niżej. |
 | **Baza danych** | Okno → Baza danych (Ctrl+9): tabele, wiersze, edycja rekordów, konsola SQL. Opis w „Zapis danych”. |
@@ -158,15 +161,22 @@ Serwer mówi standardowym LSP, więc można go podłączyć do innych edytorów 
 
 ### Dokumentacja
 
-`build.bat` przy każdym budowaniu generuje stronę dokumentacji w `bin/docs` (po polsku i po angielsku): podręcznik (`docs/manual/<język>/*.md`), ten README, listę reguł analizatora i **dokumentację całego API C#**. API powstaje z komentarzy `///` w `Engine.Managed` (przez `Engine.Managed.xml`), więc zawsze odpowiada kodowi: brak komentarza przy publicznym typie albo składowej jest błędem kompilacji. Strony działają prosto z dysku (wyszukiwarka: Ctrl+K), otwiera je Pomoc → Dokumentacja albo F1 w edytorze kodu. Ręcznie: `dotnet bin/tools/Engine.Tools.dll docs [--out <folder>]`.
+`build.bat` przy każdym budowaniu generuje stronę dokumentacji w `bin/docs` (po polsku i po angielsku), podzieloną jak dokumentacja Unity:
 
-W podręczniku link `[World.Get](api:World.Get)` prowadzi do strony API, a `[tekst](plik.md)` do innej strony podręcznika.
+- **podręcznik** rdzenia (`docs/manual/<język>/*.md`): skrypty C#, edytor kodu, zapis danych, pakiety, ten README;
+- **strona każdego pakietu** (`packages/<id>/Documentation~/<język>/*.md`): do czego służy, **przykład użycia**, a do tego - dopisane automatycznie z `package.json` i kodu - czego wymaga, kto go wymaga, gdzie działa, jakie ma biblioteki, przykłady do zaimportowania (`Samples~`), jego API C# i nagłówki C++;
+- **API C#** z komentarzy `///` w `Engine.Managed` i w assembly pakietów (brak komentarza przy publicznym typie albo składowej jest błędem kompilacji), pogrupowane na rdzeń i pakiety;
+- listę reguł analizatora.
 
-### Renderer (`modules/render.vulkan`)
+Strony działają prosto z dysku (wyszukiwarka: Ctrl+K), otwiera je Pomoc → Dokumentacja, przycisk Dokumentacja w Menedżerze pakietów albo F1 w edytorze kodu. Ręcznie: `dotnet bin/tools/Engine.Tools.dll docs [--out <folder>]`.
+
+W plikach `.md` link `[World.Get](api:World.Get)` prowadzi do strony API, `[Fizyka](package:me.physics)` do strony pakietu, a `[tekst](plik.md)` do innej strony tego samego pakietu albo podręcznika.
+
+### Renderer (`packages/me.graphics`, `packages/me.render.universal`)
 
 - **Vulkan 1.3 bez SDK.** volk ładuje sterownik w czasie działania. Używane są tylko nowoczesne mechanizmy: dynamic rendering (bez render passów i framebufferów) oraz synchronization2. Oba odpowiadają 1:1 pojęciom z D3D12 i Metal, więc kolejne backendy będą proste.
 - **Klatki w locie.** Kilka klatek jest nagrywanych równolegle z pracą GPU. Zasoby usuwane są przez `defer()` dopiero wtedy, gdy GPU na pewno z nich nie korzysta.
-- **Shadery w Slangu** (`modules/render.vulkan/shaders`). Kompilują się do SPIR-V podczas budowania, a później z tego samego źródła można generować kod dla Metal i D3D12.
+- **Shadery w Slangu** (`packages/me.render.universal/shaders`). Kompilują się do SPIR-V podczas budowania, a później z tego samego źródła można generować kod dla Metal i D3D12.
 - **Materiały.** Każdy obiekt rysuje skompilowany shader (shader graph albo domyślny materiał silnika) + blok wartości właściwości + do 16 tekstur. Wszystkie shadery dzielą te same bindingi: dane klatki (kamera, macierze, czas, ekran, słońce, ambient), blok materiału i tekstury. Nieprzezroczyste obiekty są grupowane po materiale i siatce (instancing), przezroczyste rysowane od tyłu do przodu.
 - **Światło jest w ECS.** Komponenty: `DirectionalLight` (słońce: kolor, natężenie; kierunek z obrotu `Transform`), `AmbientLight` (niebo / horyzont / ziemia), `PointLight` (kolor, natężenie, zasięg), `SpotLight` (+ kąt wewnętrzny i zewnętrzny stożka) i `AreaLight` (prostokąt albo dysk o podanym rozmiarze, jedno- lub dwustronne: miękkie odblaski jak od okna czy ekranu). Światła świecą wzdłuż osi „do przodu” encji (-Z), więc kierunek ustawia się obrotem. Pierwsze `DirectionalLight` to główne światło (słońce), kolejne działają jak dodatkowe. Słońce i ambient trafiają do każdego klienta niezależnie od odległości, pozostałe światła jak zwykłe encje (zasięg widzenia, interpolacja). Encja → Światło dodaje je w edytorze; zaznaczone światło pokazuje zasięg, stożek albo powierzchnię.
 - **Ścieżka renderowania: clustered forward.** Widok jest dzielony na siatkę klastrów 16 × 9 kafelków × 24 warstwy głębokości (wykładniczo: blisko cienkie, daleko grube). W każdej klatce CPU przypisuje każde światło do klastrów, do których sięga jego zasięg (prostokąt na ekranie + zakres warstw, potem test kula–AABB klastra), a piksel liczy tylko światła swojego klastra. Dzięki temu tysiące świateł nie spowalniają każdego piksela, a przezroczyste materiały i każdy shader graph działają bez zmian (to nadal forward). Ścieżkę wybiera się w Ustawieniach projektu → Rendering (`RenderPath`): dziś jest jedna, a kolejne (zwykły forward, deferred) dochodzą w `SceneRenderer` jako nowa wartość tego wyboru. Tam też jest limit świateł w widoku (najbliższe wygrywają). Kod: `src/ClusteredForward.cpp` (CPU) i `shaders/lib/me_lighting.slang` (shader).
@@ -181,11 +191,13 @@ W podręczniku link `[World.Get](api:World.Get)` prowadzi do strony API, a `[tek
   - **Czego (jeszcze) nie ma i dlaczego:** VSM/EVSM wymagają map momentów (kolor RG32F/RGBA32F, rozmycie, 2–4× pamięci) i cierpią na przebijanie światła, więc nie pasują do przebiegu tylko głębi; `ShadowFilter` ma na nie miejsce. Bindless nic nie daje przy dwóch teksturach cieni (sens ma dopiero dla tekstur materiałów). Nagrywanie cieni w secondary command buffers z wielu wątków nie opłaca się przy instancjonowanych rysowaniach; większy zysk da culling na GPU + multi-draw indirect, a widoki cieni są już planowane niezależnie od siebie.
   - **Test na GPU:** `render_tests --gpu build\Debug\shadowtest [--validation]` rysuje scenę testową w ukrytym oknie, zapisuje obrazy `.ppm` i sprawdza piksele (cień ciemniejszy od światła, brak acne, PCSS miększy z dala od obiektu, pamięć kafelków).
 - **Kilka renderów na klatkę.** Dane każdego `render()` (klatka, materiały, światła, klastry, instancje) są dopisywane do bufora pierścieniowego klatki i dostają własny zestaw deskryptorów, więc jedna klatka może narysować scenę, podglądy i miniatury. Miniatury i podglądy nie mają cieni (ich renderery nie dostają ustawień cieni).
-- **Kontrakt na przyszłość:** świat → lista instancji → `SceneRenderer::render`. Potem dojdą culling na GPU i frame graph, a ten podział zostaje.
+- **Render graph** (`me/render/RenderGraph.h`, pakiet `me.graphics`). Każda klatka jest opisana jako passy (Raster, Compute, Transfer, Custom) i zasoby, których używają. Graf sam wstawia bariery i zmiany layoutów, zaczyna i kończy dynamic rendering, odrzuca passy, których wyniku nikt nie czyta, bierze tymczasowe tekstury z puli (tekstury o nienakładających się czasach życia dzielą pamięć) i mierzy czas GPU każdego passa. Budowa grafu to mikrosekundy, więc jest budowany od nowa co klatkę. Debugger klatki pokazuje graf ostatniej klatki.
+- **Renderer features** (jak w URP). Między passami pipeline'u (Shadows, Opaque, Grid, Transparent, Final) jest 10 punktów wstrzyknięcia (BeforeRendering … AfterRendering), w których dowolne features dokładają własne passy. Lista jest w Ustawieniach projektu → Rendering → Renderer Features (dodawanie, kolejność, włączanie, pola). Wbudowane: **Full Screen Pass** (efekt wbudowany albo Shader Graph typu Full Screen z node'ami Blit Source i Scene Depth) i **Render Objects** (ponowne rysowanie obiektów z kolejki i warstw renderowania `Model.Layers`, z innym materiałem i testem głębi: obrysy, x-ray). Własne features pisze się **w C#** (klasa `RendererFeature` w skryptach gry, pola publiczne = ustawienia) albo w C++ w pakiecie. Feature tylko opisuje passy (kilka wywołań na klatkę), a całe rysowanie dzieje się w C++, więc feature w C# jest tak samo wydajny jak w C++.
+- **Kontrakt na przyszłość:** świat → lista instancji → `SceneRenderer::render` → render graph. Culling na GPU dojdzie jako kolejne passy grafu.
 
 ## Shadery i materiały (Shader Graph)
 
-Moduł `me.shadergraph` (tylko edytor). Shadery układa się z bloków jak w Unity / Unreal, a gra dostaje gotowy SPIR-V: nie kompiluje niczego w trakcie działania.
+Pakiet `me.shadergraph` (tylko edytor). Shadery układa się z bloków jak w Unity / Unreal, a gra dostaje gotowy SPIR-V: nie kompiluje niczego w trakcie działania.
 
 ```
 Assets/Woda.shadergraph   graf (JSON)        -> Library/Imported/<id>.shader  (SPIR-V + lista właściwości)
@@ -194,7 +206,7 @@ Assets/Fale.png           tekstura            -> Library/Imported/<id>.tex     (
 Assets/MojeNody.slang     własne node'y       (funkcje oznaczone // @node)
 ```
 
-**Tworzenie i użycie.** Projekt → Utwórz → Shader → Shader Graph (Lit / Unlit), potem Utwórz → Materiał (albo PPM na grafie → Utwórz materiał). Materiał przypisujesz w komponencie `Model` (pole `material`) albo przeciągając go z panelu Projekt na model w widoku sceny. `Model.material` może też wskazywać bezpośrednio graf (wtedy z wartościami domyślnymi). Brak materiału = domyślny materiał silnika (kolory wierzchołków × tint).
+**Tworzenie i użycie.** Projekt → Utwórz → Shader Graph (Lit / Unlit / Full Screen), potem Utwórz → Materiał (albo PPM na grafie → Utwórz materiał). Materiał przypisujesz w komponencie `Model` (pole `material`) albo przeciągając go z panelu Projekt na model w widoku sceny. `Model.material` może też wskazywać bezpośrednio graf (wtedy z wartościami domyślnymi). Brak materiału = domyślny materiał silnika (kolory wierzchołków × tint).
 
 **Okno Shader Graph** (dwuklik na `.shadergraph`):
 
@@ -227,7 +239,7 @@ float4 Dissolve(float4 Color, float Noise, float Amount /*= 0.5*/, out float Alp
 
 **Materiały i tekstury w inspektorze.** `.mat`: wybór grafu, wartości jego widocznych właściwości (zmiany widać w scenie i w podglądzie już w trakcie przeciągania, plik zapisuje się po puszczeniu), „reset" wraca do wartości z grafu, podgląd na kuli. Tekstury: typ (kolor sRGB / normal map / dane liniowe), mipmapy, maksymalny rozmiar, podgląd.
 
-**Jak to działa.** Graf jest zamieniany na kod Slang (`CodeGen.cpp`), który definiuje tylko `sgVertex()` i `sgSurface()` i dołącza `shaders/lib/me_graph_main.slang`: tam są punkty wejścia, przekształcenia i oświetlenie (PBR: GGX + Lambert, słońce + ambient + światła z klastra), wspólne z domyślnym materiałem. Po zmianie biblioteki shaderów silnika grafy kompilują się ponownie przy otwarciu projektu. `slangc` (pobierany przy budowaniu silnika) kompiluje go do SPIR-V. Biblioteka shaderów silnika: `modules/render.vulkan/shaders/lib` (`me_core.slang`, `me_lighting.slang`, `me_shadows.slang`, `me_nodes.slang`, `me_graph_main.slang`). Test `shadergraph_tests` kompiluje każdy node we wszystkich wejściach (`vsMain`, `psMain` i `psShadow` dla map cieni).
+**Jak to działa.** Graf jest zamieniany na kod Slang (`CodeGen.cpp`), który definiuje tylko `sgVertex()` i `sgSurface()` i dołącza `shaders/lib/me_graph_main.slang`: tam są punkty wejścia, przekształcenia i oświetlenie (PBR: GGX + Lambert, słońce + ambient + światła z klastra), wspólne z domyślnym materiałem. Po zmianie biblioteki shaderów silnika grafy kompilują się ponownie przy otwarciu projektu. `slangc` (pobierany przy budowaniu silnika) kompiluje go do SPIR-V. Biblioteka shaderów silnika: `packages/me.render.universal/shaders/lib` (`me_core.slang`, `me_lighting.slang`, `me_shadows.slang`, `me_nodes.slang`, `me_graph_main.slang`). Test `shadergraph_tests` kompiluje każdy node we wszystkich wejściach (`vsMain`, `psMain` i `psShadow` dla map cieni).
 
 ## Jak dodać nową funkcję
 
@@ -322,13 +334,13 @@ Dlaczego tak, a nie klasyczny event bus z natychmiastowymi callbackami:
 - **Push i pull.** `[Handler]` do reakcji, `Read<T>()` do przetwarzania partiami w `OnTick` (np. wszystkie trafienia w tej klatce). Zdarzenie można czytać w klatce, w której powstało, i w następnej, potem znika. Dzięki temu czytelnik widzi je niezależnie od tego, czy działa przed czy po emitującym systemie.
 - **Lokalne.** Każdy świat ma własną szynę (`World.Events`), nic nie idzie przez sieć i nic nie trafia do hasha schematu. Zmiana struktury zdarzenia działa przy hot reloadzie bez zatrzymywania gry. Subskrypcje z `[Handler]` są podpinane od nowa automatycznie, a te z `Subscribe` zrób ponownie w `OnReload`.
 
-C++ (moduły silnika, np. przyszłe wyzwalacze fizyki) używa tej samej szyny: `world.events().registerType<T>("Nazwa", {ME_FIELD(...)})`, `emit(T{...}, "Moduł")`, `subscribe<T>(fn, "nazwa")`. Odpowiednik w C# to `[Event]` o tej samej nazwie i układzie pól.
+C++ (pakiety silnika, np. przyszłe wyzwalacze fizyki) używa tej samej szyny: `world.events().registerType<T>("Nazwa", {ME_FIELD(...)})`, `emit(T{...}, "Pakiet")`, `subscribe<T>(fn, "nazwa")`. Odpowiednik w C# to `[Event]` o tej samej nazwie i układzie pól.
 
 **Podgląd w edytorze:** Okno → Analiza → **Zdarzenia** (Ctrl+8), w trybie gry:
 
 - wybór świata (serwer, każdy klient, domyślnie ten w widoku sceny),
 - lista typów: ile było w ostatniej klatce, ilu handlerów i czytelników (`R`) ma każdy typ; kliknięcie pokazuje tylko ten typ, jego handlery (liczba wywołań, średni czas) i czytelników,
-- dziennik na żywo: klatka, zdarzenie, **kto je wysłał** (`System.Metoda`, moduł albo „Editor”), do ilu handlerów dotarło (pomarańczowe 0 to zdarzenie, którego nikt nie obsłużył), wartości pól; filtr tekstowy, ukrywanie typów, szczegóły zaznaczonego zdarzenia,
+- dziennik na żywo: klatka, zdarzenie, **kto je wysłał** (`System.Metoda`, pakiet albo „Editor”), do ilu handlerów dotarło (pomarańczowe 0 to zdarzenie, którego nikt nie obsłużył), wartości pól; filtr tekstowy, ukrywanie typów, szczegóły zaznaczonego zdarzenia,
 - **Pauza** przy typie zatrzymuje tryb gry, gdy takie zdarzenie zostanie wyemitowane w dowolnym świecie, i zaznacza je w dzienniku,
 - **Wyślij**: wpisz wartości i wyemituj zdarzenie ręcznie (albo „Emituj ponownie” zaznaczone), np. żeby sprawdzić UI bez grania.
 
@@ -336,11 +348,11 @@ Nagrywanie działa tylko wtedy, gdy okno jest otwarte (albo jest ustawiona pauza
 
 ## Zapis danych: baza danych i Prefs
 
-Komponenty żyją tak długo jak świat. To, co ma przetrwać restart, zapisują dwa mechanizmy (pełny opis z przykładami: podręcznik, rozdział „Zapis danych”):
+Komponenty żyją tak długo jak świat. To, co ma przetrwać restart, zapisują dwa mechanizmy (pełny opis z przykładami: strona pakietu Baza danych i rozdział „Zapis danych” podręcznika):
 
 | Potrzebujesz | Użyj | Gdzie |
 |---|---|---|
-| dane gry między sesjami serwera: konta, postacie, ekwipunek, gildie, stan świata | `Db` w [ServerSystem](managed/Engine.Managed/Systems/Systems.cs) (moduł `me.database`) | serwer |
+| dane gry między sesjami serwera: konta, postacie, ekwipunek, gildie, stan świata | `Db` (pakiet `me.database`) | serwer |
 | lokalne ustawienia: głośność, klawisze, ostatni serwer | `Prefs` w każdym systemie | klient (i serwer) |
 
 **Baza danych bez SQL.** Rekord to zwykła klasa C# z kluczem. Silnik sam tworzy tabele, kolumny i zapytania:
@@ -393,7 +405,7 @@ Komponenty bez pól `[Sync]` nigdy nie opuszczają serwera. Mogą istnieć tylko
 
 ## Fizyka (Jolt Physics)
 
-Fizyka to moduł `me.physics` (`modules/physics.jolt`), który można wyłączyć w projekcie bez fizyki. Fizykę liczy [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: wielowątkowy, deterministyczny, używany w Horizon Forbidden West i domyślny w Godot 4.6. Komponenty ECS są źródłem prawdy, a Jolt tylko wykonuje obliczenia. Silnik co tick tworzy, zmienia i usuwa ciała tak, żeby zgadzały się z komponentami, a wyniki zapisuje z powrotem do `Transform`. Kod gry nigdy nie widzi typów Jolt.
+Fizyka to pakiet `me.physics` (`packages/me.physics`), który można wyłączyć w projekcie bez fizyki. Fizykę liczy [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: wielowątkowy, deterministyczny, używany w Horizon Forbidden West i domyślny w Godot 4.6. Komponenty ECS są źródłem prawdy, a Jolt tylko wykonuje obliczenia. Silnik co tick tworzy, zmienia i usuwa ciała tak, żeby zgadzały się z komponentami, a wyniki zapisuje z powrotem do `Transform`. Kod gry nigdy nie widzi typów Jolt.
 
 | Komponent | Co robi |
 |---|---|
@@ -402,7 +414,7 @@ Fizyka to moduł `me.physics` (`modules/physics.jolt`), który można wyłączy�
 | `CharacterController` | Postać chodząca (Jolt CharacterVirtual): zbocza (`MaxSlope`), schody (`StepHeight`), grawitacja, skok, kontrola w powietrzu, pchanie skrzynek. Gracze sterują nią przez wejście z predykcją (niżej). NPC idą tam, gdzie kod serwera ustawi `Move`. Zapis `Velocity` na serwerze to odrzut. |
 | `AlwaysRelevant` | Encja trafia do każdego klienta niezależnie od odległości (podłoga, teren, duże kolizje). |
 
-Z kodu gry (`Physics` w każdym systemie): `Physics.Raycast(origin, direction, maxDistance, out hit)` na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
+Z kodu gry (statyczna klasa `Physics` z assembly `MultiEngine.Physics`, działa na świecie, którego kod się wykonuje): `Physics.Raycast(origin, direction, maxDistance, out hit)` na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
 
 W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, turkusowa postać. Gizmo (pasek widoku sceny) → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
 
@@ -417,65 +429,70 @@ Bez predykcji klient wysyła „chcę iść w prawo”, serwer przesuwa postać 
 
 Inni gracze i NPC są nadal interpolowani ze snapshotów, bez predykcji, więc nie ma ryzyka ich „przewidzenia” w złym miejscu. Panel Sieć w edytorze pokazuje dla każdego klienta liczbę korekt i niepotwierdzonych komend. Test `character prediction and correction` sprawdza całość przy 80 ms lagu, jitterze i 5% utraty pakietów. Postać rusza się od razu, po zatrzymaniu zgadza się z serwerem z dokładnością do 1 cm, nie ma ani jednej korekty, a teleport z serwera jest poprawiony.
 
-## Moduły i pakiety
+## Pakiety
 
-Silnik składa się z małego rdzenia (`engine/`: świat, replikacja, sieć w pamięci, zasoby, interfejsy) i **modułów** w `modules/`. Każdy moduł to folder z `module.json` i `CMakeLists.txt`. CMake znajduje je sam, a każdy plik wykonywalny dostaje tylko moduły swojego kontekstu: serwer dedykowany nie ma renderera, a części edytorowe są tylko w edytorze.
+Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, zdarzenia, zasoby i sceny, ustawienia projektu, makra profilera i system pakietów) oraz **pakiety** w `packages/<id>/`. Każdy pakiet to folder z `package.json` i bibliotekami współdzielonymi ładowanymi w trakcie działania: `<id>.dll` (runtime: serwer, klient, tryb Play) i `<id>.editor.dll` (edytor), plus opcjonalnie assembly C#. Każdy plik wykonywalny ładuje tylko pakiety swojego kontekstu: serwer dedykowany nie ma renderera, a pakiety edytorowe nie trafiają do buildów.
 
-| Moduł | Id | Gdzie | Co daje |
+| Pakiet | Gdzie | Co daje | C# |
 |---|---|---|---|
-| `physics.jolt` | `me.physics` | serwer, klient, edytor | Jolt Physics: `Collider`, `RigidBody`, `CharacterController`, raycast, predykcja ruchu. W edytorze: kontury kolizji, „Dopasuj do modelu”, strona Physics w Ustawieniach projektu. |
-| `net.enet` | `me.net.enet` (wymagany) | serwer, klient | Transport UDP (ENet) dla buildów gry. |
-| `scripting.dotnet` | `me.scripting.dotnet` (wymagany) | wszędzie | Hosting .NET i ABI z C# (`NativeApi.h`). |
-| `render.vulkan` | `me.render.vulkan` (wymagany) | klient, edytor | Renderer Vulkan 1.3, okno, statystyki rysowania, czas GPU. |
-| `profiler` | `me.profiler` | wszędzie | Nagrywanie klatek, okno Profiler, Debugger klatki. |
-| `versioncontrol.git` | `me.versioncontrol.git` | edytor | Okno Kontrola wersji, znaczniki zmienionych plików, gałąź na pasku. |
-| `modelimport.assimp` | `me.modelimport.assimp` | edytor | Import FBX/glTF/OBJ/... do `.mesh` i jego ustawienia w inspektorze. |
-| `shadergraph` | `me.shadergraph` | edytor | Shader Graph (node'y, własne node'y w Slangu), materiały `.mat`, import tekstur do `.tex`. Gry dostają skompilowane shadery i tekstury. |
-| `database` | `me.database` | serwer, edytor | Baza danych dla `Db` w C# (SQLite, PostgreSQL, MySQL / MariaDB), strona Database w Ustawieniach projektu, okno Baza danych. Logika i sterowniki są w C# (`managed/`). Serwer, który nie używa `Db`, niczego nie ładuje. |
+| `me.netcode` | serwer, klient, edytor | replikacja z AOI, RPC, predykcja, sieć w pamięci, sesja Play | (w rdzeniu C#: `Net`, `[Sync]`, `[ServerRpc]`) |
+| `me.net.enet` | serwer, klient | transport UDP (ENet) dla buildów | |
+| `me.scripting.dotnet` | wszędzie | hosting .NET, ABI z C# (`NativeApi.h`), assembly pakietów | |
+| `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, raycast, predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
+| `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
+| `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
+| `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
+| `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
+| `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
+| `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
+| `me.modelimport.assimp` | edytor | import FBX / glTF / OBJ / ... do `.mesh` | |
+| `me.versioncontrol.git` | edytor | okno Kontrola wersji | |
+
+Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes).
 
 ```jsonc
-// modules/<folder>/module.json
+// packages/<id>/package.json (tak samo w Packages/<id>/ projektu)
 {
-  "id": "me.profiler", "name": "Profiler", "version": "0.3.0", "category": "Tools",
-  "description": "...", "author": "...", "url": "...",
-  "dependencies": [],                        // id innych modułów (włączane razem z tym)
+  "id": "me.physics", "displayName": "Physics (Jolt)", "version": "0.4.0", "engine": "0.4.0",
+  "category": "Simulation", "description": "...",
+  "dependencies": { "me.netcode": "^0.4.0" },   // zakresy: ^ ~ >= = *
   "contexts": ["server", "client", "editor"],
-  "required": false,                         // true = nie da się wyłączyć
-  "enabledByDefault": true
+  "native": ["runtime", "editor"],              // me.physics.dll, me.physics.editor.dll
+  "managed": ["MultiEngine.Physics"],           // assembly C# ładowane z silnikiem
+  "samples": [ { "displayName": "Falling Boxes", "description": "...", "path": "Samples~/FallingBoxes" } ]
 }
 ```
 
 ```cmake
-# modules/<folder>/CMakeLists.txt
-add_library(me_moj_modul STATIC src/MojModul.cpp)           # część runtime (serwer/klient)
-target_link_libraries(me_moj_modul PUBLIC me_engine)
-add_library(me_moj_modul_editor STATIC editor/MojModulEditor.cpp)  # opcjonalna część edytora
-target_link_libraries(me_moj_modul_editor PRIVATE me_editor_api me_moj_modul)
-me_register_module(RUNTIME_TARGET me_moj_modul RUNTIME_FACTORY createMojModul
-                   EDITOR_TARGET me_moj_modul_editor EDITOR_FACTORY createMojModulEditor)
+# packages/<id>/CMakeLists.txt (albo Packages/<id>/Native/CMakeLists.txt w projekcie, z find_package(MultiEngine))
+me_add_package(
+    TARGET physics
+    SOURCES src/PhysicsPackage.cpp ...
+    EDITOR_SOURCES editor/PhysicsEditor.cpp
+    RUNTIME_FACTORY createPhysicsPackage
+    EDITOR_FACTORY createPhysicsEditor)   # czyta package.json: nazwy bibliotek, zależności, punkty wejścia
 ```
 
-Część runtime dziedziczy po `me::RuntimeModule` (`engine/include/me/modules/Module.h`): `configure(ProjectSettings)`, `registerComponents`, `onServerCreated/Destroyed`, `onClientCreated/Destroyed`. Część edytora dziedziczy po `me::editor::EditorModule` (`editor/include/me/editor/EditorModule.h`) i przez `EditorContext` dokłada pozycje menu, okna, strony Ustawień projektu, widżety pól w inspektorze, rysunki w widoku sceny, znaczniki plików, importery zasobów i tekst na pasku stanu. Najprostszy przykład to `modules/versioncontrol.git`, pełny to `modules/physics.jolt`.
+Biblioteka runtime udostępnia obiekt dziedziczący po `me::Package` (`core/include/me/packages/Package.h`): `configure(ProjectSettings)`, `registerComponents`. Pakiety rozszerzają się nawzajem przez interfejsy: kto chce wiedzieć o światach serwera i klienta, dziedziczy też po `me::NetcodeHooks` (pakiet me.netcode); renderer features rejestruje się w `RendererFeatureRegistry` (me.render.universal). API pakietu to po prostu jego publiczne nagłówki (`include/`). Biblioteka edytora dziedziczy po `me::editor::EditorPackage` (`editor/include/me/editor/EditorPackage.h`) i przez `EditorContext` dokłada menu, okna, strony Ustawień projektu, widżety inspektora, rysunki w widoku sceny, znaczniki plików, importery zasobów i tekst na pasku stanu. Najprostszy przykład to `packages/me.versioncontrol.git`, pełny to `packages/me.physics`, a najmniejszy pakiet budowany poza silnikiem - `tests/sdk_project/Packages/com.example.hello`.
 
-**Menedżer pakietów** (Okno → Menedżer pakietów, jak w Unity) ma dwie części:
+**Pakiety bez źródeł silnika.** `build.bat` instaluje po każdym budowaniu **SDK** (`build/<Config>/sdk`: nagłówki, biblioteki importu, `MultiEngineConfig.cmake`). Ktoś, kto dostał skompilowany silnik, dodaje pakiet bez przebudowy edytora:
 
-- **Moduły silnika** włączasz i wyłączasz per projekt. Wybór jest zapisany w `ProjectSettings/Packages.json`, wymagane moduły są zablokowane, a zależności włączają się same. Zmiana działa od razu (bez przebudowy). Komponenty wyłączonego modułu zostają w scenie z danymi, oznaczone „?”, i wracają po ponownym włączeniu. Build gry dostaje ten sam wybór.
-- **Pakiety projektu** to kod C# (i zawartość) w `Packages/<id>/`, kompilowany razem ze skryptami gry (`Packages/<id>/Scripts/Shared|Server|Client`). Dodajesz je z gita (adres, opcjonalnie `#tag` albo gałąź), z folderu na dysku albo z rejestru. Skąd pochodzi pakiet, jest zapisane w `Packages.json`, więc po sklonowaniu projektu „Przywróć” pobiera brakujące pakiety. Jest też Aktualizuj i Usuń (do kosza).
+- C#: `Packages/<id>/Scripts/Shared|Server|Client` (kompiluje się z grą) albo gotowe assembly w `Packages/<id>/Plugins/Managed/` wpisane w `"managed"`;
+- C++: `Packages/<id>/Native/CMakeLists.txt` z `find_package(MultiEngine)` i `me_add_package` - edytor buduje go sam (Menedżer pakietów → Build, `scripts/build-package.bat`) do `Library/PackageBuilds/<id>` i ładuje; albo gotowe biblioteki w `Packages/<id>/Plugins/windows-x64/`, wtedy nie trzeba nawet kompilatora.
 
-```jsonc
-// Packages/<id>/package.json
-{ "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0",
-  "description": "...", "author": "...", "url": "...", "dependencies": ["me.physics"] }
-```
+Przy ładowaniu silnik sprawdza wersję ABI pakietu (`kPackageAbiVersion`), więc biblioteka zbudowana dla innej wersji silnika jest odrzucana z komunikatem. `build.bat test` buduje przykładowy pakiet z SDK, poza drzewem silnika, i sprawdza, że silnik go ładuje.
 
-**Rejestr** to jeden plik JSON na dowolnym serwerze WWW (np. GitHub Pages). Jego adres wpisujesz na dole Menedżera pakietów, a pakiety z listy instalujesz jednym kliknięciem. Pakiet z `"engineModule": true` to moduł C++: trafia do `modules/` silnika i działa po przebudowie edytora (Narzędzia → Przebuduj edytor ze źródeł). Tak samo działa + Dodaj → „Moduł silnika (C++) z adresu gita...”.
+**Menedżer pakietów** (Narzędzia → Menedżer pakietów, jak w Unity) ma dwie części:
+
+- **Pakiety silnika** włączasz i wyłączasz per projekt (też w Ustawieniach projektu → Packages). Wybór jest zapisany w `ProjectSettings/Packages.json`, wymagane pakiety są zablokowane, a zależności włączają się same. Zmiana działa od razu (bez przebudowy). Komponenty wyłączonego pakietu zostają w scenie z danymi, oznaczone „?”, i wracają po ponownym włączeniu. Build gry dostaje ten sam wybór (`game.json`) i tylko biblioteki włączonych pakietów.
+- **Pakiety projektu** w `Packages/<id>/`: + Dodaj → z gita (adres, opcjonalnie `#tag` albo gałąź) albo z folderu, albo z rejestru. Skąd pochodzi pakiet, jest zapisane w `Packages.json`, więc po sklonowaniu projektu „Przywróć” pobiera brakujące pakiety. Jest też Aktualizuj i Usuń (do kosza). W szczegółach pakietu: dokumentacja, zależności, Build (C++) i **Przykłady → Importuj** (kopia do `Assets/Samples/<pakiet>/<przykład>`, której skrypty kompilują się z grą).
+
+**Rejestr** to jeden plik JSON na dowolnym serwerze WWW (np. GitHub Pages). Jego adres wpisujesz na dole Menedżera pakietów, a pakiety z listy instalujesz jednym kliknięciem.
 
 ```jsonc
 { "packages": [
   { "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0", "author": "...",
-    "description": "...", "git": "https://github.com/example/inventory.git", "tag": "v1.0.0" },
-  { "id": "me.audio", "name": "Audio", "version": "0.1.0", "git": "https://github.com/example/me-audio.git",
-    "engineModule": true }
+    "description": "...", "git": "https://github.com/example/inventory.git", "tag": "v1.0.0" }
 ] }
 ```
 
@@ -488,17 +505,17 @@ Edycja → Ustawienia projektu (jak Project Settings w Unity). Każda sekcja to 
 | `Player.json` | nazwa gry dla graczy (tytuł okna, nazwa exe), firma, wersja, rozmiar okna, pełny ekran, vsync, gdzie klient trzyma Prefs (folder użytkownika albo folder gry) |
 | `Network.json` | port, tickrate, zasięg widzenia (AOI), maks. klientów, budżet snapshotu, opóźnienie interpolacji |
 | `Prediction.json` | predykcja postaci gracza: włączona, próg korekty, wygładzanie, odległość teleportu |
-| `Physics.json` | grawitacja, kroki symulacji na sekundę, limit ciał, siła pchania przez postacie (strona dodawana przez moduł fizyki) |
+| `Physics.json` | grawitacja, kroki symulacji na sekundę, limit ciał, siła pchania przez postacie (strona dodawana przez pakiet fizyki) |
 | `Rendering.json` | pole widzenia kamery, kolor tła, ścieżka renderowania (clustered forward), maks. liczba świateł w widoku, cienie (`shadows`: filtr, jądro PCF, precyzja głębi, kaskady, zasięg, atlas, pamięć cieni, bias) |
-| `Packages.json` | włączone moduły, pakiety projektu i ich źródła, adres rejestru |
-| `Database.json` | baza danych trybu gry i serwera z buildu (rodzaj, connection string), co ile zapisywać, jak długo czekać przy zamykaniu (strona dodawana przez moduł bazy danych) |
-| `<Inna>.json` | sekcje modułów (silnik zachowuje je, nawet jeśli nie zna modułu) |
+| `Packages.json` | włączone pakiety silnika, pakiety projektu i ich źródła, adres rejestru |
+| `Database.json` | baza danych trybu gry i serwera z buildu (rodzaj, connection string), co ile zapisywać, jak długo czekać przy zamykaniu (strona dodawana przez pakiet bazy danych) |
+| `<Inna>.json` | sekcje pakietów (silnik zachowuje je, nawet jeśli nie zna pakietu) |
 
 Ustawienia z suwakiem mają obok pole liczbowe: suwak obejmuje typowy zakres, a w polu (przeciągnij albo dwuklik i wpisz) można ustawić każdą wartość w granicach, które silnik naprawdę obsługuje. Wartości są sprawdzane i przycinane do tych granic. Tryb gry w edytorze i buildy używają tych samych ustawień: build dostaje je w `game.json`, więc serwer i klient działają dokładnie z tym, co projekt miał w chwili budowania. Stary blok `server` z `.meproject` jest przenoszony automatycznie przy pierwszym otwarciu.
 
 ## Profiler i debugger klatki
 
-Moduł `me.profiler`, okno Okno → Analiza → Profiler (Ctrl+7):
+Pakiet `me.profiler`, okno Okno → Analiza → Profiler (Ctrl+7):
 
 - **Nagrywaj / Stop** zapisuje każdą klatkę edytora, każdy tick serwera i każdą klatkę klientów w trybie gry. Bufor jest pierścieniowy: przy długim nagraniu najstarsze klatki wypadają.
 - **Wykres klatek** pokazuje czas każdej klatki dla wybranej ścieżki (Editor, Server, Client N). Kliknięcie wybiera klatkę.
@@ -507,11 +524,11 @@ Moduł `me.profiler`, okno Okno → Analiza → Profiler (Ctrl+7):
 - **Liczniki**: encje serwera, klienci, wywołania rysowania, instancje, trójkąty, czas GPU.
 - **Zapisz / Otwórz** plik `.meprof`. **Eksportuj dla Perfetto** zapisuje format Chrome trace do otwarcia w [ui.perfetto.dev](https://ui.perfetto.dev) albo `chrome://tracing`.
 
-Okno → Analiza → **Debugger klatki** zatrzymuje obraz na wybranym wywołaniu rysowania i pokazuje listę wywołań klatki (siatka, liczba instancji, trójkąty), więc widać, co i w jakiej kolejności się rysuje. Pokazuje też przebieg cieni: kaskady, światła z cieniem, kafelki narysowane i wzięte z pamięci, wywołania rysowania i jego czas GPU. Czas GPU jest mierzony zapytaniami timestamp.
+Okno → Analiza → **Debugger klatki** pokazuje render graph ostatniej klatki (passy po kolei, odrzucone passy, tekstury, czas GPU każdego passa), zatrzymuje obraz na wybranym wywołaniu rysowania i pokazuje listę wywołań klatki (siatka, liczba instancji, trójkąty), więc widać, co i w jakiej kolejności się rysuje. Pokazuje też przebieg cieni: kaskady, światła z cieniem, kafelki narysowane i wzięte z pamięci, wywołania rysowania i jego czas GPU. Czas GPU jest mierzony zapytaniami timestamp.
 
 W buildach gry: klient nagrywa po wciśnięciu **F9** (drugie F9 zapisuje `Profiles/client-<data>.meprof`), serwer z `--profile [sekundy]` zapisuje `Profiles/server-<data>.meprof` po upływie czasu albo przy zamknięciu. Pliki otwierasz w edytorze.
 
-Własne strefy w C++: `ME_PROFILE_SCOPE("Nazwa")`, `ME_PROFILE_COUNTER("Nazwa", wartość)` (`me/core/Profiler.h`). Gdy nic nie nagrywa, makro kosztuje jedno sprawdzenie wskaźnika. W C# systemy są mierzone automatycznie.
+Własne strefy w C++: `ME_PROFILE_SCOPE("Nazwa")`, `ME_PROFILE_COUNTER("Nazwa", wartość)` (`me/core/Profiler.h`). Gdy nic nie nagrywa, makro kosztuje jedno sprawdzenie wskaźnika. W C# systemy są mierzone automatycznie, a fragmenty wewnątrz nich: `using (Profiler.Zone("Nazwa")) { ... }`.
 
 ## Platformy
 
@@ -525,11 +542,11 @@ Build pod Linuksa kompiluje silnik w WSL (`./build.sh release server|runtime`) i
 
 ## Odporność na błędy
 
-Pełny „sandbox” (np. każdy moduł w osobnym procesie) spowolniłby każde wywołanie i bardzo utrudnił pisanie kodu, więc silnik ma lekkie warstwy, które w normalnej pracy nic nie kosztują:
+Pełny „sandbox” (np. każdy pakiet w osobnym procesie) spowolniłby każde wywołanie i bardzo utrudnił pisanie kodu, więc silnik ma lekkie warstwy, które w normalnej pracy nic nie kosztują:
 
 1. **Błędy ImGui** (np. niedomknięte `Push/Pop`, przez które wcześniej wywracał edytor przycisk Przyciągaj) nie zatrzymują programu. Edytor zgłasza je w konsoli i naprawia stos UI.
 2. **Kod C# gry**: wyjątek systemu jest łapany na granicy C#/C++, wypisany raz (bez spamowania co tick) z pełnym stosem, a gra działa dalej.
-3. **Moduły i tryb gry**: każde wywołanie modułu i aktualizacja sesji gry idzie przez `guard()`. Wyjątek C++ albo błąd sprzętowy (np. zły wskaźnik, na Windows przez SEH) kończy tylko tę część: moduł jest wyłączany do ponownego otwarcia projektu, tryb gry się zatrzymuje, raport z minidumpem trafia do `%APPDATA%\MultiEngine\Editor\CrashReports`, a edytor działa dalej. `try` bez wyjątku nic nie kosztuje, a `guard` jest na granicach (raz na moduł na klatkę), nie w gorących pętlach.
+3. **Pakiety i tryb gry**: każde wywołanie pakietu i aktualizacja sesji gry idzie przez `guard()`. Wyjątek C++ albo błąd sprzętowy (np. zły wskaźnik, na Windows przez SEH) kończy tylko tę część: pakiet jest wyłączany do ponownego otwarcia projektu, tryb gry się zatrzymuje, raport z minidumpem trafia do `%APPDATA%\MultiEngine\Editor\CrashReports`, a edytor działa dalej. `try` bez wyjątku nic nie kosztuje, a `guard` jest na granicach (raz na pakiet na klatkę), nie w gorących pętlach.
 4. **Prawdziwy crash** (poza tymi granicami) zapisuje raport i minidump, kopię otwartej sceny z niezapisanymi zmianami i pokazuje komunikat. Niezależnie od tego co ustawiony czas (Ustawienia → domyślnie 60 s) niezapisana scena jest kopiowana do `Library/Recovery`. Przy następnym otwarciu projektu edytor proponuje jej przywrócenie.
 
 Minidump otwierasz w Visual Studio albo WinDbg obok `editor.pdb`. Pomoc → „Pokaż logi edytora i raporty awarii” otwiera folder z raportami.
@@ -539,8 +556,8 @@ Minidump otwierasz w Visual Studio albo WinDbg obok `editor.pdb`. Pomoc → „P
 Teksty edytora są pisane po angielsku w kodzie (`tr("Save")`, `trf("{} entities", n)`), a tłumaczenia leżą w plikach JSON:
 
 ```
-editor/locales/<kod>.json            teksty edytora
-modules/<moduł>/locales/<kod>.json   teksty modułu (przychodzą razem z modułem)
+editor/locales/<kod>.json              teksty edytora
+packages/<id>/locales/<kod>.json       teksty pakietu (przychodzą razem z pakietem)
 ```
 
 ```json
@@ -548,46 +565,50 @@ modules/<moduł>/locales/<kod>.json   teksty modułu (przychodzą razem z moduł
   "strings": { "Save": "Speichern", "{} entities": "{} Entitäten" } }
 ```
 
-Nowy język: Edycja → Ustawienia... → „Dodaj lub uzupełnij tłumaczenie”, wpisz kod (np. `de`) i nazwę. Edytor zbiera wszystkie teksty z kodu edytora i modułów i zapisuje `editor/locales/de.json` z pustymi wartościami (istniejące tłumaczenia zostają, więc to samo uzupełnia brakujące teksty po aktualizacji silnika). Po wypełnieniu i ponownym uruchomieniu edytora język jest na liście, bez przebudowy. Brakujący tekst pokazuje się po angielsku. Placeholdery `{}` i `%d` muszą zostać w tłumaczeniu.
+Nowy język: Edycja → Ustawienia... → „Dodaj lub uzupełnij tłumaczenie”, wpisz kod (np. `de`) i nazwę. Edytor zbiera wszystkie teksty z kodu edytora i pakietów i zapisuje `editor/locales/de.json` z pustymi wartościami (istniejące tłumaczenia zostają, więc to samo uzupełnia brakujące teksty po aktualizacji silnika). Po wypełnieniu i ponownym uruchomieniu edytora język jest na liście, bez przebudowy. Brakujący tekst pokazuje się po angielsku. Placeholdery `{}` i `%d` muszą zostać w tłumaczeniu.
 
 ## Struktura
 
 ```
-engine/              rdzeń C++ (biblioteka me_engine, zależy tylko od nlohmann_json)
-  include/me/net/          BitStream, ITransport, LoopbackNetwork
-  include/me/world/        ComponentRegistry, World, EventBus, Transform/Model/Name/ServerOnly/AlwaysRelevant
-  include/me/replication/  ServerHost, ClientHost (+ predykcja), Protocol, SpatialGrid, RpcRegistry
-  include/me/physics/      PhysicsWorld (interfejs) i komponenty fizyki; implementacja w module
-  include/me/assets/       AssetDatabase (.meta + id), Scene/prefab (JSON), Mesh (.mesh)
-  include/me/runtime/      IGameModule, PlaySession (= przycisk Play), Project, ProjectSettings
-  include/me/modules/      RuntimeModule, ModuleCatalog, ModuleSet (moduły włączone w projekcie)
-  include/me/core/         Log, Hash, Input, Profiler (makra ME_PROFILE_*)
-modules/             moduły silnika (każdy: module.json, CMakeLists.txt, src/, editor/, locales/)
-  physics.jolt/            Jolt Physics + narzędzia fizyki w edytorze
-  net.enet/                transport UDP (ENet)
-  scripting.dotnet/        DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
-  render.vulkan/           renderer Vulkan 1.3, okno, shadery Slang (edytor i klient; serwer go nie ma)
-  profiler/                nagrywanie, okna Profiler i Debugger klatki
-  versioncontrol.git/      okno Kontrola wersji (tylko edytor)
-  modelimport.assimp/      import modeli (tylko edytor)
-  shadergraph/             Shader Graph, materiały, import tekstur (tylko edytor) + testy wszystkich node'ów
-  database/                Ustawienia projektu → Database i okno Baza danych (logika bazy jest w C#)
-cmake/Modules.cmake  wykrywanie i rejestracja modułów (me_register_module, me_link_modules)
-runtime/common/      GameRuntime: wczytanie gry z buildu (game.json, ustawienia, moduły)
+core/                rdzeń C++ (me.core.dll): świat, komponenty, zdarzenia, zasoby, ustawienia, system pakietów
+  include/me/world/        ComponentRegistry, World, EventBus, Transform/Name/ServerOnly
+  include/me/assets/       AssetDatabase (.meta + id), Scene/prefab (JSON)
+  include/me/runtime/      Project, ProjectSettings
+  include/me/packages/     Package, PackageCatalog, PackageSet (pakiety włączone w projekcie), ABI pakietów
+  include/me/core/         Log, Hash, Input, Math, Profiler (makra ME_PROFILE_*), Version
+packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, include/, src/, editor/, Managed/,
+                     Documentation~/, Samples~/, locales/, tests/)
+  me.netcode/              BitStream, ITransport, ServerHost, ClientHost (+ predykcja), PlaySession, NetcodeHooks
+  me.net.enet/             transport UDP (ENet)
+  me.scripting.dotnet/     DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
+  me.physics/              Jolt Physics, narzędzia fizyki w edytorze, MultiEngine.Physics (C#)
+  me.rendering/            Model, światła, Mesh, Material, RenderingSettings, MultiEngine.Rendering (C#)
+  me.graphics/             VulkanContext, RenderGraph, AppWindow (SDL3 + ImGui)
+  me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
+                           MultiEngine.Rendering.Universal (C#)
+  me.database/             okno Baza danych, MultiEngine.Database (C#: Db, zapytania, sterowniki)
+  me.profiler/             nagrywanie, okna Profiler i Debugger klatki
+  me.shadergraph/          Shader Graph, materiały, import tekstur (tylko edytor) + testy wszystkich node'ów
+  me.modelimport.assimp/   import modeli (tylko edytor)
+  me.versioncontrol.git/   okno Kontrola wersji (tylko edytor)
+cmake/Packages.cmake me_add_package (biblioteka pakietu z package.json, punkty wejścia, zależności)
+cmake/Sdk.cmake      instalacja SDK (build/<Config>/sdk) dla pakietów budowanych poza silnikiem
+scripts/             build-package.bat/.sh: budowanie natywnego pakietu projektu z SDK
+runtime/common/      GameRuntime: wczytanie gry z buildu (game.json, ustawienia, pakiety)
 runtime/server/      GameServer: serwer dedykowany (w buildzie gry jako <Gra>Server.exe)
 runtime/client/      GameClient: klient gry z oknem (w buildzie gry jako <Gra>.exe)
 editor/              edytor: hub, menu, scena, inspektor, projekt, menedżer pakietów, ustawienia projektu,
                      build & run, obsługa awarii
   src/code/                edytor kodu: dokument, podświetlanie składni, klient LSP
-  include/me/editor/       API dla części edytorowych modułów (EditorModule, EditorContext, I18n, Git)
+  include/me/editor/       API dla bibliotek edytorowych pakietów (EditorPackage, EditorContext, I18n, Git)
   locales/                 tłumaczenia edytora (<kod>.json)
-managed/             C#: Engine.Managed (API dla gry, w tym Db i Prefs), Engine.Generators (generator kodu i reguły lintera),
-                     Engine.Tools (serwer językowy, generator dokumentacji, lint), Engine.DatabaseDrivers (sterowniki baz
-                     danych → bin/managed/Database), Engine.Managed.Tests (testy bazy danych, Prefs i await bez C++)
-docs/manual/         podręcznik (pl, en), z którego powstaje dokumentacja w bin/docs
+managed/             C#: Engine.Managed (API rdzenia dla gry: World, systemy, Net, zdarzenia, Prefs), Engine.Generators
+                     (generator kodu i reguły lintera), Engine.Tools (serwer językowy, generator dokumentacji, lint),
+                     Engine.DatabaseDrivers (sterowniki baz danych → bin/managed/Database), Engine.Managed.Tests
+docs/manual/         podręcznik rdzenia (pl, en); strony pakietów są w packages/<id>/Documentation~
 templates/           szablony nowego projektu i skryptów
-tests/               testy silnika, w tym gra przez prawdziwy UDP (+ mała gra w C++ tylko do testów)
-build.bat / build.sh budowanie na Windows / Linux
+tests/               testy silnika, w tym gra przez prawdziwy UDP, i sdk_project: pakiet budowany z SDK
+build.bat / build.sh budowanie na Windows / Linux (+ instalacja SDK)
 ```
 
 Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silnika): gracze sterowani WASD, goblin spawnery, walka.
@@ -600,4 +621,4 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 4. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
 5. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
 6. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
-7. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), wersje i zależności między pakietami, moduły C++ jako gotowe biblioteki bez przebudowy edytora.
+7. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).

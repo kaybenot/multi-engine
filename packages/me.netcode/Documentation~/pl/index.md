@@ -1,0 +1,93 @@
+# Netcode
+
+Rdzeń multiplayera silnika. **Serwer jest autorytatywny**: wykonuje logikę gry i jest właścicielem stanu; klienci wysyłają, co gracz chce zrobić, i dostają to, co widzą. Wszystko, co płynie między nimi, przechodzi przez ten pakiet:
+
+- **Replikacja** komponentów: pola oznaczone [Sync](api:SyncAttribute) same docierają do klientów, tylko dla encji w *zasięgu widzenia* gracza (interest management), jako różnice względem tego, co klient już ma, skwantyzowane ([Quantize](api:QuantizeAttribute)) i zmieszczone w budżecie na tick.
+- **Wiadomości (RPC)**: [ServerRpc](api:ServerRpcAttribute) od klienta do serwera, [ClientRpc](api:ClientRpcAttribute) od serwera do klientów, odbierane przez metody [Handler](api:HandlerAttribute).
+- **Predykcja** własnej postaci gracza: klient przesuwa ją od razu, serwer potwierdza albo poprawia (z wygładzaniem).
+- **Tryb Play**: edytor uruchamia serwer i kilku klientów w jednym procesie, połączonych siecią w pamięci z symulowanym opóźnieniem, jitterem i utratą pakietów (panel Play settings).
+
+Transport jest osobno: [UDP (ENet)](package:me.net.enet) w buildach gry, sieć w pamięci w edytorze.
+
+## Przykład użycia
+
+Czat w trzech plikach (gotowy do zaimportowania jako przykład **Chat**, niżej). Wiadomości to częściowe rekordy; generator kodu pisze ich serializację:
+
+```csharp
+// Scripts/Shared/ChatMessages.cs
+[ServerRpc] public partial record SayRequest(FixedString64 Text);           // klient -> serwer
+[ClientRpc] public partial record ChatLine(Player From, FixedString64 Text); // serwer -> klienci
+```
+
+Serwer sprawdza, co przysłał klient (nigdy nie ufaj klientowi), i rozsyła to wszystkim:
+
+```csharp
+// Scripts/Server/ChatServerSystem.cs
+public sealed class ChatServerSystem : ServerSystem
+{
+    [Handler]
+    void OnSay(Player from, SayRequest msg)
+    {
+        string text = ((string)msg.Text).Trim();
+        if (text.Length > 0) Net.Broadcast(new ChatLine(from, text));
+    }
+}
+```
+
+Klient wysyła po naciśnięciu klawisza i wypisuje, co przyszło:
+
+```csharp
+// Scripts/Client/ChatClientSystem.cs
+public sealed class ChatClientSystem : ClientSystem
+{
+    public override void OnTick(float dt)
+    {
+        if (Input.WasPressed(Key.T)) Net.Send(new SayRequest("hello"));
+    }
+
+    [Handler] void OnChatLine(ChatLine line) => Log.Info($"<{line.From}> {line.Text}");
+}
+```
+
+Stan, który wszyscy mają widzieć, to komponent, nie wiadomość:
+
+```csharp
+[Component]
+public partial struct Health : IComponent
+{
+    [Sync(SyncMode.Reliable)] public int Current;  // dostaje go każdy klient, który widzi encję
+    [Sync(SyncMode.OwnerOnly)] public int Gold;    // tylko klient właściciela
+    public float RegenTimer;                       // tylko serwer
+}
+```
+
+Zmieniasz go na serwerze przez `ref` ([World.Get](api:World.Get)); replikacja sama zauważy zmianę.
+
+## Ustawienia
+
+Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyślnie 20 Hz), zasięg widzenia, maksymalna liczba graczy, budżet snapshotu (bajty na klienta na tick) i opóźnienie interpolacji klientów. Ustawienia projektu → **Prediction**: kiedy i jak płynnie klient poprawia przewidzianą postać.
+
+| Chcesz | Użyj |
+|---|---|
+| wysłać do jednego gracza / wszystkich blisko encji / wszystkich | [ServerNet.Send](api:ServerNet.Send), [SendNearby](api:ServerNet.SendNearby), [Broadcast](api:ServerNet.Broadcast) |
+| z której encji patrzy gracz (środek zasięgu widzenia) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
+| encję wysyłaną wszystkim bez względu na odległość | komponent [AlwaysRelevant](api:AlwaysRelevant) |
+| ruch postaci gracza z predykcją | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + CharacterController ([Fizyka](package:me.physics)) |
+| płynną pozycję cudzej encji między snapshotami | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
+
+## W C++: podpięcie pod światy serwera i klienta
+
+Pakiet natywny dowiaduje się o każdym świecie serwera i klienta w swoim procesie, gdy dziedziczy także po `me::NetcodeHooks` - tak [Fizyka](package:me.physics) daje każdemu światu symulację:
+
+```cpp
+#include "me/netcode/NetcodeHooks.h"
+#include "me/packages/Package.h"
+#include "me/replication/ServerHost.h"
+
+class StatsPackage final : public me::Package, public me::NetcodeHooks {
+    void onServerCreated(me::ServerHost& server) override { me::logInfo("serwer {} działa", (void*)&server); }
+    void onClientCreated(me::ClientHost& client) override { /* podepnij coś do klienta */ }
+};
+```
+
+Pakiet wpisuje `"me.netcode"` w `dependencies`, więc ładuje się po nim, a hooki są wołane w kolejności zależności.

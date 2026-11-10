@@ -45,7 +45,7 @@ class ManagedModule;
 namespace me::editor {
 
 struct EditorOptions {
-    std::filesystem::path engineDir;   // engine source folder: templates/, modules/, build.bat
+    std::filesystem::path engineDir;   // engine source folder: templates/, packages/, build.bat
     std::filesystem::path managedDir;  // bin/managed (Engine.Managed.dll)
     std::filesystem::path shaderDir;   // compiled shaders
     std::filesystem::path binDir;      // folder of editor.exe (GameServer / GameClient are next to it)

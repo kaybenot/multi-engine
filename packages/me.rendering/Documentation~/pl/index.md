@@ -1,0 +1,51 @@
+# Renderowanie (dane)
+
+Jak wygląda świat, jako zwykłe dane wspólne dla wszystkich procesów. Ten pakiet **nie ma kodu graficznego**: definiuje komponenty i formaty zasobów, rejestruje je i pozwala im się replikować. Serwer dedykowany też je trzyma (nie ma GPU), żeby klienci dowiedzieli się, co narysować; [Grafika (Vulkan)](package:me.graphics) i pipeline renderowania, np. [Universal Render Pipeline](package:me.render.universal), rysują je na klientach i w edytorze.
+
+| Komponent | Co to jest |
+|---|---|
+| [Model](api:Model) | siatka z materiałem, kolorem, flagami cieni i warstwami renderowania; bez siatki = zastępczy sześcian 1 m |
+| [DirectionalLight](api:DirectionalLight) | słońce: równoległe światło z kaskadowymi cieniami |
+| [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | światła lokalne o zasięgu, opcjonalnie z cieniami |
+| [AmbientLight](api:AmbientLight) | kolory nieba / horyzontu / ziemi, lekko oświetlające wszystko |
+
+Zasoby: `.mesh` (zaimportowane modele, zob. [Import modeli](package:me.modelimport.assimp)), materiały `.mat` i shader graphy ([Shader Graph](package:me.shadergraph)).
+
+## Przykład użycia
+
+Skoro to dane, kod gry „renderuje”, zmieniając komponenty na serwerze - bez wywołań rysowania:
+
+```csharp
+// Scripts/Server/LampSystem.cs
+using System.Numerics;
+
+public sealed class LampSystem : ServerSystem
+{
+    public override void OnStart()
+    {
+        var lamp = World.Create();
+        World.Add(lamp, new Transform { Position = new Vector3(2, 0, 0), Scale = new Vector3(0.3f, 2, 0.3f) });
+        World.Add(lamp, new Model { Tint = 0xFF40C0FF });          // 0xAABBGGRR: pomarańczowy
+        World.Add(lamp, new PointLight { Color = 0xFF40C0FF, Intensity = 3f, Range = 8f, CastShadows = 1 });
+    }
+
+    public override void OnTick(float dt)
+    {
+        // migotanie: replikowane do każdego klienta, który widzi lampę
+        foreach (var e in World.Query<PointLight>())
+            World.Get<PointLight>(e).Intensity = 2.5f + 0.5f * MathF.Sin(Environment.TickCount64 * 0.01f);
+    }
+}
+```
+
+Model jako zasób zwykle ustawia się w edytorze (przeciągnij model na scenę albo wybierz go w Inspektorze) albo trzyma w polu [AssetRef](api:AssetRef) własnego komponentu i kopiuje do `Model.Mesh`. Przykład **Orbiting Lights** buduje w ten sposób całą scenę.
+
+Kolory są w sRGB spakowanym jako `0xAABBGGRR` (czerwony w najniższym bajcie) - w tym formacie czyta je GPU.
+
+## Warstwy renderowania
+
+`Model.Layers` to maska bitowa (warstwa 0 = 1, warstwa 1 = 2, ...). Sama niczego nie ukrywa: renderer features używają jej do wyboru obiektów, np. rysują warstwę 1 jeszcze raz jako obrys albo przez ściany (Ustawienia projektu → Rendering → Renderer Features).
+
+## Ustawienia
+
+Ustawienia projektu → **Rendering**: kolor tła, pole widzenia, ścieżka renderowania, limity świateł, cienie (kaskady, rozdzielczość, filtrowanie: sprzętowy PCF albo miękkie cienie PCSS, atlas świateł lokalnych i cache, bias) oraz lista **renderer features**. Są zapisane tutaj, w pakiecie danych, żeby build serwera dedykowanego miał ten sam plik ustawień; używają ich tylko klienci.

@@ -7,8 +7,23 @@
   "description": "What the world looks like, as data every process shares: the Model component (mesh + material), lights (directional, point, spot, area, ambient), the mesh and material formats and Project Settings > Rendering. The dedicated server keeps and replicates these components without any graphics code; me.graphics and a render pipeline draw them.",
   "author": "Multi Engine",
   "dependencies": {},
-  "contexts": ["server", "client", "editor"],
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
   "required": true,
-  "native": ["runtime"],
-  "managed": ["MultiEngine.Rendering"]
+  "native": [
+    "runtime"
+  ],
+  "managed": [
+    "MultiEngine.Rendering"
+  ],
+  "samples": [
+    {
+      "displayName": "Orbiting Lights",
+      "description": "A server system that builds a small scene from Model and PointLight components and moves the lights every tick: rendering from game code is just data.",
+      "path": "Samples~/OrbitingLights"
+    }
+  ]
 }

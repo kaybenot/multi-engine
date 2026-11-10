@@ -6,7 +6,7 @@
 //   "$o0 = $i0 + $i1;"
 // Nodes that need more (options that change the code, textures, custom code) give an emit
 // function instead. Helper functions used by node code live in the shader library
-// (modules/render.vulkan/shaders/lib/me_nodes.slang).
+// (packages/me.render.universal/shaders/lib/me_nodes.slang).
 //
 // Custom nodes: the "Custom Function" node (code typed in the graph, or a function from a
 // .slang file), and node libraries: any .slang file in the project's Assets with functions

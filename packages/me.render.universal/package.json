@@ -11,8 +11,22 @@
     "me.rendering": "^0.4.0",
     "me.netcode": "^0.4.0"
   },
-  "contexts": ["client", "editor"],
+  "contexts": [
+    "client",
+    "editor"
+  ],
   "required": true,
-  "native": ["runtime"],
-  "managed": ["MultiEngine.Rendering.Universal"]
+  "native": [
+    "runtime"
+  ],
+  "managed": [
+    "MultiEngine.Rendering.Universal"
+  ],
+  "samples": [
+    {
+      "displayName": "Renderer Features (C#)",
+      "description": "Three renderer features written in C#: Invert (one full-screen pass), Old Photo (two passes chained through a temporary texture) and See Through Walls (draws chosen rendering layers again with another depth test). Add them in Project Settings > Rendering > Renderer Features.",
+      "path": "Samples~/RendererFeatures"
+    }
+  ]
 }

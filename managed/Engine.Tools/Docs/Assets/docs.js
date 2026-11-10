@@ -4,10 +4,10 @@
   var base = window.ME_BASE || "";
 
   // ---------------------------------------------------------------- menu: mark and reveal the current page
-  var here = location.pathname.split("/").slice(-2).join("/");
+  var here = decodeURIComponent(location.pathname);
   document.querySelectorAll("nav.side a").forEach(function (a) {
     var target = a.getAttribute("href").replace(/^(\.\.\/)+/, "");
-    if (here.endsWith(target)) {
+    if (target.indexOf("#") < 0 && here.endsWith("/" + target)) {
       a.classList.add("current");
       var d = a.closest("details");
       if (d) d.open = true;
@@ -37,7 +37,7 @@
     }
     return out;
   }
-  document.querySelectorAll("pre > code.cs").forEach(function (el) { el.innerHTML = highlight(el.textContent); });
+  document.querySelectorAll("pre > code.cs, pre > code.csharp, pre > code.cpp, pre > code.slang").forEach(function (el) { el.innerHTML = highlight(el.textContent); });
   document.querySelectorAll("pre").forEach(function (pre) {
     if (pre.classList.contains("decl")) return;
     var b = document.createElement("button");

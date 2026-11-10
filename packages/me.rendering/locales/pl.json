@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "A server system that builds a small scene from Model and PointLight components and moves the lights every tick: rendering from game code is just data.": "System serwera, który buduje małą scenę z komponentów Model i PointLight i co tick przesuwa światła: renderowanie z kodu gry to tylko dane."
+  }
+}

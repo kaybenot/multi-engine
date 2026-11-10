@@ -1,5 +1,5 @@
 // Multi Engine shader library: what every material shader shares with the renderer.
-// The C++ side of this contract is modules/render.vulkan/src/SceneRenderer.cpp (FrameData,
+// The C++ side of this contract is packages/me.render.universal/src/SceneRenderer.cpp (FrameData,
 // pipeline layout, vertex inputs). Shader graphs are compiled against these files; you can
 // #include them in your own .slang files too (custom function nodes).
 #pragma once

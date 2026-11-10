@@ -36,6 +36,20 @@ int copyMatching(const fs::path& dir, const std::string& prefix, const fs::path&
     return count;
 }
 
+// One C# assembly and its companions (.pdb, .xml, .deps.json) - exactly this name: copying by
+// prefix would take MultiEngine.Rendering.Universal along with MultiEngine.Rendering.
+int copyAssembly(const fs::path& dir, const std::string& name, const fs::path& to, std::string* error) {
+    int count = 0;
+    std::error_code ec;
+    for (const char* ext : {".dll", ".pdb", ".xml", ".deps.json"}) {
+        const fs::path file = dir / pathFromUtf8(name + ext);
+        if (!fs::is_regular_file(file, ec)) continue;
+        if (!copyFile(file, to / file.filename(), error)) return -1;
+        ++count;
+    }
+    return count;
+}
+
 // Assets the game needs at run time: everything except model and texture sources (converted to
 // .mesh / .tex), scripts (compiled) and Slang node libraries (compiled into shaders). .meta files
 // come along: they hold the asset ids.
@@ -160,7 +174,7 @@ bool copyPackages(const GameBuildInput& in, const fs::path& binDir, const std::v
                 if (error) *error = "package " + id + ": C# assembly " + name + ".dll not found (" + pathToUtf8(from) + ")";
                 return false;
             }
-            if (copyMatching(from.parent_path(), name + ".", to / "Managed", error) < 0) return false;
+            if (copyAssembly(from.parent_path(), name, to / "Managed", error) < 0) return false;
             ++assemblies;
         }
     }

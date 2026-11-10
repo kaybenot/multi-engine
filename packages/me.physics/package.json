@@ -10,8 +10,24 @@
   "dependencies": {
     "me.netcode": "^0.4.0"
   },
-  "contexts": ["server", "client", "editor"],
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
   "enabledByDefault": true,
-  "native": ["runtime", "editor"],
-  "managed": ["MultiEngine.Physics"]
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.Physics"
+  ],
+  "samples": [
+    {
+      "displayName": "Falling Boxes",
+      "description": "A floor and a pile of boxes with Collider and RigidBody; a server system kicks them with Physics.AddImpulse and casts rays with Physics.Raycast. Press Play after importing.",
+      "path": "Samples~/FallingBoxes"
+    }
+  ]
 }

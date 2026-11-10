@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Three renderer features written in C#: Invert (one full-screen pass), Old Photo (two passes chained through a temporary texture) and See Through Walls (draws chosen rendering layers again with another depth test). Add them in Project Settings > Rendering > Renderer Features.": "Trzy renderer features napisane w C#: Invert (jeden pass na cały ekran), Old Photo (dwa passy połączone tymczasową teksturą) i See Through Walls (rysuje wybrane warstwy renderowania jeszcze raz z innym testem głębi). Dodaj je w Ustawieniach projektu > Rendering > Renderer Features."
+  }
+}

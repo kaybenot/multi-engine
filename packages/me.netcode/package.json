@@ -10,7 +10,20 @@
   "optionalDependencies": {
     "me.physics": "^0.4.0"
   },
-  "contexts": ["server", "client", "editor"],
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
   "required": true,
-  "native": ["runtime"]
+  "native": [
+    "runtime"
+  ],
+  "samples": [
+    {
+      "displayName": "Chat",
+      "description": "Client to server and server to clients messages: a [ServerRpc] the server validates and a [ClientRpc] it broadcasts. Press T in a game view during Play.",
+      "path": "Samples~/Chat"
+    }
+  ]
 }

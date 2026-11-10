@@ -225,6 +225,9 @@ public sealed unsafe class Material
         Native.meRenderMaterialSet((void*)Renderer, Handle, r.Ptr, x, y, z, w);
     }
 
+    /// <summary>Frees the material now, e.g. before creating another one when a setting changed. Materials are freed with their feature anyway.</summary>
+    public void Destroy() => Release();
+
     internal void Release()
     {
         if (Handle != 0) Native.meRenderMaterialDestroy((void*)Renderer, Handle);

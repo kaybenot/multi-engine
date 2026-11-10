@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace MultiEngine.Interop;
 
-// Mirrors modules/scripting.dotnet/include/me/scripting/NativeApi.h field for field. Change both together.
+// Mirrors packages/me.scripting.dotnet/include/me/scripting/NativeApi.h field for field. Change both together.
 
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeFieldDesc
@@ -131,11 +131,14 @@ internal static unsafe class Interned
 
     public static byte* Get(string text)
     {
-        if (s_strings.TryGetValue(text, out var p)) return (byte*)p;
-        using var utf8 = new Utf8String(text);
-        p = (IntPtr)Native.Api->ProfileName(utf8.Ptr);
-        s_strings[text] = p;
-        return (byte*)p;
+        lock (s_strings)  // worlds may run on several threads (game code: Profiler.Zone)
+        {
+            if (s_strings.TryGetValue(text, out var p)) return (byte*)p;
+            using var utf8 = new Utf8String(text);
+            p = (IntPtr)Native.Api->ProfileName(utf8.Ptr);
+            s_strings[text] = p;
+            return (byte*)p;
+        }
     }
 }
 

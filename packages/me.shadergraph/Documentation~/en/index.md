@@ -1,0 +1,57 @@
+# Shader Graph
+
+Shaders built from nodes in the editor, like Unity's and Unreal's shader graphs. A graph is turned into [Slang](https://shader-slang.com/) code and compiled to SPIR-V; the engine's lighting, shadows and transforms are added around it, so a graph only describes the *surface*: color, normal, metallic, smoothness, emission, alpha, and optionally how vertices move.
+
+| Material type | For |
+|---|---|
+| **Lit** | objects shaded by lights and shadows (PBR: GGX + Lambert) |
+| **Unlit** | flat color, effects, UI-like objects |
+| **Full Screen** | post-processing for a Full Screen Pass renderer feature: *Blit Source* is the image so far, *Scene Depth* the depth ([Universal Render Pipeline](package:me.render.universal)) |
+
+The package also imports textures (PNG, JPG, TGA, BMP, HDR; as color, normal map or data) and edits materials (`.mat`: a graph plus property values). It is an editor package: games contain the compiled shaders and imported textures, never the graph editor or the compiler.
+
+## Usage example: a material
+
+1. Project panel → Create → **Lit Shader Graph**, double-click it.
+2. In the blackboard, **+** → *Texture 2D*: a property, set per material, with a reference name (e.g. `_MainTex`). Drag it onto the canvas.
+3. Space → *Sample Texture 2D*; connect the property to its Texture input and its RGBA output to **Base Color**.
+4. Save (Ctrl+S): the graph compiles; errors are shown on the nodes.
+5. Right-click the graph → **Create Material**, set the texture on the material, drag the material onto a model (or set `Model.Material`).
+
+From C#, a material or graph is an [AssetRef](api:AssetRef): a field of your component set in the Inspector and copied into `Model.Material`:
+
+```csharp
+[Component]
+public partial struct Skin : IComponent
+{
+    public AssetRef Gold;   // pick a .mat in the Inspector
+}
+
+// server: switch the look of an entity; replicated to every client that sees it
+ref var model = ref World.Get<Model>(entity);
+model.Material = World.Get<Skin>(entity).Gold;
+```
+
+## Usage example: a full-screen effect
+
+Create → **Full Screen Shader Graph**. The default graph connects *Blit Source* to Base Color (the image unchanged). Put nodes in between - e.g. *Saturation*, or *Scene Depth* into a *Lerp* for fog - save, then add a **Full Screen Pass** in Project Settings → Rendering → Renderer Features with *Effect: Material* and this graph.
+
+## Custom nodes in Slang
+
+Two ways, no engine rebuild needed:
+
+- the **Custom Function** node: inputs and outputs typed as a parameter list (`float3 A, float B`) and a body;
+- a **node library**: any `.slang` file in `Assets` whose functions are marked `// @node Category/Name: description` (Project → Create → Slang Node Library):
+
+```hlsl
+#include "me_nodes.slang"
+
+// @node Retro/Posterize: Reduces each color channel to a few levels.
+float3 Posterize(float3 Color, float Levels /*= 6*/)
+{
+    float l = max(Levels, 2.0);
+    return floor(saturate(Color) * l) / (l - 1.0);
+}
+```
+
+Parameters are the node's inputs (`/*= value*/` sets the default), `out` parameters and the return value are its outputs. The library may use the engine's shader helpers (`me_core.slang`: camera, time, transforms; `me_nodes.slang`: noise, blending, color functions). The **Effect Nodes** sample has a small library for retro screen effects.

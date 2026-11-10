@@ -1,0 +1,93 @@
+# Netcode
+
+The multiplayer core of the engine. The **server is authoritative**: it runs the game logic and owns the state; clients send what the player wants to do and receive what they can see. Everything that travels between them goes through this package:
+
+- **Replication** of components: fields marked [Sync](api:SyncAttribute) reach clients automatically, only for entities within the *view distance* of the player (interest management), as deltas against what the client already has, quantized ([Quantize](api:QuantizeAttribute)) and packed into a per-tick budget.
+- **Messages (RPC)**: [ServerRpc](api:ServerRpcAttribute) from a client to the server, [ClientRpc](api:ClientRpcAttribute) from the server to clients, received by [Handler](api:HandlerAttribute) methods.
+- **Prediction** of the player's own character: the client moves it at once, the server confirms or corrects (with smoothing).
+- **Play mode**: the editor runs a server and several clients in one process over an in-memory network with simulated latency, jitter and packet loss (Play settings panel).
+
+The transport is separate: [UDP transport (ENet)](package:me.net.enet) in game builds, the in-memory one in the editor.
+
+## Usage example
+
+A chat in three files (the **Chat** sample below has it ready to import). Messages are partial records; the source generator writes their serialization:
+
+```csharp
+// Scripts/Shared/ChatMessages.cs
+[ServerRpc] public partial record SayRequest(FixedString64 Text);       // client -> server
+[ClientRpc] public partial record ChatLine(Player From, FixedString64 Text); // server -> clients
+```
+
+The server validates what a client sends (never trust a client) and broadcasts it:
+
+```csharp
+// Scripts/Server/ChatServerSystem.cs
+public sealed class ChatServerSystem : ServerSystem
+{
+    [Handler]
+    void OnSay(Player from, SayRequest msg)
+    {
+        string text = ((string)msg.Text).Trim();
+        if (text.Length > 0) Net.Broadcast(new ChatLine(from, text));
+    }
+}
+```
+
+A client sends on a key press and logs what arrives:
+
+```csharp
+// Scripts/Client/ChatClientSystem.cs
+public sealed class ChatClientSystem : ClientSystem
+{
+    public override void OnTick(float dt)
+    {
+        if (Input.WasPressed(Key.T)) Net.Send(new SayRequest("hello"));
+    }
+
+    [Handler] void OnChatLine(ChatLine line) => Log.Info($"<{line.From}> {line.Text}");
+}
+```
+
+State that everybody should see is a component, not a message:
+
+```csharp
+[Component]
+public partial struct Health : IComponent
+{
+    [Sync(SyncMode.Reliable)] public int Current;  // every client that sees the entity gets it
+    [Sync(SyncMode.OwnerOnly)] public int Gold;    // only the owning player's client
+    public float RegenTimer;                       // server only
+}
+```
+
+Change it on the server through `ref` ([World.Get](api:World.Get)); replication picks the change up by itself.
+
+## Settings
+
+Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick) and the interpolation delay of clients. Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.
+
+| You want | Use |
+|---|---|
+| send to one player / everybody near an entity / everybody | [ServerNet.Send](api:ServerNet.Send), [SendNearby](api:ServerNet.SendNearby), [Broadcast](api:ServerNet.Broadcast) |
+| which entity a player looks from (view distance center) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
+| an entity sent to everybody regardless of distance | the [AlwaysRelevant](api:AlwaysRelevant) component |
+| move the player's character with prediction | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + a CharacterController ([Physics](package:me.physics)) |
+| a smooth position of a remote entity between snapshots | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
+
+## In C++: hooking into server and client worlds
+
+A native package hears about every server and client world created in its process by also deriving from `me::NetcodeHooks` - that is how [Physics](package:me.physics) gives each world its simulation:
+
+```cpp
+#include "me/netcode/NetcodeHooks.h"
+#include "me/packages/Package.h"
+#include "me/replication/ServerHost.h"
+
+class StatsPackage final : public me::Package, public me::NetcodeHooks {
+    void onServerCreated(me::ServerHost& server) override { me::logInfo("server world {} up", (void*)&server); }
+    void onClientCreated(me::ClientHost& client) override { /* attach something to the client */ }
+};
+```
+
+The package lists `"me.netcode"` in its `dependencies`, so it is loaded after it and the hooks are called in dependency order.

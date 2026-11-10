@@ -10,8 +10,22 @@
   "dependencies": {
     "me.scripting.dotnet": "^0.4.0"
   },
-  "contexts": ["server", "editor"],
+  "contexts": [
+    "server",
+    "editor"
+  ],
   "enabledByDefault": true,
-  "native": ["editor"],
-  "managed": ["MultiEngine.Database"]
+  "native": [
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.Database"
+  ],
+  "samples": [
+    {
+      "displayName": "Visit Counter",
+      "description": "A record class and a server system that loads, updates and saves it when a player connects, plus a query (top 3) and a single stored value. Run Play twice: the counts are kept.",
+      "path": "Samples~/VisitCounter"
+    }
+  ]
 }

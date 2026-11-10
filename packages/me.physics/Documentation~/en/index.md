@@ -1,0 +1,61 @@
+# Physics (Jolt)
+
+Rigid bodies, collisions and walking characters, simulated by [Jolt Physics](https://github.com/jrouwe/JoltPhysics) on the server. The components are the source of truth: you describe what an entity *is* with [Collider](api:Collider), [RigidBody](api:RigidBody) and [CharacterController](api:CharacterController); every tick the package creates, updates and removes Jolt bodies to match them and writes the results back into `Transform`, which replicates to clients like any other component. Game code never sees Jolt types.
+
+| Component | Makes the entity |
+|---|---|
+| [Collider](api:Collider) alone | a static obstacle (walls, ground, trees) |
+| Collider + [RigidBody](api:RigidBody) `Dynamic` | fall, collide, get pushed (crates, barrels, ragdoll parts) |
+| Collider + RigidBody `Kinematic` | move only when game code moves its Transform, pushing dynamic bodies (doors, platforms) |
+| [CharacterController](api:CharacterController) | walk: slopes, steps, gravity, jumping; a player's character is predicted on its client |
+
+Clients also get a physics world, built from the colliders they can see: the player's own character is predicted against it, and client code can cast rays (aiming, ground checks).
+
+## Usage example
+
+A crate that falls when the server starts and hops up again whenever it lands (the **Falling Boxes** sample has a complete scene):
+
+```csharp
+// Scripts/Server/CrateSystem.cs
+using System.Numerics;
+
+public sealed class CrateSystem : ServerSystem
+{
+    public override void OnStart()
+    {
+        var crate = World.Create();
+        World.Add(crate, new Transform { Position = new Vector3(0, 5, 0) });
+        World.Add(crate, new Model());                                // the placeholder cube, 1 m
+        World.Add(crate, Collider.Box(new Vector3(1, 1, 1)));
+        World.Add(crate, new RigidBody { Mass = 20f, Restitution = 0.2f });
+    }
+
+    public override void OnTick(float dt)
+    {
+        foreach (var crate in World.Query<RigidBody>())
+        {
+            var p = World.Get<Transform>(crate).Position;
+            // anything solid right below the crate?
+            if (Physics.Raycast(p + new Vector3(0, 0.5f, 0), -Vector3.UnitY, 0.6f, out var hit, ignore: crate))
+                Physics.AddImpulse(crate, new Vector3(0, 20f * 4f, 0));   // mass x velocity: 4 m/s up
+        }
+    }
+}
+```
+
+Colliders can also be added in the editor: select an entity, Add Component → Collider, and **Fit to model** sizes the shape to its mesh. Scene view → Gizmos → *Show all colliders* draws them.
+
+## Settings
+
+Project Settings → **Physics**: gravity, simulation rate (collision steps per second, independent of the tick rate), the maximum number of bodies and how hard characters push dynamic bodies.
+
+## Notes
+
+- A body's `Velocity` is written back every tick: read it for effects, set it to throw something.
+- `Transform.Scale` scales the collider too.
+- `LockRotation` keeps a dynamic body upright (e.g. a pushed barrel that must not tip over).
+- [Physics.Raycast](api:Physics.Raycast) on the server queries the real simulation; on a client, the colliders that client sees.
+
+## In C++
+
+Other native packages reach the simulation through `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `ServerHost::physics()` returns the world's physics (or null with this package off), with raycasts, impulses and the character movement step used by prediction.

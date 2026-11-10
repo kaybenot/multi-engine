@@ -15,7 +15,9 @@ internal static class ApiNames
     private static readonly HashSet<string> s_generated = new(StringComparer.Ordinal)
         { "ComponentName", "EventName", "GetFieldLayout", "RpcId", "RpcName", "RpcDirection", "RpcReliable", "Write", "Read" };
 
-    public static bool IsEngineSymbol(ISymbol symbol) => symbol.ContainingAssembly?.Name == EngineAssembly;
+    /// <summary>The core's assembly or a package's (MultiEngine.Physics, MultiEngine.Rendering, ...): documented in the engine's docs.</summary>
+    public static bool IsEngineSymbol(ISymbol symbol) =>
+        symbol.ContainingAssembly?.Name is { } name && (name == EngineAssembly || name.StartsWith("MultiEngine.", StringComparison.Ordinal));
 
     public static bool IsVisible(ISymbol symbol) =>
         symbol.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal;

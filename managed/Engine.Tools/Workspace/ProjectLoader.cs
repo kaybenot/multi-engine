@@ -172,6 +172,10 @@ internal static class ProjectLoader
                 string scripts = Path.Combine(package, "Scripts", area);
                 if (Directory.Exists(scripts)) data.SourceFiles.AddRange(EnumerateSources(scripts));
             }
+        // samples imported from packages: Assets/Samples/<package>/<sample>/Scripts/<area>/ (Library/Engine.props)
+        if (area != null && projectRoot != null && Directory.Exists(Path.Combine(projectRoot, "Assets", "Samples")))
+            foreach (var scripts in Directory.EnumerateDirectories(Path.Combine(projectRoot, "Assets", "Samples"), "Scripts", SearchOption.AllDirectories))
+                if (Directory.Exists(Path.Combine(scripts, area))) data.SourceFiles.AddRange(EnumerateSources(Path.Combine(scripts, area)));
 
         // framework: the reference assemblies of the runtime this tool runs on
         string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;

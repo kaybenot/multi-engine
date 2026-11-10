@@ -171,11 +171,3 @@ public partial struct CharacterController : IComponent
         Grounded = 0;
     }
 }
-
-/// <summary>Replicated to every client regardless of distance (terrain, huge colliders). Use sparingly.</summary>
-[Component("MultiEngine.AlwaysRelevant")]
-public partial struct AlwaysRelevant : IComponent
-{
-    /// <summary>Unused (a component needs at least one field).</summary>
-    public byte Reserved;
-}

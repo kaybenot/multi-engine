@@ -1651,7 +1651,7 @@ void GraphEditor::drawCodeWindow() {
     if (ImGui::Begin(title.c_str(), &showCode_)) {
         if (ImGui::Button(tr("Copy"))) ImGui::SetClipboardText(result_.source.c_str());
         ImGui::SameLine();
-        ImGui::TextDisabled("%s", tr("Slang, compiled with the engine's shader library (modules/render.vulkan/shaders/lib)."));
+        ImGui::TextDisabled("%s", tr("Slang, compiled with the engine's shader library (packages/me.render.universal/shaders/lib)."));
         ImGui::PushFont(ImGui::GetIO().Fonts->Fonts.Size > 1 ? ImGui::GetIO().Fonts->Fonts[1] : nullptr, 0.0f);
         std::string text = result_.source;
         ImGui::InputTextMultiline("##code", text.data(), text.size() + 1, ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);

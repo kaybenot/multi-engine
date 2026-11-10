@@ -27,7 +27,7 @@ static const uint ME_LIGHT_RECT = 2;         // area light, rectangle
 static const uint ME_LIGHT_DISC = 3;         // area light, disc
 static const uint ME_LIGHT_DIRECTIONAL = 4;  // extra directional lights (the first one is the main light)
 
-// Must match GpuLight in modules/render.vulkan/src/ClusteredForward.h.
+// Must match GpuLight in packages/me.render.universal/src/ClusteredForward.h.
 struct MELight
 {
     float4 positionRange;  // xyz = world position, w = range (0 for directional)

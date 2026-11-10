@@ -3,6 +3,7 @@
   "name": "Polski",
   "englishName": "Polish",
   "strings": {
+    "A floor and a pile of boxes with Collider and RigidBody; a server system kicks them with Physics.AddImpulse and casts rays with Physics.Raycast. Press Play after importing.": "Podłoga i stos skrzyń z Collider i RigidBody; system serwera podrzuca je przez Physics.AddImpulse i rzuca promienie przez Physics.Raycast. Po imporcie naciśnij Play.",
     "Capsule": "Kapsuła",
     "Character push strength (N)": "Siła pchania postaci (N)",
     "Collision steps per second. Higher is more precise (fast objects) and costs more CPU.": "Kroki kolizji na sekundę. Więcej = dokładniej (szybkie obiekty), ale więcej CPU.",

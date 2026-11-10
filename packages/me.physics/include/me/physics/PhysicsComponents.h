@@ -1,5 +1,5 @@
 #pragma once
-// Physics components (data only). They belong to the physics module (modules/physics.jolt),
+// Physics components (data only). They belong to the physics package (packages/me.physics),
 // which registers them when it is enabled; the definitions are part of the engine API because
 // replication (character movement, prediction) and the editor use them.
 //

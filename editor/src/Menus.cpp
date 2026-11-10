@@ -149,6 +149,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Documentation"))) openDocumentation();
         if (ImGui::MenuItem(tr("C# API Reference"))) openDocumentation("api/index.html");
         if (ImGui::MenuItem(tr("Scripting Guide"))) openDocumentation("manual/scripting.html");
+        if (ImGui::MenuItem(tr("Packages"))) openDocumentation("manual/packages.html");
         if (ImGui::MenuItem(tr("Engine Guide (README)"))) openScript(options_.engineDir / "README.md");
         ImGui::Separator();
         if (ImGui::MenuItem(tr("About Multi Engine"))) openModal(Modal::About);

@@ -1,6 +1,6 @@
 #pragma once
 // Physics of one World, as the rest of the engine sees it. The implementation comes from a
-// module (modules/physics.jolt, on top of Jolt Physics); with the physics module disabled a
+// package (packages/me.physics, on top of Jolt Physics); with the physics package switched off a
 // server / client simply has no PhysicsWorld (ServerHost::physics() returns nullptr).
 //
 // ECS stays the source of truth: entities describe what they are with components (Collider,

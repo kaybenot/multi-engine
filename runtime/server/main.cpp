@@ -3,11 +3,11 @@
 //   <Game>Server.exe [--port 7777] [--bind 127.0.0.1] [--scene Assets/Scenes/X.scene]
 //                    [--profile [seconds]] [--db "<connection string>"] [--db-provider postgres]
 //
-// --db / --db-provider choose the database (Database module) instead of Project Settings →
+// --db / --db-provider choose the database (package me.database) instead of Project Settings →
 // Database → build. The environment variables ME_DB_CONNECTION / ME_DB_PROVIDER do the same,
 // and ${NAME} in a connection string is replaced by the environment variable NAME (passwords).
 //
-// --profile records what every tick does (profiler module) and writes Profiles/server-*.meprof
+// --profile records what every tick does (package me.profiler) and writes Profiles/server-*.meprof
 // after the given number of seconds, or when the server stops. Open it in the editor
 // (Window > Analysis > Profiler).
 //
@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
     server.start();
     logInfo("{} server listening on UDP port {} ({} Hz). Ctrl+C stops it.", config.productName(), net.port, settings.tickRate);
 
-    // Profiling (profiler module): ticks are the frames; up to 10 minutes at 20 Hz are kept.
+    // Profiling (package me.profiler): ticks are the frames; up to 10 minutes at 20 Hz are kept.
     const auto profileStart = std::chrono::steady_clock::now();
     auto saveProfile = [&] {
         profiling::Controller* control = profiling::controller();
