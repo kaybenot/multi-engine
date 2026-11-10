@@ -1,6 +1,7 @@
 // Model import module (editor only): converts model files in Assets/ into .mesh files and
 // shows their import settings in the inspector.
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 
 #include "ModelImporter.h"
@@ -23,7 +24,12 @@ struct AnimationInfo {
     AssetId id = 0;
     fs::file_time_type skelStamp{}, animStamp{};
     size_t bones = 0;
-    std::vector<std::pair<std::string, float>> clips;  // name, seconds
+    struct Clip {
+        std::string name;
+        float seconds = 0;
+        float speed = 0;  // m/s the clip moved its root before it was made in place
+    };
+    std::vector<Clip> clips;
 };
 
 const AnimationInfo& animationInfo(const AssetDatabase& assets, AssetId id) {
@@ -40,7 +46,8 @@ const AnimationInfo& animationInfo(const AssetDatabase& assets, AssetId id) {
     if (!ec1 && anim::readSkeleton(skel, skeleton)) info.bones = skeleton.bones.size();
     anim::AnimationClipSet set;
     if (!ec2 && anim::readClips(clips, set, true))
-        for (const anim::AnimationClip& c : set.clips) info.clips.push_back({c.name, c.duration});
+        for (const anim::AnimationClip& c : set.clips)
+            info.clips.push_back({c.name, c.duration, std::sqrt(c.rootVelocity.x * c.rootVelocity.x + c.rootVelocity.z * c.rootVelocity.z)});
     return info;
 }
 
@@ -55,8 +62,33 @@ public:
         const fs::path& path = info.path;
         ImportSettings settings = readImportSettings(path);
         ImGui::SeparatorText(tr("Import"));
+        bool changed = false;
         ui::dragFloat(tr("Scale"), &settings.scale, 0.01f, 0.000001f, 1000000.0f, "%.6g");
-        if (ImGui::IsItemDeactivatedAfterEdit()) {
+        changed |= ImGui::IsItemDeactivatedAfterEdit();
+        changed |= ImGui::Checkbox(tr("Convert units to meters"), &settings.convertUnits);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Files store their unit (FBX from Mixamo or Maya: centimeters). On: the model gets its real size in meters."));
+        int rotation = static_cast<int>(std::lround(settings.rotateY / 90.0f)) & 3;
+        const char* rotations[] = {"0", "90", "180", "270"};
+        if (ImGui::Combo(tr("Rotate Y (degrees)"), &rotation, rotations, 4)) {
+            settings.rotateY = static_cast<float>(rotation * 90);
+            changed = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("The engine's forward is -Z. Characters from Mixamo and glTF files face +Z: use 180."));
+        const bool skinned = animationInfo(context_->assets(), info.id).bones > 0;
+        if (skinned) {
+            int motion = settings.rootMotion == RootMotion::Keep ? 1 : 0;
+            const char* motions[] = {tr("In place"), tr("Keep (moves away from the entity)")};
+            if (ImGui::Combo(tr("Root motion"), &motion, motions, 2)) {
+                settings.rootMotion = motion == 1 ? RootMotion::Keep : RootMotion::InPlace;
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("In place: walks and runs stay on their entity (game code moves it); how fast they moved is kept "
+                                           "as the clip's root speed (Animation.ClipVelocity)."));
+        }
+        if (changed) {
             writeImportSettings(path, settings);
             context_->refreshAssets();  // re-imports: the .meta is newer than the mesh
         }
@@ -76,17 +108,21 @@ public:
             ImGui::TextUnformatted(trf("Skeleton: {} bones", anim.bones).c_str());
             if (anim.clips.empty()) {
                 ImGui::TextDisabled("%s", tr("No clips in this file."));
-            } else if (ImGui::BeginTable("##clips", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+            } else if (ImGui::BeginTable("##clips", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
                 ImGui::TableSetupColumn(tr("Clip"));
                 ImGui::TableSetupColumn(tr("Length"), ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableSetupColumn(tr("Root speed"), ImGuiTableColumnFlags_WidthFixed);
                 ImGui::TableHeadersRow();
-                for (const auto& [name, seconds] : anim.clips) {
+                for (const auto& clip : anim.clips) {
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(name.c_str());
+                    ImGui::TextUnformatted(clip.name.c_str());
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The name to use in AnimationPlayer.Clip / Animation.Play"));
                     ImGui::TableNextColumn();
-                    ImGui::Text("%.2f s", seconds);
+                    ImGui::Text("%.2f s", clip.seconds);
+                    ImGui::TableNextColumn();
+                    if (clip.speed > 0.01f) ImGui::Text("%.2f m/s", clip.speed);
+                    else ImGui::TextDisabled("-");
                 }
                 ImGui::EndTable();
             }
@@ -106,7 +142,10 @@ public:
                 "lengths in seconds). Use it to check that a model has a sensible size before placing it.",
             .input = ToolSchema()
                          .string("path", "The model, e.g. 'Assets/Models/Tree.fbx'", true)
-                         .number("scale", "New import scale (kept in the model's .meta)"),
+                         .number("scale", "New import scale (kept in the model's .meta)")
+                         .number("rotateY", "New rotation around Y in degrees (0, 90, 180, 270): Mixamo / glTF characters face +Z, the engine's forward is -Z, so 180")
+                         .boolean("convertUnits", "Convert the file's unit to meters (default on; FBX in centimeters)")
+                         .choice("rootMotion", "inPlace (default: walks stay on their entity, their speed is kept as rootSpeed) or keep", {"inPlace", "keep"}),
             .timeoutSeconds = 120,
             .handler =
                 [this](const ToolArgs& args, ToolCall&) {
@@ -115,12 +154,22 @@ public:
                     const AssetInfo* info = context_->assets().findByPath(path.lexically_normal());
                     if (!info || info->type != AssetType::Model) throw ToolError("'" + args.string("path") + "' is not a model asset (assets_list type=Model shows them).");
                     ImportSettings settings = readImportSettings(info->path);
+                    bool changed = false;
                     if (args.has("scale")) {
                         const double scale = args.number("scale");
                         if (!(scale > 0)) throw ToolError("The scale must be greater than 0.");
                         settings.scale = static_cast<float>(scale);
-                        writeImportSettings(info->path, settings);
+                        changed = true;
                     }
+                    if (args.has("rotateY")) settings.rotateY = static_cast<float>(args.number("rotateY")), changed = true;
+                    if (args.has("convertUnits")) settings.convertUnits = args.boolean("convertUnits", true), changed = true;
+                    if (args.has("rootMotion")) {
+                        const std::string m = args.string("rootMotion");
+                        if (m != "inPlace" && m != "keep") throw ToolError("rootMotion is 'inPlace' or 'keep'.");
+                        settings.rootMotion = m == "keep" ? RootMotion::Keep : RootMotion::InPlace;
+                        changed = true;
+                    }
+                    if (changed) writeImportSettings(info->path, settings);
                     ModelImport model;
                     std::string error;
                     if (!importModel(info->path, settings, model, &error) || !writeModelImport(context_->assets(), info->id, model, &error))
@@ -136,12 +185,19 @@ public:
                     nlohmann::json out{{"path", info->relative},
                                        {"assetId", AssetDatabase::idToString(info->id)},
                                        {"scale", settings.scale},
+                                       {"convertUnits", settings.convertUnits},
+                                       {"fileUnitInMeters", model.fileScale},
+                                       {"rotateY", settings.rotateY},
                                        {"vertices", mesh.vertices.size()},
                                        {"triangles", mesh.indices.size() / 3}};
                     if (!model.skeleton.bones.empty()) {
                         out["bones"] = model.skeleton.bones.size();
                         nlohmann::json clips = nlohmann::json::array();
-                        for (const anim::AnimationClip& c : model.clips.clips) clips.push_back({{"name", c.name}, {"seconds", c.duration}});
+                        for (const anim::AnimationClip& c : model.clips.clips)
+                            clips.push_back({{"name", c.name},
+                                             {"seconds", c.duration},
+                                             {"rootSpeed", std::sqrt(c.rootVelocity.x * c.rootVelocity.x + c.rootVelocity.z * c.rootVelocity.z)}});
+                        out["rootMotion"] = settings.rootMotion == RootMotion::Keep ? "keep" : "inPlace";
                         out["clips"] = clips;
                     }
                     if (!mesh.vertices.empty())

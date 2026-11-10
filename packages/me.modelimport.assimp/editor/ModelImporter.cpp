@@ -1,12 +1,14 @@
 #include "ModelImporter.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
 #include <assimp/Importer.hpp>
+#include <assimp/config.h>
 #include <assimp/material.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
@@ -14,6 +16,7 @@
 
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/editor/Platform.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -30,17 +33,21 @@ fs::path metaOf(const fs::path& file) {
 
 constexpr float kClipSampleRate = 30.0f;  // clips are resampled to this many frames per second
 
+// What the import settings put on the model's root: rotation around Y, then a uniform scale.
+struct RootTransform {
+    float scale = 1.0f;
+    Quat rotation;
+    Mat34 matrix() const { return anim::toMatrix({{}, rotation, {scale, scale, scale}}); }
+    BoneTransform apply(const BoneTransform& t) const {
+        return {anim::rotate(rotation, t.translation * scale), anim::normalize(rotation * t.rotation), t.scale * scale};
+    }
+};
+
 Mat34 toMat34(const aiMatrix4x4& a) {
     Mat34 r;
     const float rows[3][4] = {{a.a1, a.a2, a.a3, a.a4}, {a.b1, a.b2, a.b3, a.b4}, {a.c1, a.c2, a.c3, a.c4}};
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 4; ++j) r.m[i][j] = rows[i][j];
-    return r;
-}
-
-Mat34 scaling(float s) {
-    Mat34 r;
-    r.m[0][0] = r.m[1][1] = r.m[2][2] = s;
     return r;
 }
 
@@ -93,7 +100,7 @@ void appendFaces(const aiMesh* mesh, uint32_t first, std::vector<uint32_t>& indi
 }
 
 // ---- static models: the whole node hierarchy is baked into the vertices (assimp does it)
-bool importStatic(const aiScene* scene, const ImportSettings& settings, MeshData& out, std::string* error) {
+bool importStatic(const aiScene* scene, const RootTransform& root, MeshData& out, std::string* error) {
     out = MeshData{};
     for (unsigned m = 0; m < scene->mNumMeshes; ++m) {
         const aiMesh* mesh = scene->mMeshes[m];
@@ -103,7 +110,7 @@ bool importStatic(const aiScene* scene, const ImportSettings& settings, MeshData
         for (unsigned i = 0; i < mesh->mNumVertices; ++i) {
             const aiVector3D& p = mesh->mVertices[i];
             const Vec3 n = mesh->HasNormals() ? Vec3{mesh->mNormals[i].x, mesh->mNormals[i].y, mesh->mNormals[i].z} : Vec3{0, 1, 0};
-            out.vertices.push_back(makeVertex(base, mesh, i, Vec3{p.x, p.y, p.z} * settings.scale, n));
+            out.vertices.push_back(makeVertex(base, mesh, i, anim::rotate(root.rotation, Vec3{p.x, p.y, p.z} * root.scale), anim::rotate(root.rotation, n)));
         }
         appendFaces(mesh, first, out.indices);
     }
@@ -158,19 +165,66 @@ void collapseIfConstant(std::vector<T>& keys, Same same) {
     keys.resize(1);
 }
 
-std::string clipName(const aiAnimation* a, size_t index) {
+// Names exporters give every take ("mixamo.com", "Take 001"): such clips are named after the file.
+bool genericClipName(std::string name) {
+    for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const char* generic[] = {"", "mixamo.com", "take 001", "take 01", "take 1", "take001", "default take", "unreal take", "animation", "scene",
+                                    "anim", "action", "armatureaction"};
+    for (const char* g : generic)
+        if (name == g) return true;
+    return false;
+}
+
+std::string clipName(const aiAnimation* a, size_t index, const std::string& fileStem) {
     std::string name = a->mName.C_Str();
     const size_t bar = name.find_last_of('|');  // Blender: "Armature|Run"
     if (bar != std::string::npos) name = name.substr(bar + 1);
+    if (genericClipName(name)) name = fileStem;
     if (name.empty()) name = "Take " + std::to_string(index + 1);
     if (name.size() > 63) name.resize(63);  // fits AnimationPlayer.Clip
     return name;
 }
 
-bool importSkinned(const aiScene* scene, const ImportSettings& settings, ModelImport& out, std::string* error) {
+// Clips that walk away from their entity: the horizontal movement of the motion bone (the
+// shallowest bone with animated translation, e.g. the hips) is taken out of every frame and kept
+// as the clip's average velocity. Vertical movement (bobbing, jumps) stays.
+void makeInPlace(const anim::Skeleton& skeleton, anim::AnimationClip& clip) {
+    int motionTrack = -1, bestDepth = 1 << 30;
+    for (size_t k = 0; k < clip.tracks.size(); ++k) {
+        if (clip.tracks[k].translations.size() < 2) continue;
+        const int bone = skeleton.findHash(clip.tracks[k].boneHash);
+        if (bone < 0) continue;
+        int depth = 0;
+        for (int b = bone; skeleton.bones[static_cast<size_t>(b)].parent >= 0; b = skeleton.bones[static_cast<size_t>(b)].parent) ++depth;
+        if (depth < bestDepth) bestDepth = depth, motionTrack = static_cast<int>(k);
+    }
+    if (motionTrack < 0 || clip.frameCount < 2) return;
+    const int bone = skeleton.findHash(clip.tracks[static_cast<size_t>(motionTrack)].boneHash);
+    const int parent = skeleton.bones[static_cast<size_t>(bone)].parent;
+    const std::vector<int> map = anim::mapTracks(clip, skeleton);
+    std::vector<BoneTransform> pose;
+    std::vector<Mat34> model;
+    std::vector<Vec3> positions(clip.frameCount);
+    std::vector<Mat34> parents(clip.frameCount);
+    for (uint32_t f = 0; f < clip.frameCount; ++f) {
+        anim::sampleClip(clip, map, skeleton, static_cast<float>(f) / clip.sampleRate, false, pose);
+        anim::localToModel(skeleton, pose, model);
+        positions[f] = model[static_cast<size_t>(bone)].translation();
+        parents[f] = parent >= 0 ? model[static_cast<size_t>(parent)] : Mat34{};
+    }
+    const Vec3 start = positions.front(), end = positions.back();
+    if (clip.duration > 0) clip.rootVelocity = Vec3{end.x - start.x, 0, end.z - start.z} * (1.0f / clip.duration);
+    std::vector<Vec3>& keys = clip.tracks[static_cast<size_t>(motionTrack)].translations;
+    for (uint32_t f = 0; f < clip.frameCount; ++f) {
+        const Vec3 p{start.x, positions[f].y, start.z};  // stays above where it started
+        keys[f] = anim::inverse(parents[f]).point(p);
+    }
+}
+
+bool importSkinned(const aiScene* scene, const RootTransform& root, const ImportSettings& settings, const std::string& fileStem, ModelImport& out,
+                   std::string* error) {
     out = ModelImport{};
-    const float s = settings.scale;
-    const Mat34 S = scaling(s), invS = scaling(1.0f / s);
+    const Mat34 S = root.matrix(), invS = anim::inverse(S);
 
     // which nodes become bones: bones of meshes, animated nodes, nodes holding meshes, and every
     // ancestor of those (so the hierarchy stays whole)
@@ -213,6 +267,7 @@ bool importSkinned(const aiScene* scene, const ImportSettings& settings, ModelIm
         if (needed[i] && nodes[i].parent >= 0) needed[static_cast<size_t>(nodes[i].parent)] = true;
 
     std::vector<int> jointOf(nodes.size(), -1);
+    std::vector<size_t> nodeOfJoint;
     std::unordered_map<std::string, int> jointByName;
     for (size_t i = 0; i < nodes.size(); ++i) {
         if (!needed[i]) continue;
@@ -241,6 +296,7 @@ bool importSkinned(const aiScene* scene, const ImportSettings& settings, ModelIm
             bone.inverseBind = anim::inverse(S * nodes[i].global);
         }
         jointOf[i] = static_cast<int>(out.skeleton.bones.size());
+        nodeOfJoint.push_back(i);
         jointByName.emplace(bone.name, jointOf[i]);
         out.skeleton.bones.push_back(std::move(bone));
     }
@@ -321,8 +377,8 @@ bool importSkinned(const aiScene* scene, const ImportSettings& settings, ModelIm
         const aiAnimation* src = scene->mAnimations[a];
         const double tps = src->mTicksPerSecond > 0 ? src->mTicksPerSecond : 25.0;
         anim::AnimationClip clip;
-        clip.name = clipName(src, a);
-        for (int n = 2; out.clips.find(clip.name); ++n) clip.name = clipName(src, a) + " " + std::to_string(n);
+        clip.name = clipName(src, a, fileStem);
+        for (int n = 2; out.clips.find(clip.name); ++n) clip.name = clipName(src, a, fileStem) + " " + std::to_string(n);
         clip.nameHash = anim::nameHash(clip.name);
         clip.duration = static_cast<float>(src->mDuration / tps);
         clip.frameCount = std::max<uint32_t>(2, static_cast<uint32_t>(std::ceil(clip.duration * kClipSampleRate - 1e-3f)) + 1);
@@ -333,34 +389,31 @@ bool importSkinned(const aiScene* scene, const ImportSettings& settings, ModelIm
             const auto j = jointByName.find(ch->mNodeName.C_Str());
             if (j == jointByName.end()) continue;
             const anim::Bone& bone = out.skeleton.bones[static_cast<size_t>(j->second)];
-            // the rest transform without the import scale (channels replace the node's own transform)
-            BoneTransform rest = bone.rest;
-            const bool root = bone.parent < 0;
-            if (root) {
-                rest.translation = rest.translation * (1.0f / s);
-                rest.scale = rest.scale * (1.0f / s);
-            }
+            // the node's own transform (channels replace it); the root transform goes on top of root bones
+            const bool isRoot = bone.parent < 0;
+            const BoneTransform rest = anim::decompose(toMat34(nodes[static_cast<size_t>(nodeOfJoint[static_cast<size_t>(j->second)])].node->mTransformation));
             anim::AnimationTrack track;
             track.bone = bone.name;
             track.boneHash = bone.nameHash;
             for (uint32_t f = 0; f < clip.frameCount; ++f) {
                 const double ticks = (clip.duration > 0 ? static_cast<double>(f) / clip.sampleRate : 0.0) * tps;
-                Vec3 t = ch->mNumPositionKeys ? sampleVec(ch->mPositionKeys, ch->mNumPositionKeys, ticks) : rest.translation;
-                const Quat r = ch->mNumRotationKeys ? sampleQuat(ch->mRotationKeys, ch->mNumRotationKeys, ticks) : rest.rotation;
-                Vec3 sc = ch->mNumScalingKeys ? sampleVec(ch->mScalingKeys, ch->mNumScalingKeys, ticks) : rest.scale;
-                if (root) {
-                    t = t * s;
-                    sc = sc * s;
-                }
-                track.translations.push_back(t);
-                track.rotations.push_back(r);
-                track.scales.push_back(sc);
+                BoneTransform key;
+                key.translation = ch->mNumPositionKeys ? sampleVec(ch->mPositionKeys, ch->mNumPositionKeys, ticks) : rest.translation;
+                key.rotation = ch->mNumRotationKeys ? sampleQuat(ch->mRotationKeys, ch->mNumRotationKeys, ticks) : rest.rotation;
+                key.scale = ch->mNumScalingKeys ? sampleVec(ch->mScalingKeys, ch->mNumScalingKeys, ticks) : rest.scale;
+                if (isRoot) key = root.apply(key);
+                track.translations.push_back(key.translation);
+                track.rotations.push_back(key.rotation);
+                track.scales.push_back(key.scale);
             }
-            const auto sameVec = [](Vec3 a, Vec3 b) { return distanceSq(a, b) < 1e-12f; };
+            clip.tracks.push_back(std::move(track));
+        }
+        if (settings.rootMotion == RootMotion::InPlace) makeInPlace(out.skeleton, clip);
+        const auto sameVec = [](Vec3 a, Vec3 b) { return distanceSq(a, b) < 1e-12f; };
+        for (anim::AnimationTrack& track : clip.tracks) {
             collapseIfConstant(track.translations, sameVec);
             collapseIfConstant(track.scales, sameVec);
             collapseIfConstant(track.rotations, [](const Quat& a, const Quat& b) { return std::fabs(anim::dot(a, b)) > 0.9999999f; });
-            clip.tracks.push_back(std::move(track));
         }
         out.clips.clips.push_back(std::move(clip));
     }
@@ -376,7 +429,13 @@ bool importSkinned(const aiScene* scene, const ImportSettings& settings, ModelIm
 ImportSettings readImportSettings(const fs::path& modelFile) {
     ImportSettings s;
     nlohmann::json j;
-    if (scene::readJson(metaOf(modelFile), j)) s.scale = j.value("importScale", 1.0f);
+    if (scene::readJson(metaOf(modelFile), j)) {
+        s.scale = j.value("importScale", 1.0f);
+        // .meta files written before unit conversion existed keep their (hand-set) scale as it was
+        s.convertUnits = j.value("convertUnits", !j.contains("importScale"));
+        s.rotateY = j.value("rotateY", 0.0f);
+        s.rootMotion = j.value("rootMotion", std::string("inPlace")) == "keep" ? RootMotion::Keep : RootMotion::InPlace;
+    }
     if (!(s.scale > 0)) s.scale = 1.0f;
     return s;
 }
@@ -385,13 +444,15 @@ void writeImportSettings(const fs::path& modelFile, const ImportSettings& settin
     nlohmann::json j;
     scene::readJson(metaOf(modelFile), j);  // keep the guid
     j["importScale"] = settings.scale;
+    j["convertUnits"] = settings.convertUnits;
+    j["rotateY"] = settings.rotateY;
+    j["rootMotion"] = settings.rootMotion == RootMotion::Keep ? "keep" : "inPlace";
     scene::writeJson(metaOf(modelFile), j);
 }
 
 bool importModel(const fs::path& source, const ImportSettings& settings, ModelImport& out, std::string* error) {
     Assimp::Importer importer;
     importer.SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
-    importer.SetPropertyBool(AI_CONFIG_FBX_CONVERT_TO_M, true);         // FBX files are often in centimeters
     importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);  // no $AssimpFbx$ helper nodes in skeletons
     const unsigned flags = aiProcess_Triangulate | aiProcess_JoinIdenticalVertices | aiProcess_GenNormals | aiProcess_SortByPType |
                            aiProcess_ImproveCacheLocality | aiProcess_RemoveRedundantMaterials | aiProcess_FindInvalidData |
@@ -402,9 +463,18 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
         if (error) *error = importer.GetErrorString()[0] ? importer.GetErrorString() : "no meshes in file";
         return false;
     }
+    // the file's unit (assimp: FBX in centimeters -> 0.01), the import scale and rotation
+    const float fileScale = importer.GetPropertyFloat(AI_CONFIG_APP_SCALE_KEY, 1.0f);
+    RootTransform root;
+    root.scale = settings.scale * (settings.convertUnits && fileScale > 0 ? fileScale : 1.0f);
+    root.rotation = anim::axisAngle({0, 1, 0}, settings.rotateY * 3.14159265f / 180.0f);
     bool bones = false;
     for (unsigned m = 0; m < scene->mNumMeshes; ++m) bones = bones || scene->mMeshes[m]->HasBones();
-    if (bones || scene->mNumAnimations > 0) return importSkinned(scene, settings, out, error);
+    if (bones || scene->mNumAnimations > 0) {
+        const bool ok = importSkinned(scene, root, settings, pathToUtf8(source.stem()), out, error);
+        out.fileScale = fileScale;
+        return ok;
+    }
 
     scene = importer.ApplyPostProcessing(aiProcess_PreTransformVertices);  // static: bake the hierarchy
     if (!scene) {
@@ -412,7 +482,8 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
         return false;
     }
     out = ModelImport{};
-    return importStatic(scene, settings, out.mesh, error);
+    out.fileScale = fileScale;
+    return importStatic(scene, root, out.mesh, error);
 }
 
 bool writeModelImport(const AssetDatabase& assets, AssetId id, const ModelImport& model, std::string* error) {
@@ -438,7 +509,9 @@ std::vector<AssetId> importOutdatedModels(AssetDatabase& assets, bool force) {
         if (info->type != AssetType::Model) continue;
         fs::path target = assets.importedPath(info->id, ".mesh");
         std::error_code ec;
-        bool outdated = force || !fs::exists(target, ec) || meshFileVersion(target) < kMeshFileVersion;
+        const fs::path clips = assets.importedPath(info->id, ".anim");
+        bool outdated = force || !fs::exists(target, ec) || meshFileVersion(target) < kMeshFileVersion ||
+                        (fs::exists(clips, ec) && anim::clipFileVersion(clips) < anim::kClipFileVersion);
         if (!outdated) {
             auto built = fs::last_write_time(target, ec);
             outdated = fs::last_write_time(info->path, ec) > built || fs::last_write_time(metaOf(info->path), ec) > built;

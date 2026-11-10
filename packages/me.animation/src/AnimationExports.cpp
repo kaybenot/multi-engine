@@ -50,3 +50,16 @@ extern "C" ME_EXPORT float meAnimationClipLength(uint64_t modelAsset, const char
     const AnimationClip* clip = set ? set->find(clipUtf8) : nullptr;
     return clip ? clip->duration : -1.0f;
 }
+
+// How fast a clip moved its character before it was made "in place" on import (model space, m/s,
+// out3). 1 = found.
+extern "C" ME_EXPORT int32_t meAnimationClipVelocity(uint64_t modelAsset, const char* clipUtf8, float* out3) {
+    if (!clipUtf8) return 0;
+    auto set = AnimationAssets::instance().clips(modelAsset, true);
+    const AnimationClip* clip = set ? set->find(clipUtf8) : nullptr;
+    if (!clip) return 0;
+    out3[0] = clip->rootVelocity.x;
+    out3[1] = clip->rootVelocity.y;
+    out3[2] = clip->rootVelocity.z;
+    return 1;
+}

@@ -48,10 +48,11 @@ Przykład **Waving Tentacles** ma gotowy model glTF z dwoma klipami, system serw
 
 ## Modele i klipy
 
-- **Import.** Każdy model z kośćmi albo z animacją jest importowany razem ze szkieletem. Inspektor modelu → *Animation* pokazuje liczbę kości i listę klipów z długościami. Te nazwy wpisujesz w `AnimationPlayer.Clip` albo `Animation.Play`. Części modelu bez wag (np. miecz podpięty pod dłoń w pliku) poruszają się razem ze swoim węzłem.
+- **Import.** Każdy model z kośćmi albo z animacją jest importowany razem ze szkieletem. Inspektor modelu → *Animation* pokazuje liczbę kości i listę klipów z długościami. Te nazwy wpisujesz w `AnimationPlayer.Clip` albo `Animation.Play`. Klip z nazwą nadaną przez eksporter („mixamo.com”, „Take 001”) dostaje nazwę pliku (np. `Strut Walking`). Części modelu bez wag (np. miecz podpięty pod dłoń w pliku) poruszają się razem ze swoim węzłem.
+- **Ustawienia importu** (Inspektor modelu → Import, zapisane w `.meta`): *Skala*; *Zamień jednostki na metry* (FBX z Mixamo i Mayi jest w centymetrach, więc bez tego postać miałaby 170 m); *Obrót Y*: przód w silniku to -Z, a postacie z Mixamo i glTF patrzą w +Z, więc ustaw **180**; *Ruch korzenia* (niżej).
+- **Ruch korzenia.** Klipy chodu i biegu z Mixamo (bez „In Place”) przesuwają biodra do przodu. Domyślnie (*W miejscu*) import usuwa poziomy ruch kości korzenia (najpłytszej kości z animowaną pozycją, np. bioder), zostawia ruch w pionie i zapisuje średnią prędkość klipu. Postać przesuwa kod gry, a [Animation.ClipVelocity](api:Animation.ClipVelocity) mówi, z jaką prędkością odtwarzać klip, żeby stopy nie ślizgały się po ziemi: `speed = prędkośćPostaci / ClipVelocity(...).Length()`. Inspektor pokazuje ją w kolumnie *Prędkość korzenia*. *Zachowaj* zostawia ruch tak, jak go zapisano.
 - **Klipy z innych plików.** Ścieżka klipu jest powiązana z kością przez nazwę, więc klip działa na każdym szkielecie o tych samych nazwach kości. Animacje mogą leżeć w osobnych plikach (np. FBX z samą animacją): ustaw `AnimationPlayer.Clips` na ten plik.
 - **Bez klipu** (`Clip` puste albo brak `AnimationPlayer`) model ma pozę z pliku (bind pose).
-- **Root motion** nie jest jeszcze wyciągany: ruch postaci robi kod gry (zalecane animacje „w miejscu”).
 
 ## Shader Graph
 

@@ -37,6 +37,10 @@ struct AnimationClip {
     float sampleRate = 30.0f; // frames per second
     uint32_t frameCount = 0;  // keys of animated channels: (frameCount - 1) / sampleRate == duration
     uint32_t flags = kClipLoop;
+    // Average horizontal movement of the root (motion) bone in model space, m/s, taken out of the
+    // clip on import ("in place"). Game code moves the character; speed / |rootVelocity| is the
+    // playback speed at which the feet do not slide.
+    Vec3 rootVelocity;
     std::vector<AnimationTrack> tracks;  // empty when only the metadata was read
 };
 
@@ -45,9 +49,11 @@ struct AnimationClipSet {
     const AnimationClip* find(std::string_view name) const;
 };
 
-inline constexpr uint32_t kClipFileVersion = 1;
+inline constexpr uint32_t kClipFileVersion = 2;  // 2: rootVelocity (version 1 files are still read)
 bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error = nullptr);
 // metadataOnly: names, durations and flags without key data (tracks stay empty).
+// Format version of an .anim file (0 if it is not one): importers redo older files.
+uint32_t clipFileVersion(const std::filesystem::path& path);
 bool readClips(const std::filesystem::path& path, AnimationClipSet& set, bool metadataOnly = false, std::string* error = nullptr);
 
 // Which bone each track of a clip drives on a skeleton (-1: no such bone): computed once per

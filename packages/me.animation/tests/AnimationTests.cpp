@@ -142,6 +142,7 @@ void testFiles() {
     set.clips = {c};
     c.name = "Run";
     c.flags = 0;
+    c.rootVelocity = {0, 0, -1.5f};
     set.clips.push_back(c);
     CHECK(writeClips(dir / "a.anim", set, &error));
     AnimationClipSet loaded;
@@ -150,6 +151,8 @@ void testFiles() {
     CHECK(loaded.find("Run")->flags == 0 && loaded.find("Idle")->flags == kClipLoop);
     CHECK(loaded.clips[0].tracks.size() == 1 && loaded.clips[0].tracks[0].translations.size() == 2);
     CHECK(near(loaded.clips[1].tracks[0].translations[1], {0, 1.1f, 0}));
+    CHECK(near(loaded.find("Run")->rootVelocity, {0, 0, -1.5f}) && near(loaded.find("Idle")->rootVelocity, {0, 0, 0}));
+    CHECK(clipFileVersion(dir / "a.anim") == kClipFileVersion);
     AnimationClipSet meta;
     CHECK(readClips(dir / "a.anim", meta, true, &error));
     CHECK(meta.clips.size() == 2 && meta.clips[0].tracks.empty() && near(meta.clips[0].duration, 1.0f / 30.0f));

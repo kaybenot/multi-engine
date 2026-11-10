@@ -5,14 +5,23 @@
   "strings": {
     "Animation": "Animacja",
     "Clip": "Klip",
+    "Convert units to meters": "Zamień jednostki na metry",
+    "Files store their unit (FBX from Mixamo or Maya: centimeters). On: the model gets its real size in meters.": "Pliki zapisują swoją jednostkę (FBX z Mixamo albo Mayi: centymetry). Włączone: model dostaje prawdziwy rozmiar w metrach.",
     "Import": "Import",
     "Import failed: {}": "Import nie powiódł się: {}",
     "Imports 3D models (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) through assimp and converts them into the engine's formats in Library/Imported: the .mesh, and for skinned or animated models the skeleton (.skel) and the animation clips (.anim). Editor only: games load the converted files and never contain assimp.": "Importuje modele 3D (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) przez assimp i zamienia je na formaty silnika w Library/Imported: siatkę .mesh, a dla modeli ze szkieletem lub animacją także szkielet (.skel) i klipy animacji (.anim). Tylko edytor: gry wczytują przekonwertowane pliki i nie zawierają assimp.",
+    "In place": "W miejscu",
+    "In place: walks and runs stay on their entity (game code moves it); how fast they moved is kept as the clip's root speed (Animation.ClipVelocity).": "W miejscu: chód i bieg zostają na swojej encji (rusza nią kod gry); to, jak szybko się przesuwały, zostaje zapisane jako prędkość korzenia klipu (Animation.ClipVelocity).",
+    "Keep (moves away from the entity)": "Zachowaj (oddala się od encji)",
     "Length": "Długość",
     "No clips in this file.": "Ten plik nie ma klipów.",
     "Reimported {} ({} triangles)": "Ponownie zaimportowano {} (trójkątów: {})",
+    "Root motion": "Ruch korzenia",
+    "Root speed": "Prędkość korzenia",
+    "Rotate Y (degrees)": "Obrót Y (stopnie)",
     "Scale": "Skala",
     "Skeleton: {} bones": "Szkielet: {} kości",
+    "The engine's forward is -Z. Characters from Mixamo and glTF files face +Z: use 180.": "Przód w silniku to -Z. Postacie z Mixamo i plików glTF patrzą w +Z: ustaw 180.",
     "The name to use in AnimationPlayer.Clip / Animation.Play": "Nazwa do użycia w AnimationPlayer.Clip / Animation.Play"
   }
 }

@@ -27,6 +27,9 @@ public static unsafe class Animation
     [DllImport("me.animation", EntryPoint = "meAnimationClipLength")]
     private static extern float NativeClipLength(ulong model, byte* clip);
 
+    [DllImport("me.animation", EntryPoint = "meAnimationClipVelocity")]
+    private static extern int NativeClipVelocity(ulong model, byte* clip, float* out3);
+
     /// <summary>Plays a clip on an entity's skinned model (adds an <see cref="AnimationPlayer"/> if needed).
     /// Playing the clip that is already playing restarts it.</summary>
     /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
@@ -104,5 +107,28 @@ public static unsafe class Animation
         Encoding.UTF8.GetBytes(clip, new Span<byte>(name, n));
         name[n] = 0;
         return NativeClipLength(model.Id, name);
+    }
+
+    /// <summary>How fast a clip moved its character, in m/s in the model's space (e.g. (0, 0, -1.4) for a
+    /// walk towards the model's front). Walks and runs are made "in place" on import (the model's import
+    /// settings, Root motion), so game code moves the character; play the clip at
+    /// <c>moveSpeed / velocity.Length()</c> and the feet do not slide. Zero for clips that stand still;
+    /// works on the server too.</summary>
+    /// <param name="model">The model file that holds the clip.</param>
+    /// <param name="clip">The clip's name.</param>
+    /// <example>
+    /// <code>
+    /// float walk = Animation.ClipVelocity(model.Mesh, "Walk").Length();   // e.g. 0.9 m/s
+    /// Animation.Play(npc, "Walk", speed: currentSpeed / walk);
+    /// </code>
+    /// </example>
+    public static Vector3 ClipVelocity(AssetRef model, string clip)
+    {
+        int n = Encoding.UTF8.GetByteCount(clip);
+        byte* name = stackalloc byte[n + 1];
+        Encoding.UTF8.GetBytes(clip, new Span<byte>(name, n));
+        name[n] = 0;
+        float* v = stackalloc float[3];
+        return NativeClipVelocity(model.Id, name, v) != 0 ? new Vector3(v[0], v[1], v[2]) : Vector3.Zero;
     }
 }

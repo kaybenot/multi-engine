@@ -14,8 +14,17 @@
 
 namespace me::editor {
 
+enum class RootMotion : uint8_t {
+    InPlace,  // the clips' horizontal movement of the root bone is removed (kept as AnimationClip::rootVelocity)
+    Keep,     // clips move the model away from its entity, as authored
+};
+
+// Stored in the model's .meta file.
 struct ImportSettings {
-    float scale = 1.0f;  // stored in the model's .meta ("importScale")
+    float scale = 1.0f;          // "importScale": multiplies everything
+    bool convertUnits = true;    // "convertUnits": the file's unit -> meters (FBX in centimeters: x 0.01)
+    float rotateY = 0.0f;        // "rotateY", degrees: Mixamo / glTF characters face +Z, the engine's forward is -Z (use 180)
+    RootMotion rootMotion = RootMotion::InPlace;  // "rootMotion": "inPlace" / "keep"
 };
 
 ImportSettings readImportSettings(const std::filesystem::path& modelFile);
@@ -25,6 +34,7 @@ struct ModelImport {
     MeshData mesh;                  // skinned (mesh.skin) when the skeleton is not empty
     anim::Skeleton skeleton;        // empty: a static model (its node transforms are baked in)
     anim::AnimationClipSet clips;
+    float fileScale = 1.0f;         // the file's unit in meters (FBX in centimeters: 0.01)
 };
 
 // Skinned / animated files keep their node hierarchy as a skeleton; parts that are not skinned

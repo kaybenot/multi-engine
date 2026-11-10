@@ -38,6 +38,7 @@ bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, 
         w.f32(c.sampleRate);
         w.u32(c.frameCount);
         w.u32(c.flags);
+        w.vec3(c.rootVelocity);
         w.u32(static_cast<uint32_t>(c.tracks.size()));
         offsetAt.push_back(w.size());
         w.u64(0);  // where its keys start (patched below)
@@ -62,12 +63,20 @@ bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, 
     return w.save(path, error);
 }
 
+uint32_t clipFileVersion(const std::filesystem::path& path) {
+    Reader r;
+    if (!r.load(path, nullptr, 8)) return 0;
+    const uint32_t magic = r.u32(), version = r.u32();
+    return r.ok() && magic == kMagic ? version : 0;
+}
+
 bool readClips(const std::filesystem::path& path, AnimationClipSet& set, bool metadataOnly, std::string* error) {
     Reader r;
     if (!r.load(path, error)) return false;
     set = AnimationClipSet{};
     uint32_t count = 0;
-    if (r.u32() != kMagic || r.u32() != kClipFileVersion || !r.u32(count) || count > 65535) return r.fail("not a valid .anim file: ", path, error);
+    const uint32_t magic = r.u32(), version = r.u32();
+    if (magic != kMagic || version < 1 || version > kClipFileVersion || !r.u32(count) || count > 65535) return r.fail("not a valid .anim file: ", path, error);
     std::vector<uint64_t> offsets(count);
     std::vector<uint32_t> trackCounts(count);
     set.clips.resize(count);
@@ -79,6 +88,7 @@ bool readClips(const std::filesystem::path& path, AnimationClipSet& set, bool me
         c.sampleRate = r.f32();
         c.frameCount = r.u32();
         c.flags = r.u32();
+        if (version >= 2) c.rootVelocity = r.vec3();
         trackCounts[i] = r.u32();
         offsets[i] = r.u64();
         if (!r.ok() || c.frameCount == 0 || c.frameCount > kMaxFrames || trackCounts[i] > 65535 || !(c.sampleRate > 0))

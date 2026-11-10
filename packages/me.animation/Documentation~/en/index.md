@@ -48,10 +48,11 @@ The **Waving Tentacles** sample has a glTF model with two clips, a server system
 
 ## Models and clips
 
-- **Import.** Every model with bones or animation is imported with its skeleton. The model's Inspector → *Animation* shows the bone count and the clips with their lengths: these are the names for `AnimationPlayer.Clip` / `Animation.Play`. Parts without weights (a sword parented to a hand in the file) move with their node.
+- **Import.** Every model with bones or animation is imported with its skeleton. The model's Inspector → *Animation* shows the bone count and the clips with their lengths: these are the names for `AnimationPlayer.Clip` / `Animation.Play`. A clip with a name its exporter gave every take ("mixamo.com", "Take 001") is named after the file (e.g. `Strut Walking`). Parts without weights (a sword parented to a hand in the file) move with their node.
+- **Import settings** (the model's Inspector → Import, kept in its `.meta`): *Scale*; *Convert units to meters* (FBX from Mixamo and Maya is in centimeters: without it a character would be 170 m tall); *Rotate Y*: the engine's forward is -Z while Mixamo and glTF characters face +Z, so use **180**; *Root motion* (below).
+- **Root motion.** Walk and run clips from Mixamo (without "In Place") move the hips forward. By default (*In place*) the import removes the horizontal movement of the root bone (the shallowest bone with animated position, e.g. the hips), keeps the vertical movement and stores the clip's average velocity. Game code moves the character, and [Animation.ClipVelocity](api:Animation.ClipVelocity) tells at which speed to play the clip so the feet do not slide: `speed = characterSpeed / ClipVelocity(...).Length()`. The Inspector shows it as *Root speed*. *Keep* leaves the movement as authored.
 - **Clips from other files.** A clip's tracks find their bones by name, so a clip plays on every skeleton with the same bone names. Animations can live in files of their own (an FBX with only animation): set `AnimationPlayer.Clips` to that file.
 - **No clip** (`Clip` empty, or no `AnimationPlayer`): the model shows the pose stored in the file (bind pose).
-- **Root motion** is not extracted yet: game code moves characters (in-place animations work best).
 
 ## Shader Graph
 

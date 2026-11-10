@@ -22,7 +22,8 @@ public sealed class WavingTentaclesSystem : ServerSystem
 
     public override void OnStart()
     {
-        if (World.Query<AnimationPlayer>().Length > 0) return;  // already created (the world outlives a hot reload)
+        foreach (var e in World.Query<AnimationPlayer>())
+            if (IsTentacle(e)) return;  // already created (the world outlives a hot reload)
 
         var floor = World.Create();
         World.Add(floor, new Transform { Position = new Vector3(0, -0.2f, 0), Scale = new Vector3(8, 0.2f, 8) });
@@ -41,6 +42,9 @@ public sealed class WavingTentaclesSystem : ServerSystem
         Log.Info($"[animation sample] 5 tentacles; Wave lasts {Animation.ClipLength(s_tentacle, "Wave"):0.0} s, Curl {Animation.ClipLength(s_tentacle, "Curl"):0.0} s");
     }
 
+    // one of this sample's tentacles (and not some other animated model of the scene)
+    public static bool IsTentacle(EntityId e) => CurrentWorld.World.TryGet<Model>(e, out var model) && model.Mesh == s_tentacle;
+
     public override void OnTick(float dt)
     {
         _timer += dt;
@@ -50,6 +54,7 @@ public sealed class WavingTentaclesSystem : ServerSystem
         int i = 0;
         foreach (var tentacle in World.Query<AnimationPlayer>())
         {
+            if (!IsTentacle(tentacle)) continue;  // other animated models in the scene are not ours
             // every round, a different half of the ring switches clip (0.5 s cross-fade)
             if ((i + _round) % 2 == 0)
             {

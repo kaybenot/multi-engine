@@ -10,6 +10,7 @@ namespace Samples.WavingTentacles;
 // or a camera to a head.
 public sealed class TentacleTipLightSystem : ClientSystem
 {
+    static readonly AssetRef s_tentacle = new(0x7e47ac1e5a0f1a01);  // Tentacle.gltf
     readonly Dictionary<EntityId, EntityId> _lights = new();
 
     readonly List<EntityId> _gone = new();
@@ -28,6 +29,7 @@ public sealed class TentacleTipLightSystem : ClientSystem
 
         foreach (var tentacle in World.Query<AnimationPlayer>())
         {
+            if (!World.TryGet<Model>(tentacle, out var model) || model.Mesh != s_tentacle) continue;  // only the sample's tentacles
             if (!_lights.TryGetValue(tentacle, out var light) || !World.IsAlive(light))
             {
                 light = World.Create();
