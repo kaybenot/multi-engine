@@ -21,7 +21,7 @@ EditScene::~EditScene() {
     world_.reset();  // the world references the registry
 }
 
-void EditScene::rebuildTypes(IGameModule* module, const ModuleSet* modules) {
+void EditScene::rebuildTypes(IGameModule* module, const PackageSet* modules) {
     json content = world_ ? save() : json{{"version", scene::kVersion}, {"entities", json::array()}};
     const bool wasClean = !world_ || !dirty();
 

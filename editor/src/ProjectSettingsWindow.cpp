@@ -6,6 +6,8 @@
 #include "EditorApp.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
+#include "me/netcode/NetworkSettings.h"
+#include "me/rendering/RenderingSettings.h"
 
 namespace me::editor {
 
@@ -143,10 +145,10 @@ void EditorApp::drawProjectSettings() {
     // pages: the engine's, then those of the enabled modules
     struct Page {
         std::string name;
-        EditorModule* module;
+        EditorPackage* module;
     };
     std::vector<Page> pages = {{"Player", nullptr}, {"Network", nullptr}, {"Prediction", nullptr}, {"Rendering", nullptr}, {"Packages", nullptr}};
-    for (ActiveModule& m : editorModules_) {
+    for (ActivePackage& m : editorPackages_) {
         if (m.faulted || !m.module) continue;
         std::vector<std::string> names;
         guard("settingsPages", [&] { names = m.module->settingsPages(); });
@@ -185,7 +187,7 @@ void EditorApp::drawProjectSettings() {
                 "On: in Saved/prefs.json next to the game, for portable games. The game folder may be read-only (Program Files) "
                 "and is replaced by updates, so leave it off unless the game is portable."));
     } else if (settingsPage_ == "Network") {
-        NetworkSettings& n = s.network;
+        NetworkSettings n = s.get<NetworkSettings>();
         ImGui::TextWrapped("%s", tr("The authoritative server and replication. Used in play mode and by game builds."));
         int port = n.port;
         if (ImGui::InputInt(tr("UDP port"), &port, 0) && port > 0 && port < 65536) {
@@ -218,9 +220,10 @@ void EditorApp::drawProjectSettings() {
         }
         help(tr("How far behind the server clients show other entities. About two ticks hides lost packets."));
         ImGui::TextDisabled("%s", trf("Two ticks at {} Hz = {:.0f} ms", n.tickRate, 2000.0f / static_cast<float>(std::max(1u, n.tickRate))).c_str());
+        if (changed) s.set(n);
     } else if (settingsPage_ == "Prediction") {
-        PredictionSettings& p = s.prediction;
-        ImGui::TextWrapped("%s", tr("Client-side prediction: the player's own character moves immediately on the client; the server checks every input and corrects the client when they disagree. Needs the physics module (CharacterController)."));
+        PredictionSettings p = s.get<PredictionSettings>();
+        ImGui::TextWrapped("%s", tr("Client-side prediction: the player's own character moves immediately on the client; the server checks every input and corrects the client when they disagree. Needs the physics package (CharacterController)."));
         changed |= ImGui::Checkbox(tr("Predict the player's character"), &p.enabled);
         ImGui::BeginDisabled(!p.enabled);
         float threshold = p.correctionThreshold * 100.0f;
@@ -234,8 +237,9 @@ void EditorApp::drawProjectSettings() {
         changed |= ui::sliderFloat(tr("Snap distance"), &p.snapDistance, 0.1f, 50.0f, "%.2f m", 0.0f, 100000.0f, 0.05f);
         help(tr("Bigger corrections (teleports) are applied at once instead of blended."));
         ImGui::EndDisabled();
+        if (changed) s.set(p);
     } else if (settingsPage_ == "Rendering") {
-        RenderingSettings& r = s.rendering;
+        RenderingSettings r = s.get<RenderingSettings>();
         changed |= ui::sliderFloat(tr("Field of view"), &r.fieldOfView, 30.0f, 120.0f, "%.1f°", 1.0f, 179.0f, 0.2f);
         changed |= ImGui::ColorEdit3(tr("Background"), r.clearColor);
         ImGui::TextDisabled("%s", tr("Used by the game client and in the editor when you look through a player's camera."));
@@ -271,16 +275,17 @@ void EditorApp::drawProjectSettings() {
         }
         help(tr("Most lights drawn at once in one view (the nearest win). Directional lights count too."));
         changed |= drawShadowSettings(r.shadows);
+        if (changed) s.set(r);
     } else if (settingsPage_ == "Packages") {
-        ImGui::TextWrapped("%s", tr("Engine modules and packages used by this project are managed in the Package Manager."));
+        ImGui::TextWrapped("%s", tr("Packages used by this project are managed in the Package Manager."));
         if (ImGui::Button(tr("Open Package Manager"))) focusWindow("PackageManager");
         ImGui::Spacing();
-        for (const std::string& id : modules_.enabledIds()) ImGui::BulletText("%s", id.c_str());
-        for (const auto& p : s.packages.packages) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());
+        for (const std::string& id : packages_.enabledIds()) ImGui::BulletText("%s", id.c_str());
+        for (const auto& p : s.packages.installed) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());
     } else {
         for (const Page& p : pages)
             if (p.name == settingsPage_ && p.module) {
-                EditorModule* module = p.module;
+                EditorPackage* module = p.module;
                 guard("Project settings", [&] { changed |= module->drawSettingsPage(p.name, s); });
             }
     }

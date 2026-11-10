@@ -1,0 +1,76 @@
+#include "me/netcode/NetworkSettings.h"
+
+#include <algorithm>
+
+#include "me/core/Json.h"
+#include "me/replication/ClientHost.h"
+#include "me/replication/ServerHost.h"
+#include "me/runtime/ProjectSettings.h"
+
+namespace me {
+using nlohmann::json;
+
+json NetworkSettings::write() const {
+    return {{"port", port},
+            {"tickRate", tickRate},
+            {"interestRadius", interestRadius},
+            {"maxClients", maxClients},
+            {"snapshotBudgetBytes", snapshotBudgetBytes},
+            {"interpolationDelay", interpolationDelay}};
+}
+
+void NetworkSettings::read(const json& j) {
+    jsonRead(j, "port", port);
+    jsonRead(j, "tickRate", tickRate);
+    jsonRead(j, "interestRadius", interestRadius);
+    jsonRead(j, "maxClients", maxClients);
+    jsonRead(j, "snapshotBudgetBytes", snapshotBudgetBytes);
+    jsonRead(j, "interpolationDelay", interpolationDelay);
+    if (port == 0) port = 7777;
+    tickRate = std::clamp<uint32_t>(tickRate, 1, 240);
+    interestRadius = std::max(1.0f, interestRadius);
+    maxClients = std::max<uint32_t>(1, maxClients);
+    snapshotBudgetBytes = std::clamp<uint32_t>(snapshotBudgetBytes, 200, 60000);
+    interpolationDelay = std::clamp(interpolationDelay, 0.0f, 1.0f);
+}
+
+json PredictionSettings::write() const {
+    return {{"enabled", enabled},
+            {"correctionThreshold", correctionThreshold},
+            {"correctionSmoothing", correctionSmoothing},
+            {"snapDistance", snapDistance}};
+}
+
+void PredictionSettings::read(const json& j) {
+    jsonRead(j, "enabled", enabled);
+    jsonRead(j, "correctionThreshold", correctionThreshold);
+    jsonRead(j, "correctionSmoothing", correctionSmoothing);
+    jsonRead(j, "snapDistance", snapDistance);
+    correctionThreshold = std::max(0.0f, correctionThreshold);
+    correctionSmoothing = std::max(0.0f, correctionSmoothing);
+    snapDistance = std::max(0.0f, snapDistance);
+}
+
+ServerSettings serverSettings(const ProjectSettings& settings) {
+    const NetworkSettings& network = settings.get<NetworkSettings>();
+    ServerSettings s;
+    s.tickRate = network.tickRate;
+    s.interestRadius = network.interestRadius;
+    s.maxClients = network.maxClients;
+    s.snapshotBudgetBytes = network.snapshotBudgetBytes;
+    return s;
+}
+
+ClientSettings clientSettings(const ProjectSettings& settings) {
+    const NetworkSettings& network = settings.get<NetworkSettings>();
+    const PredictionSettings& prediction = settings.get<PredictionSettings>();
+    ClientSettings c;
+    c.interpolationDelay = network.interpolationDelay;
+    c.predictCharacter = prediction.enabled;
+    c.correctionThreshold = prediction.correctionThreshold;
+    c.correctionSmoothing = prediction.correctionSmoothing;
+    c.snapDistance = prediction.snapDistance;
+    return c;
+}
+
+}  // namespace me

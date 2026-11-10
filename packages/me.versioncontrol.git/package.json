@@ -1,0 +1,14 @@
+{
+  "id": "me.versioncontrol.git",
+  "displayName": "Version control (git)",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Tools",
+  "description": "Git in the editor: changed files, commits, history graph, branches, remote repositories and publishing to GitHub. Uses the git installed on the machine (and its sign-in helpers).",
+  "author": "Multi Engine",
+  "url": "https://git-scm.com",
+  "dependencies": {},
+  "contexts": ["editor"],
+  "enabledByDefault": true,
+  "native": ["editor"]
+}

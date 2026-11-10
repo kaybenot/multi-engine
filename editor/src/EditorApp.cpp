@@ -25,6 +25,9 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
+#include "me/netcode/NetComponents.h"
+#include "me/netcode/NetworkSettings.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
 
 #ifdef ME_WITH_DOTNET
@@ -106,16 +109,29 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     app_ = &window;
     window_ = window.window();
     ctx_ = &window.context();
-    scene_ = &window.scene();
+    render::bindVulkan(*ctx_);  // the editor library's own Vulkan functions (volk is per library)
+    sceneRenderer_ = std::make_unique<render::SceneRenderer>();
+    {
+        std::string error;
+        if (!sceneRenderer_->init(*ctx_, window.shaderDirectory(), &error)) {
+            logError("renderer: {}", error);
+            return false;
+        }
+    }
+    scene_ = sceneRenderer_.get();
     options_ = options;
     settingsFile_ = options_.userDir / "settings.json";
     settings_.load(settingsFile_);
 
-    // Translations: the editor's own and those of every module (modules/<m>/locales).
+    // Engine packages: packages/<id>/package.json, their libraries next to the editor.
+    PackageCatalog::instance().scanEngine(options_.engineDir / "packages", options_.binDir);
+    for (const std::string& e : PackageCatalog::instance().scanErrors()) logError("{}", e);
+
+    // Translations: the editor's own and those of every package (packages/<id>/locales).
     std::vector<fs::path> localeFolders = {options_.engineDir / "editor" / "locales"};
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(options_.engineDir / "modules", ec))
-        if (fs::is_directory(entry.path() / "locales", ec)) localeFolders.push_back(entry.path() / "locales");
+    for (const PackageManifest& m : PackageCatalog::instance().packages())
+        if (fs::is_directory(m.folder / "locales", ec)) localeFolders.push_back(m.folder / "locales");
     loadLanguages(localeFolders);
     if (settings_.language.empty()) {  // first start: the system's language if we have it
         settings_.language = systemLanguage();
@@ -165,12 +181,13 @@ void EditorApp::shutdown() {
     settings_.modules["codeEditor"] = codeEditor_.settings();
     codeEditor_.closeProject();  // stops the C# language server
     if (buildThread_.joinable()) buildThread_.join();
+    if (packageBuildThread_.joinable()) packageBuildThread_.join();
     if (registryThread_.joinable()) registryThread_.join();
     stopPlay();
     savePrefabIfChanged();
     prefabWorld_.reset();
     if (gameBuildThread_.joinable()) gameBuildThread_.join();
-    unloadModules();
+    unloadPackages();
     git_.close();
     std::error_code ec;
     if (projectOpen_ && !edit_.dirty()) fs::remove(recoveryFile(), ec);  // a clean exit needs no recovery
@@ -179,6 +196,12 @@ void EditorApp::shutdown() {
     managedModule_.reset();
     if (thumbnails_) thumbnails_->shutdown();
     thumbnails_.reset();
+    if (sceneRenderer_) {
+        ctx_->waitIdle();
+        sceneRenderer_->shutdown();
+        sceneRenderer_.reset();
+        scene_ = nullptr;
+    }
 }
 
 void EditorApp::saveSettings() { settings_.save(settingsFile_); }
@@ -203,7 +226,7 @@ void EditorApp::onFocusGained() {
     // Files may have been added/changed outside the editor (Explorer, VS Code, git, ...).
     if (projectOpen_) {
         refreshAssets();
-        forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::FilesChanged); });
+        forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::FilesChanged); });
         codeEditor_.onFilesChanged();
     }
 }
@@ -240,7 +263,9 @@ bool EditorApp::openProject(const fs::path& folder) {
     if (thumbnails_) thumbnails_->setAssets(&assets_);
     projectOpen_ = true;
     contentFolder_ = project_.assetsDir();
-    loadModules();  // before the first refresh: importers are modules
+    swapInRebuiltPackages();  // libraries rebuilt while a previous editor had them loaded
+    loadPackages();           // before the first refresh: importers are packages
+    buildOutdatedPackages();  // project packages with C++ code: built in the background, then loaded
     refreshAssets();
     settings_.addRecent(project_.root);
     saveSettings();
@@ -275,7 +300,7 @@ void EditorApp::closeProject() {
     selected_ = kInvalidEntity;
     selectedAsset_.clear();
     inspectAsset_ = false;
-    unloadModules();
+    unloadPackages();
     std::error_code ec;
     if (projectOpen_) fs::remove(recoveryFile(), ec);
     setActiveAssets(nullptr);
@@ -301,7 +326,7 @@ void EditorApp::loadManagedModule() {
 void EditorApp::configureManaged() {
 #ifdef ME_WITH_DOTNET
     if (managedModule_ && projectOpen_)
-        managedModule_->configure("editor", project_.root, project_.name, project_.settings, modules_.enabledIds(), nlohmann::json::object());
+        managedModule_->configure("editor", project_.root, project_.name, project_.settings, packages_.enabledIds(), nlohmann::json::object());
 #endif
 }
 
@@ -340,9 +365,9 @@ void EditorApp::rebuildTypes() {
     savePrefabIfChanged();
     prefabWorld_.reset();
 #ifdef ME_WITH_DOTNET
-    edit_.rebuildTypes(managedModule_.get(), &modules_);
+    edit_.rebuildTypes(managedModule_.get(), &packages_);
 #else
-    edit_.rebuildTypes(nullptr, &modules_);
+    edit_.rebuildTypes(nullptr, &packages_);
 #endif
     if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
     if (!prefabFile_.empty()) loadPrefabForEditing(prefabFile_);
@@ -367,7 +392,7 @@ bool EditorApp::openScene(const fs::path& file) {
     }
     selected_ = kInvalidEntity;
     logInfo("{}", trf("Scene opened: {} ({} entities)", pathToUtf8(file.filename()), edit_.world().entityCount()));
-    forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::SceneOpened); });
+    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); });
     return true;
 }
 
@@ -397,7 +422,7 @@ bool EditorApp::saveScene() {
     logInfo("{}", trf("Scene saved: {}", pathToUtf8(edit_.file().filename())));
     std::error_code ec;
     fs::remove(recoveryFile(), ec);
-    forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::SceneSaved); });
+    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneSaved); });
     return true;
 }
 
@@ -501,7 +526,7 @@ void EditorApp::onScriptBuildFinished(bool ok) {
         buildAfterScripts_ = false;
         startGameBuild(runAfterBuild_, true);
     }
-    forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::ScriptsBuilt); });
+    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::ScriptsBuilt); });
 }
 
 // ============================================================================ assets
@@ -513,7 +538,7 @@ void EditorApp::refreshAssets() {
     ME_PROFILE_SCOPE("Editor: refresh assets");
     assets_.refresh();
     // importers (model import module, ...) convert what changed
-    forEachModule("importAssets", [this](EditorModule& m) {
+    forEachPackage("importAssets", [this](EditorPackage& m) {
         for (AssetId id : m.importAssets(assets_, false)) assetChanged(id);
     });
     std::error_code ec;
@@ -754,7 +779,7 @@ void EditorApp::openPath(const fs::path& path) {
     }
     if (const AssetInfo* info = assets_.findByPath(path)) {  // modules first: e.g. the shader graph editor
         bool handled = false;
-        forEachModule("openAsset", [&](EditorModule& m) { handled = handled || m.openAsset(*info); });
+        forEachPackage("openAsset", [&](EditorPackage& m) { handled = handled || m.openAsset(*info); });
         if (handled) return;
     }
     switch (AssetDatabase::typeFromExtension(path)) {
@@ -913,10 +938,10 @@ void EditorApp::startPlay() {
     savePrefabIfChanged();
     edit_.commit();
     playSettings_.sceneJson = edit_.save().dump();
-    playSettings_.server = project_.settings.serverSettings();
-    playSettings_.client = project_.settings.clientSettings();
-    modules_.configure(project_.settings);
-    session_ = std::make_unique<PlaySession>(*managedModule_, playSettings_, &modules_);
+    playSettings_.server = serverSettings(project_.settings);
+    playSettings_.client = clientSettings(project_.settings);
+    packages_.configure(project_.settings);
+    session_ = std::make_unique<PlaySession>(*managedModule_, playSettings_, &packages_);
     if (!guard("Play", [this] {
             if (!session_->start()) session_.reset();
         }) ||
@@ -932,7 +957,7 @@ void EditorApp::startPlay() {
     std::fill(std::begin(reliableKBs_), std::end(reliableKBs_), 0.0f);
     std::fill(std::begin(unreliableKBs_), std::end(unreliableKBs_), 0.0f);
     logInfo("{}", trf("Play: server + {} client(s)", playSettings_.clientCount));
-    forEachModule("onPlayStarted", [](EditorModule& m) { m.onPlayStarted(); });
+    forEachPackage("onPlayStarted", [](EditorPackage& m) { m.onPlayStarted(); });
 #else
     logError("{}", tr("This editor was built without .NET - C# gameplay is not available."));
 #endif
@@ -945,7 +970,7 @@ void EditorApp::stopPlay() {
     eventsSelectedRecord_ = 0;
     guard("Stop", [this] { session_.reset(); });
     session_.reset();
-    forEachModule("onPlayStopped", [](EditorModule& m) { m.onPlayStopped(); });
+    forEachPackage("onPlayStopped", [](EditorPackage& m) { m.onPlayStopped(); });
     if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
     logInfo("{}", tr("Stop"));
 }
@@ -983,17 +1008,22 @@ void EditorApp::update(float dt) {
         if (buildThread_.joinable()) buildThread_.join();
         onScriptBuildFinished(state == 2);
     }
+    state = packageBuildState_.load();
+    if (state == 2 || state == 3) {
+        packageBuildState_ = 0;
+        onPackageBuildFinished(state == 2);
+    }
     pollScriptChanges(dt);
     git_.update();  // hub: clone / init results
     codeEditor_.setLanguage(language());
     codeEditor_.update(dt);
 
     // modules enabled or disabled in the Package Manager: applied between frames
-    if (modulesDirty_) {
-        modulesDirty_ = false;
-        reloadModules();
+    if (packagesDirty_) {
+        packagesDirty_ = false;
+        reloadPackages();
     }
-    forEachModule("update", [dt](EditorModule& m) { m.update(dt); });
+    forEachPackage("update", [dt](EditorPackage& m) { m.update(dt); });
     autosave(dt);
 
     // game build + processes started from the editor
@@ -1057,7 +1087,8 @@ void EditorApp::beginUiFrame() {
     // The scene target follows the size the viewport panel asked for last frame.
     uint32_t w = static_cast<uint32_t>(std::max(1.0f, requestedViewportSize_.x));
     uint32_t h = static_cast<uint32_t>(std::max(1.0f, requestedViewportSize_.y));
-    viewportTexture_ = app_->sceneTexture(w, h);
+    scene_->ensureTarget(w, h);
+    viewportTexture_ = app_->sceneTexture(scene_->colorView());
     viewportSize_ = {static_cast<float>(w), static_cast<float>(h)};
 }
 
@@ -1083,7 +1114,7 @@ void EditorApp::drawUi() {
         panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
         panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);
         if (bool& open = windowOpen("CodeEditor", false)) guard("Code editor", [this, &open] { codeEditor_.draw(&open); });
-        forEachModule("drawWindows", [](EditorModule& m) { m.drawWindows(); });
+        forEachPackage("drawWindows", [](EditorPackage& m) { m.drawWindows(); });
     } else {
         guard("Hub", [this] { drawHub(); });
     }
@@ -1353,12 +1384,10 @@ void EditorApp::drawModals() {
         ImGui::SetNextItemWidth(460);
         ImGui::InputTextWithHint(tr("URL"), "https://github.com/user/package.git#v1.0", packageUrl_, sizeof(packageUrl_));
         ImGui::TextDisabled("%s", tr("Optional: #tag or #branch at the end picks a version."));
-        ImGui::Checkbox(tr("Engine module (C++ code: added to the engine, needs an editor rebuild)"), &packageAsEngineModule_);
-        ImGui::TextWrapped("%s", packageAsEngineModule_ ? tr("Cloned into <engine>/modules/. After Tools > Rebuild editor from source it appears in the Package Manager like the built-in modules.")
-                                                        : tr("Cloned into Packages/ of this project. Its C# scripts (Scripts/Shared, Server, Client) are compiled with the game."));
+        ImGui::TextWrapped("%s", tr("Cloned into Packages/ of this project. Its C# (Scripts/Shared, Server, Client) is compiled with the game, its C++ (Native/) is built against the engine's SDK."));
         ImGui::BeginDisabled(packageUrl_[0] == 0 || git_.busy());
         if (ImGui::Button(tr("Add"), ImVec2(120, 0))) {
-            addPackageFromGit(packageUrl_, packageAsEngineModule_);
+            addPackageFromGit(packageUrl_);
             packageUrl_[0] = 0;
             ImGui::CloseCurrentPopup();
         }

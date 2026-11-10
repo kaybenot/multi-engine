@@ -1,0 +1,14 @@
+{
+  "id": "com.example.hello",
+  "displayName": "Hello (native package example)",
+  "version": "1.0.0",
+  "engine": "0.4.0",
+  "category": "Examples",
+  "description": "The smallest native package: built outside the engine against its SDK, it adds a component and counts the server worlds it was attached to. build.bat test builds it and checks that the engine loads it.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": ["server", "client", "editor"],
+  "native": ["runtime"]
+}

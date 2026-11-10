@@ -6,7 +6,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/Git.h"
 #include "me/editor/Platform.h"
-#include "me/modules/Module.h"
+#include "me/packages/Package.h"
 #include "me/runtime/GameRuntime.h"
 
 namespace me::editor {
@@ -269,7 +269,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         const char* scripts;
     } sides[] = {{"server", serverDir, out.serverExe, serverBin, "Game.Server."}, {"client", clientDir, out.clientExe, clientBin, "Game.Client."}};
 
-    const std::vector<std::string> modules = resolveEnabledModules(ModuleCatalog::instance(), p.settings);
+    const std::vector<std::string> modules = resolveEnabledPackages(PackageCatalog::instance(), p.settings);
     const bool database = std::find(modules.begin(), modules.end(), "me.database") != modules.end();
 
     for (const Side& side : sides) {

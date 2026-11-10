@@ -1,0 +1,16 @@
+{
+  "id": "me.net.enet",
+  "displayName": "UDP transport (ENet)",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Networking",
+  "description": "Reliable and unreliable UDP channels between the game server and its clients (ENet). Play mode in the editor uses an in-memory network instead.",
+  "author": "Multi Engine",
+  "url": "https://github.com/lsalzman/enet",
+  "dependencies": {
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": ["server", "client"],
+  "required": true,
+  "native": ["runtime"]
+}

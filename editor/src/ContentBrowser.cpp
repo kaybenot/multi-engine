@@ -10,6 +10,7 @@
 #include "EditorApp.h"
 #include "me/editor/Platform.h"
 #include "me/core/Log.h"
+#include "me/rendering/RenderComponents.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -166,7 +167,7 @@ void EditorApp::drawCreateMenuItems(const fs::path& folder) {
     if (ImGui::MenuItem(tr("C# Event"))) create(CreateKind::Script, ScriptKind::Event);
     // modules: shader graphs, materials, ...
     const fs::path target = inAssets(folder / "x") ? folder : project_.assetsDir();
-    forEachModule("drawCreateMenu", [&](EditorModule& m) { m.drawCreateMenu(target); });
+    forEachPackage("drawCreateMenu", [&](EditorPackage& m) { m.drawCreateMenu(target); });
 }
 
 void EditorApp::drawContentContextMenu(const fs::path& folder) {
@@ -197,7 +198,7 @@ void EditorApp::drawItemContextMenu(const fs::path& path) {
             assetChanged(info->id);
         }
     }
-    if (info) forEachModule("drawFileContextMenu", [&](EditorModule& m) { m.drawFileContextMenu(*info); });
+    if (info) forEachPackage("drawFileContextMenu", [&](EditorPackage& m) { m.drawFileContextMenu(*info); });
     if (type == AssetType::Prefab && info && ImGui::MenuItem(tr("Place in scene"), nullptr, false, !session_))
         placeAsset(info->id, placementPoint());
     if (type == AssetType::Scene && ImGui::MenuItem(tr("Set as startup scene"))) {
@@ -384,7 +385,7 @@ void EditorApp::drawContentGrid() {
         }
 
         // badges from modules (version control: changed since the last commit, new, conflict)
-        for (const ActiveModule& m : editorModules_) {
+        for (const ActivePackage& m : editorPackages_) {
             if (m.faulted || !m.module) continue;
             ImU32 c = 0;
             const char* tip = nullptr;

@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "me/render/Math.h"
+#include "me/core/Math.h"
 
 namespace me::editor {
 

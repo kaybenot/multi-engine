@@ -8,6 +8,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -26,9 +27,14 @@
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
 #include "me/net/LoopbackTransport.h"
-#include "me/modules/Module.h"
+#include "me/netcode/NetcodeHooks.h"
+#include "me/netcode/NetworkSettings.h"
+#include "me/physics/PhysicsSettings.h"
+#include "me/netcode/NetComponents.h"
+#include "me/packages/Package.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/profiler/Recorder.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/runtime/PlaySession.h"
 #include "me/world/Builtins.h"
@@ -742,8 +748,8 @@ static void testCharacterPrediction() {
     ps.clientCount = 2;
     ps.network = {.latencyMs = 80, .jitterMs = 15, .lossPercent = 5};
     ps.seed = 7;
-    ModuleSet modules;  // default project: physics on
-    modules.load(ProjectSettings{}, kModuleServer | kModuleClient);
+    PackageSet modules;  // default project: physics on
+    modules.load(ProjectSettings{}, kContextServer | kContextClient);
     PlaySession session(module, ps, &modules);
     CHECK(session.start());
     const float frame = 1.0f / 60;
@@ -815,29 +821,29 @@ static void testCharacterPrediction() {
 // gone (no physics components, no PhysicsWorld, no prediction). Project settings round trip.
 static void testModulesAndSettings() {
     namespace fs = std::filesystem;
-    const ModuleCatalog& catalog = ModuleCatalog::instance();
+    const PackageCatalog& catalog = PackageCatalog::instance();
     CHECK(catalog.find("me.physics") != nullptr);
-    CHECK(catalog.find("me.net.enet") != nullptr && catalog.find("me.net.enet")->info.required);
+    CHECK(catalog.find("me.net.enet") != nullptr && catalog.find("me.net.enet")->required);
 
     ProjectSettings settings;
     std::vector<std::string> warnings;
-    auto enabled = resolveEnabledModules(catalog, settings, &warnings);
+    auto enabled = resolveEnabledPackages(catalog, settings, &warnings);
     auto has = [](const std::vector<std::string>& v, const char* id) { return std::find(v.begin(), v.end(), id) != v.end(); };
     CHECK(has(enabled, "me.physics") && has(enabled, "me.net.enet"));
     CHECK(warnings.empty());
 
-    settings.packages.modules["me.physics"] = false;
-    settings.packages.modules["me.net.enet"] = false;   // required: stays on
-    settings.packages.modules["com.example.missing"] = true;
+    settings.packages.enabled["me.physics"] = false;
+    settings.packages.enabled["me.net.enet"] = false;   // required: stays on
+    settings.packages.enabled["com.example.missing"] = true;
     warnings.clear();
-    enabled = resolveEnabledModules(catalog, settings, &warnings);
+    enabled = resolveEnabledPackages(catalog, settings, &warnings);
     CHECK(!has(enabled, "me.physics"));
     CHECK(has(enabled, "me.net.enet"));
     CHECK(warnings.size() == 1);  // the missing module
 
     // Physics off: the components are not registered and nothing is predicted.
-    ModuleSet modules;
-    modules.load(settings, kModuleServer | kModuleClient);
+    PackageSet modules;
+    modules.load(settings, kContextServer | kContextClient);
     CHECK(!modules.enabled("me.physics") && modules.find("me.physics") == nullptr);
     ComponentRegistry reg;
     registerBuiltins(reg);
@@ -847,13 +853,13 @@ static void testModulesAndSettings() {
     LoopbackNetwork net(3);
     RpcRegistry rpcs;
     ServerHost server(net.server(), reg, rpcs);
-    modules.serverCreated(server);
+    notifyServerCreated(&modules, server);
     CHECK(server.physics() == nullptr);
     for (int i = 0; i < 3; ++i) server.tick();  // runs fine without physics
 
     // Physics on (the default): every world gets one.
-    ModuleSet withPhysics;
-    withPhysics.load(ProjectSettings{}, kModuleServer | kModuleClient);
+    PackageSet withPhysics;
+    withPhysics.load(ProjectSettings{}, kContextServer | kContextClient);
     ComponentRegistry reg2;
     registerBuiltins(reg2);
     withPhysics.registerComponents(reg2);
@@ -861,35 +867,41 @@ static void testModulesAndSettings() {
     CHECK(reg2.find(kCharacterControllerName) != nullptr);
     LoopbackNetwork net2(4);
     ServerHost server2(net2.server(), reg2, rpcs);
-    withPhysics.serverCreated(server2);
+    notifyServerCreated(&withPhysics, server2);
     CHECK(server2.physics() != nullptr && server2.physics()->role() == PhysicsWorld::Role::Server);
 
     // Settings: one file per section, unknown (module) sections kept, values clamped.
     fs::path dir = fs::temp_directory_path() / "me_test_settings";
     fs::remove_all(dir);
     ProjectSettings a;
-    a.network.port = 7800;
-    a.network.tickRate = 30;
-    a.physics.gravity = {0, -20, 0};
+    NetworkSettings an;
+    an.port = 7800;
+    an.tickRate = 30;
+    a.set(an);
+    PhysicsSettings ap;
+    ap.gravity = {0, -20, 0};
+    a.set(ap);
     a.player.productName = "Test Game";
-    a.packages.modules["me.profiler"] = false;
-    a.packages.packages.push_back({"com.example.inventory", "git+https://example.com/inventory.git#v1"});
+    a.packages.enabled["me.profiler"] = false;
+    a.packages.installed.push_back({"com.example.inventory", "git+https://example.com/inventory.git#v1"});
     a.section("MyModule") = nlohmann::json{{"answer", 42}};
     CHECK(a.save(dir));
     CHECK(fs::exists(dir / "Network.json") && fs::exists(dir / "Physics.json") && fs::exists(dir / "MyModule.json"));
     ProjectSettings b;
     CHECK(b.load(dir));
-    CHECK(b.network.port == 7800 && b.network.tickRate == 30 && b.physics.gravity.y == -20.0f);
+    CHECK(b.get<NetworkSettings>().port == 7800 && b.get<NetworkSettings>().tickRate == 30 && b.get<PhysicsSettings>().gravity.y == -20.0f);
     CHECK(b.player.productName == "Test Game");
-    CHECK(b.packages.modules.count("me.profiler") && !b.packages.modules["me.profiler"]);
-    CHECK(b.packages.packages.size() == 1 && b.packages.packages[0].id == "com.example.inventory");
+    CHECK(b.packages.enabled.count("me.profiler") && !b.packages.enabled["me.profiler"]);
+    CHECK(b.packages.installed.size() == 1 && b.packages.installed[0].id == "com.example.inventory");
     CHECK(b.findSection("MyModule") && (*b.findSection("MyModule"))["answer"] == 42);
     ProjectSettings c;
     c.fromJson(b.toJson());  // game.json path
-    CHECK(c.network.port == 7800 && c.findSection("MyModule"));
+    CHECK(c.get<NetworkSettings>().port == 7800 && c.findSection("MyModule"));
     c.fromJson(nlohmann::json{{"Network", {{"tickRate", 100000}, {"port", "oops"}}}});
-    CHECK(c.network.tickRate == 240 && c.network.port == 7800);  // clamped; wrong type ignored
-    CHECK(c.serverSettings().tickRate == 240 && c.clientSettings().predictCharacter);
+    c.fromJson(nlohmann::json{{"Network", {{"interestRadius", 50}}}});
+    CHECK(c.get<NetworkSettings>().tickRate == 240 && c.get<NetworkSettings>().interestRadius == 50.0f);  // clamped; other keys kept
+    CHECK(c.get<NetworkSettings>().port == 7777);  // wrong type: the default
+    CHECK(serverSettings(c).tickRate == 240 && clientSettings(c).predictCharacter);
     fs::remove_all(dir);
 }
 
@@ -897,8 +909,8 @@ static void testModulesAndSettings() {
 // nested zones and counters, and captures survive a save / load.
 static void testProfiler() {
     namespace fs = std::filesystem;
-    ModuleSet modules;
-    modules.load(ProjectSettings{}, kModuleServer | kModuleClient);
+    PackageSet modules;
+    modules.load(ProjectSettings{}, kContextServer | kContextClient);
     CHECK(modules.enabled("me.profiler"));
     profiling::Controller* control = profiling::controller();
     CHECK(control != nullptr);
@@ -1096,7 +1108,35 @@ static void testEventsInHosts() {
     CHECK(client.frame() == clientFrame + 1);  // one event frame per client frame
 }
 
-int main() {
+// A package built outside the engine against its SDK (build.bat test builds
+// tests/sdk_project/Packages/com.example.hello into <project>/Library/PackageBuilds): the
+// engine finds it in the project, loads its library and the package adds its component.
+static void testSdkPackage(const std::filesystem::path& project) {
+    PackageCatalog& catalog = PackageCatalog::instance();
+    catalog.scanProject(project);
+    const PackageManifest* m = catalog.find("com.example.hello");
+    CHECK(m != nullptr && m->source == PackageSource::Project);
+    if (!m) return;
+    std::string error;
+    const PackageEntry* entry = catalog.loadRuntime(*m, &error);
+    if (!entry) std::printf("  %s\n", error.c_str());
+    CHECK(entry != nullptr && entry->abiVersion == kPackageAbiVersion && entry->create != nullptr);
+    PackageSet packages;  // project packages are on unless switched off
+    std::vector<std::string> warnings;
+    packages.load(ProjectSettings{}, kContextServer | kContextClient, &warnings);
+    for (const auto& w : warnings) std::printf("  %s\n", w.c_str());
+    CHECK(packages.enabled("com.example.hello") && packages.find("com.example.hello") != nullptr);
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    packages.registerComponents(reg);
+    reg.finalize();
+    CHECK(reg.find("Hello") != nullptr);
+}
+
+int main(int argc, char** argv) {
+    std::filesystem::path sdkProject;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::string_view(argv[i]) == "--sdk-project") sdkProject = argv[i + 1];
     struct Test {
         const char* name;
         std::function<void()> fn;
@@ -1115,8 +1155,15 @@ int main() {
         {"profiler", testProfiler},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
+        {"package built against the SDK", [&] {
+             if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
+             else testSdkPackage(sdkProject);
+         }},
     };
     setLogLevel(LogLevel::Warn);
+    // Engine packages: package.json files in the source tree, libraries next to this executable.
+    PackageCatalog::instance().scanEngine(ME_PACKAGES_DIR, native::executableDirectory());
+    for (const auto& e : PackageCatalog::instance().scanErrors()) std::printf("package scan: %s\n", e.c_str());
     for (auto& t : tests) {
         int before = g_failures;
         std::printf("[ RUN  ] %s\n", t.name);

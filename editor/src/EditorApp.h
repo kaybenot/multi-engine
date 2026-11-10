@@ -24,11 +24,12 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Input.h"
 #include "me/editor/EditorContext.h"
-#include "me/editor/EditorModule.h"
+#include "me/editor/EditorPackage.h"
 #include "me/editor/Git.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
-#include "me/modules/Module.h"
+#include "me/netcode/NetComponents.h"
+#include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
 #include "me/render/WorldView.h"
 #include "me/runtime/PlaySession.h"
@@ -61,8 +62,8 @@ struct EditorOptions {
 // Play mode serializes the edited scene into a fresh server world and starts N clients; the
 // edited scene itself is never touched by play mode.
 //
-// Engine modules (physics, profiler, version control, model import, ...) plug in through
-// EditorModule; the editor is their EditorContext. A module that throws is switched off for
+// Packages (physics, profiler, version control, model import, ...) plug in through their
+// editor libraries (EditorPackage); the editor is their EditorContext. A package that throws is switched off for
 // the session instead of taking the editor down (see guard()).
 class EditorApp final : public EditorContext {
 public:
@@ -89,10 +90,10 @@ public:
     const Project& project() const override { return project_; }
     ProjectSettings& projectSettings() override { return project_.settings; }
     void saveProjectSettings() override;
-    const ModuleSet& modules() const override { return modules_; }
+    const PackageSet& packages() const override { return packages_; }
     const std::filesystem::path& engineDir() const override { return options_.engineDir; }
     const std::filesystem::path& userDir() const override { return options_.userDir; }
-    nlohmann::json& moduleSettings(const std::string& moduleId) override;
+    nlohmann::json& packageSettings(const std::string& packageId) override;
     void saveEditorSettings() override { saveSettings(); }
     World& editWorld() override { return edit_.world(); }
     const ComponentRegistry& registry() const override { return const_cast<EditScene&>(edit_).registry(); }
@@ -141,9 +142,9 @@ private:
         render::SceneInstance instance;
         bool marker;  // ServerOnly entity (drawn as a marker with its name)
     };
-    struct ActiveModule {  // editor part of an enabled module
+    struct ActivePackage {  // editor part of an enabled package
         std::string id;
-        std::unique_ptr<EditorModule> module;
+        std::unique_ptr<EditorPackage> module;
         bool faulted = false;  // threw: switched off until the project is opened again
     };
 
@@ -157,13 +158,13 @@ private:
     void saveSettings();
     void writeEngineProps();  // Library/Engine.props: where this machine's engine is
 
-    // ---- modules (EditorModules.cpp)
-    void loadModules();    // runtime + editor parts of the project's enabled modules
-    void unloadModules();
-    void reloadModules();  // after enabling / disabling one (stops play mode)
-    void setModuleEnabled(const std::string& id, bool enabled);
-    // Calls fn(module) for every working editor module; one that throws is switched off.
-    void forEachModule(const char* what, const std::function<void(EditorModule&)>& fn);
+    // ---- packages (EditorPackages.cpp)
+    void loadPackages();    // runtime objects + editor libraries of the project's enabled packages
+    void unloadPackages();
+    void reloadPackages();  // after enabling / disabling one (stops play mode)
+    void setPackageEnabled(const std::string& id, bool enabled);
+    // Calls fn(package) for every working editor package; one that throws is switched off.
+    void forEachPackage(const char* what, const std::function<void(EditorPackage&)>& fn);
     // Runs `fn`, turning a C++ exception into an error message (and a restored ImGui state).
     bool guard(const char* what, const std::function<void()>& fn);
 
@@ -269,14 +270,25 @@ private:
     void drawModals();
     void openModal(Modal modal) { requestedModal_ = modal; }
 
+    // ---- native code of project packages (PackageBuild.cpp)
+    std::filesystem::path sdkCmakeDir() const;  // MultiEngineConfig.cmake of this engine ("" = none)
+    static bool hasNativeSource(const PackageManifest& m);  // Packages/<id>/Native/CMakeLists.txt
+    bool nativePackageOutdated(const PackageManifest& m) const;
+    void startPackageBuild(const std::vector<std::string>& ids);
+    void buildOutdatedPackages();
+    void onPackageBuildFinished(bool ok);
+    void swapInRebuiltPackages();
+
     // ---- project settings, packages (ProjectSettingsWindow.cpp, PackageManager.cpp)
     void drawProjectSettings();
     void drawPackageManager();
     void drawPackageDetails();
-    void addPackageFromGit(const std::string& url, bool engineModule);
+    void addPackageFromGit(const std::string& url);
     void addPackageFromFolder(const std::filesystem::path& folder);
     void removePackage(const std::string& id);
     void updatePackage(const std::string& id);
+    void onPackagesInstalled();
+    void importSample(const PackageManifest& m, const PackageSample& sample);
     void fetchRegistry();
 
     // ---- build settings & run (BuildAndRun.cpp)
@@ -311,6 +323,7 @@ private:
     render::AppWindow* app_ = nullptr;
     SDL_Window* window_ = nullptr;
     render::VulkanContext* ctx_ = nullptr;
+    std::unique_ptr<render::SceneRenderer> sceneRenderer_;  // the scene view's renderer
     render::SceneRenderer* scene_ = nullptr;
     std::unique_ptr<Thumbnails> thumbnails_;  // content browser pictures (null if they failed to start)
     EditorOptions options_;
@@ -318,11 +331,11 @@ private:
     std::filesystem::path settingsFile_;
     bool quit_ = false;
 
-    // modules
-    ModuleSet modules_;
-    std::vector<ActiveModule> editorModules_;
-    std::vector<std::string> moduleWarnings_;
-    bool modulesDirty_ = false;  // reload requested (applied between frames)
+    // packages
+    PackageSet packages_;
+    std::vector<ActivePackage> editorPackages_;
+    std::vector<std::string> packageWarnings_;
+    bool packagesDirty_ = false;  // reload requested (applied between frames)
 
     // the built-in code editor (+ the C# language server it runs for the project)
     CodeEditor codeEditor_;
@@ -363,6 +376,11 @@ private:
     float prefsCheckTimer_ = 0;
     EditScene edit_;
     float autosaveTimer_ = 0;
+
+    // native package builds (CMake on a worker thread)
+    std::thread packageBuildThread_;
+    std::atomic<int> packageBuildState_{0};  // 0 idle, 1 running, 2 succeeded, 3 failed
+    std::atomic<bool> packageBuildNeedsRestart_{false};
 
     // scripts (dotnet build on a worker thread)
     std::thread buildThread_;
@@ -435,7 +453,6 @@ private:
     bool projectSettingsDirty_ = false;
     std::string selectedPackage_;
     char packageUrl_[512] = {};
-    bool packageAsEngineModule_ = false;
     nlohmann::json registryIndex_;
     std::string registryStatus_;
     std::atomic<int> registryState_{0};  // 0 idle, 1 loading, 2 done

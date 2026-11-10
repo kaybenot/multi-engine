@@ -1,0 +1,42 @@
+#pragma once
+// Engine version and semantic versions of packages.
+#include <compare>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace me {
+
+// Version of the engine (core + the packages shipped with it).
+inline constexpr const char* kEngineVersion = "0.4.0";
+
+// Version of the binary interface between the core and package libraries. A package library
+// built for another value is refused at load time (it must be rebuilt against this engine's
+// SDK). Raised whenever a change breaks compiled packages: a changed class layout, a removed
+// or changed virtual function, a changed entry point.
+inline constexpr uint32_t kPackageAbiVersion = 1;
+
+// major.minor.patch (anything after a '-' or '+' is ignored: "1.2.0-preview" == 1.2.0).
+struct Version {
+    int major = 0;
+    int minor = 0;
+    int patch = 0;
+
+    // "1", "1.2" and "1.2.3" are accepted (missing parts are 0).
+    static bool parse(std::string_view text, Version& out);
+    std::string toString() const;
+    auto operator<=>(const Version&) const = default;
+};
+
+// Does `version` satisfy `range`? Ranges (as in npm / Unity packages):
+//   ""  or "*"     any version
+//   "1.2.3"        1.2.3 or newer (same as ">=1.2.3")
+//   ">=1.2.3"      1.2.3 or newer
+//   "^1.2.3"       1.2.3 or newer with the same major version (0.x: the same minor version,
+//                  because before 1.0 a minor version may break the API)
+//   "~1.2.3"       1.2.3 or newer with the same major and minor version
+//   "=1.2.3"       exactly 1.2.3
+// An unreadable version or range never matches.
+bool versionMatches(std::string_view version, std::string_view range);
+
+}  // namespace me

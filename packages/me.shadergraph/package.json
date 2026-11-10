@@ -1,0 +1,16 @@
+{
+  "id": "me.shadergraph",
+  "displayName": "Shader Graph",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "Node-based shaders (like Unity / Unreal shader graphs) compiled with Slang, materials, texture import (PNG, JPG, TGA, BMP, HDR) and custom nodes written in Slang. Editor only: games get the compiled shaders and textures.",
+  "author": "Multi Engine",
+  "url": "https://shader-slang.org",
+  "dependencies": {
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": ["editor"],
+  "enabledByDefault": true,
+  "native": ["editor"]
+}

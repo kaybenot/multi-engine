@@ -1,0 +1,145 @@
+#include "me/runtime/ProjectSettings.h"
+
+#include <algorithm>
+
+#include "me/assets/Scene.h"
+#include "me/core/Json.h"
+
+namespace me {
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+namespace {
+
+json playerJson(const PlayerSettings& s) {
+    return {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
+            {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
+            {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder}};
+}
+void playerFrom(const json& j, PlayerSettings& s) {
+    jsonRead(j, "productName", s.productName);
+    jsonRead(j, "company", s.company);
+    jsonRead(j, "version", s.version);
+    jsonRead(j, "windowWidth", s.windowWidth);
+    jsonRead(j, "windowHeight", s.windowHeight);
+    jsonRead(j, "fullscreen", s.fullscreen);
+    jsonRead(j, "vsync", s.vsync);
+    jsonRead(j, "prefsInGameFolder", s.prefsInGameFolder);
+    s.windowWidth = std::clamp(s.windowWidth, 320, 16384);
+    s.windowHeight = std::clamp(s.windowHeight, 240, 16384);
+}
+
+// Packages renamed or split since earlier engine versions: old id -> new id.
+const char* renamedPackage(const std::string& id) {
+    if (id == "me.render.vulkan") return "me.graphics";
+    return nullptr;
+}
+
+json packagesJson(const PackageSettings& s) {
+    json enabled = json::object();
+    for (const auto& [id, on] : s.enabled) enabled[id] = on;
+    json installed = json::array();
+    for (const auto& p : s.installed) installed.push_back({{"id", p.id}, {"source", p.source}});
+    // Key names kept from engine 0.3 ("modules" / "packages"), so older projects open unchanged.
+    return {{"modules", enabled}, {"packages", installed}, {"registry", s.registry}};
+}
+void packagesFrom(const json& j, PackageSettings& s) {
+    if (!j.is_object()) return;
+    if (auto it = j.find("modules"); it != j.end() && it->is_object()) {
+        s.enabled.clear();
+        for (const auto& [id, on] : it->items()) {
+            if (!on.is_boolean()) continue;
+            const char* renamed = renamedPackage(id);
+            s.enabled[renamed ? renamed : id] = on.get<bool>();
+        }
+    }
+    if (auto it = j.find("packages"); it != j.end() && it->is_array()) {
+        s.installed.clear();
+        for (const auto& p : *it) {
+            if (!p.is_object() || !p.contains("id")) continue;
+            PackageRef ref;
+            jsonRead(p, "id", ref.id);
+            jsonRead(p, "source", ref.source);
+            if (!ref.id.empty()) s.installed.push_back(ref);
+        }
+    }
+    jsonRead(j, "registry", s.registry);
+}
+
+struct Section {
+    const char* name;
+    json (*save)(const ProjectSettings&);
+    void (*load)(const json&, ProjectSettings&);
+};
+
+// Sections of the core; every other one belongs to a package (ProjectSettings::get<T>()).
+const Section kSections[] = {
+    {"Player", [](const ProjectSettings& s) { return playerJson(s.player); }, [](const json& j, ProjectSettings& s) { playerFrom(j, s.player); }},
+    {"Packages", [](const ProjectSettings& s) { return packagesJson(s.packages); }, [](const json& j, ProjectSettings& s) { packagesFrom(j, s.packages); }},
+};
+
+const Section* knownSection(std::string_view name) {
+    for (const Section& s : kSections)
+        if (name == s.name) return &s;
+    return nullptr;
+}
+
+}  // namespace
+
+bool ProjectSettings::load(const fs::path& folder, std::string* error) {
+    markAllChanged();
+    std::error_code ec;
+    if (!fs::is_directory(folder, ec)) return true;  // nothing saved yet: defaults
+    for (const auto& entry : fs::directory_iterator(folder, ec)) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+        json j;
+        std::string err;
+        if (!scene::readJson(entry.path(), j, &err)) {
+            if (error) *error = err;  // keep going: one broken file should not lose the others
+            continue;
+        }
+        const std::string name = entry.path().stem().string();
+        if (const Section* s = knownSection(name)) s->load(j, *this);
+        else sections[name] = j;
+    }
+    return true;
+}
+
+bool ProjectSettings::save(const fs::path& folder, std::string* error) const {
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    if (ec) {
+        if (error) *error = "cannot create " + folder.string() + ": " + ec.message();
+        return false;
+    }
+    bool ok = true;
+    for (const Section& s : kSections) ok &= scene::writeJson(folder / (std::string(s.name) + ".json"), s.save(*this), error);
+    for (const auto& [name, j] : sections)
+        if (!j.is_null()) ok &= scene::writeJson(folder / (name + ".json"), j, error);
+    return ok;
+}
+
+json ProjectSettings::toJson() const {
+    json all = json::object();
+    for (const Section& s : kSections) all[s.name] = s.save(*this);
+    for (const auto& [name, j] : sections)
+        if (!j.is_null()) all[name] = j;
+    return all;
+}
+
+void ProjectSettings::fromJson(const json& all) {
+    if (!all.is_object()) return;
+    markAllChanged();
+    for (const auto& [name, j] : all.items()) {
+        if (const Section* s = knownSection(name)) s->load(j, *this);
+        else if (j.is_object() && sections[name].is_object()) sections[name].update(j);  // keys not given keep their values
+        else sections[name] = j;
+    }
+}
+
+const json* ProjectSettings::findSection(const std::string& name) const {
+    auto it = sections.find(name);
+    return it == sections.end() ? nullptr : &it->second;
+}
+
+}  // namespace me

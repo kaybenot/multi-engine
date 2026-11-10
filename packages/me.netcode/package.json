@@ -1,0 +1,16 @@
+{
+  "id": "me.netcode",
+  "displayName": "Netcode",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Networking",
+  "description": "The authoritative server and its clients: replication of components with interest management (view distance), delta compression and quantization, RPCs and messages, client-side prediction of the player's character, the in-memory network of play mode (simulated lag and loss) and the play session the editor runs when you press Play.",
+  "author": "Multi Engine",
+  "dependencies": {},
+  "optionalDependencies": {
+    "me.physics": "^0.4.0"
+  },
+  "contexts": ["server", "client", "editor"],
+  "required": true,
+  "native": ["runtime"]
+}

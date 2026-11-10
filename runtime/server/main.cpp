@@ -33,6 +33,8 @@
 #include "me/net/EnetTransport.h"
 #include "me/replication/ServerHost.h"
 #include "me/runtime/GameRuntime.h"
+#include "me/netcode/NetcodeHooks.h"
+#include "me/netcode/NetworkSettings.h"
 #include "me/scripting/ManagedModule.h"
 
 using namespace me;
@@ -45,13 +47,13 @@ void onSignal(int) { g_stop = true; }
 int main(int argc, char** argv) {
     GameRuntime game;
     std::string error;
-    if (!game.load(executableDirectory(), kModuleServer, &error, GameRuntime::managedArgs(argc, argv))) {
+    if (!game.load(executableDirectory(), kContextServer, &error, GameRuntime::managedArgs(argc, argv))) {
         logError("cannot start: {}", error);
         return 1;
     }
     GameConfig config = game.config();
     EnetServerSettings net;
-    net.port = config.settings.network.port;
+    net.port = config.settings.get<NetworkSettings>().port;
     std::string sceneOverride;
     double profileSeconds = -1;  // < 0: no recording; 0: until the server stops
     for (int i = 1; i < argc; ++i) {
@@ -79,9 +81,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    ServerSettings settings = config.settings.serverSettings();
+    ServerSettings settings = serverSettings(config.settings);
     ServerHost server(*transport, game.components(), game.rpcs(), settings);
-    game.modules().serverCreated(server);
+    notifyServerCreated(&game.packages(), server);
 
     if (!sceneOverride.empty()) config.startupScene = sceneOverride;
     std::string sceneText;
@@ -148,7 +150,7 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_until(next);
     }
     saveProfile();
-    game.modules().serverDestroyed(server);
+    notifyServerDestroyed(&game.packages(), server);
     logInfo("server stopped");
     return 0;
 }

@@ -11,6 +11,7 @@
 #include "EditorApp.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
+#include "me/netcode/NetworkSettings.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -113,7 +114,7 @@ void EditorApp::onGameBuildFinished(bool ok) {
     logInfo("{}", trf("Game built: {}", pathToUtf8(out.serverExe.parent_path().parent_path())));
     if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows)
         logInfo("{}", tr("Linux: copy the folder to the server, then chmod +x the executables (the .NET 8 runtime must be installed there)."));
-    forEachModule("onEvent", [](EditorModule& m) { m.onEvent(EditorEvent::GameBuilt); });
+    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::GameBuilt); });
     if (runAfterBuild_) {
         runAfterBuild_ = false;
         runServer();
@@ -142,7 +143,7 @@ void EditorApp::runServer() {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.serverExe.filename()), error));
         return;
     }
-    logInfo("{}", trf("Server started (UDP port {}).", project_.settings.network.port));
+    logInfo("{}", trf("Server started (UDP port {}).", project_.settings.get<NetworkSettings>().port));
     running_.push_back(std::move(game));
 }
 
@@ -159,7 +160,7 @@ void EditorApp::runClient() {
     game.label = trf("Client {}", clients + 1);
     game.process = std::make_unique<ChildProcess>();
     std::string error;
-    std::vector<std::string> args = {"--connect", std::format("127.0.0.1:{}", project_.settings.network.port)};
+    std::vector<std::string> args = {"--connect", std::format("127.0.0.1:{}", project_.settings.get<NetworkSettings>().port)};
     if (!game.process->start(out.clientExe, args, out.clientExe.parent_path(), false, &error)) {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.clientExe.filename()), error));
         return;
@@ -270,8 +271,8 @@ void EditorApp::drawBuildSettings() {
     ImGui::SeparatorText(tr("Run on this PC"));
     GameBuildOutput local = gameBuildPaths(project_, project_.buildsDir(), hostPlatform());
     const bool localBuilt = fs::exists(local.serverExe, ec) && fs::exists(local.clientExe, ec);
-    ImGui::TextDisabled("%s", trf("UDP port {}, {} Hz, view distance {:.0f} m (Project Settings > Network)", project_.settings.network.port,
-                                  project_.settings.network.tickRate, project_.settings.network.interestRadius)
+    ImGui::TextDisabled("%s", trf("UDP port {}, {} Hz, view distance {:.0f} m (Project Settings > Network)", project_.settings.get<NetworkSettings>().port,
+                                  project_.settings.get<NetworkSettings>().tickRate, project_.settings.get<NetworkSettings>().interestRadius)
                                   .c_str());
     ImGui::SetNextItemWidth(120);
     if (ui::sliderInt(tr("Clients with Build And Run"), &settings_.runClients, 0, 8, "%d", 0, 64)) saveSettings();

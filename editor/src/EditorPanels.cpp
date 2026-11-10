@@ -13,7 +13,10 @@
 #include "me/editor/Platform.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/netcode/NetComponents.h"
+#include "me/netcode/NetworkSettings.h"
 #include "me/render/SceneRenderer.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
@@ -136,7 +139,7 @@ void EditorApp::drawPlaySettings() {
     ui::sliderInt(tr("Clients"), &playSettings_.clientCount, 0, 16, "%d", 0, 256);
     ImGui::EndDisabled();
     // Server settings belong to the project (game builds use them too).
-    const NetworkSettings& net = project_.settings.network;
+    const NetworkSettings& net = project_.settings.get<NetworkSettings>();
     ImGui::TextDisabled("%s", trf("Server: {} Hz, view distance {:.0f} m", net.tickRate, net.interestRadius).c_str());
     ImGui::SameLine();
     if (ImGui::SmallButton(tr("Project Settings..."))) {
@@ -400,7 +403,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             widget.options = kAreaShapes;
         } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
         else
-            for (const ActiveModule& m : editorModules_)
+            for (const ActivePackage& m : editorPackages_)
                 if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
         if (widget.kind == FieldWidget::Kind::Hidden) continue;
         ImGui::PushID(static_cast<int>(i));
@@ -610,7 +613,7 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         if (!open) toRemove = c;
         if (expanded) {
             changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false);
-            forEachModule("drawComponentExtras", [&](EditorModule& m) { changed |= m.drawComponentExtras(world, e, desc); });
+            forEachPackage("drawComponentExtras", [&](EditorPackage& m) { changed |= m.drawComponentExtras(world, e, desc); });
         }
         ImGui::PopID();
     }
@@ -817,7 +820,7 @@ void EditorApp::drawAssetInspector() {
             if (!info) break;
             // import settings come from the importer (model import module)
             bool drawn = false;
-            forEachModule("drawAssetInspector", [&](EditorModule& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn)
                 ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("No importer for models: enable \"Model import (assimp)\" in the Package Manager."));
             render::MeshHandle mesh = scene_->meshFor(info->id);
@@ -838,7 +841,7 @@ void EditorApp::drawAssetInspector() {
         case AssetType::Texture:
         case AssetType::ShaderGraph: {
             bool drawn = false;
-            if (info) forEachModule("drawAssetInspector", [&](EditorModule& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"Shader Graph\" in the Package Manager to edit this file."));
             break;
         }

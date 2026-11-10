@@ -1,0 +1,136 @@
+# The installed engine = the SDK: everything needed to make games AND to build packages for
+# this engine without its source code.
+#
+#   cmake --install build/<Config> --prefix <folder>        (build.bat sdk -> build\<Config>\sdk)
+#
+#   <folder>/
+#     bin/                    editor, GameServer, GameClient, me.core + package libraries, imgui, SDL3,
+#                             shaders/ (SPIR-V), managed/ (C#), tools/, docs/
+#     lib/                    import libraries (Windows) and the static Vulkan loader (volk)
+#     core/include/           core headers
+#     editor/include/         editor API for editor libraries of packages (EditorPackage, EditorContext, ...)
+#     editor/locales/
+#     packages/<id>/          package.json, include/, locales/, Documentation~/, Samples~/, shaders/
+#     third_party/include/    headers the engine's headers use (nlohmann/json, Vulkan, volk, VMA, ImGui, SDL3)
+#     templates/              new projects and scripts
+#     cmake/                  MultiEngineConfig.cmake (find_package(MultiEngine)) + Packages.cmake
+#
+# A package built against it (outside the engine):
+#   cmake_minimum_required(VERSION 3.20)
+#   project(MyPackage CXX)
+#   find_package(MultiEngine REQUIRED)       # -DMultiEngine_DIR=<folder>/cmake
+#   me_add_package(TARGET my_package SOURCES src/MyPackage.cpp RUNTIME_FACTORY createMyPackage)
+# The editor does exactly this for packages with a Native/ folder in a project's Packages/.
+
+include(GNUInstallDirs)
+
+# ---- what to install
+install(TARGETS me_core RUNTIME DESTINATION bin LIBRARY DESTINATION bin ARCHIVE DESTINATION lib)
+get_property(_package_targets GLOBAL PROPERTY ME_PACKAGE_TARGETS)
+foreach(t IN LISTS _package_targets)
+    install(TARGETS ${t} RUNTIME DESTINATION bin LIBRARY DESTINATION bin ARCHIVE DESTINATION lib)
+endforeach()
+install(DIRECTORY core/include/ DESTINATION core/include)
+install(FILES cmake/Packages.cmake DESTINATION cmake)
+install(DIRECTORY templates/ DESTINATION templates)
+install(FILES README.md DESTINATION .)
+install(DIRECTORY ${nlohmann_json_SOURCE_DIR}/single_include/ DESTINATION third_party/include)
+
+# Package folders without their sources (headers, manifest, docs, samples, translations, shaders).
+file(GLOB _package_dirs LIST_DIRECTORIES true ${PROJECT_SOURCE_DIR}/packages/*)
+foreach(dir IN LISTS _package_dirs)
+    if(NOT EXISTS ${dir}/package.json)
+        continue()
+    endif()
+    get_filename_component(name ${dir} NAME)
+    install(FILES ${dir}/package.json DESTINATION packages/${name})
+    foreach(sub include locales Documentation~ Samples~ shaders)
+        if(EXISTS ${dir}/${sub})
+            install(DIRECTORY ${dir}/${sub}/ DESTINATION packages/${name}/${sub})
+        endif()
+    endforeach()
+endforeach()
+
+if(TARGET me_graphics)
+    install(TARGETS me_imgui me_volk RUNTIME DESTINATION bin LIBRARY DESTINATION bin ARCHIVE DESTINATION lib)
+    install(FILES $<TARGET_FILE:SDL3-shared> DESTINATION bin)
+    if(WIN32)
+        install(FILES $<TARGET_LINKER_FILE:SDL3-shared> DESTINATION lib)
+    else()
+        install(FILES $<TARGET_SONAME_FILE:SDL3-shared> DESTINATION bin)
+    endif()
+    install(DIRECTORY ${vulkan_headers_SOURCE_DIR}/include/ DESTINATION third_party/include)
+    install(FILES ${volk_SOURCE_DIR}/volk.h DESTINATION third_party/include)
+    install(FILES ${vma_SOURCE_DIR}/include/vk_mem_alloc.h DESTINATION third_party/include)
+    install(FILES ${imgui_SOURCE_DIR}/imgui.h ${imgui_SOURCE_DIR}/imconfig.h ${imgui_SOURCE_DIR}/imgui_internal.h
+                  ${imgui_SOURCE_DIR}/imstb_textedit.h ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.h
+                  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.h ${imguizmo_SOURCE_DIR}/src/ImGuizmo.h
+            DESTINATION third_party/include)
+    install(DIRECTORY ${SDL3_SOURCE_DIR}/include/SDL3 DESTINATION third_party/include)
+    if(EXISTS ${ME_SHADER_OUTPUT_DIR})
+        install(DIRECTORY ${ME_SHADER_OUTPUT_DIR}/ DESTINATION bin/shaders FILES_MATCHING PATTERN "*.spv")
+    endif()
+endif()
+if(TARGET me_editor)
+    install(TARGETS me_editor editor RUNTIME DESTINATION bin LIBRARY DESTINATION bin ARCHIVE DESTINATION lib)
+    install(DIRECTORY editor/include/ DESTINATION editor/include)
+    install(DIRECTORY editor/locales/ DESTINATION editor/locales)
+endif()
+foreach(exe GameServer GameClient)
+    if(TARGET ${exe})
+        install(TARGETS ${exe} RUNTIME DESTINATION bin)
+    endif()
+endforeach()
+# C# assemblies, tools and documentation built by dotnet (build.bat runs it before CMake)
+foreach(sub managed tools docs generators)
+    install(DIRECTORY ${PROJECT_SOURCE_DIR}/bin/${sub}/ DESTINATION bin/${sub} OPTIONAL)
+endforeach()
+
+# ---- MultiEngineConfig.cmake: imported targets with the names packages use inside the engine
+set(_targets "")
+macro(_me_sdk_target name file kind includes deps defs)
+    string(APPEND _targets "me_sdk_import(\"${name}\" \"${file}\" ${kind} \"${includes}\" \"${deps}\" \"${defs}\")\n")
+endmacro()
+_me_sdk_target(core me.core SHARED "core/include;third_party/include" "" "")
+if(TARGET me_graphics)
+    _me_sdk_target(volk me_volk STATIC "third_party/include" "" "VK_NO_PROTOTYPES")
+    _me_sdk_target(sdl3 SDL3 SHARED "third_party/include" "" "")
+    if(WIN32)
+        _me_sdk_target(imgui imgui SHARED "third_party/include" "" "IMGUI_DISABLE_OBSOLETE_FUNCTIONS;IMGUI_IMPL_API=;IMGUI_API=__declspec(dllimport)")
+    else()
+        _me_sdk_target(imgui imgui SHARED "third_party/include" "" "IMGUI_DISABLE_OBSOLETE_FUNCTIONS;IMGUI_IMPL_API=")
+    endif()
+endif()
+foreach(dir IN LISTS _package_dirs)
+    if(NOT EXISTS ${dir}/package.json)
+        continue()
+    endif()
+    get_filename_component(name ${dir} NAME)
+    me_read_package_json(${dir}/package.json S)
+    set(deps "core")
+    foreach(d IN LISTS S_DEPS)
+        list(APPEND deps ${d})
+    endforeach()
+    if(S_ID STREQUAL "me.graphics")
+        list(APPEND deps volk imgui sdl3)
+    endif()
+    set(includes "packages/${name}/include")
+    foreach(d IN LISTS S_OPTIONAL_DEPS)
+        list(APPEND includes "packages/${d}/include")  # headers of optional dependencies (see Packages.cmake)
+    endforeach()
+    if(TARGET MultiEngine::${S_ID})
+        _me_sdk_target(${S_ID} ${S_ID} SHARED "${includes}" "${deps}" "")
+    endif()
+    if(TARGET MultiEngine::${S_ID}.editor)
+        _me_sdk_target(${S_ID}.editor ${S_ID}.editor SHARED "" "${S_ID};editor" "")
+    endif()
+endforeach()
+if(TARGET me_editor)
+    _me_sdk_target(editor me.editor SHARED "editor/include" "core;me.netcode;me.rendering;me.graphics;me.render.universal;imgui" "")
+endif()
+
+set(ME_SDK_TARGETS "${_targets}")
+set(ME_SDK_VERSION ${PROJECT_VERSION})
+set(ME_SDK_CONFIG "${CMAKE_BUILD_TYPE}")
+configure_file(${PROJECT_SOURCE_DIR}/cmake/MultiEngineConfig.cmake.in ${CMAKE_BINARY_DIR}/sdk-config/MultiEngineConfig.cmake @ONLY)
+install(FILES ${CMAKE_BINARY_DIR}/sdk-config/MultiEngineConfig.cmake DESTINATION cmake)

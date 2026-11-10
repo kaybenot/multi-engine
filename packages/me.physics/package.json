@@ -1,0 +1,16 @@
+{
+  "id": "me.physics",
+  "displayName": "Physics (Jolt)",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Simulation",
+  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody and CharacterController components and client-side prediction of the player's character.",
+  "author": "Multi Engine",
+  "url": "https://github.com/jrouwe/JoltPhysics",
+  "dependencies": {
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": ["server", "client", "editor"],
+  "enabledByDefault": true,
+  "native": ["runtime", "editor"]
+}

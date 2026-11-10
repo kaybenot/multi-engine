@@ -1,0 +1,17 @@
+{
+  "id": "me.render.universal",
+  "displayName": "Universal Render Pipeline",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "The engine's default render pipeline: clustered forward lighting (thousands of lights), cascaded shadow maps for the sun and an atlas for local lights (PCF / PCSS, caching), materials and shader graphs, instanced drawing, transparent objects sorted back to front.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.graphics": "^0.4.0",
+    "me.rendering": "^0.4.0",
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": ["client", "editor"],
+  "required": true,
+  "native": ["runtime"]
+}

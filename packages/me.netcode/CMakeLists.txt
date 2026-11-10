@@ -1,0 +1,17 @@
+# Package me.netcode: replication (server / client hosts), RPCs, prediction, the in-memory
+# network and the play session.
+me_add_package(
+    TARGET me_netcode
+    SOURCES
+        src/BitStream.cpp
+        src/LoopbackTransport.cpp
+        src/Protocol.cpp
+        src/RpcRegistry.cpp
+        src/ServerHost.cpp
+        src/ClientHost.cpp
+        src/ClientPrediction.cpp
+        src/PlaySession.cpp
+        src/NetworkSettings.cpp
+        src/NetComponents.cpp
+        src/NetcodePackage.cpp
+    RUNTIME_FACTORY createNetcodePackage)

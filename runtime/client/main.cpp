@@ -29,9 +29,12 @@
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
+#include "me/netcode/NetworkSettings.h"
 #include "me/render/AppWindow.h"
+#include "me/rendering/RenderingSettings.h"
 #include "me/render/WorldView.h"
 #include "me/replication/ClientHost.h"
+#include "me/netcode/NetcodeHooks.h"
 #include "me/runtime/GameRuntime.h"
 #include "me/scripting/ManagedModule.h"
 
@@ -100,7 +103,7 @@ int main(int argc, char** argv) {
     SDL_SetMainReady();
     GameRuntime game;
     std::string error;
-    if (!game.load(executableDirectory(), kModuleClient, &error, GameRuntime::managedArgs(argc, argv))) {
+    if (!game.load(executableDirectory(), kContextClient, &error, GameRuntime::managedArgs(argc, argv))) {
         logError("cannot start: {}", error);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game", error.c_str(), nullptr);
         return 1;
@@ -108,7 +111,7 @@ int main(int argc, char** argv) {
 
     const ProjectSettings& project = game.config().settings;
     std::string serverHost = "127.0.0.1";
-    uint16_t serverPort = project.network.port;
+    uint16_t serverPort = project.get<NetworkSettings>().port;
     render::AppWindowSettings settings;
     settings.title = game.config().productName();
     settings.width = project.player.windowWidth;
@@ -127,18 +130,25 @@ int main(int argc, char** argv) {
         logError("{}", error);
         return 1;
     }
-    app.scene().setMeshLoader([&game](uint64_t id, MeshData& out) { return readMesh(game.assets().importedPath(id, ".mesh"), out); });
-    app.scene().setAssetLoader(render::defaultAssetLoader(game.assets()));
-    app.scene().setRenderPath(project.rendering.renderPath);
-    app.scene().setMaxLights(project.rendering.maxLights);
-    app.scene().setShadowSettings(project.rendering.shadows);
+    render::SceneRenderer renderer;
+    if (!renderer.init(app.context(), settings.shaderDirectory, &error)) {
+        logError("renderer: {}", error);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), error.c_str(), nullptr);
+        return 1;
+    }
+    const RenderingSettings& rendering = project.get<RenderingSettings>();
+    renderer.setMeshLoader([&game](uint64_t id, MeshData& out) { return readMesh(game.assets().importedPath(id, ".mesh"), out); });
+    renderer.setAssetLoader(render::defaultAssetLoader(game.assets()));
+    renderer.setRenderPath(rendering.renderPath);
+    renderer.setMaxLights(rendering.maxLights);
+    renderer.setShadowSettings(rendering.shadows);
     app.show();
 
     InputState input;
     input.clear();
     input.focused = 1;
     render::FollowCamera camera;
-    camera.fovY = project.rendering.fieldOfView * 3.14159265f / 180.0f;
+    camera.fovY = rendering.fieldOfView * 3.14159265f / 180.0f;
     bool cameraPlaced = false;
     Connection connection;
     std::vector<render::DrawItem> items;
@@ -148,7 +158,7 @@ int main(int argc, char** argv) {
 
     auto disconnect = [&] {
         if (!connection.host) return;
-        game.modules().clientDestroyed(*connection.host);
+        notifyClientDestroyed(&game.packages(), *connection.host);
         connection.host.reset();
     };
     auto connect = [&] {
@@ -160,8 +170,8 @@ int main(int argc, char** argv) {
             connection.retryAt = time + 3.0;
             return;
         }
-        connection.host = std::make_unique<ClientHost>(std::move(transport), game.components(), game.rpcs(), project.clientSettings());
-        game.modules().clientCreated(*connection.host);
+        connection.host = std::make_unique<ClientHost>(std::move(transport), game.components(), game.rpcs(), clientSettings(project));
+        notifyClientCreated(&game.packages(), *connection.host);
         connection.host->setListener(game.module().createClientListener(*connection.host, 0));
         connection.host->setInput(&input);
         connection.status = std::format("connecting to {}:{}...", serverHost, serverPort);
@@ -243,7 +253,8 @@ int main(int argc, char** argv) {
         ImGuiViewport* vp = ImGui::GetMainViewport();
         uint32_t width = static_cast<uint32_t>(vp->Size.x * vp->FramebufferScale.x);
         uint32_t height = static_cast<uint32_t>(vp->Size.y * vp->FramebufferScale.y);
-        VkDescriptorSet texture = app.sceneTexture(width, height);
+        renderer.ensureTarget(std::max(width, 1u), std::max(height, 1u));
+        VkDescriptorSet texture = app.sceneTexture(renderer.colorView());
         ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(texture))), vp->Pos,
                                                  ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y));
         ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 10, vp->Pos.y + 10));
@@ -258,22 +269,24 @@ int main(int argc, char** argv) {
 
         items.clear();
         ME_PROFILE_SCOPE("Render");
-        if (connection.host) render::collectDrawItems(connection.host->world(), app.scene(), connection.host.get(), items);
+        if (connection.host) render::collectDrawItems(connection.host->world(), renderer, connection.host.get(), items);
         app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) {
             render::SceneView view = camera.sceneView(static_cast<float>(width) / static_cast<float>(std::max(height, 1u)));
             view.time = static_cast<float>(time);
             view.deltaTime = dt;
             if (connection.host) render::collectLighting(connection.host->world(), view.lighting, connection.host.get());
-            for (int i = 0; i < 3; ++i) view.clearColor[i] = project.rendering.clearColor[i];
-            app.scene().render(cmd, frame, view, items);
+            for (int i = 0; i < 3; ++i) view.clearColor[i] = rendering.clearColor[i];
+            renderer.render(cmd, frame, view, items);
         });
-        const render::RenderStats& rs = app.scene().stats();
+        const render::RenderStats& rs = renderer.stats();
         ME_PROFILE_COUNTER("Draw calls", rs.drawCalls);
         ME_PROFILE_COUNTER("Triangles", rs.triangles);
         if (rs.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", rs.gpuMs);
     }
 
     disconnect();  // before the C# runtime and the window go away
+    app.context().waitIdle();
+    renderer.shutdown();
     app.shutdown();
     return 0;
 }

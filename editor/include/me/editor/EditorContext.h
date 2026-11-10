@@ -1,5 +1,5 @@
 #pragma once
-// What the editor offers to the editor parts of modules (EditorModule::context_).
+// What the editor offers to the editor parts of packages (EditorPackage::context_).
 #include <filesystem>
 #include <string>
 
@@ -14,7 +14,7 @@ namespace me {
 class World;
 class PlaySession;
 class ClientHost;
-class ModuleSet;
+class PackageSet;
 }  // namespace me
 namespace me::render {
 class SceneRenderer;
@@ -30,12 +30,12 @@ public:
     virtual const Project& project() const = 0;
     virtual ProjectSettings& projectSettings() = 0;
     virtual void saveProjectSettings() = 0;  // writes ProjectSettings/ and applies the change
-    virtual const ModuleSet& modules() const = 0;
+    virtual const PackageSet& packages() const = 0;
     virtual const std::filesystem::path& engineDir() const = 0;
     virtual const std::filesystem::path& userDir() const = 0;  // per-user editor data (settings, crash reports)
 
-    // ---- per-user preferences of a module (saved with the editor settings)
-    virtual nlohmann::json& moduleSettings(const std::string& moduleId) = 0;
+    // ---- per-user preferences of a package (saved with the editor settings)
+    virtual nlohmann::json& packageSettings(const std::string& packageId) = 0;
     virtual void saveEditorSettings() = 0;
 
     // ---- scene being edited
@@ -64,7 +64,7 @@ public:
     virtual const std::string& gpuName() const = 0;
 
     // ---- C#
-    // The database browser on the C# side (Database module, me/scripting/NativeApi.h): a JSON
+    // The database browser on the C# side (package me.database, me/scripting/NativeApi.h): a JSON
     // request in, a JSON answer out ({"ok": false, "error": "..."} when it fails). Blocks while
     // the database works: call it from a worker thread (it is thread-safe).
     virtual std::string databaseRequest(const std::string& json) = 0;

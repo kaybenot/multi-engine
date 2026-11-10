@@ -14,7 +14,9 @@
 #include "EditorApp.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
+#include "me/netcode/NetComponents.h"
 #include "me/render/SceneRenderer.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
@@ -82,7 +84,7 @@ void EditorApp::drawMainMenu() {
         const bool idle = gameBuildState_ != 1;
         if (ImGui::MenuItem(tr("Build Settings..."), "Ctrl+Shift+B")) focusWindow("BuildSettings");
         if (ImGui::MenuItem(tr("Build And Run"), "Ctrl+B", false, idle)) startGameBuild(true);
-        forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::File); });
+        forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::File); });
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Exit"), "Alt+F4")) requestQuit();
         ImGui::EndMenu();
@@ -105,7 +107,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(session_ ? tr("Stop") : tr("Play"), "Ctrl+P")) session_ ? stopPlay() : startPlay();
         if (ImGui::MenuItem(tr("Pause"), "Ctrl+Shift+P", paused_, session_ != nullptr)) paused_ = !paused_;
         if (ImGui::MenuItem(tr("Step"), "Ctrl+Alt+P", false, session_ && paused_)) stepOnce_ = true;
-        forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Edit); });
+        forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Edit); });
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Project Settings..."))) focusWindow("ProjectSettings");
         if (ImGui::MenuItem(tr("Preferences..."))) focusWindow("Preferences");
@@ -139,7 +141,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) runOrAskToSaveAll([this] { rebuildEditorFromSource(); });
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Closes the editor, compiles the engine and the editor (build.bat) and starts it again."));
-        forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Tools); });
+        forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Tools); });
         ImGui::EndMenu();
     }
 
@@ -152,7 +154,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("About Multi Engine"))) openModal(Modal::About);
         if (ImGui::MenuItem(tr("Show Engine Folder"))) revealInFileManager(options_.engineDir);
         if (ImGui::MenuItem(tr("Show Editor Logs and Crash Reports"))) revealInFileManager(options_.userDir);
-        forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Help); });
+        forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Help); });
         ImGui::Separator();
         ImGui::MenuItem(tr("ImGui Demo (UI reference)"), nullptr, &showDemo_);
         ImGui::EndMenu();
@@ -215,11 +217,11 @@ void EditorApp::drawAssetsMenu() {
         startScriptBuild();
     }
     if (ImGui::MenuItem(tr("Reimport All"))) {
-        forEachModule("importAssets", [this](EditorModule& m) {
+        forEachPackage("importAssets", [this](EditorPackage& m) {
             for (AssetId id : m.importAssets(assets_, true)) assetChanged(id);
         });
     }
-    forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Assets); });
+    forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Assets); });
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Open C# Project"))) openInScriptEditor(settings_.scriptEditor, project_.root, project_.solution());
     if (ImGui::MenuItem(tr("Show Project Folder"))) revealInFileManager(project_.root);
@@ -278,7 +280,7 @@ void EditorApp::drawEntityMenu() {
         EntityId e = createEntity("Marker");
         edit_.world().add(edit_.registry().idOf(kServerOnlyName), e);
     }
-    forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Entity); });
+    forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Entity); });
     ImGui::Separator();
     const bool hasEntity = editing && selected_ != kInvalidEntity && !inspectAsset_ && edit_.world().alive(selected_);
     if (ImGui::MenuItem(tr("Move to View"), "Ctrl+Alt+F", false, hasEntity)) {
@@ -319,7 +321,7 @@ void EditorApp::drawComponentMenu() {
     }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("New C# Component..."))) beginCreate(CreateKind::Script, ScriptKind::Component);
-    forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Component); });
+    forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Component); });
     ImGui::EndDisabled();
 }
 
@@ -349,7 +351,7 @@ void EditorApp::drawWindowMenu() {
     ImGui::MenuItem(tr("Project Settings"), nullptr, &windowOpen("ProjectSettings", false));
     // windows of modules (Version control, Analysis > Profiler, ...)
     ImGui::Separator();
-    forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Window); });
+    forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Window); });
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Reset Window Layout"))) {
         layoutBuilt_ = false;
@@ -392,7 +394,7 @@ void EditorApp::drawStatus() {
         buildColor = ImVec4(1.0f, 0.8f, 0.35f, 1);
     }
     std::string right = std::format("{} | {:.0f} FPS | {}", session_ ? (paused_ ? tr("paused") : tr("playing")) : tr("editing"), fps_, ctx_->gpuName());
-    for (const ActiveModule& m : editorModules_) {
+    for (const ActivePackage& m : editorPackages_) {
         if (m.faulted || !m.module) continue;
         std::string text;
         guard("Status", [&] { text = m.module->statusText(); });
@@ -438,7 +440,7 @@ void EditorApp::handleShortcuts() {
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C)) focusWindow("Console");
     // a module window with its own editing keys is focused (shader graph: Ctrl+S/Z/Y are its own)
     bool moduleKeys = false;
-    forEachModule("wantsShortcuts", [&](EditorModule& m) { moduleKeys = moduleKeys || m.wantsShortcuts(); });
+    forEachPackage("wantsShortcuts", [&](EditorPackage& m) { moduleKeys = moduleKeys || m.wantsShortcuts(); });
     if (moduleKeys || session_ || codeEditor) return;
     // scene editing
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_S)) saveScene();
@@ -607,12 +609,12 @@ void EditorApp::drawAbout() {
     ImGui::TextUnformatted(trf("Engine: {}", pathToUtf8(options_.engineDir)).c_str());
     ImGui::TextUnformatted(trf("GPU: {}", ctx_->gpuName()).c_str());
     ImGui::TextUnformatted(trf("Language: {}", language()).c_str());
-    ImGui::SeparatorText(tr("Modules in this editor"));
-    for (const auto& e : ModuleCatalog::instance().entries()) {
-        const bool on = projectOpen_ && modules_.enabled(e.info.id);
-        ImGui::TextColored(on ? ImVec4(0.45f, 0.9f, 0.45f, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1), "%s %s", on ? "*" : "-", e.info.name.c_str());
+    ImGui::SeparatorText(tr("Packages"));
+    for (const PackageManifest& m : PackageCatalog::instance().packages()) {
+        const bool on = projectOpen_ && packages_.enabled(m.id);
+        ImGui::TextColored(on ? ImVec4(0.45f, 0.9f, 0.45f, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1), "%s %s", on ? "*" : "-", m.displayName.c_str());
         ImGui::SameLine();
-        ImGui::TextDisabled("%s %s", e.info.id.c_str(), e.info.version.c_str());
+        ImGui::TextDisabled("%s %s", m.id.c_str(), m.version.c_str());
     }
 }
 

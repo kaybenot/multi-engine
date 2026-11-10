@@ -1,0 +1,22 @@
+# The core (me_core, shared library): worlds and components (ECS), events, math, logging,
+# profiling hooks, assets and scenes, projects and settings, and the package system that
+# finds, loads and switches packages. Everything else is a package (packages/).
+add_library(me_core SHARED
+    src/core/Log.cpp
+    src/core/Profiler.cpp
+    src/world/ComponentRegistry.cpp
+    src/world/World.cpp
+    src/world/EventBus.cpp
+    src/world/Builtins.cpp
+    src/runtime/Project.cpp
+    src/runtime/ProjectSettings.cpp
+    src/packages/Package.cpp
+    src/assets/AssetDatabase.cpp
+    src/assets/Scene.cpp
+)
+add_library(MultiEngine::core ALIAS me_core)
+set_target_properties(me_core PROPERTIES OUTPUT_NAME me.core)
+me_shared_library(me_core)
+target_include_directories(me_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_link_libraries(me_core PUBLIC nlohmann_json::nlohmann_json PRIVATE ${CMAKE_DL_LIBS})
+me_warnings(me_core)

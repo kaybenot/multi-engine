@@ -1,7 +1,9 @@
-add_executable(editor
-    src/main.cpp
+# The editor: a shared library (me.editor) with the whole editor, which the editor libraries of
+# packages link (MultiEngine::editor: EditorPackage, EditorContext, I18n, widgets, git), and a
+# small executable that runs it.
+add_library(me_editor SHARED
     src/EditorApp.cpp
-    src/EditorModules.cpp
+    src/EditorPackages.cpp
     src/EditorPanels.cpp
     src/EventsWindow.cpp
     src/PrefsWindow.cpp
@@ -13,6 +15,7 @@ add_executable(editor
     src/Hub.cpp
     src/Menus.cpp
     src/PackageManager.cpp
+    src/PackageBuild.cpp
     src/ProjectSettingsWindow.cpp
     src/EditScene.cpp
     src/EditorSettings.cpp
@@ -28,18 +31,26 @@ add_executable(editor
     src/code/CSharpLexer.cpp
     src/code/LspClient.cpp
 )
-target_include_directories(editor PRIVATE include)
-target_link_libraries(editor PRIVATE me_engine me_render me_scripting me_game_runtime nlohmann_json::nlohmann_json)
-# Every module: runtime parts (play mode runs server + clients here) and editor parts.
-me_link_modules(editor editor)
-me_link_editor_modules(editor)
-# The editor packages GameServer / GameClient into game builds: build them first.
-add_dependencies(editor GameServer GameClient)
-target_compile_definitions(editor PRIVATE
+add_library(MultiEngine::editor ALIAS me_editor)
+set_target_properties(me_editor PROPERTIES OUTPUT_NAME me.editor)
+me_shared_library(me_editor)
+target_include_directories(me_editor PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_link_libraries(me_editor
+    PUBLIC me_core me_netcode me_rendering me_graphics me_render me_imgui nlohmann_json::nlohmann_json
+    PRIVATE me_scripting me_game_runtime)
+set(_editor_paths
     ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}"
     ME_MANAGED_DIR="${ME_MANAGED_DIR}"
-    ME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    ME_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    ME_BINARY_DIR="${CMAKE_BINARY_DIR}")
+target_compile_definitions(me_editor PRIVATE ${_editor_paths})
 if(WIN32)
-    target_link_libraries(editor PRIVATE dbghelp)  # crash reports (minidumps)
+    target_link_libraries(me_editor PRIVATE dbghelp)  # crash reports (minidumps)
 endif()
+me_warnings(me_editor)
+
+add_executable(editor src/main.cpp)
+target_link_libraries(editor PRIVATE me_editor)
+target_compile_definitions(editor PRIVATE ${_editor_paths})
 me_warnings(editor)
+add_dependencies(editor GameServer GameClient)

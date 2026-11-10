@@ -1,0 +1,15 @@
+{
+  "id": "me.scripting.dotnet",
+  "displayName": "C# scripting (.NET)",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Scripting",
+  "description": "Hosts the .NET runtime and runs the game's C# components, systems and messages on the server and the clients.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": ["server", "client", "editor"],
+  "required": true,
+  "native": ["runtime"]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "me.graphics",
+  "displayName": "Graphics (Vulkan)",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "The GPU layer: Vulkan 1.3 device and swapchain (no SDK needed, loaded at run time), memory allocation, the window and input (SDL3) and the Dear ImGui interface. Render pipelines (me.render.universal) are built on it. Used by the game client and the editor; the dedicated server never contains it.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.rendering": "^0.4.0"
+  },
+  "contexts": ["client", "editor"],
+  "required": true,
+  "native": ["runtime"]
+}

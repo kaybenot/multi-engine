@@ -4,7 +4,8 @@
 //
 //   <Game>Server/ or <Game>/          (one folder for the server, one for the client)
 //     <Game>Server.exe / <Game>.exe
-//     game.json                       name, startup scene, project settings, enabled modules
+//     game.json                       name, startup scene, project settings, packages
+//     *.dll / lib*.so                 the core and the libraries of the game's packages
 //     Managed/                        Engine.Managed.dll (+ runtimeconfig) and Game.*.dll
 //                                     (the server gets Game.Server.dll, the client Game.Client.dll)
 //     Content/Assets/...              scenes, prefabs (+ .meta files with asset ids)
@@ -19,7 +20,7 @@
 #include <string>
 
 #include "me/assets/AssetDatabase.h"
-#include "me/modules/Module.h"
+#include "me/packages/Package.h"
 #include "me/replication/RpcRegistry.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/world/ComponentRegistry.h"
@@ -33,6 +34,7 @@ struct GameConfig {
     std::string startupScene;  // relative to Content/, e.g. "Assets/Scenes/Main.scene"
     std::string engineVersion;
     ProjectSettings settings;  // the project's settings when it was built
+    std::vector<PackageManifest> packages;  // the packages in the build (libraries next to the executable)
 
     std::string productName() const { return settings.player.productName.empty() ? name : settings.player.productName; }
 
@@ -45,8 +47,8 @@ public:
     GameRuntime();
     ~GameRuntime();
 
-    // Reads game.json, opens Content/, starts the enabled modules of `context`
-    // (kModuleServer / kModuleClient), loads C# from Managed/ and registers all types.
+    // Reads game.json, opens Content/, starts the enabled packages of `context`
+    // (kContextServer / kContextClient), loads C# from Managed/ and registers all types.
     // managedArgs: command line options for the C# side (see managedArgs()).
     bool load(const std::filesystem::path& gameDir, uint32_t context, std::string* error,
               const nlohmann::json& managedArgs = nlohmann::json::object());
@@ -63,7 +65,7 @@ public:
     const std::filesystem::path& directory() const { return dir_; }
     AssetDatabase& assets() { return assets_; }
     ManagedModule& module() { return *module_; }
-    const ModuleSet& modules() const { return modules_; }
+    const PackageSet& packages() const { return packages_; }
     const ComponentRegistry& components() const { return components_; }
     const RpcRegistry& rpcs() const { return rpcs_; }
 
@@ -71,7 +73,7 @@ private:
     std::filesystem::path dir_;
     GameConfig config_;
     AssetDatabase assets_;
-    ModuleSet modules_;
+    PackageSet packages_;
     std::unique_ptr<ManagedModule> module_;
     ComponentRegistry components_;
     RpcRegistry rpcs_;

@@ -40,6 +40,14 @@ bool GameConfig::load(const fs::path& file, std::string* error) {
     for (const char* key : {"port", "tickRate", "interestRadius"})
         if (j.contains(key)) legacy[key] = j[key];
     if (!legacy.empty()) settings.fromJson(nlohmann::json{{"Network", legacy}});
+    packages.clear();
+    if (auto it = j.find("packages"); it != j.end() && it->is_array())
+        for (const auto& pj : *it) {
+            PackageManifest m;
+            std::string err;
+            if (PackageManifest::fromJson(pj, m, &err)) packages.push_back(std::move(m));
+            else if (error) *error = err;
+        }
     return true;
 }
 
@@ -49,6 +57,9 @@ bool GameConfig::save(const fs::path& file, std::string* error) const {
     j["startupScene"] = startupScene;
     j["engineVersion"] = engineVersion;
     j["settings"] = settings.toJson();
+    nlohmann::json list = nlohmann::json::array();
+    for (const PackageManifest& m : packages) list.push_back(m.toJson());
+    j["packages"] = list;
     return scene::writeJson(file, j, error);
 }
 
@@ -90,20 +101,23 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     if (!assets_.open(gameDir / "Content", error)) return false;
     setActiveAssets(&assets_);
 
+    // The game's packages (game.json), their libraries next to the executable.
+    PackageCatalog& catalog = PackageCatalog::instance();
+    for (const PackageManifest& m : config_.packages) catalog.add(m, executableDirectory());
     std::vector<std::string> warnings;
-    modules_.load(config_.settings, context, &warnings);
-    for (const auto& w : warnings) logWarn("modules: {}", w);
+    packages_.load(config_.settings, context, &warnings);
+    for (const auto& w : warnings) logWarn("packages: {}", w);
     std::string list;
-    for (const auto& id : modules_.enabledIds()) list += (list.empty() ? "" : ", ") + id;
-    logInfo("modules: {}", list);
+    for (const auto& id : packages_.enabledIds()) list += (list.empty() ? "" : ", ") + id;
+    logInfo("packages: {}", list);
 
     const fs::path managed = gameDir / "Managed";
     module_ = ManagedModule::load(managed, managed, error);
     if (!module_) return false;
-    module_->configure(context & kModuleServer ? "server" : "client", gameDir, config_.name, config_.settings, modules_.enabledIds(),
+    module_->configure(context & kContextServer ? "server" : "client", gameDir, config_.name, config_.settings, packages_.enabledIds(),
                        managedArgs);
     registerBuiltins(components_);
-    modules_.registerComponents(components_);
+    packages_.registerComponents(components_);
     if (!module_->registerTypes(components_, rpcs_)) {
         if (error) *error = "registering C# types failed";
         return false;
@@ -113,21 +127,6 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     return true;
 }
 
-fs::path executableDirectory() {
-#ifdef _WIN32
-    wchar_t buffer[MAX_PATH * 4];
-    DWORD n = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
-    return fs::path(std::wstring(buffer, n)).parent_path();
-#elif defined(__APPLE__)
-    char buffer[4096];
-    uint32_t size = sizeof(buffer);
-    if (_NSGetExecutablePath(buffer, &size) != 0) return fs::current_path();
-    return fs::weakly_canonical(buffer).parent_path();
-#else
-    std::error_code ec;
-    fs::path p = fs::read_symlink("/proc/self/exe", ec);
-    return ec ? fs::current_path() : p.parent_path();
-#endif
-}
+fs::path executableDirectory() { return native::executableDirectory(); }
 
 }  // namespace me

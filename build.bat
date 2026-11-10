@@ -9,6 +9,10 @@ rem                               ida tez na PostgreSQL / MySQL, gdy ustawione s
 rem    build.bat editor [args]    buduje i uruchamia edytor (np. --project D:\Gry\MojaGra)
 rem    build.bat clean            usuwa build\ i bin\
 rem
+rem  Po kazdym budowaniu w build\<Config>\sdk powstaje SDK silnika (cmake --install): naglowki,
+rem  biblioteki i find_package(MultiEngine) - z niego edytor buduje package C++ projektow, a autorzy
+rem  package moga budowac swoje biblioteki bez zrodel silnika (scripts\build-package.bat).
+rem
 rem  Przy kazdym budowaniu powstaje tez dokumentacja API: bin\docs\index.html
 rem
 rem  Gry (projekty) nie sa czescia silnika: ich skrypty i buildy robi edytor.
@@ -93,13 +97,20 @@ cmake --build "%BUILDDIR%" --config %CONFIG% || ( echo BLAD: kompilacja C++. & e
 rem With Ninja binaries land in build\<Config>\bin, with the VS generator in build\<Config>\bin\<Config>.
 set "BIN=%BUILDDIR%\bin"
 if exist "%BIN%\%CONFIG%\editor.exe" set "BIN=%BIN%\%CONFIG%"
+rem The SDK: what package authors (and the editor, for project packages with C++) build against.
+cmake --install "%BUILDDIR%" --prefix "%BUILDDIR%\sdk" --config %CONFIG% >nul || ( echo BLAD: instalacja SDK ^(%BUILDDIR%\sdk^). & exit /b 1 )
 echo.
-echo Gotowe: %BIN%
+echo Gotowe: %BIN%  ^(SDK: %BUILDDIR%\sdk^)
 
 if /i "%ACTION%"=="test" (
     echo.
     echo === Testy ===
-    "%BIN%\engine_tests.exe" || exit /b 1
+    rem a package built outside the engine, against the SDK (tests\sdk_project)
+    set "SDKPROJ=%CD%\%BUILDDIR%\sdk-test"
+    if exist "!SDKPROJ!" rmdir /s /q "!SDKPROJ!"
+    xcopy /e /i /q tests\sdk_project "!SDKPROJ!" >nul
+    call scripts\build-package.bat "!SDKPROJ!\Packages\com.example.hello\Native" "!SDKPROJ!\Library\PackageBuilds\com.example.hello\obj" "!SDKPROJ!\Library\PackageBuilds\com.example.hello" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\sdk-test.log" 2>&1 || ( type "%BUILDDIR%\sdk-test.log" & echo BLAD: package z SDK. & exit /b 1 )
+    "%BIN%\engine_tests.exe" --sdk-project "!SDKPROJ!" || exit /b 1
     echo.
     echo === Testy C# ^(baza danych, prefs^) ===
     dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1

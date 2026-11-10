@@ -12,6 +12,7 @@
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {

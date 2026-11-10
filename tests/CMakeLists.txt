@@ -2,11 +2,14 @@
 # RPCs). Real games are written in C# in a game project.
 add_library(me_native_demo STATIC native_demo/NativeDemo.cpp)
 target_include_directories(me_native_demo PUBLIC native_demo)
-target_link_libraries(me_native_demo PUBLIC me_engine)
+target_link_libraries(me_native_demo PUBLIC me_core me_netcode)
 me_warnings(me_native_demo)
 
+# Engine tests: the core, netcode, physics and the profiler as a dedicated server has them
+# (packages found in packages/ and loaded from the build's bin folder, like the editor does).
 add_executable(engine_tests engine_tests.cpp)
-target_link_libraries(engine_tests PRIVATE me_engine me_native_demo me_physics me_profiler)
-me_link_modules(engine_tests server)  # headless: the modules a dedicated server has
+target_link_libraries(engine_tests PRIVATE me_core me_netcode me_rendering me_native_demo me_physics me_profiler me_net_enet)
+target_compile_definitions(engine_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
+add_dependencies(engine_tests me_packages)
 me_warnings(engine_tests)
 add_test(NAME engine_tests COMMAND engine_tests)

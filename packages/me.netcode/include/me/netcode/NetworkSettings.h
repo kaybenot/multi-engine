@@ -1,0 +1,41 @@
+#pragma once
+// Project Settings > Network and > Prediction (ProjectSettings/Network.json, Prediction.json).
+#include <nlohmann/json_fwd.hpp>
+
+#include <cstdint>
+
+namespace me {
+
+struct ProjectSettings;
+struct ServerSettings;
+struct ClientSettings;
+
+struct NetworkSettings {
+    static constexpr const char* kSection = "Network";
+    uint16_t port = 7777;
+    uint32_t tickRate = 20;              // server simulation + send rate (Hz)
+    float interestRadius = 120.0f;       // view distance: entities farther away are not sent
+    uint32_t maxClients = 4096;
+    uint32_t snapshotBudgetBytes = 1200; // unreliable bytes per client per tick
+    float interpolationDelay = 0.1f;     // seconds clients stay behind the server (smoothness vs lag)
+
+    void read(const nlohmann::json& j);
+    nlohmann::json write() const;
+};
+
+struct PredictionSettings {
+    static constexpr const char* kSection = "Prediction";
+    bool enabled = true;                 // predict the player's own character on the client
+    float correctionThreshold = 0.02f;   // m: difference to the server that triggers a correction
+    float correctionSmoothing = 12.0f;   // 1/s: how fast corrections are blended in
+    float snapDistance = 3.0f;           // m: bigger corrections (teleports) jump immediately
+
+    void read(const nlohmann::json& j);
+    nlohmann::json write() const;
+};
+
+// Runtime settings of a server / client host derived from the project's sections.
+ServerSettings serverSettings(const ProjectSettings& settings);
+ClientSettings clientSettings(const ProjectSettings& settings);
+
+}  // namespace me

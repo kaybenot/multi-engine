@@ -12,9 +12,12 @@
 #include "EditorApp.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Profiler.h"
+#include "me/netcode/NetComponents.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/WorldView.h"
+#include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingSettings.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
@@ -237,7 +240,7 @@ void EditorApp::drawViewportToolbar() {
     if (ImGui::Button(tr("Gizmos"))) ImGui::OpenPopup("gizmos");
     if (ImGui::BeginPopup("gizmos")) {
         if (ImGui::MenuItem(tr("Show server-only markers"), nullptr, &settings_.showServerMarkers)) saveSettings();
-        forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Gizmos); });
+        forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Gizmos); });
         ImGui::EndPopup();
     }
     ImGui::PopStyleVar();
@@ -333,7 +336,7 @@ void EditorApp::drawViewport() {
         overlay.world = viewedWorld();
         overlay.selected = inspectAsset_ ? kInvalidEntity : selected_;
         overlay.playing = session_ != nullptr;
-        forEachModule("drawSceneOverlay", [&](EditorModule& m) { m.drawSceneOverlay(overlay); });
+        forEachPackage("drawSceneOverlay", [&](EditorPackage& m) { m.drawSceneOverlay(overlay); });
     }
 
     // --- lights have no mesh: an icon to see and click them; the selected one shows its shape
@@ -521,7 +524,7 @@ render::SceneView EditorApp::currentSceneView() {
     render::SceneView view;
     const float aspect = viewportSize_.y > 0 ? viewportSize_.x / viewportSize_.y : 1.0f;
     if (controllingPlayer()) {  // looking through a player's eyes: the game's camera settings
-        const RenderingSettings& r = project_.settings.rendering;
+        const RenderingSettings& r = project_.settings.get<RenderingSettings>();
         followCamera_.fovY = r.fieldOfView * 3.14159265f / 180.0f;
         view.view = followCamera_.view();
         view.projection = followCamera_.projection(aspect);
@@ -550,9 +553,9 @@ render::SceneView EditorApp::currentSceneView() {
 
 void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     ME_PROFILE_SCOPE("Editor: scene view");
-    scene_->setRenderPath(project_.settings.rendering.renderPath);  // Project Settings > Rendering
-    scene_->setMaxLights(project_.settings.rendering.maxLights);
-    scene_->setShadowSettings(project_.settings.rendering.shadows);
+    scene_->setRenderPath(project_.settings.get<RenderingSettings>().renderPath);  // Project Settings > Rendering
+    scene_->setMaxLights(project_.settings.get<RenderingSettings>().maxLights);
+    scene_->setShadowSettings(project_.settings.get<RenderingSettings>().shadows);
     drawItems_.clear();
     drawn_.clear();
 
@@ -618,7 +621,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     frameViewValid_ = false;
     lastViewProj_ = view.viewProj();
     // module previews (shader graph, materials) render into their own targets first
-    forEachModule("renderOffscreen", [&](EditorModule& m) { m.renderOffscreen(cmd, frameIndex); });
+    forEachPackage("renderOffscreen", [&](EditorPackage& m) { m.renderOffscreen(cmd, frameIndex); });
     if (thumbnails_) thumbnails_->render(cmd, frameIndex);  // content browser pictures (a few per frame)
     scene_->render(cmd, frameIndex, view, drawItems_);
     const render::RenderStats& stats = scene_->stats();

@@ -1,0 +1,45 @@
+#pragma once
+// Physics module (Jolt Physics, https://github.com/jrouwe/JoltPhysics): the PhysicsWorld
+// implementation and the module that installs it into every server and client.
+// Nothing outside this module sees Jolt types.
+#include <memory>
+
+#include "me/packages/Package.h"
+#include "me/physics/PhysicsWorld.h"
+#include "me/physics/PhysicsSettings.h"
+#include "me/runtime/ProjectSettings.h"
+#include "me/world/ComponentRegistry.h"
+
+namespace me {
+
+// Collider, RigidBody, CharacterController (and their replication rules).
+void registerPhysicsComponents(ComponentRegistry& registry);
+
+class JoltPhysicsWorld final : public PhysicsWorld {
+public:
+    explicit JoltPhysicsWorld(Role role, const PhysicsSettings& settings = {});
+    ~JoltPhysicsWorld() override;
+    JoltPhysicsWorld(const JoltPhysicsWorld&) = delete;
+    JoltPhysicsWorld& operator=(const JoltPhysicsWorld&) = delete;
+
+    Role role() const override;
+    void sync(World& world, float dt, const PoseSource* pose = nullptr, EntityId predicted = kInvalidEntity) override;
+    void step(World& world, float dt) override;
+    bool hasCharacter(EntityId e) const override;
+    CharacterState moveCharacter(EntityId e, const CharacterController& params, const MoveIntent& intent, float dt) override;
+    CharacterState characterState(EntityId e) const override;
+    void setCharacterState(EntityId e, const CharacterState& state) override;
+    void writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) override;
+    bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity) const override;
+    void addImpulse(EntityId e, Vec3 impulse) override;
+    size_t bodyCount() const override;
+    size_t characterCount() const override;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+std::unique_ptr<Package> createPhysicsPackage();
+
+}  // namespace me

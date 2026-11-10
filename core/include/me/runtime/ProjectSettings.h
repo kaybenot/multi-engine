@@ -1,0 +1,133 @@
+#pragma once
+// Per-project settings (Edit > Project Settings in the editor), stored in the project as one
+// JSON file per section, so they are easy to read in a diff and merge in git:
+//
+//   MyGame/ProjectSettings/Player.json       game name shown to players, window, version (core)
+//   MyGame/ProjectSettings/Packages.json     enabled packages, installed packages (core)
+//   MyGame/ProjectSettings/<Section>.json    sections owned by packages: Network and Prediction
+//                                            (me.netcode), Physics (me.physics), Rendering
+//                                            (me.rendering), Database (me.database), ...
+//
+// A package describes its section as a plain struct and reads it with get<T>():
+//
+//   struct PhysicsSettings {
+//       static constexpr const char* kSection = "Physics";   // file name / key in game.json
+//       Vec3 gravity{0, -9.81f, 0};
+//       void read(const nlohmann::json& j);   // missing keys keep the defaults; clamp values
+//       nlohmann::json write() const;
+//   };
+//   const PhysicsSettings& physics = settings.get<PhysicsSettings>();
+//   PhysicsSettings changed = physics; changed.gravity.y = -20; settings.set(changed);
+//
+// A game build gets all sections in one place (game.json -> "settings"), so the server and the
+// client use exactly what the project had when it was built.
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "me/core/Types.h"
+
+namespace me {
+
+struct PlayerSettings {
+    std::string productName;      // window title / shown to players; empty = project name
+    std::string company;
+    std::string version = "0.1.0";
+    int windowWidth = 1600;
+    int windowHeight = 900;
+    bool fullscreen = false;
+    bool vsync = true;
+    // Where game clients keep Prefs (C#): false = the player's user folder (%APPDATA%\Company\Game),
+    // true = Saved/ next to the executable (portable games, USB sticks).
+    bool prefsInGameFolder = false;
+};
+
+// A package installed into the project (Packages/<id>) from git, a folder or a registry.
+struct PackageRef {
+    std::string id;
+    std::string source;  // "git+https://...#tag", "file:../shared/inventory", "registry:<id>@<version>"
+};
+
+struct PackageSettings {
+    std::map<std::string, bool> enabled;  // packages switched on/off (missing = the package's default)
+    std::vector<PackageRef> installed;    // project packages and where they come from
+    std::string registry;                 // URL of a package index (JSON); empty = none
+};
+
+struct ProjectSettings {
+    PlayerSettings player;
+    PackageSettings packages;
+    // Every other section, as JSON (name -> content). Packages read theirs with get<T>().
+    std::map<std::string, nlohmann::json> sections;
+
+    ProjectSettings() = default;
+    // Copies never share parsed sections (each keeps its own, see get()).
+    ProjectSettings(const ProjectSettings& o) : player(o.player), packages(o.packages), sections(o.sections) {}
+    ProjectSettings& operator=(const ProjectSettings& o) {
+        player = o.player;
+        packages = o.packages;
+        sections = o.sections;
+        markAllChanged();
+        return *this;
+    }
+
+    // Loads every section found in `folder` (missing files keep the defaults).
+    bool load(const std::filesystem::path& folder, std::string* error = nullptr);
+    bool save(const std::filesystem::path& folder, std::string* error = nullptr) const;
+
+    nlohmann::json toJson() const;              // { "Player": {...}, "Network": {...}, ... }
+    void fromJson(const nlohmann::json& all);   // missing sections keep their values
+
+    // A section as JSON (created empty on first use). Changing it through this reference is
+    // seen by get<T>() too.
+    nlohmann::json& section(const std::string& name) {
+        markChanged(name);
+        return sections[name];
+    }
+    const nlohmann::json* findSection(const std::string& name) const;
+
+    // A package's typed section (see the top of this file). Parsed on first use and again after
+    // the section changed; defaults when the project has not saved it yet. The reference stays
+    // valid as long as these settings exist (it is updated in place).
+    template <class T>
+    const T& get() const {
+        Cached& c = cache_[T::kSection];
+        if (!c.value) c.value = std::make_shared<T>();
+        T& value = *static_cast<T*>(c.value.get());
+        if (c.stale) {
+            T fresh;
+            if (const nlohmann::json* j = findSection(T::kSection)) fresh.read(*j);
+            value = std::move(fresh);
+            c.stale = false;
+        }
+        return value;
+    }
+    template <class T>
+    void set(const T& value) {
+        sections[T::kSection] = value.write();
+        markChanged(T::kSection);  // read back (and validated) on the next get()
+    }
+
+    static constexpr const char* kFolder = "ProjectSettings";
+
+private:
+    struct Cached {
+        std::shared_ptr<void> value;
+        bool stale = true;
+    };
+    void markChanged(const std::string& name) {
+        auto it = cache_.find(name);
+        if (it != cache_.end()) it->second.stale = true;
+    }
+    void markAllChanged() {
+        for (auto& [name, c] : cache_) c.stale = true;
+    }
+    mutable std::map<std::string, Cached> cache_;
+};
+
+}  // namespace me
