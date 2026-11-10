@@ -43,6 +43,27 @@ struct AnimationParameters {
     }
 };
 
+// Plays an animator controller (.animator): a state machine of clips and blend trees driven by
+// AnimationParameters. The server runs the machine and writes the state it enters; clients
+// cross-fade to that state and pose the model. Takes precedence over AnimationPlayer.
+struct Animator {
+    uint64_t controller = 0;  // AssetId of the .animator
+    uint32_t state = 0;       // nameHash of the state the server entered last (0 = not started)
+    uint32_t sequence = 0;    // bumped on every state entry (re-entering the same state counts)
+    float speed = 1.0f;       // playback speed of the whole machine
+};
+
+// An event of an animator state ("Hit" at 40% of "Attack"), emitted into the world's EventBus:
+// gameplay events on the server, cosmetic ones on every client. C#: MultiEngine.AnimationEvent.
+struct AnimationEvent {
+    uint32_t entity = 0;
+    uint32_t nameHash = 0;
+    char name[64] = {};
+    char state[64] = {};
+};
+
+inline constexpr const char* kAnimatorName = "MultiEngine.Animator";
+inline constexpr const char* kAnimationEventName = "MultiEngine.AnimationEvent";
 inline constexpr const char* kAnimationPlayerName = "MultiEngine.AnimationPlayer";
 inline constexpr const char* kAnimationParametersName = "MultiEngine.AnimationParameters";
 

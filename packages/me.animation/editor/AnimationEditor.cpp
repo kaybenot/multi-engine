@@ -1,13 +1,16 @@
 // Editor part of package me.animation: blend trees (.blendtree) - Create menu, the inspector that
-// edits them (motions, thresholds / positions, a preview of the weights) and the
-// animation_blendtree tool for AI assistants.
+// edits them (motions, thresholds / positions, a preview of the weights) - and animator
+// controllers (.animator) - the Animator window (AnimatorWindow.h) - with the animation_blendtree
+// and animation_controller tools for AI assistants.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
 #include <nlohmann/json.hpp>
 
+#include "AnimatorWindow.h"
 #include "me/animation/AnimationSystem.h"
+#include "me/animation/AnimatorController.h"
 #include "me/animation/BlendTree.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
@@ -90,12 +93,36 @@ public:
         if (ImGui::BeginMenu(tr("Animation"))) {
             if (ImGui::MenuItem(tr("Blend Tree (1D)"))) create(folder, BlendTreeType::Simple1D);
             if (ImGui::MenuItem(tr("Blend Tree (2D)"))) create(folder, BlendTreeType::Freeform2D);
+            if (ImGui::MenuItem(tr("Animator Controller"))) createController(folder);
             ImGui::EndMenu();
         }
     }
 
+    bool openAsset(const AssetInfo& asset) override {
+        if (asset.type != AssetType::Animation || asset.path.extension() != ".animator") return false;
+        openController(asset.path);
+        return true;
+    }
+
+    void drawFileContextMenu(const AssetInfo& asset) override {
+        if (asset.type == AssetType::Animation && asset.path.extension() == ".animator" && ImGui::MenuItem(tr("Open Animator"))) openController(asset.path);
+    }
+
+    void drawMenu(Menu menu) override {
+        if (menu == Menu::Window) ImGui::MenuItem(tr("Animator"), nullptr, &context_->windowOpen("Animator"));
+    }
+
+    void drawWindows() override {
+        bool& open = context_->windowOpen("Animator");
+        if (!open) return;
+        ImGui::SetNextWindowSize(ImVec2(1000, 560), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin(windowTitle("Animator", "Animator").c_str(), &open)) animator_.draw(*context_);
+        ImGui::End();
+    }
+
     bool drawAssetInspector(const AssetInfo& info) override {
         if (info.type != AssetType::Animation) return false;
+        if (info.path.extension() == ".animator") return drawControllerInspector(info);
         if (path_ != info.path) {  // another file: (re)load it
             path_ = info.path;
             std::string error;
@@ -169,16 +196,154 @@ public:
                          .boolean("fromRootVelocity", "Set thresholds / positions from the clips' root velocity"),
             .handler = [this](const ToolArgs& args, ToolCall&) { return runTool(args); },
         });
+        tools.add({
+            .name = "animation_controller",
+            .title = "Create / change an animator controller",
+            .description =
+                "Writes an .animator under Assets/: a state machine of animations (like Unity's Animator Controller). The server runs it "
+                "(state, gameplay events), clients follow its state and cross-fade the poses. Give the whole controller: parameters "
+                "[{name, type: float|bool|trigger, default}], states [{name, motion: a model file (+ clip) or a .blendtree, speed, loop, "
+                "position: [x, y] in the graph, events: [{name, time: 0..1 of the state, server: true = gameplay event on the server, false = "
+                "cosmetic on clients}]}], defaultState, transitions [{from: state or 'Any', to, conditions: [{parameter, op: > < == != true "
+                "false trigger, value}], exitTime (normalized, omit for none), duration (seconds of fade)}]. Omitted parts are kept from the "
+                "existing file. Game code: Animation.UseController(entity, controller) on the server (component Animator), "
+                "Animation.SetFloat / SetBool / SetTrigger, Animation.IsInState; events arrive as AnimationEvent on the EventBus.",
+            .input = ToolSchema()
+                         .string("path", "The .animator, e.g. 'Assets/Models/Player/Player.animator' (created if missing)", true)
+                         .property("parameters", {{"type", "array"}, {"description", "Replaces the parameters"}, {"items", {{"type", "object"}}}})
+                         .property("states", {{"type", "array"}, {"description", "Replaces the states (motion: an asset path or id)"}, {"items", {{"type", "object"}}}})
+                         .property("transitions", {{"type", "array"}, {"description", "Replaces the transitions"}, {"items", {{"type", "object"}}}})
+                         .string("defaultState", "The state an entity starts in (default: the first one)")
+                         .boolean("open", "Show it in the editor's Animator window"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runControllerTool(args); },
+        });
     }
 
 private:
+    fs::path resolvePath(const std::string& p) const {
+        fs::path path = pathFromUtf8(p);
+        if (path.is_relative()) path = context_->project().root / path;
+        return path.lexically_normal();
+    }
+
+    ToolResult runControllerTool(const ToolArgs& args) {
+        AssetDatabase& assets = context_->assets();
+        const fs::path path = resolvePath(args.string("path"));
+        if (path.extension() != ".animator") throw ToolError("The path must end with .animator.");
+        const auto rel = path.lexically_relative(assets.assetsDir().lexically_normal());
+        if (rel.empty() || *rel.begin() == "..") throw ToolError("The controller must be under Assets/.");
+        std::error_code ec;
+        nlohmann::json j = nlohmann::json::object();
+        if (fs::exists(path, ec)) {
+            anim::AnimatorController existing;
+            std::string error;
+            if (!anim::readAnimatorController(path, existing, &error)) throw ToolError(error);
+            j = existing.toJson();
+        }
+        if (args.has("parameters")) j["parameters"] = args.get("parameters");
+        if (args.has("transitions")) j["transitions"] = args.get("transitions");
+        if (args.has("defaultState")) j["defaultState"] = args.string("defaultState");
+        if (args.has("states")) {
+            nlohmann::json states = args.get("states");
+            if (!states.is_array()) throw ToolError("states must be an array.");
+            for (nlohmann::json& sj : states) {
+                if (!sj.is_object()) throw ToolError("Every state is an object: {\"name\", \"motion\", ...}.");
+                const std::string ref = sj.value("motion", std::string());
+                if (ref.empty() || AssetDatabase::idFromString(ref)) continue;
+                const AssetInfo* info = assets.findByPath(resolvePath(ref));
+                if (!info || (info->type != AssetType::Model && info->path.extension() != ".blendtree"))
+                    throw ToolError("'" + ref + "' is not a model or a blend tree.");
+                sj["motion"] = AssetDatabase::idToString(info->id);
+                if (info->type == AssetType::Model && !sj.contains("clip"))
+                    if (auto set = clipsOf(info->id); set && !set->clips.empty()) sj["clip"] = set->clips.front().name;
+            }
+            j["states"] = states;
+            if (!j.contains("defaultState") && !states.empty()) j["defaultState"] = states.front().value("name", std::string());
+        }
+        // a new state without a position: laid out in rows
+        if (j.contains("states") && j["states"].is_array())
+            for (size_t i = 0; i < j["states"].size(); ++i)
+                if (!j["states"][i].contains("position")) j["states"][i]["position"] = {static_cast<float>(i % 4) * 200.0f - 300.0f, static_cast<float>(i / 4) * 110.0f};
+        j["version"] = 1;
+        anim::AnimatorController controller;
+        std::string error;
+        std::vector<std::string> warnings;
+        if (!anim::AnimatorController::fromJson(j, controller, &error, &warnings)) throw ToolError(error);
+        for (const anim::AnimatorStateDef& s : controller.states) {
+            if (!s.motion) warnings.push_back("state '" + s.name + "' has no motion (bind pose)");
+            else if (const AssetInfo* info = assets.find(s.motion); info && info->type == AssetType::Model) {
+                auto set = clipsOf(s.motion);
+                if (!set || !set->find(s.clip)) warnings.push_back("state '" + s.name + "': no clip '" + s.clip + "' in " + info->relative);
+            }
+        }
+        if (controller.parameters.size() > static_cast<size_t>(me::AnimationParameters::kSlots))
+            warnings.push_back("more than 8 parameters: an entity holds only 8");
+        fs::create_directories(path.parent_path(), ec);
+        if (!anim::writeAnimatorController(path, controller, &error)) throw ToolError(error);
+        context_->refreshAssets();
+        animator_.reloadIfShowing(path);
+        if (args.boolean("open", false)) openController(path);
+        const AssetInfo* info = assets.findByPath(path);
+        nlohmann::json out = controller.toJson();
+        for (nlohmann::json& sj : out["states"])  // motions as paths, for the reader
+            if (const AssetInfo* m = assets.find(AssetDatabase::idFromString(sj.value("motion", std::string())))) sj["motion"] = m->relative;
+        out["path"] = info ? info->relative : pathToUtf8(path);
+        out["assetId"] = info ? AssetDatabase::idToString(info->id) : "";
+        if (!warnings.empty()) out["warnings"] = warnings;
+        return ToolResult::json(out);
+    }
+
+    void openController(const fs::path& path) {
+        if (animator_.file() != path) animator_.open(path);
+        context_->windowOpen("Animator") = true;
+        context_->focusWindow("Animator");
+    }
+
+    void createController(const fs::path& folder) {
+        anim::AnimatorController c;
+        anim::AnimatorStateDef idle;
+        idle.name = "Idle";
+        idle.hash = anim::nameHash(idle.name);
+        c.states.push_back(idle);
+        const fs::path file = uniqueFile(folder, "New Animator", ".animator");
+        std::string error;
+        if (!anim::writeAnimatorController(file, c, &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        context_->selectFile(file);
+    }
+
+    bool drawControllerInspector(const AssetInfo& info) {
+        std::error_code ec;
+        const auto stamp = fs::last_write_time(info.path, ec);
+        if (controllerPath_ != info.path || stamp != controllerStamp_) {  // another file, or the Animator window saved it
+            controllerPath_ = info.path;
+            controllerStamp_ = stamp;
+            std::string error;
+            controllerLoaded_ = anim::readAnimatorController(info.path, controller_, &error);
+            controllerError_ = error;
+        }
+        ImGui::SeparatorText(tr("Animator Controller"));
+        if (!controllerLoaded_) {
+            ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", controllerError_.c_str());
+            return true;
+        }
+        if (ImGui::Button(tr("Open Animator"))) openController(info.path);
+        ImGui::Text("%s: %zu, %s: %zu, %s: %zu", tr("States"), controller_.states.size(), tr("Transitions"), controller_.transitions.size(), tr("Parameters"),
+                    controller_.parameters.size());
+        for (size_t i = 0; i < controller_.states.size(); ++i) {
+            const anim::AnimatorStateDef& s = controller_.states[i];
+            ImGui::BulletText("%s%s  -  %s", s.name.c_str(), static_cast<int>(i) == controller_.defaultState ? tr(" (default)") : "",
+                              s.motion ? (s.clip.empty() ? context_->assets().displayName(s.motion).c_str() : s.clip.c_str()) : "-");
+        }
+        ImGui::TextDisabled("%s", tr("Server code: add the Animator component with this controller; Animation.SetFloat / SetBool / SetTrigger drive it."));
+        return true;
+    }
+
     ToolResult runTool(const ToolArgs& args) {
         AssetDatabase& assets = context_->assets();
-        auto resolvePath = [&](const std::string& p) {
-            fs::path path = pathFromUtf8(p);
-            if (path.is_relative()) path = context_->project().root / path;
-            return path.lexically_normal();
-        };
         const fs::path path = resolvePath(args.string("path"));
         if (path.extension() != ".blendtree") throw ToolError("The path must end with .blendtree.");
         const auto rel = path.lexically_relative(assets.assetsDir().lexically_normal());
@@ -414,6 +579,12 @@ private:
     bool loaded_ = false;
     std::string error_;
     float previewX_ = 0, previewY_ = 0;
+    AnimatorWindow animator_;
+    fs::path controllerPath_;
+    fs::file_time_type controllerStamp_{};
+    anim::AnimatorController controller_;
+    bool controllerLoaded_ = false;
+    std::string controllerError_;
 };
 
 }  // namespace

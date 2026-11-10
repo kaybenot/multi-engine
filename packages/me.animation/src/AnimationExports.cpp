@@ -42,6 +42,28 @@ extern "C" ME_EXPORT int32_t meAnimationBone(void* host, int32_t isServer, uint3
     return 1;
 }
 
+// The animator state of an entity: out2 = normalized time, state index; returns the state's
+// nameHash (0: no animator / not started). Server: the authoritative machine; client: its own.
+extern "C" ME_EXPORT uint32_t meAnimationState(void* host, int32_t isServer, uint32_t entity, float* outTime) {
+    if (!host) return 0;
+    const MachineState* m = nullptr;
+    const AnimatorController* c = nullptr;
+    if (isServer) {
+        const AnimatorServerSystem* s = static_cast<ServerHost*>(host)->findSystem<AnimatorServerSystem>();
+        if (s) m = s->machine(entity), c = s->controller(entity);
+    } else {
+        ClientHost* client = static_cast<ClientHost*>(host);
+        const AnimationSystem* s = client->findSystem<AnimationSystem>();
+        if (s) m = s->machine(entity);
+        const ComponentId id = client->world().registry().idOf(kAnimatorName);
+        const auto* a = id != kInvalidComponent ? static_cast<const Animator*>(client->world().get(id, entity)) : nullptr;
+        if (a) c = AnimationAssets::instance().controller(a->controller).get();
+    }
+    if (!m || !c || m->state < 0 || static_cast<size_t>(m->state) >= c->states.size()) return 0;
+    if (outTime) *outTime = m->time;
+    return c->states[static_cast<size_t>(m->state)].hash;
+}
+
 // Length of a clip in seconds (-1: no such clip). Works everywhere, the server included: only the
 // clip's metadata is read.
 extern "C" ME_EXPORT float meAnimationClipLength(uint64_t modelAsset, const char* clipUtf8) {

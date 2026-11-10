@@ -27,6 +27,9 @@ public static unsafe class Animation
     [DllImport("me.animation", EntryPoint = "meAnimationClipLength")]
     private static extern float NativeClipLength(ulong model, byte* clip);
 
+    [DllImport("me.animation", EntryPoint = "meAnimationState")]
+    private static extern uint NativeState(void* host, int isServer, uint entity, float* time);
+
     [DllImport("me.animation", EntryPoint = "meAnimationClipVelocity")]
     private static extern int NativeClipVelocity(ulong model, byte* clip, float* out3);
 
@@ -110,6 +113,48 @@ public static unsafe class Animation
         for (int i = 0; i < AnimationParameters.Slots; i++)
             if (names[i] == hash) return values[i];
         return fallback;
+    }
+
+    /// <summary>Gives an entity an animator controller (adds or changes its <see cref="Animator"/>). The machine starts
+    /// in the controller's default state.</summary>
+    /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
+    /// <param name="controller">The .animator asset.</param>
+    public static void UseController(EntityId entity, AssetRef controller)
+    {
+        var world = CurrentWorld.World;
+        ref var a = ref world.Has<Animator>(entity) ? ref world.Get<Animator>(entity) : ref world.Add(entity, new Animator());
+        if (a.Controller == controller) return;
+        a.Controller = controller;
+        a.State = 0;
+        a.Sequence++;
+    }
+
+    /// <summary>Sets a bool parameter (stored as 1 / 0).</summary>
+    /// <param name="entity">The animated entity.</param>
+    /// <param name="name">The parameter's name.</param>
+    /// <param name="value">The value.</param>
+    public static void SetBool(EntityId entity, string name, bool value) => SetFloat(entity, name, value ? 1f : 0f);
+
+    /// <summary>Fires a trigger parameter: the next transition that waits for it is taken once (it counts up, so
+    /// two quick triggers are two jumps).</summary>
+    /// <param name="entity">The animated entity.</param>
+    /// <param name="name">The trigger's name.</param>
+    public static void SetTrigger(EntityId entity, string name) => SetFloat(entity, name, GetFloat(entity, name) + 1f);
+
+    /// <summary>Whether the entity's animator is in a state (the server's state; on clients the replicated one).</summary>
+    /// <param name="entity">An entity with an <see cref="Animator"/>.</param>
+    /// <param name="state">The state's name.</param>
+    public static bool IsInState(EntityId entity, string state) =>
+        CurrentWorld.World.TryGet<Animator>(entity, out var a) && a.State == AnimationParameters.Hash(state);
+
+    /// <summary>Normalized time of the entity's current animator state (0 = start, 1 = end of the first cycle, 2.5 =
+    /// halfway through the third), -1 when it has none. Server: its authoritative machine; client: its own.</summary>
+    /// <param name="entity">An entity with an <see cref="Animator"/>.</param>
+    public static float StateTime(EntityId entity)
+    {
+        if (!CurrentWorld.Exists) return -1f;
+        float t = 0;
+        return NativeState((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, entity.Value, &t) != 0 ? t : -1f;
     }
 
     /// <summary>Back to the bind pose (cross-fading for the player's <see cref="AnimationPlayer.Fade"/>).</summary>

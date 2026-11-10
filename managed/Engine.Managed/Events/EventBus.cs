@@ -162,6 +162,9 @@ public sealed unsafe class EventBus
         _sourceName = entry.Label;  // what the handler emits comes from the handler
         bool profile = Native.Api->ProfileActive() != 0;
         if (profile) Native.Api->ProfileBegin(entry.Label);
+        // the host may dispatch outside game code (e.g. what a package's C++ system emitted after the
+        // systems ran): handlers always run in their own world
+        using var scope = WorldContext.Enter(_context);
         try { entry.Raw(data); }
         catch (Exception ex) { _context.ReportError(entry.Name, ex); }
         finally

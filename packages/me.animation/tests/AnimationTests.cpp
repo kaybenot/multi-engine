@@ -7,8 +7,10 @@
 #include <nlohmann/json.hpp>
 
 #include "me/animation/AnimationClip.h"
+#include "me/animation/AnimatorController.h"
 #include "me/animation/BlendTree.h"
 #include "me/animation/Skeleton.h"
+#include "me/animation/StateMachine.h"
 #include "me/assets/Mesh.h"
 
 using namespace me;
@@ -209,10 +211,117 @@ void testBlendTrees() {
     CHECK(BlendTree::fromJson(d.toJson(), back) && back.type == BlendTreeType::Freeform2D && back.motions.size() == 5 && near(back.motions[1].y, 1.0f));
 }
 
+
+// Sets a parameter of AnimationParameters (first free slot or the one it already has).
+void setParam(AnimationParameters& p, const char* name, float value) {
+    uint32_t* names = &p.name0;
+    float* values = &p.value0;
+    const uint32_t h = nameHash(name);
+    for (int i = 0; i < AnimationParameters::kSlots; ++i)
+        if (names[i] == h || names[i] == 0) {
+            names[i] = h;
+            values[i] = value;
+            return;
+        }
+}
+
+void testStateMachine() {
+    // Idle -(Speed > 0.5)-> Walk -(Speed < 0.5)-> Idle; Any -(Jump)-> Jump (once, 1 s) -(exit 1)-> Idle.
+    const nlohmann::json j = nlohmann::json::parse(R"({
+        "version": 1,
+        "parameters": [{"name": "Speed", "type": "float"}, {"name": "Jump", "type": "trigger"}, {"name": "Grounded", "type": "bool", "default": 1}],
+        "defaultState": "Idle",
+        "states": [
+            {"name": "Idle", "speed": 1, "loop": true},
+            {"name": "Walk", "speed": 1, "loop": true, "events": [{"name": "Step", "time": 0.5, "server": false}]},
+            {"name": "Jump", "speed": 1, "loop": false, "events": [{"name": "Takeoff", "time": 0}, {"name": "Land", "time": 0.9}]}
+        ],
+        "transitions": [
+            {"from": "Idle", "to": "Walk", "conditions": [{"parameter": "Speed", "op": ">", "value": 0.5}], "duration": 0.2},
+            {"from": "Walk", "to": "Idle", "conditions": [{"parameter": "Speed", "op": "<", "value": 0.5}], "duration": 0},
+            {"from": "Any", "to": "Jump", "conditions": [{"parameter": "Jump", "op": "trigger"}, {"parameter": "Grounded", "op": "true"}], "duration": 0},
+            {"from": "Jump", "to": "Idle", "exitTime": 1, "duration": 0},
+            {"from": "Nowhere", "to": "Idle"}
+        ]
+    })");
+    AnimatorController c;
+    std::vector<std::string> warnings;
+    CHECK(AnimatorController::fromJson(j, c, nullptr, &warnings));
+    CHECK(c.states.size() == 3 && c.parameters.size() == 3 && c.transitions.size() == 4);
+    CHECK(!warnings.empty());  // the transition from an unknown state
+    CHECK(c.transitions[2].from == -1 && c.transitions[2].conditions[0].op == ConditionOp::Triggered);
+    AnimatorController back;  // JSON round trip
+    CHECK(AnimatorController::fromJson(c.toJson(), back) && back.transitions.size() == 4 && back.states[2].events.size() == 2 && !back.states[2].loop);
+
+    const StateLength oneSecond = [](int) { return 1.0f; };
+    AnimationParameters params;
+    MachineState m;
+    MachineStep step;
+    const int idle = c.findState("Idle"), walk = c.findState("Walk"), jump = c.findState("Jump");
+    stepMachine(c, &params, m, 0.1f, oneSecond, true, step);
+    CHECK(m.state == idle && step.entered && step.enteredState == idle && m.next < 0);
+
+    // Speed > 0.5: a 0.2 s cross-fade to Walk, no interruption while it fades
+    setParam(params, "Speed", 1.0f);
+    stepMachine(c, &params, m, 0.1f, oneSecond, true, step);
+    CHECK(m.state == idle && m.next == walk && step.entered && near(step.enterFade, 0.2f));
+    setParam(params, "Speed", 0.0f);
+    stepMachine(c, &params, m, 0.1f, oneSecond, true, step);
+    CHECK(m.next == walk);
+    stepMachine(c, &params, m, 0.15f, oneSecond, true, step);  // fade done: in Walk; Speed < 0.5 -> back to Idle at once (duration 0)
+    CHECK(m.state == idle && m.next < 0);
+
+    // Walk's "Step" at 0.5 of every cycle, also when one step crosses the loop
+    setParam(params, "Speed", 1.0f);
+    stepMachine(c, &params, m, 0.01f, oneSecond, true, step);
+    for (int i = 0; i < 30 && m.next >= 0; ++i) stepMachine(c, &params, m, 0.01f, oneSecond, true, step);
+    CHECK(m.state == walk);
+    int steps = 0;
+    for (int i = 0; i < 25; ++i) {  // 2.5 s: steps at 0.5, 1.5 (and 2.5 when the fade's time started late)
+        stepMachine(c, &params, m, 0.1f, oneSecond, true, step);
+        for (const MachineStep::Event& e : step.events) steps += c.states[static_cast<size_t>(e.state)].events[static_cast<size_t>(e.event)].name == "Step";
+    }
+    CHECK(steps >= 2 && steps <= 3);
+    MachineState big = m;
+    stepMachine(c, &params, big, 3.0f, oneSecond, false, step);  // one long step: one event per cycle crossed
+    CHECK(step.events.size() == 3);
+
+    // a trigger fires once; set before the machine started it does not count
+    setParam(params, "Jump", 1.0f);
+    stepMachine(c, &params, m, 0.1f, oneSecond, true, step);
+    CHECK(m.state == jump && step.entered);
+    bool takeoff = false;
+    for (const MachineStep::Event& e : step.events) takeoff |= c.states[static_cast<size_t>(e.state)].events[static_cast<size_t>(e.event)].name == "Takeoff";
+    CHECK(takeoff);
+    stepMachine(c, &params, m, 0.5f, oneSecond, true, step);
+    CHECK(m.state == jump && near(m.time, 0.5f));  // the same trigger value does not re-enter
+    stepMachine(c, &params, m, 0.6f, oneSecond, true, step);  // clamps at 1 (not looping), passes "Land", exit time -> Idle
+    CHECK(m.state == idle && step.events.size() == 1);
+    // Grounded false blocks the jump; its trigger stays pending until it can be used
+    setParam(params, "Grounded", 0.0f);
+    setParam(params, "Jump", 2.0f);
+    stepMachine(c, &params, m, 0.1f, oneSecond, true, step);
+    CHECK(m.state == walk || m.next == walk);  // Speed is still 1
+    MachineState fresh;
+    AnimationParameters later = params;
+    setParam(later, "Grounded", 1.0f);
+    stepMachine(c, &later, fresh, 0.1f, oneSecond, true, step);  // a new machine: Jump = 2 was set before it existed
+    CHECK(fresh.state == idle && fresh.next != jump);
+
+    // clients: enterState takes the fade of the matching transition
+    MachineState client;
+    enterState(c, client, idle);
+    CHECK(client.state == idle && client.next < 0);
+    enterState(c, client, walk);
+    CHECK(client.next == walk && near(client.fadeDuration, 0.2f));
+    stepMachine(c, &params, client, 0.25f, oneSecond, false, step);
+    CHECK(client.state == walk && client.next < 0);
+}
 }  // namespace
 
 int main() {
     testBlendTrees();
+    testStateMachine();
     testMath();
     testSampling();
     testFiles();

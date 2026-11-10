@@ -86,6 +86,48 @@ public sealed class LocomotionSystem : ServerSystem
 
 Parametry są w komponencie [AnimationParameters](api:AnimationParameters) (osiem nazw na encję): nazwy replikują się niezawodnie, wartości szybkim kanałem, bo zmieniają się ciągle. Serwer nie liczy póz, więc mieszanie wag dzieje się tylko na klientach.
 
+## Animator (maszyna stanów)
+
+Kontroler animacji (`.animator`, Projekt → Create → Animation → Animator Controller) to maszyna stanów jak Animator Controller w Unity. Podwójne kliknięcie otwiera okno **Animator** (też Window → Animator):
+
+- **Stany** grają klip modelu albo blend tree (pole *Motion*, można upuścić plik z Projektu), z prędkością i zapętleniem. Pomarańczowy stan jest domyślny. Prawy klik na tle: nowy stan; na stanie: *Make transition*, *Set as default state*, *Delete state*. Środkowy przycisk przesuwa widok.
+- **Przejścia** (strzałki) mają warunki na parametrach (`Speed > 0.1`, `Grounded true`, `Jump trigger`), opcjonalny *exit time* (znormalizowany czas stanu, np. 0,95 = prawie koniec klipu) i czas przenikania. Stan **Any State** daje przejścia z każdego stanu (np. skok albo trafienie).
+- **Parametry**: `float`, `bool` i `trigger`. Trigger to licznik: [Animation.SetTrigger](api:Animation.SetTrigger) go zwiększa, a przejście zużywa jedno zwiększenie. Wszystkie żyją w [AnimationParameters](api:AnimationParameters) (osiem na encję), razem z parametrami blend trees ze stanów.
+- **Eventy** stanu („Hit” w 40% ataku): zaznaczony *server* to event rozgrywki emitowany w świecie serwera (obrażenia, dźwięk widoczny dla logiki), odznaczony to event kosmetyczny emitowany w świecie każdego klienta (kroki, cząsteczki).
+
+Podczas gry okno pokazuje stan zaznaczonej encji (zielony, z paskiem postępu) i przejście, które właśnie trwa.
+
+```csharp
+// Scripts/Server/HeroAnimationSystem.cs
+public sealed class HeroAnimationSystem : ServerSystem
+{
+    public override void OnStart()
+    {
+        foreach (var e in World.Query<Hero>())
+            Animation.UseController(e, World.Get<Hero>(e).Animator);   // AssetRef .animator z Inspektora
+    }
+
+    public override void OnTick(float dt)
+    {
+        foreach (var e in World.Query<Hero>())
+            Animation.SetFloat(e, "Y", World.Get<CharacterController>(e).Velocity.Length());
+    }
+
+    public void Jump(EntityId hero) => Animation.SetTrigger(hero, "Jump");
+
+    // eventy z zaznaczonym "server" przychodzą tutaj
+    [Handler]
+    void OnAnimation(in AnimationEvent e)
+    {
+        if (e.Name == "Hit" && Animation.IsInState(e.Entity, "Attack")) DealDamage(e.Entity);
+    }
+}
+```
+
+Jak to działa w sieci: maszynę stanów liczy **serwer** (bez póz: zna tylko długości klipów i blend trees), więc to on decyduje, kiedy wchodzi w nowy stan i kiedy padają eventy rozgrywki. Do klientów leci komponent [Animator](api:Animator): nazwa stanu i licznik wejść (kilka bajtów, tylko przy zmianie). Klient przenika do tego stanu i sam liczy pozę oraz eventy kosmetyczne. Encje lokalne klienta (np. podgląd w menu) liczą maszynę u siebie. `Animator` ma pierwszeństwo przed `AnimationPlayer` na tej samej encji.
+
+Narzędzie MCP `animation_controller` tworzy albo zmienia cały kontroler z JSON-a (stany z modelem i klipem albo plikiem `.blendtree`, przejścia, parametry, eventy).
+
 ## Shader Graph
 
 Mesh jest deformowany przed shaderem, więc grafy dostają pozycje i normalne po skinningu i działają bez zmian, łącznie z przesuwaniem wierzchołków w wejściu Vertex. Dwa node'y dają mesh *przed* skinningiem: **Bind Pose Position** i **Bind Pose Normal**. Użyj ich, gdy tekstura proceduralna albo triplanar ma się trzymać skóry zamiast „pływać” podczas ruchu.
@@ -98,7 +140,8 @@ Mesh jest deformowany przed shaderem, więc grafy dostają pozycje i normalne po
 
 ## W C++
 
-- `me/animation/AnimationComponents.h`: `AnimationPlayer` (ten sam układ co w C#).
+- `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimationEvent` (ten sam układ co w C#).
+- `me/animation/AnimatorController.h`, `me/animation/StateMachine.h`: format `.animator` i maszyna stanów bez póz (`stepMachine`, `enterState`); `AnimatorServerSystem` w `AnimationSystem.h` liczy ją na serwerze.
 - `me/animation/AnimationSystem.h`: system klienta (`me::HostSystem` z pakietu me.netcode), `AnimationSystem::forWorld(world)->boneMatrix(entity, "bone", m)`; `AnimationAssets` (wczytane szkielety i klipy).
 - `me/animation/Skeleton.h`, `me/animation/AnimationClip.h`: formaty `.skel` / `.anim`, `sampleClip`, `localToModel`, `posedBounds`.
 - Renderer nie zależy od tego pakietu: pyta `me::skinPoseSource()` (`me/rendering/SkinnedPose.h`) o paletę kości encji. Inny pakiet (np. ragdoll) może podawać pozy tą samą drogą.

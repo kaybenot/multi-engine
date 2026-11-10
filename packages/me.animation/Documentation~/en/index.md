@@ -86,6 +86,48 @@ public sealed class LocomotionSystem : ServerSystem
 
 Parameters live in the [AnimationParameters](api:AnimationParameters) component (eight names per entity): names replicate reliably, values over the fast channel since they change all the time. The server does not pose models, so only clients blend.
 
+## Animator (state machine)
+
+An animator controller (`.animator`, Project → Create → Animation → Animator Controller) is a state machine like Unity's Animator Controller. Double-clicking it opens the **Animator** window (also Window → Animator):
+
+- **States** play a model's clip or a blend tree (the *Motion* field; a file can be dropped from the Project panel), with a speed and looping. The orange state is the default one. Right-click the background: new state; a state: *Make transition*, *Set as default state*, *Delete state*. The middle mouse button pans.
+- **Transitions** (arrows) have conditions on parameters (`Speed > 0.1`, `Grounded true`, `Jump trigger`), an optional *exit time* (normalized time of the state, e.g. 0.95 = nearly the end of the clip) and a cross-fade time. **Any State** gives transitions from every state (a jump, a hit reaction).
+- **Parameters**: `float`, `bool` and `trigger`. A trigger is a counter: [Animation.SetTrigger](api:Animation.SetTrigger) increments it and a transition uses one increment up. They all live in [AnimationParameters](api:AnimationParameters) (eight per entity), together with the parameters of the states' blend trees.
+- **Events** of a state ("Hit" at 40 % of an attack): with *server* checked it is a gameplay event emitted in the server's world (damage, logic), unchecked a cosmetic one emitted in every client's world (footsteps, particles).
+
+While playing, the window shows the selected entity's state (green, with a progress bar) and the transition in progress.
+
+```csharp
+// Scripts/Server/HeroAnimationSystem.cs
+public sealed class HeroAnimationSystem : ServerSystem
+{
+    public override void OnStart()
+    {
+        foreach (var e in World.Query<Hero>())
+            Animation.UseController(e, World.Get<Hero>(e).Animator);   // an AssetRef to the .animator, set in the Inspector
+    }
+
+    public override void OnTick(float dt)
+    {
+        foreach (var e in World.Query<Hero>())
+            Animation.SetFloat(e, "Y", World.Get<CharacterController>(e).Velocity.Length());
+    }
+
+    public void Jump(EntityId hero) => Animation.SetTrigger(hero, "Jump");
+
+    // events with "server" checked arrive here
+    [Handler]
+    void OnAnimation(in AnimationEvent e)
+    {
+        if (e.Name == "Hit" && Animation.IsInState(e.Entity, "Attack")) DealDamage(e.Entity);
+    }
+}
+```
+
+Over the network: the **server** runs the state machine (without poses: it only knows the lengths of clips and blend trees), so it decides when a state is entered and when gameplay events happen. Clients receive the [Animator](api:Animator) component: the state's name and an entry counter (a few bytes, only when they change). A client cross-fades to that state and computes the pose and the cosmetic events itself. A client's local entities (e.g. a preview in a menu) run the machine locally. `Animator` takes precedence over `AnimationPlayer` on the same entity.
+
+The MCP tool `animation_controller` creates or changes a whole controller from JSON (states with a model and clip or a `.blendtree`, transitions, parameters, events).
+
 ## Shader Graph
 
 The mesh is deformed before the shader runs, so graphs get the skinned positions and normals and work unchanged, Vertex offsets included. Two nodes give the mesh *before* skinning: **Bind Pose Position** and **Bind Pose Normal**, for procedural or triplanar textures that should stick to the skin instead of sliding while the model moves.
@@ -98,7 +140,8 @@ The mesh is deformed before the shader runs, so graphs get the skinned positions
 
 ## In C++
 
-- `me/animation/AnimationComponents.h`: `AnimationPlayer` (the same layout as in C#).
+- `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimationEvent` (the same layouts as in C#).
+- `me/animation/AnimatorController.h`, `me/animation/StateMachine.h`: the `.animator` format and the state machine without poses (`stepMachine`, `enterState`); `AnimatorServerSystem` in `AnimationSystem.h` runs it on the server.
 - `me/animation/AnimationSystem.h`: the client system (a `me::HostSystem` from package me.netcode), `AnimationSystem::forWorld(world)->boneMatrix(entity, "bone", m)`; `AnimationAssets` (loaded skeletons and clips).
 - `me/animation/Skeleton.h`, `me/animation/AnimationClip.h`: the `.skel` / `.anim` formats, `sampleClip`, `localToModel`, `posedBounds`.
 - The renderer does not depend on this package: it asks `me::skinPoseSource()` (`me/rendering/SkinnedPose.h`) for an entity's bone palette, so another package (a ragdoll, say) can provide poses the same way.

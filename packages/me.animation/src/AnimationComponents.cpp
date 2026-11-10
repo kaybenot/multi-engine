@@ -23,6 +23,12 @@ void registerAnimationComponents(ComponentRegistry& registry) {
         parameters.push_back({"value" + std::to_string(i), static_cast<uint32_t>(offsetof(AnimationParameters, value0) + i * 4), 4,
                               FieldKind::Float, SyncMode::Unreliable});
     registry.add<AnimationParameters>(kAnimationParametersName, std::move(parameters));
+    registry.add<Animator>(kAnimatorName, {
+                                              ME_FIELD(Animator, controller, Asset, Reliable),
+                                              ME_FIELD(Animator, state, UInt, Reliable),
+                                              ME_FIELD(Animator, sequence, UInt, Reliable),
+                                              ME_FIELD(Animator, speed, Float, Reliable),
+                                          });
 }
 
 }  // namespace me

@@ -39,6 +39,7 @@ void AnimationAssets::clear() {
     clips_.clear();
     metadata_.clear();
     trees_.clear();
+    controllers_.clear();
 }
 
 namespace {
@@ -82,12 +83,15 @@ std::shared_ptr<const AnimationClipSet> AnimationAssets::clips(uint64_t asset, b
                                     [metadataOnly](const auto& p, AnimationClipSet& s, std::string* e) { return readClips(p, s, metadataOnly, e); });
 }
 
-std::shared_ptr<const BlendTree> AnimationAssets::blendTree(uint64_t asset) {
+namespace {
+// A JSON asset under Assets/ with the given extension, (re)loaded when the file changes.
+template <class T, class Entry, class Read>
+std::shared_ptr<const T> lookupAssetFile(std::unordered_map<uint64_t, Entry>& map, uint64_t asset, const char* extension, Read read) {
     if (asset == 0) return nullptr;
     const AssetDatabase* db = activeAssets();
     const AssetInfo* info = db ? db->find(asset) : nullptr;
-    if (!info || info->type != AssetType::Animation) return nullptr;
-    Entry<BlendTree>& e = trees_[asset];
+    if (!info || info->type != AssetType::Animation || info->path.extension() != extension) return nullptr;
+    Entry& e = map[asset];
     const double t = now();
     if (t - e.checkedAt < kRecheckSeconds) return e.value;
     e.checkedAt = t;
@@ -95,19 +99,125 @@ std::shared_ptr<const BlendTree> AnimationAssets::blendTree(uint64_t asset) {
     const auto stamp = std::filesystem::last_write_time(info->path, ec);
     if (ec) return e.value = nullptr;
     if (e.value && stamp == e.stamp) return e.value;
-    auto tree = std::make_shared<BlendTree>();
+    auto value = std::make_shared<T>();
     std::string error;
-    if (!readBlendTree(info->path, *tree, &error)) {
+    if (!read(info->path, *value, &error)) {
         logWarn("animation: {}", error);
         return e.value = nullptr;
     }
     e.stamp = stamp;
-    return e.value = std::move(tree);
+    return e.value = std::move(value);
+}
+}  // namespace
+
+std::shared_ptr<const BlendTree> AnimationAssets::blendTree(uint64_t asset) {
+    return lookupAssetFile<BlendTree>(trees_, asset, ".blendtree", [](const auto& p, BlendTree& t, std::string* e) { return readBlendTree(p, t, e); });
+}
+
+std::shared_ptr<const AnimatorController> AnimationAssets::controller(uint64_t asset) {
+    return lookupAssetFile<AnimatorController>(controllers_, asset, ".animator",
+                                               [](const auto& p, AnimatorController& c, std::string* e) { return readAnimatorController(p, c, e); });
+}
+
+// ------------------------------------------------------------------ animator helpers
+
+float animatorStateLength(const AnimatorController& c, int state, const AnimationParameters* params) {
+    if (state < 0 || static_cast<size_t>(state) >= c.states.size()) return 1.0f;
+    const AnimatorStateDef& s = c.states[static_cast<size_t>(state)];
+    AnimationAssets& assets = AnimationAssets::instance();
+    if (auto tree = assets.blendTree(s.motion)) {
+        std::vector<float> w;
+        blendWeights(*tree, params ? params->get(nameHash(tree->parameterX)) : 0.0f, params ? params->get(nameHash(tree->parameterY)) : 0.0f, w);
+        float length = 0.0f, used = 0.0f;
+        for (size_t i = 0; i < tree->motions.size(); ++i) {
+            if (w[i] <= 0.0f) continue;
+            auto set = assets.clips(tree->motions[i].model, true);
+            const AnimationClip* clip = set ? set->find(tree->motions[i].clip) : nullptr;
+            if (!clip) continue;
+            length += w[i] * clip->duration / std::max(std::fabs(tree->motions[i].speed), 0.01f);
+            used += w[i];
+        }
+        return used > 0.0f && length > 1e-3f ? length / used : 1.0f;
+    }
+    auto set = assets.clips(s.motion, true);
+    const AnimationClip* clip = set ? (s.clip.empty() ? (set->clips.empty() ? nullptr : &set->clips.front()) : set->find(s.clip)) : nullptr;
+    return clip && clip->duration > 1e-3f ? clip->duration : 1.0f;
+}
+
+int32_t registerAnimationEvent(World& world) {
+    return world.events().registerType<AnimationEvent>(kAnimationEventName, {
+                                                                                ME_FIELD(AnimationEvent, entity, UInt, None),
+                                                                                ME_FIELD(AnimationEvent, nameHash, UInt, None),
+                                                                                ME_FIELD(AnimationEvent, name, String, None),
+                                                                                ME_FIELD(AnimationEvent, state, String, None),
+                                                                            });
+}
+
+void emitAnimationEvent(World& world, int32_t type, EntityId entity, const AnimatorController& c, int state, int event) {
+    if (type < 0) return;
+    const AnimatorStateDef& s = c.states[static_cast<size_t>(state)];
+    const AnimatorEventDef& def = s.events[static_cast<size_t>(event)];
+    AnimationEvent ev;
+    ev.entity = entity;
+    ev.nameHash = nameHash(def.name);
+    std::strncpy(ev.name, def.name.c_str(), sizeof(ev.name) - 1);
+    std::strncpy(ev.state, s.name.c_str(), sizeof(ev.state) - 1);
+    // the bus may have been re-registered by C# with its own description: same size required
+    if (world.events().type(static_cast<uint32_t>(type)).layout.size != sizeof(AnimationEvent)) return;
+    world.events().emit(static_cast<uint32_t>(type), &ev, "Animator");
+}
+
+// ------------------------------------------------------------------ server
+
+AnimatorServerSystem::AnimatorServerSystem(World& world) : eventType_(registerAnimationEvent(world)) {}
+
+void AnimatorServerSystem::update(World& world, float dt) {
+    ME_PROFILE_SCOPE("Animator (server)");
+    ++frame_;
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId animatorId = reg.idOf(kAnimatorName);
+    const ComponentId paramsId = reg.idOf(kAnimationParametersName);
+    if (animatorId == kInvalidComponent) return;
+    AnimationAssets& assets = AnimationAssets::instance();
+    MachineStep step;
+    for (EntityId e : world.entitiesWith(animatorId)) {
+        Animator* animator = static_cast<Animator*>(world.get(animatorId, e));
+        auto controller = assets.controller(animator->controller);
+        if (!controller || controller->states.empty()) continue;
+        Entry& entry = entries_[e];
+        entry.seen = frame_;
+        if (entry.asset != animator->controller) entry = Entry{controller, animator->controller, {}, frame_};
+        if (entry.controller != controller) entry.controller = controller;  // edited while playing: keep the state
+        const AnimationParameters* params = paramsId != kInvalidComponent ? static_cast<const AnimationParameters*>(world.get(paramsId, e)) : nullptr;
+        const AnimatorController& c = *controller;
+        stepMachine(c, params, entry.machine, dt * animator->speed, [&](int s) { return animatorStateLength(c, s, params); }, true, step);
+        if (step.entered) {
+            animator = static_cast<Animator*>(world.get(animatorId, e));
+            animator->state = c.states[static_cast<size_t>(step.enteredState)].hash;
+            ++animator->sequence;
+        }
+        for (const MachineStep::Event& ev : step.events)
+            if (c.states[static_cast<size_t>(ev.state)].events[static_cast<size_t>(ev.event)].server) emitAnimationEvent(world, eventType_, e, c, ev.state, ev.event);
+    }
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        if (it->second.seen != frame_) it = entries_.erase(it);
+        else ++it;
+    }
+}
+
+const MachineState* AnimatorServerSystem::machine(EntityId entity) const {
+    auto it = entries_.find(entity);
+    return it == entries_.end() ? nullptr : &it->second.machine;
+}
+
+const AnimatorController* AnimatorServerSystem::controller(EntityId entity) const {
+    auto it = entries_.find(entity);
+    return it == entries_.end() ? nullptr : it->second.controller.get();
 }
 
 // ------------------------------------------------------------------ system
 
-AnimationSystem::AnimationSystem(World& world) : world_(world) { registry()[&world] = this; }
+AnimationSystem::AnimationSystem(World& world) : world_(world), eventType_(registerAnimationEvent(world)) { registry()[&world] = this; }
 
 AnimationSystem::~AnimationSystem() {
     auto it = registry().find(&world_);
@@ -218,6 +328,7 @@ void AnimationSystem::update(World& world, float dt) {
     const ComponentId modelId = reg.idOf(kModelName);
     const ComponentId playerId = reg.idOf(kAnimationPlayerName);
     const ComponentId paramsId = reg.idOf(kAnimationParametersName);
+    const ComponentId animatorId = reg.idOf(kAnimatorName);
     if (modelId == kInvalidComponent) return;
     AnimationAssets& assets = AnimationAssets::instance();
 
@@ -236,6 +347,12 @@ void AnimationSystem::update(World& world, float dt) {
         const AnimationPlayer* player = playerId != kInvalidComponent ? static_cast<const AnimationPlayer*>(world.get(playerId, e)) : nullptr;
         const AnimationParameters* params =
             paramsId != kInvalidComponent ? static_cast<const AnimationParameters*>(world.get(paramsId, e)) : nullptr;
+        const Animator* animator = animatorId != kInvalidComponent ? static_cast<const Animator*>(world.get(animatorId, e)) : nullptr;
+        if (animator && animator->controller) {  // an animator controller plays (AnimationPlayer is ignored)
+            inst.posed = updateAnimator(world, e, inst, *animator, params, dt);
+            if (inst.posed) finishPose(inst, model->mesh);
+            continue;
+        }
         char clip[sizeof(AnimationPlayer::clip)] = {};
         if (player) std::memcpy(clip, player->clip, sizeof(clip) - 1);
         const uint64_t clipsAsset = player ? player->clips : 0;
@@ -282,25 +399,114 @@ void AnimationSystem::update(World& world, float dt) {
             continue;
         }
 
-        // model space, the skinning palette and the bounds
-        localToModel(*skeleton, inst.local, inst.model);
-        const size_t n = skeleton->bones.size();
-        inst.palette.resize(n * 12);
-        for (size_t i = 0; i < n; ++i) {
-            const Mat34 skin = inst.model[i] * skeleton->bones[i].inverseBind;
-            std::memcpy(&inst.palette[i * 12], skin.m, sizeof(skin.m));
-        }
-        inst.posed = posedBounds(*skeleton, inst.model, inst.boundsMin, inst.boundsMax);
-        if (!inst.posed) {  // no bone boxes (an old import): no bounds to trust, keep the bind pose
-            if (!inst.warned) logWarn("animation: model {} has no bone bounds: re-import it", AssetDatabase::idToString(model->mesh));
-            inst.warned = true;
-        }
+        inst.posed = true;
+        finishPose(inst, model->mesh);
     }
     // entities that lost their Model (or were destroyed)
     for (auto it = instances_.begin(); it != instances_.end();) {
         if (it->second.seen != frame_) it = instances_.erase(it);
         else ++it;
     }
+}
+
+void AnimationSystem::finishPose(Instance& inst, uint64_t meshAsset) {
+    // model space, the skinning palette and the bounds
+    const Skeleton& skeleton = *inst.skeleton;
+    localToModel(skeleton, inst.local, inst.model);
+    const size_t n = skeleton.bones.size();
+    inst.palette.resize(n * 12);
+    for (size_t i = 0; i < n; ++i) {
+        const Mat34 skin = inst.model[i] * skeleton.bones[i].inverseBind;
+        std::memcpy(&inst.palette[i * 12], skin.m, sizeof(skin.m));
+    }
+    inst.posed = posedBounds(skeleton, inst.model, inst.boundsMin, inst.boundsMax);
+    if (!inst.posed) {  // no bone boxes (an old import): no bounds to trust, keep the bind pose
+        if (!inst.warned) logWarn("animation: model {} has no bone bounds: re-import it", AssetDatabase::idToString(meshAsset));
+        inst.warned = true;
+    }
+}
+
+AnimationSystem::Playing& AnimationSystem::stateMotion(Instance& inst, int state, uint64_t meshAsset) {
+    if (inst.stateMotions.size() != inst.controller->states.size()) inst.stateMotions.assign(inst.controller->states.size(), Playing{});
+    Playing& p = inst.stateMotions[static_cast<size_t>(state)];
+    if (p.valid()) return p;
+    const AnimatorStateDef& s = inst.controller->states[static_cast<size_t>(state)];
+    if (auto tree = AnimationAssets::instance().blendTree(s.motion)) {
+        p.treeAsset = s.motion;
+        bindTree(p, std::move(tree), *inst.skeleton);
+        return p;
+    }
+    const uint64_t source = s.motion ? s.motion : meshAsset;
+    std::string clip = s.clip;
+    if (clip.empty())
+        if (auto set = AnimationAssets::instance().clips(source); set && !set->clips.empty()) clip = set->clips.front().name;
+    p.single = resolve(source, clip, *inst.skeleton);
+    return p;
+}
+
+void AnimationSystem::sampleAt(Playing& p, float t, bool loop, const AnimationParameters* params, const Skeleton& skeleton,
+                               std::vector<BoneTransform>& pose, std::vector<BoneTransform>& scratch) {
+    const float phase = loop ? t - std::floor(t) : std::clamp(t, 0.0f, 1.0f);
+    if (p.single.clip) {
+        sampleClip(*p.single.clip, p.single.map, skeleton, phase * p.single.clip->duration, false, pose);
+        return;
+    }
+    if (!p.tree) {
+        pose.resize(skeleton.bones.size());
+        for (size_t b = 0; b < pose.size(); ++b) pose[b] = skeleton.bones[b].rest;
+        return;
+    }
+    p.time = phase;
+    advanceAndSample(p, 0.0f, params, skeleton, pose, scratch);  // a zero step: weights + the pose at this phase
+}
+
+bool AnimationSystem::updateAnimator(World& world, EntityId e, Instance& inst, const Animator& animator, const AnimationParameters* params, float dt) {
+    auto controller = AnimationAssets::instance().controller(animator.controller);
+    if (!controller || controller->states.empty()) return false;
+    if (inst.controllerAsset != animator.controller || inst.controller != controller) {
+        const bool sameAsset = inst.controllerAsset == animator.controller;
+        inst.controller = controller;
+        inst.controllerAsset = animator.controller;
+        inst.stateMotions.clear();
+        if (!sameAsset) {
+            inst.machine = MachineState{};
+            inst.seenSequence = 0;
+        }
+    }
+    const AnimatorController& c = *controller;
+    const bool local = e >= kFirstLocalEntity;  // no server runs its machine: this client does
+    if (!local && animator.sequence != inst.seenSequence) {
+        inst.seenSequence = animator.sequence;
+        const int target = c.findStateHash(animator.state);
+        if (target >= 0) {
+            if (inst.machine.state < 0) inst.machine.state = target, inst.machine.time = 0.0f, inst.machine.next = -1;
+            else enterState(c, inst.machine, target);
+        }
+    }
+    if (!local && inst.machine.state < 0 && animator.state == 0) return false;  // the server has not started it yet
+    MachineStep step;
+    stepMachine(c, params, inst.machine, dt * animator.speed, [&](int s) { return animatorStateLength(c, s, params); }, local, step);
+    for (const MachineStep::Event& ev : step.events)  // cosmetic events here; a local machine has no server: all of them
+        if (local || !c.states[static_cast<size_t>(ev.state)].events[static_cast<size_t>(ev.event)].server)
+            emitAnimationEvent(world, eventType_, e, c, ev.state, ev.event);
+
+    const MachineState& m = inst.machine;
+    if (m.state < 0) return false;
+    const Skeleton& skeleton = *inst.skeleton;
+    sampleAt(stateMotion(inst, m.state, inst.mesh), m.time, c.states[static_cast<size_t>(m.state)].loop, params, skeleton, inst.local, inst.scratch);
+    if (m.next >= 0 && m.fadeDuration > 0.0f) {
+        sampleAt(stateMotion(inst, m.next, inst.mesh), m.nextTime, c.states[static_cast<size_t>(m.next)].loop, params, skeleton, inst.blendFrom,
+                 inst.scratch);
+        float w = std::clamp(m.fade / m.fadeDuration, 0.0f, 1.0f);
+        w = w * w * (3.0f - 2.0f * w);
+        for (size_t i = 0; i < inst.local.size(); ++i) inst.local[i] = blend(inst.local[i], inst.blendFrom[i], w);
+    }
+    return true;
+}
+
+const MachineState* AnimationSystem::machine(EntityId entity) const {
+    auto it = instances_.find(entity);
+    return it == instances_.end() || !it->second.controller ? nullptr : &it->second.machine;
 }
 
 bool AnimationSystem::pose(EntityId entity, SkinPose& out) const {

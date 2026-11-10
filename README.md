@@ -436,7 +436,9 @@ Kości nie są encjami, a pozy nie są komponentami i nie lecą przez sieć: ser
 
 Z C#: `Animation.Play(entity, "Run", fade, speed, loop)`, `Animation.Play(entity, blendTree)`, `Animation.SetFloat(entity, "Speed", v)`, `Animation.Stop`, `Animation.SetPaused`, `Animation.TryGetBone(entity, "Hand", out pos, out rot)` (klient: przypinanie przedmiotów do kości), `Animation.ClipLength(model, "Attack")`, `Animation.ClipVelocity(model, "Walk")` (z jaką prędkością klip przesuwał postać, zanim import zrobił go „w miejscu”: do dobrania prędkości odtwarzania bez ślizgania stóp). Import zamienia jednostki pliku na metry (FBX z Mixamo jest w centymetrach) i ma obrót Y (postacie z Mixamo i glTF patrzą w +Z, a przód w silniku to -Z: 180°). Przykład pakietu **Waving Tentacles** ma gotowy model glTF.
 
-Dalej: kontroler animacji (maszyna stanów z blend trees i warstwami jako asset; serwer liczy tę samą maszynę bez póz, żeby znać eventy z klipów i czasy ciosów, a klienci dostają id stanów), pakiet IK (two-bone, look-at, FABRIK, dopasowanie stóp do podłoża przez raycasty), mapowanie humanoid i retargeting, kapsuły trafień na kościach liczone na serwerze na żądanie, LOD aktualizacji póz i kompresja klipów.
+**Kontroler animacji** (`.animator`, okno Animator: stany z klipami albo blend trees, przejścia z warunkami na parametrach `float` / `bool` / `trigger`, exit time i przenikaniem, Any State, eventy stanów) to maszyna stanów jako asset. Serwer liczy ją bez póz (zna tylko długości klipów), więc to on wie, w jakim stanie jest encja i kiedy pada event rozgrywki (`AnimationEvent` na EventBus, np. „Hit” w 40% ataku). Klienci dostają w komponencie `Animator` tylko hash stanu i licznik wejść, przenikają do niego sami i sami emitują eventy kosmetyczne (kroki). Z C#: `Animation.UseController`, `SetBool`, `SetTrigger`, `IsInState`, `StateTime`.
+
+Dalej: warstwy z maskami kości, pakiet IK (two-bone, look-at, FABRIK, dopasowanie stóp do podłoża przez raycasty), mapowanie humanoid i retargeting, kapsuły trafień na kościach liczone na serwerze na żądanie, LOD aktualizacji póz i kompresja klipów.
 
 ## Predykcja ruchu gracza
 
@@ -462,7 +464,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
-| `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
+| `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
@@ -619,7 +621,7 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
   me.scripting.dotnet/     DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
   me.physics/              Jolt Physics, narzędzia fizyki w edytorze, MultiEngine.Physics (C#)
   me.rendering/            Model, światła, Mesh, Material, RenderingSettings, MultiEngine.Rendering (C#)
-  me.animation/            szkielety, klipy, AnimationPlayer, pozy na kliencie, MultiEngine.Animation (C#)
+  me.animation/            szkielety, klipy, AnimationPlayer, blend trees, Animator (maszyna stanów), pozy na kliencie, MultiEngine.Animation (C#)
   me.graphics/             VulkanContext, RenderGraph, AppWindow (SDL3 + ImGui)
   me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
                            MultiEngine.Rendering.Universal (C#)
@@ -657,7 +659,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 1. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
 2. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
 3. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
-4. **Animacja, etap 2 i 3.** Kontroler animacji (maszyna stanów, blend trees, warstwy z maskami, eventy w klipach liczone też na serwerze), pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
+4. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
 5. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
 6. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
 7. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.

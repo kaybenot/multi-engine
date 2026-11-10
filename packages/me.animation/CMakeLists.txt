@@ -6,13 +6,15 @@ me_add_package(
         src/Skeleton.cpp
         src/AnimationClip.cpp
         src/BlendTree.cpp
+        src/AnimatorController.cpp
+        src/StateMachine.cpp
         src/AnimationComponents.cpp
         src/AnimationSystem.cpp
         src/AnimationExports.cpp
         src/AnimationPackage.cpp
     RUNTIME_FACTORY createAnimationPackage
     EDITOR_TARGET me_animation_editor
-    EDITOR_SOURCES editor/AnimationEditor.cpp
+    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp
     EDITOR_FACTORY createAnimationEditor)
 
 if(ME_BUILD_TESTS)
