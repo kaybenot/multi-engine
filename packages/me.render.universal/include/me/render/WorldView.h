@@ -58,6 +58,24 @@ inline void applySkinPose(const World& world, EntityId e, DrawItem& item) {
     item.boundsMax = pose.boundsMax;
 }
 
+// Adds the draw items of a model: one per part of its mesh (SubMesh), each with the material the
+// importer made for it unless the Model has a material of its own (then every part uses that).
+inline void appendModelItems(SceneRenderer& renderer, const DrawItem& item, const Model* model, std::vector<DrawItem>& out) {
+    const std::vector<SubMesh>& parts = renderer.submeshes(item.mesh);
+    if (parts.empty()) {
+        out.push_back(item);
+        return;
+    }
+    const bool own = model && model->material != 0;
+    for (const SubMesh& part : parts) {
+        DrawItem p = item;
+        p.firstIndex = part.firstIndex;
+        p.indexCount = part.indexCount;
+        if (!own) p.material = part.material ? renderer.materialFor(part.material) : 0;
+        out.push_back(p);
+    }
+}
+
 // Every entity with a Transform. With a client, positions are interpolated (what the player sees).
 // Entities with lights only (DirectionalLight / AmbientLight and no Model) are not drawn.
 void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientHost* client, std::vector<DrawItem>& out);

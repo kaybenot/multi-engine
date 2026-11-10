@@ -6,7 +6,7 @@ Wprowadza modele 3D do projektu: pliki FBX, glTF / GLB, OBJ, DAE, 3DS, PLY i STL
 
 1. Skopiuj `crate.fbx` do folderu `Assets` projektu (Eksplorator albo przeciągnięcie na panel Projekt). Edytor importuje go, gdy tylko zauważy plik.
 2. Przeciągnij model z panelu Projekt do widoku sceny: powstanie encja z komponentem **Model**, który go używa.
-3. Zaznacz plik modelu, żeby zobaczyć ustawienia importu w Inspektorze: **Scale** (np. 0.01 dla plików w centymetrach) i **Reimport**. Ustawienia są w pliku `.meta` obok modelu, więc trafiają do kontroli wersji razem z nim.
+3. Zaznacz plik modelu, żeby zobaczyć ustawienia importu w Inspektorze: **Skala**, **Zamień jednostki na metry** (FBX z Mixamo czy Mayi jest w centymetrach), **Obrót Y** (postacie z Mixamo i glTF patrzą w +Z, przód w silniku to -Z: 180°), dla modeli z animacją **Ruch korzenia**, oraz **Reimport**. **Użyj tych ustawień dla każdego modelu w tym folderze** kopiuje je np. do wszystkich animacji pobranych po jednej w pliku. Ustawienia są w pliku `.meta` obok modelu, więc trafiają do kontroli wersji razem z nim.
 
 W C# model to [AssetRef](api:AssetRef): wstaw go do własnego komponentu, wybierz plik w Inspektorze i używaj przy tworzeniu encji:
 
@@ -42,6 +42,8 @@ Dla całych obiektów (model + collider + twoje komponenty) zrób raczej **prefa
 
 ## Uwagi
 
-- Siatki zachowują kolory wierzchołków i UV; materiały pochodzą z silnika (materiały [Shader Graph](package:me.shadergraph) na Modelu), nie z pliku.
+- **Materiały i tekstury.** Model z teksturami (osadzonymi w FBX, jak z Mixamo, albo leżącymi obok pliku) dostaje folder `<model> Materials` z wyciągniętymi teksturami i plikiem `.mat` dla każdego materiału z pliku: kolor bazowy z teksturą, normal mapa, metaliczność, gładkość. Materiały korzystają z shader graphu `Assets/Shaders/Standard Lit.shadergraph` (tworzony przy pierwszym takim imporcie; możesz go edytować). Każdy materiał rysuje swoją część siatki. Istniejące pliki `.mat` nie są nadpisywane przy ponownym imporcie, więc możesz je zmieniać. `Model.Material` ustawiony na encji zastępuje materiały całego modelu.
+- Modele bez tekstur zachowują kolory materiałów wypalone w wierzchołki i rysują się materiałem domyślnym.
+- Modele ze szkieletem albo animacją są opisane w pakiecie [Animacja](package:me.animation).
 - Przekonwertowany `.mesh` jest budowany ponownie, gdy zmieni się plik źródłowy, jego `.meta` albo wersja importera. `Library/` nigdy nie trafia do repozytorium: świeży klon importuje wszystko przy pierwszym otwarciu.
 - Importer to importer zasobów `EditorPackage` (`importsFile` / `importAssets`): inny pakiet może w ten sam sposób dodać kolejne formaty.

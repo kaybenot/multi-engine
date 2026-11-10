@@ -355,7 +355,20 @@ bool Thumbnails::renderModel(VkCommandBuffer cmd, uint32_t frameIndex, const Sou
     view.clearColor[2] = 0.2f;
     view.clearColor[3] = 1.0f;
     view.lighting.sunDirection = render::normalize(Vec3{0.5f, 0.9f, 0.6f});
-    renderer_->render(cmd, frameIndex, view, std::span<const render::DrawItem>(&item, 1));
+    std::vector<render::DrawItem> items;  // the model's parts with their imported materials (unless one is given)
+    const std::vector<SubMesh>& parts = renderer_->submeshes(item.mesh);
+    if (parts.empty() || source.material) {
+        items.push_back(item);
+    } else {
+        for (const SubMesh& part : parts) {
+            render::DrawItem p = item;
+            p.firstIndex = part.firstIndex;
+            p.indexCount = part.indexCount;
+            p.material = part.material ? renderer_->materialFor(part.material) : 0;
+            items.push_back(p);
+        }
+    }
+    renderer_->render(cmd, frameIndex, view, items);
     copyTargetToTile(cmd, tile);
     return true;
 }

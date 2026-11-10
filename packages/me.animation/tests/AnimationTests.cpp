@@ -2,8 +2,12 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <utility>
+
+#include <nlohmann/json.hpp>
 
 #include "me/animation/AnimationClip.h"
+#include "me/animation/BlendTree.h"
 #include "me/animation/Skeleton.h"
 #include "me/assets/Mesh.h"
 
@@ -173,9 +177,42 @@ void testFiles() {
     std::filesystem::remove_all(dir);
 }
 
+void testBlendTrees() {
+    std::printf("blend trees\n");
+    BlendTree t;
+    t.motions = {{1, "Idle", 0.0f}, {1, "Run", 4.0f}, {1, "Walk", 1.5f}};  // out of order on purpose
+    std::vector<float> w;
+    blendWeights(t, 0.75f, 0, w);
+    CHECK(near(w[0], 0.5f) && near(w[2], 0.5f) && near(w[1], 0.0f));
+    blendWeights(t, 10.0f, 0, w);
+    CHECK(near(w[1], 1.0f));
+    blendWeights(t, -1.0f, 0, w);
+    CHECK(near(w[0], 1.0f));
+    // 2D: idle in the middle, four directions; weights add up to 1, the nearest wins
+    BlendTree d;
+    d.type = BlendTreeType::Freeform2D;
+    for (auto [x, y] : {std::pair{0.f, 0.f}, {0.f, 1.f}, {0.f, -1.f}, {1.f, 0.f}, {-1.f, 0.f}}) d.motions.push_back({1, "m", 0, x, y});
+    for (auto [x, y] : {std::pair{0.f, 0.f}, {0.f, 1.f}, {0.3f, 0.6f}, {-0.9f, 0.1f}, {2.f, 2.f}}) {
+        blendWeights(d, x, y, w);
+        float sum = 0;
+        for (float v : w) sum += v;
+        CHECK(near(sum, 1.0f));
+    }
+    blendWeights(d, 0, 0, w);
+    CHECK(near(w[0], 1.0f));
+    blendWeights(d, 0, 1, w);
+    CHECK(near(w[1], 1.0f));
+    blendWeights(d, 0, 0.5f, w);
+    CHECK(near(w[0], 0.5f, 1e-3f) && near(w[1], 0.5f, 1e-3f));
+    // JSON round trip
+    BlendTree back;
+    CHECK(BlendTree::fromJson(d.toJson(), back) && back.type == BlendTreeType::Freeform2D && back.motions.size() == 5 && near(back.motions[1].y, 1.0f));
+}
+
 }  // namespace
 
 int main() {
+    testBlendTrees();
     testMath();
     testSampling();
     testFiles();

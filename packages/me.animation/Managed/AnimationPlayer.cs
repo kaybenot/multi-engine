@@ -4,7 +4,7 @@ namespace MultiEngine;
 /// Plays an animation clip on the entity's skinned <c>Model</c> (a model imported with a
 /// skeleton). Changing the clip cross-fades from the one before. Set it on the server - it
 /// replicates as a few bytes, and every client poses the model itself (poses never travel over the
-/// network). <see cref="Animation.Play"/> fills it in for you. C++: me::AnimationPlayer
+/// network). <c>Animation.Play</c> fills it in for you. C++: me::AnimationPlayer
 /// (packages/me.animation/include/me/animation/AnimationComponents.h), same name and layout.
 /// </summary>
 [Component("MultiEngine.AnimationPlayer")]
@@ -21,7 +21,7 @@ public partial struct AnimationPlayer : IComponent
     [Sync(SyncMode.Reliable)] public float Fade;
     /// <summary>A combination of the Flag... constants: <see cref="FlagOnce"/>, <see cref="FlagPaused"/>.</summary>
     [Sync(SyncMode.Reliable)] public uint Flags;
-    /// <summary>Changed by <see cref="Animation.Play"/> each time a clip is started, so playing the same clip again restarts it.</summary>
+    /// <summary>Changed by <c>Animation.Play</c> each time a clip is started, so playing the same clip again restarts it.</summary>
     [Sync(SyncMode.Reliable)] public uint Sequence;
 
     /// <summary>Flags bit: play once and hold the last frame (default: loop).</summary>

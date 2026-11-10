@@ -1,5 +1,9 @@
 #include "me/animation/AnimationComponents.h"
 
+#include <cstddef>
+#include <string>
+#include <vector>
+
 namespace me {
 
 void registerAnimationComponents(ComponentRegistry& registry) {
@@ -11,6 +15,14 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                                             ME_FIELD(AnimationPlayer, flags, UInt, Reliable),
                                                             ME_FIELD(AnimationPlayer, sequence, UInt, Reliable),
                                                         });
+    std::vector<FieldDesc> parameters;
+    for (int i = 0; i < AnimationParameters::kSlots; ++i)
+        parameters.push_back({"name" + std::to_string(i), static_cast<uint32_t>(offsetof(AnimationParameters, name0) + i * 4), 4, FieldKind::UInt,
+                              SyncMode::Reliable});
+    for (int i = 0; i < AnimationParameters::kSlots; ++i)
+        parameters.push_back({"value" + std::to_string(i), static_cast<uint32_t>(offsetof(AnimationParameters, value0) + i * 4), 4,
+                              FieldKind::Float, SyncMode::Unreliable});
+    registry.add<AnimationParameters>(kAnimationParametersName, std::move(parameters));
 }
 
 }  // namespace me

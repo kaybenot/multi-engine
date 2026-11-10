@@ -5,11 +5,15 @@ me_add_package(
     SOURCES
         src/Skeleton.cpp
         src/AnimationClip.cpp
+        src/BlendTree.cpp
         src/AnimationComponents.cpp
         src/AnimationSystem.cpp
         src/AnimationExports.cpp
         src/AnimationPackage.cpp
-    RUNTIME_FACTORY createAnimationPackage)
+    RUNTIME_FACTORY createAnimationPackage
+    EDITOR_TARGET me_animation_editor
+    EDITOR_SOURCES editor/AnimationEditor.cpp
+    EDITOR_FACTORY createAnimationEditor)
 
 if(ME_BUILD_TESTS)
     add_executable(animation_tests tests/AnimationTests.cpp)

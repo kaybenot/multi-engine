@@ -12,7 +12,8 @@ namespace me {
 // poses the model on its own - poses never travel over the network.
 struct AnimationPlayer {
     char clip[64] = {};       // clip name ("Run"); empty = the bind pose
-    uint64_t clips = 0;       // AssetId of the model file whose clips are used; 0 = the Model's own
+    uint64_t clips = 0;       // AssetId of the model file whose clips are used (0 = the Model's own),
+                              // or of a .blendtree, which then plays (clip is ignored)
     float speed = 1.0f;       // 1 = normal, negative plays backwards
     float fade = 0.2f;        // seconds of cross-fade from the previous clip
     uint32_t flags = 0;       // AnimationPlayerFlags
@@ -24,7 +25,26 @@ enum AnimationPlayerFlags : uint32_t {
     kAnimationPaused = 1u << 1,  // keep the current frame
 };
 
+// Named float values blend trees read ("Speed", "X", "Y"): set on the server with
+// Animation.SetFloat (replicated, unreliable: they change often) or on a client for local
+// entities. Eight slots; a slot is a name (nameHash of the parameter) and its value.
+struct AnimationParameters {
+    uint32_t name0 = 0, name1 = 0, name2 = 0, name3 = 0, name4 = 0, name5 = 0, name6 = 0, name7 = 0;
+    float value0 = 0, value1 = 0, value2 = 0, value3 = 0, value4 = 0, value5 = 0, value6 = 0, value7 = 0;
+
+    static constexpr int kSlots = 8;
+    const uint32_t* names() const { return &name0; }
+    const float* values() const { return &value0; }
+    // The value of a parameter (by nameHash), or `fallback` when it was never set.
+    float get(uint32_t hash, float fallback = 0.0f) const {
+        for (int i = 0; i < kSlots; ++i)
+            if (names()[i] == hash) return values()[i];
+        return fallback;
+    }
+};
+
 inline constexpr const char* kAnimationPlayerName = "MultiEngine.AnimationPlayer";
+inline constexpr const char* kAnimationParametersName = "MultiEngine.AnimationParameters";
 
 void registerAnimationComponents(ComponentRegistry& registry);
 

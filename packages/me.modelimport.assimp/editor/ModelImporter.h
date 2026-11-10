@@ -4,8 +4,10 @@
 //   <id>.mesh   vertices + indices (+ skin weights for skinned models)
 //   <id>.skel   the skeleton (models with bones or animated nodes), package me.animation
 //   <id>.anim   the animation clips of the file, package me.animation
+#include <array>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "me/animation/AnimationClip.h"
 #include "me/animation/Skeleton.h"
@@ -30,18 +32,44 @@ struct ImportSettings {
 ImportSettings readImportSettings(const std::filesystem::path& modelFile);
 void writeImportSettings(const std::filesystem::path& modelFile, const ImportSettings& settings);
 
+// A texture of the model file: embedded in it (FBX from Mixamo) or a file next to it.
+struct ImportedTexture {
+    std::string name;               // file name to write, e.g. "Paladin_diffuse.png"
+    std::vector<uint8_t> data;      // embedded: the image file's bytes
+    std::filesystem::path file;     // external: the file on disk
+    bool normalMap = false;
+};
+
+// A material of the model file. Written as "<model> Materials/<name>.mat" on the Standard Lit
+// shader graph; an existing .mat is kept (it may have been edited).
+struct ImportedMaterial {
+    std::string name;
+    std::array<float, 4> baseColor{1, 1, 1, 1};  // sRGB
+    float metallic = 0.0f;
+    float smoothness = 0.3f;
+    int baseMap = -1;    // into ModelImport::textures
+    int normalMap = -1;
+};
+
 struct ModelImport {
     MeshData mesh;                  // skinned (mesh.skin) when the skeleton is not empty
     anim::Skeleton skeleton;        // empty: a static model (its node transforms are baked in)
     anim::AnimationClipSet clips;
     float fileScale = 1.0f;         // the file's unit in meters (FBX in centimeters: 0.01)
+    // Models with textures: a material per part (mesh.submeshes[i] uses materials[i]). Models
+    // without textures keep their colors in the vertices and need no materials.
+    std::vector<ImportedTexture> textures;
+    std::vector<ImportedMaterial> materials;
 };
 
 // Skinned / animated files keep their node hierarchy as a skeleton; parts that are not skinned
 // but hang under a node (a sword under a hand) follow that node rigidly.
 bool importModel(const std::filesystem::path& source, const ImportSettings& settings, ModelImport& out, std::string* error);
-// Writes <id>.mesh (+ .skel and .anim, or removes stale ones).
-bool writeModelImport(const AssetDatabase& assets, AssetId id, const ModelImport& model, std::string* error);
+// Writes <id>.mesh (+ .skel and .anim, or removes stale ones), and for models with textures the
+// textures and materials next to the model (plus Assets/Shaders/Standard Lit.shadergraph).
+bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std::string* error);
+// True once after an import created files in Assets (textures, materials): they need importing too.
+bool takeCreatedAssets();
 
 // Imports every model whose .mesh is missing, older than the source / its .meta, or written by an
 // older importer. Returns the ids that were (re)imported.

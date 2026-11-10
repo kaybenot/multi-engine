@@ -51,6 +51,67 @@ public static unsafe class Animation
         player.Sequence++;
     }
 
+    /// <summary>Plays a blend tree (a .blendtree asset: clips mixed by parameters set with <see cref="SetFloat"/>),
+    /// cross-fading from what played before.</summary>
+    /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
+    /// <param name="blendTree">The .blendtree asset.</param>
+    /// <param name="fade">Seconds of cross-fade.</param>
+    /// <param name="speed">Playback speed (1 = normal).</param>
+    /// <example>
+    /// <code>
+    /// Animation.Play(player, World.Get&lt;Hero&gt;(player).Locomotion);   // an AssetRef field set in the Inspector
+    /// Animation.SetFloat(player, "Speed", horizontalVelocity.Length());
+    /// </code>
+    /// </example>
+    public static void Play(EntityId entity, AssetRef blendTree, float fade = 0.2f, float speed = 1f)
+    {
+        var world = CurrentWorld.World;
+        ref var player = ref world.Has<AnimationPlayer>(entity) ? ref world.Get<AnimationPlayer>(entity) : ref world.Add(entity, new AnimationPlayer());
+        player.Clip = default;
+        player.Clips = blendTree;
+        player.Fade = fade;
+        player.Speed = speed;
+        player.Flags &= ~(AnimationPlayer.FlagOnce | AnimationPlayer.FlagPaused);
+        player.Sequence++;
+    }
+
+    /// <summary>Sets a parameter blend trees read (adds <see cref="AnimationParameters"/> if needed). Up to
+    /// <see cref="AnimationParameters.Slots"/> names per entity.</summary>
+    /// <param name="entity">The animated entity.</param>
+    /// <param name="name">The parameter's name, as in the blend tree ("Speed").</param>
+    /// <param name="value">The value.</param>
+    /// <exception cref="InvalidOperationException">All slots are taken by other names.</exception>
+    public static void SetFloat(EntityId entity, string name, float value)
+    {
+        var world = CurrentWorld.World;
+        ref var p = ref world.Has<AnimationParameters>(entity) ? ref world.Get<AnimationParameters>(entity) : ref world.Add(entity, new AnimationParameters());
+        uint hash = AnimationParameters.Hash(name);
+        fixed (uint* names = &p.Name0)
+        fixed (float* values = &p.Value0)
+        {
+            for (int i = 0; i < AnimationParameters.Slots; i++)
+                if (names[i] == hash) { if (values[i] != value) values[i] = value; return; }
+            for (int i = 0; i < AnimationParameters.Slots; i++)
+                if (names[i] == 0) { names[i] = hash; values[i] = value; return; }
+        }
+        throw new InvalidOperationException($"Animation.SetFloat: entity {entity} already has {AnimationParameters.Slots} parameters ('{name}' does not fit).");
+    }
+
+    /// <summary>A parameter's value (<paramref name="fallback"/> if it was never set).</summary>
+    /// <param name="entity">The animated entity.</param>
+    /// <param name="name">The parameter's name.</param>
+    /// <param name="fallback">What to return for a parameter that is not set.</param>
+    public static float GetFloat(EntityId entity, string name, float fallback = 0f)
+    {
+        if (!CurrentWorld.World.TryGet<AnimationParameters>(entity, out var p)) return fallback;
+        uint hash = AnimationParameters.Hash(name);
+        uint* names = &p.Name0;
+        float* values = &p.Value0;
+        for (int i = 0; i < AnimationParameters.Slots; i++)
+            if (names[i] == hash) return values[i];
+        return fallback;
+    }
+
     /// <summary>Back to the bind pose (cross-fading for the player's <see cref="AnimationPlayer.Fade"/>).</summary>
     /// <param name="entity">The animated entity.</param>
     public static void Stop(EntityId entity)

@@ -47,6 +47,7 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
         case AssetType::Script: return {"CODE", IM_COL32(110, 160, 90, 255)};
         case AssetType::ShaderGraph: return {"SHADER", IM_COL32(70, 170, 120, 255)};
         case AssetType::Material: return {"MAT", IM_COL32(200, 160, 60, 255)};
+        case AssetType::Animation: return {"ANIM", IM_COL32(220, 110, 160, 255)};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
             for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));

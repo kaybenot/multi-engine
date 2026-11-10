@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "me/animation/AnimationClip.h"
+#include "me/animation/AnimationComponents.h"
+#include "me/animation/BlendTree.h"
 #include "me/animation/Skeleton.h"
 #include "me/rendering/SkinnedPose.h"
 #include "me/replication/HostSystem.h"
@@ -29,6 +31,8 @@ public:
     static AnimationAssets& instance();
     std::shared_ptr<const Skeleton> skeleton(uint64_t asset);
     std::shared_ptr<const AnimationClipSet> clips(uint64_t asset, bool metadataOnly = false);
+    // A .blendtree under Assets/ (null when missing or broken). Edited files are reloaded.
+    std::shared_ptr<const BlendTree> blendTree(uint64_t asset);
     void clear();
 
 private:
@@ -40,6 +44,7 @@ private:
     };
     std::unordered_map<uint64_t, Entry<Skeleton>> skeletons_;
     std::unordered_map<uint64_t, Entry<AnimationClipSet>> clips_, metadata_;
+    std::unordered_map<uint64_t, Entry<BlendTree>> trees_;
 };
 
 class AnimationSystem final : public HostSystem {
@@ -60,12 +65,22 @@ public:
     size_t posedCount() const;
 
 private:
-    struct Playing {
+    // A clip of a model, mapped to the instance's skeleton.
+    struct ClipRef {
         std::shared_ptr<const AnimationClipSet> set;
         const AnimationClip* clip = nullptr;
         std::vector<int> map;  // track -> bone
+    };
+    // What plays: a clip, or a blend tree (its clips in step: `time` is then the normalized phase).
+    struct Playing {
+        ClipRef single;
+        std::shared_ptr<const BlendTree> tree;
+        uint64_t treeAsset = 0;
+        std::vector<ClipRef> parts;  // per tree motion
+        std::vector<float> weights;
         float time = 0.0f;
         bool loop = true;
+        bool valid() const { return single.clip || tree; }
     };
     struct Instance {
         uint64_t mesh = 0;
@@ -76,7 +91,7 @@ private:
         bool started = false;
         Playing current, previous;
         float fadeElapsed = 0.0f, fadeDuration = 0.0f;
-        std::vector<BoneTransform> local, blendFrom;
+        std::vector<BoneTransform> local, blendFrom, scratch;
         std::vector<Mat34> model;
         std::vector<float> palette;  // 12 floats per bone
         Vec3 boundsMin, boundsMax;
@@ -85,6 +100,11 @@ private:
         uint64_t seen = 0;
     };
     void start(Instance& inst, const char* clip, uint64_t clipsAsset, uint64_t meshAsset, float fade, uint32_t flags);
+    ClipRef resolve(uint64_t model, const std::string& clip, const Skeleton& skeleton) const;
+    void bindTree(Playing& p, std::shared_ptr<const BlendTree> tree, const Skeleton& skeleton) const;
+    // Advances by `step` seconds of clip time and writes the local pose.
+    void advanceAndSample(Playing& p, float step, const me::AnimationParameters* params, const Skeleton& skeleton, std::vector<BoneTransform>& pose,
+                          std::vector<BoneTransform>& scratch);
 
     World& world_;
     std::unordered_map<EntityId, Instance> instances_;

@@ -22,7 +22,7 @@ void EditorApp::updateScreenshots() {
     if (window_ && (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) return;  // nothing is rendered: the timeout answers
     for (auto it = screenshots_.begin(); it != screenshots_.end();) {
         if (it->reply.finished()) {  // timed out
-            if (it->restoreCamera) camera_ = it->savedCamera;
+            if (it->restoreCamera) camera_ = it->savedCamera, --freeCameraShots_;
             it = screenshots_.erase(it);
             continue;
         }
@@ -33,7 +33,7 @@ void EditorApp::updateScreenshots() {
         uint32_t width = 0, height = 0;
         std::string error;
         std::string png = captureSceneView(it->maxWidth, width, height, &error);
-        if (it->restoreCamera) camera_ = it->savedCamera;
+        if (it->restoreCamera) camera_ = it->savedCamera, --freeCameraShots_;
         if (png.empty()) {
             it->reply.finish(ToolResult::error("The screenshot failed: " + error));
         } else {

@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Animation",
-  "description": "Skeletal animation: skinned models imported with their skeleton and clips, the AnimationPlayer component (clips with cross-fades, replicated as a few bytes), poses computed on each client and deformed on the GPU by the render pipeline, bones readable from C# (Animation.TryGetBone) for attaching things to hands and heads.",
+  "description": "Skeletal animation: skinned models imported with their skeleton and clips, the AnimationPlayer component (clips and blend trees with cross-fades, replicated as a few bytes), blend trees (.blendtree: clips mixed by parameters set with Animation.SetFloat), poses computed on each client and deformed on the GPU by the render pipeline, bones readable from C# (Animation.TryGetBone) for attaching things to hands and heads.",
   "author": "Multi Engine",
   "dependencies": {
     "me.rendering": "^0.4.0",
@@ -17,7 +17,8 @@
   ],
   "enabledByDefault": true,
   "native": [
-    "runtime"
+    "runtime",
+    "editor"
   ],
   "managed": [
     "MultiEngine.Animation"

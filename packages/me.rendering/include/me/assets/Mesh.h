@@ -28,6 +28,14 @@ struct SkinVertex {
 };
 static_assert(sizeof(SkinVertex) == 16);
 
+// A part of a mesh drawn with its own material (a model file's materials: skin, armor, hair...).
+struct SubMesh {
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    uint64_t material = 0;  // AssetId of the .mat made by the importer (0 = the engine's default material)
+};
+static_assert(sizeof(SubMesh) == 16);
+
 struct MeshData {
     std::vector<MeshVertex> vertices;
     std::vector<uint32_t> indices;
@@ -36,6 +44,9 @@ struct MeshData {
     // Skinned meshes only (empty otherwise): one entry per vertex, and the skeleton's bone count.
     std::vector<SkinVertex> skin;
     uint32_t boneCount = 0;
+    // Parts with their own materials, covering the indices in order (empty: one part, all indices,
+    // the default material). A Model with a material of its own draws every part with it.
+    std::vector<SubMesh> submeshes;
 
     bool skinned() const { return boneCount > 0 && skin.size() == vertices.size() && !vertices.empty(); }
 };
@@ -45,7 +56,7 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
 void computeBounds(MeshData& mesh);
 // Format version of a .mesh file (0 if it is not one): importers redo older files.
 uint32_t meshFileVersion(const std::filesystem::path& path);
-inline constexpr uint32_t kMeshFileVersion = 2;
+inline constexpr uint32_t kMeshFileVersion = 3;  // 2: skin, 3: submeshes
 
 // Placeholder: unit cube standing on the ground (y from 0 to 1), white.
 MeshData makeCubeMesh();

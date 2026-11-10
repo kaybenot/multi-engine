@@ -35,8 +35,9 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
         if (!model && isLightOnly(world, e, modelId)) continue;                              // lights are not drawn
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (client) client->sampleTransform(e, t);
-        out.push_back(makeDrawItem(renderer, t, model));
-        if (model) applySkinPose(world, e, out.back());
+        DrawItem item = makeDrawItem(renderer, t, model);
+        if (model) applySkinPose(world, e, item);
+        appendModelItems(renderer, item, model, out);
     }
 }
 

@@ -1082,6 +1082,7 @@ void EditorApp::registerPlayTools() {
                         }
                     }
                 }
+                if (moves) ++freeCameraShots_;  // in play mode too: this camera, not the player's follow camera
                 job.reply = call.defer();
                 screenshots_.push_back(std::move(job));
                 return ToolResult{};

@@ -118,6 +118,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::Text: return tr("Text");
         case AssetType::ShaderGraph: return tr("Shader Graph");
         case AssetType::Material: return tr("Material");
+        case AssetType::Animation: return tr("Animation");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -578,6 +579,8 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                         if (info->type == AssetType::Folder) continue;
                         if (f.name == "material" && info->type != AssetType::Material && info->type != AssetType::ShaderGraph) continue;
                         if (f.name == "mesh" && info->type != AssetType::Model) continue;
+                        // AnimationPlayer.clips: a model with clips, or a blend tree
+                        if (f.name == "clips" && info->type != AssetType::Model && info->type != AssetType::Animation) continue;
                         if (!fl.empty() && lower(info->relative).find(fl) == std::string::npos) continue;
                         std::string row = info->relative + "  [" + assetTypeLabel(info->type) + "]";
                         if (ImGui::Selectable(row.c_str(), info->id == id)) {
@@ -862,6 +865,12 @@ void EditorApp::drawAssetInspector() {
             bool drawn = false;
             if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"Shader Graph\" in the Package Manager to edit this file."));
+            break;
+        }
+        case AssetType::Animation: {
+            bool drawn = false;
+            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"Animation\" in the Package Manager to edit this file."));
             break;
         }
         case AssetType::Prefab:

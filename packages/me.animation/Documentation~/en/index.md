@@ -54,6 +54,38 @@ The **Waving Tentacles** sample has a glTF model with two clips, a server system
 - **Clips from other files.** A clip's tracks find their bones by name, so a clip plays on every skeleton with the same bone names. Animations can live in files of their own (an FBX with only animation): set `AnimationPlayer.Clips` to that file.
 - **No clip** (`Clip` empty, or no `AnimationPlayer`): the model shows the pose stored in the file (bind pose).
 
+## Blend trees
+
+A blend tree (`.blendtree`, Project → Create → Animation → Blend Tree) mixes clips by parameters, like Unity's:
+
+- **1D**: clips at thresholds of one parameter, e.g. `Speed`: idle 0, walk 1.5, run 4. Between thresholds clips blend linearly.
+- **2D**: clips at points of two parameters, X = right, Y = forward: idle (0, 0), walk (0, 1.5), run (0, 4), strafe left (−1.6, 0) and right. Weights come from gradient band interpolation (Unity's "freeform cartesian").
+
+The file's Inspector lists the motions (model + clip, threshold or position, speed), previews the weights (a slider, or a point dragged over the 2D plot) and has two shortcuts: **Add all clips in this folder** and **Thresholds from root speed**, which sets thresholds and positions from how fast and where the clips moved their character before the import made them in place (the animation files need the same *Rotate Y* as the character). A tree's clips play in step (one normalized time), so the feet stay in rhythm while a walk turns into a run.
+
+```csharp
+public sealed class LocomotionSystem : ServerSystem
+{
+    public override void OnTick(float dt)
+    {
+        foreach (var e in World.Query<Hero>())
+        {
+            ref var hero = ref World.Get<Hero>(e);
+            if (!World.Has<AnimationPlayer>(e)) Animation.Play(e, hero.Locomotion);   // a .blendtree AssetRef set in the Inspector
+            // velocity along the character's axes: X right, Y forward
+            Vector3 v = World.Get<CharacterController>(e).Velocity;
+            float yaw = World.Get<Transform>(e).Yaw;
+            var forward = new Vector3(-MathF.Sin(yaw), 0, -MathF.Cos(yaw));
+            var right = new Vector3(MathF.Cos(yaw), 0, -MathF.Sin(yaw));
+            Animation.SetFloat(e, "X", Vector3.Dot(v, right));
+            Animation.SetFloat(e, "Y", Vector3.Dot(v, forward));
+        }
+    }
+}
+```
+
+Parameters live in the [AnimationParameters](api:AnimationParameters) component (eight names per entity): names replicate reliably, values over the fast channel since they change all the time. The server does not pose models, so only clients blend.
+
 ## Shader Graph
 
 The mesh is deformed before the shader runs, so graphs get the skinned positions and normals and work unchanged, Vertex offsets included. Two nodes give the mesh *before* skinning: **Bind Pose Position** and **Bind Pose Normal**, for procedural or triplanar textures that should stick to the skin instead of sliding while the model moves.

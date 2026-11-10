@@ -56,6 +56,9 @@ bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::str
     out.write(reinterpret_cast<const char*>(mesh.vertices.data()), static_cast<std::streamsize>(mesh.vertices.size() * sizeof(MeshVertex)));
     out.write(reinterpret_cast<const char*>(mesh.indices.data()), static_cast<std::streamsize>(mesh.indices.size() * sizeof(uint32_t)));
     if (skinned) out.write(reinterpret_cast<const char*>(mesh.skin.data()), static_cast<std::streamsize>(mesh.skin.size() * sizeof(SkinVertex)));
+    const uint32_t parts = static_cast<uint32_t>(mesh.submeshes.size());
+    out.write(reinterpret_cast<const char*>(&parts), sizeof(parts));
+    out.write(reinterpret_cast<const char*>(mesh.submeshes.data()), static_cast<std::streamsize>(parts * sizeof(SubMesh)));
     return static_cast<bool>(out);
 }
 
@@ -91,6 +94,22 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
     mesh.skin.resize(sh.skinCount);
     mesh.boneCount = sh.skinCount ? sh.boneCount : 0;
     if (sh.skinCount) in.read(reinterpret_cast<char*>(mesh.skin.data()), static_cast<std::streamsize>(sh.skinCount * sizeof(SkinVertex)));
+    mesh.submeshes.clear();
+    if (h.version >= 3) {
+        uint32_t parts = 0;
+        in.read(reinterpret_cast<char*>(&parts), sizeof(parts));
+        if (!in || parts > 65535) {
+            if (error) *error = "not a valid .mesh file: " + path.string();
+            return false;
+        }
+        mesh.submeshes.resize(parts);
+        in.read(reinterpret_cast<char*>(mesh.submeshes.data()), static_cast<std::streamsize>(parts * sizeof(SubMesh)));
+        for (const SubMesh& s : mesh.submeshes)
+            if (uint64_t{s.firstIndex} + s.indexCount > h.indexCount) {
+                if (error) *error = "submesh out of range in " + path.string();
+                return false;
+            }
+    }
     if (!in) {
         if (error) *error = "truncated .mesh file: " + path.string();
         return false;

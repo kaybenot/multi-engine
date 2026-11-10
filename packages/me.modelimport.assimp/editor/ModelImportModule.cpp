@@ -57,6 +57,11 @@ public:
 
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override { return importOutdatedModels(assets, force); }
 
+    // Imports made textures / materials under Assets: let their importers (Shader Graph) run.
+    void update(float) override {
+        if (takeCreatedAssets()) context_->refreshAssets();
+    }
+
     bool drawAssetInspector(const AssetInfo& info) override {
         if (info.type != AssetType::Model) return false;
         const fs::path& path = info.path;
@@ -92,6 +97,18 @@ public:
             writeImportSettings(path, settings);
             context_->refreshAssets();  // re-imports: the .meta is newer than the mesh
         }
+        if (ImGui::Button(tr("Use these settings for every model in this folder"))) {
+            int count = 0;
+            for (const AssetInfo* other : context_->assets().all())
+                if (other->type == AssetType::Model && other->id != info.id && other->path.parent_path() == path.parent_path()) {
+                    writeImportSettings(other->path, settings);
+                    ++count;
+                }
+            logInfo("{}", trf("Import settings copied to {} models", count));
+            context_->refreshAssets();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Animations downloaded one per file (Mixamo) need the same unit, rotation and root motion as their character."));
         if (ImGui::Button(tr("Reimport"))) {
             ModelImport model;
             std::string error;
@@ -190,6 +207,18 @@ public:
                                        {"rotateY", settings.rotateY},
                                        {"vertices", mesh.vertices.size()},
                                        {"triangles", mesh.indices.size() / 3}};
+                    if (!model.materials.empty()) {
+                        nlohmann::json mats = nlohmann::json::array();
+                        for (size_t i = 0; i < model.materials.size(); ++i) {
+                            const ImportedMaterial& m = model.materials[i];
+                            const AssetInfo* mat = i < mesh.submeshes.size() ? context_->assets().find(mesh.submeshes[i].material) : nullptr;
+                            nlohmann::json mj{{"name", m.name}, {"material", mat ? mat->relative : ""}};
+                            if (m.baseMap >= 0) mj["baseMap"] = model.textures[static_cast<size_t>(m.baseMap)].name;
+                            if (m.normalMap >= 0) mj["normalMap"] = model.textures[static_cast<size_t>(m.normalMap)].name;
+                            mats.push_back(std::move(mj));
+                        }
+                        out["materials"] = mats;
+                    }
                     if (!model.skeleton.bones.empty()) {
                         out["bones"] = model.skeleton.bones.size();
                         nlohmann::json clips = nlohmann::json::array();

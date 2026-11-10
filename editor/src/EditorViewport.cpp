@@ -614,7 +614,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
                 in.color[2] *= 0.7f;
             }
             in.highlight = (selectionVisible && e == selected_) ? 1.0f : 0.0f;
-            drawItems_.push_back(item);
+            render::appendModelItems(*scene_, item, model, drawItems_);  // a part per material of the model
             drawn_.push_back({e, item.mesh, in, marker});
         }
     }
@@ -644,7 +644,7 @@ namespace me::editor {
 // ============================================================================ play input
 
 bool EditorApp::controllingPlayer() {
-    return session_ && controlPlayer_ && viewedPlayWorld_ > 0 && playClient(viewedPlayWorld_) != nullptr;
+    return session_ && controlPlayer_ && freeCameraShots_ == 0 && viewedPlayWorld_ > 0 && playClient(viewedPlayWorld_) != nullptr;
 }
 
 void EditorApp::updatePlayInput(bool viewportActive) {

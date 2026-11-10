@@ -38,6 +38,7 @@ void AnimationAssets::clear() {
     skeletons_.clear();
     clips_.clear();
     metadata_.clear();
+    trees_.clear();
 }
 
 namespace {
@@ -81,6 +82,29 @@ std::shared_ptr<const AnimationClipSet> AnimationAssets::clips(uint64_t asset, b
                                     [metadataOnly](const auto& p, AnimationClipSet& s, std::string* e) { return readClips(p, s, metadataOnly, e); });
 }
 
+std::shared_ptr<const BlendTree> AnimationAssets::blendTree(uint64_t asset) {
+    if (asset == 0) return nullptr;
+    const AssetDatabase* db = activeAssets();
+    const AssetInfo* info = db ? db->find(asset) : nullptr;
+    if (!info || info->type != AssetType::Animation) return nullptr;
+    Entry<BlendTree>& e = trees_[asset];
+    const double t = now();
+    if (t - e.checkedAt < kRecheckSeconds) return e.value;
+    e.checkedAt = t;
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(info->path, ec);
+    if (ec) return e.value = nullptr;
+    if (e.value && stamp == e.stamp) return e.value;
+    auto tree = std::make_shared<BlendTree>();
+    std::string error;
+    if (!readBlendTree(info->path, *tree, &error)) {
+        logWarn("animation: {}", error);
+        return e.value = nullptr;
+    }
+    e.stamp = stamp;
+    return e.value = std::move(tree);
+}
+
 // ------------------------------------------------------------------ system
 
 AnimationSystem::AnimationSystem(World& world) : world_(world) { registry()[&world] = this; }
@@ -95,9 +119,28 @@ AnimationSystem* AnimationSystem::forWorld(const World& world) {
     return it == registry().end() ? nullptr : it->second;
 }
 
+AnimationSystem::ClipRef AnimationSystem::resolve(uint64_t model, const std::string& clip, const Skeleton& skeleton) const {
+    ClipRef r;
+    r.set = AnimationAssets::instance().clips(model);
+    r.clip = r.set ? r.set->find(clip) : nullptr;
+    if (r.clip) r.map = mapTracks(*r.clip, skeleton);
+    return r;
+}
+
+void AnimationSystem::bindTree(Playing& p, std::shared_ptr<const BlendTree> tree, const Skeleton& skeleton) const {
+    p.tree = std::move(tree);
+    p.parts.clear();
+    if (!p.tree) return;
+    for (const BlendMotion& m : p.tree->motions) {
+        p.parts.push_back(resolve(m.model, m.clip, skeleton));
+        if (!p.parts.back().clip)
+            logWarn("animation: blend tree {}: no clip '{}' in model {}", AssetDatabase::idToString(p.treeAsset), m.clip, AssetDatabase::idToString(m.model));
+    }
+}
+
 void AnimationSystem::start(Instance& inst, const char* clip, uint64_t clipsAsset, uint64_t meshAsset, float fade, uint32_t flags) {
-    // the clip that was playing fades out (only if something was visible)
-    if (inst.current.clip && fade > 0.0f) {
+    // what was playing fades out (only if something was visible)
+    if (inst.current.valid() && fade > 0.0f) {
         inst.previous = std::move(inst.current);
         inst.fadeElapsed = 0.0f;
         inst.fadeDuration = fade;
@@ -107,19 +150,65 @@ void AnimationSystem::start(Instance& inst, const char* clip, uint64_t clipsAsse
     }
     inst.current = Playing{};
     inst.warned = false;
-    if (!clip[0]) return;
-    const uint64_t source = clipsAsset ? clipsAsset : meshAsset;
-    inst.current.set = AnimationAssets::instance().clips(source);
-    inst.current.clip = inst.current.set ? inst.current.set->find(clip) : nullptr;
-    if (!inst.current.clip) {
-        logWarn("animation: no clip '{}' in model {} ({} clips there)", clip, AssetDatabase::idToString(source), inst.current.set ? inst.current.set->clips.size() : 0);
-        inst.warned = true;
-        inst.current = Playing{};
+    inst.current.loop = (flags & kAnimationOnce) == 0;
+    if (auto tree = AnimationAssets::instance().blendTree(clipsAsset)) {  // a blend tree
+        inst.current.treeAsset = clipsAsset;
+        bindTree(inst.current, std::move(tree), *inst.skeleton);
+        inst.current.loop = true;
         return;
     }
-    inst.current.map = mapTracks(*inst.current.clip, *inst.skeleton);
-    inst.current.loop = (flags & kAnimationOnce) == 0;
-    inst.current.time = 0.0f;
+    if (!clip[0]) return;
+    const uint64_t source = clipsAsset ? clipsAsset : meshAsset;
+    inst.current.single = resolve(source, clip, *inst.skeleton);
+    if (!inst.current.single.clip) {
+        auto set = AnimationAssets::instance().clips(source);
+        logWarn("animation: no clip '{}' in model {} ({} clips there)", clip, AssetDatabase::idToString(source), set ? set->clips.size() : 0);
+        inst.warned = true;
+        inst.current = Playing{};
+    }
+}
+
+void AnimationSystem::advanceAndSample(Playing& p, float step, const AnimationParameters* params, const Skeleton& skeleton,
+                                       std::vector<BoneTransform>& pose, std::vector<BoneTransform>& scratch) {
+    if (p.single.clip) {
+        p.time += step;
+        const float duration = p.single.clip->duration;
+        if (!p.loop) p.time = std::clamp(p.time, 0.0f, duration);
+        else if (duration > 0.0f && std::fabs(p.time) > duration) p.time = std::fmod(p.time, duration);
+        sampleClip(*p.single.clip, p.single.map, skeleton, p.time, p.loop, pose);
+        return;
+    }
+    // blend tree: weights from the parameters, one shared phase
+    const BlendTree& tree = *p.tree;
+    const float x = params ? params->get(nameHash(tree.parameterX)) : 0.0f;
+    const float y = params ? params->get(nameHash(tree.parameterY)) : 0.0f;
+    blendWeights(tree, x, y, p.weights);
+    float cycle = 0.0f, used = 0.0f;  // the blended length of one cycle
+    for (size_t i = 0; i < p.parts.size() && i < p.weights.size(); ++i) {
+        if (!p.parts[i].clip || p.weights[i] <= 0.0f) continue;
+        cycle += p.weights[i] * p.parts[i].clip->duration / std::max(std::fabs(tree.motions[i].speed), 0.01f);
+        used += p.weights[i];
+    }
+    if (used > 0.0f && cycle > 1e-4f) {
+        p.time += step / (cycle / used);
+        p.time -= std::floor(p.time);
+    }
+    float accumulated = 0.0f;
+    pose.resize(skeleton.bones.size());
+    for (size_t i = 0; i < p.parts.size() && i < p.weights.size(); ++i) {
+        const float w = p.weights[i];
+        if (!p.parts[i].clip || w <= 1e-4f) continue;
+        const AnimationClip& clip = *p.parts[i].clip;
+        const float phase = tree.motions[i].speed < 0.0f ? 1.0f - p.time : p.time;
+        sampleClip(clip, p.parts[i].map, skeleton, phase * clip.duration, true, accumulated > 0.0f ? scratch : pose);
+        if (accumulated > 0.0f) {
+            const float t = w / (accumulated + w);
+            for (size_t b = 0; b < pose.size(); ++b) pose[b] = blend(pose[b], scratch[b], t);
+        }
+        accumulated += w;
+    }
+    if (accumulated <= 0.0f)
+        for (size_t b = 0; b < pose.size(); ++b) pose[b] = skeleton.bones[b].rest;
 }
 
 void AnimationSystem::update(World& world, float dt) {
@@ -128,6 +217,7 @@ void AnimationSystem::update(World& world, float dt) {
     const ComponentRegistry& reg = world.registry();
     const ComponentId modelId = reg.idOf(kModelName);
     const ComponentId playerId = reg.idOf(kAnimationPlayerName);
+    const ComponentId paramsId = reg.idOf(kAnimationParametersName);
     if (modelId == kInvalidComponent) return;
     AnimationAssets& assets = AnimationAssets::instance();
 
@@ -144,6 +234,8 @@ void AnimationSystem::update(World& world, float dt) {
             inst.skeleton = skeleton;
         }
         const AnimationPlayer* player = playerId != kInvalidComponent ? static_cast<const AnimationPlayer*>(world.get(playerId, e)) : nullptr;
+        const AnimationParameters* params =
+            paramsId != kInvalidComponent ? static_cast<const AnimationParameters*>(world.get(paramsId, e)) : nullptr;
         char clip[sizeof(AnimationPlayer::clip)] = {};
         if (player) std::memcpy(clip, player->clip, sizeof(clip) - 1);
         const uint64_t clipsAsset = player ? player->clips : 0;
@@ -155,7 +247,11 @@ void AnimationSystem::update(World& world, float dt) {
             inst.sequence = sequence;
             inst.started = true;
         }
-        if (!inst.current.clip && !inst.previous.clip) {
+        if (inst.current.tree) {  // the tree's file was edited: rebind, keep the phase
+            auto latest = assets.blendTree(inst.current.treeAsset);
+            if (latest && latest != inst.current.tree) bindTree(inst.current, std::move(latest), *skeleton);
+        }
+        if (!inst.current.valid() && !inst.previous.valid()) {
             inst.posed = false;  // the bind pose: the renderer draws the mesh as stored
             continue;
         }
@@ -163,30 +259,25 @@ void AnimationSystem::update(World& world, float dt) {
         // advance and sample
         const bool paused = player && (player->flags & kAnimationPaused);
         const float step = paused ? 0.0f : dt * (player ? player->speed : 1.0f);
-        if (inst.current.clip) {
-            inst.current.loop = !player || (player->flags & kAnimationOnce) == 0;
-            inst.current.time += step;
-            const float duration = inst.current.clip->duration;
-            if (!inst.current.loop) inst.current.time = std::clamp(inst.current.time, 0.0f, duration);
-            else if (duration > 0.0f && std::fabs(inst.current.time) > duration) inst.current.time = std::fmod(inst.current.time, duration);
-            sampleClip(*inst.current.clip, inst.current.map, *skeleton, inst.current.time, inst.current.loop, inst.local);
+        if (inst.current.valid()) {
+            if (inst.current.single.clip) inst.current.loop = !player || (player->flags & kAnimationOnce) == 0;
+            advanceAndSample(inst.current, step, params, *skeleton, inst.local, inst.scratch);
         } else {
             inst.local.resize(skeleton->bones.size());
             for (size_t i = 0; i < skeleton->bones.size(); ++i) inst.local[i] = skeleton->bones[i].rest;
         }
-        if (inst.previous.clip) {
+        if (inst.previous.valid()) {
             inst.fadeElapsed += paused ? 0.0f : dt;
             if (inst.fadeElapsed >= inst.fadeDuration) {
                 inst.previous = Playing{};
             } else {
-                inst.previous.time += step;
-                sampleClip(*inst.previous.clip, inst.previous.map, *skeleton, inst.previous.time, inst.previous.loop, inst.blendFrom);
+                advanceAndSample(inst.previous, step, params, *skeleton, inst.blendFrom, inst.scratch);
                 float w = inst.fadeElapsed / inst.fadeDuration;
                 w = w * w * (3.0f - 2.0f * w);  // smooth start and end
                 for (size_t i = 0; i < inst.local.size(); ++i) inst.local[i] = blend(inst.blendFrom[i], inst.local[i], w);
             }
         }
-        if (!inst.current.clip && !inst.previous.clip) {  // faded out to nothing
+        if (!inst.current.valid() && !inst.previous.valid()) {  // faded out to nothing
             inst.posed = false;
             continue;
         }

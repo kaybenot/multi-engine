@@ -54,6 +54,38 @@ Przykład **Waving Tentacles** ma gotowy model glTF z dwoma klipami, system serw
 - **Klipy z innych plików.** Ścieżka klipu jest powiązana z kością przez nazwę, więc klip działa na każdym szkielecie o tych samych nazwach kości. Animacje mogą leżeć w osobnych plikach (np. FBX z samą animacją): ustaw `AnimationPlayer.Clips` na ten plik.
 - **Bez klipu** (`Clip` puste albo brak `AnimationPlayer`) model ma pozę z pliku (bind pose).
 
+## Blend trees
+
+Blend tree (`.blendtree`, Projekt → Create → Animation → Blend Tree) miesza kilka klipów według parametrów, jak w Unity:
+
+- **1D**: klipy na progach jednego parametru, np. `Speed`: idle 0, chód 1,5, bieg 4. Między progami klipy mieszają się liniowo.
+- **2D**: klipy w punktach dwóch parametrów, X = w prawo, Y = do przodu: idle (0, 0), chód (0; 1,5), bieg (0, 4), krok w bok w lewo (−1,6; 0) i w prawo. Wagi liczy gradient band interpolation (Unity: „freeform cartesian”).
+
+Inspektor pliku pokazuje listę ruchów (model + klip, próg albo pozycja, prędkość), podgląd wag (suwak albo przeciągany punkt na wykresie 2D) i dwa skróty: **Dodaj wszystkie klipy z tego folderu** i **Progi z prędkości korzenia**, które ustawia progi i pozycje z tego, jak szybko i w którą stronę klipy przesuwały postać przed importem „w miejscu” (pliki animacji muszą mieć ten sam *Obrót Y* co postać). Klipy drzewa grają w jednym rytmie (wspólny znormalizowany czas), więc przy przejściu z chodu w bieg stopy nie plączą się.
+
+```csharp
+public sealed class LocomotionSystem : ServerSystem
+{
+    public override void OnTick(float dt)
+    {
+        foreach (var e in World.Query<Hero>())
+        {
+            ref var hero = ref World.Get<Hero>(e);
+            if (!World.Has<AnimationPlayer>(e)) Animation.Play(e, hero.Locomotion);   // AssetRef .blendtree z Inspektora
+            // prędkość w osiach postaci: X w prawo, Y do przodu
+            Vector3 v = World.Get<CharacterController>(e).Velocity;
+            float yaw = World.Get<Transform>(e).Yaw;
+            var forward = new Vector3(-MathF.Sin(yaw), 0, -MathF.Cos(yaw));
+            var right = new Vector3(MathF.Cos(yaw), 0, -MathF.Sin(yaw));
+            Animation.SetFloat(e, "X", Vector3.Dot(v, right));
+            Animation.SetFloat(e, "Y", Vector3.Dot(v, forward));
+        }
+    }
+}
+```
+
+Parametry są w komponencie [AnimationParameters](api:AnimationParameters) (osiem nazw na encję): nazwy replikują się niezawodnie, wartości szybkim kanałem, bo zmieniają się ciągle. Serwer nie liczy póz, więc mieszanie wag dzieje się tylko na klientach.
+
 ## Shader Graph
 
 Mesh jest deformowany przed shaderem, więc grafy dostają pozycje i normalne po skinningu i działają bez zmian, łącznie z przesuwaniem wierzchołków w wejściu Vertex. Dwa node'y dają mesh *przed* skinningiem: **Bind Pose Position** i **Bind Pose Normal**. Użyj ich, gdy tekstura proceduralna albo triplanar ma się trzymać skóry zamiast „pływać” podczas ruchu.

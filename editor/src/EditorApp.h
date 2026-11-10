@@ -306,6 +306,7 @@ private:
     void updateScreenshots();
     std::string captureSceneView(uint32_t maxWidth, uint32_t& width, uint32_t& height, std::string* error);  // PNG bytes
     std::vector<ScreenshotJob> screenshots_;
+    int freeCameraShots_ = 0;  // screenshots with a camera of their own: play mode stops following the player meanwhile
     // play_run: play mode watched for a while, then a summary (what was logged, what changed)
     struct PlayWatch {
         ToolReply reply;

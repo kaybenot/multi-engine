@@ -6,7 +6,7 @@ Brings 3D models into a project: FBX, glTF / GLB, OBJ, DAE, 3DS, PLY and STL fil
 
 1. Copy `crate.fbx` into the project's `Assets` folder (Explorer, or drag it onto the Project panel). The editor imports it as soon as it notices the file.
 2. Drag the model from the Project panel into the scene view: an entity with a **Model** component that uses it.
-3. Select the model file to see the import settings in the Inspector: **Scale** (e.g. 0.01 for files in centimeters) and **Reimport**. Settings are kept in the model's `.meta` file next to it, so they go into version control with the model.
+3. Select the model file to see the import settings in the Inspector: **Scale**, **Convert units to meters** (FBX from Mixamo or Maya is in centimeters), **Rotate Y** (Mixamo and glTF characters face +Z, the engine's forward is -Z: 180°), for animated models **Root motion**, and **Reimport**. **Use these settings for every model in this folder** copies them, e.g. to animations downloaded one per file. Settings are kept in the model's `.meta` file next to it, so they go into version control with the model.
 
 From C#, a model is an [AssetRef](api:AssetRef): put one in your own component, pick the file in the Inspector, and use it for spawned entities:
 
@@ -42,6 +42,8 @@ For whole objects (model + collider + your components) make a **prefab** instead
 
 ## Notes
 
-- Meshes keep their vertex colors and UVs; materials come from the engine ([Shader Graph](package:me.shadergraph) materials on the Model), not from the file.
+- **Materials and textures.** A model with textures (embedded in the FBX, as from Mixamo, or next to the file) gets a folder `<model> Materials` with the extracted textures and a `.mat` for every material of the file: base color with its texture, normal map, metallic, smoothness. They use the shader graph `Assets/Shaders/Standard Lit.shadergraph` (created on the first such import; edit it if you like). Every material draws its own part of the mesh. Existing `.mat` files are not overwritten on re-import, so you can change them. A `Model.Material` set on an entity replaces the materials of the whole model.
+- Models without textures keep their material colors baked into the vertices and use the default material.
+- Models with a skeleton or animation: see the [Animation](package:me.animation) package.
 - The converted `.mesh` is rebuilt when the source file, its `.meta` or the importer version changes. `Library/` is never committed: a fresh clone re-imports everything on first open.
 - The importer is an `EditorPackage` asset importer (`importsFile` / `importAssets`): another package can add formats the same way.

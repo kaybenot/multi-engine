@@ -705,6 +705,7 @@ MeshHandle SceneRenderer::upload(const MeshData& mesh) {
     vmaDestroyBuffer(ctx_->allocator(), staging.buffer, staging.allocation);  // immediate() waited
     gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
     gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+    gpu.submeshes = mesh.submeshes;
     if (skinned) {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = skinMeshPool_;
@@ -775,6 +776,11 @@ void SceneRenderer::invalidateAllMeshes() {
     std::vector<uint64_t> ids;
     for (auto& [id, h] : byAsset_) ids.push_back(id);
     for (uint64_t id : ids) invalidateMesh(id);
+}
+
+const std::vector<SubMesh>& SceneRenderer::submeshes(MeshHandle mesh) const {
+    static const std::vector<SubMesh> none;
+    return mesh < meshes_.size() && meshes_[mesh].indexCount ? meshes_[mesh].submeshes : none;
 }
 
 void SceneRenderer::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
@@ -1421,7 +1427,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         const ShaderHandle sa = materials_[a.material].shader, sb = materials_[b.material].shader;
         if (sa != sb) return sa < sb;
         if (a.material != b.material) return a.material < b.material;
-        return a.mesh < b.mesh;
+        if (a.mesh != b.mesh) return a.mesh < b.mesh;
+        return a.firstIndex < b.firstIndex;
     });
     const Vec3 eye = view.cameraPosition;
     auto distance2 = [&](const DrawItem& i) {
@@ -1909,11 +1916,20 @@ void SceneRenderer::planSkinning(uint32_t frameIndex) {
     if (!skinPipeline_) return;
     uint32_t rows = 0;
     size_t outBytes = 0;
+    // the parts of one posed mesh (several materials) share its palette: skinned once
+    std::unordered_map<const float*, size_t> jobOfPalette;
+    std::vector<std::pair<uint32_t, size_t>> sharing;  // item, job
     for (size_t i = 0; i < sorted_.size(); ++i) {
         const DrawItem& item = sorted_[i];
         if (!item.bones || item.boneCount == 0 || item.mesh >= meshes_.size()) continue;
         const GpuMesh& mesh = meshes_[item.mesh];
         if (!mesh.skinSet || !mesh.indexCount || mesh.boneCount != item.boneCount) continue;
+        auto shared = jobOfPalette.find(item.bones);
+        if (shared != jobOfPalette.end() && skinJobs_[shared->second].mesh == item.mesh) {
+            sharing.push_back({static_cast<uint32_t>(i), shared->second});
+            continue;
+        }
+        jobOfPalette[item.bones] = skinJobs_.size();
         skinJobs_.push_back({static_cast<uint32_t>(i), item.mesh, rows, static_cast<uint32_t>(outBytes)});
         rows += item.boneCount * 3;
         outBytes += size_t{mesh.vertexCount} * sizeof(MeshVertex);
@@ -1942,6 +1958,7 @@ void SceneRenderer::planSkinning(uint32_t frameIndex) {
         ++stats_.skinnedMeshes;
         stats_.skinnedVertices += meshes_[job.mesh].vertexCount;
     }
+    for (const auto& [item, job] : sharing) skinnedOffset_[item] = skinJobs_[job].outByte;
     skinPaletteBytes_ = size_t{rows} * 16;
 }
 
@@ -1977,6 +1994,13 @@ void SceneRenderer::recordSkinning(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier2(cmd, &dep);
 }
 
+bool SceneRenderer::sameDraw(size_t a, size_t b) const {
+    const DrawItem& x = sorted_[a];
+    const DrawItem& y = sorted_[b];
+    return !skinnedItem(a) && !skinnedItem(b) && x.mesh == y.mesh && x.material == y.material && x.firstIndex == y.firstIndex &&
+           x.indexCount == y.indexCount;
+}
+
 void SceneRenderer::bindMeshVertices(VkCommandBuffer cmd, size_t item, const GpuMesh& mesh) const {
     const VkDeviceSize zero = 0;
     if (skinnedItem(item) && build_.skinnedBuffer) {
@@ -2003,12 +2027,15 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
         // skinned items have vertices of their own: never instanced together
         if (skinnedItem(first)) ++last;
         else
-            while (last < end && !skinnedItem(last) && sorted_[last].mesh == sorted_[first].mesh && sorted_[last].material == sorted_[first].material) ++last;
+            while (last < end && sameDraw(first, last)) ++last;
         const MaterialHandle mat = sorted_[first].material;
         MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
         const GpuMesh& mesh = meshes_[h];
         const uint32_t count = static_cast<uint32_t>(last - first);
-        stats_.calls.push_back({h, mesh.asset, materials_[mat].asset, count, mesh.indexCount, static_cast<uint32_t>(first), false, transparentPass});
+        const DrawItem& head = sorted_[first];
+        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+        const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+        stats_.calls.push_back({h, mesh.asset, materials_[mat].asset, count, indexCount, static_cast<uint32_t>(first), false, transparentPass});
         if ((drawLimit_ < 0 || static_cast<int>(stats_.drawCalls) < drawLimit_) && materials_[mat].textures) {
             const VkPipeline pipeline = pipelineFor(mat, colorFormat, c.depthFormat);
             if (pipeline) {
@@ -2025,9 +2052,9 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
                 }
                 bindMeshVertices(cmd, first, mesh);
                 vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cmd, mesh.indexCount, count, 0, 0, static_cast<uint32_t>(first));
+                vkCmdDrawIndexed(cmd, indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
                 stats_.instances += count;
-                stats_.triangles += uint64_t{mesh.indexCount / 3} * count;
+                stats_.triangles += uint64_t{indexCount / 3} * count;
             }
         }
         ++stats_.drawCalls;
@@ -2079,6 +2106,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
         const MaterialHandle mat = overridden ? settings.overrideMaterial : sorted_[first].material;
         size_t last = first + 1;
         while (!skinnedItem(first) && last < end && !skinnedItem(last) && passes(sorted_[last]) && sorted_[last].mesh == sorted_[first].mesh &&
+               sorted_[last].firstIndex == sorted_[first].firstIndex && sorted_[last].indexCount == sorted_[first].indexCount &&
                (overridden || sorted_[last].material == sorted_[first].material))
             ++last;
         const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
@@ -2098,12 +2126,15 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 2, dynamicOffsets);
                 boundMaterial = mat;
             }
+            const DrawItem& head = sorted_[first];
+            const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+            const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
             bindMeshVertices(cmd, first, mesh);
             vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, mesh.indexCount, static_cast<uint32_t>(last - first), 0, 0, static_cast<uint32_t>(first));
+            vkCmdDrawIndexed(cmd, indexCount, static_cast<uint32_t>(last - first), firstIndex, 0, static_cast<uint32_t>(first));
             ++stats_.drawCalls;
             stats_.instances += static_cast<uint32_t>(last - first);
-            stats_.triangles += uint64_t{mesh.indexCount / 3} * (last - first);
+            stats_.triangles += uint64_t{indexCount / 3} * (last - first);
         }
         first = last;
     }
@@ -2285,9 +2316,7 @@ void SceneRenderer::recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet
         while (k < end) {
             const DrawItem& head = sorted_[shadowCasters_[k]];
             uint32_t last = k + 1;
-            while (!skinnedItem(shadowCasters_[k]) && last < end && !skinnedItem(shadowCasters_[last]) &&
-                   sorted_[shadowCasters_[last]].mesh == head.mesh && sorted_[shadowCasters_[last]].material == head.material)
-                ++last;
+            while (!skinnedItem(shadowCasters_[k]) && last < end && sameDraw(shadowCasters_[k], shadowCasters_[last])) ++last;
             const MaterialHandle mat = head.material;
             const GpuMaterial& material = materials_[mat];
             const VkPipeline pipeline = material.textures ? shadowPipelineFor(material.shader) : VK_NULL_HANDLE;
@@ -2305,11 +2334,13 @@ void SceneRenderer::recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet
                 }
                 const MeshHandle h = head.mesh < meshes_.size() && meshes_[head.mesh].indexCount ? head.mesh : 0;
                 const GpuMesh& mesh = meshes_[h];
+                const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+                const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
                 bindMeshVertices(cmd, shadowCasters_[k], mesh);
                 vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cmd, mesh.indexCount, last - k, 0, 0, k);
+                vkCmdDrawIndexed(cmd, indexCount, last - k, firstIndex, 0, k);
                 ++stats_.shadowDrawCalls;
-                stats_.shadowTriangles += uint64_t{mesh.indexCount / 3} * (last - k);
+                stats_.shadowTriangles += uint64_t{indexCount / 3} * (last - k);
             }
             k = last;
         }

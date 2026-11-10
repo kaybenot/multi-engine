@@ -106,6 +106,9 @@ struct DrawItem {
     const float* bones = nullptr;
     uint32_t boneCount = 0;
     Vec3 boundsMin, boundsMax;
+    // Part of the mesh to draw (SubMesh): indexCount 0 = every index.
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
 };
 
 // One draw call of the last frame (frame debugger).
@@ -247,6 +250,8 @@ public:
     void invalidateAllMeshes();
     // Local-space bounds of a mesh (for picking / framing).
     void meshBounds(MeshHandle mesh, Vec3& min, Vec3& max) const;
+    // The parts of a mesh with their own materials (empty: one part, the default material).
+    const std::vector<SubMesh>& submeshes(MeshHandle mesh) const;
 
     // Material of a .mat / .shadergraph asset (loaded on first use; 0 = default when missing or
     // broken: a broken material never stops the scene from drawing).
@@ -337,6 +342,7 @@ private:
         uint32_t vertexCount = 0;
         uint64_t asset = 0;
         Vec3 boundsMin, boundsMax;
+        std::vector<SubMesh> submeshes;
         // skinned meshes
         Buffer skin;                                // SkinVertex per vertex
         uint32_t boneCount = 0;
@@ -465,6 +471,8 @@ private:
     void destroyFeatures();
     VkDescriptorSet allocateInputSet(uint32_t frameIndex);
     void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
+    // Two sorted items that one instanced draw can cover (same mesh part and material, not skinned).
+    bool sameDraw(size_t a, size_t b) const;
     // GPU skinning: plans this render()'s jobs, records the compute pass, binds a draw's vertices.
     void planSkinning(uint32_t frameIndex);
     void recordSkinning(VkCommandBuffer cmd);
