@@ -150,6 +150,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("C# API Reference"))) openDocumentation("api/index.html");
         if (ImGui::MenuItem(tr("Scripting Guide"))) openDocumentation("manual/scripting.html");
         if (ImGui::MenuItem(tr("Packages"))) openDocumentation("manual/packages.html");
+        if (ImGui::MenuItem(tr("AI Assistants (MCP)"))) openDocumentation("manual/ai-assistants.html");
         if (ImGui::MenuItem(tr("Engine Guide (README)"))) openScript(options_.engineDir / "README.md");
         ImGui::Separator();
         if (ImGui::MenuItem(tr("About Multi Engine"))) openModal(Modal::About);
@@ -185,6 +186,7 @@ void EditorApp::drawHubMenu() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Tools"))) {
+        if (ImGui::MenuItem(tr("AI Assistants (MCP)"))) focusWindow("AiAssistants");
         if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) rebuildEditorFromSource();
         ImGui::EndMenu();
     }
@@ -350,6 +352,7 @@ void EditorApp::drawWindowMenu() {
     ImGui::MenuItem(tr("Package Manager"), nullptr, &windowOpen("PackageManager", false));
     ImGui::MenuItem(tr("Build Settings"), "Ctrl+Shift+B", &windowOpen("BuildSettings", false));
     ImGui::MenuItem(tr("Project Settings"), nullptr, &windowOpen("ProjectSettings", false));
+    ImGui::MenuItem(tr("AI Assistants (MCP)"), nullptr, &windowOpen("AiAssistants", false));
     // windows of modules (Version control, Analysis > Profiler, ...)
     ImGui::Separator();
     forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Window); });
@@ -401,12 +404,22 @@ void EditorApp::drawStatus() {
         guard("Status", [&] { text = m.module->statusText(); });
         if (!text.empty()) right = text + " | " + right;
     }
+    // an AI assistant just used a tool: show which (click: the AI window)
+    std::string ai;
+    {
+        const auto calls = tools_.recentCalls();
+        if (!calls.empty() && std::chrono::system_clock::now() - calls.back().when < std::chrono::seconds(3)) ai = "AI: " + calls.back().tool;
+    }
+    if (!ai.empty()) {
+        build = build.empty() ? ai : ai + "  " + build;
+        if (buildState_ != 1 && gameBuildState_ != 1 && !lastBuildFailed_) buildColor = ImVec4(0.55f, 0.75f, 1.0f, 1);
+    }
     float buildWidth = build.empty() ? 0.0f : ImGui::CalcTextSize(build.c_str()).x + 16.0f;
     float textWidth = ImGui::CalcTextSize(right.c_str()).x;
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - textWidth - buildWidth - 16.0f));
     if (!build.empty()) {
         ImGui::TextColored(buildColor, "%s", build.c_str());
-        if (ImGui::IsItemClicked()) focusWindow("Console");
+        if (ImGui::IsItemClicked()) focusWindow(ai.empty() ? "Console" : "AiAssistants");
         ImGui::SameLine(0, 16.0f);
     }
     ImGui::TextDisabled("%s", right.c_str());

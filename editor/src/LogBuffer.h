@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <mutex>
@@ -15,6 +16,7 @@ public:
     struct Line {
         LogLevel level;
         std::string text;
+        uint64_t seq = 0;  // 1, 2, 3, ... for the whole session (readers ask for "lines after N")
     };
 
     // One per process: defined in me.editor (EditorApp.cpp), not inline, so the executable that
@@ -34,13 +36,17 @@ public:
         lines_.clear();
     }
     size_t version() const { return version_; }
+    uint64_t lastSeq() {
+        std::lock_guard lock(mutex_);
+        return seq_;
+    }
 
 private:
     static void sink(LogLevel level, std::string_view message) {
         LogBuffer& b = instance();
         {
             std::lock_guard lock(b.mutex_);
-            b.lines_.push_back({level, std::string(message)});
+            b.lines_.push_back({level, std::string(message), ++b.seq_});
             while (b.lines_.size() > 5000) b.lines_.pop_front();
             ++b.version_;
         }
@@ -51,6 +57,7 @@ private:
     std::mutex mutex_;
     std::deque<Line> lines_;
     size_t version_ = 0;
+    uint64_t seq_ = 0;
 };
 
 }  // namespace me::editor

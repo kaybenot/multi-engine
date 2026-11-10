@@ -1,0 +1,119 @@
+# Asystenci AI (MCP)
+
+Edytor ma wbudowany serwer **MCP** (Model Context Protocol). Dzięki niemu asystent AI, np. Claude Code, Claude Desktop, Cursor albo VS Code, podłącza się do otwartego edytora i pracuje na silniku tak jak Ty. Może obejrzeć i zmienić scenę, dodać komponenty, napisać i skompilować skrypty C#, uruchomić tryb gry i sprawdzić, co się dzieje na serwerze, zrobić zrzut widoku sceny, zbudować grę i przeczytać dokumentację.
+
+Serwer działa od startu edytora, także w hubie projektów (asystent może otworzyć projekt), i słucha tylko na tym komputerze: `http://127.0.0.1:47100/mcp`.
+
+## Podłączenie
+
+**Okno → AI Assistants (MCP)**, zakładka **Connect**, ma gotowe polecenia i konfiguracje do skopiowania.
+
+**Claude Code** (raz, w dowolnym folderze):
+
+```text
+claude mcp add --transport http multi-engine http://127.0.0.1:47100/mcp
+```
+
+Przycisk **Write .mcp.json into the project** zapisuje tę konfigurację w projekcie gry. Claude Code uruchomiony w folderze gry znajduje wtedy edytor sam.
+
+**Claude Desktop** i inne programy, które same uruchamiają serwer (stdio): w `claude_desktop_config.json` (Settings → Developer → Edit Config):
+
+```json
+{
+  "mcpServers": {
+    "multi-engine": {
+      "command": "D:\\multi-engine\\bin\\tools\\Engine.Tools.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+`Engine.Tools mcp` to most: przekazuje komunikaty do działającego edytora (port znajduje w `%APPDATA%\MultiEngine\Editor\mcp.json`). Gdy edytor jest zamknięty, odpowiada „edytor nie działa” i zgłasza nowe narzędzia, kiedy edytor wystartuje, więc nie trzeba restartować Claude Desktop.
+
+**Cursor** (`.cursor/mcp.json`) i **VS Code** (`.vscode/mcp.json`) łączą się po HTTP. Ich konfiguracje też są w zakładce Connect.
+
+## Co asystent może zrobić
+
+Asystent dostaje listę narzędzi z opisami. Narzędzia edytora:
+
+| Obszar | Narzędzia |
+|---|---|
+| Projekt | `project_info` (zacznij od niego), `project_list_recent`, `project_open`, `packages_list`, `packages_set_enabled`, `project_settings_get` / `_set` |
+| Scena | `scene_list_entities`, `scene_get_entity`, `scene_create_entity`, `scene_update_entity`, `scene_delete_entities`, `scene_duplicate_entity`, `scene_select`, `scene_save`, `scene_open`, `scene_new`, `scene_undo`, `components_list`, `prefab_create` |
+| Pliki i zasoby | `assets_list`, `assets_refresh`, `files_list`, `file_read`, `file_write`, `file_delete` (do kosza), `file_move` (id zasobów zostają) |
+| Skrypty C# | `scripts_create` (z szablonów), `scripts_build` (czeka na wynik i zwraca błędy z plikiem i linią), `csharp_api_search` (dokumentacja API silnika) |
+| Tryb gry | `play_start`, `play_stop`, `play_status`, `play_control` (pauza, krok, prędkość, który świat widać); świat `server` / `client0` w narzędziach sceny |
+| Widok i diagnostyka | `view_screenshot` (PNG widoku sceny), `view_camera`, `console_read` |
+| Build | `game_build` (opcjonalnie z uruchomieniem serwera i klientów), `game_stop` |
+| Dokumentacja | `docs_list`, `docs_read` (ten podręcznik i strony pakietów); te same strony są też zasobami MCP (`multi-engine://docs/...`) |
+
+Pakiety dokładają własne narzędzia z prefiksem: `git_*` (status, diff, historia, commit, push, pull), `db_*` (tabele, wiersze, zapytania tylko do odczytu, polecenia SQL), `physics_*` (kolizje i ciała z modelu jednym wywołaniem), `profiler_record` (kilka sekund nagrania jako podsumowanie), `shadergraph_*` i `material_create`, `model_import` (skala i rozmiar modelu). Wyłączony pakiet zabiera swoje narzędzia, a asystent dostaje powiadomienie, że lista się zmieniła.
+
+Każda zmiana sceny z narzędzia to jeden krok cofania (Ctrl+Z w edytorze albo `scene_undo`). Pasek stanu pokazuje na chwilę „AI: nazwa_narzędzia”, gdy asystent czegoś używa. Kliknięcie otwiera okno AI.
+
+## Bezpieczeństwo i kontrola
+
+- Serwer przyjmuje połączenia tylko z tego komputera (127.0.0.1). Odrzuca też strony internetowe, które próbowałyby się do niego dostać z przeglądarki (sprawdza nagłówki `Origin` i `Host`).
+- **Read-only** w oknie AI: asystent widzi wszystko, ale dostaje tylko narzędzia, które niczego nie zmieniają.
+- Zakładka **Tools**: każde narzędzie można wyłączyć. Narzędzia są oznaczone *[read]*, *[changes]* albo *[changes/deletes]*. Klienci MCP (np. Claude Code) pytają przed użyciem narzędzi, które coś zmieniają.
+- Zakładka **Activity**: każde wywołanie z godziną, klientem, argumentami, czasem i wynikiem. **Clients** pokazuje podłączone programy.
+- `file_write` i `file_delete` działają tylko w folderze projektu, nigdy w `Library/`, `Builds/` ani `.git/`. Usuwanie przenosi do kosza.
+- Ustawienia (włączony, port, read-only, wyłączone narzędzia) są ustawieniami użytkownika edytora, nie projektu.
+
+## Narzędzia własnego pakietu (C++)
+
+Pakiet dokłada narzędzia w części edytorowej, w `EditorPackage::registerTools`. Serwer MCP nie jest do tego potrzebny: rejestr narzędzi (`me/editor/EditorTools.h`) nie wie nic o MCP, a pakiet nie zależy od żadnego innego. Narzędzia znikają, gdy projekt wyłączy pakiet.
+
+```cpp
+void registerTools(ToolRegistry& tools) override {
+    tools.add({
+        .name = "inventory_give",
+        .title = "Give item",
+        .description = "Gives an item to a player's inventory in play mode (server). Returns the new stack size.",
+        .input = ToolSchema()
+                     .integer("player", "Entity id of the player", true)
+                     .string("item", "Item id, e.g. 'potion_small'", true)
+                     .integer("count", "How many (default 1)"),
+        .handler = [this](const ToolArgs& args, ToolCall&) {
+            if (!context_->playSession()) throw ToolError("Start play mode first (play_start).");
+            int stack = give(args.integer("player"), args.string("item"), args.integer("count", 1));
+            return ToolResult::json({{"stack", stack}});
+        },
+    });
+}
+```
+
+- Handlery działają w głównym wątku edytora, między klatkami, więc mogą używać wszystkiego z `EditorContext`. Wolne operacje (sieć, baza, git) ustawiają `.thread = ToolThread::Worker`.
+- Narzędzie, które potrzebuje kilku klatek albo czeka na coś (build, nagranie), wywołuje `call.defer()` i odpowiada później przez `reply.finish(...)`. Ustaw wtedy `timeoutSeconds`.
+- `readOnly = true` dla narzędzi, które niczego nie zmieniają, a `destructive = true` dla tych, które usuwają albo nadpisują pracę.
+- Opis pisz dla AI, które nie zna silnika: co robi, jednostki, co zwraca, kiedy go użyć. Błędy zgłaszaj przez `ToolError("co jest źle i jak to naprawić")`.
+
+## Narzędzia w C# (gra i pakiety C#)
+
+Publiczna metoda statyczna z `[EditorTool]` w skryptach gry albo w assembly pakietu staje się narzędziem po każdym buildzie skryptów:
+
+```csharp
+using MultiEngine;
+using MultiEngine.Editor;
+
+public static class DebugTools
+{
+    [EditorTool("game_spawn_wave", "Spawns a wave of goblins around the player start (play mode).", World = ToolWorld.Server)]
+    public static string SpawnWave([ToolParameter("How many goblins")] int count = 5)
+    {
+        var waves = CurrentWorld.Service<WaveState>();
+        waves.Spawn(count);
+        return $"Spawned {count} goblins.";
+    }
+}
+```
+
+Parametry stają się argumentami narzędzia. Obsługiwane typy to `string`, liczby, `bool`, enumy, `EntityId`, `Vector3` (`[x, y, z]`) i tablice tych typów. Parametry z wartością domyślną są opcjonalne. `World = ToolWorld.Server` uruchamia metodę w świecie serwera trybu gry (działa wtedy `CurrentWorld`), a `ToolWorld.Client` w świecie klienta. Zwrócony `string` trafia do asystenta jako tekst, inny obiekt jako JSON. Wyjątek staje się błędem z jego komunikatem.
+
+## Gdy coś nie działa
+
+- **Port zajęty**: edytor bierze następny wolny i pisze to w konsoli. Port ustawisz w oknie AI. Konfiguracje w zakładce Connect używają aktualnego portu.
+- **Claude Code nie widzi narzędzi**: `/mcp` w Claude Code pokazuje stan połączenia. Edytor musi być uruchomiony.
+- **Brak narzędzi gry z `[EditorTool]`**: skrypty muszą się skompilować (`scripts_build` pokaże błędy).
+- Okno AI → **Activity** pokazuje, co asystent wywołał i z jakim wynikiem.

@@ -18,6 +18,7 @@ public:
     void update(float dt) override;
     void drawMenu(Menu menu) override;
     void drawWindows() override;
+    void registerTools(ToolRegistry& tools) override;  // profiler_record (ProfilerTools.cpp)
 
 private:
     // Profiler window (ProfilerWindow.cpp)
@@ -54,6 +55,16 @@ private:
     };
     std::vector<DialogResult> dialogResults_;
     int pendingDialogKind_ = 0;
+
+    // profiler_record tool: a recording that answers when its time is up
+    struct ToolRecording {
+        ToolReply reply;
+        float secondsLeft = 0;
+        bool startedByTool = false;  // stop it again afterwards
+        int top = 25;
+    };
+    std::vector<ToolRecording> toolRecordings_;
+    void updateToolRecordings(float dt);
 
     // frame debugger
     bool frameDebugging_ = false;

@@ -98,6 +98,143 @@ public:
         return st == '?' ? 'A' : st;
     }
 
+    // Tools for AI assistants (MCP): status, diff, history, commit, push / pull.
+    void registerTools(ToolRegistry& tools) override {
+        tools.add({
+            .name = "git_status",
+            .title = "Git status",
+            .description = "Git state of the game project: branch, upstream, commits ahead / behind, remote, and the changed files "
+                           "(code: M modified, A added, D deleted, R renamed, ? new, U conflict).",
+            .readOnly = true,
+            .handler =
+                [this](const ToolArgs&, ToolCall&) {
+                    const GitState& g = git_.state();
+                    if (!g.available) throw ToolError("git is not installed on this computer (or not on PATH).");
+                    if (!g.isRepo) return ToolResult::json({{"repository", false}, {"hint", "The project is not a git repository (the Version control window can create one)."}});
+                    nlohmann::json changes = nlohmann::json::array();
+                    for (const GitChange& c : g.changes) changes.push_back({{"path", c.path}, {"code", std::string(1, c.code())}, {"staged", c.index != ' ' && c.index != '?'}});
+                    return ToolResult::json({{"repository", true},
+                                             {"branch", g.branch},
+                                             {"upstream", g.upstream},
+                                             {"ahead", g.ahead},
+                                             {"behind", g.behind},
+                                             {"remote", g.remoteUrl},
+                                             {"branches", g.branches},
+                                             {"changes", std::move(changes)},
+                                             {"busy", git_.busy()}});
+                },
+        });
+        tools.add({
+            .name = "git_diff",
+            .title = "Git diff",
+            .description = "The uncommitted changes of the project as a unified diff (or of one file / folder). Scenes and prefabs are JSON, so their diffs are readable too.",
+            .input = ToolSchema()
+                         .string("path", "Only this file or folder (relative to the project)")
+                         .boolean("staged", "The staged changes instead of the working tree")
+                         .string("commit", "Show this commit (hash) instead"),
+            .thread = ToolThread::Worker,
+            .readOnly = true,
+            .handler =
+                [root = context_->project().root](const ToolArgs& args, ToolCall&) {
+                    std::string cmd = "git -C " + GitClient::quote(pathToUtf8(root)) + " --no-pager ";
+                    if (args.has("commit")) cmd += "show --stat --patch --no-color " + GitClient::quote(args.string("commit"));
+                    else cmd += std::string("diff --no-color") + (args.boolean("staged", false) ? " --cached" : "");
+                    if (args.has("path")) cmd += " -- " + GitClient::quote(args.string("path"));
+                    std::string out;
+                    const int rc = GitClient::exec(cmd, out);
+                    if (rc != 0) throw ToolError(out.empty() ? "git failed" : out);
+                    if (out.size() > 200000) out = out.substr(0, 200000) + "\n... (cut: ask for one path)";
+                    return ToolResult::text(out.empty() ? "No changes." : out);
+                },
+        });
+        tools.add({
+            .name = "git_log",
+            .title = "Git history",
+            .description = "Recent commits of the project: hash, date, author, refs and subject.",
+            .input = ToolSchema().integer("count", "How many (default 20)").string("path", "Only commits touching this path"),
+            .thread = ToolThread::Worker,
+            .readOnly = true,
+            .handler =
+                [root = context_->project().root](const ToolArgs& args, ToolCall&) {
+                    const int64_t count = std::clamp<int64_t>(args.integer("count", 20), 1, 500);
+                    std::string cmd = "git -C " + GitClient::quote(pathToUtf8(root)) + " --no-pager log --no-color --date=short -n " + std::to_string(count) +
+                                      " \"--format=%h %ad %an%d: %s\"";
+                    if (args.has("path")) cmd += " -- " + GitClient::quote(args.string("path"));
+                    std::string out;
+                    if (GitClient::exec(cmd, out) != 0) throw ToolError(out.empty() ? "git failed" : out);
+                    return ToolResult::text(out.empty() ? "No commits yet." : out);
+                },
+        });
+        tools.add({
+            .name = "git_commit",
+            .title = "Git commit",
+            .description = "Commits changes of the project (all of them, or the given paths) with a message, after saving the open "
+                           "scene; optionally pushes. Ask the user before committing unless they asked for it.",
+            .input = ToolSchema()
+                         .string("message", "Commit message", true)
+                         .stringArray("paths", "Only these files / folders (relative to the project); default: everything changed")
+                         .boolean("push", "Push afterwards (default false)"),
+            .destructive = true,
+            .timeoutSeconds = 300,
+            .handler =
+                [this](const ToolArgs& args, ToolCall& call) {
+                    const GitState& g = git_.state();
+                    if (!g.isRepo) throw ToolError("The project is not a git repository.");
+                    const std::string message = args.string("message");
+                    if (message.empty()) throw ToolError("The message is empty.");
+                    if (context_->sceneDirty() && !context_->saveScene()) throw ToolError("The open scene could not be saved first.");
+                    std::vector<std::vector<std::string>> steps;
+                    const auto paths = args.strings("paths");
+                    if (paths.empty()) {
+                        steps.push_back({"add", "-A"});
+                    } else {
+                        std::vector<std::string> add = {"add", "-A", "--"};
+                        add.insert(add.end(), paths.begin(), paths.end());
+                        steps.push_back(std::move(add));
+                    }
+                    steps.push_back({"commit", "-q", "-F", pathToUtf8(git_.writeTemp("COMMIT_MESSAGE", message))});
+                    if (args.boolean("push", false)) {
+                        if (g.upstream.empty()) steps.push_back({"push", "-u", "origin", g.branch});
+                        else steps.push_back({"push"});
+                    }
+                    ToolReply reply = call.defer();
+                    git_.runSequence(std::move(steps), "commit", [reply](bool ok, const std::string& output) {
+                        if (ok) reply.finish(ToolResult::text("Committed." + (output.empty() ? std::string() : "\n" + output)));
+                        else reply.finish(ToolResult::error("git failed:\n" + output));
+                    });
+                    return ToolResult{};
+                },
+        });
+        auto remoteTool = [this](const char* name, const char* title, const char* description, std::vector<std::string> args) {
+            return ToolDesc{
+                .name = name,
+                .title = title,
+                .description = description,
+                .destructive = true,
+                .timeoutSeconds = 300,
+                .handler =
+                    [this, args](const ToolArgs&, ToolCall& call) {
+                        if (!git_.state().isRepo) throw ToolError("The project is not a git repository.");
+                        std::vector<std::string> a = args;
+                        if (a[0] == "push" && git_.state().upstream.empty()) a = {"push", "-u", "origin", git_.state().branch};
+                        ToolReply reply = call.defer();
+                        const std::string label = a[0];
+                        git_.run(std::move(a), label, [this, reply, label](bool ok, const std::string& output) {
+                            if (!ok) {
+                                reply.finish(ToolResult::error("git failed:\n" + output));
+                                return;
+                            }
+                            if (label == "pull" && !context_->sceneDirty()) context_->reloadScene();  // the scene file may have changed
+                            reply.finish(ToolResult::text(output.empty() ? std::string("Done.") : output));
+                        });
+                        return ToolResult{};
+                    },
+            };
+        };
+        tools.add(remoteTool("git_push", "Git push", "Pushes the current branch to origin (sets the upstream the first time).", {"push"}));
+        tools.add(remoteTool("git_pull", "Git pull", "Pulls the current branch (fast-forward only). The editor reloads the open scene if it changed.", {"pull", "--ff-only"}));
+    }
+
 private:
     void commitChanges(bool push);
     void pushCurrentBranch();

@@ -13,3 +13,12 @@ target_compile_definitions(engine_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURC
 add_dependencies(engine_tests me_packages)
 me_warnings(engine_tests)
 add_test(NAME engine_tests COMMAND engine_tests)
+
+# The editor's tool registry and MCP server (no window needed).
+if(TARGET me_editor)
+    add_executable(editor_tools_tests editor_tools_tests.cpp)
+    target_link_libraries(editor_tools_tests PRIVATE me_editor)
+    target_include_directories(editor_tools_tests PRIVATE ${PROJECT_SOURCE_DIR}/editor/src)
+    me_warnings(editor_tools_tests)
+    add_test(NAME editor_tools_tests COMMAND editor_tools_tests)
+endif()

@@ -2,7 +2,8 @@
 // Editor part of a package (see me/packages/Package.h): the object a package's editor library
 // (<id>.editor.dll) creates. It lives as long as its package is enabled in the open project and
 // plugs into the editor through these hooks: menu items, windows, inspector widgets, scene-view
-// drawing, project settings pages, asset importers.
+// drawing, project settings pages, asset importers, and tools that AI assistants (and other
+// programs) can call through the editor's MCP server (registerTools, see EditorTools.h).
 //
 // Everything a package may need from the editor is in EditorContext (EditorContext.h).
 // Hooks are called on the main thread, inside the ImGui frame where it makes sense. An
@@ -23,6 +24,7 @@
 #include "me/core/Version.h"
 #include "me/core/Types.h"
 #include "me/core/Math.h"
+#include "me/editor/EditorTools.h"
 #include "me/world/ComponentRegistry.h"
 
 namespace me {
@@ -138,6 +140,11 @@ public:
     virtual bool importsFile(const std::filesystem::path& /*file*/) const { return false; }
     // Imports what is outdated (force = everything it owns). Returns the ids that changed.
     virtual std::vector<AssetId> importAssets(AssetDatabase& /*assets*/, bool /*force*/) { return {}; }
+
+    // ---- tools (me/editor/EditorTools.h): what the package lets AI assistants and other programs
+    // do, e.g. "git_commit", "db_query". Called once after attach(); the tools are removed when
+    // the package is switched off. Handlers run on the main thread unless they ask for a worker.
+    virtual void registerTools(ToolRegistry& /*tools*/) {}
 
 protected:
     EditorContext* context_ = nullptr;

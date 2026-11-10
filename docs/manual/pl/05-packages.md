@@ -70,3 +70,7 @@ Pakiety buduje się tym samym kompilatorem co silnik (na Windowsie: Visual Studi
 Napisz `Documentation~/en/index.md` (i `pl/index.md`): tytuł, do czego służy pakiet i sekcję **Przykład użycia** z kodem. Kolejne pliki `.md` stają się kolejnymi stronami; typy API linkuj jako `[Tekst](api:NazwaTypu)`, inne pakiety jako `[Tekst](package:me.physics)`. Strona dokumentacji sama dokłada fakty o pakiecie (zależności, gdzie działa, biblioteki), jego przykłady i API C#.
 
 Przykład to folder w `Samples~` wymieniony w `"samples"`. Import kopiuje go do `Assets/Samples/<pakiet>/<przykład>`, gdzie użytkownik może go zmieniać; C# z jego folderów `Scripts/Shared|Server|Client` kompiluje się z grą.
+
+## Narzędzia dla asystentów AI
+
+Część edytorowa pakietu może dodać narzędzia, których używają asystenci AI podłączeni do edytora przez MCP (`EditorPackage::registerTools`). C# pakietu i gry robi to atrybutem `[EditorTool]`. Opis i przykłady: [Asystenci AI (MCP)](ai-assistants.md).

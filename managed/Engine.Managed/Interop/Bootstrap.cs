@@ -341,6 +341,9 @@ public static unsafe class Bootstrap
 
     private static WorldContext? Get(long handle) => s_worlds.TryGetValue(handle, out var c) ? c : null;
 
+    /// <summary>A live world (play mode server or client), for editor tools that run inside one.</summary>
+    internal static WorldContext? FindWorld(Func<WorldContext, bool> match) => s_worlds.Values.FirstOrDefault(match);
+
     private static void Fail(string where, Exception ex)
     {
         try { Log.Error($"C# {where}: {ex}"); }

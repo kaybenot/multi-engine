@@ -98,6 +98,7 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
 | **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; Prefs; okna pakietów: Profiler, Debugger klatki), Baza danych (Ctrl+9), Kontrola wersji, Przywróć układ okien |
 | **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje pakietów |
+| **Okno → Asystenci AI (MCP)** | Serwer MCP edytora: jak podłączyć Claude Code / Claude Desktop / Cursor / VS Code, podłączeni klienci, włączanie i wyłączanie narzędzi, tryb tylko do odczytu, historia wywołań (opis w „Asystenci AI (MCP)”) |
 | **Pomoc** | Dokumentacja, dokumentacja API C#, przewodnik po skryptach, przewodnik po silniku (ten plik), O programie, folder silnika, logi i raporty awarii |
 
 Pakiety dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszystkie kształty kolizji” robi pakiet fizyki).
@@ -496,6 +497,19 @@ Przy ładowaniu silnik sprawdza wersję ABI pakietu (`kPackageAbiVersion`), wię
 ] }
 ```
 
+## Asystenci AI (MCP)
+
+Edytor ma wbudowany serwer **MCP** (Model Context Protocol) na `http://127.0.0.1:47100/mcp`, tylko dla tego komputera. Asystent AI (Claude Code, Claude Desktop, Cursor, VS Code) podłączony do edytora korzysta z jego narzędzi. Może przeglądać i zmieniać scenę i komponenty (każda zmiana to krok cofania), pisać skrypty C# i kompilować je z listą błędów, uruchamiać tryb gry i podglądać świat serwera, robić zrzuty widoku sceny, budować grę i czytać dokumentację oraz API C#. Serwer działa od startu edytora, także w hubie.
+
+```text
+claude mcp add --transport http multi-engine http://127.0.0.1:47100/mcp     (Claude Code)
+bin\tools\Engine.Tools.exe mcp                                              (Claude Desktop i inne klienty stdio)
+```
+
+**Okno → Asystenci AI (MCP)** ma gotowe konfiguracje do skopiowania, listę podłączonych klientów, włączanie i wyłączanie pojedynczych narzędzi, tryb tylko do odczytu i historię wywołań.
+
+**Narzędzia pakietów.** Serwer MCP jest częścią edytora, a narzędzia dokładają pakiety. Część edytorowa pakietu rejestruje je w `EditorPackage::registerTools` (API: `editor/include/me/editor/EditorTools.h`, niezależne od MCP), a C# gry i pakietów przez atrybut `[EditorTool]` na metodzie statycznej. Pakiety silnika dodają `git_*`, `db_*`, `physics_*`, `profiler_record`, `shadergraph_*` / `material_create` i `model_import`. Wyłączony pakiet zabiera swoje narzędzia, a klienci dostają powiadomienie o zmianie listy. Szczegóły i przykłady są w podręczniku: Pomoc → Dokumentacja → Asystenci AI (MCP).
+
 ## Ustawienia projektu
 
 Edycja → Ustawienia projektu (jak Project Settings w Unity). Każda sekcja to osobny plik w `ProjectSettings/`, więc zmiany dobrze widać w diffie i łatwo je scalić w gicie:
@@ -600,10 +614,12 @@ runtime/client/      GameClient: klient gry z oknem (w buildzie gry jako <Gra>.e
 editor/              edytor: hub, menu, scena, inspektor, projekt, menedżer pakietów, ustawienia projektu,
                      build & run, obsługa awarii
   src/code/                edytor kodu: dokument, podświetlanie składni, klient LSP
-  include/me/editor/       API dla bibliotek edytorowych pakietów (EditorPackage, EditorContext, I18n, Git)
+  src/mcp/                 serwer MCP dla asystentów AI (HTTP na localhost, JSON-RPC, powiadomienia SSE)
+  src/BuiltinTools*.cpp    narzędzia edytora dla asystentów AI (scena, skrypty, tryb gry, build, zrzuty, dokumentacja)
+  include/me/editor/       API dla bibliotek edytorowych pakietów (EditorPackage, EditorContext, EditorTools, I18n, Git)
   locales/                 tłumaczenia edytora (<kod>.json)
 managed/             C#: Engine.Managed (API rdzenia dla gry: World, systemy, Net, zdarzenia, Prefs), Engine.Generators
-                     (generator kodu i reguły lintera), Engine.Tools (serwer językowy, generator dokumentacji, lint),
+                     (generator kodu i reguły lintera), Engine.Tools (serwer językowy, generator dokumentacji, lint, most MCP stdio),
                      Engine.DatabaseDrivers (sterowniki baz danych → bin/managed/Database), Engine.Managed.Tests
 docs/manual/         podręcznik rdzenia (pl, en); strony pakietów są w packages/<id>/Documentation~
 templates/           szablony nowego projektu i skryptów

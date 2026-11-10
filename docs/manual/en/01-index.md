@@ -5,6 +5,7 @@ The Multi Engine documentation has four parts:
 - **The manual** (this section): how to write a game. Start with [C# scripting](scripting.md), then the [code editor](code-editor.md) and [saving data](data.md) (database, player settings).
 - **[Packages](../index.html#packages)**: the engine is a small core plus packages (networking, physics, rendering, the database, editor tools...). Every package has its own pages: what it does, what it needs, a usage example, samples to import and its API. [How packages work](packages.md), including adding your own to a compiled engine.
 - **[The API reference](../api/index.html)**: every type and member of the engine's C# API, with descriptions, parameters and examples. It is generated from the `///` comments of the engine's code by every build (`build.bat`), so it always matches the version you use.
+- **[AI assistants (MCP)](ai-assistants.md)**: Claude, Cursor or VS Code connected to the editor work on the scene, scripts and play mode through the tools of the editor and the packages.
 - **[The analyzer rules](rules.md)**: mistakes the engine finds while you type (ME001…ME109), and why they are mistakes.
 
 The full tour of the engine (building, the editor, networking, physics, packages) is the [engine guide](engine.md), i.e. the repository's README (in Polish).

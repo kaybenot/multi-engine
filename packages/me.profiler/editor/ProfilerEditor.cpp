@@ -19,12 +19,15 @@ void ProfilerEditor::attach(EditorContext& context) {
 }
 
 void ProfilerEditor::detach() {
+    for (auto& r : toolRecordings_) r.reply.finish(ToolResult::error("The profiler was switched off."));
+    toolRecordings_.clear();
     profiler::Recorder::instance().stop();
     if (context_) context_->renderer().setDrawLimit(-1);
 }
 
 void ProfilerEditor::update(float dt) {
     handleDialogResults();
+    updateToolRecordings(dt);
     if (!live_ || !profiler::Recorder::instance().recording()) return;
     refreshTimer_ += dt;
     if (refreshTimer_ < 0.25f) return;  // a copy four times a second is plenty for the UI

@@ -1,0 +1,330 @@
+// AI assistants: the editor's MCP server (mcp/McpServer.h) and its window
+// (Window > AI Assistants (MCP)): status, how to connect Claude Code / Claude Desktop / Cursor /
+// VS Code, connected clients, which tools they may use, and what they did.
+//
+// Settings are per user (editor settings, "mcp"): enabled, port, read-only mode, switched-off tools.
+#include <algorithm>
+#include <cctype>
+#include <cfloat>
+#include <chrono>
+#include <ctime>
+#include <fstream>
+#include <iterator>
+
+#include "EditorApp.h"
+#include "me/core/Log.h"
+#include "mcp/McpServer.h"
+
+namespace me::editor {
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+namespace {
+
+// What every AI client is told when it connects (MCP "instructions").
+const char* kInstructions =
+    "This is the Multi Engine editor: a game engine for networked (MMO-style) games with an authoritative server, "
+    "a C++ core and gameplay written only in C#.\n"
+    "- The world is ECS: entities are ids with components (plain data structs); behaviour lives in C# systems. "
+    "Components and network messages go to Scripts/Shared, server systems to Scripts/Server, client systems to Scripts/Client.\n"
+    "- The editor edits a scene (a list of entities with component values). Server-side things (spawners, player starts) "
+    "are entities with the ServerOnly component that server systems read. Play mode runs a server and N clients inside the editor.\n"
+    "- Start with project_info. Read components_list before creating or changing entities. Before writing C#, read "
+    "docs_read('manual/02-scripting') and look things up with csharp_api_search; after writing scripts call scripts_build "
+    "and fix the errors it returns.\n"
+    "- Every scene change is one undo step (scene_undo). Save with scene_save when the user wants it kept.\n"
+    "- Check your work: view_screenshot shows the scene view, console_read shows logs, play_start + scene_list_entities(world='server') "
+    "show the game running.\n"
+    "- Units: metres, Y is up, angles in radians. Asset references accept project paths like 'Assets/Models/Tree.fbx'.\n"
+    "- Packages (physics, rendering, database, version control, profiler, ...) add tools with their own prefixes.";
+
+json& mcpSettings(EditorSettings& settings) {
+    json& all = settings.modules;
+    if (!all.is_object()) all = json::object();
+    json& s = all["mcp"];
+    if (!s.is_object()) s = json::object();
+    return s;
+}
+
+std::string timeOfDay(std::chrono::system_clock::time_point t) {
+    const std::time_t tt = std::chrono::system_clock::to_time_t(t);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &tt);
+#else
+    localtime_r(&tt, &tm);
+#endif
+    char buf[16];
+    std::strftime(buf, sizeof(buf), "%H:%M:%S", &tm);
+    return buf;
+}
+
+void copyButton(const char* id, const std::string& text) {
+    ImGui::PushID(id);
+    if (ImGui::SmallButton(tr("Copy"))) ImGui::SetClipboardText(text.c_str());
+    ImGui::PopID();
+}
+
+void codeBlock(const char* id, const std::string& text) {
+    ImGui::PushID(id);
+    const float lines = static_cast<float>(std::count(text.begin(), text.end(), '\n') + 1);
+    std::string copy = text;
+    ImGui::InputTextMultiline("##code", copy.data(), copy.size() + 1, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * (lines + 1.0f)),
+                              ImGuiInputTextFlags_ReadOnly);
+    ImGui::PopID();
+}
+
+}  // namespace
+
+void EditorApp::startMcpServer() {
+    const json& s = mcpSettings(settings_);
+    if (!mcp_) mcp_ = std::make_unique<mcp::McpServer>(tools_, kInstructions);
+    mcp_->stop();
+    mcpError_.clear();
+    applyMcpOptions();
+    mcp_->setDiscoveryFile(options_.userDir / "mcp.json", {{"engine", pathToUtf8(options_.engineDir)}});
+    if (!s.value("enabled", true)) return;
+    const int port = std::clamp(s.value("port", static_cast<int>(mcp::kDefaultPort)), 1, 65535);
+    if (!mcp_->start(static_cast<uint16_t>(port), true, &mcpError_)) {
+        logWarn("{}", trf("AI assistants (MCP): the server could not start: {}", mcpError_));
+        return;
+    }
+    logInfo("{}", trf("AI assistants (MCP): {}", mcp_->url()));
+}
+
+void EditorApp::applyMcpOptions() {
+    if (!mcp_) return;
+    const json& s = mcpSettings(settings_);
+    mcp::McpServer::Options o;
+    o.readOnly = s.value("readOnly", false);
+    for (const json& name : s.value("disabledTools", json::array()))
+        if (name.is_string()) o.disabledTools.insert(name.get<std::string>());
+    mcp_->setOptions(std::move(o));
+}
+
+void EditorApp::stopMcpServer() {
+    if (mcp_) mcp_->stop();
+}
+
+void EditorApp::drawMcpWindow() {
+    bool& open = windowOpen("AiAssistants", false);
+    ImGui::SetNextWindowSize(ImVec2(720, 560), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(windowTitle("AI Assistants (MCP)", "AiAssistants").c_str(), &open)) {
+        ImGui::End();
+        return;
+    }
+    json& s = mcpSettings(settings_);
+    const bool running = mcp_ && mcp_->running();
+    const std::string url = running ? mcp_->url() : std::string();
+
+    // ---- status + settings
+    if (running) {
+        ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("Running"));
+        ImGui::SameLine();
+        ImGui::TextUnformatted(url.c_str());
+        ImGui::SameLine();
+        copyButton("url", url);
+    } else {
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1), "%s", s.value("enabled", true) ? tr("Not running") : tr("Off"));
+        if (!mcpError_.empty()) {
+            ImGui::SameLine();
+            ImGui::TextWrapped("%s", mcpError_.c_str());
+        }
+    }
+    ImGui::TextWrapped("%s", tr("AI assistants (Claude, Cursor, VS Code, ...) connect to the editor through the Model Context Protocol and "
+                                "use its tools: the scene, components, scripts, play mode, builds, screenshots, documentation and the "
+                                "tools of the enabled packages. Only programs on this computer can connect."));
+    bool enabled = s.value("enabled", true);
+    if (ImGui::Checkbox(tr("Enabled"), &enabled)) {
+        s["enabled"] = enabled;
+        saveSettings();
+        startMcpServer();
+    }
+    ImGui::SameLine(0, 24);
+    int port = s.value("port", static_cast<int>(mcp::kDefaultPort));
+    ImGui::SetNextItemWidth(110);
+    if (ImGui::InputInt(tr("Port"), &port, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue)) {
+        s["port"] = std::clamp(port, 1024, 65535);
+        saveSettings();
+        startMcpServer();
+    }
+    ImGui::SameLine(0, 24);
+    bool readOnly = s.value("readOnly", false);
+    if (ImGui::Checkbox(tr("Read-only"), &readOnly)) {
+        s["readOnly"] = readOnly;
+        saveSettings();
+        applyMcpOptions();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Assistants may look at everything but change nothing (only tools marked read-only are offered)."));
+
+    if (ImGui::BeginTabBar("##mcpTabs")) {
+        // ---- connecting
+        if (ImGui::BeginTabItem(tr("Connect"))) {
+            const std::string endpoint = running ? url : "http://127.0.0.1:" + std::to_string(s.value("port", static_cast<int>(mcp::kDefaultPort))) + "/mcp";
+            ImGui::SeparatorText("Claude Code");
+            const std::string claudeCode = "claude mcp add --transport http multi-engine " + endpoint;
+            ImGui::TextWrapped("%s", tr("Run once in a terminal (any folder), then /mcp in Claude Code shows the editor's tools:"));
+            codeBlock("cc", claudeCode);
+            copyButton("cc", claudeCode);
+            if (projectOpen_) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(tr("Write .mcp.json into the project"))) {
+                    const fs::path file = project_.root / ".mcp.json";
+                    json config = json::object();
+                    {
+                        std::ifstream in(file);
+                        if (in) config = json::parse(in, nullptr, false);
+                    }
+                    if (!config.is_object()) config = json::object();
+                    config["mcpServers"]["multi-engine"] = {{"type", "http"}, {"url", endpoint}};
+                    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+                    out << config.dump(2) << "\n";
+                    logInfo("{}", trf("Written: {}", pathToUtf8(file)));
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", tr("Claude Code started in the project folder then finds the editor by itself (project-scoped MCP server)."));
+            }
+
+            ImGui::SeparatorText(tr("Claude Desktop and other programs that start a server (stdio)"));
+            using ordered = nlohmann::ordered_json;  // "command" before "args", as people write it
+            fs::path tool = (options_.engineDir / "bin" / "tools" / "Engine.Tools.exe").lexically_normal();
+            tool.make_preferred();
+            std::error_code ec;
+            ordered server;
+            if (fs::exists(tool, ec)) {
+                server = {{"command", pathToUtf8(tool)}, {"args", {"mcp"}}};
+            } else {
+                fs::path dll = (options_.engineDir / "bin" / "tools" / "Engine.Tools.dll").lexically_normal();
+                dll.make_preferred();
+                server = {{"command", "dotnet"}, {"args", {pathToUtf8(dll), "mcp"}}};
+            }
+            const std::string desktop = ordered{{"mcpServers", {{"multi-engine", server}}}}.dump(2);
+            ImGui::TextWrapped("%s", tr("Add this to claude_desktop_config.json (Claude Desktop: Settings > Developer > Edit Config) and restart "
+                                        "it. The bridge finds the running editor by itself:"));
+            codeBlock("cd", desktop);
+            copyButton("cd", desktop);
+
+            ImGui::SeparatorText(tr("Cursor, VS Code, other clients (HTTP)"));
+            const std::string cursor = ordered{{"mcpServers", {{"multi-engine", {{"url", endpoint}}}}}}.dump(2);
+            const std::string vscode = ordered{{"servers", {{"multi-engine", {{"type", "http"}, {"url", endpoint}}}}}}.dump(2);
+            ImGui::TextUnformatted(".cursor/mcp.json");
+            codeBlock("cu", cursor);
+            copyButton("cu", cursor);
+            ImGui::TextUnformatted(".vscode/mcp.json");
+            codeBlock("vs", vscode);
+            copyButton("vs", vscode);
+            ImGui::EndTabItem();
+        }
+
+        // ---- clients
+        if (ImGui::BeginTabItem(tr("Clients"))) {
+            const auto sessions = running ? mcp_->sessions() : std::vector<mcp::McpServer::SessionInfo>{};
+            if (sessions.empty()) ImGui::TextDisabled("%s", tr("No assistant has connected yet."));
+            if (!sessions.empty() && ImGui::BeginTable("##sessions", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+                ImGui::TableSetupColumn(tr("Client"));
+                ImGui::TableSetupColumn(tr("Connected"), ImGuiTableColumnFlags_WidthFixed, 80);
+                ImGui::TableSetupColumn(tr("Last request"), ImGuiTableColumnFlags_WidthFixed, 90);
+                ImGui::TableSetupColumn(tr("Tool calls"), ImGuiTableColumnFlags_WidthFixed, 70);
+                ImGui::TableHeadersRow();
+                for (const auto& session : sessions) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%s%s", session.client.c_str(), session.streaming ? "  *" : "");
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("protocol {}", session.protocol).c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(timeOfDay(session.started).c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(timeOfDay(session.lastSeen).c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%d", session.calls);
+                }
+                ImGui::EndTable();
+            }
+            ImGui::EndTabItem();
+        }
+
+        // ---- tools
+        if (ImGui::BeginTabItem(tr("Tools"))) {
+            static char filter[64] = {};
+            ImGui::SetNextItemWidth(220);
+            ImGui::InputTextWithHint("##toolFilter", tr("Filter"), filter, sizeof(filter));
+            const auto list = tools_.list();
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", trf("{} tools", list.size()).c_str());
+            json& disabled = s["disabledTools"];
+            if (!disabled.is_array()) disabled = json::array();
+            std::string f = filter;
+            std::transform(f.begin(), f.end(), f.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (ImGui::BeginTable("##tools", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV, ImVec2(0, 0))) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn(tr("Tool"), ImGuiTableColumnFlags_WidthFixed, 220);
+                ImGui::TableSetupColumn(tr("From"), ImGuiTableColumnFlags_WidthFixed, 150);
+                ImGui::TableSetupColumn(tr("What it does"));
+                ImGui::TableHeadersRow();
+                for (const auto& tool : list) {
+                    std::string name = tool->name;
+                    std::string lowerName = name;
+                    std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (!f.empty() && lowerName.find(f) == std::string::npos && tool->package.find(f) == std::string::npos) continue;
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    bool on = std::find(disabled.begin(), disabled.end(), json(name)) == disabled.end();
+                    ImGui::PushID(name.c_str());
+                    if (ImGui::Checkbox(name.c_str(), &on)) {
+                        if (on) disabled.erase(std::remove(disabled.begin(), disabled.end(), json(name)), disabled.end());
+                        else disabled.push_back(name);
+                        saveSettings();
+                        applyMcpOptions();
+                    }
+                    ImGui::PopID();
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled("%s", tool->package.c_str());
+                    ImGui::TableNextColumn();
+                    if (tool->readOnly) ImGui::TextColored(ImVec4(0.5f, 0.75f, 1.0f, 1), "%s", tr("[read]"));
+                    else if (tool->destructive) ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1), "%s", tr("[changes/deletes]"));
+                    else ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1), "%s", tr("[changes]"));
+                    ImGui::SameLine();
+                    ImGui::TextWrapped("%s", tool->description.c_str());
+                }
+                ImGui::EndTable();
+            }
+            ImGui::EndTabItem();
+        }
+
+        // ---- activity
+        if (ImGui::BeginTabItem(tr("Activity"))) {
+            const auto calls = tools_.recentCalls();
+            if (calls.empty()) ImGui::TextDisabled("%s", tr("No tool calls yet."));
+            if (!calls.empty() && ImGui::BeginTable("##calls", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn(tr("Time"), ImGuiTableColumnFlags_WidthFixed, 64);
+                ImGui::TableSetupColumn(tr("Client"), ImGuiTableColumnFlags_WidthFixed, 120);
+                ImGui::TableSetupColumn(tr("Tool"), ImGuiTableColumnFlags_WidthFixed, 170);
+                ImGui::TableSetupColumn("ms", ImGuiTableColumnFlags_WidthFixed, 50);
+                ImGui::TableSetupColumn(tr("Result"));
+                ImGui::TableHeadersRow();
+                for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(timeOfDay(it->when).c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled("%s", it->caller.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(it->ok ? ImVec4(0.8f, 0.9f, 0.8f, 1) : ImVec4(1.0f, 0.45f, 0.4f, 1), "%s", it->tool.c_str());
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", it->arguments.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%.0f", it->milliseconds);
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(it->summary.c_str());
+                }
+                ImGui::EndTable();
+            }
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+}
+
+}  // namespace me::editor

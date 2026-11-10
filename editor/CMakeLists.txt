@@ -4,6 +4,14 @@
 add_library(me_editor SHARED
     src/EditorApp.cpp
     src/EditorPackages.cpp
+    src/EditorTools.cpp
+    src/ToolRegistryImpl.cpp
+    src/BuiltinTools.cpp
+    src/BuiltinToolsProject.cpp
+    src/Screenshot.cpp
+    src/McpWindow.cpp
+    src/mcp/HttpServer.cpp
+    src/mcp/McpServer.cpp
     src/EditorPanels.cpp
     src/EventsWindow.cpp
     src/PrefsWindow.cpp
@@ -46,7 +54,7 @@ set(_editor_paths
     ME_BINARY_DIR="${CMAKE_BINARY_DIR}")
 target_compile_definitions(me_editor PRIVATE ${_editor_paths})
 if(WIN32)
-    target_link_libraries(me_editor PRIVATE dbghelp)  # crash reports (minidumps)
+    target_link_libraries(me_editor PRIVATE dbghelp ws2_32)  # crash reports (minidumps), MCP server sockets
 endif()
 me_warnings(me_editor)
 

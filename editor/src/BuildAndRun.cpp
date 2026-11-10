@@ -104,6 +104,15 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
 }
 
 void EditorApp::onGameBuildFinished(bool ok) {
+    struct RunWaiters {  // tool calls waiting for the build (game_build)
+        EditorApp* app;
+        bool ok;
+        ~RunWaiters() {
+            auto waiters = std::move(app->afterGameBuild_);
+            app->afterGameBuild_.clear();
+            for (auto& w : waiters) w(ok);
+        }
+    } runWaiters{this, ok};
     if (!ok) {
         logError("{}", trf("Game build failed: {}", gameBuildError_));
         runAfterBuild_ = false;

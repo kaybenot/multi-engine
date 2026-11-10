@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -111,6 +112,16 @@ bool jsonToField(const FieldDesc& f, const json& v, uint8_t* p) {
 }
 
 }  // namespace
+
+json fieldValue(const FieldDesc& field, const uint8_t* fieldData) { return fieldToJson(field, fieldData); }
+
+bool setFieldValue(const FieldDesc& field, const json& value, uint8_t* fieldData) {
+    // validate into a copy first: a half-written Vec3 or a bad hex string must not change the field
+    std::vector<uint8_t> copy(fieldData, fieldData + field.size);
+    if (!jsonToField(field, value, copy.data())) return false;
+    std::memcpy(fieldData, copy.data(), field.size);
+    return true;
+}
 
 json saveEntity(const World& world, EntityId entity, bool withId) {
     json components = json::object();

@@ -38,6 +38,11 @@ EntityId loadEntity(World& world, const nlohmann::json& data, std::vector<std::s
 bool loadWorld(World& world, const nlohmann::json& scene, std::vector<EntityId>* created = nullptr,
                std::vector<std::string>* warnings = nullptr, bool keepIds = false);
 
+// One field as it is written in scene files (numbers, [x, y, z], asset ids as hex text, ...), and
+// back. setFieldValue returns false when the value does not fit the field (nothing is written).
+nlohmann::json fieldValue(const FieldDesc& field, const uint8_t* fieldData);
+bool setFieldValue(const FieldDesc& field, const nlohmann::json& value, uint8_t* fieldData);
+
 bool readJson(const std::filesystem::path& path, nlohmann::json& out, std::string* error = nullptr);
 bool writeJson(const std::filesystem::path& path, const nlohmann::json& data, std::string* error = nullptr);
 

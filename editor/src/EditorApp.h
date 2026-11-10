@@ -20,6 +20,7 @@
 #include "GameBuild.h"
 #include "ProjectTools.h"
 #include "Thumbnails.h"
+#include "ToolRegistryImpl.h"
 #include "code/CodeEditor.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Input.h"
@@ -40,6 +41,9 @@ struct SDL_Window;
 
 namespace me {
 class ManagedModule;
+}
+namespace me::editor::mcp {
+class McpServer;
 }
 
 namespace me::editor {
@@ -122,6 +126,7 @@ public:
     bool& windowOpen(const std::string& id, bool openByDefault = false) override;
     void focusWindow(const std::string& id) override;
     std::string databaseRequest(const std::string& json) override;
+    ToolRegistry& tools() override { return tools_; }
 
 private:
     enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery };
@@ -245,6 +250,8 @@ private:
     void drawPrefabInspector();
     // Component editor shared by the scene, prefab and play inspectors (and event values in the
     // Events window: showSync = false). Returns true if changed.
+    // How the inspector shows a field (degrees, color, enum, ...): core components, then packages.
+    FieldWidget fieldWidget(const ComponentDesc& desc, const FieldDesc& field, const uint8_t* data);
     bool drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync = true);
     // Components of one entity with add/remove (scene + prefab). Returns true if changed.
     bool drawEditableComponents(World& world, EntityId e, const nlohmann::json* missing,
@@ -270,6 +277,45 @@ private:
     void drawPreferences();
     void drawModals();
     void openModal(Modal modal) { requestedModal_ = modal; }
+
+    // ---- tools for AI assistants / other programs (BuiltinTools.cpp, BuiltinToolsProject.cpp,
+    // Screenshot.cpp); served by the MCP package me.mcp
+    void registerBuiltinTools();
+    void registerSceneTools();
+    void registerAssetTools();
+    void registerProjectTools();
+    void registerPlayTools();
+    void registerManagedTools();  // [EditorTool] methods of C# (after every script build)
+    void requireProject() const;  // throws ToolError when no project is open
+    void requireEditMode() const;  // ... and when play mode runs
+    World& toolWorld(const std::string& name);  // "edit", "server", "client0", ...
+    std::filesystem::path projectPath(const std::string& relative, bool mustExist) const;  // inside the project, else ToolError
+    void commitToolChange();  // one undo step per tool call
+    std::string relativePath(const std::filesystem::path& path) const;  // "Assets/Scenes/Main.scene"
+    // Screenshots of the scene view: requested by a tool, taken a few frames later.
+    struct ScreenshotJob {
+        ToolReply reply;
+        int frames = 2;
+        uint32_t maxWidth = 1024;
+        bool restoreCamera = false;
+        EditorCamera savedCamera;
+        std::string caption;
+    };
+    void updateScreenshots();
+    std::string captureSceneView(uint32_t maxWidth, uint32_t& width, uint32_t& height, std::string* error);  // PNG bytes
+    std::vector<ScreenshotJob> screenshots_;
+    std::vector<std::function<void(bool ok)>> afterScriptBuild_;  // tool calls waiting for a build
+    std::vector<std::function<void(bool ok)>> afterGameBuild_;
+    std::mutex buildMessagesMutex_;
+    std::vector<std::string> buildMessages_;  // errors and warnings of the last script build
+    std::vector<std::string> managedTools_;   // names of the registered C# tools
+    // the MCP server for AI assistants and its window (McpWindow.cpp)
+    void startMcpServer();  // (re)starts with the settings (or stops when switched off)
+    void stopMcpServer();
+    void applyMcpOptions();  // read-only mode, switched-off tools
+    void drawMcpWindow();
+    std::unique_ptr<mcp::McpServer> mcp_;
+    std::string mcpError_;
 
     // ---- native code of project packages (PackageBuild.cpp)
     std::filesystem::path sdkCmakeDir() const;  // MultiEngineConfig.cmake of this engine ("" = none)
@@ -333,6 +379,9 @@ private:
     EditorSettings settings_;
     std::filesystem::path settingsFile_;
     bool quit_ = false;
+
+    // tools (before the packages: destroyed after them)
+    EditorToolRegistry tools_;
 
     // packages
     PackageSet packages_;

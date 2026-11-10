@@ -376,6 +376,28 @@ void EditorApp::drawPlayHierarchy() {
 
 // ============================================================================ inspector
 
+FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f, const uint8_t* data) {
+    // How to show a field: core components here, package components ask their package.
+    const bool isTransform = desc.name == kTransformName;
+    const bool isModel = desc.name == kModelName;
+    const bool isLight = desc.name == kDirectionalLightName || desc.name == kAmbientLightName || desc.name == kPointLightName ||
+                         desc.name == kSpotLightName || desc.name == kAreaLightName;
+    static const std::vector<const char*> kAreaShapes = {"Rectangle", "Disc"};
+    FieldWidget widget;
+    if (isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) widget.kind = FieldWidget::Kind::Degrees;
+    else if (isModel && f.name == "tint") widget.kind = FieldWidget::Kind::Color;
+    else if (isLight && f.name.find("olor") != std::string::npos) widget.kind = FieldWidget::Kind::Color;
+    else if (isLight && f.name.find("Angle") != std::string::npos) widget.kind = FieldWidget::Kind::Degrees;
+    else if (isLight && f.name == "shape") {
+        widget.kind = FieldWidget::Kind::Enum;
+        widget.options = kAreaShapes;
+    } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
+    else
+        for (const ActivePackage& m : editorPackages_)
+            if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
+    return widget;
+}
+
 bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync) {
     bool changed = false;
     if (desc.fields.empty()) {
@@ -383,28 +405,14 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                                                                : tr("(no fields)"));
         return false;
     }
-    const bool isTransform = desc.name == kTransformName;
     const bool isModel = desc.name == kModelName;
     const bool isLight = desc.name == kDirectionalLightName || desc.name == kAmbientLightName || desc.name == kPointLightName ||
                          desc.name == kSpotLightName || desc.name == kAreaLightName;
-    static const std::vector<const char*> kAreaShapes = {"Rectangle", "Disc"};
     ImGui::BeginDisabled(readOnly);
     for (size_t i = 0; i < desc.fields.size(); ++i) {
         const FieldDesc& f = desc.fields[i];
         uint8_t* p = data + f.offset;
-        // How to show the field: core components here, module components ask their module.
-        FieldWidget widget;
-        if (isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) widget.kind = FieldWidget::Kind::Degrees;
-        else if (isModel && f.name == "tint") widget.kind = FieldWidget::Kind::Color;
-        else if (isLight && f.name.find("olor") != std::string::npos) widget.kind = FieldWidget::Kind::Color;
-        else if (isLight && f.name.find("Angle") != std::string::npos) widget.kind = FieldWidget::Kind::Degrees;
-        else if (isLight && f.name == "shape") {
-            widget.kind = FieldWidget::Kind::Enum;
-            widget.options = kAreaShapes;
-        } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
-        else
-            for (const ActivePackage& m : editorPackages_)
-                if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
+        const FieldWidget widget = fieldWidget(desc, f, data);
         if (widget.kind == FieldWidget::Kind::Hidden) continue;
         ImGui::PushID(static_cast<int>(i));
 

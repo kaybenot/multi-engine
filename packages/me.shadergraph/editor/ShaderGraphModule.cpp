@@ -19,6 +19,7 @@
 #include "CustomNodes.h"
 #include "GraphEditor.h"
 #include "Preview.h"
+#include "ShaderGraphTools.h"
 #include "TextureImporter.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
@@ -159,6 +160,10 @@ public:
     }
 
     // ------------------------------------------------------------------ windows
+    void registerTools(ToolRegistry& tools) override {
+        registerShaderGraphTools(tools, *context_, [this] { rescanNodes(); });
+    }
+
     void drawWindows() override {
         for (auto it = graphs_.begin(); it != graphs_.end();) {
             if ((*it)->draw()) ++it;

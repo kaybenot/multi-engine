@@ -85,14 +85,21 @@ void EditorApp::loadPackages() {
                 if (active.module) active.module->attach(*this);
             }))
             continue;
-        if (active.module) editorPackages_.push_back(std::move(active));
+        if (!active.module) continue;
+        // the package's tools for AI assistants (removed again when it is switched off)
+        tools_.setOwner(id);
+        if (!guard("Package tools", [&] { active.module->registerTools(tools_); })) tools_.removeOwner(id);
+        tools_.setOwner("editor");
+        editorPackages_.push_back(std::move(active));
     }
     for (const auto& w : packageWarnings_) logWarn("{}", trf("Packages: {}", w));
 }
 
 void EditorApp::unloadPackages() {
-    for (auto it = editorPackages_.rbegin(); it != editorPackages_.rend(); ++it)
+    for (auto it = editorPackages_.rbegin(); it != editorPackages_.rend(); ++it) {
+        tools_.removeOwner(it->id);  // before detach: no call may run into a detached package
         if (it->module) guard("Module", [&] { it->module->detach(); });
+    }
     editorPackages_.clear();
     packages_.clear();
 }

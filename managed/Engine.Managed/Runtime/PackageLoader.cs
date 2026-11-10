@@ -56,6 +56,7 @@ internal static class Packages
 
     public static void TypesLoaded(IReadOnlyList<Type> types)
     {
+        Editor.EditorTools.TypesLoaded(types);  // [EditorTool] methods for AI assistants
         foreach (var p in Instances())
         {
             try { p.OnTypesLoaded(types); }
@@ -65,6 +66,7 @@ internal static class Packages
 
     public static void TypesUnloading()
     {
+        Editor.EditorTools.TypesUnloading();
         // every loaded package, also ones switched off since: they may still hold game types
         foreach (var p in s_instances.Values)
         {
@@ -76,6 +78,7 @@ internal static class Packages
 
     public static string Request(string package, string json)
     {
+        if (package == Editor.EditorTools.RequestId) return Editor.EditorTools.Handle(json);
         foreach (var p in Instances())
             if (string.Equals(p.Id, package, StringComparison.Ordinal))
                 return p.HandleRequest(json) ?? "{\"ok\":false,\"error\":\"the package does not answer requests\"}";

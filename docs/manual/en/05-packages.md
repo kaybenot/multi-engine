@@ -70,3 +70,7 @@ Packages build with the same compiler as the engine (on Windows: Visual Studio 2
 Write `Documentation~/en/index.md` (and `pl/index.md`): a title, what the package is for, and a **Usage example** section with code. Further `.md` files become further pages; link API types as `[Text](api:TypeName)`, other packages as `[Text](package:me.physics)`. The docs site adds the package's facts (dependencies, where it runs, libraries), its samples and its C# API by itself.
 
 A sample is a folder under `Samples~` listed in `"samples"`. Importing copies it into `Assets/Samples/<package>/<sample>`, where the user may change it; C# in its `Scripts/Shared|Server|Client` folders compiles with the game.
+
+## Tools for AI assistants
+
+A package's editor part can add tools that AI assistants connected to the editor through MCP use (`EditorPackage::registerTools`). A package's and the game's C# does it with the `[EditorTool]` attribute. Details and examples: [AI assistants (MCP)](ai-assistants.md).

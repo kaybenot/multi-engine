@@ -20,6 +20,7 @@
 // clang-format on
 
 #include "LogBuffer.h"
+#include "mcp/McpServer.h"
 #include "me/editor/Platform.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
@@ -126,6 +127,9 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     }
     scene_ = sceneRenderer_.get();
     options_ = options;
+    // Tools for AI assistants (served by the MCP package): the editor's own, packages add theirs.
+    tools_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
+    registerBuiltinTools();
     settingsFile_ = options_.userDir / "settings.json";
     settings_.load(settingsFile_);
 
@@ -171,6 +175,9 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
         .filesSaved = [this] { if (settings_.autoBuildScripts) scriptStamp_ = {}; },  // build on the next poll
     });
 
+    // AI assistants (MCP): available from the start, also in the hub (they can open a project)
+    startMcpServer();
+
     // A project from the command line, the last one (if set in preferences), or the hub.
     if (!options_.project.empty()) {
         if (openProject(options_.project) && !options_.open.empty()) {
@@ -184,6 +191,9 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
 }
 
 void EditorApp::shutdown() {
+    stopMcpServer();    // no new requests
+    tools_.shutdown();  // pending tool calls fail, new ones are refused
+    screenshots_.clear();
     settings_.modules["codeEditor"] = codeEditor_.settings();
     codeEditor_.closeProject();  // stops the C# language server
     if (buildThread_.joinable()) buildThread_.join();
@@ -348,6 +358,7 @@ void EditorApp::loadManagedModule() {
     configureManaged();
 #endif
     rebuildTypes();
+    registerManagedTools();
 }
 
 void EditorApp::configureManaged() {
@@ -491,6 +502,10 @@ void EditorApp::startScriptBuild() {
     if (buildThread_.joinable()) buildThread_.join();
     buildState_ = 1;
     buildErrors_ = 0;
+    {
+        std::lock_guard lock(buildMessagesMutex_);
+        buildMessages_.clear();
+    }
     logInfo("{}", trf("Building scripts: {}", pathToUtf8(project_.solution().filename())));
 #ifdef _WIN32
     // vcvars may have set Platform=x64, which breaks "dotnet build" of a .sln (MSB4126)
@@ -506,8 +521,12 @@ void EditorApp::startScriptBuild() {
             if (line.find(": error ") != std::string_view::npos) {
                 ++buildErrors_;
                 logError("{}", line);
+                std::lock_guard lock(buildMessagesMutex_);
+                if (buildMessages_.size() < 500) buildMessages_.emplace_back(line);
             } else if (line.find(": warning ") != std::string_view::npos) {
                 logWarn("{}", line);
+                std::lock_guard lock(buildMessagesMutex_);
+                if (buildMessages_.size() < 500) buildMessages_.emplace_back(line);
             } else {
                 logInfo("[dotnet] {}", line);
             }
@@ -528,11 +547,26 @@ void EditorApp::pollScriptChanges(float dt) {
 }
 
 void EditorApp::onScriptBuildFinished(bool ok) {
+    // tool calls waiting for this build (scripts_build, play_start, ...) get their answer last
+    struct RunWaiters {
+        EditorApp* app;
+        bool ok;
+        ~RunWaiters() {
+            auto waiters = std::move(app->afterScriptBuild_);
+            app->afterScriptBuild_.clear();
+            for (auto& w : waiters) w(ok);
+        }
+    } runWaiters{this, ok};
     lastBuildFailed_ = !ok;
     if (!ok) {
         logError("{}", trf("Script build failed ({} errors). Double-click an error to open it.", buildErrors_.load()));
         playAfterBuild_ = false;
-        if (buildAfterScripts_) logError("{}", tr("Game build cancelled: fix the script errors first."));
+        if (buildAfterScripts_) {
+            logError("{}", tr("Game build cancelled: fix the script errors first."));
+            auto waiters = std::move(afterGameBuild_);
+            afterGameBuild_.clear();
+            for (auto& w : waiters) w(false);
+        }
         buildAfterScripts_ = false;
         return;
     }
@@ -545,6 +579,7 @@ void EditorApp::onScriptBuildFinished(bool ok) {
     } else if (managedModule_->reload(true)) {
         rebuildTypes();
     }
+    registerManagedTools();  // [EditorTool] methods may have changed
 #endif
     if (playAfterBuild_) {
         playAfterBuild_ = false;
@@ -1030,6 +1065,9 @@ World* EditorApp::viewedWorld() {
 
 void EditorApp::update(float dt) {
     processDialogResults();
+    tools_.pump();  // tool calls from AI assistants (MCP) run here, between frames
+    updateScreenshots();
+    if (mcp_) mcp_->update();  // tells clients when the tool list changed
     int state = buildState_.load();
     if (state == 2 || state == 3) {
         buildState_ = 0;
@@ -1147,6 +1185,7 @@ void EditorApp::drawUi() {
         guard("Hub", [this] { drawHub(); });
     }
     if (windowOpen("Preferences", false)) guard("Preferences", [this] { drawPreferences(); });
+    if (windowOpen("AiAssistants", false)) guard("AI assistants", [this] { drawMcpWindow(); });
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     guard("Dialogs", [this] { drawModals(); });
     guard("Code editor", [this] { codeEditor_.drawModals(); });

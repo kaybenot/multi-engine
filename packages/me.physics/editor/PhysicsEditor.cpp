@@ -79,20 +79,85 @@ public:
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Sets the size and center from the model's bounds."));
         if (!clicked) return false;
+        return fitToModel(*model, *world.get<Collider>(e));
+    }
+
+    // Size and center of a collider from the model's bounds (false when the mesh is not loaded).
+    bool fitToModel(const Model& model, Collider& col) {
+        render::SceneRenderer& renderer = context_->renderer();
+        const auto mesh = renderer.meshFor(model.mesh);
+        if (!model.mesh || mesh == 0) return false;
         Vec3 mn, mx;
-        renderer.meshBounds(renderer.meshFor(model->mesh), mn, mx);
-        Collider* col = world.get<Collider>(e);
+        renderer.meshBounds(mesh, mn, mx);
         Vec3 size{mx.x - mn.x, mx.y - mn.y, mx.z - mn.z};
-        col->center = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
-        switch (static_cast<ColliderShape>(col->shape)) {
-            case ColliderShape::Sphere: col->radius = 0.5f * std::max({size.x, size.y, size.z}); break;
+        col.center = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
+        switch (static_cast<ColliderShape>(col.shape)) {
+            case ColliderShape::Sphere: col.radius = 0.5f * std::max({size.x, size.y, size.z}); break;
             case ColliderShape::Capsule:
-                col->radius = 0.5f * std::max(size.x, size.z);
-                col->height = std::max(size.y, 2.0f * col->radius);
+                col.radius = 0.5f * std::max(size.x, size.z);
+                col.height = std::max(size.y, 2.0f * col.radius);
                 break;
-            default: col->size = size; break;
+            default: col.size = size; break;
         }
         return true;
+    }
+
+    // Tools for AI assistants (MCP).
+    void registerTools(ToolRegistry& tools) override {
+        tools.add({
+            .name = "physics_make_physical",
+            .title = "Add physics to an entity",
+            .description =
+                "Gives an entity of the edited scene a Collider (box, sphere or capsule, sized from its model unless told "
+                "otherwise) and optionally a RigidBody: 'static' (walls, ground: never moves), 'kinematic' (moved by game code), "
+                "'dynamic' (falls and collides, simulated on the server). One undo step. For finer control set the Collider / "
+                "RigidBody fields with scene_update_entity.",
+            .input = ToolSchema()
+                         .integer("id", "Entity id", true)
+                         .choice("shape", "Collider shape (default box)", {"box", "sphere", "capsule"})
+                         .choice("body", "Rigid body (default: none, which collides like static)", {"none", "static", "kinematic", "dynamic"})
+                         .number("mass", "kg for dynamic bodies (default: from the volume)")
+                         .boolean("fitToModel", "Size the collider from the model (default true)"),
+            .handler =
+                [this](const ToolArgs& args, ToolCall&) {
+                    if (context_->playSession()) throw ToolError("Stop play mode first (play_stop).");
+                    World& world = context_->editWorld();
+                    const auto e = static_cast<EntityId>(args.integer("id"));
+                    if (!world.alive(e)) throw ToolError("No entity " + std::to_string(e) + " in the edited scene.");
+                    const std::string shape = args.string("shape", "box");
+                    const std::string body = args.string("body", "none");
+                    Collider* col = world.add<Collider>(e);
+                    col->shape = static_cast<uint32_t>(shape == "sphere" ? ColliderShape::Sphere : shape == "capsule" ? ColliderShape::Capsule : ColliderShape::Box);
+                    bool fitted = false;
+                    if (args.boolean("fitToModel", true))
+                        if (const Model* model = world.get<Model>(e)) fitted = fitToModel(*model, *col);
+                    if (body != "none") {
+                        RigidBody* rb = world.add<RigidBody>(e);
+                        rb->motion = static_cast<uint32_t>(body == "static" ? BodyMotion::Static : body == "kinematic" ? BodyMotion::Kinematic : BodyMotion::Dynamic);
+                        if (args.has("mass")) rb->mass = static_cast<float>(std::max(0.0, args.number("mass")));
+                    } else {
+                        world.remove(context_->registry().idOf(kRigidBodyName), e);
+                    }
+                    context_->markSceneChanged();
+                    nlohmann::json out{{"id", e}, {"collider", shape}, {"fittedToModel", fitted}, {"body", body}};
+                    if (!fitted) out["note"] = "Not fitted to a model (no Model, or its mesh is not loaded): default size 1 m.";
+                    return ToolResult::json(out);
+                },
+        });
+        tools.add({
+            .name = "physics_show_colliders",
+            .title = "Show colliders",
+            .description = "Draws the collision shapes of all entities in the scene view (otherwise only the selected one's), "
+                           "e.g. before view_screenshot to check them.",
+            .input = ToolSchema().boolean("show", "On or off", true),
+            .readOnly = true,
+            .handler =
+                [this](const ToolArgs& args, ToolCall&) {
+                    context_->packageSettings(kModuleId)["showAllColliders"] = args.boolean("show", true);
+                    context_->saveEditorSettings();
+                    return ToolResult::text(args.boolean("show", true) ? "Colliders are shown." : "Colliders are hidden.");
+                },
+        });
     }
 
     void drawMenu(Menu menu) override {

@@ -1,6 +1,7 @@
 using System.Text;
 using MultiEngine.Tools.Docs;
 using MultiEngine.Tools.Lsp;
+using MultiEngine.Tools.Mcp;
 using MultiEngine.Tools.Workspace;
 
 namespace MultiEngine.Tools;
@@ -22,6 +23,11 @@ internal static class Program
           Engine.Tools lint <project folder> [--engine <dir>] [--warnaserror]
               Prints compiler and analyzer diagnostics of the game's scripts. Exit code 1 when
               there are errors (or warnings with --warnaserror).
+
+          Engine.Tools mcp [--url <http://127.0.0.1:port/mcp>]
+              MCP server on stdin/stdout for AI assistants that start servers as programs (Claude
+              Desktop, ...): forwards everything to the running editor (Window > AI Assistants (MCP)),
+              which it finds through <user data>/MultiEngine/Editor/mcp.json.
 
         <dir> of the engine defaults to the folder this tool was built into (bin/tools -> engine root).
         """;
@@ -52,6 +58,12 @@ internal static class Program
                     Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
                     var server = new LanguageServer(Console.OpenStandardInput(), protocolOut, engineDir);
                     return await server.RunAsync();
+                }
+                case "mcp":
+                {
+                    var protocolOut = Console.OpenStandardOutput();
+                    Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+                    return await new StdioBridge(protocolOut, Option("--url")).RunAsync(Console.OpenStandardInput());
                 }
                 case "docs":
                 {

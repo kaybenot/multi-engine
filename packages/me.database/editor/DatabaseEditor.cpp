@@ -205,6 +205,80 @@ public:
         return changed;
     }
 
+    // Tools for AI assistants (MCP): the play mode database of the project (Project Settings >
+    // Database, profile "editor"). All database work runs in C# on a worker thread.
+    void registerTools(ToolRegistry& tools) override {
+        EditorContext* context = context_;
+        auto ask = [context](json request) {
+            const json answer = json::parse(context->databaseRequest(request.dump()), nullptr, false);
+            if (!answer.is_object()) throw ToolError("The database gave no answer.");
+            if (!answer.value("ok", false)) throw ToolError(text(answer, "error", "The database request failed."));
+            json out = answer;
+            out.erase("ok");
+            return ToolResult::json(out);
+        };
+        tools.add({
+            .name = "db_tables",
+            .title = "Database tables",
+            .description = "The tables of the project's database (what play mode saves with Db / [Persistent] records in C#) with "
+                           "their columns and row counts, and which database it is (SQLite file, PostgreSQL, MySQL).",
+            .thread = ToolThread::Worker,
+            .readOnly = true,
+            .timeoutSeconds = 60,
+            .handler =
+                [ask](const ToolArgs&, ToolCall&) {
+                    ToolResult info = ask({{"op", "info"}});
+                    ToolResult tables = ask({{"op", "tables"}});
+                    return ToolResult::json({{"database", info.structured}, {"tables", tables.structured.value("tables", json::array())}});
+                },
+        });
+        tools.add({
+            .name = "db_rows",
+            .title = "Database rows",
+            .description = "Rows of one table, page by page, optionally filtered (SQL WHERE condition) and sorted (ORDER BY).",
+            .input = ToolSchema()
+                         .string("table", "Table name", true)
+                         .string("where", "SQL condition, e.g. \"Gold > 100\"")
+                         .string("order", "SQL order, e.g. \"Gold DESC\"")
+                         .integer("offset", "Skip this many rows (default 0)")
+                         .integer("limit", "At most this many rows (default 50)"),
+            .thread = ToolThread::Worker,
+            .readOnly = true,
+            .timeoutSeconds = 60,
+            .handler =
+                [ask](const ToolArgs& args, ToolCall&) {
+                    return ask({{"op", "rows"},
+                                {"table", args.string("table")},
+                                {"where", args.string("where", "")},
+                                {"order", args.string("order", "")},
+                                {"offset", std::max<int64_t>(args.integer("offset", 0), 0)},
+                                {"limit", std::clamp<int64_t>(args.integer("limit", 50), 1, 1000)}});
+                },
+        });
+        tools.add({
+            .name = "db_query",
+            .title = "Database query (read-only)",
+            .description = "Runs SQL against the project's database inside a transaction that is rolled back, so nothing changes "
+                           "(SELECT and friends). Results: columns and up to 1000 rows.",
+            .input = ToolSchema().string("sql", "The SQL", true),
+            .thread = ToolThread::Worker,
+            .readOnly = true,
+            .timeoutSeconds = 120,
+            .handler = [ask](const ToolArgs& args, ToolCall&) { return ask({{"op", "sql"}, {"text", args.string("sql")}, {"readOnly", true}}); },
+        });
+        tools.add({
+            .name = "db_execute",
+            .title = "Database execute",
+            .description = "Runs SQL that changes the project's database (UPDATE, DELETE, CREATE, ...). The data is play mode / test "
+                           "data under Saved/ unless the project points the editor profile at a real server: ask the user first.",
+            .input = ToolSchema().string("sql", "The SQL", true),
+            .thread = ToolThread::Worker,
+            .destructive = true,
+            .timeoutSeconds = 120,
+            .handler = [ask](const ToolArgs& args, ToolCall&) { return ask({{"op", "sql"}, {"text", args.string("sql")}, {"readOnly", false}}); },
+        });
+    }
+
 private:
     // ------------------------------------------------------------------ settings page
 
