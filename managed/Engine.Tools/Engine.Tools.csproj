@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Developer tools of the engine, one executable (bin/tools/Engine.Tools.dll):
+
+         lsp     C# language server for the editor's code editor (and any LSP client):
+                 completion, hover with documentation, signature help, live errors and
+                 the engine's analyzers, go to definition, references, rename, formatting.
+         docs    generates the documentation site (bin/docs): API reference from the ///
+                 comments of Engine.Managed + the manual (docs/manual) + analyzer rules.
+         lint    prints compiler and analyzer diagnostics of a game project (CI, scripts).
+
+       Roslyn is taken from the installed .NET SDK (the copy its `dotnet format` uses), so it is
+       the very compiler that builds the scripts and nothing has to be downloaded. The tool
+       targets the SDK's own runtime for the same reason. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- sdk/<version>/ -> net<major>.0: the runtime that comes with the SDK, which its Roslyn is built for -->
+    <MultiEngineSdkMajor>$([System.IO.Path]::GetFileName('$(MSBuildBinPath)').Split('.')[0])</MultiEngineSdkMajor>
+    <TargetFramework>net$(MultiEngineSdkMajor).0</TargetFramework>
+    <RootNamespace>MultiEngine.Tools</RootNamespace>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\bin\tools\</OutputPath>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RoslynDir>$([MSBuild]::EnsureTrailingSlash('$(MSBuildBinPath)'))DotnetTools\dotnet-format\</RoslynDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Roslyn + the IDE services (completion, quick info, formatting, rename) and what they need. -->
+    <Reference Include="$(RoslynDir)Microsoft.CodeAnalysis*.dll;$(RoslynDir)System.Composition*.dll;$(RoslynDir)Humanizer.dll;$(RoslynDir)Microsoft.DiaSymReader.dll"
+               Exclude="$(RoslynDir)Microsoft.CodeAnalysis.VisualBasic*.dll;$(RoslynDir)Microsoft.CodeAnalysis.Workspaces.MSBuild*.dll;$(RoslynDir)Microsoft.CodeAnalysis.ExternalAccess*.dll;$(RoslynDir)Microsoft.CodeAnalysis.Scripting.dll" />
+    <EmbeddedResource Include="Docs\Assets\*" LogicalName="docs/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <Target Name="MultiEngineRoslynCheck" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(RoslynDir)Microsoft.CodeAnalysis.CSharp.Features.dll')">
+    <Error Text="Engine.Tools needs the Roslyn copy of the .NET SDK, expected in $(RoslynDir). Install the .NET 8 (or newer) SDK." />
+  </Target>
+</Project>

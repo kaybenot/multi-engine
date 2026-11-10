@@ -205,8 +205,8 @@ void EditorApp::drawItemContextMenu(const fs::path& path) {
         std::string error;
         if (!project_.save(&error)) logError("{}", error);
     }
-    if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in code editor")))
-        openInScriptEditor(settings_.scriptEditor, project_.root, path);
+    if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in code editor"))) openScript(path);
+    if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in external editor"))) openInScriptEditor(settings_.scriptEditor, project_.root, path);
     if (isDir) {
         ImGui::Separator();
         drawContentContextMenu(path);

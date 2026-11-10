@@ -10,21 +10,27 @@ namespace MultiEngine;
 [Component("MultiEngine.Transform")]
 public partial struct Transform : IComponent
 {
+    /// <summary>Position in meters (Y is up). Replicated often, quantized to about 2 mm within ±16 km.</summary>
     [Sync(SyncMode.Unreliable), Quantize(-16384f, 16384f, 24)]
     public Vector3 Position;
 
+    /// <summary>Rotation around the vertical axis (Y), in radians. 0 = facing -Z.</summary>
     [Sync(SyncMode.Unreliable), Quantize(-MathF.PI, MathF.PI, 12)]
     public float Yaw;
 
+    /// <summary>Rotation around the side axis (X), in radians: looking up / down.</summary>
     [Sync(SyncMode.Reliable), Quantize(-MathF.PI, MathF.PI, 12)]
     public float Pitch;
 
+    /// <summary>Rotation around the forward axis (Z), in radians: tilting sideways.</summary>
     [Sync(SyncMode.Reliable), Quantize(-MathF.PI, MathF.PI, 12)]
     public float Roll;
 
+    /// <summary>Size multiplier along X, Y and Z (also scales colliders).</summary>
     [Sync(SyncMode.Reliable)]
     public Vector3 Scale;
 
+    /// <summary>At the origin, not rotated, scale 1.</summary>
     public Transform()
     {
         Position = default;
@@ -41,14 +47,19 @@ public partial struct Transform : IComponent
 [Component("MultiEngine.Model")]
 public partial struct Model : IComponent
 {
+    /// <summary>The model asset (an imported .fbx / .gltf / .obj ...).</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
-    [Sync(SyncMode.Reliable)] public uint Tint;   // RGBA8, multiplied with the model colors
-    [Sync(SyncMode.Reliable)] public uint Flags;  // FlagNoShadowCasting, ...
+    /// <summary>Color multiplied with the model's colors (sRGB, packed as 0xAABBGGRR; white = unchanged).</summary>
+    [Sync(SyncMode.Reliable)] public uint Tint;
+    /// <summary>Drawing options: a combination of the Flag... constants, e.g. <see cref="FlagNoShadowCasting"/>.</summary>
+    [Sync(SyncMode.Reliable)] public uint Flags;
+    /// <summary>The material (.mat or .shadergraph); none = the default lit material.</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Material;
 
     /// <summary>Flags bit: the model is not drawn into shadow maps.</summary>
     public const uint FlagNoShadowCasting = 1u << 0;
 
+    /// <summary>No mesh yet, white tint, casts shadows, default material.</summary>
     public Model()
     {
         Mesh = default;

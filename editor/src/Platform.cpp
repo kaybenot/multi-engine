@@ -163,6 +163,151 @@ void ChildProcess::terminate() {
     if (handle_ && running()) TerminateProcess(static_cast<HANDLE>(handle_), 1);
 }
 
+
+// ---------------------------------------------------------------- PipeProcess (Windows)
+
+namespace {
+// One argument of a command line, quoted the way CommandLineToArgvW / the C runtime parse it.
+std::wstring quoteArgument(const std::wstring& arg) {
+    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
+    std::wstring out = L"\"";
+    for (size_t i = 0;; ++i) {
+        size_t backslashes = 0;
+        while (i < arg.size() && arg[i] == L'\\') {
+            ++i;
+            ++backslashes;
+        }
+        if (i == arg.size()) {
+            out.append(backslashes * 2, L'\\');
+            break;
+        }
+        if (arg[i] == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+        } else {
+            out.append(backslashes, L'\\');
+            out.push_back(arg[i]);
+        }
+    }
+    out.push_back(L'"');
+    return out;
+}
+}  // namespace
+
+PipeProcess::~PipeProcess() {
+    terminate();
+    closeAll();
+}
+
+void PipeProcess::closeAll() {
+    for (void** h : {&input_, &output_, &error_, &process_}) {
+        if (*h) CloseHandle(static_cast<HANDLE>(*h));
+        *h = nullptr;
+    }
+}
+
+bool PipeProcess::start(const std::string& program, const std::vector<std::string>& args, const fs::path& workingDir, std::string* error) {
+    terminate();
+    closeAll();
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE inRead = nullptr, inWrite = nullptr, outRead = nullptr, outWrite = nullptr, errRead = nullptr, errWrite = nullptr;
+    auto fail = [&](const char* what) {
+        if (error) *error = std::string(what) + " failed (" + std::to_string(GetLastError()) + ")";
+        for (HANDLE h : {inRead, inWrite, outRead, outWrite, errRead, errWrite})
+            if (h) CloseHandle(h);
+        return false;
+    };
+    if (!CreatePipe(&inRead, &inWrite, &sa, 0) || !CreatePipe(&outRead, &outWrite, &sa, 0) || !CreatePipe(&errRead, &errWrite, &sa, 0))
+        return fail("CreatePipe");
+    // our ends must not be inherited, or the child keeps its own pipes open forever
+    SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
+
+    std::wstring cmd = quoteArgument(widen(program));
+    for (const auto& a : args) cmd += L" " + quoteArgument(widen(a));
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = inRead;
+    si.hStdOutput = outWrite;
+    si.hStdError = errWrite;
+    PROCESS_INFORMATION pi{};
+    std::wstring dir = workingDir.wstring();
+    // lpApplicationName = null: the program is looked up in PATH (dotnet), like a shell would
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+                        dir.empty() ? nullptr : dir.c_str(), &si, &pi))
+        return fail("CreateProcess");
+    CloseHandle(pi.hThread);
+    CloseHandle(inRead);
+    CloseHandle(outWrite);
+    CloseHandle(errWrite);
+    process_ = pi.hProcess;
+    input_ = inWrite;
+    output_ = outRead;
+    error_ = errRead;
+    return true;
+}
+
+size_t PipeProcess::readOutput(char* buffer, size_t size) {
+    DWORD got = 0;
+    if (!output_ || !ReadFile(static_cast<HANDLE>(output_), buffer, static_cast<DWORD>(size), &got, nullptr)) return 0;
+    return got;
+}
+
+size_t PipeProcess::readError(char* buffer, size_t size) {
+    DWORD got = 0;
+    if (!error_ || !ReadFile(static_cast<HANDLE>(error_), buffer, static_cast<DWORD>(size), &got, nullptr)) return 0;
+    return got;
+}
+
+bool PipeProcess::write(const void* data, size_t size) {
+    const char* p = static_cast<const char*>(data);
+    while (size > 0 && input_) {
+        DWORD written = 0;
+        if (!WriteFile(static_cast<HANDLE>(input_), p, static_cast<DWORD>(size), &written, nullptr)) return false;
+        p += written;
+        size -= written;
+    }
+    return size == 0;
+}
+
+void PipeProcess::closeInput() {
+    if (input_) CloseHandle(static_cast<HANDLE>(input_));
+    input_ = nullptr;
+}
+
+bool PipeProcess::running() { return process_ && WaitForSingleObject(static_cast<HANDLE>(process_), 0) == WAIT_TIMEOUT; }
+
+bool PipeProcess::wait(int milliseconds) {
+    return !process_ || WaitForSingleObject(static_cast<HANDLE>(process_), static_cast<DWORD>(milliseconds)) == WAIT_OBJECT_0;
+}
+
+void PipeProcess::terminate() {
+    if (running()) {
+        TerminateProcess(static_cast<HANDLE>(process_), 1);
+        WaitForSingleObject(static_cast<HANDLE>(process_), 2000);
+    }
+}
+
+void openUrl(const std::string& url) {
+    std::string target = url;
+    // ShellExecute drops "#anchor" from file URLs: go through a tiny page that redirects
+    if (url.rfind("file:", 0) == 0 && url.find('#') != std::string::npos) {
+        std::error_code ec;
+        fs::path page = fs::temp_directory_path(ec) / "MultiEngineDocsLink.html";
+        if (FILE* f = _wfopen(page.wstring().c_str(), L"wb")) {
+            std::string html = "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0; url=" + url +
+                               "\"><script>location.replace(" + std::string("\"") + url + "\")</script>";
+            std::fwrite(html.data(), 1, html.size(), f);
+            std::fclose(f);
+            target = pathToUtf8(page);
+        }
+    }
+    std::wstring w = widen(target);
+    ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 #else  // ---------------------------------------------------------------- Linux / macOS
 
 void launchDetached(const std::string& commandLine) {
@@ -242,6 +387,120 @@ bool ChildProcess::running() {
 void ChildProcess::terminate() {
     if (handle_ && running()) kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(handle_)), SIGTERM);
 }
+
+// ---------------------------------------------------------------- PipeProcess (POSIX)
+
+PipeProcess::~PipeProcess() {
+    terminate();
+    closeAll();
+}
+
+void PipeProcess::closeAll() {
+    for (int* fd : {&input_, &output_, &error_}) {
+        if (*fd >= 0) close(*fd);
+        *fd = -1;
+    }
+}
+
+bool PipeProcess::start(const std::string& program, const std::vector<std::string>& args, const fs::path& workingDir, std::string* error) {
+    terminate();
+    closeAll();
+    int in[2], out[2], err[2];
+    if (pipe(in) != 0 || pipe(out) != 0 || pipe(err) != 0) {
+        if (error) *error = "pipe failed";
+        return false;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (error) *error = "fork failed";
+        return false;
+    }
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        for (int fd : {in[0], in[1], out[0], out[1], err[0], err[1]}) close(fd);
+        if (!workingDir.empty() && chdir(workingDir.c_str()) != 0) _exit(127);
+        std::vector<std::string> copy = args;
+        std::string name = program;
+        std::vector<char*> argv{name.data()};
+        for (auto& a : copy) argv.push_back(a.data());
+        argv.push_back(nullptr);
+        execvp(name.c_str(), argv.data());
+        _exit(127);
+    }
+    close(in[0]);
+    close(out[1]);
+    close(err[1]);
+    pid_ = pid;
+    input_ = in[1];
+    output_ = out[0];
+    error_ = err[0];
+    signal(SIGPIPE, SIG_IGN);  // a dead server must not kill the editor on write
+    return true;
+}
+
+size_t PipeProcess::readOutput(char* buffer, size_t size) {
+    if (output_ < 0) return 0;
+    ssize_t n = read(output_, buffer, size);
+    return n > 0 ? static_cast<size_t>(n) : 0;
+}
+
+size_t PipeProcess::readError(char* buffer, size_t size) {
+    if (error_ < 0) return 0;
+    ssize_t n = read(error_, buffer, size);
+    return n > 0 ? static_cast<size_t>(n) : 0;
+}
+
+bool PipeProcess::write(const void* data, size_t size) {
+    const char* p = static_cast<const char*>(data);
+    while (size > 0 && input_ >= 0) {
+        ssize_t n = ::write(input_, p, size);
+        if (n <= 0) return false;
+        p += n;
+        size -= static_cast<size_t>(n);
+    }
+    return size == 0;
+}
+
+void PipeProcess::closeInput() {
+    if (input_ >= 0) close(input_);
+    input_ = -1;
+}
+
+bool PipeProcess::running() {
+    if (pid_ <= 0) return false;
+    int status = 0;
+    if (waitpid(pid_, &status, WNOHANG) == 0) return true;
+    pid_ = 0;
+    return false;
+}
+
+bool PipeProcess::wait(int milliseconds) {
+    for (int waited = 0; running(); waited += 10) {
+        if (waited >= milliseconds) return false;
+        usleep(10000);
+    }
+    return true;
+}
+
+void PipeProcess::terminate() {
+    if (!running()) return;
+    kill(pid_, SIGTERM);
+    if (!wait(2000)) kill(pid_, SIGKILL);
+    int status = 0;
+    waitpid(pid_, &status, 0);
+    pid_ = 0;
+}
+
+void openUrl(const std::string& url) {
+#ifdef __APPLE__
+    launchDetached("open \"" + url + "\"");
+#else
+    launchDetached("xdg-open \"" + url + "\"");
+#endif
+}
+
 #endif
 
 std::string formatFileTime(fs::file_time_type time) {

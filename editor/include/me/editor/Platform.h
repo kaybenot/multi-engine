@@ -53,6 +53,46 @@ private:
     int exitCode_ = 0;
 };
 
+// A program whose stdin / stdout / stderr are connected to the editor through pipes (the C#
+// language server). Reads block, so they belong on a thread of their own; write() is meant for
+// one thread at a time.
+class PipeProcess {
+public:
+    PipeProcess() = default;
+    ~PipeProcess();  // terminates the process if it still runs
+    PipeProcess(const PipeProcess&) = delete;
+    PipeProcess& operator=(const PipeProcess&) = delete;
+
+    // program: a path, or a name looked up in PATH ("dotnet"). No window is shown.
+    bool start(const std::string& program, const std::vector<std::string>& args, const std::filesystem::path& workingDir,
+               std::string* error = nullptr);
+    // Blocking; the number of bytes read, 0 when the process is gone (or the pipe was closed).
+    size_t readOutput(char* buffer, size_t size);
+    size_t readError(char* buffer, size_t size);
+    bool write(const void* data, size_t size);
+    void closeInput();
+    bool running();
+    void terminate();
+    // Waits up to `milliseconds` for the process to exit by itself; true if it did.
+    bool wait(int milliseconds);
+
+private:
+    void closeAll();
+#ifdef _WIN32
+    void* process_ = nullptr;
+    void* input_ = nullptr;   // our end of its stdin
+    void* output_ = nullptr;  // our end of its stdout
+    void* error_ = nullptr;   // our end of its stderr
+#else
+    int pid_ = 0;
+    int input_ = -1, output_ = -1, error_ = -1;
+#endif
+};
+
+// Opens a URL (https://... or file:///...#anchor) in the default browser. The anchor of a local
+// file survives (Windows drops it when a file URL is passed to the shell directly).
+void openUrl(const std::string& url);
+
 // "2026-11-08 14:05" in local time (file times are not system_clock on every compiler).
 std::string formatFileTime(std::filesystem::file_time_type time);
 

@@ -8,6 +8,8 @@ rem    build.bat test             buduje i uruchamia testy silnika
 rem    build.bat editor [args]    buduje i uruchamia edytor (np. --project D:\Gry\MojaGra)
 rem    build.bat clean            usuwa build\ i bin\
 rem
+rem  Przy kazdym budowaniu powstaje tez dokumentacja API: bin\docs\index.html
+rem
 rem  Gry (projekty) nie sa czescia silnika: ich skrypty i buildy robi edytor.
 rem
 rem  Wymaga: .NET 8+ SDK, CMake 3.20+, kompilator MSVC (Visual Studio 2022
@@ -48,6 +50,8 @@ echo.
 echo === [1/3] C# silnika (dotnet build, %CONFIG%) ===
 where dotnet >nul 2>nul || ( echo BLAD: nie znaleziono dotnet w PATH. Zainstaluj .NET 8 SDK. & exit /b 1 )
 dotnet build managed\MultiEngine.sln -c %CONFIG% -nologo -v:minimal || ( echo BLAD: kompilacja C# silnika nie powiodla sie. & exit /b 1 )
+rem Documentation site (bin\docs) from the /// comments of Engine.Managed + docs\manual. Not fatal.
+dotnet bin\tools\Engine.Tools.dll docs || echo UWAGA: nie udalo sie wygenerowac dokumentacji ^(bin\docs^).
 
 rem ---------------------------------------------------------------- MSVC
 echo.

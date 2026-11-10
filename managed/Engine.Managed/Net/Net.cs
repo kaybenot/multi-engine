@@ -13,6 +13,15 @@ public sealed unsafe class ServerNet
     /// <summary>Current server tick (advances by 1 every 1/tickRate seconds).</summary>
     public uint Tick => Native.Api->ServerTick(_server);
 
+    /// <summary>Sends a [ClientRpc] message to one player.</summary>
+    /// <param name="to">The receiving player.</param>
+    /// <param name="message">The message; its [ClientRpc] attribute decides reliable or not.</param>
+    /// <exception cref="InvalidOperationException">The message is a [ServerRpc] (analyzer rule ME103 catches this while typing).</exception>
+    /// <example>
+    /// <code>
+    /// Net.Send(from, new ChatLine("Welcome!"));
+    /// </code>
+    /// </example>
     public void Send<T>(Player to, T message) where T : IRpcMessage<T>
     {
         RpcChecks.Expect<T>(RpcDirection.ToClient);
@@ -27,6 +36,8 @@ public sealed unsafe class ServerNet
     }
 
     /// <summary>To every player that currently sees <paramref name="center"/> (interest management).</summary>
+    /// <param name="center">The entity the message is about (players that don't see it don't get it).</param>
+    /// <param name="message">A [ClientRpc] message.</param>
     public void SendNearby<T>(EntityId center, T message) where T : IRpcMessage<T>
     {
         RpcChecks.Expect<T>(RpcDirection.ToClient);
@@ -40,6 +51,8 @@ public sealed unsafe class ServerNet
         finally { w.Dispose(); }
     }
 
+    /// <summary>Sends a [ClientRpc] message to every connected player.</summary>
+    /// <param name="message">A [ClientRpc] message.</param>
     public void Broadcast<T>(T message) where T : IRpcMessage<T>
     {
         RpcChecks.Expect<T>(RpcDirection.ToClient);
@@ -55,8 +68,12 @@ public sealed unsafe class ServerNet
 
     /// <summary>The entity whose position decides what this player sees (usually their character).</summary>
     public void SetViewer(Player player, EntityId entity) => Native.Api->ServerSetViewer(_server, player.Id, entity.Value);
+    /// <summary>The entity set with <see cref="SetViewer"/> (EntityId.None if none).</summary>
     public EntityId ViewerOf(Player player) => new(Native.Api->ServerViewerOf(_server, player.Id));
 
+    /// <summary>Disconnects a player.</summary>
+    /// <param name="player">Who.</param>
+    /// <param name="reason">Shown to the player and logged.</param>
     public void Kick(Player player, string reason)
     {
         using var text = new Utf8String(reason);
@@ -91,6 +108,14 @@ public sealed unsafe class ClientNet
     public void SetMoveIntent(Vector3 direction, bool jump = false) =>
         Native.Api->ClientSetMoveIntent(_client, direction.X, direction.Z, jump ? 1 : 0);
 
+    /// <summary>Sends a [ServerRpc] message to the server.</summary>
+    /// <param name="message">The message; its [ServerRpc] attribute decides reliable or not.</param>
+    /// <exception cref="InvalidOperationException">The message is a [ClientRpc] (analyzer rule ME103 catches this while typing).</exception>
+    /// <example>
+    /// <code>
+    /// if (Input.WasPressed(Key.E)) Net.Send(new Interact(target));
+    /// </code>
+    /// </example>
     public void Send<T>(T message) where T : IRpcMessage<T>
     {
         RpcChecks.Expect<T>(RpcDirection.ToServer);

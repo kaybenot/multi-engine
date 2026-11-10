@@ -27,6 +27,7 @@ internal abstract unsafe class WorldContext
     protected abstract void Attach(GameSystem system);
 
     /// <summary>Instantiates every system of this side and binds its [Handler] methods.</summary>
+    /// <param name="allTypes">Every type of the game assemblies.</param>
     /// <param name="reloading">Hot reload: event readers start after what the old systems already saw.</param>
     public void Build(IReadOnlyList<Type> allTypes, bool reloading = false)
     {

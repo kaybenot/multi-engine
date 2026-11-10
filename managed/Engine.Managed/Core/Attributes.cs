@@ -1,7 +1,25 @@
 namespace MultiEngine;
 
-/// <summary>How a field is encoded on the wire. Must match me::FieldKind (C++).</summary>
-public enum FieldKind : byte { Raw = 0, Bool = 1, Int = 2, UInt = 3, Float = 4, Vec3 = 5, Asset = 6, String = 7 }
+/// <summary>How a field is encoded on the wire (filled in by the source generator). Must match me::FieldKind (C++).</summary>
+public enum FieldKind : byte
+{
+    /// <summary>Bytes copied as they are (unmanaged structs).</summary>
+    Raw = 0,
+    /// <summary>A bool: one byte.</summary>
+    Bool = 1,
+    /// <summary>A signed integer: zigzag varint.</summary>
+    Int = 2,
+    /// <summary>An unsigned integer: varint.</summary>
+    UInt = 3,
+    /// <summary>A float: 4 bytes, or fewer bits with [Quantize].</summary>
+    Float = 4,
+    /// <summary>A Vector3: 3 floats, or fewer bits with [Quantize].</summary>
+    Vec3 = 5,
+    /// <summary>An <see cref="AssetRef"/>.</summary>
+    Asset = 6,
+    /// <summary>A <see cref="FixedString64"/>: only the used bytes are sent.</summary>
+    String = 7,
+}
 
 /// <summary>How, and to whom, a component field is replicated. Must match me::SyncMode (C++).</summary>
 public enum SyncMode : byte
@@ -16,18 +34,48 @@ public enum SyncMode : byte
     OwnerOnly = 3,
 }
 
-public enum RpcDirection : byte { ToServer = 0, ToClient = 1 }
+/// <summary>Which way a message travels (filled in by the source generator).</summary>
+public enum RpcDirection : byte
+{
+    /// <summary>From a client to the server: <see cref="ServerRpcAttribute"/>.</summary>
+    ToServer = 0,
+    /// <summary>From the server to clients: <see cref="ClientRpcAttribute"/>.</summary>
+    ToClient = 1,
+}
 
 /// <summary>
-/// Marks a struct as a component. The struct must be <c>partial</c> and unmanaged (no references).
-/// Its memory lives in the C++ world, so <c>World.Get&lt;T&gt;</c> returns a <c>ref</c> straight into it.
+/// Marks a struct as a component: plain data attached to entities. The struct must be
+/// <c>partial</c> and unmanaged (no strings, arrays or classes — see <see cref="FixedString64"/>).
+/// Its memory lives in the C++ world, so <see cref="World.Get{T}"/> returns a <c>ref</c> straight into it.
 /// </summary>
+/// <remarks>
+/// Fields marked <see cref="SyncAttribute"/> are replicated to clients; the others exist only on
+/// the server. A parameterless constructor sets the defaults the editor shows when the component
+/// is added. Components appear in the editor's Inspector (Add component) as soon as the scripts
+/// are built.
+/// </remarks>
+/// <example>
+/// <code>
+/// [Component]
+/// public partial struct Health : IComponent
+/// {
+///     [Sync(SyncMode.Reliable)] public int Current;
+///     [Sync(SyncMode.Reliable)] public int Max;
+///     public float RegenTimer;            // server only
+///
+///     public Health() { Current = Max = 100; }
+/// }
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Struct, Inherited = false)]
 public sealed class ComponentAttribute : Attribute
 {
+    /// <summary>A component named after its full type name (namespace + name).</summary>
     public ComponentAttribute() { }
+    /// <summary>A component with an explicit name (keeps saved scenes working when the type is renamed or moved).</summary>
     /// <param name="name">Wire name; defaults to the full type name.</param>
     public ComponentAttribute(string name) { Name = name; }
+    /// <summary>The explicit name, or null for the full type name.</summary>
     public string? Name { get; }
 }
 
@@ -36,44 +84,131 @@ public sealed class ComponentAttribute : Attribute
 /// world (other systems, UI) — see <see cref="EventBus"/>. The struct must be <c>partial</c> and
 /// unmanaged, like a component. Events never leave their world; to tell the other side, send an RPC.
 /// </summary>
+/// <example>
+/// <code>
+/// [Event]
+/// public partial struct DamageTaken : IEvent
+/// {
+///     public EntityId Entity;
+///     public int Amount;
+/// }
+///
+/// // emit (any system of the same world):
+/// Events.Emit(new DamageTaken { Entity = target, Amount = 10 });
+///
+/// // handle:
+/// [Handler] private void OnDamage(in DamageTaken e) { ... }
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Struct, Inherited = false)]
 public sealed class EventAttribute : Attribute
 {
+    /// <summary>An event named after its full type name.</summary>
     public EventAttribute() { }
+    /// <summary>An event with an explicit name.</summary>
     /// <param name="name">Event name (shown in the editor); defaults to the full type name.</param>
     public EventAttribute(string name) { Name = name; }
+    /// <summary>The explicit name, or null for the full type name.</summary>
     public string? Name { get; }
 }
 
 /// <summary>Replicates this component field to clients. Fields without [Sync] stay on the server.</summary>
+/// <remarks>
+/// Only changes are sent: the server compares each replicated field with what every client
+/// last confirmed. On the server, writing through <see cref="World.Get{T}"/>'s ref is all it takes.
+/// </remarks>
+/// <example>
+/// <code>
+/// [Sync(SyncMode.Unreliable)] public Vector3 Velocity;   // changes every tick
+/// [Sync(SyncMode.Reliable)] public int Level;             // rare, must arrive
+/// [Sync(SyncMode.OwnerOnly)] public int Gold;             // only the owner sees it
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Field)]
 public sealed class SyncAttribute : Attribute
 {
+    /// <summary>Replicates the field.</summary>
+    /// <param name="mode">How and to whom; Unreliable when omitted.</param>
     public SyncAttribute(SyncMode mode = SyncMode.Unreliable) { Mode = mode; }
+    /// <summary>How and to whom the field is replicated.</summary>
     public SyncMode Mode { get; }
 }
 
-/// <summary>Sends a float / Vector3 field with fewer bits: maps [min, max] onto <paramref name="bits"/> bits.</summary>
+/// <summary>Sends a float / Vector3 field with fewer bits: maps [min, max] onto <c>bits</c> bits.</summary>
+/// <remarks>
+/// The precision is (max - min) / (2^bits - 1); values outside the range are clamped. 12 bits for
+/// an angle in [-π, π] gives about 0.09°.
+/// </remarks>
+/// <example>
+/// <code>
+/// [Sync, Quantize(0f, 1f, 8)] public float Charge;   // 0..1 in one byte
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Field)]
 public sealed class QuantizeAttribute : Attribute
 {
+    /// <summary>Quantizes the field.</summary>
+    /// <param name="min">Smallest value sent.</param>
+    /// <param name="max">Largest value sent (greater than <paramref name="min"/>).</param>
+    /// <param name="bits">Bits per value (per axis for Vector3), 1 to 32.</param>
     public QuantizeAttribute(float min, float max, int bits) { Min = min; Max = max; Bits = bits; }
+    /// <summary>Smallest value sent.</summary>
     public float Min { get; }
+    /// <summary>Largest value sent.</summary>
     public float Max { get; }
+    /// <summary>Bits per value.</summary>
     public int Bits { get; }
 }
 
 /// <summary>A message the client sends to the server. Declare as <c>partial record Name(params...)</c>.</summary>
+/// <remarks>
+/// Send it from a client system with <see cref="ClientNet.Send{T}"/>; handle it in a server
+/// system with <c>[Handler] void OnName(Player from, Name msg)</c>. The serialization is
+/// generated. Treat the content as untrusted: it comes from a player's machine.
+/// </remarks>
+/// <example>
+/// <code>
+/// [ServerRpc]
+/// public partial record UseItem(int Slot, EntityId Target);
+///
+/// // client:
+/// Net.Send(new UseItem(2, target));
+///
+/// // server:
+/// [Handler] private void OnUseItem(Player from, UseItem msg) { ... }
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, Inherited = false)]
 public sealed class ServerRpcAttribute : Attribute
 {
+    /// <summary>True (default): arrives, in order. False: may be lost, for frequent cosmetic messages.</summary>
     public bool Reliable { get; set; } = true;
 }
 
 /// <summary>A message the server sends to clients. Declare as <c>partial record Name(params...)</c>.</summary>
+/// <remarks>
+/// Send it from a server system with <see cref="ServerNet.Send{T}"/> (one player),
+/// <see cref="ServerNet.SendNearby{T}"/> (everyone who sees an entity) or
+/// <see cref="ServerNet.Broadcast{T}"/>; handle it in a client system with
+/// <c>[Handler] void OnName(Name msg)</c>. For state that persists, prefer a [Sync] component
+/// field: late joiners get it too.
+/// </remarks>
+/// <example>
+/// <code>
+/// [ClientRpc(Reliable = false)]
+/// public partial record PlayEffect(EntityId At, int Effect);
+///
+/// // server:
+/// Net.SendNearby(target, new PlayEffect(target, 3));
+///
+/// // client:
+/// [Handler] private void OnPlayEffect(PlayEffect msg) { ... }
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, Inherited = false)]
 public sealed class ClientRpcAttribute : Attribute
 {
+    /// <summary>True (default): arrives, in order. False: may be lost, for frequent cosmetic messages.</summary>
     public bool Reliable { get; set; } = true;
 }
 
@@ -83,17 +218,46 @@ public sealed class ClientRpcAttribute : Attribute
 /// Events (both sides): <c>void Name(in TEvent e)</c>; called when the event is dispatched (after the
 /// system that emitted it has finished its callback), never in the middle of the emitter.
 /// </summary>
+/// <remarks>
+/// Handlers may be private. The analyzer checks their shape as you type (rules ME101, ME102, ME104).
+/// </remarks>
+/// <example>
+/// <code>
+/// public sealed class CombatSystem : ServerSystem
+/// {
+///     [Handler] private void OnAttack(Player from, Attack msg) { ... }       // [ServerRpc] Attack
+///     [Handler] private void OnDied(in Died e) { ... }                        // [Event] Died
+/// }
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class HandlerAttribute : Attribute { }
 
 /// <summary>Systems run in ascending order (default 0), ties broken by type name.</summary>
+/// <example>
+/// <code>
+/// [UpdateOrder(-10)]   // before the systems with the default order
+/// public sealed class InputSystem : ClientSystem { ... }
+/// </code>
+/// </example>
 [AttributeUsage(AttributeTargets.Class, Inherited = false)]
 public sealed class UpdateOrderAttribute : Attribute
 {
+    /// <summary>Sets the order.</summary>
+    /// <param name="order">Lower runs earlier; the default is 0.</param>
     public UpdateOrderAttribute(int order) { Order = order; }
+    /// <summary>Lower runs earlier.</summary>
     public int Order { get; }
 }
 
 /// <summary>Describes one component field. Produced by the source generator.</summary>
+/// <param name="Name">The field's name.</param>
+/// <param name="Offset">Byte offset in the struct.</param>
+/// <param name="Size">Size in bytes.</param>
+/// <param name="Kind">Wire encoding.</param>
+/// <param name="Mode">Replication mode (None when not [Sync]).</param>
+/// <param name="QuantBits">Bits per value with [Quantize], else 0.</param>
+/// <param name="QuantMin">[Quantize] minimum.</param>
+/// <param name="QuantMax">[Quantize] maximum.</param>
 public readonly record struct FieldLayout(
     string Name, uint Offset, uint Size, FieldKind Kind, SyncMode Mode, byte QuantBits, float QuantMin, float QuantMax);

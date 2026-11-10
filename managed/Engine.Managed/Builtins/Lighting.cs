@@ -10,11 +10,16 @@ namespace MultiEngine;
 [Component("MultiEngine.DirectionalLight")]
 public partial struct DirectionalLight : IComponent
 {
-    [Sync(SyncMode.Reliable)] public uint Color;      // RGBA8 (sRGB)
+    /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
+    [Sync(SyncMode.Reliable)] public uint Color;
+    /// <summary>Brightness multiplier (1 = the color as is).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
-    [Sync(SyncMode.Reliable)] public uint CastShadows;     // 1: casts shadows
-    [Sync(SyncMode.Reliable)] public float ShadowStrength; // 0 = none, 1 = full
+    /// <summary>1 = casts shadows, 0 = does not.</summary>
+    [Sync(SyncMode.Reliable)] public uint CastShadows;
+    /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
+    [Sync(SyncMode.Reliable)] public float ShadowStrength;
 
+    /// <summary>A slightly warm white sun that casts full shadows.</summary>
     public DirectionalLight()
     {
         Color = 0xFFE5F2FF;
@@ -28,11 +33,16 @@ public partial struct DirectionalLight : IComponent
 [Component("MultiEngine.AmbientLight")]
 public partial struct AmbientLight : IComponent
 {
-    [Sync(SyncMode.Reliable)] public uint SkyColor;      // RGBA8 (sRGB)
+    /// <summary>Light coming from above (sRGB, packed as 0xAABBGGRR).</summary>
+    [Sync(SyncMode.Reliable)] public uint SkyColor;
+    /// <summary>Light coming from the horizon (sRGB, packed as 0xAABBGGRR).</summary>
     [Sync(SyncMode.Reliable)] public uint EquatorColor;
+    /// <summary>Light coming from below (sRGB, packed as 0xAABBGGRR).</summary>
     [Sync(SyncMode.Reliable)] public uint GroundColor;
+    /// <summary>Brightness multiplier (1 = the color as is).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
 
+    /// <summary>A soft daylight gradient: blue-grey sky, grey horizon, dark ground.</summary>
     public AmbientLight()
     {
         SkyColor = 0xFFB99678;
@@ -49,12 +59,18 @@ public partial struct AmbientLight : IComponent
 [Component("MultiEngine.PointLight")]
 public partial struct PointLight : IComponent
 {
-    [Sync(SyncMode.Reliable)] public uint Color;      // RGBA8 (sRGB)
+    /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
+    [Sync(SyncMode.Reliable)] public uint Color;
+    /// <summary>Brightness multiplier (1 = the color as is).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
-    [Sync(SyncMode.Reliable)] public float Range;     // meters
+    /// <summary>Distance in meters at which the light has faded out completely.</summary>
+    [Sync(SyncMode.Reliable)] public float Range;
+    /// <summary>1 = casts shadows, 0 = does not.</summary>
     [Sync(SyncMode.Reliable)] public uint CastShadows;
+    /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
 
+    /// <summary>A white light reaching 10 m, without shadows.</summary>
     public PointLight()
     {
         Color = 0xFFFFFFFF;
@@ -69,14 +85,22 @@ public partial struct PointLight : IComponent
 [Component("MultiEngine.SpotLight")]
 public partial struct SpotLight : IComponent
 {
+    /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
     [Sync(SyncMode.Reliable)] public uint Color;
+    /// <summary>Brightness multiplier (1 = the color as is).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
+    /// <summary>Distance in meters at which the light has faded out completely.</summary>
     [Sync(SyncMode.Reliable)] public float Range;
+    /// <summary>Angle from the axis (radians) inside which the light is at full strength.</summary>
     [Sync(SyncMode.Reliable)] public float InnerAngle;
+    /// <summary>Angle from the axis (radians) at which the light has faded out (the cone's edge).</summary>
     [Sync(SyncMode.Reliable)] public float OuterAngle;
+    /// <summary>1 = casts shadows, 0 = does not.</summary>
     [Sync(SyncMode.Reliable)] public uint CastShadows;
+    /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
 
+    /// <summary>A white cone of about 20°–30° reaching 15 m, without shadows.</summary>
     public SpotLight()
     {
         Color = 0xFFFFFFFF;
@@ -93,16 +117,26 @@ public partial struct SpotLight : IComponent
 [Component("MultiEngine.AreaLight")]
 public partial struct AreaLight : IComponent
 {
+    /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
     [Sync(SyncMode.Reliable)] public uint Color;
+    /// <summary>Brightness multiplier (1 = the color as is).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
+    /// <summary>Distance in meters at which the light has faded out completely.</summary>
     [Sync(SyncMode.Reliable)] public float Range;
+    /// <summary>Width of the rectangle (or the disc's diameter along X), in meters.</summary>
     [Sync(SyncMode.Reliable)] public float Width;
+    /// <summary>Height of the rectangle (or the disc's diameter along Y), in meters.</summary>
     [Sync(SyncMode.Reliable)] public float Height;
-    [Sync(SyncMode.Reliable)] public uint Shape;      // 0 rectangle, 1 disc
-    [Sync(SyncMode.Reliable)] public uint TwoSided;   // 1: both sides
-    [Sync(SyncMode.Reliable)] public uint CastShadows; // shadows from the light's center
+    /// <summary>0 = rectangle, 1 = disc.</summary>
+    [Sync(SyncMode.Reliable)] public uint Shape;
+    /// <summary>1 = shines from both sides, 0 = only forward (-Z).</summary>
+    [Sync(SyncMode.Reliable)] public uint TwoSided;
+    /// <summary>1 = casts shadows (computed from the light's center), 0 = does not.</summary>
+    [Sync(SyncMode.Reliable)] public uint CastShadows;
+    /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
 
+    /// <summary>A white 2 × 1 m one-sided rectangle reaching 15 m, without shadows.</summary>
     public AreaLight()
     {
         Color = 0xFFFFFFFF;

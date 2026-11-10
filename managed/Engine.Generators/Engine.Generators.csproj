@@ -8,8 +8,9 @@
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <OutputPath>$(MSBuildThisFileDirectory)..\..\bin\generators\</OutputPath>
-    <!-- RS2008: analyzer release tracking, not needed for an in-repo generator -->
-    <NoWarn>$(NoWarn);RS2008</NoWarn>
+    <!-- RS2008: analyzer release tracking, not needed for in-repo analyzers.
+         RS1019: ME0xx descriptors are shared by the generator and Rules.All (the documentation lists them). -->
+    <NoWarn>$(NoWarn);RS2008;RS1019</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

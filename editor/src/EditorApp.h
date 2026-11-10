@@ -20,6 +20,7 @@
 #include "GameBuild.h"
 #include "ProjectTools.h"
 #include "Thumbnails.h"
+#include "code/CodeEditor.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Input.h"
 #include "me/editor/EditorContext.h"
@@ -76,7 +77,7 @@ public:
     void drawUi();
     void renderScene(VkCommandBuffer cmd, uint32_t frameIndex);
 
-    void requestQuit();  // asks to save first
+    void requestQuit();  // asks to save first (scripts, then the scene)
     bool wantsQuit() const { return quit_; }
     void onFocusGained();
     void onFileDropped(const char* path);
@@ -167,6 +168,8 @@ private:
     void newScene();
     bool openScene(const std::filesystem::path& file);
     void runOrAskToSave(std::function<void()> action);
+    // Unsaved scripts in the code editor too (quit, switching projects, rebuilding the editor).
+    void runOrAskToSaveAll(std::function<void()> action);
     std::string sceneDisplayName() const;
     void autosave(float dt);
     std::filesystem::path recoveryFile() const;
@@ -190,6 +193,9 @@ private:
     bool renamePath(const std::filesystem::path& from, const std::string& newName);
     void duplicatePath(const std::filesystem::path& path);
     void openPath(const std::filesystem::path& path);
+    // A text file: the built-in code editor, or the external one (Preferences). Line / column 1-based.
+    void openScript(const std::filesystem::path& file, int line = 0, int column = 0);
+    void openDocumentation(const std::string& page = "index.html");  // bin/docs in the editor's language
     bool inAssets(const std::filesystem::path& path) const;
     void showOpenDialog(DialogKind kind);
     void processDialogResults();
@@ -312,6 +318,9 @@ private:
     std::vector<ActiveModule> editorModules_;
     std::vector<std::string> moduleWarnings_;
     bool modulesDirty_ = false;  // reload requested (applied between frames)
+
+    // the built-in code editor (+ the C# language server it runs for the project)
+    CodeEditor codeEditor_;
 
     // git: hub operations (clone, init of new projects); the project's git is a module
     GitClient git_;

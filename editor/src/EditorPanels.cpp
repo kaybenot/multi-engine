@@ -1015,7 +1015,7 @@ void EditorApp::drawConsole() {
         });
         if (consoleAutoScroll_ && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 20) ImGui::SetScrollHereY(1.0f);
         if (!copyText.empty()) ImGui::SetClipboardText(copyText.c_str());
-        if (!openFile.empty()) openInScriptEditor(settings_.scriptEditor, project_.root, pathFromUtf8(openFile), openLine, openColumn);
+        if (!openFile.empty()) openScript(pathFromUtf8(openFile), openLine, openColumn);
     }
     ImGui::EndChild();
     ImGui::End();

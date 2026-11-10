@@ -7,6 +7,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Engine.Generators", "Engine
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Engine.Managed", "Engine.Managed\Engine.Managed.csproj", "{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Engine.Tools", "Engine.Tools\Engine.Tools.csproj", "{6C1E2F4A-9B3D-5E7F-8A1B-2C3D4E5F6A7B}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -21,5 +23,9 @@ Global
 		{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{400AA86F-D3B3-5442-97AF-34EA7D41DCC7}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6C1E2F4A-9B3D-5E7F-8A1B-2C3D4E5F6A7B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6C1E2F4A-9B3D-5E7F-8A1B-2C3D4E5F6A7B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6C1E2F4A-9B3D-5E7F-8A1B-2C3D4E5F6A7B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6C1E2F4A-9B3D-5E7F-8A1B-2C3D4E5F6A7B}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

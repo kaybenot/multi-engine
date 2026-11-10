@@ -1,0 +1,30 @@
+# Wprowadzenie
+
+Dokumentacja Multi Engine ma trzy części:
+
+- **Podręcznik** (ta sekcja): jak pisać grę. Zacznij od [Skryptów C#](scripting.md), potem [Edytor kodu](code-editor.md).
+- **[Dokumentacja API](../api/index.html)**: każdy typ i każda składowa API C# silnika, z opisami, parametrami i przykładami. Jest generowana z komentarzy `///` w kodzie silnika przy każdym budowaniu (`build.bat`), więc zawsze odpowiada wersji, której używasz.
+- **[Reguły analizatora](rules.md)**: błędy, które silnik wykrywa już w trakcie pisania kodu (ME001…ME109), z wyjaśnieniem, dlaczego to błąd.
+
+Pełny przewodnik po silniku (budowanie, edytor, sieć, fizyka, moduły) jest w [Przewodniku po silniku](engine.md), czyli w README repozytorium.
+
+## Skąd brać pomoc w trakcie pisania
+
+W edytorze kodu silnika (i w VS Code, Riderze albo Visual Studio):
+
+| Chcesz | Zrób |
+|---|---|
+| zobaczyć, co robi funkcja | najedź na nazwę myszą: opis, parametry, przykład |
+| otworzyć pełną stronę dokumentacji | **F1** na nazwie (typ silnika → ta dokumentacja, typ .NET → Microsoft Learn, słowo kluczowe C# → opis języka) |
+| podpowiedzi | pisz albo **Ctrl+Spacja** |
+| parametry wywołania | wpisz `(` albo **Ctrl+Shift+Spacja** |
+| przejść do definicji | **F12** albo Ctrl+klik (działa też dla kodu silnika) |
+| poprawić błąd | **Ctrl+.** na podkreśleniu (np. brakujące `using`) |
+
+Na stronach dokumentacji **Ctrl+K** albo `/` otwiera wyszukiwarkę: wpisz fragment nazwy, np. `world get` albo `sync`.
+
+## Jak czytać strony API
+
+Strona typu zaczyna się od deklaracji (jak w kodzie), opisu i przykładów. Dla komponentów jest tabela **Replikacja**: które pola trafiają do klientów i jak. Potem tabele składowych (konstruktory, właściwości, pola, metody) i ich szczegóły: sygnatura, parametry, wartość zwracana, wyjątki, uwagi, przykłady. Link **źródło** otwiera plik silnika w miejscu deklaracji.
+
+Typy z grupy *Wnętrze silnika* służą samemu silnikowi (most C++ ↔ C#, hot reload). Gra ich nie używa.

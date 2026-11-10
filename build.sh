@@ -61,6 +61,8 @@ if [ ${#TARGETS[@]} -eq 0 ]; then
     if command -v dotnet >/dev/null 2>&1; then
         echo "=== C# (dotnet build, $CONFIG) ==="
         dotnet build managed/MultiEngine.sln -c "$CONFIG" -nologo -v:minimal
+        # documentation site (bin/docs) from the /// comments of Engine.Managed + docs/manual
+        dotnet bin/tools/Engine.Tools.dll docs || echo "WARNING: the documentation (bin/docs) could not be generated."
     else
         echo "WARNING: dotnet not found - C# assemblies not built (the editor needs them)."
     fi

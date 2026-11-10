@@ -12,6 +12,7 @@ bool EditorSettings::load(const std::filesystem::path& file) {
     if (!scene::readJson(file, j) || !j.is_object()) return false;
     language = j.value("language", language);
     scriptEditor = j.value("scriptEditor", scriptEditor);
+    builtinCodeEditor = j.value("builtinCodeEditor", builtinCodeEditor);
     autoBuildScripts = j.value("autoBuildScripts", autoBuildScripts);
     showServerMarkers = j.value("showServerMarkers", showServerMarkers);
     openLastProject = j.value("openLastProject", openLastProject);
@@ -33,6 +34,7 @@ void EditorSettings::save(const std::filesystem::path& file) const {
     nlohmann::json j;
     j["language"] = language;
     j["scriptEditor"] = scriptEditor;
+    j["builtinCodeEditor"] = builtinCodeEditor;
     j["autoBuildScripts"] = autoBuildScripts;
     j["showServerMarkers"] = showServerMarkers;
     j["openLastProject"] = openLastProject;

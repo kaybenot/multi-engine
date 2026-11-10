@@ -20,6 +20,12 @@ add_executable(editor
     src/ProjectTools.cpp
     src/CrashHandler.cpp
     src/Thumbnails.cpp
+    src/code/CodeDocument.cpp
+    src/code/CodeEditor.cpp
+    src/code/CodeEditorDraw.cpp
+    src/code/CodeEditorEdit.cpp
+    src/code/CSharpLexer.cpp
+    src/code/LspClient.cpp
 )
 target_include_directories(editor PRIVATE include)
 target_link_libraries(editor PRIVATE me_engine me_render me_scripting me_game_runtime nlohmann_json::nlohmann_json)

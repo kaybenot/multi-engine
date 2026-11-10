@@ -1,0 +1,30 @@
+# Introduction
+
+The Multi Engine documentation has three parts:
+
+- **The manual** (this section): how to write a game. Start with [C# scripting](scripting.md), then the [code editor](code-editor.md).
+- **[The API reference](../api/index.html)**: every type and member of the engine's C# API, with descriptions, parameters and examples. It is generated from the `///` comments of the engine's code by every build (`build.bat`), so it always matches the version you use.
+- **[The analyzer rules](rules.md)**: mistakes the engine finds while you type (ME001…ME109), and why they are mistakes.
+
+The full tour of the engine (building, the editor, networking, physics, modules) is the [engine guide](engine.md), i.e. the repository's README (in Polish).
+
+## Help while you type
+
+In the engine's code editor (and in VS Code, Rider or Visual Studio):
+
+| You want | Do |
+|---|---|
+| to see what a function does | hover the name: description, parameters, example |
+| the full documentation page | **F1** on the name (engine type → these docs, .NET type → Microsoft Learn, C# keyword → the language reference) |
+| completion | type, or **Ctrl+Space** |
+| the parameters of a call | type `(`, or **Ctrl+Shift+Space** |
+| to go to the definition | **F12** or Ctrl+click (works for the engine's code too) |
+| to fix an error | **Ctrl+.** on the squiggle (e.g. a missing `using`) |
+
+On the documentation pages **Ctrl+K** or `/` opens the search: type part of a name, e.g. `world get` or `sync`.
+
+## Reading the API pages
+
+A type's page starts with its declaration (as in code), its description and examples. Components get a **Replication** table: which fields reach clients, and how. Then come the member tables (constructors, properties, fields, methods) and each member's details: signature, parameters, return value, exceptions, remarks, examples. The **source** link opens the engine file at the declaration.
+
+Types in the *Engine internals* group serve the engine itself (the C++ ↔ C# bridge, hot reload). Games don't use them.

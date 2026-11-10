@@ -16,7 +16,9 @@ public static unsafe class Bootstrap
     private static GameAssemblySet? s_game;
 
     // Signature uses void* so this public entry point doesn't expose the internal interop structs.
+    /// <summary>Engine internals: called once by the C++ host when the runtime starts. Not for game code.</summary>
     [UnmanagedCallersOnly]
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public static int Init(void* nativeApi, byte* gameDirectory, void* managedExports)
     {
         var api = (NativeApi*)nativeApi;

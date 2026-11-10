@@ -93,7 +93,7 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
 | **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; okna modułów: Profiler, Debugger klatki), Kontrola wersji, Przywróć układ okien |
 | **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje modułów |
-| **Pomoc** | O programie, dokumentacja (ten plik), folder silnika, logi i raporty awarii |
+| **Pomoc** | Dokumentacja, dokumentacja API C#, przewodnik po skryptach, przewodnik po silniku (ten plik), O programie, folder silnika, logi i raporty awarii |
 
 Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszystkie kształty kolizji” robi moduł fizyki).
 
@@ -117,7 +117,7 @@ Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 | **Zdarzenia** | Okno → Analiza → Zdarzenia (Ctrl+8). W trybie gry: zdarzenia każdego świata na żywo, kto je wysłał, kto odebrał, pauza przy wybranym zdarzeniu, ręczne wysłanie. Opis w „Zdarzenia (Event Bus)”. |
 | **Profiler / Debugger klatki** | Okno → Analiza. Opis niżej. |
 
-**Skrypty C#.** Nowy skrypt powstaje z szablonu i otwiera się w edytorze kodu (Ustawienia: VS Code, Cursor, Rider albo domyślna aplikacja). Po zapisaniu pliku edytor sam kompiluje projekt (`dotnet build`) i przeładowuje kod: nowy komponent od razu jest na liście „Dodaj komponent”. Jeśli usuniesz albo zepsujesz skrypt, jego komponenty zostają w scenie jako „brak skryptu” z zachowanymi danymi.
+**Skrypty C#.** Nowy skrypt powstaje z szablonu i otwiera się we wbudowanym edytorze kodu (opis niżej; w Ustawieniach można zamiast niego wybrać VS Code, Cursor, Ridera albo domyślną aplikację). Po zapisaniu pliku edytor sam kompiluje projekt (`dotnet build`) i przeładowuje kod: nowy komponent od razu jest na liście „Dodaj komponent”. Jeśli usuniesz albo zepsujesz skrypt, jego komponenty zostają w scenie jako „brak skryptu” z zachowanymi danymi.
 
 **Modele.** FBX, glTF/GLB, OBJ, DAE, 3DS, PLY i STL importuje assimp (tylko w edytorze) do własnego formatu `.mesh` w `Library/Imported`. Gra i serwer nigdy nie wczytują FBX. Kolory materiałów są na razie wypalane w wierzchołki; tekstury będą w kolejnym kroku.
 
@@ -135,6 +135,28 @@ SampleGame.exe --connect 192.168.1.10:7777
 W kliencie (SampleGame): WASD ruch, Spacja skok, LPM albo F atak, PPM obrót kamery, kółko zoom, F1 pomoc. Do uruchomienia potrzebny jest .NET 8+ (runtime).
 
 Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5 Scena/Inspektor/Hierarchia/Projekt, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
+
+### Edytor kodu, podpowiedzi i linter
+
+Okno → Ogólne → **Edytor kodu** (Ctrl+2) to wbudowany edytor C#. Otwiera pliki `.cs` po dwukliku w panelu Projekt, z konsoli (dwuklik na błędzie kompilacji) i po utworzeniu skryptu. Ma karty, szukanie i zamianę (Ctrl+F / Ctrl+H), idź do linii (Ctrl+G), cofanie, typowe skróty zaznaczania i edycji (Ctrl+D, Alt+↑/↓, Ctrl+/, Tab / Shift+Tab), domykanie nawiasów i automatyczne wcięcia. Pełna lista skrótów jest w dokumentacji (Pomoc → Dokumentacja → Edytor kodu). Do większej pracy przycisk **Otwórz w zewnętrznym edytorze** przenosi plik do VS Code (albo innego edytora z Ustawień).
+
+Podpowiedzi i analizę robi **serwer językowy silnika** (`managed/Engine.Tools`, polecenie `lsp`), który edytor uruchamia w tle przy otwarciu projektu, więc przy pierwszym otwartym pliku projekt jest już wczytany. To Roslyn z zainstalowanego .NET SDK (ten sam kompilator, który buduje skrypty, nic nie trzeba pobierać). Projekty `Game.*` wczytuje tak, jak widzi je `dotnet build` (pakiety NuGet, `.editorconfig`), a zmiana w `Game.Shared` jest od razu widoczna w `Game.Server` i `Game.Client`, bez kompilacji:
+
+- podpowiedzi całego projektu i szablony silnika (`component`, `serversystem`, `clientsystem`, `serverrpc`, `clientrpc`, `event`, `handler`, `query`, `emit`), `override` + spacja,
+- opis pod myszą: sygnatura, dokumentacja, parametry, przykład i to, czym rzecz jest dla silnika (komponent i które pola są replikowane, wiadomość i jej kierunek, system i gdzie działa),
+- podpowiedź parametrów, kolory semantyczne (typy, metody, pola, zmienne),
+- błędy na żywo: kompilator, reguły silnika i analizatory .NET (F8: następny problem), szybkie poprawki (Ctrl+.: brakujące `using`, literówka w nazwie, `partial`),
+- F12 / Ctrl+klik: definicja (także w źródłach silnika), Shift+F12: użycia, F2: zmiana nazwy w całym projekcie, Ctrl+Shift+F: formatowanie, **F1: strona dokumentacji** nazwy pod kursorem.
+
+**Linter silnika** to analizator w `Engine.Generators.dll`, który każdy projekt gry ma podpięty (tak jak generator), więc działa w edytorze, w `dotnet build`, w VS Code, Riderze i Visual Studio. Reguły ME1xx łapią kod, który się kompiluje, ale zawiódłby w grze: zły kształt `[Handler]`, wiadomość obsługiwana albo wysyłana w złą stronę, system bez konstruktora bez parametrów, `World` / `Net` użyte w konstruktorze, stan gry w polach systemu, `[Sync]` poza komponentem, `async` w systemach. Ważność każdej reguły ustawisz w `.editorconfig` projektu (`dotnet_diagnostic.ME107.severity = none`). Te same błędy dla całego projektu, np. w CI: `dotnet bin/tools/Engine.Tools.dll lint <folder gry>`.
+
+Serwer mówi standardowym LSP, więc można go podłączyć do innych edytorów (`dotnet <silnik>/bin/tools/Engine.Tools.dll lsp`, katalog główny = folder gry). Wyłączysz go w Edycja → Ustawienia → Skrypty.
+
+### Dokumentacja
+
+`build.bat` przy każdym budowaniu generuje stronę dokumentacji w `bin/docs` (po polsku i po angielsku): podręcznik (`docs/manual/<język>/*.md`), ten README, listę reguł analizatora i **dokumentację całego API C#**. API powstaje z komentarzy `///` w `Engine.Managed` (przez `Engine.Managed.xml`), więc zawsze odpowiada kodowi: brak komentarza przy publicznym typie albo składowej jest błędem kompilacji. Strony działają prosto z dysku (wyszukiwarka: Ctrl+K), otwiera je Pomoc → Dokumentacja albo F1 w edytorze kodu. Ręcznie: `dotnet bin/tools/Engine.Tools.dll docs [--out <folder>]`.
+
+W podręczniku link `[World.Get](api:World.Get)` prowadzi do strony API, a `[tekst](plik.md)` do innej strony podręcznika.
 
 ### Renderer (`modules/render.vulkan`)
 
@@ -511,9 +533,12 @@ runtime/server/      GameServer: serwer dedykowany (w buildzie gry jako <Gra>Ser
 runtime/client/      GameClient: klient gry z oknem (w buildzie gry jako <Gra>.exe)
 editor/              edytor: hub, menu, scena, inspektor, projekt, menedżer pakietów, ustawienia projektu,
                      build & run, obsługa awarii
+  src/code/                edytor kodu: dokument, podświetlanie składni, klient LSP
   include/me/editor/       API dla części edytorowych modułów (EditorModule, EditorContext, I18n, Git)
   locales/                 tłumaczenia edytora (<kod>.json)
-managed/             C#: Engine.Managed (API dla gry), Engine.Generators (generator kodu)
+managed/             C#: Engine.Managed (API dla gry), Engine.Generators (generator kodu i reguły lintera),
+                     Engine.Tools (serwer językowy, generator dokumentacji, lint)
+docs/manual/         podręcznik (pl, en), z którego powstaje dokumentacja w bin/docs
 templates/           szablony nowego projektu i skryptów
 tests/               testy silnika, w tym gra przez prawdziwy UDP (+ mała gra w C++ tylko do testów)
 build.bat / build.sh budowanie na Windows / Linux

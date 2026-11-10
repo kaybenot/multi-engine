@@ -13,7 +13,8 @@ namespace me::editor {
 struct EditorSettings {
     std::string language;                     // code ("en", "pl", ...); empty = the system's
     std::vector<std::string> recentProjects;  // most recent first (project folders)
-    std::string scriptEditor = "code";        // command used to open .cs files; empty = system default app
+    std::string scriptEditor = "code";        // external code editor command; empty = system default app
+    bool builtinCodeEditor = true;            // open scripts in the editor's own code editor (else in scriptEditor)
     bool autoBuildScripts = true;             // rebuild C# when files in Scripts/ change
     bool showServerMarkers = true;            // draw ServerOnly entities (spawners, ...) in edit mode
     bool openLastProject = false;             // skip the hub at start

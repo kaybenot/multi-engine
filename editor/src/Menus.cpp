@@ -72,12 +72,12 @@ void EditorApp::drawMainMenu() {
                 if (pathFromUtf8(p) == project_.root) continue;
                 if (ImGui::MenuItem(p.c_str())) {
                     fs::path folder = pathFromUtf8(p);
-                    runOrAskToSave([this, folder] { openProject(folder); });
+                    runOrAskToSaveAll([this, folder] { openProject(folder); });
                 }
             }
             ImGui::EndMenu();
         }
-        if (ImGui::MenuItem(tr("Close Project (Hub)"))) runOrAskToSave([this] { closeProject(); });
+        if (ImGui::MenuItem(tr("Close Project (Hub)"))) runOrAskToSaveAll([this] { closeProject(); });
         ImGui::Separator();
         const bool idle = gameBuildState_ != 1;
         if (ImGui::MenuItem(tr("Build Settings..."), "Ctrl+Shift+B")) focusWindow("BuildSettings");
@@ -136,7 +136,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Build Scripts"), "Ctrl+R", false, buildState_ != 1)) startScriptBuild();
         if (ImGui::MenuItem(tr("Open C# Project"))) openInScriptEditor(settings_.scriptEditor, project_.root, project_.solution());
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) runOrAskToSave([this] { rebuildEditorFromSource(); });
+        if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) runOrAskToSaveAll([this] { rebuildEditorFromSource(); });
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Closes the editor, compiles the engine and the editor (build.bat) and starts it again."));
         forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Tools); });
@@ -144,8 +144,12 @@ void EditorApp::drawMainMenu() {
     }
 
     if (ImGui::BeginMenu(tr("Help"))) {
+        if (ImGui::MenuItem(tr("Documentation"))) openDocumentation();
+        if (ImGui::MenuItem(tr("C# API Reference"))) openDocumentation("api/index.html");
+        if (ImGui::MenuItem(tr("Scripting Guide"))) openDocumentation("manual/scripting.html");
+        if (ImGui::MenuItem(tr("Engine Guide (README)"))) openScript(options_.engineDir / "README.md");
+        ImGui::Separator();
         if (ImGui::MenuItem(tr("About Multi Engine"))) openModal(Modal::About);
-        if (ImGui::MenuItem(tr("Engine Documentation (README)"))) openInScriptEditor(settings_.scriptEditor, options_.engineDir, options_.engineDir / "README.md");
         if (ImGui::MenuItem(tr("Show Engine Folder"))) revealInFileManager(options_.engineDir);
         if (ImGui::MenuItem(tr("Show Editor Logs and Crash Reports"))) revealInFileManager(options_.userDir);
         forEachModule("drawMenu", [](EditorModule& m) { m.drawMenu(Menu::Help); });
@@ -182,8 +186,8 @@ void EditorApp::drawHubMenu() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Help"))) {
+        if (ImGui::MenuItem(tr("Documentation"))) openDocumentation();
         if (ImGui::MenuItem(tr("About Multi Engine"))) openModal(Modal::About);
-        if (ImGui::MenuItem(tr("Engine Documentation (README)"))) openInScriptEditor(settings_.scriptEditor, options_.engineDir, options_.engineDir / "README.md");
         if (ImGui::MenuItem(tr("Show Engine Folder"))) revealInFileManager(options_.engineDir);
         ImGui::EndMenu();
     }
@@ -322,6 +326,7 @@ void EditorApp::drawComponentMenu() {
 void EditorApp::drawWindowMenu() {
     if (ImGui::BeginMenu(tr("General"))) {
         ImGui::MenuItem(tr("Scene"), "Ctrl+1", true, false);  // always open: the center of the layout
+        ImGui::MenuItem(tr("Code Editor"), "Ctrl+2", &windowOpen("CodeEditor", false));
         ImGui::MenuItem(tr("Inspector"), "Ctrl+3", &windowOpen("Inspector", true));
         ImGui::MenuItem(tr("Hierarchy"), "Ctrl+4", &windowOpen("Hierarchy", true));
         ImGui::MenuItem(tr("Project"), "Ctrl+5", &windowOpen("Content", true));
@@ -407,7 +412,10 @@ void EditorApp::drawStatus() {
 
 void EditorApp::handleShortcuts() {
     ImGuiIO& io = ImGui::GetIO();
-    if (io.WantTextInput || !projectOpen_) return;
+    // The code editor wants text input too, but play / build / window keys still work there;
+    // its own Ctrl+S, Ctrl+Z, F2, ... are its own.
+    const bool codeEditor = codeEditor_.wantsShortcuts();
+    if ((io.WantTextInput && !codeEditor) || !projectOpen_) return;
     // play mode (F5 / F6 kept for muscle memory)
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_P) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) session_ ? stopPlay() : startPlay();
     if ((keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P) || ImGui::IsKeyPressed(ImGuiKey_F6, false)) && session_) paused_ = !paused_;
@@ -421,6 +429,7 @@ void EditorApp::handleShortcuts() {
     }
     // windows
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_1)) focusWindow("Viewport");
+    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_2)) focusWindow("CodeEditor");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_3)) focusWindow("Inspector");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_4)) focusWindow("Hierarchy");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_5)) focusWindow("Content");
@@ -429,7 +438,7 @@ void EditorApp::handleShortcuts() {
     // a module window with its own editing keys is focused (shader graph: Ctrl+S/Z/Y are its own)
     bool moduleKeys = false;
     forEachModule("wantsShortcuts", [&](EditorModule& m) { moduleKeys = moduleKeys || m.wantsShortcuts(); });
-    if (moduleKeys || session_) return;
+    if (moduleKeys || session_ || codeEditor) return;
     // scene editing
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_S)) saveScene();
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) {
@@ -547,12 +556,23 @@ void EditorApp::drawPreferences() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A copy of the open scene with unsaved changes is written to Library/Recovery.\nAfter a crash the editor offers to restore it."));
 
     ImGui::SeparatorText(tr("Scripts"));
+    changed |= ImGui::Checkbox(tr("Open scripts in the built-in code editor"), &settings_.builtinCodeEditor);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Window > General > Code Editor (Ctrl+2). Off: scripts open in the external editor below."));
+    bool server = codeEditor_.serverEnabled();
+    if (ImGui::Checkbox(tr("C# completion and live errors (language server)"), &server)) {
+        codeEditor_.setServerEnabled(server);
+        settings_.modules["codeEditor"] = codeEditor_.settings();
+        changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", codeEditor_.serverStatus().c_str());
     const char* presets[] = {"code", "cursor", "rider", ""};
     const char* presetNames[] = {"Visual Studio Code", "Cursor", "JetBrains Rider", tr("System default app")};
     int preset = -1;
     for (int i = 0; i < 4; ++i)
         if (settings_.scriptEditor == presets[i]) preset = i;
-    if (ImGui::BeginCombo(tr("Code editor"), preset >= 0 ? presetNames[preset] : settings_.scriptEditor.c_str())) {
+    if (ImGui::BeginCombo(tr("External code editor"), preset >= 0 ? presetNames[preset] : settings_.scriptEditor.c_str())) {
         for (int i = 0; i < 4; ++i)
             if (ImGui::Selectable(presetNames[i], preset == i)) {
                 settings_.scriptEditor = presets[i];

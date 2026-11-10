@@ -52,27 +52,14 @@ namespace MultiEngine.Generators
 
         // ------------------------------------------------------------------ diagnostics
 
-        private static readonly DiagnosticDescriptor NotPartial = new DiagnosticDescriptor(
-            "ME001", "Type must be partial", "'{0}' must be declared partial so the network code can be generated",
-            "MultiEngine", DiagnosticSeverity.Error, true);
-        private static readonly DiagnosticDescriptor NestedOrGeneric = new DiagnosticDescriptor(
-            "ME002", "Unsupported declaration", "'{0}' must be a top-level, non-generic type",
-            "MultiEngine", DiagnosticSeverity.Error, true);
-        private static readonly DiagnosticDescriptor BadComponentField = new DiagnosticDescriptor(
-            "ME003", "Unsupported component field", "Field '{0}' of type '{1}' cannot be in a component or an event: they may contain only unmanaged data such as numbers, bool, Vector3, EntityId, FixedString64, enums or unmanaged structs",
-            "MultiEngine", DiagnosticSeverity.Error, true);
-        private static readonly DiagnosticDescriptor BadMessageParameter = new DiagnosticDescriptor(
-            "ME004", "Unsupported message parameter", "Parameter '{0}' of type '{1}' is not supported in messages (use numbers, bool, string, Vector3, EntityId, enums, unmanaged structs or arrays of those)",
-            "MultiEngine", DiagnosticSeverity.Error, true);
-        private static readonly DiagnosticDescriptor NoPrimaryConstructor = new DiagnosticDescriptor(
-            "ME005", "Message needs parameters", "'{0}' must be declared with a parameter list, for example partial record {0}(EntityId Target)",
-            "MultiEngine", DiagnosticSeverity.Error, true);
-        private static readonly DiagnosticDescriptor SyncOnEvent = new DiagnosticDescriptor(
-            "ME007", "[Sync] / [Quantize] on an event", "[{0}] on '{1}' has no effect: events stay in the world that emitted them (send an RPC to reach the other side)",
-            "MultiEngine", DiagnosticSeverity.Warning, true);
-        private static readonly DiagnosticDescriptor BadQuantize = new DiagnosticDescriptor(
-            "ME006", "Invalid [Quantize]", "[Quantize] on '{0}': only float and Vector3 fields can be quantized, with 1 to 32 bits and max greater than min",
-            "MultiEngine", DiagnosticSeverity.Error, true);
+        // (descriptions and the full list: Rules.cs)
+        private static readonly DiagnosticDescriptor NotPartial = Rules.NotPartial;
+        private static readonly DiagnosticDescriptor NestedOrGeneric = Rules.NestedOrGeneric;
+        private static readonly DiagnosticDescriptor BadComponentField = Rules.BadComponentField;
+        private static readonly DiagnosticDescriptor BadMessageParameter = Rules.BadMessageParameter;
+        private static readonly DiagnosticDescriptor NoPrimaryConstructor = Rules.NoPrimaryConstructor;
+        private static readonly DiagnosticDescriptor SyncOnEvent = Rules.SyncOnEvent;
+        private static readonly DiagnosticDescriptor BadQuantize = Rules.BadQuantize;
 
         // ------------------------------------------------------------------ output
 

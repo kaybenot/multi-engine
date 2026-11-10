@@ -5,5 +5,10 @@
   <PropertyGroup>
     <RootNamespace>MultiEngine</RootNamespace>
     <EnableDynamicLoading>true</EnableDynamicLoading>
+    <!-- Engine.Managed.xml next to the DLL: hovers in every IDE and the documentation site
+         (Engine.Tools docs) come from the /// comments. Every public type and member must have
+         one, so the documentation can never fall behind the API: a missing comment is an error. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>$(WarningsAsErrors);CS1591;CS1573;CS1572;CS1574</WarningsAsErrors>
   </PropertyGroup>
 </Project>

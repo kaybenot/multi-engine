@@ -3,6 +3,11 @@ using MultiEngine.Interop;
 
 namespace MultiEngine;
 
+/// <summary>Where a ray hit a collider (<see cref="Physics.Raycast"/>).</summary>
+/// <param name="Entity">The entity whose collider was hit.</param>
+/// <param name="Point">The hit point in world space.</param>
+/// <param name="Normal">The surface normal at the hit point (unit length, pointing out of the collider).</param>
+/// <param name="Distance">Distance from the ray's origin to <paramref name="Point"/>, in meters.</param>
 public readonly record struct RaycastHit(EntityId Entity, Vector3 Point, Vector3 Normal, float Distance);
 
 /// <summary>
@@ -22,6 +27,20 @@ public sealed unsafe class Physics
     }
 
     /// <summary>First collider hit by a ray. <paramref name="ignore"/>: e.g. the character that shoots.</summary>
+    /// <param name="origin">Start of the ray, in world space.</param>
+    /// <param name="direction">Direction of the ray (normalized by the engine).</param>
+    /// <param name="maxDistance">How far to look, in meters.</param>
+    /// <param name="hit">The hit, when the method returns true.</param>
+    /// <param name="ignore">An entity whose colliders the ray passes through.</param>
+    /// <returns>True if something was hit.</returns>
+    /// <example>
+    /// <code>
+    /// ref var t = ref World.Get&lt;Transform&gt;(shooter);
+    /// var forward = new Vector3(-MathF.Sin(t.Yaw), 0, -MathF.Cos(t.Yaw));
+    /// if (Physics.Raycast(t.Position + Vector3.UnitY, forward, 50f, out var hit, ignore: shooter))
+    ///     Log.Info($"hit {hit.Entity} at {hit.Distance:0.0} m");
+    /// </code>
+    /// </example>
     public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default)
     {
         float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
@@ -38,6 +57,9 @@ public sealed unsafe class Physics
     }
 
     /// <summary>Server: pushes a dynamic rigid body (impulse in N·s, i.e. mass × velocity change).</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <param name="impulse">Impulse in world space.</param>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
     public void AddImpulse(EntityId entity, Vector3 impulse)
     {
         if (!_server) throw new InvalidOperationException("Physics.AddImpulse works on the server (the client only shows what the server simulates).");

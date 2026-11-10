@@ -59,7 +59,9 @@ public sealed unsafe class EventBus
     /// disposed. Subscriptions end when the game code is hot-reloaded: subscribe again in
     /// <c>OnReload</c> (or use <c>[Handler]</c> methods in systems, which are bound automatically).
     /// </summary>
+    /// <param name="handler">Called with each event, by reference (valid only during the call).</param>
     /// <param name="name">How the editor lists the subscriber (default: the class of the handler).</param>
+    /// <returns>Dispose it to stop the calls.</returns>
     public EventSubscription Subscribe<T>(EventCallback<T> handler, string? name = null) where T : unmanaged, IEvent
     {
         ArgumentNullException.ThrowIfNull(handler);
@@ -239,8 +241,10 @@ public sealed class EventSubscription : IDisposable
         _key = key;
     }
 
+    /// <summary>False once disposed.</summary>
     public bool IsActive => _bus is not null;
 
+    /// <summary>Stops the calls. Safe to call more than once.</summary>
     public void Dispose()
     {
         _bus?.Unsubscribe(_key);
@@ -298,11 +302,15 @@ public readonly unsafe ref struct EventRange<T> where T : unmanaged, IEvent
         _to = to;
     }
 
+    /// <summary>How many events the range covers (some may have been dropped since, see the remarks of <see cref="EventBus"/>).</summary>
     public int Count => _to > _from ? (int)(_to - _from) : 0;
+    /// <summary>True when there is nothing to read.</summary>
     public bool IsEmpty => Count == 0;
 
+    /// <summary>For <c>foreach (ref readonly var e in range)</c>.</summary>
     public Enumerator GetEnumerator() => new(_channel, _from, _to);
 
+    /// <summary>Copies the events into an array (allocates; for keeping them past the frame).</summary>
     public T[] ToArray()
     {
         var result = new List<T>(Count);
@@ -310,6 +318,7 @@ public readonly unsafe ref struct EventRange<T> where T : unmanaged, IEvent
         return result.ToArray();
     }
 
+    /// <summary>Walks the events in place, oldest first.</summary>
     public ref struct Enumerator
     {
         private readonly EventChannelView* _channel;
@@ -325,6 +334,7 @@ public readonly unsafe ref struct EventRange<T> where T : unmanaged, IEvent
             _current = 0;
         }
 
+        /// <summary>Advances to the next event; false at the end.</summary>
         public bool MoveNext()
         {
             if (_channel == null) return false;
@@ -335,6 +345,7 @@ public readonly unsafe ref struct EventRange<T> where T : unmanaged, IEvent
         }
 
         // Re-reads the channel every time: emitting during the loop may have moved the storage.
+        /// <summary>The current event, by reference (valid until another event of this type is emitted).</summary>
         public readonly ref readonly T Current =>
             ref Unsafe.AsRef<T>(_channel->Data + (long)(_current - _channel->FirstSeq) * Unsafe.SizeOf<T>());
     }
