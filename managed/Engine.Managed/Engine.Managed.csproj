@@ -11,4 +11,8 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <WarningsAsErrors>$(WarningsAsErrors);CS1591;CS1573;CS1572;CS1574</WarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- managed/Engine.Managed.Tests: tests of the database, prefs and await support without the C++ engine -->
+    <InternalsVisibleTo Include="Engine.Managed.Tests" />
+  </ItemGroup>
 </Project>

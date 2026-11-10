@@ -7,3 +7,6 @@ Builds/
 .idea/
 *.user
 *.suo
+
+# Written while the game runs in the editor: play mode database (SQLite) and prefs
+Saved/

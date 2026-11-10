@@ -63,6 +63,12 @@ public:
     virtual render::SceneRenderer& renderer() = 0;
     virtual const std::string& gpuName() const = 0;
 
+    // ---- C#
+    // The database browser on the C# side (Database module, me/scripting/NativeApi.h): a JSON
+    // request in, a JSON answer out ({"ok": false, "error": "..."} when it fails). Blocks while
+    // the database works: call it from a worker thread (it is thread-safe).
+    virtual std::string databaseRequest(const std::string& json) = 0;
+
     // ---- windows
     // Open / closed state of a window, remembered across sessions (id = the ImGui id after ###).
     virtual bool& windowOpen(const std::string& id, bool openByDefault = false) = 0;

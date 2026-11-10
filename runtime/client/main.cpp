@@ -1,6 +1,9 @@
 // Game client. Runs from a game build made by the editor:
 //
-//   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync]
+//   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--user-data FOLDER]
+//
+// --user-data: where Prefs (C#) are stored instead of the player's user folder, e.g. to run
+// several clients on one machine with different settings.
 //
 // F9 starts / stops a profiler recording (profiler module), written to Profiles/client-*.meprof.
 //
@@ -97,7 +100,7 @@ int main(int argc, char** argv) {
     SDL_SetMainReady();
     GameRuntime game;
     std::string error;
-    if (!game.load(executableDirectory(), kModuleClient, &error)) {
+    if (!game.load(executableDirectory(), kModuleClient, &error, GameRuntime::managedArgs(argc, argv))) {
         logError("cannot start: {}", error);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game", error.c_str(), nullptr);
         return 1;

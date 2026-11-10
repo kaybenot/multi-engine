@@ -34,10 +34,13 @@ public static unsafe class Bootstrap
             // Called again when the editor opens another project: drop the previous game code.
             if (s_game is not null)
             {
-                foreach (var context in s_worlds.Values) context.ClearSystems();
+                foreach (var context in s_worlds.Values)
+                {
+                    context.ClearSystems();
+                    context.Shutdown();
+                }
                 s_worlds.Clear();
-                ComponentTypes.Reset();
-                WorldContext.ClearNameCache();
+                ForgetGameTypes();
                 s_game.Unload();
                 s_game = null;
             }
@@ -58,6 +61,9 @@ public static unsafe class Bootstrap
             exports->ComponentChanged = &ComponentChanged;
             exports->ComponentRemoved = &ComponentRemoved;
             exports->Reload = &Reload;
+            exports->Configure = &Configure;
+            exports->DatabaseRequest = &DatabaseRequest;
+            exports->FreeString = &FreeString;
 
             Log.Info($"C# ready ({RuntimeInformation.FrameworkDescription}): " +
                      string.Join(", ", s_game.Assemblies.Select(a => a.GetName().Name)));
@@ -76,6 +82,27 @@ public static unsafe class Bootstrap
         try { return Registration.RegisterAll(s_game!.Types, components, rpcs) ? 1 : 0; }
         catch (Exception ex) { Fail("RegisterTypes", ex); return 0; }
     }
+
+    /// <summary>What the engine tells C# about the process (role, project folder, settings, modules), as JSON. Again after every settings change.</summary>
+    [UnmanagedCallersOnly]
+    private static void Configure(byte* json)
+    {
+        try { EngineEnvironment.Apply(Marshal.PtrToStringUTF8((IntPtr)json) ?? "{}"); }
+        catch (Exception ex) { Fail("Configure", ex); }
+    }
+
+    /// <summary>The editor's database browser: JSON request in, JSON answer out (free it with FreeString). Any thread.</summary>
+    [UnmanagedCallersOnly]
+    private static byte* DatabaseRequest(byte* json)
+    {
+        string answer;
+        try { answer = Data.DatabaseBrowser.Handle(Marshal.PtrToStringUTF8((IntPtr)json) ?? "{}"); }
+        catch (Exception ex) { answer = "{\"ok\":false,\"error\":" + System.Text.Json.JsonSerializer.Serialize(ex.Message) + "}"; }
+        return (byte*)Marshal.StringToCoTaskMemUTF8(answer);
+    }
+
+    [UnmanagedCallersOnly]
+    private static void FreeString(byte* text) => Marshal.FreeCoTaskMem((IntPtr)text);
 
     [UnmanagedCallersOnly]
     private static long CreateServerWorld(void* server, void* world)
@@ -110,6 +137,7 @@ public static unsafe class Bootstrap
             if (!s_worlds.Remove(handle, out var context)) return;
             context.ForEach<GameSystem>(nameof(GameSystem.OnStop), s => s.OnStop());
             context.ClearSystems();
+            context.Shutdown();  // after OnStop: what it saved is written
         }
         catch (Exception ex) { Fail("DestroyWorld", ex); }
     }
@@ -124,7 +152,13 @@ public static unsafe class Bootstrap
     [UnmanagedCallersOnly]
     private static void Tick(long handle, float dt)
     {
-        try { Get(handle)?.ForEach<GameSystem>(nameof(GameSystem.OnTick), s => s.OnTick(dt)); }
+        try
+        {
+            var context = Get(handle);
+            if (context is null) return;
+            context.Update();  // code waiting after an await, prefs autosave
+            context.ForEach<GameSystem>(nameof(GameSystem.OnTick), s => s.OnTick(dt));
+        }
         catch (Exception ex) { Fail("Tick", ex); }
     }
 
@@ -245,8 +279,7 @@ public static unsafe class Bootstrap
         }
 
         foreach (var context in s_worlds.Values) context.ClearSystems();
-        ComponentTypes.Reset();
-        WorldContext.ClearNameCache();
+        ForgetGameTypes();
         var oldCode = s_game.Unload();
         s_game = fresh;
 
@@ -256,6 +289,15 @@ public static unsafe class Bootstrap
             context.ForEach<GameSystem>(nameof(GameSystem.OnReload), s => s.OnReload());
         }
         return oldCode;
+    }
+
+    /// <summary>Caches that hold game types would keep the old game assemblies loaded.</summary>
+    private static void ForgetGameTypes()
+    {
+        ComponentTypes.Reset();
+        WorldContext.ClearNameCache();
+        EngineJson.Reset();
+        Data.RecordBinding.ClearCache();
     }
 
     private static long Add(WorldContext context)

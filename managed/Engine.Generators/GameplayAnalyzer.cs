@@ -33,8 +33,7 @@ namespace MultiEngine.Generators
                 start.RegisterSymbolAction(c => AnalyzeField(c, engine), SymbolKind.Field);
                 start.RegisterOperationAction(c => AnalyzeInvocation(c, engine), OperationKind.Invocation);
                 start.RegisterOperationAction(c => AnalyzeMemberUse(c, engine), OperationKind.PropertyReference, OperationKind.Invocation);
-                start.RegisterSyntaxNodeAction(c => AnalyzeAsyncLambda(c, engine), SyntaxKind.ParenthesizedLambdaExpression,
-                    SyntaxKind.SimpleLambdaExpression, SyntaxKind.AnonymousMethodExpression, SyntaxKind.LocalFunctionStatement);
+                start.RegisterOperationAction(c => AnalyzeConfigureAwait(c, engine), OperationKind.Invocation);
             });
         }
 
@@ -106,10 +105,6 @@ namespace MultiEngine.Generators
             var location = method.Locations.FirstOrDefault(l => l.IsInSource);
             if (location == null) return;
             var owner = method.ContainingType;
-
-            // ME109: async methods of systems
-            if (method.IsAsync && engine.IsSystem(owner))
-                context.ReportDiagnostic(Diagnostic.Create(Rules.AsyncInSystem, location, method.Name));
 
             if (!EngineTypes.Has(method, engine.Handler)) return;
             bool server = engine.Derives(owner, engine.ServerSystem);
@@ -214,7 +209,7 @@ namespace MultiEngine.Generators
 
         // ---------------------------------------------------------------- too early
 
-        private static readonly ImmutableHashSet<string> s_lateMembers = ImmutableHashSet.Create("World", "Physics", "Events", "Net", "Input", "ClientIndex", "GetSystem");
+        private static readonly ImmutableHashSet<string> s_lateMembers = ImmutableHashSet.Create("World", "Physics", "Events", "Net", "Input", "ClientIndex", "GetSystem", "Db", "Prefs");
 
         private static void AnalyzeMemberUse(OperationAnalysisContext context, EngineTypes engine)
         {
@@ -245,21 +240,19 @@ namespace MultiEngine.Generators
             return false;
         }
 
-        private static void AnalyzeAsyncLambda(SyntaxNodeAnalysisContext context, EngineTypes engine)
+        // ME109: await x.ConfigureAwait(false) in a system leaves the world's thread
+        private static void AnalyzeConfigureAwait(OperationAnalysisContext context, EngineTypes engine)
         {
-            bool isAsync = context.Node switch
-            {
-                AnonymousFunctionExpressionSyntax f => f.AsyncKeyword.IsKind(SyntaxKind.AsyncKeyword),
-                LocalFunctionStatementSyntax l => l.Modifiers.Any(SyntaxKind.AsyncKeyword),
-                _ => false,
-            };
-            if (!isAsync) return;
+            var invocation = (IInvocationOperation)context.Operation;
+            if (invocation.TargetMethod.Name != "ConfigureAwait" || invocation.Arguments.Length != 1) return;
+            var awaitable = invocation.TargetMethod.ContainingType;
+            if (awaitable?.ContainingNamespace?.ToDisplayString() != "System.Threading.Tasks") return;
+            var value = invocation.Arguments[0].Value.ConstantValue;
+            if (!value.HasValue || !(value.Value is bool b) || b) return;
             var type = context.ContainingSymbol?.ContainingType;
-            if (!engine.IsSystem(type)) return;
-            string name = context.Node is LocalFunctionStatementSyntax local ? local.Identifier.ValueText : "lambda";
-            var location = context.Node is LocalFunctionStatementSyntax lf ? lf.Identifier.GetLocation()
-                : ((AnonymousFunctionExpressionSyntax)context.Node).AsyncKeyword.GetLocation();
-            context.ReportDiagnostic(Diagnostic.Create(Rules.AsyncInSystem, location, name));
+            while (type != null && !engine.IsSystem(type)) type = type.ContainingType;  // lambdas and local functions
+            if (type == null) return;
+            context.ReportDiagnostic(Diagnostic.Create(Rules.AsyncInSystem, invocation.Syntax.GetLocation(), type.Name));
         }
     }
 }

@@ -15,8 +15,8 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
-  <!-- Every project except the generator itself and the tools gets the networking source generator. -->
-  <ItemGroup Condition="'$(MSBuildProjectName)' != 'Engine.Generators' and '$(MSBuildProjectName)' != 'Engine.Tools'">
+  <!-- Every project except the generator itself, the tools and the database drivers gets the networking source generator. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' != 'Engine.Generators' and '$(MSBuildProjectName)' != 'Engine.Tools' and '$(MSBuildProjectName)' != 'Engine.DatabaseDrivers'">
     <ProjectReference Include="$(MSBuildThisFileDirectory)Engine.Generators\Engine.Generators.csproj"
                       OutputItemType="Analyzer"
                       ReferenceOutputAssembly="false" />

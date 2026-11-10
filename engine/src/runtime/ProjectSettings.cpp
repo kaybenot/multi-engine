@@ -36,7 +36,7 @@ void read(const json& j, const char* key, T& value) {
 json playerJson(const PlayerSettings& s) {
     return {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
             {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
-            {"vsync", s.vsync}};
+            {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder}};
 }
 void playerFrom(const json& j, PlayerSettings& s) {
     read(j, "productName", s.productName);
@@ -46,6 +46,7 @@ void playerFrom(const json& j, PlayerSettings& s) {
     read(j, "windowHeight", s.windowHeight);
     read(j, "fullscreen", s.fullscreen);
     read(j, "vsync", s.vsync);
+    read(j, "prefsInGameFolder", s.prefsInGameFolder);
     s.windowWidth = std::clamp(s.windowWidth, 320, 16384);
     s.windowHeight = std::clamp(s.windowHeight, 240, 16384);
 }

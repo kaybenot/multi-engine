@@ -83,7 +83,7 @@ namespace MultiEngine.Generators
         public static readonly DiagnosticDescriptor TooEarly = new DiagnosticDescriptor(
             "ME106", "System used before it is set up", "'{0}' is not set yet in a constructor or field initializer; use it in OnStart",
             Category, DiagnosticSeverity.Warning, true,
-            "World, Net, Physics, Events, Input and GetSystem are assigned after the system is constructed. In a constructor or a field initializer they are still null; do the setup in OnStart (or OnReload after a hot reload).");
+            "World, Net, Physics, Events, Input, Db, Prefs and GetSystem are assigned after the system is constructed. In a constructor or a field initializer they are still null; do the setup in OnStart (or OnReload after a hot reload).");
 
         public static readonly DiagnosticDescriptor StateInSystem = new DiagnosticDescriptor(
             "ME107", "Game state in a system field", "Field '{0}' of system '{1}' is lost on hot reload and is not replicated; keep game state in components",
@@ -96,9 +96,9 @@ namespace MultiEngine.Generators
             "Only fields of [Component] structs are replicated. Add [Component] (and IComponent) to the struct, or remove the attribute.");
 
         public static readonly DiagnosticDescriptor AsyncInSystem = new DiagnosticDescriptor(
-            "ME109", "async code in a system", "'{0}' is async: the code after an await may run on another thread, where the world must not be touched",
+            "ME109", "await that leaves the world's thread", "ConfigureAwait(false) in system '{0}': the code after this await runs on a thread-pool thread, where the world must not be touched",
             Category, DiagnosticSeverity.Warning, true,
-            "Worlds, components and the network API are not thread-safe and must be used from system callbacks only. Spread work over ticks (a timer in a component) instead of awaiting; for real background work, hand the result back through a thread-safe queue that OnTick reads.");
+            "In systems, the code after an await continues on the world's thread at the start of the next tick (server) or frame (client), so it may use World, Net and Db as usual (e.g. after await Db.LoadAsync). ConfigureAwait(false) gives that up: the rest of the method runs on a thread-pool thread, where worlds, components, the network API and the database must not be used. Remove it, or keep that code free of engine calls.");
 
         public static ImmutableArray<DiagnosticDescriptor> All { get; } = ImmutableArray.Create(
             NotPartial, NestedOrGeneric, BadComponentField, BadMessageParameter, NoPrimaryConstructor, BadQuantize, SyncOnEvent,

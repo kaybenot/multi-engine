@@ -8,8 +8,11 @@
 //     Managed/                        Engine.Managed.dll (+ runtimeconfig) and Game.*.dll
 //                                     (the server gets Game.Server.dll, the client Game.Client.dll)
 //     Content/Assets/...              scenes, prefabs (+ .meta files with asset ids)
+//     Managed/Database/               database drivers (server only, when the Database module is on)
 //     Content/Library/Imported/       converted meshes (client only)
 //     shaders/                        compiled shaders (client only)
+//     Saved/                          written while the game runs: SQLite database and prefs of the
+//                                     server, Prefs of a portable client (created on first use)
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -44,7 +47,17 @@ public:
 
     // Reads game.json, opens Content/, starts the enabled modules of `context`
     // (kModuleServer / kModuleClient), loads C# from Managed/ and registers all types.
-    bool load(const std::filesystem::path& gameDir, uint32_t context, std::string* error);
+    // managedArgs: command line options for the C# side (see managedArgs()).
+    bool load(const std::filesystem::path& gameDir, uint32_t context, std::string* error,
+              const nlohmann::json& managedArgs = nlohmann::json::object());
+
+    // Command line options both executables pass to C#:
+    //   --db "<connection string>"   database of the server (overrides Project Settings → Database → build)
+    //   --db-provider sqlite|postgres|mysql
+    //   --user-data <folder>         where Prefs are stored (e.g. several clients on one machine)
+    static nlohmann::json managedArgs(int argc, char** argv);
+    // How many arguments at argv[i] are one of those options (0 if none), so main() can skip them.
+    static int managedArgCount(int argc, char** argv, int i);
 
     const GameConfig& config() const { return config_; }
     const std::filesystem::path& directory() const { return dir_; }

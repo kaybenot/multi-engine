@@ -341,6 +341,7 @@ void EditorApp::drawWindowMenu() {
     // modules add their own windows to this menu too (Profiler, Frame Debugger)
     if (ImGui::BeginMenu(tr("Analysis"))) {
         ImGui::MenuItem(tr("Events"), "Ctrl+8", &windowOpen("Events", false));
+        ImGui::MenuItem(tr("Prefs"), nullptr, &windowOpen("Prefs", false));
         ImGui::EndMenu();
     }
     ImGui::MenuItem(tr("Package Manager"), nullptr, &windowOpen("PackageManager", false));

@@ -20,7 +20,8 @@ Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest
 │ ITransport: LoopbackNetwork (edytor/testy)                 │
 ├──────────────── moduły (modules/, włączane per projekt) ───┤
 │ Jolt Physics · ENet (UDP) · .NET · Vulkan · Profiler ·     │
-│ Git (edytor) · import modeli assimp (edytor) · ...         │
+│ Baza danych (SQLite / PostgreSQL / MySQL) · Git (edytor) · │
+│ import modeli assimp (edytor) · ...                        │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -68,6 +69,7 @@ MojaGra/
   Scripts/Client/       systemy klienta                             -> Game.Client.dll
   Library/              generowane: skompilowane skrypty, zaimportowane modele (nie idzie do gita)
   Builds/               buildy gry z edytora: serwer + klient (nie idzie do gita)
+  Saved/                zapisywane przez tryb gry: baza SQLite i Prefs (nie idzie do gita; usunięcie = start od zera)
 ```
 
 Projekt nie zawiera ścieżki do silnika. Edytor przy otwarciu zapisuje ją w `Library/Engine.props`. Bez edytora (np. na serwerze CI) wystarczy zmienna środowiskowa `MULTI_ENGINE_DIR`.
@@ -91,7 +93,7 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Zasoby** | Utwórz (folder, scena, prefab, skrypty C#), Pokaż w Eksploratorze, Otwórz, Usuń, Importuj nowy zasób, Odśwież (Ctrl+R, razem z kompilacją skryptów), Importuj wszystko ponownie, Otwórz projekt C# |
 | **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, Światło (słońce, ambient, punktowe, reflektor, powierzchniowe), znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
 | **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
-| **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; okna modułów: Profiler, Debugger klatki), Kontrola wersji, Przywróć układ okien |
+| **Okno** | Ogólne (Scena, Inspektor, Hierarchia, Projekt, Konsola), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; Prefs; okna modułów: Profiler, Debugger klatki), Baza danych (Ctrl+9), Kontrola wersji, Przywróć układ okien |
 | **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje modułów |
 | **Pomoc** | Dokumentacja, dokumentacja API C#, przewodnik po skryptach, przewodnik po silniku (ten plik), O programie, folder silnika, logi i raporty awarii |
 
@@ -116,6 +118,8 @@ Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 | **Ustawienia projektu** | Player, Network, Prediction, Rendering, Packages i strony modułów (Physics). Opis niżej. |
 | **Zdarzenia** | Okno → Analiza → Zdarzenia (Ctrl+8). W trybie gry: zdarzenia każdego świata na żywo, kto je wysłał, kto odebrał, pauza przy wybranym zdarzeniu, ręczne wysłanie. Opis w „Zdarzenia (Event Bus)”. |
 | **Profiler / Debugger klatki** | Okno → Analiza. Opis niżej. |
+| **Baza danych** | Okno → Baza danych (Ctrl+9): tabele, wiersze, edycja rekordów, konsola SQL. Opis w „Zapis danych”. |
+| **Prefs** | Okno → Analiza → Prefs: lokalne ustawienia serwera i każdego klienta trybu gry (klucz / wartość), z edycją. |
 
 **Skrypty C#.** Nowy skrypt powstaje z szablonu i otwiera się we wbudowanym edytorze kodu (opis niżej; w Ustawieniach można zamiast niego wybrać VS Code, Cursor, Ridera albo domyślną aplikację). Po zapisaniu pliku edytor sam kompiluje projekt (`dotnet build`) i przeładowuje kod: nowy komponent od razu jest na liście „Dodaj komponent”. Jeśli usuniesz albo zepsujesz skrypt, jego komponenty zostają w scenie jako „brak skryptu” z zachowanymi danymi.
 
@@ -128,13 +132,13 @@ Moduły dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 **Build gry.** Serwer (`<Gra>Server.exe`, bez okna) dostaje `Game.Shared` i `Game.Server`, klient (`<Gra>.exe`) dostaje `Game.Shared` i `Game.Client`. Kod serwera nigdy nie trafia do folderu klienta. Oba foldery mają silnik, zawartość gry i działają bez edytora:
 
 ```
-SampleGameServer.exe --port 7777 [--bind 0.0.0.0] [--scene Assets/Scenes/X.scene]
-SampleGame.exe --connect 192.168.1.10:7777
+SampleGameServer.exe --port 7777 [--bind 0.0.0.0] [--scene Assets/Scenes/X.scene] [--db "<connection string>"] [--db-provider postgres]
+SampleGame.exe --connect 192.168.1.10:7777 [--user-data D:\Gracz2]
 ```
 
 W kliencie (SampleGame): WASD ruch, Spacja skok, LPM albo F atak, PPM obrót kamery, kółko zoom, F1 pomoc. Do uruchomienia potrzebny jest .NET 8+ (runtime).
 
-Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5 Scena/Inspektor/Hierarchia/Projekt, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
+Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5 Scena/Inspektor/Hierarchia/Projekt, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+9 baza danych, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
 
 ### Edytor kodu, podpowiedzi i linter
 
@@ -330,6 +334,44 @@ C++ (moduły silnika, np. przyszłe wyzwalacze fizyki) używa tej samej szyny: `
 
 Nagrywanie działa tylko wtedy, gdy okno jest otwarte (albo jest ustawiona pauza na typie). Bez tego zdarzenia kosztują tylko kopię do kolejki. Profiler pokazuje liczniki `Server events` / `Client events` i osobne strefy handlerów.
 
+## Zapis danych: baza danych i Prefs
+
+Komponenty żyją tak długo jak świat. To, co ma przetrwać restart, zapisują dwa mechanizmy (pełny opis z przykładami: podręcznik, rozdział „Zapis danych”):
+
+| Potrzebujesz | Użyj | Gdzie |
+|---|---|---|
+| dane gry między sesjami serwera: konta, postacie, ekwipunek, gildie, stan świata | `Db` w [ServerSystem](managed/Engine.Managed/Systems/Systems.cs) (moduł `me.database`) | serwer |
+| lokalne ustawienia: głośność, klawisze, ostatni serwer | `Prefs` w każdym systemie | klient (i serwer) |
+
+**Baza danych bez SQL.** Rekord to zwykła klasa C# z kluczem. Silnik sam tworzy tabele, kolumny i zapytania:
+
+```csharp
+[Persistent("players")]
+public sealed class PlayerSave
+{
+    [Key] public string Account = "";
+    [Indexed] public string Name = "";      // własna kolumna z indeksem: szybkie wyszukiwanie
+    public int Level = 1;
+    public List<string> Items = new();      // listy, zagnieżdżone klasy, Vector3, enumy
+}
+
+Db.Save(save);                                                   // nie blokuje ticka
+var save = await Db.LoadOrCreateAsync<PlayerSave>(account);      // kod po await: następny tick, wątek serwera
+var top = await Db.Query<PlayerSave>().Where(p => p.Level > 10).OrderByDescending(p => p.Level).Take(10).ToListAsync();
+Db.Set("world.day", 12);                                         // pojedyncze wartości
+```
+
+- **Rekord to JSON** (kolumna `_data`) plus kolumny klucza i pól `[Indexed]`. Dodanie albo usunięcie pola nie wymaga migracji (brakujące pola dostają wartości domyślne klasy), a nowe `[Indexed]` jest wypełniane z zapisanych rekordów. `Where` / `OrderBy` w C# są tłumaczone na SQL dla każdej bazy. Pola indeksowane czyta z kolumny, pozostałe z JSON-a.
+- **Zapis w tle.** `Save` robi kopię rekordu i od razu wraca. Jeden wątek zapisuje zebrane zmiany paczkami, w transakcji, co *flush interval* (domyślnie 0,5 s). Odczyt widzi zapisy, które jeszcze czekają, a zapytanie najpierw czeka na zapis. Przy zatrzymaniu serwera wszystko jest dopisywane.
+- **Awarie.** Gdy baza nie odpowiada, zapisy czekają i są ponawiane. Jeśli serwer kończy pracę, a baza nadal nie działa, zostają w `Saved/Database/unsaved-*.json` i są zapisywane przy następnym starcie. Zapis odrzucony przez bazę (np. powtórzona wartość `[Indexed(Unique = true)]`) nie blokuje innych i trafia do `Saved/Database/rejected.jsonl`.
+- **`await` w systemach.** Każdy świat ma własny `SynchronizationContext`: kod po `await` wraca na wątek świata na początku następnego ticka (serwer) albo klatki (klient). Po zatrzymaniu świata albo hot reloadzie oczekujący kod jest porzucany, więc nie trzyma starego kodu gry w pamięci. Reguła analizatora ME109 ostrzega tylko przed `ConfigureAwait(false)`.
+
+**Gdzie są dane** (Ustawienia projektu → Database, plik `ProjectSettings/Database.json`): osobny profil dla trybu gry i dla serwera z buildu. Domyślnie **SQLite**, czyli jeden plik bez instalowania czegokolwiek (`Saved/Database/editor.db` w projekcie, `Saved/game.db` obok serwera). Na produkcję **PostgreSQL** albo **MySQL / MariaDB**: na tej samej maszynie co serwer gry (np. Docker) albo jako hostowana baza. Kod gry się nie zmienia. `${NAZWA}` w connection stringu to zmienna środowiskowa (hasła poza gitem), a `--db` / `--db-provider` serwera i `ME_DB_CONNECTION` / `ME_DB_PROVIDER` nadpisują profil buildu. Gracze nigdy nie łączą się z bazą, tylko serwer.
+
+Kod bazy jest w C# (`managed/Engine.Managed/Database`, przez ADO.NET). Sterowniki (Microsoft.Data.Sqlite, Npgsql, MySqlConnector) buduje `managed/Engine.DatabaseDrivers` do `bin/managed/Database/`. Są ładowane dopiero przy pierwszym użyciu `Db`, a build gry kopiuje je tylko do serwera (z natywnym SQLite dla platformy buildu). Klient nigdy ich nie dostaje. `managed/Engine.Managed.Tests` testuje całość (`build.bat test`): SQLite zawsze, PostgreSQL i MySQL / MariaDB, gdy `ME_TEST_POSTGRES` / `ME_TEST_MYSQL` zawierają connection stringi.
+
+**Prefs** to zamiennik `PlayerPrefs` z Unity z typami: `Prefs.Get("volume", 0.8f)`, `Prefs.Set("volume", 0.5f)`, `Prefs.Section<GraphicsSettings>()` (cała klasa ustawień, zapisywana sama). Wartością może być wszystko, co da się zapisać jako JSON. Zapis jest automatyczny (sekundę po zmianie i przy zamykaniu) i atomowy, z kopią `.bak`, więc awaria nie psuje pliku. Klient trzyma Prefs w folderze użytkownika (`%APPDATA%\Firma\Gra\prefs.json`), a nie w folderze gry, który bywa tylko do odczytu i jest czyszczony przy aktualizacjach. Ustawienia projektu → Player → *Prefs in the game folder* przełącza na `Saved/prefs.json` obok gry (gry przenośne), a `--user-data <folder>` wybiera dowolny folder. W trybie gry serwer i każdy klient mają osobny plik w `Saved/Prefs/` projektu. Okno → Analiza → Prefs pokazuje je i edytuje, także w trakcie gry.
+
 ## Jak działa sieć
 
 | Mechanizm | Jak |
@@ -389,6 +431,7 @@ Silnik składa się z małego rdzenia (`engine/`: świat, replikacja, sieć w pa
 | `versioncontrol.git` | `me.versioncontrol.git` | edytor | Okno Kontrola wersji, znaczniki zmienionych plików, gałąź na pasku. |
 | `modelimport.assimp` | `me.modelimport.assimp` | edytor | Import FBX/glTF/OBJ/... do `.mesh` i jego ustawienia w inspektorze. |
 | `shadergraph` | `me.shadergraph` | edytor | Shader Graph (node'y, własne node'y w Slangu), materiały `.mat`, import tekstur do `.tex`. Gry dostają skompilowane shadery i tekstury. |
+| `database` | `me.database` | serwer, edytor | Baza danych dla `Db` w C# (SQLite, PostgreSQL, MySQL / MariaDB), strona Database w Ustawieniach projektu, okno Baza danych. Logika i sterowniki są w C# (`managed/`). Serwer, który nie używa `Db`, niczego nie ładuje. |
 
 ```jsonc
 // modules/<folder>/module.json
@@ -442,12 +485,13 @@ Edycja → Ustawienia projektu (jak Project Settings w Unity). Każda sekcja to 
 
 | Plik | Zawartość |
 |---|---|
-| `Player.json` | nazwa gry dla graczy (tytuł okna, nazwa exe), firma, wersja, rozmiar okna, pełny ekran, vsync |
+| `Player.json` | nazwa gry dla graczy (tytuł okna, nazwa exe), firma, wersja, rozmiar okna, pełny ekran, vsync, gdzie klient trzyma Prefs (folder użytkownika albo folder gry) |
 | `Network.json` | port, tickrate, zasięg widzenia (AOI), maks. klientów, budżet snapshotu, opóźnienie interpolacji |
 | `Prediction.json` | predykcja postaci gracza: włączona, próg korekty, wygładzanie, odległość teleportu |
 | `Physics.json` | grawitacja, kroki symulacji na sekundę, limit ciał, siła pchania przez postacie (strona dodawana przez moduł fizyki) |
 | `Rendering.json` | pole widzenia kamery, kolor tła, ścieżka renderowania (clustered forward), maks. liczba świateł w widoku, cienie (`shadows`: filtr, jądro PCF, precyzja głębi, kaskady, zasięg, atlas, pamięć cieni, bias) |
 | `Packages.json` | włączone moduły, pakiety projektu i ich źródła, adres rejestru |
+| `Database.json` | baza danych trybu gry i serwera z buildu (rodzaj, connection string), co ile zapisywać, jak długo czekać przy zamykaniu (strona dodawana przez moduł bazy danych) |
 | `<Inna>.json` | sekcje modułów (silnik zachowuje je, nawet jeśli nie zna modułu) |
 
 Ustawienia z suwakiem mają obok pole liczbowe: suwak obejmuje typowy zakres, a w polu (przeciągnij albo dwuklik i wpisz) można ustawić każdą wartość w granicach, które silnik naprawdę obsługuje. Wartości są sprawdzane i przycinane do tych granic. Tryb gry w edytorze i buildy używają tych samych ustawień: build dostaje je w `game.json`, więc serwer i klient działają dokładnie z tym, co projekt miał w chwili budowania. Stary blok `server` z `.meproject` jest przenoszony automatycznie przy pierwszym otwarciu.
@@ -527,6 +571,7 @@ modules/             moduły silnika (każdy: module.json, CMakeLists.txt, src/,
   versioncontrol.git/      okno Kontrola wersji (tylko edytor)
   modelimport.assimp/      import modeli (tylko edytor)
   shadergraph/             Shader Graph, materiały, import tekstur (tylko edytor) + testy wszystkich node'ów
+  database/                Ustawienia projektu → Database i okno Baza danych (logika bazy jest w C#)
 cmake/Modules.cmake  wykrywanie i rejestracja modułów (me_register_module, me_link_modules)
 runtime/common/      GameRuntime: wczytanie gry z buildu (game.json, ustawienia, moduły)
 runtime/server/      GameServer: serwer dedykowany (w buildzie gry jako <Gra>Server.exe)
@@ -536,8 +581,9 @@ editor/              edytor: hub, menu, scena, inspektor, projekt, menedżer pak
   src/code/                edytor kodu: dokument, podświetlanie składni, klient LSP
   include/me/editor/       API dla części edytorowych modułów (EditorModule, EditorContext, I18n, Git)
   locales/                 tłumaczenia edytora (<kod>.json)
-managed/             C#: Engine.Managed (API dla gry), Engine.Generators (generator kodu i reguły lintera),
-                     Engine.Tools (serwer językowy, generator dokumentacji, lint)
+managed/             C#: Engine.Managed (API dla gry, w tym Db i Prefs), Engine.Generators (generator kodu i reguły lintera),
+                     Engine.Tools (serwer językowy, generator dokumentacji, lint), Engine.DatabaseDrivers (sterowniki baz
+                     danych → bin/managed/Database), Engine.Managed.Tests (testy bazy danych, Prefs i await bez C++)
 docs/manual/         podręcznik (pl, en), z którego powstaje dokumentacja w bin/docs
 templates/           szablony nowego projektu i skryptów
 tests/               testy silnika, w tym gra przez prawdziwy UDP (+ mała gra w C++ tylko do testów)

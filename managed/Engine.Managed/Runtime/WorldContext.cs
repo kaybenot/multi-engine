@@ -15,6 +15,12 @@ internal abstract unsafe class WorldContext
 
     public readonly EventBus Events;
 
+    /// <summary>Where the code after an await in this world's systems continues (see WorldSyncContext).</summary>
+    public WorldSyncContext Sync { get; private set; } = new();
+
+    private Prefs? _prefs;
+    public Prefs Prefs => _prefs ??= new Prefs(PrefsLocation.For(this));
+
     protected WorldContext(void* world)
     {
         World = new World(world);
@@ -31,6 +37,8 @@ internal abstract unsafe class WorldContext
     /// <param name="reloading">Hot reload: event readers start after what the old systems already saw.</param>
     public void Build(IReadOnlyList<Type> allTypes, bool reloading = false)
     {
+        Sync.Close();
+        Sync = new WorldSyncContext();
         Systems.Clear();
         _handlers.Clear();
         _byType.Clear();
@@ -58,9 +66,37 @@ internal abstract unsafe class WorldContext
     public void ClearSystems()
     {
         Events.Reset();  // subscriptions hold delegates into the game code
+        Sync.Close();    // so do pending awaits
+        Sync = new WorldSyncContext();
+        _prefs?.ReleaseSections();
         Systems.Clear();
         _handlers.Clear();
         _byType.Clear();
+    }
+
+    /// <summary>Start of every tick / frame: the code waiting after an await, then prefs autosave.</summary>
+    public unsafe void Update()
+    {
+        if (Sync.HasWork)
+        {
+            bool profile = Native.Api->ProfileActive() != 0;
+            if (profile) Native.Api->ProfileBegin(Interned.Get("Async continuations"));
+            Events.ClearSource();
+            try { Sync.Run(ex => ReportError("code after await", ex)); }
+            finally
+            {
+                if (profile) Native.Api->ProfileEnd();
+                Events.Dispatch();
+            }
+        }
+        _prefs?.Update();
+    }
+
+    /// <summary>The world is being destroyed (after OnStop): nothing continues, prefs and the database are written.</summary>
+    public virtual void Shutdown()
+    {
+        Sync.Close();
+        _prefs?.Close();
     }
 
     public T GetSystem<T>() where T : GameSystem =>
@@ -68,6 +104,7 @@ internal abstract unsafe class WorldContext
 
     public void Dispatch(uint from, uint rpcId, ReadOnlySpan<byte> payload)
     {
+        using var sync = Sync.Enter();
         if (!_handlers.TryGetValue(rpcId, out var list))
         {
             Log.Warn($"[{Name}] no [Handler] for message {rpcId:x8}");
@@ -93,6 +130,7 @@ internal abstract unsafe class WorldContext
     /// While the profiler records, every call is a zone named "System.Method".</summary>
     public unsafe void ForEach<TSystem>(string what, Action<TSystem> action) where TSystem : GameSystem
     {
+        using var sync = Sync.Enter();
         bool profile = Native.Api->ProfileActive() != 0;
         foreach (var s in Systems)
         {
@@ -181,6 +219,9 @@ internal sealed unsafe class ServerContext : WorldContext
 
     public readonly Physics Physics;
 
+    /// <summary>Opened on first use, so servers that never use a database never load the drivers.</summary>
+    public readonly Database Db = new();
+
     public ServerContext(void* server, void* world) : base(world)
     {
         Net = new ServerNet(server);
@@ -193,7 +234,14 @@ internal sealed unsafe class ServerContext : WorldContext
     protected override void Attach(GameSystem system)
     {
         ((ServerSystem)system).Net = Net;
+        ((ServerSystem)system).Db = Db;
         system.Physics = Physics;
+    }
+
+    public override void Shutdown()
+    {
+        base.Shutdown();
+        Db.Close();
     }
 }
 

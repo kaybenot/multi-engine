@@ -4,7 +4,8 @@
 #
 #    ./build.sh                     engine + editor + tests (Debug)
 #    ./build.sh release             the same in Release
-#    ./build.sh test                build and run the engine tests
+#    ./build.sh test                build and run the engine tests (C++ and C#; the C# database tests
+#                                   also run on PostgreSQL / MySQL when ME_TEST_POSTGRES / ME_TEST_MYSQL are set)
 #    ./build.sh runtime             only the game executables (GameServer + GameClient)
 #    ./build.sh server              only the dedicated server (no graphics libraries needed)
 #    ./build.sh editor [args]       build and start the editor
@@ -81,6 +82,10 @@ echo "Done: $BUILDDIR/bin"
 if [ "$ACTION" = test ]; then
     echo "=== Tests ==="
     "$BUILDDIR/bin/engine_tests"
+    if [ -f bin/tests/Engine.Managed.Tests.dll ]; then
+        echo "=== C# tests (database, prefs) ==="
+        dotnet bin/tests/Engine.Managed.Tests.dll
+    fi
 fi
 if [ "$ACTION" = editor ]; then
     "$BUILDDIR/bin/editor" "${EDITOR_ARGS[@]}" &

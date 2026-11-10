@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Database drivers of the me.database module: SQLite (embedded, no server), PostgreSQL and
+       MySQL / MariaDB. Everything else about databases (records, queries, the editor's browser)
+       is in Engine.Managed and talks to them through ADO.NET (System.Data.Common), so this
+       project only hands out the drivers' DbProviderFactory.
+
+       It builds into its own folder, bin/managed/Database/, with every dependency (and the
+       native SQLite library for each platform under runtimes/). Engine.Managed loads it from
+       there only when a server uses a database, and game builds copy the folder into the
+       server only: clients never get database drivers. -->
+  <PropertyGroup>
+    <RootNamespace>MultiEngine.DatabaseDrivers</RootNamespace>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\bin\managed\Database\</OutputPath>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.31" />
+    <PackageReference Include="Npgsql" Version="8.0.9" />
+    <PackageReference Include="MySqlConnector" Version="2.6.2" />
+  </ItemGroup>
+</Project>

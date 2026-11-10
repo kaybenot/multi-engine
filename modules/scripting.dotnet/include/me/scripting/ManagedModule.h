@@ -2,11 +2,16 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
+
+#include <nlohmann/json_fwd.hpp>
 
 #include "me/runtime/GameModule.h"
 #include "me/scripting/NativeApi.h"
 
 namespace me {
+
+struct ProjectSettings;
 
 // IGameModule implemented in C#. Loads Engine.Managed.dll (and through it every Game.*.dll
 // in the same directory) and forwards all server/client callbacks to managed systems.
@@ -30,6 +35,16 @@ public:
     // the previous code keeps running in that case. Component/message definitions may only
     // change when no world exists (edit mode): pass allowSchemaChange = true there.
     bool reload(bool allowSchemaChange = false);
+
+    // Tells C# where it runs. role: "editor", "server" or "client"; folder: the project (editor)
+    // or the game build's folder; args: command line options for C# ("db", "dbProvider",
+    // "userData"). Call it after load() and again when the project settings change.
+    void configure(const char* role, const std::filesystem::path& folder, const std::string& name, const ProjectSettings& settings,
+                   const std::vector<std::string>& enabledModules, const nlohmann::json& args);
+
+    // The editor's database browser: a JSON request, a JSON answer ({"ok": false, "error": ...}
+    // on failure). Blocks while the database works, so call it from a worker thread.
+    std::string databaseRequest(const std::string& json) const;
 
     const abi::ManagedExports& exports() const { return exports_; }
 

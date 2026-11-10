@@ -119,6 +119,7 @@ public:
     const std::string& gpuName() const override;
     bool& windowOpen(const std::string& id, bool openByDefault = false) override;
     void focusWindow(const std::string& id) override;
+    std::string databaseRequest(const std::string& json) override;
 
 private:
     enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery };
@@ -150,6 +151,8 @@ private:
     bool openProject(const std::filesystem::path& folder);
     void closeProject();
     void loadManagedModule();
+    void configureManaged();  // tells C# the project, its settings and modules (after load, settings or module changes)
+    void ensureSavedIgnored();  // Saved/ (play mode database, prefs) is not for git
     void rebuildTypes();
     void saveSettings();
     void writeEngineProps();  // Library/Engine.props: where this machine's engine is
@@ -260,6 +263,8 @@ private:
     // Events window (EventsWindow.cpp)
     void drawEventsWindow();
     void updateEventTracing();  // tracing in play worlds while it records; "pause on emit"
+    // Prefs window (PrefsWindow.cpp): Saved/Prefs/*.json of play mode
+    void drawPrefsWindow();
     void drawPreferences();
     void drawModals();
     void openModal(Modal modal) { requestedModal_ = modal; }
@@ -345,6 +350,17 @@ private:
     Project project_;
     AssetDatabase assets_;
     std::unique_ptr<ManagedModule> managedModule_;  // the CLR stays loaded for the whole process
+    std::mutex managedMutex_;                       // databaseRequest() runs on module worker threads
+    // Prefs window
+    std::string prefsFile_;          // file name in Saved/Prefs ("Client0.json")
+    nlohmann::json prefsValues_;     // its content as shown
+    std::filesystem::file_time_type prefsTime_{};
+    std::string prefsError_;
+    std::string prefsEditKey_;       // key whose value is being edited
+    std::vector<char> prefsEditBuffer_;
+    char prefsNewKey_[128] = {};
+    char prefsNewValue_[512] = {};
+    float prefsCheckTimer_ = 0;
     EditScene edit_;
     float autosaveTimer_ = 0;
 

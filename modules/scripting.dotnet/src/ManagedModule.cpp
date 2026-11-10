@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <cstring>
 
+#include <nlohmann/json.hpp>
+
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
+#include "me/runtime/ProjectSettings.h"
 #include "me/scripting/DotNetHost.h"
 #include "me/world/Builtins.h"
 
@@ -271,5 +274,30 @@ std::unique_ptr<IClientListener> ManagedModule::createClientListener(ClientHost&
 }
 
 bool ManagedModule::reload(bool allowSchemaChange) { return exports_.reload(allowSchemaChange ? 1 : 0) == 1; }
+
+void ManagedModule::configure(const char* role, const std::filesystem::path& folder, const std::string& name,
+                              const ProjectSettings& settings, const std::vector<std::string>& enabledModules, const nlohmann::json& args) {
+    if (!exports_.configure) return;
+    const std::u8string dir = folder.u8string();
+    nlohmann::json j = {
+        {"role", role},
+        {"projectDir", std::string(dir.begin(), dir.end())},
+        {"name", name},
+        {"settings", settings.toJson()},
+        {"modules", enabledModules},
+        {"args", args.is_object() ? args : nlohmann::json::object()},
+    };
+    const std::string text = j.dump();
+    exports_.configure(text.c_str());
+}
+
+std::string ManagedModule::databaseRequest(const std::string& json) const {
+    if (!exports_.databaseRequest) return R"({"ok":false,"error":"C# is not loaded"})";
+    char* answer = exports_.databaseRequest(json.c_str());
+    if (!answer) return R"({"ok":false,"error":"no answer from C#"})";
+    std::string result(answer);
+    exports_.freeString(answer);
+    return result;
+}
 
 }  // namespace me

@@ -61,6 +61,8 @@ The main entry points: [OnStart](api:GameSystem.OnStart), [OnTick](api:GameSyste
 
 Keep game state in components, not in system fields: a hot reload re-creates systems and only component data survives (the analyzer reminds you with rule [ME107](rules.md#ME107)). `World`, `Net` and the rest are set after the system is created, so use them from `OnStart` on, not in a constructor ([ME106](rules.md#ME106)).
 
+Systems may use `async` / `await` (e.g. to load from the [database](data.md)). The code after an `await` comes back to the world's thread at the start of the next tick (server) or frame (client), so it can use `World` and `Net` as usual. If the world stops or the code is hot reloaded meanwhile, it does not continue. The one exception is `ConfigureAwait(false)`: the code after it runs on another thread ([ME109](rules.md#ME109)).
+
 ## Messages (RPC)
 
 A message is a `partial record` with [ServerRpc](api:ServerRpcAttribute) (client → server) or [ClientRpc](api:ClientRpcAttribute) (server → clients). The generator writes the serialization.

@@ -1,5 +1,7 @@
 #include "me/runtime/GameRuntime.h"
 
+#include <string_view>
+
 #include <nlohmann/json.hpp>
 
 #include "me/assets/Scene.h"
@@ -55,7 +57,34 @@ GameRuntime::~GameRuntime() {
     if (activeAssets() == &assets_) setActiveAssets(nullptr);
 }
 
-bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* error) {
+namespace {
+struct ManagedOption {
+    const char* flag;
+    const char* key;
+};
+constexpr ManagedOption kManagedOptions[] = {{"--db", "db"}, {"--db-provider", "dbProvider"}, {"--user-data", "userData"}};
+}  // namespace
+
+nlohmann::json GameRuntime::managedArgs(int argc, char** argv) {
+    nlohmann::json args = nlohmann::json::object();
+    for (int i = 1; i + 1 < argc; ++i) {
+        for (const ManagedOption& o : kManagedOptions) {
+            if (std::string_view(argv[i]) != o.flag) continue;
+            args[o.key] = argv[++i];
+            break;
+        }
+    }
+    return args;
+}
+
+int GameRuntime::managedArgCount(int argc, char** argv, int i) {
+    if (i + 1 >= argc) return 0;
+    for (const ManagedOption& o : kManagedOptions)
+        if (std::string_view(argv[i]) == o.flag) return 2;
+    return 0;
+}
+
+bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* error, const nlohmann::json& managedArgs) {
     dir_ = gameDir;
     if (!config_.load(gameDir / "game.json", error)) return false;
     if (!assets_.open(gameDir / "Content", error)) return false;
@@ -71,6 +100,8 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     const fs::path managed = gameDir / "Managed";
     module_ = ManagedModule::load(managed, managed, error);
     if (!module_) return false;
+    module_->configure(context & kModuleServer ? "server" : "client", gameDir, config_.name, config_.settings, modules_.enabledIds(),
+                       managedArgs);
     registerBuiltins(components_);
     modules_.registerComponents(components_);
     if (!module_->registerTypes(components_, rpcs_)) {

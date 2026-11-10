@@ -12,7 +12,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 6;
+inline constexpr uint32_t kApiVersion = 7;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -113,6 +113,12 @@ struct ManagedExports {
     void (*componentChanged)(int64_t handle, uint32_t entity, uint16_t component, uint64_t mask);
     void (*componentRemoved)(int64_t handle, uint32_t entity, uint16_t component);
     int32_t (*reload)(int32_t allowSchemaChange);  // 1 = ok
+    // v7: the process as C# sees it (role, project or game folder, project settings, enabled
+    // modules, command line), as JSON. Sent after init and whenever the settings change.
+    void (*configure)(const char* json);
+    // v7: the editor's database browser (any thread). The answer is freed with freeString.
+    char* (*databaseRequest)(const char* json);
+    void (*freeString)(char* text);
 };
 
 // int Init(NativeApi* api, const char* gameAssemblyDirUtf8, ManagedExports* exports) — returns 0 on success.

@@ -12,6 +12,7 @@
 //     Scripts/Client/       client systems                              -> Game.Client.dll
 //     Library/              generated: built scripts, imported models (safe to delete)
 //     Builds/               game builds made by the editor (server + client)
+//     Saved/                written by play mode: SQLite database, Prefs (not in git; delete = start over)
 //
 // The engine is found through Library/Engine.props, which the editor writes on open, so a
 // project folder (and its git repository) contains nothing machine-specific.

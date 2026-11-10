@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <regex>
 #include <sstream>
 
@@ -228,6 +229,7 @@ bool EditorApp::openProject(const fs::path& folder) {
         project_.save();
     }
     writeEngineProps();
+    ensureSavedIgnored();
     if (!fs::exists(project_.settingsDir())) project_.saveSettings();  // projects from engine 0.2: settings move out of the .meproject
     if (!assets_.open(project_.root, &error)) {
         logError("{}", trf("Cannot open project: {}", error));
@@ -286,10 +288,52 @@ void EditorApp::closeProject() {
 void EditorApp::loadManagedModule() {
 #ifdef ME_WITH_DOTNET
     std::string error;
-    managedModule_ = ManagedModule::load(options_.managedDir, project_.managedDir(), &error);
+    {
+        std::lock_guard lock(managedMutex_);
+        managedModule_ = ManagedModule::load(options_.managedDir, project_.managedDir(), &error);
+    }
     if (!managedModule_) logError("{}", trf("C# could not be loaded: {}", error));
+    configureManaged();
 #endif
     rebuildTypes();
+}
+
+void EditorApp::configureManaged() {
+#ifdef ME_WITH_DOTNET
+    if (managedModule_ && projectOpen_)
+        managedModule_->configure("editor", project_.root, project_.name, project_.settings, modules_.enabledIds(), nlohmann::json::object());
+#endif
+}
+
+std::string EditorApp::databaseRequest(const std::string& json) {
+#ifdef ME_WITH_DOTNET
+    std::lock_guard lock(managedMutex_);
+    if (managedModule_) return managedModule_->databaseRequest(json);
+#endif
+    (void)json;
+    return R"json({"ok":false,"error":"C# is not loaded (build the scripts)"})json";
+}
+
+void EditorApp::ensureSavedIgnored() {
+    // Play mode writes its database and prefs to Saved/: test data, not something to commit.
+    const fs::path file = project_.root / ".gitignore";
+    std::error_code ec;
+    if (!fs::exists(file, ec)) return;
+    std::string text;
+    {
+        std::ifstream in(file, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line == "Saved/" || line == "/Saved/" || line == "Saved") return;
+    }
+    if (!text.empty() && text.back() != '\n') text += '\n';
+    text += "\n# Written by play mode: database (SQLite) and prefs. Delete it to start from scratch.\nSaved/\n";
+    std::ofstream out(file, std::ios::binary);
+    out << text;
+    logInfo("{}", tr("Added Saved/ (play mode database and prefs) to the project's .gitignore"));
 }
 
 void EditorApp::rebuildTypes() {
@@ -1034,6 +1078,7 @@ void EditorApp::drawUi() {
         panel("Network", true, "Network", &EditorApp::drawNetworkPanel);
         panel("Console", true, "Console", &EditorApp::drawConsole);
         panel("Events", false, "Events", &EditorApp::drawEventsWindow);
+        panel("Prefs", false, "Prefs", &EditorApp::drawPrefsWindow);
         panel("BuildSettings", false, "Build settings", &EditorApp::drawBuildSettings);
         panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
         panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);

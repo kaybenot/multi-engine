@@ -2,7 +2,7 @@
 
 The Multi Engine documentation has three parts:
 
-- **The manual** (this section): how to write a game. Start with [C# scripting](scripting.md), then the [code editor](code-editor.md).
+- **The manual** (this section): how to write a game. Start with [C# scripting](scripting.md), then the [code editor](code-editor.md) and [saving data](data.md) (database, player settings).
 - **[The API reference](../api/index.html)**: every type and member of the engine's C# API, with descriptions, parameters and examples. It is generated from the `///` comments of the engine's code by every build (`build.bat`), so it always matches the version you use.
 - **[The analyzer rules](rules.md)**: mistakes the engine finds while you type (ME001…ME109), and why they are mistakes.
 

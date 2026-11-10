@@ -98,6 +98,7 @@ void EditorApp::reloadModules() {
     stopPlay();
     savePrefabIfChanged();
     loadModules();
+    configureManaged();  // C# knows which modules are on (the database)
     rebuildTypes();  // module components come and go (their data stays in the scene as "missing")
     refreshAssets();
 }
@@ -118,6 +119,7 @@ void EditorApp::saveProjectSettings() {
     std::string error;
     if (!project_.saveSettings(&error)) logError("{}", error);
     modules_.configure(project_.settings);
+    configureManaged();
     forEachModule("onProjectSettingsChanged", [](EditorModule& m) { m.onProjectSettingsChanged(); });
 }
 

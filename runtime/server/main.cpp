@@ -1,7 +1,11 @@
 // Dedicated game server (headless). Runs from a game build made by the editor:
 //
 //   <Game>Server.exe [--port 7777] [--bind 127.0.0.1] [--scene Assets/Scenes/X.scene]
-//                    [--profile [seconds]]
+//                    [--profile [seconds]] [--db "<connection string>"] [--db-provider postgres]
+//
+// --db / --db-provider choose the database (Database module) instead of Project Settings →
+// Database → build. The environment variables ME_DB_CONNECTION / ME_DB_PROVIDER do the same,
+// and ${NAME} in a connection string is replaced by the environment variable NAME (passwords).
 //
 // --profile records what every tick does (profiler module) and writes Profiles/server-*.meprof
 // after the given number of seconds, or when the server stops. Open it in the editor
@@ -41,7 +45,7 @@ void onSignal(int) { g_stop = true; }
 int main(int argc, char** argv) {
     GameRuntime game;
     std::string error;
-    if (!game.load(executableDirectory(), kModuleServer, &error)) {
+    if (!game.load(executableDirectory(), kModuleServer, &error, GameRuntime::managedArgs(argc, argv))) {
         logError("cannot start: {}", error);
         return 1;
     }
@@ -51,6 +55,10 @@ int main(int argc, char** argv) {
     std::string sceneOverride;
     double profileSeconds = -1;  // < 0: no recording; 0: until the server stops
     for (int i = 1; i < argc; ++i) {
+        if (int n = GameRuntime::managedArgCount(argc, argv, i)) {
+            i += n - 1;  // read by C# (GameRuntime::managedArgs)
+            continue;
+        }
         if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) net.port = static_cast<uint16_t>(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--bind") == 0 && i + 1 < argc) net.bindAddress = argv[++i];
         else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) sceneOverride = argv[++i];
@@ -59,7 +67,8 @@ int main(int argc, char** argv) {
             profileSeconds = 0;
             if (i + 1 < argc && argv[i + 1][0] != '-') profileSeconds = std::atof(argv[++i]);
         } else {
-            std::printf("usage: %s [--port N] [--bind ADDRESS] [--scene Assets/Scenes/X.scene] [--profile [seconds]] [--verbose]\n", argv[0]);
+            std::printf("usage: %s [--port N] [--bind ADDRESS] [--scene Assets/Scenes/X.scene] [--profile [seconds]] [--verbose]\n"
+                        "          [--db \"<connection string>\"] [--db-provider sqlite|postgres|mysql] [--user-data FOLDER]\n", argv[0]);
             return 2;
         }
     }

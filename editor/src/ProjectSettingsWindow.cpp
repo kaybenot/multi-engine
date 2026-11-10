@@ -179,6 +179,11 @@ void EditorApp::drawProjectSettings() {
         changed |= ImGui::Checkbox(tr("Fullscreen"), &s.player.fullscreen);
         changed |= ImGui::Checkbox(tr("V-Sync"), &s.player.vsync);
         help(tr("Wait for the monitor's refresh: no tearing, frame rate limited to the refresh rate."));
+        ImGui::SeparatorText(tr("Prefs (local settings)"));
+        changed |= ImGui::Checkbox(tr("Prefs in the game folder"), &s.player.prefsInGameFolder);
+        help(tr("Off: each player's settings (Prefs in C#) are in their user folder, e.g. %APPDATA%\\Company\\Game\\prefs.json. "
+                "On: in Saved/prefs.json next to the game, for portable games. The game folder may be read-only (Program Files) "
+                "and is replaced by updates, so leave it off unless the game is portable."));
     } else if (settingsPage_ == "Network") {
         NetworkSettings& n = s.network;
         ImGui::TextWrapped("%s", tr("The authoritative server and replication. Used in play mode and by game builds."));

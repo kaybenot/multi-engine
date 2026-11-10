@@ -2,7 +2,7 @@
 
 Dokumentacja Multi Engine ma trzy części:
 
-- **Podręcznik** (ta sekcja): jak pisać grę. Zacznij od [Skryptów C#](scripting.md), potem [Edytor kodu](code-editor.md).
+- **Podręcznik** (ta sekcja): jak pisać grę. Zacznij od [Skryptów C#](scripting.md), potem [Edytor kodu](code-editor.md) i [Zapis danych](data.md) (baza danych, ustawienia graczy).
 - **[Dokumentacja API](../api/index.html)**: każdy typ i każda składowa API C# silnika, z opisami, parametrami i przykładami. Jest generowana z komentarzy `///` w kodzie silnika przy każdym budowaniu (`build.bat`), więc zawsze odpowiada wersji, której używasz.
 - **[Reguły analizatora](rules.md)**: błędy, które silnik wykrywa już w trakcie pisania kodu (ME001…ME109), z wyjaśnieniem, dlaczego to błąd.
 

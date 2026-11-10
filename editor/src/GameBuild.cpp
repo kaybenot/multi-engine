@@ -6,6 +6,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/Git.h"
 #include "me/editor/Platform.h"
+#include "me/modules/Module.h"
 #include "me/runtime/GameRuntime.h"
 
 namespace me::editor {
@@ -52,6 +53,33 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
         ++files;
     }
     return !ec;
+}
+
+// Database drivers (bin/managed/Database) for the server: the managed assemblies, their deps.json
+// and the native SQLite library of the target platform only (runtimes/<rid>/...).
+int copyDatabaseDrivers(const fs::path& from, const fs::path& to, GamePlatform platform, std::string* error) {
+    std::vector<std::string> rids;
+    switch (platform) {
+        case GamePlatform::Windows: rids = {"win-x64", "win-arm64"}; break;
+        case GamePlatform::Linux: rids = {"linux-x64", "linux-arm64"}; break;
+        case GamePlatform::MacOS: rids = {"osx-x64", "osx-arm64"}; break;
+    }
+    int count = 0;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file()) continue;
+        const fs::path relative = it->path().lexically_relative(from);
+        const std::string first = pathToUtf8(*relative.begin());
+        if (first == "runtimes") {
+            auto part = relative.begin();
+            ++part;
+            if (part == relative.end() || std::find(rids.begin(), rids.end(), pathToUtf8(*part)) == rids.end()) continue;
+        }
+        if (relative.extension() == ".pdb") continue;
+        if (!copyFile(it->path(), to / relative, error)) return -1;
+        ++count;
+    }
+    return count;
 }
 
 }  // namespace
@@ -241,6 +269,9 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         const char* scripts;
     } sides[] = {{"server", serverDir, out.serverExe, serverBin, "Game.Server."}, {"client", clientDir, out.clientExe, clientBin, "Game.Client."}};
 
+    const std::vector<std::string> modules = resolveEnabledModules(ModuleCatalog::instance(), p.settings);
+    const bool database = std::find(modules.begin(), modules.end(), "me.database") != modules.end();
+
     for (const Side& side : sides) {
         if (in.serverOnly && side.dir == clientDir) continue;
         log(std::string("build: ") + side.label + " -> " + pathToUtf8(side.dir));
@@ -252,6 +283,15 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
         if (copyMatching(scripts, "Game.Shared.", managed, error) < 0) return false;
         if (copyMatching(scripts, side.scripts, managed, error) < 0) return false;
+        if (database && side.dir == serverDir) {  // clients never get database drivers
+            int drivers = copyDatabaseDrivers(in.engineManagedDir / "Database", managed / "Database", in.platform, error);
+            if (drivers < 0) return false;
+            if (drivers == 0) {
+                if (error) *error = "database drivers not found in " + pathToUtf8(in.engineManagedDir / "Database") + ": build the engine (build.bat)";
+                return false;
+            }
+            log("build:   database drivers (" + std::to_string(drivers) + " files)");
+        }
         int files = 0;
         if (!copyContent(p.root, side.dir / "Content", files, error)) return false;
         if (!config.save(side.dir / "game.json", error)) return false;

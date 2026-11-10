@@ -35,6 +35,9 @@ struct PlayerSettings {
     int windowHeight = 900;
     bool fullscreen = false;
     bool vsync = true;
+    // Where game clients keep Prefs (C#): false = the player's user folder (%APPDATA%\Company\Game),
+    // true = Saved/ next to the executable (portable games, USB sticks).
+    bool prefsInGameFolder = false;
 };
 
 struct NetworkSettings {

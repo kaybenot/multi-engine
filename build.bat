@@ -4,7 +4,8 @@ rem  Multi Engine - budowanie silnika i edytora ze zrodel, bez IDE
 rem
 rem    build.bat                  silnik C# + C++ (Debug): edytor, GameServer, GameClient, testy
 rem    build.bat release          to samo w Release
-rem    build.bat test             buduje i uruchamia testy silnika
+rem    build.bat test             buduje i uruchamia testy silnika (C++ i C#; testy bazy danych C#
+rem                               ida tez na PostgreSQL / MySQL, gdy ustawione sa ME_TEST_POSTGRES / ME_TEST_MYSQL)
 rem    build.bat editor [args]    buduje i uruchamia edytor (np. --project D:\Gry\MojaGra)
 rem    build.bat clean            usuwa build\ i bin\
 rem
@@ -99,6 +100,9 @@ if /i "%ACTION%"=="test" (
     echo.
     echo === Testy ===
     "%BIN%\engine_tests.exe" || exit /b 1
+    echo.
+    echo === Testy C# ^(baza danych, prefs^) ===
+    dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1
 )
 if /i "%ACTION%"=="editor" (
     echo.
