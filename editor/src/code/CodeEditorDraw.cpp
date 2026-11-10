@@ -517,7 +517,7 @@ void CodeEditor::drawText(OpenDoc& d) {
     ImGui::PushFont(font_, fontSize_);
     charWidth_ = ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, "M").x;
     lineHeight_ = std::floor(ImGui::GetFontSize() * 1.4f);
-    const int lines = doc.lineCount();
+    int lines = doc.lineCount();
     int digits = 1;
     for (int n = lines; n >= 10; n /= 10) ++digits;
     const float gutter = (static_cast<float>(std::max(3, digits)) + 3.0f) * charWidth_;
@@ -546,6 +546,7 @@ void CodeEditor::drawText(OpenDoc& d) {
         ImGui::PopFont();
         return;
     }
+    lines = doc.lineCount();  // typing may have added or removed lines
 
     // ---- each document keeps its own scroll position (the text area is shared)
     if (scrolledDoc_ != &doc) {
