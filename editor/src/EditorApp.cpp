@@ -1066,6 +1066,7 @@ World* EditorApp::viewedWorld() {
 void EditorApp::update(float dt) {
     processDialogResults();
     tools_.pump();  // tool calls from AI assistants (MCP) run here, between frames
+    if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
     updateScreenshots();
     updatePlayWatches();
     if (mcp_) mcp_->update();  // tells clients when the tool list changed

@@ -402,6 +402,7 @@ private:
     EditorSettings settings_;
     std::filesystem::path settingsFile_;
     bool quit_ = false;
+    float quitAfter_ = 0.0f;  // editor_quit: closes after its answer has gone out
 
     // tools (before the packages: destroyed after them)
     EditorToolRegistry tools_;

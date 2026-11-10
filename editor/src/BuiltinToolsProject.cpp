@@ -480,6 +480,34 @@ void EditorApp::registerProjectTools() {
     });
 
     tools_.add({
+        .name = "editor_quit",
+        .title = "Close the editor",
+        .description = "Closes the editor normally (like File > Exit): play mode stops, settings are saved and the next start shows "
+                       "no 'did not close normally' recovery. Use it instead of killing the process, e.g. before rebuilding the engine. "
+                       "Unsaved changes (the scene, scripts open in the code editor) need unsaved = 'save' or 'discard'.",
+        .input = ToolSchema().choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
+        .destructive = true,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                const std::string unsaved = args.string("unsaved", "fail");
+                const bool sceneDirty = projectOpen_ && edit_.dirty();
+                const bool scriptsDirty = codeEditor_.hasUnsaved();
+                if ((sceneDirty || scriptsDirty) && unsaved != "save" && unsaved != "discard")
+                    throw ToolError(std::string("Unsaved changes (") + (sceneDirty ? "the scene" : "") + (sceneDirty && scriptsDirty ? ", " : "") +
+                                    (scriptsDirty ? "scripts in the code editor" : "") + "): call again with unsaved = 'save' or 'discard'.");
+                if (unsaved == "save") {
+                    if (sceneDirty && (edit_.file().empty() || !saveScene())) throw ToolError("The scene could not be saved: save it with scene_save first.");
+                    if (scriptsDirty && !codeEditor_.saveAll()) throw ToolError("Scripts in the code editor could not be saved.");
+                } else if (sceneDirty) {
+                    edit_.resetHistory();  // discarded: nothing to recover next time
+                }
+                if (session_) stopPlay();
+                quitAfter_ = 0.3f;  // the answer goes out first
+                return ToolResult::json({{"closing", true}, {"saved", unsaved == "save" && (sceneDirty || scriptsDirty)}});
+            },
+    });
+
+    tools_.add({
         .name = "packages_list",
         .title = "List packages",
         .description = "Engine and project packages (physics, rendering, database, netcode, ...): id, version, what it does and "
