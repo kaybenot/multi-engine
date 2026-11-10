@@ -402,15 +402,25 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
         int files = 0;
         if (!copyContent(p.root, side.dir / "Content", files, error)) return false;
+        // animation clips: the server reads their metadata (lengths) too, clients the keys
+        for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
+            if (entry.path().extension() != ".anim") continue;
+            if (!copyFile(entry.path(), side.dir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
+            ++files;
+        }
         if (!config.save(side.dir / "game.json", error)) return false;
         log("build:   " + std::to_string(files) + " content files");
     }
 
     if (in.serverOnly) return true;
-    // Client only: converted meshes, textures, compiled shader graphs, and the engine's shaders.
+    // Client only: converted meshes (+ skeletons), textures, compiled shader graphs, and the engine's shaders.
     int meshes = 0, textures = 0, materials = 0;
     for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
         const fs::path ext = entry.path().extension();
+        if (ext == ".skel") {
+            if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
+            continue;
+        }
         if (ext != ".mesh" && ext != ".tex" && ext != ".shader") continue;
         if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
         ++(ext == ".mesh" ? meshes : ext == ".tex" ? textures : materials);

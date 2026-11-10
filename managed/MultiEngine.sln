@@ -23,6 +23,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Database", "..\
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Rendering.Universal", "..\packages\me.render.universal\Managed\MultiEngine.Rendering.Universal.csproj", "{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Animation", "..\packages\me.animation\Managed\MultiEngine.Animation.csproj", "{0C0AB72E-FBB9-4892-9EAE-377AA633ACFC}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -65,11 +67,16 @@ Global
 		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{0C0AB72E-FBB9-4892-9EAE-377AA633ACFC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0C0AB72E-FBB9-4892-9EAE-377AA633ACFC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0C0AB72E-FBB9-4892-9EAE-377AA633ACFC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0C0AB72E-FBB9-4892-9EAE-377AA633ACFC}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{F85A838B-C781-4F6C-AFFC-603B81AF0B60} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
 		{581929C1-7743-4CF1-9C49-4A399243E989} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
 		{85E5FC13-9783-4D79-8788-440783D26353} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
 		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
+		{0C0AB72E-FBB9-4892-9EAE-377AA633ACFC} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
 	EndGlobalSection
 EndGlobal

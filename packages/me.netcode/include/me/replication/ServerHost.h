@@ -9,6 +9,7 @@
 
 #include "me/net/BitStream.h"
 #include "me/physics/PhysicsWorld.h"
+#include "me/replication/HostSystem.h"
 #include "me/replication/Protocol.h"
 #include "me/net/Transport.h"
 #include "me/replication/RpcRegistry.h"
@@ -61,6 +62,14 @@ public:
     // it before the first tick.
     PhysicsWorld* physics() { return physics_.get(); }
     void setPhysics(std::unique_ptr<PhysicsWorld> physics) { physics_ = std::move(physics); }
+    // Native per-tick systems of packages (HostSystem.h): run every tick after the C# systems.
+    void addSystem(std::unique_ptr<HostSystem> system) { systems_.push_back(std::move(system)); }
+    template <class T>
+    T* findSystem() const {
+        for (const auto& s : systems_)
+            if (T* t = dynamic_cast<T*>(s.get())) return t;
+        return nullptr;
+    }
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }
@@ -146,6 +155,7 @@ private:
     ServerSettings settings_;
     World world_;
     std::unique_ptr<PhysicsWorld> physics_;
+    std::vector<std::unique_ptr<HostSystem>> systems_;
     std::unique_ptr<IServerListener> listener_;
     SpatialGrid grid_;
     ComponentId transformId_ = kInvalidComponent;

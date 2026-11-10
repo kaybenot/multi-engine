@@ -72,6 +72,10 @@ void ServerHost::tick() {
         ME_PROFILE_SCOPE("Gameplay (server)");
         listener_->onTick(dt);
     }
+    for (const auto& system : systems_) {
+        ME_PROFILE_SCOPE("Package systems (server)");
+        system->update(world_, dt);
+    }
     if (events.pending()) {
         ME_PROFILE_SCOPE("Events");
         events.dispatch();  // before physics and replication see the world

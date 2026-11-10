@@ -21,7 +21,9 @@
 //   set 0, binding 7  local light shadow atlas (depth texture)
 //   set 0, binding 8  comparison sampler (hardware PCF), binding 9: point sampler (PCSS search)
 //   set 1, binding N  the material's texture in slot N (combined image sampler)
-//   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance
+//   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance +
+//                     the bind pose (binding 2: position, normal; the same buffer as binding 0
+//                     for static meshes, the stored vertices for skinned ones)
 // The shader side of this contract is packages/me.render.universal/shaders/lib/me_core.slang,
 // me_lighting.slang and me_shadows.slang.
 //
@@ -37,6 +39,12 @@
 // clustered forward (ClusteredForward.h) - the view frustum is split into a 3D grid of clusters,
 // every frame each light is assigned to the clusters its range touches, and a pixel only loops
 // over the lights of its own cluster. Other paths (plain forward, deferred) would plug in here.
+//
+// Skinned meshes (.mesh files with skin weights): a DrawItem that carries a bone palette (from
+// me::skinPoseSource(), package me.animation) is deformed once per frame by a compute pass
+// ("Skinning", before everything else) into a per-frame vertex buffer; every later pass draws that
+// buffer like a static mesh, so shader graphs see the posed vertices in object space and the
+// shadow passes need nothing special. Without a palette the mesh is drawn as stored (bind pose).
 //
 // render() may be called several times per frame (e.g. scene + thumbnails): per-frame data is
 // appended to a ring buffer and every call gets its own descriptor set.
@@ -92,6 +100,12 @@ struct DrawItem {
     SceneInstance instance{};
     bool castShadows = true;  // drawn into shadow maps (opaque materials only)
     uint32_t layers = 1;      // rendering layers (Model::layers): renderer features filter by them
+    // Skinned meshes: this frame's bone palette (boneCount x 12 floats, rows of 3x4 matrices; must
+    // stay valid until render() returns) and the posed mesh's bounds in model space. Null: the mesh
+    // is drawn as stored. Ignored when the mesh is not skinned or has another bone count.
+    const float* bones = nullptr;
+    uint32_t boneCount = 0;
+    Vec3 boundsMin, boundsMax;
 };
 
 // One draw call of the last frame (frame debugger).
@@ -122,6 +136,9 @@ struct RenderStats {
     uint32_t shadowDrawCalls = 0;
     uint64_t shadowTriangles = 0;
     float shadowGpuMs = -1.0f;
+    // GPU skinning
+    uint32_t skinnedMeshes = 0;
+    uint64_t skinnedVertices = 0;
 };
 
 enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
@@ -317,8 +334,13 @@ private:
         Buffer vertices;
         Buffer indices;
         uint32_t indexCount = 0;
+        uint32_t vertexCount = 0;
         uint64_t asset = 0;
         Vec3 boundsMin, boundsMax;
+        // skinned meshes
+        Buffer skin;                                // SkinVertex per vertex
+        uint32_t boneCount = 0;
+        VkDescriptorSet skinSet = VK_NULL_HANDLE;   // the skinning pass's set 1: vertices + skin
     };
     struct GpuTexture {
         Image image;
@@ -364,6 +386,10 @@ private:
         size_t pool = 0;              // pools[pool] is the one being allocated from
         std::vector<VkDescriptorPool> inputPools;  // pass input sets (set 2)
         size_t inputPool = 0;
+        Buffer skinned;                            // GPU skinning output (device local)
+        size_t skinnedUsed = 0;
+        std::vector<VkDescriptorPool> skinPools;   // the skinning pass's set 0
+        size_t skinPool = 0;
         bool timed = false;           // GPU timestamps taken by this frame's first render()
     };
     // Shadow map textures (one set per renderer; the passes of a frame run in order on one queue).
@@ -414,7 +440,17 @@ private:
         size_t opaqueCount = 0;
         bool shadowMapsBound = false;
         std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
+        VkDescriptorSet skinFrameSet = VK_NULL_HANDLE;  // palettes + output
+        VkBuffer skinnedBuffer = VK_NULL_HANDLE;
     };
+    // One skinned item of this render(): its palette rows in the frame ring, its output vertices.
+    struct SkinJob {
+        uint32_t item = 0;        // index into sorted_
+        MeshHandle mesh = 0;
+        uint32_t paletteRow = 0;  // float4 rows from the start of this frame's palettes
+        uint32_t outByte = 0;     // into FrameRing::skinned
+    };
+    static constexpr uint32_t kNotSkinned = UINT32_MAX;
     struct ActiveFeature {
         RendererFeatureEntry entry;
         std::unique_ptr<RendererFeature> feature;
@@ -429,6 +465,12 @@ private:
     void destroyFeatures();
     VkDescriptorSet allocateInputSet(uint32_t frameIndex);
     void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
+    // GPU skinning: plans this render()'s jobs, records the compute pass, binds a draw's vertices.
+    void planSkinning(uint32_t frameIndex);
+    void recordSkinning(VkCommandBuffer cmd);
+    bool skinnedItem(size_t item) const { return item < skinnedOffset_.size() && skinnedOffset_[item] != kNotSkinned; }
+    void bindMeshVertices(VkCommandBuffer cmd, size_t item, const GpuMesh& mesh) const;
+    bool createSkinning(const std::string& shaderDirectory);
     void drawGrid(RGContext& c);
     bool createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
                      uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
@@ -504,6 +546,16 @@ private:
     std::unordered_map<uint64_t, MaterialHandle> materialsByAsset_;
     std::unordered_map<uint64_t, std::string> materialErrors_;
     std::vector<DrawItem> sorted_;
+    // GPU skinning
+    VkDescriptorSetLayout skinFrameLayout_ = VK_NULL_HANDLE;  // set 0: palettes, output
+    VkDescriptorSetLayout skinMeshLayout_ = VK_NULL_HANDLE;   // set 1: a mesh's vertices + skin
+    VkPipelineLayout skinLayout_ = VK_NULL_HANDLE;
+    VkPipeline skinPipeline_ = VK_NULL_HANDLE;                // null: skinning unavailable (bind poses)
+    VkDescriptorPool skinMeshPool_ = VK_NULL_HANDLE;
+    std::shared_ptr<VkDescriptorPool> skinPoolRef_;
+    std::vector<SkinJob> skinJobs_;
+    std::vector<uint32_t> skinnedOffset_;  // per sorted_ item: byte offset of its skinned vertices, or kNotSkinned
+    size_t skinPaletteBytes_ = 0;
     std::vector<size_t> materialOffsets_;                // per material: offset of its block this frame
     RenderStats stats_;
     int drawLimit_ = -1;

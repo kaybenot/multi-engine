@@ -5,6 +5,7 @@ The engine's default render pipeline, used by game clients and the editor:
 - **clustered forward lighting**: thousands of point, spot and area lights, each pixel shaded only by the lights of its cluster;
 - **shadows**: cascaded shadow maps for the sun, an atlas for local lights, hardware PCF or PCSS soft shadows, caching of static shadows;
 - **materials and shader graphs** ([Shader Graph](package:me.shadergraph)), instanced drawing, transparent objects sorted back to front;
+- **GPU skinning**: skinned models posed by the [Animation](package:me.animation) package are deformed once per frame by the *Skinning* compute pass; shadows and renderer features draw the result like any mesh;
 - a **render graph** ([Graphics](package:me.graphics)) built every frame, and **renderer features** that add passes to it.
 
 ## The frame and its injection points

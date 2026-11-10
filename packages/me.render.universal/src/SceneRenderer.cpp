@@ -252,6 +252,7 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
         if (error) *error = "vkCreatePipelineLayout";
         return false;
     }
+    if (!createSkinning(shaderDirectory)) logWarn("GPU skinning is unavailable: skinned meshes are drawn in their bind pose");
 
     // --- samplers [filter][wrap]
     for (int f = 0; f < 3; ++f)
@@ -412,11 +413,12 @@ VkPipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
     stages[1].module = ps;
     stages[1].pName = psEntry;
 
-    VkVertexInputBindingDescription bindings[2] = {
+    VkVertexInputBindingDescription bindings[3] = {
         {0, sizeof(MeshVertex), VK_VERTEX_INPUT_RATE_VERTEX},
         {1, sizeof(SceneInstance), VK_VERTEX_INPUT_RATE_INSTANCE},
+        {2, sizeof(MeshVertex), VK_VERTEX_INPUT_RATE_VERTEX},  // bind pose (skinned meshes: the stored vertices)
     };
-    VkVertexInputAttributeDescription attributes[8] = {
+    VkVertexInputAttributeDescription attributes[10] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MeshVertex, position)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MeshVertex, normal)},
         {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(MeshVertex, color)},
@@ -425,12 +427,14 @@ VkPipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
         {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, scale)},
         {6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, color)},
         {7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, roll)},
+        {8, 2, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MeshVertex, position)},
+        {9, 2, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MeshVertex, normal)},
     };
     VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     if (meshes) {
-        vertexInput.vertexBindingDescriptionCount = 2;
+        vertexInput.vertexBindingDescriptionCount = 3;
         vertexInput.pVertexBindingDescriptions = bindings;
-        vertexInput.vertexAttributeDescriptionCount = 8;
+        vertexInput.vertexAttributeDescriptionCount = 10;
         vertexInput.pVertexAttributeDescriptions = attributes;
     }
 
@@ -664,31 +668,66 @@ void SceneRenderer::destroyBufferLater(Buffer& buffer) {
 
 MeshHandle SceneRenderer::upload(const MeshData& mesh) {
     GpuMesh gpu;
+    const bool skinned = mesh.skinned() && skinPipeline_ != VK_NULL_HANDLE;
     const size_t vbytes = mesh.vertices.size() * sizeof(MeshVertex);
     const size_t ibytes = mesh.indices.size() * sizeof(uint32_t);
+    const size_t sbytes = skinned ? mesh.skin.size() * sizeof(SkinVertex) : 0;
+    // skinned meshes: the compute pass reads the vertices as a storage buffer
+    const VkBufferUsageFlags vertexUsage =
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | (skinned ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0u);
     Buffer staging;
-    if (vbytes == 0 || ibytes == 0 ||
-        !createBuffer(gpu.vertices, vbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false) ||
+    if (vbytes == 0 || ibytes == 0 || !createBuffer(gpu.vertices, vbytes, vertexUsage, false) ||
         !createBuffer(gpu.indices, ibytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false) ||
-        !createBuffer(staging, vbytes + ibytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) {
+        (skinned && !createBuffer(gpu.skin, sbytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)) ||
+        !createBuffer(staging, vbytes + ibytes + sbytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) {
         logError("mesh upload failed ({} vertices)", mesh.vertices.size());
         destroyBufferLater(gpu.vertices);
         destroyBufferLater(gpu.indices);
+        destroyBufferLater(gpu.skin);
         destroyBufferLater(staging);
         return 0;
     }
     std::memcpy(staging.mapped, mesh.vertices.data(), vbytes);
     std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes, mesh.indices.data(), ibytes);
-    vmaFlushAllocation(ctx_->allocator(), staging.allocation, 0, vbytes + ibytes);
-    VkBuffer src = staging.buffer, vb = gpu.vertices.buffer, ib = gpu.indices.buffer;
+    if (skinned) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes, mesh.skin.data(), sbytes);
+    vmaFlushAllocation(ctx_->allocator(), staging.allocation, 0, vbytes + ibytes + sbytes);
+    VkBuffer src = staging.buffer, vb = gpu.vertices.buffer, ib = gpu.indices.buffer, sb = gpu.skin.buffer;
     ctx_->immediate([&](VkCommandBuffer cmd) {
         VkBufferCopy v{0, 0, vbytes};
         VkBufferCopy i{vbytes, 0, ibytes};
         vkCmdCopyBuffer(cmd, src, vb, 1, &v);
         vkCmdCopyBuffer(cmd, src, ib, 1, &i);
+        if (sbytes) {
+            VkBufferCopy w{vbytes + ibytes, 0, sbytes};
+            vkCmdCopyBuffer(cmd, src, sb, 1, &w);
+        }
     });
     vmaDestroyBuffer(ctx_->allocator(), staging.buffer, staging.allocation);  // immediate() waited
     gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
+    gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+    if (skinned) {
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = skinMeshPool_;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &skinMeshLayout_;
+        if (vkAllocateDescriptorSets(ctx_->device(), &ai, &gpu.skinSet) == VK_SUCCESS) {
+            VkDescriptorBufferInfo infos[2] = {{gpu.vertices.buffer, 0, VK_WHOLE_SIZE}, {gpu.skin.buffer, 0, VK_WHOLE_SIZE}};
+            VkWriteDescriptorSet writes[2]{};
+            for (uint32_t i = 0; i < 2; ++i) {
+                writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                writes[i].dstSet = gpu.skinSet;
+                writes[i].dstBinding = i;
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[i].pBufferInfo = &infos[i];
+            }
+            vkUpdateDescriptorSets(ctx_->device(), 2, writes, 0, nullptr);
+            gpu.boneCount = mesh.boneCount;
+        } else {
+            gpu.skinSet = VK_NULL_HANDLE;
+            logWarn("skinned mesh: out of skinning descriptor sets, drawn in its bind pose");
+        }
+    }
     gpu.boundsMin = mesh.boundsMin;
     gpu.boundsMax = mesh.boundsMax;
     meshes_.push_back(gpu);
@@ -716,7 +755,18 @@ void SceneRenderer::invalidateMesh(uint64_t assetId) {
         GpuMesh& m = meshes_[it->second];
         destroyBufferLater(m.vertices);
         destroyBufferLater(m.indices);
+        destroyBufferLater(m.skin);
+        if (m.skinSet) {
+            std::shared_ptr<VkDescriptorPool> pool = skinPoolRef_;
+            VkDevice device = ctx_->device();
+            VkDescriptorSet set = m.skinSet;
+            ctx_->defer([pool, device, set] {
+                if (pool && *pool) vkFreeDescriptorSets(device, *pool, 1, &set);
+            });
+            m.skinSet = VK_NULL_HANDLE;
+        }
         m.indexCount = 0;
+        m.boneCount = 0;
     }
     byAsset_.erase(it);
 }
@@ -1226,6 +1276,9 @@ void SceneRenderer::beginRingFrame(uint32_t frameIndex) {
     ring.pool = 0;
     for (VkDescriptorPool pool : ring.inputPools) vkResetDescriptorPool(ctx_->device(), pool, 0);
     ring.inputPool = 0;
+    for (VkDescriptorPool pool : ring.skinPools) vkResetDescriptorPool(ctx_->device(), pool, 0);
+    ring.skinPool = 0;
+    ring.skinnedUsed = 0;
 }
 
 uint8_t* SceneRenderer::reserve(uint32_t frameIndex, size_t bytes, size_t& offset) {
@@ -1342,6 +1395,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     stats_.calls.clear();
     stats_.shadowCascades = stats_.shadowViews = stats_.shadowViewsCached = stats_.shadowLights = stats_.shadowDrawCalls = 0;
     stats_.shadowTriangles = 0;
+    stats_.skinnedMeshes = 0;
+    stats_.skinnedVertices = 0;
     if (timed) {
         ring.timed = true;
         vkCmdResetQueryPool(cmd, timestamps_, q, kTimestampsPerFrame);
@@ -1386,6 +1441,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     build_.opaqueCount = opaqueCount;
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     for (const DrawItem& item : sorted_) useMaterial(item.material);
+    planSkinning(frameIndex);  // which items the compute pass deforms, where their vertices go
 
     // --- lights -> clusters (the render path)
     switch (renderPath_) {
@@ -1460,6 +1516,12 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         if (build_.atlas) b.read(build_.atlas);
     };
 
+    if (!skinJobs_.empty()) {
+        graph_.addPass("Skinning", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+            b.sideEffects();  // writes vertex buffers the graph does not track
+            return [this](RGContext& c) { recordSkinning(c.cmd); };
+        });
+    }
     runFeatures(InjectionPoint::BeforeRendering);
     runFeatures(InjectionPoint::BeforeShadows);
     if (!shadowDraws_.empty() && shadowMapsBound) {
@@ -1529,8 +1591,9 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     const size_t oIndices = alignUp(oClusters + clusterBytes, alignment_);
     const size_t oShadowViews = alignUp(oIndices + indexBytes, alignment_);
     const size_t oInstances = alignUp(oShadowViews + shadowViewBytes, alignment_);
+    const size_t oPalettes = alignUp(oInstances + std::max<size_t>(instanceBytes, sizeof(SceneInstance)), alignment_);
     size_t base = 0;
-    uint8_t* data = reserve(frameIndex, oInstances + std::max<size_t>(instanceBytes, sizeof(SceneInstance)), base);
+    uint8_t* data = reserve(frameIndex, oPalettes + std::max<size_t>(skinPaletteBytes_, 16), base);
     VkDescriptorSet frameSet = data ? allocateFrameSet(frameIndex) : VK_NULL_HANDLE;
     VkDescriptorSet casterSet = frameSet && !shadowDraws_.empty() ? allocateFrameSet(frameIndex) : VK_NULL_HANDLE;
     if (!data || !frameSet || (!shadowDraws_.empty() && !casterSet)) return;
@@ -1690,7 +1753,11 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         for (size_t i = 0; i < shadowCasters_.size(); ++i)
             std::memcpy(data + oInstances + (sorted_.size() + i) * sizeof(SceneInstance), &sorted_[shadowCasters_[i]].instance,
                         sizeof(SceneInstance));
-        vmaFlushAllocation(ctx_->allocator(), ring.buffer.allocation, base, oInstances + instanceBytes);
+        for (const SkinJob& job : skinJobs_) {
+            const DrawItem& item = sorted_[job.item];
+            std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
+        }
+        vmaFlushAllocation(ctx_->allocator(), ring.buffer.allocation, base, oPalettes + skinPaletteBytes_);
 
         // Two frame sets: the camera's samples the shadow maps, the shadow pass's binds the 1x1
         // placeholders instead (a map is never bound for sampling while it is a render target).
@@ -1724,6 +1791,50 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         };
         writeSet(frameSet, shadowMapsBound);
         if (casterSet) writeSet(casterSet, false);
+
+        // the skinning pass's set 0: this frame's palettes and the output vertices
+        if (!skinJobs_.empty()) {
+            VkDescriptorSet skinSet = VK_NULL_HANDLE;
+            for (;;) {
+                if (ring.skinPool == ring.skinPools.size()) {
+                    VkDescriptorPoolSize sizes[1] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 2}};
+                    VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+                    ci.maxSets = kSetsPerPool;
+                    ci.poolSizeCount = 1;
+                    ci.pPoolSizes = sizes;
+                    VkDescriptorPool pool = VK_NULL_HANDLE;
+                    if (vkCreateDescriptorPool(ctx_->device(), &ci, nullptr, &pool) != VK_SUCCESS) break;
+                    ring.skinPools.push_back(pool);
+                }
+                VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+                ai.descriptorPool = ring.skinPools[ring.skinPool];
+                ai.descriptorSetCount = 1;
+                ai.pSetLayouts = &skinFrameLayout_;
+                if (vkAllocateDescriptorSets(ctx_->device(), &ai, &skinSet) == VK_SUCCESS) break;
+                skinSet = VK_NULL_HANDLE;
+                ++ring.skinPool;  // full: the next one
+            }
+            if (skinSet) {
+                VkDescriptorBufferInfo infos[2] = {{buffer, base + oPalettes, std::max<size_t>(skinPaletteBytes_, 16)},
+                                                   {ring.skinned.buffer, 0, VK_WHOLE_SIZE}};
+                VkWriteDescriptorSet writes[2]{};
+                for (uint32_t i = 0; i < 2; ++i) {
+                    writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                    writes[i].dstSet = skinSet;
+                    writes[i].dstBinding = i;
+                    writes[i].descriptorCount = 1;
+                    writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    writes[i].pBufferInfo = &infos[i];
+                }
+                vkUpdateDescriptorSets(ctx_->device(), 2, writes, 0, nullptr);
+            }
+            build_.skinFrameSet = skinSet;
+            build_.skinnedBuffer = ring.skinned.buffer;
+            if (!skinSet) {  // nothing gets deformed: draw the bind poses rather than garbage
+                skinJobs_.clear();
+                std::fill(skinnedOffset_.begin(), skinnedOffset_.end(), kNotSkinned);
+            }
+        }
     }
     build_.frameSet = frameSet;
     build_.casterSet = casterSet;
@@ -1744,6 +1855,139 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     }
 }
 
+// ================================================================================== GPU skinning
+
+bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
+    VkDevice device = ctx_->device();
+    std::string error;
+    const std::vector<uint32_t> code = readSpirv(shaderDirectory + "/skinning.csSkin.spv", &error);
+    if (code.empty()) return false;
+    VkDescriptorSetLayoutBinding b[2]{};
+    for (uint32_t i = 0; i < 2; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    ci.bindingCount = 2;
+    ci.pBindings = b;
+    if (vkCreateDescriptorSetLayout(device, &ci, nullptr, &skinFrameLayout_) != VK_SUCCESS ||
+        vkCreateDescriptorSetLayout(device, &ci, nullptr, &skinMeshLayout_) != VK_SUCCESS)
+        return false;
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+    VkDescriptorSetLayout sets[2] = {skinFrameLayout_, skinMeshLayout_};
+    VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    lci.setLayoutCount = 2;
+    lci.pSetLayouts = sets;
+    lci.pushConstantRangeCount = 1;
+    lci.pPushConstantRanges = &range;
+    if (vkCreatePipelineLayout(device, &lci, nullptr, &skinLayout_) != VK_SUCCESS) return false;
+    // one set per skinned mesh asset that is loaded
+    constexpr uint32_t kMaxSkinnedMeshes = 4096;
+    VkDescriptorPoolSize sizes[1] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSkinnedMeshes * 2}};
+    VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    pci.maxSets = kMaxSkinnedMeshes;
+    pci.poolSizeCount = 1;
+    pci.pPoolSizes = sizes;
+    if (vkCreateDescriptorPool(device, &pci, nullptr, &skinMeshPool_) != VK_SUCCESS) return false;
+    skinPoolRef_ = std::make_shared<VkDescriptorPool>(skinMeshPool_);
+    VkShaderModule module = createModule(device, code);
+    if (!module) return false;
+    VkComputePipelineCreateInfo pi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    pi.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    pi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    pi.stage.module = module;
+    pi.stage.pName = "csSkin";
+    pi.layout = skinLayout_;
+    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pi, nullptr, &skinPipeline_);
+    vkDestroyShaderModule(device, module, nullptr);
+    if (r != VK_SUCCESS) skinPipeline_ = VK_NULL_HANDLE;
+    return skinPipeline_ != VK_NULL_HANDLE;
+}
+
+void SceneRenderer::planSkinning(uint32_t frameIndex) {
+    skinJobs_.clear();
+    skinnedOffset_.assign(sorted_.size(), kNotSkinned);
+    skinPaletteBytes_ = 0;
+    if (!skinPipeline_) return;
+    uint32_t rows = 0;
+    size_t outBytes = 0;
+    for (size_t i = 0; i < sorted_.size(); ++i) {
+        const DrawItem& item = sorted_[i];
+        if (!item.bones || item.boneCount == 0 || item.mesh >= meshes_.size()) continue;
+        const GpuMesh& mesh = meshes_[item.mesh];
+        if (!mesh.skinSet || !mesh.indexCount || mesh.boneCount != item.boneCount) continue;
+        skinJobs_.push_back({static_cast<uint32_t>(i), item.mesh, rows, static_cast<uint32_t>(outBytes)});
+        rows += item.boneCount * 3;
+        outBytes += size_t{mesh.vertexCount} * sizeof(MeshVertex);
+    }
+    if (skinJobs_.empty()) return;
+    // the output lives in a per-frame-slot buffer (render() may run several times per frame: each
+    // call appends; a buffer that grows is replaced, earlier calls keep the old one alive)
+    FrameRing& ring = rings_[frameIndex];
+    if (!ring.skinned.buffer || ring.skinnedUsed + outBytes > ring.skinned.capacity) {
+        size_t capacity = std::max<size_t>(ring.skinned.capacity * 2, 4u << 20);
+        while (capacity < outBytes) capacity *= 2;
+        destroyBufferLater(ring.skinned);
+        if (!createBuffer(ring.skinned, capacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)) {
+            logError("skinning buffer allocation failed ({} bytes)", capacity);
+            ring.skinned = Buffer{};
+            skinJobs_.clear();
+            return;
+        }
+        ring.skinnedUsed = 0;
+    }
+    const size_t start = ring.skinnedUsed;
+    ring.skinnedUsed += outBytes;
+    for (SkinJob& job : skinJobs_) {
+        job.outByte += static_cast<uint32_t>(start);
+        skinnedOffset_[job.item] = job.outByte;
+        ++stats_.skinnedMeshes;
+        stats_.skinnedVertices += meshes_[job.mesh].vertexCount;
+    }
+    skinPaletteBytes_ = size_t{rows} * 16;
+}
+
+void SceneRenderer::recordSkinning(VkCommandBuffer cmd) {
+    if (skinJobs_.empty() || !build_.skinFrameSet) return;
+    // earlier draws of this frame may still read the buffer (another render() call): wait for them
+    VkMemoryBarrier2 before{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    before.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
+    before.srcAccessMask = 0;
+    before.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    before.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers = &before;
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skinPipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skinLayout_, 0, 1, &build_.skinFrameSet, 0, nullptr);
+    for (const SkinJob& job : skinJobs_) {
+        const GpuMesh& mesh = meshes_[job.mesh];
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skinLayout_, 1, 1, &mesh.skinSet, 0, nullptr);
+        const uint32_t push[4] = {mesh.vertexCount, job.paletteRow, job.outByte, 0};
+        vkCmdPushConstants(cmd, skinLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), push);
+        vkCmdDispatch(cmd, (mesh.vertexCount + 63) / 64, 1, 1);
+    }
+
+    VkMemoryBarrier2 after{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    after.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    after.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    after.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
+    after.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
+    dep.pMemoryBarriers = &after;
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+void SceneRenderer::bindMeshVertices(VkCommandBuffer cmd, size_t item, const GpuMesh& mesh) const {
+    const VkDeviceSize zero = 0;
+    if (skinnedItem(item) && build_.skinnedBuffer) {
+        const VkDeviceSize offset = skinnedOffset_[item];
+        vkCmdBindVertexBuffers(cmd, 0, 1, &build_.skinnedBuffer, &offset);
+    } else {
+        vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.vertices.buffer, &zero);
+    }
+    vkCmdBindVertexBuffers(cmd, 2, 1, &mesh.vertices.buffer, &zero);  // the bind pose
+}
+
 void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass) {
     if (begin >= end) return;
     VkCommandBuffer cmd = c.cmd;
@@ -1752,12 +1996,14 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
     const VkDeviceSize instanceOffset = build_.instanceOffset;
     VkPipeline boundPipeline = VK_NULL_HANDLE;
     MaterialHandle boundMaterial = UINT32_MAX;
-    const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 1, 1, &instanceBuffer, &instanceOffset);
     size_t first = begin;
     while (first < end) {
         size_t last = first;
-        while (last < end && sorted_[last].mesh == sorted_[first].mesh && sorted_[last].material == sorted_[first].material) ++last;
+        // skinned items have vertices of their own: never instanced together
+        if (skinnedItem(first)) ++last;
+        else
+            while (last < end && !skinnedItem(last) && sorted_[last].mesh == sorted_[first].mesh && sorted_[last].material == sorted_[first].material) ++last;
         const MaterialHandle mat = sorted_[first].material;
         MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
         const GpuMesh& mesh = meshes_[h];
@@ -1777,7 +2023,7 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 2, dynamicOffsets);
                     boundMaterial = mat;
                 }
-                vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.vertices.buffer, &zero);
+                bindMeshVertices(cmd, first, mesh);
                 vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
                 vkCmdDrawIndexed(cmd, mesh.indexCount, count, 0, 0, static_cast<uint32_t>(first));
                 stats_.instances += count;
@@ -1820,7 +2066,6 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
     else if (settings.queue == RenderQueue::Transparent) begin = build_.opaqueCount;
     const VkBuffer instanceBuffer = build_.ringBuffer;
     const VkDeviceSize instanceOffset = build_.instanceOffset;
-    const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 1, 1, &instanceBuffer, &instanceOffset);
     VkPipeline boundPipeline = VK_NULL_HANDLE;
     MaterialHandle boundMaterial = UINT32_MAX;
@@ -1833,7 +2078,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
         }
         const MaterialHandle mat = overridden ? settings.overrideMaterial : sorted_[first].material;
         size_t last = first + 1;
-        while (last < end && passes(sorted_[last]) && sorted_[last].mesh == sorted_[first].mesh &&
+        while (!skinnedItem(first) && last < end && !skinnedItem(last) && passes(sorted_[last]) && sorted_[last].mesh == sorted_[first].mesh &&
                (overridden || sorted_[last].material == sorted_[first].material))
             ++last;
         const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
@@ -1853,7 +2098,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 2, dynamicOffsets);
                 boundMaterial = mat;
             }
-            vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.vertices.buffer, &zero);
+            bindMeshVertices(cmd, first, mesh);
             vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, mesh.indexCount, static_cast<uint32_t>(last - first), 0, 0, static_cast<uint32_t>(first));
             ++stats_.drawCalls;
@@ -1947,7 +2192,8 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount) {
             casterRadius_[i] = -1.0f;
             continue;
         }
-        const Sphere s = instanceBounds(item.instance, meshes_[h].boundsMin, meshes_[h].boundsMax);
+        const bool posed = skinnedItem(i);  // a skinned item's bounds follow its pose
+        const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : meshes_[h].boundsMin, posed ? item.boundsMax : meshes_[h].boundsMax);
         casterCenter_[i] = s.center;
         casterRadius_[i] = s.radius;
     }
@@ -1995,7 +2241,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount) {
             h.value(item.material);
             h.value(shader);
             h.bytes(&item.instance, offsetof(SceneInstance, roll) + sizeof(float));  // all but the editor highlight
-            if (shaders_[shader].meta->state.vertexOffset) animated = true;
+            if (shaders_[shader].meta->state.vertexOffset || skinnedItem(i)) animated = true;
         }
         if (animated) h.value(ctx_->frameNumber());  // moving vertices: never trust the cached tile
         sv.hash = h.h;
@@ -2032,7 +2278,6 @@ void SceneRenderer::recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet
     auto drawCasters = [&](const ShadowDraw& d) {
         if (d.count == 0) return;
         vkCmdBindVertexBuffers(cmd, 1, 1, &buffer, &instanceOffset);
-        const VkDeviceSize zero = 0;
         VkPipeline bound = VK_NULL_HANDLE;
         MaterialHandle boundMaterial = UINT32_MAX;
         uint32_t k = d.first;
@@ -2040,7 +2285,9 @@ void SceneRenderer::recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet
         while (k < end) {
             const DrawItem& head = sorted_[shadowCasters_[k]];
             uint32_t last = k + 1;
-            while (last < end && sorted_[shadowCasters_[last]].mesh == head.mesh && sorted_[shadowCasters_[last]].material == head.material) ++last;
+            while (!skinnedItem(shadowCasters_[k]) && last < end && !skinnedItem(shadowCasters_[last]) &&
+                   sorted_[shadowCasters_[last]].mesh == head.mesh && sorted_[shadowCasters_[last]].material == head.material)
+                ++last;
             const MaterialHandle mat = head.material;
             const GpuMaterial& material = materials_[mat];
             const VkPipeline pipeline = material.textures ? shadowPipelineFor(material.shader) : VK_NULL_HANDLE;
@@ -2058,7 +2305,7 @@ void SceneRenderer::recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet
                 }
                 const MeshHandle h = head.mesh < meshes_.size() && meshes_[head.mesh].indexCount ? head.mesh : 0;
                 const GpuMesh& mesh = meshes_[h];
-                vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.vertices.buffer, &zero);
+                bindMeshVertices(cmd, shadowCasters_[k], mesh);
                 vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
                 vkCmdDrawIndexed(cmd, mesh.indexCount, last - k, 0, 0, k);
                 ++stats_.shadowDrawCalls;
@@ -2134,11 +2381,25 @@ void SceneRenderer::shutdown() {
         destroyBufferLater(r.buffer);
         for (VkDescriptorPool pool : r.pools) vkDestroyDescriptorPool(device, pool, nullptr);
         for (VkDescriptorPool pool : r.inputPools) vkDestroyDescriptorPool(device, pool, nullptr);
+        destroyBufferLater(r.skinned);
+        for (VkDescriptorPool pool : r.skinPools) vkDestroyDescriptorPool(device, pool, nullptr);
     }
     for (GpuMesh& m : meshes_) {
         destroyBufferLater(m.vertices);
         destroyBufferLater(m.indices);
+        destroyBufferLater(m.skin);
     }
+    if (skinPipeline_) vkDestroyPipeline(device, skinPipeline_, nullptr);
+    if (skinLayout_) vkDestroyPipelineLayout(device, skinLayout_, nullptr);
+    if (skinMeshPool_) vkDestroyDescriptorPool(device, skinMeshPool_, nullptr);
+    if (skinPoolRef_) *skinPoolRef_ = VK_NULL_HANDLE;
+    skinPoolRef_.reset();
+    if (skinFrameLayout_) vkDestroyDescriptorSetLayout(device, skinFrameLayout_, nullptr);
+    if (skinMeshLayout_) vkDestroyDescriptorSetLayout(device, skinMeshLayout_, nullptr);
+    skinPipeline_ = VK_NULL_HANDLE;
+    skinLayout_ = VK_NULL_HANDLE;
+    skinMeshPool_ = VK_NULL_HANDLE;
+    skinFrameLayout_ = skinMeshLayout_ = VK_NULL_HANDLE;
     for (GpuTexture& t : textures_) destroyTexture(t);
     for (GpuShader& s : shaders_) {
         if (s.pipeline) vkDestroyPipeline(device, s.pipeline, nullptr);

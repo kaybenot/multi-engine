@@ -55,6 +55,9 @@ struct MEVertexInput
     [[vk::location(5)]] float4 scalePitch;
     [[vk::location(6)]] float4 tint;      // sRGB
     [[vk::location(7)]] float4 rollHighlight;
+    // bind pose (skinned meshes: the vertex before skinning; static meshes: the same as above)
+    [[vk::location(8)]] float3 bindPosition;
+    [[vk::location(9)]] float3 bindNormal;
 };
 
 struct MEVaryings
@@ -64,6 +67,8 @@ struct MEVaryings
     float3 positionOS;
     float3 normalWS;
     float3 normalOS;
+    float3 bindPositionOS;
+    float3 bindNormalOS;
     float4 uv0;
     float4 vertexColor;
     nointerpolation float4 instPosYaw;
@@ -108,6 +113,8 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     g.normalWS = meObjectToWorldNormal(inst, g.normalOS);
     g.tangentWS = normalize(meObjectToWorldDir(inst, g.tangentOS));
     g.bitangentWS = cross(g.normalWS, g.tangentWS);
+    g.bindPositionOS = input.bindPosition;
+    g.bindNormalOS = normalize(input.bindNormal);
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
     g.viewDirWS = meViewDirection(g.positionWS);
     g.uv0 = float4(input.uv, 0, 0);
@@ -127,6 +134,8 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.positionWS = meObjectToWorld(inst, vo.position);
     o.normalOS = vo.normal;
     o.normalWS = meObjectToWorldNormal(inst, vo.normal);
+    o.bindPositionOS = g.bindPositionOS;
+    o.bindNormalOS = g.bindNormalOS;
     o.position = meWorldToClip(meIsShadowPass() ? meShadowCasterPosition(o.positionWS) : o.positionWS);
     o.uv0 = g.uv0;
     o.vertexColor = g.vertexColor;
@@ -156,6 +165,8 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
         g.normalOS = -g.normalOS;
     }
 #endif
+    g.bindPositionOS = v.bindPositionOS;
+    g.bindNormalOS = normalize(v.bindNormalOS);
     g.uv0 = v.uv0;
     meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);
     g.tangentWS = t;

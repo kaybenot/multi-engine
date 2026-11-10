@@ -19,16 +19,33 @@ struct MeshVertex {
 };
 static_assert(sizeof(MeshVertex) == 36);
 
+// Skinned meshes: which bones move a vertex and how much (parallel to MeshData::vertices).
+// Up to four influences; weights are unorm16 and add up to 65535. Bone indices point into the
+// model's skeleton (Library/Imported/<id>.skel, package me.animation), parents before children.
+struct SkinVertex {
+    uint16_t joints[4];
+    uint16_t weights[4];
+};
+static_assert(sizeof(SkinVertex) == 16);
+
 struct MeshData {
     std::vector<MeshVertex> vertices;
     std::vector<uint32_t> indices;
-    Vec3 boundsMin;
+    Vec3 boundsMin;   // of the vertices as stored (the bind pose for skinned meshes)
     Vec3 boundsMax;
+    // Skinned meshes only (empty otherwise): one entry per vertex, and the skeleton's bone count.
+    std::vector<SkinVertex> skin;
+    uint32_t boneCount = 0;
+
+    bool skinned() const { return boneCount > 0 && skin.size() == vertices.size() && !vertices.empty(); }
 };
 
 bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::string* error = nullptr);
 bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* error = nullptr);
 void computeBounds(MeshData& mesh);
+// Format version of a .mesh file (0 if it is not one): importers redo older files.
+uint32_t meshFileVersion(const std::filesystem::path& path);
+inline constexpr uint32_t kMeshFileVersion = 2;
 
 // Placeholder: unit cube standing on the ground (y from 0 to 1), white.
 MeshData makeCubeMesh();

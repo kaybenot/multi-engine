@@ -61,6 +61,7 @@
     "Ambient Light (sky)": "Światło otoczenia (niebo)",
     "An event tells systems and UI of the same world that something happened (emit, [Handler], Read). It never goes over the network. Put it in Shared if both sides use it.": "Zdarzenie informuje systemy i UI tego samego świata, że coś się stało (Emit, [Handler], Read). Nigdy nie idzie przez sieć. Umieść je w Shared, jeśli używają go obie strony.",
     "Analysis": "Analiza",
+    "Animation": "Animacja",
     "Area Light": "Światło powierzchniowe",
     "Assets": "Zasoby",
     "Assistants may look at everything but change nothing (only tools marked read-only are offered).": "Asystenci widzą wszystko, ale niczego nie zmieniają (dostają tylko narzędzia oznaczone jako tylko do odczytu).",

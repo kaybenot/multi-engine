@@ -243,6 +243,34 @@ void registerInputNodes(NodeLibrary& lib) {
         d.keywords = {"world position", "object position", "vertex position"};
         lib.add(d);
     }
+    {
+        NodeDef d = node("input.bindposition", "Bind Pose Position", "Input/Geometry",
+                         "Where the vertex is on the mesh before skinning (animated models): textures and patterns placed with it "
+                         "stick to the skin instead of sliding when the model moves. Static meshes: the same as Position.");
+        d.options = {choice("Space", {"Object", "World"}, 0)};
+        d.outputs = {out("Out", V3)};
+        d.emit = [](EmitContext& c) {
+            const std::string o = c.output(0);
+            if (c.choice("Space") == 1) c.line(o + " = meObjectToWorld(IN.instance, IN.bindPositionOS);");
+            else c.line(o + " = IN.bindPositionOS;");
+        };
+        d.keywords = {"rest pose", "skinning", "unskinned position", "reference position", "animation"};
+        lib.add(d);
+    }
+    {
+        NodeDef d = node("input.bindnormal", "Bind Pose Normal", "Input/Geometry",
+                         "The surface normal before skinning (animated models), e.g. for triplanar mapping that must not slide "
+                         "when the model moves. Static meshes: the same as Normal Vector.");
+        d.options = {choice("Space", {"Object", "World"}, 0)};
+        d.outputs = {out("Out", V3)};
+        d.emit = [](EmitContext& c) {
+            const std::string o = c.output(0);
+            if (c.choice("Space") == 1) c.line(o + " = meObjectToWorldNormal(IN.instance, IN.bindNormalOS);");
+            else c.line(o + " = IN.bindNormalOS;");
+        };
+        d.keywords = {"rest pose", "skinning", "unskinned normal", "animation"};
+        lib.add(d);
+    }
     struct VectorInput {
         const char* id;
         const char* name;

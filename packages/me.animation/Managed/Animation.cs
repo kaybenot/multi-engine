@@ -1,0 +1,108 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace MultiEngine;
+
+/// <summary>
+/// Skeletal animation for game code. Clips are played through the <see cref="AnimationPlayer"/>
+/// component (on the server it replicates to every client); clients pose the models and draw them
+/// deformed on the GPU. <see cref="TryGetBone"/> reads a bone of the pose a client shows (to put a
+/// sword in a hand or a camera on a head); <see cref="ClipLength"/> works everywhere, the server
+/// included, because it only reads the clip's metadata.
+/// </summary>
+/// <example>
+/// <code>
+/// // server: a guard that walks, and attacks once when told to
+/// Animation.Play(guard, "Walk");
+/// Animation.Play(guard, "Attack", fade: 0.1f, loop: false);
+/// float hitAfter = Animation.ClipLength(World.Get&lt;Model&gt;(guard).Mesh, "Attack") * 0.4f;
+/// </code>
+/// </example>
+public static unsafe class Animation
+{
+    [DllImport("me.animation", EntryPoint = "meAnimationBone")]
+    private static extern int NativeBone(void* host, int isServer, uint entity, byte* bone, float* out7);
+
+    [DllImport("me.animation", EntryPoint = "meAnimationClipLength")]
+    private static extern float NativeClipLength(ulong model, byte* clip);
+
+    /// <summary>Plays a clip on an entity's skinned model (adds an <see cref="AnimationPlayer"/> if needed).
+    /// Playing the clip that is already playing restarts it.</summary>
+    /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
+    /// <param name="clip">The clip's name, as the model's import settings list it.</param>
+    /// <param name="fade">Seconds of cross-fade from what played before.</param>
+    /// <param name="speed">Playback speed (1 = normal).</param>
+    /// <param name="loop">False: play once and hold the last frame.</param>
+    /// <param name="clips">A model file to take the clip from; none = the entity's own model.</param>
+    public static void Play(EntityId entity, string clip, float fade = 0.2f, float speed = 1f, bool loop = true, AssetRef clips = default)
+    {
+        var world = CurrentWorld.World;
+        ref var player = ref world.Has<AnimationPlayer>(entity) ? ref world.Get<AnimationPlayer>(entity) : ref world.Add(entity, new AnimationPlayer());
+        player.Clip = clip;
+        player.Clips = clips;
+        player.Fade = fade;
+        player.Speed = speed;
+        player.Flags = loop ? player.Flags & ~AnimationPlayer.FlagOnce : player.Flags | AnimationPlayer.FlagOnce;
+        player.Flags &= ~AnimationPlayer.FlagPaused;
+        player.Sequence++;
+    }
+
+    /// <summary>Back to the bind pose (cross-fading for the player's <see cref="AnimationPlayer.Fade"/>).</summary>
+    /// <param name="entity">The animated entity.</param>
+    public static void Stop(EntityId entity)
+    {
+        var world = CurrentWorld.World;
+        if (!world.Has<AnimationPlayer>(entity)) return;
+        ref var player = ref world.Get<AnimationPlayer>(entity);
+        player.Clip = default;
+        player.Sequence++;
+    }
+
+    /// <summary>Pauses or resumes the current clip.</summary>
+    /// <param name="entity">The animated entity.</param>
+    /// <param name="paused">True: keep the current frame.</param>
+    public static void SetPaused(EntityId entity, bool paused)
+    {
+        var world = CurrentWorld.World;
+        if (!world.Has<AnimationPlayer>(entity)) return;
+        ref var player = ref world.Get<AnimationPlayer>(entity);
+        player.Flags = paused ? player.Flags | AnimationPlayer.FlagPaused : player.Flags & ~AnimationPlayer.FlagPaused;
+    }
+
+    /// <summary>Where a bone of a posed model is in the world, as this client shows it this frame (the
+    /// bind pose when no clip plays). Clients only: the server does not pose models (false there).</summary>
+    /// <param name="entity">An entity with a skinned <c>Model</c>.</param>
+    /// <param name="bone">The bone's name in the model (e.g. "mixamorig:RightHand").</param>
+    /// <param name="position">The bone's origin, world space.</param>
+    /// <param name="rotation">The bone's orientation, world space.</param>
+    /// <returns>True if the entity is posed here and has the bone.</returns>
+    public static bool TryGetBone(EntityId entity, string bone, out Vector3 position, out Quaternion rotation)
+    {
+        position = default;
+        rotation = Quaternion.Identity;
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer) return false;
+        int n = Encoding.UTF8.GetByteCount(bone);
+        byte* name = stackalloc byte[n + 1];
+        Encoding.UTF8.GetBytes(bone, new Span<byte>(name, n));
+        name[n] = 0;
+        float* r = stackalloc float[7];
+        if (NativeBone((void*)CurrentWorld.NativeHost, 0, entity.Value, name, r) == 0) return false;
+        position = new Vector3(r[0], r[1], r[2]);
+        rotation = new Quaternion(r[3], r[4], r[5], r[6]);
+        return true;
+    }
+
+    /// <summary>Length of a clip in seconds, or -1 if the model has no such clip. Works on the server too
+    /// (for timing gameplay to an animation).</summary>
+    /// <param name="model">The model file that holds the clip.</param>
+    /// <param name="clip">The clip's name.</param>
+    public static float ClipLength(AssetRef model, string clip)
+    {
+        int n = Encoding.UTF8.GetByteCount(clip);
+        byte* name = stackalloc byte[n + 1];
+        Encoding.UTF8.GetBytes(clip, new Span<byte>(name, n));
+        name[n] = 0;
+        return NativeClipLength(model.Id, name);
+    }
+}

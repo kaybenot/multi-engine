@@ -36,6 +36,10 @@ model.Material = World.Get<Skin>(entity).Gold;
 
 Create → **Full Screen Shader Graph**. Domyślny graf łączy *Blit Source* z Base Color (obraz bez zmian). Wstaw node'y pomiędzy - np. *Saturation* albo *Scene Depth* do *Lerp* dla mgły - zapisz, potem dodaj **Full Screen Pass** w Ustawieniach projektu → Rendering → Renderer Features z *Effect: Material* i tym grafem.
 
+## Modele ze szkieletem
+
+Animowane modele ([Animacja](package:me.animation)) są deformowane, zanim graf się wykona, więc *Position* i *Normal Vector* to już poza po skinningu, a wejście Vertex może je dalej przesuwać. **Bind Pose Position** i **Bind Pose Normal** dają mesh sprzed skinningu (w przestrzeni obiektu albo świata): tekstura proceduralna albo triplanar podpięta pod nie trzyma się skóry, zamiast przesuwać się po niej podczas ruchu. Dla zwykłych meshy są takie same jak Position / Normal Vector.
+
 ## Własne node'y w Slangu
 
 Dwa sposoby, bez przebudowy silnika:

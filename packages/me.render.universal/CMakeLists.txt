@@ -20,7 +20,8 @@ file(GLOB _shader_lib CONFIGURE_DEPENDS ${ME_SHADER_LIB_DIR}/*.slang)
 set(_spv_outputs)
 foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment
               fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
-              fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment)
+              fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment
+              skinning:csSkin:compute)
     string(REPLACE ":" ";" _parts ${entry})
     list(GET _parts 0 _file)
     list(GET _parts 1 _entry)

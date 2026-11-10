@@ -127,7 +127,7 @@ Pakiety dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszys
 
 **Skrypty C#.** Nowy skrypt powstaje z szablonu i otwiera się we wbudowanym edytorze kodu (opis niżej; w Ustawieniach można zamiast niego wybrać VS Code, Cursor, Ridera albo domyślną aplikację). Po zapisaniu pliku edytor sam kompiluje projekt (`dotnet build`) i przeładowuje kod: nowy komponent od razu jest na liście „Dodaj komponent”. Jeśli usuniesz albo zepsujesz skrypt, jego komponenty zostają w scenie jako „brak skryptu” z zachowanymi danymi.
 
-**Modele.** FBX, glTF/GLB, OBJ, DAE, 3DS, PLY i STL importuje assimp (tylko w edytorze) do własnego formatu `.mesh` w `Library/Imported`. Gra i serwer nigdy nie wczytują FBX. Kolory materiałów są na razie wypalane w wierzchołki; tekstury będą w kolejnym kroku.
+**Modele.** FBX, glTF/GLB, OBJ, DAE, 3DS, PLY i STL importuje assimp (tylko w edytorze) do własnego formatu `.mesh` w `Library/Imported`. Gra i serwer nigdy nie wczytują FBX. Modele z kośćmi albo animacją dostają też szkielet (`.skel`) i klipy (`.anim`), a inspektor modelu pokazuje ich listę (opis w „Animacja szkieletowa”). Kolory materiałów są na razie wypalane w wierzchołki; tekstury będą w kolejnym kroku.
 
 **Prefaby** to pliki z jedną encją. Spawner tworzy przeciwników z prefabu (`World.Instantiate(prefab, pozycja, obrót)` w C#), a zmiana prefabu w inspektorze działa przy następnym respawnie. Encje postawione na scenie są kopiami (bez zagnieżdżonych prefabów na razie).
 
@@ -191,6 +191,7 @@ W plikach `.md` link `[World.Get](api:World.Get)` prowadzi do strony API, `[Fizy
   - **W ECS:** `DirectionalLight` / `PointLight` / `SpotLight` / `AreaLight` mają pola `castShadows` (słońce domyślnie tak, światła lokalne domyślnie nie: światło punktowe z cieniem to 6 widoków) i `shadowStrength`; `Model` ma w inspektorze „Rzucaj cienie” (bit `kModelNoShadowCasting` w `flags`, w C# `Model.FlagNoShadowCasting`). Cień rzuca tylko pierwsze `DirectionalLight` (główne światło). W Shader Graph cień słońca daje wyjście Shadow node'a Main Light i wejście silnika „Main Light Shadow”.
   - **Czego (jeszcze) nie ma i dlaczego:** VSM/EVSM wymagają map momentów (kolor RG32F/RGBA32F, rozmycie, 2–4× pamięci) i cierpią na przebijanie światła, więc nie pasują do przebiegu tylko głębi; `ShadowFilter` ma na nie miejsce. Bindless nic nie daje przy dwóch teksturach cieni (sens ma dopiero dla tekstur materiałów). Nagrywanie cieni w secondary command buffers z wielu wątków nie opłaca się przy instancjonowanych rysowaniach; większy zysk da culling na GPU + multi-draw indirect, a widoki cieni są już planowane niezależnie od siebie.
   - **Test na GPU:** `render_tests --gpu build\Debug\shadowtest [--validation]` rysuje scenę testową w ukrytym oknie, zapisuje obrazy `.ppm` i sprawdza piksele (cień ciemniejszy od światła, brak acne, PCSS miększy z dala od obiektu, pamięć kafelków).
+- **Skinning na GPU.** Encja z meshem ze szkieletem, którą coś pozuje (pakiet `me.animation`), dostaje w `DrawItem` paletę macierzy kości i granice pozy. Pass compute „Skinning” (pierwszy w grafie) deformuje taki mesh raz na klatkę do bufora wierzchołków tej klatki, a wszystkie późniejsze passy (kamera, kaskady, atlas, renderer features) rysują go jak zwykły mesh. Shader graphy widzą więc pozycję po skinningu w przestrzeni obiektu, a pozę sprzed skinningu dają node'y Bind Pose Position / Bind Pose Normal (osobny strumień wierzchołków; dla statycznych meshy to ten sam bufor). Renderer nie zależy od animacji: pyta `me::skinPoseSource()` (`me/rendering/SkinnedPose.h`).
 - **Kilka renderów na klatkę.** Dane każdego `render()` (klatka, materiały, światła, klastry, instancje) są dopisywane do bufora pierścieniowego klatki i dostają własny zestaw deskryptorów, więc jedna klatka może narysować scenę, podglądy i miniatury. Miniatury i podglądy nie mają cieni (ich renderery nie dostają ustawień cieni).
 - **Render graph** (`me/render/RenderGraph.h`, pakiet `me.graphics`). Każda klatka jest opisana jako passy (Raster, Compute, Transfer, Custom) i zasoby, których używają. Graf sam wstawia bariery i zmiany layoutów, zaczyna i kończy dynamic rendering, odrzuca passy, których wyniku nikt nie czyta, bierze tymczasowe tekstury z puli (tekstury o nienakładających się czasach życia dzielą pamięć) i mierzy czas GPU każdego passa. Budowa grafu to mikrosekundy, więc jest budowany od nowa co klatkę. Debugger klatki pokazuje graf ostatniej klatki.
 - **Renderer features** (jak w URP). Między passami pipeline'u (Shadows, Opaque, Grid, Transparent, Final) jest 10 punktów wstrzyknięcia (BeforeRendering … AfterRendering), w których dowolne features dokładają własne passy. Lista jest w Ustawieniach projektu → Rendering → Renderer Features (dodawanie, kolejność, włączanie, pola). Wbudowane: **Full Screen Pass** (efekt wbudowany albo Shader Graph typu Full Screen z node'ami Blit Source i Scene Depth) i **Render Objects** (ponowne rysowanie obiektów z kolejki i warstw renderowania `Model.Layers`, z innym materiałem i testem głębi: obrysy, x-ray). Własne features pisze się **w C#** (klasa `RendererFeature` w skryptach gry, pola publiczne = ustawienia) albo w C++ w pakiecie. Feature tylko opisuje passy (kilka wywołań na klatkę), a całe rysowanie dzieje się w C++, więc feature w C# jest tak samo wydajny jak w C++.
@@ -419,6 +420,22 @@ Z kodu gry (statyczna klasa `Physics` z assembly `MultiEngine.Physics`, działa 
 
 W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, turkusowa postać. Gizmo (pasek widoku sceny) → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
 
+## Animacja szkieletowa
+
+Pakiet `me.animation` ([dokumentacja](packages/me.animation/Documentation~/pl/index.md)). ECS i animacja się nie gryzą, jeśli rozdzieli się trzy rodzaje danych:
+
+| Dane | Gdzie | Przykład |
+|---|---|---|
+| **asset** (niezmienny, wspólny) | pliki w `Library/Imported` | szkielet `.skel`, klipy `.anim` (próbkowane 30/s, ścieżki przypięte do kości po nazwie) |
+| **stan** (mały, stałego rozmiaru, replikowany) | komponent | `AnimationPlayer`: klip, plik z klipami, prędkość, cross-fade, flagi, licznik startów |
+| **dane robocze** (zmiennego rozmiaru, liczone co klatkę) | system pakietu, po `EntityId` | poza lokalna, macierze kości, paleta skinningu, granice pozy |
+
+Kości nie są encjami, a pozy nie są komponentami i nie lecą przez sieć: serwer replikuje tylko to, który klip gra, a każdy klient liczy pozę sam (`AnimationSystem`, `me::HostSystem` dodawany do `ClientHost`). Serwer nie liczy póz, ale zna długości klipów z ich metadanych (`Animation.ClipLength`). Granice pozy pochodzą z prostopadłościanów kości wyliczonych przy imporcie (koszt zależy od liczby kości, a nie wierzchołków), więc cienie i culling widzą animowany model. Deformację robi GPU (opis w „Renderer”).
+
+Z C#: `Animation.Play(entity, "Run", fade, speed, loop)`, `Animation.Stop`, `Animation.SetPaused`, `Animation.TryGetBone(entity, "Hand", out pos, out rot)` (klient: przypinanie przedmiotów do kości), `Animation.ClipLength(model, "Attack")`. Przykład pakietu **Waving Tentacles** ma gotowy model glTF.
+
+Dalej: kontroler animacji (maszyna stanów z blend trees i warstwami jako asset; serwer liczy tę samą maszynę bez póz, żeby znać eventy z klipów i czasy ciosów, a klienci dostają id stanów), pakiet IK (two-bone, look-at, FABRIK, dopasowanie stóp do podłoża przez raycasty), mapowanie humanoid i retargeting, kapsuły trafień na kościach liczone na serwerze na żądanie, LOD aktualizacji póz i kompresja klipów.
+
 ## Predykcja ruchu gracza
 
 Bez predykcji klient wysyła „chcę iść w prawo”, serwer przesuwa postać przy najbliższym ticku, a klient widzi to dopiero w kolejnym snapshocie. Przy 20 Hz i interpolacji daje to opóźnienie rzędu 100–200 ms plus ping. Z predykcją postać rusza się w tej samej klatce, w której gracz nacisnął klawisz:
@@ -443,10 +460,11 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
+| `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
-| `me.modelimport.assimp` | edytor | import FBX / glTF / OBJ / ... do `.mesh` | |
+| `me.modelimport.assimp` | edytor | import FBX / glTF / OBJ / ... do `.mesh` (+ szkielet `.skel` i klipy `.anim`) | |
 | `me.versioncontrol.git` | edytor | okno Kontrola wersji | |
 
 Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes).
@@ -599,6 +617,7 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
   me.scripting.dotnet/     DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
   me.physics/              Jolt Physics, narzędzia fizyki w edytorze, MultiEngine.Physics (C#)
   me.rendering/            Model, światła, Mesh, Material, RenderingSettings, MultiEngine.Rendering (C#)
+  me.animation/            szkielety, klipy, AnimationPlayer, pozy na kliencie, MultiEngine.Animation (C#)
   me.graphics/             VulkanContext, RenderGraph, AppWindow (SDL3 + ImGui)
   me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
                            MultiEngine.Rendering.Universal (C#)
@@ -635,8 +654,9 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 
 1. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
 2. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
-3. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), animacje szkieletowe, kolizja kamery z otoczeniem.
-4. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
-5. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
-6. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
-7. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
+3. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
+4. **Animacja, etap 2 i 3.** Kontroler animacji (maszyna stanów, blend trees, warstwy z maskami, eventy w klipach liczone też na serwerze), pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
+5. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
+6. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
+7. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
+8. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).

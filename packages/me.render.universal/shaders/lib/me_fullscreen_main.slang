@@ -37,6 +37,8 @@ float4 psMain(MEFullscreenVaryings v) : SV_Target
     g.tangentWS = float3(1, 0, 0);
     g.bitangentOS = float3(0, 0, 1);
     g.bitangentWS = float3(0, 0, 1);
+    g.bindPositionOS = positionWS;
+    g.bindNormalOS = float3(0, 1, 0);
     g.viewVectorWS = meFrame.cameraPos.xyz - positionWS;
     g.viewDirWS = normalize(g.viewVectorWS + float3(0, 1e-6, 0));
     g.uv0 = float4(v.uv, 0, 0);

@@ -3,10 +3,16 @@
   "name": "Polski",
   "englishName": "Polish",
   "strings": {
+    "Animation": "Animacja",
+    "Clip": "Klip",
     "Import": "Import",
     "Import failed: {}": "Import nie powiódł się: {}",
-    "Imports 3D models (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) through assimp and converts them into the engine's .mesh format in Library/Imported. Editor only: games load the converted meshes and never contain assimp.": "Importuje modele 3D (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) przez assimp i zamienia je na format .mesh silnika w Library/Imported. Tylko edytor: gry wczytują przekonwertowane siatki i nie zawierają assimp.",
+    "Imports 3D models (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) through assimp and converts them into the engine's formats in Library/Imported: the .mesh, and for skinned or animated models the skeleton (.skel) and the animation clips (.anim). Editor only: games load the converted files and never contain assimp.": "Importuje modele 3D (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) przez assimp i zamienia je na formaty silnika w Library/Imported: siatkę .mesh, a dla modeli ze szkieletem lub animacją także szkielet (.skel) i klipy animacji (.anim). Tylko edytor: gry wczytują przekonwertowane pliki i nie zawierają assimp.",
+    "Length": "Długość",
+    "No clips in this file.": "Ten plik nie ma klipów.",
     "Reimported {} ({} triangles)": "Ponownie zaimportowano {} (trójkątów: {})",
-    "Scale": "Skala"
+    "Scale": "Skala",
+    "Skeleton: {} bones": "Szkielet: {} kości",
+    "The name to use in AnimationPlayer.Clip / Animation.Play": "Nazwa do użycia w AnimationPlayer.Clip / Animation.Play"
   }
 }

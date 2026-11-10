@@ -1,0 +1,11 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Skeletal animation: skinned models imported with their skeleton and clips, the AnimationPlayer component (clips with cross-fades, replicated as a few bytes), poses computed on each client and deformed on the GPU by the render pipeline, bones readable from C# (Animation.TryGetBone) for attaching things to hands and heads.": "Animacja szkieletowa: modele ze szkieletem importowane razem z klipami, komponent AnimationPlayer (klipy z płynnym przejściem, replikowane jako kilka bajtów), pozy liczone na każdym kliencie i deformowane na GPU przez potok renderowania, kości dostępne z C# (Animation.TryGetBone) do przypinania przedmiotów do rąk i głów.",
+    "A skinned model with two clips (Wave, Curl) imported from glTF, and a server system that places a few of them and switches their clips with Animation.Play every few seconds.": "Model ze szkieletem i dwoma klipami (Wave, Curl) zaimportowany z glTF oraz system serwera, który ustawia kilka takich modeli i co kilka sekund zmienia im klipy przez Animation.Play.",
+    "Animation": "Animacja",
+    "Waving Tentacles": "Falujące macki"
+  }
+}

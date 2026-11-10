@@ -6,6 +6,7 @@ me_add_package(
         src/Mesh.cpp
         src/Material.cpp
         src/RenderComponents.cpp
+        src/SkinnedPose.cpp
         src/RenderingSettings.cpp
         src/RenderingPackage.cpp
     RUNTIME_FACTORY createRenderingPackage)

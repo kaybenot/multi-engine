@@ -175,6 +175,8 @@ struct MEGraphInput
     float3 tangentWS;
     float3 bitangentOS;
     float3 bitangentWS;
+    float3 bindPositionOS; // the vertex before skinning (object space; = positionOS for static meshes)
+    float3 bindNormalOS;
     float3 viewDirWS;    // normalized, towards the camera
     float3 viewVectorWS; // camera position - position (not normalized)
     float4 uv0;

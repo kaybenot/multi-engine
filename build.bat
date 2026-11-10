@@ -113,6 +113,8 @@ if /i "%ACTION%"=="test" (
     "%BIN%\engine_tests.exe" --sdk-project "!SDKPROJ!" || exit /b 1
     rem the editor's tool registry and MCP server (AI assistants)
     "%BIN%\editor_tools_tests.exe" || exit /b 1
+    rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
+    "%BIN%\animation_tests.exe" || exit /b 1
     echo.
     echo === Testy C# ^(baza danych, prefs^) ===
     dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1

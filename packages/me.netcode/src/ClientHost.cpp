@@ -115,6 +115,7 @@ void ClientHost::update(float dt) {
         ME_PROFILE_SCOPE("Gameplay (client)");
         listener_->onTick(dt);
     }
+    for (const auto& system : systems_) system->update(world_, dt);
     if (world_.events().pending()) {
         ME_PROFILE_SCOPE("Events");
         world_.events().dispatch();

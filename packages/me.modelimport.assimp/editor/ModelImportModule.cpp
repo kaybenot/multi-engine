@@ -18,6 +18,32 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// What the inspector shows about an imported model's skeleton and clips (re-read when the files change).
+struct AnimationInfo {
+    AssetId id = 0;
+    fs::file_time_type skelStamp{}, animStamp{};
+    size_t bones = 0;
+    std::vector<std::pair<std::string, float>> clips;  // name, seconds
+};
+
+const AnimationInfo& animationInfo(const AssetDatabase& assets, AssetId id) {
+    static AnimationInfo info;
+    std::error_code ec1, ec2;
+    const fs::path skel = assets.importedPath(id, ".skel"), clips = assets.importedPath(id, ".anim");
+    const auto s = fs::last_write_time(skel, ec1), a = fs::last_write_time(clips, ec2);
+    if (info.id == id && info.skelStamp == s && info.animStamp == a) return info;
+    info = AnimationInfo{};
+    info.id = id;
+    info.skelStamp = s;
+    info.animStamp = a;
+    anim::Skeleton skeleton;
+    if (!ec1 && anim::readSkeleton(skel, skeleton)) info.bones = skeleton.bones.size();
+    anim::AnimationClipSet set;
+    if (!ec2 && anim::readClips(clips, set, true))
+        for (const anim::AnimationClip& c : set.clips) info.clips.push_back({c.name, c.duration});
+    return info;
+}
+
 class ModelImportModule final : public EditorPackage {
 public:
     bool importsFile(const fs::path& file) const override { return AssetDatabase::typeFromExtension(file) == AssetType::Model; }
@@ -35,13 +61,34 @@ public:
             context_->refreshAssets();  // re-imports: the .meta is newer than the mesh
         }
         if (ImGui::Button(tr("Reimport"))) {
-            MeshData mesh;
+            ModelImport model;
             std::string error;
-            if (importModel(path, settings, mesh, &error) && writeMesh(context_->assets().importedPath(info.id, ".mesh"), mesh, &error)) {
+            if (importModel(path, settings, model, &error) && writeModelImport(context_->assets(), info.id, model, &error)) {
                 context_->renderer().invalidateMesh(info.id);
-                logInfo("{}", trf("Reimported {} ({} triangles)", pathToUtf8(path.filename()), mesh.indices.size() / 3));
+                logInfo("{}", trf("Reimported {} ({} triangles)", pathToUtf8(path.filename()), model.mesh.indices.size() / 3));
             } else {
                 logError("{}", trf("Import failed: {}", error));
+            }
+        }
+        const AnimationInfo& anim = animationInfo(context_->assets(), info.id);
+        if (anim.bones > 0) {
+            ImGui::SeparatorText(tr("Animation"));
+            ImGui::TextUnformatted(trf("Skeleton: {} bones", anim.bones).c_str());
+            if (anim.clips.empty()) {
+                ImGui::TextDisabled("%s", tr("No clips in this file."));
+            } else if (ImGui::BeginTable("##clips", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+                ImGui::TableSetupColumn(tr("Clip"));
+                ImGui::TableSetupColumn(tr("Length"), ImGuiTableColumnFlags_WidthFixed);
+                ImGui::TableHeadersRow();
+                for (const auto& [name, seconds] : anim.clips) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(name.c_str());
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The name to use in AnimationPlayer.Clip / Animation.Play"));
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%.2f s", seconds);
+                }
+                ImGui::EndTable();
             }
         }
         return true;
@@ -55,7 +102,8 @@ public:
             .description =
                 "Imports a model file under Assets/ (FBX, glTF/GLB, OBJ, DAE, 3DS, PLY, STL) again, optionally with a new import "
                 "scale (e.g. 0.01 for models made in centimetres), and returns its size in metres (bounds), vertex and triangle "
-                "counts. Use it to check that a model has a sensible size before placing it.",
+                "counts, and for skinned / animated models the bone count and the animation clips (names for AnimationPlayer.Clip, "
+                "lengths in seconds). Use it to check that a model has a sensible size before placing it.",
             .input = ToolSchema()
                          .string("path", "The model, e.g. 'Assets/Models/Tree.fbx'", true)
                          .number("scale", "New import scale (kept in the model's .meta)"),
@@ -73,10 +121,11 @@ public:
                         settings.scale = static_cast<float>(scale);
                         writeImportSettings(info->path, settings);
                     }
-                    MeshData mesh;
+                    ModelImport model;
                     std::string error;
-                    if (!importModel(info->path, settings, mesh, &error) || !writeMesh(context_->assets().importedPath(info->id, ".mesh"), mesh, &error))
+                    if (!importModel(info->path, settings, model, &error) || !writeModelImport(context_->assets(), info->id, model, &error))
                         throw ToolError("Import failed: " + error);
+                    const MeshData& mesh = model.mesh;
                     context_->renderer().invalidateMesh(info->id);
                     float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
                     for (const MeshVertex& v : mesh.vertices)
@@ -89,6 +138,12 @@ public:
                                        {"scale", settings.scale},
                                        {"vertices", mesh.vertices.size()},
                                        {"triangles", mesh.indices.size() / 3}};
+                    if (!model.skeleton.bones.empty()) {
+                        out["bones"] = model.skeleton.bones.size();
+                        nlohmann::json clips = nlohmann::json::array();
+                        for (const anim::AnimationClip& c : model.clips.clips) clips.push_back({{"name", c.name}, {"seconds", c.duration}});
+                        out["clips"] = clips;
+                    }
                     if (!mesh.vertices.empty())
                         out["bounds"] = {{"min", {mn[0], mn[1], mn[2]}}, {"max", {mx[0], mx[1], mx[2]}}, {"size", {mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]}}};
                     return ToolResult::json(out);

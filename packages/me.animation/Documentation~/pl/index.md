@@ -1,0 +1,71 @@
+# Animacja
+
+Animacja szkieletowa: modele ze szkieletem (postacie, potwory, macki, mechanizmy) importowane razem z klipami i odtwarzane przez komponent [AnimationPlayer](api:AnimationPlayer). Pozę liczy każdy klient osobno, a mesh deformuje GPU. Przez sieć leci tylko to, który klip gra: kilka bajtów, i to tylko wtedy, gdy klip się zmienia.
+
+| Gdzie | Co się dzieje |
+|---|---|
+| import (edytor) | FBX / glTF z kośćmi albo z animowanymi węzłami → `.mesh` z wagami, `.skel` (szkielet) i `.anim` (klipy, próbkowane 30 razy na sekundę) |
+| serwer | ustawia `AnimationPlayer` (który klip, prędkość, zapętlenie), zna długości klipów ([Animation.ClipLength](api:Animation.ClipLength)), ale nie liczy póz |
+| klient | co klatkę odtwarza klip, płynnie przechodzi do nowego (cross-fade), liczy macierze kości i granice modelu |
+| GPU | jeden pass compute deformuje mesh, a wszystkie passy (kamera, cienie, renderer features) rysują wynik jak zwykły mesh |
+
+## Przykład użycia
+
+Postać, która chodzi, a na rozkaz raz atakuje (nazwy klipów są w Inspektorze modelu → Animation):
+
+```csharp
+// Scripts/Server/GuardSystem.cs
+using MultiEngine;
+
+public sealed class GuardSystem : ServerSystem
+{
+    public override void OnStart()
+    {
+        foreach (var guard in World.Query<Guard>())
+            Animation.Play(guard, "Walk");
+    }
+
+    public void Attack(EntityId guard)
+    {
+        Animation.Play(guard, "Attack", fade: 0.1f, loop: false);   // raz, potem trzyma ostatnią klatkę
+        // serwer nie liczy póz, ale zna czas klipu: cios trafia w 40% animacji
+        float hitAt = Animation.ClipLength(World.Get<Model>(guard).Mesh, "Attack") * 0.4f;
+    }
+}
+```
+
+Na kliencie można odczytać kość pozy, którą ten klient pokazuje, np. żeby przypiąć miecz do dłoni:
+
+```csharp
+if (Animation.TryGetBone(guard, "mixamorig:RightHand", out var position, out var rotation))
+{
+    ref var t = ref World.Get<Transform>(sword);   // lokalna encja klienta
+    t.Position = position;
+}
+```
+
+Przykład **Waving Tentacles** ma gotowy model glTF z dwoma klipami, system serwera, który zmienia klipy, i system klienta, który przypina światełka do końców macek.
+
+## Modele i klipy
+
+- **Import.** Każdy model z kośćmi albo z animacją jest importowany razem ze szkieletem. Inspektor modelu → *Animation* pokazuje liczbę kości i listę klipów z długościami. Te nazwy wpisujesz w `AnimationPlayer.Clip` albo `Animation.Play`. Części modelu bez wag (np. miecz podpięty pod dłoń w pliku) poruszają się razem ze swoim węzłem.
+- **Klipy z innych plików.** Ścieżka klipu jest powiązana z kością przez nazwę, więc klip działa na każdym szkielecie o tych samych nazwach kości. Animacje mogą leżeć w osobnych plikach (np. FBX z samą animacją): ustaw `AnimationPlayer.Clips` na ten plik.
+- **Bez klipu** (`Clip` puste albo brak `AnimationPlayer`) model ma pozę z pliku (bind pose).
+- **Root motion** nie jest jeszcze wyciągany: ruch postaci robi kod gry (zalecane animacje „w miejscu”).
+
+## Shader Graph
+
+Mesh jest deformowany przed shaderem, więc grafy dostają pozycje i normalne po skinningu i działają bez zmian, łącznie z przesuwaniem wierzchołków w wejściu Vertex. Dwa node'y dają mesh *przed* skinningiem: **Bind Pose Position** i **Bind Pose Normal**. Użyj ich, gdy tekstura proceduralna albo triplanar ma się trzymać skóry zamiast „pływać” podczas ruchu.
+
+## Wydajność
+
+- Na kliencie animacja to kilka mikrosekund na postać: dwa klucze i jedna interpolacja na kość, potem macierze. Granice modelu liczą się z prostopadłościanów kości, a nie z wierzchołków.
+- Skinning to jeden dispatch na postać na klatkę, niezależnie od liczby passów, które ją rysują (kaskady cieni, atlas, features). Postaci ze skinningiem nie są instancjonowane: każda to osobny draw call.
+- Animowana postać zawsze unieważnia kafelek cienia światła lokalnego, w którego zasięgu stoi.
+
+## W C++
+
+- `me/animation/AnimationComponents.h`: `AnimationPlayer` (ten sam układ co w C#).
+- `me/animation/AnimationSystem.h`: system klienta (`me::HostSystem` z pakietu me.netcode), `AnimationSystem::forWorld(world)->boneMatrix(entity, "bone", m)`; `AnimationAssets` (wczytane szkielety i klipy).
+- `me/animation/Skeleton.h`, `me/animation/AnimationClip.h`: formaty `.skel` / `.anim`, `sampleClip`, `localToModel`, `posedBounds`.
+- Renderer nie zależy od tego pakietu: pyta `me::skinPoseSource()` (`me/rendering/SkinnedPose.h`) o paletę kości encji. Inny pakiet (np. ragdoll) może podawać pozy tą samą drogą.

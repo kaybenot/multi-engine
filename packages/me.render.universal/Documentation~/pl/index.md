@@ -5,6 +5,7 @@ Domyślny pipeline renderowania silnika, używany przez klienty gry i edytor:
 - **clustered forward**: tysiące świateł punktowych, stożkowych i powierzchniowych, a każdy piksel liczy tylko światła swojego klastra;
 - **cienie**: kaskadowe mapy cieni dla słońca, atlas dla świateł lokalnych, sprzętowy PCF albo miękkie cienie PCSS, cache cieni statycznych;
 - **materiały i shader graphy** ([Shader Graph](package:me.shadergraph)), rysowanie instancjami, obiekty przezroczyste sortowane od tyłu;
+- **skinning na GPU**: modele ze szkieletem pozowane przez pakiet [Animacja](package:me.animation) są deformowane raz na klatkę przez pass compute *Skinning*, a cienie i renderer features rysują wynik jak zwykły mesh;
 - **render graph** ([Grafika](package:me.graphics)) budowany co klatkę i **renderer features**, które dokładają do niego passy.
 
 ## Klatka i punkty wstrzyknięcia

@@ -9,7 +9,7 @@
 namespace me {
 namespace {
 constexpr uint32_t kMagic = 0x484D454D;  // "MEMH"
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = kMeshFileVersion;  // 2: skin data (version 1 files, without it, are still read)
 
 struct Header {
     uint32_t magic;
@@ -18,6 +18,11 @@ struct Header {
     uint32_t indexCount;
     float boundsMin[3];
     float boundsMax[3];
+};
+// Follows the header from version 2 on.
+struct SkinHeader {
+    uint32_t skinCount;  // 0 or vertexCount
+    uint32_t boneCount;
 };
 }  // namespace
 
@@ -44,10 +49,21 @@ bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::str
     Header h{kMagic, kVersion, static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()),
              {mesh.boundsMin.x, mesh.boundsMin.y, mesh.boundsMin.z},
              {mesh.boundsMax.x, mesh.boundsMax.y, mesh.boundsMax.z}};
+    const bool skinned = mesh.skinned();
+    SkinHeader sh{skinned ? static_cast<uint32_t>(mesh.skin.size()) : 0u, skinned ? mesh.boneCount : 0u};
     out.write(reinterpret_cast<const char*>(&h), sizeof(h));
+    out.write(reinterpret_cast<const char*>(&sh), sizeof(sh));
     out.write(reinterpret_cast<const char*>(mesh.vertices.data()), static_cast<std::streamsize>(mesh.vertices.size() * sizeof(MeshVertex)));
     out.write(reinterpret_cast<const char*>(mesh.indices.data()), static_cast<std::streamsize>(mesh.indices.size() * sizeof(uint32_t)));
+    if (skinned) out.write(reinterpret_cast<const char*>(mesh.skin.data()), static_cast<std::streamsize>(mesh.skin.size() * sizeof(SkinVertex)));
     return static_cast<bool>(out);
+}
+
+uint32_t meshFileVersion(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    Header h{};
+    if (!in || !in.read(reinterpret_cast<char*>(&h), sizeof(h)) || h.magic != kMagic) return 0;
+    return h.version;
 }
 
 bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* error) {
@@ -58,7 +74,13 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
     }
     Header h{};
     in.read(reinterpret_cast<char*>(&h), sizeof(h));
-    if (!in || h.magic != kMagic || h.version != kVersion || h.vertexCount > (1u << 26) || h.indexCount > (1u << 28)) {
+    if (!in || h.magic != kMagic || h.version < 1 || h.version > kVersion || h.vertexCount > (1u << 26) || h.indexCount > (1u << 28)) {
+        if (error) *error = "not a valid .mesh file: " + path.string();
+        return false;
+    }
+    SkinHeader sh{0, 0};
+    if (h.version >= 2) in.read(reinterpret_cast<char*>(&sh), sizeof(sh));
+    if (!in || (sh.skinCount != 0 && sh.skinCount != h.vertexCount) || sh.boneCount > 65535) {
         if (error) *error = "not a valid .mesh file: " + path.string();
         return false;
     }
@@ -66,6 +88,9 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
     mesh.indices.resize(h.indexCount);
     in.read(reinterpret_cast<char*>(mesh.vertices.data()), static_cast<std::streamsize>(h.vertexCount * sizeof(MeshVertex)));
     in.read(reinterpret_cast<char*>(mesh.indices.data()), static_cast<std::streamsize>(h.indexCount * sizeof(uint32_t)));
+    mesh.skin.resize(sh.skinCount);
+    mesh.boneCount = sh.skinCount ? sh.boneCount : 0;
+    if (sh.skinCount) in.read(reinterpret_cast<char*>(mesh.skin.data()), static_cast<std::streamsize>(sh.skinCount * sizeof(SkinVertex)));
     if (!in) {
         if (error) *error = "truncated .mesh file: " + path.string();
         return false;
@@ -75,6 +100,12 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
             if (error) *error = "index out of range in " + path.string();
             return false;
         }
+    for (const SkinVertex& sv : mesh.skin)
+        for (uint16_t j : sv.joints)
+            if (j >= mesh.boneCount) {
+                if (error) *error = "bone index out of range in " + path.string();
+                return false;
+            }
     mesh.boundsMin = {h.boundsMin[0], h.boundsMin[1], h.boundsMin[2]};
     mesh.boundsMax = {h.boundsMax[0], h.boundsMax[1], h.boundsMax[2]};
     return true;

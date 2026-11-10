@@ -523,6 +523,64 @@ int testGpu(const std::string& outPrefix, bool validation) {
         RendererFeatureRegistry::instance().remove("Test.Unused");
     }
 
+    // GPU skinning: a red box whose top face belongs to bone 1. Moving bone 1 three meters along +X
+    // shears the box (compute pass, then drawn like a static mesh); a second instance of the same
+    // mesh without a palette stays as it is (never batched with the skinned one).
+    {
+        MeshData mesh = makeCubeMesh();
+        mesh.boneCount = 2;
+        for (const MeshVertex& v : mesh.vertices) mesh.skin.push_back(SkinVertex{{static_cast<uint16_t>(v.position[1] > 0.5f ? 1 : 0), 0, 0, 0}, {65535, 0, 0, 0}});
+        const MeshHandle skinnedMesh = scene.addMesh(mesh);
+        DrawItem posed = box({-3, 0, 6}, {1, 3, 1}, 1.0f, 0.05f, 0.05f);
+        posed.mesh = skinnedMesh;
+        DrawItem still = box({3, 0, 6}, {1, 3, 1}, 1.0f, 0.05f, 0.05f);
+        still.mesh = skinnedMesh;
+        const std::vector<DrawItem> saved = items;
+        items.push_back(posed);
+        items.push_back(still);
+        auto redness = [&](const Image& img, Vec3 p) {
+            int cx, cy;
+            pixel(p, cx, cy);
+            float sum = 0;
+            int n = 0;
+            for (int y = cy - 2; y <= cy + 2; ++y)
+                for (int x = cx - 2; x <= cx + 2; ++x) {
+                    if (x < 0 || y < 0 || x >= static_cast<int>(img.width) || y >= static_cast<int>(img.height)) continue;
+                    const uint8_t* q = &img.rgba[(static_cast<size_t>(y) * img.width + static_cast<size_t>(x)) * 4];
+                    sum += (static_cast<float>(q[0]) - static_cast<float>(std::max(q[1], q[2]))) / 255.0f;
+                    ++n;
+                }
+            return n ? sum / static_cast<float>(n) : 0.0f;
+        };
+        const Vec3 bindSpot{-3, 2.25f, 6.5f}, shearedSpot{-0.75f, 2.25f, 6.5f}, stillSpot{3, 2.25f, 6.5f};
+        const Image bind = frame({}, 1.0f);
+        bind.writePpm(outPrefix + "_skin_bind.ppm");
+        CHECK(scene.stats().skinnedMeshes == 0);  // no palette: drawn as stored
+
+        // bone 0 stays, bone 1 moves 3 m along +X (model space; rows of 3x4 matrices)
+        const float palette[24] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 3, 0, 1, 0, 0, 0, 0, 1, 0};
+        items[items.size() - 2].bones = palette;
+        items[items.size() - 2].boneCount = 2;
+        items[items.size() - 2].boundsMin = {-0.5f, 0, -0.5f};
+        items[items.size() - 2].boundsMax = {3.5f, 1, 0.5f};
+        const Image sheared = frame({}, 1.0f);
+        sheared.writePpm(outPrefix + "_skin_posed.ppm");
+        std::printf("  skinning: bind %.2f / %.2f, posed %.2f / %.2f, still %.2f\n", redness(bind, bindSpot), redness(bind, shearedSpot),
+                    redness(sheared, bindSpot), redness(sheared, shearedSpot), redness(sheared, stillSpot));
+        CHECK(scene.stats().skinnedMeshes == 1 && scene.stats().skinnedVertices == mesh.vertices.size());
+        CHECK(redness(bind, bindSpot) > 0.3f && redness(bind, shearedSpot) < 0.1f);
+        CHECK(redness(sheared, bindSpot) < 0.1f && redness(sheared, shearedSpot) > 0.3f);
+        CHECK(redness(sheared, stillSpot) > 0.3f && redness(bind, stillSpot) > 0.3f);
+        // twice in one frame slot (editor: scene + thumbnails): both calls get their own vertices
+        app.context().immediate([&](VkCommandBuffer cmd) {
+            scene.render(cmd, 0, view, items);
+            scene.render(cmd, 0, view, items);
+        });
+        const Image twice = readback(app.context(), scene.colorImage(), W, H);
+        CHECK(redness(twice, shearedSpot) > 0.3f && redness(twice, bindSpot) < 0.1f);
+        items = saved;
+    }
+
     app.context().waitIdle();
     scene.shutdown();
     app.shutdown();

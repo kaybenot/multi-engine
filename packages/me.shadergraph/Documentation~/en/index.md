@@ -36,6 +36,10 @@ model.Material = World.Get<Skin>(entity).Gold;
 
 Create → **Full Screen Shader Graph**. The default graph connects *Blit Source* to Base Color (the image unchanged). Put nodes in between - e.g. *Saturation*, or *Scene Depth* into a *Lerp* for fog - save, then add a **Full Screen Pass** in Project Settings → Rendering → Renderer Features with *Effect: Material* and this graph.
 
+## Skinned models
+
+Animated models ([Animation](package:me.animation)) are deformed before the graph runs, so *Position* and *Normal Vector* are the skinned pose, and the Vertex inputs can move them further. **Bind Pose Position** and **Bind Pose Normal** give the mesh before skinning (object or world space): a procedural or triplanar texture placed with them sticks to the skin instead of sliding over it while the model moves. For static meshes they equal Position / Normal Vector.
+
 ## Custom nodes in Slang
 
 Two ways, no engine rebuild needed:

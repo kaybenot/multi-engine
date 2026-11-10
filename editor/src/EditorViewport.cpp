@@ -596,6 +596,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
                 item.castShadows = (model->flags & kModelNoShadowCasting) == 0;
                 item.layers = model->layers;
                 unpackColor(model->tint, in.color);
+                render::applySkinPose(*world, e, item);  // play mode: the client's pose (package me.animation)
             } else if (marker) {  // spawners, player starts, ...: a small purple block
                 item.castShadows = false;  // editor-only markers
                 in.scale[0] *= 0.8f;

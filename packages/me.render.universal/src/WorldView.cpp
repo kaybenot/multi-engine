@@ -36,6 +36,7 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (client) client->sampleTransform(e, t);
         out.push_back(makeDrawItem(renderer, t, model));
+        if (model) applySkinPose(world, e, out.back());
     }
 }
 

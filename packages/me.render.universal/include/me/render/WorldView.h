@@ -9,6 +9,7 @@
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/SkinnedPose.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
 
@@ -44,6 +45,17 @@ inline DrawItem makeDrawItem(SceneRenderer& renderer, const Transform& t, const 
         in.color[3] = 1.0f;
     }
     return item;
+}
+
+// Skinned models: this frame's pose of the entity (package me.animation), if anything poses it.
+inline void applySkinPose(const World& world, EntityId e, DrawItem& item) {
+    SkinPoseSource* source = skinPoseSource();
+    SkinPose pose;
+    if (!source || !source->pose(world, e, pose)) return;
+    item.bones = pose.matrices;
+    item.boneCount = pose.boneCount;
+    item.boundsMin = pose.boundsMin;
+    item.boundsMax = pose.boundsMax;
 }
 
 // Every entity with a Transform. With a client, positions are interpolated (what the player sees).

@@ -10,6 +10,7 @@
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
 #include "me/physics/PhysicsWorld.h"
+#include "me/replication/HostSystem.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/RpcRegistry.h"
 #include "me/world/Builtins.h"
@@ -86,6 +87,14 @@ public:
     // Installed by the physics module; without it there is no prediction (null).
     PhysicsWorld* physics() { return physics_.get(); }
     void setPhysics(std::unique_ptr<PhysicsWorld> physics) { physics_ = std::move(physics); }
+    // Native per-frame systems of packages (HostSystem.h): run every frame after the C# systems.
+    void addSystem(std::unique_ptr<HostSystem> system) { systems_.push_back(std::move(system)); }
+    template <class T>
+    T* findSystem() const {
+        for (const auto& s : systems_)
+            if (T* t = dynamic_cast<T*>(s.get())) return t;
+        return nullptr;
+    }
     struct PredictionStats {
         uint64_t commandsSent = 0;
         uint64_t corrections = 0;   // times the server disagreed and we replayed
@@ -169,6 +178,7 @@ private:
         bool pending = false;
     };
     std::unique_ptr<PhysicsWorld> physics_;
+    std::vector<std::unique_ptr<HostSystem>> systems_;
     ComponentId characterId_ = kInvalidComponent;
     EntityId predicted_ = kInvalidEntity;
     std::deque<PredictedStep> steps_;  // not yet confirmed by the server
