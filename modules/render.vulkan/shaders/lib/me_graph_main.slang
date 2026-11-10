@@ -13,6 +13,10 @@
 //
 // The vertex stage of a graph only says where a vertex is in object space (default: unchanged);
 // the object -> world -> clip transform is always done here, so a graph never has to build it.
+//
+// Shadow maps are drawn with the same vsMain (meFrame then describes the light's view, see
+// meIsShadowPass), so vertex animation casts the right shadow. Alpha-clipped graphs are also
+// compiled with psShadow, which only clips: opaque ones need no fragment stage there.
 #pragma once
 #include "me_core.slang"
 #include "me_lighting.slang"
@@ -123,7 +127,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.positionWS = meObjectToWorld(inst, vo.position);
     o.normalOS = vo.normal;
     o.normalWS = meObjectToWorldNormal(inst, vo.normal);
-    o.position = meWorldToClip(o.positionWS);
+    o.position = meWorldToClip(meIsShadowPass() ? meShadowCasterPosition(o.positionWS) : o.positionWS);
     o.uv0 = g.uv0;
     o.vertexColor = g.vertexColor;
     o.instPosYaw = input.positionYaw;
@@ -134,8 +138,8 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     return o;
 }
 
-[shader("fragment")]
-float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
+// What a graph's fragment stage sees, rebuilt from the varyings (t, b: the tangent frame).
+MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
     MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight);
 
@@ -153,7 +157,6 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     }
 #endif
     g.uv0 = v.uv0;
-    float3 t, b;
     meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);
     g.tangentWS = t;
     g.bitangentWS = b;
@@ -169,6 +172,26 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     g.frontFace = frontFace;
     g.instanceId = v.instanceId;
     g.vertexId = 0;
+    return g;
+}
+
+// Shadow maps of alpha-clipped graphs: the same clip as psMain, no shading.
+[shader("fragment")]
+void psShadow(MEVaryings v, bool frontFace : SV_IsFrontFace)
+{
+    float3 t, b;
+    MEGraphInput g = meFragmentInput(v, frontFace, t, b);
+    SGSurface s = sgSurface(g);
+    if (s.alpha < s.alphaClip)
+        discard;
+}
+
+[shader("fragment")]
+float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
+{
+    float3 t, b;
+    MEGraphInput g = meFragmentInput(v, frontFace, t, b);
+    MEInstance inst = g.instance;
 
     SGSurface s = sgSurface(g);
 

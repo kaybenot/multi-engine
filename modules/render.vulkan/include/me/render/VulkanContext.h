@@ -68,6 +68,7 @@ public:
     VkFormat swapchainFormat() const { return swapchainFormat_; }
     uint32_t swapchainImageCount() const { return static_cast<uint32_t>(swapchainImages_.size()); }
     const std::string& gpuName() const { return gpuName_; }
+    bool depthClampSupported() const { return depthClamp_; }
     uint64_t frameNumber() const { return frameNumber_; }
 
 private:
@@ -94,6 +95,7 @@ private:
     uint32_t queueFamily_ = 0;
     VmaAllocator allocator_ = VK_NULL_HANDLE;
     std::string gpuName_;
+    bool depthClamp_ = false;
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swapchainFormat_ = VK_FORMAT_UNDEFINED;

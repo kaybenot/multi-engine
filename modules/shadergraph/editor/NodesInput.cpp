@@ -70,6 +70,8 @@ const std::vector<EngineInput>& engineInputs() {
         {"mainlight.color", "Main Light", "Color", V3, "meMainLightColor()", "Linear color x intensity."},
         {"mainlight.intensity", "Main Light", "Intensity", F, "meFrame.sunDir.w", ""},
         {"mainlight.ndotl", "Main Light", "N dot L", F, "dot(IN.normalWS, meMainLightDirection())", "-1..1, for toon / custom lighting."},
+        {"mainlight.shadow", "Main Light", "Shadow", F, "meMainLightShadow(IN.positionWS, IN.normalWS)",
+         "1 = lit, 0 = in the main light's shadow (cascaded shadow maps; 1 when shadows are off)."},
         {"lights.diffuse", "Lights", "Additional Diffuse", V3, "meAdditionalLightsLit(IN.positionWS, IN.normalWS)",
          "Point, spot and area lights at this point: color x attenuation x N.L (clustered)."},
         {"lights.radiance", "Lights", "Additional Radiance", V3, "meAdditionalLightsRadiance(IN.positionWS, IN.normalWS)",
@@ -362,9 +364,10 @@ void registerInputNodes(NodeLibrary& lib) {
     {
         NodeDef d = node("input.mainlight", "Main Light", "Input/Scene",
                          "The scene's sun (the first entity with a DirectionalLight). Direction points towards the light.");
-        d.outputs = {out("Direction", V3), out("Color", V3), out("Intensity", F)};
-        d.code = "$o0 = meMainLightDirection();\n$o1 = meMainLightColor();\n$o2 = meFrame.sunDir.w;";
-        d.keywords = {"sun", "directional light", "light direction"};
+        d.outputs = {out("Direction", V3), out("Color", V3), out("Intensity", F), out("Shadow", F)};
+        d.code = "$o0 = meMainLightDirection();\n$o1 = meMainLightColor();\n$o2 = meFrame.sunDir.w;\n"
+                 "$o3 = meMainLightShadow(IN.positionWS, IN.normalWS);";
+        d.keywords = {"sun", "directional light", "light direction", "shadow"};
         lib.add(d);
     }
     {

@@ -128,6 +128,7 @@ int main(int argc, char** argv) {
     app.scene().setAssetLoader(render::defaultAssetLoader(game.assets()));
     app.scene().setRenderPath(project.rendering.renderPath);
     app.scene().setMaxLights(project.rendering.maxLights);
+    app.scene().setShadowSettings(project.rendering.shadows);
     app.show();
 
     InputState input;

@@ -1,12 +1,13 @@
 // Multi Engine shader library: lighting (the "Lit" master of shader graphs and the default
 // material). Metallic workflow, GGX specular; main light (sun) + hemisphere ambient + any number
-// of point, spot and area lights.
+// of point, spot and area lights, with shadows (me_shadows.slang).
 //
 // Render path: clustered forward. The view frustum is split into a grid of clusters (tiles on
 // screen x exponential depth slices); every frame the renderer assigns lights to the clusters
 // they touch (CPU, ClusteredForward.cpp), and a pixel only loops over the lights of its cluster.
 #pragma once
 #include "me_core.slang"
+#include "me_shadows.slang"
 
 struct MESurface
 {
@@ -33,8 +34,8 @@ struct MELight
     float4 colorType;      // rgb = linear color * intensity, w = type (ME_LIGHT_*)
     float4 directionCos;   // xyz = where the light points (spot / area / directional), w = cos(outer angle)
     float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided
-    float4 right;          // area: xyz = right axis
-    float4 up;             // area: xyz = up axis
+    float4 right;          // area: xyz = right axis; w = shadow strength
+    float4 up;             // area: xyz = up axis; w = first shadow view + 1 (0 = no shadows)
 };
 
 [[vk::binding(2, 0)]] StructuredBuffer<MELight> meLights;
@@ -245,11 +246,26 @@ MELightSample meSampleLight(MEBrdf b, MELight light, float3 p)
     return o;
 }
 
+// How much of a point / spot / area light reaches p: 1 = lit, 0 = in shadow (strength applied).
+float meLocalLightShadow(MELight light, float3 p, float3 n)
+{
+    uint first = uint(light.up.w);
+    if (first == 0)
+        return 1.0;
+    float3 d = p - light.positionRange.xyz;
+    uint view = first - 1;
+    if (uint(light.colorType.w) != ME_LIGHT_SPOT)
+        view += meCubeFace(d);  // point and area lights: six tiles, one per cube face
+    float s = meShadowViewSample(view, p, n, length(d));
+    return lerp(1.0, s, light.right.w);
+}
+
 float3 meShadeLight(MEBrdf b, MELight light, float3 p)
 {
     MELightSample s = meSampleLight(b, light, p);
     if (all(s.radiance <= 0))
         return 0;
+    s.radiance *= meLocalLightShadow(light, p, b.n);
     return meDirect(b, s.l, s.specularL, s.specularA, s.specularNorm, s.radiance);
 }
 
@@ -295,7 +311,10 @@ void meAdditionalLightsDiffuse(float3 positionWS, float3 normalWS, out float3 li
         uint2 cluster = meClusters[meClusterIndex(positionWS)];
         for (uint i = 0; i < cluster.y; ++i)
         {
-            MELightSample s = meSampleLight(b, meLights[meLightIndices[cluster.x + i]], positionWS);
+            MELight light = meLights[meLightIndices[cluster.x + i]];
+            MELightSample s = meSampleLight(b, light, positionWS);
+            if (any(s.radiance > 0))
+                s.radiance *= meLocalLightShadow(light, positionWS, b.n);
             lit += s.radiance * saturate(dot(b.n, s.l));
             radiance += s.radiance;
         }
@@ -307,9 +326,12 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 {
     MEBrdf b = meBrdf(s, viewDirWS);
 
-    // main light
+    // main light (shadow looked up only where the surface faces it)
     float3 l = meMainLightDirection();
-    float3 direct = meDirect(b, l, l, b.a, 1.0, meMainLightColor());
+    float3 sun = meMainLightColor();
+    if (dot(b.n, l) > 0 && any(sun > 0))
+        sun *= meMainLightShadow(positionWS, b.n);
+    float3 direct = meDirect(b, l, l, b.a, 1.0, sun);
     // point / spot / area lights of this pixel's cluster
     direct += meAdditionalLights(b, positionWS);
 

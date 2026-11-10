@@ -34,6 +34,7 @@ inline DrawItem makeDrawItem(SceneRenderer& renderer, const Transform& t, const 
     if (model) {
         item.mesh = renderer.meshFor(model->mesh);
         item.material = renderer.materialFor(model->material);
+        item.castShadows = (model->flags & kModelNoShadowCasting) == 0;
         for (int i = 0; i < 4; ++i) in.color[i] = static_cast<float>((model->tint >> (i * 8)) & 255) / 255.0f;
     } else {
         in.color[0] = in.color[1] = 0.62f;

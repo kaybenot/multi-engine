@@ -33,8 +33,11 @@ bool compile(const std::string& name, const std::string& source) {
         std::ofstream out(src);
         out << source;
     }
-    for (const char* stage : {"vertex", "fragment"}) {
-        const std::string entry = std::string(stage) == "vertex" ? "vsMain" : "psMain";
+    // vsMain, psMain and psShadow (the shadow map stage of alpha-clipped graphs; it exists in every
+    // graph, so every node is checked in it too)
+    for (const char* entryName : {"vsMain", "psMain", "psShadow"}) {
+        const std::string entry = entryName;
+        const char* stage = entry == "vsMain" ? "vertex" : "fragment";
         const fs::path spv = g_work / (name + "." + entry + ".spv");
         const fs::path log = g_work / (name + "." + entry + ".log");
         std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + " -target spirv -fvk-use-entrypoint-name -entry " +

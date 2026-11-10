@@ -398,7 +398,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
         else if (isLight && f.name == "shape") {
             widget.kind = FieldWidget::Kind::Enum;
             widget.options = kAreaShapes;
-        } else if (isLight && f.name == "twoSided") widget.kind = FieldWidget::Kind::Checkbox;
+        } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
         else
             for (const ActiveModule& m : editorModules_)
                 if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
@@ -426,6 +426,19 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
 
         const char* label = f.name.c_str();
         ImGui::SetNextItemWidth(-ImGui::CalcTextSize(label).x - 12.0f);
+        if (isModel && f.name == "flags" && f.kind == FieldKind::UInt && f.size == 4) {  // bits as checkboxes
+            uint32_t flags;
+            std::memcpy(&flags, p, 4);
+            bool cast = (flags & kModelNoShadowCasting) == 0;
+            if (ImGui::Checkbox(tr("Cast shadows"), &cast)) {
+                flags = cast ? flags & ~uint32_t{kModelNoShadowCasting} : flags | kModelNoShadowCasting;
+                std::memcpy(p, &flags, 4);
+                changed = true;
+            }
+            if (differs) ImGui::PopStyleColor();
+            ImGui::PopID();
+            continue;
+        }
         switch (f.kind) {
             case FieldKind::Bool: {
                 bool b = *p != 0;
@@ -483,6 +496,8 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                         std::memcpy(p, &radians, 4);
                         changed = true;
                     }
+                } else if (isLight && f.name == "shadowStrength") {
+                    changed |= ui::sliderFloat(label, reinterpret_cast<float*>(p), 0.0f, 1.0f, "%.2f", 0.0f, 1.0f, 0.01f);
                 } else if (isLight) {  // intensity, range, sizes: never negative
                     changed |= ui::dragFloat(label, reinterpret_cast<float*>(p), 0.05f, 0.0f, FLT_MAX, "%.3f");
                 } else {

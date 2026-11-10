@@ -100,7 +100,7 @@ bool writeCompiledShader(const fs::path& path, const CompiledShader& shader, std
     meta["state"] = {{"transparent", s.transparent},          {"blend", enumName(s.blend, kBlends)},
                      {"cull", enumName(s.cull, kCulls)},       {"depthWrite", s.depthWrite},
                      {"depthTest", enumName(s.depthTest, kDepthTests)}, {"alphaClip", s.alphaClip},
-                     {"queue", s.queue}};
+                     {"queue", s.queue},                       {"vertexOffset", s.vertexOffset}};
     json props = json::array();
     for (const ShaderProperty& p : shader.properties) {
         json j = {{"name", p.name},       {"reference", p.reference}, {"type", enumName(p.type, kPropertyTypes)},
@@ -129,7 +129,8 @@ bool writeCompiledShader(const fs::path& path, const CompiledShader& shader, std
     writeU32(out, kShaderVersion);
     writeU32(out, static_cast<uint32_t>(text.size()));
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    for (const auto* code : {&shader.vertexSpirv, &shader.fragmentSpirv}) {
+    // the shadow fragment stage is optional (older files end after the fragment stage)
+    for (const auto* code : {&shader.vertexSpirv, &shader.fragmentSpirv, &shader.shadowSpirv}) {
         writeU32(out, static_cast<uint32_t>(code->size()));
         out.write(reinterpret_cast<const char*>(code->data()), static_cast<std::streamsize>(code->size() * 4));
     }
@@ -150,6 +151,11 @@ bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::strin
     for (auto* code : {&shader.vertexSpirv, &shader.fragmentSpirv}) {
         code->resize(r.u32());
         r.read(code->data(), code->size() * 4);
+    }
+    shader.shadowSpirv.clear();
+    if (r.ok && r.at + 4 <= bytes.size()) {
+        shader.shadowSpirv.resize(r.u32());
+        r.read(shader.shadowSpirv.data(), shader.shadowSpirv.size() * 4);
     }
     if (!r.ok) {
         if (error) *error = "truncated compiled shader: " + path.string();
@@ -172,6 +178,7 @@ bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::strin
     s.depthTest = enumFrom(state, "depthTest", kDepthTests, DepthTest::LessEqual);
     s.alphaClip = state.value("alphaClip", false);
     s.queue = state.value("queue", 0);
+    s.vertexOffset = state.value("vertexOffset", false);
     shader.properties.clear();
     for (const json& j : meta.value("properties", json::array())) {
         ShaderProperty p;

@@ -99,8 +99,10 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     }
     const fs::path slangc = slangcPath();
     const fs::path lib = shaderLibraryDir();
-    for (int stage = 0; stage < 2; ++stage) {
-        const std::string entry = stage == 0 ? "vsMain" : "psMain";
+    // vsMain + psMain; alpha-clipped graphs also get psShadow (clips the shadow maps the same way)
+    const bool shadowStage = result.shader.state.alphaClip && !result.shader.state.transparent && options.previewNode == kNoNode;
+    for (int stage = 0; stage < (shadowStage ? 3 : 2); ++stage) {
+        const std::string entry = stage == 0 ? "vsMain" : stage == 1 ? "psMain" : "psShadow";
         const fs::path spv = workDir / (baseName + "." + entry + ".spv");
         fs::remove(spv, ec);
         std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) +
@@ -111,7 +113,7 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
             log += l;
             log += '\n';
         });
-        std::vector<uint32_t>& words = stage == 0 ? result.shader.vertexSpirv : result.shader.fragmentSpirv;
+        std::vector<uint32_t>& words = stage == 0 ? result.shader.vertexSpirv : stage == 1 ? result.shader.fragmentSpirv : result.shader.shadowSpirv;
         if (code != 0 || !readWords(spv, words)) {
             parseDiagnostics(log, source.filename().string(), gen, result.errors);
             return result;

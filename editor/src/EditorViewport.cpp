@@ -552,6 +552,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     ME_PROFILE_SCOPE("Editor: scene view");
     scene_->setRenderPath(project_.settings.rendering.renderPath);  // Project Settings > Rendering
     scene_->setMaxLights(project_.settings.rendering.maxLights);
+    scene_->setShadowSettings(project_.settings.rendering.shadows);
     drawItems_.clear();
     drawn_.clear();
 
@@ -588,8 +589,10 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             if (model) {
                 item.mesh = scene_->meshFor(model->mesh);
                 item.material = scene_->materialFor(model->material);
+                item.castShadows = (model->flags & kModelNoShadowCasting) == 0;
                 unpackColor(model->tint, in.color);
             } else if (marker) {  // spawners, player starts, ...: a small purple block
+                item.castShadows = false;  // editor-only markers
                 in.scale[0] *= 0.8f;
                 in.scale[1] *= 0.4f;
                 in.scale[2] *= 0.8f;
@@ -622,7 +625,10 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     ME_PROFILE_COUNTER("Draw calls", stats.drawCalls);
     ME_PROFILE_COUNTER("Triangles", stats.triangles);
     ME_PROFILE_COUNTER("Instances", stats.instances);
+    ME_PROFILE_COUNTER("Shadow draw calls", stats.shadowDrawCalls);
+    ME_PROFILE_COUNTER("Shadow tiles rendered", stats.shadowViews);
     if (stats.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", stats.gpuMs);
+    if (stats.shadowGpuMs >= 0) ME_PROFILE_COUNTER("Shadow GPU ms", stats.shadowGpuMs);
 }
 
 }  // namespace me::editor

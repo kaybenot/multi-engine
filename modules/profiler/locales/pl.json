@@ -33,6 +33,7 @@
     "Save...": "Zapisz...",
     "Saved: {}": "Zapisano: {}",
     "Self": "Własny",
+    "Shadows: {} cascades, {} lights, {} tiles drawn + {} cached, {} draw calls, {} triangles": "Cienie: {} kaskad, {} świateł, {} kafelków narysowanych + {} z pamięci, {} wywołań rysowania, {} trójkątów",
     "Step through draw calls": "Krokowo po wywołaniach rysowania",
     "The scene view draws only the calls up to the selected one.": "Widok sceny rysuje tylko wywołania do zaznaczonego włącznie.",
     "The table shows the average over this many frames, ending with the selected one.": "Tabela pokazuje średnią z tylu klatek, kończąc na zaznaczonej.",
@@ -48,6 +49,7 @@
     "of the frame": "klatki",
     "{} draw calls, {} instances, {} triangles": "wywołań: {}, instancji: {}, trójkątów: {}",
     "{} frames, {} zones": "klatek: {}, stref: {}",
-    "| GPU {:.2f} ms": "| GPU {:.2f} ms"
+    "| GPU {:.2f} ms": "| GPU {:.2f} ms",
+    "| {:.2f} ms": "| {:.2f} ms"
   }
 }

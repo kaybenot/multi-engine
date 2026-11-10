@@ -640,6 +640,9 @@ CodeGenResult generate(const Graph& graph, const CodeGenOptions& options) {
     sh.state.depthTest = s.depthTest;
     sh.state.alphaClip = s.alphaClip;
     sh.state.queue = s.queue;
+    // a connected vertex position may change every frame (wind, waves): shadow caching must not trust it
+    const NodeId vertexMaster = graph.master(true);
+    sh.state.vertexOffset = vertexMaster != kNoNode && graph.linkTo(vertexMaster, 0) != nullptr;
     sh.properties = gen.properties;
     sh.uniformBytes = static_cast<uint32_t>(std::max<size_t>(1, gen.properties.size()) * 16);
     sh.textureCount = 0;

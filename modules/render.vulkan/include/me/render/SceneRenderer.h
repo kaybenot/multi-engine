@@ -10,15 +10,28 @@
 //
 // Shading: every material is a compiled shader (a shader graph, or the built-in default) plus a
 // block of property values and up to 16 textures. All shaders share the same bindings:
-//   set 0, binding 0  frame data: camera matrices, time, screen, sun, ambient, cluster grid
+//   set 0, binding 0  frame data: camera matrices, time, screen, sun, ambient, cluster grid,
+//                     shadow cascades (dynamic offset: the camera, or a shadow view)
 //   set 0, binding 1  the material's property block (dynamic offset into a per-frame buffer)
 //   set 0, binding 2  lights (point / spot / area / extra directional), storage buffer
 //   set 0, binding 3  clusters: first index + count into binding 4, storage buffer
 //   set 0, binding 4  light indices, storage buffer
+//   set 0, binding 5  shadow views of local lights (atlas tiles), storage buffer
+//   set 0, binding 6  main light shadow cascades (depth texture array)
+//   set 0, binding 7  local light shadow atlas (depth texture)
+//   set 0, binding 8  comparison sampler (hardware PCF), binding 9: point sampler (PCSS search)
 //   set 1, binding N  the material's texture in slot N (combined image sampler)
 //   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance
-// The shader side of this contract is modules/render.vulkan/shaders/lib/me_core.slang and
-// me_lighting.slang.
+// The shader side of this contract is modules/render.vulkan/shaders/lib/me_core.slang,
+// me_lighting.slang and me_shadows.slang.
+//
+// Shadows (setShadowSettings, Project Settings > Rendering): before the camera pass every frame
+// renders the shadow maps planned by ShadowPlanner (src/Shadows.h): cascades of the main light
+// into a texture array, point / spot / area lights into one atlas (cached while nothing in a
+// light's range changes). The shadow pass uses each material's own vertex shader (so vertex
+// animation casts the right shadow) with a depth-only pipeline; alpha-clipped materials add their
+// "psShadow" fragment entry. Renderers that never get shadow settings (thumbnails, previews)
+// have no shadows.
 //
 // Render path (how lights reach pixels) is chosen with setRenderPath(); today there is one:
 // clustered forward (ClusteredForward.h) - the view frustum is split into a 3D grid of clusters,
@@ -67,6 +80,7 @@ struct DrawItem {
     MeshHandle mesh = 0;
     MaterialHandle material = 0;
     SceneInstance instance{};
+    bool castShadows = true;  // drawn into shadow maps (opaque materials only)
 };
 
 // One draw call of the last frame (frame debugger).
@@ -87,14 +101,23 @@ struct RenderStats {
     uint32_t drawCalls = 0;
     uint32_t instances = 0;
     uint64_t triangles = 0;
-    float gpuMs = -1.0f;         // GPU time of the scene pass, a few frames old (-1 = unknown)
+    float gpuMs = -1.0f;         // GPU time of the scene pass incl. shadows, a few frames old (-1 = unknown)
     std::vector<DrawCallInfo> calls;
+    // shadow pass
+    uint32_t shadowCascades = 0;     // main light cascades rendered
+    uint32_t shadowViews = 0;        // local light tiles rendered this frame
+    uint32_t shadowViewsCached = 0;  // local light tiles kept from earlier frames
+    uint32_t shadowLights = 0;       // local lights with shadows
+    uint32_t shadowDrawCalls = 0;
+    uint64_t shadowTriangles = 0;
+    float shadowGpuMs = -1.0f;
 };
 
 enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
 
 // A light other than the main directional light (linear color).
 struct SceneLight {
+    uint64_t id = 0;                     // stable across frames (the entity), for shadow caching
     LightType type = LightType::Point;
     Vec3 position;
     Vec3 direction{0, 0, -1};            // where it points (spot, area, directional)
@@ -106,6 +129,8 @@ struct SceneLight {
     float outerAngle = 0.55f;
     float width = 1.0f, height = 1.0f;   // area (disc: width = diameter)
     bool twoSided = false;
+    bool castShadows = false;            // point / spot / area (extra directional lights never do)
+    float shadowStrength = 1.0f;
 };
 
 // Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
@@ -114,6 +139,8 @@ struct SceneLighting {
     Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
     float sunColor[3] = {1.0f, 0.888f, 0.784f};
     float sunIntensity = 1.0f;
+    bool sunCastShadows = true;
+    float sunShadowStrength = 1.0f;
     float ambientSky[3] = {0.188f, 0.305f, 0.485f};
     float ambientEquator[3] = {0.141f, 0.156f, 0.171f};
     float ambientGround[3] = {0.061f, 0.051f, 0.042f};
@@ -151,6 +178,7 @@ struct AssetLoader {
 AssetLoader defaultAssetLoader(const AssetDatabase& assets);
 
 class ClusteredLights;
+class ShadowPlanner;
 
 class SceneRenderer {
 public:
@@ -177,6 +205,10 @@ public:
     RenderPath renderPath() const { return renderPath_; }
     // At most this many lights per view (the nearest win); directional lights count too.
     void setMaxLights(uint32_t count) { maxLights_ = count; }
+    // Shadows (Project Settings > Rendering > Shadows). Cheap to call every frame: shadow maps
+    // are only recreated when a size or the precision changes. Until called: no shadows.
+    void setShadowSettings(const ShadowSettings& settings);
+    const ShadowSettings& shadowSettings() const { return shadowSettings_; }
 
     // GPU mesh for an asset (loaded on first use; the cube if the asset has no mesh).
     MeshHandle meshFor(uint64_t assetId);
@@ -252,6 +284,9 @@ private:
     struct GpuShader {
         std::shared_ptr<const CompiledShader> meta;
         VkPipeline pipeline = VK_NULL_HANDLE;
+        VkPipeline shadowPipeline = VK_NULL_HANDLE;  // depth-only, created on first use
+        VkFormat shadowFormat = VK_FORMAT_UNDEFINED; // the depth format it was made for
+        bool shadowFailed = false;
         uint64_t asset = 0;  // 0: built-in or transient
         bool alive = false;
     };
@@ -274,16 +309,41 @@ private:
         size_t pool = 0;              // pools[pool] is the one being allocated from
         bool timed = false;           // GPU timestamps taken by this frame's first render()
     };
+    // Shadow map textures (one set per renderer; the passes of a frame run in order on one queue).
+    struct ShadowMaps {
+        Image cascades;                         // texture array, one layer per cascade
+        std::vector<VkImageView> cascadeLayers; // a 2D view of each layer (render targets)
+        uint32_t cascadeCount = 0, cascadeResolution = 0;
+        Image atlas;
+        uint32_t atlasSize = 0;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        Image dummyArray, dummy;                // 1x1, depth 1: bound when there are no shadows
+    };
+    // One shadow view drawn this frame: its frame data and its casters (in shadowCasters_).
+    struct ShadowDraw {
+        size_t frameOffset = 0;   // dynamic offset of its FrameData
+        uint32_t first = 0, count = 0;
+        uint32_t x = 0, y = 0, size = 0;  // viewport (atlas tile, or the whole cascade)
+        int layer = -1;           // cascade layer, -1 = atlas
+        uint32_t view = 0;        // atlas: index into the planner's views
+    };
 
     bool createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
-                     uint32_t mips = 1);
+                     uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
     void destroyImageLater(Image& image);
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
+    // shadowFormat != UNDEFINED: a depth-only shadow caster pipeline (ps may be null).
     VkPipeline createPipeline(VkShaderModule vs, VkShaderModule ps, const char* vsEntry, const char* psEntry, bool meshes,
-                              const ShaderRenderState& state);
+                              const ShaderRenderState& state, VkFormat shadowFormat = VK_FORMAT_UNDEFINED);
     VkPipeline createShaderPipeline(const CompiledShader& shader, std::string* error);
+    VkPipeline shadowPipelineFor(ShaderHandle shader);
+    void destroyShadowPipelines();
+    bool ensureShadowMaps();  // false: no shadows this frame
+    void destroyShadowMaps();
+    void planShadows(const SceneView& view, size_t opaqueCount);
+    void recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet, VkBuffer buffer, VkDeviceSize instanceOffset);
     void beginRingFrame(uint32_t frameIndex);
     uint8_t* reserve(uint32_t frameIndex, size_t bytes, size_t& offset);  // nullptr when out of memory
     VkDescriptorSet allocateFrameSet(uint32_t frameIndex);
@@ -317,6 +377,20 @@ private:
     RenderPath renderPath_ = RenderPath::ClusteredForward;
     uint32_t maxLights_ = 4096;
     std::unique_ptr<ClusteredLights> clusters_;
+    // shadows
+    ShadowSettings shadowSettings_;
+    bool shadowsConfigured_ = false;  // setShadowSettings() was called
+    std::unique_ptr<ShadowPlanner> shadowPlanner_;
+    ShadowMaps shadowMaps_;
+    VkSampler shadowCompareSampler_ = VK_NULL_HANDLE;
+    VkSampler shadowPointSampler_ = VK_NULL_HANDLE;
+    bool shadowLinearFilter_ = true;   // D32 supports linear comparison filtering
+    bool depthClamp_ = false;
+    std::vector<uint32_t> shadowCasters_;        // indices into sorted_, per shadow draw
+    std::vector<uint32_t> localCasters_;         // scratch: casters of every local view before caching
+    std::vector<ShadowDraw> shadowDraws_;
+    std::vector<float> casterRadius_;            // per sorted_ item: bounding sphere (radius < 0 = not a caster)
+    std::vector<Vec3> casterCenter_;
     std::vector<GpuMesh> meshes_;                        // index = MeshHandle (0 = cube)
     std::unordered_map<uint64_t, MeshHandle> byAsset_;   // asset id -> handle (0 when missing)
     std::vector<GpuTexture> textures_;                   // index = TextureHandle (0..3 built-in)
@@ -330,7 +404,7 @@ private:
     std::vector<size_t> materialOffsets_;                // per material: offset of its block this frame
     RenderStats stats_;
     int drawLimit_ = -1;
-    // GPU timing: two timestamps per frame in flight
+    // GPU timing: three timestamps per frame in flight (start, shadows done, end)
     VkQueryPool timestamps_ = VK_NULL_HANDLE;
     bool timestampsWritten_[VulkanContext::kFramesInFlight] = {};
     float timestampPeriodNs_ = 0.0f;

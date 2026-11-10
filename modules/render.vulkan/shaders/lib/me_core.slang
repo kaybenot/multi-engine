@@ -26,6 +26,16 @@ struct MEFrame
     float4 ambientGround;
     float4 clusterGrid;   // clusters x, y, z, global lights (extra directional lights, first in meLights)
     float4 clusterDepth;  // slice = log(view depth) * x + y; z = lights in total
+    // shadows (me_shadows.slang)
+    float4 shadowCaster;  // shadow pass only: x = 0 camera / 1 main light cascade / 2 local light;
+                          // y = depth bias (texels); w = texel size (cascade: world, local: 1 m from the light)
+    float4 shadowMain;    // x = cascades (0 = no main light shadows), y = strength, z = filter (0 PCF, 1 PCSS), w = PCF kernel
+    float4 shadowFade;    // x = shadow distance, y = 1 / fade length, z = tan(sun angle / 2) (PCSS), w = cascade resolution
+    float4 shadowAtlas;   // x = normal bias (texels), y = atlas size, z = 1 / atlas size, w = PCF kernel of local lights
+    float4 cascadeSplits; // camera view depth where each cascade ends
+    float4 cascadeTexel;  // world size of one texel, per cascade
+    float4 cascadeDepth;  // world depth covered by each cascade (PCSS)
+    float4 cascades[16];  // world -> cascade clip space, 4 columns per cascade
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

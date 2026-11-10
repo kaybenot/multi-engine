@@ -13,6 +13,7 @@ add_library(me_render STATIC
     src/VulkanContext.cpp
     src/SceneRenderer.cpp
     src/ClusteredForward.cpp
+    src/Shadows.cpp
     src/AppWindow.cpp
     src/WorldView.cpp
 )
@@ -44,5 +45,16 @@ foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex de
 endforeach()
 add_custom_target(me_shaders DEPENDS ${_spv_outputs})
 add_dependencies(me_render me_shaders)
+
+# CPU parts of the renderer that need no GPU (shadow planning)
+if(ME_BUILD_TESTS)
+    add_executable(render_tests tests/RenderTests.cpp)
+    target_include_directories(render_tests PRIVATE src)
+    target_link_libraries(render_tests PRIVATE me_render)
+    target_compile_definitions(render_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    add_dependencies(render_tests me_shaders)
+    me_warnings(render_tests)
+    add_test(NAME render_tests COMMAND render_tests)
+endif()
 
 me_register_module(RUNTIME_TARGET me_render)

@@ -21,11 +21,15 @@ void registerBuiltins(ComponentRegistry& registry) {
     registry.add<DirectionalLight>(kDirectionalLightName, {
                                                               ME_FIELD(DirectionalLight, color, UInt, Reliable),
                                                               ME_FIELD(DirectionalLight, intensity, Float, Reliable),
+                                                              ME_FIELD(DirectionalLight, castShadows, UInt, Reliable),
+                                                              ME_FIELD(DirectionalLight, shadowStrength, Float, Reliable),
                                                           });
     registry.add<PointLight>(kPointLightName, {
                                                   ME_FIELD(PointLight, color, UInt, Reliable),
                                                   ME_FIELD(PointLight, intensity, Float, Reliable),
                                                   ME_FIELD(PointLight, range, Float, Reliable),
+                                                  ME_FIELD(PointLight, castShadows, UInt, Reliable),
+                                                  ME_FIELD(PointLight, shadowStrength, Float, Reliable),
                                               });
     registry.add<SpotLight>(kSpotLightName, {
                                                 ME_FIELD(SpotLight, color, UInt, Reliable),
@@ -33,6 +37,8 @@ void registerBuiltins(ComponentRegistry& registry) {
                                                 ME_FIELD(SpotLight, range, Float, Reliable),
                                                 ME_FIELD(SpotLight, innerAngle, Float, Reliable),
                                                 ME_FIELD(SpotLight, outerAngle, Float, Reliable),
+                                                ME_FIELD(SpotLight, castShadows, UInt, Reliable),
+                                                ME_FIELD(SpotLight, shadowStrength, Float, Reliable),
                                             });
     registry.add<AreaLight>(kAreaLightName, {
                                                 ME_FIELD(AreaLight, color, UInt, Reliable),
@@ -42,6 +48,8 @@ void registerBuiltins(ComponentRegistry& registry) {
                                                 ME_FIELD(AreaLight, height, Float, Reliable),
                                                 ME_FIELD(AreaLight, shape, UInt, Reliable),
                                                 ME_FIELD(AreaLight, twoSided, UInt, Reliable),
+                                                ME_FIELD(AreaLight, castShadows, UInt, Reliable),
+                                                ME_FIELD(AreaLight, shadowStrength, Float, Reliable),
                                             });
     registry.add<AmbientLight>(kAmbientLightName, {
                                                       ME_FIELD(AmbientLight, skyColor, UInt, Reliable),

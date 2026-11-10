@@ -95,6 +95,7 @@ void ClusteredLights::buildClusterBounds(const SceneView& view) {
 
 void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights) {
     lights_.clear();
+    sources_.clear();
     indices_.clear();
     clusters_.assign(kClusters * 2, 0);
     globalCount_ = 0;
@@ -109,7 +110,10 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
     for (const SceneLight& l : lights) {
         if (l.intensity <= 0.0f) continue;
         if (l.type == LightType::Directional) {
-            if (lights_.size() < maxLights) lights_.push_back(pack(l));
+            if (lights_.size() < maxLights) {
+                lights_.push_back(pack(l));
+                sources_.push_back(&l);
+            }
         } else if (l.range > 0.0f) {
             positional.push_back(&l);
         }
@@ -138,6 +142,7 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
         const float depth = -c.z;
         if (depth + r < n || depth - r > f) continue;
         lights_.push_back(pack(*l));
+        sources_.push_back(l);
         // depth slices
         auto slice = [&](float d) {
             const int s = static_cast<int>(std::floor(std::log(std::max(d, n)) * depthScale_ + depthBias_));
@@ -166,6 +171,7 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
         if (!fullScreen) {
             if (maxX < 0 || maxY < 0 || minX > 1 || minY > 1) {
                 lights_.pop_back();
+                sources_.pop_back();
                 continue;
             }
             auto tile = [](float v, uint32_t count) {
@@ -189,7 +195,10 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
                     perCluster_[ci].push_back(index);
                     any = true;
                 }
-        if (!any) lights_.pop_back();
+        if (!any) {
+            lights_.pop_back();
+            sources_.pop_back();
+        }
     }
     for (uint32_t ci = 0; ci < kClusters; ++ci) {
         clusters_[ci * 2] = static_cast<uint32_t>(indices_.size());

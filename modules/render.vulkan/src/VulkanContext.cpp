@@ -158,6 +158,11 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     f12.descriptorIndexing = VK_TRUE;
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     features.pNext = &f12;
+    // Optional core features: depth clamp keeps shadow casters behind a cascade's near plane.
+    VkPhysicalDeviceFeatures supported{};
+    vkGetPhysicalDeviceFeatures(gpu_, &supported);
+    features.features.depthClamp = supported.depthClamp;
+    depthClamp_ = supported.depthClamp == VK_TRUE;
 
     const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};

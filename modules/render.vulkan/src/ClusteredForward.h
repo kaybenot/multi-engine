@@ -24,8 +24,8 @@ struct GpuLight {
     float colorType[4];
     float directionCos[4];
     float params[4];
-    float right[4];
-    float up[4];
+    float right[4];  // w = shadow strength
+    float up[4];     // w = first shadow view + 1 (0 = no shadow), set by the shadow planner
 };
 static_assert(sizeof(GpuLight) == 96);
 
@@ -39,6 +39,8 @@ public:
     void build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights);
 
     const std::vector<GpuLight>& lights() const { return lights_; }       // globals first
+    std::vector<GpuLight>& lights() { return lights_; }                   // (shadow indices are patched in)
+    const std::vector<const SceneLight*>& sources() const { return sources_; }  // the SceneLight of each entry
     const std::vector<uint32_t>& clusters() const { return clusters_; }   // 2 per cluster: first, count
     const std::vector<uint32_t>& indices() const { return indices_; }
     uint32_t globalCount() const { return globalCount_; }
@@ -52,6 +54,7 @@ private:
     void buildClusterBounds(const SceneView& view);
 
     std::vector<GpuLight> lights_;
+    std::vector<const SceneLight*> sources_;
     std::vector<uint32_t> clusters_;
     std::vector<uint32_t> indices_;
     uint32_t globalCount_ = 0;

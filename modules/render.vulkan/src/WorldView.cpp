@@ -73,10 +73,13 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
                 unpackLinear(sun->color, out.sunColor);
                 out.sunIntensity = sun->intensity;
                 out.sunDirection = f.forward * -1.0f;  // shaders want the direction towards the light
+                out.sunCastShadows = sun->castShadows != 0;
+                out.sunShadowStrength = sun->shadowStrength;
                 first = false;
                 continue;
             }
             SceneLight l;
+            l.id = e;
             l.type = LightType::Directional;
             l.direction = f.forward;
             unpackLinear(sun->color, l.color);
@@ -95,11 +98,14 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         for (EntityId e : world.entitiesWith(id)) {
             const auto* p = static_cast<const PointLight*>(world.get(id, e));
             SceneLight l;
+            l.id = e;
             l.type = LightType::Point;
             l.position = frameOf(e).position;
             unpackLinear(p->color, l.color);
             l.intensity = p->intensity;
             l.range = p->range;
+            l.castShadows = p->castShadows != 0;
+            l.shadowStrength = p->shadowStrength;
             out.lights.push_back(l);
         }
     if (const ComponentId id = reg.idOf(kSpotLightName); id != kInvalidComponent)
@@ -107,6 +113,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             const auto* p = static_cast<const SpotLight*>(world.get(id, e));
             const Frame f = frameOf(e);
             SceneLight l;
+            l.id = e;
             l.type = LightType::Spot;
             l.position = f.position;
             l.direction = f.forward;
@@ -115,6 +122,8 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.range = p->range;
             l.innerAngle = p->innerAngle;
             l.outerAngle = p->outerAngle;
+            l.castShadows = p->castShadows != 0;
+            l.shadowStrength = p->shadowStrength;
             out.lights.push_back(l);
         }
     if (const ComponentId id = reg.idOf(kAreaLightName); id != kInvalidComponent)
@@ -122,6 +131,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             const auto* p = static_cast<const AreaLight*>(world.get(id, e));
             const Frame f = frameOf(e);
             SceneLight l;
+            l.id = e;
             l.type = p->shape == static_cast<uint32_t>(AreaShape::Disc) ? LightType::Disc : LightType::Rect;
             l.position = f.position;
             l.direction = f.forward;
@@ -133,6 +143,8 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.width = p->width;
             l.height = p->height;
             l.twoSided = p->twoSided != 0;
+            l.castShadows = p->castShadows != 0;
+            l.shadowStrength = p->shadowStrength;
             out.lights.push_back(l);
         }
 }

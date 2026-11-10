@@ -114,17 +114,85 @@ const char* renderPathName(RenderPath path) {
     return "clusteredForward";
 }
 
+const char* shadowFilterName(ShadowFilter filter) {
+    switch (filter) {
+        case ShadowFilter::HardwarePCF: return "hardwarePCF";
+        case ShadowFilter::PCSS: return "pcss";
+    }
+    return "hardwarePCF";
+}
+
 namespace {
+
+uint32_t powerOfTwoIn(uint32_t v, uint32_t lo, uint32_t hi) {
+    v = std::clamp(v, lo, hi);
+    uint32_t p = lo;
+    while (p * 2 <= v) p *= 2;
+    return p;
+}
+
+json shadowsJson(const ShadowSettings& s) {
+    return {{"enabled", s.enabled},
+            {"filter", shadowFilterName(s.filter)},
+            {"pcfKernel", s.pcfKernel},
+            {"precision", s.precision == ShadowPrecision::Depth16 ? 16 : 32},
+            {"cascadeCount", s.cascadeCount},
+            {"cascadeResolution", s.cascadeResolution},
+            {"distance", s.distance},
+            {"cascadeSplit", s.cascadeSplit},
+            {"fadeRange", s.fadeRange},
+            {"depthBias", s.depthBias},
+            {"normalBias", s.normalBias},
+            {"sunAngle", s.sunAngle},
+            {"atlasSize", s.atlasSize},
+            {"maxLocalShadows", s.maxLocalShadows},
+            {"cacheLocalShadows", s.cacheLocalShadows}};
+}
+void shadowsFrom(const json& j, ShadowSettings& s) {
+    if (!j.is_object()) return;
+    read(j, "enabled", s.enabled);
+    std::string filter = shadowFilterName(s.filter);
+    read(j, "filter", filter);
+    s.filter = filter == "pcss" ? ShadowFilter::PCSS : ShadowFilter::HardwarePCF;  // unknown names: the default
+    read(j, "pcfKernel", s.pcfKernel);
+    int precision = s.precision == ShadowPrecision::Depth16 ? 16 : 32;
+    read(j, "precision", precision);
+    s.precision = precision == 16 ? ShadowPrecision::Depth16 : ShadowPrecision::Depth32;
+    read(j, "cascadeCount", s.cascadeCount);
+    read(j, "cascadeResolution", s.cascadeResolution);
+    read(j, "distance", s.distance);
+    read(j, "cascadeSplit", s.cascadeSplit);
+    read(j, "fadeRange", s.fadeRange);
+    read(j, "depthBias", s.depthBias);
+    read(j, "normalBias", s.normalBias);
+    read(j, "sunAngle", s.sunAngle);
+    read(j, "atlasSize", s.atlasSize);
+    read(j, "maxLocalShadows", s.maxLocalShadows);
+    read(j, "cacheLocalShadows", s.cacheLocalShadows);
+    s.pcfKernel = s.pcfKernel <= 1 ? 1 : s.pcfKernel <= 3 ? 3 : s.pcfKernel <= 5 ? 5 : 7;
+    s.cascadeCount = std::clamp<uint32_t>(s.cascadeCount, 1, 4);
+    s.cascadeResolution = powerOfTwoIn(s.cascadeResolution, 256, 8192);
+    s.distance = std::clamp(s.distance, 1.0f, 100000.0f);
+    s.cascadeSplit = std::clamp(s.cascadeSplit, 0.0f, 1.0f);
+    s.fadeRange = std::clamp(s.fadeRange, 0.0f, 1.0f);
+    s.depthBias = std::clamp(s.depthBias, 0.0f, 20.0f);
+    s.normalBias = std::clamp(s.normalBias, 0.0f, 20.0f);
+    s.sunAngle = std::clamp(s.sunAngle, 0.01f, 20.0f);
+    s.atlasSize = powerOfTwoIn(s.atlasSize, 512, 16384);
+    s.maxLocalShadows = std::min<uint32_t>(s.maxLocalShadows, 256);
+}
 
 json renderingJson(const RenderingSettings& s) {
     return {{"fieldOfView", s.fieldOfView},
             {"clearColor", json::array({s.clearColor[0], s.clearColor[1], s.clearColor[2]})},
             {"renderPath", renderPathName(s.renderPath)},
-            {"maxLights", s.maxLights}};
+            {"maxLights", s.maxLights},
+            {"shadows", shadowsJson(s.shadows)}};
 }
 void renderingFrom(const json& j, RenderingSettings& s) {
     read(j, "fieldOfView", s.fieldOfView);
     read(j, "maxLights", s.maxLights);
+    if (j.is_object() && j.contains("shadows")) shadowsFrom(j["shadows"], s.shadows);
     s.maxLights = std::clamp<uint32_t>(s.maxLights, 1, 65536);
     s.renderPath = RenderPath::ClusteredForward;  // the only path so far (unknown names fall back to it)
     s.fieldOfView = std::clamp(s.fieldOfView, 1.0f, 179.0f);

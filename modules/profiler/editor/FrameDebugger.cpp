@@ -32,6 +32,15 @@ void ProfilerEditor::drawFrameDebugger(bool& open) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", trf("| GPU {:.2f} ms", stats.gpuMs).c_str());
     }
+    if (stats.shadowCascades || stats.shadowLights) {
+        ImGui::TextDisabled("%s", trf("Shadows: {} cascades, {} lights, {} tiles drawn + {} cached, {} draw calls, {} triangles", stats.shadowCascades,
+                                      stats.shadowLights, stats.shadowViews, stats.shadowViewsCached, stats.shadowDrawCalls, stats.shadowTriangles)
+                                     .c_str());
+        if (stats.shadowGpuMs >= 0) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", trf("| {:.2f} ms", stats.shadowGpuMs).c_str());
+        }
+    }
 
     if (frameDebugging_) {
         int count = static_cast<int>(stats.calls.size());

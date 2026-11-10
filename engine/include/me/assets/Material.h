@@ -63,6 +63,7 @@ struct ShaderRenderState {
     DepthTest depthTest = DepthTest::LessEqual;
     bool alphaClip = false;
     int32_t queue = 0;  // draw order inside opaque / transparent (lower first)
+    bool vertexOffset = false;  // the graph moves vertices (wind, waves): cached shadows of it are re-rendered
 };
 
 struct CompiledShader {
@@ -73,6 +74,7 @@ struct CompiledShader {
     uint32_t textureCount = 0;
     std::vector<uint32_t> vertexSpirv;    // entry point "vsMain"
     std::vector<uint32_t> fragmentSpirv;  // entry point "psMain"
+    std::vector<uint32_t> shadowSpirv;    // entry point "psShadow": alpha clip in shadow maps (alpha-clipped graphs only)
 
     const ShaderProperty* find(const std::string& reference) const {
         for (const ShaderProperty& p : properties)

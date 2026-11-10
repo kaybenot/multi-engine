@@ -43,8 +43,11 @@ public partial struct Model : IComponent
 {
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
     [Sync(SyncMode.Reliable)] public uint Tint;   // RGBA8, multiplied with the model colors
-    [Sync(SyncMode.Reliable)] public uint Flags;
+    [Sync(SyncMode.Reliable)] public uint Flags;  // FlagNoShadowCasting, ...
     [Sync(SyncMode.Reliable)] public AssetRef Material;
+
+    /// <summary>Flags bit: the model is not drawn into shadow maps.</summary>
+    public const uint FlagNoShadowCasting = 1u << 0;
 
     public Model()
     {

@@ -25,27 +25,39 @@ struct Transform {
 struct Model {
     uint64_t mesh = 0;           // AssetId of a model file; 0 = placeholder cube
     uint32_t tint = 0xFFFFFFFF;  // RGBA8 (sRGB) multiplied with the mesh colors
-    uint32_t flags = 0;
+    uint32_t flags = 0;          // ModelFlags
     uint64_t material = 0;       // AssetId of a .mat / .shadergraph; 0 = the engine's default lit material
+};
+
+// Model::flags bits. Zero is the common case, so a new model casts shadows.
+enum ModelFlags : uint32_t {
+    kModelNoShadowCasting = 1u << 0,  // not drawn into shadow maps (small props, effects, the sky)
 };
 
 // The sun: light coming from one direction, with no position. The entity's Transform aims it
 // (yaw/pitch; the light travels along the entity's forward axis, -Z). The renderer uses the
 // first one it finds; shaders read it as the "Main Light" (Shader Graph: Main Light node).
 // Lights are replicated to every client regardless of distance.
+// Shadows: only the main light gets them (cascaded shadow maps, Project Settings > Rendering).
 struct DirectionalLight {
     uint32_t color = 0xFFE5F2FF;  // RGBA8 (sRGB), a slightly warm white
     float intensity = 1.0f;
+    uint32_t castShadows = 1;     // 1: the main light casts shadows
+    float shadowStrength = 1.0f;  // 0 = no darkening, 1 = full shadow
 };
 
 // Local lights. Their Transform places them (position; spot and area lights shine along the
 // entity's forward axis, -Z). Intensity 1 is roughly "the sun" one meter away; the light fades
 // out smoothly at `range` (nothing beyond it is affected, which keeps clustered lighting cheap).
 // Unlike the sun they are ordinary positioned entities: clients receive them by distance.
+// Shadows are off by default: a shadow-casting point or area light renders the scene 6 times
+// (a spot light once) whenever something in its range changes.
 struct PointLight {
     uint32_t color = 0xFFFFFFFF;  // RGBA8 (sRGB)
     float intensity = 1.0f;
     float range = 10.0f;          // meters
+    uint32_t castShadows = 0;
+    float shadowStrength = 1.0f;
 };
 
 struct SpotLight {
@@ -54,6 +66,8 @@ struct SpotLight {
     float range = 15.0f;
     float innerAngle = 0.35f;     // radians from the axis: full light inside
     float outerAngle = 0.55f;     // radians: no light outside, smooth in between
+    uint32_t castShadows = 0;
+    float shadowStrength = 1.0f;
 };
 
 enum class AreaShape : uint32_t { Rectangle = 0, Disc = 1 };
@@ -67,6 +81,8 @@ struct AreaLight {
     float height = 1.0f;
     uint32_t shape = 0;           // AreaShape
     uint32_t twoSided = 0;        // 1: lights both sides
+    uint32_t castShadows = 0;     // shadows from the light's center (like a point light)
+    float shadowStrength = 1.0f;
 };
 
 // Light coming from everywhere (sky / horizon / ground gradient), the "Ambient" of shaders.

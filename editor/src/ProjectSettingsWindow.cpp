@@ -23,6 +23,115 @@ void help(const char* text) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
 }
 
+// A combo over a list of (value, label, tooltip).
+template <class T>
+struct Choice {
+    T value;
+    const char* label;
+    const char* help;
+};
+template <class T, size_t N>
+bool choiceCombo(const char* label, T& value, const Choice<T> (&choices)[N]) {
+    const Choice<T>* current = &choices[0];
+    for (const Choice<T>& c : choices)
+        if (c.value == value) current = &c;
+    bool changed = false;
+    if (ImGui::BeginCombo(label, tr(current->label))) {
+        for (const Choice<T>& c : choices) {
+            if (ImGui::Selectable(tr(c.label), c.value == value)) {
+                value = c.value;
+                changed = true;
+            }
+            if (c.help && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(c.help));
+        }
+        ImGui::EndCombo();
+    }
+    if (current->help) help(tr(current->help));
+    return changed;
+}
+
+// Project Settings > Rendering > Shadows (ShadowSettings in ProjectSettings.h).
+bool drawShadowSettings(ShadowSettings& s) {
+    bool changed = false;
+    ImGui::Spacing();
+    ImGui::SeparatorText(tr("Shadows"));
+    changed |= ImGui::Checkbox(tr("Enable shadows"), &s.enabled);
+    help(tr("Shadow maps of the main light (cascades) and of point, spot and area lights that have castShadows on."));
+    ImGui::BeginDisabled(!s.enabled);
+
+    static const Choice<ShadowFilter> filters[] = {
+        {ShadowFilter::HardwarePCF, "Hardware PCF",
+         "The GPU compares depths and blends 2x2 texels per sample. Fast, the default; the kernel below softens edges."},
+        {ShadowFilter::PCSS, "PCSS (soft sun shadows)",
+         "Percentage-closer soft shadows: sharp where an object touches the ground, softer farther away. About 32 samples per pixel for "
+         "the main light; local lights use PCF."},
+    };
+    changed |= choiceCombo(tr("Filter"), s.filter, filters);
+    static const Choice<uint32_t> kernels[] = {
+        {1, "1 tap (hard)", nullptr}, {3, "3x3 (4 taps)", nullptr}, {5, "5x5 (9 taps)", nullptr}, {7, "7x7 (16 taps)", nullptr}};
+    changed |= choiceCombo(tr("PCF kernel"), s.pcfKernel, kernels);
+    help(tr("Texels blended at a shadow edge. Wider is softer and costs more samples per pixel and light."));
+    static const Choice<ShadowPrecision> precisions[] = {
+        {ShadowPrecision::Depth16, "16-bit", "16-bit halves the memory of the shadow maps; 32-bit avoids banding over long distances."},
+        {ShadowPrecision::Depth32, "32-bit", "16-bit halves the memory of the shadow maps; 32-bit avoids banding over long distances."},
+    };
+    changed |= choiceCombo(tr("Depth precision"), s.precision, precisions);
+    static const Choice<uint32_t> sizes[] = {{512, "512", nullptr},   {1024, "1024", nullptr}, {2048, "2048", nullptr},
+                                             {4096, "4096", nullptr}, {8192, "8192", nullptr}, {16384, "16384", nullptr}};
+
+    ImGui::SeparatorText(tr("Main light (cascades)"));
+    int cascades = static_cast<int>(s.cascadeCount);
+    if (ImGui::SliderInt(tr("Cascades"), &cascades, 1, 4)) {
+        s.cascadeCount = static_cast<uint32_t>(cascades);
+        changed = true;
+    }
+    help(tr("Slices of the view, each with its own shadow map: more cascades keep shadows sharp both near and far."));
+    static const Choice<uint32_t> cascadeSizes[] = {{512, "512", nullptr}, {1024, "1024", nullptr}, {2048, "2048", nullptr},
+                                                    {4096, "4096", nullptr}, {8192, "8192", nullptr}};
+    changed |= choiceCombo(tr("Cascade resolution"), s.cascadeResolution, cascadeSizes);
+    changed |= ui::sliderFloat(tr("Shadow distance"), &s.distance, 10.0f, 1000.0f, "%.0f m", 1.0f, 100000.0f, 1.0f);
+    help(tr("No main light shadows beyond this distance from the camera. Shorter = sharper shadows."));
+    changed |= ui::sliderFloat(tr("Cascade split"), &s.cascadeSplit, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f, 0.01f);
+    help(tr("0: even slices, 1: logarithmic (much more detail near the camera)."));
+    float fade = s.fadeRange * 100.0f;
+    if (ui::sliderFloat(tr("Fade out"), &fade, 0.0f, 50.0f, "%.0f %%", 0.0f, 100.0f, 0.5f)) {
+        s.fadeRange = fade / 100.0f;
+        changed = true;
+    }
+    help(tr("Part of the shadow distance over which shadows fade out instead of ending abruptly."));
+    ImGui::BeginDisabled(s.filter != ShadowFilter::PCSS);
+    changed |= ui::sliderFloat(tr("Sun size"), &s.sunAngle, 0.1f, 5.0f, "%.2f°", 0.01f, 20.0f, 0.01f);
+    help(tr("PCSS: the sun's apparent diameter. Bigger = softer penumbras (the real sun: about 0.5°)."));
+    ImGui::EndDisabled();
+
+    ImGui::SeparatorText(tr("Point, spot and area lights"));
+    changed |= choiceCombo(tr("Atlas size"), s.atlasSize, sizes);
+    help(tr("One shadow texture shared by all local lights. A spot light takes one tile, a point or area light six."));
+    int maxLocal = static_cast<int>(s.maxLocalShadows);
+    if (ui::sliderInt(tr("Max shadowed lights"), &maxLocal, 0, 64, "%d", 0, 256)) {
+        s.maxLocalShadows = static_cast<uint32_t>(maxLocal);
+        changed = true;
+    }
+    help(tr("Local lights with castShadows that get shadows in one view (the biggest on screen win); the others light without shadows."));
+    changed |= ImGui::Checkbox(tr("Cache static shadows"), &s.cacheLocalShadows);
+    help(tr("A light's shadow is redrawn only when something in its range moves or changes. Big win for many static lamps."));
+
+    ImGui::SeparatorText(tr("Bias"));
+    changed |= ui::sliderFloat(tr("Depth bias"), &s.depthBias, 0.0f, 5.0f, "%.2f", 0.0f, 20.0f, 0.01f);
+    help(tr("Pushes casters away from the light (in shadow-map texels). Raise it if lit surfaces show stripes (acne); too high detaches "
+            "shadows from objects."));
+    changed |= ui::sliderFloat(tr("Normal bias"), &s.normalBias, 0.0f, 5.0f, "%.2f", 0.0f, 20.0f, 0.01f);
+    help(tr("Moves the shadow lookup off the surface along its normal (in texels). Fixes acne on slopes."));
+
+    const double bytes = s.precision == ShadowPrecision::Depth16 ? 2.0 : 4.0;
+    const double mb = (static_cast<double>(s.cascadeCount) * s.cascadeResolution * s.cascadeResolution +
+                       static_cast<double>(s.atlasSize) * s.atlasSize) * bytes / (1024.0 * 1024.0);
+    ImGui::TextDisabled("%s", trf("Shadow map memory: {:.0f} MB", mb).c_str());
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("%s", tr("Per light: castShadows and shadowStrength on the light components. Per object: Cast shadows on the Model."));
+    return changed;
+}
+
 }  // namespace
 
 void EditorApp::drawProjectSettings() {
@@ -156,6 +265,7 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Most lights drawn at once in one view (the nearest win). Directional lights count too."));
+        changed |= drawShadowSettings(r.shadows);
     } else if (settingsPage_ == "Packages") {
         ImGui::TextWrapped("%s", tr("Engine modules and packages used by this project are managed in the Package Manager."));
         if (ImGui::Button(tr("Open Package Manager"))) focusWindow("PackageManager");
