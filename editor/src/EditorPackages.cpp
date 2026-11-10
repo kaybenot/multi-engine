@@ -102,8 +102,17 @@ void EditorApp::reloadPackages() {
     stopPlay();
     savePrefabIfChanged();
     loadPackages();
-    configureManaged();  // C# knows which modules are on (the database)
-    rebuildTypes();  // module components come and go (their data stays in the scene as "missing")
+    writeEngineProps();  // the game's C# projects reference the C# assemblies of the enabled packages
+#ifdef ME_WITH_DOTNET
+    // C# assemblies of packages come and go with them: C# starts over for this project
+    if (managedModule_) {
+        loadManagedModule();  // also configures C# and rebuilds the types
+        refreshAssets();
+        return;
+    }
+#endif
+    configureManaged();
+    rebuildTypes();  // package components come and go (their data stays in the scene as "missing")
     refreshAssets();
 }
 

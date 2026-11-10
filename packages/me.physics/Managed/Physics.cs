@@ -1,5 +1,5 @@
 using System.Numerics;
-using MultiEngine.Interop;
+using System.Runtime.InteropServices;
 
 namespace MultiEngine;
 
@@ -11,20 +11,19 @@ namespace MultiEngine;
 public readonly record struct RaycastHit(EntityId Entity, Vector3 Point, Vector3 Normal, float Distance);
 
 /// <summary>
-/// Physics queries and forces for game code (<c>Physics</c> in every system). Bodies themselves
-/// come from components: Collider, RigidBody, CharacterController.
+/// Physics queries and forces for game code: <c>Physics.Raycast(...)</c> in any system. Acts on the
+/// world whose code is running (<see cref="CurrentWorld"/>). Bodies themselves come from
+/// components: <see cref="Collider"/>, <see cref="RigidBody"/>, <see cref="CharacterController"/>.
 /// Server: the real simulation. Client: the shapes this client sees (for aiming, ground checks).
 /// </summary>
-public sealed unsafe class Physics
+public static unsafe class Physics
 {
-    private readonly void* _host;
-    private readonly bool _server;
+    [DllImport("me.physics", EntryPoint = "mePhysicsRaycast")]
+    private static extern int NativeRaycast(void* host, int isServer, float* origin, float* direction, float maxDistance, uint ignore,
+                                            float* hit, uint* entity);
 
-    internal Physics(void* host, bool server)
-    {
-        _host = host;
-        _server = server;
-    }
+    [DllImport("me.physics", EntryPoint = "mePhysicsAddImpulse")]
+    private static extern void NativeAddImpulse(void* server, uint entity, float* impulse);
 
     /// <summary>First collider hit by a ray. <paramref name="ignore"/>: e.g. the character that shoots.</summary>
     /// <param name="origin">Start of the ray, in world space.</param>
@@ -41,13 +40,13 @@ public sealed unsafe class Physics
     ///     Log.Info($"hit {hit.Entity} at {hit.Distance:0.0} m");
     /// </code>
     /// </example>
-    public bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default)
+    public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default)
     {
         float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
         float* r = stackalloc float[7];
         uint entity = 0;
-        if (Native.Api->Raycast(_host, _server ? 1 : 0, o, d, maxDistance, ignore.Value, r, &entity) == 0)
+        if (NativeRaycast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, ignore.Value, r, &entity) == 0)
         {
             hit = default;
             return false;
@@ -60,10 +59,10 @@ public sealed unsafe class Physics
     /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
     /// <param name="impulse">Impulse in world space.</param>
     /// <exception cref="InvalidOperationException">Called on a client.</exception>
-    public void AddImpulse(EntityId entity, Vector3 impulse)
+    public static void AddImpulse(EntityId entity, Vector3 impulse)
     {
-        if (!_server) throw new InvalidOperationException("Physics.AddImpulse works on the server (the client only shows what the server simulates).");
+        if (!CurrentWorld.IsServer) throw new InvalidOperationException("Physics.AddImpulse works on the server (the client only shows what the server simulates).");
         float* i = stackalloc float[3] { impulse.X, impulse.Y, impulse.Z };
-        Native.Api->AddImpulse(_host, entity.Value, i);
+        NativeAddImpulse((void*)CurrentWorld.NativeHost, entity.Value, i);
     }
 }

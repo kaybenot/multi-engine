@@ -112,7 +112,7 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     logInfo("packages: {}", list);
 
     const fs::path managed = gameDir / "Managed";
-    module_ = ManagedModule::load(managed, managed, error);
+    module_ = ManagedModule::load(managed, managed, error, ManagedModule::packageAssemblies(packages_, managed, context));
     if (!module_) return false;
     module_->configure(context & kContextServer ? "server" : "client", gameDir, config_.name, config_.settings, packages_.enabledIds(),
                        managedArgs);

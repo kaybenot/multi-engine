@@ -8,13 +8,6 @@ namespace MultiEngine.Runtime;
 /// <summary>Tells the C++ engine about every [Component] and message type.</summary>
 internal static unsafe class Registration
 {
-    // Registered by the engine itself (C++ side); the C# mirror only has to match it.
-    private static readonly HashSet<string> s_builtin = new(StringComparer.Ordinal) {
-        "MultiEngine.Transform", "MultiEngine.Model", "MultiEngine.Collider", "MultiEngine.RigidBody",
-        "MultiEngine.CharacterController", "MultiEngine.AlwaysRelevant", "MultiEngine.DirectionalLight",
-        "MultiEngine.AmbientLight", "MultiEngine.PointLight", "MultiEngine.SpotLight", "MultiEngine.AreaLight",
-    };
-
     public static bool RegisterAll(IReadOnlyList<Type> types, void* components, void* rpcs)
     {
         ComponentTypes.Reset();
@@ -57,7 +50,8 @@ internal static unsafe class Registration
 
     private static bool RegisterComponent<T>(IntPtr registry) where T : unmanaged, IComponent
     {
-        if (s_builtin.Contains(T.ComponentName)) return true;
+        // Components a package registered in C++ (Transform, Model, Collider, ...) are only checked by
+        // the engine: their C# struct is a mirror of the C++ one.
         using var fields = new NativeFields(T.GetFieldLayout());
         using var name = new Utf8String(T.ComponentName);
         T defaults = new T();  // runs the struct's parameterless constructor, if it has one

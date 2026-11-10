@@ -178,6 +178,16 @@ internal static class ProjectLoader
         foreach (var dll in Directory.EnumerateFiles(runtimeDir, "*.dll"))
             if (IsManagedAssembly(dll)) data.References.Add((dll, Array.Empty<string>()));
         data.References.Add((EngineLocator.EngineManagedDll(engineDir), Array.Empty<string>()));
+        // the C# assemblies of the project's packages: listed in Library/Engine.props by the editor
+        if (projectRoot != null && File.Exists(Path.Combine(projectRoot, "Library", "Engine.props")))
+        {
+            try
+            {
+                foreach (var hint in XDocument.Load(Path.Combine(projectRoot, "Library", "Engine.props")).Descendants().Where(e => e.Name.LocalName == "HintPath"))
+                    if (File.Exists(hint.Value.Trim())) data.References.Add((hint.Value.Trim(), Array.Empty<string>()));
+            }
+            catch { /* a broken file: the design-time build reports it */ }
+        }
         foreach (var reference in xml?.Descendants().Where(e => e.Name.LocalName == "ProjectReference") ?? Enumerable.Empty<XElement>())
         {
             string? include = reference.Attribute("Include")?.Value;

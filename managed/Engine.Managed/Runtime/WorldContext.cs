@@ -8,6 +8,39 @@ internal delegate void RawHandler(uint from, ReadOnlySpan<byte> payload);
 /// <summary>One world (server or a client) on the C# side: its systems and message handlers.</summary>
 internal abstract unsafe class WorldContext
 {
+    [ThreadStatic] private static WorldContext? s_current;
+
+    /// <summary>The world whose code runs on this thread (CurrentWorld).</summary>
+    public static WorldContext? Current => s_current;
+
+    /// <summary>Makes `context` the current world until the scope is disposed (restores the previous one).</summary>
+    public static Scope Enter(WorldContext? context)
+    {
+        var previous = s_current;
+        s_current = context;
+        return new Scope(previous);
+    }
+
+    public readonly struct Scope : IDisposable
+    {
+        private readonly WorldContext? _previous;
+        public Scope(WorldContext? previous) => _previous = previous;
+        public void Dispose() => s_current = _previous;
+    }
+
+    private readonly Dictionary<Type, object> _services = new();
+
+    /// <summary>ServerHost* / ClientHost* of this world.</summary>
+    public abstract nint NativeHost { get; }
+
+    public T Service<T>() where T : class
+    {
+        if (_services.TryGetValue(typeof(T), out var s)) return (T)s;
+        var created = (T)Activator.CreateInstance(typeof(T), nonPublic: true)!;
+        _services[typeof(T)] = created;
+        return created;
+    }
+
     public readonly World World;
     protected readonly List<GameSystem> Systems = new();
     private readonly Dictionary<uint, List<RawHandler>> _handlers = new();
@@ -97,6 +130,13 @@ internal abstract unsafe class WorldContext
     {
         Sync.Close();
         _prefs?.Close();
+        using var scope = Enter(this);
+        foreach (var service in _services.Values)
+        {
+            try { (service as IDisposable)?.Dispose(); }
+            catch (Exception ex) { ReportError(service.GetType().Name + ".Dispose", ex); }
+        }
+        _services.Clear();
     }
 
     public T GetSystem<T>() where T : GameSystem =>
@@ -216,17 +256,15 @@ internal abstract unsafe class WorldContext
 internal sealed unsafe class ServerContext : WorldContext
 {
     public readonly ServerNet Net;
-
-    public readonly Physics Physics;
-
-    /// <summary>Opened on first use, so servers that never use a database never load the drivers.</summary>
-    public readonly Database Db = new();
+    private readonly void* _server;
 
     public ServerContext(void* server, void* world) : base(world)
     {
+        _server = server;
         Net = new ServerNet(server);
-        Physics = new Physics(server, server: true);
     }
+
+    public override nint NativeHost => (nint)_server;
 
     public override string Name => "server";
     protected override Type SystemBase => typeof(ServerSystem);
@@ -234,14 +272,6 @@ internal sealed unsafe class ServerContext : WorldContext
     protected override void Attach(GameSystem system)
     {
         ((ServerSystem)system).Net = Net;
-        ((ServerSystem)system).Db = Db;
-        system.Physics = Physics;
-    }
-
-    public override void Shutdown()
-    {
-        base.Shutdown();
-        Db.Close();
     }
 }
 
@@ -250,18 +280,18 @@ internal sealed unsafe class ClientContext : WorldContext
     public readonly ClientNet Net;
     public readonly Input Input;
     public readonly int Index;
-
-    public readonly Physics Physics;
+    private readonly void* _client;
 
     public ClientContext(void* client, void* world, int index) : base(world)
     {
+        _client = client;
         Net = new ClientNet(client, World);
-        Physics = new Physics(client, server: false);
         Input = new Input(client);
         Index = index;
     }
 
     public override string Name => $"client {Index}";
+    public override nint NativeHost => (nint)_client;
     protected override Type SystemBase => typeof(ClientSystem);
 
     protected override void Attach(GameSystem system)
@@ -270,7 +300,6 @@ internal sealed unsafe class ClientContext : WorldContext
         s.Net = Net;
         s.Input = Input;
         s.ClientIndex = Index;
-        s.Physics = Physics;
     }
 }
 

@@ -1,4 +1,4 @@
-
+﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
@@ -12,6 +12,16 @@ EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Engine.DatabaseDrivers", "Engine.DatabaseDrivers\Engine.DatabaseDrivers.csproj", "{3B7D9E21-4C5A-5F6B-8D2E-1A9C0B3D4E5F}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Engine.Managed.Tests", "Engine.Managed.Tests\Engine.Managed.Tests.csproj", "{7E2A4C19-5B3D-4F6E-9A8C-0D1E2F3A4B5C}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Packages", "Packages", "{264DF447-5D2A-42CB-BAD0-1C24655A45C2}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Physics", "..\packages\me.physics\Managed\MultiEngine.Physics.csproj", "{F85A838B-C781-4F6C-AFFC-603B81AF0B60}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Rendering", "..\packages\me.rendering\Managed\MultiEngine.Rendering.csproj", "{581929C1-7743-4CF1-9C49-4A399243E989}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Database", "..\packages\me.database\Managed\MultiEngine.Database.csproj", "{85E5FC13-9783-4D79-8788-440783D26353}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Rendering.Universal", "..\packages\me.render.universal\Managed\MultiEngine.Rendering.Universal.csproj", "{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -39,5 +49,27 @@ Global
 		{7E2A4C19-5B3D-4F6E-9A8C-0D1E2F3A4B5C}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{7E2A4C19-5B3D-4F6E-9A8C-0D1E2F3A4B5C}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{7E2A4C19-5B3D-4F6E-9A8C-0D1E2F3A4B5C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F85A838B-C781-4F6C-AFFC-603B81AF0B60}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F85A838B-C781-4F6C-AFFC-603B81AF0B60}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F85A838B-C781-4F6C-AFFC-603B81AF0B60}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F85A838B-C781-4F6C-AFFC-603B81AF0B60}.Release|Any CPU.Build.0 = Release|Any CPU
+		{581929C1-7743-4CF1-9C49-4A399243E989}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{581929C1-7743-4CF1-9C49-4A399243E989}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{581929C1-7743-4CF1-9C49-4A399243E989}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{581929C1-7743-4CF1-9C49-4A399243E989}.Release|Any CPU.Build.0 = Release|Any CPU
+		{85E5FC13-9783-4D79-8788-440783D26353}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{85E5FC13-9783-4D79-8788-440783D26353}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{85E5FC13-9783-4D79-8788-440783D26353}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{85E5FC13-9783-4D79-8788-440783D26353}.Release|Any CPU.Build.0 = Release|Any CPU
+		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{F85A838B-C781-4F6C-AFFC-603B81AF0B60} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
+		{581929C1-7743-4CF1-9C49-4A399243E989} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
+		{85E5FC13-9783-4D79-8788-440783D26353} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
+		{009EABE1-FC07-4DC0-9D64-9BBEE50562A0} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
 	EndGlobalSection
 EndGlobal

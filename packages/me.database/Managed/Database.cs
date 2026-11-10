@@ -7,7 +7,7 @@ namespace MultiEngine;
 
 /// <summary>
 /// Data that lives longer than one server session: player accounts and characters, inventories,
-/// guilds, world state. Available to server systems as <see cref="ServerSystem.Db"/> (clients
+/// guilds, world state. Server systems use it through <see cref="Db"/> (<c>Db.Save(record)</c>; clients
 /// never talk to the database). Records are ordinary C# classes; the engine creates tables and
 /// columns by itself and writes SQL for you, so you never need to write a query (but can).
 /// </summary>
@@ -59,7 +59,7 @@ namespace MultiEngine;
 /// }
 /// </code>
 /// </example>
-public sealed class Database
+public sealed class Database : IDisposable
 {
     private readonly object _lock = new();
     private DatabaseService? _service;
@@ -313,6 +313,9 @@ public sealed class Database
             return rows;
         }).ConfigureAwait(false);
     }
+
+    /// <summary>The server world stopped: everything is written and the connection closed.</summary>
+    void IDisposable.Dispose() => Close();
 
     /// <summary>World stopped: write everything and close.</summary>
     internal void Close()

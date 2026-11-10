@@ -141,6 +141,9 @@ bool PackageManifest::fromJson(const json& j, PackageManifest& out, std::string*
     if (auto it = j.find("managed"); it != j.end() && it->is_array())
         for (const auto& m : *it)
             if (m.is_string()) out.managed.push_back(m.get<std::string>());
+    if (auto it = j.find("libraries"); it != j.end() && it->is_array())
+        for (const auto& m : *it)
+            if (m.is_string()) out.libraries.push_back(m.get<std::string>());
     if (auto it = j.find("samples"); it != j.end() && it->is_array())
         for (const auto& s : *it) {
             if (!s.is_object() || !s.contains("path")) continue;
@@ -179,6 +182,7 @@ json PackageManifest::toJson() const {
            {"enabledByDefault", enabledByDefault},
            {"native", nativeJson},
            {"managed", managed},
+           {"libraries", libraries},
            {"samples", samplesJson}};
     if (!optional.empty()) j["optionalDependencies"] = optional;
     return j;

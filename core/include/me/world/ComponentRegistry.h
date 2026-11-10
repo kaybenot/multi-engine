@@ -96,6 +96,8 @@ public:
 
     size_t count() const { return components_.size(); }
     const ComponentDesc& get(ComponentId id) const { return components_[id]; }
+    // A component added so far, also before finalize() (registration code that mirrors another's).
+    const ComponentDesc* findRegistered(std::string_view name) const;
     const ComponentDesc* find(std::string_view name) const;
     ComponentId idOf(std::string_view name) const;
     uint64_t schemaHash() const { return schemaHash_; }

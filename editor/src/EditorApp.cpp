@@ -35,6 +35,12 @@
 #endif
 
 namespace me::editor {
+
+LogBuffer& LogBuffer::instance() {
+    static LogBuffer buffer;
+    return buffer;
+}
+
 namespace fs = std::filesystem;
 using nlohmann::json;
 
@@ -212,10 +218,25 @@ void EditorApp::writeEngineProps() {
     while (!engine.empty() && (engine.back() == '\\' || engine.back() == '/')) engine.pop_back();
     std::error_code ec;
     fs::create_directories(project_.libraryDir(), ec);
-    std::ofstream out(project_.libraryDir() / "Engine.props", std::ios::binary | std::ios::trunc);
-    out << "<Project>\n  <!-- Written by the Multi Engine editor: where the engine is on this machine. -->\n"
-           "  <PropertyGroup>\n    <MultiEngineDir>"
-        << engine << "</MultiEngineDir>\n  </PropertyGroup>\n</Project>\n";
+    std::ostringstream text;
+    text << "<Project>\n  <!-- Written by the Multi Engine editor: where the engine is on this machine, and the C# assemblies of\n"
+            "       the packages this project uses (Project Settings > Packages / Package Manager). -->\n"
+            "  <PropertyGroup>\n    <MultiEngineDir>"
+         << engine << "</MultiEngineDir>\n  </PropertyGroup>\n  <ItemGroup>\n";
+#ifdef ME_WITH_DOTNET
+    for (const fs::path& assembly : ManagedModule::packageAssemblies(packages_, options_.managedDir))
+        text << "    <Reference Include=\"" << pathToUtf8(assembly.stem()) << "\">\n      <HintPath>" << pathToUtf8(fs::absolute(assembly).make_preferred())
+             << "</HintPath>\n      <Private>false</Private>\n    </Reference>\n";
+#endif
+    text << "  </ItemGroup>\n</Project>\n";
+    // rewritten only when it changes (a new timestamp would rebuild the scripts)
+    const fs::path file = project_.libraryDir() / "Engine.props";
+    std::ifstream in(file, std::ios::binary);
+    const std::string old((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    if (old == text.str()) return;
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << text.str();
 }
 
 void EditorApp::requestQuit() {
@@ -251,7 +272,6 @@ bool EditorApp::openProject(const fs::path& folder) {
         logInfo("{}", trf("Project upgraded to engine version {}", kEngineVersion));
         project_.save();
     }
-    writeEngineProps();
     ensureSavedIgnored();
     if (!fs::exists(project_.settingsDir())) project_.saveSettings();  // projects from engine 0.2: settings move out of the .meproject
     if (!assets_.open(project_.root, &error)) {
@@ -265,6 +285,7 @@ bool EditorApp::openProject(const fs::path& folder) {
     contentFolder_ = project_.assetsDir();
     swapInRebuiltPackages();  // libraries rebuilt while a previous editor had them loaded
     loadPackages();           // before the first refresh: importers are packages
+    writeEngineProps();       // after the packages: their C# assemblies are referenced there
     buildOutdatedPackages();  // project packages with C++ code: built in the background, then loaded
     refreshAssets();
     settings_.addRecent(project_.root);
@@ -315,7 +336,8 @@ void EditorApp::loadManagedModule() {
     std::string error;
     {
         std::lock_guard lock(managedMutex_);
-        managedModule_ = ManagedModule::load(options_.managedDir, project_.managedDir(), &error);
+        managedModule_ =
+            ManagedModule::load(options_.managedDir, project_.managedDir(), &error, ManagedModule::packageAssemblies(packages_, options_.managedDir));
     }
     if (!managedModule_) logError("{}", trf("C# could not be loaded: {}", error));
     configureManaged();

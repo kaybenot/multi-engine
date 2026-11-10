@@ -11,11 +11,12 @@ namespace MultiEngine;
 /// </summary>
 /// <remarks>
 /// Derive from <see cref="ServerSystem"/> (authoritative game logic) or <see cref="ClientSystem"/>
-/// (presentation, input). The engine sets <see cref="World"/>, <see cref="Physics"/>,
-/// <see cref="Events"/>, <see cref="Prefs"/>, Net and Db after constructing the system, so use them from
+/// (presentation, input). The engine sets <see cref="World"/>,
+/// <see cref="Events"/>, <see cref="Prefs"/> and Net after constructing the system, so use them (and the
+/// static APIs of packages such as <c>Physics</c> and <c>Db</c>, which act on the current world) from
 /// <see cref="OnStart"/> on, never in a constructor (rule ME106). Systems run one after another on
 /// one thread, ordered by <see cref="UpdateOrderAttribute"/>.
-/// <para>Systems may use <c>async</c> / <c>await</c> (e.g. to load from the <see cref="Database"/>): the code after
+/// <para>Systems may use <c>async</c> / <c>await</c> (e.g. to load from the database: <c>await Db.LoadAsync&lt;T&gt;(key)</c>): the code after
 /// an <c>await</c> continues on the world's thread at the start of the next tick (server) or frame (client),
 /// so it can use the world as usual. It does not continue if the world stops or the code is hot reloaded meanwhile.</para>
 /// </remarks>
@@ -23,8 +24,6 @@ public abstract class GameSystem
 {
     /// <summary>The entities and components of this system's world (the server's, or one client's).</summary>
     public World World { get; internal set; } = null!;
-    /// <summary>Raycasts (both sides) and forces (server). Bodies come from Collider / RigidBody components.</summary>
-    public Physics Physics { get; internal set; } = null!;
     /// <summary>
     /// Local events: <c>Events.Emit(new ItemPicked(...))</c>, <c>foreach (ref readonly var e in Events.Read&lt;ItemPicked&gt;())</c>,
     /// or a <c>[Handler] void OnItemPicked(in ItemPicked e)</c> method. See <see cref="EventBus"/>.
@@ -73,12 +72,6 @@ public abstract class ServerSystem : GameSystem
 {
     /// <summary>Sending messages to clients and choosing what each player sees.</summary>
     public ServerNet Net { get; internal set; } = null!;
-    /// <summary>
-    /// The game's database: player accounts, characters, inventories, world state that must survive
-    /// server restarts. <c>Db.Save(record)</c>, <c>await Db.LoadAsync&lt;PlayerSave&gt;(account)</c>,
-    /// <c>await Db.Query&lt;PlayerSave&gt;().Where(p =&gt; p.Level &gt; 10).ToListAsync()</c>. See <see cref="Database"/>.
-    /// </summary>
-    public Database Db { get; internal set; } = null!;
 
     /// <summary>A player joined: typically create their character, <see cref="World.SetOwner"/> it and <see cref="ServerNet.SetViewer"/>.</summary>
     /// <param name="player">The new connection.</param>

@@ -7,6 +7,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include "me/runtime/GameModule.h"
+#include "me/packages/Package.h"
 #include "me/scripting/NativeApi.h"
 
 namespace me {
@@ -23,8 +24,15 @@ class ManagedModule final : public IGameModule {
 public:
     // engineManagedDir: Engine.Managed.dll (+ runtimeconfig); gameDir: the project's Game.*.dll.
     // Calling it again later (e.g. another project) re-initializes the C# side for that directory.
-    static std::unique_ptr<ManagedModule> load(const std::filesystem::path& engineManagedDir,
-                                               const std::filesystem::path& gameDir, std::string* error);
+    // packageAssemblies: C# assemblies of the enabled packages (packageAssemblies()), loaded
+    // with Engine.Managed before the game's code.
+    static std::unique_ptr<ManagedModule> load(const std::filesystem::path& engineManagedDir, const std::filesystem::path& gameDir,
+                                               std::string* error, const std::vector<std::filesystem::path>& packageAssemblies = {});
+    // The C# assemblies of the enabled packages (package.json "managed"): engine packages' next to
+    // Engine.Managed, prebuilt ones of project packages in Packages/<id>/Plugins/Managed.
+    // context: only packages that run there (kContextServer / kContextClient bits).
+    static std::vector<std::filesystem::path> packageAssemblies(const PackageSet& packages, const std::filesystem::path& engineManagedDir,
+                                                                uint32_t context = kContextServer | kContextClient | kContextEditor);
 
     const char* name() const override { return "managed"; }
     bool registerTypes(ComponentRegistry& components, RpcRegistry& rpcs) override;
@@ -44,7 +52,8 @@ public:
 
     // The editor's database browser: a JSON request, a JSON answer ({"ok": false, "error": ...}
     // on failure). Blocks while the database works, so call it from a worker thread.
-    std::string databaseRequest(const std::string& json) const;
+    std::string packageRequest(const std::string& package, const std::string& json) const;
+    std::string databaseRequest(const std::string& json) const { return packageRequest("me.database", json); }
 
     const abi::ManagedExports& exports() const { return exports_; }
 

@@ -25,6 +25,7 @@ internal sealed class GameAssemblySet
         var engine = typeof(GameSystem).Assembly;
         var context = new GameLoadContext(directory, engine);
         var assemblies = new List<Assembly> { engine };  // engine-level components (Transform) live here
+        assemblies.AddRange(Packages.Enabled);           // then the enabled packages' (Model, Collider, ...)
         if (Directory.Exists(directory))  // a new project has no built scripts yet
             foreach (var file in Directory.GetFiles(directory, "Game.*.dll").OrderBy(f => f, StringComparer.Ordinal))
                 assemblies.Add(context.GetOrLoad(file));
@@ -69,6 +70,8 @@ internal sealed class GameLoadContext : AssemblyLoadContext
         // Engine.Managed must be the very instance the native host loaded; a second copy would
         // have different (incompatible) IComponent/GameSystem types.
         if (name.Name == _engine.GetName().Name) return _engine;
+        // so are the packages' assemblies (loaded once, next to the engine)
+        if (Packages.Find(name.Name) is { } package) return package;
         var path = Path.Combine(_directory, name.Name + ".dll");
         return File.Exists(path) ? GetOrLoad(path) : null;  // null = framework assembly, default context
     }

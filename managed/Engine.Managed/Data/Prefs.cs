@@ -26,7 +26,7 @@ namespace MultiEngine;
 /// stops; <see cref="Save"/> writes them at once. Files are replaced atomically and the previous
 /// version is kept as <c>prefs.json.bak</c>, so a crash or power loss in the middle of a write
 /// never leaves a damaged file. Prefs are for settings, not for game progress that matters:
-/// players can edit the file. Keep that on the server (<see cref="Database"/>).</para>
+/// players can edit the file. Keep that on the server (the database: <c>Db</c>, package me.database).</para>
 /// </remarks>
 /// <example>
 /// <code>

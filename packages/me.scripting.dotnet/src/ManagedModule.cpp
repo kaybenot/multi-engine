@@ -14,6 +14,14 @@
 
 namespace me {
 namespace {
+// C# assemblies of the enabled packages for the next Init ("\n"-separated paths).
+std::string& packageAssemblyList() {
+    static std::string list;
+    return list;
+}
+}  // namespace
+
+namespace {
 
 DotNetHost& host() {
     static DotNetHost h;  // the CLR lives for the whole process
@@ -58,7 +66,15 @@ const abi::NativeApi& nativeApi() {
 
         a.registerComponent = [](void* reg, const char* name, uint32_t size, const abi::NativeFieldDesc* fields,
                                  uint32_t count, const void* defaults) -> int32_t {
-            return static_cast<ComponentRegistry*>(reg)->add(describe(name, size, fields, count, defaults)) ? 1 : 0;
+            ComponentRegistry* registry = static_cast<ComponentRegistry*>(reg);
+            // A C# mirror of a component a package registered in C++ (Transform, Model, Collider, ...):
+            // the C++ description is the real one, the sizes must agree.
+            if (const ComponentDesc* existing = registry->findRegistered(name)) {
+                if (existing->size == size) return 1;
+                logError("C# component {} has {} bytes, the engine's has {}: rebuild the engine's C#", name, size, existing->size);
+                return 0;
+            }
+            return registry->add(describe(name, size, fields, count, defaults)) ? 1 : 0;
         };
         a.registerRpc = [](void* reg, const char* name, uint32_t id, int32_t direction) -> int32_t {
             RpcDesc d;
@@ -135,19 +151,6 @@ const abi::NativeApi& nativeApi() {
             return e;
         };
         a.clientInput = [](void* c) -> const void* { return &static_cast<ClientHost*>(c)->input(); };
-        a.raycast = [](void* host, int32_t isServer, const float* o, const float* d, float maxDistance, uint32_t ignore,
-                       float* out, uint32_t* entity) -> int32_t {
-            PhysicsWorld* physics = isServer ? static_cast<ServerHost*>(host)->physics() : static_cast<ClientHost*>(host)->physics();
-            RaycastHit hit;
-            if (!physics || !physics->raycast({o[0], o[1], o[2]}, {d[0], d[1], d[2]}, maxDistance, hit, ignore)) return 0;
-            const float values[7] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance};
-            std::memcpy(out, values, sizeof(values));
-            *entity = hit.entity;
-            return 1;
-        };
-        a.addImpulse = [](void* s, uint32_t e, const float* impulse) {
-            if (PhysicsWorld* physics = static_cast<ServerHost*>(s)->physics()) physics->addImpulse(e, {impulse[0], impulse[1], impulse[2]});
-        };
         a.clientSetMoveIntent = [](void* c, float x, float z, int32_t jump) {
             static_cast<ClientHost*>(c)->setMoveIntent(x, z, jump != 0);
         };
@@ -182,6 +185,7 @@ const abi::NativeApi& nativeApi() {
         };
         a.eventUnsubscribe = [](void* world, uint64_t id) { eventsOf(world).unsubscribe(id); };
         a.eventDispatch = [](void* world) { eventsOf(world).dispatch(); };
+        a.packageAssemblies = []() -> const char* { return packageAssemblyList().c_str(); };
         return a;
     }();
     return api;
@@ -229,9 +233,35 @@ private:
 
 }  // namespace
 
-std::unique_ptr<ManagedModule> ManagedModule::load(const std::filesystem::path& engineManagedDir,
-                                                   const std::filesystem::path& gameDir, std::string* error) {
+std::vector<std::filesystem::path> ManagedModule::packageAssemblies(const PackageSet& packages, const std::filesystem::path& engineManagedDir,
+                                                                   uint32_t context) {
     namespace fs = std::filesystem;
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (const std::string& id : packages.enabledIds()) {
+        const PackageManifest* m = PackageCatalog::instance().find(id);
+        if (!m || !(m->contexts & context)) continue;
+        for (const std::string& name : m->managed) {
+            // engine packages: next to Engine.Managed; project packages without source: Plugins/Managed
+            fs::path file = engineManagedDir / (name + ".dll");
+            if (m->source == PackageSource::Project && !m->folder.empty() && fs::exists(m->folder / "Plugins" / "Managed" / (name + ".dll"), ec))
+                file = m->folder / "Plugins" / "Managed" / (name + ".dll");
+            if (fs::exists(file, ec)) out.push_back(file);
+            else logWarn("package {}: C# assembly {} not found ({})", id, name, file.string());
+        }
+    }
+    return out;
+}
+
+std::unique_ptr<ManagedModule> ManagedModule::load(const std::filesystem::path& engineManagedDir, const std::filesystem::path& gameDir,
+                                                   std::string* error, const std::vector<std::filesystem::path>& packageAssemblies) {
+    namespace fs = std::filesystem;
+    std::string list;
+    for (const fs::path& p : packageAssemblies) {
+        const std::u8string u = p.u8string();
+        list += (list.empty() ? "" : "\n") + std::string(u.begin(), u.end());
+    }
+    packageAssemblyList() = list;
     const fs::path dll = engineManagedDir / "Engine.Managed.dll";
     const fs::path config = engineManagedDir / "Engine.Managed.runtimeconfig.json";
     std::error_code ec;
@@ -291,9 +321,9 @@ void ManagedModule::configure(const char* role, const std::filesystem::path& fol
     exports_.configure(text.c_str());
 }
 
-std::string ManagedModule::databaseRequest(const std::string& json) const {
-    if (!exports_.databaseRequest) return R"({"ok":false,"error":"C# is not loaded"})";
-    char* answer = exports_.databaseRequest(json.c_str());
+std::string ManagedModule::packageRequest(const std::string& package, const std::string& json) const {
+    if (!exports_.packageRequest) return R"({"ok":false,"error":"C# is not loaded"})";
+    char* answer = exports_.packageRequest(package.c_str(), json.c_str());
     if (!answer) return R"({"ok":false,"error":"no answer from C#"})";
     std::string result(answer);
     exports_.freeString(answer);

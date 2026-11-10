@@ -88,6 +88,9 @@ struct PackageManifest {
     bool nativeRuntime = false;  // "native": ["runtime", "editor"]
     bool nativeEditor = false;
     std::vector<std::string> managed;  // C# assemblies the package adds ("MultiEngine.Physics")
+    // Third-party shared libraries its runtime library needs at run time (base names, next to the
+    // engine's executables: "SDL3" -> SDL3.dll / libSDL3.so*); game builds copy them.
+    std::vector<std::string> libraries;
     std::vector<PackageSample> samples;
 
     // Filled when the package is found.

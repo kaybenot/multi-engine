@@ -134,6 +134,12 @@ const ComponentDesc* ComponentRegistry::find(std::string_view name) const {
     return it == byName_.end() ? nullptr : &components_[it->second];
 }
 
+const ComponentDesc* ComponentRegistry::findRegistered(std::string_view name) const {
+    for (const ComponentDesc& c : components_)
+        if (c.name == name) return &c;
+    return nullptr;
+}
+
 ComponentId ComponentRegistry::idOf(std::string_view name) const {
     const ComponentDesc* d = find(name);
     return d ? d->id : kInvalidComponent;

@@ -11,7 +11,8 @@ me_add_package(
         src/ClusteredForward.cpp
         src/Shadows.cpp
         src/WorldView.cpp
-        src/RendererFeatures.cpp)
+        src/RendererFeatures.cpp
+        src/ManagedFeatures.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too)

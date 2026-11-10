@@ -1,0 +1,5 @@
+<Project>
+  <!-- The C# assemblies of engine packages (packages/<id>/Managed) build like the engine's own C#
+       (managed/): same settings, output to bin/managed, the networking source generator. -->
+  <Import Project="$(MSBuildThisFileDirectory)..\managed\Directory.Build.props" />
+</Project>

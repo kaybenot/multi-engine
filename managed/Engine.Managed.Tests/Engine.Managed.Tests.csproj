@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Engine.Managed\Engine.Managed.csproj" />
+    <ProjectReference Include="..\..\packages\me.database\Managed\MultiEngine.Database.csproj" />
   </ItemGroup>
 </Project>

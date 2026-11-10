@@ -17,10 +17,9 @@ public:
         std::string text;
     };
 
-    static LogBuffer& instance() {
-        static LogBuffer buffer;
-        return buffer;
-    }
+    // One per process: defined in me.editor (EditorApp.cpp), not inline, so the executable that
+    // installs the sink and the library that shows the console share it.
+    static LogBuffer& instance();
 
     void install() { setLogSink(&LogBuffer::sink); }
     void uninstall() { setLogSink(nullptr); }

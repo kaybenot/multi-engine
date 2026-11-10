@@ -970,6 +970,19 @@ void SceneRenderer::freeSetLater(VkDescriptorSet set) {
     });
 }
 
+MaterialHandle SceneRenderer::createMaterialFrom(uint64_t assetId) {
+    const MaterialHandle shared = materialFor(assetId);
+    if (shared == 0 && assetId != 0) return 0;
+    return createMaterial(materials_[shared].shader, materials_[shared].values);
+}
+
+void SceneRenderer::setMaterialValue(MaterialHandle handle, const std::string& reference, std::array<float, 4> value) {
+    if (handle >= materials_.size() || !materials_[handle].alive) return;
+    MaterialFile values = materials_[handle].values;
+    values.values[reference] = value;
+    updateMaterial(handle, values);
+}
+
 void SceneRenderer::destroyMaterial(MaterialHandle handle) {
     if (handle == 0 || handle >= materials_.size() || !materials_[handle].alive) return;
     GpuMaterial& m = materials_[handle];

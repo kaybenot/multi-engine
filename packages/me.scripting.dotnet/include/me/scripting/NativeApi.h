@@ -12,7 +12,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 7;
+inline constexpr uint32_t kApiVersion = 8;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -70,11 +70,8 @@ struct NativeApi {
     // input (v3): me::InputState of a client (never null; all zero when it has no input)
     const void* (*clientInput)(void* client);
 
-    // physics (v4). host = ServerHost* when isServer != 0, else ClientHost*.
-    // outHit7 = point xyz, normal xyz, distance. Returns 1 on hit.
-    int32_t (*raycast)(void* host, int32_t isServer, const float* origin3, const float* direction3, float maxDistance,
-                       uint32_t ignore, float* outHit7, uint32_t* outEntity);
-    void (*addImpulse)(void* server, uint32_t entity, const float* impulse3);
+    // (v8: raycast / addImpulse moved to package me.physics: its C# assembly calls mePhysicsRaycast
+    // and mePhysicsAddImpulse in me.physics.dll directly)
     void (*clientSetMoveIntent)(void* client, float x, float z, int32_t jump);
 
     // profiling (v5): per-system zones while the profiler records (me/core/Profiler.h)
@@ -95,6 +92,10 @@ struct NativeApi {
     uint64_t (*eventAddReader)(void* world, int32_t type, const char* name);  // listed in the editor, no callback
     void (*eventUnsubscribe)(void* world, uint64_t subscription);
     void (*eventDispatch)(void* world);
+
+    // v8: C# assemblies of the enabled packages (full paths, separated by '\n'), loaded next to
+    // Engine.Managed before the game's assemblies. Valid until the next load().
+    const char* (*packageAssemblies)();
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
@@ -116,8 +117,9 @@ struct ManagedExports {
     // v7: the process as C# sees it (role, project or game folder, project settings, enabled
     // modules, command line), as JSON. Sent after init and whenever the settings change.
     void (*configure)(const char* json);
-    // v7: the editor's database browser (any thread). The answer is freed with freeString.
-    char* (*databaseRequest)(const char* json);
+    // v8: a request to the C# part of a package (any thread), e.g. the editor's database browser
+    // (package "me.database"). JSON in, JSON out; the answer is freed with freeString.
+    char* (*packageRequest)(const char* package, const char* json);
     void (*freeString)(char* text);
 };
 

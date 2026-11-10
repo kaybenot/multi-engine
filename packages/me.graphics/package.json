@@ -11,5 +11,6 @@
   },
   "contexts": ["client", "editor"],
   "required": true,
-  "native": ["runtime"]
+  "native": ["runtime"],
+  "libraries": ["SDL3", "imgui"]
 }

@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 7;
+    public const uint CurrentVersion = 8;
 
     public uint StructSize;
     public uint Version;
@@ -58,8 +58,6 @@ internal unsafe struct NativeApi
 
     public delegate* unmanaged<void*, void*> ClientInput;
 
-    public delegate* unmanaged<void*, int, float*, float*, float, uint, float*, uint*, int> Raycast;
-    public delegate* unmanaged<void*, uint, float*, void> AddImpulse;
     public delegate* unmanaged<void*, float, float, int, void> ClientSetMoveIntent;
 
     public delegate* unmanaged<int> ProfileActive;
@@ -75,6 +73,8 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, int, byte*, ulong> EventAddReader;
     public delegate* unmanaged<void*, ulong, void> EventUnsubscribe;
     public delegate* unmanaged<void*, void> EventDispatch;
+
+    public delegate* unmanaged<byte*> PackageAssemblies;
 }
 
 /// <summary>Mirrors me::EventChannelView: the still readable events of one type, oldest first.</summary>
@@ -105,7 +105,7 @@ internal unsafe struct ManagedExports
     public delegate* unmanaged<long, uint, ushort, void> ComponentRemoved;
     public delegate* unmanaged<int, int> Reload;
     public delegate* unmanaged<byte*, void> Configure;
-    public delegate* unmanaged<byte*, byte*> DatabaseRequest;
+    public delegate* unmanaged<byte*, byte*, byte*> PackageRequest;
     public delegate* unmanaged<byte*, void> FreeString;
 }
 

@@ -12,5 +12,6 @@
   },
   "contexts": ["server", "editor"],
   "enabledByDefault": true,
-  "native": ["editor"]
+  "native": ["editor"],
+  "managed": ["MultiEngine.Database"]
 }

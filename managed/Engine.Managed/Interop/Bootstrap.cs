@@ -45,7 +45,9 @@ public static unsafe class Bootstrap
                 s_game = null;
             }
             s_directory = Marshal.PtrToStringUTF8((IntPtr)gameDirectory) ?? "";
+            Packages.Load(api->PackageAssemblies != null ? Marshal.PtrToStringUTF8((IntPtr)api->PackageAssemblies()) : null);
             s_game = GameAssemblySet.Load(s_directory);
+            Packages.TypesLoaded(s_game.Types);
 
             exports->RegisterTypes = &RegisterTypes;
             exports->CreateServerWorld = &CreateServerWorld;
@@ -62,7 +64,7 @@ public static unsafe class Bootstrap
             exports->ComponentRemoved = &ComponentRemoved;
             exports->Reload = &Reload;
             exports->Configure = &Configure;
-            exports->DatabaseRequest = &DatabaseRequest;
+            exports->PackageRequest = &PackageRequest;
             exports->FreeString = &FreeString;
 
             Log.Info($"C# ready ({RuntimeInformation.FrameworkDescription}): " +
@@ -91,12 +93,12 @@ public static unsafe class Bootstrap
         catch (Exception ex) { Fail("Configure", ex); }
     }
 
-    /// <summary>The editor's database browser: JSON request in, JSON answer out (free it with FreeString). Any thread.</summary>
+    /// <summary>A request to a package's C# part (e.g. the editor's database browser): JSON in, JSON out (free it with FreeString). Any thread.</summary>
     [UnmanagedCallersOnly]
-    private static byte* DatabaseRequest(byte* json)
+    private static byte* PackageRequest(byte* package, byte* json)
     {
         string answer;
-        try { answer = Data.DatabaseBrowser.Handle(Marshal.PtrToStringUTF8((IntPtr)json) ?? "{}"); }
+        try { answer = Packages.Request(Marshal.PtrToStringUTF8((IntPtr)package) ?? "", Marshal.PtrToStringUTF8((IntPtr)json) ?? "{}"); }
         catch (Exception ex) { answer = "{\"ok\":false,\"error\":" + System.Text.Json.JsonSerializer.Serialize(ex.Message) + "}"; }
         return (byte*)Marshal.StringToCoTaskMemUTF8(answer);
     }
@@ -110,6 +112,7 @@ public static unsafe class Bootstrap
         try
         {
             var context = new ServerContext(server, world);
+            using var scope = WorldContext.Enter(context);
             context.Build(s_game!.Types);
             return Add(context);
         }
@@ -122,6 +125,7 @@ public static unsafe class Bootstrap
         try
         {
             var context = new ClientContext(client, world, index);
+            using var scope = WorldContext.Enter(context);
             context.Build(s_game!.Types);
             context.ForEach<ClientSystem>(nameof(GameSystem.OnStart), s => s.OnStart());
             return Add(context);
@@ -135,6 +139,7 @@ public static unsafe class Bootstrap
         try
         {
             if (!s_worlds.Remove(handle, out var context)) return;
+            using var scope = WorldContext.Enter(context);
             context.ForEach<GameSystem>(nameof(GameSystem.OnStop), s => s.OnStop());
             context.ClearSystems();
             context.Shutdown();  // after OnStop: what it saved is written
@@ -145,7 +150,12 @@ public static unsafe class Bootstrap
     [UnmanagedCallersOnly]
     private static void Start(long handle)
     {
-        try { Get(handle)?.ForEach<GameSystem>(nameof(GameSystem.OnStart), s => s.OnStart()); }
+        try
+        {
+            var context = Get(handle);
+            using var scope = WorldContext.Enter(context);
+            context?.ForEach<GameSystem>(nameof(GameSystem.OnStart), s => s.OnStart());
+        }
         catch (Exception ex) { Fail("Start", ex); }
     }
 
@@ -156,6 +166,7 @@ public static unsafe class Bootstrap
         {
             var context = Get(handle);
             if (context is null) return;
+            using var scope = WorldContext.Enter(context);
             context.Update();  // code waiting after an await, prefs autosave
             context.ForEach<GameSystem>(nameof(GameSystem.OnTick), s => s.OnTick(dt));
         }
@@ -168,6 +179,7 @@ public static unsafe class Bootstrap
         try
         {
             var context = Get(handle);
+            using var scope = WorldContext.Enter(context);
             var player = new Player(client);
             if (context is ServerContext)
                 context.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerConnected), s => s.OnPlayerConnected(player));
@@ -183,6 +195,7 @@ public static unsafe class Bootstrap
         try
         {
             var context = Get(handle);
+            using var scope = WorldContext.Enter(context);
             var player = new Player(client);
             if (context is ServerContext)
                 context.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerDisconnected), s => s.OnPlayerDisconnected(player));
@@ -195,21 +208,36 @@ public static unsafe class Bootstrap
     [UnmanagedCallersOnly]
     private static void Rpc(long handle, uint from, uint rpcId, byte* data, int length)
     {
-        try { Get(handle)?.Dispatch(from, rpcId, new ReadOnlySpan<byte>(data, length)); }
+        try
+        {
+            var context = Get(handle);
+            using var scope = WorldContext.Enter(context);
+            context?.Dispatch(from, rpcId, new ReadOnlySpan<byte>(data, length));
+        }
         catch (Exception ex) { Fail("Rpc", ex); }
     }
 
     [UnmanagedCallersOnly]
     private static void EntitySpawned(long handle, uint entity)
     {
-        try { Get(handle)?.ForEach<ClientSystem>(nameof(ClientSystem.OnEntitySpawned), s => s.OnEntitySpawned(new EntityId(entity))); }
+        try
+        {
+            var context = Get(handle);
+            using var scope = WorldContext.Enter(context);
+            context?.ForEach<ClientSystem>(nameof(ClientSystem.OnEntitySpawned), s => s.OnEntitySpawned(new EntityId(entity)));
+        }
         catch (Exception ex) { Fail("EntitySpawned", ex); }
     }
 
     [UnmanagedCallersOnly]
     private static void EntityDespawned(long handle, uint entity)
     {
-        try { Get(handle)?.ForEach<ClientSystem>(nameof(ClientSystem.OnEntityDespawned), s => s.OnEntityDespawned(new EntityId(entity))); }
+        try
+        {
+            var context = Get(handle);
+            using var scope = WorldContext.Enter(context);
+            context?.ForEach<ClientSystem>(nameof(ClientSystem.OnEntityDespawned), s => s.OnEntityDespawned(new EntityId(entity)));
+        }
         catch (Exception ex) { Fail("EntityDespawned", ex); }
     }
 
@@ -220,6 +248,7 @@ public static unsafe class Bootstrap
         {
             var context = Get(handle);
             if (context is null) return;
+            using var scope = WorldContext.Enter(context);
             var type = new ComponentType(component, context.World.Handle);
             context.ForEach<ClientSystem>(nameof(ClientSystem.OnComponentChanged), s => s.OnComponentChanged(new EntityId(entity), type, mask));
         }
@@ -233,6 +262,7 @@ public static unsafe class Bootstrap
         {
             var context = Get(handle);
             if (context is null) return;
+            using var scope = WorldContext.Enter(context);
             var type = new ComponentType(component, context.World.Handle);
             context.ForEach<ClientSystem>(nameof(ClientSystem.OnComponentRemoved), s => s.OnComponentRemoved(new EntityId(entity), type));
         }
@@ -283,8 +313,10 @@ public static unsafe class Bootstrap
         var oldCode = s_game.Unload();
         s_game = fresh;
 
+        Packages.TypesLoaded(fresh.Types);
         foreach (var context in s_worlds.Values)
         {
+            using var scope = WorldContext.Enter(context);
             context.Build(fresh.Types, reloading: true);
             context.ForEach<GameSystem>(nameof(GameSystem.OnReload), s => s.OnReload());
         }
@@ -294,10 +326,10 @@ public static unsafe class Bootstrap
     /// <summary>Caches that hold game types would keep the old game assemblies loaded.</summary>
     private static void ForgetGameTypes()
     {
+        Packages.TypesUnloading();
         ComponentTypes.Reset();
         WorldContext.ClearNameCache();
         EngineJson.Reset();
-        Data.RecordBinding.ClearCache();
     }
 
     private static long Add(WorldContext context)

@@ -82,6 +82,92 @@ int copyDatabaseDrivers(const fs::path& from, const fs::path& to, GamePlatform p
     return count;
 }
 
+// File name of a shared library on a platform ("me.physics" -> me.physics.dll / libme.physics.so).
+std::string libraryFile(const std::string& base, GamePlatform platform) {
+    switch (platform) {
+        case GamePlatform::Windows: return base + ".dll";
+        case GamePlatform::MacOS: return "lib" + base + ".dylib";
+        default: return "lib" + base + ".so";
+    }
+}
+
+const char* pluginFolder(GamePlatform platform) {
+    switch (platform) {
+        case GamePlatform::Windows: return "windows-x64";
+        case GamePlatform::MacOS: return "macos-arm64";
+        default: return "linux-x64";
+    }
+}
+
+// Copies a shared library from `dir` (Linux: with its versioned names, libSDL3.so.0, ...).
+// Returns the number of files, 0 if there is none.
+int copyLibrary(const fs::path& dir, const std::string& base, GamePlatform platform, const fs::path& to, std::string* error) {
+    const std::string file = libraryFile(base, platform);
+    int count = 0;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        const std::string name = pathToUtf8(entry.path().filename());
+        const bool match = name == file || (platform == GamePlatform::Linux && name.rfind(file + ".", 0) == 0);
+        if (!match || entry.is_directory()) continue;
+        if (entry.is_symlink()) {
+            fs::create_directories(to, ec);
+            fs::copy_symlink(entry.path(), to / entry.path().filename(), ec);
+            if (ec) fs::copy_file(entry.path(), to / entry.path().filename(), fs::copy_options::overwrite_existing, ec);
+        } else if (!copyFile(entry.path(), to / entry.path().filename(), error)) {
+            return -1;
+        }
+        ++count;
+    }
+    return count;
+}
+
+// The native libraries and C# assemblies of the game's packages for one side (server / client).
+bool copyPackages(const GameBuildInput& in, const fs::path& binDir, const std::vector<std::string>& enabled, uint32_t context,
+                  const fs::path& to, const std::function<void(const std::string&)>& log, std::string* error) {
+    if (copyLibrary(binDir, "me.core", in.platform, to, error) < 1) {
+        if (error && error->empty()) *error = "the engine core (" + libraryFile("me.core", in.platform) + ") is not in " + pathToUtf8(binDir);
+        return false;
+    }
+    int libraries = 0, assemblies = 0;
+    std::error_code ec;
+    for (const std::string& id : enabled) {
+        const PackageManifest* m = PackageCatalog::instance().find(id);
+        if (!m || !(m->contexts & context)) continue;
+        if (m->nativeRuntime) {
+            const std::string file = libraryFile(m->runtimeLibrary(), in.platform);
+            fs::path from = binDir / file;
+            if (m->source == PackageSource::Project) {
+                // built by the editor (this platform) or shipped prebuilt (Plugins/<platform>)
+                from = m->folder / "Plugins" / pluginFolder(in.platform) / file;
+                if (!fs::exists(from, ec) && in.platform == hostPlatform()) from = PackageCatalog::instance().findLibrary(*m, m->runtimeLibrary());
+            }
+            if (!fs::exists(from, ec)) {
+                if (error) *error = "package " + id + ": " + file + " not found (" + pathToUtf8(from) + ")";
+                return false;
+            }
+            if (!copyFile(from, to / file, error)) return false;
+            ++libraries;
+        }
+        for (const std::string& lib : m->libraries) {
+            const int n = copyLibrary(binDir, lib, in.platform, to, error);
+            if (n < 0) return false;
+            if (n == 0) log("build:   warning: " + libraryFile(lib, in.platform) + " (needed by " + id + ") not found in " + pathToUtf8(binDir));
+        }
+        for (const std::string& name : m->managed) {
+            fs::path from = in.engineManagedDir / (name + ".dll");
+            if (m->source == PackageSource::Project) from = m->folder / "Plugins" / "Managed" / (name + ".dll");
+            if (!fs::exists(from, ec)) {
+                if (error) *error = "package " + id + ": C# assembly " + name + ".dll not found (" + pathToUtf8(from) + ")";
+                return false;
+            }
+            if (copyMatching(from.parent_path(), name + ".", to / "Managed", error) < 0) return false;
+            ++assemblies;
+        }
+    }
+    log("build:   core + " + std::to_string(libraries) + " package libraries, " + std::to_string(assemblies) + " package C# assemblies");
+    return true;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- platforms
@@ -271,6 +357,13 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
 
     const std::vector<std::string> modules = resolveEnabledPackages(PackageCatalog::instance(), p.settings);
     const bool database = std::find(modules.begin(), modules.end(), "me.database") != modules.end();
+    // game.json lists the packages (their manifests): the build loads them from its own folder
+    for (const std::string& id : modules)
+        if (const PackageManifest* m = PackageCatalog::instance().find(id)) {
+            PackageManifest copy = *m;
+            copy.folder.clear();
+            config.packages.push_back(std::move(copy));
+        }
 
     for (const Side& side : sides) {
         if (in.serverOnly && side.dir == clientDir) continue;
@@ -281,6 +374,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             if (error && error->empty()) *error = "Engine.Managed not found in " + pathToUtf8(in.engineManagedDir);
             return false;
         }
+        if (!copyPackages(in, binDir, modules, side.dir == serverDir ? kContextServer : kContextClient, side.dir, log, error)) return false;
         if (copyMatching(scripts, "Game.Shared.", managed, error) < 0) return false;
         if (copyMatching(scripts, side.scripts, managed, error) < 0) return false;
         if (database && side.dir == serverDir) {  // clients never get database drivers

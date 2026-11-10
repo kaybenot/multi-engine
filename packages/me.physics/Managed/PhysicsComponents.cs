@@ -2,8 +2,9 @@ using System.Numerics;
 
 namespace MultiEngine;
 
-// Physics components. Built into the engine (C++: engine/include/me/world/Builtins.h, same
-// names and memory layout) and simulated by Jolt Physics. Add them in the editor or from code.
+// Physics components of package me.physics (C++: packages/me.physics/include/me/physics/
+// PhysicsComponents.h, same names and memory layout), simulated by Jolt Physics. Add them in the
+// editor or from code.
 
 /// <summary>Shape of a <see cref="Collider"/>.</summary>
 public enum ColliderShape : uint

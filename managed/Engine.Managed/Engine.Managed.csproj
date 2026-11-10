@@ -14,5 +14,10 @@
   <ItemGroup>
     <!-- managed/Engine.Managed.Tests: tests of the database, prefs and await support without the C++ engine -->
     <InternalsVisibleTo Include="Engine.Managed.Tests" />
+    <!-- the engine's own packages (packages/<id>/Managed) build on internals; other packages use the public API -->
+    <InternalsVisibleTo Include="MultiEngine.Physics" />
+    <InternalsVisibleTo Include="MultiEngine.Rendering" />
+    <InternalsVisibleTo Include="MultiEngine.Rendering.Universal" />
+    <InternalsVisibleTo Include="MultiEngine.Database" />
   </ItemGroup>
 </Project>

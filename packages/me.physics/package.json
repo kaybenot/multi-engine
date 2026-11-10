@@ -12,5 +12,6 @@
   },
   "contexts": ["server", "client", "editor"],
   "enabledByDefault": true,
-  "native": ["runtime", "editor"]
+  "native": ["runtime", "editor"],
+  "managed": ["MultiEngine.Physics"]
 }

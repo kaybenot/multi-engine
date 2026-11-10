@@ -13,5 +13,6 @@
   },
   "contexts": ["client", "editor"],
   "required": true,
-  "native": ["runtime"]
+  "native": ["runtime"],
+  "managed": ["MultiEngine.Rendering.Universal"]
 }

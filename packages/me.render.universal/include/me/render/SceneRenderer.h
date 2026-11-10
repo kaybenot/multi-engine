@@ -250,6 +250,10 @@ public:
     MaterialHandle createMaterial(ShaderHandle shader, const MaterialFile& values);
     void updateMaterial(MaterialHandle material, const MaterialFile& values);  // textures by asset id
     void destroyMaterial(MaterialHandle material);
+    // A material of one's own with the shader and values of a .mat / .shadergraph asset (0 if the
+    // asset cannot be loaded), and changing one property of it (colors as written in .mat files).
+    MaterialHandle createMaterialFrom(uint64_t assetId);
+    void setMaterialValue(MaterialHandle material, const std::string& reference, std::array<float, 4> value);
 
     // (Re)creates the target if the size changed. Returns true when it was recreated — the
     // previous image view stays valid until the GPU is done with it (deferred destruction).
