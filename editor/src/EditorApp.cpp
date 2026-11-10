@@ -1067,6 +1067,7 @@ void EditorApp::update(float dt) {
     processDialogResults();
     tools_.pump();  // tool calls from AI assistants (MCP) run here, between frames
     updateScreenshots();
+    updatePlayWatches();
     if (mcp_) mcp_->update();  // tells clients when the tool list changed
     int state = buildState_.load();
     if (state == 2 || state == 3) {

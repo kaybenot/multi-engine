@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <regex>
 
 #include "EditorApp.h"
 #include "me/assets/Scene.h"
@@ -330,6 +331,19 @@ void EditorApp::registerSceneTools() {
             },
     });
 
+    // "Assets/Models/Tree.fbx" or an asset id -> a model or prefab asset that can be placed.
+    auto resolvePlaceable = [this](const std::string& text) {
+        AssetId id = hexId(text) ? AssetDatabase::idFromString(text) : 0;
+        if (!id) {
+            const AssetInfo* info = assets_.findByPath(projectPath(text, true));
+            if (!info) throw ToolError("'" + text + "' is not an asset (only files under Assets/ are; try assets_refresh).");
+            id = info->id;
+        }
+        const AssetInfo* info = assets_.find(id);
+        if (!info || (info->type != AssetType::Model && info->type != AssetType::Prefab)) throw ToolError("'" + text + "' is not a model or a prefab.");
+        return id;
+    };
+
     tools_.add({
         .name = "scene_create_entity",
         .title = "Create entity",
@@ -345,7 +359,7 @@ void EditorApp::registerSceneTools() {
                      .object("components", "Components to add and their field values: {\"Component\": {\"field\": value}}")
                      .boolean("select", "Select it in the editor (default true)"),
         .handler =
-            [this, applyComponent, entityJson](const ToolArgs& args, ToolCall&) {
+            [this, applyComponent, entityJson, resolvePlaceable](const ToolArgs& args, ToolCall&) {
                 requireEditMode();
                 const Vec3 position = args.vec3("position", placementPoint());
                 if (const json& comps = args.get("components"); !comps.is_null()) {
@@ -359,16 +373,7 @@ void EditorApp::registerSceneTools() {
                 EntityId e = kInvalidEntity;
                 if (args.has("asset")) {
                     const std::string text = args.string("asset");
-                    AssetId id = hexId(text) ? AssetDatabase::idFromString(text) : 0;
-                    if (!id) {
-                        const AssetInfo* info = assets_.findByPath(projectPath(text, true));
-                        if (!info) throw ToolError("'" + text + "' is not an asset (only files under Assets/ are; try assets_refresh).");
-                        id = info->id;
-                    }
-                    const AssetInfo* info = assets_.find(id);
-                    if (!info || (info->type != AssetType::Model && info->type != AssetType::Prefab))
-                        throw ToolError("'" + text + "' is not a model or a prefab.");
-                    e = placeAsset(id, position);
+                    e = placeAsset(resolvePlaceable(text), position);
                     if (e == kInvalidEntity) throw ToolError("Could not place '" + text + "' (see console_read).");
                     if (args.has("name")) std::strncpy(edit_.world().add<Name>(e)->text, args.string("name").c_str(), sizeof(Name::text) - 1);
                 } else {
@@ -442,6 +447,225 @@ void EditorApp::registerSceneTools() {
             },
     });
 
+    // ---- batches: many entities in one call and one undo step (all or nothing)
+
+    tools_.add({
+        .name = "scene_create_entities",
+        .title = "Create many entities",
+        .description =
+            "Creates many entities in the edited scene in one call and one undo step, e.g. a row of trees, a group of enemy "
+            "spawners or a whole level layout. Each item is like scene_create_entity: {\"name\", \"position\", \"asset\", "
+            "\"components\"}; 'defaults' holds what all items share (an item's own values win, component fields are merged). "
+            "Everything is checked first: one bad item creates nothing. Returns the new ids in the order of 'entities'.",
+        .input = ToolSchema()
+                     .property("entities",
+                               {{"type", "array"},
+                                {"description", "Up to 1000 items: [{\"name\": \"Tree 1\", \"position\": [0, 0, 5]}, ...]"},
+                                {"minItems", 1},
+                                {"maxItems", 1000},
+                                {"items",
+                                 {{"type", "object"},
+                                  {"properties",
+                                   {{"name", {{"type", "string"}}},
+                                    {"position", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}}},
+                                    {"asset", {{"type", "string"}, {"description", "Model or prefab under Assets/"}}},
+                                    {"components", {{"type", "object"}, {"description", "{\"Component\": {\"field\": value}}"}}}}}}}},
+                               true)
+                     .object("defaults", "Shared by every item: {\"name\", \"asset\", \"components\", \"position\"}"),
+        .handler =
+            [this, applyComponent, resolvePlaceable](const ToolArgs& args, ToolCall&) {
+                requireEditMode();
+                const json& items = args.get("entities");
+                if (!items.is_array() || items.empty()) throw ToolError("'entities' must be a non-empty array.");
+                if (items.size() > 1000) throw ToolError("At most 1000 entities per call.");
+                const json defaults = args.get("defaults").is_object() ? args.get("defaults") : json::object();
+                const Vec3 fallback = placementPoint();
+
+                struct Plan {
+                    std::string name;
+                    bool hasName = false;
+                    Vec3 position;
+                    AssetId asset = 0;
+                    json components;
+                };
+                std::vector<Plan> plans;
+                plans.reserve(items.size());
+                World scratch(edit_.registry());
+                std::vector<std::string> ignored;
+                size_t index = 0;
+                for (const json& item : items) {
+                    const std::string where = "entities[" + std::to_string(index++) + "]: ";
+                    if (!item.is_object()) throw ToolError(where + "must be an object. Nothing was created.");
+                    json merged = defaults;
+                    for (const auto& [key, value] : item.items()) {
+                        if (key == "components" && value.is_object() && merged.contains("components") && merged["components"].is_object()) {
+                            for (const auto& [comp, fields] : value.items()) {
+                                json& target = merged["components"][comp];
+                                if (target.is_object() && fields.is_object()) target.update(fields);
+                                else target = fields;
+                            }
+                        } else {
+                            merged[key] = value;
+                        }
+                    }
+                    try {
+                        Plan plan;
+                        plan.hasName = merged.contains("name");
+                        plan.name = merged.value("name", std::string("Entity"));
+                        plan.position = ToolArgs(merged).vec3("position", fallback);
+                        if (merged.contains("asset") && merged["asset"].is_string()) plan.asset = resolvePlaceable(merged["asset"].get<std::string>());
+                        if (merged.contains("components")) {
+                            plan.components = merged["components"];
+                            if (!plan.components.is_object()) throw ToolError("'components' must be an object: {\"Component\": {\"field\": value}}");
+                            const EntityId test = scratch.create();
+                            for (const auto& [name, fields] : plan.components.items()) applyComponent(scratch, test, name, fields, ignored);
+                        }
+                        plans.push_back(std::move(plan));
+                    } catch (const ToolError& e) {
+                        throw ToolError(where + e.what() + " Nothing was created.");
+                    }
+                }
+
+                commitToolChange();  // what the user changed before stays its own undo step
+                json ids = json::array();
+                std::vector<std::string> notes;
+                try {
+                    for (Plan& plan : plans) {
+                        EntityId e = kInvalidEntity;
+                        if (plan.asset) {
+                            e = placeAsset(plan.asset, plan.position);
+                            if (e == kInvalidEntity) throw ToolError("Could not place an asset (see console_read).");
+                            if (plan.hasName) {
+                                Name* n = edit_.world().add<Name>(e);
+                                std::memset(n->text, 0, sizeof(n->text));
+                                std::strncpy(n->text, plan.name.c_str(), sizeof(Name::text) - 1);
+                            }
+                        } else {
+                            e = edit_.createEntity(plan.name.c_str());
+                            edit_.world().get<Transform>(e)->position = plan.position;
+                        }
+                        if (plan.components.is_object())
+                            for (const auto& [name, fields] : plan.components.items()) applyComponent(edit_.world(), e, name, fields, notes);
+                        ids.push_back(e);
+                    }
+                } catch (...) {
+                    edit_.revert();
+                    selected_ = kInvalidEntity;
+                    throw;
+                }
+                commitToolChange();
+                selected_ = kInvalidEntity;
+                json out{{"created", ids}};
+                if (!notes.empty()) {
+                    std::sort(notes.begin(), notes.end());
+                    notes.erase(std::unique(notes.begin(), notes.end()), notes.end());
+                    out["notes"] = notes;
+                }
+                return ToolResult::json(out);
+            },
+    });
+
+    tools_.add({
+        .name = "scene_update_entities",
+        .title = "Update many entities",
+        .description =
+            "Changes many entities in one call and one undo step. Either the same change for all 'ids' ('set' / 'remove'), "
+            "or a different change per entity in 'updates': [{\"id\", \"set\", \"remove\", \"name\"}] (like scene_update_entity). "
+            "Everything is checked first: one bad value changes nothing. Edit world only (play mode worlds: scene_update_entity).",
+        .input = ToolSchema()
+                     .integerArray("ids", "Entities that all get the same 'set' / 'remove'")
+                     .object("set", "With 'ids': {\"Component\": {\"field\": value}}")
+                     .stringArray("remove", "With 'ids': components to remove")
+                     .property("updates",
+                               {{"type", "array"},
+                                {"description", "Different changes per entity: [{\"id\": 12, \"set\": {...}, \"remove\": [...], \"name\": \"...\"}]"},
+                                {"items", {{"type", "object"}, {"properties", {{"id", {{"type", "integer"}}}, {"set", {{"type", "object"}}}, {"remove", {{"type", "array"}, {"items", {{"type", "string"}}}}}, {"name", {{"type", "string"}}}}}, {"required", {"id"}}}}}),
+        .handler =
+            [this, applyComponent](const ToolArgs& args, ToolCall&) {
+                requireEditMode();
+                World& world = edit_.world();
+                json updates = json::array();
+                if (const json& ids = args.get("ids"); ids.is_array()) {
+                    for (const json& id : ids) {
+                        json u{{"id", id}};
+                        if (args.has("set")) u["set"] = args.get("set");
+                        if (args.has("remove")) u["remove"] = args.get("remove");
+                        updates.push_back(std::move(u));
+                    }
+                }
+                if (const json& list = args.get("updates"); list.is_array())
+                    for (const json& u : list) updates.push_back(u);
+                if (updates.empty()) throw ToolError("Give 'ids' with 'set' / 'remove', or 'updates'.");
+                if (updates.size() > 5000) throw ToolError("At most 5000 entities per call.");
+
+                // check everything first
+                World scratch(world.registry());
+                json notFound = json::array();
+                std::vector<std::string> notes;
+                size_t index = 0;
+                for (json& u : updates) {
+                    const std::string where = "update " + std::to_string(index++) + ": ";
+                    try {
+                        if (!u.is_object() || !u.contains("id") || !u["id"].is_number_integer()) throw ToolError("needs an integer 'id'.");
+                        const auto e = static_cast<EntityId>(u["id"].get<int64_t>());
+                        if (!world.alive(e)) {
+                            notFound.push_back(e);
+                            u["skip"] = true;
+                            continue;
+                        }
+                        if (u.contains("remove") && !u["remove"].is_array()) throw ToolError("'remove' must be an array of component names.");
+                        for (const json& name : u.value("remove", json::array()))
+                            if (!(edit_.missing(e) && edit_.missing(e)->contains(name.get<std::string>())))
+                                resolveComponent(world.registry(), name.get<std::string>());
+                        if (u.contains("set")) {
+                            if (!u["set"].is_object()) throw ToolError("'set' must be an object: {\"Component\": {\"field\": value}}");
+                            const EntityId test = scratch.create();
+                            for (const auto& [name, fields] : u["set"].items()) applyComponent(scratch, test, name, fields, notes);
+                        }
+                    } catch (const ToolError& e) {
+                        throw ToolError(where + e.what() + " Nothing was changed.");
+                    }
+                }
+                notes.clear();
+
+                commitToolChange();
+                size_t changed = 0;
+                try {
+                    for (const json& u : updates) {
+                        if (u.value("skip", false)) continue;
+                        const auto e = static_cast<EntityId>(u["id"].get<int64_t>());
+                        if (u.contains("set"))
+                            for (const auto& [name, fields] : u["set"].items()) applyComponent(world, e, name, fields, notes);
+                        for (const json& name : u.value("remove", json::array())) {
+                            const std::string n = name.get<std::string>();
+                            if (edit_.missing(e) && edit_.missing(e)->contains(n)) edit_.removeMissing(e, n);
+                            else world.remove(resolveComponent(world.registry(), n)->id, e);
+                        }
+                        if (u.contains("name") && u["name"].is_string()) {
+                            const ComponentId nameId = world.registry().idOf(kNameName);
+                            if (auto* n = nameId != kInvalidComponent ? static_cast<Name*>(world.add(nameId, e)) : nullptr) {
+                                std::memset(n->text, 0, sizeof(n->text));
+                                std::strncpy(n->text, u["name"].get<std::string>().c_str(), sizeof(n->text) - 1);
+                            }
+                        }
+                        ++changed;
+                    }
+                } catch (...) {
+                    edit_.revert();
+                    throw;
+                }
+                commitToolChange();
+                json out{{"updated", changed}};
+                if (!notFound.empty()) out["notFound"] = notFound;
+                if (!notes.empty()) {
+                    std::sort(notes.begin(), notes.end());
+                    notes.erase(std::unique(notes.begin(), notes.end()), notes.end());
+                    out["notes"] = notes;
+                }
+                return ToolResult::json(out);
+            },
+    });
+
     tools_.add({
         .name = "scene_delete_entities",
         .title = "Delete entities",
@@ -472,13 +696,37 @@ void EditorApp::registerSceneTools() {
     tools_.add({
         .name = "scene_duplicate_entity",
         .title = "Duplicate entity",
-        .description = "Copies an entity of the edited scene with all its components (one undo step) and selects the copy.",
-        .input = ToolSchema().integer("id", "Entity to copy", true).vec3("position", "Position of the copy (default: the same place)"),
+        .description = "Copies an entity of the edited scene with all its components (one undo step) and selects the copy. "
+                       "With 'positions' it makes one copy per position (e.g. a row of fences) and returns their ids.",
+        .input = ToolSchema()
+                     .integer("id", "Entity to copy", true)
+                     .vec3("position", "Position of the copy (default: the same place)")
+                     .property("positions", {{"type", "array"},
+                                             {"description", "Many copies: one per position, [[x, y, z], ...] (up to 1000)"},
+                                             {"items", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}}}}),
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
                 requireEditMode();
                 const auto e = static_cast<EntityId>(args.integer("id"));
                 if (!edit_.world().alive(e)) throw ToolError("No entity " + std::to_string(e) + " in the edited scene.");
+                if (const json& positions = args.get("positions"); positions.is_array()) {
+                    if (positions.size() > 1000) throw ToolError("At most 1000 copies per call.");
+                    std::vector<Vec3> at;
+                    for (const json& p : positions) at.push_back(ToolArgs(json{{"p", p}}).vec3("p"));
+                    commitToolChange();
+                    json ids = json::array();
+                    for (const Vec3& p : at) {
+                        const EntityId copy = edit_.duplicate(e);
+                        if (copy == kInvalidEntity) {
+                            edit_.revert();
+                            throw ToolError("The entity could not be copied.");
+                        }
+                        if (Transform* t = edit_.world().get<Transform>(copy)) t->position = p;
+                        ids.push_back(copy);
+                    }
+                    commitToolChange();
+                    return ToolResult::json({{"ids", ids}});
+                }
                 const EntityId copy = edit_.duplicate(e);
                 if (copy == kInvalidEntity) throw ToolError("The entity could not be copied.");
                 if (args.has("position"))
@@ -825,49 +1073,261 @@ void EditorApp::registerAssetTools() {
             },
     });
 
+    // Where tools may write: inside the project, not in generated folders, settings or .meta files.
+    auto writablePath = [this](const std::string& relative) {
+        const fs::path p = projectPath(relative, false);
+        const fs::path rel = p.lexically_relative(project_.root);
+        const std::string first = rel.empty() ? std::string() : pathToUtf8(*rel.begin());
+        if (generatedFolder(first)) throw ToolError(first + "/ is generated by the editor: do not write there.");
+        if (first == ProjectSettings::kFolder) throw ToolError("Project settings change with project_settings_set (the editor applies them).");
+        if (p.extension() == ".meta") throw ToolError(".meta files belong to the editor (they hold asset ids).");
+        std::error_code ec;
+        if (fs::is_directory(p, ec)) throw ToolError("That is a folder.");
+        return p;
+    };
+
+    // After a tool wrote a file: assets are imported, the open scene reloaded, scripts compiled.
+    auto afterWrite = [this](const fs::path& p, json& result) {
+        if (inAssets(p)) {
+            refreshAssets();
+            if (const AssetInfo* info = assets_.findByPath(p)) {
+                result["assetId"] = AssetDatabase::idToString(info->id);
+                assetChanged(info->id);
+            }
+        }
+        if (p == edit_.file()) {
+            if (!edit_.dirty() && !session_) reloadScene();
+            else result["note"] = "This is the open scene, which has unsaved changes: reopen it with scene_open (unsaved = 'discard') to see the file.";
+        }
+        if (p.extension() == ".cs") result["note"] = "The editor compiles the scripts in a moment. csharp_check shows errors at once; scripts_build waits for the build.";
+    };
+
+    auto writeWhole = [](const fs::path& p, const std::string& content, const std::string& shown) {
+        std::error_code ec;
+        fs::create_directories(p.parent_path(), ec);
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (!out) throw ToolError("Cannot write " + shown);
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!out) throw ToolError("Writing " + shown + " failed (disk full?)");
+    };
+
     tools_.add({
         .name = "file_write",
         .title = "Write project file",
         .description =
-            "Creates or overwrites a text file of the project (whole content). C# files under Scripts/ are compiled by the "
-            "editor automatically a moment later (scripts_build waits for the result); files under Assets/ get their .meta "
-            "and are imported. Not for ProjectSettings/ (use project_settings_set) or generated folders.",
+            "Creates or overwrites a text file of the project (whole content). For changes to an existing file use file_edit "
+            "(it sends only the changed parts). C# files under Scripts/ are compiled by the editor automatically a moment later; "
+            "files under Assets/ get their .meta and are imported. Not for ProjectSettings/ (use project_settings_set) or generated folders.",
         .input = ToolSchema()
                      .string("path", "Relative to the project, e.g. 'Scripts/Shared/Health.cs'", true)
                      .string("content", "The whole new content (UTF-8)", true),
         .destructive = true,
         .handler =
-            [this](const ToolArgs& args, ToolCall&) {
-                const fs::path p = projectPath(args.string("path"), false);
-                const fs::path rel = p.lexically_relative(project_.root);
-                const std::string first = rel.empty() ? std::string() : pathToUtf8(*rel.begin());
-                if (generatedFolder(first)) throw ToolError(first + "/ is generated by the editor: do not write there.");
-                if (first == ProjectSettings::kFolder) throw ToolError("Project settings change with project_settings_set (the editor applies them).");
-                if (p.extension() == ".meta") throw ToolError(".meta files belong to the editor (they hold asset ids).");
+            [this, writablePath, afterWrite, writeWhole](const ToolArgs& args, ToolCall&) {
+                const fs::path p = writablePath(args.string("path"));
                 std::error_code ec;
-                if (fs::is_directory(p, ec)) throw ToolError("That is a folder.");
                 const bool existed = fs::exists(p, ec);
-                fs::create_directories(p.parent_path(), ec);
                 const std::string content = args.string("content");
-                {
-                    std::ofstream out(p, std::ios::binary | std::ios::trunc);
-                    if (!out) throw ToolError("Cannot write " + args.string("path"));
-                    out.write(content.data(), static_cast<std::streamsize>(content.size()));
-                }
+                writeWhole(p, content, args.string("path"));
                 json result{{"path", relativePath(p)}, {"bytes", content.size()}, {"created", !existed}};
-                if (inAssets(p)) {
-                    refreshAssets();
-                    if (const AssetInfo* info = assets_.findByPath(p)) {
-                        result["assetId"] = AssetDatabase::idToString(info->id);
-                        assetChanged(info->id);
+                afterWrite(p, result);
+                return ToolResult::json(result);
+            },
+    });
+
+    tools_.add({
+        .name = "file_edit",
+        .title = "Edit project file",
+        .description =
+            "Changes parts of an existing text file: every edit replaces the exact text 'old' with 'new'. 'old' must appear "
+            "exactly once (add surrounding lines to make it unique) unless 'all' is true. All edits apply in order, or none "
+            "when one fails. Line endings (\\n / \\r\\n) are matched to the file. Much cheaper than file_write for small changes.",
+        .input = ToolSchema()
+                     .string("path", "Relative to the project, e.g. 'Scripts/Server/SpawnSystem.cs'", true)
+                     .property("edits",
+                               {{"type", "array"},
+                                {"description", "Replacements in order: [{\"old\": \"exact text\", \"new\": \"replacement\", \"all\": false}]"},
+                                {"minItems", 1},
+                                {"items",
+                                 {{"type", "object"},
+                                  {"properties",
+                                   {{"old", {{"type", "string"}, {"description", "Exact text to find (not empty)"}}},
+                                    {"new", {{"type", "string"}, {"description", "Replacement (may be empty to delete)"}}},
+                                    {"all", {{"type", "boolean"}, {"description", "Replace every occurrence (default false)"}}}}},
+                                  {"required", {"old", "new"}}}}},
+                               true),
+        .destructive = true,
+        .handler =
+            [this, writablePath, afterWrite, writeWhole](const ToolArgs& args, ToolCall&) {
+                const std::string shown = args.string("path");
+                const fs::path p = writablePath(shown);
+                std::error_code ec;
+                if (!fs::exists(p, ec)) throw ToolError("'" + shown + "' does not exist: create it with file_write.");
+                std::string text = readFile(p);
+                if (text.find('\0') != std::string::npos) throw ToolError("Not a text file.");
+                const bool crlf = text.find("\r\n") != std::string::npos;
+                auto toFileEol = [crlf](std::string t) {
+                    if (!crlf) return t;
+                    std::string out;
+                    out.reserve(t.size() + t.size() / 32);
+                    for (size_t i = 0; i < t.size(); ++i) {
+                        if (t[i] == '\n' && (i == 0 || t[i - 1] != '\r')) out += '\r';
+                        out += t[i];
+                    }
+                    return out;
+                };
+                const json& edits = args.get("edits");
+                if (!edits.is_array() || edits.empty()) throw ToolError("'edits' must be a non-empty array of {\"old\", \"new\"}.");
+                size_t replaced = 0;
+                int index = 0;
+                for (const json& edit : edits) {
+                    ++index;
+                    const std::string where = "Edit " + std::to_string(index) + ": ";
+                    if (!edit.is_object() || !edit.contains("old") || !edit["old"].is_string() || !edit.contains("new") || !edit["new"].is_string())
+                        throw ToolError(where + "needs \"old\" and \"new\" strings. Nothing was changed.");
+                    const std::string from = toFileEol(edit["old"].get<std::string>());
+                    const std::string to = toFileEol(edit["new"].get<std::string>());
+                    if (from.empty()) throw ToolError(where + "\"old\" is empty. Nothing was changed.");
+                    const bool all = edit.value("all", false);
+                    size_t count = 0;
+                    for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + from.size())) ++count;
+                    if (count == 0) {
+                        // a hint: the first line of 'old' alone, ignoring indentation
+                        std::string firstLine = from.substr(0, from.find_first_of("\r\n"));
+                        firstLine.erase(0, firstLine.find_first_not_of(" \t"));
+                        std::string hint;
+                        if (!firstLine.empty()) {
+                            const size_t at = text.find(firstLine);
+                            if (at != std::string::npos)
+                                hint = " Its first line is at line " + std::to_string(1 + std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(at), '\n')) +
+                                       ": check indentation and the lines after it (file_read).";
+                        }
+                        throw ToolError(where + "\"old\" was not found in " + shown + "." + hint + " Nothing was changed.");
+                    }
+                    if (count > 1 && !all)
+                        throw ToolError(where + "\"old\" appears " + std::to_string(count) +
+                                        " times: add surrounding lines to make it unique, or set \"all\": true. Nothing was changed.");
+                    for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+                        text.replace(at, from.size(), to);
+                        ++replaced;
+                        if (!all) break;
                     }
                 }
-                if (p == edit_.file()) {
-                    if (!edit_.dirty() && !session_) reloadScene();
-                    else result["note"] = "This is the open scene, which has unsaved changes: reopen it with scene_open (unsaved = 'discard') to see the file.";
-                }
-                if (p.extension() == ".cs") result["note"] = "The editor compiles the scripts in a moment; scripts_build waits for the result.";
+                writeWhole(p, text, shown);
+                json result{{"path", relativePath(p)}, {"replacements", replaced}, {"lines", 1 + std::count(text.begin(), text.end(), '\n')}};
+                afterWrite(p, result);
                 return ToolResult::json(result);
+            },
+    });
+
+    tools_.add({
+        .name = "files_search",
+        .title = "Search in project files",
+        .description =
+            "Finds text in the project's text files (scripts, scenes, prefabs, materials, settings, docs) and returns matching "
+            "lines as 'path:line: text'. Use it to find where something is used before reading whole files. Generated folders "
+            "and binary files are skipped. For C# symbols (declarations, references) csharp_find is more exact.",
+        .input = ToolSchema()
+                     .string("query", "Text to find (case-insensitive unless caseSensitive), or a regular expression with regex = true", true)
+                     .boolean("regex", "'query' is an ECMAScript regular expression (default false)")
+                     .boolean("caseSensitive", "Match case (default false)")
+                     .string("folder", "Only in this folder, relative to the project (default: whole project)")
+                     .string("extension", "Only files with this extension, e.g. '.cs' or '.prefab'")
+                     .integer("context", "Lines of context before and after each match (default 0, at most 5)")
+                     .integer("limit", "At most this many matches (default 100)"),
+        .thread = ToolThread::Worker,
+        .readOnly = true,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                const fs::path folder = projectPath(args.string("folder", ""), true);
+                const fs::path root = project_.root;
+                const std::string query = args.string("query");
+                if (query.empty()) throw ToolError("'query' is empty.");
+                const bool caseSensitive = args.boolean("caseSensitive", false);
+                const bool useRegex = args.boolean("regex", false);
+                std::string extension = lowerCase(args.string("extension", ""));
+                if (!extension.empty() && extension[0] != '.') extension.insert(extension.begin(), '.');
+                const int context = static_cast<int>(std::clamp<int64_t>(args.integer("context", 0), 0, 5));
+                const auto limit = static_cast<size_t>(std::clamp<int64_t>(args.integer("limit", 100), 1, 2000));
+                std::regex re;
+                if (useRegex) {
+                    try {
+                        re = std::regex(query, caseSensitive ? std::regex::ECMAScript : std::regex::ECMAScript | std::regex::icase);
+                    } catch (const std::regex_error& e) {
+                        throw ToolError(std::string("Invalid regular expression: ") + e.what());
+                    }
+                }
+                const std::string needle = caseSensitive ? query : lowerCase(query);
+                auto matches = [&](const std::string& line) {
+                    if (useRegex) return std::regex_search(line, re);
+                    return (caseSensitive ? line : lowerCase(line)).find(needle) != std::string::npos;
+                };
+                auto rel = [&root](const fs::path& f) {
+                    std::string r = pathToUtf8(f.lexically_normal().lexically_relative(root.lexically_normal()));
+                    std::replace(r.begin(), r.end(), '\\', '/');
+                    return r;
+                };
+
+                std::string out;
+                size_t found = 0, files = 0;
+                bool truncated = false;
+                std::error_code ec;
+                std::vector<fs::path> list;
+                for (auto it = fs::recursive_directory_iterator(folder, fs::directory_options::skip_permission_denied, ec);
+                     !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                    const std::string name = pathToUtf8(it->path().filename());
+                    if (it->is_directory(ec)) {
+                        if (generatedFolder(name)) it.disable_recursion_pending();
+                        continue;
+                    }
+                    const std::string ext = lowerCase(pathToUtf8(it->path().extension()));
+                    if (ext == ".meta" || (!extension.empty() && ext != extension)) continue;
+                    if (it->file_size(ec) > 2u * 1024 * 1024) continue;
+                    list.push_back(it->path());
+                }
+                std::sort(list.begin(), list.end());
+                for (const fs::path& file : list) {
+                    const std::string text = readFile(file);
+                    if (text.find('\0') != std::string::npos) continue;  // binary
+                    std::vector<std::string> lines;
+                    for (size_t pos = 0; pos <= text.size();) {
+                        size_t end = text.find('\n', pos);
+                        if (end == std::string::npos) end = text.size();
+                        std::string line = text.substr(pos, end - pos);
+                        if (!line.empty() && line.back() == '\r') line.pop_back();
+                        lines.push_back(std::move(line));
+                        pos = end + 1;
+                    }
+                    bool inFile = false;
+                    int shownUpTo = -1;
+                    for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+                        if (!matches(lines[static_cast<size_t>(i)])) continue;
+                        if (found >= limit) {
+                            truncated = true;
+                            break;
+                        }
+                        ++found;
+                        if (!inFile) {
+                            inFile = true;
+                            ++files;
+                        }
+                        const std::string path = rel(file);
+                        const int from = std::max(i - context, shownUpTo + 1);
+                        const int to = std::min(i + context, static_cast<int>(lines.size()) - 1);
+                        if (context > 0 && shownUpTo >= 0 && from > shownUpTo + 1) out += "--\n";
+                        for (int k = from; k <= to; ++k) {
+                            std::string line = lines[static_cast<size_t>(k)];
+                            if (line.size() > 240) line = line.substr(0, 240) + "...";
+                            out += path + (k == i ? ":" : "-") + std::to_string(k + 1) + ": " + line + "\n";
+                        }
+                        shownUpTo = to;
+                    }
+                    if (truncated) break;
+                }
+                if (found == 0) return ToolResult::text("No matches for '" + query + "'.");
+                std::string header = std::to_string(found) + " match(es) in " + std::to_string(files) + " file(s)";
+                if (truncated) header += ", stopped at the limit (narrow the search with folder / extension)";
+                return ToolResult::text(header + ":\n" + out);
             },
     });
 

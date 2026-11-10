@@ -159,6 +159,28 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
     return out.save(error) && out.saveSettings(error);
 }
 
+std::vector<fs::path> writeAiGuide(const fs::path& engineDir, const fs::path& projectRoot, const std::string& projectName, std::string* error) {
+    std::vector<fs::path> written;
+    std::error_code ec;
+    for (const char* name : {"AGENTS.md", "CLAUDE.md"}) {
+        const fs::path target = projectRoot / name;
+        if (fs::exists(target, ec)) continue;
+        std::string text;
+        if (!readText(engineDir / "templates" / "project" / name, text)) {
+            if (error) *error = "template not found: " + (engineDir / "templates" / "project" / name).string();
+            return written;
+        }
+        replaceAll(text, "{{NAME}}", projectName);
+        replaceAll(text, "{{NAMESPACE}}", toIdentifier(projectName));
+        if (!writeText(target, text)) {
+            if (error) *error = "cannot write " + target.string();
+            return written;
+        }
+        written.push_back(target);
+    }
+    return written;
+}
+
 const char* scriptKindName(ScriptKind kind) {
     switch (kind) {
         case ScriptKind::Component: return "C# Component";

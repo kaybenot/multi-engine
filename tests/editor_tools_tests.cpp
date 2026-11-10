@@ -1,6 +1,8 @@
 // Tests of the editor's tool registry (me/editor/EditorTools.h) and the MCP server's JSON-RPC
 // handling (editor/src/mcp/McpServer.h), without a window: tools are plain functions here and
 // the "main thread" is this test's loop calling pump().
+#include <filesystem>
+#include <fstream>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -176,6 +178,9 @@ void testArgsAndResults() {
     ToolResult r = ToolResult::json({{"p", {5.449999809265137, -2.2351731132630448e-08}}});
     CHECK(r.joinedText().find("5.45") != std::string::npos);
     CHECK(r.joinedText().find("e-08") == std::string::npos);
+    // compact: no indentation, a list of objects one per line
+    CHECK(r.joinedText() == "{\"p\":[5.45,0.0]}");
+    CHECK(compactJson({{"items", {{{"a", 1}}, {{"a", 2}}}}, {"n", 2}}) == "{\"items\":[\n{\"a\":1},\n{\"a\":2}\n],\"n\":2}");
 
     ToolSchema s = ToolSchema().string("name", "n", true).vec3("pos", "p");
     CHECK(s.schema()["required"][0] == "name");
@@ -250,6 +255,37 @@ void testMcpProtocol() {
     CHECK(list["result"]["tools"].size() == 1);
     json refused = send({{"jsonrpc", "2.0"}, {"id", 10}, {"method", "tools/call"}, {"params", {{"name", "worker"}}}}, session);
     CHECK(refused["result"]["isError"] == true);
+
+    // prompts: listed with their arguments, {{argument}} filled in, required arguments checked
+    mcp::McpServer::Prompt prompt;
+    prompt.name = "greet";
+    prompt.description = "Say hello";
+    prompt.arguments = {{"who", "Whom to greet", true}};
+    prompt.text = "Hello {{who}}!";
+    server.setPrompts({prompt});
+    CHECK(init["result"]["capabilities"].contains("prompts"));
+    json prompts = send({{"jsonrpc", "2.0"}, {"id", 20}, {"method", "prompts/list"}}, session);
+    CHECK(prompts["result"]["prompts"].size() == 1 && prompts["result"]["prompts"][0]["arguments"][0]["required"] == true);
+    json got = send({{"jsonrpc", "2.0"}, {"id", 21}, {"method", "prompts/get"}, {"params", {{"name", "greet"}, {"arguments", {{"who", "world"}}}}}}, session);
+    CHECK(got["result"]["messages"][0]["content"]["text"] == "Hello world!");
+    CHECK(send({{"jsonrpc", "2.0"}, {"id", 22}, {"method", "prompts/get"}, {"params", {{"name", "greet"}}}}, session)["error"]["code"] == -32602);
+
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "me_prompts_test";
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "make_thing.md", std::ios::binary) << "---\r\ntitle: Make\r\ndescription: Makes a thing\r\n"
+                                                                    "arg what: What to make (required)\r\narg how: How\r\n---\r\n\r\nMake {{what}} {{how}}.\r\n";
+        auto loaded = mcp::McpServer::loadPrompts(dir);
+        CHECK(loaded.size() == 1);
+        if (!loaded.empty()) {
+            CHECK(loaded[0].name == "make_thing" && loaded[0].title == "Make" && loaded[0].description == "Makes a thing");
+            CHECK(loaded[0].arguments.size() == 2 && loaded[0].arguments[0].required && !loaded[0].arguments[1].required);
+            CHECK(loaded[0].arguments[0].description == "What to make");
+            CHECK(loaded[0].text == "Make {{what}} {{how}}.");
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
 
     // a batch
     json batch = send(json::array({{{"jsonrpc", "2.0"}, {"id", 11}, {"method", "ping"}}, {{"jsonrpc", "2.0"}, {"method", "notifications/x"}}}), session);

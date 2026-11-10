@@ -87,6 +87,21 @@ std::string CodeEditor::serverStatus() const {
     return tr("C# off");
 }
 
+bool CodeEditor::serverRequest(const std::string& method, Json params, std::function<void(const Json& result, const Json* error)> done,
+                               std::string* whyNot) {
+    auto fail = [whyNot](std::string reason) {
+        if (whyNot) *whyNot = std::move(reason);
+        return false;
+    };
+    if (projectRoot_.empty()) return fail("No project is open.");
+    if (!serverEnabled_) return fail("C# assistance is switched off in the editor (the code editor's C# language server); the user can turn it on.");
+    if (serverState_ == "missing") return fail("The C# language server is not built (bin/tools/Engine.Tools.dll): build the engine with build.bat.");
+    if (!lsp_ || lsp_->state() == LspClient::State::Failed || lsp_->state() == LspClient::State::Stopped)
+        return fail("The C# language server is not running (" + serverState_ + "); try again in a few seconds.");
+    lsp_->request(method, std::move(params), std::move(done));
+    return true;
+}
+
 // ============================================================================ documents
 
 CodeEditor::OpenDoc* CodeEditor::active() {

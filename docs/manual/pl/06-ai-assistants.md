@@ -40,15 +40,28 @@ Asystent dostaje listę narzędzi z opisami. Narzędzia edytora:
 | Obszar | Narzędzia |
 |---|---|
 | Projekt | `project_info` (zacznij od niego), `project_list_recent`, `project_open`, `packages_list`, `packages_set_enabled`, `project_settings_get` / `_set` |
-| Scena | `scene_list_entities`, `scene_get_entity`, `scene_create_entity`, `scene_update_entity`, `scene_delete_entities`, `scene_duplicate_entity`, `scene_select`, `scene_save`, `scene_open`, `scene_new`, `scene_undo`, `components_list`, `prefab_create` |
-| Pliki i zasoby | `assets_list`, `assets_refresh`, `files_list`, `file_read`, `file_write`, `file_delete` (do kosza), `file_move` (id zasobów zostają) |
-| Skrypty C# | `scripts_create` (z szablonów), `scripts_build` (czeka na wynik i zwraca błędy z plikiem i linią), `csharp_api_search` (dokumentacja API silnika) |
-| Tryb gry | `play_start`, `play_stop`, `play_status`, `play_control` (pauza, krok, prędkość, który świat widać); świat `server` / `client0` w narzędziach sceny |
+| Scena | `scene_list_entities`, `scene_get_entity`, `scene_create_entity`, `scene_update_entity`, `scene_create_entities` / `scene_update_entities` (wiele naraz), `scene_delete_entities`, `scene_duplicate_entity` (także wiele kopii), `scene_select`, `scene_save`, `scene_open`, `scene_new`, `scene_undo`, `components_list`, `prefab_create` |
+| Pliki i zasoby | `assets_list`, `assets_refresh`, `files_list`, `files_search` (tekst w plikach), `file_read`, `file_write`, `file_edit` (tylko zmienione fragmenty), `file_delete` (do kosza), `file_move` (id zasobów zostają) |
+| Skrypty C# | `scripts_create` (z szablonów), `csharp_check` (błędy i reguły silnika w sekundę, bez budowania), `csharp_outline` (typy i składowe z numerami linii), `csharp_find` (gdzie coś jest zadeklarowane i użyte), `scripts_build` (czeka na wynik i zwraca błędy z plikiem i linią), `csharp_api_search` (dokumentacja API silnika) |
+| Tryb gry | `play_run` (uruchamia tryb gry na chwilę i zwraca błędy, log i to, co się zmieniło), `play_start`, `play_stop`, `play_status`, `play_control` (pauza, krok, prędkość, który świat widać); świat `server` / `client0` w narzędziach sceny |
 | Widok i diagnostyka | `view_screenshot` (PNG widoku sceny), `view_camera`, `console_read` |
 | Build | `game_build` (opcjonalnie z uruchomieniem serwera i klientów), `game_stop` |
 | Dokumentacja | `docs_list`, `docs_read` (ten podręcznik i strony pakietów); te same strony są też zasobami MCP (`multi-engine://docs/...`) |
 
 Pakiety dokładają własne narzędzia z prefiksem: `git_*` (status, diff, historia, commit, push, pull), `db_*` (tabele, wiersze, zapytania tylko do odczytu, polecenia SQL), `physics_*` (kolizje i ciała z modelu jednym wywołaniem), `profiler_record` (kilka sekund nagrania jako podsumowanie), `shadergraph_*` i `material_create`, `model_import` (skala i rozmiar modelu). Wyłączony pakiet zabiera swoje narzędzia, a asystent dostaje powiadomienie, że lista się zmieniła.
+
+## Mniej tokenów, mniej błędów
+
+Narzędzia są zrobione tak, żeby asystent potrzebował mało wywołań i mało czytał:
+
+- **Wyniki to zwięzły JSON** (bez wcięć; listy obiektów po jednym w linii), komunikaty kompilacji bez folderu projektu, powtarzające się linie logu zwinięte.
+- **Najpierw spojrzeć, potem czytać**: `csharp_outline` pokazuje składowe pliku z liniami, `csharp_find` deklarację i użycia typu albo składowej, `files_search` dowolny tekst. Asystent czyta potem tylko potrzebne linie (`file_read` ze `startLine` / `maxLines`).
+- **Zmieniać tylko to, co się zmienia**: `file_edit` podmienia dokładne fragmenty tekstu (wszystkie albo żaden) zamiast wysyłać cały plik od nowa.
+- **Sprawdzać bez budowania**: `csharp_check` pyta serwer języka C# edytora kodu (Roslyn) o błędy kompilatora i reguły silnika (ME...) we wszystkich skryptach w około sekundę. `scripts_build` jest potrzebny tylko, żeby załadować kod.
+- **Wiele naraz**: `scene_create_entities`, `scene_update_entities` i `scene_duplicate_entity` z `positions` zmieniają wiele encji jednym wywołaniem i jednym krokiem cofania; jedna błędna wartość nie zmienia niczego.
+- **Test jednym wywołaniem**: `play_run` uruchamia tryb gry (budując skrypty, jeśli trzeba), puszcza go przez kilka sekund albo do warunku (linia w logu, pojawienie się komponentu, pierwszy błąd) i odpowiada błędami, ostrzeżeniami, ostatnimi liniami logu, liczbą encji w każdym świecie i komponentami serwera, które się pojawiły albo zniknęły.
+- **Projekt sam się tłumaczy**: nowe projekty zawierają `AGENTS.md` (zasady silnika, foldery, jak używać narzędzi) i `CLAUDE.md` (dołącza go dla Claude Code). Asystenci czytają je na starcie, więc mniej pytają i szukają. Dla starszego projektu: **Write AGENTS.md and CLAUDE.md** w zakładce Connect. Własne uwagi o grze dopisz na końcu `AGENTS.md`.
+- **Gotowe prompty**: serwer udostępnia prompty MCP, które Claude Code pokazuje jako komendy: `/mcp__multi-engine__new_feature` (funkcja od planu do testu), `fix_errors`, `review_scene`, `test_play`. To pliki Markdown w `templates/prompts` silnika: własne dodasz tak samo (nagłówek `---` z liniami `title:`, `description:` i `arg nazwa: opis (required)`, potem tekst z `{{nazwa}}`).
 
 Każda zmiana sceny z narzędzia to jeden krok cofania (Ctrl+Z w edytorze albo `scene_undo`). Pasek stanu pokazuje na chwilę „AI: nazwa_narzędzia”, gdy asystent czegoś używa. Kliknięcie otwiera okno AI.
 
@@ -116,4 +129,5 @@ Parametry stają się argumentami narzędzia. Obsługiwane typy to `string`, lic
 - **Port zajęty**: edytor bierze następny wolny i pisze to w konsoli. Port ustawisz w oknie AI. Konfiguracje w zakładce Connect używają aktualnego portu.
 - **Claude Code nie widzi narzędzi**: `/mcp` w Claude Code pokazuje stan połączenia. Edytor musi być uruchomiony.
 - **Brak narzędzi gry z `[EditorTool]`**: skrypty muszą się skompilować (`scripts_build` pokaże błędy).
+- **`csharp_check` / `csharp_outline` / `csharp_find` odpowiadają „not running”**: korzystają z serwera języka C# edytora kodu, który musi być włączony (Edit → Preferences) i zbudowany (`build.bat`). Po otwarciu projektu potrzebuje kilku sekund.
 - Okno AI → **Activity** pokazuje, co asystent wywołał i z jakim wynikiem.

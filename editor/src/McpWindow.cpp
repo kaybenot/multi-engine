@@ -29,12 +29,15 @@ const char* kInstructions =
     "Components and network messages go to Scripts/Shared, server systems to Scripts/Server, client systems to Scripts/Client.\n"
     "- The editor edits a scene (a list of entities with component values). Server-side things (spawners, player starts) "
     "are entities with the ServerOnly component that server systems read. Play mode runs a server and N clients inside the editor.\n"
-    "- Start with project_info. Read components_list before creating or changing entities. Before writing C#, read "
-    "docs_read('manual/02-scripting') and look things up with csharp_api_search; after writing scripts call scripts_build "
-    "and fix the errors it returns.\n"
+    "- Start with project_info; the project's AGENTS.md (if there is one) has its conventions. Read components_list before "
+    "creating or changing entities. Before writing C# for the first time, read docs_read('manual/02-scripting') and look "
+    "things up with csharp_api_search.\n"
+    "- Save tokens and time: csharp_outline / csharp_find / files_search before reading whole files; file_edit (only the "
+    "changed parts) instead of rewriting files; csharp_check after every code change (about a second, no build), "
+    "scripts_build only to load the code; scene_create_entities / scene_update_entities for many entities at once; "
+    "play_run to test (runs play mode and reports errors, log and what changed) instead of polling.\n"
     "- Every scene change is one undo step (scene_undo). Save with scene_save when the user wants it kept.\n"
-    "- Check your work: view_screenshot shows the scene view, console_read shows logs, play_start + scene_list_entities(world='server') "
-    "show the game running.\n"
+    "- Check your work: play_run, view_screenshot (the scene view), console_read.\n"
     "- Units: metres, Y is up, angles in radians. Asset references accept project paths like 'Assets/Models/Tree.fbx'.\n"
     "- Packages (physics, rendering, database, version control, profiler, ...) add tools with their own prefixes.";
 
@@ -79,6 +82,7 @@ void codeBlock(const char* id, const std::string& text) {
 void EditorApp::startMcpServer() {
     const json& s = mcpSettings(settings_);
     if (!mcp_) mcp_ = std::make_unique<mcp::McpServer>(tools_, kInstructions);
+    mcp_->setPrompts(mcp::McpServer::loadPrompts(options_.engineDir / "templates" / "prompts"));
     mcp_->stop();
     mcpError_.clear();
     applyMcpOptions();
@@ -184,6 +188,18 @@ void EditorApp::drawMcpWindow() {
                 }
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", tr("Claude Code started in the project folder then finds the editor by itself (project-scoped MCP server)."));
+                ImGui::SameLine();
+                if (ImGui::SmallButton(tr("Write AGENTS.md and CLAUDE.md"))) {
+                    std::string error;
+                    const auto written = writeAiGuide(options_.engineDir, project_.root, project_.name, &error);
+                    if (!error.empty()) logError("{}", error);
+                    for (const fs::path& f : written) logInfo("{}", trf("Written: {}", pathToUtf8(f)));
+                    if (written.empty() && error.empty()) logInfo("{}", tr("AGENTS.md and CLAUDE.md are already in the project (kept as they are)."));
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", tr("A short guide to the engine and this project that AI assistants read at the start (Claude Code: "
+                                               "CLAUDE.md, Cursor / Codex / others: AGENTS.md), so they need fewer questions and tool calls. "
+                                               "Existing files are not overwritten. New projects get them already."));
             }
 
             ImGui::SeparatorText(tr("Claude Desktop and other programs that start a server (stdio)"));

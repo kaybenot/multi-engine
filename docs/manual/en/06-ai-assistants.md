@@ -40,15 +40,28 @@ The assistant gets the list of tools with their descriptions. The editor's tools
 | Area | Tools |
 |---|---|
 | Project | `project_info` (start here), `project_list_recent`, `project_open`, `packages_list`, `packages_set_enabled`, `project_settings_get` / `_set` |
-| Scene | `scene_list_entities`, `scene_get_entity`, `scene_create_entity`, `scene_update_entity`, `scene_delete_entities`, `scene_duplicate_entity`, `scene_select`, `scene_save`, `scene_open`, `scene_new`, `scene_undo`, `components_list`, `prefab_create` |
-| Files and assets | `assets_list`, `assets_refresh`, `files_list`, `file_read`, `file_write`, `file_delete` (to the recycle bin), `file_move` (asset ids are kept) |
-| C# scripts | `scripts_create` (from the templates), `scripts_build` (waits and returns the errors with file and line), `csharp_api_search` (the engine's API reference) |
-| Play mode | `play_start`, `play_stop`, `play_status`, `play_control` (pause, step, speed, which world is shown); the world `server` / `client0` in the scene tools |
+| Scene | `scene_list_entities`, `scene_get_entity`, `scene_create_entity`, `scene_update_entity`, `scene_create_entities` / `scene_update_entities` (many at once), `scene_delete_entities`, `scene_duplicate_entity` (also many copies), `scene_select`, `scene_save`, `scene_open`, `scene_new`, `scene_undo`, `components_list`, `prefab_create` |
+| Files and assets | `assets_list`, `assets_refresh`, `files_list`, `files_search` (text in files), `file_read`, `file_write`, `file_edit` (only the changed parts), `file_delete` (to the recycle bin), `file_move` (asset ids are kept) |
+| C# scripts | `scripts_create` (from the templates), `csharp_check` (errors and the engine's rules in a second, without building), `csharp_outline` (types and members with line numbers), `csharp_find` (where something is declared and used), `scripts_build` (waits and returns the errors with file and line), `csharp_api_search` (the engine's API reference) |
+| Play mode | `play_run` (runs play mode for a while and reports errors, log and what changed), `play_start`, `play_stop`, `play_status`, `play_control` (pause, step, speed, which world is shown); the world `server` / `client0` in the scene tools |
 | View and diagnostics | `view_screenshot` (PNG of the scene view), `view_camera`, `console_read` |
 | Build | `game_build` (optionally starting the server and clients), `game_stop` |
 | Documentation | `docs_list`, `docs_read` (this manual and the package pages); the same pages are MCP resources too (`multi-engine://docs/...`) |
 
 Packages add their own tools with a prefix: `git_*` (status, diff, history, commit, push, pull), `db_*` (tables, rows, read-only queries, SQL commands), `physics_*` (collider and body sized from the model in one call), `profiler_record` (a few seconds of recording as a summary), `shadergraph_*` and `material_create`, `model_import` (scale and size of a model). A switched-off package takes its tools with it, and the assistant is told that the list changed.
+
+## Fewer tokens, fewer mistakes
+
+The tools are made so that an assistant needs few calls and reads little:
+
+- **Results are compact JSON** (no indentation; lists of objects one per line), build messages without the project's folder, repeated log lines collapsed.
+- **Look before reading**: `csharp_outline` shows a file's members with their lines, `csharp_find` the declaration and uses of a type or member, `files_search` any text. The assistant then reads only the lines it needs (`file_read` with `startLine` / `maxLines`).
+- **Change only what changes**: `file_edit` replaces exact pieces of text (all or nothing) instead of sending the whole file again.
+- **Check without building**: `csharp_check` asks the code editor's C# language server (Roslyn) for the compiler's errors and the engine's rules (ME...) of every script in about a second. `scripts_build` is only needed to load the code.
+- **Many at once**: `scene_create_entities`, `scene_update_entities` and `scene_duplicate_entity` with `positions` change many entities in one call and one undo step; one wrong value changes nothing.
+- **Test in one call**: `play_run` starts play mode (building the scripts if needed), runs it for some seconds or until a condition (a log line, a component appearing, the first error) and answers with the errors, warnings, the last log lines, the entity counts of every world and the server components that appeared or disappeared.
+- **The project explains itself**: new projects contain `AGENTS.md` (the engine's rules, the folders, how to use the tools) and `CLAUDE.md` (which includes it for Claude Code). Assistants read them when they start, so they ask and search less. For an older project: **Write AGENTS.md and CLAUDE.md** in the Connect tab. Add your own notes about the game at the end of `AGENTS.md`.
+- **Ready-made prompts**: the server offers MCP prompts, which Claude Code shows as commands: `/mcp__multi-engine__new_feature` (a feature from plan to test), `fix_errors`, `review_scene`, `test_play`. They are Markdown files in `templates/prompts` of the engine: add your own the same way (a `---` header with `title:`, `description:` and `arg name: description (required)` lines, then the text with `{{name}}`).
 
 Every scene change made by a tool is one undo step (Ctrl+Z in the editor, or `scene_undo`). The status bar briefly shows "AI: tool_name" while an assistant uses something. Clicking it opens the AI window.
 
@@ -116,4 +129,5 @@ The parameters become the tool's arguments. Supported types are `string`, number
 - **Port in use**: the editor takes the next free one and says so in the console. You can set the port in the AI window. The configurations in the Connect tab use the current port.
 - **Claude Code does not see the tools**: `/mcp` in Claude Code shows the connection state. The editor has to be running.
 - **No game tools from `[EditorTool]`**: the scripts have to compile (`scripts_build` shows the errors).
+- **`csharp_check` / `csharp_outline` / `csharp_find` answer "not running"**: they use the code editor's C# language server, which has to be on (Edit → Preferences) and built (`build.bat`). It needs a few seconds after a project opens.
 - AI window → **Activity** shows what the assistant called and what came back.

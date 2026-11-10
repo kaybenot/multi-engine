@@ -2,6 +2,7 @@
 // Creating projects and scripts from the templates in <engine>/templates.
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "me/runtime/Project.h"
 
@@ -15,6 +16,11 @@ bool isIdentifier(std::string_view text);
 // <name>.meproject and <name>.sln. On success `out` is the new project.
 bool createProject(const std::filesystem::path& engineDir, const std::filesystem::path& parentFolder,
                    const std::string& name, Project& out, std::string* error);
+
+// AGENTS.md and CLAUDE.md for AI assistants (from templates/project) in an existing project:
+// only the files that are missing are written. Returns the files written.
+std::vector<std::filesystem::path> writeAiGuide(const std::filesystem::path& engineDir, const std::filesystem::path& projectRoot,
+                                                const std::string& projectName, std::string* error);
 
 enum class ScriptKind { Component, ServerSystem, ClientSystem, Message, Event };
 inline constexpr int kScriptKindCount = 5;

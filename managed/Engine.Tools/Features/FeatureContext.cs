@@ -18,6 +18,7 @@ internal sealed class FeatureContext
     public FormattingFeature Formatting { get; }
     public CodeActionsFeature CodeActions { get; }
     public SemanticTokensFeature SemanticTokens { get; }
+    public AgentFeature Agent { get; }
 
     public FeatureContext(GameWorkspace workspace, Positions positions, DocLinks docLinks)
     {
@@ -32,6 +33,7 @@ internal sealed class FeatureContext
         Formatting = new FormattingFeature(this);
         CodeActions = new CodeActionsFeature(this);
         SemanticTokens = new SemanticTokensFeature(this);
+        Agent = new AgentFeature(this);
     }
 
     /// <summary>The symbol a position refers to (declared or used); for <c>var</c>, the inferred type.</summary>

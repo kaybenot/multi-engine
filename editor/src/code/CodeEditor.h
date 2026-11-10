@@ -71,6 +71,12 @@ public:
     void setServerEnabled(bool enabled);
     std::string serverStatus() const;
 
+    // A request to the C# language server for the rest of the editor (the AI tools csharp_check,
+    // csharp_outline, csharp_find). `done` runs on the main thread, from update(). Returns false
+    // with the reason (in English, for an AI) when the server is not running.
+    bool serverRequest(const std::string& method, Json params, std::function<void(const Json& result, const Json* error)> done,
+                       std::string* whyNot = nullptr);
+
 private:
     struct View {
         TextPos cursor, anchor;

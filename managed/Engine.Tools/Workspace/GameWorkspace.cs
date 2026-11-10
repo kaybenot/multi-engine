@@ -250,6 +250,86 @@ internal sealed class GameWorkspace : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Brings the documents that are not open in the editor up to date with the files on disk:
+    /// changed, new and deleted scripts (written by another program, e.g. an AI assistant's tool,
+    /// before the file watcher reported them). Returns true when something changed.
+    /// </summary>
+    public async Task<bool> SyncFromDiskAsync(CancellationToken ct)
+    {
+        var solution = Solution;
+        var updates = new List<(string Path, SourceText? Text)>();  // null = deleted
+        var known = new HashSet<string>(PathComparer);
+        foreach (var project in solution.Projects)
+        {
+            foreach (var document in project.Documents)
+            {
+                if (document.FilePath is not { } path || !IsGameSource(path)) continue;
+                known.Add(path);
+                if (IsOpen(path)) continue;  // the editor's text wins
+                if (!File.Exists(path))
+                {
+                    updates.Add((path, null));
+                    continue;
+                }
+                var disk = ReadText(path);
+                var current = await document.GetTextAsync(ct);
+                if (!current.ContentEquals(disk)) updates.Add((path, disk));
+            }
+        }
+        foreach (var project in solution.Projects)
+        {
+            if (project.FilePath == null) continue;
+            foreach (var file in EnumerateScripts(Path.GetDirectoryName(project.FilePath)!))
+                if (known.Add(file) && !IsOpen(file)) updates.Add((file, ReadText(file)));
+        }
+        if (updates.Count == 0) return false;
+        lock (_lock)
+        {
+            foreach (var (path, text) in updates)
+            {
+                if (_open.ContainsKey(path)) continue;
+                if (text == null) RemoveFile(path);
+                else SetText(path, text, addIfMissing: true);
+            }
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>A script of the game itself (not generated, not a build folder).</summary>
+    public bool IsGameSource(string path)
+    {
+        if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return false;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string root = Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!path.StartsWith(root, comparison)) return false;
+        foreach (var part in Path.GetRelativePath(Root, path).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            if (part is "obj" or "bin" or "Library" or "Builds" or ".git") return false;
+        return true;
+    }
+
+    private static IEnumerable<string> EnumerateScripts(string folder)
+    {
+        var stack = new Stack<string>();
+        stack.Push(folder);
+        while (stack.Count > 0)
+        {
+            string dir = stack.Pop();
+            string[] files, dirs;
+            try
+            {
+                files = Directory.GetFiles(dir, "*.cs");
+                dirs = Directory.GetDirectories(dir);
+            }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+            foreach (var f in files) yield return f;
+            foreach (var d in dirs)
+                if (Path.GetFileName(d) is not ("bin" or "obj" or ".vs")) stack.Push(d);
+        }
+    }
+
     private void SetText(string path, SourceText text, bool addIfMissing)
     {
         var solution = Workspace.CurrentSolution;

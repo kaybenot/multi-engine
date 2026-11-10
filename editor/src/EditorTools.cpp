@@ -2,6 +2,7 @@
 // results and deferred replies. The registry itself is ToolRegistryImpl.cpp.
 #include "me/editor/EditorTools.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -203,13 +204,51 @@ void roundFloats(Json& j) {
         for (Json& v : j) roundFloats(v);
     }
 }
+
+// Compact JSON for an AI to read: no indentation (every space and line break is paid for in
+// tokens), but a list of objects gets one object per line, which keeps long lists of entities,
+// files or log lines easy to scan and count.
+void writeCompact(std::string& out, const Json& j, int depth) {
+    const auto dump = [](const Json& v) { return v.dump(-1, ' ', false, Json::error_handler_t::replace); };
+    if (j.is_object() && depth < 2) {
+        out += '{';
+        bool first = true;
+        for (auto it = j.begin(); it != j.end(); ++it) {
+            if (!first) out += ',';
+            first = false;
+            out += dump(Json(it.key()));
+            out += ':';
+            writeCompact(out, it.value(), depth + 1);
+        }
+        out += '}';
+        return;
+    }
+    if (j.is_array() && depth < 3 && j.size() > 1 && std::all_of(j.begin(), j.end(), [](const Json& v) { return v.is_structured(); })) {
+        out += "[\n";
+        bool first = true;
+        for (const Json& v : j) {
+            if (!first) out += ",\n";
+            first = false;
+            out += dump(v);
+        }
+        out += "\n]";
+        return;
+    }
+    out += dump(j);
+}
 }  // namespace
+
+std::string compactJson(const nlohmann::json& value) {
+    std::string out;
+    writeCompact(out, value, 0);
+    return out;
+}
 
 ToolResult ToolResult::json(const nlohmann::json& value) {
     ToolResult r;
     Json rounded = value;
     roundFloats(rounded);
-    r.addText(rounded.dump(1, ' ', false, nlohmann::json::error_handler_t::replace));
+    r.addText(compactJson(rounded));
     if (rounded.is_object()) r.structured = std::move(rounded);
     return r;
 }

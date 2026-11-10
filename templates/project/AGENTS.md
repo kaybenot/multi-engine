@@ -1,0 +1,50 @@
+# {{NAME}}: notes for AI assistants
+
+A 3D networked (MMO-style) game made with **Multi Engine**: authoritative server, ECS, gameplay only in C#
+(namespace `{{NAMESPACE}}`). The Multi Engine editor is an MCP server (`multi-engine`, see `.mcp.json`): keep it
+open with this project and make scene, asset and settings changes through its tools, so undo, asset ids and
+compilation stay right.
+
+## Layout
+
+| Path | What goes there |
+|---|---|
+| `Scripts/Shared` (Game.Shared) | components, messages (RPC), events: used by server and client |
+| `Scripts/Server` (Game.Server) | `ServerSystem` classes: all game logic (server is authoritative) |
+| `Scripts/Client` (Game.Client) | `ClientSystem` classes: presentation, input, UI |
+| `Assets/` | scenes, prefabs, models, materials, shader graphs; each file has a `.meta` with its asset id |
+| `ProjectSettings/` | change with `project_settings_set`, not by hand |
+| `Library/`, `Builds/`, `obj/`, `bin/` | generated: never edit |
+
+Never edit or delete `.meta` files; move and rename assets with `file_move` so their ids stay.
+
+## Engine rules
+
+- A component is `[Component] public partial struct X : IComponent` holding data only: numbers, `bool`,
+  `Vector3`, `EntityId`, `AssetRef`, `FixedString64`, enums. `[Sync(SyncMode.Reliable | Unreliable | OwnerOnly)]`
+  fields reach clients, the rest stays on the server. Defaults go in a parameterless constructor.
+- Game state lives in components, never in fields of systems (hot reload re-creates systems: rule ME107).
+  Use `World`, `Net`, `Events` from `OnStart` on, not in constructors (ME106).
+- `ref var c = ref World.Get<T>(e);` writes the real state; do not keep the `ref` across frames.
+- Messages: `[ServerRpc]` (client to server) / `[ClientRpc]` (server to clients) on a `partial record`,
+  received by `[Handler]` methods of a system on the receiving side. Validate everything a client sends.
+- Events (`[Event] partial struct : IEvent`) stay inside one world; they never cross the network.
+- Server-only scene objects (spawners, player starts, triggers) get the `ServerOnly` component.
+- Units: metres, Y is up, angles in radians.
+
+## Working with the editor's tools
+
+1. `project_info` once. `components_list` before creating or changing entities.
+2. Reading code: `csharp_outline` (members with line numbers), `csharp_find` (declaration and uses),
+   `files_search`; then `file_read` with `startLine` / `maxLines` for just the part you need.
+3. Changing code: `file_edit` (only the changed text) rather than rewriting whole files. After every change
+   `csharp_check` (about a second, no build); `scripts_build` only when the editor must load the new code.
+4. Scenes: `scene_create_entities`, `scene_update_entities`, `scene_duplicate_entity` with `positions`:
+   many entities in one call and one undo step. `scene_save` when the change should be kept.
+5. Testing: `play_run` starts play mode, runs it for a few seconds and reports errors, log lines and what
+   changed; `view_screenshot` shows the scene view.
+6. Engine API: `csharp_api_search`; the manual: `docs_list` / `docs_read`.
+
+## This project
+
+(Notes about this game for assistants: design decisions, naming, what not to touch.)

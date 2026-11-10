@@ -38,6 +38,60 @@ std::string readText(const fs::path& file) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+// A dotnet build line for an AI: the project folder and the "[...csproj]" tail removed, '/' in
+// the path. "D:\Games\X\Scripts\Server\A.cs(12,5): error CS0103: ... [D:\Games\X\...\Game.Server.csproj]"
+// -> "Scripts/Server/A.cs(12,5): error CS0103: ...".
+std::string shortBuildMessage(std::string line, const fs::path& projectRoot) {
+    std::string root = pathToUtf8(projectRoot.lexically_normal());
+    while (!root.empty() && (root.back() == '\\' || root.back() == '/')) root.pop_back();
+    if (!root.empty()) {
+        const std::string lowerRoot = lowerCase(root);
+        for (size_t at; (at = lowerCase(line).find(lowerRoot)) != std::string::npos;) {
+            size_t end = at + root.size();
+            if (end < line.size() && (line[end] == '\\' || line[end] == '/')) ++end;
+            line.erase(at, end - at);
+        }
+    }
+    if (!line.empty() && line.back() == ']') {
+        const size_t open = line.rfind(" [");
+        if (open != std::string::npos && line.find(".csproj", open) != std::string::npos) line.erase(open);
+    }
+    const size_t pathEnd = std::min(line.find('('), line.find(": "));
+    for (size_t i = 0; i < std::min(pathEnd, line.size()); ++i)
+        if (line[i] == '\\') line[i] = '/';
+    return line;
+}
+
+// Entities per component in a world, by short component name ("Transform", "Game.Shared.Enemy" -> "Enemy").
+std::map<std::string, int64_t> componentCounts(World& world) {
+    const ComponentRegistry& reg = world.registry();
+    std::vector<int64_t> counts(reg.count(), 0);
+    world.forEachEntity([&](EntityId e) {
+        if (const auto* cs = world.componentsOf(e))
+            for (ComponentId c : *cs)
+                if (c < counts.size()) ++counts[c];
+    });
+    std::map<std::string, int64_t> out;
+    for (size_t i = 0; i < counts.size(); ++i) {
+        if (!counts[i]) continue;
+        const std::string& full = reg.get(static_cast<ComponentId>(i)).name;
+        const size_t dot = full.rfind('.');
+        out[dot == std::string::npos ? full : full.substr(dot + 1)] += counts[i];
+    }
+    return out;
+}
+
+// Repeated log lines once, with how often: "Spawned goblin (x12)".
+std::vector<std::string> collapseRepeats(const std::vector<std::string>& lines) {
+    std::vector<std::string> order;
+    std::map<std::string, int> count;
+    for (const std::string& l : lines)
+        if (count[l]++ == 0) order.push_back(l);
+    std::vector<std::string> out;
+    for (const std::string& l : order) out.push_back(count[l] > 1 ? l + " (x" + std::to_string(count[l]) + ")" : l);
+    return out;
+}
+
 const char* levelName(LogLevel level) {
     switch (level) {
         case LogLevel::Debug: return "debug";
@@ -239,6 +293,93 @@ const char* kindName(const std::string& id) {
 }
 
 }  // namespace
+
+// ============================================================================ play_run
+
+void EditorApp::updatePlayWatches() {
+    if (playWatches_.empty()) return;
+    for (size_t i = 0; i < playWatches_.size();) {
+        PlayWatch& w = playWatches_[i];
+        std::string reason;
+        if (!session_) {
+            reason = "play mode stopped";
+        } else {
+            // new console lines: errors and the log condition
+            LogBuffer::instance().forEach([&](const LogBuffer::Line& line) {
+                if (line.seq <= w.checkedSeq || !reason.empty()) return;
+                w.checkedSeq = line.seq;
+                if (w.stopOnError && line.level == LogLevel::Error) reason = "error";
+                else if (!w.untilLog.empty() && lowerCase(line.text).find(w.untilLog) != std::string::npos) reason = "untilLog";
+            });
+            if (reason.empty() && !w.untilComponent.empty()) {
+                try {
+                    World& world = toolWorld(w.untilWorld);
+                    const auto counts = componentCounts(world);
+                    std::string want = w.untilComponent;
+                    if (const size_t dot = want.rfind('.'); dot != std::string::npos) want = want.substr(dot + 1);
+                    for (const auto& [name, n] : counts)
+                        if (lowerCase(name) == lowerCase(want) && n >= w.untilCount) reason = "untilComponent";
+                } catch (const ToolError&) {
+                    reason = "world '" + w.untilWorld + "' does not exist";
+                }
+            }
+            if (reason.empty() && session_->time() - w.startTime >= w.seconds) reason = "time";
+            if (reason.empty() && std::chrono::steady_clock::now() > w.wallDeadline) reason = paused_ ? "paused" : "too slow (wall clock limit)";
+        }
+        if (reason.empty()) {
+            ++i;
+            continue;
+        }
+        PlayWatch done = std::move(w);
+        playWatches_.erase(playWatches_.begin() + static_cast<std::ptrdiff_t>(i));
+        finishPlayWatch(done, reason);
+    }
+}
+
+void EditorApp::finishPlayWatch(PlayWatch& w, const std::string& reason) {
+    json out{{"stoppedBecause", reason}};
+    std::vector<std::string> errors, warnings, info;
+    LogBuffer::instance().forEach([&](const LogBuffer::Line& line) {
+        if (line.seq <= w.logAfter) return;
+        std::string text = line.text.size() > 400 ? line.text.substr(0, 400) + "..." : line.text;
+        if (line.level == LogLevel::Error) errors.push_back(std::move(text));
+        else if (line.level == LogLevel::Warn) warnings.push_back(std::move(text));
+        else if (line.level == LogLevel::Info) info.push_back(std::move(text));
+    });
+    errors = collapseRepeats(errors);
+    warnings = collapseRepeats(warnings);
+    info = collapseRepeats(info);
+    if (errors.size() > 20) errors.resize(20);
+    if (warnings.size() > 20) warnings.resize(20);
+    if (info.size() > static_cast<size_t>(w.maxLogLines)) info.erase(info.begin(), info.end() - w.maxLogLines);
+    out["errors"] = errors;
+    if (!warnings.empty()) out["warnings"] = warnings;
+    if (!info.empty()) out["log"] = info;
+    out["lastConsoleSeq"] = LogBuffer::instance().lastSeq();
+
+    if (session_) {
+        out["seconds"] = session_->time() - w.startTime;
+        out["time"] = session_->time();
+        json worlds{{"server", session_->server().world().entityCount()}};
+        for (int i = 0; i < session_->clientCount(); ++i) worlds["client" + std::to_string(i)] = session_->client(i).world().entityCount();
+        out["entities"] = worlds;
+        // components whose entity count changed on the server ("Enemy": "3 -> 5")
+        const auto after = componentCounts(session_->server().world());
+        json changed = json::object();
+        for (const auto& [name, n] : after) {
+            const auto it = w.countsBefore.find(name);
+            const int64_t before = it == w.countsBefore.end() ? 0 : it->second;
+            if (before != n) changed[name] = std::to_string(before) + " -> " + std::to_string(n);
+        }
+        for (const auto& [name, n] : w.countsBefore)
+            if (!after.count(name)) changed[name] = std::to_string(n) + " -> 0";
+        if (!changed.empty()) out["serverComponentsChanged"] = changed;
+        if (w.stopPlayAfter) stopPlay();
+    }
+    out["playing"] = session_ != nullptr;
+    ToolResult r = ToolResult::json(out);
+    w.reply.finish(std::move(r));
+}
 
 // ============================================================================ project
 
@@ -474,8 +615,11 @@ void EditorApp::registerPlayTools() {
         .name = "scripts_build",
         .title = "Build C# scripts",
         .description = "Compiles the game's C# scripts (dotnet build of the project's solution) and waits for the result: success, "
-                       "or the compiler errors and warnings with file and line. On success new components appear at once.",
-        .input = ToolSchema().boolean("wait", "Wait for the result (default true)"),
+                       "or the compiler errors and warnings with file and line. On success new components appear at once. "
+                       "To only find errors while writing code, csharp_check is much faster (no build).",
+        .input = ToolSchema()
+                     .boolean("wait", "Wait for the result (default true)")
+                     .integer("maxWarnings", "Show at most this many warnings (default 20; errors are always shown)"),
         .timeoutSeconds = 600,
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
@@ -483,15 +627,28 @@ void EditorApp::registerPlayTools() {
                 if (buildState_.load() != 1) startScriptBuild();
                 if (buildState_.load() != 1) throw ToolError("The build could not start (see console_read).");
                 if (!args.boolean("wait", true)) return ToolResult::text("Building...");
+                const auto maxWarnings = static_cast<size_t>(std::clamp<int64_t>(args.integer("maxWarnings", 20), 0, 500));
                 ToolReply reply = call.defer();
-                afterScriptBuild_.push_back([this, reply](bool ok) {
-                    std::vector<std::string> messages;
+                afterScriptBuild_.push_back([this, reply, maxWarnings](bool ok) {
+                    std::vector<std::string> raw;
                     {
                         std::lock_guard lock(buildMessagesMutex_);
-                        messages = buildMessages_;
+                        raw = buildMessages_;
                     }
-                    std::stable_partition(messages.begin(), messages.end(), [](const std::string& m) { return m.find(": error ") != std::string::npos; });
-                    json out{{"ok", ok}, {"errors", buildErrors_.load()}, {"messages", messages}};
+                    // dotnet repeats messages (once per project that includes the file): each once, errors first
+                    std::vector<std::string> errors, warnings;
+                    for (const std::string& line : raw) {
+                        std::string m = shortBuildMessage(line, project_.root);
+                        auto& list = m.find(": error ") != std::string::npos ? errors : warnings;
+                        if (std::find(list.begin(), list.end(), m) == list.end()) list.push_back(std::move(m));
+                    }
+                    json out{{"ok", ok}, {"errors", errors}};
+                    if (!warnings.empty()) {
+                        const size_t total = warnings.size();
+                        if (total > maxWarnings) warnings.resize(maxWarnings);
+                        out["warnings"] = warnings;
+                        if (total > maxWarnings) out["warningsNotShown"] = total - maxWarnings;
+                    }
 #ifdef ME_WITH_DOTNET
                     out["csharpLoaded"] = managedModule_ != nullptr;
 #endif
@@ -503,6 +660,110 @@ void EditorApp::registerPlayTools() {
                     }
                 });
                 return ToolResult{};
+            },
+    });
+
+    // ---- C# without building: the code editor's language server (Roslyn) answers
+
+    // Sends a request to the C# language server; the tool answers when the server does.
+    auto languageServer = [this](ToolCall& call, const std::string& method, json params,
+                                 std::function<ToolResult(const json& result)> format) {
+        requireProject();
+        ToolReply reply = call.defer();
+        std::string why;
+        const bool sent = codeEditor_.serverRequest(method, std::move(params), [reply, format](const json& result, const json* error) {
+            if (error) {
+                reply.finish(ToolResult::error("The C# language server failed: " + (error->is_object() ? error->value("message", error->dump()) : error->dump())));
+                return;
+            }
+            try {
+                reply.finish(format(result));
+            } catch (const std::exception& e) {
+                reply.finish(ToolResult::error(e.what()));
+            }
+        }, &why);
+        if (!sent) reply.finish(ToolResult::error(why + " scripts_build still works (slower)."));
+        return ToolResult{};
+    };
+
+    tools_.add({
+        .name = "csharp_check",
+        .title = "Check C# scripts",
+        .description =
+            "Compiler errors and warnings plus the engine's analyzer rules (MExxx: wrong handler shapes, messages sent the wrong "
+            "way, state kept in systems, ...) for the game's scripts, in about a second and without building. Use it after "
+            "every change to scripts; scripts_build is only needed to load the new code into the editor / play mode. "
+            "Lines look like 'Scripts/Server/A.cs:12:5: error CS0103: ...'.",
+        .input = ToolSchema()
+                     .stringArray("paths", "Only these files (relative to the project); default: every script")
+                     .choice("minSeverity", "Lowest severity shown (default 'warning')", {"error", "warning", "info"})
+                     .integer("max", "At most this many lines (default 100; errors come first)"),
+        .readOnly = true,
+        .timeoutSeconds = 180,
+        .handler =
+            [this, languageServer](const ToolArgs& args, ToolCall& call) {
+                requireProject();
+                json params{{"minSeverity", args.string("minSeverity", "warning")}, {"max", std::clamp<int64_t>(args.integer("max", 100), 1, 2000)}};
+                if (args.has("paths")) {
+                    json paths = json::array();
+                    for (const std::string& p : args.strings("paths")) paths.push_back(pathToUtf8(projectPath(p, true)));
+                    params["paths"] = std::move(paths);
+                }
+                return languageServer(call, "multiEngine/check", std::move(params), [](const json& r) {
+                    const int64_t errors = r.value("errors", int64_t{0}), warnings = r.value("warnings", int64_t{0});
+                    std::string text = std::to_string(errors) + " error(s), " + std::to_string(warnings) + " warning(s) in " +
+                                       std::to_string(r.value("files", int64_t{0})) + " file(s)";
+                    if (r.contains("infos")) text += ", " + std::to_string(r.value("infos", int64_t{0})) + " info";
+                    if (r.contains("note")) text += " (" + r.value("note", std::string()) + ")";
+                    text += errors + warnings == 0 && !r.contains("infos") ? "." : ":";
+                    for (const json& item : r.value("items", json::array())) text += "\n" + item.get<std::string>();
+                    if (r.contains("notShown")) text += "\n... " + std::to_string(r.value("notShown", int64_t{0})) + " more (raise 'max' or pass 'paths')";
+                    return ToolResult::text(text);
+                });
+            },
+    });
+
+    tools_.add({
+        .name = "csharp_outline",
+        .title = "Outline of a C# file",
+        .description =
+            "The types and members of a C# file (classes, components, fields, properties, methods with their parameters and "
+            "attributes) with line ranges, without the method bodies: e.g. '20-35  public override void OnTick(float dt)'. "
+            "Read it before a big file, then file_read only the lines you need (startLine / maxLines).",
+        .input = ToolSchema()
+                     .string("path", "Relative to the project, e.g. 'Scripts/Server/SpawnSystem.cs'", true)
+                     .boolean("docs", "Add the first sentence of each /// summary (default false)"),
+        .readOnly = true,
+        .timeoutSeconds = 120,
+        .handler =
+            [this, languageServer](const ToolArgs& args, ToolCall& call) {
+                const fs::path p = projectPath(args.string("path"), true);
+                if (p.extension() != ".cs") throw ToolError("Not a C# file (.cs).");
+                return languageServer(call, "multiEngine/outline", {{"path", pathToUtf8(p)}, {"docs", args.boolean("docs", false)}},
+                                      [](const json& r) { return ToolResult::text(r.value("text", std::string())); });
+            },
+    });
+
+    tools_.add({
+        .name = "csharp_find",
+        .title = "Find C# type or member",
+        .description =
+            "Where a type or member of the game's scripts is declared ('Spawner', 'SpawnSystem.OnTick') and, with "
+            "references = true, every line that uses it (file:line: code). Works for the engine's API too ('World.Destroy' "
+            "lists where the game calls it). More exact than files_search: it understands C#, so other things with the same "
+            "name are not mixed in.",
+        .input = ToolSchema()
+                     .string("query", "A name, or Type.Member", true)
+                     .boolean("references", "Also list the places that use it (default false)")
+                     .integer("limit", "At most this many uses (default 50)"),
+        .readOnly = true,
+        .timeoutSeconds = 120,
+        .handler =
+            [languageServer](const ToolArgs& args, ToolCall& call) {
+                return languageServer(call, "multiEngine/find",
+                                      {{"query", args.string("query")}, {"references", args.boolean("references", false)},
+                                       {"limit", std::clamp<int64_t>(args.integer("limit", 50), 1, 1000)}},
+                                      [](const json& r) { return ToolResult::text(r.value("text", std::string())); });
             },
     });
 
@@ -624,6 +885,74 @@ void EditorApp::registerPlayTools() {
                     else throw ToolError("view must be 'server' or 'client0'..'client" + std::to_string(session_->clientCount() - 1) + "'");
                 }
                 return ToolResult::json(playStatus());
+            },
+    });
+
+    tools_.add({
+        .name = "play_run",
+        .title = "Run play mode and report",
+        .description =
+            "Runs play mode for a while and returns what happened in one answer: errors and warnings (repeats collapsed), the "
+            "last log lines, entity counts of every world and which components appeared or disappeared on the server. Starts "
+            "play mode first if needed (building the scripts) and resumes it when paused. Stops early when an error is "
+            "logged (stopOnError), when a log line contains 'untilLog', or when 'untilComponent' exists on at least "
+            "'untilCount' entities. Use it instead of polling play_status / console_read.",
+        .input = ToolSchema()
+                     .number("seconds", "Game time to run (default 5, at most 300)")
+                     .string("untilLog", "Stop as soon as a log line contains this text (case-insensitive)")
+                     .string("untilComponent", "Stop as soon as this many entities have this component (see untilCount)")
+                     .integer("untilCount", "For untilComponent (default 1)")
+                     .string("world", "World for untilComponent: 'server' (default), 'client0', ...")
+                     .boolean("stopOnError", "Stop at the first error in the console (default true)")
+                     .boolean("stop", "Stop play mode afterwards (default false: it keeps running for scene_list_entities etc.)")
+                     .integer("clients", "Number of clients when play mode has to start")
+                     .integer("logLines", "How many of the last log lines to return (default 30)"),
+        .timeoutSeconds = 900,
+        .handler =
+            [this](const ToolArgs& args, ToolCall& call) {
+                requireProject();
+                PlayWatch watch;
+                watch.seconds = std::clamp(args.number("seconds", 5.0), 0.05, 300.0);
+                watch.untilLog = lowerCase(args.string("untilLog", ""));
+                watch.untilComponent = args.string("untilComponent", "");
+                watch.untilCount = std::max<int64_t>(args.integer("untilCount", 1), 1);
+                watch.untilWorld = args.string("world", "server");
+                watch.stopOnError = args.boolean("stopOnError", true);
+                watch.stopPlayAfter = args.boolean("stop", false);
+                watch.maxLogLines = static_cast<int>(std::clamp<int64_t>(args.integer("logLines", 30), 0, 500));
+                watch.logAfter = watch.checkedSeq = LogBuffer::instance().lastSeq();
+                watch.reply = call.defer();
+
+                // starts watching once play mode runs (now, or after the script build)
+                auto begin = [this](PlayWatch w) {
+                    paused_ = false;
+                    w.startTime = session_->time();
+                    const double speed = std::max(static_cast<double>(timeScale_), 0.05);
+                    w.wallDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int64_t>((w.seconds / speed + 30.0) * 1000.0));
+                    w.countsBefore = componentCounts(session_->server().world());
+                    playWatches_.push_back(std::move(w));
+                };
+                if (session_) {
+                    begin(std::move(watch));
+                    return ToolResult{};
+                }
+                if (args.has("clients")) playSettings_.clientCount = static_cast<int>(std::clamp<int64_t>(args.integer("clients"), 0, 16));
+                if (buildState_.load() != 1 && scriptsOutdated()) startScriptBuild();
+                startPlay();
+                if (session_) {
+                    begin(std::move(watch));
+                    return ToolResult{};
+                }
+                if (!playAfterBuild_) {
+                    watch.reply.finish(ToolResult::error("Play mode could not start (see console_read)."));
+                    return ToolResult{};
+                }
+                afterScriptBuild_.push_back([this, begin, watch](bool ok) mutable {
+                    if (session_) begin(std::move(watch));
+                    else watch.reply.finish(ToolResult::error(ok ? "Play mode could not start (see console_read)."
+                                                                 : "The scripts did not compile, so play mode did not start: scripts_build shows the errors."));
+                });
+                return ToolResult{};
             },
     });
 

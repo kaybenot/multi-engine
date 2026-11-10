@@ -508,6 +508,8 @@ bin\tools\Engine.Tools.exe mcp                                              (Cla
 
 **Okno → Asystenci AI (MCP)** ma gotowe konfiguracje do skopiowania, listę podłączonych klientów, włączanie i wyłączanie pojedynczych narzędzi, tryb tylko do odczytu i historię wywołań.
 
+**Mniej tokenów i błędów.** Wyniki narzędzi to zwięzły JSON. Asystent zagląda do kodu bez czytania całych plików (`csharp_outline`, `csharp_find`, `files_search`) i zmienia tylko potrzebne fragmenty (`file_edit`). Błędy kompilatora i reguły silnika sprawdza w sekundę bez budowania (`csharp_check`, przez serwer języka C# edytora kodu). Wiele encji tworzy i zmienia jednym wywołaniem (`scene_create_entities`, `scene_update_entities`), a grę testuje jednym `play_run`: tryb gry działa kilka sekund albo do warunku i wraca podsumowanie błędów, logu i zmian w świecie serwera. Nowe projekty mają `AGENTS.md` i `CLAUDE.md` z zasadami silnika i projektu, a serwer udostępnia gotowe prompty z `templates/prompts` (w Claude Code jako komendy `/mcp__multi-engine__new_feature`, `fix_errors`, `review_scene`, `test_play`).
+
 **Narzędzia pakietów.** Serwer MCP jest częścią edytora, a narzędzia dokładają pakiety. Część edytorowa pakietu rejestruje je w `EditorPackage::registerTools` (API: `editor/include/me/editor/EditorTools.h`, niezależne od MCP), a C# gry i pakietów przez atrybut `[EditorTool]` na metodzie statycznej. Pakiety silnika dodają `git_*`, `db_*`, `physics_*`, `profiler_record`, `shadergraph_*` / `material_create` i `model_import`. Wyłączony pakiet zabiera swoje narzędzia, a klienci dostają powiadomienie o zmianie listy. Szczegóły i przykłady są w podręczniku: Pomoc → Dokumentacja → Asystenci AI (MCP).
 
 ## Ustawienia projektu
@@ -622,7 +624,7 @@ managed/             C#: Engine.Managed (API rdzenia dla gry: World, systemy, Ne
                      (generator kodu i reguły lintera), Engine.Tools (serwer językowy, generator dokumentacji, lint, most MCP stdio),
                      Engine.DatabaseDrivers (sterowniki baz danych → bin/managed/Database), Engine.Managed.Tests
 docs/manual/         podręcznik rdzenia (pl, en); strony pakietów są w packages/<id>/Documentation~
-templates/           szablony nowego projektu i skryptów
+templates/           szablony nowego projektu i skryptów, prompty dla asystentów AI (prompts/)
 tests/               testy silnika, w tym gra przez prawdziwy UDP, i sdk_project: pakiet budowany z SDK
 build.bat / build.sh budowanie na Windows / Linux (+ instalacja SDK)
 ```

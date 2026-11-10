@@ -97,7 +97,7 @@ internal sealed class StdioBridge
             "initialize" => new JsonObject
             {
                 ["protocolVersion"] = _initializeParams?["protocolVersion"]?.GetValue<string>() ?? "2025-06-18",
-                ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = true } },
+                ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = true }, ["prompts"] = new JsonObject { ["listChanged"] = false } },
                 ["serverInfo"] = new JsonObject { ["name"] = "multi-engine", ["title"] = "Multi Engine editor (not running)", ["version"] = "bridge" },
                 ["instructions"] = "The Multi Engine editor is not running. Its tools appear when the user starts it (editor.exe or build.bat editor).",
             },

@@ -190,6 +190,11 @@ bool EditScene::undo() {
     return true;
 }
 
+void EditScene::revert() {
+    pending_ = false;
+    if (!committed_.empty()) load(json::parse(committed_));
+}
+
 bool EditScene::redo() {
     commit();
     if (redo_.empty()) return false;

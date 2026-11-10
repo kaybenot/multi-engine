@@ -136,20 +136,31 @@ internal sealed class DiagnosticsPublisher : IDisposable
 
     private static readonly ConditionalWeakTable<AnalyzerReference, ImmutableArray<DiagnosticAnalyzer>> s_analyzers = new();
 
-    /// <summary>Diagnostics of the project's analyzers for one file.</summary>
-    public static async Task<ImmutableArray<Diagnostic>> AnalyzerDiagnosticsAsync(Document document, SemanticModel model, CancellationToken ct)
-    {
-        var analyzers = document.Project.AnalyzerReferences
+    /// <summary>The analyzers of a project (the engine's ME rules, .NET's CA rules), loaded once per reference.</summary>
+    public static ImmutableArray<DiagnosticAnalyzer> AnalyzersOf(Project project) =>
+        project.AnalyzerReferences
             .SelectMany(r => s_analyzers.GetValue(r, reference =>
             {
                 try { return reference.GetAnalyzers(LanguageNames.CSharp); }
                 catch (Exception ex) { Console.Error.WriteLine($"analyzer {reference.Display}: {ex.Message}"); return ImmutableArray<DiagnosticAnalyzer>.Empty; }
             }))
             .ToImmutableArray();
-        if (analyzers.IsEmpty) return ImmutableArray<Diagnostic>.Empty;
-        var options = new CompilationWithAnalyzersOptions(document.Project.AnalyzerOptions, onAnalyzerException: null,
+
+    /// <summary>A compilation of the project with its analyzers attached.</summary>
+    public static CompilationWithAnalyzers? WithAnalyzers(Project project, Compilation compilation)
+    {
+        var analyzers = AnalyzersOf(project);
+        if (analyzers.IsEmpty) return null;
+        var options = new CompilationWithAnalyzersOptions(project.AnalyzerOptions, onAnalyzerException: null,
             concurrentAnalysis: true, logAnalyzerExecutionTime: false, reportSuppressedDiagnostics: false);
-        var withAnalyzers = model.Compilation.WithAnalyzers(analyzers, options);
+        return compilation.WithAnalyzers(analyzers, options);
+    }
+
+    /// <summary>Diagnostics of the project's analyzers for one file.</summary>
+    public static async Task<ImmutableArray<Diagnostic>> AnalyzerDiagnosticsAsync(Document document, SemanticModel model, CancellationToken ct)
+    {
+        var withAnalyzers = WithAnalyzers(document.Project, model.Compilation);
+        if (withAnalyzers == null) return ImmutableArray<Diagnostic>.Empty;
         var syntax = await withAnalyzers.GetAnalyzerSyntaxDiagnosticsAsync(model.SyntaxTree, ct);
         var semantic = await withAnalyzers.GetAnalyzerSemanticDiagnosticsAsync(model, filterSpan: null, ct);
         return syntax.AddRange(semantic);

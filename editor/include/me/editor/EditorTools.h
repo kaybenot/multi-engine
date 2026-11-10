@@ -91,6 +91,9 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// JSON as tools return it: compact, lists of objects one object per line.
+std::string compactJson(const nlohmann::json& value);
+
 // The arguments of a call, with typed getters. A missing required argument or a wrong type
 // throws ToolError naming the argument.
 class ToolArgs {
@@ -132,7 +135,8 @@ struct ToolResult {
     bool isError = false;
 
     static ToolResult text(std::string text);
-    // The value as indented JSON text + structured content (objects only).
+    // The value as compact JSON text (lists of objects one per line; floats with 7 digits) +
+    // structured content (objects only).
     static ToolResult json(const nlohmann::json& value);
     static ToolResult error(std::string message);
     static ToolResult image(std::string bytes, std::string mimeType, std::string caption = {});

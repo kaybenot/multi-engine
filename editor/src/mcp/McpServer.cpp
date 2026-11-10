@@ -138,6 +138,72 @@ void McpServer::setOptions(Options options) {
     http_.notifyAll();
 }
 
+void McpServer::setPrompts(std::vector<Prompt> prompts) {
+    std::lock_guard lock(mutex_);
+    prompts_ = std::move(prompts);
+}
+
+std::vector<McpServer::Prompt> McpServer::loadPrompts(const fs::path& folder) {
+    std::vector<Prompt> out;
+    std::error_code ec;
+    std::vector<fs::path> files;
+    for (const auto& e : fs::directory_iterator(folder, ec))
+        if (e.path().extension() == ".md") files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    auto trim = [](std::string s) {
+        while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+        size_t start = s.find_first_not_of(" \t");
+        return start == std::string::npos ? std::string() : s.substr(start);
+    };
+    for (const fs::path& file : files) {
+        std::ifstream in(file, std::ios::binary);
+        Prompt p;
+        p.name = file.stem().string();
+        std::string line;
+        bool header = false, first = true;
+        while (std::getline(in, line)) {
+            const std::string t = trim(line);
+            if (first && t == "---") {
+                header = true;
+                first = false;
+                continue;
+            }
+            first = false;
+            if (header) {
+                if (t == "---") {
+                    header = false;
+                    continue;
+                }
+                const size_t colon = t.find(':');
+                if (colon == std::string::npos) continue;
+                const std::string key = trim(t.substr(0, colon)), value = trim(t.substr(colon + 1));
+                if (key == "title") p.title = value;
+                else if (key == "description") p.description = value;
+                else if (key.rfind("arg ", 0) == 0) {
+                    PromptArgument a;
+                    a.name = trim(key.substr(4));
+                    a.description = value;
+                    const std::string mark = "(required)";
+                    if (a.description.size() >= mark.size() && a.description.compare(a.description.size() - mark.size(), mark.size(), mark) == 0) {
+                        a.required = true;
+                        a.description = trim(a.description.substr(0, a.description.size() - mark.size()));
+                    }
+                    p.arguments.push_back(std::move(a));
+                }
+                continue;
+            }
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            p.text += line + "\n";
+        }
+        while (!p.text.empty() && (p.text.back() == '\n' || p.text.front() == '\n')) {
+            if (p.text.back() == '\n') p.text.pop_back();
+            else p.text.erase(p.text.begin());
+        }
+        if (!p.text.empty()) out.push_back(std::move(p));
+    }
+    return out;
+}
+
 McpServer::Options McpServer::options() const {
     std::lock_guard lock(mutex_);
     return options_;
@@ -353,7 +419,7 @@ json McpServer::handleOne(const json& message, const std::string& sessionId, std
             if (createdSession) *createdSession = s.id;
             logInfo("MCP: {} connected (protocol {})", s.client, version);
             return rpcResult(id, {{"protocolVersion", version},
-                                  {"capabilities", {{"tools", {{"listChanged", true}}}, {"resources", {{"listChanged", false}}}, {"logging", json::object()}}},
+                                  {"capabilities", {{"tools", {{"listChanged", true}}}, {"resources", {{"listChanged", false}}}, {"prompts", {{"listChanged", false}}}, {"logging", json::object()}}},
                                   {"serverInfo", {{"name", "multi-engine"}, {"title", "Multi Engine editor"}, {"version", kEngineVersion}}},
                                   {"instructions", instructions_}});
         }
@@ -384,7 +450,36 @@ json McpServer::handleOne(const json& message, const std::string& sessionId, std
             return rpcResult(id, {{"contents", json::array({{{"uri", uri}, {"mimeType", "text/markdown"}, {"text", r.joinedText()}}})}});
         }
         if (method == "resources/templates/list") return rpcResult(id, {{"resourceTemplates", json::array()}});
-        if (method == "prompts/list") return rpcResult(id, {{"prompts", json::array()}});
+        if (method == "prompts/list") {
+            json list = json::array();
+            std::lock_guard lock(mutex_);
+            for (const Prompt& p : prompts_) {
+                json args = json::array();
+                for (const PromptArgument& a : p.arguments) args.push_back({{"name", a.name}, {"description", a.description}, {"required", a.required}});
+                list.push_back({{"name", p.name}, {"title", p.title}, {"description", p.description}, {"arguments", std::move(args)}});
+            }
+            return rpcResult(id, {{"prompts", std::move(list)}});
+        }
+        if (method == "prompts/get") {
+            const std::string name = params.value("name", std::string());
+            const json values = params.value("arguments", json::object());
+            std::lock_guard lock(mutex_);
+            for (const Prompt& p : prompts_) {
+                if (p.name != name) continue;
+                std::string text = p.text;
+                for (const PromptArgument& a : p.arguments) {
+                    std::string value;
+                    if (values.contains(a.name) && values[a.name].is_string()) value = values[a.name].get<std::string>();
+                    else if (values.contains(a.name)) value = values[a.name].dump();
+                    if (value.empty() && a.required) return rpcError(id, -32602, "Invalid params: argument '" + a.name + "' is required");
+                    const std::string key = "{{" + a.name + "}}";
+                    for (size_t at; (at = text.find(key)) != std::string::npos;) text.replace(at, key.size(), value);
+                }
+                return rpcResult(id, {{"description", p.description},
+                                      {"messages", json::array({{{"role", "user"}, {"content", {{"type", "text"}, {"text", text}}}}})}});
+            }
+            return rpcError(id, -32602, "Invalid params: unknown prompt '" + name + "'");
+        }
         if (method == "logging/setLevel") return rpcResult(id, json::object());
         if (method == "completion/complete") return rpcResult(id, {{"completion", {{"values", json::array()}}}});
         return rpcError(id, -32601, "Method not found: " + method);

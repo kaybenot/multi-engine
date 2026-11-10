@@ -19,6 +19,10 @@ namespace MultiEngine.Tools.Lsp;
 ///   multiEngine/docUrl          documentation URL of the symbol (or keyword) at a position
 ///   multiEngine/completionEdit  the full edit of a completion item at the current caret
 ///                               (overrides, usings, ...; computed on the current text)
+///   multiEngine/check           diagnostics of every script (or of "paths") without building
+///   multiEngine/outline         types and members of a file with line ranges, as text
+///   multiEngine/find            declarations (and with "references", uses) of a type / member
+///   (the last three answer the editor's AI tools csharp_check, csharp_outline, csharp_find)
 /// </summary>
 internal sealed class LanguageServer
 {
@@ -216,6 +220,30 @@ internal sealed class LanguageServer
                 var url = await f.DocLinks.UrlAtAsync(doc, pos, ct);
                 return url == null ? null : new JsonObject { ["url"] = url };
             }
+            case "multiEngine/check":
+            {
+                await _loadTask.WaitAsync(ct);
+                var paths = (p?["paths"] as JsonArray)?.Select(n => Uris.ToPathOrPath((string)n!)).ToList();
+                var minimum = ((string?)p?["minSeverity"]) switch
+                {
+                    "error" => DiagnosticSeverity.Error,
+                    "info" => DiagnosticSeverity.Info,
+                    _ => DiagnosticSeverity.Warning,
+                };
+                return await f.Agent.CheckAsync(paths, minimum, (int?)p?["max"] ?? 100, ct);
+            }
+            case "multiEngine/outline":
+            {
+                await _loadTask.WaitAsync(ct);
+                string path = Uris.ToPathOrPath((string?)p?["path"] ?? throw new RpcException(RpcException.InvalidParams, "path"));
+                return await f.Agent.OutlineAsync(path, (bool?)p?["docs"] ?? false, ct);
+            }
+            case "multiEngine/find":
+            {
+                await _loadTask.WaitAsync(ct);
+                string query = (string?)p?["query"] ?? throw new RpcException(RpcException.InvalidParams, "query");
+                return await f.Agent.FindAsync(query, (bool?)p?["references"] ?? false, (int?)p?["limit"] ?? 50, ct);
+            }
             default:
                 throw new RpcException(RpcException.MethodNotFound, $"unknown method {method}");
         }
@@ -300,7 +328,7 @@ internal sealed class LanguageServer
                 },
                 ["experimental"] = new JsonObject
                 {
-                    ["multiEngine"] = new JsonObject { ["docUrl"] = true, ["completionEdit"] = true, ["status"] = true },
+                    ["multiEngine"] = new JsonObject { ["docUrl"] = true, ["completionEdit"] = true, ["status"] = true, ["agent"] = true },
                 },
             },
             ["serverInfo"] = new JsonObject { ["name"] = "Multi Engine C#", ["version"] = typeof(LanguageServer).Assembly.GetName().Version?.ToString() },

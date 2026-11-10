@@ -97,6 +97,10 @@ internal static class Uris
 {
     public static string FromPath(string path) => new Uri(Path.GetFullPath(path)).AbsoluteUri;
 
+    /// <summary>A file:// URI or a plain path (the editor's AI tools send absolute paths).</summary>
+    public static string ToPathOrPath(string uriOrPath) =>
+        uriOrPath.StartsWith("file:", StringComparison.OrdinalIgnoreCase) ? ToPath(uriOrPath) : Path.GetFullPath(uriOrPath);
+
     public static string ToPath(string uri)
     {
         if (!uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) return uri;

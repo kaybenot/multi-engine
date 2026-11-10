@@ -61,6 +61,9 @@ public:
     bool canUndo() const { return !undo_.empty() || pending_; }
     bool canRedo() const { return !redo_.empty(); }
     void resetHistory();  // after load: current state = saved state
+    // Back to the state of the last commit, dropping the changes made since (a tool that failed
+    // half-way through a batch). Commit first what must be kept.
+    void revert();
 
     bool dirty() const { return pending_ || committed_ != saved_; }
 

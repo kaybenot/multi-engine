@@ -1,7 +1,9 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -304,6 +306,26 @@ private:
     void updateScreenshots();
     std::string captureSceneView(uint32_t maxWidth, uint32_t& width, uint32_t& height, std::string* error);  // PNG bytes
     std::vector<ScreenshotJob> screenshots_;
+    // play_run: play mode watched for a while, then a summary (what was logged, what changed)
+    struct PlayWatch {
+        ToolReply reply;
+        double startTime = 0;  // session time
+        double seconds = 5;
+        std::chrono::steady_clock::time_point wallDeadline;  // in case the game is paused or slowed down
+        uint64_t logAfter = 0;    // console lines after this sequence number belong to the run
+        uint64_t checkedSeq = 0;  // lines looked at for the conditions
+        std::string untilLog;     // lower case
+        std::string untilComponent;
+        std::string untilWorld = "server";
+        int64_t untilCount = 1;
+        bool stopOnError = true;
+        bool stopPlayAfter = false;
+        int maxLogLines = 30;
+        std::map<std::string, int64_t> countsBefore;  // server world: component -> entities
+    };
+    void updatePlayWatches();
+    void finishPlayWatch(PlayWatch& watch, const std::string& reason);
+    std::vector<PlayWatch> playWatches_;
     std::vector<std::function<void(bool ok)>> afterScriptBuild_;  // tool calls waiting for a build
     std::vector<std::function<void(bool ok)>> afterGameBuild_;
     std::mutex buildMessagesMutex_;

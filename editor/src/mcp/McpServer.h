@@ -47,6 +47,21 @@ public:
         bool streaming = false;  // has an open notification stream
     };
 
+    // A ready-made request the client offers to the user (Claude Code shows them as slash
+    // commands: /mcp__multi-engine__<name>). {{argument}} in the text is replaced on prompts/get.
+    struct PromptArgument {
+        std::string name;
+        std::string description;
+        bool required = false;
+    };
+    struct Prompt {
+        std::string name;  // "new_feature"
+        std::string title;
+        std::string description;
+        std::vector<PromptArgument> arguments;
+        std::string text;
+    };
+
     McpServer(ToolRegistry& tools, std::string instructions);
     ~McpServer();
 
@@ -59,6 +74,12 @@ public:
 
     void setOptions(Options options);
     Options options() const;
+
+    void setPrompts(std::vector<Prompt> prompts);
+    // Prompts from <folder>/*.md: a front matter block between "---" lines with "title:",
+    // "description:" and one "arg <name>: <description>" line per argument ("(required)" at the
+    // end makes it required), then the text. The file name is the prompt's name.
+    static std::vector<Prompt> loadPrompts(const std::filesystem::path& folder);
     // Where the running server is written for the stdio bridge (and removed on stop).
     void setDiscoveryFile(std::filesystem::path file, nlohmann::json extra);
 
@@ -90,6 +111,7 @@ private:
     mutable std::mutex mutex_;
     Options options_;
     std::map<std::string, SessionInfo> sessions_;
+    std::vector<Prompt> prompts_;
     std::atomic<uint64_t> listVersion_{0};  // tools_.version() + options changes, as last announced
     uint64_t optionsVersion_ = 0;
     uint64_t seenToolsVersion_ = 0;
