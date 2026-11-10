@@ -21,7 +21,7 @@ const char* const kWraps[] = {"repeat", "clamp", "mirror"};
 const char* const kBlends[] = {"alpha", "premultiply", "additive", "multiply"};
 const char* const kCulls[] = {"back", "front", "off"};
 const char* const kDepthTests[] = {"lessEqual", "less", "equal", "greaterEqual", "greater", "notEqual", "always", "never"};
-const char* const kModels[] = {"lit", "unlit"};
+const char* const kModels[] = {"lit", "unlit", "fullscreen"};
 const char* const kNormalSpaces[] = {"tangent", "object", "world"};
 
 template <class E, size_t N>
@@ -246,7 +246,12 @@ Graph makeDefaultGraph(MaterialModel model) {
     Graph g;
     g.settings.model = model;
     g.add("master.vertex", 300, -40);
-    g.add("master.fragment", 300, 160);
+    const NodeId fragment = g.add("master.fragment", 300, 160);
+    if (model == MaterialModel::FullScreen) {
+        // the image unchanged: a starting point for an effect
+        const NodeId source = g.add("input.blitsource", 0, 160);
+        g.connect(source, 1, fragment, 0);
+    }
     g.viewX = -60;
     g.viewY = -120;
     return g;

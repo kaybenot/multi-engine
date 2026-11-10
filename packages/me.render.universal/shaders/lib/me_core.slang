@@ -141,6 +141,21 @@ float3 meWorldToViewDir(float3 d) { return mul((float3x3)meViewMatrix(), d); }
 float3 meViewToWorldDir(float3 d) { return mul((float3x3)meInvViewMatrix(), d); }
 float4 meViewToClip(float3 p) { return mul(meProjMatrix(), float4(p, 1)); }
 float3 meCameraPosition() { return meFrame.cameraPos.xyz; }
+
+// Depth buffer values (0 = near plane, 1 = far plane) -> distance from the camera plane in world units for a raw depth.
+float meLinearEyeDepth(float rawDepth)
+{
+    float4 v = mul(meInvProjMatrix(), float4(0, 0, rawDepth, 1));
+    return abs(v.z / v.w);
+}
+
+// World position of the pixel at uv with a raw depth (reconstructed from the camera matrices).
+float3 meWorldPositionFromDepth(float2 uv, float rawDepth)
+{
+    float4 clip = float4(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0, rawDepth, 1.0);
+    float4 world = mul(meInvViewProjMatrix(), clip);
+    return world.xyz / world.w;
+}
 // Direction from a world position towards the camera (normalized).
 float3 meViewDirection(float3 positionWS)
 {

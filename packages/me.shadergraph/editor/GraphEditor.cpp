@@ -348,6 +348,10 @@ void GraphEditor::pollCompile() {
         CodeGenOptions options;
         options.name = name_;
         previewedNode_ = previewSelected_ && selection_.size() == 1 ? *selection_.begin() : kNoNode;
+        // Full-screen graphs draw no mesh: the preview shows what feeds Base Color instead (with a
+        // placeholder for the image, which only exists inside a Full Screen Pass).
+        if (previewedNode_ == kNoNode && graph_.settings.model == MaterialModel::FullScreen)
+            if (const Link* l = graph_.linkTo(graph_.master(false), 0)) previewedNode_ = l->fromNode;
         options.previewNode = previewedNode_;
         options.liveConstants = true;  // value edits then only update the preview's material
         // a snapshot of the custom function files (the compile runs on another thread)
@@ -669,9 +673,22 @@ void GraphEditor::drawGraphSettings() {
     bool c = false;
     ImGui::PushItemWidth(-110);
     int model = static_cast<int>(s.model);
-    const char* models[] = {tr("Lit"), tr("Unlit")};
-    if (ImGui::Combo(tr("Material"), &model, models, 2)) s.model = static_cast<MaterialModel>(model), c = true;
-    ImGui::SetItemTooltip("%s", tr("Lit: the engine lights the surface (sun + ambient). Unlit: Base Color is the final color."));
+    const char* models[] = {tr("Lit"), tr("Unlit"), tr("Full Screen")};
+    if (ImGui::Combo(tr("Material"), &model, models, 3)) s.model = static_cast<MaterialModel>(model), c = true;
+    ImGui::SetItemTooltip("%s", tr("Lit: the engine lights the surface (sun + ambient). Unlit: Base Color is the final color. Full Screen: an "
+                                   "effect over the whole image for renderer features (Project Settings > Rendering > Renderer Features > Full "
+                                   "Screen Pass); read the image with Blit Source and the depth with Scene Depth."));
+    if (s.model == MaterialModel::FullScreen) {
+        int surfaceFs = s.transparent ? 1 : 0;
+        const char* modes[] = {tr("Replace"), tr("Blend")};
+        if (ImGui::Combo(tr("Output"), &surfaceFs, modes, 2)) s.transparent = surfaceFs == 1, c = true;
+        ImGui::SetItemTooltip("%s", tr("Replace: Base Color becomes the image. Blend: mixed over it by Alpha."));
+        ImGui::PopItemWidth();
+        if (c) changed();
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", tr("UV is the position on screen (0..1 from the top left). Blit Source and Scene Depth are in Input > Full Screen."));
+        return;
+    }
     int surface = s.transparent ? 1 : 0;
     const char* surfaces[] = {tr("Opaque"), tr("Transparent")};
     if (ImGui::Combo(tr("Surface"), &surface, surfaces, 2)) s.transparent = surface == 1, c = true;
@@ -918,9 +935,10 @@ std::vector<PortDef> GraphEditor::visibleInputs(const Node& node, std::vector<bo
     visible.assign(ins.size(), true);
     if (node.type == "master.fragment" && ins.size() == 8) {
         const bool lit = graph_.settings.model == MaterialModel::Lit;
+        const bool fullScreen = graph_.settings.model == MaterialModel::FullScreen;
         for (int i = 1; i <= 5; ++i) visible[static_cast<size_t>(i)] = lit;
-        visible[6] = graph_.settings.transparent || graph_.settings.alphaClip;
-        visible[7] = graph_.settings.alphaClip;
+        visible[6] = graph_.settings.transparent || (graph_.settings.alphaClip && !fullScreen);
+        visible[7] = graph_.settings.alphaClip && !fullScreen;
         if (lit) ins[1].name = graph_.settings.normalSpace == NormalSpace::Tangent  ? "Normal (Tangent Space)"
                                : graph_.settings.normalSpace == NormalSpace::Object ? "Normal (Object Space)"
                                                                                      : "Normal (World Space)";

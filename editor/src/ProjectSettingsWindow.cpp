@@ -275,6 +275,8 @@ void EditorApp::drawProjectSettings() {
         }
         help(tr("Most lights drawn at once in one view (the nearest win). Directional lights count too."));
         changed |= drawShadowSettings(r.shadows);
+        ImGui::Spacing();
+        changed |= drawRendererFeatures(r.features);
         if (changed) s.set(r);
     } else if (settingsPage_ == "Packages") {
         ImGui::TextWrapped("%s", tr("Packages used by this project are managed in the Package Manager."));

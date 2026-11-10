@@ -55,6 +55,9 @@ public partial struct Model : IComponent
     [Sync(SyncMode.Reliable)] public uint Flags;
     /// <summary>The material (.mat or .shadergraph); none = the default lit material.</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Material;
+    /// <summary>Rendering layers (a bit mask, layer 0 = 1): renderer features can draw chosen layers
+    /// again, e.g. an outline around layer 1 (Project Settings &gt; Rendering &gt; Renderer Features).</summary>
+    [Sync(SyncMode.Reliable)] public uint Layers;
 
     /// <summary>Flags bit: the model is not drawn into shadow maps.</summary>
     public const uint FlagNoShadowCasting = 1u << 0;
@@ -66,5 +69,6 @@ public partial struct Model : IComponent
         Tint = 0xFFFFFFFF;
         Flags = 0;
         Material = default;
+        Layers = 1;
     }
 }

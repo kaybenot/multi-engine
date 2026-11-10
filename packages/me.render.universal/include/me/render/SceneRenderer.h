@@ -40,6 +40,13 @@
 //
 // render() may be called several times per frame (e.g. scene + thumbnails): per-frame data is
 // appended to a ring buffer and every call gets its own descriptor set.
+//
+// Every render() builds a render graph (me/render/RenderGraph.h): shadows, opaque, grid and
+// transparent are passes in it, and renderer features (RendererFeature.h, Project Settings >
+// Rendering > Renderer Features) add theirs at injection points. Passes that draw with this
+// renderer's materials use pipelineLayout() and its descriptor sets:
+//   set 2, binding 0  Blit Source (full-screen passes: what they read, sampler linear clamp)
+//   set 2, binding 1  Scene Depth (the camera depth, sampler point clamp)
 #include <functional>
 #include <memory>
 #include <span>
@@ -50,6 +57,8 @@
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
+#include "me/render/RenderGraph.h"
+#include "me/render/RendererFeature.h"
 #include "me/render/VulkanContext.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/runtime/ProjectSettings.h"
@@ -82,6 +91,7 @@ struct DrawItem {
     MaterialHandle material = 0;
     SceneInstance instance{};
     bool castShadows = true;  // drawn into shadow maps (opaque materials only)
+    uint32_t layers = 1;      // rendering layers (Model::layers): renderer features filter by them
 };
 
 // One draw call of the last frame (frame debugger).
@@ -248,12 +258,41 @@ public:
     // Records drawing into `cmd`. Afterwards the color image is in SHADER_READ_ONLY_OPTIMAL.
     void render(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
 
+    // Renderer features (Project Settings > Rendering > Renderer Features). Cheap to call every
+    // frame: features are recreated only when the list (or a registered type) changes.
+    void setFeatures(const std::vector<RendererFeatureEntry>& entries);
+    // Problems of the last setFeatures() (unknown types, ...), for the editor.
+    const std::vector<std::string>& featureErrors() const { return featureErrors_; }
+
+    // The render graph of the last render(): its passes, their GPU time, culling (Frame Debugger).
+    const RenderGraph& graph() const { return graph_; }
+
+    // ---- for renderer features and other code that records into this renderer's passes
+    VkPipelineLayout pipelineLayout() const { return layout_; }
+    // Makes sure a material's property block is uploaded this frame (materials drawn by a feature
+    // that no object uses). Call while the graph is being built (RendererFeature::record).
+    void useMaterial(MaterialHandle material);
+    // A built-in full-screen effect as a material (FullScreenPass "effect"), and its shader (for
+    // materials of one's own with other values).
+    MaterialHandle builtinEffect(BuiltinEffect effect) const;
+    ShaderHandle builtinEffectShader(BuiltinEffect effect) const { return builtinShaders_[static_cast<size_t>(effect)]; }
+    bool isFullScreen(MaterialHandle material) const;   // a Full Screen shader (renderer features only)
+    bool isTransparent(MaterialHandle material) const;  // blends with what is behind it
+    // Pipeline of a material for the given targets (cached). For full-screen materials `depth` is
+    // ignored. depthTest / depthWrite / cull: -1 = the material's.
+    VkPipeline pipelineFor(MaterialHandle material, VkFormat color, VkFormat depth, int depthTest = -1, int depthWrite = -1, int cull = -1);
+    // Records the draws of DrawRenderers / a full-screen material into the current raster pass
+    // (inside RGExecute of a pass declared like RenderContext does it).
+    void recordDrawRenderers(RGContext& ctx, const DrawRenderersSettings& settings);
+    void recordFullScreen(RGContext& ctx, MaterialHandle material, RGTexture source, RGTexture depth);
+
     // Frame debugger: draw only the first `limit` draw calls (-1 = all).
     void setDrawLimit(int limit) { drawLimit_ = limit; }
     int drawLimit() const { return drawLimit_; }
     const RenderStats& stats() const { return stats_; }
 
     VkImageView colorView() const { return color_.view; }
+    VkImageView depthView() const { return depth_.view; }
     VkImage colorImage() const { return color_.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
@@ -282,9 +321,20 @@ private:
         uint32_t width = 1, height = 1;
         uint64_t asset = 0;
     };
+    // A pipeline of a shader for other targets / states than the scene's (renderer features).
+    struct PipelineVariant {
+        VkFormat color = VK_FORMAT_UNDEFINED;
+        VkFormat depth = VK_FORMAT_UNDEFINED;
+        int depthTest = -1, depthWrite = -1, cull = -1;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        bool failed = false;
+    };
     struct GpuShader {
         std::shared_ptr<const CompiledShader> meta;
         VkPipeline pipeline = VK_NULL_HANDLE;
+        std::vector<PipelineVariant> variants;
+        const char* vsEntry = "vsMain";
+        const char* psEntry = "psMain";
         VkPipeline shadowPipeline = VK_NULL_HANDLE;  // depth-only, created on first use
         VkFormat shadowFormat = VK_FORMAT_UNDEFINED; // the depth format it was made for
         bool shadowFailed = false;
@@ -308,6 +358,8 @@ private:
         uint64_t frame = UINT64_MAX;  // VulkanContext::frameNumber() of the data in it
         std::vector<VkDescriptorPool> pools;
         size_t pool = 0;              // pools[pool] is the one being allocated from
+        std::vector<VkDescriptorPool> inputPools;  // pass input sets (set 2)
+        size_t inputPool = 0;
         bool timed = false;           // GPU timestamps taken by this frame's first render()
     };
     // Shadow map textures (one set per renderer; the passes of a frame run in order on one queue).
@@ -329,6 +381,51 @@ private:
         uint32_t view = 0;        // atlas: index into the planner's views
     };
 
+    // Pipeline creation: what the pipeline draws into and how.
+    struct PipelineDesc {
+        VkShaderModule vs = VK_NULL_HANDLE, ps = VK_NULL_HANDLE;
+        const char* vsEntry = "vsMain";
+        const char* psEntry = "psMain";
+        bool meshes = true;                       // mesh + instance vertex input (false: SV_VertexID only)
+        ShaderRenderState state;
+        VkFormat color = kColorFormat;            // UNDEFINED: no color target
+        VkFormat depth = kDepthFormat;            // UNDEFINED: no depth target
+        bool shadow = false;                      // shadow caster: depth clamp, LESS_OR_EQUAL, writes depth
+        int depthTest = -1, depthWrite = -1, cull = -1;  // overrides of state
+    };
+    // The frame being built by render() (what features and passes need from it).
+    struct FrameBuild {
+        const SceneView* view = nullptr;
+        uint32_t frameIndex = 0;
+        RGTexture color, depth;        // current camera targets
+        RGTexture output;              // the imported color target (where the frame must end up)
+        bool colorStarted = false, depthStarted = false;
+        RGTexture cascades, atlas;     // shadow maps (invalid when none)
+        VkDescriptorSet frameSet = VK_NULL_HANDLE;
+        VkDescriptorSet casterSet = VK_NULL_HANDLE;
+        size_t frameOffset = 0;
+        VkDeviceSize casterInstanceOffset = 0;
+        VkBuffer ringBuffer = VK_NULL_HANDLE;
+        VkDeviceSize instanceOffset = 0;
+        size_t opaqueCount = 0;
+        bool shadowMapsBound = false;
+        std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
+    };
+    struct ActiveFeature {
+        RendererFeatureEntry entry;
+        std::unique_ptr<RendererFeature> feature;
+        InjectionPoint point = InjectionPoint::AfterOpaque;
+        bool created = false;
+        bool failed = false;
+    };
+    friend class RenderContext;
+
+    VkPipeline createPipeline(const PipelineDesc& desc);
+    void runFeatures(InjectionPoint point);
+    void destroyFeatures();
+    VkDescriptorSet allocateInputSet(uint32_t frameIndex);
+    void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
+    void drawGrid(RGContext& c);
     bool createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
                      uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
     void destroyImageLater(Image& image);
@@ -336,9 +433,9 @@ private:
     bool createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
     // shadowFormat != UNDEFINED: a depth-only shadow caster pipeline (ps may be null).
-    VkPipeline createPipeline(VkShaderModule vs, VkShaderModule ps, const char* vsEntry, const char* psEntry, bool meshes,
-                              const ShaderRenderState& state, VkFormat shadowFormat = VK_FORMAT_UNDEFINED);
-    VkPipeline createShaderPipeline(const CompiledShader& shader, std::string* error);
+    static constexpr ShaderHandle kNoShader = UINT32_MAX;
+    // handle: the shader the pipeline is for (its entry point names), kNoShader = vsMain / psMain
+    VkPipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader);
     VkPipeline shadowPipelineFor(ShaderHandle shader);
     void destroyShadowPipelines();
     bool ensureShadowMaps();  // false: no shadows this frame
@@ -364,6 +461,7 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout frameSetLayout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout textureSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout inputSetLayout_ = VK_NULL_HANDLE;  // set 2: pass inputs
     VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
     std::shared_ptr<VkDescriptorPool> poolRef_;  // shared with deferred frees
     VkSampler samplers_[3][3] = {};  // [filter][wrap]
@@ -405,6 +503,15 @@ private:
     std::vector<size_t> materialOffsets_;                // per material: offset of its block this frame
     RenderStats stats_;
     int drawLimit_ = -1;
+    // render graph and renderer features
+    RenderGraph graph_;
+    FrameBuild build_;
+    std::vector<RendererFeatureEntry> featureEntries_;
+    std::vector<ActiveFeature> features_;
+    uint64_t featureRegistryVersion_ = 0;
+    std::vector<std::string> featureErrors_;
+    ShaderHandle builtinShaders_[5] = {};
+    MaterialHandle builtinMaterials_[5] = {};
     // GPU timing: three timestamps per frame in flight (start, shadows done, end)
     VkQueryPool timestamps_ = VK_NULL_HANDLE;
     bool timestampsWritten_[VulkanContext::kFramesInFlight] = {};

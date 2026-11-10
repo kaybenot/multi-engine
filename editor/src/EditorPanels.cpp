@@ -444,6 +444,17 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             ImGui::PopID();
             continue;
         }
+        if (isModel && f.name == "layers" && f.kind == FieldKind::UInt && f.size == 4) {  // rendering layers: a bit mask
+            uint32_t mask;
+            std::memcpy(&mask, p, 4);
+            if (ui::layerMask(tr("Rendering layers"), mask)) {
+                std::memcpy(p, &mask, 4);
+                changed = true;
+            }
+            if (differs) ImGui::PopStyleColor();
+            ImGui::PopID();
+            continue;
+        }
         switch (f.kind) {
             case FieldKind::Bool: {
                 bool b = *p != 0;

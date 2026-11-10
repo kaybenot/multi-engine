@@ -467,6 +467,62 @@ int testGpu(const std::string& outPrefix, bool validation) {
     // everything together (to look at)
     frame({spot, point}, 1.0f).writePpm(outPrefix + "_all.ppm");
 
+    // ---- render graph and renderer features
+    {
+        const Image before = frame({}, 1.0f);
+        const uint32_t baseCalls = scene.stats().drawCalls;
+        const auto& passes = scene.graph().passInfo();
+        auto find = [&](const char* name) -> const RGPassInfo* {
+            for (const RGPassInfo& p : scene.graph().passInfo())
+                if (p.name == name) return &p;
+            return nullptr;
+        };
+        CHECK(find("Shadows") && find("Opaque") && !find("Opaque")->culled);
+        std::printf("  graph: %zu passes, %u barriers\n", passes.size(), scene.graph().stats().barriers);
+
+        // Full Screen Pass (built-in Invert): every pixel inverted
+        RendererFeatureEntry invert;
+        invert.type = "FullScreenPass";
+        invert.name = "Invert";
+        invert.settings = {{"effect", 2}, {"intensity", 1.0f}};
+        scene.setFeatures({invert});
+        CHECK(scene.featureErrors().empty());
+        const Image inverted = frame({}, 1.0f);
+        inverted.writePpm(outPrefix + "_feature_invert.ppm");
+        std::printf("  invert: %.3f -> %.3f\n", lum(before, sunLit), lum(inverted, sunLit));
+        CHECK(std::abs(lum(inverted, sunLit) - (1.0f - lum(before, sunLit))) < 0.05f);
+        CHECK(find("Invert") && !find("Invert")->culled);
+
+        // A feature whose output nobody reads is culled; Render Objects draws a layer again.
+        struct Unused final : RendererFeature {
+            void record(RenderContext& ctx) override {
+                ctx.graph().addPass("Unused", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                    b.setColor(0, b.create("Scratch", {64, 64, VK_FORMAT_R8G8B8A8_UNORM}), RGLoad::Clear);
+                    return {};
+                });
+            }
+        };
+        RendererFeatureRegistry::instance().add({"Test.Unused", "Unused", "", InjectionPoint::AfterOpaque, {},
+                                                 [] { return std::make_unique<Unused>(); }, "tests"});
+        RendererFeatureEntry unused;
+        unused.type = "Test.Unused";
+        unused.name = "Unused";
+        RendererFeatureEntry objects;
+        objects.type = "RenderObjects";
+        objects.name = "Layer 2 again";
+        objects.settings = {{"layerMask", 2}, {"depthTest", 7}};  // Always: on top of everything
+        items[2].layers = 2;
+        scene.setFeatures({unused, objects});
+        const Image layered = frame({}, 1.0f);
+        CHECK(find("Unused") && find("Unused")->culled);
+        CHECK(find("Layer 2 again") && !find("Layer 2 again")->culled);
+        CHECK(scene.stats().drawCalls == baseCalls + 1);
+        CHECK(std::abs(lum(layered, sunLit) - lum(before, sunLit)) < 0.02f);  // nothing else changed
+        items[2].layers = 1;
+        scene.setFeatures({});
+        RendererFeatureRegistry::instance().remove("Test.Unused");
+    }
+
     app.context().waitIdle();
     scene.shutdown();
     app.shutdown();

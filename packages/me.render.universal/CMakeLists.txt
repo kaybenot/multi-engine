@@ -10,13 +10,16 @@ me_add_package(
         src/SceneRenderer.cpp
         src/ClusteredForward.cpp
         src/Shadows.cpp
-        src/WorldView.cpp)
+        src/WorldView.cpp
+        src/RendererFeatures.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too)
 file(GLOB _shader_lib CONFIGURE_DEPENDS ${ME_SHADER_LIB_DIR}/*.slang)
 set(_spv_outputs)
-foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment)
+foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment
+              fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
+              fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment)
     string(REPLACE ":" ";" _parts ${entry})
     list(GET _parts 0 _file)
     list(GET _parts 1 _entry)

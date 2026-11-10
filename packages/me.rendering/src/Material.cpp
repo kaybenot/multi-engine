@@ -100,7 +100,8 @@ bool writeCompiledShader(const fs::path& path, const CompiledShader& shader, std
     meta["state"] = {{"transparent", s.transparent},          {"blend", enumName(s.blend, kBlends)},
                      {"cull", enumName(s.cull, kCulls)},       {"depthWrite", s.depthWrite},
                      {"depthTest", enumName(s.depthTest, kDepthTests)}, {"alphaClip", s.alphaClip},
-                     {"queue", s.queue},                       {"vertexOffset", s.vertexOffset}};
+                     {"queue", s.queue},                       {"vertexOffset", s.vertexOffset},
+                     {"fullScreen", s.fullScreen}};
     json props = json::array();
     for (const ShaderProperty& p : shader.properties) {
         json j = {{"name", p.name},       {"reference", p.reference}, {"type", enumName(p.type, kPropertyTypes)},
@@ -179,6 +180,7 @@ bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::strin
     s.alphaClip = state.value("alphaClip", false);
     s.queue = state.value("queue", 0);
     s.vertexOffset = state.value("vertexOffset", false);
+    s.fullScreen = state.value("fullScreen", false);
     shader.properties.clear();
     for (const json& j : meta.value("properties", json::array())) {
         ShaderProperty p;

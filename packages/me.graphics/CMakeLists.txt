@@ -10,6 +10,7 @@ me_add_package(
         src/VulkanContext.cpp
         src/AppWindow.cpp
         src/VmaImpl.cpp
+        src/RenderGraph.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
     # volk is static: every library using Vulkan gets its own function pointers (bindVulkan()).

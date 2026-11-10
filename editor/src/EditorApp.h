@@ -31,6 +31,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
+#include "me/rendering/RenderingSettings.h"
 #include "me/render/WorldView.h"
 #include "me/runtime/PlaySession.h"
 #include "me/runtime/Project.h"
@@ -281,6 +282,8 @@ private:
 
     // ---- project settings, packages (ProjectSettingsWindow.cpp, PackageManager.cpp)
     void drawProjectSettings();
+    bool drawRendererFeatures(std::vector<RendererFeatureEntry>& list);  // Project Settings > Rendering
+    bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
     void drawPackageManager();
     void drawPackageDetails();
     void addPackageFromGit(const std::string& url);

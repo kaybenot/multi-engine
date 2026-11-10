@@ -64,6 +64,9 @@ struct ShaderRenderState {
     bool alphaClip = false;
     int32_t queue = 0;  // draw order inside opaque / transparent (lower first)
     bool vertexOffset = false;  // the graph moves vertices (wind, waves): cached shadows of it are re-rendered
+    // A full-screen shader (Shader Graph material "Full Screen"): no mesh, it draws one triangle
+    // over the whole target and reads the pass's Blit Source / Scene Depth (renderer features).
+    bool fullScreen = false;
 };
 
 struct CompiledShader {

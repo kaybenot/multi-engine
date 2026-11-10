@@ -142,6 +142,7 @@ int main(int argc, char** argv) {
     renderer.setRenderPath(rendering.renderPath);
     renderer.setMaxLights(rendering.maxLights);
     renderer.setShadowSettings(rendering.shadows);
+    renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features
     app.show();
 
     InputState input;

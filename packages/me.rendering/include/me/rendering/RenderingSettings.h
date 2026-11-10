@@ -1,8 +1,10 @@
 #pragma once
 // Project Settings > Rendering (ProjectSettings/Rendering.json).
 #include <cstdint>
+#include <string>
+#include <vector>
 
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
 
 namespace me {
 
@@ -42,6 +44,19 @@ struct ShadowSettings {
     nlohmann::json write() const;
 };
 
+// One entry of Project Settings > Rendering > Renderer Features: extra passes a render pipeline
+// runs at an injection point (me.render.universal: RendererFeature.h). Types come from packages
+// (C++) and from game code (C#, classes deriving from MultiEngine.Rendering.RendererFeature).
+struct RendererFeatureEntry {
+    std::string type;          // "FullScreenPass", "RenderObjects", "MyGame.Outline", ...
+    std::string name;          // shown in the list (several entries may share a type)
+    bool enabled = true;
+    std::string injection;     // injection point ("beforeOpaque", "afterTransparent", ...); "" = the type's default
+    nlohmann::json settings = nlohmann::json::object();  // the type's own fields
+
+    bool operator==(const RendererFeatureEntry&) const = default;
+};
+
 struct RenderingSettings {
     static constexpr const char* kSection = "Rendering";
     float fieldOfView = 60.0f;           // degrees (vertical)
@@ -49,6 +64,7 @@ struct RenderingSettings {
     RenderPath renderPath = RenderPath::ClusteredForward;
     uint32_t maxLights = 4096;           // point / spot / area lights drawn per frame (nearest first)
     ShadowSettings shadows;
+    std::vector<RendererFeatureEntry> features;  // in the order they run at the same injection point
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;

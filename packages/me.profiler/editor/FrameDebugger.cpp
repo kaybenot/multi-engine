@@ -42,6 +42,46 @@ void ProfilerEditor::drawFrameDebugger(bool& open) {
         }
     }
 
+    // The render graph of the frame: every pass (the pipeline's and the renderer features'), what it
+    // reads and writes, its GPU time, and the passes culled because nothing used their output.
+    const render::RenderGraph& graph = renderer.graph();
+    const render::RGStats& gs = graph.stats();
+    if (ImGui::CollapsingHeader(trf("Render graph: {} passes, {} culled###rg", gs.passes, gs.culled).c_str())) {
+        ImGui::TextDisabled("%s", trf("{} temporary textures in {} pooled images ({:.1f} MB), {} barriers", gs.textures, gs.pooledImages,
+                                      static_cast<double>(gs.pooledBytes) / (1024.0 * 1024.0), gs.barriers)
+                                     .c_str());
+        if (ImGui::BeginTable("passes", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
+            ImGui::TableSetupColumn(tr("Pass"));
+            ImGui::TableSetupColumn(tr("Type"), ImGuiTableColumnFlags_WidthFixed, 60);
+            ImGui::TableSetupColumn(tr("GPU"), ImGuiTableColumnFlags_WidthFixed, 64);
+            ImGui::TableSetupColumn(tr("Reads"));
+            ImGui::TableSetupColumn(tr("Writes"));
+            ImGui::TableHeadersRow();
+            static const char* types[] = {"Raster", "Compute", "Transfer", "Custom"};
+            auto join = [](const std::vector<std::string>& v) {
+                std::string out;
+                for (const std::string& s : v) out += (out.empty() ? "" : ", ") + s;
+                return out;
+            };
+            for (const render::RGPassInfo& p : graph.passInfo()) {
+                ImGui::TableNextRow();
+                if (p.culled) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(p.culled ? (p.name + "  " + tr("(culled)")).c_str() : p.name.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(types[static_cast<int>(p.type)]);
+                ImGui::TableNextColumn();
+                if (p.gpuMs >= 0) ImGui::Text("%.3f ms", p.gpuMs);
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", join(p.reads).c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", join(p.writes).c_str());
+                if (p.culled) ImGui::PopStyleColor();
+            }
+            ImGui::EndTable();
+        }
+    }
+
     if (frameDebugging_) {
         int count = static_cast<int>(stats.calls.size());
         drawLimit_ = std::clamp(drawLimit_, 0, count);

@@ -16,6 +16,7 @@ struct Model {
     uint32_t tint = 0xFFFFFFFF;  // RGBA8 (sRGB) multiplied with the mesh colors
     uint32_t flags = 0;          // ModelFlags
     uint64_t material = 0;       // AssetId of a .mat / .shadergraph; 0 = the engine's default lit material
+    uint32_t layers = 1;         // rendering layers (bit mask): renderer features draw chosen layers again
 };
 
 // Model::flags bits. Zero is the common case, so a new model casts shadows.

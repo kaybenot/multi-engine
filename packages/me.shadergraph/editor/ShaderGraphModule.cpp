@@ -143,6 +143,7 @@ public:
         if (ImGui::BeginMenu(tr("Shader"))) {
             if (ImGui::MenuItem(tr("Lit Shader Graph"))) createGraph(folder, MaterialModel::Lit);
             if (ImGui::MenuItem(tr("Unlit Shader Graph"))) createGraph(folder, MaterialModel::Unlit);
+            if (ImGui::MenuItem(tr("Full Screen Shader Graph"))) createGraph(folder, MaterialModel::FullScreen);
             if (ImGui::MenuItem(tr("Slang Node Library (custom nodes)"))) createNodeLibrary(folder);
             ImGui::EndMenu();
         }
@@ -209,7 +210,8 @@ private:
     }
 
     void createGraph(const fs::path& folder, MaterialModel model) {
-        const fs::path file = uniqueFile(folder, model == MaterialModel::Lit ? "New Lit Shader Graph" : "New Unlit Shader Graph", ".shadergraph");
+        const char* base = model == MaterialModel::Lit ? "New Lit Shader Graph" : model == MaterialModel::Unlit ? "New Unlit Shader Graph" : "New Full Screen Shader Graph";
+        const fs::path file = uniqueFile(folder, base, ".shadergraph");
         std::string error;
         if (!saveGraph(file, makeDefaultGraph(model), &error)) {
             logError("{}", error);

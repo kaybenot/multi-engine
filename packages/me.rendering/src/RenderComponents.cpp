@@ -8,6 +8,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                         ME_FIELD(Model, tint, UInt, Reliable),
                                         ME_FIELD(Model, flags, UInt, Reliable),
                                         ME_FIELD(Model, material, Asset, Reliable),
+                                        ME_FIELD(Model, layers, UInt, Reliable),
                                     });
     registry.add<DirectionalLight>(kDirectionalLightName, {
                                                               ME_FIELD(DirectionalLight, color, UInt, Reliable),

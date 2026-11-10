@@ -69,7 +69,9 @@ struct Property {
     SamplerWrap wrap = SamplerWrap::Repeat;
 };
 
-enum class MaterialModel : uint8_t { Lit, Unlit };
+// FullScreen: a full-screen effect for renderer features (Full Screen Pass): no mesh; Base Color
+// over the whole image, which it reads with the Blit Source node.
+enum class MaterialModel : uint8_t { Lit, Unlit, FullScreen };
 enum class NormalSpace : uint8_t { Tangent, Object, World };
 
 struct GraphSettings {

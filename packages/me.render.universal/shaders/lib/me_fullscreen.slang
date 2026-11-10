@@ -1,0 +1,46 @@
+// Multi Engine shader library: full-screen passes (renderer features). A full-screen shader
+// draws one triangle over its target and reads what the pass hands it:
+//
+//   set 2, binding 0  Blit Source: the image so far (camera color) or the pass's source texture
+//   set 2, binding 1  Scene Depth: the camera depth (0 = near, 1 = far; Vulkan clip space)
+//
+// Colors in the camera image are stored sRGB-encoded; meSampleBlitSource() returns linear
+// colors, so effects work in linear space and write meOutput(color) at the end.
+// Shader graphs with the "Full Screen" material type are built on this file
+// (me_fullscreen_main.slang); hand-written effects can include it too (shaders/fullscreen.slang).
+#pragma once
+#include "me_core.slang"
+
+[[vk::binding(0, 2)]] Sampler2D meBlitSourceTexture;
+[[vk::binding(1, 2)]] Sampler2D meSceneDepthTexture;
+
+struct MEFullscreenVaryings
+{
+    float4 position : SV_Position;
+    float2 uv;  // 0..1, (0,0) = top left (texture space)
+};
+
+// One triangle that covers the screen: (0,0)-(2,0)-(0,2) in uv.
+[shader("vertex")]
+MEFullscreenVaryings vsFullscreen(uint vertexId : SV_VulkanVertexID)
+{
+    MEFullscreenVaryings o;
+    o.uv = float2((vertexId << 1) & 2, vertexId & 2);
+    o.position = float4(o.uv * 2.0 - 1.0, 0.0, 1.0);
+    return o;
+}
+
+// The source image at uv (linear color).
+float4 meSampleBlitSource(float2 uv)
+{
+    float4 c = meBlitSourceTexture.SampleLevel(uv, 0);
+    return float4(meSRGBToLinear(c.rgb), c.a);
+}
+// The source as stored (no color conversion): exact copies.
+float4 meSampleBlitSourceRaw(float2 uv) { return meBlitSourceTexture.SampleLevel(uv, 0); }
+
+// Raw depth (0..1) at uv.
+float meSampleSceneDepth(float2 uv) { return meSceneDepthTexture.SampleLevel(uv, 0).r; }
+
+// What a full-screen shader returns: back to the stored (sRGB) encoding.
+float4 meOutput(float3 linearColor, float alpha) { return float4(meLinearToSRGB(max(linearColor, 0.0)), alpha); }

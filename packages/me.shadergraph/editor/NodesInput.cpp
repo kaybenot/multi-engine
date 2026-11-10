@@ -378,6 +378,55 @@ void registerInputNodes(NodeLibrary& lib) {
         d.keywords = {"sky", "environment"};
         lib.add(d);
     }
+    // ---- full-screen passes (Full Screen material type, renderer features). In other graphs and in
+    // node previews there is no image: they show a placeholder.
+    {
+        NodeDef d = node("input.blitsource", "Blit Source", "Input/Full Screen",
+                         "The image a Full Screen Pass works on (what was rendered so far), linear color. Only in Full Screen graphs.");
+        d.inputs = {inBound("UV", V2, Binding::UV0)};
+        d.outputs = {out("RGBA", V4), out("RGB", V3), out("A", F)};
+        d.emit = [](EmitContext& c) {
+            const std::string uv = c.input(0);
+            c.line("#if ME_FULLSCREEN");
+            c.line(c.output(0) + " = meSampleBlitSource(" + uv + ".xy);");
+            c.line("#else");
+            c.line(c.output(0) + " = float4(" + uv + ".xy, 0.5, 1.0);  // no image outside full-screen passes");
+            c.line("#endif");
+            c.line(c.output(1) + " = " + c.output(0) + ".rgb;");
+            c.line(c.output(2) + " = " + c.output(0) + ".a;");
+        };
+        d.keywords = {"screen color", "scene color", "source", "camera color", "post process"};
+        lib.add(d);
+    }
+    {
+        NodeDef d = node("input.scenedepth", "Scene Depth", "Input/Full Screen",
+                         "The camera depth under the pixel. Raw: 0..1 as stored; Eye: distance from the camera plane in meters; "
+                         "World Position: where that surface is. Only in Full Screen graphs.");
+        d.options = {choice("Mode", {"Eye", "Raw", "Linear 01"})};
+        d.inputs = {inBound("UV", V2, Binding::UV0)};
+        d.outputs = {out("Depth", F), out("World Position", V3)};
+        d.emit = [](EmitContext& c) {
+            const std::string uv = c.input(0);
+            const std::string raw = c.output(0) + "_raw";
+            c.line("#if ME_FULLSCREEN");
+            c.line("float " + raw + " = meSampleSceneDepth(" + uv + ".xy);");
+            c.line("#else");
+            c.line("float " + raw + " = 1.0;");
+            c.line("#endif");
+            switch (c.choice("Mode")) {
+                case 1: c.line(c.output(0) + " = " + raw + ";"); break;
+                case 2: c.line(c.output(0) + " = saturate(meLinearEyeDepth(" + raw + ") * meFrame.cameraParams.z);"); break;
+                default: c.line(c.output(0) + " = meLinearEyeDepth(" + raw + ");"); break;
+            }
+            c.line("#if ME_FULLSCREEN");
+            c.line(c.output(1) + " = meWorldPositionFromDepth(" + uv + ".xy, " + raw + ");");
+            c.line("#else");
+            c.line(c.output(1) + " = IN.positionWS;");
+            c.line("#endif");
+        };
+        d.keywords = {"depth", "z buffer", "fog", "linear depth"};
+        lib.add(d);
+    }
     {
         NodeDef d = node("input.screen", "Screen", "Input/Scene", "Size of the render target in pixels.");
         d.outputs = {out("Width", F), out("Height", F), out("Texel Size", V2)};

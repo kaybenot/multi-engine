@@ -556,6 +556,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     scene_->setRenderPath(project_.settings.get<RenderingSettings>().renderPath);  // Project Settings > Rendering
     scene_->setMaxLights(project_.settings.get<RenderingSettings>().maxLights);
     scene_->setShadowSettings(project_.settings.get<RenderingSettings>().shadows);
+    scene_->setFeatures(project_.settings.get<RenderingSettings>().features);  // Renderer Features
     drawItems_.clear();
     drawn_.clear();
 
@@ -593,6 +594,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
                 item.mesh = scene_->meshFor(model->mesh);
                 item.material = scene_->materialFor(model->material);
                 item.castShadows = (model->flags & kModelNoShadowCasting) == 0;
+                item.layers = model->layers;
                 unpackColor(model->tint, in.color);
             } else if (marker) {  // spawners, player starts, ...: a small purple block
                 item.castShadows = false;  // editor-only markers

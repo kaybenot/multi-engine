@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cfloat>
 #include <climits>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include <imgui.h>
@@ -82,6 +84,45 @@ inline bool sliderInt(const char* label, int* v, int softMin, int softMax, const
 // A plain number field without an upper/lower bound other than the hard limits.
 inline bool dragFloat(const char* label, float* v, float speed, float hardMin = -FLT_MAX, float hardMax = FLT_MAX, const char* format = "%.3f") {
     return ImGui::DragFloat(label, v, speed, hardMin, hardMax, format, ImGuiSliderFlags_AlwaysClamp);
+}
+
+// A bit mask of rendering layers (Model::layers, renderer feature filters): a button that lists
+// the layers that are on and opens checkboxes for the first 16.
+inline bool layerMask(const char* label, uint32_t& mask) {
+    char text[64];
+    if (mask == 0) std::snprintf(text, sizeof(text), "Nothing");
+    else if (mask == 0xFFFFFFFFu) std::snprintf(text, sizeof(text), "Everything");
+    else {
+        int n = 0, first = -1;
+        for (int i = 0; i < 32; ++i)
+            if (mask & (1u << i)) {
+                if (first < 0) first = i;
+                ++n;
+            }
+        if (n == 1) std::snprintf(text, sizeof(text), "Layer %d", first);
+        else std::snprintf(text, sizeof(text), "%d layers", n);
+    }
+    bool changed = false;
+    ImGui::PushID(label);
+    if (ImGui::Button(text, ImVec2(ImGui::CalcItemWidth(), 0))) ImGui::OpenPopup("mask");
+    detail::labelAfter(label);
+    if (ImGui::BeginPopup("mask")) {
+        if (ImGui::Selectable("Everything")) mask = 0xFFFFFFFFu, changed = true;
+        if (ImGui::Selectable("Nothing")) mask = 0, changed = true;
+        ImGui::Separator();
+        for (int i = 0; i < 16; ++i) {
+            char name[16];
+            std::snprintf(name, sizeof(name), "Layer %d", i);
+            bool on = (mask & (1u << i)) != 0;
+            if (ImGui::Checkbox(name, &on)) {
+                mask = on ? mask | (1u << i) : mask & ~(1u << i);
+                changed = true;
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return changed;
 }
 
 }  // namespace me::editor::ui

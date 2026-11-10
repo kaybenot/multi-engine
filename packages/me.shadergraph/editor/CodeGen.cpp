@@ -325,6 +325,7 @@ public:
         const bool preview = options.previewNode != kNoNode;
         const NodeId vm = graph.master(true), fm = graph.master(false);
         const bool lit = s.model == MaterialModel::Lit && !preview;
+        const bool fullScreen = s.model == MaterialModel::FullScreen && !preview;
 
         // --- vertex stage
         beginStage(true);
@@ -394,7 +395,10 @@ public:
         src << "#define ME_TWO_SIDED " << (s.cull == CullMode::Off ? 1 : 0) << "\n";
         src << "#define ME_HAS_NORMAL " << (hasNormal ? 1 : 0) << "\n";
         src << "#define ME_NORMAL_SPACE " << static_cast<int>(s.normalSpace) << "\n";
-        src << "#include \"me_core.slang\"\n#include \"me_lighting.slang\"\n#include \"me_nodes.slang\"\n\n";
+        src << "#define ME_FULLSCREEN " << (fullScreen ? 1 : 0) << "\n";
+        src << "#include \"me_core.slang\"\n#include \"me_lighting.slang\"\n";
+        if (fullScreen) src << "#include \"me_fullscreen.slang\"\n";
+        src << "#include \"me_nodes.slang\"\n\n";
         src << "struct MEMaterial\n{\n    float4 p[" << std::max<size_t>(1, properties.size()) << "];\n};\n";
         src << "[[vk::binding(1, 0)]] ConstantBuffer<MEMaterial> meMaterial;\n";
         for (const ShaderProperty& p : properties)
@@ -410,7 +414,7 @@ public:
                "    s.metallic = 0.0;\n    s.smoothness = 0.5;\n    s.emission = float3(0, 0, 0);\n    s.occlusion = 1.0;\n    s.alpha = 1.0;\n"
                "    s.alphaClip = 0.5;\n"
             << fragmentBody << "    return s;\n}\n\n";
-        src << "#include \"me_graph_main.slang\"\n";
+        src << (fullScreen ? "#include \"me_fullscreen_main.slang\"\n" : "#include \"me_graph_main.slang\"\n");
         return src.str();
     }
 };
@@ -643,6 +647,13 @@ CodeGenResult generate(const Graph& graph, const CodeGenOptions& options) {
     // a connected vertex position may change every frame (wind, waves): shadow caching must not trust it
     const NodeId vertexMaster = graph.master(true);
     sh.state.vertexOffset = vertexMaster != kNoNode && graph.linkTo(vertexMaster, 0) != nullptr;
+    sh.state.fullScreen = s.model == MaterialModel::FullScreen && !preview;
+    if (sh.state.fullScreen) {
+        sh.state.depthWrite = false;
+        sh.state.cull = CullMode::Off;
+        sh.state.alphaClip = false;
+        sh.state.vertexOffset = false;
+    }
     sh.properties = gen.properties;
     sh.uniformBytes = static_cast<uint32_t>(std::max<size_t>(1, gen.properties.size()) * 16);
     sh.textureCount = 0;
