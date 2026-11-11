@@ -215,6 +215,43 @@ bool loadWorld(World& world, const json& scene, std::vector<EntityId>* created, 
     return true;
 }
 
+namespace {
+struct UpgraderEntry {
+    int toVersion;
+    std::string name;
+    SceneUpgrader upgrade;
+};
+std::vector<UpgraderEntry>& upgraders() {
+    static std::vector<UpgraderEntry> list;
+    return list;
+}
+bool sceneLike(const json& j) { return j.is_object() && j.contains("entities") && j["entities"].is_array(); }
+}  // namespace
+
+void registerSceneUpgrader(int toVersion, std::string name, SceneUpgrader upgrade) {
+    auto& list = upgraders();
+    for (UpgraderEntry& e : list)
+        if (e.name == name && e.toVersion == toVersion) {
+            e.upgrade = std::move(upgrade);
+            return;
+        }
+    list.push_back({toVersion, std::move(name), std::move(upgrade)});
+}
+
+void upgradeScene(json& data) {
+    if (!sceneLike(data)) return;
+    int version = 1;
+    if (auto it = data.find("version"); it != data.end() && it->is_number_integer()) version = it->get<int>();
+    if (version >= kVersion) return;
+    for (int to = version + 1; to <= kVersion; ++to)
+        for (const UpgraderEntry& u : upgraders()) {
+            if (u.toVersion != to) continue;
+            for (json& entity : data["entities"])
+                if (entity.is_object() && entity.contains("components") && entity["components"].is_object()) u.upgrade(entity["components"]);
+        }
+    data["version"] = kVersion;
+}
+
 bool readJson(const fs::path& path, json& out, std::string* error) {
     std::ifstream in(path);
     if (!in) {
@@ -223,6 +260,9 @@ bool readJson(const fs::path& path, json& out, std::string* error) {
     }
     try {
         out = json::parse(in);
+        // scenes and prefabs of older versions (also a scene inside a play / recovery file)
+        if (sceneLike(out)) upgradeScene(out);
+        else if (out.is_object() && out.contains("scene") && sceneLike(out["scene"])) upgradeScene(out["scene"]);
         return true;
     } catch (const std::exception& e) {
         if (error) *error = path.string() + ": " + e.what();

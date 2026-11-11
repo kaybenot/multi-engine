@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "me/assets/AssetDatabase.h"
 #include "me/core/Json.h"
 
 namespace me {
@@ -86,6 +87,112 @@ void ShadowSettings::read(const json& j) {
     s.maxLocalShadows = std::min<uint32_t>(s.maxLocalShadows, 256);
 }
 
+// ============================================================================ quality
+
+namespace {
+const char* kAntiAliasingNames[] = {"none", "fxaa", "smaa", "taa"};
+int g_activeQuality = -1;
+}  // namespace
+
+int activeQualityLevel() { return g_activeQuality; }
+void setActiveQualityLevel(int index) { g_activeQuality = index; }
+
+json QualityLevel::write() const {
+    return {{"name", name},
+            {"postProcessing", postProcessing},
+            {"highQualityBloom", highQualityBloom},
+            {"lutSize", lutSize},
+            {"antiAliasing", kAntiAliasingNames[static_cast<size_t>(antiAliasing)]},
+            {"renderScale", renderScale},
+            {"taaSharpness", taaSharpness},
+            {"volumetricFog", volumetricFog},
+            {"fogTileSize", fogTileSize},
+            {"fogSlices", fogSlices},
+            {"cloudsQuality", cloudsQuality},
+            {"waterQuality", waterQuality},
+            {"ambientOcclusion", ambientOcclusion},
+            {"screenSpaceReflections", screenSpaceReflections},
+            {"depthOfField", depthOfField},
+            {"motionBlur", motionBlur},
+            {"skyUpdateFrames", skyUpdateFrames}};
+}
+
+void QualityLevel::read(const json& j) {
+    if (!j.is_object()) return;
+    jsonRead(j, "name", name);
+    jsonRead(j, "postProcessing", postProcessing);
+    jsonRead(j, "highQualityBloom", highQualityBloom);
+    jsonRead(j, "lutSize", lutSize);
+    std::string aa = kAntiAliasingNames[static_cast<size_t>(antiAliasing)];
+    jsonRead(j, "antiAliasing", aa);
+    for (size_t i = 0; i < std::size(kAntiAliasingNames); ++i)
+        if (aa == kAntiAliasingNames[i]) antiAliasing = static_cast<AntiAliasing>(i);
+    jsonRead(j, "renderScale", renderScale);
+    jsonRead(j, "taaSharpness", taaSharpness);
+    jsonRead(j, "volumetricFog", volumetricFog);
+    jsonRead(j, "fogTileSize", fogTileSize);
+    jsonRead(j, "fogSlices", fogSlices);
+    jsonRead(j, "cloudsQuality", cloudsQuality);
+    jsonRead(j, "waterQuality", waterQuality);
+    jsonRead(j, "ambientOcclusion", ambientOcclusion);
+    jsonRead(j, "screenSpaceReflections", screenSpaceReflections);
+    jsonRead(j, "depthOfField", depthOfField);
+    jsonRead(j, "motionBlur", motionBlur);
+    jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
+    lutSize = lutSize <= 16 ? 16 : lutSize <= 32 ? 32 : 64;
+    renderScale = std::clamp(renderScale, 0.5f, 1.0f);
+    taaSharpness = std::clamp(taaSharpness, 0.0f, 1.0f);
+    fogTileSize = fogTileSize <= 8 ? 8 : 16;
+    fogSlices = std::clamp<uint32_t>(fogSlices, 32, 128);
+    cloudsQuality = std::min<uint32_t>(cloudsQuality, 3);
+    waterQuality = std::min<uint32_t>(waterQuality, 3);
+    skyUpdateFrames = std::clamp<uint32_t>(skyUpdateFrames, 1, 16);
+}
+
+std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
+    QualityLevel low;
+    low.name = "Low";
+    low.highQualityBloom = false;
+    low.lutSize = 16;
+    low.antiAliasing = AntiAliasing::FXAA;
+    low.volumetricFog = false;
+    low.fogTileSize = 16;
+    low.fogSlices = 32;
+    low.cloudsQuality = 0;
+    low.waterQuality = 0;
+    low.ambientOcclusion = false;
+    low.screenSpaceReflections = false;
+    low.depthOfField = false;
+    low.motionBlur = false;
+    low.skyUpdateFrames = 8;
+    QualityLevel medium;
+    medium.name = "Medium";
+    medium.highQualityBloom = false;
+    medium.antiAliasing = AntiAliasing::SMAA;
+    medium.fogTileSize = 16;
+    medium.fogSlices = 48;
+    medium.cloudsQuality = 1;
+    medium.waterQuality = 1;
+    medium.screenSpaceReflections = false;
+    medium.skyUpdateFrames = 6;
+    QualityLevel high;
+    high.name = "High";
+    QualityLevel ultra;
+    ultra.name = "Ultra";
+    ultra.lutSize = 64;
+    ultra.fogSlices = 128;
+    ultra.cloudsQuality = 3;
+    ultra.waterQuality = 3;
+    ultra.skyUpdateFrames = 2;
+    return {low, medium, high, ultra};
+}
+
+const QualityLevel& RenderingSettings::quality(uint32_t index) const {
+    static const QualityLevel fallback;
+    if (qualityLevels.empty()) return fallback;
+    return qualityLevels[std::min<size_t>(index, qualityLevels.size() - 1)];
+}
+
 namespace {
 json featuresJson(const std::vector<RendererFeatureEntry>& features) {
     json list = json::array();
@@ -100,7 +207,14 @@ json RenderingSettings::write() const {
     return {{"renderPath", renderPathName(s.renderPath)},
             {"maxLights", s.maxLights},
             {"shadows", s.shadows.write()},
-            {"features", featuresJson(s.features)}};
+            {"features", featuresJson(s.features)},
+            {"defaultVolumeProfile", s.defaultVolumeProfile ? AssetDatabase::idToString(s.defaultVolumeProfile) : std::string()},
+            {"qualityLevels", [&] {
+                 json list = json::array();
+                 for (const QualityLevel& q : s.qualityLevels) list.push_back(q.write());
+                 return list;
+             }()},
+            {"defaultQuality", s.defaultQuality}};
 }
 void RenderingSettings::read(const json& j) {
     RenderingSettings& s = *this;
@@ -118,6 +232,20 @@ void RenderingSettings::read(const json& j) {
             if (f.contains("settings") && f["settings"].is_object()) e.settings = f["settings"];
             if (!e.type.empty()) s.features.push_back(std::move(e));
         }
+    std::string profile;
+    jsonRead(j, "defaultVolumeProfile", profile);
+    s.defaultVolumeProfile = AssetDatabase::idFromString(profile);
+    if (j.is_object() && j.contains("qualityLevels") && j["qualityLevels"].is_array() && !j["qualityLevels"].empty()) {
+        s.qualityLevels.clear();
+        for (const json& q : j["qualityLevels"]) {
+            QualityLevel level;
+            level.read(q);
+            s.qualityLevels.push_back(std::move(level));
+        }
+    }
+    jsonRead(j, "defaultQuality", s.defaultQuality);
+    if (s.qualityLevels.empty()) s.qualityLevels = defaultQualityLevels();
+    s.defaultQuality = std::min<uint32_t>(s.defaultQuality, static_cast<uint32_t>(s.qualityLevels.size() - 1));
     s.maxLights = std::clamp<uint32_t>(s.maxLights, 1, 65536);
     s.renderPath = RenderPath::ClusteredForward;  // the only path so far (unknown names fall back to it)
     // (field of view and background are per camera now: the Camera component)

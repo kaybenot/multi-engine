@@ -1,0 +1,808 @@
+// Editor part of package me.rendering: volume profiles (.volume) in the Create menus and the
+// inspector (add effects, override parameters, live preview while dragging), Entity > Volume,
+// the Volume / LocalFogVolume components in the inspector and the scene view, Project Settings >
+// Quality (quality levels and the default volume profile), and tools for AI assistants
+// (render_volume_profile, render_environment).
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <unordered_map>
+
+#include <nlohmann/json.hpp>
+
+#include "me/core/Log.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorPackage.h"
+#include "me/editor/EditorTools.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/rendering/Environment.h"
+#include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingSettings.h"
+#include "me/runtime/ProjectSettings.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+namespace me::editor {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path uniqueFile(const fs::path& folder, const std::string& stem, const std::string& ext) {
+    std::error_code ec;
+    fs::path p = folder / (stem + ext);
+    for (int i = 2; fs::exists(p, ec); ++i) p = folder / (stem + " " + std::to_string(i) + ext);
+    return p;
+}
+
+float toSrgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(std::max(c, 0.0f), 1.0f / 2.4f) - 0.055f; }
+float toLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+
+uint32_t bit(AssetType t) { return 1u << static_cast<uint32_t>(t); }
+
+constexpr const char* kClientOnly = "MultiEngine.ClientOnly";  // package me.netcode's marker
+
+// A profile with a good start for a new outdoor scene.
+VolumeProfile outdoorPreset() {
+    VolumeProfile p;
+    auto set = [&](const char* dotted, auto value) {
+        const int i = findEnvironmentParam(dotted);
+        if (i < 0) return;
+        const EnvironmentParam& param = environmentParams()[static_cast<size_t>(i)];
+        EnvValue v = getEnvironmentValue(EnvironmentSettings{}, param);
+        if constexpr (std::is_same_v<decltype(value), int>) v.i = value;
+        else v.f[0] = static_cast<float>(value);
+        p.set(static_cast<uint16_t>(i), v);
+    };
+    set("exposure.mode", static_cast<int>(ExposureMode::Automatic));
+    set("exposure.minEV", 6.0f);
+    set("exposure.maxEV", 15.0f);
+    set("tonemapping.mode", static_cast<int>(TonemapMode::ACES));
+    set("bloom.intensity", 0.15f);
+    set("sky.type", static_cast<int>(SkyType::Physical));
+    set("fog.enabled", 1);
+    set("fog.meanFreePath", 1500.0f);
+    set("fog.maxHeight", 300.0f);
+    set("fog.volumetric", 1);
+    return p;
+}
+
+}  // namespace
+
+class RenderingEditor final : public EditorPackage {
+public:
+    // ================================================================ files
+    void drawCreateMenu(const fs::path& folder) override {
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Volume Profile"))) {
+            const fs::path file = createProfile(folder, "New Volume Profile", VolumeProfile{});
+            if (!file.empty()) context_->selectFile(file);
+        }
+    }
+
+    bool drawAssetInspector(const AssetInfo& info) override {
+        if (info.type != AssetType::VolumeProfile) return false;
+        profileInspector(info);
+        return true;
+    }
+
+    void update(float) override {
+        // write edited profiles once the mouse lets go (dragging a slider changes the preview only)
+        if (ImGui::IsAnyItemActive()) return;
+        for (auto it = edits_.begin(); it != edits_.end();) {
+            if (it->second.dirty) {
+                std::string error;
+                if (const AssetInfo* info = context_->assets().find(it->first)) {
+                    if (!writeVolumeProfile(info->path, it->second.profile, &error)) logError("{}", error);
+                }
+                it->second.dirty = false;
+            }
+            ++it;
+        }
+    }
+
+    void onEvent(EditorEvent event) override {
+        if (event == EditorEvent::FilesChanged) {
+            edits_.clear();  // re-read what is on disk (git, external editors)
+            VolumeProfileCache::instance().clear();
+        }
+    }
+
+    // ================================================================ menus
+    void drawMenu(Menu menu) override {
+        if (menu != Menu::Entity) return;
+        if (!ImGui::BeginMenu(tr("Volume"))) return;
+        if (ImGui::MenuItem(tr("Global Volume"))) createVolume(VolumeShape::Global, "Global Volume", false);
+        if (ImGui::MenuItem(tr("Global Volume (sky, fog, auto exposure)"))) createVolume(VolumeShape::Global, "Sky and Fog Volume", true);
+        if (ImGui::MenuItem(tr("Box Volume"))) createVolume(VolumeShape::Box, "Box Volume", false);
+        if (ImGui::MenuItem(tr("Sphere Volume"))) createVolume(VolumeShape::Sphere, "Sphere Volume", false);
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Local Fog Volume"))) {
+            const EntityId e = context_->createEntity("Local Fog");
+            World& world = context_->editWorld();
+            world.add(context_->registry().idOf(kLocalFogVolumeName), e);
+            world.add(context_->registry().idOf(kClientOnly), e);
+            context_->markSceneChanged();
+        }
+        ImGui::EndMenu();
+    }
+
+    // ================================================================ inspector
+    bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* data, FieldWidget& out) override {
+        static const std::vector<const char*> kShapes = {"Global", "Box", "Sphere"};
+        if (c.name == kVolumeName) {
+            const auto* v = reinterpret_cast<const Volume*>(data);
+            const bool global = v && v->shape == static_cast<uint32_t>(VolumeShape::Global);
+            if (f.name == "shape") {
+                out.kind = FieldWidget::Kind::Enum;
+                out.options = kShapes;
+                out.tooltip = "Global: everywhere. Box / Sphere: inside the shape (scaled by the Transform), fading out over Blend Distance.";
+            } else if (f.name == "size") {
+                out.kind = global ? FieldWidget::Kind::Hidden : FieldWidget::Kind::Default;
+                out.tooltip = "Box: full size in meters. Sphere: x = radius.";
+            } else if (f.name == "blendDistance") {
+                out.kind = global ? FieldWidget::Kind::Hidden : FieldWidget::Kind::Default;
+                out.min = 0.0f;
+                out.max = 1000.0f;
+                out.tooltip = "Meters outside the shape over which the volume fades out.";
+            } else if (f.name == "weight") {
+                out.kind = FieldWidget::Kind::Slider;
+                out.min = 0.0f;
+                out.max = 1.0f;
+                out.tooltip = "How much the volume counts (0..1). Change it from code for flashes, or on the server for weather.";
+            } else if (f.name == "priority") {
+                out.tooltip = "Volumes with a higher priority are applied later (they win where they overlap).";
+            } else if (f.name == "profile") {
+                out.assetTypes = bit(AssetType::VolumeProfile);
+                out.tooltip = "The .volume asset: which effects this volume overrides and with what.";
+            } else if (f.name == "layers") {
+                out.tooltip = "Bit mask matched against the camera's Volume Layers.";
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if (c.name == kLocalFogVolumeName) {
+            if (f.name == "albedo") out.kind = FieldWidget::Kind::Color;
+            else if (f.name == "meanFreePath") out.tooltip = "Meters: at this distance the fog hides ~63%. Smaller = thicker.";
+            else if (f.name == "noiseIntensity") {
+                out.kind = FieldWidget::Kind::Slider;
+                out.min = 0.0f;
+                out.max = 1.0f;
+            } else if (f.name == "blendDistance") out.tooltip = "Meters inside the box over which the fog fades in (soft edges).";
+            else return false;
+            return true;
+        }
+        if (c.name == kCameraName) {
+            if (f.name == "volumeLayers") out.tooltip = "Which Volume layers affect this camera (bit mask).";
+            else if (f.name == "volumeTrigger")
+                out.tooltip = "Entity whose position picks box / sphere volumes (0 = the camera). Games set the local player here.";
+            else return false;
+            return true;
+        }
+        return false;
+    }
+
+    bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
+        if (c.name != kVolumeName) return false;
+        auto* v = static_cast<Volume*>(world.get(c.id, e));
+        if (!v) return false;
+        bool changed = false;
+        const AssetInfo* info = v->profile ? context_->assets().find(v->profile) : nullptr;
+        if (info) {
+            const VolumeProfile& p = editable(info->id).profile;
+            std::string summary;
+            for (size_t i = 0; i < environmentEffects().size(); ++i)
+                if (p.hasEffect(static_cast<uint16_t>(i))) {
+                    if (!summary.empty()) summary += ", ";
+                    summary += tr(environmentEffects()[i].label);
+                    if (!p.effectActive(static_cast<uint16_t>(i))) summary += tr(" (off)");
+                }
+            ui::hint(summary.empty() ? tr("The profile overrides nothing yet.") : summary.c_str());
+            if (ui::button(tr("Edit profile"), ui::Icon::Palette)) context_->selectFile(info->path);
+            ImGui::SameLine();
+            if (ui::button(tr("Clone"), ui::Icon::Plus, tr("A copy of the profile for this volume only"))) {
+                const fs::path file = createProfile(info->path.parent_path(), info->path.stem().string(), p);
+                if (!file.empty()) {
+                    v->profile = context_->assets().ensure(file);
+                    changed = true;
+                }
+            }
+        } else if (ui::button(tr("New profile"), ui::Icon::Plus, tr("Creates Assets/Volumes/<name>.volume and uses it here"))) {
+            const fs::path file = createProfile(context_->project().root / "Assets" / "Volumes", "Volume Profile", VolumeProfile{});
+            if (!file.empty()) {
+                v->profile = context_->assets().ensure(file);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    // ================================================================ scene view
+    void drawSceneOverlay(const SceneOverlay& view) override {
+        if (!view.world) return;
+        const ComponentRegistry& reg = view.world->registry();
+        const ComponentId volumeId = reg.idOf(kVolumeName), fogId = reg.idOf(kLocalFogVolumeName), transformId = reg.idOf(kTransformName);
+        if (transformId == kInvalidComponent) return;
+        auto drawBox = [&](const Transform& t, Vec3 size, ImU32 color) {
+            float r[3][3];
+            rotationMatrix(t.yaw, t.pitch, t.roll, r);
+            const Vec3 h{size.x * t.scale.x * 0.5f, size.y * t.scale.y * 0.5f, size.z * t.scale.z * 0.5f};
+            Vec3 corners[8];
+            for (int i = 0; i < 8; ++i) {
+                const float l[3] = {(i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z};
+                corners[i] = t.position + Vec3{r[0][0] * l[0] + r[0][1] * l[1] + r[0][2] * l[2], r[1][0] * l[0] + r[1][1] * l[1] + r[1][2] * l[2],
+                                               r[2][0] * l[0] + r[2][1] * l[1] + r[2][2] * l[2]};
+            }
+            static const int kEdges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+            for (const auto& e : kEdges) view.line(corners[e[0]], corners[e[1]], color);
+        };
+        auto drawSphere = [&](Vec3 c, float radius, ImU32 color) {
+            constexpr int kSeg = 48;
+            for (int axis = 0; axis < 3; ++axis)
+                for (int i = 0; i < kSeg; ++i) {
+                    const float a0 = 6.2831853f * static_cast<float>(i) / kSeg, a1 = 6.2831853f * static_cast<float>(i + 1) / kSeg;
+                    auto p = [&](float a) {
+                        const float s = std::sin(a) * radius, k = std::cos(a) * radius;
+                        return axis == 0 ? c + Vec3{0, s, k} : axis == 1 ? c + Vec3{s, 0, k} : c + Vec3{s, k, 0};
+                    };
+                    view.line(p(a0), p(a1), color);
+                }
+        };
+        const ImU32 accent = ui::accentColor();
+        if (volumeId != kInvalidComponent)
+            for (EntityId e : view.world->entitiesWith(volumeId)) {
+                const auto* v = static_cast<const Volume*>(view.world->get(volumeId, e));
+                const auto* t = static_cast<const Transform*>(view.world->get(transformId, e));
+                if (!v || !t || v->shape == static_cast<uint32_t>(VolumeShape::Global)) continue;
+                const bool selected = e == view.selected;
+                const ImU32 color = selected ? accent : IM_COL32(120, 200, 140, 110);
+                if (v->shape == static_cast<uint32_t>(VolumeShape::Sphere)) {
+                    const float s = std::max({std::abs(t->scale.x), std::abs(t->scale.y), std::abs(t->scale.z)});
+                    drawSphere(t->position, std::abs(v->size.x) * s, color);
+                    if (selected && v->blendDistance > 0.0f) drawSphere(t->position, std::abs(v->size.x) * s + v->blendDistance, IM_COL32(120, 200, 140, 60));
+                } else {
+                    drawBox(*t, v->size, color);
+                    if (selected && v->blendDistance > 0.0f) {
+                        Transform grown = *t;
+                        grown.scale = {1, 1, 1};
+                        drawBox(grown,
+                                {std::abs(v->size.x * t->scale.x) + 2 * v->blendDistance, std::abs(v->size.y * t->scale.y) + 2 * v->blendDistance,
+                                 std::abs(v->size.z * t->scale.z) + 2 * v->blendDistance},
+                                IM_COL32(120, 200, 140, 60));
+                    }
+                }
+            }
+        if (fogId != kInvalidComponent)
+            for (EntityId e : view.world->entitiesWith(fogId)) {
+                const auto* f = static_cast<const LocalFogVolume*>(view.world->get(fogId, e));
+                const auto* t = static_cast<const Transform*>(view.world->get(transformId, e));
+                if (f && t) drawBox(*t, f->size, e == view.selected ? accent : IM_COL32(190, 200, 220, 100));
+            }
+    }
+
+    // ================================================================ project settings
+    std::vector<std::string> settingsPages() const override { return {"Quality"}; }
+
+    bool drawSettingsPage(const std::string& page, ProjectSettings& settings) override {
+        if (page != "Quality") return false;
+        RenderingSettings rs = settings.get<RenderingSettings>();
+        bool changed = false;
+        ui::hint(tr("What the GPU may spend. Games offer these levels as graphics options (C#: GraphicsSettings.QualityLevel); how things look is "
+                    "the job of Volume components and their profiles."));
+        if (ui::beginProperties("##qualityTop")) {
+            ui::propertyRow(tr("Default Volume Profile"), tr("Applied under every Volume of every scene (exposure, tonemapping, sky, ...)."));
+            changed |= profileField("##defaultProfile", rs.defaultVolumeProfile);
+            ui::propertyRow(tr("Default Level"), tr("The editor and a game's first start use this level."));
+            std::vector<const char*> names;
+            for (const QualityLevel& q : rs.qualityLevels) names.push_back(q.name.c_str());
+            int current = static_cast<int>(rs.defaultQuality);
+            if (ImGui::Combo("##defaultQuality", &current, names.data(), static_cast<int>(names.size()))) {
+                rs.defaultQuality = static_cast<uint32_t>(current);
+                changed = true;
+            }
+            ui::endProperties();
+        }
+        ImGui::Spacing();
+        static const char* kAA[] = {"None", "FXAA", "SMAA", "TAA"};
+        static const char* kClouds[] = {"Layer only", "Low", "Medium", "High"};
+        static const char* kWater[] = {"Low", "Medium", "High", "Ultra"};
+        int remove = -1;
+        for (size_t i = 0; i < rs.qualityLevels.size(); ++i) {
+            QualityLevel& q = rs.qualityLevels[i];
+            ImGui::PushID(static_cast<int>(i));
+            const ui::HeaderResult h = ui::sectionHeader(q.name.c_str(), ui::Icon::Gear, i == rs.defaultQuality ? tr("default") : nullptr, false);
+            if (h.menu) ImGui::OpenPopup("levelMenu");
+            if (ImGui::BeginPopup("levelMenu")) {
+                if (ImGui::MenuItem(tr("Duplicate"))) {
+                    QualityLevel copy = q;
+                    copy.name += tr(" (copy)");
+                    rs.qualityLevels.insert(rs.qualityLevels.begin() + static_cast<long>(i) + 1, copy);
+                    changed = true;
+                }
+                if (ImGui::MenuItem(tr("Remove"), nullptr, false, rs.qualityLevels.size() > 1)) remove = static_cast<int>(i);
+                ImGui::EndPopup();
+            }
+            if (h.open && i < rs.qualityLevels.size() && ui::beginProperties("##level")) {
+                QualityLevel& l = rs.qualityLevels[i];
+                char name[64];
+                std::snprintf(name, sizeof(name), "%s", l.name.c_str());
+                ui::propertyRow(tr("Name"));
+                if (ImGui::InputText("##name", name, sizeof(name))) {
+                    l.name = name;
+                    changed = true;
+                }
+                auto check = [&](const char* label, bool& value, const char* tip = nullptr) {
+                    ui::propertyRow(tr(label), tip ? tr(tip) : nullptr);
+                    changed |= ImGui::Checkbox((std::string("##") + label).c_str(), &value);
+                };
+                auto combo = [&](const char* label, uint32_t& value, const char* const* items, int count, const char* tip = nullptr) {
+                    ui::propertyRow(tr(label), tip ? tr(tip) : nullptr);
+                    int v = static_cast<int>(value);
+                    if (ImGui::Combo((std::string("##") + label).c_str(), &v, items, count)) {
+                        value = static_cast<uint32_t>(v);
+                        changed = true;
+                    }
+                };
+                check("Post-processing", l.postProcessing, "Bloom, color grading and lens effects (exposure and tonemapping always run).");
+                check("High quality bloom", l.highQualityBloom, "13-tap filtered chain from half resolution (else quarter resolution).");
+                uint32_t lut = l.lutSize == 16 ? 0 : l.lutSize == 32 ? 1 : 2;
+                static const char* kLut[] = {"16", "32", "64"};
+                combo("Grading LUT size", lut, kLut, 3, "Precision of color grading (64: smoother gradients, more memory).");
+                l.lutSize = lut == 0 ? 16 : lut == 1 ? 32 : 64;
+                uint32_t aa = static_cast<uint32_t>(l.antiAliasing);
+                combo("Anti-aliasing", aa, kAA, 4, "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost.");
+                l.antiAliasing = static_cast<AntiAliasing>(aa);
+                ui::propertyRow(tr("Render scale"), tr("Draw smaller and upscale (with TAA: temporal upscaling). 1 = native."));
+                changed |= ImGui::SliderFloat("##scale", &l.renderScale, 0.5f, 1.0f, "%.2f");
+                ui::propertyRow(tr("TAA sharpness"));
+                changed |= ImGui::SliderFloat("##sharp", &l.taaSharpness, 0.0f, 1.0f, "%.2f");
+                check("Volumetric fog", l.volumetricFog, "Fog lit by the sun and lights (god rays). Off: the analytic height fog only.");
+                uint32_t tile = l.fogTileSize == 8 ? 0 : 1;
+                static const char* kTile[] = {"8 px", "16 px"};
+                combo("Fog resolution", tile, kTile, 2, "Screen pixels per froxel column.");
+                l.fogTileSize = tile == 0 ? 8 : 16;
+                ui::propertyRow(tr("Fog slices"), tr("Depth slices of the froxel grid."));
+                int slices = static_cast<int>(l.fogSlices);
+                if (ImGui::SliderInt("##slices", &slices, 32, 128)) {
+                    l.fogSlices = static_cast<uint32_t>(slices);
+                    changed = true;
+                }
+                combo("Clouds", l.cloudsQuality, kClouds, 4, "Volumetric clouds: ray-march steps and resolution (Layer only: the 2D cloud layer).");
+                combo("Water", l.waterQuality, kWater, 4, "FFT size, cascades and mesh density of oceans and lakes.");
+                check("Ambient occlusion", l.ambientOcclusion);
+                check("Screen space reflections", l.screenSpaceReflections);
+                check("Depth of field", l.depthOfField);
+                check("Motion blur", l.motionBlur);
+                ui::propertyRow(tr("Sky update frames"), tr("The sky's ambient light and reflections are refreshed over this many frames."));
+                int frames = static_cast<int>(l.skyUpdateFrames);
+                if (ImGui::SliderInt("##skyFrames", &frames, 1, 16)) {
+                    l.skyUpdateFrames = static_cast<uint32_t>(frames);
+                    changed = true;
+                }
+                ui::endProperties();
+            }
+            ImGui::PopID();
+        }
+        if (remove >= 0) {
+            rs.qualityLevels.erase(rs.qualityLevels.begin() + remove);
+            rs.defaultQuality = std::min<uint32_t>(rs.defaultQuality, static_cast<uint32_t>(rs.qualityLevels.size() - 1));
+            changed = true;
+        }
+        if (ui::button(tr("Add level"), ui::Icon::Plus)) {
+            QualityLevel q;
+            q.name = "Custom";
+            rs.qualityLevels.push_back(q);
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ui::button(tr("Reset to defaults"))) {
+            rs.qualityLevels = RenderingSettings::defaultQualityLevels();
+            rs.defaultQuality = 2;
+            changed = true;
+        }
+        if (changed) settings.set(rs);
+        return changed;
+    }
+
+    // ================================================================ tools
+    void registerTools(ToolRegistry& tools) override {
+        tools.add({
+            .name = "render_volume_profile",
+            .title = "Read / change a volume profile",
+            .description =
+                "Volume profiles (.volume, package me.rendering) hold the post-processing, sky, fog and clouds of Volume entities: which "
+                "parameters of which effects they override. Without 'set' / 'remove' this returns the profile's overrides as {effect: {param: "
+                "value}} plus every effect and parameter that exists (kind, range, options, description). 'set' is {effect: {param: value}} "
+                "(numbers, booleans, enum names like \"Automatic\", colors as linear [r, g, b], textures as asset ids in hex); 'remove' lists "
+                "\"effect.param\" or \"effect\" to stop overriding. Volume entities reference profiles with the Volume component's 'profile' "
+                "field; Entity > Volume creates them. Units: exposure in EV100, sky brightness in nits, distances in meters.",
+            .input = ToolSchema()
+                         .string("profile", "The profile: a path relative to the project (Assets/Volumes/Day.volume) or an asset id (hex)", true)
+                         .object("set", "Overrides to add or change: {effect: {param: value}}")
+                         .stringArray("remove", "Overrides to remove: \"bloom.intensity\" or a whole effect \"bloom\"")
+                         .boolean("create", "Create the file when it does not exist (default false)"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return profileTool(args); },
+        });
+        tools.add({
+            .name = "render_environment",
+            .title = "What a camera sees (volumes)",
+            .description = "The blended environment (exposure, tonemapping, bloom, sky, fog, clouds, ...) at a position of the edited scene "
+                           "(default: the scene view camera), with the volumes that contribute and their weights. Values that differ from "
+                           "the built-in defaults are listed as {effect: {param: value}}.",
+            .input = ToolSchema().vec3("position", "World position in meters (default: the scene view camera)"),
+            .readOnly = true,
+            .handler = [this](const ToolArgs& args, ToolCall&) { return environmentTool(args); },
+        });
+    }
+
+private:
+    struct Edit {
+        VolumeProfile profile;
+        bool dirty = false;
+    };
+    std::unordered_map<AssetId, Edit> edits_;
+
+    Edit& editable(AssetId id) {
+        auto it = edits_.find(id);
+        if (it != edits_.end()) return it->second;
+        Edit e;
+        if (const AssetInfo* info = context_->assets().find(id)) readVolumeProfile(info->path, e.profile);
+        return edits_.emplace(id, std::move(e)).first->second;
+    }
+
+    void changedProfile(AssetId id) {
+        Edit& e = edits_[id];
+        e.dirty = true;
+        VolumeProfileCache::instance().put(id, e.profile);  // the views show it right away
+    }
+
+    fs::path createProfile(const fs::path& folder, const std::string& stem, const VolumeProfile& profile) {
+        std::error_code ec;
+        fs::create_directories(folder, ec);
+        const fs::path file = uniqueFile(folder, stem, ".volume");
+        std::string error;
+        if (!writeVolumeProfile(file, profile, &error)) {
+            logError("{}", error);
+            return {};
+        }
+        context_->refreshAssets();
+        return file;
+    }
+
+    void createVolume(VolumeShape shape, const char* name, bool outdoor) {
+        const EntityId e = context_->createEntity(name);
+        if (e == kInvalidEntity) return;
+        World& world = context_->editWorld();
+        const ComponentRegistry& reg = context_->registry();
+        auto* v = static_cast<Volume*>(world.add(reg.idOf(kVolumeName), e));
+        world.add(reg.idOf(kClientOnly), e);  // usually client-side (servers may own weather volumes)
+        if (v) {
+            v->shape = static_cast<uint32_t>(shape);
+            if (shape != VolumeShape::Global) v->blendDistance = 2.0f;
+            if (shape == VolumeShape::Sphere) v->size = {5, 5, 5};
+            const fs::path file = createProfile(context_->project().root / "Assets" / "Volumes", name, outdoor ? outdoorPreset() : VolumeProfile{});
+            if (!file.empty()) v->profile = context_->assets().ensure(file);
+        }
+        context_->markSceneChanged();
+    }
+
+    // ---- widgets
+    bool profileField(const char* id, uint64_t& value) { return assetCombo(id, value, AssetType::VolumeProfile); }
+
+    bool assetCombo(const char* id, uint64_t& value, AssetType type) {
+        bool changed = false;
+        const AssetInfo* current = value ? context_->assets().find(value) : nullptr;
+        const std::string label = current ? current->path.filename().string() : (value ? tr("(missing)") : tr("None"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo(id, label.c_str())) {
+            if (ImGui::Selectable(tr("None"), value == 0)) {
+                value = 0;
+                changed = true;
+            }
+            for (const AssetInfo* info : context_->assets().all()) {
+                if (info->type != type) continue;
+                if (ImGui::Selectable(info->relative.c_str(), info->id == value)) {
+                    value = info->id;
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET"); p && p->DataSize == sizeof(AssetId)) {
+                const AssetId dropped = *static_cast<const AssetId*>(p->Data);
+                if (const AssetInfo* info = context_->assets().find(dropped); info && info->type == type) {
+                    value = dropped;
+                    changed = true;
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
+        return changed;
+    }
+
+    // One parameter's value widget. Returns true when the value changed.
+    bool valueWidget(const EnvironmentParam& p, EnvValue& v) {
+        const char* id = "##v";
+        switch (p.kind) {
+            case EnvParamKind::Float: {
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (p.max > p.min) {
+                    const ImGuiSliderFlags flags = p.logarithmic ? ImGuiSliderFlags_Logarithmic : 0;
+                    return ImGui::SliderFloat(id, &v.f[0], p.min, p.max, std::abs(p.max) >= 1000 ? "%.0f" : "%.3f", flags);
+                }
+                return ImGui::DragFloat(id, &v.f[0], 0.01f);
+            }
+            case EnvParamKind::Int: ImGui::SetNextItemWidth(-FLT_MIN); return ImGui::DragInt(id, &v.i, 0.1f);
+            case EnvParamKind::Bool: {
+                bool b = v.i != 0;
+                if (!ImGui::Checkbox(id, &b)) return false;
+                v.i = b ? 1 : 0;
+                return true;
+            }
+            case EnvParamKind::Enum: {
+                std::vector<const char*> names;
+                for (const char* o : p.options) names.push_back(tr(o));
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                return ImGui::Combo(id, &v.i, names.data(), static_cast<int>(names.size()));
+            }
+            case EnvParamKind::Color:
+            case EnvParamKind::HdrColor: {
+                float c[3] = {toSrgb(v.f[0]), toSrgb(v.f[1]), toSrgb(v.f[2])};
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                const ImGuiColorEditFlags flags = p.kind == EnvParamKind::HdrColor ? ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float : 0;
+                if (!ImGui::ColorEdit3(id, c, flags)) return false;
+                for (int i = 0; i < 3; ++i) v.f[i] = toLinear(c[i]);
+                return true;
+            }
+            case EnvParamKind::Trackball: {
+                float c[3] = {toSrgb(v.f[0]), toSrgb(v.f[1]), toSrgb(v.f[2])};
+                bool changed = false;
+                if (ImGui::ColorEdit3("##c", c, ImGuiColorEditFlags_NoInputs)) {
+                    for (int i = 0; i < 3; ++i) v.f[i] = toLinear(c[i]);
+                    changed = true;
+                }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                changed |= ImGui::SliderFloat("##w", &v.f[3], p.min < p.max ? p.min : -1.0f, p.min < p.max ? p.max : 1.0f, "%.2f");
+                return changed;
+            }
+            case EnvParamKind::Vec2: ImGui::SetNextItemWidth(-FLT_MIN); return ImGui::DragFloat2(id, v.f.data(), 0.01f, p.min, p.max);
+            case EnvParamKind::Vec3: ImGui::SetNextItemWidth(-FLT_MIN); return ImGui::DragFloat3(id, v.f.data(), 0.01f, p.min, p.max);
+            case EnvParamKind::Texture: return assetCombo(id, v.asset, AssetType::Texture);
+        }
+        return false;
+    }
+
+    // ---- the profile inspector
+    void profileInspector(const AssetInfo& info) {
+        Edit& edit = editable(info.id);
+        VolumeProfile& p = edit.profile;
+        const auto& effects = environmentEffects();
+        const auto& params = environmentParams();
+        const EnvironmentSettings defaults;
+        ui::hint(tr("A volume profile overrides parameters of effects. Volume entities that use it blend it into the cameras they reach."));
+        int removeEffect = -1;
+        for (size_t e = 0; e < effects.size(); ++e) {
+            const auto effect = static_cast<uint16_t>(e);
+            if (!p.hasEffect(effect)) continue;
+            ImGui::PushID(static_cast<int>(e));
+            bool active = p.effectActive(effect);
+            const ui::HeaderResult h = ui::sectionHeader(tr(effects[e].label), ui::Icon::Gear, tr(effects[e].group), true);
+            if (h.menu) ImGui::OpenPopup("effectMenu");
+            if (ImGui::BeginPopup("effectMenu")) {
+                if (ImGui::MenuItem(active ? tr("Switch off") : tr("Switch on"))) {
+                    p.setEffectActive(effect, !active);
+                    changedProfile(info.id);
+                }
+                if (ImGui::MenuItem(tr("Override all"))) {
+                    for (size_t i = 0; i < params.size(); ++i)
+                        if (params[i].effect == effect && !p.has(static_cast<uint16_t>(i)))
+                            p.set(static_cast<uint16_t>(i), getEnvironmentValue(defaults, params[i]));
+                    changedProfile(info.id);
+                }
+                if (ImGui::MenuItem(tr("Remove"))) removeEffect = static_cast<int>(e);
+                ImGui::EndPopup();
+            }
+            if (ImGui::IsItemHovered() && effects[e].description) ImGui::SetTooltip("%s", tr(effects[e].description));
+            if (h.open) {
+                if (ImGui::Checkbox(tr("Active"), &active)) {
+                    p.setEffectActive(effect, active);
+                    changedProfile(info.id);
+                }
+                ImGui::BeginDisabled(!active);
+                if (ui::beginProperties("##params")) {
+                    for (size_t i = 0; i < params.size(); ++i) {
+                        const EnvironmentParam& param = params[i];
+                        if (param.effect != effect) continue;
+                        const auto index = static_cast<uint16_t>(i);
+                        ImGui::PushID(static_cast<int>(i));
+                        ui::propertyRow(tr(param.label), param.tooltip && *param.tooltip ? tr(param.tooltip) : nullptr);
+                        bool overridden = p.has(index);
+                        if (ImGui::Checkbox("##o", &overridden)) {
+                            if (overridden) p.set(index, getEnvironmentValue(defaults, param));
+                            else p.clear(index);
+                            changedProfile(info.id);
+                        }
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Override: this profile sets the value"));
+                        ImGui::SameLine();
+                        EnvValue v = overridden ? p.find(index)->value : getEnvironmentValue(defaults, param);
+                        ImGui::BeginDisabled(!overridden);
+                        if (valueWidget(param, v) && overridden) {
+                            p.set(index, v);
+                            changedProfile(info.id);
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::PopID();
+                    }
+                    ui::endProperties();
+                }
+                ImGui::EndDisabled();
+            }
+            ImGui::PopID();
+        }
+        if (removeEffect >= 0) {
+            p.removeEffect(static_cast<uint16_t>(removeEffect));
+            changedProfile(info.id);
+        }
+        ImGui::Spacing();
+        if (ui::button(tr("Add Override"), ui::Icon::Plus, nullptr, false, -FLT_MIN)) ImGui::OpenPopup("addEffect");
+        if (ImGui::BeginPopup("addEffect")) {
+            std::map<std::string, std::vector<size_t>> groups;
+            for (size_t e = 0; e < effects.size(); ++e) groups[effects[e].group].push_back(e);
+            for (const auto& [group, list] : groups) {
+                if (!ImGui::BeginMenu(tr(group.c_str()))) continue;
+                for (size_t e : list) {
+                    const bool present = p.hasEffect(static_cast<uint16_t>(e));
+                    if (ImGui::MenuItem(tr(effects[e].label), nullptr, false, !present)) {
+                        // the effect's switch / mode (its first parameter) is overridden so it shows up
+                        for (size_t i = 0; i < params.size(); ++i)
+                            if (params[i].effect == e) {
+                                p.set(static_cast<uint16_t>(i), getEnvironmentValue(defaults, params[i]));
+                                break;
+                            }
+                        changedProfile(info.id);
+                    }
+                    if (ImGui::IsItemHovered() && effects[e].description) ImGui::SetTooltip("%s", tr(effects[e].description));
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::EndPopup();
+        }
+    }
+
+    // ---- tools
+    const AssetInfo* findProfile(const std::string& ref) {
+        AssetDatabase& assets = context_->assets();
+        if (AssetId id = AssetDatabase::idFromString(ref)) {
+            if (const AssetInfo* info = assets.find(id)) return info;
+        }
+        return assets.findByPath(context_->project().root / ref);
+    }
+
+    static nlohmann::json describeParams() {
+        nlohmann::json effects = nlohmann::json::object();
+        for (const EnvironmentParam& p : environmentParams()) {
+            const EnvironmentEffect& e = environmentEffects()[p.effect];
+            nlohmann::json& effect = effects[e.id];
+            if (!effect.contains("description")) effect["description"] = e.description;
+            static const char* kKinds[] = {"float", "int", "bool", "enum", "color", "hdrColor", "trackball", "vec2", "vec3", "texture"};
+            nlohmann::json d = {{"kind", kKinds[static_cast<size_t>(p.kind)]},
+                                {"default", environmentValueToJson(p, getEnvironmentValue(EnvironmentSettings{}, p))}};
+            if (p.max > p.min) d["range"] = {p.min, p.max};
+            if (!p.options.empty()) d["options"] = p.options;
+            if (p.tooltip && *p.tooltip) d["description"] = p.tooltip;
+            effect["params"][p.id] = d;
+        }
+        return effects;
+    }
+
+    ToolResult profileTool(const ToolArgs& args) {
+        const std::string ref = args.string("profile");
+        const AssetInfo* info = findProfile(ref);
+        if (!info && args.boolean("create", false)) {
+            fs::path file = context_->project().root / ref;
+            if (file.extension() != ".volume") file += ".volume";
+            std::error_code ec;
+            fs::create_directories(file.parent_path(), ec);
+            if (!writeVolumeProfile(file, VolumeProfile{})) throw ToolError("cannot create " + file.string());
+            context_->refreshAssets();
+            info = context_->assets().findByPath(file);
+        }
+        if (!info || info->type != AssetType::VolumeProfile) throw ToolError("no volume profile '" + ref + "' (pass create: true to make one)");
+        Edit& edit = editable(info->id);
+        VolumeProfile& p = edit.profile;
+        bool changed = false;
+        std::vector<std::string> problems;
+        if (const nlohmann::json& set = args.get("set"); set.is_object()) {
+            for (const auto& [effectId, values] : set.items()) {
+                if (!values.is_object()) continue;
+                for (const auto& [paramId, value] : values.items()) {
+                    if (paramId == "active") {
+                        const int e = findEnvironmentEffect(effectId);
+                        if (e >= 0 && value.is_boolean()) {
+                            p.setEffectActive(static_cast<uint16_t>(e), value.get<bool>());
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    const int i = findEnvironmentParam(effectId, paramId);
+                    if (i < 0) {
+                        problems.push_back("unknown parameter " + effectId + "." + paramId);
+                        continue;
+                    }
+                    const EnvironmentParam& param = environmentParams()[static_cast<size_t>(i)];
+                    EnvValue v = getEnvironmentValue(EnvironmentSettings{}, param);
+                    if (!environmentValueFromJson(param, value, v)) {
+                        problems.push_back("bad value for " + effectId + "." + paramId);
+                        continue;
+                    }
+                    p.set(static_cast<uint16_t>(i), v);
+                    changed = true;
+                }
+            }
+        }
+        for (const std::string& r : args.strings("remove")) {
+            if (const int i = findEnvironmentParam(r); i >= 0) p.clear(static_cast<uint16_t>(i));
+            else if (const int e = findEnvironmentEffect(r); e >= 0) p.removeEffect(static_cast<uint16_t>(e));
+            else problems.push_back("unknown " + r);
+            changed = true;
+        }
+        if (changed) {
+            std::string error;
+            if (!writeVolumeProfile(info->path, p, &error)) throw ToolError(error);
+            VolumeProfileCache::instance().put(info->id, p);
+        }
+        nlohmann::json out = {{"profile", info->relative}, {"id", AssetDatabase::idToString(info->id)}, {"overrides", p.write()["effects"]}};
+        if (!problems.empty()) out["problems"] = problems;
+        if (!changed) out["available"] = describeParams();
+        return ToolResult::json(out);
+    }
+
+    ToolResult environmentTool(const ToolArgs& args) {
+        World* world = context_->viewedWorld();
+        if (!world) throw ToolError("no scene is open");
+        const RenderingSettings& rs = context_->projectSettings().get<RenderingSettings>();
+        Vec3 position = args.vec3("position", Vec3{0, 0, 0});
+        EnvironmentSettings env;
+        VolumeProfileCache& cache = VolumeProfileCache::instance();
+        if (const VolumeProfile* p = cache.get(rs.defaultVolumeProfile)) applyVolumeProfile(env, *p, 1.0f);
+        nlohmann::json contributing = nlohmann::json::array();
+        const ComponentRegistry& reg = world->registry();
+        const ComponentId volumeId = reg.idOf(kVolumeName), transformId = reg.idOf(kTransformName);
+        struct Hit {
+            float priority;
+            EntityId e;
+            float w;
+            const VolumeProfile* p;
+        };
+        std::vector<Hit> hits;
+        if (volumeId != kInvalidComponent)
+            for (EntityId e : world->entitiesWith(volumeId)) {
+                const auto* v = static_cast<const Volume*>(world->get(volumeId, e));
+                const auto* t = static_cast<const Transform*>(world->get(transformId, e));
+                if (!v || !t) continue;
+                const float w = volumeWeight(*v, *t, position);
+                const VolumeProfile* p = cache.get(v->profile);
+                if (w > 0 && p) hits.push_back({v->priority, e, w, p});
+                contributing.push_back({{"entity", e}, {"weight", w}, {"priority", v->priority},
+                                        {"profile", v->profile ? context_->assets().displayName(v->profile) : std::string()}});
+            }
+        std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.priority != b.priority ? a.priority < b.priority : a.e < b.e; });
+        for (const Hit& h : hits) applyVolumeProfile(env, *h.p, h.w);
+        nlohmann::json differs = nlohmann::json::object();
+        const EnvironmentSettings defaults;
+        for (const EnvironmentParam& p : environmentParams()) {
+            const nlohmann::json a = environmentValueToJson(p, getEnvironmentValue(env, p)), b = environmentValueToJson(p, getEnvironmentValue(defaults, p));
+            if (a != b) differs[environmentEffects()[p.effect].id][p.id] = a;
+        }
+        return ToolResult::json({{"position", {position.x, position.y, position.z}}, {"volumes", contributing}, {"environment", differs}});
+    }
+};
+
+std::unique_ptr<EditorPackage> createRenderingEditor() { return std::make_unique<RenderingEditor>(); }
+
+}  // namespace me::editor

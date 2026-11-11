@@ -8,9 +8,13 @@ Jak wygląda świat, jako zwykłe dane wspólne dla wszystkich procesów. Ten pa
 | [DirectionalLight](api:DirectionalLight) | słońce: równoległe światło z kaskadowymi cieniami |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | światła lokalne o zasięgu, opcjonalnie z cieniami |
 | [AmbientLight](api:AmbientLight) | kolory nieba / horyzontu / ziemi, lekko oświetlające wszystko |
+| [Volume](api:Volume) | post-processing, niebo, mgła i chmury dla miejsca albo wszędzie, z profilu `.volume`. Zobacz [Volume](volumes.md) |
+| [LocalFogVolume](api:LocalFogVolume) | prostopadłościan mgły wolumetrycznej |
 | [Camera](api:Camera) | widok gracza: perspektywa albo ortograficzna, pole widzenia, zakres, priorytet, kolor tła. Tylko u klientów (encja `ClientOnly` albo tworzona przez kod klienta), nic nie jest replikowane; rysuje kamera o najwyższym priorytecie. Zob. [Wejście i kamery](input-and-cameras.md) |
 
-Zasoby: `.mesh` (zaimportowane modele, zob. [Import modeli](package:me.modelimport.assimp)), materiały `.mat` i shader graphy ([Shader Graph](package:me.shadergraph)).
+Jednostki światła są fizyczne (luksy, lumeny, EV100): zobacz [Volume](volumes.md#jednostki).
+
+Zasoby: `.volume` (profile volume'ów), `.mesh` (zaimportowane modele, zob. [Import modeli](package:me.modelimport.assimp)), materiały `.mat` i shader graphy ([Shader Graph](package:me.shadergraph)).
 
 ## Przykład użycia
 
@@ -27,14 +31,14 @@ public sealed class LampSystem : ServerSystem
         var lamp = World.Create();
         World.Add(lamp, new Transform { Position = new Vector3(2, 0, 0), Scale = new Vector3(0.3f, 2, 0.3f) });
         World.Add(lamp, new Model { Tint = 0xFF40C0FF });          // 0xAABBGGRR: pomarańczowy
-        World.Add(lamp, new PointLight { Color = 0xFF40C0FF, Intensity = 3f, Range = 8f, CastShadows = 1 });
+        World.Add(lamp, new PointLight { Color = 0xFF40C0FF, Intensity = 4e6f, Range = 8f, CastShadows = 1 });
     }
 
     public override void OnTick(float dt)
     {
         // migotanie: replikowane do każdego klienta, który widzi lampę
         foreach (var e in World.Query<PointLight>())
-            World.Get<PointLight>(e).Intensity = 2.5f + 0.5f * MathF.Sin(Environment.TickCount64 * 0.01f);
+            World.Get<PointLight>(e).Intensity = 3.5e6f + 0.5e6f * MathF.Sin(Environment.TickCount64 * 0.01f);
     }
 }
 ```

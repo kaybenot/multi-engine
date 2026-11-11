@@ -590,6 +590,8 @@ render::SceneView EditorApp::currentSceneView() {
     if (const World* world = viewedWorld()) {
         const ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr;
         render::collectLighting(*world, view.lighting, viewer);
+        render::collectEnvironment(*world, kInvalidEntity, view.cameraPosition, project_.settings.get<RenderingSettings>().defaultVolumeProfile,
+                                   view.environment, viewer);
     }
     return view;
 }
@@ -600,6 +602,10 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
     scene_->setMaxLights(project_.settings.get<RenderingSettings>().maxLights);
     scene_->setShadowSettings(project_.settings.get<RenderingSettings>().shadows);
     scene_->setFeatures(project_.settings.get<RenderingSettings>().features);  // Renderer Features
+    {
+        const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
+        scene_->setQuality(rs.quality(rs.defaultQuality));  // Project Settings > Rendering > Quality
+    }
     drawItems_.clear();
     drawn_.clear();
 

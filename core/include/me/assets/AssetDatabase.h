@@ -20,6 +20,7 @@ enum class AssetType : uint8_t {
     UiDocument,    // .meui: a UI screen or widget template (package me.ui)
     UiStyleSheet,  // .meuss: shared UI styles and color tokens (package me.ui)
     Font,          // .ttf / .otf
+    VolumeProfile, // .volume: post-processing, sky, fog and clouds of Volume entities (package me.rendering)
 };
 
 struct AssetInfo {

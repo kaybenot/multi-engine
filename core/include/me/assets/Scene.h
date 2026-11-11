@@ -12,6 +12,7 @@
 //
 // A prefab file is the same thing with exactly one entity.
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -23,7 +24,17 @@
 
 namespace me::scene {
 
-inline constexpr int kVersion = 1;
+// 2: physical light units (package me.rendering converts the lights of version 1 files).
+inline constexpr int kVersion = 2;
+
+// Converts the components of one saved entity ({"MultiEngine.PointLight": {...}, ...}) from
+// version toVersion - 1 to toVersion. Packages register theirs when they are loaded; registering
+// the same name twice keeps one.
+using SceneUpgrader = std::function<void(nlohmann::json& components)>;
+void registerSceneUpgrader(int toVersion, std::string name, SceneUpgrader upgrade);
+// Brings a scene or prefab read from disk ({"version": n, "entities": [...]}) to kVersion. A
+// file without a version counts as version 1. Done by readJson() for every scene-like file.
+void upgradeScene(nlohmann::json& data);
 
 // withIds: also store the entity id ("id"), so a reload can keep the same ids (editor undo,
 // stable references between entities). Games loading a scene normally ignore stored ids.

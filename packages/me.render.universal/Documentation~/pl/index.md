@@ -20,12 +20,27 @@ BeforeOpaque         | Opaque       (czyści cele kamery, chyba że feature nary
 AfterOpaque          | Grid         (tylko edytor)
 BeforeTransparent    | Transparent  (od tyłu do przodu)
 AfterTransparent
-BeforePostProcessing
+BeforePostProcessing | Exposure, Bloom, Color Grading LUT, Uber Post (HDR -> ekran)
 AfterPostProcessing
-AfterRendering       | Final        (kopiuje obraz kamery na ekran, jeśli feature go podmienił)
+AfterRendering       | Encode sRGB  (gdy features działały po post-processingu)
 ```
 
 Graf wykonuje potem całą pracę Vulkana: bariery, tymczasowe tekstury (dzielące pamięć, gdy ich czasy życia się nie nakładają) i odrzucanie passów, których wyniku nikt nie używa. Okno → Analysis → Frame Debugger pokazuje wynik: każdy pass, jego tekstury i czas na GPU.
+
+## HDR i post-processing
+
+Scena jest rysowana do koloru kamery w **półprecyzyjnych floatach, liniowo, wstępnie naświetlonego**: każde światło jest mnożone przez ekspozycję, jakiej klatka się spodziewa, więc 100000 lx słońca mieści się w 16-bitowych floatach, a precyzja jest tam, gdzie obraz. Potem **post-processing** działa jako kilka przejść grafu renderowania, między punktami wstrzykiwania *BeforePostProcessing* i *AfterPostProcessing*:
+
+| Przejście | Co robi |
+|---|---|
+| Exposure Histogram, Exposure | Automatyczna ekspozycja: histogram EV100 obrazu (ważony środkiem albo średni), średnia między dwoma percentylami, płynnie od poprzedniej klatki. CPU odczytuje ją kilka klatek później jako pre-exposure kolejnych klatek. Tryby stałe pomijają histogram. |
+| Bloom Prefilter / Down / Up | Łańcuch tekstur od połowy (albo ćwiartki) rozdzielczości do kilku pikseli i z powrotem: miękki próg, filtr 13 próbek, upsampling namiotowy. |
+| Color Grading LUT | Balans bieli, kontrast, lift / gamma / gain, cienie / półtony / światła, split toning, odcień i nasycenie oraz tonemapper, wypieczone w tablicę (16³, 32³ albo 64³, w ARRI LogC). Tylko gdy jakaś wartość się zmieniła. |
+| Uber Post | Jedno przejście pełnoekranowe: dystorsja, aberracja chromatyczna, ekspozycja, bloom i brud obiektywu, winieta, LUT, ziarno, kodowanie sRGB z ditheringiem. |
+
+Co robią, wynika z **volume'ów** kamery ([Volume](package:me.rendering/volumes.md)); ile mogą kosztować - z **poziomu jakości** (Ustawienia projektu → Quality). Bez volume'ów obraz jest neutralny: stała ekspozycja, przy której domyślne słońce wygląda jak wcześniej, bez tonemappingu.
+
+Renderer features przed post-processingiem widzą obraz HDR (wartości powyżej 1, wstępnie naświetlone); po nim - obraz po korekcji, liniowy 0..1. W shaderach `meFrame.exposure.x` to pre-exposure, a `meExposed(nits)` zamienia fizyczną luminancję na skalę obrazu; emisja i kolory unlit nie są naświetlane (emisja 1 jest biała przy każdej ekspozycji).
 
 ## Renderer features
 

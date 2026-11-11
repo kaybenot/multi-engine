@@ -46,8 +46,16 @@ public partial struct Camera : IComponent
     public float FarClip;
     /// <summary>With several cameras the highest priority draws.</summary>
     public int Priority;
-    /// <summary>Background color (sRGB, packed as 0xAABBGGRR).</summary>
+    /// <summary>Background color where no sky is drawn (sRGB, packed as 0xAABBGGRR).</summary>
     public uint ClearColor;
+    /// <summary>Which <see cref="Volume"/> layers affect this camera (bit mask, all by default).</summary>
+    public uint VolumeLayers;
+    /// <summary>
+    /// The entity (its <see cref="EntityId.Value"/>) whose position picks box and sphere volumes; 0 = the camera itself.
+    /// Third-person games set the local player here so zones (caves, interiors, underwater) follow the character:
+    /// <c>camera.VolumeTrigger = player.Value;</c>
+    /// </summary>
+    public uint VolumeTrigger;
 
     /// <summary>Perspective, 60° field of view, 0.1–2000 m, priority 0, a dark grey background.</summary>
     public Camera()
@@ -59,6 +67,8 @@ public partial struct Camera : IComponent
         FarClip = 2000.0f;
         Priority = 0;
         ClearColor = 0xFF241F1C;
+        VolumeLayers = 0xFFFFFFFF;
+        VolumeTrigger = 0;
     }
 
     /// <summary>The camera that draws: the highest <see cref="Priority"/> (ties: the oldest entity), or <see cref="EntityId.None"/>.</summary>

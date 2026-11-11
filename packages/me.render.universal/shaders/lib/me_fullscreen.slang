@@ -4,8 +4,9 @@
 //   set 2, binding 0  Blit Source: the image so far (camera color) or the pass's source texture
 //   set 2, binding 1  Scene Depth: the camera depth (0 = near, 1 = far; Vulkan clip space)
 //
-// Colors in the camera image are stored sRGB-encoded; meSampleBlitSource() returns linear
-// colors, so effects work in linear space and write meOutput(color) at the end.
+// The camera image is linear: before post-processing HDR and pre-exposed (values above 1 are
+// common), after it display-referred 0..1. Effects read meSampleBlitSource() and write
+// meOutput(color); meSRGBToLinear / meLinearToSRGB help effects that want a perceptual space.
 // Shader graphs with the "Full Screen" material type are built on this file
 // (me_fullscreen_main.slang); hand-written effects can include it too (shaders/fullscreen.slang).
 #pragma once
@@ -31,16 +32,12 @@ MEFullscreenVaryings vsFullscreen(uint vertexId : SV_VulkanVertexID)
 }
 
 // The source image at uv (linear color).
-float4 meSampleBlitSource(float2 uv)
-{
-    float4 c = meBlitSourceTexture.SampleLevel(uv, 0);
-    return float4(meSRGBToLinear(c.rgb), c.a);
-}
+float4 meSampleBlitSource(float2 uv) { return meBlitSourceTexture.SampleLevel(uv, 0); }
 // The source as stored (no color conversion): exact copies.
 float4 meSampleBlitSourceRaw(float2 uv) { return meBlitSourceTexture.SampleLevel(uv, 0); }
 
 // Raw depth (0..1) at uv.
 float meSampleSceneDepth(float2 uv) { return meSceneDepthTexture.SampleLevel(uv, 0).r; }
 
-// What a full-screen shader returns: back to the stored (sRGB) encoding.
-float4 meOutput(float3 linearColor, float alpha) { return float4(meLinearToSRGB(max(linearColor, 0.0)), alpha); }
+// What a full-screen shader returns (linear).
+float4 meOutput(float3 linearColor, float alpha) { return float4(max(linearColor, 0.0), alpha); }

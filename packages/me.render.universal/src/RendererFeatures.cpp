@@ -231,12 +231,14 @@ nlohmann::json RendererFeatureRegistry::withDefaults(const FeatureType& type, co
 RGTexture RenderContext::cameraColor() const { return renderer_->build_.color; }
 RGTexture RenderContext::cameraDepth() const { return renderer_->build_.depth; }
 void RenderContext::setCameraColor(RGTexture color) {
-    if (color) renderer_->build_.color = color;
+    if (!color) return;
+    renderer_->build_.color = color;
+    renderer_->build_.colorStarted = true;  // the feature filled it
 }
 
 RGLoad RenderContext::cameraColorLoad() {
     auto& b = renderer_->build_;
-    const RGLoad l = b.colorStarted || b.color != b.output ? RGLoad::Load : RGLoad::Clear;
+    const RGLoad l = b.colorStarted ? RGLoad::Load : RGLoad::Clear;
     b.colorStarted = true;
     return l;
 }

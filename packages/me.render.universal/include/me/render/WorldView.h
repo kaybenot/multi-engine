@@ -91,6 +91,13 @@ bool isCameraOnly(const World& world, EntityId e, ComponentId modelId);
 // interpolated like everything else.
 void collectLighting(const World& world, SceneLighting& out, const ClientHost* client = nullptr);
 
+// Exposure, post-processing, sky, fog and clouds for a camera: the project's default volume
+// profile (0 = built-in defaults), then every Volume whose layers match the camera's
+// volumeLayers and that reaches `position` (the camera's volumeTrigger entity when it has one),
+// lowest priority first. camera may be kInvalidEntity (the editor's Scene view: every layer).
+void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint64_t defaultProfile, EnvironmentSettings& out,
+                        const ClientHost* client = nullptr);
+
 // The camera that draws: an entity with a Camera and a Transform, the highest priority first
 // (ties: the lowest id). kInvalidEntity when the world has no camera.
 EntityId findActiveCamera(const World& world);

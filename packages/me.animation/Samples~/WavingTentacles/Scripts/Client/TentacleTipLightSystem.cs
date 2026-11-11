@@ -35,7 +35,7 @@ public sealed class TentacleTipLightSystem : ClientSystem
                 light = World.Create();
                 World.Add(light, new Transform { Scale = new Vector3(0.08f) });
                 World.Add(light, new Model { Tint = 0xFF66E0FF, Flags = Model.FlagNoShadowCasting });
-                World.Add(light, new PointLight { Color = 0xFF66E0FF, Intensity = 1.5f, Range = 2.5f });
+                World.Add(light, new PointLight { Color = 0xFF66E0FF, Intensity = 1.9e6f /* lumens */, Range = 2.5f });
                 _lights[tentacle] = light;
             }
             if (Animation.TryGetBone(tentacle, "Bone5", out var position, out var rotation))

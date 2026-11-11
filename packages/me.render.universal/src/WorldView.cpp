@@ -161,6 +161,53 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         }
 }
 
+void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint64_t defaultProfile, EnvironmentSettings& out,
+                        const ClientHost* client) {
+    out = EnvironmentSettings{};
+    VolumeProfileCache& cache = VolumeProfileCache::instance();
+    if (const VolumeProfile* p = cache.get(defaultProfile)) applyVolumeProfile(out, *p, 1.0f);
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId volumeId = reg.idOf(kVolumeName);
+    const ComponentId transformId = reg.idOf(kTransformName);
+    if (volumeId == kInvalidComponent || transformId == kInvalidComponent) return;
+    uint32_t layers = 0xFFFFFFFFu;
+    if (const ComponentId cameraId = reg.idOf(kCameraName); cameraId != kInvalidComponent && camera != kInvalidEntity) {
+        if (const auto* c = static_cast<const Camera*>(world.get(cameraId, camera))) {
+            layers = c->volumeLayers;
+            const EntityId trigger = c->volumeTrigger;
+            if (trigger != kInvalidEntity && trigger != camera)
+                if (const auto* stored = static_cast<const Transform*>(world.get(transformId, trigger))) {
+                    Transform t = *stored;
+                    if (client) client->sampleTransform(trigger, t);
+                    position = t.position;
+                }
+        }
+    }
+    struct Hit {
+        float priority;
+        EntityId entity;
+        float weight;
+        const VolumeProfile* profile;
+    };
+    std::vector<Hit> hits;
+    for (EntityId e : world.entitiesWith(volumeId)) {
+        const auto* v = static_cast<const Volume*>(world.get(volumeId, e));
+        if (!v || (v->layers & layers) == 0 || v->profile == 0) continue;
+        Transform t{};
+        if (const auto* stored = static_cast<const Transform*>(world.get(transformId, e))) {
+            t = *stored;
+            if (client) client->sampleTransform(e, t);
+        }
+        const float w = volumeWeight(*v, t, position);
+        if (w <= 0.0f) continue;
+        const VolumeProfile* profile = cache.get(v->profile);
+        if (!profile) continue;
+        hits.push_back({v->priority, e, w, profile});
+    }
+    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.priority != b.priority ? a.priority < b.priority : a.entity < b.entity; });
+    for (const Hit& h : hits) applyVolumeProfile(out, *h.profile, h.weight);
+}
+
 EntityId findActiveCamera(const World& world) {
     const ComponentRegistry& reg = world.registry();
     const ComponentId cameraId = reg.idOf(kCameraName);

@@ -57,16 +57,59 @@ struct RendererFeatureEntry {
     bool operator==(const RendererFeatureEntry&) const = default;
 };
 
+// How the image is smoothed. TAA (temporal) also feeds volumetric fog, clouds and upscaling;
+// SMAA and FXAA are post-processing only (no history, no ghosting, a bit more aliasing).
+enum class AntiAliasing : uint8_t { None, FXAA, SMAA, TAA };
+
+// What the GPU may spend: one entry of Project Settings > Rendering > Quality. Games offer them
+// as graphics options (C#: GraphicsSettings.QualityLevel). How things look (exposure, bloom strength,
+// fog density, ...) is the volumes' job (Volume components, .volume profiles), not this.
+struct QualityLevel {
+    std::string name = "High";
+    bool postProcessing = true;          // bloom, color grading, lens effects (exposure + tonemapping always run)
+    bool highQualityBloom = true;        // 13-tap filtered chain from half resolution (else quarter, 4 taps)
+    uint32_t lutSize = 32;               // color grading LUT: 16, 32 or 64 per side
+    AntiAliasing antiAliasing = AntiAliasing::TAA;
+    float renderScale = 1.0f;            // 0.5..1: rendered smaller and upscaled by TAA (else bilinear)
+    float taaSharpness = 0.5f;           // 0..1
+    bool volumetricFog = true;           // Fog > Volumetric (else the analytic height fog only)
+    uint32_t fogTileSize = 8;            // pixels per froxel column (8 or 16)
+    uint32_t fogSlices = 64;             // depth slices of the froxel grid (32..128)
+    uint32_t cloudsQuality = 2;          // 0 = the 2D layer only, 1 low .. 3 high (ray-march steps, resolution)
+    uint32_t waterQuality = 2;           // 0 low .. 3 high (FFT size, cascades, tessellation)
+    bool ambientOcclusion = true;        // GTAO (when a volume turns it on)
+    bool screenSpaceReflections = true;
+    bool depthOfField = true;
+    bool motionBlur = true;
+    uint32_t skyUpdateFrames = 4;        // the sky's ambient / reflections are refreshed over this many frames
+
+    void read(const nlohmann::json& j);
+    nlohmann::json write() const;
+};
+
 struct RenderingSettings {
     static constexpr const char* kSection = "Rendering";
     RenderPath renderPath = RenderPath::ClusteredForward;
     uint32_t maxLights = 4096;           // point / spot / area lights drawn per frame (nearest first)
     ShadowSettings shadows;
     std::vector<RendererFeatureEntry> features;  // in the order they run at the same injection point
+    // Applied under every Volume (the "default volume" of HDRP): a .volume asset, 0 = built-in defaults.
+    uint64_t defaultVolumeProfile = 0;
+    std::vector<QualityLevel> qualityLevels;  // Low, Medium, High, Ultra unless the project changed them
+    uint32_t defaultQuality = 2;         // index into qualityLevels: the editor and a game's first start
+
+    RenderingSettings() : qualityLevels(defaultQualityLevels()) {}
+    static std::vector<QualityLevel> defaultQualityLevels();  // Low, Medium, High, Ultra
+    const QualityLevel& quality(uint32_t index) const;      // clamped (a level always exists)
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;
 };
+
+// The quality level a game runs with (C#: GraphicsSettings.QualityLevel; starts at defaultQuality).
+// -1 = not chosen yet (defaultQuality).
+int activeQualityLevel();
+void setActiveQualityLevel(int index);
 
 const char* renderPathName(RenderPath path);        // "clusteredForward" (as saved)
 const char* shadowFilterName(ShadowFilter filter);  // "hardwarePCF" / "pcss" (as saved)

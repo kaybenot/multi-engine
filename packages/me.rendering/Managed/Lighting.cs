@@ -4,32 +4,38 @@ namespace MultiEngine;
 /// The sun: light from one direction. Built into the engine (C++: me::DirectionalLight, same name
 /// and layout). The entity's Transform aims it (Yaw/Pitch; the light travels along -Z). The
 /// renderer uses the first one it finds; shader graphs read it through the Main Light node.
-/// Lights reach every client regardless of distance. Only the main light casts shadows
-/// (cascaded shadow maps, set up in Project Settings > Rendering).
+/// Lights reach every client regardless of distance: rotating the sun on the server is the time
+/// of day every player sees. Only the main light casts shadows (cascaded shadow maps, set up in
+/// Project Settings > Rendering).
 /// </summary>
+/// <remarks>Light units are physical, like HDRP: the sun and the ambient light in lux, point /
+/// spot / area lights in lumens; how bright that looks is the camera's exposure (a Volume's
+/// Exposure effect, EV100). With a Physically Based Sky the intensity is the sun above the
+/// atmosphere: the air dims and reddens it near the horizon.</remarks>
 [Component("MultiEngine.DirectionalLight")]
 public partial struct DirectionalLight : IComponent
 {
     /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
     [Sync(SyncMode.Reliable)] public uint Color;
-    /// <summary>Brightness multiplier (1 = the color as is).</summary>
+    /// <summary>Illuminance in lux (a clear day ~100000, overcast ~10000, sunset ~1000, full moon ~0.3).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
     /// <summary>1 = casts shadows, 0 = does not.</summary>
     [Sync(SyncMode.Reliable)] public uint CastShadows;
     /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
 
-    /// <summary>A slightly warm white sun that casts full shadows.</summary>
+    /// <summary>A slightly warm white sun of 100000 lux that casts full shadows.</summary>
     public DirectionalLight()
     {
         Color = 0xFFE5F2FF;
-        Intensity = 1.0f;
+        Intensity = 100000.0f;
         CastShadows = 1;
         ShadowStrength = 1.0f;
     }
 }
 
-/// <summary>Light from everywhere: a sky / horizon / ground gradient (shader graph: Ambient node).</summary>
+/// <summary>Light from everywhere: a sky / horizon / ground gradient (shader graph: Ambient node).
+/// A sky with "Ambient From Sky" (a Volume's Visual Environment) replaces it.</summary>
 [Component("MultiEngine.AmbientLight")]
 public partial struct AmbientLight : IComponent
 {
@@ -39,7 +45,7 @@ public partial struct AmbientLight : IComponent
     [Sync(SyncMode.Reliable)] public uint EquatorColor;
     /// <summary>Light coming from below (sRGB, packed as 0xAABBGGRR).</summary>
     [Sync(SyncMode.Reliable)] public uint GroundColor;
-    /// <summary>Brightness multiplier (1 = the color as is).</summary>
+    /// <summary>Lux reaching an upward surface from a sky of color 1 (the colors scale it).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
 
     /// <summary>A soft daylight gradient: blue-grey sky, grey horizon, dark ground.</summary>
@@ -48,7 +54,7 @@ public partial struct AmbientLight : IComponent
         SkyColor = 0xFFB99678;
         EquatorColor = 0xFF736E69;
         GroundColor = 0xFF3A4046;
-        Intensity = 1.0f;
+        Intensity = 100000.0f;
     }
 }
 
@@ -61,7 +67,7 @@ public partial struct PointLight : IComponent
 {
     /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
     [Sync(SyncMode.Reliable)] public uint Color;
-    /// <summary>Brightness multiplier (1 = the color as is).</summary>
+    /// <summary>Luminous power in lumens (a candle ~13, a 60 W bulb ~800, a street lamp ~20000). In daylight only very strong lights show.</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
     /// <summary>Distance in meters at which the light has faded out completely.</summary>
     [Sync(SyncMode.Reliable)] public float Range;
@@ -74,7 +80,7 @@ public partial struct PointLight : IComponent
     public PointLight()
     {
         Color = 0xFFFFFFFF;
-        Intensity = 1.0f;
+        Intensity = 1000000.0f;
         Range = 10.0f;
         CastShadows = 0;
         ShadowStrength = 1.0f;
@@ -87,7 +93,7 @@ public partial struct SpotLight : IComponent
 {
     /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
     [Sync(SyncMode.Reliable)] public uint Color;
-    /// <summary>Brightness multiplier (1 = the color as is).</summary>
+    /// <summary>Luminous power in lumens (a candle ~13, a 60 W bulb ~800, a street lamp ~20000). In daylight only very strong lights show.</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
     /// <summary>Distance in meters at which the light has faded out completely.</summary>
     [Sync(SyncMode.Reliable)] public float Range;
@@ -104,7 +110,7 @@ public partial struct SpotLight : IComponent
     public SpotLight()
     {
         Color = 0xFFFFFFFF;
-        Intensity = 2.0f;
+        Intensity = 2500000.0f;
         Range = 15.0f;
         InnerAngle = 0.35f;
         OuterAngle = 0.55f;
@@ -119,7 +125,7 @@ public partial struct AreaLight : IComponent
 {
     /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
     [Sync(SyncMode.Reliable)] public uint Color;
-    /// <summary>Brightness multiplier (1 = the color as is).</summary>
+    /// <summary>Luminous power in lumens (a candle ~13, a 60 W bulb ~800, a street lamp ~20000). In daylight only very strong lights show.</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
     /// <summary>Distance in meters at which the light has faded out completely.</summary>
     [Sync(SyncMode.Reliable)] public float Range;
@@ -140,7 +146,7 @@ public partial struct AreaLight : IComponent
     public AreaLight()
     {
         Color = 0xFFFFFFFF;
-        Intensity = 1.0f;
+        Intensity = 300000.0f;
         Range = 15.0f;
         Width = 2.0f;
         Height = 1.0f;

@@ -69,5 +69,5 @@ float4 gridPS(GridVaryings input) : SV_Target
     float distanceToCamera = length(input.world - pc.cameraPos.xyz);
     alpha *= saturate(1.0 - distanceToCamera / pc.cameraPos.w);
     if (alpha < 0.01) discard;
-    return float4(color, alpha);
+    return float4(pow(color, 2.2), alpha);  // the camera color is linear
 }

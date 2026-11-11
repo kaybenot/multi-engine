@@ -36,6 +36,7 @@ struct MEFrame
     float4 cascadeTexel;  // world size of one texel, per cascade
     float4 cascadeDepth;  // world depth covered by each cascade (PCSS)
     float4 cascades[16];  // world -> cascade clip space, 4 columns per cascade
+    float4 exposure;      // x = pre-exposure (lights, sky and fog are multiplied by it), y = 1 / x, z = its EV100
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;
@@ -56,6 +57,12 @@ float4x4 meViewProjMatrix() { return meColumns(meFrame.viewProj[0], meFrame.view
 float4x4 meInvViewMatrix() { return meColumns(meFrame.invView[0], meFrame.invView[1], meFrame.invView[2], meFrame.invView[3]); }
 float4x4 meInvProjMatrix() { return meColumns(meFrame.invProj[0], meFrame.invProj[1], meFrame.invProj[2], meFrame.invProj[3]); }
 float4x4 meInvViewProjMatrix() { return meColumns(meFrame.invViewProj[0], meFrame.invViewProj[1], meFrame.invViewProj[2], meFrame.invViewProj[3]); }
+
+// The camera image is HDR, linear and pre-exposed: lights reach shaders already multiplied by
+// meFrame.exposure.x. Emission and unlit colors are not (an emission of 1 shows as white whatever
+// the exposure); meExposed() turns a physical luminance (nits) into the image's scale.
+float3 meExposed(float3 nits) { return nits * meFrame.exposure.x; }
+float meCurrentExposure() { return meFrame.exposure.x; }
 
 // ------------------------------------------------------------------------------ color spaces
 float3 meSRGBToLinear(float3 c)

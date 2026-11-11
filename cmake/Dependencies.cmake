@@ -20,6 +20,9 @@ me_fetch_sources(volk https://github.com/zeux/volk/archive/refs/tags/vulkan-sdk-
 add_library(me_volk STATIC ${volk_SOURCE_DIR}/volk.c)
 target_include_directories(me_volk PUBLIC ${volk_SOURCE_DIR} ${vulkan_headers_SOURCE_DIR}/include)
 target_compile_definitions(me_volk PUBLIC VK_NO_PROTOTYPES)
+# Hidden on ELF platforms too (DLLs never share them): otherwise the dynamic linker binds every
+# library's vkXxx pointers to the first copy it loaded, which another library never filled in.
+set_target_properties(me_volk PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
 if(WIN32)
     target_compile_definitions(me_volk PRIVATE VK_USE_PLATFORM_WIN32_KHR)
 endif()

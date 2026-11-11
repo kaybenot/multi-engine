@@ -1,0 +1,511 @@
+// Post-processing of the HDR camera image (src/PostProcess.cpp): automatic exposure (histogram),
+// bloom (a chain of downsampled textures), the color grading LUT (white balance, contrast,
+// lift / gamma / gain, ..., tonemapping baked into a 2D strip of a 3D table) and the uber pass
+// that applies all of it in one full-screen draw and writes the camera's output.
+//
+// Colors in the HDR image are linear and pre-exposed: the renderer multiplied every light by the
+// pre-exposure P (meFrame.exposure.x), the exposure it expected. The exposure buffer holds the
+// real exposure E of this frame; the uber pass scales by E / P.
+// (no me_core.slang: its frame data would take binding 0 of set 0)
+
+float3 meLinearToSRGB(float3 c)
+{
+    c = max(c, 0.0);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(c, float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
+    return select(c <= 0.0031308, lo, hi);
+}
+
+// ------------------------------------------------------------------------------ bindings
+struct PostParams
+{
+    float4 screen;      // source width, height, 1 / width, 1 / height
+    float4 exposureA;   // x = mode (0 fixed, 1 automatic), y = exposure of the fixed modes, z = pre-exposure P, w = delta time
+    float4 exposureB;   // x = min EV100, y = max EV100, z = speed up (EV/s, darker scene), w = speed down
+    float4 exposureC;   // x = histogram low (0..1), y = high, z = compensation (EV), w = metering (0 average, 1 center)
+    float4 histogram;   // x = EV100 of bin 0, y = bins per EV, z = bins, w = pixel stride
+    float4 bloomA;      // x = threshold, y = knee, z = clamp, w = scatter
+    float4 bloomB;      // rgb = tint * intensity, w = 1 when bloom is on
+    float4 dirt;        // x = dirt intensity, y = has dirt texture
+    float4 grade0;      // white balance LMS coefficients (xyz)
+    float4 grade1;      // color filter (rgb)
+    float4 grade2;      // x = hue shift (turns), y = saturation (0..2), z = contrast (0..2)
+    float4 lift;        // rgb (applied additively), w unused
+    float4 gamma;       // rgb (1 / gamma)
+    float4 gain;        // rgb
+    float4 smhShadows;  // rgb multipliers
+    float4 smhMidtones;
+    float4 smhHighlights;
+    float4 smhRanges;   // shadows start, end, highlights start, end
+    float4 splitShadows;    // rgb, w = balance (-1..1)
+    float4 splitHighlights; // rgb
+    float4 tonemap;     // x = mode, y = AgX look, z = LUT size, w = 1 / (LUT size - 1)
+    float4 lutParams;   // uber: 1 / LUT width, 1 / LUT height, LUT size - 1, post exposure multiplier
+    float4 vignette0;   // rgb color, w intensity
+    float4 vignette1;   // xy center, z smoothness, w rounded (1) or aspect
+    float4 lens;        // x = chromatic aberration, y = distortion intensity, z = distortion scale, w = encode sRGB (1)
+    float4 grain;       // x = intensity, y = response, z = size (pixels), w = random seed
+    float4 output;      // output width, height, 1 / width, 1 / height
+};
+[[vk::binding(0, 0)]] ConstantBuffer<PostParams> post;
+[[vk::binding(1, 0)]] Sampler2D tex0;
+[[vk::binding(2, 0)]] Sampler2D tex1;
+[[vk::binding(3, 0)]] Sampler2D tex2;
+[[vk::binding(4, 0)]] Sampler2D tex3;
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage;
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint> histogramBuffer;
+[[vk::binding(7, 0)]] RWStructuredBuffer<float4> exposureBuffer;  // [0]: x = exposure, y = EV100, w = valid
+
+struct PostPush
+{
+    float4 a;  // per pass: texel size of the source (xy), ...
+    float4 b;
+};
+[[vk::push_constant]] ConstantBuffer<PostPush> pass;
+
+float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// The exposure of this frame relative to the pre-exposure the scene was drawn with.
+float exposureRatio()
+{
+    float4 e = exposureBuffer[0];
+    float p = max(post.exposureA.z, 1e-30);
+    return e.w > 0.5 ? e.x / p : 1.0;
+}
+
+// ------------------------------------------------------------------------------ automatic exposure
+static const uint kBins = 128;
+groupshared uint sBins[kBins];
+
+// One sample every `stride` pixels; luminance -> EV100 -> bin; center-weighted metering weighs
+// pixels near the middle of the screen more.
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void csHistogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
+{
+    if (index < kBins)
+        sBins[index] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint stride = uint(post.histogram.w);
+    uint2 pixel = id.xy * stride;
+    if (all(pixel < uint2(post.screen.xy)))
+    {
+        float3 c = tex0.Load(int3(pixel, 0)).rgb;
+        float lum = luminance(c) / max(post.exposureA.z, 1e-30);  // nits
+        float ev = log2(max(lum, 1e-6) * 100.0 / 12.5);
+        float bin = clamp((ev - post.histogram.x) * post.histogram.y, 0.0, post.histogram.z - 1.0);
+        uint weight = 256;
+        if (post.exposureC.w > 0.5)
+        {
+            float2 uv = (float2(pixel) + 0.5) * post.screen.zw - 0.5;
+            uv.x *= post.screen.x * post.screen.w;
+            weight = uint(256.0 * exp(-dot(uv, uv) * 5.0)) + 1;
+        }
+        InterlockedAdd(sBins[uint(bin)], weight);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (index < kBins && sBins[index] > 0)
+        InterlockedAdd(histogramBuffer[index], sBins[index]);
+}
+
+groupshared float sCount[kBins];
+
+// One group: the histogram's average EV100 between the low and high percentiles, eased towards
+// from the last frame's (adaptation), turned into this frame's exposure.
+[shader("compute")]
+[numthreads(kBins, 1, 1)]
+void csExposure(uint index : SV_GroupIndex)
+{
+    sCount[index] = float(histogramBuffer[index]);
+    GroupMemoryBarrierWithGroupSync();
+    if (index != 0)
+        return;
+    float4 previous = exposureBuffer[0];
+    float ev;
+    if (post.exposureA.x < 0.5)
+    {
+        ev = -log2(max(post.exposureA.y, 1e-30) * 1.2);  // fixed modes: as given
+    }
+    else
+    {
+        float total = 0;
+        for (uint i = 0; i < kBins; ++i)
+            total += sCount[i];
+        float lo = total * post.exposureC.x, hi = total * post.exposureC.y;
+        float sum = 0, weight = 0, running = 0;
+        for (uint i = 0; i < kBins; ++i)
+        {
+            float n = sCount[i];
+            // the part of this bin between the percentiles
+            float a = clamp(lo - running, 0.0, n);
+            float b = clamp(hi - running, 0.0, n);
+            float inside = max(b - a, 0.0);
+            float binEV = post.histogram.x + (float(i) + 0.5) / post.histogram.y;
+            sum += binEV * inside;
+            weight += inside;
+            running += n;
+        }
+        float target = weight > 0 ? sum / weight : previous.y;
+        target = clamp(target, post.exposureB.x, post.exposureB.y) - post.exposureC.z;
+        if (previous.w < 0.5)
+        {
+            ev = target;  // first frame: no adaptation from garbage
+        }
+        else
+        {
+            float dt = post.exposureA.w;
+            float speed = target > previous.y ? post.exposureB.w : post.exposureB.z;
+            ev = previous.y + (target - previous.y) * (1.0 - exp2(-dt * speed));
+        }
+    }
+    exposureBuffer[0] = float4(1.0 / (1.2 * exp2(ev)), ev, 0, 1);
+}
+
+// ------------------------------------------------------------------------------ bloom
+// 13-tap downsample (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare").
+float3 downsample13(Sampler2D src, float2 uv, float2 texel)
+{
+    float3 a = src.SampleLevel(uv + texel * float2(-2, -2), 0).rgb;
+    float3 b = src.SampleLevel(uv + texel * float2(0, -2), 0).rgb;
+    float3 c = src.SampleLevel(uv + texel * float2(2, -2), 0).rgb;
+    float3 d = src.SampleLevel(uv + texel * float2(-1, -1), 0).rgb;
+    float3 e = src.SampleLevel(uv + texel * float2(1, -1), 0).rgb;
+    float3 f = src.SampleLevel(uv + texel * float2(-2, 0), 0).rgb;
+    float3 g = src.SampleLevel(uv, 0).rgb;
+    float3 h = src.SampleLevel(uv + texel * float2(2, 0), 0).rgb;
+    float3 i = src.SampleLevel(uv + texel * float2(-1, 1), 0).rgb;
+    float3 j = src.SampleLevel(uv + texel * float2(1, 1), 0).rgb;
+    float3 k = src.SampleLevel(uv + texel * float2(-2, 2), 0).rgb;
+    float3 l = src.SampleLevel(uv + texel * float2(0, 2), 0).rgb;
+    float3 m = src.SampleLevel(uv + texel * float2(2, 2), 0).rgb;
+    return (d + e + i + j) * 0.125 + (a + b + f + g) * 0.03125 + (b + c + g + h) * 0.03125 + (f + g + k + l) * 0.03125 +
+           (g + h + l + m) * 0.03125;
+}
+
+float3 downsample4(Sampler2D src, float2 uv, float2 texel)
+{
+    return (src.SampleLevel(uv + texel * float2(-1, -1), 0).rgb + src.SampleLevel(uv + texel * float2(1, -1), 0).rgb +
+            src.SampleLevel(uv + texel * float2(-1, 1), 0).rgb + src.SampleLevel(uv + texel * float2(1, 1), 0).rgb) * 0.25;
+}
+
+// Soft threshold (quadratic knee) and the clamp against fireflies, on exposed colors.
+float3 prefilter(float3 c)
+{
+    c = min(c, post.bloomA.z);
+    float brightness = max(c.r, max(c.g, c.b));
+    float threshold = post.bloomA.x;
+    float knee = threshold * post.bloomA.y + 1e-5;
+    float soft = clamp(brightness - threshold + knee, 0.0, 2.0 * knee);
+    soft = soft * soft / (4.0 * knee + 1e-5);
+    float contribution = max(soft, brightness - threshold) / max(brightness, 1e-5);
+    return c * contribution;
+}
+
+// pass.a: xy = texel size of the source, z = 1: 13-tap filter (else 4 taps), w = 1: first (prefilter)
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csBloomDown(uint3 id : SV_DispatchThreadID)
+{
+    uint w, h;
+    outImage.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h)
+        return;
+    float2 uv = (float2(id.xy) + 0.5) / float2(w, h);
+    float2 texel = pass.a.xy;
+    float3 c = pass.a.z > 0.5 ? downsample13(tex0, uv, texel) : downsample4(tex0, uv, texel);
+    if (pass.a.w > 0.5)
+        c = prefilter(c * exposureRatio());
+    outImage[id.xy] = float4(c, 1);
+}
+
+// tex0 = this level of the down chain, tex1 = the smaller level already upsampled.
+// pass.a: xy = texel size of tex1
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csBloomUp(uint3 id : SV_DispatchThreadID)
+{
+    uint w, h;
+    outImage.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h)
+        return;
+    float2 uv = (float2(id.xy) + 0.5) / float2(w, h);
+    float2 t = pass.a.xy;
+    // 3x3 tent
+    float3 low = tex1.SampleLevel(uv, 0).rgb * 4.0;
+    low += (tex1.SampleLevel(uv + float2(-t.x, 0), 0).rgb + tex1.SampleLevel(uv + float2(t.x, 0), 0).rgb +
+            tex1.SampleLevel(uv + float2(0, -t.y), 0).rgb + tex1.SampleLevel(uv + float2(0, t.y), 0).rgb) * 2.0;
+    low += tex1.SampleLevel(uv + float2(-t.x, -t.y), 0).rgb + tex1.SampleLevel(uv + float2(t.x, -t.y), 0).rgb +
+           tex1.SampleLevel(uv + float2(-t.x, t.y), 0).rgb + tex1.SampleLevel(uv + float2(t.x, t.y), 0).rgb;
+    low /= 16.0;
+    float3 high = tex0.SampleLevel(uv, 0).rgb;
+    outImage[id.xy] = float4(lerp(high, low, post.bloomA.w), 1);
+}
+
+// ------------------------------------------------------------------------------ color grading
+// The LUT's input is ARRI LogC: it covers linear 0 .. ~59 with good precision in the darks.
+static const float kLogCCut = 0.011361, kLogCA = 5.555556, kLogCB = 0.047996, kLogCC = 0.244161, kLogCD = 0.386036,
+                   kLogCE = 5.301883, kLogCF = 0.092819;
+float3 linearToLogC(float3 x)
+{
+    return select(x > kLogCCut, kLogCC * log10(max(kLogCA * x + kLogCB, 1e-10)) + kLogCD, kLogCE * x + kLogCF);
+}
+float3 logCToLinear(float3 x)
+{
+    return select(x > kLogCE * kLogCCut + kLogCF, (pow(10.0, (x - kLogCD) / kLogCC) - kLogCB) / kLogCA, (x - kLogCF) / kLogCE);
+}
+
+float3 rgbToHsv(float3 c)
+{
+    float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    float4 p = lerp(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+    float4 q = lerp(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-10;
+    return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+float3 hsvToRgb(float3 c)
+{
+    float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    float3 p = abs(frac(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);
+}
+
+float3 softLight(float3 base, float3 blend)
+{
+    float3 r1 = 2.0 * base * blend + base * base * (1.0 - 2.0 * blend);
+    float3 r2 = sqrt(max(base, 0)) * (2.0 * blend - 1.0) + 2.0 * base * (1.0 - blend);
+    return select(blend <= 0.5, r1, r2);
+}
+
+// ---- tonemappers (input: exposed linear Rec.709; output: display-linear 0..1)
+float3 tonemapNeutral(float3 color)  // Khronos PBR Neutral
+{
+    const float startCompression = 0.8 - 0.04;
+    const float desaturation = 0.15;
+    float x = min(color.r, min(color.g, color.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    color -= offset;
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak < startCompression)
+        return color;
+    const float d = 1.0 - startCompression;
+    float newPeak = 1.0 - d * d / (peak + d - startCompression);
+    color *= newPeak / peak;
+    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+    return lerp(color, float3(newPeak, newPeak, newPeak), g);
+}
+
+float3 tonemapACES(float3 c)  // ACES RRT + ODT fit (S. Hill)
+{
+    float3 v = float3(dot(float3(0.59719, 0.35458, 0.04823), c), dot(float3(0.07600, 0.90834, 0.01566), c),
+                      dot(float3(0.02840, 0.13383, 0.83777), c));
+    float3 a = v * (v + 0.0245786) - 0.000090537;
+    float3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    v = a / b;
+    return saturate(float3(dot(float3(1.60475, -0.53108, -0.07367), v), dot(float3(-0.10208, 1.10813, -0.00605), v),
+                           dot(float3(-0.00327, -0.07276, 1.07602), v)));
+}
+
+float3 agxContrast(float3 x)
+{
+    float3 x2 = x * x;
+    float3 x4 = x2 * x2;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+float3 tonemapAgX(float3 c, float look)  // AgX (Troy Sobotka; minimal fit by B. Wrensch)
+{
+    c = max(c, 0);
+    float3 v = float3(0.842479062253094, 0.0423282422610123, 0.0423756549057051) * c.x +
+               float3(0.0784335999999992, 0.878468636469772, 0.0784336) * c.y +
+               float3(0.0792237451477643, 0.0791661274605434, 0.879142973793104) * c.z;
+    const float minEv = -12.47393, maxEv = 4.026069;
+    v = clamp(log2(max(v, 1e-10)), minEv, maxEv);
+    v = (v - minEv) / (maxEv - minEv);
+    v = agxContrast(v);
+    if (look > 0.5)  // punchy
+    {
+        v = pow(max(v, 0), 1.35);
+        float l = dot(v, float3(0.2126, 0.7152, 0.0722));
+        v = l + 1.4 * (v - l);
+    }
+    float3 o = float3(1.19687900512017, -0.0528968517574562, -0.0529716355144438) * v.x +
+               float3(-0.0980208811401368, 1.15190312990417, -0.0980434501171241) * v.y +
+               float3(-0.0990297440797205, -0.0989611768448433, 1.15107367264116) * v.z;
+    return saturate(pow(max(o, 0), 2.2));
+}
+
+float3 tonemap(float3 c)
+{
+    uint mode = uint(post.tonemap.x);
+    if (mode == 1)
+        return tonemapNeutral(max(c, 0));
+    if (mode == 2)
+        return tonemapACES(max(c, 0));
+    if (mode == 3)
+        return tonemapAgX(c, post.tonemap.y);
+    if (mode == 4)
+        return saturate(c / (1.0 + luminance(max(c, 0))));
+    return saturate(c);
+}
+
+static const float3x3 kLinToLms = float3x3(3.90405e-1, 5.49941e-1, 8.92632e-3, 7.08416e-2, 9.63172e-1, 1.35775e-3,
+                                           2.31082e-2, 1.28021e-1, 9.36245e-1);
+static const float3x3 kLmsToLin = float3x3(2.85847e+0, -1.62879e+0, -2.48910e-2, -2.10182e-1, 1.15820e+0, 3.24281e-4,
+                                           -4.18120e-2, -1.18169e-1, 1.06867e+0);
+
+// Everything color grading does to one exposed linear color, ending with the tonemapper.
+float3 grade(float3 c)
+{
+    // white balance (in LMS), color filter
+    c = mul(kLmsToLin, mul(kLinToLms, c) * post.grade0.xyz);
+    c *= post.grade1.rgb;
+    // contrast around middle gray, in a log space
+    float3 lc = linearToLogC(max(c, 0));
+    float mid = 0.391;  // LogC of 0.18
+    c = logCToLinear((lc - mid) * post.grade2.z + mid);
+    c = max(c, 0);
+    // shadows / midtones / highlights
+    float l = luminance(c);
+    float s = 1.0 - smoothstep(post.smhRanges.x, post.smhRanges.y, l);
+    float h = smoothstep(post.smhRanges.z, post.smhRanges.w, l);
+    float m = saturate(1.0 - s - h);
+    c = c * post.smhShadows.rgb * s + c * post.smhMidtones.rgb * m + c * post.smhHighlights.rgb * h;
+    // lift / gamma / gain
+    c = c * post.gain.rgb + post.lift.rgb * (1.0 - saturate(c));
+    c = pow(max(c, 0), post.gamma.rgb);
+    // split toning (in a gamma space)
+    float3 g = pow(max(c, 0), 1.0 / 2.2);
+    float t = saturate(luminance(saturate(g)) + post.splitShadows.w);
+    g = softLight(g, lerp(float3(0.5, 0.5, 0.5), post.splitShadows.rgb, 1.0 - t));
+    g = softLight(g, lerp(float3(0.5, 0.5, 0.5), post.splitHighlights.rgb, t));
+    c = pow(max(g, 0), 2.2);
+    // hue shift, saturation
+    if (post.grade2.x != 0)
+    {
+        float3 hsv = rgbToHsv(c);
+        hsv.x = frac(hsv.x + post.grade2.x);
+        c = hsvToRgb(hsv);
+    }
+    l = luminance(c);
+    c = l + (c - l) * post.grade2.y;
+    return tonemap(max(c, 0));
+}
+
+// The LUT: a strip of N slices of N x N (red across a slice, green down, blue = slice), in LogC.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csLut(uint3 id : SV_DispatchThreadID)
+{
+    uint n = uint(post.tonemap.z);
+    if (id.x >= n * n || id.y >= n)
+        return;
+    float3 lc = float3(id.x % n, id.y, id.x / n) * post.tonemap.w;
+    float3 c = grade(logCToLinear(lc));
+    outImage[id.xy] = float4(c, 1);
+}
+
+float3 applyLut(float3 c)
+{
+    float3 uvw = saturate(linearToLogC(max(c, 0)));
+    float3 so = float3(post.lutParams.xy, post.lutParams.z);  // 1 / width, 1 / height, size - 1
+    uvw.z *= so.z;
+    float shift = floor(uvw.z);
+    float2 uv = uvw.xy * so.z * so.xy + so.xy * 0.5;
+    uv.x += shift * so.y;
+    float3 a = tex2.SampleLevel(uv, 0).rgb;
+    float3 b = tex2.SampleLevel(uv + float2(so.y, 0), 0).rgb;
+    return lerp(a, b, uvw.z - shift);
+}
+
+// ------------------------------------------------------------------------------ the uber pass
+struct PostVaryings
+{
+    float4 position : SV_Position;
+    float2 uv;
+};
+
+[shader("vertex")]
+PostVaryings vsPost(uint vertexId : SV_VulkanVertexID)
+{
+    PostVaryings o;
+    o.uv = float2((vertexId << 1) & 2, vertexId & 2);
+    o.position = float4(o.uv * 2.0 - 1.0, 0.0, 1.0);
+    return o;
+}
+
+float hash12(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float2 distort(float2 uv)
+{
+    float k = post.lens.y;
+    if (abs(k) < 1e-4)
+        return uv;
+    float2 d = (uv - 0.5) / post.lens.z;
+    float r2 = dot(d, d);
+    return d * (1.0 + k * 0.4 * r2) + 0.5;  // barrel (k > 0) or pincushion
+}
+
+// tex0 = HDR image, tex1 = bloom, tex2 = LUT, tex3 = lens dirt
+[shader("fragment")]
+float4 psUber(PostVaryings v) : SV_Target
+{
+    float2 uv = distort(v.uv);
+    float3 c;
+    if (post.lens.x > 0)
+    {
+        float2 dir = (uv - 0.5) * post.lens.x * 0.02;
+        c = float3(tex0.SampleLevel(uv - dir, 0).r, tex0.SampleLevel(uv, 0).g, tex0.SampleLevel(uv + dir, 0).b);
+    }
+    else
+    {
+        c = tex0.SampleLevel(uv, 0).rgb;
+    }
+    c *= exposureRatio() * post.lutParams.w;  // this frame's exposure, then post exposure
+    if (post.bloomB.w > 0.5)
+    {
+        float3 bloom = tex1.SampleLevel(uv, 0).rgb * post.bloomB.rgb;
+        c += bloom;
+        if (post.dirt.y > 0.5)
+            c += bloom * tex3.SampleLevel(v.uv, 0).rgb * post.dirt.x;
+    }
+    // vignette (before grading, like a lens)
+    if (post.vignette0.w > 0)
+    {
+        float2 d = abs(v.uv - post.vignette1.xy) * post.vignette0.w;
+        d.x *= post.vignette1.w;
+        float f = pow(saturate(1.0 - dot(d, d)), post.vignette1.z * 5.0 + 1e-3);
+        c *= lerp(post.vignette0.rgb, float3(1, 1, 1), f);
+    }
+    c = applyLut(c);
+    // film grain (after tonemapping: in display space)
+    if (post.grain.x > 0)
+    {
+        float2 cell = floor(v.position.xy / max(post.grain.z, 0.5));
+        float n = hash12(cell + post.grain.w * 61.7) - 0.5;
+        float l = luminance(c);
+        float amount = post.grain.x * lerp(1.0, 1.0 - sqrt(saturate(l)), post.grain.y);
+        c = max(c + n * amount * 0.5, 0);
+    }
+    if (post.lens.w > 0.5)
+    {
+        c = meLinearToSRGB(c);
+        // triangular dither of +-1 LSB of 8-bit output: no banding in skies and fog
+        float r = hash12(v.position.xy + post.grain.w * 13.1) + hash12(v.position.xy * 1.37 + 7.0 + post.grain.w) - 1.0;
+        c += r / 255.0;
+    }
+    return float4(c, 1);
+}
+
+// The image is linear (post-processing done, features after it ran): to the stored encoding.
+[shader("fragment")]
+float4 psEncode(PostVaryings v) : SV_Target
+{
+    float4 c = tex0.SampleLevel(v.uv, 0);
+    float r = hash12(v.position.xy) + hash12(v.position.xy * 1.37 + 7.0) - 1.0;
+    return float4(meLinearToSRGB(c.rgb) + r / 255.0, c.a);
+}

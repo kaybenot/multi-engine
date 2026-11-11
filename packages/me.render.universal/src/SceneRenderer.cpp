@@ -1,6 +1,7 @@
 #include "me/render/SceneRenderer.h"
 
 #include "ClusteredForward.h"
+#include "PostProcess.h"
 #include "Shadows.h"
 
 #include <algorithm>
@@ -49,8 +50,9 @@ struct FrameData {
     float cascadeTexel[4];
     float cascadeDepth[4];
     float cascades[16][4];  // 4 matrices, column by column
+    float exposure[4];      // x = pre-exposure (lights are multiplied by it), y = 1 / x, z = its EV100
 };
-static_assert(sizeof(FrameData) == 944);
+static_assert(sizeof(FrameData) == 960);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -123,6 +125,19 @@ VkCompareOp compareOp(DepthTest t) {
 }
 
 void copyMatrix(const Mat4& m, float out[16]) { std::memcpy(out, &m.m[0][0], sizeof(float) * 16); }
+
+// Physical light units -> the value shaders multiply by (diffuse = albedo x N.L x value, no 1/pi),
+// pre-exposed: lux / pi; a point or spot light of P lumens has P / 4pi candela; a one-sided area
+// light (Lambertian) P / pi.
+constexpr float kPi = 3.14159265358979f;
+float shaderIntensity(const SceneLight& l, float preExposure) {
+    switch (l.type) {
+        case LightType::Directional: return l.intensity / kPi * preExposure;
+        case LightType::Rect:
+        case LightType::Disc: return l.intensity / (kPi * kPi * (l.twoSided ? 2.0f : 1.0f)) * preExposure;
+        default: return l.intensity / (4.0f * kPi * kPi) * preExposure;
+    }
+}
 
 }  // namespace
 
@@ -361,6 +376,15 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
         }
     }
     graph_.init(context);
+    post_ = std::make_unique<PostProcess>();
+    {
+        std::string postError;
+        if (!post_->init(context, shaderDirectory, &postError)) {
+            logWarn("post-processing is unavailable ({}): the image is shown without exposure and tonemapping", postError);
+            post_->shutdown();
+            post_.reset();
+        }
+    }
 
     // --- 1x1 shadow maps at depth 1 ("lit"): bound whenever there are no real ones
     {
@@ -555,7 +579,7 @@ VkPipeline SceneRenderer::pipelineFor(MaterialHandle material, VkFormat color, V
     GpuShader& s = shaders_[handle];
     const bool fullScreen = s.meta->state.fullScreen;
     if (fullScreen) depth = VK_FORMAT_UNDEFINED, depthTest = depthWrite = cull = -1;
-    if (color == kColorFormat && (depth == kDepthFormat || fullScreen) && depthTest < 0 && depthWrite < 0 && cull < 0) return s.pipeline;
+    if (color == kHdrFormat && (depth == kDepthFormat || fullScreen) && depthTest < 0 && depthWrite < 0 && cull < 0) return s.pipeline;
     for (const PipelineVariant& v : s.variants)
         if (v.color == color && v.depth == depth && v.depthTest == depthTest && v.depthWrite == depthWrite && v.cull == cull)
             return v.failed ? VK_NULL_HANDLE : v.pipeline;
@@ -1258,6 +1282,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     destroyImageLater(targets_[target].color);
     destroyImageLater(targets_[target].depth);
     targets_[target] = Target{};
+    if (post_) post_->dropTarget(target);
     if (current_ == target) current_ = 0;
 }
 
@@ -1473,10 +1498,15 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     for (const DrawItem& item : sorted_) useMaterial(item.material);
     planSkinning(frameIndex);  // which items the compute pass deforms, where their vertices go
 
+    // --- exposure: lights are drawn pre-exposed (in half floats 100000 lux would not fit)
+    preExposure_ = post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
+    scaledLights_.assign(view.lighting.lights.begin(), view.lighting.lights.end());
+    for (SceneLight& l : scaledLights_) l.intensity = shaderIntensity(l, preExposure_);
+
     // --- lights -> clusters (the render path)
     switch (renderPath_) {
         case RenderPath::ClusteredForward:
-        default: clusters_->build(view, view.lighting.lights, maxLights_); break;
+        default: clusters_->build(view, scaledLights_, maxLights_); break;
     }
     ClusteredLights& cl = *clusters_;
     const bool clustered = cl.lights().size() > cl.globalCount();
@@ -1501,7 +1531,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         color.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         color.finalStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         color.finalAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        build_.output = build_.color = graph_.importTexture("Camera Color", {width_, height_, kColorFormat}, color);
+        build_.output = graph_.importTexture("Camera Output", {width_, height_, kColorFormat}, color);
+        build_.color = graph_.createTexture("Camera Color", {width_, height_, kHdrFormat});  // HDR, linear, pre-exposed
         RGImportedTexture depth;
         depth.image = target.depth.image;
         depth.view = target.depth.view;
@@ -1530,9 +1561,12 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             graph_.setTexture("ShadowAtlas", build_.atlas);
         }
     }
-    const std::array<float, 4> clearColor{view.clearColor[0], view.clearColor[1], view.clearColor[2], view.clearColor[3]};
+    // the background: shown as given (post-processing scales the image by exposure / pre-exposure,
+    // which is 1 once automatic exposure has settled)
+    const std::array<float, 4> clearColor{srgbToLinear(view.clearColor[0]), srgbToLinear(view.clearColor[1]), srgbToLinear(view.clearColor[2]),
+                                          view.clearColor[3]};
     auto cameraColorLoad = [&] {
-        const RGLoad l = build_.colorStarted || build_.color != build_.output ? RGLoad::Load : RGLoad::Clear;
+        const RGLoad l = build_.colorStarted ? RGLoad::Load : RGLoad::Clear;
         build_.colorStarted = true;
         return l;
     };
@@ -1590,18 +1624,55 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     }
     runFeatures(InjectionPoint::AfterTransparent);
     runFeatures(InjectionPoint::BeforePostProcessing);
+    // --- post-processing: HDR camera color -> the output (or, when features run after it, a
+    // linear image they work on, encoded into the output at the end)
+    {
+        bool featuresAfter = false;
+        for (const ActiveFeature& f : features_)
+            if (f.entry.enabled && !f.failed && f.feature && (f.point == InjectionPoint::AfterPostProcessing || f.point == InjectionPoint::AfterRendering))
+                featuresAfter = true;
+        if (!build_.colorStarted) {  // nothing was drawn at all: the background
+            graph_.addPass("Clear", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, build_.color, cameraColorLoad(), clearColor);
+                return {};
+            });
+        }
+        const RGTexture post = featuresAfter ? graph_.createTexture("Camera Color (graded)", {width_, height_, kHdrFormat}) : build_.output;
+        PostProcess::Inputs in;
+        in.graph = &graph_;
+        in.target = current_;
+        in.frameIndex = frameIndex;
+        in.hdr = build_.color;
+        in.destination = post;
+        in.encodeSRGB = !featuresAfter;
+        in.env = &view.environment;
+        in.quality = &quality_;
+        in.preExposure = preExposure_;
+        in.deltaTime = view.deltaTime;
+        in.time = view.time;
+        if (view.environment.bloom.dirtTexture && view.environment.bloom.dirtIntensity > 0.0f)
+            in.dirtTexture = textureView(view.environment.bloom.dirtTexture);
+        if (post_ && post_->record(in)) {
+            build_.color = post;
+            graph_.setTexture("CameraColor", build_.color);
+        }
+    }
     runFeatures(InjectionPoint::AfterPostProcessing);
     runFeatures(InjectionPoint::AfterRendering);
     if (build_.color != build_.output) {
-        // a feature rendered the image into a texture of its own: copy it to the camera's output
-        RenderContext ctx;
-        ctx.graph_ = &graph_;
-        ctx.renderer_ = this;
-        ctx.view_ = &view;
-        ctx.width_ = width_;
-        ctx.height_ = height_;
-        ctx.frameIndex_ = frameIndex;
-        ctx.blit("Final", build_.color, build_.output);
+        // linear (features after post-processing, or no post-processing at all): encode into the output
+        if (post_) {
+            post_->recordEncode(graph_, frameIndex, build_.color, build_.output);
+        } else {
+            RenderContext ctx;
+            ctx.graph_ = &graph_;
+            ctx.renderer_ = this;
+            ctx.view_ = &view;
+            ctx.width_ = width_;
+            ctx.height_ = height_;
+            ctx.frameIndex_ = frameIndex;
+            ctx.blit("Final", build_.color, build_.output);
+        }
     }
 
     // --- this call's data in the frame ring: frame (camera + one per shadow view), material
@@ -1663,13 +1734,17 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         fd.sunDir[0] = sun.x;
         fd.sunDir[1] = sun.y;
         fd.sunDir[2] = sun.z;
-        fd.sunDir[3] = l.sunIntensity;
+        const float toShader = preExposure_ / kPi;  // lux -> what shaders multiply by
+        fd.sunDir[3] = l.sunIntensity * toShader;
         for (int i = 0; i < 3; ++i) {
             fd.sunColor[i] = l.sunColor[i];
-            fd.ambientSky[i] = l.ambientSky[i] * l.ambientIntensity;
-            fd.ambientEquator[i] = l.ambientEquator[i] * l.ambientIntensity;
-            fd.ambientGround[i] = l.ambientGround[i] * l.ambientIntensity;
+            fd.ambientSky[i] = l.ambientSky[i] * l.ambientIntensity * toShader;
+            fd.ambientEquator[i] = l.ambientEquator[i] * l.ambientIntensity * toShader;
+            fd.ambientGround[i] = l.ambientGround[i] * l.ambientIntensity * toShader;
         }
+        fd.exposure[0] = preExposure_;
+        fd.exposure[1] = 1.0f / std::max(preExposure_, 1e-30f);
+        fd.exposure[2] = -std::log2(std::max(preExposure_, 1e-30f) * 1.2f);
         fd.clusterGrid[0] = static_cast<float>(ClusteredLights::kX);
         fd.clusterGrid[1] = static_cast<float>(ClusteredLights::kY);
         fd.clusterGrid[2] = static_cast<float>(ClusteredLights::kZ);
@@ -2428,6 +2503,10 @@ void SceneRenderer::shutdown() {
     VkDevice device = ctx_->device();
     ctx_->waitIdle();
     destroyFeatures();
+    if (post_) {
+        post_->shutdown();
+        post_.reset();
+    }
     graph_.shutdown();
     for (Target& t : targets_) {
         destroyImageLater(t.color);

@@ -39,7 +39,7 @@ public sealed class OrbitingLightsSystem : ServerSystem
         {
             var light = World.Create();
             World.Add(light, new Transform { Scale = new Vector3(0.15f) });
-            World.Add(light, new PointLight { Color = s_colors[i], Intensity = 4f, Range = 6f });
+            World.Add(light, new PointLight { Color = s_colors[i], Intensity = 5e6f /* lumens: bright enough for daylight exposure */, Range = 6f });
             World.Add(light, new Model { Tint = s_colors[i], Flags = Model.FlagNoShadowCasting });
             World.Add(light, new Orbit { Angle = i * MathF.Tau / s_colors.Length, Radius = 4.5f, Speed = i % 2 == 0 ? 0.6f : -0.4f, Height = 0.8f + i % 3 * 0.5f });
         }

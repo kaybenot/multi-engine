@@ -8,5 +8,10 @@ me_add_package(
         src/RenderComponents.cpp
         src/SkinnedPose.cpp
         src/RenderingSettings.cpp
+        src/Environment.cpp
+        src/RenderingExports.cpp
         src/RenderingPackage.cpp
-    RUNTIME_FACTORY createRenderingPackage)
+    RUNTIME_FACTORY createRenderingPackage
+    EDITOR_TARGET me_rendering_editor
+    EDITOR_SOURCES editor/RenderingEditor.cpp
+    EDITOR_FACTORY createRenderingEditor)

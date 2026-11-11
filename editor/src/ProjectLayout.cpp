@@ -49,7 +49,8 @@ bool isContent(AssetType t) {
         case AssetType::AudioEvent:
         case AssetType::UiDocument:
         case AssetType::UiStyleSheet:
-        case AssetType::Font: return true;
+        case AssetType::Font:
+        case AssetType::VolumeProfile: return true;
         default: return false;
     }
 }
@@ -114,6 +115,7 @@ const char* assetFolderFor(AssetType type) {
         case AssetType::UiDocument:
         case AssetType::UiStyleSheet: return "UI";
         case AssetType::Font: return "Fonts";
+        case AssetType::VolumeProfile: return "Volumes";
         default: return "";
     }
 }

@@ -20,12 +20,27 @@ BeforeOpaque         | Opaque       (clears the camera targets unless a feature 
 AfterOpaque          | Grid         (editor only)
 BeforeTransparent    | Transparent  (back to front)
 AfterTransparent
-BeforePostProcessing
+BeforePostProcessing | Exposure, Bloom, Color Grading LUT, Uber Post (HDR -> the screen)
 AfterPostProcessing
-AfterRendering       | Final        (copies the camera image to the screen if a feature replaced it)
+AfterRendering       | Encode sRGB  (when features ran after post-processing)
 ```
 
 The graph then does the Vulkan work: barriers, temporary textures (sharing memory when their lifetimes don't overlap) and culling of passes whose output nobody uses. Window → Analysis → Frame Debugger shows the result: every pass, its textures and GPU time.
+
+## HDR and post-processing
+
+The scene is drawn into a **half-float, linear, pre-exposed** camera color: every light is multiplied by the exposure the frame is expected to have, so the sun's 100000 lux fit in 16-bit floats and precision is where the image is. **Post-processing** then runs as a few passes of the render graph, between the *BeforePostProcessing* and *AfterPostProcessing* injection points:
+
+| Pass | What it does |
+|---|---|
+| Exposure Histogram, Exposure | Automatic exposure: a histogram of the image's EV100 (center weighted or average), the average between two percentiles, eased towards from the last frame. Read back by the CPU a couple of frames later for the next frames' pre-exposure. Fixed modes skip the histogram. |
+| Bloom Prefilter / Down / Up | A chain of textures from half (or quarter) resolution down to a few pixels and back up: soft threshold, 13-tap filtering, tent upsampling. |
+| Color Grading LUT | White balance, contrast, lift / gamma / gain, shadows / midtones / highlights, split toning, hue and saturation and the tonemapper, baked into a lookup table (16³, 32³ or 64³, in ARRI LogC). Only when a value changed. |
+| Uber Post | One full-screen pass: lens distortion, chromatic aberration, exposure, bloom and lens dirt, vignette, the LUT, film grain, sRGB encoding with dithering. |
+
+What they do comes from the camera's **volumes** ([Volumes](package:me.rendering/volumes.md)); what they may cost from the **quality level** (Project Settings → Quality). Without volumes the image is neutral: a fixed exposure that shows the default sun as before, no tonemapping.
+
+Renderer features before post-processing see the HDR image (values above 1, pre-exposed); after it, the graded image, linear 0..1. In shaders, `meFrame.exposure.x` is the pre-exposure and `meExposed(nits)` turns a physical luminance into the image's scale; emission and unlit colors are not exposed (an emission of 1 shows as white at any exposure).
 
 ## Renderer features
 

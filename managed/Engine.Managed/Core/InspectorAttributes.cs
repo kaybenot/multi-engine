@@ -29,6 +29,8 @@ public enum AssetKind
     UiStyleSheet = 14,
     /// <summary>Fonts (.ttf, .otf).</summary>
     Font = 15,
+    /// <summary>Volume profiles (.volume: post-processing, sky, fog and clouds of a Volume).</summary>
+    VolumeProfile = 16,
 }
 
 /// <summary>

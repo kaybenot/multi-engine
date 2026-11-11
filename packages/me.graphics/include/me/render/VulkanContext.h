@@ -119,6 +119,11 @@ private:
 // every library that calls vk* functions itself does this once before its first call, e.g. in
 // its renderer's init(). Cheap when already done. Inline on purpose: it must run in the
 // library that calls Vulkan, not in me.graphics.
+// Hidden on ELF platforms: an inline function is otherwise merged across shared libraries, and
+// every library would end up loading the first library's pointers instead of its own.
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("hidden")))
+#endif
 inline void bindVulkan(const VulkanContext& context) {
     if (vkCmdDraw && vkGetDeviceQueue) return;
     if (volkInitialize() != VK_SUCCESS) return;

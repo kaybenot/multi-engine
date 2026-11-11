@@ -49,6 +49,12 @@
 // render() may be called several times per frame (e.g. scene + thumbnails): per-frame data is
 // appended to a ring buffer and every call gets its own descriptor set.
 //
+// HDR: the scene is drawn into a half-float camera color, linear and pre-exposed (every light is
+// multiplied by the exposure the frame is expected to have, see PostProcess.h), then
+// post-processing (exposure, bloom, color grading + tonemapping, lens effects; SceneView::
+// environment) writes the camera's output, which is RGBA8 holding sRGB-encoded values. Light
+// units are physical: SceneLighting / SceneLight below.
+//
 // Every render() builds a render graph (me/render/RenderGraph.h): shadows, opaque, grid and
 // transparent are passes in it, and renderer features (RendererFeature.h, Project Settings >
 // Rendering > Renderer Features) add theirs at injection points. Passes that draw with this
@@ -68,6 +74,7 @@
 #include "me/render/RenderGraph.h"
 #include "me/render/RendererFeature.h"
 #include "me/render/VulkanContext.h"
+#include "me/rendering/Environment.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/runtime/ProjectSettings.h"
 
@@ -146,7 +153,8 @@ struct RenderStats {
 
 enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
 
-// A light other than the main directional light (linear color).
+// A light other than the main directional light (linear color). intensity: lumens for point,
+// spot and area lights, lux for extra directional lights.
 struct SceneLight {
     uint64_t id = 0;                     // stable across frames (the entity), for shadow caching
     LightType type = LightType::Point;
@@ -154,7 +162,7 @@ struct SceneLight {
     Vec3 direction{0, 0, -1};            // where it points (spot, area, directional)
     Vec3 right{1, 0, 0}, up{0, 1, 0};    // area: the plane's axes
     float color[3] = {1, 1, 1};
-    float intensity = 1.0f;
+    float intensity = 1000000.0f;
     float range = 10.0f;
     float innerAngle = 0.35f;            // spot: half angles (radians)
     float outerAngle = 0.55f;
@@ -166,16 +174,17 @@ struct SceneLight {
 
 // Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
 // components by collectLighting() (WorldView.h); these defaults are used when a scene has none.
+// Intensities in lux (the ambient: reaching an upward surface from a sky of color 1).
 struct SceneLighting {
     Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
     float sunColor[3] = {1.0f, 0.888f, 0.784f};
-    float sunIntensity = 1.0f;
+    float sunIntensity = 100000.0f;
     bool sunCastShadows = true;
     float sunShadowStrength = 1.0f;
     float ambientSky[3] = {0.188f, 0.305f, 0.485f};
     float ambientEquator[3] = {0.141f, 0.156f, 0.171f};
     float ambientGround[3] = {0.061f, 0.051f, 0.042f};
-    float ambientIntensity = 1.0f;
+    float ambientIntensity = 100000.0f;
     std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
 };
 
@@ -192,7 +201,11 @@ struct SceneView {
     SceneLighting lighting;
     float gridExtent = 400.0f;
     bool drawGrid = true;
-    float clearColor[4] = {0.11f, 0.12f, 0.14f, 1.0f};
+    float clearColor[4] = {0.11f, 0.12f, 0.14f, 1.0f};  // sRGB, shown as is where nothing is drawn
+    // Exposure, post-processing, sky, fog and clouds (blended from the world's volumes by
+    // collectEnvironment(), WorldView.h). The default is neutral: a fixed exposure that shows the
+    // default sun like the engine's first renderer did, no tonemapping, no effects.
+    EnvironmentSettings environment;
 
     Mat4 viewProj() const { return projection * view; }
 };
@@ -210,6 +223,7 @@ AssetLoader defaultAssetLoader(const AssetDatabase& assets);
 
 class ClusteredLights;
 class ShadowPlanner;
+class PostProcess;
 
 class SceneRenderer {
 public:
@@ -218,7 +232,8 @@ public:
     SceneRenderer(const SceneRenderer&) = delete;
     SceneRenderer& operator=(const SceneRenderer&) = delete;
 
-    static constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    static constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;     // the output (sRGB-encoded values)
+    static constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;  // the camera color while drawing (linear)
     static constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 
     // Loads mesh data for an asset id (e.g. from Library/Imported/<id>.mesh). Return false if missing.
@@ -240,6 +255,12 @@ public:
     // are only recreated when a size or the precision changes. Until called: no shadows.
     void setShadowSettings(const ShadowSettings& settings);
     const ShadowSettings& shadowSettings() const { return shadowSettings_; }
+    // What the GPU may spend (Project Settings > Rendering > Quality): post-processing, AA,
+    // volumetrics. Cheap to call every frame.
+    void setQuality(const QualityLevel& quality) { quality_ = quality; }
+    const QualityLevel& quality() const { return quality_; }
+    // The pre-exposure of the last render() (lights were multiplied by it).
+    float lastPreExposure() const { return preExposure_; }
 
     // GPU mesh for an asset (loaded on first use; the cube if the asset has no mesh).
     MeshHandle meshFor(uint64_t assetId);
@@ -434,7 +455,7 @@ private:
         const char* psEntry = "psMain";
         bool meshes = true;                       // mesh + instance vertex input (false: SV_VertexID only)
         ShaderRenderState state;
-        VkFormat color = kColorFormat;            // UNDEFINED: no color target
+        VkFormat color = kHdrFormat;              // UNDEFINED: no color target
         VkFormat depth = kDepthFormat;            // UNDEFINED: no depth target
         bool shadow = false;                      // shadow caster: depth clamp, LESS_OR_EQUAL, writes depth
         int depthTest = -1, depthWrite = -1, cull = -1;  // overrides of state
@@ -545,6 +566,10 @@ private:
     RenderPath renderPath_ = RenderPath::ClusteredForward;
     uint32_t maxLights_ = 4096;
     std::unique_ptr<ClusteredLights> clusters_;
+    std::vector<SceneLight> scaledLights_;  // this frame's lights in shader units (pre-exposed)
+    QualityLevel quality_;
+    float preExposure_ = 1.0f;
+    std::unique_ptr<PostProcess> post_;
     // shadows
     ShadowSettings shadowSettings_;
     bool shadowsConfigured_ = false;  // setShadowSettings() was called

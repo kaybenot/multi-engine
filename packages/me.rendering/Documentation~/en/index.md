@@ -8,9 +8,13 @@ What the world looks like, as plain data that every process shares. This package
 | [DirectionalLight](api:DirectionalLight) | the sun: parallel light with cascaded shadows |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed |
 | [AmbientLight](api:AmbientLight) | sky / equator / ground colors lighting everything a little |
+| [Volume](api:Volume) | post-processing, sky, fog and clouds for a place or everywhere, from a `.volume` profile. See [Volumes](volumes.md) |
+| [LocalFogVolume](api:LocalFogVolume) | a box of volumetric fog |
 | [Camera](api:Camera) | the player's view: perspective or orthographic, field of view, range, priority, background. Clients only (a `ClientOnly` entity or created by client code), nothing is replicated; the camera with the highest priority draws. See [Input and cameras](input-and-cameras.md) |
 
-Assets: `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
+Light units are physical (lux, lumens, EV100): see [Volumes](volumes.md#units).
+
+Assets: `.volume` (volume profiles), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
 
 ## Usage example
 
@@ -27,14 +31,14 @@ public sealed class LampSystem : ServerSystem
         var lamp = World.Create();
         World.Add(lamp, new Transform { Position = new Vector3(2, 0, 0), Scale = new Vector3(0.3f, 2, 0.3f) });
         World.Add(lamp, new Model { Tint = 0xFF40C0FF });          // packed 0xAABBGGRR: orange
-        World.Add(lamp, new PointLight { Color = 0xFF40C0FF, Intensity = 3f, Range = 8f, CastShadows = 1 });
+        World.Add(lamp, new PointLight { Color = 0xFF40C0FF, Intensity = 4e6f, Range = 8f, CastShadows = 1 });
     }
 
     public override void OnTick(float dt)
     {
         // flicker: replicated to every client that sees the lamp
         foreach (var e in World.Query<PointLight>())
-            World.Get<PointLight>(e).Intensity = 2.5f + 0.5f * MathF.Sin(Environment.TickCount64 * 0.01f);
+            World.Get<PointLight>(e).Intensity = 3.5e6f + 0.5e6f * MathF.Sin(Environment.TickCount64 * 0.01f);
     }
 }
 ```

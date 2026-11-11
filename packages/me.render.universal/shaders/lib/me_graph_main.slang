@@ -235,8 +235,8 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     float3 color = meShadeLit(surface, g.positionWS, g.viewDirWS);
 #endif
 
-    float3 outColor = meLinearToSRGB(color);
-    outColor = lerp(outColor, float3(1.0, 0.82, 0.25), inst.highlight * 0.45);  // editor selection
+    float3 outColor = color;  // the camera color is linear HDR (post-processing encodes it)
+    outColor = lerp(outColor, float3(1.0, 0.65, 0.05), inst.highlight * 0.45);  // editor selection
 #if ME_TRANSPARENT
     float alpha = saturate(s.alpha);
 #if ME_PREMULTIPLY

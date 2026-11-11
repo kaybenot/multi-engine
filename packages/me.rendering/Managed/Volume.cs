@@ -1,0 +1,193 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace MultiEngine;
+
+/// <summary>Where a <see cref="Volume"/> applies.</summary>
+public enum VolumeShape : uint
+{
+    /// <summary>Everywhere.</summary>
+    Global = 0,
+    /// <summary>Inside a box (the Transform places, rotates and scales it).</summary>
+    Box = 1,
+    /// <summary>Inside a sphere of radius <see cref="Volume.Size"/>.X.</summary>
+    Sphere = 2,
+}
+
+/// <summary>
+/// Post-processing, sky, fog and clouds for a place, or for everywhere. Built into the engine
+/// (C++: me::Volume, same name and layout). The <see cref="Profile"/> (a .volume asset, edited in
+/// the inspector) overrides parameters of effects - exposure, tonemapping, bloom, color grading,
+/// the sky, fog, clouds, ...; every camera blends the volumes that reach it, lowest
+/// <see cref="Priority"/> first, on top of the project's default profile.
+/// </summary>
+/// <remarks>
+/// <para>Volumes are usually ClientOnly scene entities (Entity &gt; Volume in the editor). A
+/// volume the server owns is replicated to every client: change its <see cref="Weight"/> on the
+/// server for weather everyone sees (a "Storm" profile fading in).</para>
+/// <para>For effects of one client only (damage flash, underwater, a menu blur), give the local
+/// camera's entity, or any client-side entity, a global Volume with its own profile and animate
+/// its weight. To change a profile's values at run time see <see cref="VolumeProfiles"/>.</para>
+/// </remarks>
+/// <example>
+/// <code>
+/// // server: a storm rolls in over a minute
+/// ref var storm = ref World.Get&lt;Volume&gt;(stormVolume);
+/// storm.Weight = MathF.Min(1, storm.Weight + Time.DeltaTime / 60f);
+/// </code>
+/// </example>
+[Component("MultiEngine.Volume")]
+public partial struct Volume : IComponent
+{
+    /// <summary>Global, box or sphere.</summary>
+    [Sync(SyncMode.Reliable)] public VolumeShape Shape;
+    /// <summary>Box: full size in meters (times the Transform's scale). Sphere: X = radius.</summary>
+    [Sync(SyncMode.Reliable)] public Vector3 Size;
+    /// <summary>Meters outside the shape over which the volume fades out.</summary>
+    [Sync(SyncMode.Reliable)] public float BlendDistance;
+    /// <summary>How much the volume counts, 0..1.</summary>
+    [Sync(SyncMode.Reliable)] public float Weight;
+    /// <summary>Higher priorities are applied later (they win where volumes overlap).</summary>
+    [Sync(SyncMode.Reliable)] public float Priority;
+    /// <summary>The volume profile (.volume).</summary>
+    [Sync(SyncMode.Reliable)] [AssetType(AssetKind.VolumeProfile)] public AssetRef Profile;
+    /// <summary>Bit mask matched against <see cref="Camera.VolumeLayers"/>.</summary>
+    [Sync(SyncMode.Reliable)] public uint Layers;
+
+    /// <summary>A global volume of weight 1 without a profile.</summary>
+    public Volume()
+    {
+        Shape = VolumeShape.Global;
+        Size = new Vector3(10, 10, 10);
+        BlendDistance = 0;
+        Weight = 1;
+        Priority = 0;
+        Profile = default;
+        Layers = 1;
+    }
+}
+
+/// <summary>
+/// A box of volumetric fog: mist in a valley, smoke in a room, dust in a sunbeam. Shown when the
+/// camera's volumes enable Fog &gt; Volumetric. Built into the engine (C++: me::LocalFogVolume).
+/// </summary>
+[Component("MultiEngine.LocalFogVolume")]
+public partial struct LocalFogVolume : IComponent
+{
+    /// <summary>Size of the box in meters (times the Transform's scale).</summary>
+    [Sync(SyncMode.Reliable)] public Vector3 Size;
+    /// <summary>Color of the light the fog scatters (sRGB, packed as 0xAABBGGRR).</summary>
+    [Sync(SyncMode.Reliable)] public uint Albedo;
+    /// <summary>Meters: at this distance the fog hides about 63% of what is behind. Smaller = thicker.</summary>
+    [Sync(SyncMode.Reliable)] public float MeanFreePath;
+    /// <summary>Meters inside the box over which the fog fades in (soft edges).</summary>
+    [Sync(SyncMode.Reliable)] public float BlendDistance;
+    /// <summary>0..1: patchy fog from 3D noise.</summary>
+    [Sync(SyncMode.Reliable)] public float NoiseIntensity;
+    /// <summary>Size of the patches in meters.</summary>
+    [Sync(SyncMode.Reliable)] public float NoiseScale;
+    /// <summary>How fast the noise drifts, meters per second.</summary>
+    [Sync(SyncMode.Reliable)] public Vector3 NoiseScroll;
+
+    /// <summary>A 10 × 4 × 10 m box of white fog, 20 m mean free path, soft edges.</summary>
+    public LocalFogVolume()
+    {
+        Size = new Vector3(10, 4, 10);
+        Albedo = 0xFFFFFFFF;
+        MeanFreePath = 20;
+        BlendDistance = 2;
+        NoiseIntensity = 0;
+        NoiseScale = 4;
+        NoiseScroll = new Vector3(0.3f, 0, 0.1f);
+    }
+}
+
+/// <summary>
+/// Changes volume profiles at run time (on this process only; the .volume file stays as it is):
+/// every Volume that uses the profile sees the new value from the next frame. Parameters are named
+/// "effect.parameter" like in the inspector's tooltips and the editor tool render_volume_profile,
+/// e.g. "bloom.intensity", "exposure.compensation", "fog.meanFreePath", "clouds.coverage",
+/// "colorAdjustments.saturation", "sky.type". Units: EV100, nits, meters, degrees.
+/// </summary>
+/// <example>
+/// <code>
+/// // client: the screen goes grey while the player is low on health
+/// VolumeProfiles.Set(lowHealthProfile, "colorAdjustments.saturation", -100f * (1 - health / maxHealth));
+/// </code>
+/// </example>
+public static unsafe class VolumeProfiles
+{
+    [DllImport("me.rendering", EntryPoint = "meVolumeProfileSet")]
+    private static extern int NativeSet(ulong profile, byte* parameter, float* values4, int integer, ulong asset);
+
+    [DllImport("me.rendering", EntryPoint = "meVolumeProfileClear")]
+    private static extern void NativeClear(ulong profile);
+
+    private static bool Set(AssetRef profile, string parameter, Vector4 values, int integer, ulong asset)
+    {
+        byte[] name = Encoding.UTF8.GetBytes(parameter + "\0");
+        fixed (byte* p = name)
+        {
+            float* v = stackalloc float[4] { values.X, values.Y, values.Z, values.W };
+            return NativeSet(profile.Id, p, v, integer, asset) != 0;
+        }
+    }
+
+    /// <summary>A number (or a switch: 0 / 1, an enum: its index). False if the parameter does not exist.</summary>
+    /// <param name="profile">The profile asset.</param>
+    /// <param name="parameter">"effect.parameter", e.g. "bloom.intensity".</param>
+    /// <param name="value">The value.</param>
+    public static bool Set(AssetRef profile, string parameter, float value) =>
+        Set(profile, parameter, new Vector4(value, 0, 0, 0), (int)value, 0);
+
+    /// <summary>A switch ("fog.volumetric") or an on / off parameter.</summary>
+    /// <param name="profile">The profile asset.</param>
+    /// <param name="parameter">"effect.parameter".</param>
+    /// <param name="value">On or off.</param>
+    public static bool Set(AssetRef profile, string parameter, bool value) => Set(profile, parameter, value ? 1f : 0f);
+
+    /// <summary>A color (linear RGB) or a vector ("fog.wind").</summary>
+    /// <param name="profile">The profile asset.</param>
+    /// <param name="parameter">"effect.parameter".</param>
+    /// <param name="value">The value.</param>
+    public static bool Set(AssetRef profile, string parameter, Vector3 value) =>
+        Set(profile, parameter, new Vector4(value, 1), 0, 0);
+
+    /// <summary>A trackball (lift / gamma / gain: rgb color around 1, w = offset) or a 4-component value.</summary>
+    /// <param name="profile">The profile asset.</param>
+    /// <param name="parameter">"effect.parameter".</param>
+    /// <param name="value">The value.</param>
+    public static bool Set(AssetRef profile, string parameter, Vector4 value) => Set(profile, parameter, value, 0, 0);
+
+    /// <summary>A texture ("bloom.dirtTexture", "cubemapSky.texture", "clouds.weatherMap").</summary>
+    /// <param name="profile">The profile asset.</param>
+    /// <param name="parameter">"effect.parameter".</param>
+    /// <param name="texture">The texture asset.</param>
+    public static bool Set(AssetRef profile, string parameter, AssetRef texture) => Set(profile, parameter, Vector4.Zero, 0, texture.Id);
+
+    /// <summary>Forgets every run-time change of a profile: back to the file's values.</summary>
+    /// <param name="profile">The profile asset.</param>
+    public static void Reset(AssetRef profile) => NativeClear(profile.Id);
+}
+
+/// <summary>Graphics options a game offers its players.</summary>
+public static class GraphicsSettings
+{
+    [DllImport("me.rendering", EntryPoint = "meRenderingGetQuality")]
+    private static extern int NativeGetQuality();
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingSetQuality")]
+    private static extern void NativeSetQuality(int level);
+
+    /// <summary>
+    /// The quality level the client renders with: an index into Project Settings &gt; Quality
+    /// (by default Low, Medium, High, Ultra). -1 = the project's default level. Save the player's
+    /// choice with <c>Prefs</c> and set it again at start.
+    /// </summary>
+    public static int QualityLevel
+    {
+        get => NativeGetQuality();
+        set => NativeSetQuality(value);
+    }
+}

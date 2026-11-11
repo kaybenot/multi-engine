@@ -42,7 +42,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".fbx" || ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".dae" || ext == ".3ds" || ext == ".ply" ||
         ext == ".stl")
         return AssetType::Model;
-    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".dds")
+    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".exr" || ext == ".dds")
         return AssetType::Texture;
     if (ext == ".scene") return AssetType::Scene;
     if (ext == ".shadergraph") return AssetType::ShaderGraph;
@@ -55,6 +55,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".meui") return AssetType::UiDocument;        // package me.ui
     if (ext == ".meuss") return AssetType::UiStyleSheet;     // package me.ui
     if (ext == ".ttf" || ext == ".otf") return AssetType::Font;
+    if (ext == ".volume") return AssetType::VolumeProfile;  // package me.rendering
     if (ext == ".txt" || ext == ".json" || ext == ".md" || ext == ".csv" || ext == ".xml") return AssetType::Text;
     return AssetType::Unknown;
 }
@@ -76,6 +77,7 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::UiDocument: return "UI document";
         case AssetType::UiStyleSheet: return "UI style sheet";
         case AssetType::Font: return "font";
+        case AssetType::VolumeProfile: return "volume profile";
         default: return "file";
     }
 }

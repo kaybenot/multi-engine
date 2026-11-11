@@ -11,7 +11,10 @@
 #include <string_view>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "Shadows.h"
+#include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
@@ -354,7 +357,9 @@ int testGpu(const std::string& outPrefix, bool validation) {
     view.farPlane = 500.0f;
     view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
     view.drawGrid = false;
-    view.lighting.ambientIntensity = 0.3f;
+    // physical units: 1 "old sun" = 100000 lux, a point light of the old intensity I = I x 4 pi x 100000 lumens
+    constexpr float kSun = 100000.0f, kLumens = 4.0f * 3.14159265f * 100000.0f;
+    view.lighting.ambientIntensity = 0.3f * kSun;
 
     std::vector<DrawItem> items = {
         box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.8f, 0.8f, 0.8f),  // ground
@@ -371,7 +376,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     spot.color[0] = 1.0f;
     spot.color[1] = 0.85f;
     spot.color[2] = 0.6f;
-    spot.intensity = 40.0f;
+    spot.intensity = 40.0f * kLumens;
     spot.range = 14.0f;
     spot.innerAngle = 0.3f;
     spot.outerAngle = 0.6f;
@@ -383,7 +388,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     point.color[0] = 0.5f;
     point.color[1] = 0.7f;
     point.color[2] = 1.0f;
-    point.intensity = 25.0f;
+    point.intensity = 25.0f * kLumens;
     point.range = 10.0f;
     point.castShadows = true;
 
@@ -400,7 +405,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     };
     auto frame = [&](const std::vector<SceneLight>& lights, float sun) {
         view.lighting.lights = lights;
-        view.lighting.sunIntensity = sun;
+        view.lighting.sunIntensity = sun * kSun;
         app.context().immediate([&](VkCommandBuffer cmd) { scene.render(cmd, 0, view, items); });
         return readback(app.context(), scene.colorImage(), W, H);
     };
@@ -585,6 +590,92 @@ int testGpu(const std::string& outPrefix, bool validation) {
         items = saved;
     }
 
+    // ---- HDR and post-processing
+    {
+        const Vec3 lit{2, 0, 2.5f};
+        // a sun 8x too bright: without tonemapping the ground clips to white, Neutral keeps it below
+        view.environment = EnvironmentSettings{};
+        const Image clipped = frame({}, 8.0f);
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::Neutral);
+        const Image neutral = frame({}, 8.0f);
+        neutral.writePpm(outPrefix + "_post_neutral.ppm");
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::ACES);
+        const Image aces = frame({}, 8.0f);
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::AgX);
+        const Image agx = frame({}, 8.0f);
+        agx.writePpm(outPrefix + "_post_agx.ppm");
+        std::printf("  tonemapping (sun x8): none %.3f, neutral %.3f, aces %.3f, agx %.3f\n", lum(clipped, lit), lum(neutral, lit),
+                    lum(aces, lit), lum(agx, lit));
+        CHECK(lum(clipped, lit) > 0.98f);
+        CHECK(lum(neutral, lit) < 0.97f && lum(neutral, lit) > 0.6f);
+        CHECK(lum(aces, lit) < 0.97f && lum(agx, lit) < 0.97f);
+
+        // fixed exposure: +2 EV of compensation is brighter, a darker EV100 too
+        view.environment = EnvironmentSettings{};
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::Neutral);
+        const Image base = frame({}, 0.25f);
+        view.environment.exposure.compensation = 2.0f;
+        const Image brighter = frame({}, 0.25f);
+        std::printf("  exposure: base %.3f, +2 EV %.3f\n", lum(base, lit), lum(brighter, lit));
+        CHECK(lum(brighter, lit) > lum(base, lit) + 0.15f);
+
+        // automatic exposure: a scene 64x darker ends up about as bright as the bright one
+        view.environment = EnvironmentSettings{};
+        view.environment.exposure.mode = static_cast<int32_t>(ExposureMode::Automatic);
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::Neutral);
+        view.environment.exposure.speedUp = view.environment.exposure.speedDown = 20.0f;
+        view.environment.exposure.maxEV = 20.0f;
+        view.deltaTime = 0.5f;  // (the longest step it takes): adapts almost fully every frame
+        Image autoBright, autoDark;
+        for (int i = 0; i < 5; ++i) {
+            autoBright = frame({}, 1.0f);
+        }
+        const float exposureBright = scene.lastPreExposure();
+        for (int i = 0; i < 5; ++i) {
+            autoDark = frame({}, 1.0f / 64.0f);
+        }
+        const float exposureDark = scene.lastPreExposure();
+        std::printf("  auto exposure: bright %.3f (x%.3g), dark %.3f (x%.3g)\n", lum(autoBright, lit), exposureBright, lum(autoDark, lit),
+                    exposureDark);
+        // (not the full 6 EV: the background does not change with the sun, and it is metered too)
+        CHECK(exposureDark > exposureBright * 4.0f && exposureDark < exposureBright * 100.0f);
+        CHECK(std::abs(lum(autoDark, lit) - lum(autoBright, lit)) < 0.06f);
+        view.deltaTime = 0.0f;
+
+        // bloom: light spills from the bright box next to the point light onto darker ground around it
+        view.environment = EnvironmentSettings{};
+        const Vec3 nearBright = pointShadow;  // dark, but next to the brightly lit box
+        const Image noBloom = frame({point}, 0.0f);
+        view.environment.bloom.intensity = 1.0f;
+        view.environment.bloom.threshold = 0.5f;
+        const Image withBloom = frame({point}, 0.0f);
+        withBloom.writePpm(outPrefix + "_post_bloom.ppm");
+        std::printf("  bloom: %.3f -> %.3f\n", lum(noBloom, nearBright), lum(withBloom, nearBright));
+        CHECK(lum(withBloom, nearBright) > lum(noBloom, nearBright) + 0.02f);
+        int found = 0;
+        for (const RGPassInfo& p : scene.graph().passInfo())
+            if (p.name == "Bloom Prefilter" || p.name == "Uber Post") ++found;
+        CHECK(found == 2);
+
+        // grading: saturation -100 = gray, a vignette darkens the corners, the LUT is baked once
+        view.environment = EnvironmentSettings{};
+        view.environment.colorAdjustments.saturation = -100.0f;
+        view.environment.vignette.intensity = 0.6f;
+        frame({}, 1.0f);
+        const Image graded = frame({}, 1.0f);
+        graded.writePpm(outPrefix + "_post_graded.ppm");
+        bool lutBaked = false;
+        for (const RGPassInfo& p : scene.graph().passInfo())
+            if (p.name == "Color Grading LUT") lutBaked = true;
+        CHECK(!lutBaked);  // same settings as the frame before: the LUT was kept
+        int gx, gy;
+        pixel({0, 0, 3}, gx, gy);
+        const uint8_t* q = &graded.rgba[(static_cast<size_t>(gy) * W + static_cast<size_t>(gx)) * 4];
+        CHECK(std::abs(int(q[0]) - int(q[2])) <= 3 && std::abs(int(q[0]) - int(q[1])) <= 3);
+        CHECK(graded.luminance(4, 4) < 0.5f * none.luminance(4, 4) + 0.01f);
+        view.environment = EnvironmentSettings{};
+    }
+
     app.context().waitIdle();
     scene.shutdown();
     app.shutdown();
@@ -645,6 +736,77 @@ void testCameras() {
     CHECK(std::abs(v.clearColor[0] - 1.0f) < 1e-6f && std::abs(v.clearColor[1] - 128.0f / 255.0f) < 1e-6f && v.clearColor[2] == 0.0f);
 }
 
+// Volume profiles: parsing, blending by weight, discrete values, box / sphere falloff, priorities.
+void testVolumes() {
+    std::printf("volumes\n");
+    VolumeProfile a, b;
+    a.read(nlohmann::json::parse(R"({"version": 1, "effects": {
+        "bloom": {"intensity": 1.0, "tint": [1, 0.5, 0.25]},
+        "tonemapping": {"mode": "ACES"},
+        "exposure": {"mode": "Automatic", "minEV": 2},
+        "nonsense": {"x": 1}}})"));
+    b.read(nlohmann::json::parse(R"({"effects": {"bloom": {"intensity": 3.0, "active": false}, "fog": {"enabled": true}}})"));
+    CHECK(a.overrides.size() == 5);
+    EnvironmentSettings s;
+    applyVolumeProfile(s, a, 0.5f);
+    CHECK(std::abs(s.bloom.intensity - 0.5f) < 1e-5f);                 // 0 -> 1 at half weight
+    CHECK(std::abs(s.bloom.tint[1] - 0.75f) < 1e-5f);
+    CHECK(s.tonemapping.mode == static_cast<int32_t>(TonemapMode::ACES));  // discrete: as soon as it counts
+    CHECK(s.exposure.mode == static_cast<int32_t>(ExposureMode::Automatic));
+    applyVolumeProfile(s, b, 1.0f);
+    CHECK(std::abs(s.bloom.intensity - 0.5f) < 1e-5f);  // bloom inactive in b: untouched
+    CHECK(s.fog.enabled == 1);
+    // round trip
+    VolumeProfile c;
+    c.read(a.write());
+    CHECK(c.overrides.size() == a.overrides.size());
+    CHECK(findEnvironmentParam("bloom.intensity") >= 0 && findEnvironmentParam("bloom.nope") < 0);
+    // every parameter fits inside EnvironmentSettings and has a unique name
+    for (const EnvironmentParam& p : environmentParams()) {
+        CHECK(p.offset + environmentParamSize(p.kind) <= sizeof(EnvironmentSettings));
+        CHECK(findEnvironmentParam(environmentEffects()[p.effect].id, p.id) == static_cast<int>(&p - environmentParams().data()));
+    }
+
+    // shapes
+    Volume box;
+    box.shape = static_cast<uint32_t>(VolumeShape::Box);
+    box.size = {10, 4, 10};
+    box.blendDistance = 2.0f;
+    Transform t;
+    t.position = {100, 0, 0};
+    t.yaw = 0.7853982f;  // rotated 45 degrees: corners reach further along x
+    CHECK(volumeWeight(box, t, {100, 1, 0}) == 1.0f);
+    CHECK(volumeWeight(box, t, {100, 0, 6.5f}) == 1.0f);            // inside thanks to the rotation (a corner)
+    CHECK(volumeWeight(box, t, {106.5f, 0, 0}) == 1.0f);
+    const float edge = volumeWeight(box, t, {100, 3.0f, 0});         // 1 m above the top: half way through the blend
+    CHECK(std::abs(edge - 0.5f) < 1e-3f);
+    CHECK(volumeWeight(box, t, {100, 10, 0}) == 0.0f);
+    Volume sphere;
+    sphere.shape = static_cast<uint32_t>(VolumeShape::Sphere);
+    sphere.size = {5, 0, 0};
+    sphere.blendDistance = 0.0f;
+    sphere.weight = 0.25f;
+    CHECK(volumeWeight(sphere, Transform{}, {0, 4, 0}) == 0.25f && volumeWeight(sphere, Transform{}, {0, 6, 0}) == 0.0f);
+
+    // scene version 1 -> 2: light intensities in physical units
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    nlohmann::json old = nlohmann::json::parse(R"({"version": 1, "entities": [
+        {"components": {"MultiEngine.DirectionalLight": {"intensity": 2.0}}},
+        {"components": {"MultiEngine.PointLight": {}}},
+        {"components": {"MultiEngine.AreaLight": {"intensity": 1.0, "twoSided": 1}}}]})");
+    scene::upgradeScene(old);
+    CHECK(old["version"] == scene::kVersion);
+    CHECK(std::abs(old["entities"][0]["components"]["MultiEngine.DirectionalLight"]["intensity"].get<double>() - 200000.0) < 1e-3);
+    CHECK(std::abs(old["entities"][1]["components"]["MultiEngine.PointLight"]["intensity"].get<double>() - 4.0 * 3.14159265358979 * 100000.0) < 1.0);
+    CHECK(std::abs(old["entities"][2]["components"]["MultiEngine.AreaLight"]["intensity"].get<double>() - 2.0 * 3.14159265358979 * 100000.0) < 1.0);
+    nlohmann::json again = old;
+    scene::upgradeScene(again);  // current files are left alone
+    CHECK(again == old);
+}
+
 int main(int argc, char** argv) {
     std::string gpuOut;
     bool validation = false;
@@ -657,6 +819,7 @@ int main(int argc, char** argv) {
     testCache();
     testCulling();
     testCameras();
+    testVolumes();
     if (!gpuOut.empty()) testGpu(gpuOut, validation);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

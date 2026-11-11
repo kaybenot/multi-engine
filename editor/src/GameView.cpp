@@ -143,6 +143,9 @@ void EditorApp::drawGameView() {
         gameHasCamera_ = render::cameraView(*world, render::findActiveCamera(*world), aspect, gameView_, client && interpolate_ ? client : nullptr);
         if (gameHasCamera_) {
             render::collectLighting(*world, gameView_.lighting, client && interpolate_ ? client : nullptr);
+            render::collectEnvironment(*world, render::findActiveCamera(*world), gameView_.cameraPosition,
+                                       project_.settings.get<RenderingSettings>().defaultVolumeProfile, gameView_.environment,
+                                       client && interpolate_ ? client : nullptr);
             gameView_.time = static_cast<float>(editorTime_);
             gameView_.deltaTime = ImGui::GetIO().DeltaTime;
         }

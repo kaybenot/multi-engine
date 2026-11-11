@@ -254,6 +254,8 @@ int main(int argc, char** argv) {
             if (hasCamera) {
                 render::collectDrawItems(world, renderer, connection.host.get(), items);
                 render::collectLighting(world, view.lighting, connection.host.get());
+                render::collectEnvironment(world, render::findActiveCamera(world), view.cameraPosition, rendering.defaultVolumeProfile,
+                                           view.environment, connection.host.get());
             }
         }
         if (!hasCamera && connection.host && connection.host->connected()) {
@@ -280,6 +282,8 @@ int main(int argc, char** argv) {
             overlay.dt = dt;
             render::drawViewOverlays(game.packages(), overlay);
         }
+        // graphics options: the game picks a quality level (C#: GraphicsSettings.QualityLevel)
+        renderer.setQuality(rendering.quality(activeQualityLevel() >= 0 ? static_cast<uint32_t>(activeQualityLevel()) : rendering.defaultQuality));
         app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
         const render::RenderStats& rs = renderer.stats();
         ME_PROFILE_COUNTER("Draw calls", rs.drawCalls);

@@ -24,27 +24,36 @@ enum ModelFlags : uint32_t {
     kModelNoShadowCasting = 1u << 0,  // not drawn into shadow maps (small props, effects, the sky)
 };
 
+// Light units are physical, like HDRP: the sun and the ambient light in lux, local lights in
+// lumens, the camera's exposure in EV100 (Volume > Exposure). Scenes saved before (version 1,
+// where intensity 1 meant "the sun") are converted when they are loaded.
+
 // The sun: light coming from one direction, with no position. The entity's Transform aims it
 // (yaw/pitch; the light travels along the entity's forward axis, -Z). The renderer uses the
 // first one it finds; shaders read it as the "Main Light" (Shader Graph: Main Light node).
-// Lights are replicated to every client regardless of distance.
+// Lights are replicated to every client regardless of distance: rotating it on the server is
+// the time of day every player sees.
 // Shadows: only the main light gets them (cascaded shadow maps, Project Settings > Rendering).
+// With a Physically Based Sky the intensity is the sun above the atmosphere: the air makes it
+// weaker and redder near the horizon, and it lights the sky.
 struct DirectionalLight {
     uint32_t color = 0xFFE5F2FF;  // RGBA8 (sRGB), a slightly warm white
-    float intensity = 1.0f;
+    float intensity = 100000.0f;  // lux (a clear day ~100000, overcast ~10000, full moon ~0.3)
     uint32_t castShadows = 1;     // 1: the main light casts shadows
     float shadowStrength = 1.0f;  // 0 = no darkening, 1 = full shadow
 };
 
 // Local lights. Their Transform places them (position; spot and area lights shine along the
-// entity's forward axis, -Z). Intensity 1 is roughly "the sun" one meter away; the light fades
-// out smoothly at `range` (nothing beyond it is affected, which keeps clustered lighting cheap).
+// entity's forward axis, -Z). Intensity is the light's power in lumens (a candle ~13, a 60 W
+// bulb ~800, a street lamp ~20000); the light fades out smoothly at `range` (nothing beyond it is
+// affected, which keeps clustered lighting cheap). In daylight (EV100 ~15) only very strong
+// lights show: use automatic exposure, or a darker scene, for lamps to matter.
 // Unlike the sun they are ordinary positioned entities: clients receive them by distance.
 // Shadows are off by default: a shadow-casting point or area light renders the scene 6 times
 // (a spot light once) whenever something in its range changes.
 struct PointLight {
     uint32_t color = 0xFFFFFFFF;  // RGBA8 (sRGB)
-    float intensity = 1.0f;
+    float intensity = 1000000.0f; // lumens
     float range = 10.0f;          // meters
     uint32_t castShadows = 0;
     float shadowStrength = 1.0f;
@@ -52,7 +61,7 @@ struct PointLight {
 
 struct SpotLight {
     uint32_t color = 0xFFFFFFFF;
-    float intensity = 2.0f;
+    float intensity = 2500000.0f; // lumens (of a point light with the same brightness in the cone)
     float range = 15.0f;
     float innerAngle = 0.35f;     // radians from the axis: full light inside
     float outerAngle = 0.55f;     // radians: no light outside, smooth in between
@@ -65,7 +74,7 @@ enum class AreaShape : uint32_t { Rectangle = 0, Disc = 1 };
 // Light from a surface (windows, screens, panels): softer highlights than a point light.
 struct AreaLight {
     uint32_t color = 0xFFFFFFFF;
-    float intensity = 1.0f;
+    float intensity = 300000.0f;  // lumens
     float range = 15.0f;
     float width = 2.0f;           // meters (disc: diameter)
     float height = 1.0f;
@@ -76,11 +85,12 @@ struct AreaLight {
 };
 
 // Light coming from everywhere (sky / horizon / ground gradient), the "Ambient" of shaders.
+// A sky with "Ambient From Sky" (Volume > Visual Environment) replaces it.
 struct AmbientLight {
     uint32_t skyColor = 0xFFB99678;      // RGBA8 (sRGB)
     uint32_t equatorColor = 0xFF736E69;
     uint32_t groundColor = 0xFF3A4046;
-    float intensity = 1.0f;
+    float intensity = 100000.0f;         // lux reaching an upward surface from a sky of color 1
 };
 
 enum class CameraProjection : uint32_t { Perspective = 0, Orthographic = 1 };
@@ -98,7 +108,40 @@ struct Camera {
     float nearClip = 0.1f;            // meters
     float farClip = 2000.0f;
     int32_t priority = 0;             // the highest draws
-    uint32_t clearColor = 0xFF241F1C; // background, RGBA8 (sRGB)
+    uint32_t clearColor = 0xFF241F1C; // background where no sky is drawn, RGBA8 (sRGB)
+    uint32_t volumeLayers = 0xFFFFFFFFu;  // which Volume layers affect this camera (bit mask)
+    uint32_t volumeTrigger = 0;       // entity whose position picks local volumes (0 = the camera;
+                                      // games set the local player so zones follow the character)
+};
+
+enum class VolumeShape : uint32_t { Global = 0, Box = 1, Sphere = 2 };
+
+// Post-processing, sky, fog and clouds for a place (or everywhere): the entity's volume profile
+// (.volume asset) overrides parameters of effects; cameras blend every volume that reaches them,
+// lower priority first. Global volumes apply everywhere; box and sphere volumes inside their
+// shape (scaled by the Transform; box rotated with it) and fading out over blendDistance.
+// Volumes are usually ClientOnly scene entities (Entity > Volume). A volume that the server owns
+// is replicated to every client: change its weight on the server for weather everyone sees.
+struct Volume {
+    uint32_t shape = 0;               // VolumeShape
+    Vec3 size{10.0f, 10.0f, 10.0f};   // Box: full size in meters; Sphere: x = radius
+    float blendDistance = 0.0f;       // meters outside the shape over which it fades out
+    float weight = 1.0f;              // 0..1
+    float priority = 0.0f;            // higher wins (applied later)
+    uint64_t profile = 0;             // AssetId of a .volume
+    uint32_t layers = 1;              // bit mask matched against Camera::volumeLayers
+};
+
+// A box of volumetric fog (shown when the camera's volumes enable Fog > Volumetric): mist in a
+// valley, smoke in a room, dust in a sunbeam. The Transform places, rotates and scales it.
+struct LocalFogVolume {
+    Vec3 size{10.0f, 4.0f, 10.0f};    // meters
+    uint32_t albedo = 0xFFFFFFFF;     // RGBA8 (sRGB): color of scattered light
+    float meanFreePath = 20.0f;       // meters: smaller = thicker
+    float blendDistance = 2.0f;       // meters: soft edges inside the box
+    float noiseIntensity = 0.0f;      // 0..1: patchy
+    float noiseScale = 4.0f;          // meters
+    Vec3 noiseScroll{0.3f, 0.0f, 0.1f};  // m/s
 };
 
 inline constexpr const char* kModelName = "MultiEngine.Model";
@@ -108,7 +151,14 @@ inline constexpr const char* kPointLightName = "MultiEngine.PointLight";
 inline constexpr const char* kSpotLightName = "MultiEngine.SpotLight";
 inline constexpr const char* kAreaLightName = "MultiEngine.AreaLight";
 inline constexpr const char* kCameraName = "MultiEngine.Camera";
+inline constexpr const char* kVolumeName = "MultiEngine.Volume";
+inline constexpr const char* kLocalFogVolumeName = "MultiEngine.LocalFogVolume";
 
 void registerRenderComponents(ComponentRegistry& registry);
+
+struct Transform;
+// How much a volume counts at a world position (0..1, its weight included): 1 inside the shape,
+// fading to 0 over blendDistance outside it; global volumes count everywhere.
+float volumeWeight(const Volume& volume, const Transform& transform, Vec3 position);
 
 }  // namespace me

@@ -25,8 +25,10 @@ float4 psGrayscale(MEFullscreenVaryings v) : SV_Target
 [shader("fragment")]
 float4 psInvert(MEFullscreenVaryings v) : SV_Target
 {
-    float4 c = meSampleBlitSourceRaw(v.uv);  // inverting the stored values looks like most tools do
-    return float4(lerp(c.rgb, 1.0 - c.rgb, intensity()), c.a);
+    // inverting sRGB values looks like most tools do (and keeps HDR images from going negative)
+    float4 c = meSampleBlitSourceRaw(v.uv);
+    float3 s = meLinearToSRGB(saturate(c.rgb));
+    return float4(meSRGBToLinear(lerp(s, 1.0 - s, intensity())), c.a);
 }
 
 [shader("fragment")]

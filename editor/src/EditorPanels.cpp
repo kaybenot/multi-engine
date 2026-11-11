@@ -125,6 +125,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::UiDocument: return tr("UI Document");
         case AssetType::UiStyleSheet: return tr("UI Style Sheet");
         case AssetType::Font: return tr("Font");
+        case AssetType::VolumeProfile: return tr("Volume Profile");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -218,6 +219,12 @@ FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f
         widget.kind = FieldWidget::Kind::Enum;
         widget.options = kAreaShapes;
     } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
+    else if (isLight && f.name == "intensity") {
+        // physical units (scene version 2): what one unit means depends on the light
+        if (desc.name == kDirectionalLightName) widget.tooltip = "Lux: a clear day ~100000, overcast ~10000, sunset ~1000, full moon ~0.3.";
+        else if (desc.name == kAmbientLightName) widget.tooltip = "Lux reaching an upward surface from a sky of color 1 (the colors scale it).";
+        else widget.tooltip = "Lumens: a candle ~13, a 60 W bulb ~800, a street lamp ~20000. In daylight (EV100 ~15) only very strong lights show.";
+    }
     else if (isCamera && f.name == "projection") {
         widget.kind = FieldWidget::Kind::Enum;
         widget.options = kProjections;

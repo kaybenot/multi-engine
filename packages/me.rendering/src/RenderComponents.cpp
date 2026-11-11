@@ -1,9 +1,49 @@
 #include "me/rendering/RenderComponents.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+#include <nlohmann/json.hpp>
+
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/Scene.h"
+#include "me/core/Math.h"
+#include "me/world/Builtins.h"
 
 namespace me {
 
+namespace {
+
+// Scene version 2: physical light units. Version 1 intensities were relative to the sun
+// (1 = the sun, point lights: the sun one meter away); the renderer now takes lux and lumens.
+// 1 old sun = 100000 lux; a point light of old intensity I is as bright as one of
+// I x 100000 candela = I x 4 pi x 100000 lumens; an area light shines into a half space.
+void upgradeLightsToPhysicalUnits(nlohmann::json& components) {
+    constexpr double kSunLux = 100000.0;
+    constexpr double kPi = std::numbers::pi;
+    auto scale = [&](const char* component, double oldDefault, double factor) {
+        auto it = components.find(component);
+        if (it == components.end() || !it->is_object()) return;
+        nlohmann::json& fields = *it;
+        double value = oldDefault;
+        if (auto f = fields.find("intensity"); f != fields.end() && f->is_number()) value = f->get<double>();
+        fields["intensity"] = value * factor;
+    };
+    scale(kDirectionalLightName, 1.0, kSunLux);
+    scale(kAmbientLightName, 1.0, kSunLux);
+    scale(kPointLightName, 1.0, 4.0 * kPi * kSunLux);
+    scale(kSpotLightName, 2.0, 4.0 * kPi * kSunLux);
+    if (auto it = components.find(kAreaLightName); it != components.end() && it->is_object()) {
+        const bool twoSided = it->value("twoSided", 0u) != 0;
+        scale(kAreaLightName, 1.0, (twoSided ? 2.0 : 1.0) * kPi * kSunLux);
+    }
+}
+
+}  // namespace
+
 void registerRenderComponents(ComponentRegistry& registry) {
+    scene::registerSceneUpgrader(2, "me.rendering.lights", upgradeLightsToPhysicalUnits);
     registry.add<Model>(kModelName, {
                                         ME_FIELD_ASSET(Model, mesh, Reliable, ME_ASSET_TYPE(Model)),
                                         ME_FIELD(Model, tint, UInt, Reliable),
@@ -59,10 +99,58 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                           ME_FIELD(Camera, farClip, Float, None),
                                           ME_FIELD(Camera, priority, Int, None),
                                           ME_FIELD(Camera, clearColor, UInt, None),
+                                          ME_FIELD(Camera, volumeLayers, UInt, None),
+                                          ME_FIELD(Camera, volumeTrigger, UInt, None),
                                       });
+    // Replicated when the server owns them (weather); usually ClientOnly scene entities.
+    registry.add<Volume>(kVolumeName, {
+                                          ME_FIELD(Volume, shape, UInt, Reliable),
+                                          ME_FIELD(Volume, size, Vec3, Reliable),
+                                          ME_FIELD(Volume, blendDistance, Float, Reliable),
+                                          ME_FIELD(Volume, weight, Float, Reliable),
+                                          ME_FIELD(Volume, priority, Float, Reliable),
+                                          ME_FIELD_ASSET(Volume, profile, Reliable, ME_ASSET_TYPE(VolumeProfile)),
+                                          ME_FIELD(Volume, layers, UInt, Reliable),
+                                      });
+    registry.add<LocalFogVolume>(kLocalFogVolumeName, {
+                                                          ME_FIELD(LocalFogVolume, size, Vec3, Reliable),
+                                                          ME_FIELD(LocalFogVolume, albedo, UInt, Reliable),
+                                                          ME_FIELD(LocalFogVolume, meanFreePath, Float, Reliable),
+                                                          ME_FIELD(LocalFogVolume, blendDistance, Float, Reliable),
+                                                          ME_FIELD(LocalFogVolume, noiseIntensity, Float, Reliable),
+                                                          ME_FIELD(LocalFogVolume, noiseScale, Float, Reliable),
+                                                          ME_FIELD(LocalFogVolume, noiseScroll, Vec3, Reliable),
+                                                      });
     // The sun and the ambient light light the whole world: every client gets them.
     registry.setAlwaysRelevant(kDirectionalLightName);
     registry.setAlwaysRelevant(kAmbientLightName);
+    registry.setAlwaysRelevant(kVolumeName);  // weather: a zone far away may still be blending in
+}
+
+float volumeWeight(const Volume& v, const Transform& t, Vec3 p) {
+    const float weight = std::clamp(v.weight, 0.0f, 1.0f);
+    if (v.shape == static_cast<uint32_t>(VolumeShape::Global) || weight <= 0.0f) return weight;
+    float distance = 0.0f;  // meters outside the shape
+    const Vec3 d = p - t.position;
+    if (v.shape == static_cast<uint32_t>(VolumeShape::Sphere)) {
+        const float s = std::max({std::abs(t.scale.x), std::abs(t.scale.y), std::abs(t.scale.z)});
+        distance = std::max(std::sqrt(lengthSq(d)) - std::abs(v.size.x) * s, 0.0f);
+    } else {
+        float r[3][3];
+        rotationMatrix(t.yaw, t.pitch, t.roll, r);
+        const float dv[3] = {d.x, d.y, d.z};
+        const float half[3] = {std::abs(v.size.x * t.scale.x) * 0.5f, std::abs(v.size.y * t.scale.y) * 0.5f, std::abs(v.size.z * t.scale.z) * 0.5f};
+        float outside2 = 0.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+            const float local = r[0][axis] * dv[0] + r[1][axis] * dv[1] + r[2][axis] * dv[2];
+            const float o = std::max(std::abs(local) - half[axis], 0.0f);
+            outside2 += o * o;
+        }
+        distance = std::sqrt(outside2);
+    }
+    if (distance <= 0.0f) return weight;
+    if (v.blendDistance <= 0.0f) return 0.0f;
+    return weight * std::clamp(1.0f - distance / v.blendDistance, 0.0f, 1.0f);
 }
 
 }  // namespace me
