@@ -1,0 +1,24 @@
+{
+  "id": "me.audio.steamaudio",
+  "displayName": "Audio: Steam Audio",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Audio",
+  "description": "3D sound by Valve's Steam Audio (Apache-2.0) for the me.audio package: binaural rendering with an HRTF (above, below and behind you on headphones; your own .sofa HRTF if you like), speaker panning, distance attenuation and air absorption, per 3D audio event. Settings in Project Settings > Audio. Occlusion, reflections and reverb from the scene's geometry are the next steps of the integration.",
+  "author": "Multi Engine",
+  "url": "https://valvesoftware.github.io/steam-audio/",
+  "dependencies": {
+    "me.audio": "^0.4.0"
+  },
+  "contexts": [
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime"
+  ],
+  "libraries": [
+    "phonon"
+  ]
+}

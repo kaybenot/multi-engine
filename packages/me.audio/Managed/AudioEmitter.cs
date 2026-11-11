@@ -1,0 +1,61 @@
+namespace MultiEngine;
+
+/// <summary>
+/// Plays an audio event (an <c>.audioevent</c> of the project's <c>Audio/</c> folder) at the entity,
+/// following it while it moves - like FMOD's Studio Event Emitter. Put it in a scene, or set it on the
+/// server with <see cref="Audio.Play(EntityId, AssetRef, float)"/>: it replicates as a few bytes and
+/// every client plays the sound itself (the server never plays anything). C++: me::AudioEmitter
+/// (packages/me.audio/include/me/audio/AudioComponents.h), same name and layout.
+/// </summary>
+[Component("MultiEngine.AudioEmitter")]
+public partial struct AudioEmitter : IComponent
+{
+    /// <summary>The audio event to play (an .audioevent under Audio/Events).</summary>
+    [AssetType(AssetKind.AudioEvent)]
+    [Sync(SyncMode.Reliable)] public AssetRef Event;
+    /// <summary>Multiplies the event's volume (linear: 1 = as designed, 0.5 = half).</summary>
+    [Sync(SyncMode.Reliable)] public float Volume;
+    /// <summary>Multiplies the event's pitch (2 = an octave up).</summary>
+    [Sync(SyncMode.Reliable)] public float Pitch;
+    /// <summary>A combination of the Flag... constants: <see cref="FlagPlayOnStart"/>, <see cref="FlagStopped"/>,
+    /// <see cref="FlagFinishOnDestroy"/>.</summary>
+    [Sync(SyncMode.Reliable)] public uint Flags;
+    /// <summary>Changed by <see cref="Audio.Play(EntityId, AssetRef, float)"/> each time, so playing again restarts (looping
+    /// events) or adds another sound (one-shots).</summary>
+    [Sync(SyncMode.Reliable)] public uint Sequence;
+
+    /// <summary>Flags bit: plays as soon as a client has the entity (scene load, spawn).</summary>
+    public const uint FlagPlayOnStart = 1u << 0;
+    /// <summary>Flags bit: set by <see cref="Audio.Stop(EntityId)"/>: nothing plays until the next <c>Audio.Play</c>.</summary>
+    public const uint FlagStopped = 1u << 1;
+    /// <summary>Flags bit: when the entity goes away its sounds play to their end (default: they fade out).</summary>
+    public const uint FlagFinishOnDestroy = 1u << 2;
+
+    /// <summary>No event yet, volume and pitch as designed, plays on start.</summary>
+    public AudioEmitter()
+    {
+        Event = default;
+        Volume = 1f;
+        Pitch = 1f;
+        Flags = FlagPlayOnStart;
+        Sequence = 0;
+    }
+}
+
+/// <summary>
+/// Where the player hears from: put it on the camera entity (client-side, never replicated). With
+/// several, the highest <see cref="Priority"/> wins. Without any, the client hears from its camera
+/// that draws (the <c>Camera</c> with the highest priority). C++: me::AudioListener.
+/// </summary>
+[Component("MultiEngine.AudioListener")]
+public partial struct AudioListener : IComponent
+{
+    /// <summary>With several listeners the highest priority is used.</summary>
+    public int Priority;
+
+    /// <summary>Priority 0.</summary>
+    public AudioListener()
+    {
+        Priority = 0;
+    }
+}

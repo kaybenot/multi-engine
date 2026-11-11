@@ -39,7 +39,7 @@ public partial struct Spawner : IComponent
 }
 ```
 
-Without `[AssetType]` the editor guesses from the field's name (`enemyPrefab` takes prefabs, `hitSound` sounds, `material` materials and shader graphs).
+Without `[AssetType]` the editor guesses from the field's name (`enemyPrefab` takes prefabs, `hitSound` audio events, `material` materials and shader graphs).
 
 | Attribute | Effect in the Inspector |
 |---|---|
@@ -59,7 +59,8 @@ Every project has the same layout, and the editor keeps to it:
 
 | Folder | What goes there |
 |---|---|
-| `Assets/` | **content only**: scenes, prefabs, models, textures, materials, shader graphs, animations, sounds, data. Never C#. Suggested subfolders by kind: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `Audio`, `Data`. |
+| `Assets/` | **content only**: scenes, prefabs, models, textures, materials, shader graphs, animations, data. Never C#, never sounds. Suggested subfolders by kind: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `Data`. |
+| `Audio/` | the sound project (package `me.audio`, like an FMOD project): `Sources/` (wav, ogg, flac, mp3), `Events/` (`.audioevent`), `Mixer.json`, `audio.project.json` |
 | `Scripts/Shared` | C# both sides use: components, messages (RPC), events → `Game.Shared.dll` |
 | `Scripts/Server` | server systems (game logic) → `Game.Server.dll` |
 | `Scripts/Client` | client systems (input, camera, effects, UI) → `Game.Client.dll` |
@@ -70,7 +71,7 @@ Every project has the same layout, and the editor keeps to it:
 
 C# outside the four areas is not compiled at all, so the editor holds the line:
 
-- files dropped into the editor go where they belong (C# into the right `Scripts/` area, guessed from what the file contains; content into `Assets/`, and when dropped on `Assets/` itself into the folder of its kind — Preferences);
+- files dropped into the editor go where they belong (C# into the right `Scripts/` area, guessed from what the file contains; content into `Assets/`, and when dropped on `Assets/` itself into the folder of its kind — Preferences; sounds into `Audio/Sources`);
 - moves that would break the layout are refused with the reason;
 - the MCP tools for AI assistants (`file_write`, `file_move`) refuse wrong places and name the right one;
 - **Tools → Check Project Layout** lists misplaced files (a note in the Project window says when there are any) and moves them with one click.

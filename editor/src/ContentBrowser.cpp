@@ -51,6 +51,7 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
         case AssetType::ShaderGraph: return {"SHADER", IM_COL32(70, 170, 120, 255)};
         case AssetType::Material: return {"MAT", IM_COL32(200, 160, 60, 255)};
         case AssetType::Animation: return {"ANIM", IM_COL32(220, 110, 160, 255)};
+        case AssetType::AudioEvent: return {"EVENT", IM_COL32(220, 100, 70, 255)};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
             for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -201,8 +202,8 @@ void EditorApp::drawCreateMenuItems(const fs::path& folder) {
     ImGui::Separator();
     if (ImGui::MenuItem(tr("C# Editor Window"))) create(CreateKind::Script, ScriptKind::EditorWindow);
     if (ImGui::MenuItem(tr("C# Component Inspector"))) create(CreateKind::Script, ScriptKind::Inspector);
-    // modules: shader graphs, materials, ...
-    const fs::path target = inAssets(folder / "x") ? folder : project_.assetsDir();
+    // modules: shader graphs, materials, audio events, ...
+    const fs::path target = inContent(folder / "x") ? folder : project_.assetsDir();
     forEachPackage("drawCreateMenu", [&](EditorPackage& m) { m.drawCreateMenu(target); });
 }
 
@@ -279,6 +280,7 @@ void EditorApp::drawContentBrowser() {
         {static_cast<int>(AssetType::Model), TR_NOOP("Models")}, {static_cast<int>(AssetType::Texture), TR_NOOP("Textures")},
         {static_cast<int>(AssetType::Material), TR_NOOP("Materials")}, {static_cast<int>(AssetType::ShaderGraph), TR_NOOP("Shader graphs")},
         {static_cast<int>(AssetType::Animation), TR_NOOP("Animations")}, {static_cast<int>(AssetType::Audio), TR_NOOP("Sounds")},
+        {static_cast<int>(AssetType::AudioEvent), TR_NOOP("Audio events")},
         {static_cast<int>(AssetType::Script), TR_NOOP("C# scripts")}, {static_cast<int>(AssetType::Text), TR_NOOP("Text and data")},
     };
     const char* kindName = tr("All files");
@@ -340,7 +342,7 @@ void EditorApp::drawContentBrowser() {
     }
     const size_t misplaced = std::count_if(layoutIssues_.begin(), layoutIssues_.end(), [](const LayoutIssue& i) { return i.error; });
     if (misplaced) {
-        ui::helpBox(trf("Files in the wrong place: {}. C# compiles only in Scripts/Shared, Server, Client or Editor; content belongs in Assets/.", misplaced).c_str(), 1);
+        ui::helpBox(trf("Files in the wrong place: {}. C# compiles only in Scripts/Shared, Server, Client or Editor; content belongs in Assets/, sounds in Audio/.", misplaced).c_str(), 1);
         if (ui::button(tr("Review and fix..."), Icon::Tool)) focusWindow("ProjectLayout");
     }
 
@@ -349,6 +351,7 @@ void EditorApp::drawContentBrowser() {
     const float statusH = ImGui::GetFrameHeight();
     if (ImGui::BeginChild("tree", ImVec2(treeWidth, -statusH), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
         drawFolderTree(project_.assetsDir(), "Assets");
+        if (fs::is_directory(project_.audioDir(), ec)) drawFolderTree(project_.audioDir(), tr("Audio"));
         drawFolderTree(project_.scriptsDir(), tr("Scripts (C#)"));
         if (fs::is_directory(project_.packagesDir(), ec)) drawFolderTree(project_.packagesDir(), tr("Packages"));
     }
@@ -398,7 +401,7 @@ void EditorApp::drawProjectLayoutWindow() {
             return;
         }
         fs::create_directories(issue.suggested.parent_path(), ec);
-        if (inAssets(issue.file) && inAssets(issue.suggested)) {
+        if (inContent(issue.file) && inContent(issue.suggested)) {
             std::string error;
             if (!assets_.move(issue.file, issue.suggested, &error)) logError("{}", error);
         } else {
@@ -460,7 +463,7 @@ void EditorApp::drawContentGrid() {
         return;
     }
     std::error_code ec;
-    const bool inScripts = !inAssets(contentFolder_ / "x");
+    const bool inScripts = !inContent(contentFolder_ / "x");
     const ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsWindowHovered() && io.KeyCtrl && io.MouseWheel != 0)  // Ctrl+wheel: picture size
         tileSize_ = std::clamp(tileSize_ + io.MouseWheel * 8.0f, 56.0f, 160.0f);
@@ -477,7 +480,7 @@ void EditorApp::drawContentGrid() {
     if (!searching) {
         items = listFolder(contentFolder_);
     } else {
-        for (const fs::path& root : {project_.assetsDir(), project_.scriptsDir(), project_.packagesDir()}) {
+        for (const fs::path& root : {project_.assetsDir(), project_.audioDir(), project_.scriptsDir(), project_.packagesDir()}) {
             for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
                 if (hiddenEntry(it->path())) {
                     if (it->is_directory(ec)) it.disable_recursion_pending();

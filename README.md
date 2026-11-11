@@ -11,13 +11,14 @@ Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest
 ├────────────────────────────────────────────────────────────┤
 │ Engine.Managed (C#): World, Net, systemy, hot reload       │
 │ + assembly pakietów: MultiEngine.Physics / .Rendering /    │
-│   .Rendering.Universal / .Database                         │
+│   .Rendering.Universal / .Database / .Audio                │
 ├──────────── pakiety (packages/, biblioteki .dll) ──────────┤
 │ me.netcode: replikacja, AOI, RPC, predykcja, tryb Play     │
 │ me.net.enet (UDP) · me.scripting.dotnet (.NET, NativeApi)  │
 │ me.physics (Jolt) · me.rendering (dane) · me.graphics      │
 │ (Vulkan, render graph) · me.render.universal (URP,         │
-│ renderer features) · me.database · me.profiler ·           │
+│ renderer features) · me.audio (+ Steam Audio) ·            │
+│ me.database · me.profiler ·                                │
 │ edytor: me.shadergraph · me.modelimport.assimp · git       │
 ├────────────── rdzeń (core/, me.core.dll) ──────────────────┤
 │ World + ComponentRegistry: komponenty jako surowe bajty    │
@@ -458,6 +459,18 @@ Z C#: `Animation.Play(entity, "Run", fade, speed, loop)`, `Animation.Play(entity
 
 Dalej: warstwy z maskami kości, pakiet IK (two-bone, look-at, FABRIK, dopasowanie stóp do podłoża przez raycasty), mapowanie humanoid i retargeting, kapsuły trafień na kościach liczone na serwerze na żądanie, LOD aktualizacji póz i kompresja klipów.
 
+## Dźwięk
+
+Pakiety `me.audio` ([dokumentacja](packages/me.audio/Documentation~/pl/index.md)) i `me.audio.steamaudio` ([dokumentacja](packages/me.audio.steamaudio/Documentation~/pl/index.md)). Działa to jak FMOD w Unity, tylko projekt dźwiękowy jest częścią projektu gry: osobny folder **`Audio/`** obok `Assets/` (`Sources/` z plikami wav / ogg / flac / mp3, `Events/` z eventami `.audioevent`, `Mixer.json` z szynami, `audio.project.json` z ustawieniami). Kod gry odtwarza eventy, nie pliki.
+
+| Dane | Gdzie | Przykład |
+|---|---|---|
+| projekt dźwiękowy (pliki, eventy, szyny) | `Audio/`, tylko klient w buildzie | `Footsteps.audioevent`: 4 kroki losowo, ±1 półton, max 30 m |
+| co gra na encji | komponent `AudioEmitter` (replikowany) | serwer: `Audio.Play(door, sounds.DoorOpen)` |
+| odtwarzanie, miks, 3D | klient: `AudioEngine` (miniaudio) + spatializer (Steam Audio) | `Audio.PlayOneShot(sounds.Footstep, position)` |
+
+ECS wchodzi w to naturalnie: serwer nic nie gra, tylko ustawia dane (`AudioEmitter`). Każdy klient ma własny system audio, który co klatkę bierze słuchacza (`AudioListener` albo kamerę), uruchamia i przesuwa dźwięki emiterów, a dźwięki znikających encji wycisza. Steam Audio podpina się do `me.audio` przez interfejs spatializera (`me/audio/Spatializer.h`), więc można go wyłączyć albo zastąpić innym. Edytor ma inspektor eventów z podglądem (także 3D), okno Audio Mixer, stronę Project Settings → Audio i narzędzia MCP `audio_event` / `audio_status`.
+
 ## Predykcja ruchu gracza
 
 Bez predykcji klient wysyła „chcę iść w prawo”, serwer przesuwa postać przy najbliższym ticku, a klient widzi to dopiero w kolejnym snapshocie. Przy 20 Hz i interpolacji daje to opóźnienie rzędu 100–200 ms plus ping. Z predykcją postać rusza się w tej samej klatce, w której gracz nacisnął klawisz:
@@ -483,6 +496,8 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
 | `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
+| `me.audio` | wszędzie | dźwięk jak projekt FMOD w silniku: folder `Audio/`, eventy dźwiękowe, mikser, `AudioEmitter` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
+| `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze | |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
@@ -641,6 +656,9 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
   me.physics/              Jolt Physics, narzędzia fizyki w edytorze, MultiEngine.Physics (C#)
   me.rendering/            Model, światła, Mesh, Material, RenderingSettings, MultiEngine.Rendering (C#)
   me.animation/            szkielety, klipy, AnimationPlayer, blend trees, Animator (maszyna stanów), pozy na kliencie, MultiEngine.Animation (C#)
+  me.audio/                AudioEngine (miniaudio), eventy dźwiękowe, mikser, AudioEmitter / AudioListener, inspektor eventów,
+                           okno Audio Mixer, MultiEngine.Audio (C#)
+  me.audio.steamaudio/     Steam Audio (HRTF, panorama, pochłanianie przez powietrze) jako spatializer me.audio
   me.graphics/             VulkanContext, RenderGraph, AppWindow (SDL3 + ImGui)
   me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
                            MultiEngine.Rendering.Universal (C#)
@@ -678,9 +696,10 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 1. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
 2. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
 3. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
-4. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), dźwięk przypisany do kamery, symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
+4. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
 5. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
 6. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
 7. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
 8. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
 9. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
+10. **Dźwięk, etap 2.** Jednorazowe dźwięki wywoływane przez serwer (RPC), timeline i parametry eventów jak w FMOD (okno Audio Designer), snapshoty miksera, generowane stałe `AudioEvents` w C#, okluzja, odbicia i pogłos ze Steam Audio (geometria akustyczna z materiałami, bake sond), banki w buildzie gry, dźwięk przypisany do kamery.

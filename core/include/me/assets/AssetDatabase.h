@@ -1,7 +1,8 @@
 #pragma once
-// Project assets. Every file under <project>/Assets gets a stable 64-bit id stored next to it
-// in "<file>.meta" (like Unity), so components can reference assets (AssetRef / FieldKind::Asset)
-// and the reference survives renames and moves. Derived data (imported meshes) lives in
+// Project assets. Every file under <project>/Assets and <project>/Audio (the project's sounds and
+// audio events, package me.audio) gets a stable 64-bit id stored next to it in "<file>.meta"
+// (like Unity), so components can reference assets (AssetRef / FieldKind::Asset) and the
+// reference survives renames and moves. Derived data (imported meshes) lives in
 // <project>/Library/Imported and can always be regenerated.
 #include <cstdint>
 #include <filesystem>
@@ -13,7 +14,8 @@ namespace me {
 
 using AssetId = uint64_t;  // 0 = none
 
-enum class AssetType : uint8_t { Unknown, Folder, Model, Texture, Scene, Prefab, Script, Audio, Text, ShaderGraph, Material, Animation };
+// Values are stored nowhere but mirrored by C# (MultiEngine.AssetKind): add new kinds at the end.
+enum class AssetType : uint8_t { Unknown, Folder, Model, Texture, Scene, Prefab, Script, Audio, Text, ShaderGraph, Material, Animation, AudioEvent };
 
 struct AssetInfo {
     AssetId id = 0;
@@ -24,7 +26,7 @@ struct AssetInfo {
 
 class AssetDatabase {
 public:
-    // Scans <projectRoot>/Assets and creates missing .meta files.
+    // Scans <projectRoot>/Assets (and <projectRoot>/Audio when it exists) and creates missing .meta files.
     bool open(const std::filesystem::path& projectRoot, std::string* error = nullptr);
     void close();
     bool isOpen() const { return !root_.empty(); }
@@ -43,6 +45,8 @@ public:
 
     const std::filesystem::path& root() const { return root_; }
     std::filesystem::path assetsDir() const { return root_ / "Assets"; }
+    // The project's audio (sounds, audio events, mixer): package me.audio, like an FMOD project.
+    std::filesystem::path audioDir() const { return root_ / "Audio"; }
     std::filesystem::path libraryDir() const { return root_ / "Library"; }
     // Where imported data for an asset is cached, e.g. Library/Imported/<id>.mesh
     std::filesystem::path importedPath(AssetId id, const char* extension) const;

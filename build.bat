@@ -115,6 +115,9 @@ if /i "%ACTION%"=="test" (
     "%BIN%\editor_tools_tests.exe" || exit /b 1
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
+    rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio
+    "%BIN%\audio_tests.exe" || exit /b 1
+    "%BIN%\steamaudio_tests.exe" || exit /b 1
     echo.
     echo === Testy C# ^(baza danych, prefs^) ===
     dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1

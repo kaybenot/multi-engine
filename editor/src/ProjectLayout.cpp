@@ -45,7 +45,8 @@ bool isContent(AssetType t) {
         case AssetType::Audio:
         case AssetType::ShaderGraph:
         case AssetType::Material:
-        case AssetType::Animation: return true;
+        case AssetType::Animation:
+        case AssetType::AudioEvent: return true;
         default: return false;
     }
 }
@@ -103,7 +104,6 @@ const char* assetFolderFor(AssetType type) {
         case AssetType::Texture: return "Textures";
         case AssetType::Scene: return "Scenes";
         case AssetType::Prefab: return "Prefabs";
-        case AssetType::Audio: return "Audio";
         case AssetType::ShaderGraph: return "Shaders";
         case AssetType::Material: return "Materials";
         case AssetType::Animation: return "Animations";
@@ -111,6 +111,10 @@ const char* assetFolderFor(AssetType type) {
         default: return "";
     }
 }
+
+bool isAudioType(AssetType type) { return type == AssetType::Audio || type == AssetType::AudioEvent; }
+
+const char* audioFolderFor(AssetType type) { return type == AssetType::AudioEvent ? "Events" : "Sources"; }
 
 std::string layoutProblem(const Project& project, const fs::path& file, const std::string* code, fs::path* suggested) {
     const fs::path p = file.lexically_normal();
@@ -154,9 +158,16 @@ std::string layoutProblem(const Project& project, const fs::path& file, const st
         return {};
     }
     const AssetType type = AssetDatabase::typeFromExtension(p);
-    if (isContent(type) && !under(p, project.assetsDir()) && !under(p, project.packagesDir())) {
+    if (!isContent(type) || under(p, project.packagesDir())) return {};
+    if (isAudioType(type)) {
+        if (under(p, project.audioDir())) return {};
+        if (suggested) *suggested = project.audioDir() / audioFolderFor(type) / name;
+        return "Sounds and audio events belong in Audio/ (the project's sound project: Audio/Sources, Audio/Events), not in Assets/: "
+               "elsewhere the audio system does not find them.";
+    }
+    if (!under(p, project.assetsDir())) {
         if (suggested) *suggested = project.assetsDir() / assetFolderFor(type) / name;
-        return "Content (scenes, prefabs, models, textures, materials, sounds, ...) belongs in Assets/: elsewhere it has no asset id and the game cannot load it.";
+        return "Content (scenes, prefabs, models, textures, materials, ...) belongs in Assets/: elsewhere it has no asset id and the game cannot load it.";
     }
     return {};
 }

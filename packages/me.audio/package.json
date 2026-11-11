@@ -1,0 +1,26 @@
+{
+  "id": "me.audio",
+  "displayName": "Audio",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Audio",
+  "description": "Sound for games, organized like an FMOD project inside the engine: the project's Audio/ folder holds the sounds (Audio/Sources), audio events (.audioevent: which sounds, volume, pitch, randomization, looping, 3D distance, voice limits) and the mixer's buses. The AudioEmitter component plays events on entities (set on the server, it replicates), AudioListener hears them, and C# plays them with Audio.PlayOneShot / Audio.Start. Playback, decoding and mixing on miniaudio; 3D spatialization by the me.audio.steamaudio package (HRTF), or simple panning without it.",
+  "author": "Multi Engine",
+  "url": "https://miniaud.io",
+  "dependencies": {
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.Audio"
+  ]
+}

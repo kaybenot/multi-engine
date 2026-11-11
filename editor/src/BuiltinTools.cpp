@@ -1143,7 +1143,7 @@ void EditorApp::registerAssetTools() {
 
     // After a tool wrote a file: assets are imported, the open scene reloaded, scripts compiled.
     auto afterWrite = [this](const fs::path& p, json& result) {
-        if (inAssets(p)) {
+        if (inContent(p)) {
             refreshAssets();
             if (const AssetInfo* info = assets_.findByPath(p)) {
                 result["assetId"] = AssetDatabase::idToString(info->id);
@@ -1430,8 +1430,8 @@ void EditorApp::registerAssetTools() {
                     const std::string code = from.extension() == ".cs" ? readFile(from) : std::string();
                     checkLayout(to, from.extension() == ".cs" ? &code : nullptr);
                 }
-                if (inAssets(from) != (inAssets(to) || to.parent_path() == project_.assetsDir()))
-                    throw ToolError("Files move within Assets/ or outside it, not between the two (asset ids live in Assets/).");
+                if (inContent(from) != (inContent(to) || to.parent_path() == project_.assetsDir() || to.parent_path() == project_.audioDir()))
+                    throw ToolError("Files move within Assets/ and Audio/ or outside them, not between the two (asset ids live in Assets/ and Audio/).");
                 fs::create_directories(to.parent_path(), ec);
                 fs::path at = from;
                 if (to.parent_path() != from.parent_path()) {

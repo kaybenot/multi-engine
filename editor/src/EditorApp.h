@@ -232,6 +232,8 @@ private:
     void openScript(const std::filesystem::path& file, int line = 0, int column = 0);
     void openDocumentation(const std::string& page = "index.html");  // bin/docs in the editor's language
     bool inAssets(const std::filesystem::path& path) const;
+    // Files with asset ids: under Assets/ or Audio/ (the project's sounds, package me.audio).
+    bool inContent(const std::filesystem::path& path) const;
     void showOpenDialog(DialogKind kind);
     void processDialogResults();
     static void dialogCallback(void* userdata, const char* const* files, int filter);

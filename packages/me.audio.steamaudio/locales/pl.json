@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "3D sound by Valve's Steam Audio (Apache-2.0) for the me.audio package: binaural rendering with an HRTF (above, below and behind you on headphones; your own .sofa HRTF if you like), speaker panning, distance attenuation and air absorption, per 3D audio event. Settings in Project Settings > Audio. Occlusion, reflections and reverb from the scene's geometry are the next steps of the integration.": "Dźwięk 3D przez Steam Audio od Valve (Apache-2.0) dla pakietu me.audio: renderowanie binauralne z HRTF (nad, pod i za tobą na słuchawkach; można użyć własnego HRTF z pliku .sofa), panorama na głośniki, tłumienie z odległością i pochłanianie przez powietrze, dla każdego eventu 3D. Ustawienia w Project Settings > Audio. Okluzja, odbicia i pogłos z geometrii sceny to kolejne etapy integracji."
+  }
+}

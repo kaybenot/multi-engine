@@ -21,6 +21,8 @@ public enum AssetKind
     Material = 10,
     /// <summary>Animation assets (.animator, .blendtree).</summary>
     Animation = 11,
+    /// <summary>Audio events (.audioevent, in the project's Audio/ folder; package me.audio).</summary>
+    AudioEvent = 12,
 }
 
 /// <summary>

@@ -39,7 +39,7 @@ public partial struct Spawner : IComponent
 }
 ```
 
-Bez `[AssetType]` edytor zgaduje po nazwie pola (`enemyPrefab` przyjmuje prefaby, `hitSound` dźwięki, `material` materiały i shader graphy).
+Bez `[AssetType]` edytor zgaduje po nazwie pola (`enemyPrefab` przyjmuje prefaby, `hitSound` eventy dźwiękowe, `material` materiały i shader graphy).
 
 | Atrybut | Efekt w Inspektorze |
 |---|---|
@@ -59,7 +59,8 @@ Każdy projekt ma ten sam układ, a edytor go pilnuje:
 
 | Folder | Co tam trafia |
 |---|---|
-| `Assets/` | **tylko zawartość**: sceny, prefaby, modele, tekstury, materiały, shader graphy, animacje, dźwięki, dane. Nigdy C#. Sugerowane podfoldery według rodzaju: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `Audio`, `Data`. |
+| `Assets/` | **tylko zawartość**: sceny, prefaby, modele, tekstury, materiały, shader graphy, animacje, dane. Nigdy C# ani dźwięki. Sugerowane podfoldery według rodzaju: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `Data`. |
+| `Audio/` | projekt dźwiękowy (pakiet `me.audio`, jak projekt FMOD): `Sources/` (wav, ogg, flac, mp3), `Events/` (`.audioevent`), `Mixer.json`, `audio.project.json` |
 | `Scripts/Shared` | C# używany po obu stronach: komponenty, wiadomości (RPC), zdarzenia → `Game.Shared.dll` |
 | `Scripts/Server` | systemy serwera (logika gry) → `Game.Server.dll` |
 | `Scripts/Client` | systemy klienta (wejście, kamera, efekty, UI) → `Game.Client.dll` |
@@ -70,7 +71,7 @@ Każdy projekt ma ten sam układ, a edytor go pilnuje:
 
 C# poza czterema obszarami w ogóle się nie kompiluje, więc edytor trzyma się zasady:
 
-- pliki upuszczone do edytora trafiają tam, gdzie powinny (C# do właściwego obszaru `Scripts/`, zgadniętego z zawartości pliku; zawartość do `Assets/`, a upuszczona na samo `Assets/` do folderu swojego rodzaju — Preferencje);
+- pliki upuszczone do edytora trafiają tam, gdzie powinny (C# do właściwego obszaru `Scripts/`, zgadniętego z zawartości pliku; zawartość do `Assets/`, a upuszczona na samo `Assets/` do folderu swojego rodzaju — Preferencje; dźwięki do `Audio/Sources`);
 - przeniesienia, które złamałyby układ, są odrzucane z podaniem powodu;
 - narzędzia MCP dla asystentów AI (`file_write`, `file_move`) odrzucają złe miejsca i podają właściwe;
 - **Tools → Check Project Layout** pokazuje pliki w złych miejscach (okno Project ma notkę, gdy takie są) i przenosi je jednym kliknięciem.

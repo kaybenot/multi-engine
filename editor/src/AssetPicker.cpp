@@ -39,8 +39,9 @@ uint32_t assetTypesFromName(std::string_view fieldName) {
     if (n.find("texture") != std::string::npos || n.find("icon") != std::string::npos || n.find("image") != std::string::npos)
         return bit(AssetType::Texture);
     if (n.find("scene") != std::string::npos || n.find("level") != std::string::npos) return bit(AssetType::Scene);
+    // game code plays audio events (Audio/Events, package me.audio), not sound files
     if (n.find("sound") != std::string::npos || n.find("audio") != std::string::npos || n.find("music") != std::string::npos)
-        return bit(AssetType::Audio);
+        return bit(AssetType::AudioEvent);
     return 0;
 }
 

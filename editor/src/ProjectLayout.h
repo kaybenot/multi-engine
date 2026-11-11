@@ -2,9 +2,12 @@
 // Where files of a game project belong, and the check that keeps them there.
 //
 //   Assets/                content only: scenes, prefabs, models, textures, materials, shader
-//                          graphs, animations, sounds, data. Never C#.
+//                          graphs, animations, data. Never C#, never sounds.
 //                          By kind: Assets/Scenes, Prefabs, Models, Textures, Materials, Shaders,
-//                          Animations, Audio, Data (a suggestion; any subfolders work).
+//                          Animations, Data (a suggestion; any subfolders work).
+//   Audio/                 the game's sound project (package me.audio, like an FMOD project):
+//                          Audio/Sources (wav, ogg, flac, mp3), Audio/Events (*.audioevent),
+//                          Mixer.json, audio.project.json. Sounds anywhere else are misplaced.
 //   Scripts/Shared         C# both sides use: components, messages (RPC), events -> Game.Shared
 //   Scripts/Server         server systems (game logic)                        -> Game.Server
 //   Scripts/Client         client systems (input, camera, effects, UI)        -> Game.Client
@@ -35,6 +38,10 @@ ScriptArea scriptAreaOf(const Project& project, const std::filesystem::path& pat
 ScriptArea guessScriptArea(const std::string& code);
 // The usual Assets/ subfolder for a kind of file ("Models", "Textures", ...).
 const char* assetFolderFor(AssetType type);
+// Sounds and audio events: they belong in the project's Audio/ folder, not in Assets/.
+bool isAudioType(AssetType type);
+// Their Audio/ subfolder: "Sources" (sound files) or "Events" (.audioevent).
+const char* audioFolderFor(AssetType type);
 
 struct LayoutIssue {
     std::filesystem::path file;

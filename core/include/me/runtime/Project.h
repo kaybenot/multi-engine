@@ -7,6 +7,8 @@
 //     ProjectSettings/      settings of the game (network, physics, modules, ...), see ProjectSettings.h
 //     Packages/             packages installed into the project (C# scripts from git / a registry)
 //     Assets/               everything the game uses: scenes, prefabs, models, textures, ...
+//     Audio/                the game's sound project (package me.audio): Sources/ (wav, ogg, flac,
+//                           mp3), Events/ (*.audioevent), Mixer.json, audio.project.json
 //     Scripts/Shared/       components + messages (server and client)   -> Game.Shared.dll
 //     Scripts/Server/       server systems                              -> Game.Server.dll
 //     Scripts/Client/       client systems                              -> Game.Client.dll
@@ -35,6 +37,7 @@ struct Project {
 
     std::filesystem::path file() const { return root / (name + ".meproject"); }
     std::filesystem::path assetsDir() const { return root / "Assets"; }
+    std::filesystem::path audioDir() const { return root / "Audio"; }
     std::filesystem::path scriptsDir() const { return root / "Scripts"; }
     std::filesystem::path libraryDir() const { return root / "Library"; }
     std::filesystem::path managedDir() const { return root / "Library" / "Managed"; }  // Game.*.dll

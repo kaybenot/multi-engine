@@ -51,6 +51,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".prefab") return AssetType::Prefab;
     if (ext == ".cs") return AssetType::Script;
     if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac") return AssetType::Audio;
+    if (ext == ".audioevent") return AssetType::AudioEvent;  // package me.audio
     if (ext == ".txt" || ext == ".json" || ext == ".md" || ext == ".csv" || ext == ".xml") return AssetType::Text;
     return AssetType::Unknown;
 }
@@ -68,6 +69,7 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::ShaderGraph: return "shader graph";
         case AssetType::Material: return "material";
         case AssetType::Animation: return "animation";
+        case AssetType::AudioEvent: return "audio event";
         default: return "file";
     }
 }
@@ -117,7 +119,10 @@ void AssetDatabase::close() {
 void AssetDatabase::refresh() {
     byId_.clear();
     byPath_.clear();
-    if (!root_.empty()) scanDirectory(assetsDir());
+    if (root_.empty()) return;
+    scanDirectory(assetsDir());
+    std::error_code ec;
+    if (fs::is_directory(audioDir(), ec)) scanDirectory(audioDir());
 }
 
 void AssetDatabase::scanDirectory(const fs::path& dir) {

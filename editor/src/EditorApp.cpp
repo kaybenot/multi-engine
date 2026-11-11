@@ -627,6 +627,7 @@ void EditorApp::onScriptBuildFinished(bool ok) {
 // ============================================================================ assets
 
 bool EditorApp::inAssets(const fs::path& path) const { return projectOpen_ && isUnder(path, project_.assetsDir()); }
+bool EditorApp::inContent(const fs::path& path) const { return inAssets(path) || (projectOpen_ && isUnder(path, project_.audioDir())); }
 
 void EditorApp::refreshAssets() {
     if (!assets_.isOpen()) return;
@@ -660,6 +661,9 @@ void EditorApp::importAssetFiles(const std::vector<fs::path>& files, const fs::p
                 target = project_.scriptsDir() / scriptAreaName(area == ScriptArea::None ? ScriptArea::Shared : area);
                 logInfo("{}", trf("{}: C# goes into Scripts/ (not Assets/): {}", pathToUtf8(source.filename()), relativePath(target)));
             }
+        } else if (isAudioType(type)) {
+            // sounds and audio events live in the project's Audio/ folder (package me.audio)
+            if (!isUnder(target, project_.audioDir())) target = project_.audioDir() / audioFolderFor(type);
         } else {
             if (!inAssets(target) && target != project_.assetsDir()) target = project_.assetsDir();
             // dropped on Assets/ itself: into the folder of its kind (Preferences)
@@ -819,9 +823,10 @@ bool EditorApp::movePath(const fs::path& from, const fs::path& toFolder) {
             }
         }
     }
-    const bool fromAssets = inAssets(from), toAssets = inAssets(toFolder) || toFolder == project_.assetsDir();
+    const bool fromAssets = inContent(from),
+               toAssets = inContent(toFolder) || toFolder == project_.assetsDir() || toFolder == project_.audioDir();
     if (fromAssets != toAssets) {
-        logWarn("{}", tr("Files can only be moved within Assets or within Scripts."));
+        logWarn("{}", tr("Files can only be moved within Assets / Audio or within Scripts."));
         return false;
     }
     fs::path target = toFolder / from.filename();
@@ -865,7 +870,7 @@ bool EditorApp::renamePath(const fs::path& from, const std::string& newName) {
     }
     std::string error;
     bool ok = true;
-    if (inAssets(from)) {
+    if (inContent(from)) {
         ok = assets_.move(from, target, &error);
     } else {
         fs::rename(from, target, ec);

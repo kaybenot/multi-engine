@@ -69,6 +69,20 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
     return !ec;
 }
 
+// The project's sound project (Audio/: sounds, audio events, mixer, settings) for the client: the
+// server plays nothing. Everything is copied as it is (sounds stay wav / ogg / flac / mp3).
+bool copyAudio(const fs::path& project, const fs::path& to, int& files, std::string* error) {
+    const fs::path audio = project / "Audio";
+    std::error_code ec;
+    if (!fs::is_directory(audio, ec)) return true;
+    for (auto it = fs::recursive_directory_iterator(audio, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file()) continue;
+        if (!copyFile(it->path(), to / "Audio" / it->path().lexically_relative(audio), error)) return false;
+        ++files;
+    }
+    return !ec;
+}
+
 // Database drivers (bin/managed/Database) for the server: the managed assemblies, their deps.json
 // and the native SQLite library of the target platform only (runtimes/<rid>/...).
 int copyDatabaseDrivers(const fs::path& from, const fs::path& to, GamePlatform platform, std::string* error) {
@@ -402,6 +416,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
         int files = 0;
         if (!copyContent(p.root, side.dir / "Content", files, error)) return false;
+        if (side.dir == clientDir && !copyAudio(p.root, side.dir / "Content", files, error)) return false;
         // animation clips: the server reads their metadata (lengths) too, clients the keys
         for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
             if (entry.path().extension() != ".anim") continue;
