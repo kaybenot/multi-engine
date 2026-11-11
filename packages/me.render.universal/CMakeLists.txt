@@ -17,7 +17,8 @@ me_add_package(
         src/Sky.cpp
         src/Fog.cpp
         src/Clouds.cpp
-        src/Water.cpp)
+        src/Water.cpp
+        src/ScreenEffects.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too)
@@ -39,7 +40,9 @@ foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex de
               cloudnoise:csShapeNoise:compute cloudnoise:csDetailNoise:compute
               clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment
               waterfft:csWaterRows:compute waterfft:csWaterColumns:compute waterfft:csWaterNormals:compute
-              water:vsWater:vertex water:psWater:fragment water:vsUnderwater:vertex water:psUnderwater:fragment)
+              water:vsWater:vertex water:psWater:fragment water:vsUnderwater:vertex water:psUnderwater:fragment
+              prepass:psPrepass:fragment screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
+              screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment)
     string(REPLACE ":" ";" _parts ${entry})
     list(GET _parts 0 _file)
     list(GET _parts 1 _entry)

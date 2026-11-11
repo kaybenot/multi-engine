@@ -6,6 +6,22 @@
     "Water": "Woda",
     "Ocean": "Ocean",
     "Lake": "Jezioro",
-    "River": "Rzeka"
+    "River": "Rzeka",
+    "Ocean: everywhere, at the Transform's height. Lake / River: inside a box (Size), placed and turned by the Transform.": "Ocean: wszędzie, na wysokości Transform. Lake / River: w pudełku (Size), umieszczonym i obróconym przez Transform.",
+    "Meters: width (x), depth below the surface (y), length (z). Waves calm down near the edges.": "Metry: szerokość (x), głębokość pod powierzchnią (y), długość (z). Fale uspokajają się przy brzegach.",
+    "m/s. Stronger wind, longer and higher waves (open sea ~5..20). Lakes and rivers get smaller waves for the same wind.": "m/s. Silniejszy wiatr, dłuższe i wyższe fale (otwarte morze ~5..20). Jeziora i rzeki dostają mniejsze fale przy tym samym wietrze.",
+    "Degrees: 0 = towards +X, 90 = towards +Z.": "Stopnie: 0 = w stronę +X, 90 = w stronę +Z.",
+    "Multiplier of the wave height (0 = flat).": "Mnożnik wysokości fal (0 = płasko).",
+    "Sharper crests and wider troughs.": "Ostrzejsze grzbiety i szersze doliny.",
+    "m/s along the Transform's forward axis (-Z): carries the waves, floating bodies and foam.": "m/s wzdłuż osi do przodu Transform (-Z): niesie fale, pływające ciała i pianę.",
+    "Another pattern of the same waves.": "Inny wzór tych samych fal.",
+    "The color of deep water (light scattered inside it).": "Kolor głębokiej wody (światło rozproszone w niej).",
+    "Meters you can see into the water: clear tropical sea ~20, a lake ~5, a muddy river ~1.": "Na ile metrów widać w głąb: czyste tropikalne morze ~20, jezioro ~5, mętna rzeka ~1.",
+    "How much the waves bend what is seen through them.": "Jak bardzo fale zginają to, co widać przez nie.",
+    "Meters of foam where the water touches objects and the shore.": "Metry piany tam, gdzie woda dotyka obiektów i brzegu.",
+    "m³ of water the body displaces when fully under water (1000 kg of lift per m³).": "m³ wody wypieranej przez ciało całkowicie zanurzone (1000 kg siły nośnej na m³).",
+    "Meters: how tall the body is (the part under water lifts).": "Metry: jak wysokie jest ciało (część pod wodą unosi).",
+    "Where the force acts, from the Transform's position (lower = more stable).": "Gdzie działa siła, od pozycji Transform (niżej = stabilniej).",
+    "kg/s: how strongly the water slows the body (relative to the current).": "kg/s: jak mocno woda spowalnia ciało (względem nurtu)."
   }
 }

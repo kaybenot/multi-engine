@@ -4,11 +4,13 @@
 #include "PostProcess.h"
 #include "Clouds.h"
 #include "Fog.h"
+#include "ScreenEffects.h"
 #include "Sky.h"
 #include "Water.h"
 #include "Shadows.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -63,8 +65,10 @@ struct FrameData {
     float atmosphere[4];    // x = aerial perspective slices (0 = off), y = km, z = in-scattering multiplier, w = distance scale
     float fog[16];          // fog0..fog3 (me_fog.slang; Fog::frameData)
     float clouds[8];        // cloudShadow, cloudShadow2 (me_lighting.slang; Clouds::frameData)
+    float ao[4];            // x = 1 ambient occlusion (binding 16), y = how much it darkens direct light
+    float ssr[4];           // x = 1 screen-space reflections (binding 17), y = min smoothness
 };
-static_assert(sizeof(FrameData) == 1232);
+static_assert(sizeof(FrameData) == 1264);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -75,7 +79,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 16;
+constexpr uint32_t kFrameBindings = 18;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.
@@ -255,6 +259,8 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
         b[13] = {13, VK_DESCRIPTOR_TYPE_SAMPLER, 1, stages, &skySampler_};
         b[14] = {14, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // fog volume
         b[15] = {15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // cloud shadows
+        b[16] = {16, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // ambient occlusion
+        b[17] = {17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // screen-space reflections
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = kFrameBindings;
         ci.pBindings = b;
@@ -348,6 +354,11 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
     const std::vector<uint32_t> gridVS = readSpirv(dir + "scene.gridVS.spv", error);
     const std::vector<uint32_t> gridPS = readSpirv(dir + "scene.gridPS.spv", error);
     defaultVS_ = readSpirv(dir + "default.vsMain.spv", error);
+    {
+        std::string prepassError;
+        prepassSpirv_ = readSpirv(dir + "prepass.psPrepass.spv", &prepassError);
+        if (prepassSpirv_.empty()) logWarn("the depth prepass is unavailable ({}): no ambient occlusion and screen-space reflections", prepassError);
+    }
     defaultPS_ = readSpirv(dir + "default.psMain.spv", error);
     if (gridVS.empty() || gridPS.empty() || defaultVS_.empty() || defaultPS_.empty()) return false;
     {
@@ -440,6 +451,17 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
                 return false;
             }
             if (post_) logWarn("the sky is unavailable ({})", skyError);
+        }
+    }
+    effects_ = std::make_unique<ScreenEffects>();
+    {
+        std::string fxError;
+        if (!effects_->init(context, post_.get(), &fxError)) {
+            if (!effects_->occlusionView(0)) {
+                if (error) *error = "screen effect placeholders: " + fxError;
+                return false;
+            }
+            if (post_) logWarn("screen-space effects are unavailable ({})", fxError);
         }
     }
     clouds_ = std::make_unique<Clouds>();
@@ -735,6 +757,80 @@ VkPipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle) {
     s.shadowFailed = !s.shadowPipeline;
     if (s.shadowFailed) logWarn("shader '{}': no shadow pipeline (it casts no shadows)", meta.name);
     return s.shadowPipeline;
+}
+
+// The depth + normals prepass of a shader: its own vertex stage, the prepass fragment stage. None
+// for transparent, full-screen and alpha-clipped shaders (they are not in the prepass).
+VkPipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle) {
+    if (handle >= shaders_.size() || !shaders_[handle].alive || prepassSpirv_.empty()) return VK_NULL_HANDLE;
+    GpuShader& s = shaders_[handle];
+    if (s.prepassPipeline || s.prepassFailed) return s.prepassPipeline;
+    const CompiledShader& meta = *s.meta;
+    if (meta.state.transparent || meta.state.fullScreen || meta.state.alphaClip) {
+        s.prepassFailed = true;
+        return VK_NULL_HANDLE;
+    }
+    VkDevice device = ctx_->device();
+    VkShaderModule vs = createModule(device, meta.vertexSpirv);
+    VkShaderModule ps = createModule(device, prepassSpirv_);
+    if (vs && ps) {
+        PipelineDesc d;
+        d.vs = vs;
+        d.ps = ps;
+        d.vsEntry = s.vsEntry;
+        d.psEntry = "psPrepass";
+        d.state = meta.state;
+        d.color = ScreenEffects::kNormalFormat;
+        d.depth = kDepthFormat;
+        d.depthWrite = 1;
+        s.prepassPipeline = createPipeline(d);
+    }
+    if (vs) vkDestroyShaderModule(device, vs, nullptr);
+    if (ps) vkDestroyShaderModule(device, ps, nullptr);
+    s.prepassFailed = !s.prepassPipeline;
+    return s.prepassPipeline;
+}
+
+void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {
+    if (begin >= end) return;
+    VkCommandBuffer cmd = c.cmd;
+    const VkBuffer instanceBuffer = build_.ringBuffer;
+    const VkDeviceSize instanceOffset = build_.instanceOffset;
+    VkPipeline boundPipeline = VK_NULL_HANDLE;
+    MaterialHandle boundMaterial = UINT32_MAX;
+    vkCmdBindVertexBuffers(cmd, 1, 1, &instanceBuffer, &instanceOffset);
+    size_t first = begin;
+    while (first < end) {
+        size_t last = first;
+        if (skinnedItem(first)) ++last;
+        else
+            while (last < end && sameDraw(first, last)) ++last;
+        const MaterialHandle mat = sorted_[first].material;
+        const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
+        const GpuMesh& mesh = meshes_[h];
+        const uint32_t count = static_cast<uint32_t>(last - first);
+        const DrawItem& head = sorted_[first];
+        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+        const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+        const VkPipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader) : VK_NULL_HANDLE;
+        if (pipeline) {
+            if (pipeline != boundPipeline) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                boundPipeline = pipeline;
+                boundMaterial = UINT32_MAX;
+            }
+            if (mat != boundMaterial) {
+                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
+                VkDescriptorSet sets[2] = {build_.frameSet, materials_[mat].textures};
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 2, dynamicOffsets);
+                boundMaterial = mat;
+            }
+            bindMeshVertices(cmd, first, mesh);
+            vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
+        }
+        first = last;
+    }
 }
 
 void SceneRenderer::destroyShadowPipelines() {
@@ -1059,6 +1155,8 @@ void SceneRenderer::destroyShader(ShaderHandle handle) {
     if (pipeline) ctx_->defer([device, pipeline] { vkDestroyPipeline(device, pipeline, nullptr); });
     VkPipeline shadowPipeline = s.shadowPipeline;
     if (shadowPipeline) ctx_->defer([device, shadowPipeline] { vkDestroyPipeline(device, shadowPipeline, nullptr); });
+    VkPipeline prepassPipeline = s.prepassPipeline;
+    if (prepassPipeline) ctx_->defer([device, prepassPipeline] { vkDestroyPipeline(device, prepassPipeline, nullptr); });
     for (const PipelineVariant& v : s.variants)
         if (VkPipeline p = v.pipeline) ctx_->defer([device, p] { vkDestroyPipeline(device, p, nullptr); });
     s = GpuShader{};
@@ -1374,6 +1472,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     if (sky_) sky_->dropTarget(target);
     if (fog_) fog_->dropTarget(target);
     if (clouds_) clouds_->dropTarget(target);
+    if (effects_) effects_->dropTarget(target);
     if (current_ == target) current_ = 0;
 }
 
@@ -1452,7 +1551,7 @@ VkDescriptorSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
             VkDescriptorPoolSize sizes[4] = {
                 {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerPool * 2},
                 {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 5},
-                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool * 6},
+                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool * 8},
                 {VK_DESCRIPTOR_TYPE_SAMPLER, kSetsPerPool * 3},
             };
             VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -1830,6 +1929,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         wi.time = view.lighting.waterTime >= 0.0 ? view.lighting.waterTime : static_cast<double>(view.time);
         wi.quality = &quality_;
         wi.farPlane = view.farPlane;
+        wi.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
         wi.cameraPosition = view.cameraPosition;
         wi.width = width_;
         wi.height = height_;
@@ -1842,12 +1942,44 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         return water_->record(wi);
     }();
     const bool underwater = waterRecorded && water_->cameraUnderwater();
+    // --- depth + normals prepass (when screen-space ambient occlusion or reflections are on)
+    ScreenEffects::Camera fxCamera;
+    fxCamera.viewProj = projection * view.view;
+    fxCamera.invViewProj = inverse(fxCamera.viewProj);
+    fxCamera.prevViewProj = prevViewProj;
+    fxCamera.view = view.view;
+    fxCamera.position = view.cameraPosition;
+    fxCamera.focalPixels = std::abs(projection.m[1][1]) * static_cast<float>(height_) * 0.5f;  // (Vulkan: y flipped)
+    fxCamera.nearPlane = view.nearPlane;
+    fxCamera.farPlane = view.farPlane;
+    const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
+    const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
+    if ((wantAO || wantSSR) && !prepassSpirv_.empty() && opaqueCount > 0) {
+        const RGTexture normals = graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat});
+        graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+            b.setColor(0, normals, RGLoad::Clear, {0, 0, 0, 0});
+            b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
+            return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount); };
+        });
+        graph_.setTexture("CameraNormals", normals);
+        if (wantAO) effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals);
+        if (wantSSR) effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals, preExposure_);
+    } else if (effects_) {
+        effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});
+        effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, {}, {}, preExposure_);
+    }
+    auto readScreenEffects = [this](RGBuilder& b) {
+        if (!effects_) return;
+        if (const RGTexture t = effects_->occlusionTexture()) b.read(t);
+        if (const RGTexture t = effects_->reflectionsTexture()) b.read(t);
+    };
     runFeatures(InjectionPoint::BeforeOpaque);
     graph_.addPass("Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         b.setColor(0, build_.color, cameraColorLoad(), clearColor);
         b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
         readShadows(b);
         readEnvironment(b);
+        readScreenEffects(b);
         return [this, opaqueCount](RGContext& c) { drawRange(c, 0, opaqueCount, false); };
     });
     // motion vectors: the camera's (from the depth), then objects that moved since the last frame
@@ -1914,6 +2046,21 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
                 return {};
             });
         }
+        // this frame's image for next frame's screen-space reflections
+        if (wantSSR && build_.colorStarted) effects_->recordHistory(graph_, current_, build_.color, preExposure_);
+        // motion blur without TAA: the camera's motion vectors
+        const bool wantMotionBlur = effects_ && post_ && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
+        if (wantMotionBlur && !build_.motion) {
+            PostProcess::TemporalInputs t;
+            t.graph = &graph_;
+            t.target = current_;
+            t.frameIndex = frameIndex;
+            t.depth = build_.depth;
+            t.invViewProj = inverse(projection * view.view);
+            t.viewProj = viewProjNoJitter;
+            t.prevViewProj = prevViewProj;
+            build_.motion = post_->recordCameraMotion(t);
+        }
         // temporal anti-aliasing: this frame + the history -> the output's size (upscaling below a render scale of 1)
         if (temporal && build_.motion) {
             PostProcess::TemporalInputs t;
@@ -1934,6 +2081,11 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             t.sharpness = quality_.taaSharpness;
             t.reset = cameraCut;
             if (const RGTexture resolved = post_->recordTemporal(t)) build_.color = resolved;
+        }
+        // lens effects on the HDR image
+        if (effects_) {
+            build_.color = effects_->recordDepthOfField(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.depth);
+            if (wantMotionBlur) build_.color = effects_->recordMotionBlur(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.motion);
         }
         const RGTexture post = featuresAfter ? graph_.createTexture("Camera Color (graded)", {outWidth, outHeight, kHdrFormat}) : build_.output;
         PostProcess::Inputs in;
@@ -2049,10 +2201,18 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         fd.exposure[0] = preExposure_;
         fd.exposure[1] = 1.0f / std::max(preExposure_, 1e-30f);
         fd.exposure[2] = -std::log2(std::max(preExposure_, 1e-30f) * 1.2f);
+        const EnvironmentSettings& env = view.environment;
         if (fogRecorded) std::memcpy(fd.fog, fog_->frameData(), sizeof(fd.fog));
         if (cloudsRecorded) std::memcpy(fd.clouds, clouds_->frameData(), sizeof(fd.clouds));
+        if (effects_ && effects_->occlusionTexture()) {
+            fd.ao[0] = 1.0f;
+            fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
+        }
+        if (effects_ && effects_->reflectionsTexture()) {
+            fd.ssr[0] = 1.0f;
+            fd.ssr[1] = std::clamp(env.ssr.minSmoothness, 0.0f, 0.99f);
+        }
         // the sky: ambient light and reflections from its cubemap, the air (physically based sky)
-        const EnvironmentSettings& env = view.environment;
         const Sky::Bindings skyBindings = sky_ ? sky_->bindings(current_) : Sky::Bindings{};
         if (skyRecorded) {
             if (skyBindings.skyLighting && env.sky.ambientFromSky) {
@@ -2217,7 +2377,17 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             VkDescriptorBufferInfo skyHarmonics{sb.harmonics, 0, VK_WHOLE_SIZE};
             VkDescriptorImageInfo fogVolume{VK_NULL_HANDLE, fog_->volumeView(current_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             VkDescriptorImageInfo cloudShadow{VK_NULL_HANDLE, clouds_->shadowView(current_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            VkWriteDescriptorSet writes[13]{};
+            VkDescriptorImageInfo screenFx[2] = {{VK_NULL_HANDLE, effects_->occlusionView(current_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                                 {VK_NULL_HANDLE, effects_->reflectionsView(current_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+            VkWriteDescriptorSet writes[15]{};
+            for (uint32_t i = 13; i < 15; ++i) {
+                writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                writes[i].dstSet = set;
+                writes[i].dstBinding = 16 + (i - 13);
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+                writes[i].pImageInfo = &screenFx[i - 13];
+            }
             writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             writes[12].dstSet = set;
             writes[12].dstBinding = 15;
@@ -2250,7 +2420,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
                 if (i < 6) writes[i].pBufferInfo = &infos[i];
                 else writes[i].pImageInfo = &images[i - 6];
             }
-            vkUpdateDescriptorSets(ctx_->device(), 13, writes, 0, nullptr);
+            vkUpdateDescriptorSets(ctx_->device(), 15, writes, 0, nullptr);
         };
         writeSet(frameSet, shadowMapsBound);
         if (casterSet) writeSet(casterSet, false);
@@ -2991,6 +3161,10 @@ void SceneRenderer::shutdown() {
         clouds_->shutdown();
         clouds_.reset();
     }
+    if (effects_) {
+        effects_->shutdown();
+        effects_.reset();
+    }
     if (water_) {
         water_->shutdown();
         water_.reset();
@@ -3037,6 +3211,7 @@ void SceneRenderer::shutdown() {
     for (GpuShader& s : shaders_) {
         if (s.pipeline) vkDestroyPipeline(device, s.pipeline, nullptr);
         if (s.shadowPipeline) vkDestroyPipeline(device, s.shadowPipeline, nullptr);
+        if (s.prepassPipeline) vkDestroyPipeline(device, s.prepassPipeline, nullptr);
         for (const PipelineVariant& v : s.variants)
             if (v.pipeline) vkDestroyPipeline(device, v.pipeline, nullptr);
     }

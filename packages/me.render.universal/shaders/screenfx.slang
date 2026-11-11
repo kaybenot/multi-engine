@@ -1,0 +1,329 @@
+// Screen-space effects (src/ScreenEffects.cpp), on PostProcess's descriptor layout:
+//   csGTAO, csAOBlur   ground-truth ambient occlusion (Jimenez 2016) at half resolution from the
+//                      prepass depth and normals, then a depth-aware blur; materials read it
+//                      (frame set binding 16): ambient light, optionally direct light
+//   csSSR              screen-space reflections: rays marched against the depth, colors from last
+//                      frame's image (reprojected); materials blend them in (binding 17)
+//   psDepthOfField     gather depth of field (Gaussian ranges or a physical lens)
+//   psMotionBlur       blur along the motion vectors
+struct FxParams
+{
+    float4 invViewProj[4];   // this frame (jittered: what drew the depth)
+    float4 viewProj[4];
+    float4 prevViewProj[4];  // last frame, without jitter
+    float4 view[4];
+    float4 camera;           // xyz = position, w = focal length in pixels (full resolution)
+    float4 target;           // xy = this pass's output size, zw = 1 / size
+    float4 source;           // xy = full resolution, zw = 1 / size
+    float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, exposure ratio
+                             // DoF: mode, focus distance, aperture (f/), focal length (mm) | motion blur: intensity, max (px)
+    float4 params1;          // DoF: near start, near end, far start, far end
+    float4 params2;          // DoF: max radius (px), near, far planes
+};
+
+[[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
+[[vk::binding(1, 0)]] Sampler2D tex0;
+[[vk::binding(2, 0)]] Sampler2D tex1;
+[[vk::binding(3, 0)]] Sampler2D tex2;
+[[vk::binding(4, 0)]] Sampler2D tex3;
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage;
+
+static const float FX_PI = 3.14159265358979;
+
+float4x4 fxColumns(float4 c[4])
+{
+    return float4x4(c[0].x, c[1].x, c[2].x, c[3].x, c[0].y, c[1].y, c[2].y, c[3].y, c[0].z, c[1].z, c[2].z, c[3].z, c[0].w, c[1].w, c[2].w, c[3].w);
+}
+
+float3 fxWorld(float2 uv, float depth)
+{
+    float4 p = mul(fxColumns(fx.invViewProj), float4(uv * 2.0 - 1.0, depth, 1.0));
+    return p.xyz / p.w;
+}
+
+// depth (tex0) at a uv of the full-resolution image
+float fxDepth(float2 uv) { return tex0.Load(int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).r; }
+float3 fxNormal(float2 uv) { return tex1.Load(int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).xyz * 2.0 - 1.0; }
+
+// ------------------------------------------------------------------------------ GTAO
+float fxNoise(float2 p)  // interleaved gradient noise
+{
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csGTAO(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(fx.target.xy)))
+        return;
+    float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
+    float depth = fxDepth(uv);
+    if (depth >= 1.0)
+    {
+        outImage[id.xy] = float4(1, 1, 1, 1);
+        return;
+    }
+    float4x4 view = fxColumns(fx.view);
+    float3 pw = fxWorld(uv, depth);
+    float3 P = mul(view, float4(pw, 1.0)).xyz;  // view space (looking along -z)
+    float3 nw = fxNormal(uv);
+    float3 N = length(nw) > 0.5 ? normalize(mul(view, float4(nw, 0.0)).xyz) : float3(0, 0, 1);
+    float3 V = normalize(-P);
+    float radius = fx.params0.x;
+    float radiusPx = radius * fx.camera.w / max(-P.z, 0.1);
+    if (radiusPx < 1.0)
+    {
+        outImage[id.xy] = float4(1, 1, 1, 1);
+        return;
+    }
+    radiusPx = min(radiusPx, 256.0);
+    const int kSlices = 2, kSteps = 6;
+    float noise = fxNoise(float2(id.xy) + fx.params0.w * 7.0);
+    float visibility = 0.0;
+    for (int s = 0; s < kSlices; ++s)
+    {
+        float phi = (float(s) + noise) / float(kSlices) * FX_PI;
+        float2 dir = float2(cos(phi), sin(phi));
+        float3 sliceDir = float3(dir.x, -dir.y, 0.0);  // screen y goes down, view y up
+        float3 axis = normalize(cross(sliceDir, V));
+        float3 projN = N - axis * dot(N, axis);
+        float projLen = max(length(projN), 1e-4);
+        float3 ortho = sliceDir - dot(sliceDir, V) * V;
+        float n = sign(dot(ortho, projN)) * acos(clamp(dot(projN, V) / projLen, -1.0, 1.0));
+        float h[2];
+        for (int side = 0; side < 2; ++side)
+        {
+            float2 d = side == 0 ? dir : -dir;
+            float cosH = -1.0;
+            for (int i = 0; i < kSteps; ++i)
+            {
+                float t = (float(i) + frac(noise * 3.7 + i * 0.618)) / float(kSteps);
+                float2 suv = uv + d * t * t * radiusPx * fx.source.zw;
+                float sd = fxDepth(suv);
+                if (sd >= 1.0)
+                    continue;
+                float3 S = mul(view, float4(fxWorld(suv, sd), 1.0)).xyz;
+                float3 delta = S - P;
+                float len = length(delta);
+                float c = dot(delta / max(len, 1e-4), V);
+                // farther than the radius: fades out (thin objects occlude less with thickness)
+                float falloff = saturate((radius - len) / (radius * max(1.0 - fx.params0.z, 0.05)));
+                c = lerp(-1.0, c, falloff);
+                cosH = max(cosH, c);
+            }
+            h[side] = acos(clamp(cosH, -1.0, 1.0));
+        }
+        float h0 = n + max(-h[1] - n, -FX_PI * 0.5);  // the negative side
+        float h1 = n + min(h[0] - n, FX_PI * 0.5);
+        float cosN = cos(n), sinN = sin(n);
+        float a0 = -cos(2.0 * h0 - n) + cosN + 2.0 * h0 * sinN;
+        float a1 = -cos(2.0 * h1 - n) + cosN + 2.0 * h1 * sinN;
+        visibility += projLen * 0.25 * (a0 + a1);
+    }
+    float ao = saturate(visibility / float(kSlices));
+    ao = pow(ao, fx.params0.y);
+    outImage[id.xy] = float4(ao, ao, ao, 1);
+}
+
+// depth-aware 5 x 5 blur of the AO (tex2 = raw AO, tex0 = depth)
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csAOBlur(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(fx.target.xy)))
+        return;
+    float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
+    float d0 = fxDepth(uv);
+    float3 p0 = fxWorld(uv, d0);
+    float range = max(length(p0 - fx.camera.xyz) * 0.05, 0.05);
+    float sum = 0.0, weights = 0.0;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x)
+        {
+            float2 suv = uv + float2(x, y) * fx.target.zw;
+            float ao = tex2.SampleLevel(suv, 0).r;
+            float3 p = fxWorld(suv, fxDepth(suv));
+            float w = exp(-length(p - p0) / range) * (1.0 - 0.1 * (abs(x) + abs(y)));
+            sum += ao * w;
+            weights += w;
+        }
+    float ao = sum / max(weights, 1e-4);
+    outImage[id.xy] = float4(ao, ao, ao, 1);
+}
+
+// ------------------------------------------------------------------------------ SSR
+// tex0 = depth, tex1 = normals, tex2 = last frame's color. rgb = reflected color, a = confidence.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csSSR(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(fx.target.xy)))
+        return;
+    float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
+    float depth = fxDepth(uv);
+    float3 nw = fxNormal(uv);
+    if (depth >= 1.0 || length(nw) < 0.5)
+    {
+        outImage[id.xy] = 0;
+        return;
+    }
+    float3 p = fxWorld(uv, depth);
+    float3 n = normalize(nw);
+    float3 v = normalize(p - fx.camera.xyz);
+    float3 r = reflect(v, n);
+    float4x4 viewProj = fxColumns(fx.viewProj);
+    float3 start = p + n * 0.02;
+    float3 end = start + r * fx.params0.x;
+    float4 c0 = mul(viewProj, float4(start, 1.0)), c1 = mul(viewProj, float4(end, 1.0));
+    if (c1.w < 0.05)  // clip the ray at the near plane
+    {
+        float t = (c0.w - 0.05) / max(c0.w - c1.w, 1e-5);
+        end = lerp(start, end, t);
+        c1 = mul(viewProj, float4(end, 1.0));
+    }
+    float3 s0 = float3(c0.xy / c0.w * 0.5 + 0.5, 1.0 / c0.w), s1 = float3(c1.xy / c1.w * 0.5 + 0.5, 1.0 / c1.w);
+    const int kSteps = 40;
+    float jitter = fxNoise(float2(id.xy) + fx.params0.w);
+    float hitT = -1.0;
+    float prevT = 0.0;
+    for (int i = 1; i <= kSteps; ++i)
+    {
+        float t = (float(i) - 1.0 + jitter) / float(kSteps);
+        float3 s = lerp(s0, s1, t);
+        if (any(s.xy < 0.0) || any(s.xy > 1.0))
+            break;
+        float rayW = 1.0 / s.z;  // the ray's clip w (= view depth)
+        float sceneDepth = fxDepth(s.xy);
+        if (sceneDepth >= 1.0)
+        {
+            prevT = t;
+            continue;
+        }
+        float4 sc = mul(viewProj, float4(fxWorld(s.xy, sceneDepth), 1.0));
+        float diff = rayW - sc.w;  // > 0: the ray is behind the surface
+        if (diff > 0.0 && diff < fx.params0.y)
+        {
+            // refine between the last two steps
+            float a = prevT, b = t;
+            for (int k = 0; k < 4; ++k)
+            {
+                float m = (a + b) * 0.5;
+                float3 sm = lerp(s0, s1, m);
+                float4 scm = mul(viewProj, float4(fxWorld(sm.xy, fxDepth(sm.xy)), 1.0));
+                if (1.0 / sm.z - scm.w > 0.0)
+                    b = m;
+                else
+                    a = m;
+            }
+            hitT = b;
+            break;
+        }
+        prevT = t;
+    }
+    if (hitT < 0.0)
+    {
+        outImage[id.xy] = 0;
+        return;
+    }
+    float3 hs = lerp(s0, s1, hitT);
+    float3 hit = fxWorld(hs.xy, fxDepth(hs.xy));
+    float4 prev = mul(fxColumns(fx.prevViewProj), float4(hit, 1.0));
+    float2 puv = prev.xy / max(prev.w, 1e-5) * 0.5 + 0.5;
+    if (any(puv < 0.0) || any(puv > 1.0))
+    {
+        outImage[id.xy] = 0;
+        return;
+    }
+    float3 color = tex2.SampleLevel(puv, 0).rgb * fx.params0.w;
+    float2 edge = min(puv, 1.0 - puv);
+    float confidence = saturate(min(edge.x, edge.y) * 10.0) * (1.0 - hitT * hitT) * saturate(-dot(v, r) * 4.0 + 1.0);
+    confidence *= saturate(dot(n, normalize(fx.camera.xyz - hit)) * 0.0 + 1.0) * fx.params0.z;
+    outImage[id.xy] = float4(min(color, 60000.0), saturate(confidence));
+}
+
+// ------------------------------------------------------------------------------ full-screen lens effects
+struct FxVaryings
+{
+    float4 position : SV_Position;
+    float2 uv;
+};
+
+// The blur radius (pixels at full resolution) of a point at a view distance: negative in front of
+// the focus, positive behind it.
+float fxCoc(float distance)
+{
+    float maxRadius = fx.params2.x;
+    if (fx.params0.x < 1.5)  // Gaussian: two ranges
+    {
+        float nearBlur = saturate((fx.params1.y - distance) / max(fx.params1.y - fx.params1.x, 1e-3));
+        float farBlur = saturate((distance - fx.params1.z) / max(fx.params1.w - fx.params1.z, 1e-3));
+        return (farBlur - nearBlur) * maxRadius;
+    }
+    // a thin lens: circle of confusion on a 24 mm tall sensor, in pixels
+    float f = fx.params0.w * 0.001, s = max(fx.params0.y, f * 1.01), N = max(fx.params0.z, 0.5);
+    float coc = (f * f / N) * (distance - s) / (distance * (s - f));
+    return clamp(coc / 0.024 * fx.source.y * 0.5, -maxRadius, maxRadius);
+}
+
+float fxViewDistance(float2 uv)
+{
+    float d = fxDepth(uv);
+    if (d >= 1.0)
+        return 1.0e6;
+    return length(fxWorld(uv, d) - fx.camera.xyz);
+}
+
+// tex0 = depth, tex2 = color
+[shader("fragment")]
+float4 psDepthOfField(FxVaryings v) : SV_Target
+{
+    float4 center = tex2.SampleLevel(v.uv, 0);
+    float coc0 = fxCoc(fxViewDistance(v.uv));
+    float maxRadius = fx.params2.x;
+    const int kSamples = 40;
+    float3 sum = center.rgb;
+    float weights = 1.0;
+    float noise = fxNoise(v.position.xy) * 6.2831853;
+    for (int i = 0; i < kSamples; ++i)
+    {
+        // golden-angle spiral over the disc
+        float rr = sqrt((float(i) + 0.5) / float(kSamples)) * maxRadius;
+        float a = float(i) * 2.39996323 + noise;
+        float2 offset = float2(cos(a), sin(a)) * rr;
+        float2 suv = v.uv + offset * fx.source.zw;
+        float coc = fxCoc(fxViewDistance(suv));
+        // the sample reaches this pixel if its blur is at least as big as the distance; what is
+        // behind the focus does not bleed over sharper things in front of it
+        float reach = min(abs(coc), coc0 > 0.0 ? max(abs(coc0), abs(coc)) : abs(coc));
+        float w = saturate(reach - rr + 1.0);
+        if (coc > 0.0 && coc0 <= 0.0 && abs(coc0) < rr)
+            w *= saturate(abs(coc0));  // far blur stays behind a sharp foreground
+        sum += tex2.SampleLevel(suv, 0).rgb * w;
+        weights += w;
+    }
+    return float4(sum / weights, center.a);
+}
+
+// tex2 = color, tex3 = motion vectors (uv units, this frame - last frame)
+[shader("fragment")]
+float4 psMotionBlur(FxVaryings v) : SV_Target
+{
+    float2 motion = tex3.SampleLevel(v.uv, 0).xy * fx.params0.x;
+    float2 pixels = motion * fx.source.xy;
+    float len = length(pixels);
+    if (len > fx.params0.y)
+        motion *= fx.params0.y / len;
+    float4 center = tex2.SampleLevel(v.uv, 0);
+    if (len < 0.5)
+        return center;
+    const int kSamples = 12;
+    float noise = fxNoise(v.position.xy) - 0.5;
+    float3 sum = 0;
+    for (int i = 0; i < kSamples; ++i)
+    {
+        float t = (float(i) + 0.5 + noise) / float(kSamples) - 0.5;
+        sum += tex2.SampleLevel(v.uv - motion * t, 0).rgb;
+    }
+    return float4(sum / float(kSamples), center.a);
+}

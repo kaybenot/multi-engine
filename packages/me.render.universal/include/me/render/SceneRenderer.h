@@ -256,6 +256,7 @@ class Sky;
 class Fog;
 class Clouds;
 class Water;
+class ScreenEffects;
 
 class SceneRenderer {
 public:
@@ -433,6 +434,8 @@ private:
         VkPipeline shadowPipeline = VK_NULL_HANDLE;  // depth-only, created on first use
         VkFormat shadowFormat = VK_FORMAT_UNDEFINED; // the depth format it was made for
         bool shadowFailed = false;
+        VkPipeline prepassPipeline = VK_NULL_HANDLE;  // depth + normals prepass, created on first use
+        bool prepassFailed = false;
         uint64_t asset = 0;  // 0: built-in or transient
         bool alive = false;
     };
@@ -536,6 +539,7 @@ private:
     void destroyFeatures();
     VkDescriptorSet allocateInputSet(uint32_t frameIndex);
     void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
+    void drawPrepass(RGContext& c, size_t begin, size_t end);
     // Two sorted items that one instanced draw can cover (same mesh part and material, not skinned).
     bool sameDraw(size_t a, size_t b) const;
     // GPU skinning: plans this render()'s jobs, records the compute pass, binds a draw's vertices.
@@ -562,6 +566,7 @@ private:
     // handle: the shader the pipeline is for (its entry point names), kNoShader = vsMain / psMain
     VkPipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader);
     VkPipeline shadowPipelineFor(ShaderHandle shader);
+    VkPipeline prepassPipelineFor(ShaderHandle shader);
     void destroyShadowPipelines();
     bool ensureShadowMaps();  // false: no shadows this frame
     void destroyShadowMaps();
@@ -627,6 +632,8 @@ private:
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
     std::unique_ptr<Water> water_;
+    std::unique_ptr<ScreenEffects> effects_;
+    std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass
     VkSampler skySampler_ = VK_NULL_HANDLE;  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;

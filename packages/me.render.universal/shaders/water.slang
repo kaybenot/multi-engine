@@ -15,7 +15,7 @@ struct WaterParams
     float4 bands;      // xyz = patch size of bands 0, 1, 2 (m), w = band count
     float4 color;      // rgb = scattering color (linear), w = absorption distance (m)
     float4 looks;      // x = smoothness, y = refraction, z = foam, w = shore foam (m)
-    float4 misc;       // x = caustics, y = ocean grid radius (m), z = 1 the camera is under this water
+    float4 misc;       // x = caustics, y = ocean grid radius (m), z = 1 the camera is under this water, w = 1 screen-space reflections
     float4 camera;     // xz = the ocean grid's center
     float4 size;       // xy = render size, zw = 1 / render size
 };
@@ -194,6 +194,39 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     r.y = abs(r.y);  // a wave never reflects what is under the horizon
     float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
     float3 reflection = meReflection(r, roughness);
+    if (water.misc.w > 0.5)
+    {
+        // screen-space reflections of what is above the water (its color and depth before the water)
+        float4x4 viewProj = meViewProjMatrix();
+        float3 start = v.positionWS;
+        float3 end = start + r * min(viewDistance * 2.0 + 20.0, 200.0);
+        float4 c0 = mul(viewProj, float4(start, 1.0)), c1 = mul(viewProj, float4(end, 1.0));
+        if (c1.w > 0.05)
+        {
+            float3 s0 = float3(c0.xy / c0.w * 0.5 + 0.5, 1.0 / c0.w), s1 = float3(c1.xy / c1.w * 0.5 + 0.5, 1.0 / c1.w);
+            const int kSteps = 24;
+            float jitter = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
+            for (int i = 1; i <= kSteps; ++i)
+            {
+                float t = (float(i) - 1.0 + jitter) / float(kSteps);
+                float3 sp = lerp(s0, s1, t);
+                if (any(sp.xy < 0.0) || any(sp.xy > 1.0))
+                    break;
+                float d = sceneDepth.SampleLevel(sp.xy, 0).r;
+                if (d >= 1.0)
+                    continue;
+                float4 sc = mul(viewProj, float4(waterWorldFromDepth(sp.xy, d), 1.0));
+                float behindBy = 1.0 / sp.z - sc.w;
+                if (behindBy > 0.0 && behindBy < 2.0)
+                {
+                    float2 edge = min(sp.xy, 1.0 - sp.xy);
+                    float confidence = saturate(min(edge.x, edge.y) * 10.0) * (1.0 - t * t);
+                    reflection = lerp(reflection, sceneColor.SampleLevel(sp.xy, 0).rgb, confidence);
+                    break;
+                }
+            }
+        }
+    }
     float a = roughness * roughness;
     float3 h = normalize(l + V);
     float NdotL = saturate(dot(n, l));

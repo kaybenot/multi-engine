@@ -52,6 +52,9 @@ struct MEFrame
     // cloud shadows (me_lighting.slang: meCloudShadow)
     float4 cloudShadow;  // x = 1 on, yz = world xz of the map's center, w = 1 / its size (m)
     float4 cloudShadow2; // x = world y of the clouds' base
+    // screen-space effects (me_lighting.slang)
+    float4 ao;           // x = 1 ambient occlusion (binding 16), y = how much it also darkens direct light
+    float4 ssr;          // x = 1 screen-space reflections (binding 17), y = min smoothness
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

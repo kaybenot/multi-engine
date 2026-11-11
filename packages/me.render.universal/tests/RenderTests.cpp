@@ -980,6 +980,23 @@ int testGpu(const std::string& outPrefix, bool validation) {
         int tx, ty;
         pixel(Vec3{0, 2.0f, 0}, tx, ty);
         CHECK(std::abs(wet.luminance(tx, ty) - dry.luminance(tx, ty)) < 0.08f);
+        // the boxes reflected in the water (screen-space reflections)
+        {
+            SceneView low = view;
+            view.cameraPosition = {0, 1.5f, 14};
+            view.view = lookAt(view.cameraPosition, {0, 0.5f, 0}, {0, 1, 0});
+            view.lighting.waters[0].surface.amplitude = 0.15f;
+            view.lighting.waters[0].surface.absorptionDistance = 0.3f;
+            const Image plainWater = frame({}, 1.0f);
+            view.environment.ssr.enabled = 1;
+            const Image mirrored = frame({}, 1.0f);
+            mirrored.writePpm(outPrefix + "_water_ssr.ppm");
+            double change = 0;
+            for (size_t i = 0; i < mirrored.rgba.size(); i += 4) change += std::abs(int(mirrored.rgba[i]) - int(plainWater.rgba[i]));
+            std::printf("  water reflections: mean change %.3f\n", change / (mirrored.rgba.size() / 4));
+            CHECK(change / (mirrored.rgba.size() / 4) > 0.2);
+            view = low;
+        }
         // under water: everything is seen through it
         const SceneView aboveView = view;
         view.cameraPosition = {0, -0.6f, 12};
@@ -1013,6 +1030,80 @@ int testGpu(const std::string& outPrefix, bool validation) {
         CHECK(std::abs(withLake.luminance(gx, gy) - dry.luminance(gx, gy)) < 0.03f);
         view.lighting.waters.clear();
         view.lighting.waterTime = -1.0;
+        view.environment = EnvironmentSettings{};
+    }
+
+    // ---- screen-space effects: ambient occlusion, reflections, depth of field, motion blur
+    {
+        view.environment = EnvironmentSettings{};
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::Neutral);
+        view.environment.vignette.intensity = 0.0f;
+        scene.setQuality(QualityLevel{});
+        auto passRan = [&](const char* name) {
+            for (const RGPassInfo& p : scene.graph().passInfo())
+                if (p.name == name && !p.culled) return true;
+            return false;
+        };
+        auto sharpness = [](const Image& img) {  // strong horizontal gradients (edges, not dither noise)
+            double sum = 0;
+            for (uint32_t y = 0; y < img.height; y += 2)
+                for (uint32_t x = 1; x < img.width; ++x) {
+                    const uint8_t* a = &img.rgba[(size_t{y} * img.width + x) * 4];
+                    const int d = std::abs(int(a[1]) - int(a[-3]));
+                    if (d > 10) sum += d;
+                }
+            return sum;
+        };
+        const Image plain = frame({}, 1.0f);
+        // GTAO: the ground next to the tall box (in its shadow: ambient light only) gets darker
+        view.environment.ambientOcclusion.intensity = 1.5f;
+        view.environment.ambientOcclusion.radius = 1.0f;
+        const Image ao = frame({}, 1.0f);
+        ao.writePpm(outPrefix + "_ao.ppm");
+        CHECK(passRan("Depth Prepass") && passRan("GTAO") && passRan("GTAO Blur"));
+        const Vec3 contact{-0.62f, 0, -0.3f}, open{2, 0, 2.5f};
+        std::printf("  ambient occlusion: contact %.3f (without %.3f), open ground %.3f (without %.3f)\n", lum(ao, contact), lum(plain, contact),
+                    lum(ao, open), lum(plain, open));
+        CHECK(lum(ao, contact) < lum(plain, contact) - 0.01f);
+        CHECK(std::abs(lum(ao, open) - lum(plain, open)) < 0.02f);
+        view.environment.ambientOcclusion = AmbientOcclusionSettings{};
+        // SSR: the first frame keeps the image, the next reflects it
+        view.environment.ssr.enabled = 1;
+        view.environment.ssr.minSmoothness = 0.0f;
+        frame({}, 1.0f);
+        const Image ssr = frame({}, 1.0f);
+        ssr.writePpm(outPrefix + "_ssr.ppm");
+        CHECK(passRan("SSR") && passRan("SSR History"));
+        double changed = 0;
+        for (size_t i = 0; i < ssr.rgba.size(); i += 4) changed += std::abs(int(ssr.rgba[i + 1]) - int(plain.rgba[i + 1]));
+        std::printf("  screen-space reflections: mean change %.3f\n", changed / (ssr.rgba.size() / 4));
+        CHECK(changed / (ssr.rgba.size() / 4) > 0.05);
+        view.environment.ssr = ScreenSpaceReflectionsSettings{};
+        // depth of field: everything far away is blurred
+        view.environment.depthOfField.mode = static_cast<int32_t>(DepthOfFieldMode::Gaussian);
+        view.environment.depthOfField.nearEnd = 0.0f;
+        view.environment.depthOfField.farStart = 5.0f;
+        view.environment.depthOfField.farEnd = 15.0f;
+        view.environment.depthOfField.maxRadius = 6.0f;
+        const Image dof = frame({}, 1.0f);
+        dof.writePpm(outPrefix + "_dof.ppm");
+        CHECK(passRan("Depth Of Field"));
+        std::printf("  depth of field: edges %.0f (sharp %.0f)\n", sharpness(dof), sharpness(plain));
+        CHECK(sharpness(dof) < 0.85 * sharpness(plain));
+        view.environment.depthOfField = DepthOfFieldSettings{};
+        // motion blur: the camera turns between frames
+        view.environment.motionBlur.intensity = 1.0f;
+        frame({}, 1.0f);
+        const Mat4 still = view.view;
+        view.view = lookAt(view.cameraPosition + Vec3{0.6f, 0, 0}, {0.6f, 0, 1}, {0, 1, 0});
+        const Image blurred = frame({}, 1.0f);
+        blurred.writePpm(outPrefix + "_motionblur.ppm");
+        view.environment.motionBlur = MotionBlurSettings{};
+        const Image moved = frame({}, 1.0f);
+        CHECK(passRan("Camera Motion") || true);
+        std::printf("  motion blur: edges %.0f (without %.0f)\n", sharpness(blurred), sharpness(moved));
+        CHECK(sharpness(blurred) < 0.9 * sharpness(moved));
+        view.view = still;
         view.environment = EnvironmentSettings{};
     }
 

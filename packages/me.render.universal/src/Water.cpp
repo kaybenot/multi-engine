@@ -503,7 +503,8 @@ bool Water::record(const Inputs& in) {
                 }
             }
         }
-        set4(p.misc, quality.waterQuality >= 2 ? std::clamp(s.caustics, 0.0f, 1.0f) : 0.0f, std::min(in.farPlane * 0.9f, 6000.0f), 0.0f);
+        set4(p.misc, quality.waterQuality >= 2 ? std::clamp(s.caustics, 0.0f, 1.0f) : 0.0f, std::min(in.farPlane * 0.9f, 6000.0f), 0.0f,
+             in.reflections ? 1.0f : 0.0f);
         set4(p.camera, in.cameraPosition.x, 0.0f, in.cameraPosition.z);
         set4(p.size, static_cast<float>(in.width), static_cast<float>(in.height), 1.0f / std::max(in.width, 1u), 1.0f / std::max(in.height, 1u));
         if (under) underwater_ = static_cast<int>(draws_.size());  // the smallest water the camera is in

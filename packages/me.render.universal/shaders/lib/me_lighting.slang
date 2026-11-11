@@ -73,6 +73,8 @@ float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
 [[vk::binding(13, 0)]] SamplerState meSkySampler;
 
 [[vk::binding(15, 0)]] Texture2D<float4> meCloudShadowMap;
+[[vk::binding(16, 0)]] Texture2D<float4> meAmbientOcclusionMap;  // GTAO of opaque surfaces (white: none)
+[[vk::binding(17, 0)]] Texture2D<float4> meReflectionsMap;       // screen-space reflections: rgb, a = confidence
 
 bool meSkyLighting() { return meFrame.sky.x > 0.5; }
 
@@ -431,9 +433,31 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 
     // ambient: diffuse from the normal, specular from the reflection direction
     float3 r = reflect(-b.v, b.n);
+    float3 environment = meReflection(r, b.perceptual);
+    float occlusion = saturate(s.occlusion);
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
+    // screen-space effects of opaque surfaces (from the depth + normals prepass)
+    if (meFrame.ao.x > 0.5 || meFrame.ssr.x > 0.5)
+    {
+        float4 clip = meWorldToClip(positionWS);
+        float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
+        if (meFrame.ao.x > 0.5)
+        {
+            float ao = meAmbientOcclusionMap.SampleLevel(meSkySampler, uv, 0).r;
+            occlusion *= ao;
+            direct *= lerp(1.0, ao, meFrame.ao.y);
+        }
+        if (meFrame.ssr.x > 0.5)
+        {
+            float4 ssr = meReflectionsMap.SampleLevel(meSkySampler, uv, 0);
+            float smooth = saturate((s.smoothness - meFrame.ssr.y) / max(1.0 - meFrame.ssr.y, 1e-3));
+            environment = lerp(environment, ssr.rgb, saturate(ssr.a) * smooth);
+        }
+    }
+#endif
     float3 ambientDiffuse = b.diffuseColor * meAmbient(b.n);
-    float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * meReflection(r, b.perceptual);
-    float3 ambient = (ambientDiffuse + ambientSpecular) * saturate(s.occlusion);
+    float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * environment;
+    float3 ambient = (ambientDiffuse + ambientSpecular) * occlusion;
 
     return direct + ambient + s.emission;
 }

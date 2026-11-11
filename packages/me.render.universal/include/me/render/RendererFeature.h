@@ -8,12 +8,14 @@
 //
 //   BeforeRendering
 //   BeforeShadows       | Shadows        (cascades of the main light, local light atlas)
-//   AfterShadows
+//   AfterShadows        | Sky, Clouds, Water waves, volumetric Fog (what the opaque pass reads)
+//                       | Depth Prepass, GTAO, SSR (when a volume turns them on)
 //   BeforeOpaque        | Opaque         (clears the camera targets unless a feature drew first)
+//                       | Sky, Clouds, Water, Aerial Perspective, Fog / Underwater
 //   AfterOpaque         | Grid           (editor)
 //   BeforeTransparent   | Transparent    (back to front)
 //   AfterTransparent
-//   BeforePostProcessing
+//   BeforePostProcessing | TAA, Depth Of Field, Motion Blur, post-processing
 //   AfterPostProcessing
 //   AfterRendering      | Final          (copies the camera color into the output if a feature replaced it)
 //

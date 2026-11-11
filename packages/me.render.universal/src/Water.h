@@ -32,6 +32,7 @@ public:
         double time = 0.0;
         const QualityLevel* quality = nullptr;
         float farPlane = 1000.0f;
+        bool reflections = false;  // screen-space reflections of what is above the water
         Vec3 cameraPosition;
         uint32_t width = 0, height = 0;  // render resolution
         const VkDescriptorSet* frameSet = nullptr;

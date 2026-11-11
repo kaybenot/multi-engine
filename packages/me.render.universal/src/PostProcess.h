@@ -96,6 +96,7 @@ private:
     friend class Fog;
     friend class Clouds;
     friend class Water;
+    friend class ScreenEffects;
     struct TargetState {
         Buffer exposure;                                   // GPU: float4 (exposure, EV100, -, valid)
         Buffer readback[VulkanContext::kFramesInFlight];   // host copies of it

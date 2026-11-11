@@ -19,12 +19,14 @@ AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial per
                      | Cloud Shadows, Cloud Ambient, Clouds
                      | Water Spectrum, Water Waves, Water Slopes
                      | Fog Inject, Fog Integrate (volumetric fog)
-BeforeOpaque         | Opaque       (clears the camera targets unless a feature drew first)
+BeforeOpaque         | Depth Prepass, GTAO, SSR (when on)
+                     | Opaque       (clears the camera targets unless a feature drew first)
                      | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
 AfterOpaque          | Grid         (editor only)
 BeforeTransparent    | Transparent  (back to front)
 AfterTransparent
-BeforePostProcessing | Exposure, Bloom, Color Grading LUT, Uber Post (HDR -> the screen)
+BeforePostProcessing | TAA, Depth Of Field, Motion Blur
+                     | Exposure, Bloom, Color Grading LUT, Uber Post (HDR -> the screen)
 AfterPostProcessing
 AfterRendering       | Encode sRGB  (when features ran after post-processing)
 ```
@@ -98,6 +100,17 @@ With **Volumetric** on (and the quality level allowing it) the first *Volumetric
 | Fog Integrate | Every column of froxels from the camera: in-scattered light and transmittance (energy-conserving integration). |
 
 Beyond the grid the analytic fog continues. The passes use the scene's frame set (set 0, compute too) and a set of their own (set 1); the integrated volume is frame set binding 14 (`me_fog.slang`). **LocalFogVolume** (Entity → Volume → Local Fog Volume) adds a box of fog with its own color, density, soft edges and noise; it needs the global fog on and volumetric.
+
+## Screen-space effects
+
+| Effect (volume) | How |
+|---|---|
+| Ambient Occlusion | **Depth Prepass** (opaque objects with their own vertex stage, writing depth and normals), then **GTAO** at half resolution (two slices, six steps per side) and a depth-aware blur. Materials multiply their ambient light by it (and their direct light by *Direct Lighting Strength*). |
+| Screen Space Reflections | The same prepass; rays marched against the depth at half resolution, colors from last frame's image (reprojected, **SSR History**). Materials smoother than *Min Smoothness* blend them over the sky's reflection. Water traces its own reflections against the image behind it. |
+| Depth Of Field | After TAA: *Gaussian* (near / far ranges) or *Bokeh* (a thin lens: focus distance, aperture, focal length); a 40-sample disc gather that keeps sharp foregrounds sharp. |
+| Motion Blur | After depth of field: 12 samples along the motion vectors (TAA's; without TAA the camera's are computed). |
+
+Opaque materials read the occlusion and reflections through frame set bindings 16 and 17; transparent ones do not. Each effect can be switched off per quality level. FSR (AMD FidelityFX Super Resolution) is not part of the pipeline yet: below a render scale of 1, TAA upscales.
 
 ## Anti-aliasing and render scale
 

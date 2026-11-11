@@ -19,12 +19,14 @@ AfterShadows         | Sky        (tablice, cubemapa, harmoniki, aerial perspect
                      | Cloud Shadows, Cloud Ambient, Clouds
                      | Water Spectrum, Water Waves, Water Slopes
                      | Fog Inject, Fog Integrate (mgła wolumetryczna)
-BeforeOpaque         | Opaque       (czyści cele kamery, chyba że feature narysował coś wcześniej)
+BeforeOpaque         | Depth Prepass, GTAO, SSR (when on)
+                     | Opaque       (czyści cele kamery, chyba że feature narysował coś wcześniej)
                      | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
 AfterOpaque          | Grid         (tylko edytor)
 BeforeTransparent    | Transparent  (od tyłu do przodu)
 AfterTransparent
-BeforePostProcessing | Exposure, Bloom, Color Grading LUT, Uber Post (HDR -> ekran)
+BeforePostProcessing | TAA, Depth Of Field, Motion Blur
+                     | Exposure, Bloom, Color Grading LUT, Uber Post (HDR -> ekran)
 AfterPostProcessing
 AfterRendering       | Encode sRGB  (gdy features działały po post-processingu)
 ```
@@ -98,6 +100,17 @@ Z włączonym **Volumetric** (i gdy pozwala poziom jakości) pierwsze *Volumetri
 | Fog Integrate | Każda kolumna froxeli od kamery: rozproszone światło i przepuszczalność (całkowanie zachowujące energię). |
 
 Za siatką ciągnie się mgła analityczna. Przejścia używają zestawu klatki sceny (set 0, także w compute) i własnego (set 1); scałkowany wolumen to binding 14 zestawu klatki (`me_fog.slang`). **LocalFogVolume** (Encja → Volume → Local Fog Volume) dodaje pudełko mgły z własnym kolorem, gęstością, miękkimi krawędziami i szumem; wymaga włączonej mgły globalnej i trybu wolumetrycznego.
+
+## Efekty w przestrzeni ekranu
+
+| Efekt (volume) | Jak |
+|---|---|
+| Ambient Occlusion | **Depth Prepass** (obiekty nieprzezroczyste z własnym etapem wierzchołków, zapisujące głębię i normalne), potem **GTAO** w połowie rozdzielczości (dwa przekroje, sześć kroków na stronę) i rozmycie zależne od głębi. Materiały mnożą przez nie światło otoczenia (a światło bezpośrednie według *Direct Lighting Strength*). |
+| Screen Space Reflections | Ten sam prepass; promienie marszowane po głębi w połowie rozdzielczości, kolory z obrazu poprzedniej klatki (przeniesionego, **SSR History**). Materiały gładsze niż *Min Smoothness* mieszają je z odbiciem nieba. Woda śledzi własne odbicia po obrazie za nią. |
+| Depth Of Field | Po TAA: *Gaussian* (zakresy bliży / dali) albo *Bokeh* (cienka soczewka: odległość ostrości, przysłona, ogniskowa); zbieranie 40 próbek z dysku, które zostawia ostry pierwszy plan ostrym. |
+| Motion Blur | Po głębi ostrości: 12 próbek wzdłuż wektorów ruchu (z TAA; bez TAA liczone są wektory kamery). |
+
+Materiały nieprzezroczyste czytają okluzję i odbicia przez bindingi 16 i 17 zestawu klatki; przezroczyste nie. Każdy efekt można wyłączyć dla poziomu jakości. FSR (AMD FidelityFX Super Resolution) nie jest jeszcze częścią pipeline'u: poniżej skali renderowania 1 skaluje TAA.
 
 ## Antyaliasing i skala renderowania
 
