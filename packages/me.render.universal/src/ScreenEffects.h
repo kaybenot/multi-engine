@@ -3,6 +3,7 @@
 // the depth + normals prepass, read by materials through the frame set (bindings 16, 17); depth
 // of field and motion blur on the HDR image before post-processing. Built on PostProcess's
 // descriptor layout and per-frame resources.
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -54,6 +55,17 @@ public:
     RGTexture recordMotionBlur(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
                                RGTexture color, RGTexture motion);
 
+    // ---- MSAA (shaders/msaa.slang): multisampled targets -> one sample per pixel
+    bool msaaReady();
+    // The prepass's depth + normals (sample 0) for GTAO / SSR.
+    void recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture msNormals, RGTexture depth, RGTexture normals);
+    // `depth` = the farthest sample (the sky shows where any sample sees it); `background` cleared.
+    void recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture background, RGTexture depth,
+                            const std::array<float, 4>& clear);
+    // Tonemapped average of the samples (those that saw nothing: `background`) -> color; the nearest depth -> depth.
+    void recordMsaaResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msColor, RGTexture msDepth, RGTexture background, RGTexture color,
+                           RGTexture depth);
+
 private:
     struct Image {
         VkImage image = VK_NULL_HANDLE;
@@ -79,6 +91,7 @@ private:
     std::unordered_map<uint32_t, TargetState> targets_;
     RGTexture frameAO_, frameSSR_, frameHistory_;
     bool ready_ = false;
+    int msaaReady_ = -1;  // -1: not checked yet
 };
 
 }  // namespace me::render

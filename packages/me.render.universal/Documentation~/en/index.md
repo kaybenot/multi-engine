@@ -21,6 +21,7 @@ AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial per
                      | Fog Inject, Fog Integrate (volumetric fog)
 BeforeOpaque         | Depth Prepass, GTAO, SSR (when on)
                      | Opaque       (clears the camera targets unless a feature drew first)
+                     | MSAA: Far Depth, Sky + Clouds into the background, Resolve
                      | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
 AfterOpaque          | Grid         (editor only)
 BeforeTransparent    | Transparent  (back to front)
@@ -118,6 +119,7 @@ Chosen per quality level (Project Settings → Quality → Anti-aliasing):
 
 - **TAA** (temporal): every frame the projection moves by a sub-pixel offset (Halton sequence); motion vectors come from the depth (camera) and from a small pass that draws only the entities that moved since the last frame (`DrawItem::entity`). The resolve blends the frame with the reprojected history (Catmull-Rom fetch, variance clipping in YCoCg, depth-dilated motion, anti-flicker weighting, optional sharpening). With a **render scale** below 1 the scene is drawn smaller and TAA reconstructs the full resolution (temporal upscaling). The motion vectors are in the graph as `MotionVectors` for features (motion blur, your own effects).
 - **SMAA** (morphological, orthogonal patterns) and **FXAA**: after tonemapping, no history: no ghosting, a little more shimmer.
+- **MSAA 2x / 4x / 8x** (multisampling): the opaque objects (and the depth + normals prepass) are rasterized into multisampled color and depth: lighting runs once per pixel, coverage and depth per sample, so geometry edges are smooth and stable from the first frame, without history or ghosting — the natural choice for a forward renderer. Then, before the sky: **MSAA Far Depth** (the farthest sample: wherever any sample sees the sky) → the sky and clouds are drawn into a *Background* image → **MSAA Resolve** averages the samples weighted by 1 / (1 + luminance) (a tonemapped average: a bright highlight doesn't eat the edge), samples that saw nothing take the background, and writes the nearest sample's depth. Everything after (water, aerial perspective, fog, transparents, post-processing) works on one sample per pixel. GTAO and SSR get sample 0 of the prepass (**MSAA Resolve (prepass)**). What MSAA doesn't smooth: shading aliasing (specular highlights, textures), alpha-clipped edges and transparents. The count is clamped to what the GPU supports (largest ≤ the asked one). If a feature at *BeforeOpaque* already drew into the camera targets, that frame goes without MSAA. Costs: memory (×samples for color and depth) and bandwidth; at 1080p 4x is usually cheaper than TAA's quality per millisecond on forward, 8x rarely worth it.
 - **None**.
 
 Renderers that are never given a quality level (thumbnails, previews) use no temporal AA.

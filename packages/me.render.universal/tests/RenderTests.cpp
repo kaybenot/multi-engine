@@ -757,6 +757,75 @@ int testGpu(const std::string& outPrefix, bool validation) {
         }
         CHECK(hasMotion && !hasObjectMotion);  // nothing moved: no object pass
 
+        // MSAA 4x: the opaque objects rasterized with 4 samples a pixel and resolved (tonemapped
+        // average) before the sky; no history, so the very first frame is smooth
+        q.antiAliasing = AntiAliasing::MSAA4;
+        scene.setQuality(q);
+        const Image msaa = frame({}, 1.0f);
+        msaa.writePpm(outPrefix + "_aa_msaa4.ppm");
+        auto ran = [&](const char* name) {
+            for (const RGPassInfo& p : scene.graph().passInfo())
+                if (p.name == name && !p.culled) return true;
+            return false;
+        };
+        std::printf("  msaa 4x (difference from 4x supersampling): %.1f\n", variation(msaa));
+        CHECK(ran("Opaque (MSAA)") && ran("MSAA Far Depth") && ran("MSAA Resolve") && !ran("Opaque") && !ran("Camera Motion"));
+        CHECK(variation(msaa) < 0.6 * variation(aliased));
+        CHECK(std::abs(lum(msaa, lit) - lum(aliased, lit)) < 0.02f);
+        // with the prepass (GTAO): multisampled depth + normals, sample 0 resolved for the effect
+        view.environment.ambientOcclusion.intensity = 1.0f;
+        const Image msaaAO = frame({}, 1.0f);
+        CHECK(ran("Depth Prepass") && ran("MSAA Resolve (prepass)") && ran("GTAO") && ran("MSAA Resolve"));
+        CHECK(std::abs(lum(msaaAO, lit) - lum(msaa, lit)) < 0.05f);
+        view.environment.ambientOcclusion.intensity = 0.0f;
+        // against the sky: an edge pixel lies between the sky and the object (no dark halo from the
+        // samples that saw nothing)
+        {
+            const EnvironmentSettings savedEnv = view.environment;
+            const Vec3 savedSun = view.lighting.sunDirection;
+            view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+            view.lighting.sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});
+            q.antiAliasing = AntiAliasing::None;
+            scene.setQuality(q);
+            Image plain;
+            for (int i = 0; i < 6; ++i) plain = frame({}, 1.0f);
+            q.antiAliasing = AntiAliasing::MSAA4;
+            scene.setQuality(q);
+            Image skyMsaa;
+            for (int i = 0; i < 6; ++i) skyMsaa = frame({}, 1.0f);
+            skyMsaa.writePpm(outPrefix + "_aa_msaa4_sky.ppm");
+            size_t outside = 0;
+            for (uint32_t y = 1; y + 1 < H; ++y)
+                for (uint32_t x = 1; x + 1 < W; ++x)
+                    for (int c = 0; c < 3; ++c) {
+                        int lo = 255, hi = 0;
+                        for (int dy = -1; dy <= 1; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const int v = plain.rgba[((size_t{y} + dy) * W + x + dx) * 4 + c];
+                                lo = std::min(lo, v);
+                                hi = std::max(hi, v);
+                            }
+                        const int v = skyMsaa.rgba[(size_t{y} * W + x) * 4 + c];
+                        if (v < lo - 8 || v > hi + 8) ++outside;
+                    }
+            std::printf("  msaa 4x with the sky: %zu channel values outside their neighborhood\n", outside);
+            CHECK(outside < size_t{W} * H * 3 / 200);
+            view.environment = savedEnv;
+            view.lighting.sunDirection = savedSun;
+        }
+        // 2x and 8x: the nearest count the device supports, never a failure
+        q.antiAliasing = AntiAliasing::MSAA2;
+        scene.setQuality(q);
+        const Image msaa2 = frame({}, 1.0f);
+        q.antiAliasing = AntiAliasing::MSAA8;
+        scene.setQuality(q);
+        const Image msaa8 = frame({}, 1.0f);
+        std::printf("  msaa 2x %.1f, 8x %.1f\n", variation(msaa2), variation(msaa8));
+        CHECK(variation(msaa2) < variation(aliased) && variation(msaa8) < variation(aliased));
+        q.antiAliasing = AntiAliasing::TAA;
+        scene.setQuality(q);
+        for (int i = 0; i < 12; ++i) frame({}, 1.0f);  // TAA's history again for what follows
+
         // a box slides 3 m to the side over 12 frames: no trail where it was
         DrawItem& mover = items[2];
         const float startX = mover.instance.position[0];

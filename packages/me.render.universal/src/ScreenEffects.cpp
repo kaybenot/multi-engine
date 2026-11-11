@@ -401,4 +401,121 @@ RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, c
     return out;
 }
 
+// ======================================================================================== MSAA
+
+bool ScreenEffects::msaaReady() {
+    if (msaaReady_ < 0) {
+        msaaReady_ = ready_ && post_->module("msaa.psResolvePrepass") && post_->module("msaa.psFarDepth") && post_->module("msaa.psResolve") ? 1 : 0;
+        if (!msaaReady_) logWarn("MSAA: resolve shaders (msaa.*.spv) missing, drawing without it");
+    }
+    return msaaReady_ == 1;
+}
+
+namespace {
+// The resolve shaders read only textures, but the set's uniform binding must hold something.
+struct MsaaParams {
+    float unused[4] = {};
+};
+
+}  // namespace
+
+void ScreenEffects::recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture msNormals, RGTexture depth,
+                                             RGTexture normals) {
+    if (!msaaReady()) return;
+    const VkPipeline pipeline = post_->graphicsPipeline("msaa.psResolvePrepass", g.desc(normals).format, g.desc(depth).format);
+    if (!pipeline) return;
+    post_->beginFrame(frameIndex);
+    const MsaaParams p;
+    VkBuffer ub;
+    VkDeviceSize uo;
+    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
+    PostProcess* kit = post_;
+    g.addPass("MSAA Resolve (prepass)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+        b.read(msDepth);
+        b.read(msNormals);
+        b.setColor(0, normals, RGLoad::DontCare);
+        b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
+        return [=](RGContext& c) {
+            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            if (!set) return;
+            PostProcess::SetBindings sb;
+            sb.uniform = ub;
+            sb.uniformOffset = uo;
+            sb.uniformSize = sizeof(MsaaParams);
+            sb.textures[0] = c.view(msNormals);
+            sb.textures[1] = c.view(msDepth);
+            kit->writeSet(set, sb);
+            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
+            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+        };
+    });
+}
+
+void ScreenEffects::recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture background, RGTexture depth,
+                                       const std::array<float, 4>& clear) {
+    if (!msaaReady()) return;
+    const VkPipeline pipeline = post_->graphicsPipeline("msaa.psFarDepth", g.desc(background).format, g.desc(depth).format, false);
+    if (!pipeline) return;
+    post_->beginFrame(frameIndex);
+    const MsaaParams p;
+    VkBuffer ub;
+    VkDeviceSize uo;
+    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
+    PostProcess* kit = post_;
+    g.addPass("MSAA Far Depth", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+        b.read(msDepth);
+        b.setColor(0, background, RGLoad::Clear, clear);
+        b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
+        return [=](RGContext& c) {
+            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            if (!set) return;
+            PostProcess::SetBindings sb;
+            sb.uniform = ub;
+            sb.uniformOffset = uo;
+            sb.uniformSize = sizeof(MsaaParams);
+            sb.textures[1] = c.view(msDepth);
+            kit->writeSet(set, sb);
+            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
+            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+        };
+    });
+}
+
+void ScreenEffects::recordMsaaResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msColor, RGTexture msDepth, RGTexture background,
+                                      RGTexture color, RGTexture depth) {
+    if (!msaaReady()) return;
+    const VkPipeline pipeline = post_->graphicsPipeline("msaa.psResolve", g.desc(color).format, g.desc(depth).format);
+    if (!pipeline) return;
+    post_->beginFrame(frameIndex);
+    const MsaaParams p;
+    VkBuffer ub;
+    VkDeviceSize uo;
+    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
+    PostProcess* kit = post_;
+    g.addPass("MSAA Resolve", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+        b.read(msColor);
+        b.read(msDepth);
+        b.read(background);
+        b.setColor(0, color, RGLoad::DontCare);
+        b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
+        return [=](RGContext& c) {
+            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            if (!set) return;
+            PostProcess::SetBindings sb;
+            sb.uniform = ub;
+            sb.uniformOffset = uo;
+            sb.uniformSize = sizeof(MsaaParams);
+            sb.textures[0] = c.view(msColor);
+            sb.textures[1] = c.view(msDepth);
+            sb.textures[2] = c.view(background);
+            kit->writeSet(set, sb);
+            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
+            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+        };
+    });
+}
+
 }  // namespace me::render

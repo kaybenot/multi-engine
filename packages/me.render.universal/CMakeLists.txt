@@ -42,7 +42,8 @@ foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex de
               waterfft:csWaterRows:compute waterfft:csWaterColumns:compute waterfft:csWaterNormals:compute
               water:vsWater:vertex water:psWater:fragment water:vsUnderwater:vertex water:psUnderwater:fragment
               prepass:psPrepass:fragment screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
-              screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment)
+              screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
+              msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment)
     string(REPLACE ":" ";" _parts ${entry})
     list(GET _parts 0 _file)
     list(GET _parts 1 _entry)

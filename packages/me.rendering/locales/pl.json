@@ -307,6 +307,8 @@
     "Meters: at this distance the fog hides ~63%. Smaller = thicker.": "Metry: na tej odległości mgła zasłania ~63%. Mniej = gęściej.",
     "Meters inside the box over which the fog fades in (soft edges).": "Metry wewnątrz pudełka, na których mgła się pojawia (miękkie brzegi).",
     "Which Volume layers affect this camera (bit mask).": "Które warstwy Volume wpływają na tę kamerę (maska bitowa).",
-    "Entity whose position picks box / sphere volumes (0 = the camera). Games set the local player here.": "Encja, której pozycja wybiera volume'y pudełkowe i sferyczne (0 = kamera). Gry ustawiają tu lokalnego gracza."
+    "Entity whose position picks box / sphere volumes (0 = the camera). Games set the local player here.": "Encja, której pozycja wybiera volume'y pudełkowe i sferyczne (0 = kamera). Gry ustawiają tu lokalnego gracza.",
+    "Anti-aliasing": "Antyaliasing",
+    "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost; MSAA: sharp geometry edges without history (forward rendering), shader aliasing stays.": "TAA jest najgładszy i zasila wolumetrykę oraz upscaling; SMAA / FXAA nigdy nie smużą; MSAA: ostre krawędzie geometrii bez historii (rendering forward), aliasing cieniowania zostaje."
   }
 }

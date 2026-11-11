@@ -75,6 +75,7 @@ struct RGTextureDesc {
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
     uint32_t layers = 1;  // > 1: a 2D array (sampled as an array, layerView() for each layer)
     uint32_t mips = 1;
+    uint32_t samples = 1;  // > 1: a multisampled render target (MSAA)
     bool operator==(const RGTextureDesc&) const = default;
 };
 
@@ -144,6 +145,7 @@ struct RGContext {
     uint32_t colorCount = 0;          // raster passes: bound color targets
     VkFormat colorFormats[8] = {};
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    uint32_t samples = 1;             // raster passes: sample count of the render targets
     RenderGraph* graph = nullptr;
 
     VkImage image(RGTexture t) const;

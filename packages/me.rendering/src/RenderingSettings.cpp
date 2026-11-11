@@ -90,7 +90,7 @@ void ShadowSettings::read(const json& j) {
 // ============================================================================ quality
 
 namespace {
-const char* kAntiAliasingNames[] = {"none", "fxaa", "smaa", "taa"};
+const char* kAntiAliasingNames[] = {"none", "fxaa", "smaa", "taa", "msaa2", "msaa4", "msaa8"};
 int g_activeQuality = -1;
 }  // namespace
 

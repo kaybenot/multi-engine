@@ -211,6 +211,9 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
     alignment_ = std::max({size_t{16}, static_cast<size_t>(props.limits.minUniformBufferOffsetAlignment),
                            static_cast<size_t>(props.limits.minStorageBufferOffsetAlignment)});
     depthClamp_ = ctx_->depthClampSupported();
+    // MSAA: the counts usable for the HDR color, the depth and the normals (rendered, then sampled by the resolve)
+    msaaSupported_ = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts &
+                     props.limits.sampledImageColorSampleCounts & props.limits.sampledImageDepthSampleCounts;
 
     // --- shadow samplers (immutable in the frame set layout): hardware PCF compare + point
     {
@@ -586,7 +589,7 @@ VkPipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
     // shadow maps: casters in front of a cascade's near plane are clamped to it instead of clipped
     raster.depthClampEnable = shadow && depthClamp_ ? VK_TRUE : VK_FALSE;
     VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    msaa.rasterizationSamples = static_cast<VkSampleCountFlagBits>(std::max(1u, desc.samples));
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     const bool hasDepth = desc.depth != VK_FORMAT_UNDEFINED;
     const bool depthWrite = desc.depthWrite >= 0 ? desc.depthWrite == 1 : state.depthWrite;
@@ -682,16 +685,17 @@ VkPipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std
     return pipeline;
 }
 
-VkPipeline SceneRenderer::pipelineFor(MaterialHandle material, VkFormat color, VkFormat depth, int depthTest, int depthWrite, int cull) {
+VkPipeline SceneRenderer::pipelineFor(MaterialHandle material, VkFormat color, VkFormat depth, int depthTest, int depthWrite, int cull, uint32_t samples) {
+    samples = std::max(1u, samples);
     if (material >= materials_.size() || !materials_[material].alive) material = 0;
     const ShaderHandle handle = materials_[material].shader;
     if (handle >= shaders_.size() || !shaders_[handle].alive) return VK_NULL_HANDLE;
     GpuShader& s = shaders_[handle];
     const bool fullScreen = s.meta->state.fullScreen;
     if (fullScreen) depth = VK_FORMAT_UNDEFINED, depthTest = depthWrite = cull = -1;
-    if (color == kHdrFormat && (depth == kDepthFormat || fullScreen) && depthTest < 0 && depthWrite < 0 && cull < 0) return s.pipeline;
+    if (color == kHdrFormat && (depth == kDepthFormat || fullScreen) && depthTest < 0 && depthWrite < 0 && cull < 0 && samples == 1) return s.pipeline;
     for (const PipelineVariant& v : s.variants)
-        if (v.color == color && v.depth == depth && v.depthTest == depthTest && v.depthWrite == depthWrite && v.cull == cull)
+        if (v.color == color && v.depth == depth && v.depthTest == depthTest && v.depthWrite == depthWrite && v.cull == cull && v.samples == samples)
             return v.failed ? VK_NULL_HANDLE : v.pipeline;
     VkDevice device = ctx_->device();
     PipelineVariant v;
@@ -700,6 +704,7 @@ VkPipeline SceneRenderer::pipelineFor(MaterialHandle material, VkFormat color, V
     v.depthTest = depthTest;
     v.depthWrite = depthWrite;
     v.cull = cull;
+    v.samples = samples;
     VkShaderModule vs = createModule(device, s.meta->vertexSpirv);
     VkShaderModule ps = createModule(device, s.meta->fragmentSpirv);
     if (vs && ps) {
@@ -715,6 +720,7 @@ VkPipeline SceneRenderer::pipelineFor(MaterialHandle material, VkFormat color, V
         d.depthTest = depthTest;
         d.depthWrite = depthWrite;
         d.cull = cull;
+        d.samples = samples;
         v.pipeline = createPipeline(d);
     }
     if (vs) vkDestroyShaderModule(device, vs, nullptr);
@@ -761,13 +767,25 @@ VkPipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle) {
 
 // The depth + normals prepass of a shader: its own vertex stage, the prepass fragment stage. None
 // for transparent, full-screen and alpha-clipped shaders (they are not in the prepass).
-VkPipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle) {
+uint32_t SceneRenderer::msaaSamples() const {
+    const uint32_t wanted = me::msaaSamples(quality_.antiAliasing);
+    if (wanted <= 1) return 1;
+    // the largest supported count up to the wanted one, else the smallest above it
+    for (uint32_t n = wanted; n >= 2; n /= 2)
+        if (msaaSupported_ & n) return n;
+    for (uint32_t n = wanted * 2; n <= 8; n *= 2)
+        if (msaaSupported_ & n) return n;
+    return 1;
+}
+
+VkPipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t samples) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || prepassSpirv_.empty()) return VK_NULL_HANDLE;
     GpuShader& s = shaders_[handle];
-    if (s.prepassPipeline || s.prepassFailed) return s.prepassPipeline;
+    const uint32_t slot = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
+    if (s.prepassPipeline[slot] || s.prepassFailed[slot]) return s.prepassPipeline[slot];
     const CompiledShader& meta = *s.meta;
     if (meta.state.transparent || meta.state.fullScreen || meta.state.alphaClip) {
-        s.prepassFailed = true;
+        s.prepassFailed[slot] = true;
         return VK_NULL_HANDLE;
     }
     VkDevice device = ctx_->device();
@@ -783,12 +801,13 @@ VkPipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle) {
         d.color = ScreenEffects::kNormalFormat;
         d.depth = kDepthFormat;
         d.depthWrite = 1;
-        s.prepassPipeline = createPipeline(d);
+        d.samples = 1u << slot;
+        s.prepassPipeline[slot] = createPipeline(d);
     }
     if (vs) vkDestroyShaderModule(device, vs, nullptr);
     if (ps) vkDestroyShaderModule(device, ps, nullptr);
-    s.prepassFailed = !s.prepassPipeline;
-    return s.prepassPipeline;
+    s.prepassFailed[slot] = !s.prepassPipeline[slot];
+    return s.prepassPipeline[slot];
 }
 
 void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {
@@ -812,7 +831,7 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {
         const DrawItem& head = sorted_[first];
         const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
         const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
-        const VkPipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader) : VK_NULL_HANDLE;
+        const VkPipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader, c.samples) : VK_NULL_HANDLE;
         if (pipeline) {
             if (pipeline != boundPipeline) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -1155,8 +1174,8 @@ void SceneRenderer::destroyShader(ShaderHandle handle) {
     if (pipeline) ctx_->defer([device, pipeline] { vkDestroyPipeline(device, pipeline, nullptr); });
     VkPipeline shadowPipeline = s.shadowPipeline;
     if (shadowPipeline) ctx_->defer([device, shadowPipeline] { vkDestroyPipeline(device, shadowPipeline, nullptr); });
-    VkPipeline prepassPipeline = s.prepassPipeline;
-    if (prepassPipeline) ctx_->defer([device, prepassPipeline] { vkDestroyPipeline(device, prepassPipeline, nullptr); });
+    for (VkPipeline prepassPipeline : s.prepassPipeline)
+        if (prepassPipeline) ctx_->defer([device, prepassPipeline] { vkDestroyPipeline(device, prepassPipeline, nullptr); });
     for (const PipelineVariant& v : s.variants)
         if (VkPipeline p = v.pipeline) ctx_->defer([device, p] { vkDestroyPipeline(device, p, nullptr); });
     s = GpuShader{};
@@ -1952,15 +1971,40 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     fxCamera.focalPixels = std::abs(projection.m[1][1]) * static_cast<float>(height_) * 0.5f;  // (Vulkan: y flipped)
     fxCamera.nearPlane = view.nearPlane;
     fxCamera.farPlane = view.farPlane;
+    // features drawing before the opaque objects run first (the prepass then keeps what they drew)
+    runFeatures(InjectionPoint::BeforeOpaque);
+    // MSAA: the opaque objects into multisampled targets, resolved before the sky (unless features
+    // already drew into the camera targets: then this frame goes without)
+    const uint32_t samples = msaaSamples();
+    const bool msaa = samples > 1 && opaqueCount > 0 && !build_.colorStarted && !build_.depthStarted && effects_ && effects_->msaaReady();
+    RGTexture msColor, msDepth;
+    bool msDepthStarted = false;
+    if (msaa) {
+        msColor = graph_.createTexture("Camera Color (MSAA)", {width_, height_, kHdrFormat, 1, 1, samples});
+        msDepth = graph_.createTexture("Camera Depth (MSAA)", {width_, height_, kDepthFormat, 1, 1, samples});
+    }
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
     if ((wantAO || wantSSR) && !prepassSpirv_.empty() && opaqueCount > 0) {
         const RGTexture normals = graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat});
-        graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-            b.setColor(0, normals, RGLoad::Clear, {0, 0, 0, 0});
-            b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
-            return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount); };
-        });
+        if (msaa) {
+            // multisampled depth + normals (the opaque pass reuses the depth), sample 0 of both for the effects
+            const RGTexture msNormals = graph_.createTexture("Normals (MSAA)", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, samples});
+            graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, msNormals, RGLoad::Clear, {0, 0, 0, 0});
+                b.setDepth(msDepth, RGLoad::Clear, 1.0f, true);
+                return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount); };
+            });
+            msDepthStarted = true;
+            effects_->recordMsaaPrepassResolve(graph_, frameIndex, msDepth, msNormals, build_.depth, normals);
+            build_.depthStarted = true;
+        } else {
+            graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, normals, RGLoad::Clear, {0, 0, 0, 0});
+                b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
+                return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount); };
+            });
+        }
         graph_.setTexture("CameraNormals", normals);
         if (wantAO) effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals);
         if (wantSSR) effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals, preExposure_);
@@ -1973,15 +2017,25 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         if (const RGTexture t = effects_->occlusionTexture()) b.read(t);
         if (const RGTexture t = effects_->reflectionsTexture()) b.read(t);
     };
-    runFeatures(InjectionPoint::BeforeOpaque);
-    graph_.addPass("Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-        b.setColor(0, build_.color, cameraColorLoad(), clearColor);
-        b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
-        readShadows(b);
-        readEnvironment(b);
-        readScreenEffects(b);
-        return [this, opaqueCount](RGContext& c) { drawRange(c, 0, opaqueCount, false); };
-    });
+    if (msaa) {
+        graph_.addPass("Opaque (MSAA)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+            b.setColor(0, msColor, RGLoad::Clear, clearColor);
+            b.setDepth(msDepth, msDepthStarted ? RGLoad::Load : RGLoad::Clear, 1.0f, true);
+            readShadows(b);
+            readEnvironment(b);
+            readScreenEffects(b);
+            return [this, opaqueCount](RGContext& c) { drawRange(c, 0, opaqueCount, false); };
+        });
+    } else {
+        graph_.addPass("Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+            b.setColor(0, build_.color, cameraColorLoad(), clearColor);
+            b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
+            readShadows(b);
+            readEnvironment(b);
+            readScreenEffects(b);
+            return [this, opaqueCount](RGContext& c) { drawRange(c, 0, opaqueCount, false); };
+        });
+    }
     // motion vectors: the camera's (from the depth), then objects that moved since the last frame
     if (temporal) {
         PostProcess::TemporalInputs t;
@@ -2003,7 +2057,17 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         }
     }
     // the sky where nothing was drawn, then the air in front of what was
-    if (skyRecorded) {
+    if (msaa) {
+        // the sky + clouds behind every pixel any sample sees them through, then the samples averaged over it
+        const RGTexture background = graph_.createTexture("Background", {width_, height_, kHdrFormat});
+        effects_->recordMsaaFarDepth(graph_, frameIndex, msDepth, background, build_.depth, clearColor);
+        if (skyRecorded) {
+            sky_->recordBackground(graph_, frameIndex, background, build_.depth);
+            if (cloudsRecorded) clouds_->recordApply(graph_, frameIndex, background, build_.depth);
+        }
+        effects_->recordMsaaResolve(graph_, frameIndex, msColor, msDepth, background, build_.color, build_.depth);
+        build_.colorStarted = build_.depthStarted = true;
+    } else if (skyRecorded) {
         sky_->recordBackground(graph_, frameIndex, build_.color, build_.depth);
         if (cloudsRecorded) clouds_->recordApply(graph_, frameIndex, build_.color, build_.depth);
     }
@@ -2781,7 +2845,7 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
         const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
         stats_.calls.push_back({h, mesh.asset, materials_[mat].asset, count, indexCount, static_cast<uint32_t>(first), false, transparentPass});
         if ((drawLimit_ < 0 || static_cast<int>(stats_.drawCalls) < drawLimit_) && materials_[mat].textures) {
-            const VkPipeline pipeline = pipelineFor(mat, colorFormat, c.depthFormat);
+            const VkPipeline pipeline = pipelineFor(mat, colorFormat, c.depthFormat, -1, -1, -1, c.samples);
             if (pipeline) {
                 if (pipeline != boundPipeline) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -2856,7 +2920,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
         const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
         const GpuMesh& mesh = meshes_[h];
         const VkPipeline pipeline = materials_[mat].textures && materialOffsets_[mat] != SIZE_MAX
-                                        ? pipelineFor(mat, colorFormat, c.depthFormat, settings.depthTest, settings.depthWrite, settings.cull)
+                                        ? pipelineFor(mat, colorFormat, c.depthFormat, settings.depthTest, settings.depthWrite, settings.cull, c.samples)
                                         : VK_NULL_HANDLE;
         if (pipeline) {
             if (pipeline != boundPipeline) {
@@ -2898,7 +2962,7 @@ bool SceneRenderer::isTransparent(MaterialHandle m) const {
 
 void SceneRenderer::recordFullScreen(RGContext& c, MaterialHandle material, RGTexture source, RGTexture depth) {
     if (!isFullScreen(material) || !materials_[material].textures || materialOffsets_[material] == SIZE_MAX) return;
-    const VkPipeline pipeline = pipelineFor(material, c.colorCount ? c.colorFormats[0] : VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED);
+    const VkPipeline pipeline = pipelineFor(material, c.colorCount ? c.colorFormats[0] : VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, -1, -1, -1, c.samples);
     VkDescriptorSet inputs = allocateInputSet(c.frameIndex);
     if (!pipeline || !inputs) return;
     VkDescriptorImageInfo images[2] = {
@@ -3211,7 +3275,8 @@ void SceneRenderer::shutdown() {
     for (GpuShader& s : shaders_) {
         if (s.pipeline) vkDestroyPipeline(device, s.pipeline, nullptr);
         if (s.shadowPipeline) vkDestroyPipeline(device, s.shadowPipeline, nullptr);
-        if (s.prepassPipeline) vkDestroyPipeline(device, s.prepassPipeline, nullptr);
+        for (VkPipeline p : s.prepassPipeline)
+            if (p) vkDestroyPipeline(device, p, nullptr);
         for (const PipelineVariant& v : s.variants)
             if (v.pipeline) vkDestroyPipeline(device, v.pipeline, nullptr);
     }

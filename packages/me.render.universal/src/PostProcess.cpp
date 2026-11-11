@@ -326,8 +326,10 @@ VkPipeline PostProcess::computePipeline(const std::string& entry) {
     return pipeline;
 }
 
-VkPipeline PostProcess::graphicsPipeline(const std::string& entry, VkFormat format) {
-    const std::string key = entry + "/" + std::to_string(static_cast<int>(format));
+VkPipeline PostProcess::graphicsPipeline(const std::string& entry, VkFormat format, VkFormat depthFormat, bool writeColor) {
+    std::string key = entry + "/" + std::to_string(static_cast<int>(format));
+    if (depthFormat != VK_FORMAT_UNDEFINED) key += "/d" + std::to_string(static_cast<int>(depthFormat));
+    if (!writeColor) key += "/nc";
     if (auto it = graphics_.find(key); it != graphics_.end()) return it->second;
     VkShaderModule vs = module("post.vsPost"), ps = module(entry);
     const std::string psName = entryName(entry);
@@ -357,8 +359,14 @@ VkPipeline PostProcess::graphicsPipeline(const std::string& entry, VkFormat form
     VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    if (depthFormat != VK_FORMAT_UNDEFINED) {
+        depth.depthTestEnable = VK_TRUE;
+        depth.depthWriteEnable = VK_TRUE;
+        depth.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    }
     VkPipelineColorBlendAttachmentState blend{};
-    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    blend.colorWriteMask =
+        writeColor ? VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT : 0;
     VkPipelineColorBlendStateCreateInfo colorBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     colorBlend.attachmentCount = 1;
     colorBlend.pAttachments = &blend;
@@ -369,6 +377,7 @@ VkPipeline PostProcess::graphicsPipeline(const std::string& entry, VkFormat form
     VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachmentFormats = &format;
+    rendering.depthAttachmentFormat = depthFormat;
     VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     pci.pNext = &rendering;
     pci.stageCount = 2;

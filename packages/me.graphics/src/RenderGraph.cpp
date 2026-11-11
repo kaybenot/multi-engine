@@ -420,7 +420,7 @@ int RenderGraph::acquireImage(const Texture& t) {
     ci.extent = {t.desc.width, t.desc.height, 1};
     ci.mipLevels = t.desc.mips;
     ci.arrayLayers = t.desc.layers;
-    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.samples = static_cast<VkSampleCountFlagBits>(std::max(1u, t.desc.samples));
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = t.usage;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -809,6 +809,7 @@ void RenderGraph::execute(VkCommandBuffer cmd) {
         ctx.extent = {0, 0};
         ctx.colorCount = 0;
         ctx.depthFormat = VK_FORMAT_UNDEFINED;
+        ctx.samples = 1;
         if (p.type == RGPassType::Raster) {
             VkRenderingAttachmentInfo colors[8]{};
             VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -833,6 +834,7 @@ void RenderGraph::execute(VkCommandBuffer cmd) {
                 }
                 width = std::min(width, t.desc.width);
                 height = std::min(height, t.desc.height);
+                ctx.samples = std::max(1u, t.desc.samples);
             };
             for (uint32_t c = 0; c < p.colorCount; ++c) {
                 if (p.colors[c].texture) {

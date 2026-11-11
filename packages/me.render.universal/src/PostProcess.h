@@ -130,7 +130,9 @@ private:
     VkDescriptorSet allocateSet(uint32_t frameIndex);
     // a copy of `data` in this frame's uniform memory: buffer + offset
     bool uploadParams(uint32_t frameIndex, const void* data, size_t bytes, VkBuffer& buffer, VkDeviceSize& offset);
-    VkPipeline graphicsPipeline(const std::string& entry, VkFormat format);
+    // depthFormat: a depth target written from SV_Depth (test ALWAYS); writeColor false: the color
+    // target is only cleared / kept (a depth-only shader)
+    VkPipeline graphicsPipeline(const std::string& entry, VkFormat format, VkFormat depthFormat = VK_FORMAT_UNDEFINED, bool writeColor = true);
     VkPipeline computePipeline(const std::string& entry);
     VkShaderModule module(const std::string& entry);  // "post.psUber", "taa.csTaa"
     // FXAA / SMAA from an sRGB-encoded image into the destination.

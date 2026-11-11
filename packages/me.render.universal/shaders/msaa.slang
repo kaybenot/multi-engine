@@ -1,0 +1,78 @@
+// MSAA resolves (src/ScreenEffects.cpp), on PostProcess's descriptor layout. The opaque objects
+// are drawn into multisampled color + depth; everything after them (sky, clouds, water, fog,
+// transparents, post-processing) works on one sample per pixel:
+//   psResolvePrepass  the prepass's depth + normals -> one sample per pixel for GTAO / SSR
+//                     (sample 0 of both: the depth and the normal of the same surface)
+//   psFarDepth        the farthest sample's depth: where any sample sees the sky, the sky and
+//                     the clouds are drawn into the background image
+//   psResolve         color: every sample weighted by 1 / (1 + luminance) (a tonemapped average:
+//                     a bright highlight doesn't eat the edge), samples that saw nothing take the
+//                     background; depth: the nearest sample (what fog, water and transparents
+//                     are tested against)
+
+[[vk::binding(1, 0)]] Sampler2DMS<float4> msColor;   // tex0
+[[vk::binding(2, 0)]] Sampler2DMS<float> msDepth;    // tex1
+[[vk::binding(3, 0)]] Sampler2D background;          // tex2 (psResolve)
+
+uint msaaSampleCount()
+{
+    uint w, h, n;
+    msDepth.GetDimensions(w, h, n);
+    return n;
+}
+
+struct DepthNormal
+{
+    float4 normal : SV_Target0;
+    float depth : SV_Depth;
+};
+
+// msColor holds the prepass normals here
+[shader("fragment")]
+DepthNormal psResolvePrepass(float4 position : SV_Position)
+{
+    const int2 p = int2(position.xy);
+    DepthNormal o;
+    o.normal = msColor.Load(p, 0);
+    o.depth = msDepth.Load(p, 0);
+    return o;
+}
+
+[shader("fragment")]
+float psFarDepth(float4 position : SV_Position) : SV_Depth
+{
+    const int2 p = int2(position.xy);
+    const uint n = msaaSampleCount();
+    float d = 0.0;
+    for (uint s = 0; s < n; ++s) d = max(d, msDepth.Load(p, int(s)));
+    return d;
+}
+
+struct ColorDepth
+{
+    float4 color : SV_Target0;
+    float depth : SV_Depth;
+};
+
+[shader("fragment")]
+ColorDepth psResolve(float4 position : SV_Position)
+{
+    const int2 p = int2(position.xy);
+    const uint n = msaaSampleCount();
+    const float4 sky = background.Load(int3(p, 0));
+    float4 sum = 0.0;
+    float weights = 0.0;
+    float nearest = 1.0;
+    for (uint s = 0; s < n; ++s) {
+        const float d = msDepth.Load(p, int(s));
+        nearest = min(nearest, d);
+        const float4 c = d >= 1.0 ? sky : msColor.Load(p, int(s));
+        const float w = 1.0 / (1.0 + max(dot(max(c.rgb, 0.0), float3(0.2126, 0.7152, 0.0722)), 0.0));
+        sum += c * w;
+        weights += w;
+    }
+    ColorDepth o;
+    o.color = sum / max(weights, 1e-6);
+    o.depth = nearest;
+    return o;
+}

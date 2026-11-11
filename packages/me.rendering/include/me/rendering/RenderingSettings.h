@@ -59,7 +59,15 @@ struct RendererFeatureEntry {
 
 // How the image is smoothed. TAA (temporal) also feeds volumetric fog, clouds and upscaling;
 // SMAA and FXAA are post-processing only (no history, no ghosting, a bit more aliasing).
-enum class AntiAliasing : uint8_t { None, FXAA, SMAA, TAA };
+// MSAA (2x / 4x / 8x) rasterizes the opaque objects with several samples per pixel: sharp, stable
+// geometry edges without history (the forward renderer's natural fit); shader aliasing and the
+// edges of alpha-clipped or transparent surfaces stay as they are.
+enum class AntiAliasing : uint8_t { None, FXAA, SMAA, TAA, MSAA2, MSAA4, MSAA8 };
+
+// Samples per pixel of an MSAA mode, 1 for the others.
+constexpr uint32_t msaaSamples(AntiAliasing aa) {
+    return aa == AntiAliasing::MSAA2 ? 2u : aa == AntiAliasing::MSAA4 ? 4u : aa == AntiAliasing::MSAA8 ? 8u : 1u;
+}
 
 // What the GPU may spend: one entry of Project Settings > Rendering > Quality. Games offer them
 // as graphics options (C#: GraphicsSettings.QualityLevel). How things look (exposure, bloom strength,

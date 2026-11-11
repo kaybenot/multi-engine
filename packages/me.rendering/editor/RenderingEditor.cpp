@@ -306,7 +306,7 @@ public:
             ui::endProperties();
         }
         ImGui::Spacing();
-        static const char* kAA[] = {"None", "FXAA", "SMAA", "TAA"};
+        static const char* kAA[] = {"None", "FXAA", "SMAA", "TAA", "MSAA 2x", "MSAA 4x", "MSAA 8x"};
         static const char* kClouds[] = {"Layer only", "Low", "Medium", "High"};
         static const char* kWater[] = {"Low", "Medium", "High", "Ultra"};
         int remove = -1;
@@ -353,7 +353,8 @@ public:
                 combo("Grading LUT size", lut, kLut, 3, "Precision of color grading (64: smoother gradients, more memory).");
                 l.lutSize = lut == 0 ? 16 : lut == 1 ? 32 : 64;
                 uint32_t aa = static_cast<uint32_t>(l.antiAliasing);
-                combo("Anti-aliasing", aa, kAA, 4, "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost.");
+                combo("Anti-aliasing", aa, kAA, 7,
+                      "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost; MSAA: sharp geometry edges without history (forward rendering), shader aliasing stays.");
                 l.antiAliasing = static_cast<AntiAliasing>(aa);
                 ui::propertyRow(tr("Render scale"), tr("Draw smaller and upscale (with TAA: temporal upscaling). 1 = native."));
                 changed |= ImGui::SliderFloat("##scale", &l.renderScale, 0.5f, 1.0f, "%.2f");

@@ -21,6 +21,7 @@ AfterShadows         | Sky        (tablice, cubemapa, harmoniki, aerial perspect
                      | Fog Inject, Fog Integrate (mgła wolumetryczna)
 BeforeOpaque         | Depth Prepass, GTAO, SSR (when on)
                      | Opaque       (czyści cele kamery, chyba że feature narysował coś wcześniej)
+                     | MSAA: Far Depth, Sky + Clouds do tła, Resolve
                      | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
 AfterOpaque          | Grid         (tylko edytor)
 BeforeTransparent    | Transparent  (od tyłu do przodu)
@@ -118,6 +119,7 @@ Wybierany dla poziomu jakości (Ustawienia projektu → Quality → Anti-aliasin
 
 - **TAA** (czasowy): w każdej klatce projekcja przesuwa się o ułamek piksela (ciąg Haltona); wektory ruchu pochodzą z głębi (kamera) i z małego przejścia, które rysuje tylko encje poruszone od poprzedniej klatki (`DrawItem::entity`). Resolve miesza klatkę z przeniesioną historią (próbkowanie Catmull-Rom, przycinanie wariancji w YCoCg, ruch z najbliższej głębi, ważenie przeciw migotaniu, opcjonalne wyostrzanie). Przy **skali renderowania** poniżej 1 scena jest rysowana mniejsza, a TAA odtwarza pełną rozdzielczość (temporal upscaling). Wektory ruchu są w grafie jako `MotionVectors` dla features (rozmycie ruchu, własne efekty).
 - **SMAA** (morfologiczny, wzorce ortogonalne) i **FXAA**: po tonemappingu, bez historii: bez smużenia, trochę więcej migotania.
+- **MSAA 2x / 4x / 8x** (multisampling): obiekty nieprzezroczyste (i prepass głębi + normalnych) są rasteryzowane do wielopróbkowego koloru i głębi: oświetlenie liczy się raz na piksel, pokrycie i głębia na próbkę, więc krawędzie geometrii są gładkie i stabilne od pierwszej klatki, bez historii i smużenia — naturalny wybór dla renderera forward. Potem, przed niebem: **MSAA Far Depth** (najdalsza próbka: tam, gdzie choć jedna próbka widzi niebo) → niebo i chmury rysują się do obrazu *Background* → **MSAA Resolve** uśrednia próbki z wagą 1 / (1 + luminancja) (średnia po tonemappingu: jasny refleks nie zjada krawędzi), próbki, które nic nie widziały, biorą tło, a zapisana głębia to najbliższa próbka. Wszystko dalej (woda, aerial perspective, mgła, przezroczyste, post-processing) działa na jednej próbce na piksel. GTAO i SSR dostają próbkę 0 z prepassu (**MSAA Resolve (prepass)**). Czego MSAA nie wygładza: aliasingu cieniowania (refleksy, tekstury), krawędzi alpha clip i przezroczystych. Liczba próbek jest ograniczana do tego, co obsługuje GPU (największa ≤ żądanej). Jeśli feature w *BeforeOpaque* już narysował coś do celów kamery, ta klatka idzie bez MSAA. Koszt: pamięć (×próbki dla koloru i głębi) i przepustowość; w 1080p 4x zwykle daje na forwardzie więcej jakości na milisekundę niż TAA, 8x rzadko się opłaca.
 - **None**.
 
 Renderery, którym nie podano poziomu jakości (miniatury, podglądy), nie używają TAA.

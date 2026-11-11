@@ -369,8 +369,9 @@ public:
     bool isFullScreen(MaterialHandle material) const;   // a Full Screen shader (renderer features only)
     bool isTransparent(MaterialHandle material) const;  // blends with what is behind it
     // Pipeline of a material for the given targets (cached). For full-screen materials `depth` is
-    // ignored. depthTest / depthWrite / cull: -1 = the material's.
-    VkPipeline pipelineFor(MaterialHandle material, VkFormat color, VkFormat depth, int depthTest = -1, int depthWrite = -1, int cull = -1);
+    // ignored. depthTest / depthWrite / cull: -1 = the material's. samples: of the targets (MSAA).
+    VkPipeline pipelineFor(MaterialHandle material, VkFormat color, VkFormat depth, int depthTest = -1, int depthWrite = -1, int cull = -1,
+                           uint32_t samples = 1);
     // Records the draws of DrawRenderers / a full-screen material into the current raster pass
     // (inside RGExecute of a pass declared like RenderContext does it).
     void recordDrawRenderers(RGContext& ctx, const DrawRenderersSettings& settings);
@@ -422,6 +423,7 @@ private:
         VkFormat color = VK_FORMAT_UNDEFINED;
         VkFormat depth = VK_FORMAT_UNDEFINED;
         int depthTest = -1, depthWrite = -1, cull = -1;
+        uint32_t samples = 1;
         VkPipeline pipeline = VK_NULL_HANDLE;
         bool failed = false;
     };
@@ -434,8 +436,8 @@ private:
         VkPipeline shadowPipeline = VK_NULL_HANDLE;  // depth-only, created on first use
         VkFormat shadowFormat = VK_FORMAT_UNDEFINED; // the depth format it was made for
         bool shadowFailed = false;
-        VkPipeline prepassPipeline = VK_NULL_HANDLE;  // depth + normals prepass, created on first use
-        bool prepassFailed = false;
+        VkPipeline prepassPipeline[4] = {};  // depth + normals prepass (1, 2, 4, 8 samples), created on first use
+        bool prepassFailed[4] = {};
         uint64_t asset = 0;  // 0: built-in or transient
         bool alive = false;
     };
@@ -494,6 +496,7 @@ private:
         VkFormat depth = kDepthFormat;            // UNDEFINED: no depth target
         bool shadow = false;                      // shadow caster: depth clamp, LESS_OR_EQUAL, writes depth
         int depthTest = -1, depthWrite = -1, cull = -1;  // overrides of state
+        uint32_t samples = 1;                     // MSAA sample count of the targets
     };
     // The frame being built by render() (what features and passes need from it).
     struct FrameBuild {
@@ -566,7 +569,9 @@ private:
     // handle: the shader the pipeline is for (its entry point names), kNoShader = vsMain / psMain
     VkPipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader);
     VkPipeline shadowPipelineFor(ShaderHandle shader);
-    VkPipeline prepassPipelineFor(ShaderHandle shader);
+    VkPipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1);
+    // MSAA samples this frame may use (the quality level clamped to what the device supports), 1 = off.
+    uint32_t msaaSamples() const;
     void destroyShadowPipelines();
     bool ensureShadowMaps();  // false: no shadows this frame
     void destroyShadowMaps();
@@ -644,6 +649,7 @@ private:
     VkSampler shadowPointSampler_ = VK_NULL_HANDLE;
     bool shadowLinearFilter_ = true;   // D32 supports linear comparison filtering
     bool depthClamp_ = false;
+    VkSampleCountFlags msaaSupported_ = VK_SAMPLE_COUNT_1_BIT;  // color + depth targets, sampled
     std::vector<uint32_t> shadowCasters_;        // indices into sorted_, per shadow draw
     std::vector<uint32_t> localCasters_;         // scratch: casters of every local view before caching
     std::vector<ShadowDraw> shadowDraws_;
