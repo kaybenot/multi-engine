@@ -18,6 +18,8 @@ bool EditorSettings::load(const std::filesystem::path& file) {
     openLastProject = j.value("openLastProject", openLastProject);
     runClients = j.value("runClients", runClients);
     autosaveSeconds = j.value("autosaveSeconds", autosaveSeconds);
+    theme = j.value("theme", theme);
+    sortImportedFiles = j.value("sortImportedFiles", sortImportedFiles);
     recentProjects.clear();
     if (auto it = j.find("recentProjects"); it != j.end() && it->is_array())
         for (const auto& p : *it)
@@ -40,6 +42,8 @@ void EditorSettings::save(const std::filesystem::path& file) const {
     j["openLastProject"] = openLastProject;
     j["runClients"] = runClients;
     j["autosaveSeconds"] = autosaveSeconds;
+    j["theme"] = theme;
+    j["sortImportedFiles"] = sortImportedFiles;
     j["recentProjects"] = recentProjects;
     j["windows"] = windows;
     j["modules"] = modules;

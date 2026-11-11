@@ -57,6 +57,10 @@ public:
 
     const abi::ManagedExports& exports() const { return exports_; }
 
+    // The editor's function table for C# editor extensions (NativeApi::editorApi); set by the
+    // editor before load(). Null in games and servers.
+    static void setEditorApi(const void* api);
+
 private:
     ManagedModule() = default;
     abi::ManagedExports exports_{};

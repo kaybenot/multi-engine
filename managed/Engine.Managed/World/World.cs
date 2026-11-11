@@ -126,6 +126,36 @@ public sealed unsafe class World
     public void Remove<T>(EntityId entity) where T : unmanaged, IComponent =>
         Native.Api->RemoveComponent(Handle, entity.Value, ComponentTypes.Id<T>(Handle));
 
+    /// <summary>
+    /// Adds a component by its registered name, e.g. <c>"MultiEngine.ServerOnly"</c> or <c>"MultiEngine.ClientOnly"</c>
+    /// (engine components without a C# type). Zero-initialized. False if no component has that name.
+    /// </summary>
+    public bool Add(EntityId entity, string componentName)
+    {
+        int id = ComponentIdOf(componentName);
+        return id >= 0 && Native.Api->AddComponent(Handle, entity.Value, id) != null;
+    }
+
+    /// <summary>True if the entity has the component with that registered name.</summary>
+    public bool Has(EntityId entity, string componentName)
+    {
+        int id = ComponentIdOf(componentName);
+        return id >= 0 && Native.Api->GetComponent(Handle, entity.Value, id) != null;
+    }
+
+    /// <summary>Removes the component with that registered name (nothing happens if the entity does not have it).</summary>
+    public void Remove(EntityId entity, string componentName)
+    {
+        int id = ComponentIdOf(componentName);
+        if (id >= 0) Native.Api->RemoveComponent(Handle, entity.Value, id);
+    }
+
+    private int ComponentIdOf(string name)
+    {
+        using var n = new Utf8String(name);
+        return Native.Api->ComponentId(Handle, n.Ptr);
+    }
+
     /// <summary>All entities that have component T (a copy, safe to modify the world while iterating).</summary>
     /// <typeparam name="T">A [Component] struct.</typeparam>
     /// <example>

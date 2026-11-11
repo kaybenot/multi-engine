@@ -1,0 +1,195 @@
+# The editor and extending it
+
+The editor's windows dock and tab like in other engines. This page explains how they help to keep a growing game in order (hierarchy folders, typed asset fields, the project's layout), how to change the editor's look (themes) and how to add your own windows, menu items, toolbar buttons and inspectors in C#.
+
+## Hierarchy
+
+A scene of a networked game is flat: entities with components, no parent/child transforms (the server moves every entity on its own). So the Hierarchy organizes entities **in the editor only**; nothing of it reaches the game.
+
+| Tool | What it does |
+|---|---|
+| **Folders** | Named, nested groups (`Enemies/Goblins`). Create one with the folder button, or select entities and press **Ctrl+G**. Drag entities (or folders) onto a folder; drag them to the empty part of the list to take them out. New entities go into the selected folder. Saved in the scene file under `"editor"`. |
+| **Show** (filter button) | Folders, **by prefab** (every instance of `Goblin.prefab` together, filled automatically), **by kind** (cameras, lights, server-only, client-only, models, prefab instances), or a flat list. |
+| **Search** | A name, `#12` for an id, `c:Health` for a component. Several words: all must match. Results show their folder. |
+| **Eye / lock** | Hide an entity in the Scene view, or make it unclickable there (editor only: the game still has it). |
+| **Several selected** | Ctrl+click adds, Shift+click selects a range, Ctrl+A all. Delete, Duplicate (Ctrl+D), Move to Folder, Hide (H) and Lock work on all of them; the Inspector shows the last one. |
+
+The same lists come from **Entity** in the menu bar, the Hierarchy's **+** button and its right-click menu: they share one list (packages and C# `[MenuItem("Entity/...")]` add to it).
+
+AI assistants use the tool `scene_organize` (and `folder` in `scene_create_entities`, `scene_list_entities`).
+
+## Inspector
+
+Every component is a section with its icon; **…** (or right-click on the header) has *Reset values*, *Copy / Paste values*, *Edit script* (C# components) and *Remove component*. Fields are in two columns, names left. The colored bar in front of a name says how the field reaches clients (green: reliable, blue: unreliable, yellow: only the owner, grey: server only); hover the name for details.
+
+### Asset fields
+
+A field holding an `AssetRef` takes only the kinds of files it is meant for. The picker (click the field or the magnifier) shows only those, with pictures (models, prefabs, materials, textures); dropping another kind of file is refused with a red outline. Double-click the field to find the file in the Project window.
+
+Declare the kinds in C#:
+
+```csharp
+[Component]
+public partial struct Spawner : IComponent
+{
+    [AssetType(AssetKind.Prefab)] public AssetRef Prefab;
+    [Range(1, 50)] [Tooltip("How many may be alive at once.")] public int MaxAlive;
+    [Header("Area")] [Range(0, 100)] public float Radius;
+    [InspectorReadOnly] public float Timer;
+}
+```
+
+Without `[AssetType]` the editor guesses from the field's name (`enemyPrefab` takes prefabs, `hitSound` sounds, `material` materials and shader graphs).
+
+| Attribute | Effect in the Inspector |
+|---|---|
+| `[AssetType(AssetKind.Prefab, ...)]` | the kinds of files an `AssetRef` takes |
+| `[Range(min, max)]` | a slider (`Slider = false`: a number field limited to the range) |
+| `[Tooltip("...")]` | text when the mouse is over the name |
+| `[Header("...")]` | a group title above the field |
+| `[Label("...")]` | the shown name |
+| `[HideInInspector]` | not shown (still saved and synchronized) |
+| `[InspectorReadOnly]` | shown, not editable |
+| `[ColorField]` | a `uint` (RGBA) or `Vector3` edited as a color |
+| `[Degrees]` | a `float` in radians shown in degrees |
+
+## Project window and the project's layout
+
+Every project has the same layout, and the editor keeps to it:
+
+| Folder | What goes there |
+|---|---|
+| `Assets/` | **content only**: scenes, prefabs, models, textures, materials, shader graphs, animations, sounds, data. Never C#. Suggested subfolders by kind: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `Audio`, `Data`. |
+| `Scripts/Shared` | C# both sides use: components, messages (RPC), events → `Game.Shared.dll` |
+| `Scripts/Server` | server systems (game logic) → `Game.Server.dll` |
+| `Scripts/Client` | client systems (input, camera, effects, UI) → `Game.Client.dll` |
+| `Scripts/Editor` | editor extensions (below) → `Game.Editor.dll`, loaded only by the editor, never in a game build |
+| `Packages/<id>/` | a package, with the same four areas in `Scripts/` |
+| `ProjectSettings/` | settings (Project Settings window) |
+| `Library/`, `Builds/` | generated |
+
+C# outside the four areas is not compiled at all, so the editor holds the line:
+
+- files dropped into the editor go where they belong (C# into the right `Scripts/` area, guessed from what the file contains; content into `Assets/`, and when dropped on `Assets/` itself into the folder of its kind — Preferences);
+- moves that would break the layout are refused with the reason;
+- the MCP tools for AI assistants (`file_write`, `file_move`) refuse wrong places and name the right one;
+- **Tools → Check Project Layout** lists misplaced files (a note in the Project window says when there are any) and moves them with one click.
+
+The Project window has a folder tree (the `Scripts` areas say where they run), a path bar, search across the project, a filter by kind, pictures or a list (**Ctrl+wheel** changes the picture size) and the selected file's path, kind and id at the bottom.
+
+## Scene and Game views
+
+Their tools are toolbars at the top of the view: transform tool (W/E/R), world or local axes, snapping (with its steps in the menu next to it), **Gizmos** (what is drawn over the scene), the Scene camera (speed, field of view, reset), and on the right which world is shown. A toolbar that does not fit scrolls with the mouse wheel. C# `[ToolbarItem("Scene")]` adds buttons here.
+
+## Themes
+
+**Edit → Preferences → Appearance**: the theme (Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), font size, interface scale, accent color, rounding, spacing, the inspector's name column and every color. Changes apply at once; **Save as new theme** keeps them as your own theme: a JSON file in the editor's settings folder (`Themes/`, the folder button opens it). Copy such a file to share a theme.
+
+## Extending the editor in C#
+
+Editor code goes into `Scripts/Editor` (or `Packages/<id>/Scripts/Editor` in a package). It compiles into `Game.Editor.dll`, which only the editor loads: it may reference everything of the game, and the game never contains it. Create a file with **Create → C# Editor Window** or **C# Component Inspector** in the Project window (the editor creates `Scripts/Editor/Game.Editor.csproj` the first time). The API is in the namespace `MultiEngine.Editor`.
+
+### Windows
+
+```csharp
+using MultiEngine;
+using MultiEngine.Editor;
+
+[EditorWindow("Tools/Level Tools", Width = 380, Height = 420)]
+public sealed class LevelTools : EditorWindow
+{
+    AssetRef _prefab;
+    int _count = 8;
+
+    protected override void OnGui()
+    {
+        Gui.AssetField("Prefab", ref _prefab, AssetKind.Prefab);
+        Gui.Slider("Count", ref _count, 1, 50);
+        if (Gui.Button($"Place {_count}", Icon.Plus) && EditorScene.World is { } world)
+        {
+            for (int i = 0; i < _count; i++) world.Instantiate(_prefab, new(i * 2, 0, 0));
+            EditorScene.MarkChanged();  // one undo step
+        }
+    }
+}
+```
+
+The window docks and tabs like the editor's own, uses the theme, opens from its menu path (or `EditorWindow.Open<LevelTools>()`), and stays open across script builds and editor restarts. The path's first part is a menu of the menu bar (File, Edit, Assets, Entity, Component, Window, Tools, Help) or a new one of your own.
+
+### Gui
+
+`Gui` draws with the editor's widgets in immediate mode: call it every frame for what is visible; fields take the value by `ref` and return `true` when it changed. Fields with a name line up in two columns like the inspector.
+
+| Group | Functions |
+|---|---|
+| text | `Label`, `DimLabel`, `Paragraph` (wraps), `Hint`, `Header`, `HelpBox(text, MessageKind)`, `Tooltip` |
+| layout | `Separator`, `Space`, `SameLine`, `BeginHorizontal`/`EndHorizontal`, `Indent`, `BeginDisabled`/`EndDisabled`, `BeginScroll`/`EndScroll`, `PushId`/`PopId`, `AvailableWidth` |
+| buttons | `Button(label, icon, width)`, `ToggleButton`, `IconButton`, `Selectable`, `Foldout` (a section header) |
+| fields | `Field` (bool, int, float, string, `Vector3`, enums), `Slider`, `Dropdown`, `ColorField`, `AssetField(label, ref asset, kinds)`, `EntityField` |
+| pictures | `AssetPreview(asset, size)` (the thumbnail), `ProgressBar` |
+
+Icons (`Icon.Plus`, `Icon.Prefab`, ...) are the editor's own.
+
+### The editor's state
+
+| Class | What |
+|---|---|
+| `EditorScene` | `World` (the edited scene, null while playing), `ViewedWorld`, `IsPlaying`, `MarkChanged()` (undo step + unsaved), `CreateEntity(name)`, `Instantiate(prefab, position)` |
+| `EditorSelection` | `Entity`, `Entities`, `Select(...)`, `AssetPath` |
+| `EditorAssets` | `PathOf(asset)`, `Find(path)`, `All(kinds)`, `ProjectFolder` |
+| `EditorApplication` | `IsEditor`, `FocusWindow(id)` |
+
+Engine components without a C# type are added by name: `world.Add(entity, "MultiEngine.ServerOnly")`.
+
+### Menu items and toolbar buttons
+
+```csharp
+public static class GameplayEntities
+{
+    // also in the Hierarchy's + menu and right-click menu
+    [MenuItem("Entity/Gameplay/Spawner", EditModeOnly = true)]
+    public static void CreateSpawner()
+    {
+        var e = EditorScene.CreateEntity("Spawner");
+        EditorScene.World!.Add(e, "MultiEngine.ServerOnly");
+        EditorScene.World!.Add(e, new Spawner());
+        EditorScene.MarkChanged();
+    }
+
+    // a button in the Scene view's toolbar ("Scene", "Game", "Hierarchy" or "Project")
+    [ToolbarItem("Scene")]
+    public static void DropToGround()
+    {
+        if (Gui.IconButton("ground", Icon.Up, "Put the selection on the ground") && EditorScene.World is { } world)
+        {
+            foreach (var e in EditorSelection.Entities) world.Get<Transform>(e).Position.Y = 0;
+            EditorScene.MarkChanged();
+        }
+    }
+}
+```
+
+### Inspectors
+
+```csharp
+public sealed class SpawnerInspector : ComponentInspector<Spawner>
+{
+    public override void OnGui()
+    {
+        ref var s = ref Component;        // write to it: the editor notices the change (undo, save)
+        Gui.AssetPreview(s.Prefab, 56);
+        if (Gui.Button("Double")) s.MaxAlive *= 2;
+    }
+    // public override bool ReplaceDefaultFields => true;   // only OnGui, without the usual fields
+}
+```
+
+The inspector is drawn above the component's usual fields, for every entity with that component (scenes, prefabs, play mode).
+
+### C++ packages
+
+A package's editor library (`EditorPackage`, see Packages) has the same possibilities in C++: menus, windows, inspector widgets (`customizeField`, `drawComponentExtras`), scene drawing and asset importers. `me/editor/EditorUi.h` has the editor's building blocks (icons, toolbars, property grid, section headers, help boxes, themes), so a package's windows look like the editor's.
+
+### Why the editor itself is not a package
+
+The editor's frame — docking, Scene and Game views, Hierarchy, Inspector, Project window, play mode — is what everything else plugs into, so it stays part of the engine. Everything around it is open: packages (C++ and C#) and the game's `Scripts/Editor` add windows, menus, toolbar buttons, inspectors and themes, and a package can carry editor tools for every project that installs it.

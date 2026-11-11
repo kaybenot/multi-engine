@@ -40,6 +40,9 @@ struct FieldDesc {
     uint8_t quantBits = 0;
     float quantMin = 0.0f;
     float quantMax = 0.0f;
+    // FieldKind::Asset: which kinds of files it takes, bits (1 << AssetType); 0 = any. Only the
+    // editor reads it (the inspector's picker); see ME_FIELD_ASSET.
+    uint32_t assetTypes = 0;
 };
 
 inline constexpr size_t kMaxFieldsPerComponent = 64;  // field masks are uint64_t
@@ -126,6 +129,14 @@ private:
     ::me::FieldDesc {                                                                                \
         #member, static_cast<uint32_t>(offsetof(Type, member)), static_cast<uint32_t>(sizeof(Type::member)), \
             ::me::FieldKind::kind, ::me::SyncMode::mode                                              \
+    }
+
+// An asset field that takes only some kinds of files: ME_FIELD_ASSET(Model, mesh, Reliable, ME_ASSET_TYPE(Model))
+#define ME_ASSET_TYPE(type) (1u << static_cast<uint32_t>(::me::AssetType::type))
+#define ME_FIELD_ASSET(Type, member, mode, types)                                                   \
+    ::me::FieldDesc {                                                                                \
+        #member, static_cast<uint32_t>(offsetof(Type, member)), static_cast<uint32_t>(sizeof(Type::member)), \
+            ::me::FieldKind::Asset, ::me::SyncMode::mode, 0, 0.0f, 0.0f, (types)                     \
     }
 
 #define ME_FIELD_Q(Type, member, kind, mode, bits, minValue, maxValue)                              \

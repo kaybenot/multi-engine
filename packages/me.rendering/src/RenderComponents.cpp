@@ -1,13 +1,14 @@
 #include "me/rendering/RenderComponents.h"
+#include "me/assets/AssetDatabase.h"
 
 namespace me {
 
 void registerRenderComponents(ComponentRegistry& registry) {
     registry.add<Model>(kModelName, {
-                                        ME_FIELD(Model, mesh, Asset, Reliable),
+                                        ME_FIELD_ASSET(Model, mesh, Reliable, ME_ASSET_TYPE(Model)),
                                         ME_FIELD(Model, tint, UInt, Reliable),
                                         ME_FIELD(Model, flags, UInt, Reliable),
-                                        ME_FIELD(Model, material, Asset, Reliable),
+                                        ME_FIELD_ASSET(Model, material, Reliable, ME_ASSET_TYPE(Material) | ME_ASSET_TYPE(ShaderGraph)),
                                         ME_FIELD(Model, layers, UInt, Reliable),
                                     });
     registry.add<DirectionalLight>(kDirectionalLightName, {

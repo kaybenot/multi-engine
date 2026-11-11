@@ -1,0 +1,195 @@
+# Edytor i jego rozszerzanie
+
+Okna edytora dokuje się i łączy w karty jak w innych silnikach. Ta strona opisuje, jak pomagają utrzymać porządek w rosnącej grze (foldery w hierarchii, pola assetów z typem, układ plików projektu), jak zmienić wygląd edytora (motywy) i jak dodawać w C# własne okna, pozycje menu, przyciski na paskach narzędzi i inspektory.
+
+## Hierarchia
+
+Scena gry sieciowej jest płaska: encje z komponentami, bez transformów rodzic/dziecko (serwer porusza każdą encję osobno). Dlatego Hierarchia porządkuje encje **tylko w edytorze**; nic z tego nie trafia do gry.
+
+| Narzędzie | Co robi |
+|---|---|
+| **Foldery** | Nazwane, zagnieżdżane grupy (`Enemies/Goblins`). Utwórz przyciskiem folderu albo zaznacz encje i naciśnij **Ctrl+G**. Przeciągaj encje (i foldery) na folder; przeciągnięcie na pustą część listy wyjmuje je z folderu. Nowe encje trafiają do zaznaczonego folderu. Zapisane w pliku sceny pod `"editor"`. |
+| **Pokaż** (przycisk filtra) | Foldery, **według prefabu** (wszystkie kopie `Goblin.prefab` razem, wypełniane samo), **według rodzaju** (kamery, światła, tylko serwer, tylko klient, modele, kopie prefabów) albo płaska lista. |
+| **Szukaj** | Nazwa, `#12` dla id, `c:Health` dla komponentu. Kilka słów: każde musi pasować. Wyniki pokazują swój folder. |
+| **Oko / kłódka** | Ukrywa encję w widoku Sceny albo sprawia, że nie da się jej tam kliknąć (tylko edytor: gra nadal ją ma). |
+| **Kilka zaznaczonych** | Ctrl+klik dodaje, Shift+klik zaznacza zakres, Ctrl+A wszystko. Usuń, Duplikuj (Ctrl+D), Przenieś do folderu, Ukryj (H) i Zablokuj działają na wszystkie; Inspektor pokazuje ostatnią. |
+
+Te same listy tworzenia są w **Entity** na pasku menu, pod przyciskiem **+** Hierarchii i w jej menu prawego przycisku: to jedna wspólna lista (pakiety i C# `[MenuItem("Entity/...")]` dopisują do niej swoje pozycje).
+
+Asystenci AI używają narzędzia `scene_organize` (oraz `folder` w `scene_create_entities` i `scene_list_entities`).
+
+## Inspektor
+
+Każdy komponent to sekcja ze swoją ikoną; **…** (albo prawy przycisk na nagłówku) ma *Przywróć wartości*, *Kopiuj / Wklej wartości*, *Edytuj skrypt* (komponenty C#) i *Usuń komponent*. Pola są w dwóch kolumnach, nazwy po lewej. Kolorowy pasek przed nazwą mówi, jak pole trafia do klientów (zielony: niezawodnie, niebieski: zawodnie, żółty: tylko do właściciela, szary: tylko serwer); szczegóły po najechaniu na nazwę.
+
+### Pola assetów
+
+Pole z `AssetRef` przyjmuje tylko rodzaje plików, do których jest przeznaczone. Wybierak (kliknij pole albo lupę) pokazuje tylko je, z podglądami (modele, prefaby, materiały, tekstury); upuszczenie pliku innego rodzaju jest odrzucane z czerwoną ramką. Dwuklik na polu pokazuje plik w oknie Project.
+
+Rodzaje deklaruje się w C#:
+
+```csharp
+[Component]
+public partial struct Spawner : IComponent
+{
+    [AssetType(AssetKind.Prefab)] public AssetRef Prefab;
+    [Range(1, 50)] [Tooltip("Ile może żyć naraz.")] public int MaxAlive;
+    [Header("Obszar")] [Range(0, 100)] public float Radius;
+    [InspectorReadOnly] public float Timer;
+}
+```
+
+Bez `[AssetType]` edytor zgaduje po nazwie pola (`enemyPrefab` przyjmuje prefaby, `hitSound` dźwięki, `material` materiały i shader graphy).
+
+| Atrybut | Efekt w Inspektorze |
+|---|---|
+| `[AssetType(AssetKind.Prefab, ...)]` | rodzaje plików, które przyjmuje `AssetRef` |
+| `[Range(min, max)]` | suwak (`Slider = false`: pole liczbowe ograniczone do zakresu) |
+| `[Tooltip("...")]` | tekst po najechaniu na nazwę |
+| `[Header("...")]` | tytuł grupy nad polem |
+| `[Label("...")]` | wyświetlana nazwa |
+| `[HideInInspector]` | niewidoczne (nadal zapisywane i synchronizowane) |
+| `[InspectorReadOnly]` | widoczne, bez edycji |
+| `[ColorField]` | `uint` (RGBA) albo `Vector3` edytowany jako kolor |
+| `[Degrees]` | `float` w radianach pokazywany w stopniach |
+
+## Okno Project i układ plików projektu
+
+Każdy projekt ma ten sam układ, a edytor go pilnuje:
+
+| Folder | Co tam trafia |
+|---|---|
+| `Assets/` | **tylko zawartość**: sceny, prefaby, modele, tekstury, materiały, shader graphy, animacje, dźwięki, dane. Nigdy C#. Sugerowane podfoldery według rodzaju: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `Audio`, `Data`. |
+| `Scripts/Shared` | C# używany po obu stronach: komponenty, wiadomości (RPC), zdarzenia → `Game.Shared.dll` |
+| `Scripts/Server` | systemy serwera (logika gry) → `Game.Server.dll` |
+| `Scripts/Client` | systemy klienta (wejście, kamera, efekty, UI) → `Game.Client.dll` |
+| `Scripts/Editor` | rozszerzenia edytora (niżej) → `Game.Editor.dll`, ładowane tylko przez edytor, nigdy w buildzie gry |
+| `Packages/<id>/` | pakiet, z tymi samymi czterema obszarami w `Scripts/` |
+| `ProjectSettings/` | ustawienia (okno Project Settings) |
+| `Library/`, `Builds/` | generowane |
+
+C# poza czterema obszarami w ogóle się nie kompiluje, więc edytor trzyma się zasady:
+
+- pliki upuszczone do edytora trafiają tam, gdzie powinny (C# do właściwego obszaru `Scripts/`, zgadniętego z zawartości pliku; zawartość do `Assets/`, a upuszczona na samo `Assets/` do folderu swojego rodzaju — Preferencje);
+- przeniesienia, które złamałyby układ, są odrzucane z podaniem powodu;
+- narzędzia MCP dla asystentów AI (`file_write`, `file_move`) odrzucają złe miejsca i podają właściwe;
+- **Tools → Check Project Layout** pokazuje pliki w złych miejscach (okno Project ma notkę, gdy takie są) i przenosi je jednym kliknięciem.
+
+Okno Project ma drzewo folderów (obszary `Scripts` mówią, gdzie działają), pasek ścieżki, wyszukiwanie w całym projekcie, filtr rodzaju plików, obrazki albo listę (**Ctrl+kółko** zmienia rozmiar obrazków) oraz na dole ścieżkę, rodzaj i id zaznaczonego pliku.
+
+## Widoki Scena i Gra
+
+Ich narzędzia są na paskach na górze widoku: narzędzie transformacji (W/E/R), osie świata albo lokalne, przyciąganie (kroki w menu obok), **Gizmos** (co jest rysowane na scenie), kamera Sceny (prędkość, pole widzenia, reset), a po prawej, który świat jest pokazany. Pasek, który się nie mieści, przewija się kółkiem myszy. C# `[ToolbarItem("Scene")]` dodaje tu przyciski.
+
+## Motywy
+
+**Edit → Preferences → Appearance**: motyw (Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), rozmiar czcionki, skala interfejsu, kolor akcentu, zaokrąglenia, odstępy, kolumna nazw inspektora i każdy kolor. Zmiany działają od razu; **Save as new theme** zapisuje je jako własny motyw: plik JSON w folderze ustawień edytora (`Themes/`, otwiera go przycisk folderu). Skopiuj taki plik, żeby podzielić się motywem.
+
+## Rozszerzanie edytora w C#
+
+Kod edytora trafia do `Scripts/Editor` (albo `Packages/<id>/Scripts/Editor` w pakiecie). Kompiluje się do `Game.Editor.dll`, które ładuje tylko edytor: może odwoływać się do wszystkiego w grze, a gra nigdy go nie zawiera. Plik utworzysz przez **Create → C# Editor Window** albo **C# Component Inspector** w oknie Project (za pierwszym razem edytor tworzy `Scripts/Editor/Game.Editor.csproj`). API jest w przestrzeni nazw `MultiEngine.Editor`.
+
+### Okna
+
+```csharp
+using MultiEngine;
+using MultiEngine.Editor;
+
+[EditorWindow("Tools/Level Tools", Width = 380, Height = 420)]
+public sealed class LevelTools : EditorWindow
+{
+    AssetRef _prefab;
+    int _count = 8;
+
+    protected override void OnGui()
+    {
+        Gui.AssetField("Prefab", ref _prefab, AssetKind.Prefab);
+        Gui.Slider("Ile", ref _count, 1, 50);
+        if (Gui.Button($"Postaw {_count}", Icon.Plus) && EditorScene.World is { } world)
+        {
+            for (int i = 0; i < _count; i++) world.Instantiate(_prefab, new(i * 2, 0, 0));
+            EditorScene.MarkChanged();  // jeden krok cofania
+        }
+    }
+}
+```
+
+Okno dokuje się i łączy w karty jak okna edytora, używa motywu, otwiera się ze swojej ścieżki menu (albo `EditorWindow.Open<LevelTools>()`) i zostaje otwarte po przebudowie skryptów i po ponownym uruchomieniu edytora. Pierwsza część ścieżki to menu paska menu (File, Edit, Assets, Entity, Component, Window, Tools, Help) albo nowe, własne.
+
+### Gui
+
+`Gui` rysuje widżetami edytora w trybie natychmiastowym: wywołuj je w każdej klatce dla tego, co ma być widać; pola biorą wartość przez `ref` i zwracają `true`, gdy się zmieniła. Pola z nazwą układają się w dwie kolumny jak w inspektorze.
+
+| Grupa | Funkcje |
+|---|---|
+| tekst | `Label`, `DimLabel`, `Paragraph` (zawija), `Hint`, `Header`, `HelpBox(tekst, MessageKind)`, `Tooltip` |
+| układ | `Separator`, `Space`, `SameLine`, `BeginHorizontal`/`EndHorizontal`, `Indent`, `BeginDisabled`/`EndDisabled`, `BeginScroll`/`EndScroll`, `PushId`/`PopId`, `AvailableWidth` |
+| przyciski | `Button(etykieta, ikona, szerokość)`, `ToggleButton`, `IconButton`, `Selectable`, `Foldout` (nagłówek sekcji) |
+| pola | `Field` (bool, int, float, string, `Vector3`, enumy), `Slider`, `Dropdown`, `ColorField`, `AssetField(etykieta, ref asset, rodzaje)`, `EntityField` |
+| obrazy | `AssetPreview(asset, rozmiar)` (miniatura), `ProgressBar` |
+
+Ikony (`Icon.Plus`, `Icon.Prefab`, ...) są ikonami edytora.
+
+### Stan edytora
+
+| Klasa | Co |
+|---|---|
+| `EditorScene` | `World` (edytowana scena, null w trybie gry), `ViewedWorld`, `IsPlaying`, `MarkChanged()` (krok cofania + niezapisane), `CreateEntity(nazwa)`, `Instantiate(prefab, pozycja)` |
+| `EditorSelection` | `Entity`, `Entities`, `Select(...)`, `AssetPath` |
+| `EditorAssets` | `PathOf(asset)`, `Find(ścieżka)`, `All(rodzaje)`, `ProjectFolder` |
+| `EditorApplication` | `IsEditor`, `FocusWindow(id)` |
+
+Komponenty silnika bez typu C# dodaje się po nazwie: `world.Add(entity, "MultiEngine.ServerOnly")`.
+
+### Pozycje menu i przyciski pasków narzędzi
+
+```csharp
+public static class GameplayEntities
+{
+    // także w menu + Hierarchii i w jej menu prawego przycisku
+    [MenuItem("Entity/Gameplay/Spawner", EditModeOnly = true)]
+    public static void CreateSpawner()
+    {
+        var e = EditorScene.CreateEntity("Spawner");
+        EditorScene.World!.Add(e, "MultiEngine.ServerOnly");
+        EditorScene.World!.Add(e, new Spawner());
+        EditorScene.MarkChanged();
+    }
+
+    // przycisk na pasku widoku Sceny ("Scene", "Game", "Hierarchy" albo "Project")
+    [ToolbarItem("Scene")]
+    public static void DropToGround()
+    {
+        if (Gui.IconButton("ground", Icon.Up, "Postaw zaznaczenie na ziemi") && EditorScene.World is { } world)
+        {
+            foreach (var e in EditorSelection.Entities) world.Get<Transform>(e).Position.Y = 0;
+            EditorScene.MarkChanged();
+        }
+    }
+}
+```
+
+### Inspektory
+
+```csharp
+public sealed class SpawnerInspector : ComponentInspector<Spawner>
+{
+    public override void OnGui()
+    {
+        ref var s = ref Component;        // zapisuj do niego: edytor zauważy zmianę (cofanie, zapis)
+        Gui.AssetPreview(s.Prefab, 56);
+        if (Gui.Button("Podwój")) s.MaxAlive *= 2;
+    }
+    // public override bool ReplaceDefaultFields => true;   // tylko OnGui, bez zwykłych pól
+}
+```
+
+Inspektor jest rysowany nad zwykłymi polami komponentu, dla każdej encji z tym komponentem (sceny, prefaby, tryb gry).
+
+### Pakiety C++
+
+Biblioteka edytora pakietu (`EditorPackage`, zob. Pakiety) ma te same możliwości w C++: menu, okna, widżety inspektora (`customizeField`, `drawComponentExtras`), rysowanie na scenie i importery assetów. `me/editor/EditorUi.h` zawiera klocki edytora (ikony, paski narzędzi, siatkę właściwości, nagłówki sekcji, ramki z komunikatami, motywy), więc okna pakietu wyglądają jak okna edytora.
+
+### Dlaczego sam edytor nie jest pakietem
+
+Szkielet edytora — dokowanie, widoki Sceny i Gry, Hierarchia, Inspektor, okno Project, tryb gry — to to, do czego wszystko inne się podłącza, więc zostaje częścią silnika. Wszystko wokół jest otwarte: pakiety (C++ i C#) oraz `Scripts/Editor` gry dodają okna, menu, przyciski pasków, inspektory i motywy, a pakiet może nieść narzędzia edytora dla każdego projektu, który go zainstaluje.

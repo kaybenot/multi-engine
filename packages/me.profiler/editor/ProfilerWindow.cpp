@@ -8,6 +8,7 @@
 #include <SDL3/SDL_dialog.h>
 
 #include "ProfilerEditor.h"
+#include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
@@ -333,7 +334,7 @@ void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
         ImGui::SetTooltip("%s\n%s  (%.1f %% %s)", capture_.names[hoveredZone->name].c_str(), formatMs(ms).c_str(), 100.0 * ms / (frameNs / 1e6),
                           tr("of the frame"));
     }
-    ImGui::TextDisabled("%s", tr("Wheel: zoom   drag: move   double-click: whole frame"));
+    ::me::editor::ui::hint(tr("Wheel: zoom   drag: move   double-click: whole frame"));
     ImGui::EndChild();
 }
 

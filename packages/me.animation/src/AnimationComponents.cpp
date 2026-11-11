@@ -1,4 +1,5 @@
 #include "me/animation/AnimationComponents.h"
+#include "me/assets/AssetDatabase.h"
 
 #include <cstddef>
 #include <string>
@@ -9,7 +10,7 @@ namespace me {
 void registerAnimationComponents(ComponentRegistry& registry) {
     registry.add<AnimationPlayer>(kAnimationPlayerName, {
                                                             ME_FIELD(AnimationPlayer, clip, String, Reliable),
-                                                            ME_FIELD(AnimationPlayer, clips, Asset, Reliable),
+                                                            ME_FIELD_ASSET(AnimationPlayer, clips, Reliable, ME_ASSET_TYPE(Model) | ME_ASSET_TYPE(Animation)),
                                                             ME_FIELD(AnimationPlayer, speed, Float, Reliable),
                                                             ME_FIELD(AnimationPlayer, fade, Float, Reliable),
                                                             ME_FIELD(AnimationPlayer, flags, UInt, Reliable),
@@ -24,7 +25,7 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                               FieldKind::Float, SyncMode::Unreliable});
     registry.add<AnimationParameters>(kAnimationParametersName, std::move(parameters));
     registry.add<Animator>(kAnimatorName, {
-                                              ME_FIELD(Animator, controller, Asset, Reliable),
+                                              ME_FIELD_ASSET(Animator, controller, Reliable, ME_ASSET_TYPE(Animation)),
                                               ME_FIELD(Animator, state, UInt, Reliable),
                                               ME_FIELD(Animator, sequence, UInt, Reliable),
                                               ME_FIELD(Animator, speed, Float, Reliable),

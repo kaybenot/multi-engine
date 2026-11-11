@@ -13,6 +13,12 @@ add_library(me_editor SHARED
     src/mcp/HttpServer.cpp
     src/mcp/McpServer.cpp
     src/EditorPanels.cpp
+    src/Hierarchy.cpp
+    src/AssetPicker.cpp
+    src/ThemeEditor.cpp
+    src/ProjectLayout.cpp
+    src/ManagedEditor.cpp
+    src/EditorUi.cpp
     src/EventsWindow.cpp
     src/PrefsWindow.cpp
     src/EditorViewport.cpp

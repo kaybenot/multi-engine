@@ -16,6 +16,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include "Compiler.h"
+#include "me/editor/EditorUi.h"
 #include "CustomNodes.h"
 #include "GraphEditor.h"
 #include "Preview.h"
@@ -402,7 +403,7 @@ private:
                 }
                 ImGui::PopID();
             }
-            if (!shown) ImGui::TextDisabled("%s", tr("The shader graph has no exposed properties (add them on its Blackboard)."));
+            if (!shown) ::me::editor::ui::hint(tr("The shader graph has no exposed properties (add them on its Blackboard)."));
         }
         // live: the scene and the preview see edits while dragging; the file is written when the edit ends
         if (changed || write) {
@@ -423,7 +424,7 @@ private:
         materialPreview_.setAsset(asset.id);
         const float size = std::min(ImGui::GetContentRegionAvail().x, 260.0f);
         materialPreview_.draw(ImVec2(size, size));
-        ImGui::TextDisabled("%s", tr("Use: drag the material onto a model in the scene, or set Model > material."));
+        ::me::editor::ui::hint(tr("Use: drag the material onto a model in the scene, or set Model > material."));
     }
 
     // ------------------------------------------------------------------ texture inspector

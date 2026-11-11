@@ -1,0 +1,99 @@
+namespace MultiEngine;
+
+/// <summary>Kinds of project files, for <see cref="AssetTypeAttribute"/> (the editor's asset types).</summary>
+public enum AssetKind
+{
+    /// <summary>3D models (.fbx, .obj, .gltf, ...).</summary>
+    Model = 2,
+    /// <summary>Images (.png, .jpg, .tga, ...).</summary>
+    Texture = 3,
+    /// <summary>Scenes (.scene).</summary>
+    Scene = 4,
+    /// <summary>Prefabs (.prefab).</summary>
+    Prefab = 5,
+    /// <summary>Sounds (.wav, .ogg, .mp3, .flac).</summary>
+    Audio = 7,
+    /// <summary>Text and data files (.txt, .json, .csv, .xml, .md).</summary>
+    Text = 8,
+    /// <summary>Shader graphs (.shadergraph).</summary>
+    ShaderGraph = 9,
+    /// <summary>Materials (.mat).</summary>
+    Material = 10,
+    /// <summary>Animation assets (.animator, .blendtree).</summary>
+    Animation = 11,
+}
+
+/// <summary>
+/// Which kinds of files an <see cref="AssetRef"/> field of a component takes. The inspector's
+/// picker lists only those (with previews) and refuses other files dropped on the field.
+/// </summary>
+/// <remarks>Without it the editor guesses from the field's name ("enemyPrefab" = a prefab).</remarks>
+/// <example><code>[AssetType(AssetKind.Prefab)] public AssetRef Enemy;</code></example>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class AssetTypeAttribute : Attribute
+{
+    /// <summary>The kinds of files the field takes.</summary>
+    public AssetTypeAttribute(params AssetKind[] kinds) => Kinds = kinds;
+    /// <summary>The kinds of files the field takes.</summary>
+    public AssetKind[] Kinds { get; }
+}
+
+/// <summary>A number field with a slider between <paramref name="min"/> and <paramref name="max"/> in the inspector (values stay in the range).</summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class RangeAttribute : Attribute
+{
+    /// <summary>The range of the value.</summary>
+    public RangeAttribute(float min, float max) { Min = min; Max = max; }
+    /// <summary>Smallest value.</summary>
+    public float Min { get; }
+    /// <summary>Largest value.</summary>
+    public float Max { get; }
+    /// <summary>False: a number field limited to the range, without a slider.</summary>
+    public bool Slider { get; set; } = true;
+}
+
+/// <summary>A description shown when the mouse is over the field in the inspector.</summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class TooltipAttribute : Attribute
+{
+    /// <summary>The description.</summary>
+    public TooltipAttribute(string text) => Text = text;
+    /// <summary>The description.</summary>
+    public string Text { get; }
+}
+
+/// <summary>A group title drawn above this field in the inspector.</summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class HeaderAttribute : Attribute
+{
+    /// <summary>The title.</summary>
+    public HeaderAttribute(string title) => Title = title;
+    /// <summary>The title.</summary>
+    public string Title { get; }
+}
+
+/// <summary>The name the inspector shows for the field (instead of "maxHealth" -> "Max Health").</summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class LabelAttribute : Attribute
+{
+    /// <summary>The shown name.</summary>
+    public LabelAttribute(string text) => Text = text;
+    /// <summary>The shown name.</summary>
+    public string Text { get; }
+}
+
+/// <summary>The field is not shown in the inspector (it is still saved and synchronized).</summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class HideInInspectorAttribute : Attribute { }
+
+/// <summary>The inspector shows the field but does not let it be changed.</summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class InspectorReadOnlyAttribute : Attribute { }
+
+/// <summary>A <c>uint</c> (RGBA, 8 bits each, red in the lowest byte) or <c>Vector3</c> (RGB 0..1) field edited as a color.</summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class ColorFieldAttribute : Attribute { }
+
+/// <summary>A <c>float</c> angle in radians, shown and edited in degrees.</summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class DegreesAttribute : Attribute { }

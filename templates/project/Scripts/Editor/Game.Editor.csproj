@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Editor extensions (MultiEngine.Editor: windows, menu items, toolbar items, inspectors).
+       Loaded only by the editor: never part of a game build. -->
+  <PropertyGroup>
+    <AssemblyName>Game.Editor</AssemblyName>
+    <RootNamespace>{{NAMESPACE}}</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Shared\Game.Shared.csproj" Private="false" />
+    <ProjectReference Include="..\Server\Game.Server.csproj" Private="false" />
+    <ProjectReference Include="..\Client\Game.Client.csproj" Private="false" />
+  </ItemGroup>
+</Project>

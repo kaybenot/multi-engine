@@ -8,6 +8,8 @@
 #include <regex>
 
 #include "EditorApp.h"
+#include "EditorHelpers.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "LogBuffer.h"
 #include "me/editor/Platform.h"
@@ -126,6 +128,13 @@ const char* assetTypeLabel(AssetType type) {
 
 }  // namespace
 
+// shared with the other panels (EditorHelpers.h)
+std::string_view componentShortName(std::string_view full) { return shortName(full); }
+std::string toLowerCase(std::string s) { return lower(std::move(s)); }
+std::vector<ComponentId> sortedEntityComponents(const World& world, EntityId e) { return sortedComponents(world, e); }
+std::string entityDisplayName(const World& world, EntityId e) { return entityLabel(world, e); }
+const char* assetTypeName(AssetType type) { return assetTypeLabel(type); }
+
 // ============================================================================ play settings
 
 void EditorApp::drawPlaySettings() {
@@ -141,8 +150,7 @@ void EditorApp::drawPlaySettings() {
     ImGui::EndDisabled();
     // Server settings belong to the project (game builds use them too).
     const NetworkSettings& net = project_.settings.get<NetworkSettings>();
-    ImGui::TextDisabled("%s", trf("Server: {} Hz, view distance {:.0f} m", net.tickRate, net.interestRadius).c_str());
-    ImGui::SameLine();
+    ui::hint(trf("Server: {} Hz, view distance {:.0f} m", net.tickRate, net.interestRadius).c_str());
     if (ImGui::SmallButton(tr("Project Settings..."))) {
         settingsPage_ = "Network";
         focusWindow("ProjectSettings");
@@ -181,199 +189,9 @@ void EditorApp::drawPlaySettings() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Checkbox(tr("automatically"), &settings_.autoBuildScripts)) saveSettings();
-    ImGui::TextDisabled("%s", running ? tr("Playing: code changes reload live, component changes apply after Stop.")
-                                      : tr("Changed components appear in the inspector after the build."));
+    ui::hint(running ? tr("Playing: code changes reload live, component changes apply after Stop.")
+                     : tr("Changed components appear in the inspector after the build."));
     ImGui::End();
-}
-
-// ============================================================================ hierarchy
-
-void EditorApp::drawHierarchy() {
-    if (!ImGui::Begin(windowTitle("Hierarchy", "Hierarchy").c_str())) {
-        ImGui::End();
-        return;
-    }
-    if (session_) drawPlayHierarchy();
-    else drawEditHierarchy();
-    ImGui::End();
-}
-
-void EditorApp::drawEditHierarchy() {
-    World& world = edit_.world();
-    // toolbar
-    if (ImGui::Button(tr("+ Create"))) ImGui::OpenPopup("create");
-    if (ImGui::BeginPopup("create")) {
-        Vec3 at = placementPoint();
-        auto make = [&](const char* name) {
-            selected_ = edit_.createEntity(name);
-            world.get<Transform>(selected_)->position = at;
-            inspectAsset_ = false;
-        };
-        if (ImGui::MenuItem(tr("Empty entity"))) make("Entity");
-        if (ImGui::MenuItem(tr("3D object (cube)"))) {
-            make("Object");
-            world.add<Model>(selected_);
-        }
-        if (ImGui::MenuItem(tr("Camera"))) selected_ = createCamera();
-        if (ImGui::MenuItem(tr("Server-only marker (spawner, start point, ...)"))) {
-            make("Marker");
-            world.add(edit_.registry().idOf(kServerOnlyName), selected_);
-        }
-        ImGui::EndPopup();
-    }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##filter", tr("search (name, component, #id)"), hierarchyFilter_, sizeof(hierarchyFilter_));
-
-    ImGui::TextDisabled("%s", trf("{}: {} entities", sceneDisplayName(), world.entityCount()).c_str());
-
-    std::vector<EntityId> ids;
-    world.forEachEntity([&](EntityId e) { ids.push_back(e); });
-    std::sort(ids.begin(), ids.end());
-    const std::string filter = lower(hierarchyFilter_);
-    const ComponentId serverOnly = edit_.registry().idOf(kServerOnlyName);
-
-    if (ImGui::BeginChild("entities", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
-        const bool focused = ImGui::IsWindowFocused();
-        EntityId toDelete = kInvalidEntity, toDuplicate = kInvalidEntity;
-        for (EntityId e : ids) {
-            std::string label = entityLabel(world, e);
-            std::string comps;
-            for (ComponentId c : sortedComponents(world, e)) {
-                std::string_view n = shortName(world.registry().get(c).name);
-                if (n == "Name" || n == "Transform") continue;
-                if (!comps.empty()) comps += ", ";
-                comps += n;
-            }
-            if (const json* missing = edit_.missing(e))
-                for (const auto& [name, v] : missing->items()) comps += (comps.empty() ? "" : ", ") + std::string(shortName(name)) + "?";
-            if (!filter.empty()) {
-                std::string hay = lower(label + " " + comps + " #" + std::to_string(e));
-                if (hay.find(filter) == std::string::npos) continue;
-            }
-            ImGui::PushID(static_cast<int>(e));
-            const bool isMarker = serverOnly != kInvalidComponent && world.has(serverOnly, e);
-            if (isMarker) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.8f, 0.6f, 1.0f, 1));
-            if (ImGui::Selectable(label.c_str(), e == selected_ && !inspectAsset_, ImGuiSelectableFlags_AllowDoubleClick)) {
-                selected_ = e;
-                inspectAsset_ = false;
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) focusRequested_ = true;
-            }
-            if (isMarker) ImGui::PopStyleColor();
-            // drag an entity into the content browser = make a prefab
-            if (ImGui::BeginDragDropSource()) {
-                ImGui::SetDragDropPayload("ME_ENTITY", &e, sizeof(e));
-                ImGui::TextUnformatted(trf("{} -> drop on a folder to make a prefab", label).c_str());
-                ImGui::EndDragDropSource();
-            }
-            if (ImGui::BeginPopupContextItem()) {
-                selected_ = e;
-                inspectAsset_ = false;
-                if (ImGui::MenuItem(tr("Rename"), "F2")) renameEntityRequested_ = true;
-                if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) toDuplicate = e;
-                if (ImGui::MenuItem(tr("Create prefab"))) createPrefabFromEntity(e, inAssets(contentFolder_) ? contentFolder_ : project_.assetsDir() / "Prefabs");
-                if (ImGui::MenuItem(tr("Show in view"), "F")) focusRequested_ = true;
-                ImGui::Separator();
-                if (ImGui::MenuItem(tr("Delete"), "Del")) toDelete = e;
-                ImGui::EndPopup();
-            }
-            if (!comps.empty()) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", comps.c_str());
-            }
-            ImGui::PopID();
-        }
-        if (focused && !ImGui::GetIO().WantTextInput && selected_ != kInvalidEntity && !inspectAsset_) {
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) toDelete = selected_;
-            if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) toDuplicate = selected_;
-            if (ImGui::IsKeyPressed(ImGuiKey_F2)) renameEntityRequested_ = true;
-        }
-        if (ImGui::BeginPopupContextWindow("bg", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-            if (ImGui::MenuItem(tr("Empty entity"))) {
-                selected_ = edit_.createEntity("Entity");
-                world.get<Transform>(selected_)->position = placementPoint();
-                inspectAsset_ = false;
-            }
-            ImGui::EndPopup();
-        }
-        if (toDuplicate != kInvalidEntity) {
-            selected_ = edit_.duplicate(toDuplicate);
-            inspectAsset_ = false;
-        }
-        if (toDelete != kInvalidEntity) {
-            edit_.destroy(toDelete);
-            if (selected_ == toDelete) selected_ = kInvalidEntity;
-        }
-    }
-    ImGui::EndChild();
-    // dropping a model/prefab on the hierarchy places it in front of the camera
-    if (ImGui::BeginDragDropTarget()) {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) placeAsset(*static_cast<const AssetId*>(p->Data), placementPoint());
-        ImGui::EndDragDropTarget();
-    }
-}
-
-void EditorApp::drawPlayHierarchy() {
-    if (viewedPlayWorld_ >= playWorldCount()) viewedPlayWorld_ = 0;
-    if (ImGui::BeginCombo(tr("World"), playWorldName(viewedPlayWorld_).c_str())) {
-        for (int i = 0; i < playWorldCount(); ++i)
-            if (ImGui::Selectable(playWorldName(i).c_str(), i == viewedPlayWorld_)) viewedPlayWorld_ = i;
-        ImGui::EndCombo();
-    }
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##filter", tr("search (name, component, #id)"), hierarchyFilter_, sizeof(hierarchyFilter_));
-
-    World* world = playWorld(viewedPlayWorld_);
-    if (!world) return;
-    ClientHost* viewer = playClient(viewedPlayWorld_);
-    const auto& reg = world->registry();
-
-    std::vector<EntityId> ids;
-    ids.reserve(world->entityCount());
-    world->forEachEntity([&](EntityId e) { ids.push_back(e); });
-    std::sort(ids.begin(), ids.end());
-
-    const std::string filter = lower(hierarchyFilter_);
-    std::vector<std::pair<EntityId, std::string>> rows;
-    rows.reserve(ids.size());
-    for (EntityId e : ids) {
-        std::string label = entityLabel(*world, e);
-        std::string comps;
-        for (ComponentId c : sortedComponents(*world, e)) {
-            std::string_view n = shortName(reg.get(c).name);
-            if (n == "Name" || n == "Transform") continue;
-            if (!comps.empty()) comps += ", ";
-            comps += n;
-        }
-        std::string full = label + "   " + comps;
-        if (!filter.empty() && lower(full + " #" + std::to_string(e)).find(filter) == std::string::npos) continue;
-        rows.emplace_back(e, std::move(full));
-    }
-    ImGui::TextDisabled("%s", trf("{} / {} entities", rows.size(), ids.size()).c_str());
-
-    if (ImGui::BeginChild("entities", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
-        ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(rows.size()));
-        while (clipper.Step()) {
-            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-                EntityId e = rows[i].first;
-                ClientId owner = world->owner(e);
-                ImVec4 color = owner == kNoClient ? ImVec4(0.85f, 0.85f, 0.85f, 1)
-                               : (viewer && owner == viewer->id()) ? ImVec4(0.45f, 0.95f, 0.45f, 1)
-                                                                   : ImVec4(0.5f, 0.7f, 1.0f, 1);
-                ImGui::PushStyleColor(ImGuiCol_Text, color);
-                ImGui::PushID(static_cast<int>(e));
-                if (ImGui::Selectable(rows[i].second.c_str(), e == selected_ && !inspectAsset_, ImGuiSelectableFlags_AllowDoubleClick)) {
-                    selected_ = e;
-                    inspectAsset_ = false;
-                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) focusRequested_ = true;
-                }
-                ImGui::PopID();
-                ImGui::PopStyleColor();
-            }
-        }
-    }
-    ImGui::EndChild();
 }
 
 // ============================================================================ inspector
@@ -404,33 +222,57 @@ FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f
     else
         for (const ActivePackage& m : editorPackages_)
             if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
+    applyManagedFieldHints(desc, f, widget);  // C# [Range], [Tooltip], [Header], [AssetType], ...
     return widget;
 }
+
+namespace {
+// "fieldOfView" -> "Field Of View", "castShadows" -> "Cast Shadows", "hp" -> "Hp"
+std::string niceFieldName(const std::string& name) {
+    std::string out;
+    for (size_t i = 0; i < name.size(); ++i) {
+        const char c = name[i];
+        if (c == '_') {
+            if (!out.empty() && out.back() != ' ') out += ' ';
+            continue;
+        }
+        const bool upper = std::isupper(static_cast<unsigned char>(c)) != 0;
+        const bool prevLower = i > 0 && (std::islower(static_cast<unsigned char>(name[i - 1])) || std::isdigit(static_cast<unsigned char>(name[i - 1])));
+        if (upper && prevLower && !out.empty() && out.back() != ' ') out += ' ';
+        out += out.empty() ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+    }
+    return out;
+}
+}  // namespace
 
 bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync) {
     bool changed = false;
     if (desc.fields.empty()) {
-        ImGui::TextDisabled("%s", desc.name == kServerOnlyName   ? tr("This entity exists only on the server (never sent to clients).")
-                                  : desc.name == kClientOnlyName ? tr("This entity exists only on clients: each client creates its own copy (cameras, client-side effects).")
-                                                                 : tr("(no fields)"));
+        ui::hint(desc.name == kServerOnlyName   ? tr("This entity exists only on the server (never sent to clients).")
+                 : desc.name == kClientOnlyName ? tr("This entity exists only on clients: each client creates its own copy (cameras, client-side effects).")
+                                                : tr("(no fields)"));
         return false;
     }
     const bool isModel = desc.name == kModelName;
     const bool isLight = desc.name == kDirectionalLightName || desc.name == kAmbientLightName || desc.name == kPointLightName ||
                          desc.name == kSpotLightName || desc.name == kAreaLightName;
+    const float fs = ImGui::GetFontSize();
     ImGui::BeginDisabled(readOnly);
-    for (size_t i = 0; i < desc.fields.size(); ++i) {
+    bool table = ui::beginProperties("##fields");
+    for (size_t i = 0; i < desc.fields.size() && table; ++i) {
         const FieldDesc& f = desc.fields[i];
         uint8_t* p = data + f.offset;
-        const FieldWidget widget = fieldWidget(desc, f, data);
+        FieldWidget widget = fieldWidget(desc, f, data);
         if (widget.kind == FieldWidget::Kind::Hidden) continue;
-        ImGui::PushID(static_cast<int>(i));
-
-        if (showSync) {
-            ImGui::TextColored(syncColor(f.mode), "%s", syncLetter(f.mode));
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", syncDescription(f.mode));
-            ImGui::SameLine();
+        // a group title from C# [Header("...")]: a full-width row between two grids
+        if (!widget.header.empty()) {
+            ui::endProperties();
+            ImGui::Spacing();
+            ImGui::SeparatorText(widget.header.c_str());
+            table = ui::beginProperties(("##fields" + std::to_string(i)).c_str());
+            if (!table) break;
         }
+        ImGui::PushID(static_cast<int>(i));
 
         // Play mode, client world: highlight values that have not arrived from the server yet.
         bool differs = serverData && f.mode != SyncMode::None && std::memcmp(p, serverData + f.offset, f.size) != 0;
@@ -445,10 +287,39 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                 differs |= std::abs(cv - sv) > tolerance;
             }
         }
+
+        // ---- name column: sync mark (a colored bar: how the field reaches clients) + name
+        const std::string shownName = widget.label.empty() ? niceFieldName(f.name) : widget.label;
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        if (showSync) {
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const ImVec4 c = syncColor(f.mode);
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x, at.y + 3), ImVec2(at.x + 3, at.y + ImGui::GetFrameHeight() - 3),
+                                                      ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, f.mode == SyncMode::None ? 0.35f : 0.95f)), 1.5f);
+            ImGui::Dummy(ImVec2(3, 1));
+            ImGui::SameLine(0, fs * 0.4f);
+        }
+        if (differs) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.4f, 1));
+        ImGui::TextUnformatted(shownName.c_str());
+        if (differs) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(f.name.c_str());
+            if (widget.tooltip) ImGui::TextUnformatted(tr(widget.tooltip));
+            if (!widget.tooltipText.empty()) ImGui::TextUnformatted(widget.tooltipText.c_str());
+            if (showSync) ImGui::TextColored(syncColor(f.mode), "%s", syncDescription(f.mode));
+            if (differs) ImGui::TextUnformatted(tr("Differs from the server: the update has not arrived yet\n(or the field is OwnerOnly and this client is not the owner)."));
+            ImGui::EndTooltip();
+        }
+        // ---- value column
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::BeginDisabled(widget.readOnly);
+        const char* label = "##value";
         if (differs) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.4f, 1));
 
-        const char* label = f.name.c_str();
-        ImGui::SetNextItemWidth(-ImGui::CalcTextSize(label).x - 12.0f);
         if (isModel && f.name == "flags" && f.kind == FieldKind::UInt && f.size == 4) {  // bits as checkboxes
             uint32_t flags;
             std::memcpy(&flags, p, 4);
@@ -458,172 +329,204 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                 std::memcpy(p, &flags, 4);
                 changed = true;
             }
-            if (differs) ImGui::PopStyleColor();
-            ImGui::PopID();
-            continue;
-        }
-        if (isModel && f.name == "layers" && f.kind == FieldKind::UInt && f.size == 4) {  // rendering layers: a bit mask
+        } else if (isModel && f.name == "layers" && f.kind == FieldKind::UInt && f.size == 4) {  // rendering layers: a bit mask
             uint32_t mask;
             std::memcpy(&mask, p, 4);
-            if (ui::layerMask(tr("Rendering layers"), mask)) {
+            if (ui::layerMask("##layers", mask)) {
                 std::memcpy(p, &mask, 4);
                 changed = true;
             }
-            if (differs) ImGui::PopStyleColor();
-            ImGui::PopID();
-            continue;
-        }
-        switch (f.kind) {
-            case FieldKind::Bool: {
-                bool b = *p != 0;
-                if (ImGui::Checkbox(label, &b)) {
-                    *p = b ? 1 : 0;
-                    changed = true;
-                }
-                break;
-            }
-            case FieldKind::Int: changed |= ImGui::DragScalar(label, intType(f.size, true), p, 0.2f); break;
-            case FieldKind::UInt:
-                if (widget.kind == FieldWidget::Kind::Enum && f.size == 4 && !widget.options.empty()) {
-                    uint32_t v;
-                    std::memcpy(&v, p, 4);
-                    const int count = static_cast<int>(widget.options.size());
-                    int index = static_cast<int>(std::min<uint32_t>(v, static_cast<uint32_t>(count - 1)));
-                    std::vector<const char*> shown;
-                    for (const char* o : widget.options) shown.push_back(tr(o));
-                    if (ImGui::Combo(label, &index, shown.data(), count)) {
-                        v = static_cast<uint32_t>(index);
-                        std::memcpy(p, &v, 4);
-                        changed = true;
-                    }
-                } else if (widget.kind == FieldWidget::Kind::Checkbox && f.size == 4) {
-                    uint32_t v;
-                    std::memcpy(&v, p, 4);
-                    bool b = v != 0;
+        } else {
+            const bool clamp = widget.min < widget.max;
+            switch (f.kind) {
+                case FieldKind::Bool: {
+                    bool b = *p != 0;
                     if (ImGui::Checkbox(label, &b)) {
-                        v = b ? 1u : 0u;
-                        std::memcpy(p, &v, 4);
+                        *p = b ? 1 : 0;
                         changed = true;
                     }
-                } else if (widget.kind == FieldWidget::Kind::Color && f.size == 4) {
-                    uint32_t c;
-                    std::memcpy(&c, p, 4);
-                    float rgba[4] = {(c & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, ((c >> 16) & 255) / 255.0f, ((c >> 24) & 255) / 255.0f};
-                    if (ImGui::ColorEdit4(label, rgba)) {
-                        c = packColor(rgba[0], rgba[1], rgba[2], rgba[3]);
-                        std::memcpy(p, &c, 4);
-                        changed = true;
-                    }
-                } else {
-                    changed |= ImGui::DragScalar(label, intType(f.size, false), p, 0.2f);
+                    break;
                 }
-                break;
-            case FieldKind::Float:
-                if (f.size == 8) {
-                    changed |= ImGui::DragScalar(label, ImGuiDataType_Double, p, 0.05f);
-                } else if (widget.kind == FieldWidget::Kind::Degrees) {
-                    float radians;
-                    std::memcpy(&radians, p, 4);
-                    float degrees = radians * kRadToDeg;
-                    if (ImGui::DragFloat(label, &degrees, 0.5f, 0.0f, 0.0f, "%.1f°")) {
-                        radians = degrees / kRadToDeg;
-                        std::memcpy(p, &radians, 4);
-                        changed = true;
-                    }
-                } else if (isLight && f.name == "shadowStrength") {
-                    changed |= ui::sliderFloat(label, reinterpret_cast<float*>(p), 0.0f, 1.0f, "%.2f", 0.0f, 1.0f, 0.01f);
-                } else if (isLight) {  // intensity, range, sizes: never negative
-                    changed |= ui::dragFloat(label, reinterpret_cast<float*>(p), 0.05f, 0.0f, FLT_MAX, "%.3f");
-                } else {
-                    changed |= ImGui::DragFloat(label, reinterpret_cast<float*>(p), 0.05f);
-                }
-                break;
-            case FieldKind::Vec3: changed |= ImGui::DragFloat3(label, reinterpret_cast<float*>(p), 0.05f); break;
-            case FieldKind::Asset: {
-                uint64_t id;
-                std::memcpy(&id, p, 8);
-                std::string shown = id == 0 ? std::string(tr("(none)")) : assets_.displayName(id);
-                if (const AssetInfo* info = assets_.find(id)) shown += std::string("  [") + assetTypeLabel(info->type) + "]";
-                float w = ImGui::CalcItemWidth();
-                if (ImGui::Button((shown + "##asset").c_str(), ImVec2(w, 0))) {
-                    assetFilter_.clear();
-                    ImGui::OpenPopup("pick");
-                }
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("%s", tr("Drag a file here from the content browser, click to pick, right-click to clear."));
-                if (!readOnly && ImGui::BeginDragDropTarget()) {
-                    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ME_ASSET")) {
-                        std::memcpy(p, payload->Data, 8);
-                        changed = true;
-                    }
-                    ImGui::EndDragDropTarget();
-                }
-                if (!readOnly && ImGui::BeginPopupContextItem("clear")) {
-                    if (ImGui::MenuItem(tr("Clear"))) {
-                        std::memset(p, 0, 8);
-                        changed = true;
-                    }
-                    if (id && ImGui::MenuItem(tr("Show in content browser")))
-                        if (const AssetInfo* info = assets_.find(id)) {
-                            contentFolder_ = info->path.parent_path();
-                            selectAsset(info->path);
-                        }
-                    ImGui::EndPopup();
-                }
-                if (ImGui::BeginPopup("pick")) {
-                    char buf[64];
-                    std::strncpy(buf, assetFilter_.c_str(), sizeof(buf) - 1);
-                    buf[sizeof(buf) - 1] = 0;
-                    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-                    if (ImGui::InputTextWithHint("##f", tr("search"), buf, sizeof(buf))) assetFilter_ = buf;
-                    if (ImGui::Selectable(tr("(none)"))) {
-                        std::memset(p, 0, 8);
-                        changed = true;
-                    }
-                    std::vector<const AssetInfo*> list = assets_.all();
-                    std::sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->relative < b->relative; });
-                    std::string fl = lower(assetFilter_);
-                    ImGui::BeginChild("list", ImVec2(420, 300));
-                    for (const AssetInfo* info : list) {
-                        if (info->type == AssetType::Folder) continue;
-                        if (f.name == "material" && info->type != AssetType::Material && info->type != AssetType::ShaderGraph) continue;
-                        if (f.name == "mesh" && info->type != AssetType::Model) continue;
-                        // AnimationPlayer.clips: a model with clips, or a blend tree
-                        if (f.name == "clips" && info->type != AssetType::Model && info->type != AssetType::Animation) continue;
-                        if (!fl.empty() && lower(info->relative).find(fl) == std::string::npos) continue;
-                        std::string row = info->relative + "  [" + assetTypeLabel(info->type) + "]";
-                        if (ImGui::Selectable(row.c_str(), info->id == id)) {
-                            std::memcpy(p, &info->id, 8);
+                case FieldKind::Int:
+                    if (widget.kind == FieldWidget::Kind::Slider && f.size == 4 && clamp) {
+                        changed |= ui::sliderInt(label, reinterpret_cast<int*>(p), static_cast<int>(widget.min), static_cast<int>(widget.max), "%d",
+                                                 static_cast<int>(widget.min), static_cast<int>(widget.max));
+                    } else if (widget.kind == FieldWidget::Kind::Enum && f.size == 4 && !widget.options.empty()) {
+                        int v;
+                        std::memcpy(&v, p, 4);
+                        const int count = static_cast<int>(widget.options.size());
+                        int index = std::clamp(v, 0, count - 1);
+                        std::vector<const char*> shown;
+                        for (const char* o : widget.options) shown.push_back(tr(o));
+                        if (ImGui::Combo(label, &index, shown.data(), count)) {
+                            std::memcpy(p, &index, 4);
                             changed = true;
-                            ImGui::CloseCurrentPopup();
                         }
+                    } else if (clamp && f.size == 4) {
+                        const int lo = static_cast<int>(widget.min), hi = static_cast<int>(widget.max);
+                        changed |= ImGui::DragScalar(label, ImGuiDataType_S32, p, 0.2f, &lo, &hi, nullptr, ImGuiSliderFlags_AlwaysClamp);
+                    } else {
+                        changed |= ImGui::DragScalar(label, intType(f.size, true), p, 0.2f);
                     }
-                    ImGui::EndChild();
-                    ImGui::EndPopup();
+                    break;
+                case FieldKind::UInt:
+                    if (widget.kind == FieldWidget::Kind::Enum && f.size == 4 && !widget.options.empty()) {
+                        uint32_t v;
+                        std::memcpy(&v, p, 4);
+                        const int count = static_cast<int>(widget.options.size());
+                        int index = static_cast<int>(std::min<uint32_t>(v, static_cast<uint32_t>(count - 1)));
+                        std::vector<const char*> shown;
+                        for (const char* o : widget.options) shown.push_back(tr(o));
+                        if (ImGui::Combo(label, &index, shown.data(), count)) {
+                            v = static_cast<uint32_t>(index);
+                            std::memcpy(p, &v, 4);
+                            changed = true;
+                        }
+                    } else if (widget.kind == FieldWidget::Kind::Checkbox && f.size == 4) {
+                        uint32_t v;
+                        std::memcpy(&v, p, 4);
+                        bool b = v != 0;
+                        if (ImGui::Checkbox(label, &b)) {
+                            v = b ? 1u : 0u;
+                            std::memcpy(p, &v, 4);
+                            changed = true;
+                        }
+                    } else if (widget.kind == FieldWidget::Kind::Color && f.size == 4) {
+                        uint32_t c;
+                        std::memcpy(&c, p, 4);
+                        float rgba[4] = {(c & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, ((c >> 16) & 255) / 255.0f, ((c >> 24) & 255) / 255.0f};
+                        if (ImGui::ColorEdit4(label, rgba, ImGuiColorEditFlags_AlphaBar)) {
+                            c = packColor(rgba[0], rgba[1], rgba[2], rgba[3]);
+                            std::memcpy(p, &c, 4);
+                            changed = true;
+                        }
+                    } else {
+                        changed |= ImGui::DragScalar(label, intType(f.size, false), p, 0.2f);
+                    }
+                    break;
+                case FieldKind::Float:
+                    if (f.size == 8) {
+                        changed |= ImGui::DragScalar(label, ImGuiDataType_Double, p, 0.05f);
+                    } else if (widget.kind == FieldWidget::Kind::Degrees) {
+                        float radians;
+                        std::memcpy(&radians, p, 4);
+                        float degrees = radians * kRadToDeg;
+                        if (ImGui::DragFloat(label, &degrees, 0.5f, 0.0f, 0.0f, "%.1f°")) {
+                            radians = degrees / kRadToDeg;
+                            std::memcpy(p, &radians, 4);
+                            changed = true;
+                        }
+                    } else if (widget.kind == FieldWidget::Kind::Slider && clamp) {
+                        changed |= ui::sliderFloat(label, reinterpret_cast<float*>(p), widget.min, widget.max, "%.3f", widget.min, widget.max);
+                    } else if (clamp) {
+                        changed |= ui::dragFloat(label, reinterpret_cast<float*>(p), (widget.max - widget.min) / 300.0f, widget.min, widget.max, "%.3f");
+                    } else if (isLight && f.name == "shadowStrength") {
+                        changed |= ui::sliderFloat(label, reinterpret_cast<float*>(p), 0.0f, 1.0f, "%.2f", 0.0f, 1.0f, 0.01f);
+                    } else if (isLight) {  // intensity, range, sizes: never negative
+                        changed |= ui::dragFloat(label, reinterpret_cast<float*>(p), 0.05f, 0.0f, FLT_MAX, "%.3f");
+                    } else {
+                        changed |= ImGui::DragFloat(label, reinterpret_cast<float*>(p), 0.05f);
+                    }
+                    break;
+                case FieldKind::Vec3:
+                    if (widget.kind == FieldWidget::Kind::Color) changed |= ImGui::ColorEdit3(label, reinterpret_cast<float*>(p), ImGuiColorEditFlags_Float);
+                    else changed |= ImGui::DragFloat3(label, reinterpret_cast<float*>(p), 0.05f);
+                    break;
+                case FieldKind::Asset: {
+                    uint64_t id;
+                    std::memcpy(&id, p, 8);
+                    uint32_t mask = widget.assetTypes ? widget.assetTypes : f.assetTypes;
+                    if (!mask) mask = assetTypesFromName(f.name);  // an untyped C# AssetRef: guess from its name
+                    if (assetField(label, id, mask, readOnly || widget.readOnly)) {
+                        std::memcpy(p, &id, 8);
+                        changed = true;
+                    }
+                    break;
                 }
-                ImGui::SameLine(0, 4);
-                ImGui::TextUnformatted(label);
-                break;
-            }
-            case FieldKind::String:
-                changed |= ImGui::InputText(label, reinterpret_cast<char*>(p), f.size);
-                break;
-            default: {
-                std::string hex;
-                for (uint32_t b = 0; b < std::min<uint32_t>(f.size, 16); ++b) hex += std::format("{:02x} ", p[b]);
-                ImGui::LabelText(label, "%s%s", hex.c_str(), f.size > 16 ? "..." : "");
-                break;
+                case FieldKind::String:
+                    changed |= ImGui::InputText(label, reinterpret_cast<char*>(p), f.size);
+                    break;
+                default: {
+                    std::string hex;
+                    for (uint32_t b = 0; b < std::min<uint32_t>(f.size, 16); ++b) hex += std::format("{:02x} ", p[b]);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("%s%s", hex.c_str(), f.size > 16 ? "..." : "");
+                    break;
+                }
             }
         }
-        if (widget.tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr(widget.tooltip));
-        if (differs) {
-            ImGui::PopStyleColor();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", tr("Differs from the server: the update has not arrived yet\n(or the field is OwnerOnly and this client is not the owner)."));
-        }
+        if (differs) ImGui::PopStyleColor();
+        ImGui::EndDisabled();
         ImGui::PopID();
     }
+    if (table) ui::endProperties();
     ImGui::EndDisabled();
+    return changed;
+}
+
+ui::Icon EditorApp::componentIcon(const std::string& name) const {
+    using ui::Icon;
+    if (name == kTransformName) return Icon::Move;
+    if (name == kModelName) return Icon::Model;
+    if (name == kCameraName) return Icon::Camera;
+    if (name == kDirectionalLightName || name == kAmbientLightName || name == kPointLightName || name == kSpotLightName || name == kAreaLightName)
+        return Icon::Light;
+    if (name == kServerOnlyName) return Icon::Server;
+    if (name == kClientOnlyName) return Icon::Client;
+    if (name.rfind("MultiEngine.", 0) != 0) return Icon::Script;  // the game's C#
+    return Icon::Entity;
+}
+
+fs::path EditorApp::scriptDeclaring(std::string_view typeName) const {
+    // the .cs file with "struct <Name>" / "class <Name>" (Scripts/, Packages/, imported samples)
+    if (!projectOpen_) return {};
+    const std::string name(componentShortName(typeName));
+    const std::regex declaration("\\b(struct|class|record)\\s+" + name + "\\b");
+    std::error_code ec;
+    for (const fs::path& root : {project_.scriptsDir(), project_.packagesDir(), project_.assetsDir() / "Samples"}) {
+        for (fs::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
+            if (ec) break;
+            if (it->path().extension() != ".cs") continue;
+            const std::string dir = pathToUtf8(it->path());
+            if (dir.find("/obj/") != std::string::npos || dir.find("\\obj\\") != std::string::npos) continue;
+            std::ifstream in(it->path(), std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (text.find(name) != std::string::npos && std::regex_search(text, declaration)) return it->path();
+        }
+    }
+    return {};
+}
+
+bool EditorApp::drawComponentMenu(World& world, EntityId e, const ComponentDesc& desc, bool& remove) {
+    bool changed = false;
+    uint8_t* data = static_cast<uint8_t*>(world.get(desc.id, e));
+    if (ImGui::MenuItem(tr("Reset values"), nullptr, false, data != nullptr)) {
+        if (!desc.defaults.empty()) std::memcpy(data, desc.defaults.data(), std::min<size_t>(desc.size, desc.defaults.size()));
+        else std::memset(data, 0, desc.size);
+        changed = true;
+    }
+    if (ImGui::MenuItem(tr("Copy values"), nullptr, false, data != nullptr)) {
+        json fields = json::object();
+        for (const FieldDesc& f : desc.fields) fields[f.name] = scene::fieldValue(f, data + f.offset);
+        componentClipboard_ = json{{"component", desc.name}, {"fields", fields}};
+        ImGui::SetClipboardText(componentClipboard_.dump(2).c_str());
+    }
+    const bool canPaste = componentClipboard_.is_object() && componentClipboard_.value("component", "") == desc.name;
+    if (ImGui::MenuItem(tr("Paste values"), nullptr, false, canPaste && data)) {
+        for (const FieldDesc& f : desc.fields)
+            if (auto it = componentClipboard_["fields"].find(f.name); it != componentClipboard_["fields"].end()) scene::setFieldValue(f, *it, data + f.offset);
+        changed = true;
+    }
+    if (desc.name.rfind("MultiEngine.", 0) != 0) {
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Edit script"))) {
+            const fs::path file = scriptDeclaring(desc.name);
+            if (file.empty()) logWarn("{}", trf("No script declares {} (Scripts/, Packages/)", desc.name));
+            else openScript(file);
+        }
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem(tr("Remove component"))) remove = true;
     return changed;
 }
 
@@ -639,15 +542,31 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         const ComponentDesc& desc = reg.get(c);
         if (desc.name == kNameName) continue;  // edited in the header
         ImGui::PushID(c);
-        bool open = true;
-        std::string header = std::string(shortName(desc.name)) + "##hdr";
-        bool expanded = ImGui::CollapsingHeader(header.c_str(), &open, ImGuiTreeNodeFlags_DefaultOpen);
-        if (ImGui::IsItemHovered())
+        const char* where = clientOnly ? "" : desc.replicated() ? tr("synced") : tr("server only");
+        const ui::HeaderResult header = ui::sectionHeader(std::string(shortName(desc.name)).c_str(), componentIcon(desc.name), where);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
             ImGui::SetTooltip("%s\n%s", desc.name.c_str(), clientOnly ? tr("only on clients") : desc.replicated() ? tr("replicated to clients") : tr("server only"));
-        if (!open) toRemove = c;
-        if (expanded) {
-            changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false, !clientOnly);
+        if (header.menu) ImGui::OpenPopup("componentMenu");
+        if (ImGui::BeginPopupContextItem("componentMenuRight")) {
+            bool remove = false;
+            changed |= drawComponentMenu(world, e, desc, remove);
+            if (remove) toRemove = c;
+            ImGui::EndPopup();
+        }
+        if (ImGui::BeginPopup("componentMenu")) {
+            bool remove = false;
+            changed |= drawComponentMenu(world, e, desc, remove);
+            if (remove) toRemove = c;
+            ImGui::EndPopup();
+        }
+        if (header.open) {
+            ImGui::Indent(ImGui::GetStyle().IndentSpacing * 0.35f);
+            bool replaced = false;
+            changed |= drawManagedInspector(world, e, desc, replaced);  // C# [CustomInspector]
+            if (!replaced) changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false, !clientOnly);
             forEachPackage("drawComponentExtras", [&](EditorPackage& m) { changed |= m.drawComponentExtras(world, e, desc); });
+            ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.35f);
+            ImGui::Spacing();
         }
         ImGui::PopID();
     }
@@ -659,14 +578,16 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         std::string removeName;
         for (const auto& [name, fields] : missing->items()) {
             ImGui::PushID(name.c_str());
-            bool open = true;
-            ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.5f, 0.25f, 0.2f, 0.8f));
-            bool expanded = ImGui::CollapsingHeader((std::string(shortName(name)) + "  " + tr("(missing script)") + "##m").c_str(), &open);
-            ImGui::PopStyleColor();
-            if (!open) removeName = name;
-            if (expanded) {
-                ImGui::TextWrapped("%s", trf("The C# type {} does not exist (renamed, deleted or not compiled). Its data is kept: build the scripts or remove the component.", name).c_str());
-                ImGui::TextDisabled("%s", fields.dump().c_str());
+            const ui::HeaderResult header =
+                ui::sectionHeader(std::string(shortName(name)).c_str(), ui::Icon::Warning, tr("missing script"), true, IM_COL32(240, 170, 60, 255));
+            if (header.menu) ImGui::OpenPopup("missingMenu");
+            if (ImGui::BeginPopup("missingMenu")) {
+                if (ImGui::MenuItem(tr("Remove component"))) removeName = name;
+                ImGui::EndPopup();
+            }
+            if (header.open) {
+                ui::helpBox(trf("The C# type {} does not exist (renamed, deleted or not compiled). Its data is kept: build the scripts or remove the component.", name).c_str(), 1);
+                ui::hint(fields.dump().c_str());
             }
             ImGui::PopID();
         }
@@ -678,7 +599,9 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
 
     ImGui::Spacing();
     float w = ImGui::GetContentRegionAvail().x;
-    if (ImGui::Button(tr("Add component"), ImVec2(w, 0))) {
+    const float bw = std::min(w, ImGui::GetFontSize() * 14);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (w - bw) * 0.5f);
+    if (ui::button(tr("Add Component"), ui::Icon::Plus, nullptr, false, bw)) {
         assetFilter_.clear();
         ImGui::OpenPopup("add");
     }
@@ -741,41 +664,92 @@ void EditorApp::drawInspector() {
     if (inspectAsset_ && !selectedAsset_.empty()) drawAssetInspector();
     else if (session_) drawPlayEntityInspector();
     else if (selected_ != kInvalidEntity && edit_.world().alive(selected_)) drawEditEntityInspector(selected_);
-    else ImGui::TextDisabled("%s", tr("Select an entity in the hierarchy or the view, or a file in the content browser."));
+    else ui::emptyState(tr("Nothing selected"), tr("Select an entity in the Hierarchy or the Scene view, or a file in the Project window."), ui::Icon::Info);
     ImGui::End();
+}
+
+// Name field, id and what kind of entity it is: the top of the entity inspector.
+void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const char* where) {
+    const float fs = ImGui::GetFontSize();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    // icon of its kind
+    ui::Icon icon = ui::Icon::Entity;
+    for (ComponentId c : sortedComponents(world, e)) {
+        const ui::Icon ci = componentIcon(world.registry().get(c).name);
+        if (ci == ui::Icon::Camera || ci == ui::Icon::Light || ci == ui::Icon::Server || ci == ui::Icon::Client || ci == ui::Icon::Model) {
+            icon = ci;
+            if (ci != ui::Icon::Model) break;
+        }
+    }
+    ui::icon(icon, ui::accentColor(), fs * 1.6f);
+    ImGui::SameLine();
+    const float idW = ImGui::CalcTextSize("#00000").x + style.FramePadding.x * 2;
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (fs * 1.6f - ImGui::GetFrameHeight()) * 0.5f);
+    Name* name = static_cast<Name*>(world.get(world.registry().idOf(kNameName), e));
+    char buffer[sizeof(Name::text)] = {};
+    if (name) std::memcpy(buffer, name->text, sizeof(buffer));
+    else if (!editable) std::strncpy(buffer, entityLabel(world, e).c_str(), sizeof(buffer) - 1);
+    if (renameEntityRequested_ && editable) {
+        ImGui::SetKeyboardFocusHere();
+        renameEntityRequested_ = false;
+    }
+    ImGui::SetNextItemWidth(std::max(40.0f, ImGui::GetContentRegionAvail().x - idW));
+    ImGui::BeginDisabled(!editable);
+    if (ImGui::InputTextWithHint("##name", tr("name"), buffer, sizeof(buffer)) && editable) {
+        if (!name) name = static_cast<Name*>(world.add(world.registry().idOf(kNameName), e));
+        if (name) std::memcpy(name->text, buffer, sizeof(buffer));
+        if (&world == &edit_.world()) edit_.markChanged();
+        else prefabChanged_ = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("#%u", e);
+    // chips: where it exists, prefab, folder
+    const ComponentRegistry& reg = world.registry();
+    auto has = [&](const char* n) {
+        const ComponentId id = reg.idOf(n);
+        return id != kInvalidComponent && world.has(id, e);
+    };
+    bool any = false;
+    auto chip = [&](const char* text, ImU32 color, const char* tip) {
+        if (any) ImGui::SameLine(0, style.ItemSpacing.x * 0.5f);
+        ui::badge(text, color);
+        if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+        any = true;
+    };
+    if (where) chip(where, IM_COL32(150, 180, 220, 255), nullptr);
+    if (has(kServerOnlyName)) chip(tr("Server only"), IM_COL32(200, 160, 255, 255), tr("Created only on the server; clients never get it."));
+    else if (has(kClientOnlyName)) chip(tr("Client only"), IM_COL32(110, 220, 200, 255), tr("Every client creates its own copy; the server has none."));
+    else if (!where) chip(tr("Server + clients"), IM_COL32(150, 200, 150, 255), tr("Created on the server; clients that see it get its [Sync] fields."));
+    if (&world == &edit_.world() && !session_) {
+        const EntityMeta& meta = edit_.meta(e);
+        if (meta.prefab) chip(trf("Prefab: {}", assets_.displayName(meta.prefab)).c_str(), ui::assetColor(5), tr("Placed from this prefab (a copy: changing the prefab does not change it)."));
+        if (!meta.folder.empty()) chip(meta.folder.c_str(), ui::assetColor(1), tr("Folder in the Hierarchy (editor only)"));
+        if (meta.hidden) chip(tr("Hidden"), IM_COL32(170, 170, 170, 255), tr("Hidden in the Scene view (editor only)"));
+        if (meta.locked) chip(tr("Locked"), IM_COL32(170, 170, 170, 255), tr("Not clickable in the Scene view (editor only)"));
+    }
+    ImGui::Spacing();
 }
 
 void EditorApp::drawEditEntityInspector(EntityId e) {
     World& world = edit_.world();
-    // Name (an editor-only component: never sent to clients)
-    Name* name = world.get<Name>(e);
-    char buffer[sizeof(Name::text)] = {};
-    if (name) std::memcpy(buffer, name->text, sizeof(buffer));
-    if (renameEntityRequested_) {
-        ImGui::SetKeyboardFocusHere();
-        renameEntityRequested_ = false;
+    const std::vector<EntityId> chosen = selectedEntities();
+    if (chosen.size() > 1) {
+        ui::helpBox(trf("{} entities selected. The inspector shows the last one; delete, duplicate, move to a folder, hide and lock work on all (Hierarchy).", chosen.size()).c_str());
+        ImGui::Spacing();
     }
-    ImGui::SetNextItemWidth(-90);
-    if (ImGui::InputTextWithHint("##name", tr("name"), buffer, sizeof(buffer))) {
-        if (!name) name = world.add<Name>(e);
-        std::memcpy(name->text, buffer, sizeof(buffer));
-        edit_.markChanged();
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("#%u", e);
-    ImGui::Separator();
+    drawEntityHeader(world, e, true, nullptr);
 
     // A camera on a server entity would never reach the players: cameras are client-side.
     const ComponentId cameraId = edit_.registry().idOf(kCameraName), clientOnlyId = edit_.registry().idOf(kClientOnlyName);
     if (cameraId != kInvalidComponent && clientOnlyId != kInvalidComponent && world.has(cameraId, e) && !world.has(clientOnlyId, e)) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
-        ImGui::TextWrapped("%s", tr("Cameras are client-side: without ClientOnly this entity is created on the server and the players never get its camera."));
-        ImGui::PopStyleColor();
-        if (ImGui::SmallButton(tr("Add ClientOnly"))) {
+        ui::helpBox(tr("Cameras are client-side: without ClientOnly this entity is created on the server and the players never get its camera."), 1);
+        if (ui::button(tr("Add ClientOnly"), ui::Icon::Client)) {
             world.add(clientOnlyId, e);
             edit_.markChanged();
         }
-        ImGui::Separator();
+        ImGui::Spacing();
     }
 
     bool changed = drawEditableComponents(world, e, edit_.missing(e), [this, e](const std::string& n) { edit_.removeMissing(e, n); });
@@ -785,20 +759,19 @@ void EditorApp::drawEditEntityInspector(EntityId e) {
 void EditorApp::drawPlayEntityInspector() {
     World* world = playWorld(viewedPlayWorld_);
     if (!world || selected_ == kInvalidEntity) {
-        ImGui::TextDisabled("%s", tr("Select an entity in the hierarchy or click it in the view."));
+        ui::emptyState(tr("Nothing selected"), tr("Select an entity in the Hierarchy or click it in the Scene view."), ui::Icon::Info);
         return;
     }
     if (!world->alive(selected_)) {
-        ImGui::Text("%s", trf("Entity #{}", selected_).c_str());
-        ImGui::TextDisabled("%s", trf("does not exist in: {}", playWorldName(viewedPlayWorld_)).c_str());
-        if (viewedPlayWorld_ > 0) ImGui::TextWrapped("%s", tr("This client does not see it (out of view range, server-only, or not arrived yet)."));
+        ui::emptyState(trf("Entity #{}", selected_).c_str(),
+                       viewedPlayWorld_ > 0 ? tr("This client does not see it (out of view range, server-only, or not arrived yet).")
+                                            : trf("does not exist in: {}", playWorldName(viewedPlayWorld_)).c_str(),
+                       ui::Icon::EyeOff);
         return;
     }
     const bool isServer = viewedPlayWorld_ == 0;
+    drawEntityHeader(*world, selected_, false, playWorldName(viewedPlayWorld_).c_str());
     ClientId owner = world->owner(selected_);
-    ImGui::Text("%s", entityLabel(*world, selected_).c_str());
-    ImGui::SameLine();
-    ImGui::TextDisabled("#%u  %s", selected_, playWorldName(viewedPlayWorld_).c_str());
     if (owner != kNoClient) ImGui::TextColored(ImVec4(0.5f, 0.7f, 1.0f, 1), "%s", trf("owner: player {}", owner).c_str());
     if (isServer) {
         int visibleOn = 0;
@@ -807,18 +780,22 @@ void EditorApp::drawPlayEntityInspector() {
         ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, session_->clientCount()).c_str());
     }
     const bool local = !isServer && selected_ >= kFirstLocalEntity;  // ClientOnly from the scene, or made by client code
-    ImGui::TextDisabled("%s", isServer ? tr("Server: changes to [Sync] fields are sent to clients. Play mode changes are not saved.")
-                              : local  ? tr("This client's own entity (ClientOnly, or created by client code): changes stay on this client.")
-                                       : tr("Client: read only (state from the server)."));
-    ImGui::Separator();
+    ui::hint(isServer ? tr("Server: changes to [Sync] fields are sent to clients. Play mode changes are not saved.")
+             : local  ? tr("This client's own entity (ClientOnly, or created by client code): changes stay on this client.")
+                      : tr("Client: read only (state from the server)."));
+    ImGui::Spacing();
 
     World* server = isServer || local ? nullptr : playWorld(0);
     for (ComponentId c : sortedComponents(*world, selected_)) {
         const ComponentDesc& desc = world->registry().get(c);
+        if (desc.name == kNameName) continue;
         ImGui::PushID(c);
-        if (ImGui::CollapsingHeader((std::string(shortName(desc.name)) + "##h").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ui::sectionHeader(std::string(shortName(desc.name)).c_str(), componentIcon(desc.name), nullptr, true, 0, false).open) {
             const uint8_t* serverData = server && server->alive(selected_) ? static_cast<const uint8_t*>(server->get(c, selected_)) : nullptr;
+            ImGui::Indent(ImGui::GetStyle().IndentSpacing * 0.35f);
             drawComponentFields(desc, static_cast<uint8_t*>(world->get(c, selected_)), serverData, !isServer && !local, !local);
+            ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.35f);
+            ImGui::Spacing();
         }
         ImGui::PopID();
     }
@@ -829,17 +806,9 @@ void EditorApp::drawPrefabInspector() {
         ImGui::TextDisabled("%s", tr("Cannot read this prefab."));
         return;
     }
-    Name* name = prefabWorld_->get<Name>(prefabEntity_);
-    char buffer[sizeof(Name::text)] = {};
-    if (name) std::memcpy(buffer, name->text, sizeof(buffer));
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::InputTextWithHint("##name", tr("name"), buffer, sizeof(buffer))) {
-        if (!name) name = prefabWorld_->add<Name>(prefabEntity_);
-        std::memcpy(name->text, buffer, sizeof(buffer));
-        prefabChanged_ = true;
-    }
-    ImGui::TextDisabled("%s", tr("Changes are saved to the prefab file. Spawners and World.Instantiate use the new values; entities already placed in scenes are copies and stay as they are."));
-    ImGui::Separator();
+    drawEntityHeader(*prefabWorld_, prefabEntity_, true, tr("Prefab"));
+    ui::hint(tr("Changes are saved to the prefab file. Spawners and World.Instantiate use the new values; entities already placed in scenes are copies and stay as they are."));
+    ImGui::Spacing();
     json* missing = prefabMissing_.empty() ? nullptr : &prefabMissing_;
     if (drawEditableComponents(*prefabWorld_, prefabEntity_, missing, [this](const std::string& n) { prefabMissing_.erase(n); }))
         prefabChanged_ = true;
@@ -883,7 +852,7 @@ void EditorApp::drawAssetInspector() {
             ImGui::EndDisabled();
             ImGui::SameLine();
             if (ImGui::Button(tr("Create prefab"))) createPrefabFromModel(info->id, project_.assetsDir() / "Prefabs");
-            ImGui::TextDisabled("%s", tr("Tip: drag the model into the view to place it."));
+            ui::hint(tr("Tip: drag the model into the view to place it."));
             break;
         }
         case AssetType::Material:

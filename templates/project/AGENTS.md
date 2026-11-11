@@ -12,11 +12,13 @@ compilation stay right.
 | `Scripts/Shared` (Game.Shared) | components, messages (RPC), events: used by server and client |
 | `Scripts/Server` (Game.Server) | `ServerSystem` classes: all game logic (server is authoritative) |
 | `Scripts/Client` (Game.Client) | `ClientSystem` classes: presentation, input, UI |
-| `Assets/` | scenes, prefabs, models, materials, shader graphs; each file has a `.meta` with its asset id |
+| `Scripts/Editor` (Game.Editor) | editor extensions (`MultiEngine.Editor`: windows, menu items, toolbar buttons, inspectors); loaded only by the editor, never in the game |
+| `Assets/` | content only, never C#: `Scenes/`, `Prefabs/`, `Models/`, `Textures/`, `Materials/`, `Shaders/`, `Animations/`, `Audio/`, `Data/`; each file has a `.meta` with its asset id |
 | `ProjectSettings/` | change with `project_settings_set`, not by hand |
 | `Library/`, `Builds/`, `obj/`, `bin/` | generated: never edit |
 
-Never edit or delete `.meta` files; move and rename assets with `file_move` so their ids stay.
+Never edit or delete `.meta` files; move and rename assets with `file_move` so their ids stay. C# outside the four
+`Scripts/` areas does not compile and content outside `Assets/` has no asset id: the file tools refuse such places.
 
 ## Engine rules
 
@@ -36,6 +38,8 @@ Never edit or delete `.meta` files; move and rename assets with `file_move` so t
 - Camera: an entity with `Camera` + `ClientOnly` in the scene; a client system moves it
   (`Camera.FindActive(World)`, `Transform.LookAt`). Keep its state (orbit angles, distance) in a component on it.
 - Units: metres, Y is up, angles in radians.
+- Inspector: `[AssetType(AssetKind.Prefab)]` on an `AssetRef` field limits what it takes; `[Range]`, `[Tooltip]`, `[Header]`
+  shape how the field is shown.
 
 ## Working with the editor's tools
 
@@ -45,7 +49,8 @@ Never edit or delete `.meta` files; move and rename assets with `file_move` so t
 3. Changing code: `file_edit` (only the changed text) rather than rewriting whole files. After every change
    `csharp_check` (about a second, no build); `scripts_build` only when the editor must load the new code.
 4. Scenes: `scene_create_entities`, `scene_update_entities`, `scene_duplicate_entity` with `positions`:
-   many entities in one call and one undo step. `scene_save` when the change should be kept.
+   many entities in one call and one undo step. Put them in Hierarchy folders (`folder`, `scene_organize`:
+   editor only, e.g. `Enemies/Goblins`). `scene_save` when the change should be kept.
 5. Testing: `play_run` starts play mode, runs it for a few seconds and reports errors, log lines and what
    changed; `view_screenshot` shows the Scene view, `view_screenshot(view='game')` what the player sees.
 6. Engine API: `csharp_api_search`; the manual: `docs_list` / `docs_read`.

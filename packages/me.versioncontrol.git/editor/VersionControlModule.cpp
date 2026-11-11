@@ -6,6 +6,7 @@
 #include <format>
 
 #include "me/core/Log.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/Git.h"
@@ -318,7 +319,7 @@ void VersionControlModule::drawPanel(bool& open) {
     }
     if (!g.isRepo) {
         ImGui::TextWrapped("%s", tr("This project is not under version control yet."));
-        ImGui::TextDisabled("%s", tr("A git repository keeps the history of every change and lets you share the project (GitHub, GitLab, ...)."));
+        ::me::editor::ui::hint(tr("A git repository keeps the history of every change and lets you share the project (GitHub, GitLab, ...)."));
         ImGui::BeginDisabled(git_.busy());
         if (ImGui::Button(tr("Create git repository"))) initRepository(git_, context_->project().root, context_->engineDir(), true);
         ImGui::EndDisabled();
@@ -533,7 +534,7 @@ void VersionControlModule::drawGitBranches() {
         newBranch_[0] = 0;
     }
     ImGui::EndDisabled();
-    if (!g.changes.empty()) ImGui::TextDisabled("%s", tr("Uncommitted changes go with you to the other branch (if they do not conflict)."));
+    if (!g.changes.empty()) ::me::editor::ui::hint(tr("Uncommitted changes go with you to the other branch (if they do not conflict)."));
     ImGui::Separator();
     for (const std::string& b : g.branches) {
         ImGui::PushID(b.c_str());
@@ -575,7 +576,7 @@ void VersionControlModule::drawGitRemote() {
         else git_.run({"remote", "set-url", "origin", remoteUrl_}, "remote");
     }
     ImGui::EndDisabled();
-    ImGui::TextDisabled("%s", tr("Sign-in is handled by git (Git Credential Manager opens a browser window the first time)."));
+    ::me::editor::ui::hint(tr("Sign-in is handled by git (Git Credential Manager opens a browser window the first time)."));
 
     // GitHub CLI: create the repository on GitHub and push, in one step
     ImGui::SeparatorText("GitHub");
@@ -589,7 +590,7 @@ void VersionControlModule::drawGitRemote() {
         return;
     }
     if (!g.remoteUrl.empty()) {
-        ImGui::TextDisabled("%s", tr("This project already has a remote repository."));
+        ::me::editor::ui::hint(tr("This project already has a remote repository."));
         return;
     }
     if (githubName_[0] == 0) std::strncpy(githubName_, context_->project().name.c_str(), sizeof(githubName_) - 1);

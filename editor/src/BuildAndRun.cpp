@@ -9,6 +9,7 @@
 #include <map>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetworkSettings.h"
@@ -301,7 +302,7 @@ void EditorApp::drawBuildSettings() {
         if (ImGui::SmallButton(tr("stop"))) running_[i].process->terminate();
         ImGui::PopID();
     }
-    if (running_.empty()) ImGui::TextDisabled("%s", tr("Nothing running. Clients connect to 127.0.0.1; on other PCs: <Game>.exe --connect <server IP>"));
+    if (running_.empty()) ui::hint(tr("Nothing running. Clients connect to 127.0.0.1; on other PCs: <Game>.exe --connect <server IP>"));
     ImGui::End();
 }
 

@@ -1,4 +1,5 @@
 #include "GraphEditor.h"
+#include "me/editor/EditorUi.h"
 
 #include <algorithm>
 #include <cctype>
@@ -614,7 +615,7 @@ void GraphEditor::drawBlackboard() {
         }
         ImGui::PopID();
     }
-    if (graph_.properties.empty()) ImGui::TextDisabled("%s", tr("No properties. + adds one; drag it onto the canvas."));
+    if (graph_.properties.empty()) ::me::editor::ui::hint(tr("No properties. + adds one; drag it onto the canvas."));
     ImGui::EndChild();
     if (!toDelete.empty()) {
         graph_.properties.erase(std::remove_if(graph_.properties.begin(), graph_.properties.end(), [&](const Property& p) { return p.id == toDelete; }),
@@ -686,7 +687,7 @@ void GraphEditor::drawGraphSettings() {
         ImGui::PopItemWidth();
         if (c) changed();
         ImGui::Spacing();
-        ImGui::TextDisabled("%s", tr("UV is the position on screen (0..1 from the top left). Blit Source and Scene Depth are in Input > Full Screen."));
+        ::me::editor::ui::hint(tr("UV is the position on screen (0..1 from the top left). Blit Source and Scene Depth are in Input > Full Screen."));
         return;
     }
     int surface = s.transparent ? 1 : 0;
@@ -718,7 +719,7 @@ void GraphEditor::drawGraphSettings() {
     ImGui::PopItemWidth();
     if (c) changed();
     ImGui::Spacing();
-    ImGui::TextDisabled("%s", tr("Engine values (camera, sun, ambient, time, matrices) are in Input > Scene. The vertex position is turned into screen space automatically."));
+    ::me::editor::ui::hint(tr("Engine values (camera, sun, ambient, time, matrices) are in Input > Scene. The vertex position is turned into screen space automatically."));
 }
 
 bool GraphEditor::texturePicker(const char* id, uint64_t& texture) {
@@ -825,7 +826,7 @@ void GraphEditor::drawNodeSettings(Node& node) {
     }
     if (custom) {
         ImGui::PushTextWrapPos(0);
-        ImGui::TextDisabled("%s", tr("Inputs / Outputs: comma separated, e.g. \"float3 Color, float Amount\". The body assigns every output. Engine helpers from me_core.slang / me_nodes.slang are available."));
+        ::me::editor::ui::hint(tr("Inputs / Outputs: comma separated, e.g. \"float3 Color, float Amount\". The body assigns every output. Engine helpers from me_core.slang / me_nodes.slang are available."));
         ImGui::PopTextWrapPos();
     }
     // textures picked directly on the node
@@ -1651,7 +1652,7 @@ void GraphEditor::drawCodeWindow() {
     if (ImGui::Begin(title.c_str(), &showCode_)) {
         if (ImGui::Button(tr("Copy"))) ImGui::SetClipboardText(result_.source.c_str());
         ImGui::SameLine();
-        ImGui::TextDisabled("%s", tr("Slang, compiled with the engine's shader library (packages/me.render.universal/shaders/lib)."));
+        ::me::editor::ui::hint(tr("Slang, compiled with the engine's shader library (packages/me.render.universal/shaders/lib)."));
         ImGui::PushFont(ImGui::GetIO().Fonts->Fonts.Size > 1 ? ImGui::GetIO().Fonts->Fonts[1] : nullptr, 0.0f);
         std::string text = result_.source;
         ImGui::InputTextMultiline("##code", text.data(), text.size() + 1, ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);

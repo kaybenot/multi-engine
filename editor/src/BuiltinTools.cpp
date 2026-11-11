@@ -12,6 +12,7 @@
 #include <regex>
 
 #include "EditorApp.h"
+#include "ProjectLayout.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
@@ -277,6 +278,7 @@ void EditorApp::registerSceneTools() {
                      .string("world", "'edit' (default: the scene being edited), or in play mode 'server', 'client0', 'client1', ...")
                      .string("name", "Only entities whose name contains this text (case-insensitive)")
                      .string("component", "Only entities that have this component (short or full name, e.g. 'Model')")
+                     .string("folder", "Only entities in this Hierarchy folder and its subfolders (edit world)")
                      .integer("limit", "At most this many (default 200)")
                      .integer("offset", "Skip this many first (default 0)"),
         .readOnly = true,
@@ -296,12 +298,17 @@ void EditorApp::registerSceneTools() {
                 const int64_t offset = std::max<int64_t>(args.integer("offset", 0), 0);
                 json list = json::array();
                 int64_t matched = 0;
+                const bool editWorld = &world == &edit_.world();
+                const std::string folderFilter = args.string("folder", "");
                 for (EntityId e : ids) {
                     if (only != kInvalidComponent && !world.has(only, e)) continue;
                     const std::string name = entityName(world, e);
                     if (!nameFilter.empty() && lowerCase(name).find(nameFilter) == std::string::npos) continue;
+                    const std::string folder = editWorld ? edit_.meta(e).folder : std::string();
+                    if (!folderFilter.empty() && folder != folderFilter && folder.rfind(folderFilter + "/", 0) != 0) continue;
                     if (matched++ < offset || static_cast<int64_t>(list.size()) >= limit) continue;
                     json item{{"id", e}, {"name", name}};
+                    if (!folder.empty()) item["folder"] = folder;
                     if (const auto* t = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr)
                         item["position"] = {t->position.x, t->position.y, t->position.z};
                     json comps = json::array();
@@ -469,9 +476,10 @@ void EditorApp::registerSceneTools() {
                                    {{"name", {{"type", "string"}}},
                                     {"position", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}}},
                                     {"asset", {{"type", "string"}, {"description", "Model or prefab under Assets/"}}},
+                                    {"folder", {{"type", "string"}, {"description", "Hierarchy folder (editor only), e.g. 'Enemies/Goblins'"}}},
                                     {"components", {{"type", "object"}, {"description", "{\"Component\": {\"field\": value}}"}}}}}}}},
                                true)
-                     .object("defaults", "Shared by every item: {\"name\", \"asset\", \"components\", \"position\"}"),
+                     .object("defaults", "Shared by every item: {\"name\", \"asset\", \"components\", \"position\", \"folder\"}"),
         .handler =
             [this, applyComponent, resolvePlaceable](const ToolArgs& args, ToolCall&) {
                 requireEditMode();
@@ -487,6 +495,7 @@ void EditorApp::registerSceneTools() {
                     Vec3 position;
                     AssetId asset = 0;
                     json components;
+                    std::string folder;
                 };
                 std::vector<Plan> plans;
                 plans.reserve(items.size());
@@ -513,6 +522,7 @@ void EditorApp::registerSceneTools() {
                         plan.hasName = merged.contains("name");
                         plan.name = merged.value("name", std::string("Entity"));
                         plan.position = ToolArgs(merged).vec3("position", fallback);
+                        plan.folder = merged.value("folder", std::string());
                         if (merged.contains("asset") && merged["asset"].is_string()) plan.asset = resolvePlaceable(merged["asset"].get<std::string>());
                         if (merged.contains("components")) {
                             plan.components = merged["components"];
@@ -546,6 +556,9 @@ void EditorApp::registerSceneTools() {
                         }
                         if (plan.components.is_object())
                             for (const auto& [name, fields] : plan.components.items()) applyComponent(edit_.world(), e, name, fields, notes);
+                        EntityMeta meta = edit_.meta(e);
+                        meta.folder = plan.folder;  // the Hierarchy's folder (not the one selected in the UI)
+                        edit_.setMeta(e, meta);
                         ids.push_back(e);
                     }
                 } catch (...) {
@@ -663,6 +676,40 @@ void EditorApp::registerSceneTools() {
                     out["notes"] = notes;
                 }
                 return ToolResult::json(out);
+            },
+    });
+
+    tools_.add({
+        .name = "scene_organize",
+        .title = "Put entities in a Hierarchy folder",
+        .description = "Moves entities of the edited scene into a Hierarchy folder (created when missing), e.g. 'Enemies/Goblins'; "
+                       "folder '' = top level. Folders are editor-only (saved in the scene, the game never reads them): use them "
+                       "to keep big scenes navigable. Also hides / locks them in the Scene view.",
+        .input = ToolSchema()
+                     .property("entities", {{"type", "array"}, {"items", {{"type", "integer"}}}, {"description", "Entity ids"}}, true)
+                     .string("folder", "Folder path ('/' between levels); '' = top level")
+                     .boolean("hidden", "Hide in the Scene view (editor only)")
+                     .boolean("locked", "Not clickable in the Scene view (editor only)"),
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireEditMode();
+                const json& list = args.get("entities");
+                if (!list.is_array()) throw ToolError("'entities' must be an array of ids.");
+                commitToolChange();
+                size_t done = 0;
+                for (const json& id : list) {
+                    if (!id.is_number_integer()) continue;
+                    const EntityId e = id.get<EntityId>();
+                    if (!edit_.world().alive(e)) throw ToolError("No entity " + std::to_string(e) + ".");
+                    EntityMeta meta = edit_.meta(e);
+                    if (args.has("folder")) meta.folder = args.string("folder");
+                    if (args.has("hidden")) meta.hidden = args.boolean("hidden", false);
+                    if (args.has("locked")) meta.locked = args.boolean("locked", false);
+                    edit_.setMeta(e, meta);
+                    ++done;
+                }
+                commitToolChange();
+                return ToolResult::json({{"changed", done}, {"folders", edit_.folders()}});
             },
     });
 
@@ -1086,6 +1133,14 @@ void EditorApp::registerAssetTools() {
         return p;
     };
 
+    // The project's layout (ProjectLayout.h): a wrong place fails with the right one in the message.
+    auto checkLayout = [this](const fs::path& p, const std::string* code) {
+        fs::path suggested;
+        const std::string problem = layoutProblem(project_, p, code, &suggested);
+        if (!problem.empty())
+            throw ToolError(problem + (suggested.empty() ? std::string() : " Use '" + relativePath(suggested) + "' instead."));
+    };
+
     // After a tool wrote a file: assets are imported, the open scene reloaded, scripts compiled.
     auto afterWrite = [this](const fs::path& p, json& result) {
         if (inAssets(p)) {
@@ -1117,17 +1172,19 @@ void EditorApp::registerAssetTools() {
         .description =
             "Creates or overwrites a text file of the project (whole content). For changes to an existing file use file_edit "
             "(it sends only the changed parts). C# files under Scripts/ are compiled by the editor automatically a moment later; "
-            "files under Assets/ get their .meta and are imported. Not for ProjectSettings/ (use project_settings_set) or generated folders.",
+            "files under Assets/ get their .meta and are imported. Not for ProjectSettings/ (use project_settings_set) or generated folders. "
+            "C# must go into Scripts/Shared|Server|Client|Editor, content (scenes, models, ...) into Assets/: other places are refused.",
         .input = ToolSchema()
                      .string("path", "Relative to the project, e.g. 'Scripts/Shared/Health.cs'", true)
                      .string("content", "The whole new content (UTF-8)", true),
         .destructive = true,
         .handler =
-            [this, writablePath, afterWrite, writeWhole](const ToolArgs& args, ToolCall&) {
+            [this, writablePath, afterWrite, writeWhole, checkLayout](const ToolArgs& args, ToolCall&) {
                 const fs::path p = writablePath(args.string("path"));
                 std::error_code ec;
                 const bool existed = fs::exists(p, ec);
                 const std::string content = args.string("content");
+                checkLayout(p, &content);  // C# only in the Scripts/ areas, content only in Assets/
                 writeWhole(p, content, args.string("path"));
                 json result{{"path", relativePath(p)}, {"bytes", content.size()}, {"created", !existed}};
                 afterWrite(p, result);
@@ -1362,13 +1419,17 @@ void EditorApp::registerAssetTools() {
                      .string("to", "New path (or an existing folder to move it into)", true),
         .destructive = true,
         .handler =
-            [this](const ToolArgs& args, ToolCall&) {
+            [this, checkLayout](const ToolArgs& args, ToolCall&) {
                 const fs::path from = projectPath(args.string("path"), true);
                 fs::path to = projectPath(args.string("to"), false);
                 std::error_code ec;
                 if (fs::is_directory(to, ec)) to /= from.filename();
                 if (to == from) return ToolResult::text("Nothing to do.");
                 if (fs::exists(to, ec)) throw ToolError("'" + args.string("to") + "' already exists.");
+                if (!fs::is_directory(from, ec)) {
+                    const std::string code = from.extension() == ".cs" ? readFile(from) : std::string();
+                    checkLayout(to, from.extension() == ".cs" ? &code : nullptr);
+                }
                 if (inAssets(from) != (inAssets(to) || to.parent_path() == project_.assetsDir()))
                     throw ToolError("Files move within Assets/ or outside it, not between the two (asset ids live in Assets/).");
                 fs::create_directories(to.parent_path(), ec);

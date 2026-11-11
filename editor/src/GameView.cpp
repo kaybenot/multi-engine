@@ -10,6 +10,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/WorldView.h"
 
@@ -73,28 +74,38 @@ void EditorApp::drawGameView() {
     }
 
     // --- toolbar: which client, aspect ratio
-    const ImVec2 top = ImGui::GetCursorScreenPos();
-    ImGui::SetCursorScreenPos(ImVec2(top.x + 6, top.y + 4));
-    if (session_ && session_->clientCount() > 1) {
-        ImGui::SetNextItemWidth(160);
-        const std::string current = trf("Client {}", gameClient_);
-        if (ImGui::BeginCombo("##client", current.c_str())) {
-            for (int i = 0; i < session_->clientCount(); ++i)
-                if (ImGui::Selectable(trf("Client {}", i).c_str(), i == gameClient_)) gameClient_ = i;
-            ImGui::EndCombo();
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Which client's view this is; it also gets the keyboard, mouse and gamepad."));
-        ImGui::SameLine();
-    }
     static const char* aspects[] = {TR_NOOP("Free Aspect"), "16:9", "16:10", "4:3", "21:9"};
     static const float ratios[] = {0.0f, 16.0f / 9.0f, 16.0f / 10.0f, 4.0f / 3.0f, 21.0f / 9.0f};
-    ImGui::SetNextItemWidth(120);
-    if (ImGui::BeginCombo("##aspect", tr(aspects[gameAspect_]))) {
-        for (int i = 0; i < 5; ++i)
-            if (ImGui::Selectable(tr(aspects[i]), i == gameAspect_)) gameAspect_ = i;
-        ImGui::EndCombo();
+    if (ui::beginToolbar("##gameToolbar")) {
+        using ui::Icon;
+        if (session_ && session_->clientCount() > 1) {
+            const std::string current = trf("Client {}", gameClient_);
+            if (ui::toolbarDropdown("client", Icon::Client, current.c_str(), tr("Which client's view this is; it also gets the keyboard, mouse and gamepad.")))
+                ImGui::OpenPopup("client");
+            if (ImGui::BeginPopup("client")) {
+                for (int i = 0; i < session_->clientCount(); ++i)
+                    if (ImGui::Selectable(trf("Client {}", i).c_str(), i == gameClient_)) gameClient_ = i;
+                ImGui::EndPopup();
+            }
+        } else {
+            ui::toolbarText(session_ ? trf("Client {}", gameClient_).c_str() : tr("Edit mode: the scene's camera"));
+        }
+        ui::toolbarSeparator();
+        if (ui::toolbarDropdown("aspect", Icon::Window, tr(aspects[gameAspect_]), tr("Aspect ratio of the view"))) ImGui::OpenPopup("aspect");
+        if (ImGui::BeginPopup("aspect")) {
+            for (int i = 0; i < 5; ++i)
+                if (ImGui::Selectable(tr(aspects[i]), i == gameAspect_)) gameAspect_ = i;
+            ImGui::EndPopup();
+        }
+        drawManagedToolbarItems("Game");
+        if (session_ && gameFocused_) {
+            const char* text = tr("Esc: release the mouse");
+            ui::toolbarAlignRight(ImGui::CalcTextSize(text).x + ImGui::GetStyle().ItemSpacing.x);
+            ui::toolbarText(text);
+        }
+        ui::endToolbar();
     }
-    ImGui::SetCursorScreenPos(ImVec2(top.x, ImGui::GetCursorScreenPos().y + 4));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y);
 
     // --- the image: as big as fits, letterboxed to the chosen aspect ratio
     ImVec2 avail = ImGui::GetContentRegionAvail();

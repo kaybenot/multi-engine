@@ -50,7 +50,8 @@ std::string makeSolution() {
         std::string guid;
     } projects[] = {{"Game.Shared", "Scripts\\Shared\\Game.Shared.csproj", newGuid()},
                     {"Game.Server", "Scripts\\Server\\Game.Server.csproj", newGuid()},
-                    {"Game.Client", "Scripts\\Client\\Game.Client.csproj", newGuid()}};
+                    {"Game.Client", "Scripts\\Client\\Game.Client.csproj", newGuid()},
+                    {"Game.Editor", "Scripts\\Editor\\Game.Editor.csproj", newGuid()}};
     std::string s =
         "\r\nMicrosoft Visual Studio Solution File, Format Version 12.00\r\n# Visual Studio Version 17\r\n"
         "VisualStudioVersion = 17.0.31903.59\r\nMinimumVisualStudioVersion = 10.0.40219.1\r\n";
@@ -187,6 +188,8 @@ const char* scriptKindName(ScriptKind kind) {
         case ScriptKind::ServerSystem: return "C# Server System";
         case ScriptKind::ClientSystem: return "C# Client System";
         case ScriptKind::Event: return "C# Event";
+        case ScriptKind::EditorWindow: return "C# Editor Window";
+        case ScriptKind::Inspector: return "C# Component Inspector";
         default: return "C# Message (RPC)";
     }
 }
@@ -198,6 +201,8 @@ const char* templateFile(ScriptKind kind) {
         case ScriptKind::ServerSystem: return "ServerSystem.cs";
         case ScriptKind::ClientSystem: return "ClientSystem.cs";
         case ScriptKind::Event: return "Event.cs";
+        case ScriptKind::EditorWindow: return "EditorWindow.cs";
+        case ScriptKind::Inspector: return "Inspector.cs";
         default: return "Message.cs";
     }
 }
@@ -207,7 +212,7 @@ std::string scriptArea(const Project& project, const fs::path& folder) {
     fs::path rel = folder.lexically_normal().lexically_relative(project.scriptsDir().lexically_normal());
     if (rel.empty() || *rel.begin() == "..") return {};
     std::string first = rel.begin()->string();
-    return (first == "Shared" || first == "Server" || first == "Client") ? first : std::string();
+    return (first == "Shared" || first == "Server" || first == "Client" || first == "Editor") ? first : std::string();
 }
 }  // namespace
 
@@ -218,7 +223,9 @@ fs::path scriptFolderFor(const Project& project, ScriptKind kind, const fs::path
             return (area == "Shared" || area == "Server") ? preferred : project.scriptsDir() / "Shared";
         case ScriptKind::ServerSystem: return area == "Server" ? preferred : project.scriptsDir() / "Server";
         case ScriptKind::ClientSystem: return area == "Client" ? preferred : project.scriptsDir() / "Client";
-        case ScriptKind::Event: return area.empty() ? project.scriptsDir() / "Shared" : preferred;  // any side
+        case ScriptKind::Event: return area.empty() || area == "Editor" ? project.scriptsDir() / "Shared" : preferred;  // any side
+        case ScriptKind::EditorWindow:
+        case ScriptKind::Inspector: return area == "Editor" ? preferred : project.scriptsDir() / "Editor";
         default: return area == "Shared" ? preferred : project.scriptsDir() / "Shared";
     }
 }
@@ -226,7 +233,7 @@ fs::path scriptFolderFor(const Project& project, ScriptKind kind, const fs::path
 std::string scriptNamespace(const Project& project, const fs::path& folder) {
     std::string ns = toIdentifier(project.name);
     std::string area = scriptArea(project, folder);
-    if (area == "Server" || area == "Client") ns += "." + area;
+    if (area == "Server" || area == "Client" || area == "Editor") ns += "." + area;
     return ns;
 }
 

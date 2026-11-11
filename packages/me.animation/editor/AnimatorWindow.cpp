@@ -1,4 +1,5 @@
 #include "AnimatorWindow.h"
+#include "me/editor/EditorUi.h"
 
 #include <algorithm>
 #include <cmath>
@@ -99,7 +100,7 @@ void AnimatorWindow::removeState(int index) {
 
 void AnimatorWindow::draw(EditorContext& context) {
     if (path_.empty()) {
-        ImGui::TextDisabled("%s", tr("Double-click an .animator file (Project panel) to edit it here."));
+        ::me::editor::ui::hint(tr("Double-click an .animator file (Project panel) to edit it here."));
         return;
     }
     if (!loaded_) {
@@ -108,7 +109,7 @@ void AnimatorWindow::draw(EditorContext& context) {
     }
     ImGui::TextUnformatted(pathToUtf8(path_.filename()).c_str());
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", tr("(right-click the graph: new state; right-click a state: transition, default, delete)"));
+    ::me::editor::ui::hint(tr("(right-click the graph: new state; right-click a state: transition, default, delete)"));
     const float side = 300.0f;
     ImGui::BeginChild("##left", ImVec2(side, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     drawParameters();

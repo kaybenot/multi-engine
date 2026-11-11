@@ -12,7 +12,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 9;
+inline constexpr uint32_t kApiVersion = 10;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -98,6 +98,10 @@ struct NativeApi {
     // v8: C# assemblies of the enabled packages (full paths, separated by '\n'), loaded next to
     // Engine.Managed before the game's assemblies. Valid until the next load().
     const char* (*packageAssemblies)();
+
+    // v10: the editor's functions for C# editor extensions (me::editor EditorGuiApi, see the
+    // editor's ManagedEditor.cpp); null outside the editor.
+    const void* (*editorApi)();
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
@@ -123,6 +127,9 @@ struct ManagedExports {
     // (package "me.database"). JSON in, JSON out; the answer is freed with freeString.
     char* (*packageRequest)(const char* package, const char* json);
     void (*freeString)(char* text);
+    // v10: the editor calls C# editor extensions (MultiEngine.Editor): draw a window, run a menu
+    // item, draw toolbar items or a component inspector. op / arguments: ManagedEditor.cpp.
+    int32_t (*editorCall)(int32_t op, int64_t a, int64_t b, const char* text);
 };
 
 // int Init(NativeApi* api, const char* gameAssemblyDirUtf8, ManagedExports* exports) — returns 0 on success.

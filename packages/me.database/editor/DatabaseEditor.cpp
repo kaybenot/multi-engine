@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/editor/EditorContext.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Widgets.h"
@@ -180,7 +181,7 @@ public:
                                     "the database is one file. For a live game use PostgreSQL or MySQL / MariaDB; the game code stays the same."));
         changed |= drawProfile(s, "editor", tr("Play mode (editor)"), "Data Source=Saved/Database/editor.db");
         changed |= drawProfile(s, "build", tr("Game build (dedicated server)"), "Data Source=Saved/game.db");
-        ImGui::TextDisabled("%s", tr("Relative SQLite paths: from the project (play mode) or from the server's folder (builds)."));
+        ::me::editor::ui::hint(tr("Relative SQLite paths: from the project (play mode) or from the server's folder (builds)."));
         ImGui::TextWrapped("%s", tr("Passwords do not belong in the project (it goes to git): write ${NAME} and set the environment variable NAME "
                                     "on the server. The server's command line (--db \"...\", --db-provider postgres) and the variables "
                                     "ME_DB_CONNECTION / ME_DB_PROVIDER override the build profile."));
@@ -660,7 +661,7 @@ private:
         for (size_t c = 0; c < columns.size(); ++c)
             if (columns[c] == key) keyIndex = static_cast<int>(c);
         const bool editable = !key.empty() && keyIndex >= 0 && !readOnly();
-        if (key.empty()) ImGui::TextDisabled("%s", tr("This table has no single-column primary key: rows cannot be edited here (use SQL)."));
+        if (key.empty()) ::me::editor::ui::hint(tr("This table has no single-column primary key: rows cannot be edited here (use SQL)."));
         ImGui::BeginChild("##edit", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()));
         for (size_t c = 0; c < columns.size() && c < edits_.size(); ++c) {
             const std::string column = columns[c].get<std::string>();
@@ -704,7 +705,7 @@ private:
         if (ImGui::Button(tr("Close"))) editing_ = -1;
         if (context_->playSession()) {
             ImGui::SameLine();
-            ImGui::TextDisabled("%s", tr("A playing server overwrites the row when it saves the record again."));
+            ::me::editor::ui::hint(tr("A playing server overwrites the row when it saves the record again."));
         }
         if (ImGui::BeginPopup("##deleteRow")) {
             ImGui::TextUnformatted(tr("Delete this row?"));

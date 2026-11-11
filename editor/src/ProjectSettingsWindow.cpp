@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetworkSettings.h"
@@ -130,7 +131,7 @@ bool drawShadowSettings(ShadowSettings& s) {
                        static_cast<double>(s.atlasSize) * s.atlasSize) * bytes / (1024.0 * 1024.0);
     ImGui::TextDisabled("%s", trf("Shadow map memory: {:.0f} MB", mb).c_str());
     ImGui::EndDisabled();
-    ImGui::TextDisabled("%s", tr("Per light: castShadows and shadowStrength on the light components. Per object: Cast shadows on the Model."));
+    ui::hint(tr("Per light: castShadows and shadowStrength on the light components. Per object: Cast shadows on the Model."));
     return changed;
 }
 
@@ -254,7 +255,7 @@ void EditorApp::drawProjectSettings() {
         if (changed) s.set(p);
     } else if (settingsPage_ == "Rendering") {
         RenderingSettings r = s.get<RenderingSettings>();
-        ImGui::TextDisabled("%s", tr("Field of view and background are set on each camera (the Camera component)."));
+        ui::hint(tr("Field of view and background are set on each camera (the Camera component)."));
         ImGui::Spacing();
         // Render path: how lights reach the pixels. A list so more paths (forward, deferred) can be added.
         struct PathItem {

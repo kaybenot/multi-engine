@@ -66,6 +66,7 @@ public static unsafe class Bootstrap
             exports->Configure = &Configure;
             exports->PackageRequest = &PackageRequest;
             exports->FreeString = &FreeString;
+            exports->EditorCall = &EditorCall;
 
             Log.Info($"C# ready ({RuntimeInformation.FrameworkDescription}): " +
                      string.Join(", ", s_game.Assemblies.Select(a => a.GetName().Name)));
@@ -105,6 +106,14 @@ public static unsafe class Bootstrap
 
     [UnmanagedCallersOnly]
     private static void FreeString(byte* text) => Marshal.FreeCoTaskMem((IntPtr)text);
+
+    /// <summary>The editor calls a C# editor extension (window, menu item, toolbar, inspector). Main thread.</summary>
+    [UnmanagedCallersOnly]
+    private static int EditorCall(int op, long a, long b, byte* text)
+    {
+        try { return Editor.EditorUi.Call(op, a, b, Marshal.PtrToStringUTF8((IntPtr)text) ?? ""); }
+        catch (Exception ex) { Fail("EditorCall", ex); return 0; }
+    }
 
     [UnmanagedCallersOnly]
     private static long CreateServerWorld(void* server, void* world)

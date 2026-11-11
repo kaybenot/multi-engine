@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "LogBuffer.h"
 #include "me/core/Log.h"
 
@@ -66,7 +67,7 @@ void EditorApp::drawHub() {
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::TextDisabled("%s", kEngineVersion);
-    ImGui::TextDisabled("%s", tr("Choose the game project to work on. The engine and every project are separate folders (and git repositories)."));
+    ui::hint(tr("Choose the game project to work on. The engine and every project are separate folders (and git repositories)."));
     ImGui::Spacing();
 
     if (ImGui::Button(tr("New project..."), ImVec2(180, 0))) openModal(Modal::NewProject);
@@ -130,7 +131,7 @@ void EditorApp::drawHub() {
         }
         ImGui::EndTable();
     }
-    if (entries.empty()) ImGui::TextDisabled("%s", tr("No projects yet: create one, add an existing folder or clone a repository."));
+    if (entries.empty()) ui::hint(tr("No projects yet: create one, add an existing folder or clone a repository."));
     if (!removePath.empty()) {
         settings_.removeRecent(removePath);
         saveSettings();

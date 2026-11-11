@@ -10,6 +10,7 @@
 #include <imgui_internal.h>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
 #include "me/world/EventBus.h"
 
@@ -283,7 +284,7 @@ void EditorApp::drawEventsWindow() {
                     });
                     ImGui::EndTable();
                 }
-                if (!listed) ImGui::TextDisabled("%s", tr("Nobody handles or reads this event in this world."));
+                if (!listed) ui::hint(tr("Nobody handles or reads this event in this world."));
 
                 // send one by hand
                 ImGui::SeparatorText(tr("Send"));
@@ -329,7 +330,7 @@ void EditorApp::drawEventsWindow() {
 
     const float detailsHeight = selected ? std::max(140.0f, ImGui::GetContentRegionAvail().y * 0.35f) : 0.0f;
     if (!bus.tracing() && trace.empty()) {
-        ImGui::TextDisabled("%s", tr("Not recording. Turn on Record to see the events of this world."));
+        ui::hint(tr("Not recording. Turn on Record to see the events of this world."));
     } else if (ImGui::BeginTable("log", 5,
                                  ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
                                      ImGuiTableFlags_SizingFixedFit,
@@ -402,7 +403,7 @@ void EditorApp::drawEventsWindow() {
                     bus.dispatch();
                 }
             } else {
-                ImGui::TextDisabled("%s", tr("(recorded with an older layout of this event)"));
+                ui::hint(tr("(recorded with an older layout of this event)"));
             }
         }
         ImGui::EndChild();

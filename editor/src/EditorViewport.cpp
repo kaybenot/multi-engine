@@ -10,6 +10,7 @@
 // clang-format on
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Profiler.h"
 #include "me/netcode/NetComponents.h"
@@ -125,6 +126,7 @@ EntityId EditorApp::pick(ImVec2 mouse) const {
     float best = std::numeric_limits<float>::max();
     EntityId hit = kInvalidEntity;
     for (const DrawRef& ref : drawn_) {
+        if (!session_ && edit_.meta(ref.entity).locked) continue;  // locked in the Hierarchy
         const auto& in = ref.instance;
         Vec3 mn, mx;
         scene_->meshBounds(ref.mesh, mn, mx);
@@ -205,46 +207,73 @@ bool EditorApp::drawGizmo() {
 }
 
 void EditorApp::drawViewportToolbar() {
-    const float pad = 8.0f;
-    const float width = 480.0f;
-    ImGui::SetCursorScreenPos(ImVec2(viewportOrigin_.x + viewportSize_.x - width - pad, viewportOrigin_.y + pad));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8, 4));
-    const char* names[] = {tr("Move (W)"), tr("Rotate (E)"), tr("Scale (R)")};
-    for (int i = 0; i < 3; ++i) {
-        if (i) ImGui::SameLine(0, 2);
-        bool active = gizmoOperation_ == i;
-        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button(names[i])) gizmoOperation_ = i;
-        if (active) ImGui::PopStyleColor();
-    }
-    ImGui::SameLine(0, 8);
-    if (ImGui::Button(gizmoLocal_ ? tr("Local") : tr("World"))) gizmoLocal_ = !gizmoLocal_;
-    ImGui::SameLine(0, 8);
-    // `active` is read once: toggling snap_ inside the button must not unbalance Push/Pop
-    // (that mismatch used to crash the editor).
-    const bool snapActive = snap_;
-    if (snapActive) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-    if (ImGui::Button(tr("Snap"))) snap_ = !snap_;
-    if (snapActive) ImGui::PopStyleColor();
-    if (ImGui::BeginPopupContextItem("snap")) {
-        ImGui::SetNextItemWidth(120);
-        ui::dragFloat(tr("move"), &snapMove_, 0.05f, 0.0001f, 100000.0f, "%.3f");
-        ImGui::SetNextItemWidth(120);
-        ui::dragFloat(tr("rotate"), &snapAngle_, 0.5f, 0.01f, 360.0f, "%.2f°");
-        ImGui::SetNextItemWidth(120);
-        ui::dragFloat(tr("scale"), &snapScale_, 0.01f, 0.0001f, 1000.0f, "%.3f");
+    if (!ui::beginToolbar("##sceneToolbar")) return;
+    using ui::Icon;
+    if (ui::toolbarToggle("move", Icon::Move, nullptr, gizmoOperation_ == 0, tr("Move (W)"))) gizmoOperation_ = 0;
+    if (ui::toolbarToggle("rotate", Icon::Rotate, nullptr, gizmoOperation_ == 1, tr("Rotate (E)"))) gizmoOperation_ = 1;
+    if (ui::toolbarToggle("scale", Icon::Scale, nullptr, gizmoOperation_ == 2, tr("Scale (R)"))) gizmoOperation_ = 2;
+    ui::toolbarSeparator();
+    if (ui::toolbarToggle("space", gizmoLocal_ ? Icon::Local : Icon::World, gizmoLocal_ ? tr("Local") : tr("World"), false,
+                          tr("Move and rotate along the world's axes or the entity's own axes")))
+        gizmoLocal_ = !gizmoLocal_;
+    if (ui::toolbarToggle("snap", Icon::Snap, nullptr, snap_, tr("Snap to steps (hold Ctrl while dragging to invert)"))) snap_ = !snap_;
+    if (ui::toolbarDropdown("snapSteps", Icon::None, nullptr, tr("Snap steps"))) ImGui::OpenPopup("snapSteps");
+    if (ImGui::BeginPopup("snapSteps")) {
+        if (ui::beginProperties("##snap")) {
+            ui::propertyRow(tr("Move"));
+            ui::dragFloat("##move", &snapMove_, 0.05f, 0.0001f, 100000.0f, "%.3f");
+            ui::propertyRow(tr("Rotate"));
+            ui::dragFloat("##rotate", &snapAngle_, 0.5f, 0.01f, 360.0f, "%.2f°");
+            ui::propertyRow(tr("Scale"));
+            ui::dragFloat("##scale", &snapScale_, 0.01f, 0.0001f, 1000.0f, "%.3f");
+            ui::endProperties();
+        }
         ImGui::EndPopup();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Right-click: snap steps"));
-    // Gizmos: what is drawn on top of the scene (core + modules)
-    ImGui::SameLine(0, 8);
-    if (ImGui::Button(tr("Gizmos"))) ImGui::OpenPopup("gizmos");
+    ui::toolbarSeparator();
+    // Gizmos: what is drawn on top of the scene (core + packages)
+    if (ui::toolbarDropdown("gizmos", Icon::Eye, tr("Gizmos"), tr("What is drawn over the scene"))) ImGui::OpenPopup("gizmos");
     if (ImGui::BeginPopup("gizmos")) {
         if (ImGui::MenuItem(tr("Show server-only markers"), nullptr, &settings_.showServerMarkers)) saveSettings();
+        ImGui::MenuItem(tr("Show hidden entities"), nullptr, &showHiddenEntities_);
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Gizmos); });
         ImGui::EndPopup();
     }
-    ImGui::PopStyleVar();
+    if (ui::toolbarDropdown("camera", Icon::Camera, nullptr, tr("Scene camera"))) ImGui::OpenPopup("sceneCamera");
+    if (ImGui::BeginPopup("sceneCamera")) {
+        if (ui::beginProperties("##camera")) {
+            ui::propertyRow(tr("Speed"), tr("Metres per second while flying (mouse wheel while holding the right button)."));
+            ui::dragFloat("##speed", &camera_.speed, 0.2f, 0.01f, 100000.0f, "%.2f");
+            float fov = camera_.fovY * 57.29578f;
+            ui::propertyRow(tr("Field of view"));
+            if (ui::sliderFloat("##fov", &fov, 20.0f, 120.0f, "%.0f°", 5.0f, 170.0f)) camera_.fovY = fov / 57.29578f;
+            ui::propertyRow(tr("Far clip"));
+            ui::dragFloat("##far", &camera_.zFar, 10.0f, 10.0f, 1000000.0f, "%.0f");
+            ui::endProperties();
+        }
+        if (ImGui::MenuItem(tr("Frame selected"), "F", false, selected_ != kInvalidEntity)) focusRequested_ = true;
+        if (ImGui::MenuItem(tr("Reset camera"))) {
+            const float speed = camera_.speed;
+            camera_ = EditorCamera{};
+            camera_.speed = speed;
+        }
+        ImGui::EndPopup();
+    }
+    // C# [ToolbarItem("Scene")] methods
+    drawManagedToolbarItems("Scene");
+    // right side: which world this is (play mode: server or a client, chosen in the Hierarchy)
+    const std::string info = session_ ? trf("{}  |  {} objects", playWorldName(viewedPlayWorld_), drawn_.size())
+                                      : trf("{}  |  {} objects", sceneDisplayName(), drawn_.size());
+    const bool clientWorld = session_ && viewedPlayWorld_ > 0;
+    const float infoW = ImGui::CalcTextSize(info.c_str()).x + (clientWorld ? ImGui::CalcTextSize(tr("Interpolation")).x + ImGui::GetFrameHeight() * 2 : 0.0f);
+    ui::toolbarAlignRight(infoW + ImGui::GetStyle().ItemSpacing.x * 2);
+    if (clientWorld) {
+        if (ui::toolbarToggle("interp", Icon::Client, tr("Interpolation"), interpolate_,
+                              tr("Show the client's smoothed positions (what its player sees) instead of the last received ones.")))
+            interpolate_ = !interpolate_;
+    }
+    ui::toolbarText(info.c_str());
+    ui::endToolbar();
 }
 
 // ============================================================================ viewport panel
@@ -259,6 +288,8 @@ void EditorApp::drawViewport() {
         ImGui::End();
         return;
     }
+    drawViewportToolbar();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y);
     ImVec2 avail = ImGui::GetContentRegionAvail();
     requestedViewportSize_ = ImVec2(std::max(avail.x, 16.0f), std::max(avail.y, 16.0f));
     viewportOrigin_ = ImGui::GetCursorScreenPos();
@@ -376,6 +407,7 @@ void EditorApp::drawViewport() {
             for (EntityId e : world->entitiesWith(transformId)) {
                 const bool isCamera = render::isCameraOnly(*world, e, modelId);
                 if (!isCamera && !render::isLightOnly(*world, e, modelId)) continue;
+                if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;
                 Transform t = *static_cast<const Transform*>(world->get(transformId, e));
                 if (ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr) viewer->sampleTransform(e, t);
                 ImVec2 c;
@@ -505,18 +537,23 @@ void EditorApp::drawViewport() {
     const bool overGizmo = drawGizmo();
     if (ImGuizmo::IsUsing() && !gizmoWasUsing_) inspectAsset_ = false;
     gizmoWasUsing_ = ImGuizmo::IsUsing();
-    drawViewportToolbar();
     const bool overUi = ImGui::IsAnyItemHovered();
     viewportActive_ = hovered || ImGui::IsWindowFocused();
 
     // --- picking (play mode too: the entities of the world in the view)
     if (hovered && !overUi && !overGizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        selected_ = pick(ImGui::GetMousePos());
+        EntityId hit = pick(ImGui::GetMousePos());
         const ImVec2 mouse = ImGui::GetMousePos();
         for (const LightIcon& icon : lightIcons_)  // icons are on top of the scene
-            if ((icon.screen.x - mouse.x) * (icon.screen.x - mouse.x) + (icon.screen.y - mouse.y) * (icon.screen.y - mouse.y) < 14.0f * 14.0f)
-                selected_ = icon.entity;
-        inspectAsset_ = false;
+            if ((icon.screen.x - mouse.x) * (icon.screen.x - mouse.x) + (icon.screen.y - mouse.y) * (icon.screen.y - mouse.y) < 14.0f * 14.0f &&
+                (session_ || !edit_.meta(icon.entity).locked))
+                hit = icon.entity;
+        if (session_) {
+            selected_ = hit;
+            inspectAsset_ = false;
+        } else {
+            clickSelect(hit, io.KeyCtrl || io.KeyShift, false);  // Ctrl/Shift+click: add to the selection
+        }
         ImGui::SetWindowFocus();
     }
 
@@ -529,22 +566,9 @@ void EditorApp::drawViewport() {
             if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmoOperation_ = 2;
         }
         if (!session_ && selected_ != kInvalidEntity && !inspectAsset_) {
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
-                edit_.destroy(selected_);
-                selected_ = kInvalidEntity;
-            } else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
-                selected_ = edit_.duplicate(selected_);
-            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) deleteSelection();
+            else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();
         }
-    }
-    // --- overlay: which world this is (play mode: server or a client, chosen in the Hierarchy)
-    std::string info = session_ ? trf("{}  |  {} objects", playWorldName(viewedPlayWorld_), drawn_.size())
-                                : trf("{}  |  {} objects", sceneDisplayName(), drawn_.size());
-    draw->AddText(ImVec2(viewportOrigin_.x + 10, viewportOrigin_.y + 8), IM_COL32(230, 230, 230, 220), info.c_str());
-    if (session_ && viewedPlayWorld_ > 0) {
-        ImGui::SetCursorScreenPos(ImVec2(viewportOrigin_.x + 10, viewportOrigin_.y + 26));
-        ImGui::Checkbox(tr("interpolation"), &interpolate_);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Show the client's smoothed positions (what its player sees) instead of the last received ones."));
     }
     ImGui::End();
 }
@@ -596,6 +620,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             if (!model && !marker && colliderId != kInvalidComponent && world->has(colliderId, e)) continue;  // collision only: wireframe
             if (!model && !marker && (render::isLightOnly(*world, e, modelId) || render::isCameraOnly(*world, e, modelId))) continue;  // icon overlay
             if (marker && !session_ && !settings_.showServerMarkers) continue;
+            if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;  // hidden in the Hierarchy
 
             render::DrawItem item;
             render::SceneInstance& in = item.instance;
@@ -632,7 +657,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
                 in.color[0] *= 0.7f;
                 in.color[2] *= 0.7f;
             }
-            in.highlight = (selectionVisible && e == selected_) ? 1.0f : 0.0f;
+            in.highlight = (selectionVisible && (e == selected_ || (!session_ && isSelected(e)))) ? 1.0f : 0.0f;
             render::appendModelItems(*scene_, item, model, drawItems_);  // a part per material of the model
             drawn_.push_back({e, item.mesh, in, marker});
         }

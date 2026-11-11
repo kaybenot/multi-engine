@@ -54,6 +54,8 @@ EventBus& eventsOf(void* world) { return static_cast<World*>(world)->events(); }
 
 // ---------------------------------------------------------------- C ABI exposed to C#
 
+const void* g_editorApi = nullptr;
+
 const abi::NativeApi& nativeApi() {
     static const abi::NativeApi api = [] {
         abi::NativeApi a{};
@@ -186,6 +188,7 @@ const abi::NativeApi& nativeApi() {
         a.eventUnsubscribe = [](void* world, uint64_t id) { eventsOf(world).unsubscribe(id); };
         a.eventDispatch = [](void* world) { eventsOf(world).dispatch(); };
         a.packageAssemblies = []() -> const char* { return packageAssemblyList().c_str(); };
+        a.editorApi = []() -> const void* { return g_editorApi; };
         return a;
     }();
     return api;
@@ -232,6 +235,8 @@ private:
 };
 
 }  // namespace
+
+void ManagedModule::setEditorApi(const void* api) { g_editorApi = api; }
 
 std::vector<std::filesystem::path> ManagedModule::packageAssemblies(const PackageSet& packages, const std::filesystem::path& engineManagedDir,
                                                                    uint32_t context) {

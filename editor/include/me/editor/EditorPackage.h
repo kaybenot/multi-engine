@@ -76,9 +76,15 @@ struct SceneOverlay {
 
 // How the inspector shows one field of a component (customizeField()).
 struct FieldWidget {
-    enum class Kind { Default, Hidden, Enum, Checkbox, Degrees, Color } kind = Kind::Default;
+    enum class Kind { Default, Hidden, Enum, Checkbox, Degrees, Color, Slider } kind = Kind::Default;
     std::vector<const char*> options;  // Enum: names (English, translated by the editor) for 0, 1, 2, ...
     const char* tooltip = nullptr;     // English
+    float min = 0.0f, max = 0.0f;      // Slider (Float / Int fields); also clamps Default numbers when min < max
+    std::string label;                 // shown instead of the field's name (empty: "fieldOfView" -> "Field Of View")
+    std::string header;                // a group title drawn above this field
+    std::string tooltipText;           // like tooltip, for texts that are not string literals (C# [Tooltip])
+    bool readOnly = false;
+    uint32_t assetTypes = 0;           // FieldKind::Asset: kinds of files it takes (bits 1 << AssetType); 0 = the field's own
 };
 
 class EditorPackage {

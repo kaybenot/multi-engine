@@ -14,6 +14,7 @@
 #include <SDL3/SDL_video.h>
 
 #include "EditorApp.h"
+#include "ProjectLayout.h"
 #include "LogBuffer.h"
 #include "me/core/Log.h"
 #include "me/world/Builtins.h"
@@ -433,11 +434,15 @@ void EditorApp::registerProjectTools() {
                 for (const std::string& id : packages_.enabledIds()) enabled.push_back(id);
                 out["enabledPackages"] = std::move(enabled);
                 out["gameBuild"] = {{"building", gameBuildState_.load() == 1}, {"runningProcesses", running_.size()}};
-                out["folders"] = {{"Assets", "scenes, prefabs, models, textures, materials, shader graphs"},
+                out["folders"] = {{"Assets", "content only (never C#): Scenes/, Prefabs/, Models/, Textures/, Materials/, Shaders/, Animations/, Audio/, Data/"},
                                   {"Scripts/Shared", "C# components, messages, events (server + client) -> Game.Shared.dll"},
                                   {"Scripts/Server", "C# server systems -> Game.Server.dll"},
                                   {"Scripts/Client", "C# client systems -> Game.Client.dll"},
+                                  {"Scripts/Editor", "C# editor extensions (MultiEngine.Editor: windows, menu items, inspectors) -> Game.Editor.dll, editor only"},
+                                  {"Packages/<id>", "packages: package.json, Scripts/<Shared|Server|Client|Editor>, Native/"},
                                   {"ProjectSettings", "project settings (project_settings_get / _set)"}};
+                out["layoutRule"] = "C# goes only into the four Scripts/ areas, content only into Assets/. The file tools refuse other places "
+                                    "and name the right one.";
                 return ToolResult::json(out);
             },
     });
@@ -610,10 +615,11 @@ void EditorApp::registerPlayTools() {
         .title = "Create C# script",
         .description =
             "Creates a C# script from the engine's templates in the right folder: a component (data, [Component] struct), a server "
-            "system or client system (behaviour), a network message or an event. Then edit it with file_write; the editor "
-            "compiles it automatically. Read docs_read('manual/02-scripting') to learn the scripting model first.",
+            "system or client system (behaviour), a network message, an event, or an editor extension (editor_window, inspector: "
+            "Scripts/Editor, editor only). Then edit it with file_edit; the editor compiles it automatically. Read "
+            "docs_read('manual/02-scripting') to learn the scripting model first.",
         .input = ToolSchema()
-                     .choice("kind", "What to create", {"component", "server_system", "client_system", "message", "event"}, true)
+                     .choice("kind", "What to create", {"component", "server_system", "client_system", "message", "event", "editor_window", "inspector"}, true)
                      .string("name", "Class name, e.g. 'Health' or 'RespawnSystem'", true)
                      .string("folder", "Folder under Scripts/ (default: the right one for the kind)"),
         .handler =
@@ -623,9 +629,15 @@ void EditorApp::registerPlayTools() {
                                                                          {"server_system", ScriptKind::ServerSystem},
                                                                          {"client_system", ScriptKind::ClientSystem},
                                                                          {"message", ScriptKind::Message},
-                                                                         {"event", ScriptKind::Event}};
+                                                                         {"event", ScriptKind::Event},
+                                                                         {"editor_window", ScriptKind::EditorWindow},
+                                                                         {"inspector", ScriptKind::Inspector}};
                 auto it = kKinds.find(args.string("kind"));
-                if (it == kKinds.end()) throw ToolError("kind must be component, server_system, client_system, message or event");
+                if (it == kKinds.end()) throw ToolError("kind must be component, server_system, client_system, message, event, editor_window or inspector");
+                if (it->second == ScriptKind::EditorWindow || it->second == ScriptKind::Inspector) {
+                    std::string error;
+                    if (!ensureEditorScriptsProject(options_.engineDir, project_, &error)) throw ToolError(error);
+                }
                 const std::string name = args.string("name");
                 if (!isIdentifier(name)) throw ToolError("'" + name + "' is not a valid C# class name.");
                 fs::path preferred = args.has("folder") ? projectPath(args.string("folder"), false) : fs::path();

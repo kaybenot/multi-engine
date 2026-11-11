@@ -1,7 +1,10 @@
 // Tests of the editor's tool registry (me/editor/EditorTools.h) and the MCP server's JSON-RPC
 // handling (editor/src/mcp/McpServer.h), without a window: tools are plain functions here and
 // the "main thread" is this test's loop calling pump().
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <iterator>
 #include <fstream>
 #include <atomic>
 #include <chrono>
@@ -10,8 +13,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include "EditScene.h"
+#include "ProjectLayout.h"
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
+#include "me/editor/EditorUi.h"
 
 using namespace me;
 using namespace me::editor;
@@ -295,12 +301,143 @@ void testMcpProtocol() {
 
 }  // namespace
 
+
+// Where files belong (ProjectLayout.h): C# only in the Scripts/ areas, content only in Assets/.
+void testProjectLayout() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_layout_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "Scripts" / "Shared", ec);
+    Project project;
+    project.name = "Test";
+    project.root = root;
+
+    CHECK(guessScriptArea("public sealed class A : ServerSystem {}") == ScriptArea::Server);
+    CHECK(guessScriptArea("public sealed class A : ClientSystem {}") == ScriptArea::Client);
+    CHECK(guessScriptArea("using MultiEngine.Editor;\n[EditorWindow(\"Tools/X\")] class W : EditorWindow {}") == ScriptArea::Editor);
+    CHECK(guessScriptArea("[Component] public partial struct H : IComponent {}") == ScriptArea::Shared);
+    CHECK(guessScriptArea("static class Util {}") == ScriptArea::None);
+
+    CHECK(scriptAreaOf(project, root / "Scripts" / "Server" / "A.cs") == ScriptArea::Server);
+    CHECK(scriptAreaOf(project, root / "Scripts" / "A.cs") == ScriptArea::None);  // directly in Scripts/: compiles nowhere
+    CHECK(scriptAreaOf(project, root / "Packages" / "com.x" / "Scripts" / "Editor" / "T.cs") == ScriptArea::Editor);
+    CHECK(scriptAreaOf(project, root / "Assets" / "Samples" / "p" / "s" / "Scripts" / "Client" / "C.cs") == ScriptArea::Client);
+
+    fs::path suggested;
+    const std::string server = "class S : ServerSystem {}";
+    CHECK(!layoutProblem(project, root / "Assets" / "S.cs", &server, &suggested).empty());
+    CHECK(suggested == root / "Scripts" / "Server" / "S.cs");
+    CHECK(!layoutProblem(project, root / "Scripts" / "Client" / "S.cs", &server, &suggested).empty());
+    CHECK(suggested == root / "Scripts" / "Server" / "S.cs");
+    CHECK(layoutProblem(project, root / "Scripts" / "Server" / "Deep" / "S.cs", &server, &suggested).empty());
+    const std::string component = "[Component] public partial struct Cam : IComponent {}";
+    CHECK(layoutProblem(project, root / "Scripts" / "Client" / "Cam.cs", &component, &suggested).empty());  // client-side data is fine
+    CHECK(!layoutProblem(project, root / "Scripts" / "Editor" / "Cam.cs", &component, &suggested).empty());
+    CHECK(!layoutProblem(project, root / "Scripts" / "Tree.fbx", nullptr, &suggested).empty());
+    CHECK(suggested == root / "Assets" / "Models" / "Tree.fbx");
+    CHECK(layoutProblem(project, root / "Assets" / "Anything" / "Tree.fbx", nullptr, &suggested).empty());
+
+    // a misplaced file is found; a model in Assets/ itself is only a suggestion
+    { std::ofstream(root / "Scripts" / "Shared" / "Loose.cs") << "class L : ServerSystem {}"; }
+    fs::create_directories(root / "Assets", ec);
+    { std::ofstream(root / "Assets" / "Rock.obj") << "v 0 0 0"; }
+    const auto issues = checkProjectLayout(project);
+    bool foundCs = false, foundTip = false;
+    for (const LayoutIssue& i : issues) {
+        if (i.file.filename() == "Loose.cs") foundCs = i.error && i.suggested == root / "Scripts" / "Server" / "Loose.cs";
+        if (i.file.filename() == "Rock.obj") foundTip = !i.error && i.suggested == root / "Assets" / "Models" / "Rock.obj";
+    }
+    CHECK(foundCs);
+    CHECK(foundTip);
+
+    // Game.Editor: the project file and its entry in the solution (once)
+    fs::create_directories(root / "engine" / "templates" / "project" / "Scripts" / "Editor", ec);
+    { std::ofstream(root / "engine" / "templates" / "project" / "Scripts" / "Editor" / "Game.Editor.csproj") << "<Project><RootNamespace>{{NAMESPACE}}</RootNamespace></Project>"; }
+    { std::ofstream(project.solution(), std::ios::binary) << "Project(\"x\") = \"Game.Shared\"\r\nEndProject\r\nGlobal\r\n\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\r\n\tEndGlobalSection\r\nEndGlobal\r\n"; }
+    std::string error;
+    CHECK(ensureEditorScriptsProject(root / "engine", project, &error));
+    CHECK(ensureEditorScriptsProject(root / "engine", project, &error));
+    std::ifstream sln(project.solution(), std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(sln)), std::istreambuf_iterator<char>());
+    size_t count = 0;
+    for (size_t pos = 0; (pos = text.find("Game.Editor.csproj", pos)) != std::string::npos; ++pos) ++count;
+    CHECK(count == 1);
+    CHECK(text.find("Debug|Any CPU.Build.0") != std::string::npos);
+    std::ifstream csproj(root / "Scripts" / "Editor" / "Game.Editor.csproj");
+    const std::string proj((std::istreambuf_iterator<char>(csproj)), std::istreambuf_iterator<char>());
+    CHECK(proj.find("<RootNamespace>Test</RootNamespace>") != std::string::npos);
+    fs::remove_all(root, ec);
+}
+
+// The Hierarchy's folders: saved with the scene, renamed / removed with their entities, undoable.
+void testSceneFolders() {
+    EditScene scene;
+    const EntityId a = scene.createEntity("A"), b = scene.createEntity("B");
+    EntityMeta m;
+    m.folder = "Enemies/Goblins";
+    scene.setMeta(a, m);
+    m.folder = "Enemies";
+    m.hidden = true;
+    scene.setMeta(b, m);
+    scene.commit();
+    CHECK(scene.folders() == (std::vector<std::string>{"Enemies", "Enemies/Goblins"}));
+
+    // rename with an element of folders() as the argument (it changes while renaming)
+    scene.renameFolder(scene.folders()[0], "Monsters");
+    CHECK(scene.meta(a).folder == "Monsters/Goblins");
+    CHECK(scene.meta(b).folder == "Monsters");
+    CHECK(scene.folders() == (std::vector<std::string>{"Monsters", "Monsters/Goblins"}));
+
+    // save / load keeps folders, also empty ones; hidden stays
+    scene.addFolder("Empty/Inner");
+    const json saved = scene.save();
+    scene.load(saved);
+    CHECK(scene.meta(a).folder == "Monsters/Goblins");
+    CHECK(scene.meta(b).hidden);
+    CHECK(std::find(scene.folders().begin(), scene.folders().end(), "Empty/Inner") != scene.folders().end());
+
+    // removing a folder moves its content up
+    scene.removeFolder(scene.folders()[std::find(scene.folders().begin(), scene.folders().end(), "Monsters") - scene.folders().begin()]);
+    CHECK(scene.meta(a).folder == "Goblins");
+    CHECK(scene.meta(b).folder.empty());
+
+    // a copy keeps the folder, not hidden / locked
+    const EntityId c = scene.duplicate(b);
+    CHECK(c != kInvalidEntity && !scene.meta(c).hidden);
+
+    // undo goes back to the last committed state (before the renames)
+    scene.commit();
+    CHECK(scene.undo());
+    CHECK(scene.meta(a).folder == "Enemies/Goblins");
+}
+
+// Themes: JSON round trip.
+void testThemes() {
+    const auto& builtins = ui::builtinThemes();
+    CHECK(builtins.size() >= 4);
+    ui::Theme t = builtins[1];
+    t.name = "Mine";
+    t.fontSize = 18.0f;
+    t.colors[ImGuiCol_WindowBg] = ImVec4(0.2f, 0.4f, 0.6f, 1.0f);
+    ui::Theme back;
+    CHECK(ui::themeFromJson(ui::themeToJson(t), back));
+    CHECK(back.name == "Mine" && back.fontSize == 18.0f);
+    CHECK(std::abs(back.colors[ImGuiCol_WindowBg].y - 0.4f) < 0.01f);
+    CHECK(!ui::themeFromJson(json::object(), back));
+}
+
 int main() {
     struct Test {
         const char* name;
         void (*fn)();
     };
-    const Test tests[] = {{"tool registry", testRegistry}, {"tool arguments and results", testArgsAndResults}, {"MCP protocol", testMcpProtocol}};
+    const Test tests[] = {{"tool registry", testRegistry},
+                          {"tool arguments and results", testArgsAndResults},
+                          {"MCP protocol", testMcpProtocol},
+                          {"project layout", testProjectLayout},
+                          {"scene folders", testSceneFolders},
+                          {"themes", testThemes}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

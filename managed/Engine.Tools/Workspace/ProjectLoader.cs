@@ -163,8 +163,8 @@ internal static class ProjectLoader
         };
 
         foreach (var file in EnumerateSources(dir)) data.SourceFiles.Add(file);
-        // Packages/<id>/Scripts/<Shared|Server|Client>/ compile into Game.<area> (see the project template)
-        string? area = name switch { "Game.Shared" => "Shared", "Game.Server" => "Server", "Game.Client" => "Client", _ => null };
+        // Packages/<id>/Scripts/<Shared|Server|Client|Editor>/ compile into Game.<area> (see the project template)
+        string? area = name switch { "Game.Shared" => "Shared", "Game.Server" => "Server", "Game.Client" => "Client", "Game.Editor" => "Editor", _ => null };
         string? projectRoot = FindProjectRoot(dir);
         if (area != null && projectRoot != null && Directory.Exists(Path.Combine(projectRoot, "Packages")))
             foreach (var package in Directory.EnumerateDirectories(Path.Combine(projectRoot, "Packages")))

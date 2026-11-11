@@ -17,6 +17,7 @@
 #include <imgui.h>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/core/InputControls.h"
 #include "me/editor/Widgets.h"
 
@@ -337,7 +338,7 @@ void EditorApp::drawInputActionsWindow() {
             ImGui::PopID();
         }
         if (actions.empty()) ImGui::TextDisabled("%s", tr("No actions yet: + adds one."));
-        else ImGui::TextDisabled("%s", tr("Right-click an action to add bindings and composites."));
+        else ui::hint(tr("Right-click an action to add bindings and composites."));
         if (deleteAction >= 0) {
             actions.erase(actions.begin() + deleteAction);
             inputAction_ = inputBinding_ = -1;

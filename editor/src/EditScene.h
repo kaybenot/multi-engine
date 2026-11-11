@@ -10,11 +10,23 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetDatabase.h"
 #include "me/packages/Package.h"
 #include "me/runtime/GameModule.h"
 #include "me/world/World.h"
 
 namespace me::editor {
+
+// What the editor keeps about an entity besides its components (saved in the scene file under
+// "editor"; the game never reads it): its folder in the Hierarchy, the prefab it was placed from,
+// and whether it is hidden / locked in the Scene view.
+struct EntityMeta {
+    std::string folder;  // "Enemies/Goblins"; empty = top level
+    AssetId prefab = 0;  // placed from this prefab (Hierarchy: group by prefab)
+    bool hidden = false;
+    bool locked = false;
+    bool empty() const { return folder.empty() && prefab == 0 && !hidden && !locked; }
+};
 
 class EditScene {
 public:
@@ -48,6 +60,16 @@ public:
     EntityId instantiate(const nlohmann::json& entityData, std::vector<std::string>* warnings = nullptr);
     nlohmann::json saveEntity(EntityId e) const;  // including missing components
 
+    // Editor-only data of entities and the Hierarchy's folders (paths with '/', parents included).
+    const EntityMeta& meta(EntityId e) const;
+    void setMeta(EntityId e, const EntityMeta& meta);  // marks the scene changed
+    const std::vector<std::string>& folders() const { return folders_; }
+    void addFolder(const std::string& path);
+    // Renames / moves a folder (its subfolders and entities follow).
+    void renameFolder(const std::string& from, const std::string& to);
+    // Removes a folder; its entities and subfolders move to the parent folder.
+    void removeFolder(const std::string& path);
+
     // Missing (unknown) components of an entity: name -> saved fields
     const nlohmann::json* missing(EntityId e) const;
     void removeMissing(EntityId e, const std::string& component);
@@ -72,6 +94,9 @@ private:
     std::unique_ptr<RpcRegistry> rpcs_;
     std::unique_ptr<World> world_;
     std::unordered_map<EntityId, nlohmann::json> missing_;
+    std::unordered_map<EntityId, EntityMeta> meta_;
+    std::vector<std::string> folders_;  // sorted
+    void normalizeFolders();
     std::filesystem::path file_;
 
     std::vector<std::string> undo_, redo_;

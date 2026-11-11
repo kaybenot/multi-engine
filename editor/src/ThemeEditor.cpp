@@ -1,0 +1,179 @@
+// Preferences > Appearance: the editor's theme. Built-in themes plus the user's own, which are
+// JSON files in the editor's settings folder (Themes/<name>.json) - copy them to share a look.
+// Every change is applied at once; "Save as new theme" keeps it.
+#include <algorithm>
+#include <cstring>
+
+#include "EditorApp.h"
+#include "me/core/Log.h"
+#include "me/editor/Platform.h"
+#include "me/editor/Widgets.h"
+
+namespace me::editor {
+namespace fs = std::filesystem;
+
+void EditorApp::applyThemeNamed(const std::string& name) {
+    const ui::Theme* found = nullptr;
+    for (const ui::Theme& t : themes_)
+        if (t.name == name) found = &t;
+    if (!found) found = &ui::builtinThemes().front();
+    themeDraft_ = *found;
+    themeEdited_ = false;
+    ui::applyTheme(themeDraft_, dpiScale_);
+}
+
+void EditorApp::drawAppearancePreferences() {
+    ImGui::SeparatorText(tr("Appearance"));
+    bool apply = false;
+    if (ui::beginProperties("##theme")) {
+        ui::propertyRow(tr("Theme"), tr("Built-in themes and your own (saved in the editor's settings folder, Themes/)."));
+        const std::string current = themeDraft_.name + (themeEdited_ ? " *" : "");
+        if (ImGui::BeginCombo("##theme", current.c_str())) {
+            bool separated = false;
+            for (const ui::Theme& t : themes_) {
+                if (!t.builtin && !separated) {
+                    ImGui::SeparatorText(tr("Your themes"));
+                    separated = true;
+                }
+                if (ImGui::Selectable(t.name.c_str(), t.name == settings_.theme)) {
+                    settings_.theme = t.name;
+                    saveSettings();
+                    applyThemeNamed(t.name);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ui::propertyRow(tr("Font size"));
+        apply |= ui::sliderFloat("##font", &themeDraft_.fontSize, 12.0f, 22.0f, "%.0f px", 8.0f, 40.0f, 0.1f);
+        ui::propertyRow(tr("Interface scale"), tr("On top of the monitor's scale: everything gets bigger or smaller."));
+        apply |= ui::sliderFloat("##scale", &themeDraft_.uiScale, 0.75f, 1.5f, "%.2fx", 0.5f, 3.0f, 0.01f);
+        ui::propertyRow(tr("Accent color"), tr("Selection, active buttons, checkboxes."));
+        apply |= ImGui::ColorEdit4("##accent", &themeDraft_.accent.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+        ui::propertyRow(tr("Corner rounding"));
+        float rounding = themeDraft_.frameRounding;
+        if (ui::sliderFloat("##rounding", &rounding, 0.0f, 8.0f, "%.0f", 0.0f, 12.0f, 0.1f)) {
+            themeDraft_.frameRounding = themeDraft_.grabRounding = rounding;
+            themeDraft_.windowRounding = themeDraft_.popupRounding = themeDraft_.tabRounding = std::min(rounding + 1.0f, 12.0f);
+            apply = true;
+        }
+        ui::propertyRow(tr("Spacing"));
+        float spacing = themeDraft_.itemSpacingY;
+        if (ui::sliderFloat("##spacing", &spacing, 2.0f, 10.0f, "%.0f", 0.0f, 20.0f, 0.1f)) {
+            themeDraft_.itemSpacingY = spacing;
+            themeDraft_.itemSpacingX = spacing + 3.0f;
+            themeDraft_.framePaddingY = std::max(2.0f, spacing * 0.8f);
+            themeDraft_.framePaddingX = themeDraft_.framePaddingY + 2.0f;
+            apply = true;
+        }
+        ui::propertyRow(tr("Inspector name column"), tr("Share of the inspector's width for field names."));
+        float column = themeDraft_.labelColumn * 100.0f;
+        if (ui::sliderFloat("##column", &column, 20.0f, 60.0f, "%.0f%%", 15.0f, 70.0f, 0.5f)) {
+            themeDraft_.labelColumn = column / 100.0f;
+            apply = true;
+        }
+        ui::propertyRow(tr("Field borders"));
+        bool borders = themeDraft_.frameBorder > 0;
+        if (ImGui::Checkbox("##borders", &borders)) {
+            themeDraft_.frameBorder = borders ? 1.0f : 0.0f;
+            apply = true;
+        }
+        ui::endProperties();
+    }
+    // the main colors; every ImGui color below
+    if (ImGui::TreeNode(tr("Colors"))) {
+        static const std::pair<ImGuiCol, const char*> kMain[] = {
+            {ImGuiCol_WindowBg, TR_NOOP("Window background")}, {ImGuiCol_MenuBarBg, TR_NOOP("Menu bar and toolbars")},
+            {ImGuiCol_FrameBg, TR_NOOP("Fields")},             {ImGuiCol_Button, TR_NOOP("Buttons")},
+            {ImGuiCol_Header, TR_NOOP("Selection")},           {ImGuiCol_Text, TR_NOOP("Text")},
+            {ImGuiCol_TextDisabled, TR_NOOP("Dimmed text")},   {ImGuiCol_Border, TR_NOOP("Borders")},
+            {ImGuiCol_Tab, TR_NOOP("Tabs")},                   {ImGuiCol_TabSelected, TR_NOOP("Selected tab")},
+            {ImGuiCol_TitleBgActive, TR_NOOP("Title bar")},    {ImGuiCol_PopupBg, TR_NOOP("Menus and popups")},
+        };
+        if (ui::beginProperties("##colors")) {
+            for (const auto& [col, name] : kMain) {
+                ImGui::PushID(col);
+                ui::propertyRow(tr(name));
+                apply |= ImGui::ColorEdit4("##c", &themeDraft_.colors[col].x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+                ImGui::PopID();
+            }
+            ui::endProperties();
+        }
+        if (ImGui::TreeNode(tr("All colors"))) {
+            if (ui::beginProperties("##all")) {
+                for (int i = 0; i < ImGuiCol_COUNT; ++i) {
+                    ImGui::PushID(i);
+                    ui::propertyRow(ImGui::GetStyleColorName(i));
+                    apply |= ImGui::ColorEdit4("##c", &themeDraft_.colors[i].x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+                    ImGui::PopID();
+                }
+                ui::endProperties();
+            }
+            ImGui::TreePop();
+        }
+        ImGui::TreePop();
+    }
+    if (apply) {
+        themeEdited_ = true;
+        ui::applyTheme(themeDraft_, dpiScale_);
+    }
+
+    // keep the changes: save as a new theme (or over your own)
+    const bool own = !themeDraft_.builtin;
+    if (themeEdited_) {
+        ui::hint(own ? tr("Changed: save it, or save it as a new theme.") : tr("A built-in theme cannot be changed: save your changes as a new theme."));
+        if (own && ui::button(tr("Save"), ui::Icon::Check)) {
+            std::string error;
+            if (ui::saveTheme(themesFolder(), themeDraft_, &error)) {
+                themes_ = ui::loadThemes(themesFolder());
+                themeEdited_ = false;
+            } else {
+                logError("{}", error);
+            }
+        }
+        if (own) ImGui::SameLine();
+        if (ui::button(tr("Revert"), ui::Icon::Refresh)) applyThemeNamed(settings_.theme);
+    }
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
+    ImGui::InputTextWithHint("##newName", tr("new theme name"), themeName_, sizeof(themeName_));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(themeName_[0] == 0);
+    if (ui::button(tr("Save as new theme"), ui::Icon::Plus)) {
+        ui::Theme copy = themeDraft_;
+        copy.name = themeName_;
+        copy.builtin = false;
+        std::string error;
+        if (ui::saveTheme(themesFolder(), copy, &error)) {
+            themes_ = ui::loadThemes(themesFolder());
+            settings_.theme = copy.name;
+            saveSettings();
+            applyThemeNamed(copy.name);
+            themeName_[0] = 0;
+            logInfo("{}", trf("Theme saved: {}", pathToUtf8(themesFolder() / (copy.name + ".json"))));
+        } else {
+            logError("{}", error);
+        }
+    }
+    ImGui::EndDisabled();
+    if (own) {
+        ImGui::SameLine();
+        if (ui::button(tr("Delete theme"), ui::Icon::Close)) {
+            ui::deleteTheme(themesFolder(), themeDraft_.name);
+            themes_ = ui::loadThemes(themesFolder());
+            settings_.theme = ui::builtinThemes().front().name;
+            saveSettings();
+            applyThemeNamed(settings_.theme);
+        }
+    }
+    ImGui::SameLine();
+    if (ui::iconButton("##folder", ui::Icon::FolderOpen, tr("Open the themes folder (share a theme: copy its .json file)"))) {
+        std::error_code ec;
+        fs::create_directories(themesFolder(), ec);
+        revealInFileManager(themesFolder());
+    }
+    if (ImGui::SmallButton(tr("Reload themes from disk"))) {
+        themes_ = ui::loadThemes(themesFolder());
+        applyThemeNamed(settings_.theme);
+    }
+}
+
+}  // namespace me::editor

@@ -20,6 +20,7 @@
 #include "EditorCamera.h"
 #include "EditorSettings.h"
 #include "GameBuild.h"
+#include "ProjectLayout.h"
 #include "ProjectTools.h"
 #include "Thumbnails.h"
 #include "ToolRegistryImpl.h"
@@ -28,6 +29,7 @@
 #include "me/core/Input.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/Git.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
@@ -110,6 +112,22 @@ public:
     const ComponentRegistry& registry() const override { return const_cast<EditScene&>(edit_).registry(); }
     EntityId selectedEntity() const override { return inspectAsset_ ? kInvalidEntity : selected_; }
     void selectEntity(EntityId entity) override;
+    // for C# editor extensions (ManagedEditor.cpp: the functions C# calls)
+    bool managedAssetField(uint64_t* id, uint32_t kinds);
+    bool managedEntityField(uint32_t* entity);
+    void managedAssetPreview(uint64_t id, float size);
+    void* managedEditWorld();
+    void* managedViewedWorld();
+    bool managedIsPlaying() const;
+    std::vector<EntityId> managedSelection();
+    void managedSelect(const std::vector<EntityId>& entities);
+    void managedMarkChanged();
+    uint32_t managedCreateEntity(const char* name);
+    std::string managedAssetPath(uint64_t id) const;
+    uint64_t managedAssetByPath(const std::string& relative) const;
+    std::string managedSelectedAsset() const;
+    std::string managedProjectFolder() const;
+    std::vector<AssetId> managedListAssets(uint32_t kinds) const;
     EntityId createEntity(const char* name) override;
     EntityId createCamera();  // Entity > Camera: Camera + ClientOnly, looking at the view's center
     void markSceneChanged() override { edit_.markChanged(); }
@@ -239,6 +257,10 @@ private:
     void drawWindowMenu();
     void drawComponentMenu();
     void drawEntityMenu();
+    // The "create an entity" items (Entity menu, Hierarchy "+" and right-click menu share them).
+    void drawCreateEntityItems();
+    // Items of C# [MenuItem("<menu>/...")] methods for a top menu ("Tools", "Entity", ...).
+    void drawManagedMenuItems(const char* menu);
     void drawAssetsMenu();
     void handleShortcuts();
     void drawDockLayout();
@@ -250,8 +272,24 @@ private:
     void drawHierarchy();
     void drawEditHierarchy();
     void drawPlayHierarchy();
+    // selection of several entities (Hierarchy.cpp)
+    void syncSelection();
+    bool isSelected(EntityId e) const;
+    std::vector<EntityId> selectedEntities() const;
+    void clickSelect(EntityId e, bool ctrl, bool shift, const std::vector<EntityId>* order = nullptr);
+    void deleteSelection();
+    void duplicateSelection();
+    void moveToFolder(const std::vector<EntityId>& entities, const std::string& folder);
+    std::string newFolderName(const std::string& parent) const;
+    // Where new entities go: the folder selected in the Hierarchy (or of the selected entity).
+    std::string currentCreateFolder() const;
+    void putInCurrentFolder(EntityId e);
+    void drawEntityRow(World& world, EntityId e, const std::vector<EntityId>& order, bool showFolder);
+    void drawEntityContextMenu(EntityId e);
     void drawInspector();
     void drawEditEntityInspector(EntityId e);
+    // Icon, name field, id and chips (server / client only, prefab, folder) of an entity.
+    void drawEntityHeader(World& world, EntityId e, bool editable, const char* where);
     void drawPlayEntityInspector();
     void drawAssetInspector();
     void drawPrefabInspector();
@@ -264,8 +302,30 @@ private:
     bool drawEditableComponents(World& world, EntityId e, const nlohmann::json* missing,
                                 const std::function<void(const std::string&)>& removeMissing);
     bool addComponentList(World& world, EntityId e);  // the "Add component" choices
+    // A component's "..." menu (reset, copy / paste values, edit script, remove).
+    bool drawComponentMenu(World& world, EntityId e, const ComponentDesc& desc, bool& remove);
+    ui::Icon componentIcon(const std::string& name) const;
+    std::filesystem::path scriptDeclaring(std::string_view typeName) const;  // .cs declaring a type ("" if none)
+    // ---- C# editor extensions (ManagedEditor.cpp)
+    void initManagedEditor();     // gives C# the editor's functions (before C# loads)
+    void refreshManagedEditor();  // after C# (re)loaded: menus, toolbars, inspectors, field attributes
+    void saveManagedWindows();    // which C# windows are open (reopened with the project)
+    int32_t editorCall(int32_t op, int64_t a, int64_t b, const char* text);
+    bool editorCallReady() const;
+    void drawManagedWindows();
+    std::vector<std::string> managedTopMenus() const;  // menus of their own ("MyGame/...")
+    // C# ComponentInspector<T> for a component; `replaced`: draw no default fields.
+    bool drawManagedInspector(World& world, EntityId e, const ComponentDesc& desc, bool& replaced);
+    // C# field attributes ([Range], [Tooltip], [Header], [AssetType], ...) of a component's field.
+    void applyManagedFieldHints(const ComponentDesc& desc, const FieldDesc& field, FieldWidget& widget) const;
+    // A reference to a project file of the kinds in `mask` (AssetPicker.cpp). Returns true if changed.
+    bool assetField(const char* id, uint64_t& value, uint32_t mask, bool readOnly = false);
+    // The asset's thumbnail (or its kind's icon) in a rectangle of the current window.
+    void drawAssetPicture(const AssetInfo* info, ImVec2 min, ImVec2 max, float rounding);
     void drawViewport();
     void drawViewportToolbar();
+    // C# [ToolbarItem("Scene" | "Game" | "Hierarchy" | "Project")] methods (ManagedEditor.cpp)
+    void drawManagedToolbarItems(const char* toolbar);
     bool drawGizmo();
     // Game view (GameView.cpp): what the player sees through the active camera entity of a
     // client (play mode) or of the edited scene (edit mode). In play mode it has the input.
@@ -277,6 +337,7 @@ private:
     void drawContentBrowser();
     void drawFolderTree(const std::filesystem::path& folder, const char* label);
     void drawContentGrid();
+    void drawProjectLayoutWindow();  // Tools > Check Project Layout
     void drawContentContextMenu(const std::filesystem::path& folder);
     void drawCreateMenuItems(const std::filesystem::path& folder);
     void drawItemContextMenu(const std::filesystem::path& path);
@@ -289,6 +350,9 @@ private:
     // Prefs window (PrefsWindow.cpp): Saved/Prefs/*.json of play mode
     void drawPrefsWindow();
     void drawPreferences();
+    void drawAppearancePreferences();  // themes (ThemeEditor.cpp)
+    std::filesystem::path themesFolder() const { return options_.userDir / "Themes"; }
+    void applyThemeNamed(const std::string& name);
     void drawModals();
     void openModal(Modal modal) { requestedModal_ = modal; }
 
@@ -526,6 +590,24 @@ private:
     char hierarchyFilter_[64] = {};
     bool focusRequested_ = false;
     bool renameEntityRequested_ = false;
+    // Hierarchy (Hierarchy.cpp): several selected entities (selected_ is the one in the inspector
+    // and under the gizmo), folders, grouping
+    std::vector<EntityId> selection_;
+    EntityId selectionAnchor_ = kInvalidEntity;  // Shift+click selects from here
+    int hierarchyGroup_ = 0;                     // 0 folders, 1 prefab, 2 kind, 3 none
+    std::string hierarchyFolder_;                // the selected folder (new entities go there)
+    bool hierarchyFolderSelected_ = false;
+    std::string renamingFolder_;
+    char folderNameBuffer_[128] = {};
+    bool folderRenameFocus_ = false;
+    int setAllFoldersOpen_ = -1;  // -1 keep, 0 collapse, 1 expand (applied for one frame)
+    bool showHiddenEntities_ = false;
+    // themes (Preferences > Appearance)
+    float dpiScale_ = 1.0f;
+    std::vector<ui::Theme> themes_;
+    ui::Theme themeDraft_;        // being edited (applied live)
+    bool themeEdited_ = false;    // the draft differs from the saved theme
+    char themeName_[64] = {};
 
     // prefab inspector
     std::unique_ptr<World> prefabWorld_;
@@ -541,7 +623,24 @@ private:
     char renameBuffer_[256] = {};
     bool renameFocus_ = false;
     float tileSize_ = 84.0f;
+    bool contentListView_ = false;
+    int contentKind_ = -1;  // AssetType shown (search), -1 = all
+    std::vector<LayoutIssue> layoutIssues_;
+    double layoutCheckedAt_ = -10.0;
     std::string assetFilter_;  // asset / component picker popups
+    bool assetPickerGrid_ = true;
+    nlohmann::json componentClipboard_;  // Copy values / Paste values of a component
+    // C# editor extensions (ManagedEditor.cpp)
+    struct ManagedMenuItem {
+        std::string path;
+        bool window = false;
+        bool editModeOnly = false;
+    };
+    std::vector<ManagedMenuItem> managedMenus_;
+    std::unordered_set<std::string> managedToolbars_;
+    std::unordered_set<std::string> managedInspectors_;
+    nlohmann::json managedFieldHints_ = nlohmann::json::object();
+    bool managedWindowsRestored_ = false;
 
     // viewport
     EditorCamera camera_;

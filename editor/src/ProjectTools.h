@@ -22,8 +22,8 @@ bool createProject(const std::filesystem::path& engineDir, const std::filesystem
 std::vector<std::filesystem::path> writeAiGuide(const std::filesystem::path& engineDir, const std::filesystem::path& projectRoot,
                                                 const std::string& projectName, std::string* error);
 
-enum class ScriptKind { Component, ServerSystem, ClientSystem, Message, Event };
-inline constexpr int kScriptKindCount = 5;
+enum class ScriptKind { Component, ServerSystem, ClientSystem, Message, Event, EditorWindow, Inspector };
+inline constexpr int kScriptKindCount = 7;
 const char* scriptKindName(ScriptKind kind);  // English UI name, e.g. "C# Component"
 
 // The folder a script of this kind belongs to. Components may live in Shared (replicated or

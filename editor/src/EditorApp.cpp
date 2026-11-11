@@ -1,6 +1,8 @@
 // EditorApp: project / scene / script / asset management, play mode, menus and dialogs.
 // Panels are in EditorPanels.cpp, EditorViewport.cpp and ContentBrowser.cpp.
 #include "EditorApp.h"
+#include "ProjectLayout.h"
+#include "me/editor/EditorUi.h"
 
 #include "code/LspClient.h"
 
@@ -133,6 +135,11 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     registerBuiltinTools();
     settingsFile_ = options_.userDir / "settings.json";
     settings_.load(settingsFile_);
+    initManagedEditor();
+    // the look: a theme (Preferences > Appearance); the monitor's scale was set by the window
+    dpiScale_ = ImGui::GetStyle().FontScaleDpi > 0 ? ImGui::GetStyle().FontScaleDpi : 1.0f;
+    themes_ = ui::loadThemes(themesFolder());
+    applyThemeNamed(settings_.theme);
 
     // Engine packages: packages/<id>/package.json, their libraries next to the editor.
     PackageCatalog::instance().scanEngine(options_.engineDir / "packages", options_.binDir);
@@ -196,6 +203,7 @@ void EditorApp::shutdown() {
     tools_.shutdown();  // pending tool calls fail, new ones are refused
     screenshots_.clear();
     settings_.modules["codeEditor"] = codeEditor_.settings();
+    if (projectOpen_) saveManagedWindows();  // C# windows reopen next time
     codeEditor_.closeProject();  // stops the C# language server
     if (buildThread_.joinable()) buildThread_.join();
     if (packageBuildThread_.joinable()) packageBuildThread_.join();
@@ -242,6 +250,10 @@ void EditorApp::writeEngineProps() {
              << "</HintPath>\n      <Private>false</Private>\n    </Reference>\n";
 #endif
     text << "  </ItemGroup>\n"
+            "  <!-- Scripts/Editor and Packages/<id>/Scripts/Editor: editor extensions (Game.Editor, loaded only by the editor). -->\n"
+            "  <PropertyGroup Condition=\"'$(MSBuildProjectName)' == 'Game.Editor'\">\n"
+            "    <MultiEnginePackageArea>Editor</MultiEnginePackageArea>\n"
+            "  </PropertyGroup>\n"
             "  <!-- Samples imported from packages (Package Manager > Samples > Import) compile with the game:\n"
             "       Assets/Samples/<package>/<sample>/Scripts/Shared|Server|Client like Scripts/. -->\n"
             "  <ItemGroup Condition=\"'$(MultiEnginePackageArea)' != ''\">\n"
@@ -304,6 +316,18 @@ bool EditorApp::openProject(const fs::path& folder) {
     swapInRebuiltPackages();  // libraries rebuilt while a previous editor had them loaded
     loadPackages();           // before the first refresh: importers are packages
     writeEngineProps();       // after the packages: their C# assemblies are referenced there
+    {
+        // editor extensions in Scripts/Editor or a package's Scripts/Editor: Game.Editor builds them
+        // (projects made before it existed get the project file now)
+        bool editorCode = false;
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(project_.scriptsDir() / "Editor", ec), end; !editorCode && !ec && it != end; it.increment(ec))
+            editorCode = it->path().extension() == ".cs";
+        for (const auto& package : fs::directory_iterator(project_.packagesDir(), ec))
+            editorCode |= fs::is_directory(package.path() / "Scripts" / "Editor", ec);
+        std::string error;
+        if (editorCode && !ensureEditorScriptsProject(options_.engineDir, project_, &error)) logError("{}", error);
+    }
     buildOutdatedPackages();  // project packages with C++ code: built in the background, then loaded
     refreshAssets();
     settings_.addRecent(project_.root);
@@ -328,6 +352,8 @@ bool EditorApp::openProject(const fs::path& folder) {
 }
 
 void EditorApp::closeProject() {
+    if (projectOpen_) saveManagedWindows();
+    managedWindowsRestored_ = false;
     codeEditor_.closeProject();
     stopPlay();
     if (buildThread_.joinable()) buildThread_.join();
@@ -362,6 +388,7 @@ void EditorApp::loadManagedModule() {
 #endif
     rebuildTypes();
     registerManagedTools();
+    refreshManagedEditor();  // C# windows, menu items, inspectors
 }
 
 void EditorApp::configureManaged() {
@@ -492,7 +519,8 @@ fs::file_time_type EditorApp::newestScriptTime() const {
 bool EditorApp::scriptsOutdated() const {
     std::error_code ec;
     fs::file_time_type oldestDll = fs::file_time_type::max();
-    for (const char* dll : {"Game.Shared.dll", "Game.Server.dll", "Game.Client.dll"}) {
+    for (const char* dll : {"Game.Shared.dll", "Game.Server.dll", "Game.Client.dll", "Game.Editor.dll"}) {
+        if (std::string_view(dll) == "Game.Editor.dll" && !fs::exists(project_.scriptsDir() / "Editor" / "Game.Editor.csproj", ec)) continue;
         fs::path p = project_.managedDir() / dll;
         if (!fs::exists(p, ec)) return true;
         oldestDll = std::min(oldestDll, fs::last_write_time(p, ec));
@@ -583,6 +611,7 @@ void EditorApp::onScriptBuildFinished(bool ok) {
         rebuildTypes();
     }
     registerManagedTools();  // [EditorTool] methods may have changed
+    refreshManagedEditor();
 #endif
     if (playAfterBuild_) {
         playAfterBuild_ = false;
@@ -621,9 +650,23 @@ void EditorApp::importAssetFiles(const std::vector<fs::path>& files, const fs::p
     for (const fs::path& source : files) {
         std::error_code ec;
         fs::path target = folder;
-        // C# files only compile inside Scripts/
-        if (source.extension() == ".cs" && !isUnder(folder, project_.scriptsDir())) target = project_.scriptsDir() / "Shared";
-        if (!inAssets(target) && !isUnder(target, project_.scriptsDir())) target = project_.assetsDir();
+        // the project's layout (ProjectLayout.h): C# into a Scripts/ area, content into Assets/
+        const AssetType type = AssetDatabase::typeFromExtension(source);
+        if (source.extension() == ".cs") {
+            if (scriptAreaOf(project_, folder / source.filename()) == ScriptArea::None) {
+                std::ifstream in(source, std::ios::binary);
+                const std::string code((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                const ScriptArea area = guessScriptArea(code);
+                target = project_.scriptsDir() / scriptAreaName(area == ScriptArea::None ? ScriptArea::Shared : area);
+                logInfo("{}", trf("{}: C# goes into Scripts/ (not Assets/): {}", pathToUtf8(source.filename()), relativePath(target)));
+            }
+        } else {
+            if (!inAssets(target) && target != project_.assetsDir()) target = project_.assetsDir();
+            // dropped on Assets/ itself: into the folder of its kind (Preferences)
+            if (settings_.sortImportedFiles && target == project_.assetsDir() && !fs::is_directory(source, ec) && *assetFolderFor(type))
+                target = project_.assetsDir() / assetFolderFor(type);
+        }
+        fs::create_directories(target, ec);
         fs::path dest = uniquePath(target, pathToUtf8(source.stem()), pathToUtf8(source.extension()));
         if (fs::is_directory(source, ec)) {
             dest = uniquePath(target, pathToUtf8(source.filename()), "");
@@ -663,6 +706,7 @@ bool EditorApp::createPrefabFromEntity(EntityId e, const fs::path& folder) {
     if (!world.alive(e)) return false;
     json data = edit_.saveEntity(e);
     data.erase("id");
+    data.erase("editor");  // the scene's folders etc. are not part of the prefab
     // A prefab is placed by whoever instantiates it: reset position and heading.
     if (data["components"].contains(kTransformName)) {
         data["components"][kTransformName]["position"] = json::array({0, 0, 0});
@@ -720,6 +764,9 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
         const json& entity = data.contains("entities") && !data["entities"].empty() ? data["entities"][0] : data;
         e = edit_.instantiate(entity);
         if (e == kInvalidEntity) return e;
+        EntityMeta meta = edit_.meta(e);
+        meta.prefab = asset;  // the Hierarchy can group instances by prefab
+        edit_.setMeta(e, meta);
         if (!edit_.world().get<Name>(e)) std::strncpy(edit_.world().add<Name>(e)->text, pathToUtf8(info->path.stem()).c_str(), sizeof(Name::text) - 1);
     } else if (info->type == AssetType::Scene) {
         fs::path file = info->path;
@@ -730,6 +777,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
     }
     Transform* t = edit_.world().add<Transform>(e);
     t->position = position;
+    putInCurrentFolder(e);
     edit_.markChanged();
     selected_ = e;
     inspectAsset_ = false;
@@ -755,6 +803,22 @@ void EditorApp::deletePath(const fs::path& path) {
 
 bool EditorApp::movePath(const fs::path& from, const fs::path& toFolder) {
     if (from == toFolder || isUnder(toFolder, from) || from.parent_path() == toFolder) return false;
+    {  // the project's layout: no C# into Assets/, no content out of it
+        std::error_code ec;
+        if (!fs::is_directory(from, ec)) {
+            std::string code;
+            if (from.extension() == ".cs") {
+                std::ifstream in(from, std::ios::binary);
+                code.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            }
+            fs::path suggested;
+            const std::string problem = layoutProblem(project_, toFolder / from.filename(), from.extension() == ".cs" ? &code : nullptr, &suggested);
+            if (!problem.empty()) {
+                logWarn("{}", trf("Not moved: {}", problem));
+                return false;
+            }
+        }
+    }
     const bool fromAssets = inAssets(from), toAssets = inAssets(toFolder) || toFolder == project_.assetsDir();
     if (fromAssets != toAssets) {
         logWarn("{}", tr("Files can only be moved within Assets or within Scripts."));
@@ -1206,8 +1270,10 @@ void EditorApp::drawUi() {
         panel("BuildSettings", false, "Build settings", &EditorApp::drawBuildSettings);
         panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
         panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);
+        panel("ProjectLayout", false, "Project layout", &EditorApp::drawProjectLayoutWindow);
         if (bool& open = windowOpen("CodeEditor", false)) guard("Code editor", [this, &open] { codeEditor_.draw(&open); });
         forEachPackage("drawWindows", [](EditorPackage& m) { m.drawWindows(); });
+        guard("C# windows", [this] { drawManagedWindows(); });  // EditorWindow subclasses (Scripts/Editor)
     } else {
         guard("Hub", [this] { drawHub(); });
     }
@@ -1337,6 +1403,12 @@ void EditorApp::drawModals() {
                 case ScriptKind::Event:
                     ImGui::TextWrapped("%s", tr("An event tells systems and UI of the same world that something happened (emit, [Handler], Read). It never goes over the network. Put it in Shared if both sides use it."));
                     break;
+                case ScriptKind::EditorWindow:
+                    ImGui::TextWrapped("%s", tr("A window of the editor written in C# (Scripts/Editor): it docks like the editor's own windows and opens from the Tools menu. Editor code never goes into the game."));
+                    break;
+                case ScriptKind::Inspector:
+                    ImGui::TextWrapped("%s", tr("How the Inspector shows one component: buttons, previews, checks. Change the component type in the file (ComponentInspector<Health>)."));
+                    break;
             }
         }
         ImGui::TextDisabled("%s", trf("In: {}", pathToUtf8(folder.lexically_relative(project_.root).generic_u8string())).c_str());
@@ -1364,6 +1436,9 @@ void EditorApp::drawModals() {
                     break;
                 }
                 case CreateKind::Script:
+                    if (createScriptKind_ == ScriptKind::EditorWindow || createScriptKind_ == ScriptKind::Inspector)
+                        ensureEditorScriptsProject(options_.engineDir, project_, &error);  // projects from before Scripts/Editor
+                    fs::create_directories(folder, ec);
                     if (createScript(options_.engineDir, project_, createScriptKind_, folder, nameBuffer_, &created, &error)) {
                         openScript(created, 1);
                         if (settings_.autoBuildScripts) scriptStamp_ = {};  // build on the next poll
@@ -1477,7 +1552,7 @@ void EditorApp::drawModals() {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(460);
         ImGui::InputTextWithHint(tr("URL"), "https://github.com/user/package.git#v1.0", packageUrl_, sizeof(packageUrl_));
-        ImGui::TextDisabled("%s", tr("Optional: #tag or #branch at the end picks a version."));
+        ui::hint(tr("Optional: #tag or #branch at the end picks a version."));
         ImGui::TextWrapped("%s", tr("Cloned into Packages/ of this project. Its C# (Scripts/Shared, Server, Client) is compiled with the game, its C++ (Native/) is built against the engine's SDK."));
         ImGui::BeginDisabled(packageUrl_[0] == 0 || git_.busy());
         if (ImGui::Button(tr("Add"), ImVec2(120, 0))) {

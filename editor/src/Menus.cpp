@@ -12,6 +12,7 @@
 // clang-format on
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
@@ -85,6 +86,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Build Settings..."), "Ctrl+Shift+B")) focusWindow("BuildSettings");
         if (ImGui::MenuItem(tr("Build And Run"), "Ctrl+B", false, idle)) startGameBuild(true);
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::File); });
+        drawManagedMenuItems("File");
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Exit"), "Alt+F4")) requestQuit();
         ImGui::EndMenu();
@@ -108,6 +110,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Pause"), "Ctrl+Shift+P", paused_, session_ != nullptr)) paused_ = !paused_;
         if (ImGui::MenuItem(tr("Step"), "Ctrl+Alt+P", false, session_ && paused_)) stepOnce_ = true;
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Edit); });
+        drawManagedMenuItems("Edit");
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Project Settings..."))) focusWindow("ProjectSettings");
         if (ImGui::MenuItem(tr("Preferences..."))) focusWindow("Preferences");
@@ -137,13 +140,25 @@ void EditorApp::drawMainMenu() {
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Build Scripts"), "Ctrl+R", false, buildState_ != 1)) startScriptBuild();
         if (ImGui::MenuItem(tr("Open C# Project"))) openInScriptEditor(settings_.scriptEditor, project_.root, project_.solution());
+        if (ImGui::MenuItem(tr("Check Project Layout..."))) {
+            layoutIssues_ = checkProjectLayout(project_);
+            focusWindow("ProjectLayout");
+        }
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) runOrAskToSaveAll([this] { rebuildEditorFromSource(); });
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Closes the editor, compiles the engine and the editor (build.bat) and starts it again."));
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Tools); });
+        drawManagedMenuItems("Tools");
         ImGui::EndMenu();
     }
+
+    // menus of C# editor extensions ([MenuItem("MyGame/...")])
+    for (const std::string& top : managedTopMenus())
+        if (ImGui::BeginMenu(top.c_str())) {
+            drawManagedMenuItems(top.c_str());
+            ImGui::EndMenu();
+        }
 
     if (ImGui::BeginMenu(tr("Help"))) {
         if (ImGui::MenuItem(tr("Documentation"))) openDocumentation();
@@ -157,6 +172,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Show Engine Folder"))) revealInFileManager(options_.engineDir);
         if (ImGui::MenuItem(tr("Show Editor Logs and Crash Reports"))) revealInFileManager(options_.userDir);
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Help); });
+        drawManagedMenuItems("Help");
         ImGui::Separator();
         ImGui::MenuItem(tr("ImGui Demo (UI reference)"), nullptr, &showDemo_);
         ImGui::EndMenu();
@@ -225,14 +241,15 @@ void EditorApp::drawAssetsMenu() {
         });
     }
     forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Assets); });
+    drawManagedMenuItems("Assets");
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Open C# Project"))) openInScriptEditor(settings_.scriptEditor, project_.root, project_.solution());
     if (ImGui::MenuItem(tr("Show Project Folder"))) revealInFileManager(project_.root);
 }
 
-void EditorApp::drawEntityMenu() {
-    const bool editing = !session_;
-    ImGui::BeginDisabled(!editing);
+// What can be created: one list for the Entity menu, the Hierarchy's "+" button and its
+// right-click menu (packages and C# [MenuItem("Entity/...")] add to it).
+void EditorApp::drawCreateEntityItems() {
     if (ImGui::MenuItem(tr("Create Empty"), "Ctrl+Shift+N")) createEntity("Entity");
     if (ImGui::BeginMenu(tr("3D Object"))) {
         if (ImGui::MenuItem(tr("Cube"))) {
@@ -285,6 +302,13 @@ void EditorApp::drawEntityMenu() {
         edit_.world().add(edit_.registry().idOf(kServerOnlyName), e);
     }
     forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Entity); });
+    drawManagedMenuItems("Entity");
+}
+
+void EditorApp::drawEntityMenu() {
+    const bool editing = !session_;
+    ImGui::BeginDisabled(!editing);
+    drawCreateEntityItems();
     ImGui::Separator();
     const bool hasEntity = editing && selected_ != kInvalidEntity && !inspectAsset_ && edit_.world().alive(selected_);
     if (ImGui::MenuItem(tr("Move to View"), "Ctrl+Alt+F", false, hasEntity)) {
@@ -326,6 +350,7 @@ void EditorApp::drawComponentMenu() {
     ImGui::Separator();
     if (ImGui::MenuItem(tr("New C# Component..."))) beginCreate(CreateKind::Script, ScriptKind::Component);
     forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Component); });
+    drawManagedMenuItems("Component");
     ImGui::EndDisabled();
 }
 
@@ -359,6 +384,7 @@ void EditorApp::drawWindowMenu() {
     // windows of modules (Version control, Analysis > Profiler, ...)
     ImGui::Separator();
     forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Window); });
+    drawManagedMenuItems("Window");
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Reset Window Layout"))) {
         layoutBuilt_ = false;
@@ -519,12 +545,14 @@ void EditorApp::drawDockLayout() {
 // ============================================================================ preferences
 
 void EditorApp::drawPreferences() {
-    ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(620, 680), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("Preferences", "Preferences").c_str(), &windowOpen("Preferences"), ImGuiWindowFlags_NoDocking)) {
         ImGui::End();
         return;
     }
     bool changed = false;
+
+    drawAppearancePreferences();
 
     ImGui::SeparatorText(tr("Language"));
     const auto& langs = languages();
@@ -573,6 +601,8 @@ void EditorApp::drawPreferences() {
 
     ImGui::SeparatorText(tr("Projects"));
     changed |= ImGui::Checkbox(tr("Open the last project at start"), &settings_.openLastProject);
+    changed |= ImGui::Checkbox(tr("Sort files dropped on Assets/ into folders by kind"), &settings_.sortImportedFiles);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A model goes to Assets/Models, a texture to Assets/Textures, ... (dropping on a subfolder keeps it there)."));
     ImGui::SetNextItemWidth(120);
     changed |= ui::sliderInt(tr("Recovery copy of unsaved scenes"), &settings_.autosaveSeconds, 0, 600, settings_.autosaveSeconds ? "%d s" : tr("off"), 0, 86400);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A copy of the open scene with unsaved changes is written to Library/Recovery.\nAfter a crash the editor offers to restore it."));
@@ -609,12 +639,12 @@ void EditorApp::drawPreferences() {
         settings_.scriptEditor = command;
         changed = true;
     }
-    ImGui::TextDisabled("%s", tr("Opened as: <command> <project folder> -g <file>:<line>"));
+    ui::hint(tr("Opened as: <command> <project folder> -g <file>:<line>"));
     changed |= ImGui::Checkbox(tr("Build scripts automatically when they change"), &settings_.autoBuildScripts);
 
     ImGui::SeparatorText(tr("Scene view"));
     changed |= ImGui::Checkbox(tr("Show server-only markers"), &settings_.showServerMarkers);
-    ImGui::TextDisabled("%s", tr("More options: the Gizmos menu in the scene view."));
+    ui::hint(tr("More options: the Gizmos menu in the scene view."));
     if (changed) saveSettings();
     ImGui::End();
 }
@@ -623,7 +653,7 @@ void EditorApp::drawPreferences() {
 
 void EditorApp::drawAbout() {
     ImGui::Text("Multi Engine %s", kEngineVersion);
-    ImGui::TextDisabled("%s", tr("Server-authoritative multiplayer engine: C++ core, Vulkan, C# gameplay."));
+    ui::hint(tr("Server-authoritative multiplayer engine: C++ core, Vulkan, C# gameplay."));
     ImGui::Separator();
     ImGui::TextUnformatted(trf("Engine: {}", pathToUtf8(options_.engineDir)).c_str());
     ImGui::TextUnformatted(trf("GPU: {}", ctx_->gpuName()).c_str());

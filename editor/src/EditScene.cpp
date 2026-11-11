@@ -14,7 +14,60 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr size_t kMaxUndo = 200;
+
+json metaToJson(const EntityMeta& m) {
+    json j = json::object();
+    if (!m.folder.empty()) j["folder"] = m.folder;
+    if (m.prefab) j["prefab"] = AssetDatabase::idToString(m.prefab);
+    if (m.hidden) j["hidden"] = true;
+    if (m.locked) j["locked"] = true;
+    return j;
 }
+
+EntityMeta metaFromJson(const json& entity) {
+    EntityMeta m;
+    auto it = entity.find("editor");
+    if (it == entity.end() || !it->is_object()) return m;
+    if (auto f = it->find("folder"); f != it->end() && f->is_string()) m.folder = f->get<std::string>();
+    if (auto p = it->find("prefab"); p != it->end() && p->is_string()) m.prefab = AssetDatabase::idFromString(p->get<std::string>());
+    m.hidden = it->value("hidden", false);
+    m.locked = it->value("locked", false);
+    return m;
+}
+
+// "a/b/c" -> "a", "a/b", "a/b/c"
+void addWithParents(std::vector<std::string>& out, const std::string& path) {
+    if (path.empty()) return;
+    size_t pos = 0;
+    while (true) {
+        pos = path.find('/', pos);
+        out.push_back(path.substr(0, pos));
+        if (pos == std::string::npos) break;
+        ++pos;
+    }
+}
+
+std::string cleanFolder(std::string path) {
+    std::string out;
+    bool slash = true;
+    for (char c : path) {
+        if (c == '\\') c = '/';
+        if (c == '/') {
+            if (!slash) out += '/';
+            slash = true;
+        } else {
+            out += c;
+            slash = false;
+        }
+    }
+    while (!out.empty() && out.back() == '/') out.pop_back();
+    return out;
+}
+
+bool inFolder(const std::string& path, const std::string& folder) {  // path == folder or below it
+    return path == folder || (path.size() > folder.size() && path.compare(0, folder.size(), folder) == 0 && path[folder.size()] == '/');
+}
+}  // namespace
 
 EditScene::EditScene() { rebuildTypes(nullptr); }
 EditScene::~EditScene() {
@@ -51,6 +104,8 @@ void EditScene::rebuildTypes(IGameModule* module, const PackageSet* modules) {
 void EditScene::clear() {
     world_ = std::make_unique<World>(*registry_);
     missing_.clear();
+    meta_.clear();
+    folders_.clear();
     file_.clear();
     resetHistory();
 }
@@ -86,7 +141,74 @@ json EditScene::saveEntity(EntityId e) const {
     json data = scene::saveEntity(*world_, e, true);
     if (auto it = missing_.find(e); it != missing_.end())
         for (const auto& [name, fields] : it->second.items()) data["components"][name] = fields;
+    if (auto it = meta_.find(e); it != meta_.end() && !it->second.empty()) data["editor"] = metaToJson(it->second);
     return data;
+}
+
+const EntityMeta& EditScene::meta(EntityId e) const {
+    static const EntityMeta none;
+    auto it = meta_.find(e);
+    return it == meta_.end() ? none : it->second;
+}
+
+void EditScene::setMeta(EntityId e, const EntityMeta& m) {
+    EntityMeta clean = m;
+    clean.folder = cleanFolder(clean.folder);
+    if (clean.empty()) meta_.erase(e);
+    else meta_[e] = clean;
+    if (!clean.folder.empty()) addFolder(clean.folder);
+    markChanged();
+}
+
+void EditScene::normalizeFolders() {
+    std::vector<std::string> all;
+    for (const std::string& f : folders_) addWithParents(all, f);
+    for (const auto& [e, m] : meta_) addWithParents(all, m.folder);
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    folders_ = std::move(all);
+}
+
+void EditScene::addFolder(const std::string& path) {
+    const std::string clean = cleanFolder(path);  // (a copy before folders_ changes)
+    if (clean.empty()) return;
+    if (std::find(folders_.begin(), folders_.end(), clean) != folders_.end()) return;
+    folders_.push_back(clean);
+    normalizeFolders();
+    markChanged();
+}
+
+void EditScene::renameFolder(const std::string& fromPath, const std::string& toPath) {
+    const std::string from = fromPath;  // a copy: the argument may be an element of folders_
+    const std::string to = cleanFolder(toPath);
+    if (from.empty() || to.empty() || from == to || inFolder(to, from)) return;  // not into itself
+    for (std::string& f : folders_)
+        if (inFolder(f, from)) f = to + f.substr(from.size());
+    for (auto& [e, m] : meta_)
+        if (inFolder(m.folder, from)) m.folder = to + m.folder.substr(from.size());
+    normalizeFolders();
+    markChanged();
+}
+
+void EditScene::removeFolder(const std::string& pathArg) {
+    const std::string path = pathArg;  // a copy: the argument may be an element of folders_
+    const size_t slash = path.rfind('/');
+    const std::string parent = slash == std::string::npos ? std::string() : path.substr(0, slash);
+    auto reparent = [&](const std::string& f) { return parent.empty() ? f.substr(path.size() + (f.size() > path.size() ? 1 : 0)) : parent + f.substr(path.size()); };
+    std::vector<std::string> kept;
+    for (const std::string& f : folders_) {
+        if (f == path) continue;
+        kept.push_back(inFolder(f, path) ? reparent(f) : f);
+    }
+    folders_ = std::move(kept);
+    for (auto it = meta_.begin(); it != meta_.end();) {
+        if (it->second.folder == path) it->second.folder = parent;
+        else if (inFolder(it->second.folder, path)) it->second.folder = reparent(it->second.folder);
+        if (it->second.empty()) it = meta_.erase(it);
+        else ++it;
+    }
+    normalizeFolders();
+    markChanged();
 }
 
 json EditScene::save() const {
@@ -95,19 +217,28 @@ json EditScene::save() const {
     std::sort(ids.begin(), ids.end());
     json entities = json::array();
     for (EntityId e : ids) entities.push_back(saveEntity(e));
-    return json{{"version", scene::kVersion}, {"entities", std::move(entities)}};
+    json out{{"version", scene::kVersion}, {"entities", std::move(entities)}};
+    if (!folders_.empty()) out["folders"] = folders_;  // the Hierarchy's folders (editor only)
+    return out;
 }
 
 void EditScene::load(const json& sceneData, std::vector<std::string>* warnings) {
     world_ = std::make_unique<World>(*registry_);
     missing_.clear();
+    meta_.clear();
+    folders_.clear();
     if (!sceneData.is_object() || !sceneData.contains("entities") || !sceneData["entities"].is_array()) return;
+    if (auto it = sceneData.find("folders"); it != sceneData.end() && it->is_array())
+        for (const json& f : *it)
+            if (f.is_string() && !cleanFolder(f.get<std::string>()).empty()) folders_.push_back(cleanFolder(f.get<std::string>()));
 
     // Split known components from missing ones; load the known part keeping entity ids.
     json known = json{{"version", scene::kVersion}, {"entities", json::array()}};
     std::vector<json> unknown;
+    std::vector<EntityMeta> metas;
     for (const json& entity : sceneData["entities"]) {
         if (!entity.is_object() || !entity.contains("components") || !entity["components"].is_object()) continue;
+        metas.push_back(metaFromJson(entity));
         json k = entity;
         json u = json::object();
         for (const auto& [name, fields] : entity["components"].items())
@@ -118,8 +249,11 @@ void EditScene::load(const json& sceneData, std::vector<std::string>* warnings) 
     }
     std::vector<EntityId> created;
     scene::loadWorld(*world_, known, &created, warnings, true);
-    for (size_t i = 0; i < created.size() && i < unknown.size(); ++i)
+    for (size_t i = 0; i < created.size() && i < unknown.size(); ++i) {
         if (!unknown[i].empty()) missing_[created[i]] = std::move(unknown[i]);
+        if (created[i] != kInvalidEntity && !metas[i].empty()) meta_[created[i]] = metas[i];
+    }
+    normalizeFolders();
 }
 
 EntityId EditScene::createEntity(const char* name) {
@@ -141,6 +275,12 @@ EntityId EditScene::instantiate(const json& entityData, std::vector<std::string>
     }
     EntityId e = scene::loadEntity(*world_, k, warnings);
     if (e != kInvalidEntity && !u.empty()) missing_[e] = std::move(u);
+    if (e != kInvalidEntity) {
+        EntityMeta m = metaFromJson(entityData);
+        m.hidden = m.locked = false;  // a copy starts visible
+        if (!m.empty()) meta_[e] = m;
+        normalizeFolders();
+    }
     if (e != kInvalidEntity) markChanged();
     return e;
 }
@@ -153,6 +293,7 @@ EntityId EditScene::duplicate(EntityId e) {
 void EditScene::destroy(EntityId e) {
     world_->destroy(e);
     missing_.erase(e);
+    meta_.erase(e);
     markChanged();
 }
 

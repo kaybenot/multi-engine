@@ -17,6 +17,7 @@
 #include <fstream>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 
@@ -294,7 +295,7 @@ void EditorApp::drawPackageManager() {
         }
 
         ImGui::SeparatorText(tr("Project packages"));
-        if (packages.empty()) ImGui::TextDisabled("%s", tr("None. + Add installs one from git or a folder."));
+        if (packages.empty()) ui::hint(tr("None. + Add installs one from git or a folder."));
         for (const ProjectPackage& p : packages) {
             if (p.manifest) {
                 if (matches(p.manifest->displayName, p.id)) row(*p.manifest);
@@ -416,7 +417,7 @@ void EditorApp::drawPackageManager() {
                 ImGui::BeginDisabled(packageBuildState_ == 1);
                 if (ImGui::SmallButton(tr("Build"))) startPackageBuild({m.id});
                 ImGui::EndDisabled();
-                ImGui::TextDisabled("%s", tr("Native/ is compiled against the engine's SDK into Library/PackageBuilds (no engine source needed)."));
+                ui::hint(tr("Native/ is compiled against the engine's SDK into Library/PackageBuilds (no engine source needed)."));
             }
 
             // samples
@@ -436,7 +437,7 @@ void EditorApp::drawPackageManager() {
                     }
                     ImGui::PopID();
                 }
-                ImGui::TextDisabled("%s", tr("Imported into Assets/Samples/<package>/<sample>: a copy you can change freely."));
+                ui::hint(tr("Imported into Assets/Samples/<package>/<sample>: a copy you can change freely."));
             }
 
             ImGui::Spacing();
@@ -456,7 +457,7 @@ void EditorApp::drawPackageManager() {
                 if (ImGui::Button(tr("Remove"), ImVec2(140, 0))) removePackage(m.id);
                 ImGui::EndDisabled();
             }
-            if (!m.required) ImGui::TextDisabled("%s", tr("Disabled packages cost nothing: no components, no code running. Scene data of their components is kept."));
+            if (!m.required) ui::hint(tr("Disabled packages cost nothing: no components, no code running. Scene data of their components is kept."));
         }
     } else if (kind == "missing:") {
         for (const ProjectPackage& p : packages) {

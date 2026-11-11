@@ -28,11 +28,13 @@
     <Analyzer Include="$(MultiEngineDir)\bin\generators\Engine.Generators.dll" />
   </ItemGroup>
   <!-- Packages installed into the project (Packages/<id>/Scripts/...) compile with the game:
-       Scripts/Shared into Game.Shared, Scripts/Server into Game.Server, Scripts/Client into Game.Client. -->
+       Scripts/Shared into Game.Shared, Scripts/Server into Game.Server, Scripts/Client into Game.Client,
+       Scripts/Editor into Game.Editor (editor extensions, loaded only by the editor). -->
   <PropertyGroup>
     <MultiEnginePackageArea Condition="'$(MSBuildProjectName)' == 'Game.Shared'">Shared</MultiEnginePackageArea>
     <MultiEnginePackageArea Condition="'$(MSBuildProjectName)' == 'Game.Server'">Server</MultiEnginePackageArea>
     <MultiEnginePackageArea Condition="'$(MSBuildProjectName)' == 'Game.Client'">Client</MultiEnginePackageArea>
+    <MultiEnginePackageArea Condition="'$(MSBuildProjectName)' == 'Game.Editor'">Editor</MultiEnginePackageArea>
   </PropertyGroup>
   <ItemGroup Condition="'$(MultiEnginePackageArea)' != ''">
     <Compile Include="$(MSBuildThisFileDirectory)..\Packages\*\Scripts\$(MultiEnginePackageArea)\**\*.cs" />

@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "AnimatorWindow.h"
+#include "me/editor/EditorUi.h"
 #include "me/animation/AnimationSystem.h"
 #include "me/animation/AnimatorController.h"
 #include "me/animation/BlendTree.h"
@@ -144,7 +145,7 @@ public:
         }
         changed |= inputText(tree_.type == BlendTreeType::Simple1D ? tr("Parameter") : tr("Parameter X (right)"), tree_.parameterX);
         if (tree_.type == BlendTreeType::Freeform2D) changed |= inputText(tr("Parameter Y (forward)"), tree_.parameterY);
-        ImGui::TextDisabled("%s", tr("Game code: Animation.SetFloat(entity, name, value); Animation.Play(entity, thisBlendTree)."));
+        ::me::editor::ui::hint(tr("Game code: Animation.SetFloat(entity, name, value); Animation.Play(entity, thisBlendTree)."));
 
         ImGui::SeparatorText(tr("Motions"));
         changed |= drawMotions();
@@ -338,7 +339,7 @@ private:
             ImGui::BulletText("%s%s  -  %s", s.name.c_str(), static_cast<int>(i) == controller_.defaultState ? tr(" (default)") : "",
                               s.motion ? (s.clip.empty() ? context_->assets().displayName(s.motion).c_str() : s.clip.c_str()) : "-");
         }
-        ImGui::TextDisabled("%s", tr("Server code: add the Animator component with this controller; Animation.SetFloat / SetBool / SetTrigger drive it."));
+        ::me::editor::ui::hint(tr("Server code: add the Animator component with this controller; Animation.SetFloat / SetBool / SetTrigger drive it."));
         return true;
     }
 

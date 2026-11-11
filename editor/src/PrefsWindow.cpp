@@ -11,6 +11,7 @@
 #include <iterator>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
 
 namespace me::editor {
@@ -70,7 +71,7 @@ void EditorApp::drawPrefsWindow() {
         ImGui::TextWrapped("%s", tr("No prefs yet. Prefs are the local settings of a world (Prefs.Set / Prefs.Get / Prefs.Section in C#): "
                                     "volume, key bindings, the last server. In play mode the server and every client keep their own "
                                     "file in Saved/Prefs; this window shows and edits them."));
-        ImGui::TextDisabled("%s", tr("In a game build a client keeps them in the player's user folder (or in Saved/ next to the game, see Project Settings > Player)."));
+        ui::hint(tr("In a game build a client keeps them in the player's user folder (or in Saved/ next to the game, see Project Settings > Player)."));
         ImGui::End();
         return;
     }
