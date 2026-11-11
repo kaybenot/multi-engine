@@ -16,7 +16,8 @@ me_add_package(
         src/PostProcess.cpp
         src/Sky.cpp
         src/Fog.cpp
-        src/Clouds.cpp)
+        src/Clouds.cpp
+        src/Water.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too)
@@ -36,7 +37,9 @@ foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex de
               skycube:csAerialPerspective:compute
               fog:csInject:compute fog:csIntegrate:compute fogapply:vsFog:vertex fogapply:psFog:fragment
               cloudnoise:csShapeNoise:compute cloudnoise:csDetailNoise:compute
-              clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment)
+              clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment
+              waterfft:csWaterRows:compute waterfft:csWaterColumns:compute waterfft:csWaterNormals:compute
+              water:vsWater:vertex water:psWater:fragment water:vsUnderwater:vertex water:psUnderwater:fragment)
     string(REPLACE ":" ";" _parts ${entry})
     list(GET _parts 0 _file)
     list(GET _parts 1 _entry)

@@ -1,0 +1,11 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Water": "Woda",
+    "Ocean": "Ocean",
+    "Lake": "Jezioro",
+    "River": "Rzeka"
+  }
+}

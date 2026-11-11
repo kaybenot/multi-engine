@@ -120,6 +120,8 @@ if /i "%ACTION%"=="test" (
     "%BIN%\steamaudio_tests.exe" || exit /b 1
     rem game UI: the document format, layout, styles, input, bindings (no window needed)
     "%BIN%\ui_tests.exe" || exit /b 1
+    rem water: the wave spectrum, determinism, height queries (the server's simulation)
+    "%BIN%\water_tests.exe" || exit /b 1
     echo.
     echo === Testy C# ^(baza danych, prefs^) ===
     dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1

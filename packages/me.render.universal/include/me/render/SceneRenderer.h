@@ -71,6 +71,7 @@
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
+#include "me/water/WaterComponents.h"
 #include "me/render/RenderGraph.h"
 #include "me/render/RendererFeature.h"
 #include "me/render/VulkanContext.h"
@@ -191,6 +192,14 @@ struct SceneFogVolume {
     Vec3 noiseScroll{0.3f, 0.0f, 0.1f};
 };
 
+// A water surface (package me.water) in the world.
+struct SceneWater {
+    WaterSurface surface;
+    Vec3 position;     // the Transform's (y = rest height)
+    float yaw = 0.0f;
+    uint32_t entity = 0;
+};
+
 struct SceneLighting {
     Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
     float sunColor[3] = {1.0f, 0.888f, 0.784f};
@@ -203,6 +212,8 @@ struct SceneLighting {
     float ambientIntensity = 100000.0f;
     std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
     std::vector<SceneFogVolume> fogVolumes;  // LocalFogVolume components
+    std::vector<SceneWater> waters;          // WaterSurface components
+    double waterTime = -1.0;                 // the waves' clock (the server's time); < 0: SceneView::time
 };
 
 struct SceneView {
@@ -244,6 +255,7 @@ class PostProcess;
 class Sky;
 class Fog;
 class Clouds;
+class Water;
 
 class SceneRenderer {
 public:
@@ -614,6 +626,7 @@ private:
     std::unique_ptr<Sky> sky_;
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
+    std::unique_ptr<Water> water_;
     VkSampler skySampler_ = VK_NULL_HANDLE;  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;

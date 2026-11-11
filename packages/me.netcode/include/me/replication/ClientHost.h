@@ -71,6 +71,10 @@ public:
     bool sampleTransform(EntityId e, Transform& out) const;
     Tick latestServerTick() const { return latestTick_; }
     double renderTick() const { return renderTick_; }
+    uint32_t tickRate() const { return tickRate_; }
+    // The server's clock (seconds) at renderTick(): what simulations shared with the server (water
+    // waves, ...) show, in step with the interpolated entities.
+    double renderTime() const { return renderTick_ / static_cast<double>(tickRate_ ? tickRate_ : 1); }
 
     struct Stats {
         uint64_t snapshotsApplied = 0;

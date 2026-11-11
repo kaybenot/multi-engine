@@ -5,6 +5,7 @@
 #include "Clouds.h"
 #include "Fog.h"
 #include "Sky.h"
+#include "Water.h"
 #include "Shadows.h"
 
 #include <algorithm>
@@ -450,6 +451,15 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
                 return false;
             }
             if (post_) logWarn("clouds are unavailable ({})", cloudError);
+        }
+    }
+    water_ = std::make_unique<Water>();
+    {
+        std::string waterError;
+        if (!water_->init(context, post_.get(), frameSetLayout_, &waterError)) {
+            if (post_) logWarn("water is unavailable ({})", waterError);
+            water_->shutdown();
+            water_.reset();
         }
     }
     fog_ = std::make_unique<Fog>();
@@ -1516,7 +1526,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     const uint32_t height_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(outHeight) * renderScale)));
     if (target.depthWidth != width_ || target.depthHeight != height_ || !target.depth.image) {
         destroyImageLater(target.depth);
-        if (!createImage(target.depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        if (!createImage(target.depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          VK_IMAGE_ASPECT_DEPTH_BIT, width_, height_))
             return;
         target.depthWidth = width_;
@@ -1811,6 +1821,27 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         };
         return fog_->record(fi);
     }();
+    // --- water: the waves of this frame (drawn after the opaque objects and the sky)
+    const bool waterRecorded = water_ && !view.lighting.waters.empty() && [&] {
+        Water::Inputs wi;
+        wi.graph = &graph_;
+        wi.frameIndex = frameIndex;
+        wi.waters = &view.lighting.waters;
+        wi.time = view.lighting.waterTime >= 0.0 ? view.lighting.waterTime : static_cast<double>(view.time);
+        wi.quality = &quality_;
+        wi.farPlane = view.farPlane;
+        wi.cameraPosition = view.cameraPosition;
+        wi.width = width_;
+        wi.height = height_;
+        wi.frameSet = &build_.frameSet;
+        wi.frameOffset = &build_.frameOffset;
+        wi.reads = [readShadows, readEnvironment](RGBuilder& b) {
+            readShadows(b);
+            readEnvironment(b);
+        };
+        return water_->record(wi);
+    }();
+    const bool underwater = waterRecorded && water_->cameraUnderwater();
     runFeatures(InjectionPoint::BeforeOpaque);
     graph_.addPass("Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         b.setColor(0, build_.color, cameraColorLoad(), clearColor);
@@ -1843,9 +1874,12 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     if (skyRecorded) {
         sky_->recordBackground(graph_, frameIndex, build_.color, build_.depth);
         if (cloudsRecorded) clouds_->recordApply(graph_, frameIndex, build_.color, build_.depth);
-        sky_->recordAerialPerspective(graph_, frameIndex, build_.color, build_.depth);
     }
-    if (fogRecorded) fog_->recordApply(graph_, frameIndex, build_.color, build_.depth, &build_.frameSet, &build_.frameOffset);
+    if (waterRecorded) water_->recordSurfaces(graph_, build_.color, build_.depth);
+    // the air in front of everything (not under water: the water is in front instead)
+    if (skyRecorded && !underwater) sky_->recordAerialPerspective(graph_, frameIndex, build_.color, build_.depth);
+    if (fogRecorded && !underwater) fog_->recordApply(graph_, frameIndex, build_.color, build_.depth, &build_.frameSet, &build_.frameOffset);
+    if (underwater) water_->recordUnderwater(graph_, build_.color, build_.depth);
     runFeatures(InjectionPoint::AfterOpaque);
     if (view.drawGrid) {
         graph_.addPass("Grid", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -2956,6 +2990,10 @@ void SceneRenderer::shutdown() {
     if (clouds_) {
         clouds_->shutdown();
         clouds_.reset();
+    }
+    if (water_) {
+        water_->shutdown();
+        water_.reset();
     }
     if (sky_) {
         sky_->shutdown();

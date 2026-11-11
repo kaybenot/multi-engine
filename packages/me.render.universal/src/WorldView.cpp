@@ -179,6 +179,23 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             fv.noiseScroll = v->noiseScroll;
             out.fogVolumes.push_back(fv);
         }
+    out.waters.clear();
+    if (const ComponentId id = reg.idOf(kWaterSurfaceName); id != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(id)) {
+            const auto* w = static_cast<const WaterSurface*>(world.get(id, e));
+            const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr;
+            SceneWater sw;
+            sw.surface = *w;
+            if (stored) {
+                Transform t = *stored;
+                if (client) client->sampleTransform(e, t);
+                sw.position = t.position;
+                sw.yaw = t.yaw;
+            }
+            sw.entity = e;
+            out.waters.push_back(sw);
+        }
+    out.waterTime = client ? client->renderTime() : -1.0;
 }
 
 void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint64_t defaultProfile, EnvironmentSettings& out,

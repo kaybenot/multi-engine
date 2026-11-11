@@ -29,6 +29,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Audio", "..\pac
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.UI", "..\packages\me.ui\Managed\MultiEngine.UI.csproj", "{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Water", "..\packages\me.water\Managed\MultiEngine.Water.csproj", "{D91FE604-02A0-468C-9EAF-C2E7F1414DAA}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -83,6 +85,10 @@ Global
 		{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D91FE604-02A0-468C-9EAF-C2E7F1414DAA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D91FE604-02A0-468C-9EAF-C2E7F1414DAA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D91FE604-02A0-468C-9EAF-C2E7F1414DAA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D91FE604-02A0-468C-9EAF-C2E7F1414DAA}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{F85A838B-C781-4F6C-AFFC-603B81AF0B60} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}

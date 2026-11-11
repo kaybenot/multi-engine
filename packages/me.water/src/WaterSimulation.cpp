@@ -1,0 +1,256 @@
+#include "me/water/WaterSimulation.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+#include "me/world/Builtins.h"
+#include "me/world/ComponentRegistry.h"
+#include "me/world/World.h"
+
+namespace me {
+namespace {
+
+constexpr double kTwoPi = 6.283185307179586;
+constexpr float kPhillips = 1.4e-3f;  // calibrated: Hs ~ 0.21 U^2 / g (Pierson-Moskowitz) for the ocean
+
+// PCG32: the same numbers on every platform.
+struct Pcg {
+    uint64_t state;
+    explicit Pcg(uint64_t seed) : state(seed * 6364136223846793005ull + 1442695040888963407ull) { next(); }
+    uint32_t next() {
+        const uint64_t old = state;
+        state = old * 6364136223846793005ull + 1442695040888963407ull;
+        const uint32_t xorshifted = static_cast<uint32_t>(((old >> 18u) ^ old) >> 27u);
+        const uint32_t rot = static_cast<uint32_t>(old >> 59u);
+        return (xorshifted >> rot) | (xorshifted << ((-rot) & 31));
+    }
+    double uniform() { return (next() + 0.5) / 4294967296.0; }
+    // two independent standard normal numbers (Box-Muller)
+    std::pair<double, double> gaussian() {
+        const double u1 = uniform(), u2 = uniform();
+        const double r = std::sqrt(-2.0 * std::log(u1));
+        return {r * std::cos(kTwoPi * u2), r * std::sin(kTwoPi * u2)};
+    }
+};
+
+// In-place radix-2 FFT of n complex numbers (inverse transform, unnormalized: sum F e^{+i...}).
+void ifft(std::complex<double>* a, uint32_t n, uint32_t stride) {
+    for (uint32_t i = 1, j = 0; i < n; ++i) {
+        uint32_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(a[i * stride], a[j * stride]);
+    }
+    for (uint32_t len = 2; len <= n; len <<= 1) {
+        const double angle = kTwoPi / static_cast<double>(len);
+        const std::complex<double> wl(std::cos(angle), std::sin(angle));
+        for (uint32_t i = 0; i < n; i += len) {
+            std::complex<double> w(1.0, 0.0);
+            for (uint32_t j = 0; j < len / 2; ++j) {
+                const std::complex<double> u = a[(i + j) * stride], v = a[(i + j + len / 2) * stride] * w;
+                a[(i + j) * stride] = u + v;
+                a[(i + j + len / 2) * stride] = u - v;
+                w *= wl;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+WaterSimulation::WaterSimulation(const WaterSpectrum& spectrum) : spectrum_(spectrum) {
+    const bool ocean = spectrum.type == static_cast<uint32_t>(WaterType::Ocean);
+    // lakes and rivers: short fetch, smaller waves
+    const float wind = std::max(spectrum.windSpeed * (ocean ? 1.0f : 0.5f), 0.1f);
+    const float peak = static_cast<float>(kTwoPi) * wind * wind / kGravity;  // wavelength at the spectrum's peak (~)
+    patch_[0] = ocean ? std::clamp(peak * 3.0f, 128.0f, 1024.0f) : std::clamp(peak * 3.0f, 24.0f, 128.0f);
+    patch_[1] = patch_[0] / 5.33f;
+    patch_[2] = patch_[0] / 28.4f;
+    const float L = wind * wind / kGravity;  // the largest wave from this wind
+    const float small = L / 1000.0f;         // waves much shorter than this are damped
+    const float angle = spectrum.windDirection * static_cast<float>(kTwoPi) / 360.0f;
+    const float wx = std::cos(angle), wz = std::sin(angle);
+    const uint32_t N = kSize;
+    for (uint32_t b = 0; b < kBands; ++b) {
+        const float dk = static_cast<float>(kTwoPi) / patch_[b];
+        // each band keeps its own range of wave numbers (no wave twice)
+        const float lo = b == 0 ? 0.0f : 4.0f * static_cast<float>(kTwoPi) / patch_[b];
+        const float hi = b + 1 < kBands ? 4.0f * static_cast<float>(kTwoPi) / patch_[b + 1] : 1e9f;
+        std::vector<std::complex<float>>& h0 = h0_[b];
+        h0.assign(size_t{N} * N, {0.0f, 0.0f});
+        Pcg rng((uint64_t{spectrum.seed} << 8) ^ (b * 0x9E3779B9ull) ^ 0x5851F42D4C957F2Dull);
+        for (uint32_t m = 0; m < N; ++m)
+            for (uint32_t n = 0; n < N; ++n) {
+                const auto [g1, g2] = rng.gaussian();  // drawn for every texel: the same sequence whatever is kept
+                if (n == 0 || m == 0) continue;        // the Nyquist row / column (no -k partner)
+                const float kx = dk * (static_cast<float>(n) - N / 2.0f), kz = dk * (static_cast<float>(m) - N / 2.0f);
+                const float k = std::sqrt(kx * kx + kz * kz);
+                if (k < 1e-6f || k < lo || k >= hi) continue;
+                const float cosine = (kx * wx + kz * wz) / k;
+                float directional = cosine * cosine;
+                if (cosine < 0.0f) directional *= 0.1f;  // little against the wind
+                const float kL = k * L;
+                const float phillips = kPhillips * std::exp(-1.0f / (kL * kL)) / (k * k * k * k) * directional * std::exp(-k * k * small * small);
+                const float a = std::sqrt(phillips * dk * dk * 0.5f);
+                h0[size_t{m} * N + n] = {static_cast<float>(g1) * a, static_cast<float>(g2) * a};
+            }
+    }
+}
+
+void WaterSimulation::evaluate(uint32_t b, double time) {
+    Band& band = bands_[b];
+    if (band.time == time && !band.field.empty()) return;
+    const uint32_t N = kSize;
+    const double dk = kTwoPi / patch_[b];
+    std::vector<std::complex<double>> h(size_t{N} * N), dx(size_t{N} * N), dz(size_t{N} * N);
+    const std::vector<std::complex<float>>& h0 = h0_[b];
+    for (uint32_t m = 0; m < N; ++m)
+        for (uint32_t n = 0; n < N; ++n) {
+            const size_t i = size_t{m} * N + n;
+            const double kx = dk * (static_cast<double>(n) - N / 2.0), kz = dk * (static_cast<double>(m) - N / 2.0);
+            const double k = std::sqrt(kx * kx + kz * kz);
+            if (k < 1e-9) continue;
+            const double omega = std::sqrt(static_cast<double>(kGravity) * k);
+            const std::complex<double> e(std::cos(omega * time), std::sin(omega * time));
+            const std::complex<float> a = h0[i];
+            const std::complex<float> b0 = h0[size_t{(N - m) % N} * N + (N - n) % N];  // h0(-k)
+            const std::complex<double> value = std::complex<double>(a.real(), a.imag()) * e + std::conj(std::complex<double>(b0.real(), b0.imag())) * std::conj(e);
+            h[i] = value;
+            // horizontal displacement: -i k / |k| h
+            dx[i] = std::complex<double>(0.0, -kx / k) * value;
+            dz[i] = std::complex<double>(0.0, -kz / k) * value;
+        }
+    for (auto* f : {&h, &dx, &dz}) {
+        for (uint32_t m = 0; m < N; ++m) ifft(f->data() + size_t{m} * N, N, 1);
+        for (uint32_t n = 0; n < N; ++n) ifft(f->data() + n, N, N);
+    }
+    band.field.resize(size_t{N} * N);
+    for (uint32_t m = 0; m < N; ++m)
+        for (uint32_t n = 0; n < N; ++n) {
+            const size_t i = size_t{m} * N + n;
+            const double sign = ((m + n) & 1) ? -1.0 : 1.0;  // the grid's k starts at -N/2
+            band.field[i] = {static_cast<float>(dx[i].real() * sign), static_cast<float>(h[i].real() * sign), static_cast<float>(dz[i].real() * sign)};
+        }
+    band.time = time;
+}
+
+Vec3 WaterSimulation::sampleBand(uint32_t b, float x, float z) {
+    const uint32_t N = kSize;
+    const float u = x / patch_[b] * N, v = z / patch_[b] * N;
+    const float fu = std::floor(u), fv = std::floor(v);
+    const float tu = u - fu, tv = v - fv;
+    auto wrap = [N](float c) { return static_cast<uint32_t>(((static_cast<int64_t>(c) % N) + N) % N); };
+    const uint32_t x0 = wrap(fu), x1 = (x0 + 1) % N, z0 = wrap(fv), z1 = (z0 + 1) % N;
+    const std::vector<Vec3>& f = bands_[b].field;
+    const Vec3 a = f[size_t{z0} * N + x0] * (1.0f - tu) + f[size_t{z0} * N + x1] * tu;
+    const Vec3 c = f[size_t{z1} * N + x0] * (1.0f - tu) + f[size_t{z1} * N + x1] * tu;
+    return a * (1.0f - tv) + c * tv;
+}
+
+Vec3 WaterSimulation::displacement(float x, float z, double time, float choppiness, float amplitude) {
+    std::lock_guard lock(mutex_);
+    Vec3 d;
+    for (uint32_t b = 0; b < kBands; ++b) {
+        evaluate(b, time);
+        d = d + sampleBand(b, x, z);
+    }
+    return {d.x * choppiness * amplitude, d.y * amplitude, d.z * choppiness * amplitude};
+}
+
+float WaterSimulation::height(float x, float z, double time, float choppiness, float amplitude) {
+    // find the point whose horizontal displacement brings it to (x, z)
+    float px = x, pz = z;
+    Vec3 d;
+    for (int i = 0; i < 4; ++i) {
+        d = displacement(px, pz, time, choppiness, amplitude);
+        px = x - d.x;
+        pz = z - d.z;
+    }
+    return displacement(px, pz, time, choppiness, amplitude).y;
+}
+
+float WaterSimulation::height(float x, float z, double time, float choppiness, float amplitude, Vec3& normal) {
+    const float e = 0.25f;
+    const float h = height(x, z, time, choppiness, amplitude);
+    const float hx = height(x + e, z, time, choppiness, amplitude), hz = height(x, z + e, time, choppiness, amplitude);
+    normal = normalize(Vec3{-(hx - h) / e, 1.0f, -(hz - h) / e});
+    return h;
+}
+
+float WaterSimulation::significantHeight(double time, float amplitude) {
+    std::lock_guard lock(mutex_);
+    double variance = 0.0;
+    for (uint32_t b = 0; b < kBands; ++b) {
+        evaluate(b, time);
+        double sum = 0.0, sum2 = 0.0;
+        for (const Vec3& v : bands_[b].field) {
+            sum += v.y;
+            sum2 += double{v.y} * v.y;
+        }
+        const double n = static_cast<double>(bands_[b].field.size());
+        variance += sum2 / n - (sum / n) * (sum / n);
+    }
+    return 4.0f * static_cast<float>(std::sqrt(std::max(variance, 0.0))) * amplitude;
+}
+
+std::shared_ptr<WaterSimulation> WaterSimulation::get(const WaterSpectrum& spectrum) {
+    static std::mutex mutex;
+    static std::vector<std::shared_ptr<WaterSimulation>> cache;
+    std::lock_guard lock(mutex);
+    for (const auto& s : cache)
+        if (s->spectrum() == spectrum) return s;
+    if (cache.size() > 32) cache.erase(cache.begin());
+    cache.push_back(std::make_shared<WaterSimulation>(spectrum));
+    return cache.back();
+}
+
+float waterEdgeFade(const WaterSurface& s, float localX, float localZ) {
+    if (s.type == static_cast<uint32_t>(WaterType::Ocean)) return 1.0f;
+    const float inside = std::min(std::abs(s.size.x) * 0.5f - std::abs(localX), std::abs(s.size.z) * 0.5f - std::abs(localZ));
+    return std::clamp(inside / 3.0f, 0.0f, 1.0f);
+}
+
+WaterSample sampleWater(const World& world, Vec3 p, double time) {
+    WaterSample out;
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId waterId = reg.idOf(kWaterSurfaceName), transformId = reg.idOf(kTransformName);
+    if (waterId == kInvalidComponent || transformId == kInvalidComponent) return out;
+    const WaterSurface* chosen = nullptr;
+    const Transform* chosenT = nullptr;
+    EntityId chosenE = kInvalidEntity;
+    float lx = 0, lz = 0;
+    Vec3 right, back;
+    for (EntityId e : world.entitiesWith(waterId)) {
+        const auto* s = static_cast<const WaterSurface*>(world.get(waterId, e));
+        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+        if (!s || !t) continue;
+        const Vec3 r{std::cos(t->yaw), 0.0f, -std::sin(t->yaw)}, z{std::sin(t->yaw), 0.0f, std::cos(t->yaw)};
+        const Vec3 d = p - t->position;
+        const float x = d.x * r.x + d.z * r.z, zz = d.x * z.x + d.z * z.z;
+        if (s->type == static_cast<uint32_t>(WaterType::Ocean)) {
+            if (!chosen) chosen = s, chosenT = t, chosenE = e, lx = p.x, lz = p.z, right = r, back = z;
+            continue;
+        }
+        if (std::abs(x) > std::abs(s->size.x) * 0.5f || std::abs(zz) > std::abs(s->size.z) * 0.5f) continue;
+        if (chosen && chosen->type != static_cast<uint32_t>(WaterType::Ocean)) continue;  // the first lake / river wins
+        chosen = s, chosenT = t, chosenE = e, lx = x, lz = zz, right = r, back = z;
+    }
+    if (!chosen) return out;
+    auto sim = WaterSimulation::get(WaterSpectrum::of(*chosen));
+    const bool ocean = chosen->type == static_cast<uint32_t>(WaterType::Ocean);
+    const float amplitude = std::max(chosen->amplitude, 0.0f) * waterEdgeFade(*chosen, lx, lz);
+    const float flow = static_cast<float>(chosen->currentSpeed * time);
+    // a river carries its waves along -Z (local): the pattern moves with the water
+    Vec3 n;
+    const float h = sim->height(lx, lz + flow, time, std::max(chosen->choppiness, 0.0f), amplitude, n);
+    out.found = true;
+    out.height = chosenT->position.y + h;
+    out.normal = ocean ? n : normalize(right * n.x + Vec3{0, n.y, 0} + back * n.z);
+    out.current = ocean ? Vec3{} : back * -chosen->currentSpeed;
+    out.depth = out.height - p.y;
+    out.entity = chosenE;
+    return out;
+}
+
+}  // namespace me

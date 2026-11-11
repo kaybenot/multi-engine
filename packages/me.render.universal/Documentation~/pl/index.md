@@ -17,9 +17,10 @@ BeforeRendering
 BeforeShadows        | Shadows      (kaskady słońca, atlas świateł lokalnych)
 AfterShadows         | Sky        (tablice, cubemapa, harmoniki, aerial perspective)
                      | Cloud Shadows, Cloud Ambient, Clouds
+                     | Water Spectrum, Water Waves, Water Slopes
                      | Fog Inject, Fog Integrate (mgła wolumetryczna)
 BeforeOpaque         | Opaque       (czyści cele kamery, chyba że feature narysował coś wcześniej)
-                     | Sky, Clouds (apply), Aerial Perspective (apply), Fog
+                     | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
 AfterOpaque          | Grid         (tylko edytor)
 BeforeTransparent    | Transparent  (od tyłu do przodu)
 AfterTransparent
@@ -73,6 +74,17 @@ Niebo z cubemapy przyjmuje na razie zwykłe 8-bitowe tekstury: jasność daje *I
 | Clouds (apply) | Na niebie (po jego tle, przed aerial perspective i mgłą), z **Cloud Layer** za nimi. |
 
 **Cloud Layer** to tania warstwa 2D na danej wysokości (proceduralna albo z tekstury), dla każdego nieba; na poziomie jakości 0 to jedyne rysowane chmury. Chmury przesuwają się z `SceneView.time`: ten sam czas u każdego klienta daje to samo niebo.
+
+## Woda
+
+Powierzchnie wody z pakietu [me.water](package:me.water/index.md) (oceany, jeziora, rzeki) są rysowane po niebie i chmurach:
+
+| Przejście | Co robi |
+|---|---|
+| Water Spectrum, Water Waves, Water Slopes | Dla każdego widma fal w widoku: amplitudy symulacji CPU rozwinięte do tego czasu (fazy w podwójnej precyzji) i przekształcone (dwie rozdzielne sumy po 64 wyrazy na pasmo) w mapy przesunięć i ich nachylenia. |
+| Water Background | Kopia koloru i głębi kamery (to, co pokazuje refrakcja). |
+| Water | Powierzchnie: siatka oceanu gęstsza przy kamerze, siatka na każdym jeziorze / rzece; odbicia, słońce, refrakcja z pochłanianiem i rozpraszaniem, piana, kaustyki. Zapisuje głębię: aerial perspective, mgła i obiekty przezroczyste są po niej. |
+| Underwater | Z kamerą pod wodą (sprawdzane na CPU względem tych samych fal): woda przed wszystkim, zamiast aerial perspective i mgły. |
 
 ## Mgła
 

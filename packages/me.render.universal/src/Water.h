@@ -1,0 +1,122 @@
+#pragma once
+// Water surfaces of package me.water drawn by the Universal Render Pipeline (shaders/water.slang,
+// waterfft.slang): the waves of every spectrum in view evolved on the GPU from the amplitudes of
+// me::WaterSimulation (the CPU / server simulation: the same waves), the surfaces drawn after the
+// opaque objects and the sky with refraction of a copy of the camera color and depth, and the
+// water between the camera and everything when the camera is under water.
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "PostProcess.h"
+#include "me/core/Math.h"
+#include "me/render/RenderGraph.h"
+#include "me/render/SceneRenderer.h"
+#include "me/rendering/RenderingSettings.h"
+#include "me/water/WaterSimulation.h"
+
+namespace me::render {
+
+class Water {
+public:
+    bool init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error);
+    void shutdown();
+
+    struct Inputs {
+        RenderGraph* graph = nullptr;
+        uint32_t frameIndex = 0;
+        const std::vector<SceneWater>* waters = nullptr;
+        double time = 0.0;
+        const QualityLevel* quality = nullptr;
+        float farPlane = 1000.0f;
+        Vec3 cameraPosition;
+        uint32_t width = 0, height = 0;  // render resolution
+        const VkDescriptorSet* frameSet = nullptr;
+        const size_t* frameOffset = nullptr;
+        std::function<void(RGBuilder&)> reads;  // what the surfaces read through the frame set
+    };
+    // The waves of this frame (before the opaque pass). False without water.
+    bool record(const Inputs& in);
+    // Whether the camera is under the water (valid after record()).
+    bool cameraUnderwater() const { return underwater_ >= 0; }
+    // The surfaces, into the camera color and depth (after the sky and the clouds).
+    void recordSurfaces(RenderGraph& graph, RGTexture color, RGTexture depth);
+    // The camera under water: the water in front of everything (after recordSurfaces()).
+    void recordUnderwater(RenderGraph& graph, RGTexture color, RGTexture depth);
+
+private:
+    struct Buffer {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        void* mapped = nullptr;
+    };
+    struct ImageArray {
+        VkImage image = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+    };
+    struct Spectrum {
+        WaterSpectrum key;
+        std::shared_ptr<WaterSimulation> simulation;
+        Buffer amplitudes;                                  // static: h0(k), h0(-k)
+        Buffer rows;                                        // the first sum
+        ImageArray displacement, derivatives;               // one layer per band
+        bool valid = false;                                 // the maps hold something (SHADER_READ_ONLY)
+        uint64_t lastUsed = 0;
+        RGTexture frameDisplacement, frameDerivatives;  // this render's (handles of its graph)
+    };
+    struct Grid {
+        Buffer vertices, indices;
+        uint32_t indexCount = 0;
+        uint32_t resolution = 0;
+    };
+
+    bool createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible);
+    void destroyBuffer(Buffer& b);
+    bool createArray(ImageArray& out, uint32_t layers);
+    void destroyArray(ImageArray& a);
+    Spectrum* spectrumFor(const WaterSpectrum& key);
+    bool createGrid(Grid& grid, uint32_t resolution);
+    VkDescriptorSet writeSet(uint32_t frameIndex, VkBuffer uniform, VkDeviceSize offset, VkImageView storage, VkBuffer amplitudes, VkBuffer rows,
+                             VkImageView displacement, VkImageView derivatives, VkImageView color, VkImageView depth, VkBuffer phases);
+    VkPipeline surfacePipeline(VkFormat color, VkFormat depth);
+    VkPipeline underwaterPipeline(VkFormat color);
+    void beginFrame(uint32_t frameIndex);
+
+    VulkanContext* ctx_ = nullptr;
+    PostProcess* post_ = nullptr;
+    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
+    VkPipelineLayout layout_ = VK_NULL_HANDLE;
+    VkSampler repeat_ = VK_NULL_HANDLE, clamp_ = VK_NULL_HANDLE;
+    VkPipeline rows_ = VK_NULL_HANDLE, columns_ = VK_NULL_HANDLE, derivatives_ = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkPipeline> graphics_;
+    std::vector<std::unique_ptr<Spectrum>> spectra_;
+    Grid oceanGrid_[2], localGrid_;  // ocean: 128 / 256 cells per side
+    struct FramePools {
+        uint64_t frame = UINT64_MAX;
+        std::vector<VkDescriptorPool> pools;
+        size_t pool = 0;
+        std::vector<Buffer> phases;  // e^{i w t} of one spectrum each (several views per frame: one each)
+        size_t phase = 0;
+    } frames_[VulkanContext::kFramesInFlight];
+    // this frame
+    struct Draw {
+        Spectrum* spectrum = nullptr;
+        VkBuffer uniform = VK_NULL_HANDLE;
+        VkDeviceSize offset = 0;
+        bool ocean = false;
+    };
+    std::vector<Draw> draws_;
+    int underwater_ = -1;  // index into draws_
+    uint32_t frameIndex_ = 0;
+    const VkDescriptorSet* frameSet_ = nullptr;
+    const size_t* frameOffset_ = nullptr;
+    std::function<void(RGBuilder&)> reads_;
+    uint32_t gridLevel_ = 1;
+    bool ready_ = false;
+};
+
+}  // namespace me::render

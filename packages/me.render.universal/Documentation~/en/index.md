@@ -17,9 +17,10 @@ BeforeRendering
 BeforeShadows        | Shadows      (cascades of the sun, atlas of local lights)
 AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial perspective)
                      | Cloud Shadows, Cloud Ambient, Clouds
+                     | Water Spectrum, Water Waves, Water Slopes
                      | Fog Inject, Fog Integrate (volumetric fog)
 BeforeOpaque         | Opaque       (clears the camera targets unless a feature drew first)
-                     | Sky, Clouds (apply), Aerial Perspective (apply), Fog
+                     | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
 AfterOpaque          | Grid         (editor only)
 BeforeTransparent    | Transparent  (back to front)
 AfterTransparent
@@ -73,6 +74,17 @@ Cubemap skies take ordinary 8-bit textures for now: the brightness comes from *I
 | Clouds (apply) | On the sky (after its background, before the aerial perspective and the fog), with the **Cloud Layer** behind them. |
 
 The **Cloud Layer** is a cheap 2D layer at an altitude (procedural or from a texture), for any sky; on quality level 0 it is the only cloud drawn. Clouds move with `SceneView.time`: give every client the same time and they see the same sky.
+
+## Water
+
+Water surfaces of package [me.water](package:me.water/index.md) (oceans, lakes, rivers) are drawn after the sky and the clouds:
+
+| Pass | What it does |
+|---|---|
+| Water Spectrum, Water Waves, Water Slopes | For every wave spectrum in view: the amplitudes of the CPU simulation evolved to this time (phases computed in double precision) and transformed (two separable 64-term sums per band) into displacement maps and their slopes. |
+| Water Background | A copy of the camera color and depth (what refraction shows). |
+| Water | The surfaces: an ocean grid denser near the camera, a grid over each lake / river; reflections, the sun, refraction with absorption and scattering, foam, caustics. Writes depth: aerial perspective, fog and transparent objects come after. |
+| Underwater | With the camera under water (checked on the CPU against the same waves): the water in front of everything, instead of the aerial perspective and the fog. |
 
 ## Fog
 

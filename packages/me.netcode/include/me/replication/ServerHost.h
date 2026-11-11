@@ -73,6 +73,7 @@ public:
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }
+    double time() const { return static_cast<double>(tick_) * tickInterval(); }  // seconds since the server started
 
     // --- gameplay API
     void setViewer(ClientId client, EntityId entity);  // the entity whose position drives AOI

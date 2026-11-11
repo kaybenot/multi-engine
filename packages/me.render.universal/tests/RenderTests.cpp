@@ -943,6 +943,79 @@ int testGpu(const std::string& outPrefix, bool validation) {
         scene.setQuality(QualityLevel{});
     }
 
+    // ---- water: an ocean over the ground (from above and from below), a lake
+    {
+        view.environment = EnvironmentSettings{};
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::Neutral);
+        view.environment.vignette.intensity = 0.0f;
+        view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+        view.environment.physicalSky.aerialPerspective = 0.0f;
+        scene.setQuality(QualityLevel{});
+        const Image dry = frame({}, 1.0f);
+        SceneWater ocean;
+        ocean.surface.type = static_cast<uint32_t>(WaterType::Ocean);
+        ocean.surface.windSpeed = 5.0f;
+        ocean.surface.absorptionDistance = 3.0f;
+        ocean.position = {0, 0.4f, 0};
+        view.lighting.waters = {ocean};
+        view.lighting.waterTime = 12.5;
+        const Image wet = frame({}, 1.0f);
+        wet.writePpm(outPrefix + "_water.ppm");
+        bool spectrum = false, waves = false, slopes = false, background = false, surface = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) {
+            spectrum |= p.name == "Water Spectrum" && !p.culled;
+            waves |= p.name == "Water Waves" && !p.culled;
+            slopes |= p.name == "Water Slopes" && !p.culled;
+            background |= p.name == "Water Background" && !p.culled;
+            surface |= p.name == "Water" && !p.culled;
+        }
+        CHECK(spectrum && waves && slopes && background && surface);
+        int gx, gy;
+        pixel(Vec3{2, 0, 2.5f}, gx, gy);
+        const auto dryColor = dry.color(gx, gy), wetColor = wet.color(gx, gy);
+        std::printf("  ocean: ground under 0.4 m of water rgb %.3f %.3f %.3f (dry %.3f %.3f %.3f)\n", wetColor[0], wetColor[1], wetColor[2], dryColor[0],
+                    dryColor[1], dryColor[2]);
+        CHECK(wetColor[2] - wetColor[0] > dryColor[2] - dryColor[0] + 0.03f);  // bluer
+        // the top of the tall box stays dry
+        int tx, ty;
+        pixel(Vec3{0, 2.0f, 0}, tx, ty);
+        CHECK(std::abs(wet.luminance(tx, ty) - dry.luminance(tx, ty)) < 0.08f);
+        // under water: everything is seen through it
+        const SceneView aboveView = view;
+        view.cameraPosition = {0, -0.6f, 12};
+        view.view = lookAt(view.cameraPosition, {0, -0.6f, 0}, {0, 1, 0});
+        view.lighting.waters[0].position.y = 1.0f;
+        view.lighting.waters[0].surface.amplitude = 0.2f;
+        const Image under = frame({}, 1.0f);
+        under.writePpm(outPrefix + "_water_under.ppm");
+        bool underwaterPass = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) underwaterPass |= p.name == "Underwater" && !p.culled;
+        CHECK(underwaterPass);
+        const auto mid = under.color(static_cast<int>(W / 2), static_cast<int>(H / 2));
+        std::printf("  under water: center rgb %.3f %.3f %.3f\n", mid[0], mid[1], mid[2]);
+        CHECK(mid[1] + mid[2] > 2.0f * mid[0] + 0.02f);
+        view = aboveView;
+        // a lake only where it is
+        SceneWater lake;
+        lake.surface.type = static_cast<uint32_t>(WaterType::Lake);
+        lake.surface.size = {6, 2, 6};
+        lake.surface.absorptionDistance = 0.4f;
+        lake.position = {-6, 0.3f, 4};
+        view.lighting.waters = {lake};
+        const Image withLake = frame({}, 1.0f);
+        withLake.writePpm(outPrefix + "_water_lake.ppm");
+        int lx, ly;
+        pixel(Vec3{-6, 0, 4}, lx, ly);
+        const auto inLake = withLake.color(lx, ly);
+        std::printf("  lake: inside rgb %.3f %.3f %.3f, outside lum %.3f (dry %.3f)\n", inLake[0], inLake[1], inLake[2], withLake.luminance(gx, gy),
+                    dry.luminance(gx, gy));
+        CHECK(inLake[2] - inLake[0] > 0.03f);
+        CHECK(std::abs(withLake.luminance(gx, gy) - dry.luminance(gx, gy)) < 0.03f);
+        view.lighting.waters.clear();
+        view.lighting.waterTime = -1.0;
+        view.environment = EnvironmentSettings{};
+    }
+
     // ---- fog: analytic height fog (constant color), volumetric fog, a local fog volume
     {
         view.environment = EnvironmentSettings{};

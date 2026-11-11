@@ -1,0 +1,85 @@
+#pragma once
+// Deterministic FFT waves (Tessendorf): a wind-driven Phillips spectrum in three bands (patches of
+// decreasing size, each 64 x 64), its initial amplitudes generated from a seed, evolved with the
+// deep-water dispersion and transformed into heights and horizontal (choppy) displacements. The
+// renderer evolves the same amplitudes on the GPU; the CPU evaluates them for queries (server
+// buoyancy, C# Water.SampleHeight): both see the same waves.
+#include <array>
+#include <complex>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "me/core/Export.h"
+#include "me/core/Math.h"
+#include "me/water/WaterComponents.h"
+
+namespace me {
+
+struct WaterSpectrum {
+    uint32_t type = 0;
+    float windSpeed = 8.0f;
+    float windDirection = 30.0f;  // degrees
+    uint32_t seed = 1;
+    bool operator==(const WaterSpectrum&) const = default;
+    static WaterSpectrum of(const WaterSurface& s) { return {s.type, s.windSpeed, s.windDirection, s.seed}; }
+};
+
+class ME_EXPORT WaterSimulation {
+public:
+    static constexpr uint32_t kSize = 64;   // per band
+    static constexpr uint32_t kBands = 3;
+    static constexpr float kGravity = 9.81f;
+
+    explicit WaterSimulation(const WaterSpectrum& spectrum);
+    const WaterSpectrum& spectrum() const { return spectrum_; }
+    // Meters covered by a band's patch (the waves repeat after this).
+    float patchSize(uint32_t band) const { return patch_[band]; }
+    // Initial amplitudes h0(k) of a band, row-major (kz, kx), wave number index n -> k = 2π (n - N/2) / L.
+    const std::vector<std::complex<float>>& amplitudes(uint32_t band) const { return h0_[band]; }
+
+    // Displacement (x, y, z) of the surface point that started at (x, z), at a time (seconds):
+    // the sum of the bands, choppiness and amplitude applied.
+    Vec3 displacement(float x, float z, double time, float choppiness, float amplitude);
+    // Height of the water above its rest level at world (x, z) (the inverse of the horizontal
+    // displacement is found iteratively).
+    float height(float x, float z, double time, float choppiness, float amplitude);
+    // The same with the surface normal.
+    float height(float x, float z, double time, float choppiness, float amplitude, Vec3& normal);
+    // Statistics for tests: significant wave height (4 x standard deviation of the height).
+    float significantHeight(double time, float amplitude);
+
+    // One shared simulation per spectrum (created on first use, kept).
+    static std::shared_ptr<WaterSimulation> get(const WaterSpectrum& spectrum);
+
+private:
+    struct Band {
+        double time = -1.0;
+        std::vector<Vec3> field;  // (dx, h, dz) per texel, N x N
+    };
+    void evaluate(uint32_t band, double time);
+    Vec3 sampleBand(uint32_t band, float x, float z);
+
+    WaterSpectrum spectrum_;
+    float patch_[kBands] = {};
+    std::vector<std::complex<float>> h0_[kBands];
+    Band bands_[kBands];
+    std::mutex mutex_;
+};
+
+// Where a point is relative to the water of a world (server or client: the same answer).
+struct WaterSample {
+    bool found = false;      // a water surface covers this point (in xz)
+    float height = 0.0f;     // world y of the water surface there
+    Vec3 normal{0, 1, 0};
+    Vec3 current;            // m/s
+    float depth = 0.0f;      // how far the point is below the surface (negative: above)
+    uint32_t entity = 0;
+};
+// The water at a world position: lakes and rivers that contain it first, then the ocean.
+ME_EXPORT WaterSample sampleWater(const World& world, Vec3 position, double time);
+// Lake / river: how much of the waves' amplitude is left at local (x, z) (fades near the edges).
+ME_EXPORT float waterEdgeFade(const WaterSurface& s, float localX, float localZ);
+
+}  // namespace me

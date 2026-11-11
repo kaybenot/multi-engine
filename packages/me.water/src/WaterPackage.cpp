@@ -1,0 +1,59 @@
+// Runtime object of package me.water: the water components, and on servers the buoyancy system
+// (bodies with Buoyancy float on the same waves the clients draw).
+#include <algorithm>
+
+#include "me/netcode/NetcodeHooks.h"
+#include "me/packages/Package.h"
+#include "me/physics/PhysicsComponents.h"
+#include "me/physics/PhysicsWorld.h"
+#include "me/replication/HostSystem.h"
+#include "me/replication/ServerHost.h"
+#include "me/water/WaterSimulation.h"
+#include "me/world/Builtins.h"
+
+namespace me {
+namespace {
+
+constexpr float kWaterDensity = 1000.0f;  // kg/m³
+
+class BuoyancySystem final : public HostSystem {
+public:
+    explicit BuoyancySystem(ServerHost& server) : server_(server) {}
+    void update(World& world, float dt) override {
+        PhysicsWorld* physics = server_.physics();
+        const ComponentRegistry& reg = world.registry();
+        const ComponentId buoyancyId = reg.idOf(kBuoyancyName), transformId = reg.idOf(kTransformName), bodyId = reg.idOf(kRigidBodyName);
+        if (!physics || buoyancyId == kInvalidComponent || transformId == kInvalidComponent || bodyId == kInvalidComponent) return;
+        const double time = server_.time();
+        for (EntityId e : world.entitiesWith(buoyancyId)) {
+            const auto* b = static_cast<const Buoyancy*>(world.get(buoyancyId, e));
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            const auto* body = static_cast<const RigidBody*>(world.get(bodyId, e));
+            if (!b || !t || !body) continue;
+            const Vec3 p = t->position + b->offset;
+            const WaterSample w = sampleWater(world, p, time);
+            if (!w.found) continue;
+            const float height = std::max(b->height, 0.01f);
+            const float submerged = std::clamp((w.height - (p.y - height * 0.5f)) / height, 0.0f, 1.0f);
+            if (submerged <= 0.0f) continue;
+            const Vec3 relative = body->velocity - w.current;
+            const Vec3 force = Vec3{0.0f, kWaterDensity * 9.81f * std::max(b->volume, 0.0f) * submerged, 0.0f} - relative * (std::max(b->drag, 0.0f) * submerged);
+            physics->addImpulse(e, force * dt);
+        }
+    }
+
+private:
+    ServerHost& server_;
+};
+
+class WaterPackage final : public Package, public NetcodeHooks {
+public:
+    void registerComponents(ComponentRegistry& registry) override { registerWaterComponents(registry); }
+    void onServerCreated(ServerHost& server) override { server.addSystem(std::make_unique<BuoyancySystem>(server)); }
+};
+
+}  // namespace
+
+std::unique_ptr<Package> createWaterPackage() { return std::make_unique<WaterPackage>(); }
+
+}  // namespace me
