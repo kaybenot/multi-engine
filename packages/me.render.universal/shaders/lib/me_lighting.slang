@@ -100,6 +100,14 @@ float3 meAmbient(float3 n)
                    : lerp(meFrame.ambientEquator.rgb, meFrame.ambientGround.rgb, -up);
 }
 
+// The ambient light averaged over every direction (what isotropic scattering, e.g. fog, receives).
+float3 meAmbientAverage()
+{
+    if (meSkyLighting())
+        return meSkyHarmonics[0].rgb * (0.282095 * meFrame.sky.w);
+    return (meFrame.ambientSky.rgb + 2.0 * meFrame.ambientEquator.rgb + meFrame.ambientGround.rgb) * 0.25;
+}
+
 // Light reflected from the environment along r at a perceptual roughness (0..1).
 float3 meReflection(float3 r, float perceptualRoughness)
 {

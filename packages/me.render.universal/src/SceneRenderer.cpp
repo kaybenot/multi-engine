@@ -2,6 +2,7 @@
 
 #include "ClusteredForward.h"
 #include "PostProcess.h"
+#include "Fog.h"
 #include "Sky.h"
 #include "Shadows.h"
 
@@ -58,8 +59,9 @@ struct FrameData {
     float jitter[4];        // xy = this frame's clip-space jitter, zw = last frame's
     float sky[4];           // x = ambient + reflections from the sky, y = reflection multiplier, z = mips (roughness 0..1), w = ambient multiplier
     float atmosphere[4];    // x = aerial perspective slices (0 = off), y = km, z = in-scattering multiplier, w = distance scale
+    float fog[16];          // fog0..fog3 (me_fog.slang; Fog::frameData)
 };
-static_assert(sizeof(FrameData) == 1136);
+static_assert(sizeof(FrameData) == 1200);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -70,7 +72,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 14;
+constexpr uint32_t kFrameBindings = 15;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.
@@ -234,7 +236,8 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
 
     // --- descriptor set layouts: frame (+ material block, lights, clusters, shadows), material textures
     {
-        const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        // compute too: the volumetric fog lights its froxels with the scene's lights and shadows
+        const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
         VkDescriptorSetLayoutBinding b[kFrameBindings]{};
         b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, stages, nullptr};  // camera or shadow view
         b[1] = {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, stages, nullptr};
@@ -247,6 +250,7 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
         b[11] = {11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // aerial perspective
         b[12] = {12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr}; // sky harmonics
         b[13] = {13, VK_DESCRIPTOR_TYPE_SAMPLER, 1, stages, &skySampler_};
+        b[14] = {14, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // fog volume
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = kFrameBindings;
         ci.pBindings = b;
@@ -432,6 +436,17 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
                 return false;
             }
             if (post_) logWarn("the sky is unavailable ({})", skyError);
+        }
+    }
+    fog_ = std::make_unique<Fog>();
+    {
+        std::string fogError;
+        if (!fog_->init(context, post_.get(), frameSetLayout_, &fogError)) {
+            if (!fog_->volumeView(0)) {
+                if (error) *error = "fog placeholder: " + fogError;
+                return false;
+            }
+            if (post_) logWarn("fog is unavailable ({})", fogError);
         }
     }
 
@@ -1333,6 +1348,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     targets_[target] = Target{};
     if (post_) post_->dropTarget(target);
     if (sky_) sky_->dropTarget(target);
+    if (fog_) fog_->dropTarget(target);
     if (current_ == target) current_ = 0;
 }
 
@@ -1411,7 +1427,7 @@ VkDescriptorSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
             VkDescriptorPoolSize sizes[4] = {
                 {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerPool * 2},
                 {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 5},
-                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool * 4},
+                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool * 5},
                 {VK_DESCRIPTOR_TYPE_SAMPLER, kSetsPerPool * 3},
             };
             VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -1726,6 +1742,32 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         if (const RGTexture t = sky_->aerialTexture()) b.read(t);
         if (const RGBuffer h = sky_->harmonicsBuffer()) b.read(h);
     };
+    // --- fog: its frame data, the volumetric froxels (lit by the shadow maps, the sky and the lights)
+    const bool fogRecorded = fog_ && [&] {
+        Fog::Inputs fi;
+        fi.graph = &graph_;
+        fi.target = current_;
+        fi.frameIndex = frameIndex;
+        fi.env = &view.environment;
+        fi.quality = &quality_;
+        fi.width = width_;
+        fi.height = height_;
+        fi.cameraPosition = view.cameraPosition;
+        const Mat4 invView = inverse(view.view);
+        fi.cameraForward = normalize(Vec3{-invView.m[2][0], -invView.m[2][1], -invView.m[2][2]});
+        fi.orthographic = view.orthographic;
+        fi.viewProj = viewProjNoJitter;
+        fi.preExposure = preExposure_;
+        fi.time = view.time;
+        fi.volumes = &view.lighting.fogVolumes;
+        fi.frameSet = &build_.frameSet;
+        fi.frameOffset = &build_.frameOffset;
+        fi.reads = [readShadows, readSky](RGBuilder& b) {
+            readShadows(b);
+            readSky(b);
+        };
+        return fog_->record(fi);
+    }();
     runFeatures(InjectionPoint::BeforeOpaque);
     graph_.addPass("Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         b.setColor(0, build_.color, cameraColorLoad(), clearColor);
@@ -1759,6 +1801,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         sky_->recordBackground(graph_, frameIndex, build_.color, build_.depth);
         sky_->recordAerialPerspective(graph_, frameIndex, build_.color, build_.depth);
     }
+    if (fogRecorded) fog_->recordApply(graph_, frameIndex, build_.color, build_.depth, &build_.frameSet, &build_.frameOffset);
     runFeatures(InjectionPoint::AfterOpaque);
     if (view.drawGrid) {
         graph_.addPass("Grid", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -1774,6 +1817,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
             readShadows(b);
             readSky(b);
+            if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
             return [this, opaqueCount](RGContext& c) { drawRange(c, opaqueCount, sorted_.size(), true); };
         });
     }
@@ -1927,6 +1971,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         fd.exposure[0] = preExposure_;
         fd.exposure[1] = 1.0f / std::max(preExposure_, 1e-30f);
         fd.exposure[2] = -std::log2(std::max(preExposure_, 1e-30f) * 1.2f);
+        if (fogRecorded) std::memcpy(fd.fog, fog_->frameData(), sizeof(fd.fog));
         // the sky: ambient light and reflections from its cubemap, the air (physically based sky)
         const EnvironmentSettings& env = view.environment;
         const Sky::Bindings skyBindings = sky_ ? sky_->bindings(current_) : Sky::Bindings{};
@@ -2091,7 +2136,14 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             VkDescriptorImageInfo skyImages[2] = {{VK_NULL_HANDLE, sb.cube, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                                                   {VK_NULL_HANDLE, sb.aerial, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
             VkDescriptorBufferInfo skyHarmonics{sb.harmonics, 0, VK_WHOLE_SIZE};
-            VkWriteDescriptorSet writes[11]{};
+            VkDescriptorImageInfo fogVolume{VK_NULL_HANDLE, fog_->volumeView(current_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet writes[12]{};
+            writes[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[11].dstSet = set;
+            writes[11].dstBinding = 14;
+            writes[11].descriptorCount = 1;
+            writes[11].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            writes[11].pImageInfo = &fogVolume;
             for (uint32_t i = 8; i < 11; ++i) {
                 writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 writes[i].dstSet = set;
@@ -2112,7 +2164,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
                 if (i < 6) writes[i].pBufferInfo = &infos[i];
                 else writes[i].pImageInfo = &images[i - 6];
             }
-            vkUpdateDescriptorSets(ctx_->device(), 11, writes, 0, nullptr);
+            vkUpdateDescriptorSets(ctx_->device(), 12, writes, 0, nullptr);
         };
         writeSet(frameSet, shadowMapsBound);
         if (casterSet) writeSet(casterSet, false);
@@ -2844,6 +2896,10 @@ void SceneRenderer::shutdown() {
     if (motionPipeline_) {
         vkDestroyPipeline(device, motionPipeline_, nullptr);
         motionPipeline_ = VK_NULL_HANDLE;
+    }
+    if (fog_) {
+        fog_->shutdown();
+        fog_.reset();
     }
     if (sky_) {
         sky_->shutdown();

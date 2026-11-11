@@ -866,6 +866,93 @@ int testGpu(const std::string& outPrefix, bool validation) {
         view.lighting.sunDirection = SceneLighting{}.sunDirection;
     }
 
+    // ---- fog: analytic height fog (constant color), volumetric fog, a local fog volume
+    {
+        view.environment = EnvironmentSettings{};
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::Neutral);
+        view.environment.vignette.intensity = 0.0f;
+        scene.setQuality(QualityLevel{});
+        const Image clear = frame({}, 1.0f);
+        const Vec3 nearGround{2, 0, 10}, farGround{-8, 0, -15};
+        FogSettings& fog = view.environment.fog;
+        fog.enabled = 1;
+        fog.meanFreePath = 25.0f;
+        fog.baseHeight = 0.0f;
+        fog.maxHeight = 5.0f;
+        fog.colorMode = static_cast<int32_t>(FogColorMode::Constant);
+        fog.color = {1.0f, 0.2f, 0.2f, 1};  // red: easy to see
+        fog.colorIntensity = 20000.0f;
+        const Image analytic = frame({}, 1.0f);
+        analytic.writePpm(outPrefix + "_fog_analytic.ppm");
+        int nx, ny, fx, fy;
+        pixel(nearGround, nx, ny);
+        pixel(farGround, fx, fy);
+        auto redness = [](std::array<float, 3> c) { return c[0] - 0.5f * (c[1] + c[2]); };
+        std::printf("  height fog: near redness %.3f (clear %.3f), far %.3f (clear %.3f)\n", redness(analytic.color(nx, ny)),
+                    redness(clear.color(nx, ny)), redness(analytic.color(fx, fy)), redness(clear.color(fx, fy)));
+        CHECK(redness(analytic.color(fx, fy)) > redness(clear.color(fx, fy)) + 0.08f);  // far: fogged
+        CHECK(redness(analytic.color(fx, fy)) > redness(analytic.color(nx, ny)) + 0.03f);  // more than near
+        bool fogPass = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) fogPass |= p.name == "Fog" && !p.culled;
+        CHECK(fogPass);
+        // high above the fog's base the same distance is clearer
+        fog.baseHeight = -30.0f;
+        fog.maxHeight = -28.0f;
+        const Image thin = frame({}, 1.0f);
+        std::printf("  height fog 30 m lower: far redness %.3f\n", redness(thin.color(fx, fy)));
+        CHECK(redness(thin.color(fx, fy)) < redness(analytic.color(fx, fy)) - 0.05f);
+        fog.baseHeight = 0.0f;
+        fog.maxHeight = 5.0f;
+
+        // volumetric: lit by the sun and the ambient light; near it matches the analytic falloff
+        fog.volumetric = 1;
+        fog.albedo = {1.0f, 0.2f, 0.2f, 1};
+        fog.temporalBlend = 0.0f;
+        Image vol;
+        for (int i = 0; i < 3; ++i) vol = frame({}, 1.0f);
+        vol.writePpm(outPrefix + "_fog_volumetric.ppm");
+        bool inject = false, integrate = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) {
+            inject |= p.name == "Fog Inject" && !p.culled;
+            integrate |= p.name == "Fog Integrate" && !p.culled;
+        }
+        CHECK(inject && integrate);
+        std::printf("  volumetric fog: near redness %.3f, far %.3f\n", redness(vol.color(nx, ny)), redness(vol.color(fx, fy)));
+        CHECK(redness(vol.color(fx, fy)) > redness(clear.color(fx, fy)) + 0.03f);
+        CHECK(redness(vol.color(fx, fy)) > redness(vol.color(nx, ny)));
+        // temporal blending converges to the same image
+        fog.temporalBlend = 0.9f;
+        Image smooth;
+        for (int i = 0; i < 24; ++i) smooth = frame({}, 1.0f);
+        std::printf("  volumetric fog, temporal: far redness %.3f\n", redness(smooth.color(fx, fy)));
+        CHECK(std::abs(redness(smooth.color(fx, fy)) - redness(vol.color(fx, fy))) < 0.05f);
+
+        // a dense green fog box on the ground in front of the camera, in thin global fog
+        fog.meanFreePath = 5000.0f;
+        fog.temporalBlend = 0.0f;
+        const Image thinVol = frame({}, 1.0f);
+        SceneFogVolume box;
+        box.position = {-4, 1, 6};
+        box.size = {4, 2, 4};
+        box.albedo[0] = 0.1f;
+        box.albedo[1] = 1.0f;
+        box.albedo[2] = 0.1f;
+        box.meanFreePath = 0.5f;
+        box.blendDistance = 0.2f;
+        view.lighting.fogVolumes = {box};
+        const Image local = frame({}, 1.0f);
+        local.writePpm(outPrefix + "_fog_local.ppm");
+        view.lighting.fogVolumes.clear();
+        int bx, by;
+        pixel(Vec3{-4, 0.5f, 6}, bx, by);
+        auto greenness = [](std::array<float, 3> c) { return c[1] - 0.5f * (c[0] + c[2]); };
+        std::printf("  local fog volume: greenness %.3f (without %.3f), outside %.3f (without %.3f)\n", greenness(local.color(bx, by)),
+                    greenness(thinVol.color(bx, by)), greenness(local.color(nx, ny)), greenness(thinVol.color(nx, ny)));
+        CHECK(greenness(local.color(bx, by)) > greenness(thinVol.color(bx, by)) + 0.1f);
+        CHECK(std::abs(greenness(local.color(nx, ny)) - greenness(thinVol.color(nx, ny))) < 0.03f);
+        view.environment = EnvironmentSettings{};
+    }
+
     app.context().waitIdle();
     scene.shutdown();
     app.shutdown();

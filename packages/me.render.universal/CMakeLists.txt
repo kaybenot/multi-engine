@@ -14,7 +14,8 @@ me_add_package(
         src/RendererFeatures.cpp
         src/ManagedFeatures.cpp
         src/PostProcess.cpp
-        src/Sky.cpp)
+        src/Sky.cpp
+        src/Fog.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too)
@@ -31,7 +32,8 @@ foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex de
               sky:csTransmittance:compute sky:csMultiScattering:compute sky:csSkyView:compute
               sky:vsSky:vertex sky:psSky:fragment sky:psAerialPerspective:fragment
               skycube:csSkyFaces:compute skycube:csSkyPrefilter:compute skycube:csSkyHarmonics:compute
-              skycube:csAerialPerspective:compute)
+              skycube:csAerialPerspective:compute
+              fog:csInject:compute fog:csIntegrate:compute fogapply:vsFog:vertex fogapply:psFog:fragment)
     string(REPLACE ":" ";" _parts ${entry})
     list(GET _parts 0 _file)
     list(GET _parts 1 _entry)

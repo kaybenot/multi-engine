@@ -1,0 +1,27 @@
+// The fog passes' own parameters (set 1; src/Fog.cpp: FogParams). Everything else comes from the
+// frame (set 0, me_core.slang / me_fog.slang).
+#pragma once
+
+struct FogParams
+{
+    float4 grid;          // x, y = froxel columns / rows, z = slices, w = this frame's depth jitter (-0.5..0.5)
+    float4 prevCamera;    // xyz = last frame's camera position, w = 1 orthographic
+    float4 prevViewProj[4];
+    float4 scatter;       // rgb = albedo, w = anisotropy (Henyey-Greenstein g)
+    float4 mult;          // x = sun, y = local lights, z = ambient, w = temporal blend (0 = no history)
+    float4 noise;         // x = intensity, y = 1 / size, z = time, w = local fog volumes
+    float4 wind;          // xyz = m/s, w = history exposure ratio (this frame's pre-exposure / the history's)
+    float4 prevForward;   // xyz = last frame's camera forward
+};
+
+// One LocalFogVolume (std430, 96 bytes; src/Fog.cpp: FogVolumeGpu).
+struct FogVolume
+{
+    float4 worldToLocal[3];  // rows: local = (dot(row0, p1), dot(row1, p1), dot(row2, p1)), p1 = (p, 1)
+    float4 halfSize;         // xyz = half size (m), w = blend distance (m)
+    float4 albedoExtinction; // rgb = albedo, w = extinction (1/m)
+    float4 noise;            // x = intensity, y = 1 / size, zw = -
+    float4 scroll;           // xyz = m/s
+};
+
+[[vk::binding(0, 1)]] ConstantBuffer<FogParams> fog;

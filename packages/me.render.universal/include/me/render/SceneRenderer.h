@@ -178,6 +178,19 @@ struct SceneLight {
 // Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
 // components by collectLighting() (WorldView.h); these defaults are used when a scene has none.
 // Intensities in lux (the ambient: reaching an upward surface from a sky of color 1).
+// A LocalFogVolume (box) in the world (volumetric fog only).
+struct SceneFogVolume {
+    Vec3 position;
+    Vec3 right{1, 0, 0}, up{0, 1, 0}, forward{0, 0, -1};  // unit axes of the box
+    Vec3 size{10, 4, 10};                                 // meters (scale applied)
+    float albedo[3] = {1, 1, 1};                          // linear
+    float meanFreePath = 20.0f;
+    float blendDistance = 2.0f;
+    float noiseIntensity = 0.0f;
+    float noiseScale = 4.0f;
+    Vec3 noiseScroll{0.3f, 0.0f, 0.1f};
+};
+
 struct SceneLighting {
     Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
     float sunColor[3] = {1.0f, 0.888f, 0.784f};
@@ -189,6 +202,7 @@ struct SceneLighting {
     float ambientGround[3] = {0.061f, 0.051f, 0.042f};
     float ambientIntensity = 100000.0f;
     std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
+    std::vector<SceneFogVolume> fogVolumes;  // LocalFogVolume components
 };
 
 struct SceneView {
@@ -228,6 +242,7 @@ class ClusteredLights;
 class ShadowPlanner;
 class PostProcess;
 class Sky;
+class Fog;
 
 class SceneRenderer {
 public:
@@ -596,6 +611,7 @@ private:
     float preExposure_ = 1.0f;
     std::unique_ptr<PostProcess> post_;
     std::unique_ptr<Sky> sky_;
+    std::unique_ptr<Fog> fog_;
     VkSampler skySampler_ = VK_NULL_HANDLE;  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;

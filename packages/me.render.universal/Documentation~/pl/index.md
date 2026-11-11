@@ -16,8 +16,9 @@ Co klatkę pipeline opisuje swoje passy w render graphie. Między nimi są **pun
 BeforeRendering
 BeforeShadows        | Shadows      (kaskady słońca, atlas świateł lokalnych)
 AfterShadows         | Sky        (tablice, cubemapa, harmoniki, aerial perspective)
+                     | Fog Inject, Fog Integrate (mgła wolumetryczna)
 BeforeOpaque         | Opaque       (czyści cele kamery, chyba że feature narysował coś wcześniej)
-                     | Sky, Aerial Perspective (apply)
+                     | Sky, Aerial Perspective (apply), Fog
 AfterOpaque          | Grid         (tylko edytor)
 BeforeTransparent    | Transparent  (od tyłu do przodu)
 AfterTransparent
@@ -58,6 +59,19 @@ Efekt volume'u **Visual Environment** wybiera niebo: *None* (kolor tła kamery),
 Po przejściu nieprzezroczystym **Sky** rysuje niebo tam, gdzie nic nie narysowano, a **Aerial Perspective (apply)** zamglenie na tym, co narysowano; materiały przezroczyste nakładają powietrze same. Z włączonym *Ambient From Sky* materiały biorą światło otoczenia (`meAmbient`) i odbicia (`meReflection`) z nieba zamiast z komponentu AmbientLight, a niebo fizyczne barwi światło słońca według tego, ile atmosfery przechodzi (czerwieńsze i ciemniejsze o zachodzie; na CPU `Sky::sunTransmittance`). Materiały widzą niebo przez set 0, bindingi 10–13 (`me_lighting.slang`).
 
 Niebo z cubemapy przyjmuje na razie zwykłe 8-bitowe tekstury: jasność daje *Intensity*, nie plik (obrazy HDR nie są jeszcze importowane). Wypiekane reflection probe'y i oświetlenie nie są częścią tego.
+
+## Mgła
+
+Efekt volume'u **Fog** to wykładnicza mgła wysokościowa: pełna gęstość (*Mean Free Path*: odległość, która zasłania ~63%) poniżej *Base Height*, rzednąca wyżej, nic dalej niż *Max Distance*. Jej kolor to rozmyte niebo w danym kierunku (razy *Tint*) albo stały kolor w nitach. Liczona analitycznie wzdłuż każdego promienia widoku, więc kosztuje jedno przejście pełnoekranowe (**Fog**, po niebie i aerial perspective); materiały przezroczyste nakładają ją same (`meApplyFog`).
+
+Z włączonym **Volumetric** (i gdy pozwala poziom jakości) pierwsze *Volumetric Distance* metrów to siatka froxeli - kafelki ekranu po 8 albo 16 pikseli x 32–128 warstw głębi, gęściej przy kamerze:
+
+| Przejście | Co robi |
+|---|---|
+| Fog Inject | Każdy froxel: gęstość mgły (mgła wysokościowa, *Noise* niesiony wiatrem, pudełka **LocalFogVolume**) i światło, które rozprasza w stronę kamery - słońce z mapą cieni (smugi światła), światło otoczenia albo nieba, klastrowane światła punktowe / spot / powierzchniowe z cieniami - z funkcją fazy Henyey-Greensteina (*Anisotropy*). Mieszany z froxelami poprzedniej klatki (przeniesionymi; *Temporal Blend*), w każdej klatce z innym przesunięciem w głąb. |
+| Fog Integrate | Każda kolumna froxeli od kamery: rozproszone światło i przepuszczalność (całkowanie zachowujące energię). |
+
+Za siatką ciągnie się mgła analityczna. Przejścia używają zestawu klatki sceny (set 0, także w compute) i własnego (set 1); scałkowany wolumen to binding 14 zestawu klatki (`me_fog.slang`). **LocalFogVolume** (Encja → Volume → Local Fog Volume) dodaje pudełko mgły z własnym kolorem, gęstością, miękkimi krawędziami i szumem; wymaga włączonej mgły globalnej i trybu wolumetrycznego.
 
 ## Antyaliasing i skala renderowania
 

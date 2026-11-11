@@ -44,6 +44,11 @@ struct MEFrame
     // the sky (me_lighting.slang: meAmbient, meReflection, meApplyAtmosphere)
     float4 sky;         // x = 1: ambient + reflections from the sky, y = reflection multiplier, z = cube mips for roughness 0..1, w = ambient multiplier
     float4 atmosphere;  // x = aerial perspective slices (0 = off), y = km covered, z = in-scattering multiplier, w = distance scale
+    // fog (me_fog.slang)
+    float4 fog0;        // x = 1 on, y = extinction at the base height (1/m), z = base height, w = scale height (m)
+    float4 fog1;        // rgb = constant color (pre-exposed) or the sky color's tint, w = 1 constant / 0 sky color
+    float4 fog2;        // x = max distance, y = volumetric distance (0 = analytic only), z = slice exponent, w = slices
+    float4 fog3;        // xy = screen uv -> froxel grid uv
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

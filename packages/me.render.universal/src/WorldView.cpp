@@ -160,6 +160,25 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.shadowStrength = p->shadowStrength;
             out.lights.push_back(l);
         }
+    out.fogVolumes.clear();
+    if (const ComponentId id = reg.idOf(kLocalFogVolumeName); id != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(id)) {
+            const auto* v = static_cast<const LocalFogVolume*>(world.get(id, e));
+            const Frame f = frameOf(e);
+            SceneFogVolume fv;
+            fv.position = f.position;
+            fv.right = f.right;
+            fv.up = f.up;
+            fv.forward = f.forward;
+            fv.size = {v->size.x * f.scale.x, v->size.y * f.scale.y, v->size.z * f.scale.z};
+            unpackLinear(v->albedo, fv.albedo);
+            fv.meanFreePath = v->meanFreePath;
+            fv.blendDistance = v->blendDistance;
+            fv.noiseIntensity = v->noiseIntensity;
+            fv.noiseScale = v->noiseScale;
+            fv.noiseScroll = v->noiseScroll;
+            out.fogVolumes.push_back(fv);
+        }
 }
 
 void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint64_t defaultProfile, EnvironmentSettings& out,

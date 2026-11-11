@@ -16,8 +16,9 @@ Every frame the pipeline describes its passes to a render graph. Between them ar
 BeforeRendering
 BeforeShadows        | Shadows      (cascades of the sun, atlas of local lights)
 AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial perspective)
+                     | Fog Inject, Fog Integrate (volumetric fog)
 BeforeOpaque         | Opaque       (clears the camera targets unless a feature drew first)
-                     | Sky, Aerial Perspective (apply)
+                     | Sky, Aerial Perspective (apply), Fog
 AfterOpaque          | Grid         (editor only)
 BeforeTransparent    | Transparent  (back to front)
 AfterTransparent
@@ -58,6 +59,19 @@ The **Visual Environment** volume effect picks the sky: *None* (the camera's bac
 After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Perspective (apply)** hazes what was; transparent materials apply the air themselves. With *Ambient From Sky* on, materials get their ambient light (`meAmbient`) and reflections (`meReflection`) from the sky instead of the AmbientLight component, and the physically based sky colors the sun's light by how much atmosphere it crosses (redder and dimmer at sunset; `Sky::sunTransmittance` on the CPU). Materials see the sky through set 0, bindings 10–13 (`me_lighting.slang`).
 
 Cubemap skies take ordinary 8-bit textures for now: the brightness comes from *Intensity*, not from the file (HDR images are not imported yet). Baked reflection probes and baked lighting are not part of this.
+
+## Fog
+
+The **Fog** volume effect is an exponential height fog: full density (*Mean Free Path*: the distance that hides ~63%) below *Base Height*, thinning above it, nothing beyond *Max Distance*. Its color is the blurred sky in each direction (times *Tint*) or a constant color in nits. It is computed analytically along every view ray, so it costs one full-screen pass (**Fog**, after the sky and the aerial perspective); transparent materials apply it themselves (`meApplyFog`).
+
+With **Volumetric** on (and the quality level allowing it) the first *Volumetric Distance* meters are a grid of froxels - screen tiles of 8 or 16 pixels x 32–128 depth slices, more of them near the camera:
+
+| Pass | What it does |
+|---|---|
+| Fog Inject | Every froxel: the fog's density (height fog, *Noise* drifting with the wind, **LocalFogVolume** boxes) and the light it scatters towards the camera - the sun with its shadow map (light shafts), the ambient light or sky, the clustered point / spot / area lights with their shadows - with a Henyey-Greenstein phase (*Anisotropy*). Blended with last frame's froxels (reprojected; *Temporal Blend*), each frame at a different depth offset. |
+| Fog Integrate | Every column of froxels from the camera: in-scattered light and transmittance (energy-conserving integration). |
+
+Beyond the grid the analytic fog continues. The passes use the scene's frame set (set 0, compute too) and a set of their own (set 1); the integrated volume is frame set binding 14 (`me_fog.slang`). **LocalFogVolume** (Entity → Volume → Local Fog Volume) adds a box of fog with its own color, density, soft edges and noise; it needs the global fog on and volumetric.
 
 ## Anti-aliasing and render scale
 
