@@ -926,6 +926,10 @@ void EditorApp::drawAssetInspector() {
             if (ImGui::Button(tr("Open"))) contentFolder_ = path;
             break;
         default: {
+            // asset types of packages (volume profiles, ...): their editor draws the inspector
+            bool drawn = false;
+            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (drawn) break;
             if (ImGui::Button(tr("Open"))) openPath(path);
             ImGui::SameLine();
             if (ImGui::Button(tr("Show in folder"))) revealInFileManager(path);

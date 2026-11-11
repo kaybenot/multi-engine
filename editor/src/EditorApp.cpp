@@ -935,7 +935,8 @@ void EditorApp::openPath(const fs::path& path) {
         case AssetType::Prefab:
         case AssetType::Material:
         case AssetType::Texture:
-        case AssetType::Model: selectAsset(path); return;
+        case AssetType::Model:
+        case AssetType::VolumeProfile: selectAsset(path); return;  // edited in the inspector
         default: break;
     }
     if (isTextLike(path)) openScript(path);
