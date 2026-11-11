@@ -186,6 +186,14 @@ struct AudioEngine::Impl {
     std::map<std::pair<AssetId, Owner>, double> lastPlayed;
     std::unordered_map<Owner, Listener> listeners;
     std::set<Owner> worlds;
+    // acoustic geometry per world (AudioSystem), the spatializer gets the one of the world heard
+    struct Geometry {
+        uint64_t hash = 0;
+        std::vector<AcousticBox> boxes;
+    };
+    std::unordered_map<Owner, Geometry> geometry;
+    Owner appliedGeometryOwner = nullptr;
+    uint64_t appliedGeometryHash = ~0ull;
     std::unordered_map<std::string, Param> globals;
     std::map<std::string, ActiveSnapshot> snapshots;
     std::set<AssetId> warnedMissing;
@@ -332,6 +340,7 @@ struct AudioEngine::Impl {
         std::string error;
         if (s->start(setup, &error)) {
             startedSpatializer = s;
+            appliedGeometryHash = ~0ull;  // hand it the geometry again
             logInfo("audio: 3D sound by {}", s->name());
         } else {
             logWarn("audio: {} does not work ({}): 3D sounds use the built-in panner", s->name(), error);
@@ -587,6 +596,8 @@ struct AudioEngine::Impl {
         p.hrtf = d.hrtf;
         p.airAbsorption = d.airAbsorption;
         p.occlusion = d.occlusion;
+        p.reverb = d.reverb;
+        if (inst.voice->voice) inst.voice->voice->update(p);
         inst.voice->write(p);
     }
 
@@ -606,7 +617,8 @@ struct AudioEngine::Impl {
 
     // One instance, every frame. False when it is over.
     bool updateInstance(Instance& inst, ma_uint64 nowFrame, float dt, double wall) {
-        if (inst.stopping) return wall < inst.stopAt;
+        const bool ringing = inst.voice && inst.voice->voice && inst.voice->voice->ringing();  // a reverb tail
+        if (inst.stopping) return wall < inst.stopAt || ringing;
         for (auto& [name, p] : inst.params) p.step(dt);
         const bool pending = schedule(inst, nowFrame);
         bool alive = false;
@@ -626,7 +638,7 @@ struct AudioEngine::Impl {
         std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return !v->sound; });
         if (inst.positioned) pushParams(inst);
         applyInstance(inst);
-        return alive || pending;
+        return alive || pending || ringing;
     }
 };
 
@@ -997,7 +1009,10 @@ void AudioEngine::setFocus(Owner owner) {
 }
 
 void AudioEngine::addWorld(Owner owner) { impl_->worlds.insert(owner); }
-void AudioEngine::removeWorld(Owner owner) { impl_->worlds.erase(owner); }
+void AudioEngine::removeWorld(Owner owner) {
+    impl_->worlds.erase(owner);
+    impl_->geometry.erase(owner);
+}
 
 Owner AudioEngine::focus() const { return impl_->focus; }
 
@@ -1046,7 +1061,7 @@ void AudioEngine::update() {
         else ++it;
     }
     if (mixerChanged) m.applyMixer();
-    // instances: the timeline, finished ones go
+    // instances: the timeline, finished ones go (the spatializer's voices get their update() here)
     const ma_uint64 nowFrame = m.engineTime();
     std::vector<InstanceId> done;
     for (auto& [id, inst] : m.instances)
@@ -1056,6 +1071,41 @@ void AudioEngine::update() {
         m.destroy(*it->second);
         m.instances.erase(it);
     }
+    // acoustics: the geometry and the listener of the world heard (the focus, else the first world)
+    if (Spatializer* sp = m.startedSpatializer) {
+        const Owner heard = m.focus ? m.focus : (m.worlds.empty() ? nullptr : *m.worlds.begin());
+        const auto g = m.geometry.find(heard);
+        const uint64_t hash = g != m.geometry.end() ? g->second.hash : 0;
+        if (heard != m.appliedGeometryOwner || hash != m.appliedGeometryHash) {
+            sp->setGeometry(g != m.geometry.end() ? g->second.boxes : std::vector<AcousticBox>{});
+            m.appliedGeometryOwner = heard;
+            m.appliedGeometryHash = hash;
+        }
+        const auto l = m.listeners.find(heard);
+        const Listener listener = l != m.listeners.end() ? l->second : Listener{};
+        sp->update(AcousticListener{listener.position, listener.forward, listener.up});
+    }
+}
+
+void AudioEngine::setGeometry(Owner world, const std::vector<AcousticBox>& boxes) {
+    Impl& m = *impl_;
+    if (boxes.empty()) {
+        m.geometry.erase(world);
+        return;
+    }
+    uint64_t hash = 1469598103934665603ull;  // FNV-1a over the boxes
+    auto mix = [&](const void* data, size_t size) {
+        for (size_t i = 0; i < size; ++i) hash = (hash ^ static_cast<const uint8_t*>(data)[i]) * 1099511628211ull;
+    };
+    for (const AcousticBox& b : boxes) {
+        mix(&b.center, sizeof(Vec3));
+        mix(b.axes, sizeof(b.axes));
+        mix(&b.material, sizeof(b.material));
+    }
+    Impl::Geometry& g = m.geometry[world];
+    if (g.hash == hash && g.boxes.size() == boxes.size()) return;
+    g.hash = hash;
+    g.boxes = boxes;
 }
 
 std::shared_ptr<const AudioEventDesc> AudioEngine::event(AssetId id) { return impl_->event(id); }
@@ -1117,6 +1167,7 @@ AudioStats AudioEngine::stats() const {
         s.sounds += static_cast<int>(inst->voices.size());
     }
     for (const auto& [name, snap] : m.snapshots) s.snapshots.emplace_back(name, snap.current);
+    if (m.startedSpatializer) s.acoustics = m.startedSpatializer->status();
     return s;
 }
 

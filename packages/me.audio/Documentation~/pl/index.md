@@ -84,6 +84,10 @@ Emitery w scenie: Entity → Audio → **Audio Emitter**. *Graj na starcie* odtw
 
 Pliki są w JSON, więc dobrze wyglądają w diffach gita, a narzędzia MCP `audio_event` (też ścieżki, instrumenty, parametry, automatyka) i `audio_status` pozwalają asystentowi AI je tworzyć, zmieniać i sprawdzać.
 
+## Akustyka
+
+Ściany, podłogi i przeszkody to encje z komponentem [AcousticGeometry](api:AcousticGeometry) (Entity → Audio → *Geometria akustyczna*): prostopadłościan z materiałem (beton, drewno, szkło, dywan...). Ze Steam Audio dźwięki za ścianą cichną i tracą wysokie tony (okluzja, transmisja przez materiał), a pomieszczenia dostają pogłos policzony z geometrii wokół słuchacza. Event może to wyłączyć (*Okluzja*, *Pogłos* w sekcji 3D). Szczegóły: [Steam Audio](../../../me.audio.steamaudio/Documentation~/pl/index.md).
+
 ## Tryb Play i kilku klientów
 
 W trybie Play słychać tylko klienta pokazanego w widoku Game (przełącznik *Client N*). Podglądy z edytora słychać zawsze. Po wyjściu z trybu Play dźwięki klientów milkną.
@@ -91,4 +95,5 @@ W trybie Play słychać tylko klienta pokazanego w widoku Game (przełącznik *C
 ## Ograniczenia tej wersji
 
 - Pliki są dekodowane przy pierwszym odtworzeniu (krótka przerwa przy dużych plikach). Muzykę i długie ambienty oznacz jako *Strumień*.
-- Automatyka steruje głośnością i wysokością ścieżek. Efekty na ścieżkach (filtry, pogłos) i instrumenty zagnieżdżone (event w evencie) to następny etap, podobnie jak okluzja, odbicia i pogłos ze Steam Audio oraz banki w buildzie.
+- Automatyka steruje głośnością i wysokością ścieżek. Efekty na ścieżkach (filtry, pogłos) i instrumenty zagnieżdżone (event w evencie) to następny etap, podobnie jak banki w buildzie.
+- Geometria akustyczna to prostopadłościany. Siatki modeli, bake'owane sondy i pathing to następny etap.

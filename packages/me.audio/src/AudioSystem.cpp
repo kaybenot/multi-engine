@@ -1,6 +1,7 @@
 #include "me/audio/AudioSystem.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "me/audio/AudioComponents.h"
@@ -180,11 +181,39 @@ void AudioSystem::updateEmitters(World& world) {
     }
 }
 
+// AcousticGeometry boxes, world space (the engine passes them on only when they change).
+void AudioSystem::updateGeometry(World& world) {
+    const ComponentId geometryId = world.registry().idOf(kAcousticGeometryName);
+    const ComponentId transformId = world.registry().idOf(kTransformName);
+    boxes_.clear();
+    if (geometryId != kInvalidComponent && transformId != kInvalidComponent) {
+        for (EntityId e : world.entitiesWith(geometryId)) {
+            const auto* g = static_cast<const AcousticGeometry*>(world.get(geometryId, e));
+            Transform t;
+            if (!client_.sampleTransform(e, t)) {
+                const auto* stored = static_cast<const Transform*>(world.get(transformId, e));
+                if (!stored) continue;
+                t = *stored;
+            }
+            float r[3][3];
+            rotationMatrix(t.yaw, t.pitch, t.roll, r);
+            const float half[3] = {0.5f * g->size.x * t.scale.x, 0.5f * g->size.y * t.scale.y, 0.5f * g->size.z * t.scale.z};
+            AcousticBox box;
+            box.center = t.position;
+            for (int i = 0; i < 3; ++i) box.axes[i] = Vec3{r[0][i], r[1][i], r[2][i]} * std::fabs(half[i]);
+            box.material = g->material;
+            boxes_.push_back(box);
+        }
+    }
+    AudioEngine::instance().setGeometry(owner(), boxes_);
+}
+
 void AudioSystem::update(World& world, float /*dt*/) {
     ++frame_;
     AudioEngine& engine = AudioEngine::instance();
     updateListener(world);
     updateEmitters(world);
+    updateGeometry(world);
     for (auto it = attached_.begin(); it != attached_.end();) {
         Vec3 position, forward;
         if (!engine.playing(it->first)) {

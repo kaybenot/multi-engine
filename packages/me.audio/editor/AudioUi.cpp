@@ -252,6 +252,9 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
         ImGui::SameLine();
         changed |= ImGui::Checkbox(tr("Occlusion"), &d.occlusion);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Walls between the sound and the listener muffle it (Steam Audio, entities with Acoustic Geometry)."));
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox(tr("Reverb"), &d.reverb);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The reverb of the room the listener is in, from the Acoustic Geometry around it (Steam Audio)."));
     }
 
     ImGui::SeparatorText(tr("Voices"));

@@ -26,6 +26,10 @@ void registerAudioComponents(ComponentRegistry& registry) {
         parameters.push_back({"value" + std::to_string(i), static_cast<uint32_t>(offsetof(AudioParameters, value0) + i * 4), 4,
                               FieldKind::Float, SyncMode::Unreliable});
     registry.add<AudioParameters>(kAudioParametersName, std::move(parameters));
+    registry.add<AcousticGeometry>(kAcousticGeometryName, {
+                                                              ME_FIELD(AcousticGeometry, size, Vec3, Reliable),
+                                                              ME_FIELD(AcousticGeometry, material, UInt, Reliable),
+                                                          });
 }
 
 }  // namespace me

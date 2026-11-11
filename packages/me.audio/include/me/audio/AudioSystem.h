@@ -4,7 +4,8 @@
 //   - AudioEmitter components: plays their event when a client first has the entity (PlayOnStart)
 //     and whenever Audio.Play bumps `sequence`, stops on Audio.Stop, follows the entity, fades its
 //     sounds out when the entity goes away;
-//   - sounds C# started on an entity (Audio.Start(event, entity)) follow it too.
+//   - sounds C# started on an entity (Audio.Start(event, entity)) follow it too;
+//   - AcousticGeometry boxes go to the engine (and its spatializer: occlusion, reverb).
 // Sounds of the world stop when the client goes away (end of play mode, disconnect).
 #include <unordered_map>
 #include <vector>
@@ -42,6 +43,7 @@ private:
     bool worldPose(World& world, EntityId e, Vec3& position, Vec3& forward, Vec3* up = nullptr) const;
     void updateListener(World& world);
     void updateEmitters(World& world);
+    void updateGeometry(World& world);
 
     ClientHost& client_;
     World& world_;
@@ -49,6 +51,7 @@ private:
     std::unordered_map<EntityId, EmitterState> emitters_;
     std::unordered_map<InstanceId, EntityId> attached_;  // sounds following an entity (Audio.Start)
     uint64_t frame_ = 0;
+    std::vector<AcousticBox> boxes_;
 };
 
 }  // namespace me::audio

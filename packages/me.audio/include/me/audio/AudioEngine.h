@@ -18,6 +18,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/audio/AudioEvent.h"
+#include "me/audio/Spatializer.h"
 #include "me/core/Types.h"
 
 namespace me::audio {
@@ -59,6 +60,7 @@ struct AudioStats {
     int voices3d = 0;
     int sounds = 0;  // instruments playing (an instance can play several)
     std::vector<std::pair<std::string, float>> snapshots;  // active snapshots and their intensity
+    std::string acoustics;  // the spatializer's acoustics now (Spatializer::status())
 };
 
 class AudioEngine {
@@ -106,6 +108,9 @@ public:
     // Owners that are game worlds (AudioSystem registers its client world): setFocus mutes the other
     // worlds, never editor previews.
     void addWorld(Owner owner);
+    // The acoustic geometry of a world (AudioSystem: its AcousticGeometry boxes, every frame; only
+    // changes are passed on). The spatializer simulates with the geometry of the world heard.
+    void setGeometry(Owner world, const std::vector<AcousticBox>& boxes);
     void removeWorld(Owner owner);
     // Only this world's sounds are heard (the editor: the client in the Game view). Null: all.
     void setFocus(Owner owner);

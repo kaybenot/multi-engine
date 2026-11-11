@@ -17,6 +17,7 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/core/Log.h"
+#include "me/core/Math.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
@@ -106,6 +107,16 @@ public:
 
     // ---- components
     bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* /*data*/, FieldWidget& out) override {
+        if (c.name == kAcousticGeometryName) {
+            if (f.name == "material") {
+                out.kind = FieldWidget::Kind::Enum;
+                for (uint32_t i = 0; i < acousticMaterialCount(); ++i) out.options.push_back(acousticMaterial(i).name);
+                out.tooltip = TR_NOOP("What the surface is made of: how much sound it absorbs, scatters and lets through.");
+            } else if (f.name == "size") {
+                out.tooltip = TR_NOOP("The box in meters (times the Transform's scale): a wall, a floor, a ceiling, an obstacle.");
+            }
+            return true;
+        }
         if (c.name == kAudioParametersName) {  // hashes: drawComponentExtras shows the event's parameters by name
             out.kind = FieldWidget::Kind::Hidden;
             return true;
@@ -171,6 +182,9 @@ public:
         if (menu == Menu::Entity && ImGui::BeginMenu(tr("Audio"))) {
             if (ImGui::MenuItem(tr("Audio Emitter"))) createEntityWith(TR_NOOP("Audio Emitter"), kAudioEmitterName);
             if (ImGui::MenuItem(tr("Audio Listener"))) createEntityWith(TR_NOOP("Audio Listener"), kAudioListenerName);
+            if (ImGui::MenuItem(tr("Acoustic Geometry"))) createEntityWith(TR_NOOP("Acoustic Wall"), kAcousticGeometryName);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("A box sound meets (wall, floor, obstacle): with Steam Audio it muffles sounds behind it and gives rooms their reverb."));
             ImGui::EndMenu();
         }
     }
@@ -194,7 +208,9 @@ public:
         if (!view.world || view.selected == kInvalidEntity) return;
         const ComponentRegistry& reg = view.world->registry();
         const ComponentId emitterId = reg.idOf(kAudioEmitterName), transformId = reg.idOf(kTransformName);
-        if (emitterId == kInvalidComponent || transformId == kInvalidComponent) return;
+        if (transformId == kInvalidComponent) return;
+        drawAcousticBox(view, reg.idOf(kAcousticGeometryName), transformId);
+        if (emitterId == kInvalidComponent) return;
         const auto* em = static_cast<const AudioEmitter*>(view.world->get(emitterId, view.selected));
         const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
         if (!em || !t || !em->event) return;
@@ -210,6 +226,27 @@ public:
         };
         circle(desc->minDistance, IM_COL32(250, 170, 90, 230));
         circle(desc->maxDistance, IM_COL32(250, 120, 90, 140));
+    }
+
+    // The selected AcousticGeometry box: its 12 edges.
+    void drawAcousticBox(const SceneOverlay& view, ComponentId geometryId, ComponentId transformId) {
+        if (geometryId == kInvalidComponent) return;
+        const auto* g = static_cast<const AcousticGeometry*>(view.world->get(geometryId, view.selected));
+        const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
+        if (!g || !t) return;
+        float r[3][3];
+        rotationMatrix(t->yaw, t->pitch, t->roll, r);
+        const float half[3] = {0.5f * g->size.x * t->scale.x, 0.5f * g->size.y * t->scale.y, 0.5f * g->size.z * t->scale.z};
+        Vec3 corner[8];
+        for (int c = 0; c < 8; ++c) {
+            Vec3 p = t->position;
+            for (int a = 0; a < 3; ++a) p = p + Vec3{r[0][a], r[1][a], r[2][a]} * (((c >> a) & 1) ? half[a] : -half[a]);
+            corner[c] = p;
+        }
+        const ImU32 color = IM_COL32(120, 200, 255, 220);
+        for (int c = 0; c < 8; ++c)
+            for (int a = 0; a < 3; ++a)
+                if (!((c >> a) & 1)) view.line(corner[c], corner[c | (1 << a)], color, 1.5f);
     }
 
     // ---- Project Settings > Audio: Audio/audio.project.json
@@ -254,6 +291,7 @@ public:
             bool bilinear = s.value("interpolation", std::string("nearest")) == "bilinear";
             if (ImGui::Checkbox(tr("Smooth HRTF interpolation (bilinear)"), &bilinear)) s["interpolation"] = bilinear ? "bilinear" : "nearest", changed = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Smoother movement of noisy sounds (fire, static) around the head, for more CPU."));
+            changed |= drawAcousticsSettings(s);
         }
         if (changed) {
             std::string error;
@@ -277,7 +315,7 @@ public:
                 "sequential), loop. Macros in settings: volumeDb, volumeRandomDb, pitchSemitones, pitchRandomSemitones, stream (music / "
                 "long ambiences), bus (a bus of Audio/Mixer.json: Music, SFX, Ambience, UI, ...; empty = Master), spatial (false = 2D: "
                 "UI, music), spatialBlend 0..1, minDistance / maxDistance (m), rolloff (inverse | linear | none), hrtf, airAbsorption, "
-                "occlusion, maxInstances (0 = unlimited), stealing (oldest | none), cooldown (s), fadeIn / fadeOut (s). A timeline event "
+                "occlusion, reverb (Steam Audio, from AcousticGeometry), maxInstances (0 = unlimited), stealing (oldest | none), cooldown (s), fadeIn / fadeOut (s). A timeline event "
                 "(like FMOD) in settings: parameters [{name, min, max, default, seekSpeed}], tracks [{name, volumeDb, mute, instruments: "
                 "[{name, start, length (0 = the sound's), sounds: [{source: path or id, weight}], playlist, loop, volumeDb, "
                 "volumeRandomDb, pitchSemitones, pitchRandomSemitones, fadeIn, fadeOut, probability 0..1, condition: {parameter, min, "
@@ -350,6 +388,38 @@ private:
         std::string error;
         if (!readAudioEvent(path_, disk, &error)) return;
         if (!loaded_ || disk.toJson() != event_.toJson()) event_ = std::move(disk), loaded_ = true;
+    }
+
+    // Steam Audio's acoustics: occlusion / transmission and reverb from AcousticGeometry.
+    bool drawAcousticsSettings(nlohmann::json& s) {
+        ImGui::SeparatorText(tr("Acoustics"));
+        ui::hint(tr("From the Acoustic Geometry boxes of the scene: walls muffle sounds behind them (occlusion), let some through (transmission), and rooms get their reverb."));
+        bool changed = false;
+        bool on = s.value("acoustics", true);
+        if (ImGui::Checkbox(tr("Simulate acoustics"), &on)) s["acoustics"] = on, changed = true;
+        if (!on) return changed;
+        int volumetric = s.value("occlusion", std::string("volumetric")) == "raycast" ? 1 : 0;
+        const char* kinds[] = {TR_NOOP("Volumetric (soft edges)"), TR_NOOP("Raycast (cheaper)")};
+        if (audioui::combo(tr("Occlusion"), volumetric, kinds, 2)) s["occlusion"] = volumetric ? "raycast" : "volumetric", changed = true;
+        if (volumetric == 0) {
+            float radius = s.value("occlusionRadius", 0.5f);
+            if (ui::sliderFloat(tr("Source radius (m)"), &radius, 0.05f, 3.0f, "%.2f", 0.01f, 10.0f)) s["occlusionRadius"] = radius, changed = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How big sound sources are: a source half hidden behind a corner is half muffled."));
+        }
+        bool reverb = s.value("reverb", true);
+        if (ImGui::Checkbox(tr("Reverb from the geometry"), &reverb)) s["reverb"] = reverb, changed = true;
+        if (reverb) {
+            float gain = s.value("reverbGain", 0.6f);
+            if (ui::sliderFloat(tr("Reverb level"), &gain, 0.0f, 2.0f, "%.2f", 0.0f, 4.0f)) s["reverbGain"] = gain, changed = true;
+            int rays = s.value("reverbRays", 4096);
+            if (ui::sliderInt(tr("Rays"), &rays, 1024, 16384, "%d", 256, 32768)) s["reverbRays"] = rays, changed = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Rays traced from the listener for the reverb (on a thread of its own): more = steadier, for more CPU."));
+            int bounces = s.value("reverbBounces", 16);
+            if (ui::sliderInt(tr("Bounces"), &bounces, 2, 32, "%d", 1, 64)) s["reverbBounces"] = bounces, changed = true;
+            float duration = s.value("reverbDuration", 2.0f);
+            if (ui::sliderFloat(tr("Longest reverb (s)"), &duration, 0.5f, 5.0f, "%.1f", 0.1f, 10.0f)) s["reverbDuration"] = duration, changed = true;
+        }
+        return changed;
     }
 
     // Global parameters (audio.project.json): every event can use them; game code sets them with
@@ -560,6 +630,7 @@ private:
                                           st.instances, st.voices3d).c_str());
         else ImGui::TextDisabled("%s", tr("Audio is off: it starts with the first sound."));
         if (st.running && !st.device.empty() && st.device != "-") ImGui::TextDisabled("%s", trf("Device: {}", st.device).c_str());
+        if (st.running && !st.acoustics.empty()) ImGui::TextDisabled("%s", trf("Acoustics: {}", st.acoustics).c_str());
         ImGui::SeparatorText(tr("Buses (Audio/Mixer.json)"));
         bool changed = ui::sliderFloat("Master (dB)", &mixer_.masterVolumeDb, -40.0f, 12.0f, "%.1f", -80.0f, 24.0f);
         int remove = -1;
@@ -798,6 +869,7 @@ private:
                                  {"sampleRate", st.sampleRate},
                                  {"frameSize", st.frameSize},
                                  {"spatializer", st.spatializer},
+                                 {"acoustics", st.acoustics},
                                  {"playing", st.instances},
                                  {"buses", buses_},
                                  {"snapshots", snapshots},

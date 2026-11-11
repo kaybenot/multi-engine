@@ -470,7 +470,7 @@ Pakiety `me.audio` ([dokumentacja](packages/me.audio/Documentation~/pl/index.md)
 | jednorazowy dźwięk z serwera | RPC do graczy w zasięgu | serwer: `Audio.PlayOneShot(AudioEvents.Explosion, position)` |
 | odtwarzanie, miks, 3D | klient: `AudioEngine` (miniaudio) + spatializer (Steam Audio) | `Audio.Start(AudioEvents.Car.Engine, car).SetParameter("Rpm", rpm)` |
 
-ECS wchodzi w to naturalnie: serwer nic nie gra, tylko ustawia dane (`AudioEmitter`). Każdy klient ma własny system audio, który co klatkę bierze słuchacza (`AudioListener` albo kamerę), uruchamia i przesuwa dźwięki emiterów, a dźwięki znikających encji wycisza. Steam Audio podpina się do `me.audio` przez interfejs spatializera (`me/audio/Spatializer.h`), więc można go wyłączyć albo zastąpić innym. Edytor ma okno Audio Designer, inspektor eventów z podglądem (także 3D), okno Audio Mixer ze snapshotami, stronę Project Settings → Audio i narzędzia MCP `audio_event` / `audio_status`. Klasa `AudioEvents` w C# (generowana z `Audio/Events`) nazywa każdy event.
+ECS wchodzi w to naturalnie: serwer nic nie gra, tylko ustawia dane (`AudioEmitter`). Każdy klient ma własny system audio, który co klatkę bierze słuchacza (`AudioListener` albo kamerę), uruchamia i przesuwa dźwięki emiterów, a dźwięki znikających encji wycisza. Steam Audio podpina się do `me.audio` przez interfejs spatializera (`me/audio/Spatializer.h`), więc można go wyłączyć albo zastąpić innym. Ściany i przeszkody to encje z komponentem `AcousticGeometry` (prostopadłościan z materiałem): Steam Audio liczy z nich okluzję i transmisję dźwięku przez ściany oraz pogłos pomieszczenia, w którym jest słuchacz (symulacja odbić w osobnym wątku). Edytor ma okno Audio Designer, inspektor eventów z podglądem (także 3D), okno Audio Mixer ze snapshotami, stronę Project Settings → Audio i narzędzia MCP `audio_event` / `audio_status`. Klasa `AudioEvents` w C# (generowana z `Audio/Events`) nazywa każdy event.
 
 ## Predykcja ruchu gracza
 
@@ -498,7 +498,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
 | `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
 | `me.audio` | wszędzie | dźwięk jak projekt FMOD w silniku: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
-| `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze | |
+| `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze, okluzja i transmisja przez `AcousticGeometry`, pogłos pomieszczenia | |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
@@ -660,7 +660,8 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
   me.audio/                AudioEngine (miniaudio), eventy dźwiękowe (oś czasu), mikser i snapshoty, AudioEmitter /
                            AudioParameters / AudioListener, Audio Designer, inspektor eventów, okno Audio Mixer,
                            MultiEngine.Audio (C#)
-  me.audio.steamaudio/     Steam Audio (HRTF, panorama, pochłanianie przez powietrze) jako spatializer me.audio
+  me.audio.steamaudio/     Steam Audio (HRTF, panorama, pochłanianie przez powietrze, okluzja, transmisja, pogłos z
+                           geometrii akustycznej) jako spatializer me.audio
   me.graphics/             VulkanContext, RenderGraph, AppWindow (SDL3 + ImGui)
   me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
                            MultiEngine.Rendering.Universal (C#)
@@ -704,4 +705,4 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 7. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
 8. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
 9. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
-10. **Dźwięk, etap 3.** Okluzja, transmisja, odbicia i pogłos ze Steam Audio (geometria akustyczna z materiałami, bake sond), efekty na ścieżkach eventów (filtry, pogłos), instrumenty zagnieżdżone, banki w buildzie gry.
+10. **Dźwięk, etap 3.** Geometria akustyczna z siatek modeli, bake'owane sondy i pathing Steam Audio, pogłos splotowy, efekty na ścieżkach eventów (filtry, pogłos), instrumenty zagnieżdżone, banki w buildzie gry.

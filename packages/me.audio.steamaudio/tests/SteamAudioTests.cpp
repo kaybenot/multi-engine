@@ -1,10 +1,12 @@
 // Steam Audio tests (no sound card: the engine mixes into memory): a tone left, right, ahead and
-// far away through the binaural (HRTF) and the panning path of the spatializer.
+// far away through the binaural (HRTF) and the panning path of the spatializer; acoustics: a wall
+// between the source and the listener (occlusion, transmission), and the reverb of a closed room.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 #include "me/assets/AssetDatabase.h"
@@ -57,20 +59,25 @@ void writeTone(const fs::path& file) {
     out.write(reinterpret_cast<const char*>(samples.data()), frames * 2);
 }
 
+const int g_owner = 0;
+
 // Left / right energy of a tone at `position` (after it settled: the voice's first block is silence).
-void listen(AssetId event, Vec3 position, double& left, double& right) {
+void listen(AssetId event, Vec3 position, double& left, double& right, int settle = 1) {
     AudioEngine& engine = AudioEngine::instance();
-    static const int owner = 0;
-    engine.setListener(&owner, Listener{});
+    const void* owner = &g_owner;
+    engine.setListener(owner, Listener{});
     PlayParams p;
-    p.owner = &owner;
+    p.owner = owner;
     p.positioned = true;
     p.position = position;
     const InstanceId id = engine.play(event, p);
     CHECK(id != 0);
     engine.update();
     std::vector<float> buffer(4800 * 2);
-    engine.readFrames(buffer.data(), 4800);
+    for (int i = 0; i < settle; ++i) {
+        engine.readFrames(buffer.data(), 4800);
+        engine.update();
+    }
     engine.readFrames(buffer.data(), 4800);
     left = right = 0.0;
     for (size_t i = 0; i < 4800; ++i) {
@@ -126,6 +133,107 @@ int main() {
         CHECK(l < nearL * 0.1);  // inverse distance: 10x farther, 100x less energy
         engine.shutdown();
     }
+    // ---- acoustics: the world of g_owner is the one heard
+    if (tone) {
+        AudioEventDesc d;
+        d.simpleInstrument().sounds = {{tone, 1.0f}};
+        d.simpleInstrument().loop = true;
+        writeAudioEvent(root / "Audio" / "Events" / "Tone.audioevent", d);
+        assets.refresh();
+        const AssetInfo* evInfo = assets.findByPath(root / "Audio" / "Events" / "Tone.audioevent");
+        const AssetId ev = evInfo ? evInfo->id : 0;
+        StartOptions options;
+        options.noDevice = true;
+        AudioEngine& engine = AudioEngine::instance();
+        CHECK(engine.start(options));
+        engine.addWorld(&g_owner);
+        double openL = 0, openR = 0, l = 0, r = 0;
+        listen(ev, {0, 0, -6}, openL, openR);
+        CHECK(openL > 1.0);
+        // a concrete wall between: occluded, a little gets through
+        AcousticBox wall;
+        wall.center = {0, 0, -3};
+        wall.axes[0] = {6, 0, 0};
+        wall.axes[1] = {0, 6, 0};
+        wall.axes[2] = {0, 0, 0.15f};
+        wall.material = 2;  // Concrete
+        engine.setGeometry(&g_owner, {wall});
+        engine.update();
+        listen(ev, {0, 0, -6}, l, r);
+        std::printf("  wall: open %.1f, behind the wall %.2f (%s)\n", openL, l, engine.stats().acoustics.c_str());
+        CHECK(l < openL * 0.1);
+        CHECK(engine.stats().acoustics.find("1 box") == 0);
+        // on the same side as the listener: heard as before
+        listen(ev, {0, 0, 2}, l, r);
+        double frontL = 0, frontR = 0;
+        engine.setGeometry(&g_owner, {});
+        engine.update();
+        listen(ev, {0, 0, 2}, frontL, frontR);
+        CHECK(std::fabs(l - frontL) < frontL * 0.2);
+        // a closed concrete room around the listener: reverb
+        std::vector<AcousticBox> room;
+        auto slab = [&](Vec3 c, Vec3 x, Vec3 y, Vec3 z) {
+            AcousticBox b;
+            b.center = c;
+            b.axes[0] = x;
+            b.axes[1] = y;
+            b.axes[2] = z;
+            b.material = 2;
+            room.push_back(b);
+        };
+        slab({0, -2, 0}, {6, 0, 0}, {0, 0.1f, 0}, {0, 0, 6});  // floor
+        slab({0, 3, 0}, {6, 0, 0}, {0, 0.1f, 0}, {0, 0, 6});   // ceiling
+        slab({-6, 0.5f, 0}, {0.1f, 0, 0}, {0, 2.6f, 0}, {0, 0, 6});
+        slab({6, 0.5f, 0}, {0.1f, 0, 0}, {0, 2.6f, 0}, {0, 0, 6});
+        slab({0, 0.5f, -6}, {6, 0, 0}, {0, 2.6f, 0}, {0, 0, 0.1f});
+        slab({0, 0.5f, 6}, {6, 0, 0}, {0, 2.6f, 0}, {0, 0, 0.1f});
+        engine.setGeometry(&g_owner, room);
+        bool reverb = false;
+        for (int i = 0; i < 100 && !reverb; ++i) {  // the reflection thread needs a moment
+            engine.update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            reverb = engine.stats().acoustics.find(", reverb ") != std::string::npos;
+        }
+        std::printf("  room: %s\n", engine.stats().acoustics.c_str());
+        CHECK(reverb);
+        // a short sound (0.3 s): in the room its reverb rings on after it (the sound stays alive for it)
+        AudioEventDesc shortDesc;
+        shortDesc.simpleInstrument().sounds = {{tone, 1.0f}};
+        shortDesc.simpleInstrument().length = 0.3f;
+        auto shortEvent = std::make_shared<AudioEventDesc>(shortDesc);
+        auto blocks = [&](std::vector<double>& energy, bool& playingAt05) {
+            PlayParams p;
+            p.owner = &g_owner;
+            p.positioned = true;
+            p.position = {0, 0, -3};
+            const InstanceId id = engine.play(0x5150, shortEvent, p);
+            CHECK(id != 0);
+            std::vector<float> buffer(2400 * 2);
+            energy.clear();
+            for (int b = 0; b < 16; ++b) {  // 0.8 s in blocks of 50 ms
+                engine.update();
+                engine.readFrames(buffer.data(), 2400);
+                double e = 0.0;
+                for (float s : buffer) e += s * s;
+                energy.push_back(e);
+                if (b == 10) playingAt05 = engine.playing(id);
+            }
+            engine.stop(id, true);
+        };
+        std::vector<double> inRoom, dry;
+        bool roomPlaying = false, dryPlaying = true;
+        blocks(inRoom, roomPlaying);
+        engine.setGeometry(&g_owner, {});
+        engine.update();
+        blocks(dry, dryPlaying);
+        std::printf("  tail at 0.5 s: dry %.6f, in the room %.6f (sound at 0.1 s: %.1f)\n", dry[10], inRoom[10], dry[2]);
+        CHECK(dry[2] > 1.0 && inRoom[2] > 1.0);
+        CHECK(dry[10] < 1e-6 && !dryPlaying);   // dry: over when the sound is
+        CHECK(inRoom[10] > dry[2] * 1e-4 && roomPlaying);  // the room rings on
+        engine.removeWorld(&g_owner);
+        engine.shutdown();
+    }
+
     package.reset();
     CHECK(spatializer() == nullptr);
     setActiveAssets(nullptr);

@@ -454,6 +454,99 @@ void testSnapshots(AssetId toneId, AssetId highId) {
     run(0.05f);
 }
 
+// A spatializer that records what the engine hands it (geometry, the listener) and whose voices pass
+// the sound through and ring on while g_ringing says so.
+bool g_ringing = false;
+struct FakeVoice final : SpatialVoice {
+    void process(const SpatialParams&, const float* in, float* out, uint32_t frames) override { std::copy(in, in + frames * 2, out); }
+    void update(const SpatialParams& p) override { lastReverb = p.reverb; }
+    bool ringing() const override { return g_ringing; }
+    static inline bool lastReverb = false;
+};
+struct FakeSpatializer final : Spatializer {
+    const char* name() const override { return "fake"; }
+    bool start(const SpatializerSetup&, std::string*) override { return true; }
+    void stop() override {}
+    std::unique_ptr<SpatialVoice> createVoice(uint32_t) override { return std::make_unique<FakeVoice>(); }
+    void setGeometry(const std::vector<AcousticBox>& b) override {
+        ++geometryCalls;
+        boxes = b;
+    }
+    void update(const AcousticListener& l) override { listener = l; }
+    std::string status() const override { return std::to_string(boxes.size()) + " boxes"; }
+    int geometryCalls = 0;
+    std::vector<AcousticBox> boxes;
+    AcousticListener listener;
+};
+
+void testAcoustics(AssetId toneId) {
+    CHECK(acousticMaterialCount() == 11);
+    CHECK(std::string(acousticMaterial(2).name) == "Concrete" && std::string(acousticMaterial(999).name) == "Generic");
+    AudioEventDesc e;
+    e.reverb = false;
+    CHECK(!AudioEventDesc::fromJson(e.toJson()).reverb && AudioEventDesc{}.reverb);
+
+    FakeSpatializer fake;
+    setSpatializer(&fake);
+    AudioEngine& engine = AudioEngine::instance();
+    StartOptions options;
+    options.noDevice = true;
+    CHECK(engine.start(options));
+    CHECK(engine.stats().spatializer == "fake");
+    const int world = 0, other = 0;
+    engine.addWorld(&world);
+    engine.addWorld(&other);
+    Listener l;
+    l.position = {1, 2, 3};
+    engine.setListener(&world, l);
+    AcousticBox box;
+    box.center = {0, 0, -5};
+    box.material = 2;
+    engine.setGeometry(&world, {box});
+    engine.setFocus(&world);
+    engine.update();
+    CHECK(fake.geometryCalls == 1 && fake.boxes.size() == 1 && fake.boxes[0].material == 2);
+    CHECK(near(fake.listener.position.y, 2.0f) && engine.stats().acoustics == "1 boxes");
+    engine.setGeometry(&world, {box});  // the same: nothing new
+    engine.update();
+    CHECK(fake.geometryCalls == 1);
+    box.center.x = 1.0f;
+    engine.setGeometry(&world, {box, box});
+    engine.update();
+    CHECK(fake.geometryCalls == 2 && fake.boxes.size() == 2);
+    engine.setGeometry(&other, {box});  // not the world heard
+    engine.update();
+    CHECK(fake.geometryCalls == 2);
+    engine.setFocus(&other);  // now it is
+    engine.update();
+    CHECK(fake.geometryCalls == 3 && fake.boxes.size() == 1);
+    engine.setFocus(&world);
+    engine.removeWorld(&world);  // its geometry goes with it
+    engine.update();
+    CHECK(fake.boxes.empty());
+
+    // a ringing voice keeps its sound alive after the sound itself ended
+    engine.setFocus(nullptr);
+    auto d = timelineEvent();
+    d->spatial = true;
+    d->reverb = false;
+    d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.1f));
+    PlayParams p;
+    p.owner = &other;
+    p.positioned = true;
+    g_ringing = true;
+    const InstanceId id = engine.play(0x8001, d, p);
+    CHECK(id != 0 && engine.stats().voices3d == 1 && !FakeVoice::lastReverb);
+    run(0.3f);
+    CHECK(engine.playing(id));
+    g_ringing = false;
+    run(0.02f);
+    CHECK(!engine.playing(id));
+    engine.removeWorld(&other);
+    engine.shutdown();
+    setSpatializer(nullptr);
+}
+
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
     std::error_code ec;
@@ -569,6 +662,7 @@ void testEngine() {
     testTimeline(shortId, toneId);
     testParameters(shortId);
     testSnapshots(toneId, highId);
+    testAcoustics(toneId);
 
     engine.shutdown();
     CHECK(!engine.running());

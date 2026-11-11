@@ -7,9 +7,15 @@
 // Every 3D sound that plays gets one SpatialVoice: the audio engine sends the sound's samples
 // through it on the audio thread, with the newest positions (SpatialParams) the game thread wrote.
 // The voice turns 1 or 2 input channels into stereo.
+//
+// Acoustics: the audio engine hands the spatializer the geometry sounds meet (AcousticGeometry boxes
+// of the world being heard) and the listener every frame; a spatializer that simulates sound
+// propagation (Steam Audio) muffles occluded sounds, lets some through walls (transmission) and adds
+// the room's reverb from it.
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json_fwd.hpp>
 
@@ -30,7 +36,36 @@ struct SpatialParams {
     bool hrtf = true;           // binaural for headphones (false: speaker panning)
     bool airAbsorption = true;
     bool occlusion = true;      // the spatializer may muffle it through the scene's geometry
+    bool reverb = true;         // the spatializer may add the room's reverb
 };
+
+// A box of acoustic geometry, world space: its center, the half-extent vectors of its three local
+// axes (rotation and scale applied), and its material (acousticMaterial()).
+struct AcousticBox {
+    Vec3 center;
+    Vec3 axes[3] = {{0.5f, 0, 0}, {0, 0.5f, 0}, {0, 0, 0.5f}};
+    uint32_t material = 0;
+};
+
+// Where the world is heard from (the engine's axes: forward = -Z of the listener entity).
+struct AcousticListener {
+    Vec3 position;
+    Vec3 forward{0, 0, -1};
+    Vec3 up{0, 1, 0};
+};
+
+// How a surface treats sound, per frequency band (low ~400 Hz, mid ~2.5 kHz, high ~15 kHz):
+// absorption (0..1 of the energy that hits it), scattering (0 = mirror .. 1 = diffuse), transmission
+// (0..1 of the sound that gets through). The presets are Steam Audio's.
+struct AcousticMaterial {
+    const char* name;  // English, e.g. "Concrete"
+    float absorption[3];
+    float scattering;
+    float transmission[3];
+};
+uint32_t acousticMaterialCount();
+// The preset `index` (out of range: Generic).
+const AcousticMaterial& acousticMaterial(uint32_t index);
 
 // Unit vector from the listener to the source in the listener's space (x right, y up, -z ahead);
 // straight ahead when they are at the same place.
@@ -42,6 +77,12 @@ public:
     // Audio thread. in: `frames` interleaved frames of the voice's input channels; out: `frames`
     // interleaved stereo frames. Called with any frame count (not only the engine's frameSize).
     virtual void process(const SpatialParams& params, const float* in, float* out, uint32_t frames) = 0;
+    // Main thread, every frame the sound plays, with the same params the audio thread will get (a
+    // spatializer that simulates acoustics sets up its source here).
+    virtual void update(const SpatialParams& /*params*/) {}
+    // Any thread: the voice still has sound of its own to give (a reverb tail) though its input went
+    // silent. The engine keeps the sound alive (silent input) until this is false.
+    virtual bool ringing() const { return false; }
 };
 
 struct SpatializerSetup {
@@ -65,6 +106,13 @@ public:
     // Main thread, for a 3D sound that starts. inputChannels: 1 or 2. Null: this sound uses the
     // built-in panner.
     virtual std::unique_ptr<SpatialVoice> createVoice(uint32_t inputChannels) = 0;
+    // Main thread, when the geometry of the world being heard changes (empty: open air, no walls).
+    virtual void setGeometry(const std::vector<AcousticBox>& /*boxes*/) {}
+    // Main thread, every frame after the voices' update(): simulations (occlusion, reverb) run here
+    // or start on threads of their own.
+    virtual void update(const AcousticListener& /*listener*/) {}
+    // A line for the editor (Audio Mixer): what the acoustics do now, e.g. "12 boxes, reverb 1.4 s".
+    virtual std::string status() const { return {}; }
 };
 
 // The active spatializer (null: the built-in panner). Changing it while sounds play stops them all

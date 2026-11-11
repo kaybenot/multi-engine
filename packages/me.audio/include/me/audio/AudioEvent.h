@@ -126,6 +126,7 @@ struct AudioEventDesc {
     bool hrtf = true;           // spatializer: binaural (HRTF) for headphones; false: speaker panning
     bool airAbsorption = true;  // spatializer: far sounds lose their highs
     bool occlusion = true;      // spatializer: walls between the sound and the listener muffle it
+    bool reverb = true;         // spatializer: the room's reverb (AcousticGeometry around the listener)
     // voices
     int maxInstances = 0;  // 0 = unlimited
     Stealing stealing = Stealing::Oldest;

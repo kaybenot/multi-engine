@@ -84,6 +84,10 @@ Emitters in the scene: Entity → Audio → **Audio Emitter**. *Play on start* p
 
 The files are JSON, so they read well in git diffs, and the MCP tools `audio_event` (tracks, instruments, parameters and automation too) and `audio_status` let an AI assistant create, change and inspect them.
 
+## Acoustics
+
+Walls, floors and obstacles are entities with the [AcousticGeometry](api:AcousticGeometry) component (Entity → Audio → *Acoustic Geometry*): a box with a material (concrete, wood, glass, carpet...). With Steam Audio sounds behind a wall get quieter and lose their highs (occlusion, transmission through the material), and rooms get a reverb worked out from the geometry around the listener. An event can turn this off (*Occlusion*, *Reverb* in its 3D section). Details: [Steam Audio](../../../me.audio.steamaudio/Documentation~/en/index.md).
+
 ## Play mode and several clients
 
 In play mode only the client shown in the Game view (the *Client N* switch) is heard. Editor previews are always heard. Leaving play mode silences the clients' sounds.
@@ -91,4 +95,5 @@ In play mode only the client shown in the Game view (the *Client N* switch) is h
 ## Limits of this version
 
 - Files are decoded when first played (a short pause for large files). Mark music and long ambiences as *Stream*.
-- Automation drives the volume and pitch of tracks. Effects on tracks (filters, reverb) and nested instruments (an event inside an event) are a later stage, like occlusion, reflections and reverb from Steam Audio and banks in builds.
+- Automation drives the volume and pitch of tracks. Effects on tracks (filters, reverb) and nested instruments (an event inside an event) are a later stage, like banks in builds.
+- Acoustic geometry is boxes. Model meshes, baked probes and pathing are a later stage.
