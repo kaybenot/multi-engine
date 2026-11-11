@@ -25,6 +25,24 @@ enum AudioEmitterFlags : uint32_t {
                                             // (default: they fade out)
 };
 
+// Values of the parameters of an entity's emitter event ("Speed", "Intensity"): set them on the
+// server with Audio.SetParameter (they replicate: names reliably, values unreliably) or on a client for
+// local entities. Eight slots; a slot is a name (parameterHash) and its value. Like AnimationParameters.
+struct AudioParameters {
+    uint32_t name0 = 0, name1 = 0, name2 = 0, name3 = 0, name4 = 0, name5 = 0, name6 = 0, name7 = 0;
+    float value0 = 0, value1 = 0, value2 = 0, value3 = 0, value4 = 0, value5 = 0, value6 = 0, value7 = 0;
+
+    static constexpr int kSlots = 8;
+    const uint32_t* names() const { return &name0; }
+    const float* values() const { return &value0; }
+    // The slot of a parameter (by hash), or -1.
+    int find(uint32_t hash) const {
+        for (int i = 0; i < kSlots; ++i)
+            if (hash && names()[i] == hash) return i;
+        return -1;
+    }
+};
+
 // Where the player hears from: put it on the camera entity. With several, the highest priority
 // wins (ties: the oldest entity). Without any, the client hears from its highest-priority Camera.
 // Client-side, like cameras: never replicated.
@@ -34,6 +52,7 @@ struct AudioListener {
 
 inline constexpr const char* kAudioEmitterName = "MultiEngine.AudioEmitter";
 inline constexpr const char* kAudioListenerName = "MultiEngine.AudioListener";
+inline constexpr const char* kAudioParametersName = "MultiEngine.AudioParameters";
 
 void registerAudioComponents(ComponentRegistry& registry);
 

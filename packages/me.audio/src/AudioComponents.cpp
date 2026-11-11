@@ -1,6 +1,8 @@
 #include "me/audio/AudioComponents.h"
 
 #include <cstddef>
+#include <string>
+#include <vector>
 
 #include "me/assets/AssetDatabase.h"
 
@@ -16,6 +18,14 @@ void registerAudioComponents(ComponentRegistry& registry) {
                                                       ME_FIELD(AudioEmitter, sequence, UInt, Reliable),
                                                   });
     registry.add<AudioListener>(kAudioListenerName, {ME_FIELD(AudioListener, priority, Int, None)});
+    std::vector<FieldDesc> parameters;
+    for (int i = 0; i < AudioParameters::kSlots; ++i)
+        parameters.push_back({"name" + std::to_string(i), static_cast<uint32_t>(offsetof(AudioParameters, name0) + i * 4), 4, FieldKind::UInt,
+                              SyncMode::Reliable});
+    for (int i = 0; i < AudioParameters::kSlots; ++i)
+        parameters.push_back({"value" + std::to_string(i), static_cast<uint32_t>(offsetof(AudioParameters, value0) + i * 4), 4,
+                              FieldKind::Float, SyncMode::Unreliable});
+    registry.add<AudioParameters>(kAudioParametersName, std::move(parameters));
 }
 
 }  // namespace me

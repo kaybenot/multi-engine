@@ -97,7 +97,7 @@ int main() {
     const AssetId tone = toneInfo ? toneInfo->id : 0;  // AssetInfo pointers do not survive refresh()
     for (int hrtf = 1; tone && hrtf >= 0; --hrtf) {
         AudioEventDesc d;
-        d.sounds = {{tone, 1.0f}};
+        d.simpleInstrument().sounds = {{tone, 1.0f}};
         d.hrtf = hrtf != 0;
         writeAudioEvent(root / "Audio" / "Events" / "Tone.audioevent", d);
         assets.refresh();

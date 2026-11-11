@@ -461,15 +461,16 @@ Dalej: warstwy z maskami kości, pakiet IK (two-bone, look-at, FABRIK, dopasowan
 
 ## Dźwięk
 
-Pakiety `me.audio` ([dokumentacja](packages/me.audio/Documentation~/pl/index.md)) i `me.audio.steamaudio` ([dokumentacja](packages/me.audio.steamaudio/Documentation~/pl/index.md)). Działa to jak FMOD w Unity, tylko projekt dźwiękowy jest częścią projektu gry: osobny folder **`Audio/`** obok `Assets/` (`Sources/` z plikami wav / ogg / flac / mp3, `Events/` z eventami `.audioevent`, `Mixer.json` z szynami, `audio.project.json` z ustawieniami). Kod gry odtwarza eventy, nie pliki.
+Pakiety `me.audio` ([dokumentacja](packages/me.audio/Documentation~/pl/index.md)) i `me.audio.steamaudio` ([dokumentacja](packages/me.audio.steamaudio/Documentation~/pl/index.md)). Działa to jak FMOD w Unity, tylko projekt dźwiękowy jest częścią projektu gry: osobny folder **`Audio/`** obok `Assets/` (`Sources/` z plikami wav / ogg / flac / mp3, `Events/` z eventami `.audioevent`, `Mixer.json` z szynami i snapshotami, `audio.project.json` z ustawieniami i parametrami globalnymi). Kod gry odtwarza eventy, nie pliki. Event to oś czasu jak w FMOD Studio: ścieżki z instrumentami, parametry, automatyka, warunki i region pętli, edytowane w oknie **Audio Designer**.
 
 | Dane | Gdzie | Przykład |
 |---|---|---|
-| projekt dźwiękowy (pliki, eventy, szyny) | `Audio/`, tylko klient w buildzie | `Footsteps.audioevent`: 4 kroki losowo, ±1 półton, max 30 m |
-| co gra na encji | komponent `AudioEmitter` (replikowany) | serwer: `Audio.Play(door, sounds.DoorOpen)` |
-| odtwarzanie, miks, 3D | klient: `AudioEngine` (miniaudio) + spatializer (Steam Audio) | `Audio.PlayOneShot(sounds.Footstep, position)` |
+| projekt dźwiękowy (pliki, eventy, szyny, snapshoty) | `Audio/`, tylko klient w buildzie | `Footsteps.audioevent`: 4 kroki losowo, ±1 półton, max 30 m |
+| co gra na encji i z jakimi parametrami | komponenty `AudioEmitter`, `AudioParameters` (replikowane) | serwer: `Audio.Play(door, AudioEvents.Doors.Open)` |
+| jednorazowy dźwięk z serwera | RPC do graczy w zasięgu | serwer: `Audio.PlayOneShot(AudioEvents.Explosion, position)` |
+| odtwarzanie, miks, 3D | klient: `AudioEngine` (miniaudio) + spatializer (Steam Audio) | `Audio.Start(AudioEvents.Car.Engine, car).SetParameter("Rpm", rpm)` |
 
-ECS wchodzi w to naturalnie: serwer nic nie gra, tylko ustawia dane (`AudioEmitter`). Każdy klient ma własny system audio, który co klatkę bierze słuchacza (`AudioListener` albo kamerę), uruchamia i przesuwa dźwięki emiterów, a dźwięki znikających encji wycisza. Steam Audio podpina się do `me.audio` przez interfejs spatializera (`me/audio/Spatializer.h`), więc można go wyłączyć albo zastąpić innym. Edytor ma inspektor eventów z podglądem (także 3D), okno Audio Mixer, stronę Project Settings → Audio i narzędzia MCP `audio_event` / `audio_status`.
+ECS wchodzi w to naturalnie: serwer nic nie gra, tylko ustawia dane (`AudioEmitter`). Każdy klient ma własny system audio, który co klatkę bierze słuchacza (`AudioListener` albo kamerę), uruchamia i przesuwa dźwięki emiterów, a dźwięki znikających encji wycisza. Steam Audio podpina się do `me.audio` przez interfejs spatializera (`me/audio/Spatializer.h`), więc można go wyłączyć albo zastąpić innym. Edytor ma okno Audio Designer, inspektor eventów z podglądem (także 3D), okno Audio Mixer ze snapshotami, stronę Project Settings → Audio i narzędzia MCP `audio_event` / `audio_status`. Klasa `AudioEvents` w C# (generowana z `Audio/Events`) nazywa każdy event.
 
 ## Predykcja ruchu gracza
 
@@ -496,7 +497,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
 | `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
-| `me.audio` | wszędzie | dźwięk jak projekt FMOD w silniku: folder `Audio/`, eventy dźwiękowe, mikser, `AudioEmitter` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
+| `me.audio` | wszędzie | dźwięk jak projekt FMOD w silniku: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
 | `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze | |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
@@ -656,8 +657,9 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
   me.physics/              Jolt Physics, narzędzia fizyki w edytorze, MultiEngine.Physics (C#)
   me.rendering/            Model, światła, Mesh, Material, RenderingSettings, MultiEngine.Rendering (C#)
   me.animation/            szkielety, klipy, AnimationPlayer, blend trees, Animator (maszyna stanów), pozy na kliencie, MultiEngine.Animation (C#)
-  me.audio/                AudioEngine (miniaudio), eventy dźwiękowe, mikser, AudioEmitter / AudioListener, inspektor eventów,
-                           okno Audio Mixer, MultiEngine.Audio (C#)
+  me.audio/                AudioEngine (miniaudio), eventy dźwiękowe (oś czasu), mikser i snapshoty, AudioEmitter /
+                           AudioParameters / AudioListener, Audio Designer, inspektor eventów, okno Audio Mixer,
+                           MultiEngine.Audio (C#)
   me.audio.steamaudio/     Steam Audio (HRTF, panorama, pochłanianie przez powietrze) jako spatializer me.audio
   me.graphics/             VulkanContext, RenderGraph, AppWindow (SDL3 + ImGui)
   me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
@@ -702,4 +704,4 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 7. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
 8. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
 9. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
-10. **Dźwięk, etap 2.** Jednorazowe dźwięki wywoływane przez serwer (RPC), timeline i parametry eventów jak w FMOD (okno Audio Designer), snapshoty miksera, generowane stałe `AudioEvents` w C#, okluzja, odbicia i pogłos ze Steam Audio (geometria akustyczna z materiałami, bake sond), banki w buildzie gry, dźwięk przypisany do kamery.
+10. **Dźwięk, etap 3.** Okluzja, transmisja, odbicia i pogłos ze Steam Audio (geometria akustyczna z materiałami, bake sond), efekty na ścieżkach eventów (filtry, pogłos), instrumenty zagnieżdżone, banki w buildzie gry.

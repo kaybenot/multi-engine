@@ -177,6 +177,11 @@ internal static class ProjectLoader
             foreach (var scripts in Directory.EnumerateDirectories(Path.Combine(projectRoot, "Assets", "Samples"), "Scripts", SearchOption.AllDirectories))
                 if (Directory.Exists(Path.Combine(scripts, area))) data.SourceFiles.AddRange(EnumerateSources(Path.Combine(scripts, area)));
 
+        // the audio events: Engine.Generators makes the AudioEvents class of them (Library/Engine.props)
+        if (name == "Game.Shared" && projectRoot != null && Directory.Exists(Path.Combine(projectRoot, "Audio", "Events")))
+            data.AdditionalFiles.AddRange(Directory.EnumerateFiles(Path.Combine(projectRoot, "Audio", "Events"), "*.audioevent.meta", SearchOption.AllDirectories)
+                .Select(Path.GetFullPath));
+
         // framework: the reference assemblies of the runtime this tool runs on
         string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
         foreach (var dll in Directory.EnumerateFiles(runtimeDir, "*.dll"))

@@ -29,6 +29,7 @@ struct SpatialParams {
     float spatialBlend = 1.0f;  // 0 = not spatialized (as recorded) .. 1 = fully 3D
     bool hrtf = true;           // binaural for headphones (false: speaker panning)
     bool airAbsorption = true;
+    bool occlusion = true;      // the spatializer may muffle it through the scene's geometry
 };
 
 // Unit vector from the listener to the source in the listener's space (x right, y up, -z ahead);

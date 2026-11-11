@@ -258,6 +258,10 @@ void EditorApp::writeEngineProps() {
             "       Assets/Samples/<package>/<sample>/Scripts/Shared|Server|Client like Scripts/. -->\n"
             "  <ItemGroup Condition=\"'$(MultiEnginePackageArea)' != ''\">\n"
             "    <Compile Include=\"$(MSBuildThisFileDirectory)..\\Assets\\Samples\\**\\Scripts\\$(MultiEnginePackageArea)\\**\\*.cs\" />\n"
+            "  </ItemGroup>\n"
+            "  <!-- The audio events (Audio/Events, package me.audio): Engine.Generators turns them into the AudioEvents class. -->\n"
+            "  <ItemGroup Condition=\"'$(MSBuildProjectName)' == 'Game.Shared'\">\n"
+            "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\Audio\\Events\\**\\*.audioevent.meta\" />\n"
             "  </ItemGroup>\n</Project>\n";
     // rewritten only when it changes (a new timestamp would rebuild the scripts)
     const fs::path file = project_.libraryDir() / "Engine.props";

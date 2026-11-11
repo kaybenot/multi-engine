@@ -36,9 +36,12 @@ const FieldDesc* fieldOf(const ComponentRegistry& registry, ComponentId id, cons
 
 }  // namespace
 
-AudioSystem::AudioSystem(ClientHost& client) : client_(client), world_(client.world()) {}
+AudioSystem::AudioSystem(ClientHost& client) : client_(client), world_(client.world()) { AudioEngine::instance().addWorld(owner()); }
 
-AudioSystem::~AudioSystem() { AudioEngine::instance().stopOwner(owner(), true); }
+AudioSystem::~AudioSystem() {
+    AudioEngine::instance().stopOwner(owner(), true);
+    AudioEngine::instance().removeWorld(owner());
+}
 
 bool AudioSystem::worldPose(World& world, EntityId e, Vec3& position, Vec3& forward, Vec3* up) const {
     Transform t;
@@ -97,6 +100,16 @@ void AudioSystem::updateListener(World& world) {
 void AudioSystem::updateEmitters(World& world) {
     AudioEngine& engine = AudioEngine::instance();
     const ComponentId emitterId = world.registry().idOf(kAudioEmitterName);
+    const ComponentId paramsId = world.registry().idOf(kAudioParametersName);
+    // the event's local parameters found in the entity's AudioParameters
+    auto forEachParameter = [&](EntityId e, AssetId event, auto&& fn) {
+        const auto* params = paramsId != kInvalidComponent ? static_cast<const AudioParameters*>(world.get(paramsId, e)) : nullptr;
+        if (!params) return;
+        const auto desc = engine.event(event);
+        if (!desc) return;
+        for (const AudioParameterDesc& pd : desc->parameters)
+            if (const int slot = params->find(parameterHash(pd.name)); slot >= 0) fn(pd.name, params->values()[slot]);
+    };
     if (emitterId != kInvalidComponent) {
         for (EntityId e : world.entitiesWith(emitterId)) {
             const auto* em = static_cast<const AudioEmitter*>(world.get(emitterId, e));
@@ -111,7 +124,7 @@ void AudioSystem::updateEmitters(World& world) {
             auto start = [&] {
                 if (!em->event) return;
                 const auto desc = engine.event(em->event);
-                if (desc && desc->loop) {  // a looping event restarts; one-shots may overlap
+                if (desc && desc->loops()) {  // a looping event restarts; one-shots may overlap
                     for (InstanceId id : s.instances) engine.stop(id);
                     s.instances.clear();
                 }
@@ -122,6 +135,7 @@ void AudioSystem::updateEmitters(World& world) {
                 p.forward = forward;
                 p.volume = em->volume;
                 p.pitch = em->pitch;
+                forEachParameter(e, em->event, [&](const std::string& name, float value) { p.parameters.emplace_back(name, value); });
                 if (InstanceId id = engine.play(em->event, p)) s.instances.push_back(id);
             };
             if (!s.started) {
@@ -147,6 +161,7 @@ void AudioSystem::updateEmitters(World& world) {
                 if (posed) engine.setPosition(id, position, forward);
                 engine.setVolume(id, em->volume);
                 engine.setPitch(id, em->pitch);
+                forEachParameter(e, em->event, [&](const std::string& name, float value) { engine.setParameter(id, name, value); });
             }
         }
     }

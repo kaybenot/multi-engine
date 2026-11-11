@@ -1,14 +1,18 @@
 // Editor part of package me.audio: the project's Audio/ folder (created with the project's first
-// open, like an FMOD Studio project), the Audio Event inspector (sounds, playlist, volume and pitch
-// with randomization, 3D distance, voice limits) with previews, previews of sound files, the Audio
-// Mixer window (buses of Mixer.json, the engine's state), Project Settings > Audio, distance
-// circles of the selected emitter in the scene view, and the audio_event / audio_preview tools.
+// open, like an FMOD Studio project), the Audio Designer window (events as timelines: tracks,
+// instruments, parameters, automation, loop region - see AudioDesigner.h), the Audio Event inspector
+// (a simple event's sounds and the macros: volume and pitch with randomization, bus, 3D, voices)
+// with previews, previews of sound files, the Audio Mixer window (buses and snapshots of Mixer.json,
+// the engine's state), Project Settings > Audio (output, global parameters, Steam Audio), distance
+// circles of the selected emitter in the scene view, and the audio_event / audio_status tools.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
 #include <nlohmann/json.hpp>
 
+#include "AudioDesigner.h"
+#include "AudioUi.h"
 #include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
@@ -31,31 +35,9 @@ using namespace me::audio;
 
 namespace {
 
-fs::path uniqueFile(const fs::path& folder, const std::string& stem, const std::string& extension) {
-    std::error_code ec;
-    fs::path p = folder / pathFromUtf8(stem + extension);
-    for (int i = 1; fs::exists(p, ec); ++i) p = folder / pathFromUtf8(stem + " " + std::to_string(i) + extension);
-    return p;
-}
-
-bool isUnder(const fs::path& path, const fs::path& folder) {
-    const auto rel = path.lexically_normal().lexically_relative(folder.lexically_normal());
-    return !rel.empty() && *rel.begin() != "..";
-}
-
-bool inputText(const char* label, std::string& value) {
-    char buf[128];
-    std::strncpy(buf, value.c_str(), sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = 0;
-    if (!ImGui::InputText(label, buf, sizeof(buf)) && !ImGui::IsItemDeactivatedAfterEdit()) return false;
-    if (value == buf) return false;
-    value = buf;
-    return true;
-}
-
-const char* kPlaylists[] = {TR_NOOP("Random"), TR_NOOP("Shuffle"), TR_NOOP("Sequential")};
-const char* kRolloffs[] = {TR_NOOP("Inverse (realistic)"), TR_NOOP("Linear (silent at max)"), TR_NOOP("None")};
-const char* kStealing[] = {TR_NOOP("Stop the oldest"), TR_NOOP("Do not play")};
+using audioui::inputText;
+using audioui::isUnder;
+using audioui::uniqueFile;
 
 class AudioEditor final : public EditorPackage {
 public:
@@ -70,6 +52,7 @@ public:
 
     void detach() override {
         AudioEngine::instance().stopOwner(previewOwner(), true);
+        designer_.stopPreview();
         AudioEngine::instance().setFocus(nullptr);
     }
 
@@ -80,11 +63,17 @@ public:
         engine.setFocus(client ? static_cast<Owner>(&client->world()) : nullptr);
         engine.setListener(previewOwner(), Listener{});
         if (preview_ && engine.playing(preview_) && previewIn3d_) engine.setPosition(preview_, previewPosition(), {0, 0, -1});
+        if (!context_->windowOpen("AudioDesigner")) designer_.stopPreview();
         engine.update();
     }
 
     void onEvent(EditorEvent event) override {
-        if (event == EditorEvent::FilesChanged) AudioEngine::instance().reloadProject();
+        if (event != EditorEvent::FilesChanged) return;
+        AudioEngine::instance().reloadProject();
+        designer_.reloadIfChanged(*context_, designer_.file());
+        reloadInspectedIfChanged();
+        settingsLoaded_ = false;
+        mixerLoaded_ = false;
     }
 
     // ---- files
@@ -99,7 +88,11 @@ public:
     }
 
     bool openAsset(const AssetInfo& asset) override {
-        if (asset.type != AssetType::Audio && asset.type != AssetType::AudioEvent) return false;
+        if (asset.type == AssetType::AudioEvent) {  // double-click: the event in the Audio Designer
+            openDesigner(asset.path);
+            return true;
+        }
+        if (asset.type != AssetType::Audio) return false;
         context_->selectFile(asset.path);
         playPreview(asset);
         return true;
@@ -113,6 +106,10 @@ public:
 
     // ---- components
     bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* /*data*/, FieldWidget& out) override {
+        if (c.name == kAudioParametersName) {  // hashes: drawComponentExtras shows the event's parameters by name
+            out.kind = FieldWidget::Kind::Hidden;
+            return true;
+        }
         if (c.name != kAudioEmitterName) return false;
         if (f.name == "flags" || f.name == "sequence") {
             out.kind = FieldWidget::Kind::Hidden;  // drawComponentExtras shows the flags as checkboxes
@@ -140,6 +137,7 @@ public:
     }
 
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
+        if (c.name == kAudioParametersName) return drawParametersComponent(world, e);
         if (c.name != kAudioEmitterName) return false;
         auto* em = static_cast<AudioEmitter*>(world.get(world.registry().idOf(kAudioEmitterName), e));
         if (!em) return false;
@@ -158,7 +156,7 @@ public:
         if (const AssetInfo* info = em->event ? context_->assets().find(em->event) : nullptr) {
             if (ui::button(tr("Preview"), ui::Icon::Play)) playPreview(*info);
             ImGui::SameLine();
-            if (ui::button(tr("Edit event"))) context_->selectFile(info->path);
+            if (ui::button(tr("Open in Audio Designer"))) openDesigner(info->path);
         } else {
             ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Choose an audio event (Audio/Events)."));
         }
@@ -166,7 +164,10 @@ public:
     }
 
     void drawMenu(Menu menu) override {
-        if (menu == Menu::Window) ImGui::MenuItem(tr("Audio Mixer"), nullptr, &context_->windowOpen("AudioMixer"));
+        if (menu == Menu::Window) {
+            ImGui::MenuItem(tr("Audio Designer"), nullptr, &context_->windowOpen("AudioDesigner"));
+            ImGui::MenuItem(tr("Audio Mixer"), nullptr, &context_->windowOpen("AudioMixer"));
+        }
         if (menu == Menu::Entity && ImGui::BeginMenu(tr("Audio"))) {
             if (ImGui::MenuItem(tr("Audio Emitter"))) createEntityWith(TR_NOOP("Audio Emitter"), kAudioEmitterName);
             if (ImGui::MenuItem(tr("Audio Listener"))) createEntityWith(TR_NOOP("Audio Listener"), kAudioListenerName);
@@ -175,11 +176,17 @@ public:
     }
 
     void drawWindows() override {
-        bool& open = context_->windowOpen("AudioMixer");
-        if (!open) return;
-        ImGui::SetNextWindowSize(ImVec2(420, 380), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin(windowTitle("Audio Mixer", "AudioMixer").c_str(), &open)) drawMixer();
-        ImGui::End();
+        if (bool& open = context_->windowOpen("AudioDesigner"); open) {
+            ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
+            if (focusDesigner_) ImGui::SetNextWindowFocus(), focusDesigner_ = false;
+            if (ImGui::Begin(windowTitle("Audio Designer", "AudioDesigner").c_str(), &open)) designer_.draw(*context_);
+            ImGui::End();
+        }
+        if (bool& open = context_->windowOpen("AudioMixer"); open) {
+            ImGui::SetNextWindowSize(ImVec2(460, 520), ImGuiCond_FirstUseEver);
+            if (ImGui::Begin(windowTitle("Audio Mixer", "AudioMixer").c_str(), &open)) drawMixer();
+            ImGui::End();
+        }
     }
 
     // Min / max distance of the selected emitter's event: circles on the ground plane.
@@ -236,6 +243,7 @@ public:
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Samples mixed (and spatialized) at once. Smaller: less delay, more CPU. 512 at 48 kHz is about 11 ms."));
         changed |= ui::sliderInt(tr("Max voices"), &settings_.maxVoices, 16, 512, "%d", 1, 4096);
+        changed |= drawGlobalParameters();
         if (context_->packages().enabled("me.audio.steamaudio")) {
             ImGui::SeparatorText("Steam Audio");
             nlohmann::json& s = settings_.spatializer;
@@ -264,12 +272,18 @@ public:
             .description =
                 "Writes an .audioevent under Audio/ (the project's sound project; sounds live in Audio/Sources, events in Audio/Events). "
                 "An event is what game code plays: Audio.PlayOneShot(eventRef, position), Audio.Start(eventRef, entity), or the "
-                "AudioEmitter component (Audio.Play(entity) on the server). Give only what changes: sounds (paths of wav/ogg/flac/mp3 "
-                "under Audio/, or asset ids; replaces the list), playlist (random | shuffle | sequential), volumeDb, volumeRandomDb, "
-                "pitchSemitones, pitchRandomSemitones, loop, stream (music / long ambiences), bus (a bus of Audio/Mixer.json: Music, SFX, "
-                "Ambience, UI, ...; empty = Master), spatial (false = 2D: UI, music), spatialBlend 0..1, minDistance / maxDistance (m), "
-                "rolloff (inverse | linear | none), hrtf, airAbsorption, maxInstances (0 = unlimited), stealing (oldest | none), cooldown "
-                "(s), fadeIn / fadeOut (s). Returns the event with its asset id.",
+                "AudioEmitter component (Audio.Play(entity) on the server). Give only what changes. A simple event (one instrument): "
+                "sounds (paths of wav/ogg/flac/mp3 under Audio/, or asset ids; replaces the list), playlist (random | shuffle | "
+                "sequential), loop. Macros in settings: volumeDb, volumeRandomDb, pitchSemitones, pitchRandomSemitones, stream (music / "
+                "long ambiences), bus (a bus of Audio/Mixer.json: Music, SFX, Ambience, UI, ...; empty = Master), spatial (false = 2D: "
+                "UI, music), spatialBlend 0..1, minDistance / maxDistance (m), rolloff (inverse | linear | none), hrtf, airAbsorption, "
+                "occlusion, maxInstances (0 = unlimited), stealing (oldest | none), cooldown (s), fadeIn / fadeOut (s). A timeline event "
+                "(like FMOD) in settings: parameters [{name, min, max, default, seekSpeed}], tracks [{name, volumeDb, mute, instruments: "
+                "[{name, start, length (0 = the sound's), sounds: [{source: path or id, weight}], playlist, loop, volumeDb, "
+                "volumeRandomDb, pitchSemitones, pitchRandomSemitones, fadeIn, fadeOut, probability 0..1, condition: {parameter, min, "
+                "max}}], automation: [{target: volume | pitch, parameter, points: [[x, dB or semitones], ...]}]}], loopRegion {start, "
+                "end} (null = none). Game code sets parameters with AudioInstance.SetParameter / Audio.SetParameter(entity, ...). "
+                "Returns the event with its asset id.",
             .input = ToolSchema()
                          .string("path", "The .audioevent, e.g. 'Audio/Events/Footsteps.audioevent' (created if missing)", true)
                          .stringArray("sounds", "Sound files, e.g. ['Audio/Sources/step1.wav', 'Audio/Sources/step2.wav']")
@@ -281,7 +295,8 @@ public:
             .name = "audio_status",
             .title = "Audio state",
             .description = "The audio engine: device, sample rate, spatializer (Steam Audio or the built-in panner), sounds playing, buses of "
-                           "Audio/Mixer.json, and every audio event of the project with its sounds.",
+                           "Audio/Mixer.json and its snapshots, global parameters, and every audio event of the project with its sounds, "
+                           "parameters and whether it is a timeline.",
             .input = ToolSchema(),
             .readOnly = true,
             .handler = [this](const ToolArgs&, ToolCall&) { return runStatusTool(); },
@@ -290,6 +305,98 @@ public:
 
 private:
     Owner previewOwner() const { return this; }
+
+    // AudioParameters: the local parameters of the entity's AudioEmitter event, by name.
+    bool drawParametersComponent(World& world, EntityId e) {
+        const ComponentRegistry& reg = world.registry();
+        auto* params = static_cast<AudioParameters*>(world.get(reg.idOf(kAudioParametersName), e));
+        const auto* em = static_cast<const AudioEmitter*>(world.get(reg.idOf(kAudioEmitterName), e));
+        if (!params) return false;
+        const auto desc = em && em->event ? AudioEngine::instance().event(em->event) : nullptr;
+        if (!desc || desc->parameters.empty()) {
+            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s",
+                               tr("Values of the parameters of this entity's AudioEmitter event: give the entity an AudioEmitter whose event has parameters."));
+            return false;
+        }
+        bool changed = false;
+        uint32_t* names = &params->name0;
+        float* values = &params->value0;
+        for (const AudioParameterDesc& p : desc->parameters) {
+            const uint32_t hash = parameterHash(p.name);
+            int slot = params->find(hash);
+            float v = slot >= 0 ? values[slot] : p.defaultValue;
+            if (!ui::sliderFloat(p.name.c_str(), &v, p.min, p.max, "%.2f", p.min, p.max)) continue;
+            if (slot < 0)  // the first free slot
+                for (int i = 0; i < AudioParameters::kSlots && slot < 0; ++i)
+                    if (names[i] == 0) slot = i, names[i] = hash;
+            if (slot < 0) continue;  // all 8 in use
+            values[slot] = v;
+            changed = true;
+        }
+        ui::hint(tr("Server code: Audio.SetParameter(entity, \"Name\", value). It replicates and drives the event on every client."));
+        return changed;
+    }
+
+    void openDesigner(const fs::path& file) {
+        context_->windowOpen("AudioDesigner") = true;
+        focusDesigner_ = true;
+        designer_.open(*context_, file);
+    }
+
+    // The inspected event changed on disk (the Audio Designer, a tool): show what is there now.
+    void reloadInspectedIfChanged() {
+        if (path_.empty()) return;
+        AudioEventDesc disk;
+        std::string error;
+        if (!readAudioEvent(path_, disk, &error)) return;
+        if (!loaded_ || disk.toJson() != event_.toJson()) event_ = std::move(disk), loaded_ = true;
+    }
+
+    // Global parameters (audio.project.json): every event can use them; game code sets them with
+    // Audio.SetGlobalParameter("TimeOfDay", 0.5f).
+    bool drawGlobalParameters() {
+        ImGui::SeparatorText(tr("Global parameters"));
+        ui::hint(tr("Values every event can use for automation and conditions (time of day, danger). Game code: Audio.SetGlobalParameter(name, value)."));
+        bool changed = false;
+        int remove = -1;
+        auto& params = settings_.globalParameters;
+        for (size_t i = 0; i < params.size(); ++i) {
+            AudioParameterDesc& p = params[i];
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::TreeNodeEx(p.name.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth)) {
+                std::string name = p.name;
+                if (inputText(tr("Name"), name) && !name.empty() &&
+                    std::none_of(params.begin(), params.end(), [&](const AudioParameterDesc& o) { return o.name == name; }))
+                    p.name = name, changed = true;
+                changed |= ImGui::DragFloat(tr("Min"), &p.min, 0.05f);
+                changed |= ImGui::DragFloat(tr("Max"), &p.max, 0.05f);
+                if (p.max < p.min) p.max = p.min;
+                changed |= ImGui::SliderFloat(tr("Default"), &p.defaultValue, p.min, p.max, "%.2f");
+                changed |= ImGui::DragFloat(tr("Seek speed (per s)"), &p.seekSpeed, 0.05f, 0.0f, 1000.0f, "%.2f");
+                if (ui::button(tr("Delete parameter"), ui::Icon::Close)) remove = static_cast<int>(i);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        if (remove >= 0) {
+            params.erase(params.begin() + remove);
+            changed = true;
+        }
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+        inputText("##newglobal", newGlobal_);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(newGlobal_.empty() ||
+                             std::any_of(params.begin(), params.end(), [&](const AudioParameterDesc& o) { return o.name == newGlobal_; }));
+        if (ui::button(tr("+ Parameter"))) {
+            AudioParameterDesc p;
+            p.name = newGlobal_;
+            params.push_back(p);
+            newGlobal_.clear();
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        return changed;
+    }
 
     Vec3 previewPosition() const {
         const float a = previewAngle_ * 0.0174532925f;
@@ -335,7 +442,8 @@ private:
         const fs::path audioDir = context_->project().audioDir();
         const fs::path target = isUnder(folder, audioDir / "Events") ? folder : audioDir / "Events";
         AudioEventDesc d;
-        for (AssetId id : sounds) d.sounds.push_back({id, 1.0f});
+        AudioInstrument& in = d.simpleInstrument();
+        for (AssetId id : sounds) in.sounds.push_back({id, 1.0f});
         std::string stem = "New Audio Event";
         if (!sounds.empty())
             if (const AssetInfo* s = context_->assets().find(sounds.front())) stem = pathToUtf8(s->path.stem());
@@ -398,60 +506,29 @@ private:
             ui::sliderFloat(tr("Distance (m)"), &previewDistance_, 0.0f, std::max(10.0f, d.maxDistance * 1.2f), "%.1f", 0.0f, 10000.0f);
         }
 
-        // ---- sounds
+        if (ui::button(tr("Open in Audio Designer"))) openDesigner(info.path);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The timeline: tracks, instruments in time, parameters, automation, a loop region."));
+
+        // ---- sounds: a simple event here, a timeline in the Audio Designer
         ImGui::SeparatorText(tr("Sounds"));
-        changed |= drawSounds();
-        int playlist = static_cast<int>(d.playlist);
-        if (d.sounds.size() > 1 && combo(tr("Playlist"), playlist, kPlaylists, 3)) d.playlist = static_cast<Playlist>(playlist), changed = true;
-
-        // ---- volume and pitch
-        ImGui::SeparatorText(tr("Volume and pitch"));
-        changed |= ui::sliderFloat(tr("Volume (dB)"), &d.volumeDb, -40.0f, 12.0f, "%.1f", -80.0f, 24.0f);
-        changed |= ui::sliderFloat(tr("Random volume (dB)"), &d.volumeRandomDb, 0.0f, 12.0f, "%.1f", 0.0f, 48.0f);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Each play is up to this much quieter: repeated sounds stop sounding mechanical."));
-        changed |= ui::sliderFloat(tr("Pitch (semitones)"), &d.pitchSemitones, -24.0f, 24.0f, "%.1f", -48.0f, 48.0f);
-        changed |= ui::sliderFloat(tr("Random pitch (semitones)"), &d.pitchRandomSemitones, 0.0f, 6.0f, "%.2f", 0.0f, 24.0f);
-        changed |= ImGui::Checkbox(tr("Loop"), &d.loop);
-        ImGui::SameLine();
-        changed |= ImGui::Checkbox(tr("Stream"), &d.stream);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Read the file while it plays (music, long ambiences) instead of decoding it all first."));
-        if (ImGui::BeginCombo(tr("Bus"), d.bus.empty() ? "Master" : d.bus.c_str())) {
-            if (ImGui::Selectable("Master", d.bus.empty())) d.bus.clear(), changed = true;
-            for (const std::string& b : buses_)
-                if (ImGui::Selectable(b.c_str(), b == d.bus)) d.bus = b, changed = true;
-            ImGui::EndCombo();
+        if (d.isSimple()) {
+            AudioInstrument& in = d.simpleInstrument();
+            changed |= audioui::soundsList(*context_, in, [](void* self, AssetId id) {
+                auto* editor = static_cast<AudioEditor*>(self);
+                if (const AssetInfo* s = editor->context_->assets().find(id)) editor->playPreview(*s);
+            }, this);
+            changed |= ImGui::Checkbox(tr("Loop"), &in.loop);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays again and again until stopped (Audio.Stop, the entity goes away)."));
+        } else {
+            size_t instruments = 0;
+            for (const AudioTrack& t : d.tracks) instruments += t.instruments.size();
+            ImGui::TextDisabled("%s", trf("Timeline: {} tracks, {} instruments, {} parameters{}", d.tracks.size(), instruments, d.parameters.size(),
+                                          d.loopRegion ? tr(", loop region") : "").c_str());
+            ui::hint(tr("This event is a timeline: edit its sounds in the Audio Designer."));
         }
+        for (const AudioParameterDesc& p : d.parameters) ImGui::BulletText("%s  (%g .. %g)", p.name.c_str(), p.min, p.max);
 
-        // ---- 3D
-        ImGui::SeparatorText(tr("3D"));
-        changed |= ImGui::Checkbox(tr("3D sound"), &d.spatial);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Off: 2D (UI, music): the same everywhere, wherever it is played."));
-        if (d.spatial) {
-            changed |= ui::sliderFloat(tr("Spatial blend"), &d.spatialBlend, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
-            changed |= ui::sliderFloat(tr("Min distance (m)"), &d.minDistance, 0.1f, 20.0f, "%.1f", 0.01f, 10000.0f);
-            changed |= ui::sliderFloat(tr("Max distance (m)"), &d.maxDistance, 1.0f, 200.0f, "%.1f", d.minDistance, 100000.0f);
-            int rolloff = static_cast<int>(d.rolloff);
-            if (combo(tr("Rolloff"), rolloff, kRolloffs, 3)) d.rolloff = static_cast<Rolloff>(rolloff), changed = true;
-            drawRolloffCurve(d);
-            changed |= ImGui::Checkbox(tr("HRTF (headphones)"), &d.hrtf);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", tr("Binaural 3D sound with Steam Audio (above, below, behind). Off: plain left/right panning for speakers."));
-            ImGui::SameLine();
-            changed |= ImGui::Checkbox(tr("Air absorption"), &d.airAbsorption);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Far sounds lose their high frequencies (Steam Audio)."));
-        }
-
-        // ---- voices
-        ImGui::SeparatorText(tr("Voices"));
-        changed |= ui::sliderInt(tr("Max instances"), &d.maxInstances, 0, 32, "%d", 0, 1024);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How many times this event may play at once (per client). 0 = unlimited."));
-        if (d.maxInstances > 0) {
-            int stealing = static_cast<int>(d.stealing);
-            if (combo(tr("When full"), stealing, kStealing, 2)) d.stealing = static_cast<Stealing>(stealing), changed = true;
-        }
-        changed |= ui::sliderFloat(tr("Cooldown (s)"), &d.cooldown, 0.0f, 2.0f, "%.2f", 0.0f, 600.0f);
-        changed |= ui::sliderFloat(tr("Fade in (s)"), &d.fadeIn, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
-        changed |= ui::sliderFloat(tr("Fade out (s)"), &d.fadeOut, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
+        changed |= audioui::eventMacros(*context_, d);
 
         ui::hint(tr("Game code: Audio.PlayOneShot(event, position), Audio.Start(event, entity), or the AudioEmitter component."));
         if (changed) {
@@ -460,84 +537,6 @@ private:
             AudioEngine::instance().reloadProject();
         }
         return true;
-    }
-
-    bool drawSounds() {
-        AudioEventDesc& d = event_;
-        AssetDatabase& assets = context_->assets();
-        bool changed = false;
-        int remove = -1;
-        for (size_t i = 0; i < d.sounds.size(); ++i) {
-            AudioEventSound& s = d.sounds[i];
-            ImGui::PushID(static_cast<int>(i));
-            const AssetInfo* info = assets.find(s.source);
-            const std::string name = info ? pathToUtf8(info->path.filename()) : s.source ? tr("(sound file missing)") : "-";
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * (d.sounds.size() > 1 ? 0.55f : 0.8f));
-            if (ImGui::BeginCombo("##sound", name.c_str())) {
-                for (const AssetInfo* a : assets.all())
-                    if (a->type == AssetType::Audio && ImGui::Selectable(a->relative.c_str(), a->id == s.source)) s.source = a->id, changed = true;
-                ImGui::EndCombo();
-            }
-            changed |= acceptSoundDrop(&s);
-            if (d.sounds.size() > 1 && d.playlist == Playlist::Random) {
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
-                if (ImGui::DragFloat("##weight", &s.weight, 0.05f, 0.0f, 100.0f, "%.2f")) s.weight = std::max(0.0f, s.weight), changed = true;
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Weight: how often this sound is picked compared to the others."));
-            }
-            ImGui::SameLine();
-            if (info && ui::iconButton("play", ui::Icon::Play, tr("Play this sound"))) playPreview(*info);
-            ImGui::SameLine();
-            if (ui::iconButton("remove", ui::Icon::Close, tr("Remove"))) remove = static_cast<int>(i);
-            ImGui::PopID();
-        }
-        if (remove >= 0) {
-            d.sounds.erase(d.sounds.begin() + remove);
-            changed = true;
-        }
-        if (d.sounds.empty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("No sounds yet: add some, or drag sound files here."));
-        if (ImGui::Button(tr("Add sound"))) {
-            d.sounds.push_back({});
-            changed = true;
-        }
-        changed |= acceptSoundDrop(nullptr);
-        return changed;
-    }
-
-    // A sound file dropped from the content browser: onto a row (replaces it) or the button (adds it).
-    bool acceptSoundDrop(AudioEventSound* into) {
-        if (!ImGui::BeginDragDropTarget()) return false;
-        bool changed = false;
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET"); p && p->DataSize == sizeof(AssetId)) {
-            AssetId id;
-            std::memcpy(&id, p->Data, sizeof(id));
-            const AssetInfo* info = context_->assets().find(id);
-            if (info && info->type == AssetType::Audio) {
-                if (into) into->source = id;
-                else event_.sounds.push_back({id, 1.0f});
-                changed = true;
-            }
-        }
-        ImGui::EndDragDropTarget();
-        return changed;
-    }
-
-    void drawRolloffCurve(const AudioEventDesc& d) {
-        float values[64];
-        const float range = d.maxDistance * 1.25f;
-        for (int i = 0; i < 64; ++i) values[i] = distanceGain(d.rolloff, range * static_cast<float>(i) / 63.0f, d.minDistance, d.maxDistance);
-        ImGui::PlotLines("##rolloff", values, 64, 0, trf("0 .. {:.0f} m", range).c_str(), 0.0f, 1.05f,
-                         ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 4));
-    }
-
-    static bool combo(const char* label, int& value, const char* const* names, int count) {
-        bool changed = false;
-        if (ImGui::BeginCombo(label, tr(names[std::clamp(value, 0, count - 1)]))) {
-            for (int i = 0; i < count; ++i)
-                if (ImGui::Selectable(tr(names[i]), i == value)) value = i, changed = true;
-            ImGui::EndCombo();
-        }
-        return changed;
     }
 
     void reloadBuses() {
@@ -588,6 +587,7 @@ private:
         }
         ImGui::EndDisabled();
         ui::hint(tr("Events choose their bus; game code changes bus volumes with Audio.SetBusVolume(\"Music\", 0.5f) (e.g. options menus)."));
+        changed |= drawSnapshots();
         if (changed) {
             std::string error;
             if (!writeJsonFile(context_->project().audioDir() / "Mixer.json", mixer_.toJson(), &error)) logError("{}", error);
@@ -595,6 +595,90 @@ private:
             for (const BusDesc& b : mixer_.buses) buses_.push_back(b.name);
             engine.reloadProject();
         }
+    }
+
+    // Snapshots: mixer states that blend in on top (underwater, pause menu). Game code:
+    // Audio.StartSnapshot("Underwater") / Audio.StopSnapshot("Underwater").
+    bool drawSnapshots() {
+        AudioEngine& engine = AudioEngine::instance();
+        ImGui::SeparatorText(tr("Snapshots"));
+        bool changed = false;
+        int remove = -1;
+        std::vector<std::string> targets{"Master"};
+        for (const BusDesc& b : mixer_.buses) targets.push_back(b.name);
+        for (size_t i = 0; i < mixer_.snapshots.size(); ++i) {
+            SnapshotDesc& s = mixer_.snapshots[i];
+            ImGui::PushID(static_cast<int>(i));
+            const float intensity = engine.snapshotIntensity(s.name);
+            const bool on = intensity > 0.0f;
+            if (ui::iconButton("preview", on ? ui::Icon::Stop : ui::Icon::Play, on ? tr("Stop the snapshot") : tr("Start the snapshot (hear it with a preview)"), on)) {
+                if (on) engine.stopSnapshot(s.name);
+                else engine.startSnapshot(s.name);
+            }
+            ImGui::SameLine();
+            const bool open = ImGui::TreeNodeEx("snapshot", ImGuiTreeNodeFlags_SpanAvailWidth, "%s%s", s.name.c_str(),
+                                                on ? trf("  ({:.0f}%)", intensity * 100).c_str() : "");
+            if (open) {
+                std::string name = s.name;
+                if (inputText(tr("Name"), name) && !name.empty() && !mixer_.findSnapshot(name)) {
+                    engine.stopSnapshot(s.name);
+                    s.name = name, changed = true;
+                }
+                changed |= ui::sliderFloat(tr("Fade in (s)"), &s.fadeIn, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
+                changed |= ui::sliderFloat(tr("Fade out (s)"), &s.fadeOut, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
+                int removeBus = -1;
+                for (size_t b = 0; b < s.buses.size(); ++b) {
+                    SnapshotBus& sb = s.buses[b];
+                    ImGui::PushID(static_cast<int>(b));
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
+                    if (ImGui::BeginCombo("##bus", sb.bus.empty() ? "Master" : sb.bus.c_str())) {
+                        for (const std::string& t : targets)
+                            if (ImGui::Selectable(t.c_str(), t == sb.bus)) sb.bus = t, changed = true;
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
+                    changed |= ImGui::SliderFloat("##db", &sb.volumeDb, -40.0f, 12.0f, tr("%.1f dB"));
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+                    changed |= ImGui::SliderFloat("##lp", &sb.lowpassHz, 0.0f, 20000.0f, sb.lowpassHz > 0.0f ? tr("lowpass %.0f Hz") : tr("no lowpass"),
+                                                  ImGuiSliderFlags_Logarithmic);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Muffles the bus down to this frequency (underwater, behind a door). 0 = off."));
+                    ImGui::SameLine();
+                    if (ui::iconButton("remove", ui::Icon::Close, tr("Remove"))) removeBus = static_cast<int>(b);
+                    ImGui::PopID();
+                }
+                if (removeBus >= 0) s.buses.erase(s.buses.begin() + removeBus), changed = true;
+                if (ui::button(tr("+ Bus"))) {
+                    s.buses.push_back({"Master", -6.0f, 0.0f});
+                    changed = true;
+                }
+                ImGui::SameLine();
+                if (ui::button(tr("Delete snapshot"), ui::Icon::Close)) remove = static_cast<int>(i);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        if (remove >= 0) {
+            engine.stopSnapshot(mixer_.snapshots[static_cast<size_t>(remove)].name);
+            mixer_.snapshots.erase(mixer_.snapshots.begin() + remove);
+            changed = true;
+        }
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+        inputText("##newsnapshot", newSnapshot_);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(newSnapshot_.empty() || mixer_.findSnapshot(newSnapshot_));
+        if (ui::button(tr("Add snapshot"))) {
+            SnapshotDesc s;
+            s.name = newSnapshot_;
+            s.buses.push_back({"Master", -6.0f, 0.0f});
+            mixer_.snapshots.push_back(s);
+            newSnapshot_.clear();
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        ui::hint(tr("A snapshot blends a mixer state in on top: e.g. Underwater (quieter, muffled), Pause (only music and UI). Game code: Audio.StartSnapshot(\"Underwater\")."));
+        return changed;
     }
 
     // ---- tools
@@ -618,25 +702,52 @@ private:
             if (!readAudioEvent(path, existing, &error)) throw ToolError(error);
             j = existing.toJson();
         }
+        // a sound given as a path or an id -> the id
+        auto soundId = [&](const nlohmann::json& sj) {
+            const std::string ref = sj.is_string() ? sj.get<std::string>() : std::string();
+            AssetId id = AssetDatabase::idFromString(ref);
+            const AssetInfo* info = id ? assets.find(id) : assets.findByPath(resolvePath(ref));
+            if (!info || info->type != AssetType::Audio)
+                throw ToolError("'" + ref + "' is not a sound file under Audio/ (wav, ogg, flac, mp3; Audio/Sources).");
+            return AssetDatabase::idToString(info->id);
+        };
+        nlohmann::json instrumentKeys = nlohmann::json::object();  // playlist / loop of a simple event
         if (args.has("settings")) {
             const nlohmann::json s = args.get("settings");
             if (!s.is_object()) throw ToolError("settings must be an object.");
-            for (auto it = s.begin(); it != s.end(); ++it)
-                if (it.key() != "sounds") j[it.key()] = it.value();
-        }
-        if (args.has("sounds")) {
-            nlohmann::json sounds = nlohmann::json::array();
-            for (const nlohmann::json& sj : args.get("sounds")) {
-                const std::string ref = sj.is_string() ? sj.get<std::string>() : std::string();
-                AssetId id = AssetDatabase::idFromString(ref);
-                const AssetInfo* info = id ? assets.find(id) : assets.findByPath(resolvePath(ref));
-                if (!info || info->type != AssetType::Audio)
-                    throw ToolError("'" + ref + "' is not a sound file under Audio/ (wav, ogg, flac, mp3; Audio/Sources).");
-                sounds.push_back({{"source", AssetDatabase::idToString(info->id)}});
+            for (auto it = s.begin(); it != s.end(); ++it) {
+                if (it.key() == "sounds") continue;
+                if (it.key() == "playlist" || it.key() == "loop") instrumentKeys[it.key()] = it.value();
+                else if (it.key() == "loopRegion" && it.value().is_null()) j.erase("loopRegion");
+                else j[it.key()] = it.value();
             }
-            j["sounds"] = sounds;
+            // sounds of instruments may be paths
+            if (auto tracks = j.find("tracks"); tracks != j.end() && tracks->is_array())
+                for (nlohmann::json& t : *tracks)
+                    if (auto ins = t.find("instruments"); ins != t.end() && ins->is_array())
+                        for (nlohmann::json& in : *ins)
+                            if (auto snd = in.find("sounds"); snd != in.end() && snd->is_array())
+                                for (nlohmann::json& sj : *snd) {
+                                    if (sj.is_string()) sj = {{"source", sj}};
+                                    if (sj.is_object() && sj.contains("source")) sj["source"] = soundId(sj["source"]);
+                                }
         }
-        const AudioEventDesc d = AudioEventDesc::fromJson(j);
+        AudioEventDesc d = AudioEventDesc::fromJson(j);
+        if (args.has("sounds") || !instrumentKeys.empty()) {
+            if (!d.isSimple())
+                throw ToolError("This event is a timeline (several instruments, a loop region, automation or conditions): change its "
+                                "instruments with settings.tracks.");
+            AudioInstrument& in = d.simpleInstrument();
+            if (args.has("sounds")) {
+                in.sounds.clear();
+                for (const nlohmann::json& sj : args.get("sounds")) in.sounds.push_back({AssetDatabase::idFromString(soundId(sj)), 1.0f});
+            }
+            if (instrumentKeys.contains("loop")) in.loop = instrumentKeys["loop"].get<bool>();
+            if (instrumentKeys.contains("playlist")) {
+                const std::string p = instrumentKeys["playlist"].get<std::string>();
+                in.playlist = p == "shuffle" ? Playlist::Shuffle : p == "sequential" ? Playlist::Sequential : Playlist::Random;
+            }
+        }
         std::string error;
         if (!writeAudioEvent(path, d, &error)) throw ToolError(error);
         context_->refreshAssets();
@@ -651,12 +762,17 @@ private:
                 out["warning"] = "bus '" + d.bus + "' is not in Audio/Mixer.json: the event plays on Master";
         }
         if (path == path_) path_.clear();  // the inspector reloads it
+        designer_.reloadIfChanged(*context_, path);
         return ToolResult::json(out);
     }
 
     ToolResult runStatusTool() {
         const AudioStats st = AudioEngine::instance().stats();
         reloadBuses();
+        nlohmann::json snapshots = nlohmann::json::array();
+        for (const SnapshotDesc& s : mixer_.snapshots) snapshots.push_back(s.name);
+        nlohmann::json globals = nlohmann::json::array();
+        for (const AudioParameterDesc& g : audioui::parametersOf(*context_, AudioEventDesc{})) globals.push_back(g.name);
         nlohmann::json events = nlohmann::json::array();
         AssetDatabase& assets = context_->assets();
         for (const AssetInfo* info : assets.all()) {
@@ -664,9 +780,18 @@ private:
             AudioEventDesc d;
             if (!readAudioEvent(info->path, d)) continue;
             nlohmann::json sounds = nlohmann::json::array();
-            for (const AudioEventSound& s : d.sounds) sounds.push_back(assets.find(s.source) ? assets.find(s.source)->relative : "(missing)");
-            events.push_back({{"path", info->relative}, {"assetId", AssetDatabase::idToString(info->id)}, {"sounds", sounds}, {"loop", d.loop},
-                              {"spatial", d.spatial}, {"bus", d.bus}});
+            for (AssetId s : d.allSounds()) sounds.push_back(assets.find(s) ? assets.find(s)->relative : "(missing)");
+            nlohmann::json params = nlohmann::json::array();
+            for (const AudioParameterDesc& p : d.parameters) params.push_back(p.name);
+            events.push_back({{"path", info->relative},
+                              {"assetId", AssetDatabase::idToString(info->id)},
+                              {"sounds", sounds},
+                              {"loops", d.loops()},
+                              {"timeline", !d.isSimple()},
+                              {"tracks", d.tracks.size()},
+                              {"parameters", params},
+                              {"spatial", d.spatial},
+                              {"bus", d.bus}});
         }
         return ToolResult::json({{"running", st.running},
                                  {"device", st.device},
@@ -675,6 +800,8 @@ private:
                                  {"spatializer", st.spatializer},
                                  {"playing", st.instances},
                                  {"buses", buses_},
+                                 {"snapshots", snapshots},
+                                 {"globalParameters", globals},
                                  {"events", events}});
     }
 
@@ -694,7 +821,12 @@ private:
     std::vector<std::string> buses_;
     bool mixerLoaded_ = false;
     std::string newBus_;
+    std::string newSnapshot_;
+    // the Audio Designer window
+    AudioDesigner designer_;
+    bool focusDesigner_ = false;
     // settings
+    std::string newGlobal_;
     AudioProjectSettings settings_;
     bool settingsLoaded_ = false;
 };

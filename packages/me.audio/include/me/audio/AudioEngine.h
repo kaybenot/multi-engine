@@ -1,6 +1,8 @@
 #pragma once
-// The audio engine of a process: one output device, the mixer (Master + the buses of Mixer.json)
-// and every sound that plays. Worlds share it: each client world (AudioSystem) and the editor's
+// The audio engine of a process: one output device, the mixer (Master + the buses of Mixer.json, with
+// snapshots) and every event that plays. A playing event (an instance) runs its timeline: it starts
+// the instruments its playhead reaches (sample-accurately, a little ahead of time), jumps back in its
+// loop region, evaluates its parameters' automation and trigger conditions. Worlds share it: each client world (AudioSystem) and the editor's
 // previews play through it, and each has its own listener. It starts on the first sound (a
 // process that never plays one - the dedicated server, tests - never opens a device) and reads the
 // project's Audio/ folder through the active AssetDatabase.
@@ -39,6 +41,7 @@ struct PlayParams {
     Vec3 forward{0, 0, -1};
     float volume = 1.0f;  // multiplies the event's volume
     float pitch = 1.0f;   // multiplies the event's pitch
+    std::vector<std::pair<std::string, float>> parameters;  // start values of local parameters
 };
 
 struct StartOptions {
@@ -54,6 +57,8 @@ struct AudioStats {
     uint32_t frameSize = 0;
     int instances = 0;
     int voices3d = 0;
+    int sounds = 0;  // instruments playing (an instance can play several)
+    std::vector<std::pair<std::string, float>> snapshots;  // active snapshots and their intensity
 };
 
 class AudioEngine {
@@ -80,11 +85,29 @@ public:
     void setPosition(InstanceId id, Vec3 position, Vec3 forward);
     void setVolume(InstanceId id, float volume);
     void setPitch(InstanceId id, float pitch);
-    // Lets a sound play to its end even when it loops (it stops after this round).
+    // Lets an event play to its end: its loop region stops looping, looping instruments end after
+    // their current round.
     void release(InstanceId id);
 
+    // ---- parameters: local ones of an instance (the event's own) and global ones (audio.project.json)
+    void setParameter(InstanceId id, std::string_view name, float value, bool immediate = false);
+    float parameter(InstanceId id, std::string_view name) const;  // the value it is at now (seeking)
+    void setGlobalParameter(std::string_view name, float value, bool immediate = false);
+    float globalParameter(std::string_view name) const;
+    // Where the instance's playhead is on the event's timeline (seconds; -1: not playing).
+    float timelinePosition(InstanceId id) const;
+
+    // ---- snapshots of Mixer.json: blend in / out with their fades
+    void startSnapshot(std::string_view name, float intensity = 1.0f);
+    void stopSnapshot(std::string_view name);
+    float snapshotIntensity(std::string_view name) const;  // 0 = off
+
     void setListener(Owner owner, const Listener& listener);
-    // Only this owner's sounds are heard (the editor: the client in the Game view). Null: all.
+    // Owners that are game worlds (AudioSystem registers its client world): setFocus mutes the other
+    // worlds, never editor previews.
+    void addWorld(Owner owner);
+    void removeWorld(Owner owner);
+    // Only this world's sounds are heard (the editor: the client in the Game view). Null: all.
     void setFocus(Owner owner);
     Owner focus() const;
 
@@ -95,6 +118,9 @@ public:
 
     // Every frame (main thread): removes finished sounds, hands new positions to the audio thread.
     void update();
+
+    // Seconds of a sound file (decoded once and cached; 0 when it cannot be read). Editors draw with it.
+    float soundLength(AssetId sound);
 
     // The event's description (cached; reloaded when its file changes). Null if missing or broken.
     std::shared_ptr<const AudioEventDesc> event(AssetId id);

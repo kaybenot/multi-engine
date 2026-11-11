@@ -1,11 +1,14 @@
-// Audio tests (no sound card: the engine mixes into memory): event files, distance attenuation,
-// the built-in panner, and the engine playing, panning, limiting and stopping real .wav files of a
-// temporary project.
+// Audio tests (no sound card: the engine mixes into memory): event files (timelines, parameters,
+// automation, the stage-1 format), the mixer file, distance attenuation, the built-in panner, and the
+// engine playing real .wav files of a temporary project: panning, limits, buses, the focus, timeline
+// scheduling with a loop region and release, conditions, automation, seeking parameters, global
+// parameters, instrument fades, snapshots (volume and lowpass).
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -85,25 +88,96 @@ void testDistance() {
 
 void testEventJson() {
     AudioEventDesc d;
-    d.sounds = {{0x1234, 1.0f}, {0xabcd, 3.0f}};
-    d.playlist = Playlist::Shuffle;
+    AudioInstrument& in = d.simpleInstrument();
+    in.sounds = {{0x1234, 1.0f}, {0xabcd, 3.0f}};
+    in.playlist = Playlist::Shuffle;
+    in.loop = true;
     d.volumeDb = -3.0f;
     d.pitchRandomSemitones = 2.0f;
-    d.loop = true;
     d.bus = "SFX";
     d.rolloff = Rolloff::Linear;
     d.maxInstances = 4;
     d.stealing = Stealing::None;
-    const AudioEventDesc r = AudioEventDesc::fromJson(d.toJson());
-    CHECK(r.sounds.size() == 2 && r.sounds[1].source == 0xabcd && near(r.sounds[1].weight, 3.0f));
-    CHECK(r.playlist == Playlist::Shuffle && near(r.volumeDb, -3.0f) && near(r.pitchRandomSemitones, 2.0f));
-    CHECK(r.loop && r.bus == "SFX" && r.rolloff == Rolloff::Linear && r.maxInstances == 4 && r.stealing == Stealing::None);
-    // hand-written files: missing keys keep defaults, nonsense is clamped
-    const AudioEventDesc h = AudioEventDesc::fromJson(nlohmann::json{{"sounds", {"00000000000000ff"}}, {"minDistance", 5}, {"maxDistance", 2}});
-    CHECK(h.sounds.size() == 1 && h.sounds[0].source == 0xff);
-    CHECK(near(h.minDistance, 5.0f) && near(h.maxDistance, 5.0f) && h.spatial && !h.loop);
-    const MixerDesc m = MixerDesc::fromJson(nlohmann::json{{"buses", {{{"name", "Music"}, {"volumeDb", -6}}, {{"name", "Master"}}, {{"name", "Music"}}}}});
+    CHECK(d.isSimple() && d.loops());
+    AudioEventDesc r = AudioEventDesc::fromJson(d.toJson());
+    CHECK(r.isSimple() && r.tracks.size() == 1 && r.tracks[0].instruments.size() == 1);
+    const AudioInstrument& ri = r.simpleInstrument();
+    CHECK(ri.sounds.size() == 2 && ri.sounds[1].source == 0xabcd && near(ri.sounds[1].weight, 3.0f));
+    CHECK(ri.playlist == Playlist::Shuffle && ri.loop && near(r.volumeDb, -3.0f) && near(r.pitchRandomSemitones, 2.0f));
+    CHECK(r.bus == "SFX" && r.rolloff == Rolloff::Linear && r.maxInstances == 4 && r.stealing == Stealing::None);
+
+    // stage-1 files: {"sounds", "playlist", "loop"} = one track with one instrument
+    const AudioEventDesc h = AudioEventDesc::fromJson(
+        nlohmann::json{{"sounds", {"00000000000000ff"}}, {"loop", true}, {"playlist", "sequential"}, {"minDistance", 5}, {"maxDistance", 2}});
+    CHECK(h.tracks.size() == 1 && h.tracks[0].instruments.size() == 1);
+    CHECK(h.allSounds().size() == 1 && h.allSounds()[0] == 0xff);
+    CHECK(h.tracks[0].instruments[0].loop && h.tracks[0].instruments[0].playlist == Playlist::Sequential && h.loops());
+    CHECK(near(h.minDistance, 5.0f) && near(h.maxDistance, 5.0f) && h.spatial);  // nonsense is clamped
+
+    // a timeline: tracks, parameters, automation, a condition, the loop region
+    AudioEventDesc t;
+    t.parameters.push_back({"Speed", 0.0f, 100.0f, 10.0f, 50.0f});
+    AudioTrack a;
+    a.name = "Engine";
+    a.volumeDb = -2.0f;
+    AudioInstrument i1;
+    i1.start = 0.5f;
+    i1.length = 2.0f;
+    i1.sounds = {{0x10, 1.0f}};
+    i1.fadeIn = 0.1f;
+    i1.probability = 0.5f;
+    i1.conditionParameter = "Speed";
+    i1.conditionMin = 20.0f;
+    i1.conditionMax = 80.0f;
+    a.instruments.push_back(i1);
+    AutomationCurve c;
+    c.target = AutomationTarget::Pitch;
+    c.parameter = "Speed";
+    c.points = {{100.0f, 12.0f}, {0.0f, 0.0f}};  // unsorted: sorted when read
+    a.automation.push_back(c);
+    t.tracks.push_back(a);
+    t.tracks.push_back(AudioTrack{});
+    t.tracks[1].mute = true;
+    t.loopRegion = true;
+    t.loopStart = 0.5f;
+    t.loopEnd = 2.5f;
+    CHECK(!t.isSimple() && t.loops());
+    const AudioEventDesc tr = AudioEventDesc::fromJson(t.toJson());
+    CHECK(tr.tracks.size() == 2 && tr.tracks[0].name == "Engine" && near(tr.tracks[0].volumeDb, -2.0f) && tr.tracks[1].mute);
+    CHECK(tr.parameters.size() == 1 && tr.findParameter("Speed") && near(tr.findParameter("Speed")->max, 100.0f) &&
+          near(tr.findParameter("Speed")->defaultValue, 10.0f) && near(tr.findParameter("Speed")->seekSpeed, 50.0f));
+    CHECK(!tr.findParameter("Nope"));
+    const AudioInstrument& ti = tr.tracks[0].instruments[0];
+    CHECK(near(ti.start, 0.5f) && near(ti.length, 2.0f) && near(ti.fadeIn, 0.1f) && near(ti.probability, 0.5f));
+    CHECK(ti.conditionParameter == "Speed" && near(ti.conditionMin, 20.0f) && near(ti.conditionMax, 80.0f));
+    CHECK(tr.loopRegion && near(tr.loopStart, 0.5f) && near(tr.loopEnd, 2.5f));
+    const AutomationCurve& tc = tr.tracks[0].automation[0];
+    CHECK(tc.target == AutomationTarget::Pitch && tc.parameter == "Speed" && tc.points.size() == 2 && near(tc.points[0].first, 0.0f));
+    CHECK(near(tc.evaluate(50.0f), 6.0f) && near(tc.evaluate(-10.0f), 0.0f) && near(tc.evaluate(200.0f), 12.0f));  // flat beyond the ends
+    CHECK(near(AutomationCurve{}.evaluate(3.0f), 0.0f));
+    CHECK(near(tr.timelineLength(), 2.5f));
+    AudioEventDesc noLoop = tr;
+    noLoop.loopRegion = false;
+    CHECK(!noLoop.loops());
+
+    // Mixer.json: buses (no Master, no duplicates) and snapshots
+    const MixerDesc m = MixerDesc::fromJson(nlohmann::json{
+        {"buses", {{{"name", "Music"}, {"volumeDb", -6}}, {{"name", "Master"}}, {{"name", "Music"}}}},
+        {"snapshots", {{{"name", "Underwater"}, {"fadeIn", 1.5}, {"buses", {{{"bus", "Master"}, {"volumeDb", -10}, {"lowpassHz", 800}}}}}}}});
     CHECK(m.buses.size() == 1 && m.buses[0].name == "Music" && near(m.buses[0].volumeDb, -6.0f));
+    const SnapshotDesc* s = m.findSnapshot("Underwater");
+    CHECK(s && near(s->fadeIn, 1.5f) && near(s->fadeOut, 0.5f) && s->buses.size() == 1 && near(s->buses[0].lowpassHz, 800.0f));
+    const MixerDesc m2 = MixerDesc::fromJson(m.toJson());
+    CHECK(m2.findSnapshot("Underwater") && near(m2.findSnapshot("Underwater")->buses[0].volumeDb, -10.0f) && !m2.findSnapshot("x"));
+
+    // audio.project.json: global parameters
+    AudioProjectSettings ps;
+    ps.globalParameters.push_back({"TimeOfDay", 0.0f, 24.0f, 12.0f, 0.0f});
+    const AudioProjectSettings ps2 = AudioProjectSettings::fromJson(ps.toJson());
+    CHECK(ps2.globalParameters.size() == 1 && ps2.globalParameters[0].name == "TimeOfDay" && near(ps2.globalParameters[0].defaultValue, 12.0f));
+
+    // parameter names as hashes (FNV-1a 32, like C#'s AudioParameters.Hash)
+    CHECK(parameterHash("") == 0x811c9dc5u && parameterHash("a") == 0xe40c292cu);
 }
 
 void testPanner() {
@@ -128,6 +202,258 @@ void testPanner() {
     CHECK(near(out[126], 1.0f) && near(out[127], 1.0f));
 }
 
+// Mixes `seconds` in blocks of 10 ms (the engine updated before each, like a game's frames) and
+// returns the energy of every block.
+std::vector<double> run(float seconds) {
+    constexpr uint32_t kBlock = 480;
+    std::vector<double> energy;
+    const int blocks = static_cast<int>(seconds * 100.0f + 0.5f);
+    for (int i = 0; i < blocks; ++i) {
+        AudioEngine::instance().update();
+        double l = 0, r = 0;
+        mix(kBlock, l, r);
+        energy.push_back(l + r);
+    }
+    return energy;
+}
+// Average energy of the blocks between `from` and `to` seconds of what run() returned.
+double energyAt(const std::vector<double>& e, float from, float to) {
+    const size_t a = static_cast<size_t>(from * 100.0f), b = std::min(e.size(), static_cast<size_t>(to * 100.0f));
+    if (a >= b) return 0.0;
+    double sum = 0.0;
+    for (size_t i = a; i < b; ++i) sum += e[i];
+    return sum / static_cast<double>(b - a);
+}
+
+int g_owner = 0;
+std::shared_ptr<AudioEventDesc> timelineEvent() {
+    auto d = std::make_shared<AudioEventDesc>();
+    d->spatial = false;
+    d->fadeOut = 0.0f;
+    d->tracks.push_back(AudioTrack{});
+    return d;
+}
+AudioInstrument instrument(AssetId sound, float start, float length) {
+    AudioInstrument in;
+    in.sounds = {{sound, 1.0f}};
+    in.start = start;
+    in.length = length;
+    return in;
+}
+
+void testTimeline(AssetId shortId, AssetId toneId) {
+    AudioEngine& engine = AudioEngine::instance();
+    PlayParams p;
+    p.owner = &g_owner;
+
+    // two tracks: 0 .. 0.3 s, and 0.6 s .. the end of the 1 s sound
+    {
+        auto d = timelineEvent();
+        d->tracks[0].instruments.push_back(instrument(shortId, 0.0f, 0.3f));
+        d->tracks.push_back(AudioTrack{});
+        d->tracks[1].instruments.push_back(instrument(shortId, 0.6f, 0.0f));
+        const InstanceId id = engine.play(0x5001, d, p);
+        CHECK(id != 0);
+        const auto e = run(2.0f);
+        const double loud = energyAt(e, 0.05f, 0.25f);
+        CHECK(loud > 1.0);
+        CHECK(energyAt(e, 0.35f, 0.55f) < loud * 1e-4);
+        CHECK(energyAt(e, 0.7f, 1.5f) > loud * 0.5);
+        CHECK(energyAt(e, 1.65f, 2.0f) < loud * 1e-4);
+        CHECK(!engine.playing(id));  // nothing more to come: over
+    }
+
+    // a loop region 0 .. 0.5 s around an instrument of 0.2 s: it plays every 0.5 s until released
+    {
+        auto d = timelineEvent();
+        d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.2f));
+        d->loopRegion = true;
+        d->loopStart = 0.0f;
+        d->loopEnd = 0.5f;
+        const InstanceId id = engine.play(0x5002, d, p);
+        auto e = run(0.75f);
+        CHECK(near(engine.timelinePosition(id), 0.25f, 0.02f));  // the playhead jumped back
+        const auto e2 = run(0.55f);
+        e.insert(e.end(), e2.begin(), e2.end());
+        engine.release(id);  // at 1.3 s: this pass ends at 1.5 s, the playhead leaves the region
+        const auto e3 = run(0.7f);
+        e.insert(e.end(), e3.begin(), e3.end());
+        const double loud = energyAt(e, 0.02f, 0.18f);
+        CHECK(loud > 1.0);
+        CHECK(energyAt(e, 0.25f, 0.45f) < loud * 1e-4);
+        CHECK(energyAt(e, 0.52f, 0.68f) > loud * 0.5);
+        CHECK(energyAt(e, 0.75f, 0.95f) < loud * 1e-4);
+        CHECK(energyAt(e, 1.02f, 1.18f) > loud * 0.5);
+        CHECK(energyAt(e, 1.55f, 2.0f) < loud * 1e-4);  // released: no fourth round
+        CHECK(!engine.playing(id));
+    }
+
+    // a looping instrument without a length inside a loop region: cut at the region's end, again from
+    // its start; released, it plays its 2 s sound to the end
+    {
+        auto d = timelineEvent();
+        AudioInstrument in = instrument(toneId, 0.0f, 0.0f);
+        d->tracks[0].instruments.push_back(in);
+        d->loopRegion = true;
+        d->loopEnd = 0.4f;
+        const InstanceId id = engine.play(0x5003, d, p);
+        const auto e = run(1.0f);
+        CHECK(energyAt(e, 0.0f, 1.0f) > 1.0 && engine.playing(id));
+        engine.release(id);  // at 1.0 s: the instrument started at 0.8 s plays on to 2.8 s
+        const auto e2 = run(1.5f);
+        CHECK(energyAt(e2, 1.0f, 1.5f) > 1.0 && engine.playing(id));
+        const auto e3 = run(0.6f);
+        CHECK(energyAt(e3, 0.4f, 0.6f) < 1e-4 && !engine.playing(id));
+    }
+
+    // an instrument's fade-in, then its end with a fade-out
+    {
+        auto d = timelineEvent();
+        AudioInstrument in = instrument(toneId, 0.0f, 0.6f);
+        in.fadeIn = 0.3f;
+        in.fadeOut = 0.2f;
+        d->tracks[0].instruments.push_back(in);
+        engine.play(0x5004, d, p);
+        const auto e = run(0.8f);
+        const double full = energyAt(e, 0.32f, 0.38f);
+        CHECK(full > 1.0);
+        CHECK(energyAt(e, 0.0f, 0.05f) < full * 0.1);   // fading in
+        CHECK(energyAt(e, 0.52f, 0.58f) < full * 0.5);  // fading out
+        CHECK(energyAt(e, 0.65f, 0.8f) < full * 1e-4);
+    }
+
+    // a muted track and a probability of 0 play nothing (the event is over at once)
+    {
+        auto d = timelineEvent();
+        d->tracks[0].mute = true;
+        d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.5f));
+        d->tracks.push_back(AudioTrack{});
+        AudioInstrument never = instrument(toneId, 0.0f, 0.5f);
+        never.probability = 0.0f;
+        d->tracks[1].instruments.push_back(never);
+        engine.play(0x5005, d, p);
+        const auto e = run(0.3f);
+        CHECK(energyAt(e, 0.0f, 0.3f) < 1e-6);
+    }
+}
+
+void testParameters(AssetId toneId) {
+    AudioEngine& engine = AudioEngine::instance();
+    PlayParams p;
+    p.owner = &g_owner;
+
+    // a condition: plays only while Speed is in 0.5 .. 1 when the playhead reaches it
+    auto c = timelineEvent();
+    c->parameters.push_back({"Speed", 0.0f, 1.0f, 0.0f, 0.0f});
+    AudioInstrument in = instrument(toneId, 0.0f, 0.3f);
+    in.conditionParameter = "Speed";
+    in.conditionMin = 0.5f;
+    in.conditionMax = 1.0f;
+    c->tracks[0].instruments.push_back(in);
+    engine.play(0x6001, c, p);
+    CHECK(energyAt(run(0.2f), 0.0f, 0.2f) < 1e-6);
+    PlayParams fast = p;
+    fast.parameters = {{"Speed", 0.8f}};
+    const InstanceId cf = engine.play(0x6001, c, fast);
+    CHECK(near(engine.parameter(cf, "Speed"), 0.8f));
+    CHECK(energyAt(run(0.2f), 0.0f, 0.2f) > 1.0);
+    run(0.2f);
+
+    // automation: the track's volume against Speed (0 dB at 0, -20 dB at 1)
+    auto a = timelineEvent();
+    a->parameters.push_back({"Speed", 0.0f, 1.0f, 0.0f, 0.0f});
+    a->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 1.5f));
+    AutomationCurve curve;
+    curve.parameter = "Speed";
+    curve.points = {{0.0f, 0.0f}, {1.0f, -20.0f}};
+    a->tracks[0].automation.push_back(curve);
+    const InstanceId ai = engine.play(0x6002, a, p);
+    const double loud = energyAt(run(0.2f), 0.05f, 0.2f);
+    CHECK(loud > 1.0);
+    engine.setParameter(ai, "Speed", 1.0f, true);
+    const double quiet = energyAt(run(0.2f), 0.05f, 0.2f);
+    CHECK(quiet > loud * 0.005 && quiet < loud * 0.02);  // -20 dB = 1/100 of the energy
+    engine.setParameter(ai, "Speed", 5.0f, true);  // clamped to the range
+    CHECK(near(engine.parameter(ai, "Speed"), 1.0f));
+    engine.stop(ai, true);
+
+    // seeking: the value moves 2 units per second towards what is set
+    auto s = timelineEvent();
+    s->parameters.push_back({"Rpm", 0.0f, 10.0f, 0.0f, 2.0f});
+    s->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.0f));
+    s->tracks[0].instruments.back().loop = true;
+    const InstanceId si = engine.play(0x6003, s, p);
+    engine.setParameter(si, "Rpm", 10.0f);
+    run(1.0f);
+    CHECK(near(engine.parameter(si, "Rpm"), 2.0f, 0.1f));
+    engine.setParameter(si, "Rpm", 0.0f, true);
+    CHECK(near(engine.parameter(si, "Rpm"), 0.0f));
+    CHECK(near(engine.parameter(si, "Nope"), 0.0f));
+    engine.stop(si, true);
+    run(0.05f);  // the mixer still holds a few frames of a block
+
+    // a global parameter (audio.project.json) drives a condition of any event
+    CHECK(near(engine.globalParameter("Danger"), 0.0f));
+    auto g = timelineEvent();
+    AudioInstrument gi = instrument(toneId, 0.0f, 0.3f);
+    gi.conditionParameter = "Danger";
+    gi.conditionMin = 0.5f;
+    gi.conditionMax = 1.0f;
+    g->tracks[0].instruments.push_back(gi);
+    engine.play(0x6004, g, p);
+    CHECK(energyAt(run(0.2f), 0.0f, 0.2f) < 1e-6);
+    engine.setGlobalParameter("Danger", 1.0f, true);
+    CHECK(near(engine.globalParameter("Danger"), 1.0f));
+    engine.play(0x6004, g, p);
+    CHECK(energyAt(run(0.2f), 0.0f, 0.2f) > 1.0);
+    engine.setGlobalParameter("Danger", 0.0f, true);
+    engine.stopOwner(&g_owner, true);
+    run(0.05f);
+}
+
+void testSnapshots(AssetId toneId, AssetId highId) {
+    AudioEngine& engine = AudioEngine::instance();
+    PlayParams p;
+    p.owner = &g_owner;
+    auto d = timelineEvent();
+    d->bus = "SFX";
+    d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.0f));
+    d->tracks[0].instruments.back().loop = true;
+    const InstanceId id = engine.play(0x7001, d, p);
+    const double full = energyAt(run(0.2f), 0.05f, 0.2f);
+    CHECK(full > 1.0);
+    // Quiet: SFX -20 dB, fading in over 0.1 s
+    engine.startSnapshot("Quiet");
+    const auto e = run(0.3f);
+    CHECK(near(engine.snapshotIntensity("Quiet"), 1.0f));
+    const double quiet = energyAt(e, 0.2f, 0.3f);
+    CHECK(quiet > full * 0.005 && quiet < full * 0.02);
+    engine.stopSnapshot("Quiet");
+    const double back = energyAt(run(0.3f), 0.2f, 0.3f);
+    CHECK(near(engine.snapshotIntensity("Quiet"), 0.0f) && back > full * 0.8);
+    engine.startSnapshot("Nope");  // not in Mixer.json: a warning, nothing else
+    CHECK(near(engine.snapshotIntensity("Nope"), 0.0f));
+    engine.stop(id, true);
+
+    // Muffle: Master lowpass at 300 Hz: a 6 kHz tone all but vanishes
+    const InstanceId h = engine.play(0x7002, [&] {
+        auto hd = timelineEvent();
+        hd->tracks[0].instruments.push_back(instrument(highId, 0.0f, 0.0f));
+        hd->tracks[0].instruments.back().loop = true;
+        return hd;
+    }(), p);
+    const double bright = energyAt(run(0.2f), 0.05f, 0.2f);
+    CHECK(bright > 1.0);
+    engine.startSnapshot("Muffle");
+    const double muffled = energyAt(run(0.2f), 0.1f, 0.2f);
+    CHECK(muffled < bright * 0.05);
+    engine.stopSnapshot("Muffle");
+    const double open = energyAt(run(0.2f), 0.1f, 0.2f);
+    CHECK(open > bright * 0.8);
+    engine.stop(h, true);
+    run(0.05f);
+}
+
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
     std::error_code ec;
@@ -135,15 +461,39 @@ void testEngine() {
     CHECK(ensureAudioProject(root / "Audio"));
     CHECK(!ensureAudioProject(root / "Audio"));  // nothing more to create
     writeTone(root / "Audio" / "Sources" / "tone.wav", 440.0f, 2.0f);
+    writeTone(root / "Audio" / "Sources" / "short.wav", 440.0f, 1.0f);
+    writeTone(root / "Audio" / "Sources" / "high.wav", 6000.0f, 2.0f);
+    // a bus for snapshots to work on, two snapshots, a global parameter
+    MixerDesc mixer = MixerDesc::defaults();
+    SnapshotDesc quiet;
+    quiet.name = "Quiet";
+    quiet.fadeIn = 0.1f;
+    quiet.fadeOut = 0.1f;
+    quiet.buses.push_back({"SFX", -20.0f, 0.0f});
+    mixer.snapshots.push_back(quiet);
+    SnapshotDesc muffle;
+    muffle.name = "Muffle";
+    muffle.fadeIn = 0.0f;
+    muffle.fadeOut = 0.0f;
+    muffle.buses.push_back({"Master", 0.0f, 300.0f});
+    mixer.snapshots.push_back(muffle);
+    CHECK(writeJsonFile(root / "Audio" / "Mixer.json", mixer.toJson()));
+    AudioProjectSettings settings;
+    settings.globalParameters.push_back({"Danger", 0.0f, 1.0f, 0.0f, 0.0f});
+    CHECK(writeJsonFile(root / "Audio" / "audio.project.json", settings.toJson()));
     AssetDatabase assets;
     CHECK(assets.open(root));
     setActiveAssets(&assets);
     const AssetInfo* tone = assets.findByPath(root / "Audio" / "Sources" / "tone.wav");
-    CHECK(tone && tone->type == AssetType::Audio);
-    if (!tone) return;
+    const AssetInfo* shortTone = assets.findByPath(root / "Audio" / "Sources" / "short.wav");
+    const AssetInfo* highTone = assets.findByPath(root / "Audio" / "Sources" / "high.wav");
+    CHECK(tone && tone->type == AssetType::Audio && shortTone && highTone);
+    if (!tone || !shortTone || !highTone) return;
+    // ids, not pointers: refresh() rebuilds the database
+    const AssetId toneId = tone->id, shortId = shortTone->id, highId = highTone->id;
 
     AudioEventDesc d;
-    d.sounds = {{tone->id, 1.0f}};
+    d.simpleInstrument().sounds = {{toneId, 1.0f}};
     d.bus = "SFX";
     d.maxInstances = 1;
     d.stealing = Stealing::None;
@@ -196,17 +546,30 @@ void testEngine() {
     engine.setBusVolume("SFX", 1.0f);
     CHECK(near(engine.busVolume("SFX"), 1.0f));
 
-    // the focus: other owners' sounds are muted
+    // the focus: other worlds' sounds are muted, previews (not a world) never
     const int other = 0;
+    engine.setFocus(&other);
+    mix(4800, l, r);
+    CHECK(l > 1.0);  // &owner is not a world
+    engine.addWorld(&owner);
+    engine.setFocus(nullptr);
     engine.setFocus(&other);
     mix(4800, l, r);
     mix(1024, l, r);
     CHECK(l < 1e-6);
     engine.setFocus(nullptr);
+    engine.removeWorld(&owner);
 
     engine.stopOwner(&owner, true);
     CHECK(!engine.playing(b));
     CHECK(engine.play(0x1234, flat) == 0);  // not an event
+    CHECK(near(engine.soundLength(shortId), 1.0f, 0.01f) && near(engine.soundLength(toneId), 2.0f, 0.01f));
+    CHECK(engine.soundLength(0x1234) == 0.0f);
+
+    testTimeline(shortId, toneId);
+    testParameters(shortId);
+    testSnapshots(toneId, highId);
+
     engine.shutdown();
     CHECK(!engine.running());
     setActiveAssets(nullptr);
