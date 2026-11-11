@@ -629,6 +629,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;  // hidden in the Hierarchy
 
             render::DrawItem item;
+            item.entity = e;  // motion vectors (TAA)
             render::SceneInstance& in = item.instance;
             in.position[0] = t.position.x;
             in.position[1] = t.position.y;

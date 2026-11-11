@@ -208,29 +208,14 @@ bool PostProcess::init(VulkanContext& context, const std::string& shaderDirector
         return false;
     }
 
-    const char* entries[8] = {"csHistogram", "csExposure", "csBloomDown", "csBloomUp", "csLut", "vsPost", "psUber", "psEncode"};
-    for (int i = 0; i < 8; ++i) {
-        const std::vector<uint32_t> code = readSpirv(shaderDirectory + "/post." + entries[i] + ".spv");
-        if (code.empty()) {
-            if (error) *error = std::string("shader not found: post.") + entries[i] + ".spv";
-            return false;
-        }
-        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        ci.codeSize = code.size() * 4;
-        ci.pCode = code.data();
-        if (vkCreateShaderModule(device, &ci, nullptr, &module_[i]) != VK_SUCCESS) return false;
-    }
-    auto compute = [&](int i, VkPipeline& out) {
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        ci.stage.module = module_[i];
-        ci.stage.pName = entries[i];
-        ci.layout = layout_;
-        return vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &out) == VK_SUCCESS;
-    };
-    if (!compute(0, histogram_) || !compute(1, exposure_) || !compute(2, bloomDown_) || !compute(3, bloomUp_) || !compute(4, lut_)) {
-        if (error) *error = "post-processing compute pipelines";
+    shaderDirectory_ = shaderDirectory;
+    histogram_ = computePipeline("post.csHistogram");
+    exposure_ = computePipeline("post.csExposure");
+    bloomDown_ = computePipeline("post.csBloomDown");
+    bloomUp_ = computePipeline("post.csBloomUp");
+    lut_ = computePipeline("post.csLut");
+    if (!histogram_ || !exposure_ || !bloomDown_ || !bloomUp_ || !lut_ || !module("post.vsPost") || !module("post.psUber")) {
+        if (error) *error = "post-processing shaders (post.*.spv)";
         return false;
     }
 
@@ -266,6 +251,7 @@ void PostProcess::shutdown() {
         destroyBuffer(t.exposure);
         for (Buffer& r : t.readback) destroyBuffer(r);
         destroyImage(t.lut);
+        for (Image& h : t.history) destroyImage(h);
     }
     targets_.clear();
     for (FrameResources& f : frames_) {
@@ -277,18 +263,16 @@ void PostProcess::shutdown() {
     destroyImage(dummySampled_);
     destroyImage(dummyStorage_);
     destroyBuffer(dummyBuffer_);
-    for (auto& [key, p] : graphics_) vkDestroyPipeline(device, p, nullptr);
+    for (auto& [key, p] : graphics_)
+        if (p) vkDestroyPipeline(device, p, nullptr);
     graphics_.clear();
-    for (VkPipeline* p : {&histogram_, &exposure_, &bloomDown_, &bloomUp_, &lut_})
-        if (*p) {
-            vkDestroyPipeline(device, *p, nullptr);
-            *p = VK_NULL_HANDLE;
-        }
-    for (VkShaderModule& m : module_)
-        if (m) {
-            vkDestroyShaderModule(device, m, nullptr);
-            m = VK_NULL_HANDLE;
-        }
+    for (auto& [key, p] : compute_)
+        if (p) vkDestroyPipeline(device, p, nullptr);
+    compute_.clear();
+    histogram_ = exposure_ = bloomDown_ = bloomUp_ = lut_ = VK_NULL_HANDLE;
+    for (auto& [key, m] : modules_)
+        if (m) vkDestroyShaderModule(device, m, nullptr);
+    modules_.clear();
     if (layout_) vkDestroyPipelineLayout(device, layout_, nullptr);
     if (setLayout_) vkDestroyDescriptorSetLayout(device, setLayout_, nullptr);
     if (linear_) vkDestroySampler(device, linear_, nullptr);
@@ -304,22 +288,62 @@ void PostProcess::dropTarget(uint32_t target) {
     destroyBuffer(it->second.exposure);
     for (Buffer& r : it->second.readback) destroyBuffer(r);
     destroyImage(it->second.lut);
+    for (Image& h : it->second.history) destroyImage(h);
     targets_.erase(it);
 }
 
-VkPipeline PostProcess::graphicsPipeline(const char* entry, VkFormat format) {
-    const bool uber = std::strcmp(entry, "psUber") == 0;
-    const uint64_t key = (uint64_t{uber ? 1u : 2u} << 32) | static_cast<uint32_t>(format);
+VkShaderModule PostProcess::module(const std::string& entry) {
+    if (auto it = modules_.find(entry); it != modules_.end()) return it->second;
+    const std::vector<uint32_t> code = readSpirv(shaderDirectory_ + "/" + entry + ".spv");
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (!code.empty()) {
+        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        ci.codeSize = code.size() * 4;
+        ci.pCode = code.data();
+        if (vkCreateShaderModule(ctx_->device(), &ci, nullptr, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
+    }
+    if (!m) logError("post-processing: shader {}.spv is missing or invalid", entry);
+    modules_[entry] = m;
+    return m;
+}
+
+static std::string entryName(const std::string& entry) { return entry.substr(entry.find('.') + 1); }
+
+VkPipeline PostProcess::computePipeline(const std::string& entry) {
+    if (auto it = compute_.find(entry); it != compute_.end()) return it->second;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (VkShaderModule m = module(entry)) {
+        const std::string name = entryName(entry);
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.stage.module = m;
+        ci.stage.pName = name.c_str();
+        ci.layout = layout_;
+        if (vkCreateComputePipelines(ctx_->device(), VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+    }
+    compute_[entry] = pipeline;
+    return pipeline;
+}
+
+VkPipeline PostProcess::graphicsPipeline(const std::string& entry, VkFormat format) {
+    const std::string key = entry + "/" + std::to_string(static_cast<int>(format));
     if (auto it = graphics_.find(key); it != graphics_.end()) return it->second;
+    VkShaderModule vs = module("post.vsPost"), ps = module(entry);
+    const std::string psName = entryName(entry);
+    if (!vs || !ps) {
+        graphics_[key] = VK_NULL_HANDLE;
+        return VK_NULL_HANDLE;
+    }
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = module_[5];
+    stages[0].module = vs;
     stages[0].pName = "vsPost";
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = module_[uber ? 6 : 7];
-    stages[1].pName = entry;
+    stages[1].module = ps;
+    stages[1].pName = psName.c_str();
     VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -433,7 +457,7 @@ bool PostProcess::uploadParams(uint32_t frameIndex, const void* data, size_t byt
 }
 
 void PostProcess::writeSet(VkDescriptorSet set, const SetBindings& b) {
-    VkDescriptorBufferInfo uniform{b.uniform, b.uniformOffset, sizeof(PostParams)};
+    VkDescriptorBufferInfo uniform{b.uniform, b.uniformOffset, b.uniformSize ? b.uniformSize : sizeof(PostParams)};
     VkDescriptorImageInfo images[4];
     for (int i = 0; i < 4; ++i)
         images[i] = {VK_NULL_HANDLE, b.textures[i] ? b.textures[i] : dummySampled_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -757,10 +781,12 @@ bool PostProcess::record(const Inputs& in) {
         t.lutValid = true;
     }
 
-    // ---- uber pass into the destination
-    const VkPipeline uberPipeline = graphicsPipeline("psUber", outDesc.format);
+    // ---- uber pass into the destination (or, with FXAA / SMAA, into an image they read)
+    const VkPipeline uberPipeline = graphicsPipeline("post.psUber", outDesc.format);
     if (!uberPipeline) return false;
-    const RGTexture destination = in.destination;
+    const AntiAliasing postAA = in.encodeSRGB ? quality.antiAliasing : AntiAliasing::None;
+    const bool aaAfter = postAA == AntiAliasing::FXAA || postAA == AntiAliasing::SMAA;
+    const RGTexture destination = aaAfter ? g.createTexture("Graded", outDesc) : in.destination;
     const VkImageView dirtView = dirt ? in.dirtTexture : VK_NULL_HANDLE;
     g.addPass("Uber Post", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         b.read(hdr);
@@ -785,13 +811,16 @@ bool PostProcess::record(const Inputs& in) {
             vkCmdDraw(c.cmd, 3, 1, 0, 0);
         };
     });
+    if (aaAfter) recordPostAA(g, in.frameIndex, postAA, destination, in.destination);
     return true;
 }
 
-void PostProcess::recordEncode(RenderGraph& g, uint32_t frameIndex, RGTexture source, RGTexture destination) {
-    if (!ready_ || !source || !destination) return;
+void PostProcess::recordEncode(RenderGraph& g, uint32_t frameIndex, RGTexture source, RGTexture finalDestination, AntiAliasing aa) {
+    if (!ready_ || !source || !finalDestination) return;
     beginFrame(frameIndex);
-    const VkPipeline pipeline = graphicsPipeline("psEncode", g.desc(destination).format);
+    const bool aaAfter = aa == AntiAliasing::FXAA || aa == AntiAliasing::SMAA;
+    const RGTexture destination = aaAfter ? g.createTexture("Encoded", g.desc(finalDestination)) : finalDestination;
+    const VkPipeline pipeline = graphicsPipeline("post.psEncode", g.desc(destination).format);
     if (!pipeline) return;
     PostParams p{};
     VkBuffer uniform = VK_NULL_HANDLE;
@@ -813,6 +842,201 @@ void PostProcess::recordEncode(RenderGraph& g, uint32_t frameIndex, RGTexture so
             vkCmdDraw(c.cmd, 3, 1, 0, 0);
         };
     });
+    if (aaAfter) recordPostAA(g, frameIndex, aa, destination, finalDestination);
 }
+
+// ================================================================================== FXAA / SMAA
+
+void PostProcess::recordPostAA(RenderGraph& g, uint32_t frameIndex, AntiAliasing aa, RGTexture source, RGTexture destination) {
+    const RGTextureDesc d = g.desc(destination);
+    PostPush push{};
+    set4(push.a, 1.0f / static_cast<float>(d.width), 1.0f / static_cast<float>(d.height));
+    PostParams p{};
+    VkBuffer uniform = VK_NULL_HANDLE;
+    VkDeviceSize uniformOffset = 0;
+    if (!uploadParams(frameIndex, &p, sizeof(p), uniform, uniformOffset)) return;
+    // one full-screen draw: entry, inputs (tex0, tex1), target, load
+    auto draw = [&](const char* name, const std::string& entry, RGTexture in0, RGTexture in1, RGTexture out, RGLoad load) {
+        const VkPipeline pipeline = graphicsPipeline(entry, g.desc(out).format);
+        if (!pipeline) return false;
+        g.addPass(name, RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+            b.read(in0);
+            if (in1) b.read(in1);
+            b.setColor(0, out, load, {0, 0, 0, 0});
+            return [=, this](RGContext& c) {
+                VkDescriptorSet set = allocateSet(frameIndex);
+                if (!set) return;
+                SetBindings sb;
+                sb.uniform = uniform;
+                sb.uniformOffset = uniformOffset;
+                sb.textures[0] = c.view(in0);
+                sb.textures[1] = in1 ? c.view(in1) : VK_NULL_HANDLE;
+                writeSet(set, sb);
+                vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+                vkCmdPushConstants(c.cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT, 0,
+                                   sizeof(push), &push);
+                vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            };
+        });
+        return true;
+    };
+    if (aa == AntiAliasing::FXAA) {
+        draw("FXAA", "post.psFxaa", source, {}, destination, RGLoad::DontCare);
+        return;
+    }
+    const RGTexture edges = g.createTexture("SMAA Edges", {d.width, d.height, VK_FORMAT_R8G8_UNORM});
+    const RGTexture weights = g.createTexture("SMAA Weights", {d.width, d.height, VK_FORMAT_R8G8B8A8_UNORM});
+    if (!draw("SMAA Edges", "post.psSmaaEdges", source, {}, edges, RGLoad::Clear)) return;
+    draw("SMAA Weights", "post.psSmaaWeights", edges, edges, weights, RGLoad::Clear);  // tex1 = edges
+    draw("SMAA Blend", "post.psSmaaBlend", source, weights, destination, RGLoad::DontCare);
+}
+
+// ================================================================================== temporal AA
+
+namespace {
+// Must match TaaParams in shaders/taa.slang.
+struct TaaParams {
+    float invViewProj[16], viewProj[16], prevViewProj[16];
+    float input[4], output[4];
+    float jitter[4];
+    float settings[4];
+};
+static_assert(sizeof(TaaParams) == 16 * 16);
+void copyMatrix(const Mat4& m, float out[16]) { std::memcpy(out, &m.m[0][0], sizeof(float) * 16); }
+}  // namespace
+
+RGTexture PostProcess::recordCameraMotion(const TemporalInputs& in) {
+    if (!ready_ || !in.graph || !in.depth) return {};
+    RenderGraph& g = *in.graph;
+    beginFrame(in.frameIndex);
+    const VkPipeline pipeline = computePipeline("taa.csCameraMotion");
+    if (!pipeline) return {};
+    const RGTextureDesc dd = g.desc(in.depth);
+    TaaParams p{};
+    copyMatrix(in.invViewProj, p.invViewProj);
+    copyMatrix(in.viewProj, p.viewProj);
+    copyMatrix(in.prevViewProj, p.prevViewProj);
+    set4(p.input, static_cast<float>(dd.width), static_cast<float>(dd.height), 1.0f / static_cast<float>(dd.width), 1.0f / static_cast<float>(dd.height));
+    VkBuffer uniform = VK_NULL_HANDLE;
+    VkDeviceSize uniformOffset = 0;
+    if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return {};
+    const RGTexture motion = g.createTexture("Motion Vectors", {dd.width, dd.height, VK_FORMAT_R16G16B16A16_SFLOAT});
+    const RGTexture depth = in.depth;
+    const uint32_t frameIndex = in.frameIndex;
+    g.addPass("Camera Motion", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(depth);
+        b.write(motion, RGUsage::StorageWrite);
+        return [=, this](RGContext& c) {
+            VkDescriptorSet set = allocateSet(frameIndex);
+            if (!set) return;
+            SetBindings sb;
+            sb.uniform = uniform;
+            sb.uniformOffset = uniformOffset;
+            sb.uniformSize = sizeof(TaaParams);
+            sb.textures[3] = c.view(depth);
+            sb.storage = c.view(motion);
+            writeSet(set, sb);
+            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set, 0, nullptr);
+            vkCmdDispatch(c.cmd, (dd.width + 7) / 8, (dd.height + 7) / 8, 1);
+        };
+    });
+    return motion;
+}
+
+RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
+    if (!ready_ || !in.graph || !in.color || !in.depth || !in.motion || !in.outputWidth || !in.outputHeight) return {};
+    RenderGraph& g = *in.graph;
+    beginFrame(in.frameIndex);
+    const VkPipeline pipeline = computePipeline("taa.csTaa");
+    if (!pipeline) return {};
+    TargetState& t = targets_[in.target];
+    if (t.historyWidth != in.outputWidth || t.historyHeight != in.outputHeight || !t.history[0].image) {
+        for (Image& h : t.history) destroyImage(h);
+        for (Image& h : t.history)
+            if (!createImage(h, kHdrFormat,
+                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                             in.outputWidth,
+                             in.outputHeight))
+                return {};
+        t.historyWidth = in.outputWidth;
+        t.historyHeight = in.outputHeight;
+        t.historyValid = false;
+    }
+    const bool valid = t.historyValid && !in.reset;
+    const uint32_t readIndex = t.historyIndex, writeIndex = 1 - t.historyIndex;
+    const RGTextureDesc cd = g.desc(in.color);
+    TaaParams p{};
+    set4(p.input, static_cast<float>(cd.width), static_cast<float>(cd.height), 1.0f / static_cast<float>(cd.width), 1.0f / static_cast<float>(cd.height));
+    set4(p.output, static_cast<float>(in.outputWidth), static_cast<float>(in.outputHeight), 1.0f / static_cast<float>(in.outputWidth),
+         1.0f / static_cast<float>(in.outputHeight));
+    const float historyScale = valid && t.historyExposure > 0.0f ? in.preExposure / t.historyExposure : 1.0f;
+    set4(p.jitter, in.jitterX, in.jitterY, valid ? 1.0f : 0.0f, historyScale);
+    // feedback: lower = smoother (more history); upscaling needs a bit more of the new frame
+    const float upscale = static_cast<float>(in.outputWidth) / static_cast<float>(std::max(cd.width, 1u));
+    set4(p.settings, upscale > 1.01f ? 0.12f : 0.08f, in.sharpness, 1.0f);
+    VkBuffer uniform = VK_NULL_HANDLE;
+    VkDeviceSize uniformOffset = 0;
+    if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return {};
+
+    // the two history images, imported in their states
+    RGImportedTexture state;
+    state.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    state.finalStages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    state.finalAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    state.image = t.history[readIndex].image;
+    state.view = t.history[readIndex].view;
+    state.layout = valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    state.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const RGTexture history = g.importTexture("TAA History", {in.outputWidth, in.outputHeight, kHdrFormat}, state);
+    state.image = t.history[writeIndex].image;
+    state.view = t.history[writeIndex].view;
+    state.layout = VK_IMAGE_LAYOUT_UNDEFINED;  // fully rewritten
+    const RGTexture resolved = g.importTexture("TAA Output", {in.outputWidth, in.outputHeight, kHdrFormat}, state);
+    if (!valid) {
+        // the history image must hold something readable: clear it (it is ignored this frame)
+        g.addPass("TAA History Clear", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
+            b.write(history, RGUsage::TransferDst);
+            return [history](RGContext& c) {
+                VkClearColorValue black{};
+                VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdClearColorImage(c.cmd, c.image(history), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &r);
+            };
+        });
+    }
+    const RGTexture color = in.color, depth = in.depth, motion = in.motion;
+    const uint32_t frameIndex = in.frameIndex, w = in.outputWidth, h = in.outputHeight;
+    g.addPass("TAA Resolve", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(color);
+        b.read(history);
+        b.read(motion);
+        b.read(depth);
+        b.write(resolved, RGUsage::StorageWrite);
+        b.sideEffects();  // next frame reads it even when nothing else does
+        return [=, this](RGContext& c) {
+            VkDescriptorSet set = allocateSet(frameIndex);
+            if (!set) return;
+            SetBindings sb;
+            sb.uniform = uniform;
+            sb.uniformOffset = uniformOffset;
+            sb.uniformSize = sizeof(TaaParams);
+            sb.textures[0] = c.view(color);
+            sb.textures[1] = c.view(history);
+            sb.textures[2] = c.view(motion);
+            sb.textures[3] = c.view(depth);
+            sb.storage = c.view(resolved);
+            writeSet(set, sb);
+            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set, 0, nullptr);
+            vkCmdDispatch(c.cmd, (w + 7) / 8, (h + 7) / 8, 1);
+        };
+    });
+    t.historyIndex = writeIndex;
+    t.historyValid = true;
+    t.historyExposure = in.preExposure;
+    return resolved;
+}
+
 
 }  // namespace me::render

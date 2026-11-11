@@ -509,3 +509,180 @@ float4 psEncode(PostVaryings v) : SV_Target
     float r = hash12(v.position.xy) + hash12(v.position.xy * 1.37 + 7.0) - 1.0;
     return float4(meLinearToSRGB(c.rgb) + r / 255.0, c.a);
 }
+
+// ------------------------------------------------------------------------------ FXAA / SMAA
+// Post-process anti-aliasing of the final (sRGB-encoded) image. pass.a.xy = texel size.
+float lumaOf(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+// FXAA (T. Lottes): an edge direction from the 2x2 corners, blurred along it.
+[shader("fragment")]
+float4 psFxaa(PostVaryings v) : SV_Target
+{
+    float2 rcp = pass.a.xy;
+    float2 uv = v.uv;
+    float3 nw = tex0.SampleLevel(uv + float2(-1, -1) * rcp, 0).rgb;
+    float3 ne = tex0.SampleLevel(uv + float2(1, -1) * rcp, 0).rgb;
+    float3 sw = tex0.SampleLevel(uv + float2(-1, 1) * rcp, 0).rgb;
+    float3 se = tex0.SampleLevel(uv + float2(1, 1) * rcp, 0).rgb;
+    float4 m = tex0.SampleLevel(uv, 0);
+    float lNW = lumaOf(nw), lNE = lumaOf(ne), lSW = lumaOf(sw), lSE = lumaOf(se), lM = lumaOf(m.rgb);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    if (lMax - lMin < max(0.0312, lMax * 0.125))
+        return m;  // no edge
+    float2 dir = float2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+    float reduce = max((lNW + lNE + lSW + lSE) * 0.25 * (1.0 / 8.0), 1.0 / 128.0);
+    float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * rcpMin, -8.0, 8.0) * rcp;
+    float3 a = 0.5 * (tex0.SampleLevel(uv + dir * (1.0 / 3.0 - 0.5), 0).rgb + tex0.SampleLevel(uv + dir * (2.0 / 3.0 - 0.5), 0).rgb);
+    float3 b = a * 0.5 + 0.25 * (tex0.SampleLevel(uv - dir * 0.5, 0).rgb + tex0.SampleLevel(uv + dir * 0.5, 0).rgb);
+    float lB = lumaOf(b);
+    return float4(lB < lMin || lB > lMax ? a : b, m.a);
+}
+
+// SMAA-style morphological AA (orthogonal patterns, no lookup textures): luma edges, then for
+// every edge the distance to its two ends and the shape there (does the edge turn up or down),
+// the area under the line that rebuilds the original edge (MLAA), and finally a blend of each
+// pixel with its neighbors by those areas.
+static const float kEdgeThreshold = 0.08;
+
+// tex0 = image. Output: r = an edge on the left of the pixel, g = an edge on its top.
+[shader("fragment")]
+float4 psSmaaEdges(PostVaryings v) : SV_Target
+{
+    float2 t = pass.a.xy;
+    float l = lumaOf(tex0.SampleLevel(v.uv, 0).rgb);
+    float left = lumaOf(tex0.SampleLevel(v.uv + float2(-t.x, 0), 0).rgb);
+    float top = lumaOf(tex0.SampleLevel(v.uv + float2(0, -t.y), 0).rgb);
+    float right = lumaOf(tex0.SampleLevel(v.uv + float2(t.x, 0), 0).rgb);
+    float bottom = lumaOf(tex0.SampleLevel(v.uv + float2(0, t.y), 0).rgb);
+    float left2 = lumaOf(tex0.SampleLevel(v.uv + float2(-2 * t.x, 0), 0).rgb);
+    float top2 = lumaOf(tex0.SampleLevel(v.uv + float2(0, -2 * t.y), 0).rgb);
+    float2 delta = abs(l - float2(left, top));
+    float2 edges = step(kEdgeThreshold, delta);
+    if (dot(edges, 1) == 0)
+        discard;
+    // local contrast adaptation: drop edges much weaker than their neighbors
+    float maxDelta = max(max(delta.x, delta.y), max(abs(l - right), abs(l - bottom)));
+    maxDelta = max(maxDelta, max(abs(left - left2), abs(top - top2)));
+    edges *= step(0.5 * maxDelta, delta);
+    return float4(edges, 0, 1);
+}
+
+// Signed area between the edge (height 0) and the line from (x0, h0) to (x1, h1), over [a, b].
+float lineArea(float x0, float h0, float x1, float h1, float a, float b)
+{
+    float k = (h1 - h0) / max(x1 - x0, 1e-4);
+    float ha = h0 + k * (a - x0), hb = h0 + k * (b - x0);
+    return 0.5 * (ha + hb) * (b - a);
+}
+
+// Height of the line at an end of an edge: +0.5 (it turns towards the other side), -0.5 (towards
+// this side), 0 (a straight end).
+float endHeight(float crossOther, float crossThis)
+{
+    return crossOther > 0.5 && crossThis < 0.5 ? 0.5 : (crossThis > 0.5 && crossOther < 0.5 ? -0.5 : 0.0);
+}
+
+// tex1 = edges. Output: r = how much this pixel takes from the one above, g = how much the pixel
+// above takes from this one, b / a = the same for the left neighbor.
+[shader("fragment")]
+float4 psSmaaWeights(PostVaryings v) : SV_Target
+{
+    float2 t = pass.a.xy;
+    float2 e = tex1.SampleLevel(v.uv, 0).rg;
+    float4 w = 0;
+    const int kSteps = 16;
+    if (e.g > 0.5)  // an edge on top: search left and right along it
+    {
+        int dl = 0, dr = 0;
+        for (int i = 1; i <= kSteps; ++i)
+        {
+            if (tex1.SampleLevel(v.uv + float2(-i * t.x, 0), 0).g < 0.5)
+                break;
+            dl = i;
+        }
+        for (int i = 1; i <= kSteps; ++i)
+        {
+            if (tex1.SampleLevel(v.uv + float2(i * t.x, 0), 0).g < 0.5)
+                break;
+            dr = i;
+        }
+        // crossing (vertical) edges at both ends: in the row above (other side) or this row
+        float2 lEnd = v.uv + float2(-dl * t.x, 0), rEnd = v.uv + float2((dr + 1) * t.x, 0);
+        float hl = endHeight(tex1.SampleLevel(lEnd + float2(0, -t.y), 0).r, tex1.SampleLevel(lEnd, 0).r);
+        float hr = endHeight(tex1.SampleLevel(rEnd + float2(0, -t.y), 0).r, tex1.SampleLevel(rEnd, 0).r);
+        float len = float(dl + dr + 1);
+        float a;
+        if (hl != 0 && hr != 0 && sign(hl) == sign(hr))  // U shape: two lines meeting in the middle
+        {
+            float mid = len * 0.5;
+            float x = float(dl);
+            a = x + 1 <= mid ? lineArea(0, hl, mid, 0, x, x + 1) : (x >= mid ? lineArea(mid, 0, len, hr, x, x + 1)
+                                                                         : lineArea(0, hl, mid, 0, x, mid) + lineArea(mid, 0, len, hr, mid, x + 1));
+        }
+        else
+        {
+            a = lineArea(0, hl, len, hr, float(dl), float(dl) + 1);
+        }
+        w.r = saturate(-a);  // the line dips into this pixel's side: this pixel takes from above
+        w.g = saturate(a);   // into the pixel above: it takes from this one
+    }
+    if (e.r > 0.5)  // an edge on the left: search up and down
+    {
+        int du = 0, dd = 0;
+        for (int i = 1; i <= kSteps; ++i)
+        {
+            if (tex1.SampleLevel(v.uv + float2(0, -i * t.y), 0).r < 0.5)
+                break;
+            du = i;
+        }
+        for (int i = 1; i <= kSteps; ++i)
+        {
+            if (tex1.SampleLevel(v.uv + float2(0, i * t.y), 0).r < 0.5)
+                break;
+            dd = i;
+        }
+        float2 tEnd = v.uv + float2(0, -du * t.y), bEnd = v.uv + float2(0, (dd + 1) * t.y);
+        float ht = endHeight(tex1.SampleLevel(tEnd + float2(-t.x, 0), 0).g, tex1.SampleLevel(tEnd, 0).g);
+        float hb = endHeight(tex1.SampleLevel(bEnd + float2(-t.x, 0), 0).g, tex1.SampleLevel(bEnd, 0).g);
+        float len = float(du + dd + 1);
+        float a;
+        if (ht != 0 && hb != 0 && sign(ht) == sign(hb))
+        {
+            float mid = len * 0.5;
+            float x = float(du);
+            a = x + 1 <= mid ? lineArea(0, ht, mid, 0, x, x + 1) : (x >= mid ? lineArea(mid, 0, len, hb, x, x + 1)
+                                                                         : lineArea(0, ht, mid, 0, x, mid) + lineArea(mid, 0, len, hb, mid, x + 1));
+        }
+        else
+        {
+            a = lineArea(0, ht, len, hb, float(du), float(du) + 1);
+        }
+        w.b = saturate(-a);
+        w.a = saturate(a);
+    }
+    return w;
+}
+
+// tex0 = image, tex1 = weights.
+[shader("fragment")]
+float4 psSmaaBlend(PostVaryings v) : SV_Target
+{
+    float2 t = pass.a.xy;
+    float4 own = tex1.SampleLevel(v.uv, 0);
+    float wTop = own.r, wLeft = own.b;
+    float wBottom = tex1.SampleLevel(v.uv + float2(0, t.y), 0).g;  // the pixel below owns that edge
+    float wRight = tex1.SampleLevel(v.uv + float2(t.x, 0), 0).a;
+    float4 c = tex0.SampleLevel(v.uv, 0);
+    float sum = wTop + wBottom + wLeft + wRight;
+    if (sum <= 0)
+        return c;
+    float scale = sum > 0.5 ? 0.5 / sum : 1.0;  // never more than half from the neighbors
+    float3 r = c.rgb * (1.0 - sum * scale);
+    r += tex0.SampleLevel(v.uv + float2(0, -t.y), 0).rgb * (wTop * scale);
+    r += tex0.SampleLevel(v.uv + float2(0, t.y), 0).rgb * (wBottom * scale);
+    r += tex0.SampleLevel(v.uv + float2(-t.x, 0), 0).rgb * (wLeft * scale);
+    r += tex0.SampleLevel(v.uv + float2(t.x, 0), 0).rgb * (wRight * scale);
+    return float4(r, c.a);
+}

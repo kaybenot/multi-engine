@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
 #include "me/render/VulkanContext.h"
 #include "me/rendering/Environment.h"
@@ -48,9 +49,33 @@ public:
         VkImageView dirtTexture = VK_NULL_HANDLE;  // lens dirt (an asset texture, SHADER_READ_ONLY)
     };
     // Adds the passes. Returns false (and adds nothing) when post-processing is unavailable.
+    // FXAA / SMAA (quality->antiAliasing) run at the end when the destination is encoded.
     bool record(const Inputs& in);
-    // Linear image -> sRGB-encoded destination (after features that ran after post-processing).
-    void recordEncode(RenderGraph& graph, uint32_t frameIndex, RGTexture source, RGTexture destination);
+    // Linear image -> sRGB-encoded destination (after features that ran after post-processing),
+    // with FXAA / SMAA when asked for.
+    void recordEncode(RenderGraph& graph, uint32_t frameIndex, RGTexture source, RGTexture destination, AntiAliasing aa = AntiAliasing::None);
+
+    // ---- temporal anti-aliasing
+    struct TemporalInputs {
+        RenderGraph* graph = nullptr;
+        uint32_t target = 0;
+        uint32_t frameIndex = 0;
+        RGTexture color, depth, motion;  // render resolution
+        uint32_t outputWidth = 0, outputHeight = 0;
+        Mat4 invViewProj;        // this frame, jittered
+        Mat4 viewProj;           // this frame, without jitter
+        Mat4 prevViewProj;       // last frame, without jitter
+        float jitterX = 0, jitterY = 0;  // this frame's jitter in uv units
+        float preExposure = 1.0f;
+        float sharpness = 0.5f;
+        bool reset = false;      // camera cut: no history
+    };
+    // Motion vectors of the camera (from the depth) into a new RG16F texture of the depth's size;
+    // objects that moved are drawn over it afterwards (SceneRenderer).
+    RGTexture recordCameraMotion(const TemporalInputs& in);
+    // The resolve: this frame + the reprojected history -> a new HDR image of the output size
+    // (which is also next frame's history). Returns an invalid handle when unavailable.
+    RGTexture recordTemporal(const TemporalInputs& in);
     // A render target went away: its exposure history and LUT too.
     void dropTarget(uint32_t target);
 
@@ -76,6 +101,12 @@ private:
         uint32_t lutSize = 0;
         uint64_t lutHash = 0;
         bool lutValid = false;                             // baked and SHADER_READ_ONLY
+        // TAA: two history images, written in turn
+        Image history[2];
+        uint32_t historyWidth = 0, historyHeight = 0;
+        uint32_t historyIndex = 0;                         // the one written last frame
+        bool historyValid = false;
+        float historyExposure = 0.0f;                      // pre-exposure of what it holds
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;
@@ -93,11 +124,16 @@ private:
     VkDescriptorSet allocateSet(uint32_t frameIndex);
     // a copy of `data` in this frame's uniform memory: buffer + offset
     bool uploadParams(uint32_t frameIndex, const void* data, size_t bytes, VkBuffer& buffer, VkDeviceSize& offset);
-    VkPipeline graphicsPipeline(const char* entry, VkFormat format);
+    VkPipeline graphicsPipeline(const std::string& entry, VkFormat format);
+    VkPipeline computePipeline(const std::string& entry);
+    VkShaderModule module(const std::string& entry);  // "post.psUber", "taa.csTaa"
+    // FXAA / SMAA from an sRGB-encoded image into the destination.
+    void recordPostAA(RenderGraph& g, uint32_t frameIndex, AntiAliasing aa, RGTexture source, RGTexture destination);
 
     struct SetBindings {
         VkBuffer uniform = VK_NULL_HANDLE;
         VkDeviceSize uniformOffset = 0;
+        VkDeviceSize uniformSize = 0;    // 0 = sizeof(PostParams)
         VkImageView textures[4] = {};    // VK_NULL_HANDLE: a 1x1 placeholder
         VkImageView storage = VK_NULL_HANDLE;
         VkBuffer histogram = VK_NULL_HANDLE;
@@ -109,10 +145,12 @@ private:
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkSampler linear_ = VK_NULL_HANDLE;
-    VkShaderModule module_[8] = {};  // histogram, exposure, bloom down, bloom up, lut, vs, uber, encode
+    std::string shaderDirectory_;
+    std::unordered_map<std::string, VkShaderModule> modules_;
+    std::unordered_map<std::string, VkPipeline> compute_;
     VkPipeline histogram_ = VK_NULL_HANDLE, exposure_ = VK_NULL_HANDLE, bloomDown_ = VK_NULL_HANDLE, bloomUp_ = VK_NULL_HANDLE,
                lut_ = VK_NULL_HANDLE;
-    std::unordered_map<uint64_t, VkPipeline> graphics_;  // (entry, format) -> pipeline
+    std::unordered_map<std::string, VkPipeline> graphics_;  // entry + format -> pipeline
     Image dummySampled_, dummyStorage_;
     Buffer dummyBuffer_;
     std::unordered_map<uint32_t, TargetState> targets_;

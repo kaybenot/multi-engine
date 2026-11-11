@@ -116,6 +116,9 @@ struct DrawItem {
     // Part of the mesh to draw (SubMesh): indexCount 0 = every index.
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;
+    // The entity it comes from (0 = none): its last frame's transform gives motion vectors
+    // (temporal anti-aliasing, motion blur). Items without one are treated as static.
+    uint32_t entity = 0;
 };
 
 // One draw call of the last frame (frame debugger).
@@ -466,6 +469,8 @@ private:
         uint32_t frameIndex = 0;
         RGTexture color, depth;        // current camera targets
         RGTexture output;              // the imported color target (where the frame must end up)
+        RGTexture motion;              // motion vectors (temporal anti-aliasing), invalid without
+        uint32_t renderWidth = 0, renderHeight = 0;  // of color and depth until post-processing
         bool colorStarted = false, depthStarted = false;
         RGTexture cascades, atlas;     // shadow maps (invalid when none)
         VkDescriptorSet frameSet = VK_NULL_HANDLE;
@@ -511,6 +516,12 @@ private:
     void bindMeshVertices(VkCommandBuffer cmd, size_t item, const GpuMesh& mesh) const;
     bool createSkinning(const std::string& shaderDirectory);
     void drawGrid(RGContext& c);
+    // Motion vectors of the items that moved since the last frame (over the camera's motion).
+    void drawObjectMotion(RGContext& c);
+    bool createMotionPipeline(const std::string& shaderDirectory);
+    VkPipeline motionPipeline_ = VK_NULL_HANDLE;
+    std::vector<uint32_t> movingItems_;   // indices into sorted_
+    VkDeviceSize prevInstanceOffset_ = 0; // their last transforms in the frame ring (one per moving item)
     bool createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
                      uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
     void destroyImageLater(Image& image);
@@ -557,7 +568,15 @@ private:
         Image depth;
         uint32_t width = 0;
         uint32_t height = 0;
+        uint32_t depthWidth = 0, depthHeight = 0;  // the render resolution (render scale)
         bool used = false;
+        // temporal: last frame of this target
+        Mat4 prevViewProj = Mat4::identity();  // without jitter
+        Vec3 prevCamera;
+        bool hasPrev = false;
+        uint32_t frame = 0;                    // jitter sequence
+        AntiAliasing prevAA = AntiAliasing::None;
+        std::unordered_map<uint64_t, SceneInstance> prevInstances;  // (entity, mesh part) -> transform
     };
     std::vector<Target> targets_ = std::vector<Target>(1, Target{.used = true});
     TargetHandle current_ = 0;
@@ -567,7 +586,12 @@ private:
     uint32_t maxLights_ = 4096;
     std::unique_ptr<ClusteredLights> clusters_;
     std::vector<SceneLight> scaledLights_;  // this frame's lights in shader units (pre-exposed)
-    QualityLevel quality_;
+    // no temporal AA until told (thumbnails and previews render single frames)
+    QualityLevel quality_ = [] {
+        QualityLevel q;
+        q.antiAliasing = AntiAliasing::None;
+        return q;
+    }();
     float preExposure_ = 1.0f;
     std::unique_ptr<PostProcess> post_;
     // shadows

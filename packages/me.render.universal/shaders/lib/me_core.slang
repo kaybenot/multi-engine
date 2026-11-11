@@ -37,6 +37,10 @@ struct MEFrame
     float4 cascadeDepth;  // world depth covered by each cascade (PCSS)
     float4 cascades[16];  // world -> cascade clip space, 4 columns per cascade
     float4 exposure;      // x = pre-exposure (lights, sky and fog are multiplied by it), y = 1 / x, z = its EV100
+    // temporal anti-aliasing / motion vectors: view and proj above are jittered (sub-pixel offsets)
+    float4 prevViewProj[4];      // last frame's world -> clip, without jitter
+    float4 viewProjNoJitter[4];  // this frame's world -> clip, without jitter
+    float4 jitter;               // xy = this frame's offset in clip space (NDC), zw = last frame's
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;
@@ -57,6 +61,11 @@ float4x4 meViewProjMatrix() { return meColumns(meFrame.viewProj[0], meFrame.view
 float4x4 meInvViewMatrix() { return meColumns(meFrame.invView[0], meFrame.invView[1], meFrame.invView[2], meFrame.invView[3]); }
 float4x4 meInvProjMatrix() { return meColumns(meFrame.invProj[0], meFrame.invProj[1], meFrame.invProj[2], meFrame.invProj[3]); }
 float4x4 meInvViewProjMatrix() { return meColumns(meFrame.invViewProj[0], meFrame.invViewProj[1], meFrame.invViewProj[2], meFrame.invViewProj[3]); }
+float4x4 mePrevViewProjMatrix() { return meColumns(meFrame.prevViewProj[0], meFrame.prevViewProj[1], meFrame.prevViewProj[2], meFrame.prevViewProj[3]); }
+float4x4 meViewProjNoJitterMatrix()
+{
+    return meColumns(meFrame.viewProjNoJitter[0], meFrame.viewProjNoJitter[1], meFrame.viewProjNoJitter[2], meFrame.viewProjNoJitter[3]);
+}
 
 // The camera image is HDR, linear and pre-exposed: lights reach shaders already multiplied by
 // meFrame.exposure.x. Emission and unlit colors are not (an emission of 1 shows as white whatever

@@ -51,8 +51,12 @@ struct FrameData {
     float cascadeDepth[4];
     float cascades[16][4];  // 4 matrices, column by column
     float exposure[4];      // x = pre-exposure (lights are multiplied by it), y = 1 / x, z = its EV100
+    // temporal anti-aliasing / motion vectors (view, proj and their products above are jittered)
+    float prevViewProj[16];
+    float viewProjNoJitter[16];
+    float jitter[4];        // xy = this frame's clip-space jitter, zw = last frame's
 };
-static_assert(sizeof(FrameData) == 960);
+static_assert(sizeof(FrameData) == 1104);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -130,6 +134,26 @@ void copyMatrix(const Mat4& m, float out[16]) { std::memcpy(out, &m.m[0][0], siz
 // pre-exposed: lux / pi; a point or spot light of P lumens has P / 4pi candela; a one-sided area
 // light (Lambertian) P / pi.
 constexpr float kPi = 3.14159265358979f;
+
+// Halton sequence (jitter of temporal anti-aliasing): low-discrepancy points in [0, 1).
+float halton(uint32_t index, uint32_t base) {
+    float f = 1.0f, r = 0.0f;
+    while (index > 0) {
+        f /= static_cast<float>(base);
+        r += f * static_cast<float>(index % base);
+        index /= base;
+    }
+    return r;
+}
+
+// A projection moved by (x, y) in clip space (NDC units), for perspective and orthographic alike.
+Mat4 jittered(Mat4 p, float x, float y) {
+    for (int c = 0; c < 4; ++c) {
+        p.m[c][0] += x * p.m[c][3];
+        p.m[c][1] += y * p.m[c][3];
+    }
+    return p;
+}
 float shaderIntensity(const SceneLight& l, float preExposure) {
     switch (l.type) {
         case LightType::Directional: return l.intensity / kPi * preExposure;
@@ -268,6 +292,7 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
         return false;
     }
     if (!createSkinning(shaderDirectory)) logWarn("GPU skinning is unavailable: skinned meshes are drawn in their bind pose");
+    if (!createMotionPipeline(shaderDirectory)) logWarn("object motion vectors are unavailable: moving objects may smear with TAA");
 
     // --- samplers [filter][wrap]
     for (int f = 0; f < 3; ++f)
@@ -1426,9 +1451,34 @@ MaterialHandle SceneRenderer::builtinEffect(BuiltinEffect effect) const {
 
 void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
     ME_PROFILE_SCOPE("Render: scene");
-    const Target& target = targets_[current_];
+    Target& target = targets_[current_];
     if (!target.color.image) return;
-    const uint32_t width_ = target.width, height_ = target.height;
+    // render resolution (render scale) and the output's
+    const uint32_t outWidth = target.width, outHeight = target.height;
+    const float renderScale = std::clamp(quality_.renderScale, 0.5f, 1.0f);
+    const uint32_t width_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(outWidth) * renderScale)));
+    const uint32_t height_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(outHeight) * renderScale)));
+    if (target.depthWidth != width_ || target.depthHeight != height_ || !target.depth.image) {
+        destroyImageLater(target.depth);
+        if (!createImage(target.depth, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                         VK_IMAGE_ASPECT_DEPTH_BIT, width_, height_))
+            return;
+        target.depthWidth = width_;
+        target.depthHeight = height_;
+    }
+    // temporal anti-aliasing: a sub-pixel jitter every frame, last frame's camera for motion vectors
+    const bool temporal = quality_.antiAliasing == AntiAliasing::TAA && post_ != nullptr;
+    float jitterX = 0.0f, jitterY = 0.0f;
+    if (temporal) {
+        const uint32_t i = target.frame++ % 8 + 1;
+        jitterX = (halton(i, 2) - 0.5f) * 2.0f / static_cast<float>(width_);
+        jitterY = (halton(i, 3) - 0.5f) * 2.0f / static_cast<float>(height_);
+    }
+    const Mat4 viewProjNoJitter = view.viewProj();
+    const Mat4 projection = temporal ? jittered(view.projection, jitterX, jitterY) : view.projection;
+    const bool cameraCut = !target.hasPrev || target.prevAA != quality_.antiAliasing ||
+                           lengthSq(view.cameraPosition - target.prevCamera) > 50.0f * 50.0f;
+    const Mat4 prevViewProj = target.hasPrev && !cameraCut ? target.prevViewProj : viewProjNoJitter;
 
     beginRingFrame(frameIndex);
     FrameRing& ring = rings_[frameIndex];
@@ -1494,6 +1544,35 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     build_.view = &view;
     build_.frameIndex = frameIndex;
     build_.opaqueCount = opaqueCount;
+    build_.renderWidth = width_;
+    build_.renderHeight = height_;
+    // --- moving items (motion vectors): entities whose transform changed since this target's last frame
+    movingItems_.clear();
+    std::vector<SceneInstance> prevInstances;
+    if (temporal) {
+        std::unordered_map<uint64_t, SceneInstance> seen;
+        seen.reserve(sorted_.size());
+        for (size_t i = 0; i < sorted_.size(); ++i) {
+            const DrawItem& item = sorted_[i];
+            if (item.entity == 0) continue;
+            const uint64_t key = (uint64_t{item.entity} << 32) | (uint64_t{item.mesh} << 20) ^ item.firstIndex;
+            seen[key] = item.instance;
+            if (cameraCut) continue;
+            auto it = target.prevInstances.find(key);
+            if (it == target.prevInstances.end()) continue;
+            const SceneInstance& a = it->second;
+            const SceneInstance& b = item.instance;
+            const bool moved = std::memcmp(a.position, b.position, sizeof(a.position)) != 0 || a.yaw != b.yaw || a.pitch != b.pitch ||
+                               a.roll != b.roll || std::memcmp(a.scale, b.scale, sizeof(a.scale)) != 0;
+            if (moved) {
+                movingItems_.push_back(static_cast<uint32_t>(i));
+                prevInstances.push_back(a);
+            }
+        }
+        target.prevInstances = std::move(seen);
+    } else if (!target.prevInstances.empty()) {
+        target.prevInstances.clear();
+    }
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     for (const DrawItem& item : sorted_) useMaterial(item.material);
     planSkinning(frameIndex);  // which items the compute pass deforms, where their vertices go
@@ -1531,7 +1610,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         color.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         color.finalStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         color.finalAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        build_.output = graph_.importTexture("Camera Output", {width_, height_, kColorFormat}, color);
+        build_.output = graph_.importTexture("Camera Output", {outWidth, outHeight, kColorFormat}, color);
         build_.color = graph_.createTexture("Camera Color", {width_, height_, kHdrFormat});  // HDR, linear, pre-exposed
         RGImportedTexture depth;
         depth.image = target.depth.image;
@@ -1605,6 +1684,26 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         readShadows(b);
         return [this, opaqueCount](RGContext& c) { drawRange(c, 0, opaqueCount, false); };
     });
+    // motion vectors: the camera's (from the depth), then objects that moved since the last frame
+    if (temporal) {
+        PostProcess::TemporalInputs t;
+        t.graph = &graph_;
+        t.target = current_;
+        t.frameIndex = frameIndex;
+        t.depth = build_.depth;
+        t.invViewProj = inverse(projection * view.view);
+        t.viewProj = viewProjNoJitter;
+        t.prevViewProj = prevViewProj;
+        build_.motion = post_->recordCameraMotion(t);
+        graph_.setTexture("MotionVectors", build_.motion);
+        if (build_.motion && !movingItems_.empty() && motionPipeline_) {
+            graph_.addPass("Object Motion", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, build_.motion, RGLoad::Load);
+                b.setDepth(build_.depth, RGLoad::Load, 1.0f, false);
+                return [this](RGContext& c) { drawObjectMotion(c); };
+            });
+        }
+    }
     runFeatures(InjectionPoint::AfterOpaque);
     if (view.drawGrid) {
         graph_.addPass("Grid", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -1637,7 +1736,28 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
                 return {};
             });
         }
-        const RGTexture post = featuresAfter ? graph_.createTexture("Camera Color (graded)", {width_, height_, kHdrFormat}) : build_.output;
+        // temporal anti-aliasing: this frame + the history -> the output's size (upscaling below a render scale of 1)
+        if (temporal && build_.motion) {
+            PostProcess::TemporalInputs t;
+            t.graph = &graph_;
+            t.target = current_;
+            t.frameIndex = frameIndex;
+            t.color = build_.color;
+            t.depth = build_.depth;
+            t.motion = build_.motion;
+            t.outputWidth = outWidth;
+            t.outputHeight = outHeight;
+            t.invViewProj = inverse(projection * view.view);
+            t.viewProj = viewProjNoJitter;
+            t.prevViewProj = prevViewProj;
+            t.jitterX = jitterX * 0.5f;
+            t.jitterY = jitterY * 0.5f;
+            t.preExposure = preExposure_;
+            t.sharpness = quality_.taaSharpness;
+            t.reset = cameraCut;
+            if (const RGTexture resolved = post_->recordTemporal(t)) build_.color = resolved;
+        }
+        const RGTexture post = featuresAfter ? graph_.createTexture("Camera Color (graded)", {outWidth, outHeight, kHdrFormat}) : build_.output;
         PostProcess::Inputs in;
         in.graph = &graph_;
         in.target = current_;
@@ -1662,14 +1782,14 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     if (build_.color != build_.output) {
         // linear (features after post-processing, or no post-processing at all): encode into the output
         if (post_) {
-            post_->recordEncode(graph_, frameIndex, build_.color, build_.output);
+            post_->recordEncode(graph_, frameIndex, build_.color, build_.output, quality_.antiAliasing);
         } else {
             RenderContext ctx;
             ctx.graph_ = &graph_;
             ctx.renderer_ = this;
             ctx.view_ = &view;
-            ctx.width_ = width_;
-            ctx.height_ = height_;
+            ctx.width_ = outWidth;
+            ctx.height_ = outHeight;
             ctx.frameIndex_ = frameIndex;
             ctx.blit("Final", build_.color, build_.output);
         }
@@ -1693,21 +1813,27 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     const size_t oShadowViews = alignUp(oIndices + indexBytes, alignment_);
     const size_t oInstances = alignUp(oShadowViews + shadowViewBytes, alignment_);
     const size_t oPalettes = alignUp(oInstances + std::max<size_t>(instanceBytes, sizeof(SceneInstance)), alignment_);
+    const size_t oPrevInstances = alignUp(oPalettes + std::max<size_t>(skinPaletteBytes_, 16), alignment_);
+    const size_t prevInstanceBytes = std::max<size_t>(prevInstances.size(), 1) * sizeof(SceneInstance);
     size_t base = 0;
-    uint8_t* data = reserve(frameIndex, oPalettes + std::max<size_t>(skinPaletteBytes_, 16), base);
+    uint8_t* data = reserve(frameIndex, oPrevInstances + prevInstanceBytes, base);
     VkDescriptorSet frameSet = data ? allocateFrameSet(frameIndex) : VK_NULL_HANDLE;
     VkDescriptorSet casterSet = frameSet && !shadowDraws_.empty() ? allocateFrameSet(frameIndex) : VK_NULL_HANDLE;
     if (!data || !frameSet || (!shadowDraws_.empty() && !casterSet)) return;
     {
         FrameData fd{};
-        const Mat4 viewProj = view.viewProj();
+        const Mat4 viewProj = projection * view.view;  // jittered with temporal anti-aliasing
         const Mat4 invView = inverse(view.view);
         copyMatrix(view.view, fd.view);
-        copyMatrix(view.projection, fd.proj);
+        copyMatrix(projection, fd.proj);
         copyMatrix(viewProj, fd.viewProj);
         copyMatrix(invView, fd.invView);
-        copyMatrix(inverse(view.projection), fd.invProj);
+        copyMatrix(inverse(projection), fd.invProj);
         copyMatrix(inverse(viewProj), fd.invViewProj);
+        copyMatrix(prevViewProj, fd.prevViewProj);
+        copyMatrix(viewProjNoJitter, fd.viewProjNoJitter);
+        fd.jitter[0] = jitterX;
+        fd.jitter[1] = jitterY;
         fd.cameraPos[0] = view.cameraPosition.x;
         fd.cameraPos[1] = view.cameraPosition.y;
         fd.cameraPos[2] = view.cameraPosition.z;
@@ -1862,7 +1988,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             const DrawItem& item = sorted_[job.item];
             std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
         }
-        vmaFlushAllocation(ctx_->allocator(), ring.buffer.allocation, base, oPalettes + skinPaletteBytes_);
+        if (!prevInstances.empty()) std::memcpy(data + oPrevInstances, prevInstances.data(), prevInstances.size() * sizeof(SceneInstance));
+        vmaFlushAllocation(ctx_->allocator(), ring.buffer.allocation, base, oPrevInstances + prevInstanceBytes);
 
         // Two frame sets: the camera's samples the shadow maps, the shadow pass's binds the 1x1
         // placeholders instead (a map is never bound for sampling while it is a render target).
@@ -1946,17 +2073,135 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     build_.frameOffset = base;  // dynamic offset of the camera's frame data
     build_.ringBuffer = ring.buffer.buffer;
     build_.instanceOffset = base + oInstances;
+    prevInstanceOffset_ = base + oPrevInstances;
     build_.casterInstanceOffset = base + oInstances + sorted_.size() * sizeof(SceneInstance);
 
     // --- run it
     graph_.compile();
     graph_.execute(cmd);
+    target.prevViewProj = viewProjNoJitter;
+    target.prevCamera = view.cameraPosition;
+    target.hasPrev = true;
+    target.prevAA = quality_.antiAliasing;
     for (const RGPassInfo& p : graph_.passInfo())
         if (p.name == "Shadows") stats_.shadowGpuMs = p.gpuMs;
     if (timed) {
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamps_, q + 1);
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamps_, q + 2);
         timestampsWritten_[frameIndex] = true;
+    }
+}
+
+// ================================================================================== motion vectors
+
+bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
+    VkDevice device = ctx_->device();
+    std::string error;
+    const std::vector<uint32_t> vsCode = readSpirv(shaderDirectory + "/motion.vsMotion.spv", &error);
+    const std::vector<uint32_t> psCode = readSpirv(shaderDirectory + "/motion.psMotion.spv", &error);
+    VkShaderModule vs = createModule(device, vsCode), ps = createModule(device, psCode);
+    if (!vs || !ps) {
+        if (vs) vkDestroyShaderModule(device, vs, nullptr);
+        if (ps) vkDestroyShaderModule(device, ps, nullptr);
+        return false;
+    }
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vs;
+    stages[0].pName = "vsMotion";
+    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = ps;
+    stages[1].pName = "psMotion";
+    VkVertexInputBindingDescription bindings[3] = {
+        {0, sizeof(MeshVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+        {1, sizeof(SceneInstance), VK_VERTEX_INPUT_RATE_INSTANCE},
+        {3, sizeof(SceneInstance), VK_VERTEX_INPUT_RATE_INSTANCE},  // last frame's transform
+    };
+    VkVertexInputAttributeDescription attributes[7] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MeshVertex, position)},
+        {4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, position)},
+        {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, scale)},
+        {7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, roll)},
+        {10, 3, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, position)},
+        {11, 3, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, scale)},
+        {13, 3, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SceneInstance, roll)},
+    };
+    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vertexInput.vertexBindingDescriptionCount = 3;
+    vertexInput.pVertexBindingDescriptions = bindings;
+    vertexInput.vertexAttributeDescriptionCount = 7;
+    vertexInput.pVertexAttributeDescriptions = attributes;
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = 1;
+    viewport.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depth.depthTestEnable = VK_TRUE;
+    depth.depthWriteEnable = VK_FALSE;
+    depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+    VkPipelineColorBlendStateCreateInfo colorBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    colorBlend.attachmentCount = 1;
+    colorBlend.pAttachments = &blend;
+    VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = 2;
+    dynamic.pDynamicStates = dynamicStates;
+    const VkFormat colorFormat = kHdrFormat;  // the motion vector texture (RGBA16F, xy used)
+    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &colorFormat;
+    rendering.depthAttachmentFormat = kDepthFormat;
+    VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pci.pNext = &rendering;
+    pci.stageCount = 2;
+    pci.pStages = stages;
+    pci.pVertexInputState = &vertexInput;
+    pci.pInputAssemblyState = &assembly;
+    pci.pViewportState = &viewport;
+    pci.pRasterizationState = &raster;
+    pci.pMultisampleState = &msaa;
+    pci.pDepthStencilState = &depth;
+    pci.pColorBlendState = &colorBlend;
+    pci.pDynamicState = &dynamic;
+    pci.layout = layout_;
+    const bool ok = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pci, nullptr, &motionPipeline_) == VK_SUCCESS;
+    vkDestroyShaderModule(device, vs, nullptr);
+    vkDestroyShaderModule(device, ps, nullptr);
+    if (!ok) motionPipeline_ = VK_NULL_HANDLE;
+    return ok;
+}
+
+void SceneRenderer::drawObjectMotion(RGContext& c) {
+    if (!motionPipeline_ || movingItems_.empty()) return;
+    VkCommandBuffer cmd = c.cmd;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motionPipeline_);
+    const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), 0};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &build_.frameSet, 2, dynamicOffsets);
+    for (size_t k = 0; k < movingItems_.size(); ++k) {
+        const uint32_t i = movingItems_[k];
+        const DrawItem& item = sorted_[i];
+        const MeshHandle h = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
+        const GpuMesh& mesh = meshes_[h];
+        const bool part = h == item.mesh && item.indexCount > 0 && uint64_t{item.firstIndex} + item.indexCount <= mesh.indexCount;
+        const uint32_t indexCount = part ? item.indexCount : mesh.indexCount, firstIndex = part ? item.firstIndex : 0;
+        const VkDeviceSize current = build_.instanceOffset + VkDeviceSize{i} * sizeof(SceneInstance);
+        const VkDeviceSize previous = prevInstanceOffset_ + VkDeviceSize{k} * sizeof(SceneInstance);
+        vkCmdBindVertexBuffers(cmd, 1, 1, &build_.ringBuffer, &current);
+        vkCmdBindVertexBuffers(cmd, 3, 1, &build_.ringBuffer, &previous);
+        bindMeshVertices(cmd, i, mesh);
+        vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, indexCount, 1, firstIndex, 0, 0);
     }
 }
 
@@ -2503,6 +2748,10 @@ void SceneRenderer::shutdown() {
     VkDevice device = ctx_->device();
     ctx_->waitIdle();
     destroyFeatures();
+    if (motionPipeline_) {
+        vkDestroyPipeline(device, motionPipeline_, nullptr);
+        motionPipeline_ = VK_NULL_HANDLE;
+    }
     if (post_) {
         post_->shutdown();
         post_.reset();

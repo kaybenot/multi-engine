@@ -395,8 +395,10 @@ void SceneRenderer::runFeatures(InjectionPoint point) {
     ctx.renderer_ = this;
     ctx.view_ = build_.view;
     ctx.point_ = point;
-    ctx.width_ = width();  // of the target being rendered
-    ctx.height_ = height();
+    // the size of the camera color: the render resolution until post-processing, then the output's
+    const bool beforePost = static_cast<int>(point) <= static_cast<int>(InjectionPoint::BeforePostProcessing) && build_.renderWidth;
+    ctx.width_ = beforePost ? build_.renderWidth : width();
+    ctx.height_ = beforePost ? build_.renderHeight : height();
     ctx.frameIndex_ = build_.frameIndex;
     for (ActiveFeature& f : features_) {
         if (!f.entry.enabled || f.failed || f.point != point || !f.feature) continue;

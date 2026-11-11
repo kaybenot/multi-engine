@@ -45,6 +45,7 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (client) client->sampleTransform(e, t);
         DrawItem item = makeDrawItem(renderer, t, model);
+        item.entity = e;  // motion vectors: its transform last frame
         if (model) applySkinPose(world, e, item);
         appendModelItems(renderer, item, model, out);
     }

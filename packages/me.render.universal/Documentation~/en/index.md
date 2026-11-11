@@ -42,6 +42,16 @@ What they do comes from the camera's **volumes** ([Volumes](package:me.rendering
 
 Renderer features before post-processing see the HDR image (values above 1, pre-exposed); after it, the graded image, linear 0..1. In shaders, `meFrame.exposure.x` is the pre-exposure and `meExposed(nits)` turns a physical luminance into the image's scale; emission and unlit colors are not exposed (an emission of 1 shows as white at any exposure).
 
+## Anti-aliasing and render scale
+
+Chosen per quality level (Project Settings → Quality → Anti-aliasing):
+
+- **TAA** (temporal): every frame the projection moves by a sub-pixel offset (Halton sequence); motion vectors come from the depth (camera) and from a small pass that draws only the entities that moved since the last frame (`DrawItem::entity`). The resolve blends the frame with the reprojected history (Catmull-Rom fetch, variance clipping in YCoCg, depth-dilated motion, anti-flicker weighting, optional sharpening). With a **render scale** below 1 the scene is drawn smaller and TAA reconstructs the full resolution (temporal upscaling). The motion vectors are in the graph as `MotionVectors` for features (motion blur, your own effects).
+- **SMAA** (morphological, orthogonal patterns) and **FXAA**: after tonemapping, no history: no ghosting, a little more shimmer.
+- **None**.
+
+Renderers that are never given a quality level (thumbnails, previews) use no temporal AA.
+
 ## Renderer features
 
 Project Settings → Rendering → **Renderer Features** is the pipeline's list of extra passes, like URP's Renderer Features in Unity: add a feature, place it at an injection point, set its fields, reorder or switch it off. Two are built in:

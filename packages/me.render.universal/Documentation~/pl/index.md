@@ -42,6 +42,16 @@ Co robią, wynika z **volume'ów** kamery ([Volume](package:me.rendering/volumes
 
 Renderer features przed post-processingiem widzą obraz HDR (wartości powyżej 1, wstępnie naświetlone); po nim - obraz po korekcji, liniowy 0..1. W shaderach `meFrame.exposure.x` to pre-exposure, a `meExposed(nits)` zamienia fizyczną luminancję na skalę obrazu; emisja i kolory unlit nie są naświetlane (emisja 1 jest biała przy każdej ekspozycji).
 
+## Antyaliasing i skala renderowania
+
+Wybierany dla poziomu jakości (Ustawienia projektu → Quality → Anti-aliasing):
+
+- **TAA** (czasowy): w każdej klatce projekcja przesuwa się o ułamek piksela (ciąg Haltona); wektory ruchu pochodzą z głębi (kamera) i z małego przejścia, które rysuje tylko encje poruszone od poprzedniej klatki (`DrawItem::entity`). Resolve miesza klatkę z przeniesioną historią (próbkowanie Catmull-Rom, przycinanie wariancji w YCoCg, ruch z najbliższej głębi, ważenie przeciw migotaniu, opcjonalne wyostrzanie). Przy **skali renderowania** poniżej 1 scena jest rysowana mniejsza, a TAA odtwarza pełną rozdzielczość (temporal upscaling). Wektory ruchu są w grafie jako `MotionVectors` dla features (rozmycie ruchu, własne efekty).
+- **SMAA** (morfologiczny, wzorce ortogonalne) i **FXAA**: po tonemappingu, bez historii: bez smużenia, trochę więcej migotania.
+- **None**.
+
+Renderery, którym nie podano poziomu jakości (miniatury, podglądy), nie używają TAA.
+
 ## Renderer features
 
 Ustawienia projektu → Rendering → **Renderer Features** to lista dodatkowych passów pipeline'u, jak Renderer Features w URP z Unity: dodajesz feature, ustawiasz punkt wstrzyknięcia i pola, zmieniasz kolejność albo go wyłączasz. Dwa są wbudowane:

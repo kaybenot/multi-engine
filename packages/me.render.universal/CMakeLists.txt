@@ -24,7 +24,9 @@ foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex de
               fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment
               skinning:csSkin:compute
               post:csHistogram:compute post:csExposure:compute post:csBloomDown:compute post:csBloomUp:compute
-              post:csLut:compute post:vsPost:vertex post:psUber:fragment post:psEncode:fragment)
+              post:csLut:compute post:vsPost:vertex post:psUber:fragment post:psEncode:fragment
+              post:psFxaa:fragment post:psSmaaEdges:fragment post:psSmaaWeights:fragment post:psSmaaBlend:fragment
+              taa:csCameraMotion:compute taa:csTaa:compute motion:vsMotion:vertex motion:psMotion:fragment)
     string(REPLACE ":" ";" _parts ${entry})
     list(GET _parts 0 _file)
     list(GET _parts 1 _entry)

@@ -676,6 +676,106 @@ int testGpu(const std::string& outPrefix, bool validation) {
         view.environment = EnvironmentSettings{};
     }
 
+    // ---- anti-aliasing: FXAA, SMAA and TAA smooth the edges (less total variation); TAA follows
+    // a moving object without leaving a trail, and upscales from a lower render scale
+    {
+        // reference: the same view rendered at twice the size, averaged down (4 samples a pixel)
+        QualityLevel q;
+        q.antiAliasing = AntiAliasing::None;
+        scene.setQuality(q);
+        const SceneRenderer::TargetHandle big = scene.createTarget();
+        scene.setTarget(big);
+        scene.ensureTarget(W * 2, H * 2);
+        view.lighting.lights = {};
+        view.lighting.sunIntensity = kSun;
+        app.context().immediate([&](VkCommandBuffer cmd) { scene.render(cmd, 0, view, items); });
+        const Image big2 = readback(app.context(), scene.colorImage(), W * 2, H * 2);
+        scene.setTarget(0);
+        scene.destroyTarget(big);
+        Image reference;
+        reference.width = W;
+        reference.height = H;
+        reference.rgba.resize(size_t{W} * H * 4);
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x)
+                for (int c = 0; c < 4; ++c) {
+                    int sum = 0;
+                    for (int s = 0; s < 4; ++s) sum += big2.rgba[((size_t{y} * 2 + (s >> 1)) * W * 2 + x * 2 + (s & 1)) * 4 + c];
+                    reference.rgba[(size_t{y} * W + x) * 4 + c] = static_cast<uint8_t>(sum / 4);
+                }
+        for (DrawItem& item : items) item.entity = static_cast<uint32_t>(&item - items.data()) + 1;
+        const Image aliased = frame({}, 1.0f);
+        // where aliasing shows: pixels the plain image gets clearly wrong (edges, not dither noise)
+        std::vector<size_t> edgePixels;
+        for (size_t i = 0; i < aliased.rgba.size(); i += 4)
+            if (std::abs(int(aliased.rgba[i + 1]) - int(reference.rgba[i + 1])) > 12) edgePixels.push_back(i);
+        auto variation = [&](const Image& img) {  // mean difference from the reference on those pixels
+            double sum = 0;
+            for (size_t i : edgePixels) sum += std::abs(int(img.rgba[i + 1]) - int(reference.rgba[i + 1]));
+            return edgePixels.empty() ? 0.0 : sum / static_cast<double>(edgePixels.size());
+        };
+        q.antiAliasing = AntiAliasing::FXAA;
+        scene.setQuality(q);
+        const Image fxaa = frame({}, 1.0f);
+        q.antiAliasing = AntiAliasing::SMAA;
+        scene.setQuality(q);
+        const Image smaa = frame({}, 1.0f);
+        smaa.writePpm(outPrefix + "_aa_smaa.ppm");
+        q.antiAliasing = AntiAliasing::TAA;
+        scene.setQuality(q);
+        Image taa;
+        for (int i = 0; i < 12; ++i) taa = frame({}, 1.0f);
+        taa.writePpm(outPrefix + "_aa_taa.ppm");
+        std::printf("  anti-aliasing (difference from 4x supersampling): none %.1f, fxaa %.1f, smaa %.1f, taa %.1f\n", variation(aliased), variation(fxaa),
+                    variation(smaa), variation(taa));
+        CHECK(variation(fxaa) < variation(aliased));
+        CHECK(variation(smaa) < variation(aliased));
+        CHECK(variation(taa) < variation(aliased));
+        const Vec3 lit{2, 0, 2.5f};
+        CHECK(std::abs(lum(taa, lit) - lum(aliased, lit)) < 0.03f);  // flat areas stay as they are
+        bool hasMotion = false, hasObjectMotion = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) {
+            hasMotion |= p.name == "Camera Motion" && !p.culled;
+            hasObjectMotion |= p.name == "Object Motion";
+        }
+        CHECK(hasMotion && !hasObjectMotion);  // nothing moved: no object pass
+
+        // a box slides 3 m to the side over 12 frames: no trail where it was
+        DrawItem& mover = items[2];
+        const float startX = mover.instance.position[0];
+        Image moving;
+        for (int i = 1; i <= 12; ++i) {
+            mover.instance.position[0] = startX - 0.25f * static_cast<float>(i);
+            moving = frame({}, 1.0f);
+            if (i == 1) {
+                bool objectPass = false;
+                for (const RGPassInfo& p : scene.graph().passInfo()) objectPass |= p.name == "Object Motion" && !p.culled;
+                CHECK(objectPass);
+            }
+        }
+        for (int i = 0; i < 4; ++i) moving = frame({}, 1.0f);  // settle
+        moving.writePpm(outPrefix + "_aa_taa_moved.ppm");
+        q.antiAliasing = AntiAliasing::None;
+        scene.setQuality(q);
+        const Image movedRef = frame({}, 1.0f);
+        const Vec3 oldTop{startX, 1.0f, -3.0f};  // where the box's top was: ground now
+        std::printf("  taa after moving: old place %.3f (no AA %.3f)\n", lum(moving, oldTop), lum(movedRef, oldTop));
+        CHECK(std::abs(lum(moving, oldTop) - lum(movedRef, oldTop)) < 0.05f);
+        mover.instance.position[0] = startX;
+
+        // render scale 0.5 with TAA: drawn at half size, resolved to the full output
+        q.antiAliasing = AntiAliasing::TAA;
+        q.renderScale = 0.5f;
+        scene.setQuality(q);
+        Image half;
+        for (int i = 0; i < 10; ++i) half = frame({}, 1.0f);
+        half.writePpm(outPrefix + "_aa_taa_half.ppm");
+        std::printf("  render scale 0.5 + TAA: lit %.3f (full %.3f)\n", lum(half, lit), lum(aliased, lit));
+        CHECK(std::abs(lum(half, lit) - lum(aliased, lit)) < 0.04f);
+        scene.setQuality(QualityLevel{});
+        for (DrawItem& item : items) item.entity = 0;
+    }
+
     app.context().waitIdle();
     scene.shutdown();
     app.shutdown();
