@@ -172,7 +172,7 @@ public enum GamepadButton
 internal unsafe struct NativeInput
 {
     public const int KeyCount = 512;
-    public const int Size = 1628;  // sizeof(me::InputState)
+    public const int Size = 1720;  // sizeof(me::InputState)
     public fixed byte Keys[KeyCount];
     public fixed byte Pressed[KeyCount];
     public fixed byte Released[KeyCount];
@@ -194,4 +194,9 @@ internal unsafe struct NativeInput
     public int GamepadConnected;
     public int Focused;
     public int CursorLocked;
+    public fixed byte Text[64];         // typed this frame (UTF-8), for text fields (package me.ui)
+    public uint TextLength;
+    public fixed ushort Repeated[8];    // scancodes that auto-repeated this frame
+    public uint RepeatedCount;
+    public int TextInput;               // 1 while a text field wants typed text
 }

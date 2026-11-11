@@ -12,6 +12,7 @@
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
 #include "me/netcode/NetComponents.h"
+#include "me/render/ViewOverlay.h"
 #include "me/render/WorldView.h"
 
 namespace me::editor {
@@ -145,6 +146,25 @@ void EditorApp::drawGameView() {
             gameView_.time = static_cast<float>(editorTime_);
             gameView_.deltaTime = ImGui::GetIO().DeltaTime;
         }
+    }
+    // --- the game's UI (package me.ui) and other overlays of packages, over the image
+    if (World* world = gameWorld()) {
+        render::ViewOverlay overlay;
+        overlay.draw = draw;
+        overlay.x = gameOrigin_.x;
+        overlay.y = gameOrigin_.y;
+        overlay.width = size.x;
+        overlay.height = size.y;
+        overlay.inputScale = 1.0f;  // playInput_ is in ImGui units (see updateGameInput)
+        overlay.world = world;
+        overlay.client = session_ ? gameClient() : nullptr;
+        overlay.renderer = scene_;
+        overlay.camera = gameHasCamera_ ? &gameView_ : nullptr;
+        overlay.editor = true;
+        overlay.dt = ImGui::GetIO().DeltaTime;
+        draw->PushClipRect(gameOrigin_, ImVec2(gameOrigin_.x + size.x, gameOrigin_.y + size.y), true);
+        guard("UI overlay", [&] { render::drawViewOverlays(packages_, overlay); });
+        draw->PopClipRect();
     }
     if (!gameHasCamera_) {
         const char* text = session_ && !gameClient() ? tr("No clients (Play Settings: Clients)") : tr("No cameras rendering");

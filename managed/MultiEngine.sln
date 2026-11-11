@@ -27,6 +27,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Animation", "..
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Audio", "..\packages\me.audio\Managed\MultiEngine.Audio.csproj", "{6B2F3C1D-8E4A-4F7B-9C2D-1A5E7F3B9D41}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.UI", "..\packages\me.ui\Managed\MultiEngine.UI.csproj", "{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -77,6 +79,10 @@ Global
 		{6B2F3C1D-8E4A-4F7B-9C2D-1A5E7F3B9D41}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{6B2F3C1D-8E4A-4F7B-9C2D-1A5E7F3B9D41}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{6B2F3C1D-8E4A-4F7B-9C2D-1A5E7F3B9D41}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4D7E1A92-3C5B-4E8F-A16D-2B9C7F0E5A13}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{F85A838B-C781-4F6C-AFFC-603B81AF0B60} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}

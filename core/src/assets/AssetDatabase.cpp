@@ -52,6 +52,9 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".cs") return AssetType::Script;
     if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac") return AssetType::Audio;
     if (ext == ".audioevent") return AssetType::AudioEvent;  // package me.audio
+    if (ext == ".meui") return AssetType::UiDocument;        // package me.ui
+    if (ext == ".meuss") return AssetType::UiStyleSheet;     // package me.ui
+    if (ext == ".ttf" || ext == ".otf") return AssetType::Font;
     if (ext == ".txt" || ext == ".json" || ext == ".md" || ext == ".csv" || ext == ".xml") return AssetType::Text;
     return AssetType::Unknown;
 }
@@ -70,6 +73,9 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::Material: return "material";
         case AssetType::Animation: return "animation";
         case AssetType::AudioEvent: return "audio event";
+        case AssetType::UiDocument: return "UI document";
+        case AssetType::UiStyleSheet: return "UI style sheet";
+        case AssetType::Font: return "font";
         default: return "file";
     }
 }

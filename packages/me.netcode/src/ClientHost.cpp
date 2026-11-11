@@ -108,6 +108,7 @@ void ClientHost::update(float dt) {
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
 
     showPredicted();  // snapshots may have overwritten the own character with older server state
+    for (const auto& system : systems_) system->preUpdate(world_, dt);  // e.g. the UI takes its clicks first
     if (listener_) {
         ME_PROFILE_SCOPE("Gameplay (client)");
         listener_->onTick(dt);

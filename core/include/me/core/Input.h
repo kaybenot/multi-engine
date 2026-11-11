@@ -72,6 +72,17 @@ struct InputState {
     int32_t gamepadConnected;              // 1 while a gamepad is there
     int32_t focused;                       // 0: the window / view does not have focus (everything reads as zero)
     int32_t cursorLocked;                  // set by game code: 1 = hide the cursor and keep it in the view (mouse look)
+    // Text typed this frame (UTF-8, zero terminated; the OS keyboard layout and IME applied), for
+    // text fields. Filled only while textInput is 1.
+    char text[64];
+    uint32_t textLength;
+    // Keys that auto-repeated this frame (held down: Backspace, arrows, ...), SDL scancodes, for
+    // editing text. `pressed` only has the first press.
+    uint16_t repeated[8];
+    uint32_t repeatedCount;
+    // Set by whoever edits text (package me.ui while a text field has focus): 1 = the window turns
+    // on text input (and the IME), so `text` gets filled.
+    int32_t textInput;
 
     void clear() { std::memset(this, 0, sizeof(*this)); }
     // Call after every frame: per-frame values back to zero, held keys stay.
@@ -81,6 +92,25 @@ struct InputState {
         mouseDeltaX = mouseDeltaY = wheel = wheelX = 0.0f;
         mousePressed = mouseReleased = 0;
         gamepadPressed = gamepadReleased = 0;
+        text[0] = 0;
+        textLength = 0;
+        repeatedCount = 0;
+    }
+    // Adds typed text (from the window's text input events); drops what does not fit.
+    void addText(const char* utf8) {
+        for (const char* c = utf8; c && *c && textLength + 1 < sizeof(text); ++c) text[textLength++] = *c;
+        text[textLength] = 0;
+    }
+    void addRepeat(int scancode) {
+        if (repeatedCount < 8 && scancode >= 0 && scancode < kKeyCount) repeated[repeatedCount++] = static_cast<uint16_t>(scancode);
+    }
+    // True when the key was pressed or auto-repeated this frame (text editing).
+    bool pressedOrRepeated(int scancode) const {
+        if (scancode < 0 || scancode >= kKeyCount) return false;
+        if (pressed[scancode]) return true;
+        for (uint32_t i = 0; i < repeatedCount; ++i)
+            if (repeated[i] == scancode) return true;
+        return false;
     }
     // Focus lost: everything that is held goes up this frame (no stuck keys).
     void releaseAll() {
@@ -95,6 +125,6 @@ struct InputState {
         for (float& a : gamepadAxes) a = 0.0f;
     }
 };
-static_assert(sizeof(InputState) == 1628, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
+static_assert(sizeof(InputState) == 1720, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
 
 }  // namespace me

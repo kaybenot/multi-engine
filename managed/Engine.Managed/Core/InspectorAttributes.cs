@@ -23,6 +23,12 @@ public enum AssetKind
     Animation = 11,
     /// <summary>Audio events (.audioevent, in the project's Audio/ folder; package me.audio).</summary>
     AudioEvent = 12,
+    /// <summary>UI documents (.meui: screens, HUDs, widget templates; package me.ui).</summary>
+    UiDocument = 13,
+    /// <summary>UI style sheets (.meuss: shared classes and color tokens; package me.ui).</summary>
+    UiStyleSheet = 14,
+    /// <summary>Fonts (.ttf, .otf).</summary>
+    Font = 15,
 }
 
 /// <summary>

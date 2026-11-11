@@ -122,6 +122,9 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::Material: return tr("Material");
         case AssetType::Animation: return tr("Animation");
         case AssetType::AudioEvent: return tr("Audio Event");
+        case AssetType::UiDocument: return tr("UI Document");
+        case AssetType::UiStyleSheet: return tr("UI Style Sheet");
+        case AssetType::Font: return tr("Font");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -875,6 +878,14 @@ void EditorApp::drawAssetInspector() {
             bool drawn = false;
             if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"Audio\" in the Package Manager to edit and play sounds."));
+            break;
+        }
+        case AssetType::UiDocument:
+        case AssetType::UiStyleSheet:
+        case AssetType::Font: {
+            bool drawn = false;
+            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"UI\" in the Package Manager to edit UI documents."));
             break;
         }
         case AssetType::Prefab:

@@ -1,0 +1,187 @@
+#pragma once
+// The UI of one world (package me.ui): the documents of its UiDocument components, connected to
+// the game.
+//
+//   - documents are loaded from the project's .meui files (UiAssets, shared by every world and
+//     reloaded when a file changes: edit in the UI Builder while playing);
+//   - input (clients, before game code): pointer, typing, menu navigation; what the UI used is
+//     taken out of the client's InputState, so a click on a button never shoots in the game;
+//   - bindings read components of each document's source entity (Health.current) every frame;
+//   - clicks, changes, submits and cancels become events on the world's EventBus (UiClicked,
+//     UiValueChanged, UiSubmitted, UiCanceled), "emit" actions send any event type of the game,
+//     and reactions run actions when events of the game happen (DamageTaken -> flash).
+//
+// A client world gets a UiSystem (a HostSystem, so it runs inside ClientHost::update). The
+// editor's edit mode previews the edited scene's documents with a UiWorld of its own (no input,
+// no events).
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "me/replication/HostSystem.h"
+#include "me/ui/UiComponents.h"
+#include "me/ui/UiInstance.h"
+#include "me/world/EventBus.h"
+
+namespace me {
+class ClientHost;
+struct InputState;
+}  // namespace me
+
+namespace me::ui {
+
+// .meui / .meuss files of the open project (or game build) by asset id, parsed once and shared.
+// A file that changes on disk is read again (checked at most twice a second) and gets a new version.
+class UiAssets {
+public:
+    static UiAssets& instance();
+    std::shared_ptr<const DocumentDesc> document(AssetId id);  // nullptr: missing or unreadable
+    std::shared_ptr<const StyleSheetDesc> styleSheet(AssetId id);
+    uint64_t version(AssetId id);  // changes when the file was read again (0: never loaded)
+    void poll();                   // looks for changed files (throttled)
+    void invalidate(AssetId id);   // reads it again on the next use (the editor saved it)
+    void clear();                  // project closed
+    // Warnings of the last read of a file (bad values), for the editor.
+    std::vector<std::string> warnings(AssetId id) const;
+
+private:
+    struct Entry {
+        std::filesystem::path path;
+        std::filesystem::file_time_type time{};
+        std::shared_ptr<const DocumentDesc> doc;
+        std::shared_ptr<const StyleSheetDesc> sheet;
+        std::vector<std::string> warnings;
+        uint64_t version = 0;
+        bool loaded = false;
+    };
+    Entry* load(AssetId id, bool sheet);
+
+    std::unordered_map<AssetId, Entry> entries_;
+    uint64_t nextVersion_ = 1;
+    double lastPoll_ = -1.0;
+};
+
+// The UiResources of a world: documents from UiAssets (recording which ones a document used, so it
+// reloads when any of them changes), text and images from whoever draws (UiRender sets them).
+class WorldResources final : public UiResources {
+public:
+    Vec2 measureText(AssetId font, float size, std::string_view text, float wrapWidth) override;
+    void wrapLines(AssetId font, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out) override;
+    float lineHeight(AssetId font, float size) override;
+    bool imageSize(AssetId image, Vec2& out) override;
+    std::shared_ptr<const DocumentDesc> document(AssetId id) override;
+    std::shared_ptr<const StyleSheetDesc> styleSheet(AssetId id) override;
+
+    UiResources* fonts = nullptr;         // measuring (UiRender's ImGui fonts); null: an estimate
+    std::vector<AssetId>* record = nullptr;  // collects the ids asked for while a document loads
+};
+
+class UiWorld final {
+public:
+    struct Doc {
+        EntityId entity = kInvalidEntity;
+        AssetId asset = 0;
+        uint64_t stamp = 0;              // versions of the files it was built from
+        std::vector<AssetId> dependencies;  // the .meui, its templates and style sheets
+        std::unique_ptr<UiInstance> ui;
+        std::unique_ptr<UiHost> host;
+        uint32_t flags = 0;
+        int32_t order = 0;
+        bool seen = false;
+        // where it was drawn last (overlay-local view units), for pointer input
+        bool drawn = false;
+        Vec2 origin;
+        float scale = 1.0f;
+        Vec2 drawnSize;                  // document units
+        bool visible() const { return (flags & kUiHidden) == 0 && ui && ui->loaded(); }
+    };
+
+    // interactive: a client's world (input, events, reactions); false: a preview of an edited scene.
+    UiWorld(World& world, ClientHost* client, bool interactive);
+    ~UiWorld();
+    UiWorld(const UiWorld&) = delete;
+    UiWorld& operator=(const UiWorld&) = delete;
+
+    World& world() { return world_; }
+    ClientHost* client() { return client_; }
+    bool interactive() const { return interactive_; }
+    WorldResources& resources() { return resources_; }
+
+    // Documents of the world's UiDocument components: created, reloaded, removed.
+    void sync();
+    // Before game code: the client's pointer, keys and gamepad (in view units / inputScale).
+    // Takes out of `input` what the UI used.
+    void processInput(InputState& input, float dt);
+    // After game code: bindings, reactions, style transitions.
+    void update(float dt);
+
+    std::vector<Doc>& docs() { return docs_; }
+    Doc* find(EntityId document);
+    UiInstance* instance(EntityId document);
+    // The entity a document's bindings read.
+    EntityId sourceOf(const Doc& doc) const;
+    // The pointer is over a UI element that takes it (game code can ask: Ui.PointerOverUi).
+    bool pointerOverUi() const { return pointerOverUi_; }
+    // The view the documents were drawn in last (UiRender), in overlay units, and how input maps to it.
+    void setView(float width, float height, float inputScale) {
+        viewWidth_ = width;
+        viewHeight_ = height;
+        inputScale_ = inputScale > 0 ? inputScale : 1.0f;
+    }
+    float viewWidth() const { return viewWidth_; }
+    float viewHeight() const { return viewHeight_; }
+    // Problems worth one log line (unknown event names, missing documents), once each.
+    void warnOnce(const std::string& text);
+
+    // Values of components of an entity, for bindings ("Health.current", "Transform.position.y").
+    bool componentValue(EntityId entity, std::string_view reference, Value& out);
+
+private:
+    friend class DocHost;
+    void load(Doc& doc, const UiDocument& component);
+    void subscribeReactions();
+    void onEvent(int32_t type, const void* data);
+    void emitSignal(Doc& doc, SignalKind kind, int node);
+
+    struct FieldRef {
+        ComponentId component = kInvalidComponent;
+        const FieldDesc* field = nullptr;
+        int axis = -1;  // Vec3: 0, 1, 2
+        bool valid = false;
+    };
+    const FieldRef& resolveReference(std::string_view reference);
+
+    World& world_;
+    ClientHost* client_;
+    bool interactive_;
+    WorldResources resources_;
+    std::vector<Doc> docs_;
+    UiEventTypes events_;
+    std::unordered_map<std::string, int32_t> reactionTypes_;  // event name -> type (resolved)
+    std::unordered_map<int32_t, EventBus::SubscriptionId> subscriptions_;
+    std::unordered_map<std::string, FieldRef> references_;
+    uint64_t referencesSchema_ = 0;
+    std::vector<std::string> warned_;
+    bool pointerOverUi_ = false;
+    float viewWidth_ = 0.0f, viewHeight_ = 0.0f, inputScale_ = 1.0f;
+    float stickX_ = 0.0f, stickY_ = 0.0f;  // gamepad stick last frame (navigation repeats on edges)
+    float stickRepeat_ = 0.0f;
+};
+
+// The HostSystem a client world gets (package me.ui).
+class UiSystem final : public HostSystem {
+public:
+    explicit UiSystem(ClientHost& client);
+    void preUpdate(World& world, float dt) override;
+    void update(World& world, float dt) override;
+    UiWorld& ui() { return ui_; }
+
+private:
+    ClientHost& client_;
+    UiWorld ui_;
+};
+
+}  // namespace me::ui

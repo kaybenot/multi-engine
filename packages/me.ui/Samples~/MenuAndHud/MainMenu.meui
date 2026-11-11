@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "styleSheets": ["5e1a0c11a2b3c401"],
+  "navigation": true,
+  "firstFocus": "Play",
+  "onCancel": [
+    {"do": "hide", "target": "SettingsPanel"},
+    {"do": "show", "target": "Menu"},
+    {"do": "focus", "target": "Settings"}
+  ],
+  "root": {
+    "type": "Panel",
+    "name": "Root",
+    "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]},
+    "style": {"background": "#05070bb3"},
+    "children": [
+      {
+        "type": "Panel",
+        "name": "Menu",
+        "classes": ["panel"],
+        "layout": {"size": [520, "auto"], "padding": 40, "container": "column", "gap": 16},
+        "children": [
+          {"type": "Text", "name": "Title", "classes": ["title"], "layout": {"size": [0, "auto"]}, "text": "My Game"},
+          {"type": "Text", "name": "Subtitle", "classes": ["subtitle"], "layout": {"size": [0, "auto"]}, "text": "UI sample (package me.ui)"},
+          {"type": "Spacer", "layout": {"size": [16, 8]}},
+          {"type": "Button", "name": "Play", "classes": ["primary"], "layout": {"size": [0, 72]}, "text": "Play"},
+          {
+            "type": "Button",
+            "name": "Settings",
+            "layout": {"size": [0, 64]},
+            "text": "Settings",
+            "on": {"click": [{"do": "hide", "target": "Menu"}, {"do": "show", "target": "SettingsPanel"}, {"do": "focus", "target": "Music"}]}
+          },
+          {"type": "Button", "name": "Quit", "layout": {"size": [0, 64]}, "text": "Quit"}
+        ]
+      },
+      {
+        "type": "Panel",
+        "name": "SettingsPanel",
+        "classes": ["panel"],
+        "visible": false,
+        "layout": {"size": [640, "auto"], "padding": 40, "container": "column", "gap": 18},
+        "children": [
+          {"type": "Text", "name": "SettingsTitle", "classes": ["subtitle"], "layout": {"size": [0, "auto"]}, "text": "Settings"},
+          {"type": "Toggle", "name": "Music", "layout": {"size": [0, 44]}, "text": "Music", "checked": true},
+          {"type": "Slider", "name": "Volume", "layout": {"size": [0, 36]}, "value": 80, "min": 0, "max": 100, "step": 1},
+          {"type": "Text", "name": "VolumeLabel", "layout": {"size": [0, "auto"]}, "style": {"color": "$muted"}, "bind": {"text": "Volume: {#Volume.value}%"}},
+          {"type": "Dropdown", "name": "Quality", "layout": {"size": [0, 52], "padding": [14, 0]}, "value": 2, "options": ["Low", "Medium", "High"]},
+          {"type": "InputField", "name": "PlayerName", "layout": {"size": [0, 52], "padding": [14, 0]}, "placeholder": "Your name (Enter)", "maxLength": 16},
+          {
+            "type": "Button",
+            "name": "Back",
+            "layout": {"size": [0, 64]},
+            "text": "Back",
+            "on": {"click": [{"do": "hide", "target": "SettingsPanel"}, {"do": "show", "target": "Menu"}, {"do": "focus", "target": "Settings"}]}
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -15,7 +15,12 @@ namespace me {
 using AssetId = uint64_t;  // 0 = none
 
 // Values are stored nowhere but mirrored by C# (MultiEngine.AssetKind): add new kinds at the end.
-enum class AssetType : uint8_t { Unknown, Folder, Model, Texture, Scene, Prefab, Script, Audio, Text, ShaderGraph, Material, Animation, AudioEvent };
+enum class AssetType : uint8_t {
+    Unknown, Folder, Model, Texture, Scene, Prefab, Script, Audio, Text, ShaderGraph, Material, Animation, AudioEvent,
+    UiDocument,    // .meui: a UI screen or widget template (package me.ui)
+    UiStyleSheet,  // .meuss: shared UI styles and color tokens (package me.ui)
+    Font,          // .ttf / .otf
+};
 
 struct AssetInfo {
     AssetId id = 0;

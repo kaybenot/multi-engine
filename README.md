@@ -11,14 +11,14 @@ Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest
 ├────────────────────────────────────────────────────────────┤
 │ Engine.Managed (C#): World, Net, systemy, hot reload       │
 │ + assembly pakietów: MultiEngine.Physics / .Rendering /    │
-│   .Rendering.Universal / .Database / .Audio                │
+│   .Rendering.Universal / .Database / .Audio / .UI          │
 ├──────────── pakiety (packages/, biblioteki .dll) ──────────┤
 │ me.netcode: replikacja, AOI, RPC, predykcja, tryb Play     │
 │ me.net.enet (UDP) · me.scripting.dotnet (.NET, NativeApi)  │
 │ me.physics (Jolt) · me.rendering (dane) · me.graphics      │
 │ (Vulkan, render graph) · me.render.universal (URP,         │
 │ renderer features) · me.audio (+ Steam Audio) ·            │
-│ me.database · me.profiler ·                                │
+│ me.ui (UI gry) · me.database · me.profiler ·               │
 │ edytor: me.shadergraph · me.modelimport.assimp · git       │
 ├────────────── rdzeń (core/, me.core.dll) ──────────────────┤
 │ World + ComponentRegistry: komponenty jako surowe bajty    │
@@ -472,6 +472,20 @@ Pakiety `me.audio` ([dokumentacja](packages/me.audio/Documentation~/pl/index.md)
 
 ECS wchodzi w to naturalnie: serwer nic nie gra, tylko ustawia dane (`AudioEmitter`). Każdy klient ma własny system audio, który co klatkę bierze słuchacza (`AudioListener` albo kamerę), uruchamia i przesuwa dźwięki emiterów, a dźwięki znikających encji wycisza. Steam Audio podpina się do `me.audio` przez interfejs spatializera (`me/audio/Spatializer.h`), więc można go wyłączyć albo zastąpić innym. Ściany i przeszkody to encje z komponentem `AcousticGeometry` (prostopadłościan z materiałem): Steam Audio liczy z nich okluzję i transmisję dźwięku przez ściany oraz pogłos pomieszczenia, w którym jest słuchacz (symulacja odbić w osobnym wątku). Edytor ma okno Audio Designer, inspektor eventów z podglądem (także 3D), okno Audio Mixer ze snapshotami, stronę Project Settings → Audio i narzędzia MCP `audio_event` / `audio_status`. Klasa `AudioEvents` w C# (generowana z `Audio/Events`) nazywa każdy event.
 
+## UI gry
+
+Pakiet `me.ui` ([dokumentacja](packages/me.ui/Documentation~/pl/index.md)). Menu, HUD-y, ekwipunki i tabliczki nad postaciami. Nie jest to model przeglądarkowy (HTML/CSS z kaskadą jak UI Toolkit w Unity). Elementy wiszą na **kotwicach** jak RectTransform, a ułożyć coś obok siebie pomagają proste **kontenery** (wiersz, kolumna, siatka, zawijanie). Dokument projektuje się w rozdzielczości referencyjnej i skaluje do ekranu jak Canvas Scaler. Style to **klasy bez kaskady selektorów** z **tokenami kolorów** i stanami (hover, pressed, focused, disabled, selected) z płynnymi przejściami. Arkusze stylów (`.meuss`) są wspólne dla wielu dokumentów.
+
+| Dane | Gdzie | Przykład |
+|---|---|---|
+| ekran, HUD, szablon | `Assets/UI/*.meui` (JSON), okno **Kreator UI** (UI Builder) | `MainMenu.meui`: panel z kolumną przycisków, nawigacja padem |
+| co pokazać | komponent `UiDocument` na encji `ClientOnly` (ekran albo świat 3D) | klient: `Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.SourcePlayer)` |
+| gra → UI | **bindingi** do komponentów encji źródłowej, zmienne `$x`, inne elementy `#x` | `HP {Health.current} / {Health.max}`, wartość paska `Health.current / Health.max` |
+| UI → gra | zdarzenia na EventBus: `UiClicked`, `UiValueChanged`, `UiSubmitted`, `UiCanceled` + akcje *Send event* z dowolnym zdarzeniem gry | `[Handler] void OnClick(in UiClicked e) { if (e.Element == UiDocuments.MainMenu.Play) ... }` |
+| reakcje | zdarzenie gry → akcje (pokaż, ukryj, mrugnij klasą, ustaw tekst) | `Game.DamageTaken` z `Entity = $source` → *Flash* `hit` |
+
+UI dostaje wejście przed kodem gry (`HostSystem::preUpdate`), więc kliknięcie w przycisk nie dochodzi do gry, pisanie w polu tekstowym nie rusza postacią (do tego `InputState` ma teraz tekst z IME i powtórzenia klawiszy), a dokument *Modal* zabiera grze całe wejście. Rysowanie idzie listami rysowania ImGui nad obrazem sceny (interfejs `render::ViewOverlayHooks`) w kliencie, w oknie Gra edytora (także poza trybem gry, jako podgląd) i w kreatorze UI, więc podgląd wygląda jak gra. Kreator UI ma płótno w dowolnej rozdzielczości (presety i przeciąganie rogu ramki), przesuwanie i zmianę rozmiaru myszą, znaczniki kotwic, tryb *Wypróbuj* i inspektor układu, stylu w stanach, bindingów, zdarzeń, reakcji i nawigacji. Zapis od razu przeładowuje dokument wszędzie, także w trwającym trybie gry. Klasa `UiDocuments` w C# (generowana z plików `.meui`) nazywa dokumenty i ich elementy. Narzędzia MCP: `ui_document`, `ui_status`.
+
 ## Predykcja ruchu gracza
 
 Bez predykcji klient wysyła „chcę iść w prawo”, serwer przesuwa postać przy najbliższym ticku, a klient widzi to dopiero w kolejnym snapshocie. Przy 20 Hz i interpolacji daje to opóźnienie rzędu 100–200 ms plus ping. Z predykcją postać rusza się w tej samej klatce, w której gracz nacisnął klawisz:
@@ -499,6 +513,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
 | `me.audio` | wszędzie | dźwięk jak projekt FMOD w silniku: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
 | `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze, okluzja i transmisja przez `AcousticGeometry`, pogłos pomieszczenia | |
+| `me.ui` | klient, edytor | UI gry: dokumenty `.meui` (kotwice, kontenery, skalowanie), style i arkusze `.meuss`, bindingi do komponentów, zdarzenia UI na EventBus, reakcje, nawigacja padem, okno Kreator UI, `UiDocument` (ekran / świat 3D) | `MultiEngine.UI` |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
@@ -662,6 +677,8 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
                            MultiEngine.Audio (C#)
   me.audio.steamaudio/     Steam Audio (HRTF, panorama, pochłanianie przez powietrze, okluzja, transmisja, pogłos z
                            geometrii akustycznej) jako spatializer me.audio
+  me.ui/                   UI gry: dokumenty .meui i arkusze .meuss, układ, style, wejście, bindingi, zdarzenia,
+                           rysowanie ImGui, Kreator UI, MultiEngine.UI (C#: Ui, UiDocument, zdarzenia UI)
   me.graphics/             VulkanContext, RenderGraph, AppWindow (SDL3 + ImGui)
   me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
                            MultiEngine.Rendering.Universal (C#)
@@ -706,3 +723,4 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 8. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
 9. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
 10. **Dźwięk, etap 3.** Geometria akustyczna z siatek modeli, bake'owane sondy i pathing Steam Audio, pogłos splotowy, efekty na ścieżkach eventów (filtry, pogłos), instrumenty zagnieżdżone, banki w buildzie gry.
+11. **UI, etap 2.** Animacje (klatki kluczowe właściwości, przejścia pokazywania i ukrywania), wirtualizowane długie listy, tekst wieloliniowy i zaznaczanie w polach tekstowych, schowek, lokalizacja tekstów kluczami (PL / EN), rich text (kolory i ikony w tekście), UI rysowane do tekstur w świecie (ekrany w grze), maski o dowolnym kształcie.

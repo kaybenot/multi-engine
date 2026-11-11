@@ -37,7 +37,12 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
             if (e.key.scancode < InputState::kKeyCount && !e.key.repeat) {
                 s.pressed[e.key.scancode] = 1;
                 s.keys[e.key.scancode] = 1;
+            } else if (e.key.repeat) {
+                s.addRepeat(static_cast<int>(e.key.scancode));
             }
+            break;
+        case SDL_EVENT_TEXT_INPUT:
+            if (s.textInput) s.addText(e.text.text);
             break;
         case SDL_EVENT_KEY_UP:
             if (e.key.scancode < InputState::kKeyCount && s.keys[e.key.scancode]) {
@@ -132,6 +137,14 @@ void InputCollector::applyCursor(SDL_Window* window, const InputState& s) {
     if (lock == cursorLocked_ || !window) return;
     cursorLocked_ = lock;
     SDL_SetWindowRelativeMouseMode(window, lock);
+}
+
+void InputCollector::applyTextInput(SDL_Window* window, const InputState& s) {
+    const bool on = s.textInput != 0 && s.focused != 0;
+    if (on == textInput_ || !window) return;
+    textInput_ = on;
+    if (on) SDL_StartTextInput(window);
+    else SDL_StopTextInput(window);
 }
 
 const char* InputCollector::pressedControl(const SDL_Event& e) {

@@ -1,0 +1,32 @@
+{
+  "id": "me.ui",
+  "displayName": "UI",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "UI",
+  "description": "Game UI: menus, HUDs, inventories, name plates. A UI document (.meui) is a tree of elements (Panel, Text, Image, Button, Toggle, Slider, ProgressBar, InputField, ScrollView, Dropdown, Template, Spacer) placed by anchors like RectTransform or by containers (Row, Column, Grid, Wrap), scaled to the screen from a reference resolution, styled with classes and color tokens shared through style sheets (.meuss), with hover / pressed / focused / disabled / selected states and transitions. Values bind to components of an entity (\"HP {Health.current}\"), clicks and changes become events on the EventBus (UiClicked, UiValueChanged, UiSubmitted, UiCanceled) or emit any event of the game, reactions run actions when the game's events happen, and gamepad / keyboard navigation works in menus. Edited in the UI Builder (Window > UI > UI Builder) with live previews at any resolution; shown by the UiDocument component (screen or world space) and driven from C# with Ui.Open / Ui.SetText / Ui.Instantiate and the generated UiDocuments class.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.netcode": "^0.4.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": [
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.UI"
+  ],
+  "samples": [
+    {
+      "displayName": "Main Menu and HUD",
+      "description": "A main menu with gamepad navigation and a settings panel, a HUD with a health bar bound to a component and a reaction to damage, a shared style sheet, and the C# client system that opens them.",
+      "path": "Samples~/MenuAndHud"
+    }
+  ]
+}

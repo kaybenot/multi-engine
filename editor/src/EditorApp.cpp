@@ -262,6 +262,11 @@ void EditorApp::writeEngineProps() {
             "  <!-- The audio events (Audio/Events, package me.audio): Engine.Generators turns them into the AudioEvents class. -->\n"
             "  <ItemGroup Condition=\"'$(MSBuildProjectName)' == 'Game.Shared'\">\n"
             "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\Audio\\Events\\**\\*.audioevent.meta\" />\n"
+            "  </ItemGroup>\n"
+            "  <!-- The UI documents (Assets/**/*.meui, package me.ui): Engine.Generators turns them into the UiDocuments class. -->\n"
+            "  <ItemGroup Condition=\"'$(MSBuildProjectName)' == 'Game.Client'\">\n"
+            "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\Assets\\**\\*.meui\" />\n"
+            "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\Assets\\**\\*.meui.meta\" />\n"
             "  </ItemGroup>\n</Project>\n";
     // rewritten only when it changes (a new timestamp would rebuild the scripts)
     const fs::path file = project_.libraryDir() / "Engine.props";
@@ -1112,6 +1117,7 @@ void EditorApp::stopPlay() {
     inputClient_ = nullptr;
     playInput_.clear();
     gameInput_.applyCursor(window_, playInput_);  // the mouse is the editor's again
+    if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);  // ImGui's own text fields keep theirs
     eventsSeen_.clear();
     eventsSelectedRecord_ = 0;
     guard("Stop", [this] { session_.reset(); });
@@ -1213,6 +1219,8 @@ void EditorApp::update(float dt) {
     InputState cursor = playInput_;
     if (cursorReleased_) cursor.cursorLocked = 0;
     gameInput_.applyCursor(window_, cursor);
+    // a text field of the game's UI has focus (package me.ui); the editor's own fields manage text input themselves
+    if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);
     playInput_.endFrame();
     sampleStats(dt);
 }

@@ -1,0 +1,334 @@
+#pragma once
+// A live UI document (package me.ui): the elements of a DocumentDesc with their state - text and
+// values that change, hover / press / focus, classes added by code, scroll positions - their
+// layout and resolved styles, and the handling of pointer, keyboard and gamepad input.
+//
+// It knows nothing about worlds, entities or drawing: UiWorld (UiSystem.h) connects it to a game
+// world (bindings to components, events on the EventBus), UiRender draws it with ImGui, and the
+// editor's UI Builder previews it. Everything is in document units (the scaler's reference
+// resolution); setView() gives the size of the area it fills.
+//
+// Elements are addressed by index (stable while the document lives; destroyed ones are never
+// reused) or by an id: the FNV-1a hash of a name (what UiClicked.element holds and the generated
+// C# constants are), or a handle from find() (index | kHandleBit) for elements whose names repeat
+// (list items made from a template).
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "me/ui/UiExpression.h"
+#include "me/ui/UiModel.h"
+
+namespace me::ui {
+
+struct Rect {
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    bool contains(Vec2 p) const { return p.x >= x && p.y >= y && p.x < x + w && p.y < y + h; }
+    float right() const { return x + w; }
+    float bottom() const { return y + h; }
+    Vec2 center() const { return {x + w * 0.5f, y + h * 0.5f}; }
+    bool operator==(const Rect&) const = default;
+};
+
+// What a document needs from outside: measuring text, image sizes, other documents (templates)
+// and style sheets. The runtime implements it with ImGui fonts and the project's assets; tests
+// with fixed-size glyphs.
+class UiResources {
+public:
+    virtual ~UiResources() = default;
+    // Size of `text` at `size` units in `font` (0 = default), wrapped at wrapWidth (<= 0: one line
+    // per '\n'). Height: the lines times the line height.
+    virtual Vec2 measureText(AssetId font, float size, std::string_view text, float wrapWidth) = 0;
+    // The lines the text breaks into at wrapWidth (views into `text`). Default: split at '\n'.
+    virtual void wrapLines(AssetId font, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out);
+    virtual float lineHeight(AssetId font, float size) { return size * 1.2f; }
+    // The pixel size of a texture asset (false: unknown / not loaded).
+    virtual bool imageSize(AssetId /*image*/, Vec2& /*out*/) { return false; }
+    virtual std::shared_ptr<const DocumentDesc> document(AssetId /*id*/) { return nullptr; }
+    virtual std::shared_ptr<const StyleSheetDesc> styleSheet(AssetId /*id*/) { return nullptr; }
+};
+
+// Visual values of an element in its current state, after types, classes, inline style, states,
+// tokens and transitions.
+struct ResolvedStyle {
+    Color background, borderColor;
+    Color color{1, 1, 1, 1};
+    Color tint{1, 1, 1, 1};
+    Color fillColor{0.29f, 0.56f, 0.89f, 1.0f};
+    Color handleColor{0.88f, 0.9f, 0.93f, 1.0f};
+    Color shadowColor;
+    float borderWidth = 0.0f, radius = 0.0f, fontSize = 24.0f, opacity = 1.0f, shadowSize = 0.0f, transition = 0.0f;
+    Vec2 shadowOffset;
+    AssetId font = 0, image = 0;
+    ImageMode imageMode = ImageMode::Stretch;
+    Edges slice;
+    TextAlign textAlign = TextAlign::Left;
+    VerticalAlign verticalAlign = VerticalAlign::Middle;
+    bool wrap = true;
+};
+
+enum class SignalKind : uint8_t { Click, Change, Submit, Cancel };
+
+class UiInstance;
+
+// Where a document's effects leave it: events for the game, closing the document. Optional.
+class UiHost {
+public:
+    virtual ~UiHost() = default;
+    // An "emit" action of `node`.
+    virtual void emit(UiInstance& /*ui*/, int /*node*/, const ActionDesc& /*action*/, ExpressionScope* /*extra*/) {}
+    // A "close" action.
+    virtual void close(UiInstance& /*ui*/) {}
+    // A click, change, submit (node >= 0) or cancel (node = the focused one or -1), after the element's own actions ran.
+    virtual void signal(UiInstance& /*ui*/, SignalKind /*kind*/, int /*node*/) {}
+};
+
+// One frame of input for a document, in document units.
+struct UiInputFrame {
+    bool hasPointer = false;  // the pointer is over this document (and not over one on top of it)
+    Vec2 pointer;
+    bool down = false, pressed = false, released = false;  // the primary button (left mouse)
+    Vec2 wheel;               // + up / right
+    // keyboard (pressed or auto-repeated this frame) and typed text
+    std::string_view typed;
+    bool backspace = false, del = false, left = false, right = false, home = false, end = false;
+    bool enter = false, escape = false, tab = false, shift = false, ctrl = false;
+    // navigation (gamepad d-pad / stick, arrow keys): only for documents with navigation
+    bool navUp = false, navDown = false, navLeft = false, navRight = false, submit = false, cancel = false;
+    float dt = 0.0f;
+};
+
+struct UiInputResult {
+    bool pointerOver = false;      // the pointer is over something of this document that blocks it
+    bool pointerCaptured = false;  // a press that started on it is held (dragging a slider, ...)
+    bool keyboardCaptured = false; // a text field has the keyboard
+    bool navigationUsed = false;   // it took the navigation input this frame
+    bool wantsText = false;        // turn on text input (a text field has focus)
+};
+
+class UiInstance {
+public:
+    static constexpr uint32_t kHandleBit = 0x80000000u;
+
+    struct Node {
+        ElementDesc desc;  // without children (they are nodes too)
+        int parent = -1;
+        std::vector<int> children;
+        uint32_t nameHash = 0;
+        bool alive = true;
+        // runtime state
+        std::vector<std::string> classes;
+        std::vector<std::pair<std::string, float>> flashes;  // class -> seconds left
+        uint32_t state = 0;     // UiState bits
+        bool visible = true;
+        bool enabled = true;    // interactable and the enabled binding
+        std::string text;
+        float value = 0.0f;
+        bool checked = false;
+        int caret = 0;          // InputField: byte offset
+        Vec2 scroll;            // ScrollView
+        Vec2 contentSize;       // ScrollView: the size of its children
+        int64_t tag = 0;        // set by game code (Ui.SetTag): UiClicked.tag
+        Rect rect;              // layout result, document units
+        ResolvedStyle target;   // where the style is going (state changes)
+        ResolvedStyle shown;    // what is drawn (blends toward target)
+        bool styled = false;
+        uint32_t styleState = ~0u;
+        uint64_t styleVersion = 0;
+        // compiled bindings
+        TextTemplate bindText;
+        Expression bindValue, bindVisible, bindEnabled, bindChecked;
+        std::vector<std::pair<std::string, Expression>> classIf;
+        bool hasBindings = false;
+    };
+
+    UiInstance();
+    ~UiInstance();
+    UiInstance(const UiInstance&) = delete;
+    UiInstance& operator=(const UiInstance&) = delete;
+
+    // Builds the elements. Templates, style sheets and image sizes come from `resources` (kept).
+    void load(std::shared_ptr<const DocumentDesc> doc, UiResources& resources);
+    bool loaded() const { return doc_ != nullptr; }
+    const DocumentDesc& document() const { return *doc_; }
+    std::shared_ptr<const DocumentDesc> documentPtr() const { return doc_; }
+    // Binding / template problems found while loading (shown by the editor).
+    const std::vector<std::string>& problems() const { return problems_; }
+    void setHost(UiHost* host) { host_ = host; }
+
+    // ---- frame
+    // The area the document fills (view units): computes the scale and the root's size.
+    void setView(float width, float height);
+    // A fixed root size in document units (world-space documents: the reference resolution).
+    void setFixedSize(Vec2 size, float scale);
+    float scale() const { return scale_; }
+    Vec2 size() const { return size_; }
+    // Lays out what changed (everything after setView changed the size).
+    void layout();
+    bool layoutDirty() const { return layoutDirty_; }
+    void markLayoutDirty() { layoutDirty_ = true; }
+    // Bindings (game: components and events; may be null), style transitions, flash timers.
+    void update(float dt, ExpressionScope* game);
+    // Pointer, keys, navigation. Runs actions and calls the host.
+    UiInputResult processInput(const UiInputFrame& in);
+    // Forgets hover / press (the pointer left the view, the document was hidden).
+    void resetPointer();
+
+    // ---- elements
+    size_t nodeCount() const { return nodes_.size(); }
+    Node& node(int i) { return nodes_[static_cast<size_t>(i)]; }
+    const Node& node(int i) const { return nodes_[static_cast<size_t>(i)]; }
+    int root() const { return nodes_.empty() ? -1 : 0; }
+    // By name or path ("Inventory/Slot3/Icon": each part a descendant of the previous). -1 if none.
+    int find(std::string_view nameOrPath) const;
+    // By id: a name hash or a handle. -1 if none.
+    int resolve(uint32_t id) const;
+    static uint32_t handleOf(int index) { return kHandleBit | static_cast<uint32_t>(index); }
+    // The id code sees for a node: its name's hash, or a handle when its name is not unique.
+    uint32_t idOf(int index) const;
+    bool isAlive(int i) const { return i >= 0 && static_cast<size_t>(i) < nodes_.size() && nodes_[static_cast<size_t>(i)].alive; }
+    // Visible including every ancestor.
+    bool isShown(int i) const;
+    // The nearest tag set on the node or an ancestor (0 = none).
+    int64_t tagOf(int i) const;
+    // The element under a point (the deepest that takes the pointer), or -1.
+    int hitTest(Vec2 p) const;
+
+    // Changes from code (Ui.* in C#) and actions. Layout / style are updated as needed.
+    void setText(int i, std::string text);
+    void setValue(int i, float value, bool notify = false);
+    void setChecked(int i, bool checked, bool notify = false);
+    void setVisible(int i, bool visible);
+    void setEnabled(int i, bool enabled);
+    void setImage(int i, AssetId image);
+    void setOptions(int i, std::vector<std::string> options);
+    bool hasClass(int i, std::string_view cls) const;
+    void addClass(int i, const std::string& cls);
+    void removeClass(int i, std::string_view cls);
+    void flash(int i, const std::string& cls, float seconds);
+    void focus(int i);  // -1: nothing
+    int focused() const { return focused_; }
+    int hovered() const { return hovered_; }
+    int pressed() const { return pressed_; }
+    // Dropdown popup: the open dropdown (-1) and its options' rects.
+    int openDropdown() const { return dropdown_; }
+    Rect dropdownRect() const { return dropdownRect_; }
+    int dropdownHover() const { return dropdownHover_; }
+    float dropdownItemHeight() const;
+    // New elements from another document's root (a template), under `parent`. Returns the index.
+    int instantiate(AssetId templateDocument, int parent, const std::string& name);
+    int instantiate(const ElementDesc& element, int parent, const std::string& name);
+    void destroy(int i);
+    void clearChildren(int i);
+
+    // ---- variables ($name in bindings)
+    void setVar(const std::string& name, Value value);
+    bool var(std::string_view name, Value& out) const;
+
+    // Runs actions as if `node` triggered them. `extra`: values of an event for reactions (event.X).
+    void runActions(int node, const std::vector<ActionDesc>& actions, ExpressionScope* extra = nullptr);
+    // Every reaction of the document (for whoever delivers the events).
+    struct Reaction {
+        int node;
+        size_t index;  // into the node's desc.reactions
+    };
+    const std::vector<Reaction>& reactions() const { return reactions_; }
+    const ReactionDesc& reaction(const Reaction& r) const { return node(r.node).desc.reactions[r.index]; }
+    // Where bindings and actions look up what the document itself does not have (components,
+    // event fields). Set by the owner around update() / processInput(); null = nothing.
+    void setGameScope(ExpressionScope* scope) { game_ = scope; }
+    // ScrollView: its vertical scrollbar (false when everything fits).
+    bool scrollbar(int i, Rect& track, Rect& thumb) const;
+
+    // Lookups of bindings for one node ($vars, #Element.prop, self.prop), others to `outer`.
+    class Scope final : public ExpressionScope {
+    public:
+        Scope(const UiInstance& ui, int node, ExpressionScope* outer) : ui_(ui), node_(node), outer_(outer) {}
+        bool lookup(std::string_view reference, Value& out) override;
+
+    private:
+        const UiInstance& ui_;
+        int node_;
+        ExpressionScope* outer_;
+    };
+
+    // Text shown by an element (password dots, a dropdown's option).
+    std::string displayText(int i) const;
+    // Value 0..1 of sliders and progress bars.
+    float normalizedValue(int i) const;
+    uint64_t version() const { return version_; }  // bumps on every change (editor previews)
+
+private:
+    struct Measured {
+        float w, h;
+    };
+    int addNode(const ElementDesc& e, int parent);
+    int build(const ElementDesc& e, int parent, int depth);
+    void mergeStyles(const DocumentDesc& doc, bool front);
+    void compileBindings(Node& n);
+    void resolveStyle(Node& n, float dt);
+    StyleProps cascade(const Node& n, uint32_t state) const;
+    bool enabledChain(int i) const;
+    Color resolveColor(const ColorValue& c) const;
+    Vec2 measure(int i, float maxWidth);
+    Vec2 baseSize(int i, Vec2 available);
+    void layoutNode(int i, const Rect& r);
+    Rect anchored(int i, const Rect& parent);
+    void layoutLinear(int i, const Rect& inner, bool row);
+    void layoutGrid(int i, const Rect& inner);
+    void layoutWrap(int i, const Rect& inner);
+    void clampSize(const Node& n, float& w, float& h) const;
+    int hitNode(int i, Vec2 p) const;
+    int interactiveAncestor(int i) const;
+    int scrollAncestor(int i) const;
+    bool focusable(int i) const;
+    int navigate(int from, int dx, int dy) const;
+    void click(int i);
+    void change(int i);
+    void submit(int i);
+    void cancel();
+    void setDropdown(int i);
+    void sliderFromPointer(int i, Vec2 p);
+    void editText(Node& n, const UiInputFrame& in);
+    int targetOf(int node, const std::string& name) const;
+    void touched() { ++version_; }
+
+    std::shared_ptr<const DocumentDesc> doc_;
+    std::vector<std::shared_ptr<const DocumentDesc>> templates_;  // kept alive (their descs are copied, styles referenced)
+    std::vector<std::shared_ptr<const StyleSheetDesc>> sheets_;
+    UiResources* resources_ = nullptr;
+    UiHost* host_ = nullptr;
+    ExpressionScope* game_ = nullptr;
+    std::vector<Node> nodes_;
+    std::unordered_map<uint32_t, int> byHash_;   // first node with that name hash
+    std::unordered_map<uint32_t, int> nameCount_;
+    // style classes: name -> rules in increasing priority (sheets in order, then documents)
+    std::unordered_map<std::string, std::vector<const StyleRule*>> classes_;
+    std::vector<std::pair<std::string, Color>> tokens_;  // later wins
+    std::vector<std::pair<std::string, Value>> vars_;
+    std::vector<Reaction> reactions_;
+    std::vector<std::string> problems_;
+    uint64_t styleVersion_ = 1;
+    uint64_t version_ = 1;
+    float scale_ = 1.0f;
+    Vec2 size_;
+    Vec2 view_;
+    bool fixedSize_ = false;
+    bool layoutDirty_ = true;
+    // interaction
+    int hovered_ = -1, pressed_ = -1, focused_ = -1, dropdown_ = -1, dropdownHover_ = -1;
+    Rect dropdownRect_;
+    int scrollDrag_ = -1;    // a ScrollView whose scrollbar is dragged
+    float scrollGrab_ = 0.0f;
+    float caretTime_ = 0.0f;
+    bool navigating_ = false;  // navigation moved the focus (focus outlines show)
+
+public:
+    float caretTime() const { return caretTime_; }
+    bool navigating() const { return navigating_; }
+};
+
+}  // namespace me::ui

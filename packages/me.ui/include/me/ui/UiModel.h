@@ -1,0 +1,340 @@
+#pragma once
+// What UI files contain (package me.ui), as plain data: a document (.meui) is a tree of elements
+// with layout, style, content, bindings, events and reactions; a style sheet (.meuss) holds color
+// tokens and style classes shared by documents. Both are JSON, written with keys in a fixed order
+// and only the values that differ from the defaults, so they diff well in git:
+//
+//   {
+//     "version": 1,
+//     "scaler": {"mode": "scaleWithScreen", "reference": [1920, 1080], "match": 0.5},
+//     "styleSheets": ["3fa1c0d2e4b59a10"],
+//     "tokens": {"accent": "#4a90e2"},
+//     "classes": {"title": {"color": "#ffffff", "fontSize": 48}},
+//     "root": {"type": "Panel", "name": "Root", "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1]},
+//              "children": [{"type": "Button", "name": "Play", "text": "Play",
+//                            "on": {"click": [{"do": "emit", "event": "Game.StartMatch"}]}}]}
+//   }
+//
+// The runtime (UiInstance.h) turns a DocumentDesc into live elements; the editor's UI Builder edits
+// a DocumentDesc and writes it back.
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json_fwd.hpp>
+
+namespace me::ui {
+
+using AssetId = uint64_t;
+
+struct Vec2 {
+    float x = 0.0f, y = 0.0f;
+    bool operator==(const Vec2&) const = default;
+};
+
+// Left, top, right, bottom (margins, paddings, 9-slice borders).
+struct Edges {
+    float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
+    bool operator==(const Edges&) const = default;
+    float horizontal() const { return left + right; }
+    float vertical() const { return top + bottom; }
+};
+
+// Straight (not premultiplied) RGBA, 0..1, sRGB like the rest of the UI.
+struct Color {
+    float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+    bool operator==(const Color&) const = default;
+    static Color rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) { return {r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f}; }
+};
+// "#rgb", "#rrggbb", "#rrggbbaa" (false for anything else).
+bool parseColor(std::string_view text, Color& out);
+std::string colorToString(const Color& c);  // "#rrggbb" or "#rrggbbaa"
+Color lerp(const Color& a, const Color& b, float t);
+
+// A color as written in a file: a value, or a token of the document / its style sheets ("$accent").
+struct ColorValue {
+    Color color;
+    std::string token;  // without the '$'; empty = `color`
+    bool operator==(const ColorValue&) const = default;
+};
+
+// ============================================================================ elements
+
+enum class ElementType : uint8_t {
+    Panel,        // a box: background, border, children (the general container)
+    Text,         // a label
+    Image,        // a texture (style.image), stretched, fitted, filled or 9-sliced
+    Button,       // clickable: on.click
+    Toggle,       // a check box with a label: `checked`, on.change
+    Slider,       // a value between min and max, dragged: on.change
+    ProgressBar,  // shows a value between min and max (health, loading)
+    InputField,   // one line of text typed by the player: on.change, on.submit (Enter)
+    ScrollView,   // children larger than the view scroll (wheel, drag, scrollbar)
+    Dropdown,     // one of `options`: `value` is the index, on.change
+    Template,     // an instance of another document (`template`): reusable widgets
+    Spacer,       // empty room in rows and columns (usually with grow)
+    Count
+};
+const char* elementTypeName(ElementType type);  // "Button"
+bool parseElementType(std::string_view name, ElementType& out);
+
+// How children are placed inside an element.
+enum class Container : uint8_t {
+    None,    // each child by its anchors (free placement, like RectTransform)
+    Row,     // left to right
+    Column,  // top to bottom
+    Grid,    // cells, `columns` per row
+    Wrap,    // left to right, wrapping into the next line when full
+};
+enum class Align : uint8_t { Start, Center, End, Stretch, Auto };  // Auto (alignSelf): the container's
+enum class Justify : uint8_t { Start, Center, End, SpaceBetween, SpaceAround };
+enum class SizeMode : uint8_t { Fixed, Auto };  // Auto: fits the content (text, children, image)
+
+struct LayoutDesc {
+    // Anchors: where the element hangs on its parent (0..1 of the parent's inner rect). The same
+    // min and max on an axis: a point (size and position are used); different: the element
+    // stretches between them (margin insets it). Used when the parent's container is None, or
+    // for children with ignoreLayout.
+    Vec2 anchorMin{0.5f, 0.5f};
+    Vec2 anchorMax{0.5f, 0.5f};
+    Vec2 pivot{0.5f, 0.5f};    // the element's own point that sits at position (0..1)
+    Vec2 position;             // offset from the anchor point (units of the reference resolution)
+    Vec2 size{100.0f, 100.0f};
+    SizeMode widthMode = SizeMode::Fixed;
+    SizeMode heightMode = SizeMode::Fixed;
+    Vec2 minSize;              // 0 = no limit
+    Vec2 maxSize;              // 0 = no limit
+    float aspect = 0.0f;       // > 0: height = width / aspect (keeps images square, 16:9, ...)
+    Edges margin;              // outside: space to siblings / insets when stretched
+    Edges padding;             // inside: space around the content and children
+    // As a container
+    Container container = Container::None;
+    float gap = 0.0f;          // between children
+    Align align = Align::Stretch;    // children across the main axis (Row: vertically)
+    Justify justify = Justify::Start;  // children along the main axis
+    int columns = 2;           // Grid
+    Vec2 cellSize;             // Grid: fixed cells (0 = width / columns, height of the content)
+    // As a child of a container
+    float grow = 0.0f;         // share of the free room along the parent's main axis
+    Align alignSelf = Align::Auto;
+    bool ignoreLayout = false; // placed by its anchors even inside a Row / Column / Grid
+    bool clip = false;         // children are cut at the element's edges (ScrollView always)
+    bool operator==(const LayoutDesc&) const = default;
+};
+
+enum class ImageMode : uint8_t { Stretch, Sliced, Fit, Fill };
+enum class TextAlign : uint8_t { Left, Center, Right };
+enum class VerticalAlign : uint8_t { Top, Middle, Bottom };
+
+// Visual properties. Every one is optional: an element shows the first value found in its inline
+// style, then its classes (last first), then the style of its type ("Button"), then the built-in
+// defaults. States (hover, pressed, ...) layer on top in the same order.
+struct StyleProps {
+    std::optional<ColorValue> background;
+    std::optional<ColorValue> borderColor;
+    std::optional<float> borderWidth;
+    std::optional<float> radius;
+    std::optional<ColorValue> color;       // text, check marks, carets
+    std::optional<AssetId> font;           // a .ttf / .otf asset (0 = the default font)
+    std::optional<float> fontSize;
+    std::optional<TextAlign> textAlign;
+    std::optional<VerticalAlign> verticalAlign;
+    std::optional<bool> wrap;              // text wraps at the element's width
+    std::optional<float> opacity;          // multiplies everything inside (children too)
+    std::optional<AssetId> image;          // a texture asset
+    std::optional<ImageMode> imageMode;
+    std::optional<Edges> slice;            // 9-slice borders, in texture pixels
+    std::optional<ColorValue> tint;        // multiplies the image
+    std::optional<ColorValue> fillColor;   // the filled part of sliders, progress bars, toggles
+    std::optional<ColorValue> handleColor; // slider handles, scrollbars
+    std::optional<ColorValue> shadowColor;
+    std::optional<float> shadowSize;       // how far the soft shadow reaches
+    std::optional<Vec2> shadowOffset;
+    std::optional<float> transition;       // seconds to blend colors when the state changes
+    bool operator==(const StyleProps&) const = default;
+    bool empty() const { return *this == StyleProps{}; }
+    // Copies every value `over` has into this one.
+    void overlay(const StyleProps& over);
+};
+
+// State bits of an element (see StyleRule).
+enum UiState : uint32_t {
+    kStateHover = 1u << 0,
+    kStatePressed = 1u << 1,
+    kStateFocused = 1u << 2,
+    kStateDisabled = 1u << 3,
+    kStateSelected = 1u << 4,  // a checked toggle, an open dropdown
+};
+
+struct StyleRule {
+    StyleProps normal;
+    StyleProps hover, pressed, focused, disabled, selected;
+    bool operator==(const StyleRule&) const = default;
+    bool empty() const { return *this == StyleRule{}; }
+    // normal + the state overrides that apply, in the order hover, focused, selected, pressed, disabled.
+    StyleProps resolve(uint32_t state) const;
+    StyleProps* forState(std::string_view state);  // "normal", "hover", ...: nullptr if unknown
+};
+inline constexpr const char* kStateNames[] = {"normal", "hover", "pressed", "focused", "disabled", "selected"};
+
+// What happens on a click, a change, a submit or a reaction.
+enum class ActionKind : uint8_t {
+    Emit,         // value: event type name ("Game.StartMatch"); args: its fields
+    Show,         // target: element name ("" = this one)
+    Hide,
+    Toggle,       // show / hide
+    AddClass,     // value: class name
+    RemoveClass,
+    ToggleClass,
+    Flash,        // value: class name, added for `seconds` (hit effects, highlights)
+    SetText,      // value: text with {bindings}
+    SetVar,       // target: variable name, value: an expression
+    Focus,        // target
+    Close,        // hides the document (UiDocument flags: hidden)
+    Count
+};
+const char* actionKindName(ActionKind kind);  // "emit"
+bool parseActionKind(std::string_view name, ActionKind& out);
+
+struct ActionDesc {
+    ActionKind kind = ActionKind::Emit;
+    std::string target;
+    std::string value;
+    float seconds = 0.3f;  // Flash
+    // Emit: field = value. Values: numbers, true / false, text, x,y,z, and $document, $source,
+    // $element, $value, $checked, $text, $tag (see UiInstance).
+    std::vector<std::pair<std::string, std::string>> args;
+    bool operator==(const ActionDesc&) const = default;
+};
+
+// "When <event> happens (and its fields match `where`), do <actions>" - e.g. flash the health bar
+// red on Game.DamageTaken whose Entity is the document's source.
+struct ReactionDesc {
+    std::string event;
+    std::vector<std::pair<std::string, std::string>> where;
+    std::vector<ActionDesc> actions;
+    bool operator==(const ReactionDesc&) const = default;
+};
+
+// Values computed every frame from the game (UiExpression.h): components of the document's
+// source entity (Health.current), document variables ($gold), other elements (#Volume.value).
+struct BindingDesc {
+    std::string text;     // a template: "HP {Health.current} / {Health.max}"
+    std::string value;    // an expression: "Health.current / Health.max"
+    std::string visible;  // shown while not 0
+    std::string enabled;  // interactable while not 0
+    std::string checked;
+    std::vector<std::pair<std::string, std::string>> classIf;  // class -> expression
+    bool operator==(const BindingDesc&) const = default;
+    bool empty() const { return *this == BindingDesc{}; }
+};
+
+struct ElementDesc {
+    ElementType type = ElementType::Panel;
+    std::string name;  // unique in the document: how code and actions find it
+    std::vector<std::string> classes;
+    LayoutDesc layout;
+    StyleRule style;   // inline style (wins over classes)
+    // content
+    std::string text;         // Text, Button, Toggle (label), InputField (its text), Dropdown (shown with no option)
+    std::string placeholder;  // InputField, shown while empty
+    bool password = false;    // InputField: shown as dots
+    int maxLength = 0;        // InputField: 0 = no limit (characters)
+    float value = 0.0f;       // Slider, ProgressBar; Dropdown: the option's index
+    float min = 0.0f, max = 1.0f;
+    float step = 0.0f;        // Slider: 0 = continuous
+    bool checked = false;     // Toggle
+    std::vector<std::string> options;  // Dropdown
+    bool scrollHorizontal = false, scrollVertical = true;  // ScrollView
+    AssetId templateDocument = 0;     // Template: a .meui
+    bool visible = true;
+    bool interactable = true;
+    bool ignorePointer = false;  // clicks go through to what is below (and to the game)
+    BindingDesc bind;
+    std::vector<ActionDesc> onClick, onChange, onSubmit;
+    std::vector<ReactionDesc> reactions;
+    std::string navUp, navDown, navLeft, navRight;  // focus moves (gamepad / arrows): element names, "" = nearest
+    std::vector<ElementDesc> children;
+
+    bool operator==(const ElementDesc&) const = default;
+    // What a new element of `type` looks like in the editor (size, padding, sample text).
+    static ElementDesc make(ElementType type, std::string name);
+};
+
+// ============================================================================ documents
+
+// How the document's units become pixels (like Unity's Canvas Scaler).
+struct ScalerDesc {
+    enum class Mode : uint8_t {
+        ScaleWithScreen,  // the reference resolution is scaled to the screen: same layout on every screen
+        ConstantSize,     // one unit = `scale` view units (pixels at 100 % DPI)
+    };
+    Mode mode = Mode::ScaleWithScreen;
+    Vec2 reference{1920.0f, 1080.0f};
+    float match = 0.5f;  // 0: follows the width, 1: the height, between: both (log average)
+    float scale = 1.0f;  // ConstantSize
+    bool operator==(const ScalerDesc&) const = default;
+    // Units -> view units for a view of this size.
+    float factor(float viewWidth, float viewHeight) const;
+};
+
+struct StyleClass {
+    std::string name;
+    StyleRule rule;
+    bool operator==(const StyleClass&) const = default;
+};
+
+struct DocumentDesc {
+    int version = 1;
+    ScalerDesc scaler;
+    std::vector<AssetId> styleSheets;                        // .meuss, applied in order (later wins)
+    std::vector<std::pair<std::string, Color>> tokens;       // "accent" -> color
+    std::vector<StyleClass> classes;                         // the document's own classes (win over sheets)
+    std::vector<std::pair<std::string, std::string>> variables;  // initial values of $variables
+    bool navigation = false;   // gamepad / arrow keys move the focus between controls (menus)
+    std::string firstFocus;    // the element focused first when navigation starts
+    std::vector<ActionDesc> onCancel;  // Escape / gamepad East while the document has the focus
+    ElementDesc root;
+
+    bool operator==(const DocumentDesc&) const = default;
+    // A new document: a full-screen root panel without a background.
+    static DocumentDesc make();
+    // Depth-first search by name (nullptr if missing).
+    const ElementDesc* find(std::string_view name) const;
+};
+
+struct StyleSheetDesc {
+    int version = 1;
+    std::vector<std::pair<std::string, Color>> tokens;
+    std::vector<StyleClass> classes;
+    bool operator==(const StyleSheetDesc&) const = default;
+};
+
+// ============================================================================ files
+
+nlohmann::ordered_json toJson(const DocumentDesc& doc);
+nlohmann::ordered_json toJson(const StyleSheetDesc& sheet);
+nlohmann::ordered_json toJson(const ElementDesc& element);
+nlohmann::ordered_json toJson(const StyleProps& style);
+// Unknown keys are ignored, bad values keep their defaults; `warnings` gets what was wrong.
+bool fromJson(const nlohmann::ordered_json& j, DocumentDesc& out, std::vector<std::string>* warnings = nullptr);
+bool fromJson(const nlohmann::ordered_json& j, StyleSheetDesc& out, std::vector<std::string>* warnings = nullptr);
+bool fromJson(const nlohmann::ordered_json& j, ElementDesc& out, std::vector<std::string>* warnings = nullptr);
+bool fromJson(const nlohmann::ordered_json& j, StyleProps& out, std::vector<std::string>* warnings = nullptr);
+
+bool readDocument(const std::filesystem::path& file, DocumentDesc& out, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr);
+bool writeDocument(const std::filesystem::path& file, const DocumentDesc& doc, std::string* error = nullptr);
+bool readStyleSheet(const std::filesystem::path& file, StyleSheetDesc& out, std::string* error = nullptr);
+bool writeStyleSheet(const std::filesystem::path& file, const StyleSheetDesc& sheet, std::string* error = nullptr);
+
+// FNV-1a of an element name: what UiClicked.element and the generated C# constants hold.
+uint32_t elementHash(std::string_view name);
+
+// The look of every type before any class (Button: a gray box with centered white text, ...).
+const StyleRule& builtinTypeStyle(ElementType type);
+
+}  // namespace me::ui

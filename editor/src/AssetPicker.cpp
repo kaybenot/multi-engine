@@ -42,6 +42,10 @@ uint32_t assetTypesFromName(std::string_view fieldName) {
     // game code plays audio events (Audio/Events, package me.audio), not sound files
     if (n.find("sound") != std::string::npos || n.find("audio") != std::string::npos || n.find("music") != std::string::npos)
         return bit(AssetType::AudioEvent);
+    if (n.find("font") != std::string::npos) return bit(AssetType::Font);
+    if (n.find("document") != std::string::npos || n.find("screen") != std::string::npos || n.find("hud") != std::string::npos ||
+        n.find("menu") != std::string::npos)
+        return bit(AssetType::UiDocument);
     return 0;
 }
 

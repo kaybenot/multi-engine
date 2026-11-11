@@ -118,6 +118,8 @@ if /i "%ACTION%"=="test" (
     rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio
     "%BIN%\audio_tests.exe" || exit /b 1
     "%BIN%\steamaudio_tests.exe" || exit /b 1
+    rem game UI: the document format, layout, styles, input, bindings (no window needed)
+    "%BIN%\ui_tests.exe" || exit /b 1
     echo.
     echo === Testy C# ^(baza danych, prefs^) ===
     dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1

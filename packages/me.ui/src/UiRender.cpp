@@ -1,0 +1,499 @@
+#include "me/ui/UiRender.h"
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstring>
+
+#include <imgui_impl_vulkan.h>
+
+#include "me/assets/AssetDatabase.h"
+#include "me/core/Log.h"
+#include "me/core/Math.h"
+#include "me/render/SceneRenderer.h"
+#include "me/render/ViewOverlay.h"
+#include "me/replication/ClientHost.h"
+#include "me/ui/UiSystem.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+namespace me::ui {
+
+namespace {
+
+ImU32 toU32(const Color& c, float opacity) {
+    auto b = [](float v) { return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+    return IM_COL32(b(c.r), b(c.g), b(c.b), b(c.a * opacity));
+}
+
+const char* nextChar(const char* p, const char* end) {
+    if (p >= end) return end;
+    ++p;
+    while (p < end && (static_cast<unsigned char>(*p) & 0xC0) == 0x80) ++p;
+    return p;
+}
+
+}  // namespace
+
+// ============================================================================ resources
+
+ImGuiResources& ImGuiResources::instance() {
+    static ImGuiResources r;
+    return r;
+}
+
+ImFont* ImGuiResources::font(AssetId id) {
+    ImGuiIO& io = ImGui::GetIO();
+    ImFont* fallback = io.Fonts->Fonts.empty() ? nullptr : io.Fonts->Fonts[0];
+    if (!id) return fallback;
+    if (auto it = fonts_.find(id); it != fonts_.end()) return it->second;
+    if (failedFonts_.count(id)) return fallback;
+    AssetDatabase* db = activeAssets();
+    const AssetInfo* info = db ? db->find(id) : nullptr;
+    ImFont* f = nullptr;
+    if (info) {
+        ImFontConfig cfg;
+        cfg.OversampleH = 2;
+        f = io.Fonts->AddFontFromFileTTF(info->path.string().c_str(), 32.0f, &cfg);
+    }
+    if (!f) {
+        logWarn("UI: cannot load the font {}", info ? info->path.string() : AssetDatabase::idToString(id));
+        failedFonts_[id] = true;
+        return fallback;
+    }
+    fonts_[id] = f;
+    return f;
+}
+
+Vec2 ImGuiResources::measureText(AssetId fontId, float size, std::string_view text, float wrapWidth) {
+    ImFont* f = font(fontId);
+    if (!f) return {size * 0.5f * static_cast<float>(text.size()), size};
+    if (wrapWidth <= 0.0f) {
+        const ImVec2 s = f->CalcTextSizeA(size, FLT_MAX, 0.0f, text.data(), text.data() + text.size());
+        return {s.x, std::max(s.y, size)};
+    }
+    std::vector<std::string_view> lines;
+    wrapLines(fontId, size, text, wrapWidth, lines);
+    float w = 0.0f;
+    for (std::string_view l : lines) w = std::max(w, f->CalcTextSizeA(size, FLT_MAX, 0.0f, l.data(), l.data() + l.size()).x);
+    return {w, static_cast<float>(std::max<size_t>(1, lines.size())) * size};
+}
+
+void ImGuiResources::wrapLines(AssetId fontId, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out) {
+    out.clear();
+    ImFont* f = font(fontId);
+    const char* s = text.data();
+    const char* end = s + text.size();
+    for (;;) {
+        const char* nl = static_cast<const char*>(std::memchr(s, '\n', static_cast<size_t>(end - s)));
+        const char* lineEnd = nl ? nl : end;
+        if (!f || wrapWidth <= 0.0f || lineEnd == s) {
+            out.emplace_back(s, static_cast<size_t>(lineEnd - s));
+        } else {
+            const char* p = s;
+            while (p < lineEnd) {
+                const char* brk = f->CalcWordWrapPosition(size, p, lineEnd, wrapWidth);
+                if (brk <= p) brk = nextChar(p, lineEnd);  // not even one character fits: one per line
+                const char* e = brk;
+                while (e > p && (e[-1] == ' ' || e[-1] == '\t')) --e;  // trailing blanks do not count
+                out.emplace_back(p, static_cast<size_t>(e - p));
+                p = brk;
+                while (p < lineEnd && (*p == ' ' || *p == '\t')) ++p;
+            }
+        }
+        if (!nl) break;
+        s = nl + 1;
+    }
+}
+
+float ImGuiResources::lineHeight(AssetId /*font*/, float size) { return size; }
+
+ImTextureID ImGuiResources::texture(AssetId id, Vec2* size) {
+    if (!id || !renderer_) return ImTextureID{};
+    uint32_t w = 0, h = 0;
+    VkImageView view = renderer_->textureView(id, &w, &h);
+    if (!view) return ImTextureID{};
+    if (size) *size = {static_cast<float>(w), static_cast<float>(h)};
+    const uint64_t key = reinterpret_cast<uint64_t>(view);
+    auto it = textures_.find(key);
+    if (it == textures_.end()) {
+        VkDescriptorSet set = ImGui_ImplVulkan_AddTexture(view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        it = textures_.emplace(key, reinterpret_cast<uint64_t>(set)).first;
+    }
+    return static_cast<ImTextureID>(it->second);
+}
+
+bool ImGuiResources::imageSize(AssetId image, Vec2& out) { return texture(image, &out) != ImTextureID{}; }
+
+// ============================================================================ drawing
+
+namespace {
+
+class Painter {
+public:
+    Painter(UiInstance& ui, const DrawParams& p) : ui_(ui), p_(p), res_(ImGuiResources::instance()) {}
+
+    void run() {
+        if (ui_.root() < 0) return;
+        p_.draw->PushClipRect(ImVec2(p_.clip.x, p_.clip.y), ImVec2(p_.clip.z, p_.clip.w), true);
+        node(ui_.root(), p_.opacity);
+        popup();
+        p_.draw->PopClipRect();
+    }
+
+private:
+    ImVec2 pt(float x, float y) const { return ImVec2(p_.origin.x + x * p_.scale, p_.origin.y + y * p_.scale); }
+    ImVec2 pmin(const Rect& r) const { return pt(r.x, r.y); }
+    ImVec2 pmax(const Rect& r) const { return pt(r.right(), r.bottom()); }
+
+    void box(const Rect& r, const ResolvedStyle& s, float opacity) {
+        ImDrawList* d = p_.draw;
+        const float radius = std::min(s.radius, std::min(r.w, r.h) * 0.5f) * p_.scale;
+        if (s.shadowColor.a > 0.0f && s.shadowSize > 0.0f) {
+            const float o = s.shadowSize * p_.scale;
+            const ImVec2 off(s.shadowOffset.x * p_.scale, s.shadowOffset.y * p_.scale);
+            for (int k = 4; k >= 1; --k) {  // a few growing layers: a soft edge without a blur pass
+                const float grow = o * static_cast<float>(k) / 4.0f;
+                Color c = s.shadowColor;
+                c.a *= 0.22f * (1.0f - static_cast<float>(k - 1) / 4.0f);
+                d->AddRectFilled(ImVec2(pmin(r).x - grow + off.x, pmin(r).y - grow + off.y), ImVec2(pmax(r).x + grow + off.x, pmax(r).y + grow + off.y),
+                                 toU32(c, opacity), radius + grow);
+            }
+        }
+        if (s.background.a > 0.0f) d->AddRectFilled(pmin(r), pmax(r), toU32(s.background, opacity), radius);
+        if (s.borderWidth > 0.0f && s.borderColor.a > 0.0f) {
+            const float t = s.borderWidth * p_.scale;
+            d->AddRect(ImVec2(pmin(r).x + t * 0.5f, pmin(r).y + t * 0.5f), ImVec2(pmax(r).x - t * 0.5f, pmax(r).y - t * 0.5f),
+                       toU32(s.borderColor, opacity), std::max(0.0f, radius - t * 0.5f), t);
+        }
+    }
+
+    void image(const Rect& r, const ResolvedStyle& s, float opacity) {
+        Vec2 px;
+        ImTextureID tex = res_.texture(s.image, &px);
+        if (tex == ImTextureID{} || px.x <= 0 || px.y <= 0) {
+            if (s.image) p_.draw->AddRect(pmin(r), pmax(r), IM_COL32(255, 0, 255, static_cast<int>(120 * opacity)));  // missing texture
+            return;
+        }
+        ImDrawList* d = p_.draw;
+        const ImU32 tint = toU32(s.tint, opacity);
+        const float radius = std::min(s.radius, std::min(r.w, r.h) * 0.5f) * p_.scale;
+        switch (s.imageMode) {
+            case ImageMode::Stretch: d->AddImageRounded(ImTextureRef(tex), pmin(r), pmax(r), ImVec2(0, 0), ImVec2(1, 1), tint, radius); break;
+            case ImageMode::Fit: {
+                const float k = std::min(r.w / px.x, r.h / px.y);
+                const Rect f{r.x + (r.w - px.x * k) * 0.5f, r.y + (r.h - px.y * k) * 0.5f, px.x * k, px.y * k};
+                d->AddImageRounded(ImTextureRef(tex), pmin(f), pmax(f), ImVec2(0, 0), ImVec2(1, 1), tint, radius);
+                break;
+            }
+            case ImageMode::Fill: {
+                const float k = std::max(r.w / px.x, r.h / px.y);
+                const float uw = r.w / (px.x * k), vh = r.h / (px.y * k);
+                d->AddImageRounded(ImTextureRef(tex), pmin(r), pmax(r), ImVec2((1 - uw) * 0.5f, (1 - vh) * 0.5f), ImVec2((1 + uw) * 0.5f, (1 + vh) * 0.5f),
+                                   tint, radius);
+                break;
+            }
+            case ImageMode::Sliced: {
+                // borders keep their pixel size (in document units), the middle stretches
+                Edges e = s.slice;
+                const float sx = std::min(1.0f, r.w / std::max(1.0f, e.left + e.right));
+                const float sy = std::min(1.0f, r.h / std::max(1.0f, e.top + e.bottom));
+                const float xs[4] = {r.x, r.x + e.left * sx, r.right() - e.right * sx, r.right()};
+                const float ys[4] = {r.y, r.y + e.top * sy, r.bottom() - e.bottom * sy, r.bottom()};
+                const float us[4] = {0, e.left / px.x, 1 - e.right / px.x, 1};
+                const float vs[4] = {0, e.top / px.y, 1 - e.bottom / px.y, 1};
+                for (int y = 0; y < 3; ++y)
+                    for (int x = 0; x < 3; ++x) {
+                        if (xs[x + 1] <= xs[x] || ys[y + 1] <= ys[y]) continue;
+                        d->AddImage(ImTextureRef(tex), pt(xs[x], ys[y]), pt(xs[x + 1], ys[y + 1]), ImVec2(us[x], vs[y]), ImVec2(us[x + 1], vs[y + 1]), tint);
+                    }
+                break;
+            }
+        }
+    }
+
+    // Text inside `r` (document units), aligned; `color` overrides the style's.
+    void text(const Rect& r, const ResolvedStyle& s, std::string_view t, float opacity, const Color* color = nullptr, float scrollX = 0.0f) {
+        if (t.empty()) return;
+        ImFont* f = res_.font(s.font);
+        if (!f) return;
+        lines_.clear();
+        res_.wrapLines(s.font, s.fontSize, t, s.wrap ? r.w : 0.0f, lines_);
+        const float lineH = s.fontSize;
+        const float total = lineH * static_cast<float>(lines_.size());
+        float y = r.y;
+        if (s.verticalAlign == VerticalAlign::Middle) y += (r.h - total) * 0.5f;
+        else if (s.verticalAlign == VerticalAlign::Bottom) y += r.h - total;
+        const ImU32 col = toU32(color ? *color : s.color, opacity);
+        const ImVec4 clip(std::max(pmin(r).x, p_.clip.x), std::max(pmin(r).y - lineH * p_.scale, p_.clip.y), std::min(pmax(r).x, p_.clip.z),
+                          std::min(pmax(r).y + lineH * p_.scale, p_.clip.w));
+        for (std::string_view line : lines_) {
+            float x = r.x - scrollX;
+            if (s.textAlign != TextAlign::Left) {
+                const float w = f->CalcTextSizeA(s.fontSize, FLT_MAX, 0.0f, line.data(), line.data() + line.size()).x;
+                x += s.textAlign == TextAlign::Center ? (r.w - w) * 0.5f : r.w - w;
+            }
+            const ImVec2 at = pt(x, y);
+            p_.draw->AddText(f, s.fontSize * p_.scale, ImVec2(std::round(at.x), std::round(at.y)), col, line.data(), line.data() + line.size(), 0.0f, &clip);
+            y += lineH;
+        }
+    }
+
+    Rect content(const UiInstance::Node& n) const {
+        const Edges& p = n.desc.layout.padding;
+        return {n.rect.x + p.left, n.rect.y + p.top, std::max(0.0f, n.rect.w - p.horizontal()), std::max(0.0f, n.rect.h - p.vertical())};
+    }
+
+    void node(int i, float opacity) {
+        const UiInstance::Node& n = ui_.node(i);
+        if (!n.alive || !n.visible) return;
+        const ResolvedStyle& s = n.shown;
+        opacity *= s.opacity;
+        if (opacity <= 0.003f) return;
+        const Rect& r = n.rect;
+        // nothing of it is on screen: skip the subtree (long lists)
+        if (pmax(r).x < p_.clip.x || pmax(r).y < p_.clip.y || pmin(r).x > p_.clip.z || pmin(r).y > p_.clip.w) {
+            if (!hasOverflowingChildren(n)) return;
+        }
+        switch (n.desc.type) {
+            case ElementType::Toggle: toggle(i, n, s, opacity); break;
+            case ElementType::Slider: slider(i, n, s, opacity); break;
+            case ElementType::ProgressBar: progress(i, n, s, opacity); break;
+            case ElementType::InputField: input(i, n, s, opacity); break;
+            case ElementType::Dropdown: dropdown(i, n, s, opacity); break;
+            default:
+                box(r, s, opacity);
+                if (s.image && n.desc.type != ElementType::ScrollView) image(content(n), s, opacity);
+                if (n.desc.type == ElementType::Text || n.desc.type == ElementType::Button) text(content(n), s, n.text, opacity);
+                break;
+        }
+        const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
+        if (clips) pushClip(r);
+        for (int c : n.children) node(c, opacity);
+        if (clips) popClip();
+        Rect track, thumb;
+        if (n.desc.type == ElementType::ScrollView && ui_.scrollbar(i, track, thumb))
+            p_.draw->AddRectFilled(pmin(thumb), pmax(thumb), toU32(s.handleColor, opacity), thumb.w * 0.5f * p_.scale);
+    }
+
+    bool hasOverflowingChildren(const UiInstance::Node& n) const {
+        return !n.children.empty() && !(n.desc.layout.clip || n.desc.type == ElementType::ScrollView);
+    }
+
+    void pushClip(const Rect& r) {
+        const ImVec4 old = p_.clip;
+        clips_.push_back(old);
+        p_.clip = ImVec4(std::max(old.x, pmin(r).x), std::max(old.y, pmin(r).y), std::min(old.z, pmax(r).x), std::min(old.w, pmax(r).y));
+        p_.draw->PushClipRect(ImVec2(p_.clip.x, p_.clip.y), ImVec2(std::max(p_.clip.x, p_.clip.z), std::max(p_.clip.y, p_.clip.w)), true);
+    }
+    void popClip() {
+        p_.draw->PopClipRect();
+        p_.clip = clips_.back();
+        clips_.pop_back();
+    }
+
+    void toggle(int /*i*/, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        const Rect c = content(n);
+        const float b = s.fontSize * 1.1f;
+        const Rect boxRect{c.x, c.y + (c.h - b) * 0.5f, b, b};
+        box(boxRect, s, opacity);
+        if (n.checked) {
+            const float inset = b * 0.18f;
+            const Rect fill{boxRect.x + inset, boxRect.y + inset, b - 2 * inset, b - 2 * inset};
+            p_.draw->AddRectFilled(pmin(fill), pmax(fill), toU32(s.fillColor, opacity), std::max(0.0f, s.radius - inset * 0.5f) * p_.scale);
+            const ImVec2 pts[3] = {pt(fill.x + fill.w * 0.18f, fill.y + fill.h * 0.52f), pt(fill.x + fill.w * 0.42f, fill.y + fill.h * 0.76f),
+                                   pt(fill.x + fill.w * 0.84f, fill.y + fill.h * 0.26f)};
+            p_.draw->AddPolyline(pts, 3, toU32(s.color, opacity), std::max(1.5f, b * 0.12f * p_.scale));
+        }
+        ResolvedStyle label = s;
+        label.textAlign = TextAlign::Left;
+        label.wrap = false;
+        const float gap = s.fontSize * 0.4f;
+        text({c.x + b + gap, c.y, std::max(0.0f, c.w - b - gap), c.h}, label, n.text, opacity);
+    }
+
+    void slider(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        const Rect& r = n.rect;
+        const float handle = r.h * 0.5f;
+        const float trackH = std::max(2.0f, r.h * 0.28f);
+        const Rect track{r.x + handle, r.y + (r.h - trackH) * 0.5f, std::max(0.0f, r.w - 2 * handle), trackH};
+        const float rad = std::min(s.radius, trackH * 0.5f) * p_.scale;
+        p_.draw->AddRectFilled(pmin(track), pmax(track), toU32(s.background, opacity), rad);
+        const float t = ui_.normalizedValue(i);
+        const Rect fill{track.x, track.y, track.w * t, track.h};
+        if (fill.w > 0.0f) p_.draw->AddRectFilled(pmin(fill), pmax(fill), toU32(s.fillColor, opacity), rad);
+        const ImVec2 center = pt(track.x + track.w * t, r.y + r.h * 0.5f);
+        p_.draw->AddCircleFilled(center, handle * 0.8f * p_.scale, toU32(s.handleColor, opacity), 24);
+        if (s.borderWidth > 0.0f && s.borderColor.a > 0.0f)
+            p_.draw->AddCircle(center, (handle * 0.8f + s.borderWidth) * p_.scale, toU32(s.borderColor, opacity), 24, s.borderWidth * p_.scale);
+    }
+
+    void progress(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        const Rect& r = n.rect;
+        ResolvedStyle back = s;
+        box(r, back, opacity);
+        const float t = ui_.normalizedValue(i);
+        if (t > 0.0f) {
+            const Rect fill{r.x, r.y, r.w * t, r.h};
+            const float radius = std::min(s.radius, std::min(fill.w, fill.h) * 0.5f) * p_.scale;
+            p_.draw->AddRectFilled(pmin(fill), pmax(fill), toU32(s.fillColor, opacity), radius);
+        }
+        text(content(n), s, n.text, opacity);
+    }
+
+    void input(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        box(n.rect, s, opacity);
+        const Rect c = content(n);
+        ResolvedStyle st = s;
+        st.wrap = false;
+        const std::string shown = ui_.displayText(i);
+        const bool focused = ui_.focused() == i;
+        ImFont* f = res_.font(s.font);
+        // keep the caret in view: long text scrolls left
+        float caretX = 0.0f;
+        if (focused && f) {
+            const int caret = std::clamp(n.caret, 0, static_cast<int>(n.text.size()));
+            const std::string before = n.desc.password ? std::string(shown.size() * static_cast<size_t>(caret) / std::max<size_t>(1, n.text.size()), '*')
+                                                       : n.text.substr(0, static_cast<size_t>(caret));
+            caretX = f->CalcTextSizeA(s.fontSize, FLT_MAX, 0.0f, before.c_str()).x;
+        }
+        const float scroll = std::max(0.0f, caretX - c.w + 2.0f);
+        pushClip(c);
+        if (shown.empty()) {
+            if (!n.desc.placeholder.empty()) {
+                Color ph = s.color;
+                ph.a *= 0.45f;
+                text(c, st, n.desc.placeholder, opacity, &ph);
+            }
+        } else {
+            st.textAlign = TextAlign::Left;
+            text(c, st, shown, opacity, nullptr, scroll);
+        }
+        if (focused && std::fmod(ui_.caretTime(), 1.0f) < 0.55f) {
+            const float x = c.x + caretX - scroll;
+            const float h = s.fontSize;
+            const float y = c.y + (c.h - h) * 0.5f;
+            p_.draw->AddLine(pt(x, y), pt(x, y + h), toU32(s.color, opacity), std::max(1.0f, p_.scale * 1.5f));
+        }
+        popClip();
+    }
+
+    void dropdown(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        box(n.rect, s, opacity);
+        const Rect c = content(n);
+        const float arrow = s.fontSize * 0.45f;
+        text({c.x, c.y, std::max(0.0f, c.w - s.fontSize), c.h}, s, ui_.displayText(i), opacity);
+        const float cx = c.right() - s.fontSize * 0.5f, cy = c.y + c.h * 0.5f;
+        const bool open = ui_.openDropdown() == i;
+        const float dir = open ? -1.0f : 1.0f;
+        p_.draw->AddTriangleFilled(pt(cx - arrow * 0.6f, cy - arrow * 0.3f * dir), pt(cx + arrow * 0.6f, cy - arrow * 0.3f * dir),
+                                   pt(cx, cy + arrow * 0.4f * dir), toU32(s.color, opacity));
+    }
+
+    // The open dropdown's options, over everything else.
+    void popup() {
+        const int i = ui_.openDropdown();
+        if (i < 0 || !ui_.isShown(i)) return;
+        const UiInstance::Node& n = ui_.node(i);
+        const ResolvedStyle& s = n.shown;
+        const Rect r = ui_.dropdownRect();
+        ResolvedStyle panel = s;
+        Color bg = s.background;
+        bg.a = std::max(bg.a, 0.97f);
+        panel.background = bg;
+        panel.borderColor = s.fillColor;
+        panel.borderWidth = 1.0f;
+        panel.shadowColor = {0, 0, 0, 0.6f};
+        panel.shadowSize = 10.0f;
+        panel.shadowOffset = {0, 4};
+        box(r, panel, 1.0f);
+        const float itemH = ui_.dropdownItemHeight();
+        for (size_t k = 0; k < n.desc.options.size(); ++k) {
+            const Rect row{r.x, r.y + itemH * static_cast<float>(k), r.w, itemH};
+            if (static_cast<int>(k) == ui_.dropdownHover()) {
+                Color h = s.fillColor;
+                h.a *= 0.45f;
+                p_.draw->AddRectFilled(pmin(row), pmax(row), toU32(h, 1.0f), 3.0f * p_.scale);
+            }
+            ResolvedStyle st = s;
+            st.textAlign = TextAlign::Left;
+            st.wrap = false;
+            const Edges& pad = n.desc.layout.padding;
+            text({row.x + pad.left, row.y, std::max(0.0f, row.w - pad.horizontal()), row.h}, st, n.desc.options[k], 1.0f);
+        }
+    }
+
+    UiInstance& ui_;
+    DrawParams p_;
+    ImGuiResources& res_;
+    std::vector<std::string_view> lines_;
+    std::vector<ImVec4> clips_;
+};
+
+}  // namespace
+
+void drawInstance(UiInstance& ui, const DrawParams& params) {
+    if (!params.draw || !ui.loaded() || ui.root() < 0) return;
+    ui.layout();
+    Painter(ui, params).run();
+}
+
+void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
+    ImGuiResources& res = ImGuiResources::instance();
+    res.setRenderer(view.renderer);
+    world.resources().fonts = &res;
+    world.setView(view.width, view.height, view.inputScale);
+    if (!world.interactive()) {  // previews: no system runs, so the drawing keeps them current
+        world.sync();
+        world.update(view.dt);
+    }
+    World& w = world.world();
+    const ComponentId docId = w.registry().idOf(kUiDocumentName);
+    const ComponentId transformId = w.registry().idOf(kTransformName);
+    const ImVec4 clip(view.x, view.y, view.x + view.width, view.y + view.height);
+    for (UiWorld::Doc& d : world.docs()) {
+        d.drawn = false;
+        if (!d.visible()) continue;
+        UiInstance& ui = *d.ui;
+        const auto* c = static_cast<const UiDocument*>(w.get(docId, d.entity));
+        if (!c) continue;
+        if (d.flags & kUiWorldSpace) {
+            // at the entity: projected with the camera, sized by distance (or constant)
+            if (!view.camera) continue;
+            const auto* t = static_cast<const Transform*>(w.get(transformId, d.entity));
+            if (!t) continue;
+            Transform pose = *t;
+            if (view.client) view.client->sampleTransform(d.entity, pose);
+            const Vec3 at = pose.position + c->worldOffset;
+            if (c->maxDistance > 0.0f && distanceSq(at, view.camera->cameraPosition) > c->maxDistance * c->maxDistance) continue;
+            const render::Mat4 vp = view.camera->viewProj();
+            float sx, sy, depth;
+            if (!render::projectToScreen(vp, at, sx, sy, depth)) continue;
+            const float wClip = vp.m[0][3] * at.x + vp.m[1][3] * at.y + vp.m[2][3] * at.z + vp.m[3][3];
+            const Vec2 size = ui.document().scaler.reference;
+            float scale;
+            if (d.flags & kUiConstantSize) scale = ui.document().scaler.factor(view.width, view.height);
+            else scale = c->worldScale * std::fabs(view.camera->projection.m[1][1]) * view.height / (2.0f * std::max(wClip, 1e-3f));
+            if (scale * size.y < 1.0f) continue;  // too small to see
+            ui.setFixedSize(size, scale);
+            // the document's bottom center sits on the point
+            d.origin = {sx * view.width - size.x * 0.5f * scale, sy * view.height - size.y * scale};
+            d.scale = scale;
+        } else {
+            ui.setView(view.width, view.height);
+            d.origin = {0.0f, 0.0f};
+            d.scale = ui.scale();
+        }
+        d.drawnSize = ui.size();
+        DrawParams p;
+        p.draw = view.draw;
+        p.origin = ImVec2(view.x + d.origin.x, view.y + d.origin.y);
+        p.scale = d.scale;
+        p.clip = clip;
+        drawInstance(ui, p);
+        d.drawn = true;
+    }
+    world.resources().fonts = nullptr;
+}
+
+}  // namespace me::ui

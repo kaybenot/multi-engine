@@ -392,6 +392,9 @@ Icon assetIcon(int type) {
         case 10: return Icon::Material;     // Material
         case 11: return Icon::Animation;    // Animation
         case 12: return Icon::Audio;        // AudioEvent
+        case 13: return Icon::Window;       // UiDocument
+        case 14: return Icon::Palette;      // UiStyleSheet
+        case 15: return Icon::Text;         // Font
         default: return Icon::File;
     }
 }
@@ -410,6 +413,9 @@ ImU32 assetColor(int type) {
         case 10: return IM_COL32(235, 120, 170, 255);
         case 11: return IM_COL32(110, 220, 210, 255);
         case 12: return IM_COL32(250, 120, 90, 255);
+        case 13: return IM_COL32(120, 200, 255, 255);
+        case 14: return IM_COL32(255, 200, 110, 255);
+        case 15: return IM_COL32(210, 210, 150, 255);
         default: return IM_COL32(170, 170, 170, 255);
     }
 }

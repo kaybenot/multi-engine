@@ -1,0 +1,130 @@
+# UI
+
+The game's interface: menus, HUDs, inventories, dialogs, name plates over characters. It is not a "browser" approach like Unity's UI Toolkit (HTML / CSS with a cascade). Elements hang on **anchors** like RectTransform, simple **containers** (row, column, grid, wrap) place things side by side where needed, styles are **classes without a selector cascade** plus named **color tokens**, and the UI talks to the game through the engine's **EventBus** and **bindings** to components.
+
+| Where | What happens |
+|---|---|
+| editor | the **UI Builder** window (Window → UI → UI Builder): hierarchy, a canvas at any resolution (presets, or drag the frame's corner), move / resize with the mouse, anchor markers, an inspector for everything; a document preview in the inspector; the Game view shows UI in edit mode too |
+| client | a `UiSystem` in every client world: before game code it takes clicks, typing and navigation (the game no longer sees them), after game code it updates bindings and reactions; drawn over the scene |
+| server | nothing: UI is client-side, like cameras. UI entities are `ClientOnly` |
+
+## Files
+
+| File | What it is |
+|---|---|
+| `Assets/UI/*.meui` | a **UI document**: a tree of elements with layout, style, content, bindings, events and reactions; also a template (a list row, an item card) |
+| `Assets/UI/*.meuss` | a **style sheet**: color tokens and classes shared by documents (the game's theme) |
+| `Assets/Fonts/*.ttf`, `*.otf` | fonts (the style's *Font*) |
+
+They are JSON with keys in a fixed order and only what differs from the defaults, so they diff well in git. Create them from the *Create* menu (Project window): **UI Document**, **UI Style Sheet** (with a starter theme). Double-click opens the UI Builder.
+
+## Elements
+
+`Panel` (a box: background, border, shadow, children), `Text`, `Image` (stretched, *Fit*, *Fill* or **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (one line, password, length limit, Tab moves on), `ScrollView` (mouse wheel, scrollbar), `Dropdown`, `Template` (another document used as a widget) and `Spacer` (empty room in rows and columns).
+
+Every element has a **name**: code, actions and bindings (`#Volume.value`) find it by it. Keep names unique in a document (the UI Builder warns about repeats).
+
+## Layout and resizing
+
+- **Anchors** (*Anchor min / max*) say where an element hangs on its parent (0..1 of its inner rect). With min = max on an axis the element keeps its size and a *Position* from the anchor point (*Pivot* is the element's own point that sits there); with min ≠ max it stretches and *Margin* insets it. The inspector has Unity's 4 × 4 preset grid (Shift also sets the position).
+- **Containers** place children: *Row*, *Column* (with *Gap*, *Align* across and *Justify* along), *Grid* (columns, fixed or fitted cells), *Wrap* (into the next line when full). A child can *Grow* (share of the free room), *Align self* or *Ignore layout* (back on anchors).
+- **Auto** fits the width or height to the content: text (with wrapping), image, children. *Min / max size* and *Aspect ratio* (1 = square) limit it.
+- **Scaling** (Document → *Scaling*): a document is designed at a reference resolution (1920 × 1080 by default) and scales to other screens like Unity's Canvas Scaler (*Match*: 0 follows the width, 1 the height, 0.5 a log average). *Constant size* keeps a fixed size in points.
+
+The quickest check is the UI Builder: drag the canvas frame's corner, or pick a preset (4K, 21:9, phone, portrait); the layout follows immediately.
+
+## Styles
+
+An element shows the first value found for every property, in this order: its **own** (inline) style, its **classes** (the later one wins; a document's classes win over the style sheets'), a class named like its **type** (`Button` styles every button), the type's built-in style.
+
+Properties: background, border color and width, corner radius, opacity (children inherit it), text color, font, size, horizontal and vertical alignment, wrapping, an image with its mode and 9-slice borders, image tint, fill color (sliders, bars, toggles), handle color, a shadow (color, size, offset) and a **transition** time (colors blend when the state changes).
+
+**States** layer on top: *hover*, *pressed*, *focused*, *disabled*, *selected* (a checked toggle, an open dropdown). A color can be a **token** (`$accent`): changing the token in the style sheet changes the theme of the whole game.
+
+## Connected to the game (ECS)
+
+**Game → UI: bindings**, expressions evaluated every frame:
+
+```
+Text:        HP {Health.current} / {Health.max}         ({x:%} percent, {x:1} one decimal, {x:t} time m:ss)
+Value:       Health.current / Health.max                (slider, progress bar, dropdown)
+Visible:     $inventoryOpen
+Enabled:     $gold >= 100
+Class while: danger  ←  Health.current < 20
+```
+
+`Component.field` reads a component of the document's **source entity**: the document itself, the local player (*Bind to the local player*) or any entity (`UiDocument.source`, `Ui.Open(..., source: e)`). The component can be short (`Health` for `Game.Health`), field names ignore case, `Transform.position.y` reads a vector's axis. `$name` is a document variable (`Ui.SetVar`, the *Set variable* action), `#Element.value | checked | text | visible` another element. `+ - * / %`, comparisons, `&& || !`, `?:` and `min max clamp round floor ceil abs lerp upper lower len` work.
+
+**UI → game: events on the EventBus.** Every button click, change of a toggle, slider, dropdown or text field, Enter in a text field and cancel (Escape / gamepad East) is an event of the client's world. Handle them like any event:
+
+```csharp
+[Handler]
+void OnClick(in UiClicked e)
+{
+    if (e.Element == UiDocuments.MainMenu.Play) StartMatch();
+    if (e.Element == UiDocuments.Shop.Buy) Buy(e.Tag);       // Tag: Ui.SetTag on the list row
+}
+
+[Handler] void OnVolume(in UiValueChanged e) { if (e.Element == UiDocuments.Settings.Volume) SetVolume(e.Value); }
+[Handler] void OnChat(in UiSubmitted e) => Net.Send(new Say(Ui.GetText(e.Document, e.Element)));
+```
+
+Plus **actions** set in the UI Builder (*Events*): *Send event* emits any event of the game (`Game.StartMatch`) with fields (`$value`, `$tag`, `$document`, `$source`, `=expression`), *Show / Hide / Show-hide*, *Add / Remove / Toggle / Flash class*, *Set text*, *Set variable*, *Focus*, *Close document*. Many menus need no code at all.
+
+**Reactions** (*Reactions*) go the other way: "when `Game.DamageTaken` comes with `Entity = $source`, flash class `hit`". The event's fields are `{event.Amount}` in actions.
+
+**Input.** The UI gets the input before game code: a click on a button never shoots in the game, typing in a text field does not walk the character, and a *Modal* document (a pause menu) takes all input from the game. `Ui.PointerOverUi` and `Ui.Typing` tell game code. In a document with **navigation** on, gamepad and arrow keys move the focus between controls (the nearest one that way, or the ones set in *Navigation*), Enter / South presses, Escape / East cancels; sliders take left / right, dropdowns up / down.
+
+## Game code
+
+A source generator writes the **`UiDocuments`** class: for every `.meui` a class with its `Asset` and constants for every named element (in Game.Client, refreshed when scripts build), so a renamed element is a compile error, not a silent bug.
+
+```csharp
+public sealed class HudSystem : ClientSystem
+{
+    EntityId _hud;
+
+    public override void OnStart() =>
+        _hud = Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.SourcePlayer | UiFlags.PassThrough);
+
+    void ShowInventory(Item[] items)
+    {
+        Ui.ClearChildren(_hud, UiDocuments.Hud.Items);
+        foreach (var item in items)
+        {
+            UiId row = Ui.Instantiate(_hud, UiDocuments.ItemRow.Asset, UiDocuments.Hud.Items);
+            Ui.SetText(_hud, Ui.Find(_hud, row, "Name"), item.Name);
+            Ui.SetImage(_hud, Ui.Find(_hud, row, "Icon"), item.Icon);
+            Ui.SetTag(_hud, row, item.Id);
+        }
+    }
+}
+```
+
+Also: `Ui.Close`, `Show` / `Hide` / `IsShown` (a whole document), `SetVisible`, `SetEnabled`, `SetValue` / `GetValue`, `SetChecked`, `AddClass` / `RemoveClass` / `ToggleClass` / `Flash`, `Focus`, `SetOptions` (dropdowns), `SetVar`, `Destroy`, `Children`, `GetRect`, `Ui.Attach(entity, document)` (a panel at an entity in the 3D world).
+
+## Documents in the 3D world
+
+*World space* draws the document above its entity (`worldOffset`, 2 m up by default): name plates, enemies' health bars, labels over NPCs. The size follows the distance (`worldScale`: meters per document unit) or stays the same (*Constant size*); beyond `maxDistance` it is hidden. Bindings read the components of that entity, so one `NamePlate.meui` with `{Name.text}` and `{Health.current}` serves every enemy.
+
+## UI Builder
+
+- **Toolbar**: save (Ctrl+S; a saved file reloads everywhere at once, also in a running play mode), undo / redo (Ctrl+Z / Ctrl+Y), resolution (presets, custom), *Fit* / *100%*, **Try it** (the preview takes clicks, typing and the wheel like the game does, without events), element outlines, *Add to scene* (an entity with `UiDocument` and `ClientOnly`), *Document* (settings of the whole document).
+- **Hierarchy**: add (the *Add* button or right-click), drag to reorder and reparent, right-click: duplicate (Ctrl+D), wrap in a group, move, copy / paste as JSON, delete (Delete).
+- **Canvas**: click selects, dragging moves (Ctrl: steps of 8, arrows: 1, Shift: 10), handles resize (margins when stretched), yellow triangles show the anchors; the wheel zooms, the middle button pans, the frame's corner changes the resolution.
+- **Inspector**: *Content*, *Layout* (anchor presets), *Style* (state tabs; checked properties are the element's own, the others show the inherited value), *Bindings* (syntax errors shown), *Events*, *Reactions*, *Navigation*. The document's settings: scaling, style sheets, tokens, classes, variables, navigation and cancel actions.
+- A `.meuss` opens in the same window: tokens and classes, previewed on sample controls.
+
+The `UiDocument` component in the inspector has its flags as checkboxes (*Not shown*, *World space*, *Constant size*, *Bind to the local player*, *Mouse passes through*, *Modal*) and *Open in UI Builder*; Entity → UI creates a screen or a world-space plate.
+
+## AI assistants
+
+MCP tools: `ui_document` (read / write a whole `.meui` / `.meuss`, with the format described, normalized, with problems such as binding errors) and `ui_status` (the documents shown in the Game view: the element tree with rectangles, texts, values, focus and hover).
+
+## Drawing
+
+UI is drawn with Dear ImGui's draw lists over the scene image: rounded boxes, borders, soft shadows, images, and text in any font. ImGui 1.92+ bakes glyphs at the size needed, so text is sharp at every scale. The same path runs in the game client, the editor's Game view and the UI Builder, so the preview looks like the game.
+
+## Sample
+
+Package Manager → UI → Samples → **Main Menu and HUD**: a main menu with gamepad navigation and a settings panel (a toggle, a slider with a bound label, a dropdown, a text field), a HUD with a health bar bound to a component and a reaction to a damage event, a shared style sheet, and the C# system that opens them. After importing, build the scripts (Ctrl+R) and play (F5).

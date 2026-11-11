@@ -39,7 +39,7 @@ public partial struct Spawner : IComponent
 }
 ```
 
-Without `[AssetType]` the editor guesses from the field's name (`enemyPrefab` takes prefabs, `hitSound` audio events, `material` materials and shader graphs).
+Without `[AssetType]` the editor guesses from the field's name (`enemyPrefab` takes prefabs, `hitSound` audio events, `material` materials and shader graphs, `menu` / `hud` UI documents, `font` fonts).
 
 | Attribute | Effect in the Inspector |
 |---|---|
@@ -59,7 +59,7 @@ Every project has the same layout, and the editor keeps to it:
 
 | Folder | What goes there |
 |---|---|
-| `Assets/` | **content only**: scenes, prefabs, models, textures, materials, shader graphs, animations, data. Never C#, never sounds. Suggested subfolders by kind: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `Data`. |
+| `Assets/` | **content only**: scenes, prefabs, models, textures, materials, shader graphs, animations, UI documents (`.meui`, `.meuss`), fonts, data. Never C#, never sounds. Suggested subfolders by kind: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `UI`, `Fonts`, `Data`. |
 | `Audio/` | the sound project (package `me.audio`, like an FMOD project): `Sources/` (wav, ogg, flac, mp3), `Events/` (`.audioevent`), `Mixer.json`, `audio.project.json` |
 | `Scripts/Shared` | C# both sides use: components, messages (RPC), events → `Game.Shared.dll` |
 | `Scripts/Server` | server systems (game logic) → `Game.Server.dll` |

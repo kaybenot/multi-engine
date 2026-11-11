@@ -1,0 +1,806 @@
+#include "me/ui/UiSystem.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "me/assets/AssetDatabase.h"
+#include "me/core/Input.h"
+#include "me/core/Log.h"
+#include "me/core/Profiler.h"
+#include "me/replication/ClientHost.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+namespace me::ui {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+double nowSeconds() {
+    using clock = std::chrono::steady_clock;
+    static const auto start = clock::now();
+    return std::chrono::duration<double>(clock::now() - start).count();
+}
+
+bool equalsNoCase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    return true;
+}
+
+template <class T>
+T load(const uint8_t* p) {
+    T v;
+    std::memcpy(&v, p, sizeof(T));
+    return v;
+}
+
+// A field's value as a binding sees it.
+bool readField(const FieldDesc& f, const uint8_t* p, int axis, Value& out) {
+    switch (f.kind) {
+        case FieldKind::Bool: out = Value::num(*p ? 1 : 0); return true;
+        case FieldKind::Int:
+            switch (f.size) {
+                case 1: out = Value::num(load<int8_t>(p)); return true;
+                case 2: out = Value::num(load<int16_t>(p)); return true;
+                case 4: out = Value::num(load<int32_t>(p)); return true;
+                case 8: out = Value::num(static_cast<double>(load<int64_t>(p))); return true;
+            }
+            return false;
+        case FieldKind::UInt:
+            switch (f.size) {
+                case 1: out = Value::num(load<uint8_t>(p)); return true;
+                case 2: out = Value::num(load<uint16_t>(p)); return true;
+                case 4: out = Value::num(load<uint32_t>(p)); return true;
+                case 8: out = Value::num(static_cast<double>(load<uint64_t>(p))); return true;
+            }
+            return false;
+        case FieldKind::Float:
+            if (f.size == 4) out = Value::num(load<float>(p));
+            else if (f.size == 8) out = Value::num(load<double>(p));
+            else return false;
+            return true;
+        case FieldKind::Vec3:
+            if (f.size != 12 || axis < 0 || axis > 2) return false;
+            out = Value::num(load<float>(p + 4 * axis));
+            return true;
+        case FieldKind::String:
+            out = Value::str(std::string(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), f.size)));
+            return true;
+        case FieldKind::Asset:
+            if (f.size != 8) return false;
+            out = Value::num(static_cast<double>(load<uint64_t>(p)));
+            return true;
+        default: return false;
+    }
+}
+
+// Writes a value (text from an action's args) into an event field. False: it does not fit the field.
+bool writeField(const FieldDesc& f, uint8_t* p, const Value& v) {
+    auto put = [&](auto x) { std::memcpy(p, &x, sizeof(x)); };
+    const double n = v.asNumber();
+    switch (f.kind) {
+        case FieldKind::Bool: *p = v.truthy() ? 1 : 0; return true;
+        case FieldKind::Int:
+            switch (f.size) {
+                case 1: put(static_cast<int8_t>(n)); return true;
+                case 2: put(static_cast<int16_t>(n)); return true;
+                case 4: put(static_cast<int32_t>(n)); return true;
+                case 8: put(static_cast<int64_t>(n)); return true;
+            }
+            return false;
+        case FieldKind::UInt:
+            switch (f.size) {
+                case 1: put(static_cast<uint8_t>(n)); return true;
+                case 2: put(static_cast<uint16_t>(n)); return true;
+                case 4: put(static_cast<uint32_t>(n)); return true;
+                case 8: put(static_cast<uint64_t>(n)); return true;
+            }
+            return false;
+        case FieldKind::Float:
+            if (f.size == 4) put(static_cast<float>(n));
+            else if (f.size == 8) put(n);
+            else return false;
+            return true;
+        case FieldKind::Vec3: {
+            if (f.size != 12) return false;
+            float xyz[3] = {0, 0, 0};
+            const std::string s = v.asText();
+            std::sscanf(s.c_str(), "%f , %f , %f", &xyz[0], &xyz[1], &xyz[2]);
+            std::memcpy(p, xyz, 12);
+            return true;
+        }
+        case FieldKind::String: {
+            const std::string s = v.asText();
+            std::memset(p, 0, f.size);
+            std::memcpy(p, s.data(), std::min<size_t>(s.size(), f.size ? f.size - 1 : 0));
+            return true;
+        }
+        case FieldKind::Asset: {
+            if (f.size != 8) return false;
+            uint64_t id = 0;
+            if (v.isText) {
+                id = AssetDatabase::idFromString(v.text);
+                if (!id) id = std::strtoull(v.text.c_str(), nullptr, 10);
+            } else {
+                id = static_cast<uint64_t>(n);
+            }
+            put(id);
+            return true;
+        }
+        default: return false;
+    }
+}
+
+const FieldDesc* findField(const ComponentDesc& layout, std::string_view name) {
+    for (const FieldDesc& f : layout.fields)
+        if (f.name == name) return &f;
+    for (const FieldDesc& f : layout.fields)
+        if (equalsNoCase(f.name, name)) return &f;
+    return nullptr;
+}
+
+void copyName(char (&dst)[64], std::string_view name) {
+    std::memset(dst, 0, sizeof(dst));
+    std::memcpy(dst, name.data(), std::min<size_t>(name.size(), sizeof(dst) - 1));
+}
+
+// Lookups of bindings: components of the document's source entity.
+class GameScope final : public ExpressionScope {
+public:
+    GameScope(UiWorld& ui, EntityId source) : ui_(ui), source_(source) {}
+    bool lookup(std::string_view reference, Value& out) override {
+        if (reference == "source") {
+            out = Value::num(source_);
+            return true;
+        }
+        return source_ != kInvalidEntity && ui_.componentValue(source_, reference, out);
+    }
+
+private:
+    UiWorld& ui_;
+    EntityId source_;
+};
+
+// Reactions: event.Field, then the game.
+class EventScope final : public ExpressionScope {
+public:
+    EventScope(const ComponentDesc& layout, const uint8_t* data, ExpressionScope& outer) : layout_(layout), data_(data), outer_(outer) {}
+    bool lookup(std::string_view reference, Value& out) override {
+        if (reference.size() > 6 && reference.substr(0, 6) == "event.") {
+            std::string_view field = reference.substr(6);
+            int axis = -1;
+            if (const size_t dot = field.find('.'); dot != std::string_view::npos) {
+                const std::string_view a = field.substr(dot + 1);
+                axis = a == "x" ? 0 : a == "y" ? 1 : a == "z" ? 2 : -1;
+                field = field.substr(0, dot);
+            }
+            const FieldDesc* f = findField(layout_, field);
+            return f && readField(*f, data_ + f->offset, axis, out);
+        }
+        return outer_.lookup(reference, out);
+    }
+
+private:
+    const ComponentDesc& layout_;
+    const uint8_t* data_;
+    ExpressionScope& outer_;
+};
+
+}  // namespace
+
+// ============================================================================ UiAssets
+
+UiAssets& UiAssets::instance() {
+    static UiAssets assets;
+    return assets;
+}
+
+UiAssets::Entry* UiAssets::load(AssetId id, bool sheet) {
+    if (!id) return nullptr;
+    Entry& e = entries_[id];
+    if (e.loaded) return &e;
+    AssetDatabase* db = activeAssets();
+    const AssetInfo* info = db ? db->find(id) : nullptr;
+    if (!info) return nullptr;
+    e.path = info->path;
+    std::error_code ec;
+    e.time = fs::last_write_time(e.path, ec);
+    e.warnings.clear();
+    std::string error;
+    if (sheet) {
+        auto s = std::make_shared<StyleSheetDesc>();
+        if (readStyleSheet(e.path, *s, &error)) e.sheet = std::move(s);
+        else e.warnings.push_back(error);
+    } else {
+        auto d = std::make_shared<DocumentDesc>();
+        if (readDocument(e.path, *d, &error, &e.warnings)) e.doc = std::move(d);
+        else e.warnings.push_back(error);
+    }
+    e.loaded = true;
+    e.version = nextVersion_++;
+    return &e;
+}
+
+std::shared_ptr<const DocumentDesc> UiAssets::document(AssetId id) {
+    Entry* e = load(id, false);
+    return e ? e->doc : nullptr;
+}
+
+std::shared_ptr<const StyleSheetDesc> UiAssets::styleSheet(AssetId id) {
+    Entry* e = load(id, true);
+    return e ? e->sheet : nullptr;
+}
+
+uint64_t UiAssets::version(AssetId id) {
+    auto it = entries_.find(id);
+    return it == entries_.end() ? 0 : it->second.version;
+}
+
+void UiAssets::poll() {
+    const double now = nowSeconds();
+    if (lastPoll_ >= 0.0 && now - lastPoll_ < 0.5) return;
+    lastPoll_ = now;
+    for (auto& [id, e] : entries_) {
+        if (!e.loaded) continue;
+        std::error_code ec;
+        const auto t = fs::last_write_time(e.path, ec);
+        if (ec || t == e.time) continue;
+        const bool sheet = e.sheet != nullptr;
+        e.loaded = false;
+        e.doc.reset();
+        e.sheet.reset();
+        load(id, sheet);  // a new version: documents built from it reload
+    }
+}
+
+void UiAssets::invalidate(AssetId id) {
+    auto it = entries_.find(id);
+    if (it == entries_.end() || !it->second.loaded) return;
+    const bool sheet = it->second.sheet != nullptr;
+    it->second.loaded = false;
+    it->second.doc.reset();
+    it->second.sheet.reset();
+    load(id, sheet);
+}
+
+void UiAssets::clear() { entries_.clear(); }
+
+std::vector<std::string> UiAssets::warnings(AssetId id) const {
+    auto it = entries_.find(id);
+    return it == entries_.end() ? std::vector<std::string>{} : it->second.warnings;
+}
+
+// ============================================================================ WorldResources
+
+Vec2 WorldResources::measureText(AssetId font, float size, std::string_view text, float wrapWidth) {
+    if (fonts) return fonts->measureText(font, size, text, wrapWidth);
+    // no fonts here (nothing draws yet): about half an em per character
+    float w = 0.0f, line = 0.0f;
+    int lines = 1;
+    for (char c : text) {
+        if (c == '\n') {
+            ++lines;
+            line = 0.0f;
+            continue;
+        }
+        if ((static_cast<unsigned char>(c) & 0xC0) == 0x80) continue;
+        line += size * 0.5f;
+        if (wrapWidth > 0 && line > wrapWidth) {
+            ++lines;
+            line = size * 0.5f;
+        }
+        w = std::max(w, line);
+    }
+    return {w, static_cast<float>(lines) * size * 1.2f};
+}
+
+void WorldResources::wrapLines(AssetId font, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out) {
+    if (fonts) fonts->wrapLines(font, size, text, wrapWidth, out);
+    else UiResources::wrapLines(font, size, text, wrapWidth, out);
+}
+
+float WorldResources::lineHeight(AssetId font, float size) { return fonts ? fonts->lineHeight(font, size) : size * 1.2f; }
+
+bool WorldResources::imageSize(AssetId image, Vec2& out) { return fonts && fonts->imageSize(image, out); }
+
+std::shared_ptr<const DocumentDesc> WorldResources::document(AssetId id) {
+    if (record && std::find(record->begin(), record->end(), id) == record->end()) record->push_back(id);
+    return UiAssets::instance().document(id);
+}
+
+std::shared_ptr<const StyleSheetDesc> WorldResources::styleSheet(AssetId id) {
+    if (record && std::find(record->begin(), record->end(), id) == record->end()) record->push_back(id);
+    return UiAssets::instance().styleSheet(id);
+}
+
+// ============================================================================ documents
+
+// What a document's emit / close actions and signals do: events on the world's bus.
+class DocHost final : public UiHost {
+public:
+    DocHost(UiWorld& world, EntityId entity) : world_(world), entity_(entity) {}
+
+    void emit(UiInstance& ui, int node, const ActionDesc& action, ExpressionScope* scope) override {
+        if (!world_.interactive()) return;
+        EventBus& bus = world_.world().events();
+        const int32_t type = bus.find(action.value);
+        if (type < 0) {
+            world_.warnOnce("UI: event " + action.value + " is not registered yet: nothing handles or reads it (a [Handler] or Events.Read makes it known)");
+            return;
+        }
+        const ComponentDesc& layout = bus.type(static_cast<uint32_t>(type)).layout;
+        std::vector<uint8_t> data(layout.size, 0);
+        if (layout.defaults.size() == layout.size) data = layout.defaults;
+        UiWorld::Doc* doc = world_.find(entity_);
+        for (const auto& [key, text] : action.args) {
+            const FieldDesc* f = findField(layout, key);
+            if (!f) {
+                world_.warnOnce("UI: event " + action.value + " has no field " + key);
+                continue;
+            }
+            Value v;
+            if (text == "$document") v = Value::num(entity_);
+            else if (text == "$source") v = Value::num(doc ? world_.sourceOf(*doc) : 0);
+            else if (text == "$element") v = Value::num(ui.idOf(node));
+            else if (text == "$value") v = Value::num(ui.node(node).value);
+            else if (text == "$checked") v = Value::num(ui.node(node).checked ? 1 : 0);
+            else if (text == "$text") v = Value::str(ui.node(node).text);
+            else if (text == "$tag") v = Value::num(static_cast<double>(ui.tagOf(node)));
+            else if (!text.empty() && text[0] == '=') {  // an expression: "=$slot + 1"
+                Expression e;
+                UiInstance::Scope s(ui, node, scope);
+                if (e.parse(std::string_view(text).substr(1))) v = e.evaluate(s);
+            } else {
+                char* end = nullptr;
+                const double d = std::strtod(text.c_str(), &end);
+                v = (!text.empty() && end && *end == 0) ? Value::num(d) : text == "true" ? Value::num(1) : text == "false" ? Value::num(0) : Value::str(text);
+            }
+            if (!writeField(*f, data.data() + f->offset, v)) world_.warnOnce("UI: cannot write " + action.value + "." + key);
+        }
+        bus.emit(static_cast<uint32_t>(type), data.data(), "UI");
+    }
+
+    void close(UiInstance& /*ui*/) override {
+        World& w = world_.world();
+        const ComponentId id = w.registry().idOf(kUiDocumentName);
+        if (auto* c = static_cast<UiDocument*>(w.get(id, entity_))) c->flags |= kUiHidden;
+        if (UiWorld::Doc* doc = world_.find(entity_)) doc->flags |= kUiHidden;
+    }
+
+    void signal(UiInstance& /*ui*/, SignalKind kind, int node) override {
+        if (UiWorld::Doc* doc = world_.find(entity_)) world_.emitSignal(*doc, kind, node);
+    }
+
+private:
+    UiWorld& world_;
+    EntityId entity_;
+};
+
+UiWorld::UiWorld(World& world, ClientHost* client, bool interactive) : world_(world), client_(client), interactive_(interactive) {
+    if (interactive_) events_ = registerUiEvents(world_);
+}
+
+UiWorld::~UiWorld() {
+    if (!interactive_) return;
+    for (const auto& [type, id] : subscriptions_) world_.events().unsubscribe(id);
+}
+
+void UiWorld::warnOnce(const std::string& text) {
+    if (std::find(warned_.begin(), warned_.end(), text) != warned_.end()) return;
+    warned_.push_back(text);
+    logWarn("{}", text);
+}
+
+UiWorld::Doc* UiWorld::find(EntityId document) {
+    for (Doc& d : docs_)
+        if (d.entity == document) return &d;
+    return nullptr;
+}
+
+UiInstance* UiWorld::instance(EntityId document) {
+    Doc* d = find(document);
+    return d && d->ui && d->ui->loaded() ? d->ui.get() : nullptr;
+}
+
+EntityId UiWorld::sourceOf(const Doc& doc) const {
+    const auto* c = static_cast<const UiDocument*>(world_.get(world_.registry().idOf(kUiDocumentName), doc.entity));
+    if (c && c->source != 0) return c->source;
+    if (doc.flags & kUiSourcePlayer) {
+        if (!client_) return kInvalidEntity;
+        if (const EntityId p = client_->predictedEntity(); p != kInvalidEntity) return p;
+        // the first entity this client owns
+        EntityId best = kInvalidEntity;
+        world_.forEachEntity([&](EntityId e) {
+            if (client_->owns(e) && (best == kInvalidEntity || e < best)) best = e;
+        });
+        return best;
+    }
+    return doc.entity;
+}
+
+void UiWorld::load(Doc& doc, const UiDocument& component) {
+    doc.asset = component.document;
+    doc.dependencies.clear();
+    doc.drawn = false;
+    if (!doc.ui) doc.ui = std::make_unique<UiInstance>();
+    if (!doc.host) doc.host = std::make_unique<DocHost>(*this, doc.entity);
+    doc.ui->setHost(doc.host.get());
+    auto desc = UiAssets::instance().document(doc.asset);
+    resources_.record = &doc.dependencies;
+    if (desc) doc.dependencies.push_back(doc.asset);
+    doc.ui->load(desc, resources_);
+    resources_.record = nullptr;
+    if (!desc) doc.dependencies.push_back(doc.asset);  // reloads once it appears
+    doc.stamp = 0;
+    for (AssetId id : doc.dependencies) doc.stamp = doc.stamp * 31 + UiAssets::instance().version(id);
+    if (!desc && doc.asset) warnOnce("UI: document " + AssetDatabase::idToString(doc.asset) + " not found (UiDocument of entity " + std::to_string(doc.entity) + ")");
+    for (const std::string& p : doc.ui->problems()) warnOnce("UI: " + p);
+}
+
+void UiWorld::sync() {
+    UiAssets::instance().poll();
+    const ComponentId id = world_.registry().idOf(kUiDocumentName);
+    for (Doc& d : docs_) d.seen = false;
+    if (id != kInvalidComponent) {
+        for (EntityId e : world_.entitiesWith(id)) {
+            const auto* c = static_cast<const UiDocument*>(world_.get(id, e));
+            if (!c) continue;
+            Doc* doc = find(e);
+            if (!doc) {
+                docs_.push_back({});
+                doc = &docs_.back();
+                doc->entity = e;
+                doc->asset = ~c->document;  // loads below
+            }
+            doc->seen = true;
+            const bool wasHidden = (doc->flags & kUiHidden) != 0;
+            doc->flags = c->flags;
+            doc->order = c->order;
+            uint64_t stamp = 0;
+            for (AssetId dep : doc->dependencies) stamp = stamp * 31 + UiAssets::instance().version(dep);
+            if (doc->asset != c->document || stamp != doc->stamp) load(*doc, *c);
+            if (!wasHidden && (doc->flags & kUiHidden) && doc->ui) {
+                doc->ui->resetPointer();
+                doc->ui->focus(-1);
+            }
+        }
+    }
+    docs_.erase(std::remove_if(docs_.begin(), docs_.end(), [](const Doc& d) { return !d.seen; }), docs_.end());
+    // drawing order: lower first (the last one is on top)
+    std::stable_sort(docs_.begin(), docs_.end(), [](const Doc& a, const Doc& b) { return a.order < b.order; });
+}
+
+const UiWorld::FieldRef& UiWorld::resolveReference(std::string_view reference) {
+    const ComponentRegistry& reg = world_.registry();
+    if (referencesSchema_ != reg.count()) {  // components changed (scripts reloaded)
+        references_.clear();
+        referencesSchema_ = reg.count();
+    }
+    auto it = references_.find(std::string(reference));
+    if (it != references_.end()) return it->second;
+    FieldRef ref;
+    // "Health.current", "Game.Health.current", "Transform.position.y": try every split point
+    std::vector<std::string_view> parts;
+    for (size_t start = 0;;) {
+        const size_t dot = reference.find('.', start);
+        parts.push_back(reference.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start));
+        if (dot == std::string_view::npos) break;
+        start = dot + 1;
+    }
+    for (size_t k = 1; k < parts.size() && !ref.valid; ++k) {
+        const std::string_view first = parts[0];
+        const std::string comp(reference.substr(0, static_cast<size_t>(parts[k - 1].data() + parts[k - 1].size() - first.data())));
+        const ComponentDesc* desc = reg.find(comp);
+        if (!desc) {
+            for (size_t c = 0; c < reg.count() && !desc; ++c) {
+                const ComponentDesc& d = reg.get(static_cast<ComponentId>(c));
+                const std::string& n = d.name;
+                if (n.size() > comp.size() && n[n.size() - comp.size() - 1] == '.' && n.compare(n.size() - comp.size(), comp.size(), comp) == 0)
+                    desc = &d;
+            }
+        }
+        if (!desc) continue;
+        const FieldDesc* f = findField(*desc, parts[k]);
+        if (!f) continue;
+        int axis = -1;
+        if (k + 1 < parts.size()) {
+            if (k + 2 != parts.size() || f->kind != FieldKind::Vec3) continue;
+            const std::string_view a = parts[k + 1];
+            axis = a == "x" ? 0 : a == "y" ? 1 : a == "z" ? 2 : -1;
+            if (axis < 0) continue;
+        }
+        ref = {desc->id, f, axis, true};
+    }
+    return references_.emplace(std::string(reference), ref).first->second;
+}
+
+bool UiWorld::componentValue(EntityId entity, std::string_view reference, Value& out) {
+    const FieldRef& ref = resolveReference(reference);
+    if (!ref.valid) return false;
+    const auto* data = static_cast<const uint8_t*>(world_.get(ref.component, entity));
+    return data && readField(*ref.field, data + ref.field->offset, ref.axis, out);
+}
+
+void UiWorld::emitSignal(Doc& doc, SignalKind kind, int node) {
+    if (!interactive_ || !doc.ui) return;
+    UiInstance& ui = *doc.ui;
+    EventBus& bus = world_.events();
+    const std::string name = node >= 0 && ui.isAlive(node) ? ui.node(node).desc.name : std::string();
+    const uint32_t element = node >= 0 ? ui.idOf(node) : 0;
+    const int64_t tag = node >= 0 ? ui.tagOf(node) : 0;
+    switch (kind) {
+        case SignalKind::Click: {
+            if (events_.clicked < 0) return;
+            UiClicked e;
+            e.asset = doc.asset;
+            e.tag = tag;
+            e.document = doc.entity;
+            e.element = element;
+            copyName(e.name, name);
+            if (bus.type(static_cast<uint32_t>(events_.clicked)).layout.size == sizeof(e)) bus.emit(static_cast<uint32_t>(events_.clicked), &e, "UI");
+            break;
+        }
+        case SignalKind::Change: {
+            if (events_.changed < 0) return;
+            const UiInstance::Node& n = ui.node(node);
+            UiValueChanged e;
+            e.asset = doc.asset;
+            e.tag = tag;
+            e.document = doc.entity;
+            e.element = element;
+            switch (n.desc.type) {
+                case ElementType::Toggle: e.value = n.checked ? 1.0f : 0.0f; e.index = n.checked ? 1 : 0; break;
+                case ElementType::Dropdown: e.value = n.value; e.index = static_cast<int32_t>(std::lround(n.value)); break;
+                case ElementType::InputField: e.value = static_cast<float>(n.text.size()); break;
+                default: e.value = n.value; break;
+            }
+            copyName(e.name, name);
+            if (bus.type(static_cast<uint32_t>(events_.changed)).layout.size == sizeof(e)) bus.emit(static_cast<uint32_t>(events_.changed), &e, "UI");
+            break;
+        }
+        case SignalKind::Submit: {
+            if (events_.submitted < 0) return;
+            UiSubmitted e;
+            e.asset = doc.asset;
+            e.tag = tag;
+            e.document = doc.entity;
+            e.element = element;
+            copyName(e.name, name);
+            copyName(e.text, ui.node(node).text);
+            if (bus.type(static_cast<uint32_t>(events_.submitted)).layout.size == sizeof(e)) bus.emit(static_cast<uint32_t>(events_.submitted), &e, "UI");
+            break;
+        }
+        case SignalKind::Cancel: {
+            if (events_.canceled < 0) return;
+            UiCanceled e;
+            e.asset = doc.asset;
+            e.document = doc.entity;
+            e.element = element;
+            if (bus.type(static_cast<uint32_t>(events_.canceled)).layout.size == sizeof(e)) bus.emit(static_cast<uint32_t>(events_.canceled), &e, "UI");
+            break;
+        }
+    }
+}
+
+void UiWorld::subscribeReactions() {
+    if (!interactive_) return;
+    EventBus& bus = world_.events();
+    for (Doc& d : docs_) {
+        if (!d.ui || !d.ui->loaded()) continue;
+        for (const UiInstance::Reaction& r : d.ui->reactions()) {
+            if (!d.ui->isAlive(r.node)) continue;
+            const std::string& name = d.ui->reaction(r).event;
+            auto it = reactionTypes_.find(name);
+            int32_t type = it == reactionTypes_.end() ? -1 : it->second;
+            if (type < 0) {
+                type = bus.find(name);  // known once game code registered it
+                if (type < 0) continue;
+                reactionTypes_[name] = type;
+            }
+            if (subscriptions_.count(type)) continue;
+            subscriptions_[type] = bus.subscribe(static_cast<uint32_t>(type), [this, type](const void* data) { onEvent(type, data); }, "UI reactions");
+        }
+    }
+}
+
+void UiWorld::onEvent(int32_t type, const void* data) {
+    const ComponentDesc& layout = world_.events().type(static_cast<uint32_t>(type)).layout;
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    for (Doc& d : docs_) {
+        if (!d.ui || !d.ui->loaded()) continue;
+        UiInstance& ui = *d.ui;
+        GameScope game(*this, sourceOf(d));
+        EventScope scope(layout, bytes, game);
+        const auto reactions = ui.reactions();  // a reaction may add elements (and reactions)
+        for (const UiInstance::Reaction& r : reactions) {
+            if (!ui.isAlive(r.node)) continue;
+            const ReactionDesc& rd = ui.reaction(r);
+            if (rd.event != layout.name) continue;
+            bool match = true;
+            for (const auto& [field, want] : rd.where) {
+                const FieldDesc* f = findField(layout, field);
+                Value have;
+                if (!f || !readField(*f, bytes + f->offset, -1, have)) {
+                    match = false;
+                    break;
+                }
+                Value expected;
+                if (want == "$source") expected = Value::num(sourceOf(d));
+                else if (want == "$document") expected = Value::num(d.entity);
+                else if (want == "$tag") expected = Value::num(static_cast<double>(ui.tagOf(r.node)));
+                else if (!want.empty() && want[0] == '$') {
+                    if (!ui.var(std::string_view(want).substr(1), expected)) expected = Value::num(0);
+                } else {
+                    char* end = nullptr;
+                    const double v = std::strtod(want.c_str(), &end);
+                    expected = (!want.empty() && end && *end == 0) ? Value::num(v) : Value::str(want);
+                }
+                const bool equal = have.isText || expected.isText ? have.asText() == expected.asText() : have.number == expected.number;
+                if (!equal) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) ui.runActions(r.node, rd.actions, &scope);
+        }
+    }
+}
+
+namespace {
+// SDL scancodes of the keys the UI uses (me/core/Input.h: keys are SDL scancodes)
+constexpr int kKeyReturn = 40, kKeyEscape = 41, kKeyBackspace = 42, kKeyTab = 43, kKeySpace = 44, kKeyHome = 74, kKeyDelete = 76,
+              kKeyEnd = 77, kKeyRight = 79, kKeyLeft = 80, kKeyDown = 81, kKeyUp = 82, kKeyPadEnter = 88, kKeyLCtrl = 224, kKeyLShift = 225,
+              kKeyRCtrl = 228, kKeyRShift = 229;
+}  // namespace
+
+void UiWorld::processInput(InputState& in, float dt) {
+    if (!interactive_) return;
+    sync();
+    const bool focused = in.focused != 0;
+    const float px = in.mouseX / inputScale_, py = in.mouseY / inputScale_;
+    bool pointerFree = focused && in.cursorLocked == 0 && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
+    const bool down = (in.mouseButtons & (1u << kMouseLeft)) != 0;
+    const bool pressed = (in.mousePressed & (1u << kMouseLeft)) != 0;
+    const bool released = (in.mouseReleased & (1u << kMouseLeft)) != 0;
+
+    // navigation from the gamepad: d-pad presses, and the left stick crossing half way
+    const float sx = in.gamepadAxes[kGamepadLeftX], sy = in.gamepadAxes[kGamepadLeftY];
+    auto edge = [](float now, float before, float dir) { return now * dir > 0.5f && before * dir <= 0.5f; };
+    bool stickUp = edge(sy, stickY_, 1), stickDown = edge(sy, stickY_, -1), stickLeft = edge(sx, stickX_, -1), stickRight = edge(sx, stickX_, 1);
+    // held: repeat every 0.15 s after 0.4 s
+    if (std::fabs(sx) > 0.5f || std::fabs(sy) > 0.5f) {
+        stickRepeat_ += dt;
+        if (stickRepeat_ > 0.4f) {
+            stickRepeat_ -= 0.15f;
+            stickUp |= sy > 0.5f;
+            stickDown |= sy < -0.5f;
+            stickLeft |= sx < -0.5f;
+            stickRight |= sx > 0.5f;
+        }
+    } else {
+        stickRepeat_ = 0.0f;
+    }
+    stickX_ = sx;
+    stickY_ = sy;
+    auto pad = [&](uint32_t b) { return (in.gamepadPressed & (1u << b)) != 0; };
+    auto key = [&](int sc) { return in.pressedOrRepeated(sc); };
+
+    UiInputFrame base;
+    base.down = down;
+    base.pressed = pressed;
+    base.released = released;
+    base.wheel = {in.wheelX, in.wheel};
+    base.dt = dt;
+    if (focused) {
+        base.typed = std::string_view(in.text, in.textLength);
+        base.backspace = key(kKeyBackspace);
+        base.del = key(kKeyDelete);
+        base.left = key(kKeyLeft);
+        base.right = key(kKeyRight);
+        base.home = key(kKeyHome);
+        base.end = key(kKeyEnd);
+        base.enter = in.pressed[kKeyReturn] || in.pressed[kKeyPadEnter];
+        base.escape = in.pressed[kKeyEscape] != 0;
+        base.tab = key(kKeyTab);
+        base.shift = in.keys[kKeyLShift] || in.keys[kKeyRShift];
+        base.ctrl = in.keys[kKeyLCtrl] || in.keys[kKeyRCtrl];
+        base.navUp = key(kKeyUp) || pad(kGamepadDpadUp) || stickUp;
+        base.navDown = key(kKeyDown) || pad(kGamepadDpadDown) || stickDown;
+        base.navLeft = key(kKeyLeft) || pad(kGamepadDpadLeft) || stickLeft;
+        base.navRight = key(kKeyRight) || pad(kGamepadDpadRight) || stickRight;
+        base.submit = base.enter || in.pressed[kKeySpace] || pad(kGamepadSouth);
+        base.cancel = base.escape || pad(kGamepadEast);
+    }
+
+    bool overUi = false, captured = false, keyboard = false, navigation = false, wantsText = false, modal = false;
+    // top first: the last document is drawn on top
+    for (auto it = docs_.rbegin(); it != docs_.rend(); ++it) {
+        Doc& d = *it;
+        if (!d.visible()) continue;
+        UiInputFrame f = base;
+        const Vec2 local{(px - d.origin.x) / d.scale, (py - d.origin.y) / d.scale};
+        f.hasPointer = pointerFree && d.drawn && local.x >= 0 && local.y >= 0 && local.x < d.drawnSize.x && local.y < d.drawnSize.y;
+        f.pointer = local;
+        if (keyboard) {  // one text field types
+            f.typed = {};
+            f.backspace = f.del = f.left = f.right = f.home = f.end = f.enter = f.escape = f.tab = false;
+        }
+        if (navigation || modal) f.navUp = f.navDown = f.navLeft = f.navRight = f.submit = f.cancel = false;
+        if (modal) f.hasPointer = false;
+        const UiInputResult r = d.ui->processInput(f);
+        const bool passThrough = (d.flags & kUiPassThrough) != 0;
+        if ((r.pointerOver || r.pointerCaptured) && f.hasPointer) {
+            pointerFree = false;  // documents below do not get it
+            if (!passThrough) overUi = true;
+        }
+        captured |= r.pointerCaptured && !passThrough;
+        keyboard |= r.keyboardCaptured;
+        navigation |= r.navigationUsed;
+        wantsText |= r.wantsText;
+        if (d.flags & kUiModal) modal = true;
+    }
+    pointerOverUi_ = overUi || captured;
+
+    // what the UI used, the game does not see
+    if (overUi || captured) {
+        in.mousePressed = 0;
+        in.mouseReleased = 0;
+        in.wheel = in.wheelX = 0.0f;
+    }
+    if (captured) in.mouseButtons &= ~(1u << kMouseLeft);
+    if (keyboard) {
+        std::memset(in.keys, 0, sizeof(in.keys));
+        std::memset(in.pressed, 0, sizeof(in.pressed));
+        in.repeatedCount = 0;
+    }
+    if (navigation) {
+        for (int k : {kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyReturn, kKeyPadEnter, kKeyEscape, kKeySpace}) in.pressed[k] = 0;
+        in.gamepadPressed &= ~((1u << kGamepadDpadUp) | (1u << kGamepadDpadDown) | (1u << kGamepadDpadLeft) | (1u << kGamepadDpadRight) |
+                               (1u << kGamepadSouth) | (1u << kGamepadEast));
+    }
+    if (modal) {  // a pause menu: the game gets nothing at all
+        std::memset(in.keys, 0, sizeof(in.keys));
+        std::memset(in.pressed, 0, sizeof(in.pressed));
+        in.mouseButtons = in.mousePressed = in.mouseReleased = 0;
+        in.mouseDeltaX = in.mouseDeltaY = in.wheel = in.wheelX = 0.0f;
+        in.gamepadButtons = in.gamepadPressed = 0;
+        for (float& a : in.gamepadAxes) a = 0.0f;
+    }
+    in.text[0] = 0;
+    in.textLength = 0;
+    in.textInput = wantsText ? 1 : 0;
+}
+
+void UiWorld::update(float dt) {
+    sync();
+    subscribeReactions();
+    for (Doc& d : docs_) {
+        if (!d.visible()) continue;
+        GameScope game(*this, sourceOf(d));
+        d.ui->update(dt, &game);
+    }
+}
+
+// ============================================================================ UiSystem
+
+UiSystem::UiSystem(ClientHost& client) : client_(client), ui_(client.world(), &client, true) {}
+
+void UiSystem::preUpdate(World& /*world*/, float dt) {
+    ME_PROFILE_SCOPE("UI input");
+    ui_.processInput(client_.input(), dt);
+}
+
+void UiSystem::update(World& /*world*/, float dt) {
+    ME_PROFILE_SCOPE("UI");
+    ui_.update(dt);
+}
+
+}  // namespace me::ui

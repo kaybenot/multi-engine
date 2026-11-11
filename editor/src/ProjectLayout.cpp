@@ -46,7 +46,10 @@ bool isContent(AssetType t) {
         case AssetType::ShaderGraph:
         case AssetType::Material:
         case AssetType::Animation:
-        case AssetType::AudioEvent: return true;
+        case AssetType::AudioEvent:
+        case AssetType::UiDocument:
+        case AssetType::UiStyleSheet:
+        case AssetType::Font: return true;
         default: return false;
     }
 }
@@ -108,6 +111,9 @@ const char* assetFolderFor(AssetType type) {
         case AssetType::Material: return "Materials";
         case AssetType::Animation: return "Animations";
         case AssetType::Text: return "Data";
+        case AssetType::UiDocument:
+        case AssetType::UiStyleSheet: return "UI";
+        case AssetType::Font: return "Fonts";
         default: return "";
     }
 }

@@ -227,6 +227,7 @@ namespace MultiEngine.Generators
             string display = type.ToDisplayString();
             if (display == "System.Numerics.Vector3") return "Vec3";
             if (display == "MultiEngine.EntityId") return "UInt";
+            if (display == "MultiEngine.UiId") return "UInt";  // package me.ui: an element of a UI document
             if (display == "MultiEngine.AssetRef") return "Asset";
             if (display == "MultiEngine.FixedString64") return "String";
             return type.IsUnmanagedType ? "Raw" : null;

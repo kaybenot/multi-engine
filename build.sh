@@ -94,7 +94,7 @@ if [ "$ACTION" = test ]; then
     "$BUILDDIR/bin/engine_tests" --sdk-project "$SDKPROJ"
     # the editor's tool registry and MCP server (only where the editor is built)
     if [ -x "$BUILDDIR/bin/editor_tools_tests" ]; then "$BUILDDIR/bin/editor_tools_tests"; fi
-    for t in animation_tests audio_tests steamaudio_tests; do
+    for t in animation_tests audio_tests steamaudio_tests ui_tests; do
         if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
     done
     if [ -f bin/tests/Engine.Managed.Tests.dll ]; then

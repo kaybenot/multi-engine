@@ -37,6 +37,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
 #include "me/render/InputCollector.h"
+#include "me/render/ViewOverlay.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/render/WorldView.h"
 #include "me/replication/ClientHost.h"
@@ -212,6 +213,7 @@ int main(int argc, char** argv) {
                 connect();
             }
             inputCollector.applyCursor(app.window(), input);  // the game asked for mouse look (Input.CursorLocked)
+            inputCollector.applyTextInput(app.window(), input);  // a text field of the game's UI has focus
             input.endFrame();
         }
 
@@ -262,6 +264,22 @@ int main(int argc, char** argv) {
         }
         view.time = static_cast<float>(time);
         view.deltaTime = dt;
+        // --- the game's UI (package me.ui) and other overlays of packages, over the scene
+        if (connection.host) {
+            render::ViewOverlay overlay;
+            overlay.draw = ImGui::GetBackgroundDrawList();
+            overlay.x = vp->Pos.x;
+            overlay.y = vp->Pos.y;
+            overlay.width = vp->Size.x;
+            overlay.height = vp->Size.y;
+            overlay.inputScale = vp->FramebufferScale.x;
+            overlay.world = &connection.host->world();
+            overlay.client = connection.host.get();
+            overlay.renderer = &renderer;
+            overlay.camera = hasCamera ? &view : nullptr;
+            overlay.dt = dt;
+            render::drawViewOverlays(game.packages(), overlay);
+        }
         app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
         const render::RenderStats& rs = renderer.stats();
         ME_PROFILE_COUNTER("Draw calls", rs.drawCalls);

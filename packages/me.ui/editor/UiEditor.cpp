@@ -1,0 +1,553 @@
+// Editor part of package me.ui: the UI Builder window, UI documents / style sheets in the Create
+// menus and the inspector (a live preview of a document), fonts' previews, Entity > UI, the
+// UiDocument component's flags, world-space markers in the scene view, and the ui_document /
+// ui_status tools for AI assistants.
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <map>
+
+#include <nlohmann/json.hpp>
+
+#include "UiBuilder.h"
+#include "me/core/Log.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorPackage.h"
+#include "me/editor/EditorTools.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/netcode/NetComponents.h"
+#include "me/packages/Package.h"
+#include "me/render/SceneRenderer.h"
+#include "me/replication/ClientHost.h"
+#include "me/runtime/PlaySession.h"
+#include "me/ui/UiComponents.h"
+#include "me/ui/UiRender.h"
+#include "me/ui/UiSystem.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+namespace me::editor {
+
+namespace fs = std::filesystem;
+namespace mui = ::me::ui;
+using ojson = nlohmann::ordered_json;
+
+namespace {
+
+fs::path uniqueFile(const fs::path& folder, const std::string& stem, const std::string& ext) {
+    std::error_code ec;
+    fs::path p = folder / (stem + ext);
+    for (int i = 2; fs::exists(p, ec); ++i) p = folder / (stem + " " + std::to_string(i) + ext);
+    return p;
+}
+
+mui::StyleSheetDesc starterSheet() {
+    mui::StyleSheetDesc s;
+    auto color = [](const char* hex) {
+        mui::Color c;
+        mui::parseColor(hex, c);
+        return c;
+    };
+    auto value = [&](const char* hex) { return mui::ColorValue{color(hex), ""}; };
+    auto token = [](const char* name) { return mui::ColorValue{{}, name}; };
+    s.tokens = {{"accent", color("#4a90e2")}, {"text", color("#ffffff")}, {"muted", color("#aab3c0")},
+                {"panel", color("#161a21e8")}, {"danger", color("#e05555")}};
+    mui::StyleClass title{"title", {}};
+    title.rule.normal.fontSize = 56.0f;
+    title.rule.normal.color = token("text");
+    mui::StyleClass subtitle{"subtitle", {}};
+    subtitle.rule.normal.fontSize = 28.0f;
+    subtitle.rule.normal.color = token("muted");
+    mui::StyleClass primary{"primary", {}};
+    primary.rule.normal.background = token("accent");
+    primary.rule.hover.background = value("#6aa8f0");
+    primary.rule.pressed.background = value("#3a78c2");
+    mui::StyleClass panel{"panel", {}};
+    panel.rule.normal.background = token("panel");
+    panel.rule.normal.radius = 12.0f;
+    panel.rule.normal.shadowColor = value("#00000099");
+    panel.rule.normal.shadowSize = 16.0f;
+    panel.rule.normal.shadowOffset = mui::Vec2{0, 6};
+    mui::StyleClass danger{"danger", {}};
+    danger.rule.normal.background = token("danger");
+    danger.rule.normal.fillColor = token("danger");
+    s.classes = {title, subtitle, primary, panel, danger};
+    return s;
+}
+
+bool isUiFile(const AssetInfo& a) { return a.type == AssetType::UiDocument || a.type == AssetType::UiStyleSheet; }
+
+class UiEditor final : public EditorPackage {
+public:
+    void attach(EditorContext& context) override {
+        EditorPackage::attach(context);
+        builder_ = std::make_unique<UiBuilder>(context);
+    }
+
+    void detach() override {
+        if (builder_ && builder_->dirty()) builder_->save();  // closing the project never loses an edit
+        builder_.reset();
+        previews_.clear();
+        mui::UiAssets::instance().clear();
+    }
+
+    void onEvent(EditorEvent event) override {
+        if (event == EditorEvent::FilesChanged && builder_) builder_->onFilesChanged();
+    }
+
+    bool wantsShortcuts() const override { return builder_ && builder_->focused(); }
+
+    // ---- files
+    void drawCreateMenu(const fs::path& folder) override {
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("UI Document"))) createDocument(folder);
+        if (ImGui::MenuItem(tr("UI Style Sheet"))) createSheet(folder);
+    }
+
+    bool openAsset(const AssetInfo& asset) override {
+        if (!isUiFile(asset)) return false;
+        openBuilder(asset.path);
+        return true;
+    }
+
+    void drawFileContextMenu(const AssetInfo& asset) override {
+        if (asset.type == AssetType::UiDocument && ImGui::MenuItem(tr("Open in UI Builder"))) openBuilder(asset.path);
+    }
+
+    bool drawAssetInspector(const AssetInfo& info) override {
+        if (info.type == AssetType::UiDocument) return documentInspector(info);
+        if (info.type == AssetType::UiStyleSheet) return sheetInspector(info);
+        if (info.type == AssetType::Font) return fontInspector(info);
+        return false;
+    }
+
+    // ---- menus and windows
+    void drawMenu(Menu menu) override {
+        if (menu == Menu::Window) {
+            if (ImGui::BeginMenu(tr("UI"))) {
+                ImGui::MenuItem(tr("UI Builder"), nullptr, &context_->windowOpen("UiBuilder"));
+                ImGui::EndMenu();
+            }
+        }
+        if (menu == Menu::Entity) {
+            if (ImGui::BeginMenu(tr("UI"))) {
+                if (ImGui::MenuItem(tr("Screen UI (new document)"))) createUiEntity(false);
+                if (ImGui::MenuItem(tr("World-space UI (name plate)"))) createUiEntity(true);
+                ImGui::EndMenu();
+            }
+        }
+    }
+
+    void drawWindows() override {
+        bool& open = context_->windowOpen("UiBuilder");
+        if (open && builder_) builder_->draw(open);
+    }
+
+    // ---- the UiDocument component
+    bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* data, FieldWidget& out) override {
+        if (c.name != kUiDocumentName) return false;
+        const auto* doc = reinterpret_cast<const UiDocument*>(data);
+        const bool world = doc && (doc->flags & kUiWorldSpace);
+        if (f.name == "document") {
+            out.label = "Document";
+            out.tooltip = "The .meui to show (double-click it to edit it in the UI Builder)";
+            out.assetTypes = 1u << static_cast<uint32_t>(AssetType::UiDocument);
+        } else if (f.name == "flags") {
+            out.kind = FieldWidget::Kind::Hidden;  // checkboxes below
+        } else if (f.name == "order") {
+            out.tooltip = "Drawing order: higher on top (and first to get the mouse)";
+        } else if (f.name == "source") {
+            out.label = "Bindings Source";
+            out.tooltip = "The entity whose components bindings read (Health.current); 0 = this entity, or the local player (see below)";
+        } else if (f.name == "worldScale") {
+            out.kind = world ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
+            out.label = "Meters Per Unit";
+            out.tooltip = "World space: how big one unit of the document is (0.01: a 200-unit plate is 2 m wide)";
+        } else if (f.name == "worldOffset") {
+            out.kind = world ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
+            out.label = "Offset";
+            out.tooltip = "World space: from the entity's position (above the head: 0, 2, 0)";
+        } else if (f.name == "maxDistance") {
+            out.kind = world ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
+            out.tooltip = "World space: hidden farther from the camera (0 = always shown)";
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
+        if (c.name != kUiDocumentName) return false;
+        auto* doc = static_cast<UiDocument*>(world.get(c.id, e));
+        if (!doc) return false;
+        bool changed = false;
+        struct Flag {
+            uint32_t bit;
+            const char* label;
+            const char* tooltip;
+        };
+        static const Flag kFlags[] = {
+            {kUiHidden, TR_NOOP("Not shown"), TR_NOOP("Not shown and takes no input (Ui.Show / Ui.Hide in C#)")},
+            {kUiWorldSpace, TR_NOOP("World space"), TR_NOOP("At the entity, in the 3D world (name plates, health bars), instead of over the screen")},
+            {kUiConstantSize, TR_NOOP("Constant size"), TR_NOOP("World space: the same size at every distance")},
+            {kUiSourcePlayer, TR_NOOP("Bind to the local player"), TR_NOOP("Bindings read the entity this client owns (the HUD of the player)")},
+            {kUiPassThrough, TR_NOOP("Mouse passes through"), TR_NOOP("Never takes the mouse from the game (HUDs that only show)")},
+            {kUiModal, TR_NOOP("Modal"), TR_NOOP("While shown the game gets no mouse, keyboard or gamepad (pause menus)")},
+        };
+        if (ui::beginProperties("##uiflags")) {
+            for (const Flag& f : kFlags) {
+                ui::propertyRow(tr(f.label), tr(f.tooltip));
+                bool on = (doc->flags & f.bit) != 0;
+                if (ImGui::Checkbox((std::string("##") + f.label).c_str(), &on)) {
+                    doc->flags = on ? doc->flags | f.bit : doc->flags & ~f.bit;
+                    changed = true;
+                }
+            }
+            ui::endProperties();
+        }
+        const AssetInfo* info = doc->document ? context_->assets().find(doc->document) : nullptr;
+        if (info) {
+            if (ui::button(tr("Open in UI Builder"), ui::Icon::Window)) openBuilder(info->path);
+        } else if (ui::button(tr("New document"), ui::Icon::Plus, tr("Creates Assets/UI/<name>.meui and shows it here"))) {
+            const fs::path file = createDocument(context_->project().root / "Assets" / "UI");
+            if (!file.empty()) {
+                doc->document = context_->assets().ensure(file);
+                changed = true;
+            }
+        }
+        if (!world.has(world.registry().idOf(kClientOnlyName), e))
+            ui::helpBox(tr("UI exists only on clients: add ClientOnly to this entity, or the server warns about an unknown component."), 1);
+        return changed;
+    }
+
+    void drawSceneOverlay(const SceneOverlay& view) override {
+        if (!view.world || view.selected == kInvalidEntity) return;
+        const ComponentRegistry& reg = view.world->registry();
+        const auto* doc = static_cast<const UiDocument*>(view.world->get(reg.idOf(kUiDocumentName), view.selected));
+        const auto* t = static_cast<const Transform*>(view.world->get(reg.idOf(kTransformName), view.selected));
+        if (!doc || !t || !(doc->flags & kUiWorldSpace)) return;
+        ImVec2 base, at;
+        if (!view.project(t->position, base) || !view.project(t->position + doc->worldOffset, at)) return;
+        const ImU32 col = ui::accentColor();
+        view.draw->AddLine(base, at, (col & 0x00FFFFFF) | 0x90000000, 1.5f);
+        view.draw->AddCircleFilled(at, 5.0f, col);
+        view.draw->AddText(ImVec2(at.x + 8, at.y - 8), col, tr("UI"));
+    }
+
+    // ---- tools for AI assistants
+    void registerTools(ToolRegistry& tools) override {
+        tools.add({
+            .name = "ui_document",
+            .title = "Read / write a UI document or style sheet",
+            .description =
+                "Game UI (package me.ui). A .meui document is JSON: {version: 1, scaler: {mode: scaleWithScreen | constantSize, reference: [1920, 1080], "
+                "match: 0..1}, styleSheets: [asset ids of .meuss], tokens: {name: '#rrggbbaa'}, classes: {name: style}, variables: {name: value}, "
+                "navigation: bool (gamepad / arrows move the focus), firstFocus, onCancel: [actions], root: element}. An element: {type: Panel | Text | "
+                "Image | Button | Toggle | Slider | ProgressBar | InputField | ScrollView | Dropdown | Template | Spacer, name (unique: code finds it), "
+                "classes: [..], layout: {anchorMin: [x, y], anchorMax, pivot, position, size: [w | 'auto', h | 'auto'], minSize, maxSize, aspect, "
+                "margin: [l, t, r, b], padding, container: none | row | column | grid | wrap, gap, align: start | center | end | stretch, justify: start | "
+                "center | end | spaceBetween | spaceAround, columns, cellSize, grow, alignSelf, ignoreLayout, clip}, style: {background, borderColor, "
+                "borderWidth, radius, color, font (asset id), fontSize, textAlign: left | center | right, verticalAlign: top | middle | bottom, wrap, "
+                "opacity, image (texture asset id), imageMode: stretch | sliced | fit | fill, slice, tint, fillColor, handleColor, shadowColor, shadowSize, "
+                "shadowOffset, transition, hover: {...}, pressed, focused, disabled, selected} (colors '#rrggbb[aa]' or '$token'), text, placeholder, "
+                "password, maxLength, value, min, max, step, checked, options, scrollHorizontal, scrollVertical, template (asset id of a .meui), visible, "
+                "interactable, ignorePointer, bind: {text: 'HP {Health.current} / {Health.max}', value: 'Health.current / Health.max', visible, enabled, "
+                "checked, classIf: {class: expression}}, on: {click | change | submit: [actions]}, react: [{event: 'Game.DamageTaken', where: {Entity: "
+                "'$source'}, do: [actions]}], nav: {up, down, left, right}, children: [...]}. Actions: {do: emit, event, args: {field: value | $value | "
+                "$tag | $document | $source | '=expression'}}, {do: show | hide | toggle | focus, target}, {do: addClass | removeClass | toggleClass | "
+                "flash, target, class, seconds}, {do: setText, target, text}, {do: setVar, name, value}, {do: close}. Bindings read components of the "
+                "UiDocument's source entity (Component.field), $variables and #Element.value. A .meuss: {version: 1, tokens: {...}, classes: {...}}; a "
+                "class named like a type (Button) styles every element of it. Give `content` to write the file (created if missing, normalized), "
+                "omit it to read. Returns the file, its asset id and problems (bad values, binding errors).",
+            .input = ToolSchema()
+                         .string("path", "The file, e.g. 'Assets/UI/MainMenu.meui' or 'Assets/UI/Theme.meuss'", true)
+                         .object("content", "The whole document or style sheet as JSON (see the description); omit to read"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runDocumentTool(args); },
+        });
+        tools.add({
+            .name = "ui_status",
+            .title = "UI shown in the Game view",
+            .description = "The UI documents of the world in the Game view (a client's in play mode, the edited scene otherwise): their entities, "
+                           "files, flags, and every element with its type, name, rectangle (document units), visibility, text, value, checked state, "
+                           "focus and hover. Use it to check a layout or what a menu shows while playing.",
+            .input = ToolSchema().integer("entity", "Only the document of this entity").integer("depth", "How deep to list elements (default 12)"),
+            .readOnly = true,
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runStatusTool(args); },
+        });
+    }
+
+private:
+    void openBuilder(const fs::path& file) {
+        context_->windowOpen("UiBuilder") = true;
+        context_->focusWindow("UiBuilder");
+        if (builder_) builder_->open(file);
+    }
+
+    fs::path createDocument(const fs::path& folder) {
+        std::error_code ec;
+        fs::create_directories(folder, ec);
+        const fs::path file = uniqueFile(folder, "New UI Document", ".meui");
+        mui::DocumentDesc d = mui::DocumentDesc::make();
+        std::string error;
+        if (!mui::writeDocument(file, d, &error)) {
+            logError("{}", error);
+            return {};
+        }
+        context_->refreshAssets();
+        context_->selectFile(file);
+        return file;
+    }
+
+    void createSheet(const fs::path& folder) {
+        const fs::path file = uniqueFile(folder, "New UI Style Sheet", ".meuss");
+        std::string error;
+        if (!mui::writeStyleSheet(file, starterSheet(), &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        context_->selectFile(file);
+    }
+
+    void createUiEntity(bool worldSpace) {
+        World& world = context_->editWorld();
+        const ComponentId docId = world.registry().idOf(kUiDocumentName);
+        const ComponentId clientOnly = world.registry().idOf(kClientOnlyName);
+        if (docId == kInvalidComponent) return;
+        const EntityId e = context_->createEntity(worldSpace ? tr("Name Plate") : tr("Screen UI"));
+        if (e == kInvalidEntity) return;
+        if (clientOnly != kInvalidComponent) world.add(clientOnly, e);
+        auto* doc = static_cast<UiDocument*>(world.add(docId, e));
+        *doc = UiDocument{};
+        if (worldSpace) doc->flags = kUiWorldSpace | kUiPassThrough;
+        context_->markSceneChanged();
+    }
+
+    // A small live preview of a document (inspector), rebuilt when the file changes.
+    struct Preview {
+        std::unique_ptr<mui::UiInstance> ui;
+        uint64_t version = 0;
+    };
+
+    void drawPreview(const AssetInfo& info, ImVec2 size) {
+        auto desc = mui::UiAssets::instance().document(info.id);
+        if (!desc) return;
+        Preview& p = previews_[info.id];
+        const uint64_t v = mui::UiAssets::instance().version(info.id);
+        if (!p.ui || p.version != v) {
+            p.ui = std::make_unique<mui::UiInstance>();
+            p.ui->load(desc, previewResources_);
+            p.version = v;
+        }
+        previewResources_.fonts = &mui::ImGuiResources::instance();
+        mui::ImGuiResources::instance().setRenderer(&context_->renderer());
+        const mui::Vec2 ref = desc->scaler.reference;
+        const float view = std::min(size.x / std::max(1.0f, ref.x), size.y / std::max(1.0f, ref.y));
+        const ImVec2 frame(ref.x * view, ref.y * view);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(frame);
+        ImDrawList* d = ImGui::GetWindowDrawList();
+        d->AddRectFilledMultiColor(at, ImVec2(at.x + frame.x, at.y + frame.y), IM_COL32(52, 60, 72, 255), IM_COL32(52, 60, 72, 255),
+                                   IM_COL32(30, 33, 38, 255), IM_COL32(30, 33, 38, 255));
+        p.ui->setView(ref.x, ref.y);
+        p.ui->update(ImGui::GetIO().DeltaTime, nullptr);
+        mui::DrawParams dp;
+        dp.draw = d;
+        dp.origin = at;
+        dp.scale = view * p.ui->scale();
+        dp.clip = ImVec4(at.x, at.y, at.x + frame.x, at.y + frame.y);
+        mui::drawInstance(*p.ui, dp);
+        d->AddRect(at, ImVec2(at.x + frame.x, at.y + frame.y), IM_COL32(110, 120, 135, 255));
+    }
+
+    bool documentInspector(const AssetInfo& info) {
+        auto desc = mui::UiAssets::instance().document(info.id);
+        if (ui::button(tr("Open in UI Builder"), ui::Icon::Window, nullptr, false, -1)) openBuilder(info.path);
+        ImGui::Spacing();
+        if (!desc) {
+            ui::helpBox(tr("This file is not a valid UI document."), 2);
+        } else {
+            drawPreview(info, ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().x * 0.75f));
+            size_t count = 0;
+            std::vector<const mui::ElementDesc*> stack{&desc->root};
+            while (!stack.empty()) {
+                const mui::ElementDesc* e = stack.back();
+                stack.pop_back();
+                ++count;
+                for (const auto& c : e->children) stack.push_back(&c);
+            }
+            ImGui::TextDisabled("%s", trf("{} elements, designed at {} x {}", count, static_cast<int>(desc->scaler.reference.x),
+                                          static_cast<int>(desc->scaler.reference.y))
+                                          .c_str());
+            ui::hint(tr("C#: UiDocuments.<file name>.Asset opens it (Ui.Open), UiDocuments.<file name>.<element> are its elements."));
+        }
+        for (const std::string& w : mui::UiAssets::instance().warnings(info.id)) ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", w.c_str());
+        return true;
+    }
+
+    bool sheetInspector(const AssetInfo& info) {
+        if (ui::button(tr("Open in UI Builder"), ui::Icon::Palette, nullptr, false, -1)) openBuilder(info.path);
+        auto sheet = mui::UiAssets::instance().styleSheet(info.id);
+        if (!sheet) {
+            ui::helpBox(tr("This file is not a valid style sheet."), 2);
+            return true;
+        }
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", tr("Color tokens"));
+        for (const auto& [name, c] : sheet->tokens) {
+            ImGui::ColorButton(("##" + name).c_str(), ImVec4(c.r, c.g, c.b, c.a), ImGuiColorEditFlags_AlphaPreviewHalf, ImVec2(16, 16));
+            ImGui::SameLine();
+            ImGui::Text("$%s  %s", name.c_str(), mui::colorToString(c).c_str());
+        }
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", tr("Classes"));
+        for (const mui::StyleClass& c : sheet->classes) ImGui::BulletText("%s", c.name.c_str());
+        return true;
+    }
+
+    bool fontInspector(const AssetInfo& info) {
+        ImFont* font = mui::ImGuiResources::instance().font(info.id);
+        if (!font) return false;
+        ImDrawList* d = ImGui::GetWindowDrawList();
+        for (float size : {16.0f, 28.0f, 48.0f}) {
+            const char* sample = "Zażółć gęślą jaźń 0123 AaBbCc";
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            d->AddText(font, size, at, ImGui::GetColorU32(ImGuiCol_Text), sample);
+            ImGui::Dummy(ImVec2(font->CalcTextSizeA(size, FLT_MAX, 0.0f, sample).x, size * 1.2f));
+        }
+        ui::hint(tr("Use it in a style: Font (UI Builder > Style)."));
+        return true;
+    }
+
+    // ---- tools
+    ToolResult runDocumentTool(const ToolArgs& args) {
+        fs::path path = pathFromUtf8(args.string("path"));
+        if (path.is_relative()) path = context_->project().root / path;
+        const AssetType type = AssetDatabase::typeFromExtension(path);
+        if (type != AssetType::UiDocument && type != AssetType::UiStyleSheet) throw ToolError("the path must end in .meui (a UI document) or .meuss (a style sheet)");
+        const fs::path assets = context_->project().root / "Assets";
+        const fs::path rel = path.lexically_normal().lexically_relative(assets.lexically_normal());
+        if (rel.empty() || *rel.begin() == "..") throw ToolError("UI files belong in Assets/ (e.g. Assets/UI/MainMenu.meui)");
+        std::vector<std::string> warnings;
+        std::string error;
+        nlohmann::json out;
+        if (args.has("content")) {
+            const ojson content = ojson::parse(args.get("content").dump());
+            if (type == AssetType::UiDocument) {
+                mui::DocumentDesc d;
+                if (!mui::fromJson(content, d, &warnings)) throw ToolError("content is not a UI document object");
+                if (!mui::writeDocument(path, d, &error)) throw ToolError(error);
+            } else {
+                mui::StyleSheetDesc s;
+                if (!mui::fromJson(content, s, &warnings)) throw ToolError("content is not a style sheet object");
+                if (!mui::writeStyleSheet(path, s, &error)) throw ToolError(error);
+            }
+            context_->refreshAssets();
+            const AssetId id = context_->assets().ensure(path);
+            mui::UiAssets::instance().invalidate(id);
+            if (builder_ && builder_->file() == path) builder_->onFilesChanged();
+            out["written"] = true;
+        }
+        const AssetId id = context_->assets().ensure(path);
+        out["path"] = pathToUtf8(rel);
+        out["assetId"] = AssetDatabase::idToString(id);
+        if (type == AssetType::UiDocument) {
+            mui::DocumentDesc d;
+            if (!mui::readDocument(path, d, &error, &warnings)) throw ToolError(error);
+            out["content"] = nlohmann::json::parse(mui::toJson(d).dump());
+            // binding and template problems, as the runtime sees them
+            mui::WorldResources res;
+            mui::UiInstance check;
+            check.load(std::make_shared<mui::DocumentDesc>(d), res);
+            for (const std::string& p : check.problems()) warnings.push_back(p);
+        } else {
+            mui::StyleSheetDesc s;
+            if (!mui::readStyleSheet(path, s, &error)) throw ToolError(error);
+            out["content"] = nlohmann::json::parse(mui::toJson(s).dump());
+        }
+        out["problems"] = warnings;
+        return ToolResult::json(out);
+    }
+
+    ToolResult runStatusTool(const ToolArgs& args) {
+        World* world = context_->viewedWorld();
+        if (!world) throw ToolError("no world is shown");
+        const ComponentId docId = world->registry().idOf(kUiDocumentName);
+        const int64_t only = args.integer("entity", 0);
+        const int maxDepth = static_cast<int>(args.integer("depth", 12));
+        mui::UiWorld* live = nullptr;
+        if (ClientHost* client = context_->playSession() ? context_->viewedClient() : nullptr)
+            if (auto* system = client->findSystem<mui::UiSystem>()) live = &system->ui();
+        nlohmann::json docs = nlohmann::json::array();
+        for (EntityId e : world->entitiesWith(docId)) {
+            if (only && e != static_cast<EntityId>(only)) continue;
+            const auto* c = static_cast<const UiDocument*>(world->get(docId, e));
+            nlohmann::json j;
+            j["entity"] = e;
+            const AssetInfo* info = context_->assets().find(c->document);
+            j["document"] = info ? info->relative : AssetDatabase::idToString(c->document);
+            j["flags"] = c->flags;
+            j["order"] = c->order;
+            mui::UiInstance* inst = live ? live->instance(e) : nullptr;
+            std::unique_ptr<mui::UiInstance> temp;
+            mui::WorldResources res;
+            if (!inst) {  // edit mode: lay it out at the reference resolution
+                auto desc = mui::UiAssets::instance().document(c->document);
+                if (desc) {
+                    temp = std::make_unique<mui::UiInstance>();
+                    temp->load(desc, res);
+                    temp->setView(desc->scaler.reference.x, desc->scaler.reference.y);
+                    temp->update(0.0f, nullptr);
+                    temp->layout();
+                    inst = temp.get();
+                }
+            }
+            if (inst && inst->root() >= 0) {
+                j["size"] = {inst->size().x, inst->size().y};
+                j["scale"] = inst->scale();
+                std::function<nlohmann::json(int, int)> dump = [&](int i, int depth) {
+                    const auto& n = inst->node(i);
+                    nlohmann::json x;
+                    x["type"] = mui::elementTypeName(n.desc.type);
+                    if (!n.desc.name.empty()) x["name"] = n.desc.name;
+                    x["rect"] = {std::round(n.rect.x), std::round(n.rect.y), std::round(n.rect.w), std::round(n.rect.h)};
+                    if (!n.visible) x["visible"] = false;
+                    if (!n.text.empty()) x["text"] = n.text;
+                    if (n.desc.type == mui::ElementType::Slider || n.desc.type == mui::ElementType::ProgressBar || n.desc.type == mui::ElementType::Dropdown)
+                        x["value"] = n.value;
+                    if (n.desc.type == mui::ElementType::Toggle) x["checked"] = n.checked;
+                    if (inst->focused() == i) x["focused"] = true;
+                    if (inst->hovered() == i) x["hovered"] = true;
+                    if (!n.classes.empty()) x["classes"] = n.classes;
+                    if (n.visible && depth < maxDepth && !n.children.empty()) {
+                        nlohmann::json kids = nlohmann::json::array();
+                        for (int k : n.children)
+                            if (inst->isAlive(k)) kids.push_back(dump(k, depth + 1));
+                        x["children"] = std::move(kids);
+                    }
+                    return x;
+                };
+                j["root"] = dump(inst->root(), 0);
+                if (!inst->problems().empty()) j["problems"] = inst->problems();
+            }
+            docs.push_back(std::move(j));
+        }
+        nlohmann::json out;
+        out["playing"] = context_->playSession() != nullptr;
+        if (live) out["pointerOverUi"] = live->pointerOverUi();
+        out["documents"] = std::move(docs);
+        return ToolResult::json(out);
+    }
+
+    std::unique_ptr<UiBuilder> builder_;
+    std::map<AssetId, Preview> previews_;
+    mui::WorldResources previewResources_;
+};
+
+}  // namespace
+
+std::unique_ptr<EditorPackage> createUiEditor() { return std::make_unique<UiEditor>(); }
+
+}  // namespace me::editor

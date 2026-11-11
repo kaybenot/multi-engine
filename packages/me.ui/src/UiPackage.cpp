@@ -1,0 +1,52 @@
+// Package me.ui: the UiDocument component, a UiSystem in every client world (input before game
+// code, bindings / reactions after it) and the drawing of documents over the game client's window
+// and the editor's Game view (render::ViewOverlayHooks). In the editor's edit mode the edited
+// scene's documents are previewed (no input, no events).
+#include <memory>
+#include <unordered_map>
+
+#include "me/netcode/NetcodeHooks.h"
+#include "me/packages/Package.h"
+#include "me/render/ViewOverlay.h"
+#include "me/replication/ClientHost.h"
+#include "me/ui/UiComponents.h"
+#include "me/ui/UiRender.h"
+#include "me/ui/UiSystem.h"
+
+namespace me {
+
+namespace {
+
+class UiPackage final : public Package, public NetcodeHooks, public render::ViewOverlayHooks {
+public:
+    ~UiPackage() override {
+        previews_.clear();
+        ui::UiAssets::instance().clear();
+    }
+
+    void registerComponents(ComponentRegistry& registry) override { registerUiComponents(registry); }
+
+    void onClientCreated(ClientHost& client) override { client.addSystem(std::make_unique<ui::UiSystem>(client)); }
+
+    void drawViewOverlay(const render::ViewOverlay& view) override {
+        if (!view.world || !view.draw) return;
+        ui::UiWorld* world = nullptr;
+        if (view.client) {
+            if (auto* system = view.client->findSystem<ui::UiSystem>()) world = &system->ui();
+        } else {
+            auto& preview = previews_[view.world];
+            if (!preview) preview = std::make_unique<ui::UiWorld>(*view.world, nullptr, false);
+            world = preview.get();
+        }
+        if (world) ui::drawWorld(*world, view);
+    }
+
+private:
+    std::unordered_map<World*, std::unique_ptr<ui::UiWorld>> previews_;  // the editor's edited scenes
+};
+
+}  // namespace
+
+std::unique_ptr<Package> createUiPackage() { return std::make_unique<UiPackage>(); }
+
+}  // namespace me

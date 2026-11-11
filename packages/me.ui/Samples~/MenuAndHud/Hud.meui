@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "styleSheets": ["5e1a0c11a2b3c401"],
+  "root": {
+    "type": "Panel",
+    "name": "Root",
+    "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]},
+    "ignorePointer": true,
+    "children": [
+      {
+        "type": "Panel",
+        "name": "HealthBox",
+        "classes": ["panel"],
+        "layout": {"anchorMin": [0, 1], "anchorMax": [0, 1], "pivot": [0, 1], "position": [32, -32], "size": [420, "auto"], "padding": 20, "container": "column", "gap": 10},
+        "children": [
+          {"type": "Text", "name": "HealthLabel", "layout": {"size": [0, "auto"]}, "style": {"fontSize": 26}, "bind": {"text": "HP {SampleHealth.Current} / {SampleHealth.Max}"}},
+          {
+            "type": "ProgressBar",
+            "name": "HealthBar",
+            "layout": {"size": [0, 22]},
+            "bind": {"value": "SampleHealth.Current / SampleHealth.Max", "classIf": {"danger": "SampleHealth.Current < 30"}},
+            "react": [{"event": "Samples.UiMenu.Damaged", "where": {"Entity": "$source"}, "do": [{"do": "flash", "class": "hit", "seconds": 0.2}]}]
+          }
+        ]
+      },
+      {
+        "type": "Text",
+        "name": "Hint",
+        "layout": {"anchorMin": [0.5, 0], "anchorMax": [0.5, 0], "pivot": [0.5, 0], "position": [0, 24], "size": ["auto", "auto"]},
+        "style": {"fontSize": 22, "color": "#aab3c0"},
+        "text": "Esc: menu"
+      }
+    ]
+  }
+}

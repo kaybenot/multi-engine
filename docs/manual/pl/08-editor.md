@@ -39,7 +39,7 @@ public partial struct Spawner : IComponent
 }
 ```
 
-Bez `[AssetType]` edytor zgaduje po nazwie pola (`enemyPrefab` przyjmuje prefaby, `hitSound` eventy dźwiękowe, `material` materiały i shader graphy).
+Bez `[AssetType]` edytor zgaduje po nazwie pola (`enemyPrefab` przyjmuje prefaby, `hitSound` eventy dźwiękowe, `material` materiały i shader graphy, `menu` / `hud` dokumenty UI, `font` czcionki).
 
 | Atrybut | Efekt w Inspektorze |
 |---|---|
@@ -59,7 +59,7 @@ Każdy projekt ma ten sam układ, a edytor go pilnuje:
 
 | Folder | Co tam trafia |
 |---|---|
-| `Assets/` | **tylko zawartość**: sceny, prefaby, modele, tekstury, materiały, shader graphy, animacje, dane. Nigdy C# ani dźwięki. Sugerowane podfoldery według rodzaju: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `Data`. |
+| `Assets/` | **tylko zawartość**: sceny, prefaby, modele, tekstury, materiały, shader graphy, animacje, dokumenty UI (`.meui`, `.meuss`), czcionki, dane. Nigdy C# ani dźwięki. Sugerowane podfoldery według rodzaju: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `UI`, `Fonts`, `Data`. |
 | `Audio/` | projekt dźwiękowy (pakiet `me.audio`, jak projekt FMOD): `Sources/` (wav, ogg, flac, mp3), `Events/` (`.audioevent`), `Mixer.json`, `audio.project.json` |
 | `Scripts/Shared` | C# używany po obu stronach: komponenty, wiadomości (RPC), zdarzenia → `Game.Shared.dll` |
 | `Scripts/Server` | systemy serwera (logika gry) → `Game.Server.dll` |

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tokens": {
+    "accent": "#4a90e2",
+    "text": "#ffffff",
+    "muted": "#aab3c0",
+    "panel": "#161a21eb",
+    "danger": "#e05555",
+    "good": "#4caf50"
+  },
+  "classes": {
+    "title": {"fontSize": 64, "color": "$text", "textAlign": "center"},
+    "subtitle": {"fontSize": 28, "color": "$muted", "textAlign": "center"},
+    "panel": {"background": "$panel", "radius": 14, "shadowColor": "#00000099", "shadowSize": 18, "shadowOffset": [0, 6]},
+    "primary": {"background": "$accent", "hover": {"background": "#6aa8f0"}, "pressed": {"background": "#3a78c2"}},
+    "Toggle": {"fillColor": "$accent"},
+    "Slider": {"fillColor": "$accent"},
+    "ProgressBar": {"fillColor": "$good", "transition": 0.15},
+    "danger": {"fillColor": "$danger"},
+    "hit": {"fillColor": "#ffffff"}
+  }
+}

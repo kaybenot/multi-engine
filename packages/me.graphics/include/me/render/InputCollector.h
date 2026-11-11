@@ -35,6 +35,9 @@ public:
     // Follows InputState::cursorLocked (set by game code): hides the cursor and keeps it in the
     // window, so mouse movement only turns the camera.
     void applyCursor(SDL_Window* window, const InputState& s);
+    // Follows InputState::textInput (set by a focused text field, package me.ui): turns the
+    // window's text input (and IME) on or off, so typed text arrives in InputState::text.
+    void applyTextInput(SDL_Window* window, const InputState& s);
     // The control pressed this frame, as a binding path ("Keyboard/Space", "Mouse/Left",
     // "Gamepad/South"), or "" (the editor's "Listen" when assigning bindings).
     static const char* pressedControl(const SDL_Event& e);
@@ -43,6 +46,7 @@ private:
     SDL_Gamepad* gamepad_ = nullptr;
     uint32_t gamepadId_ = 0;
     bool cursorLocked_ = false;
+    bool textInput_ = false;
 };
 
 }  // namespace me::render
