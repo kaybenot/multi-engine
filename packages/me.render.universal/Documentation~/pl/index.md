@@ -16,9 +16,10 @@ Co klatkę pipeline opisuje swoje passy w render graphie. Między nimi są **pun
 BeforeRendering
 BeforeShadows        | Shadows      (kaskady słońca, atlas świateł lokalnych)
 AfterShadows         | Sky        (tablice, cubemapa, harmoniki, aerial perspective)
+                     | Cloud Shadows, Cloud Ambient, Clouds
                      | Fog Inject, Fog Integrate (mgła wolumetryczna)
 BeforeOpaque         | Opaque       (czyści cele kamery, chyba że feature narysował coś wcześniej)
-                     | Sky, Aerial Perspective (apply), Fog
+                     | Sky, Clouds (apply), Aerial Perspective (apply), Fog
 AfterOpaque          | Grid         (tylko edytor)
 BeforeTransparent    | Transparent  (od tyłu do przodu)
 AfterTransparent
@@ -59,6 +60,19 @@ Efekt volume'u **Visual Environment** wybiera niebo: *None* (kolor tła kamery),
 Po przejściu nieprzezroczystym **Sky** rysuje niebo tam, gdzie nic nie narysowano, a **Aerial Perspective (apply)** zamglenie na tym, co narysowano; materiały przezroczyste nakładają powietrze same. Z włączonym *Ambient From Sky* materiały biorą światło otoczenia (`meAmbient`) i odbicia (`meReflection`) z nieba zamiast z komponentu AmbientLight, a niebo fizyczne barwi światło słońca według tego, ile atmosfery przechodzi (czerwieńsze i ciemniejsze o zachodzie; na CPU `Sky::sunTransmittance`). Materiały widzą niebo przez set 0, bindingi 10–13 (`me_lighting.slang`).
 
 Niebo z cubemapy przyjmuje na razie zwykłe 8-bitowe tekstury: jasność daje *Intensity*, nie plik (obrazy HDR nie są jeszcze importowane). Wypiekane reflection probe'y i oświetlenie nie są częścią tego.
+
+## Chmury
+
+**Volumetric Clouds** (tylko niebo fizyczne; poziom jakości *clouds* 1–3) to warstwa między dwiema sferami wokół planety (*Bottom Altitude*, *Thickness*). Kształt dają powtarzalne szumy 3D generowane przy starcie (Perlin-Worley i Worley, 64³ i 32³) i mapa pogody - tekstura (r = pokrycie, g = typ: stratus .. cumulus) albo szum proceduralny progowany przez *Coverage* - przesuwane wiatrem. Przejścia:
+
+| Przejście | Co robi |
+|---|---|
+| Cloud Shadows | Mapa 256² wokół kamery (8 km): ile światła słońca przechodzi przez chmury. Czytają ją materiały i mgła wolumetryczna (`meCloudShadow`). |
+| Cloud Ambient | 64 kierunki przez chmury: przyciemniają światło otoczenia i odbicia nieba i dodają własne światło (pochmurny dzień jest szary, nie niebieski). |
+| Clouds | Ray-marching w ćwiartce (jakość 1) albo połowie rozdzielczości, 32–64 kroki, w każdej klatce z innym przesunięciem startu, mieszane z przeniesionymi poprzednimi klatkami. Oświetlone słońcem (krótki marsz w jego stronę, Beer + powder, dwupłatowa funkcja fazy) i niebem; zamglone aerial perspective. |
+| Clouds (apply) | Na niebie (po jego tle, przed aerial perspective i mgłą), z **Cloud Layer** za nimi. |
+
+**Cloud Layer** to tania warstwa 2D na danej wysokości (proceduralna albo z tekstury), dla każdego nieba; na poziomie jakości 0 to jedyne rysowane chmury. Chmury przesuwają się z `SceneView.time`: ten sam czas u każdego klienta daje to samo niebo.
 
 ## Mgła
 

@@ -72,7 +72,24 @@ float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
 [[vk::binding(12, 0)]] StructuredBuffer<float4> meSkyHarmonics;
 [[vk::binding(13, 0)]] SamplerState meSkySampler;
 
+[[vk::binding(15, 0)]] Texture2D<float4> meCloudShadowMap;
+
 bool meSkyLighting() { return meFrame.sky.x > 0.5; }
+
+// How much sunlight the volumetric clouds let through to a point (1 = no clouds).
+float meCloudShadow(float3 positionWS)
+{
+    if (meFrame.cloudShadow.x < 0.5)
+        return 1.0;
+    float3 l = meMainLightDirection();
+    if (l.y <= 0.01)
+        return 1.0;
+    float3 q = positionWS + l * ((meFrame.cloudShadow2.x - positionWS.y) / l.y);
+    float2 uv = (q.xz - meFrame.cloudShadow.yz) * meFrame.cloudShadow.w + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0))
+        return 1.0;
+    return meCloudShadowMap.SampleLevel(meSkySampler, uv, 0).r;
+}
 
 // Irradiance / pi from the sky's harmonics (L2), in the cube's units.
 float3 meSkyIrradiance(float3 d)
@@ -114,7 +131,12 @@ float3 meReflection(float3 r, float perceptualRoughness)
     if (!meSkyLighting())
         return meAmbient(r);
     float mip = saturate(perceptualRoughness) * meFrame.sky.z;
-    return meSkyCube.SampleLevel(meSkySampler, r, mip).rgb * meFrame.sky.y;
+    float3 sky = meSkyCube.SampleLevel(meSkySampler, r, mip).rgb;
+    // volumetric clouds (csCloudAmbient): the sky seen through them, plus their own light, above the horizon
+    float clouds = saturate(r.y * 4.0);
+    float t = lerp(1.0, meSkyHarmonics[0].w, clouds);
+    float3 cloudLight = float3(meSkyHarmonics[1].w, meSkyHarmonics[2].w, meSkyHarmonics[3].w) * clouds;
+    return (sky * t + cloudLight) * meFrame.sky.y;
 }
 
 // The air between the camera and a point (physically based sky): color x transmittance +
@@ -402,7 +424,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     float3 l = meMainLightDirection();
     float3 sun = meMainLightColor();
     if (dot(b.n, l) > 0 && any(sun > 0))
-        sun *= meMainLightShadow(positionWS, b.n);
+        sun *= meMainLightShadow(positionWS, b.n) * meCloudShadow(positionWS);
     float3 direct = meDirect(b, l, l, b.a, 1.0, sun);
     // point / spot / area lights of this pixel's cluster
     direct += meAdditionalLights(b, positionWS);

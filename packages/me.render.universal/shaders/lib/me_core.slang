@@ -49,6 +49,9 @@ struct MEFrame
     float4 fog1;        // rgb = constant color (pre-exposed) or the sky color's tint, w = 1 constant / 0 sky color
     float4 fog2;        // x = max distance, y = volumetric distance (0 = analytic only), z = slice exponent, w = slices
     float4 fog3;        // xy = screen uv -> froxel grid uv
+    // cloud shadows (me_lighting.slang: meCloudShadow)
+    float4 cloudShadow;  // x = 1 on, yz = world xz of the map's center, w = 1 / its size (m)
+    float4 cloudShadow2; // x = world y of the clouds' base
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

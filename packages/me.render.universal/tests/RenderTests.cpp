@@ -866,6 +866,83 @@ int testGpu(const std::string& outPrefix, bool validation) {
         view.lighting.sunDirection = SceneLighting{}.sunDirection;
     }
 
+    // ---- clouds: volumetric (with their shadows on the ground), the 2D layer
+    {
+        view.environment = EnvironmentSettings{};
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::Neutral);
+        view.environment.vignette.intensity = 0.0f;
+        view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+        QualityLevel q;
+        q.cloudsQuality = 1;
+        scene.setQuality(q);
+        const SceneView mainView = view;
+        view.cameraPosition = {0, 2, 12};
+        view.view = lookAt(view.cameraPosition, {0, 8, -2}, {0, 1, 0});  // looking up
+        auto skyStats = [&](const Image& img) {  // mean whiteness (min / max channel) and spread of the upper half
+            double white = 0, sum = 0, sum2 = 0;
+            size_t n = 0;
+            for (uint32_t y = 0; y < H / 2; y += 4)
+                for (uint32_t x = 0; x < W; x += 4) {
+                    const uint8_t* px = &img.rgba[(size_t{y} * W + x) * 4];
+                    const float mx = std::max({px[0], px[1], px[2]}) / 255.0f, mn = std::min({px[0], px[1], px[2]}) / 255.0f;
+                    white += mx > 0 ? mn / mx : 0;
+                    const float l = (px[0] + px[1] + px[2]) / (3.0f * 255.0f);
+                    sum += l;
+                    sum2 += l * l;
+                    ++n;
+                }
+            const double mean = sum / n;
+            return std::array<double, 2>{white / n, std::sqrt(std::max(sum2 / n - mean * mean, 0.0))};
+        };
+        const Image clearSky = frame({}, 1.0f);
+        VolumetricCloudsSettings& vc = view.environment.clouds;
+        vc.enabled = 1;
+        vc.coverage = 0.6f;
+        Image cloudy;
+        for (int i = 0; i < 4; ++i) cloudy = frame({}, 1.0f);
+        cloudy.writePpm(outPrefix + "_clouds.ppm");
+        bool march = false, apply = false, shadowPass = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) {
+            march |= p.name == "Clouds" && !p.culled;
+            apply |= p.name == "Clouds (apply)" && !p.culled;
+            shadowPass |= p.name == "Cloud Shadows" && !p.culled;
+        }
+        CHECK(march && apply && shadowPass);
+        const auto a = skyStats(clearSky), b = skyStats(cloudy);
+        std::printf("  volumetric clouds: sky whiteness %.3f (clear %.3f), spread %.3f (clear %.3f)\n", b[0], a[0], b[1], a[1]);
+        CHECK(b[0] > a[0] + 0.05);  // white clouds in a blue sky
+        // overcast: the ground is in the clouds' shadow
+        view = mainView;
+        view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+        view.environment.clouds = VolumetricCloudsSettings{};
+        const Image sunny = frame({}, 1.0f);
+        view.environment.clouds.enabled = 1;
+        view.environment.clouds.coverage = 1.0f;
+        view.environment.clouds.density = 2.0f;
+        view.environment.clouds.shadowOpacity = 1.0f;
+        Image overcast;
+        for (int i = 0; i < 2; ++i) overcast = frame({}, 1.0f);
+        overcast.writePpm(outPrefix + "_clouds_overcast.ppm");
+        const Vec3 open{2, 0, 2.5f};
+        std::printf("  cloud shadows: ground %.3f (no clouds %.3f)\n", lum(overcast, open), lum(sunny, open));
+        CHECK(lum(overcast, open) < 0.8f * lum(sunny, open));
+        // the 2D layer alone (any sky)
+        view.cameraPosition = {0, 2, 12};
+        view.view = lookAt(view.cameraPosition, {0, 8, -2}, {0, 1, 0});
+        view.environment.clouds = VolumetricCloudsSettings{};
+        view.environment.cloudLayer.enabled = 1;
+        view.environment.cloudLayer.coverage = 0.7f;
+        view.environment.cloudLayer.opacity = 1.0f;
+        const Image layer = frame({}, 1.0f);
+        layer.writePpm(outPrefix + "_clouds_layer.ppm");
+        const auto c = skyStats(layer);
+        std::printf("  cloud layer: sky whiteness %.3f (clear %.3f)\n", c[0], a[0]);
+        CHECK(c[0] > a[0] + 0.05);
+        view = mainView;
+        view.environment = EnvironmentSettings{};
+        scene.setQuality(QualityLevel{});
+    }
+
     // ---- fog: analytic height fog (constant color), volumetric fog, a local fog volume
     {
         view.environment = EnvironmentSettings{};

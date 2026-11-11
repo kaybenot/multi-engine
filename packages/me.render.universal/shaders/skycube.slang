@@ -178,7 +178,7 @@ void csSkyHarmonics(uint index : SV_GroupIndex)
     {
         // the texels' solid angles sum to 4 pi; convolved with the cosine lobe (pi, 2pi/3, pi/4) and / pi
         float norm = 4.0 * ATM_PI / max(sSH[0][9].x, 1e-4);
-        harmonics[0] = float4(sSH[0][0] * norm, 0);
+        harmonics[0] = float4(sSH[0][0] * norm, 1);  // w: the clouds' transmittance (clouds.slang: csCloudAmbient)
         for (int k = 1; k < 4; ++k)
             harmonics[k] = float4(sSH[0][k] * norm * (2.0 / 3.0), 0);
         for (int k = 4; k < 9; ++k)

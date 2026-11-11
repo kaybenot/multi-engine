@@ -16,9 +16,10 @@ Every frame the pipeline describes its passes to a render graph. Between them ar
 BeforeRendering
 BeforeShadows        | Shadows      (cascades of the sun, atlas of local lights)
 AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial perspective)
+                     | Cloud Shadows, Cloud Ambient, Clouds
                      | Fog Inject, Fog Integrate (volumetric fog)
 BeforeOpaque         | Opaque       (clears the camera targets unless a feature drew first)
-                     | Sky, Aerial Perspective (apply), Fog
+                     | Sky, Clouds (apply), Aerial Perspective (apply), Fog
 AfterOpaque          | Grid         (editor only)
 BeforeTransparent    | Transparent  (back to front)
 AfterTransparent
@@ -59,6 +60,19 @@ The **Visual Environment** volume effect picks the sky: *None* (the camera's bac
 After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Perspective (apply)** hazes what was; transparent materials apply the air themselves. With *Ambient From Sky* on, materials get their ambient light (`meAmbient`) and reflections (`meReflection`) from the sky instead of the AmbientLight component, and the physically based sky colors the sun's light by how much atmosphere it crosses (redder and dimmer at sunset; `Sky::sunTransmittance` on the CPU). Materials see the sky through set 0, bindings 10–13 (`me_lighting.slang`).
 
 Cubemap skies take ordinary 8-bit textures for now: the brightness comes from *Intensity*, not from the file (HDR images are not imported yet). Baked reflection probes and baked lighting are not part of this.
+
+## Clouds
+
+**Volumetric Clouds** (physically based sky only; quality level *clouds* 1–3) are a layer between two spheres around the planet (*Bottom Altitude*, *Thickness*). Their shape comes from tileable 3D noise generated at startup (Perlin-Worley and Worley, 64³ and 32³) and a weather map - a texture (r = coverage, g = type: stratus .. cumulus) or procedural noise thresholded by *Coverage* - moved by the wind. The passes:
+
+| Pass | What it does |
+|---|---|
+| Cloud Shadows | A 256² map around the camera (8 km): how much sunlight gets through the clouds. Materials and the volumetric fog read it (`meCloudShadow`). |
+| Cloud Ambient | 64 directions through the clouds: the sky's ambient light and reflections are dimmed by them and get their light (an overcast day is grey, not blue). |
+| Clouds | Ray-marched at a quarter (quality 1) or half resolution, 32–64 steps, a different start offset every frame blended with the reprojected last frames. Lit by the sun (a short march towards it, Beer + powder, two-lobe phase) and the sky; hazed by the aerial perspective. |
+| Clouds (apply) | On the sky (after its background, before the aerial perspective and the fog), with the **Cloud Layer** behind them. |
+
+The **Cloud Layer** is a cheap 2D layer at an altitude (procedural or from a texture), for any sky; on quality level 0 it is the only cloud drawn. Clouds move with `SceneView.time`: give every client the same time and they see the same sky.
 
 ## Fog
 

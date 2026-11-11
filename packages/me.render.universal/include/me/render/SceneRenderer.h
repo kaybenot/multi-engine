@@ -243,6 +243,7 @@ class ShadowPlanner;
 class PostProcess;
 class Sky;
 class Fog;
+class Clouds;
 
 class SceneRenderer {
 public:
@@ -612,6 +613,7 @@ private:
     std::unique_ptr<PostProcess> post_;
     std::unique_ptr<Sky> sky_;
     std::unique_ptr<Fog> fog_;
+    std::unique_ptr<Clouds> clouds_;
     VkSampler skySampler_ = VK_NULL_HANDLE;  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;
