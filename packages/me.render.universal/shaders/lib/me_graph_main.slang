@@ -238,6 +238,7 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     float3 outColor = color;  // the camera color is linear HDR (post-processing encodes it)
     outColor = lerp(outColor, float3(1.0, 0.65, 0.05), inst.highlight * 0.45);  // editor selection
 #if ME_TRANSPARENT
+    outColor = meApplyAtmosphere(outColor, g.positionWS);  // opaque surfaces get it in one pass after they are drawn
     float alpha = saturate(s.alpha);
 #if ME_PREMULTIPLY
     outColor *= alpha;

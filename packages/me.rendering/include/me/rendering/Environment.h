@@ -144,7 +144,7 @@ struct GradientSkySettings {
 };
 
 struct CubemapSkySettings {
-    uint64_t texture = 0;           // a texture asset: an equirectangular panorama (.hdr / .exr / .png / .jpg)
+    uint64_t texture = 0;           // a texture asset: an equirectangular panorama (.hdr / .png / .jpg)
     float rotation = 0.0f;          // degrees around the up axis
     float intensity = 8000.0f;      // nits of a texel value of 1
     std::array<float, 4> tint{1, 1, 1, 1};

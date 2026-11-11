@@ -227,6 +227,7 @@ AssetLoader defaultAssetLoader(const AssetDatabase& assets);
 class ClusteredLights;
 class ShadowPlanner;
 class PostProcess;
+class Sky;
 
 class SceneRenderer {
 public:
@@ -594,6 +595,8 @@ private:
     }();
     float preExposure_ = 1.0f;
     std::unique_ptr<PostProcess> post_;
+    std::unique_ptr<Sky> sky_;
+    VkSampler skySampler_ = VK_NULL_HANDLE;  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;
     bool shadowsConfigured_ = false;  // setShadowSettings() was called

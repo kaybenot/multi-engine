@@ -3,6 +3,8 @@
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
 //   render_tests [--gpu <out-prefix>] [--validation]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at.
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +16,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Shadows.h"
+#include "Sky.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
@@ -266,6 +269,20 @@ struct Image {
                 ++n;
             }
         return n ? sum / static_cast<float>(n) : 0.0f;
+    }
+    // average sRGB color (0..1) of a 5x5 block
+    std::array<float, 3> color(int cx, int cy) const {
+        std::array<float, 3> sum{};
+        int n = 0;
+        for (int y = cy - 2; y <= cy + 2; ++y)
+            for (int x = cx - 2; x <= cx + 2; ++x) {
+                if (x < 0 || y < 0 || x >= static_cast<int>(width) || y >= static_cast<int>(height)) continue;
+                const uint8_t* p = &rgba[(static_cast<size_t>(y) * width + static_cast<size_t>(x)) * 4];
+                for (int c = 0; c < 3; ++c) sum[static_cast<size_t>(c)] += p[c] / 255.0f;
+                ++n;
+            }
+        for (float& v : sum) v /= static_cast<float>(std::max(n, 1));
+        return sum;
     }
     void writePpm(const std::string& path) const {
         std::ofstream out(path, std::ios::binary);
@@ -776,6 +793,79 @@ int testGpu(const std::string& outPrefix, bool validation) {
         for (DrawItem& item : items) item.entity = 0;
     }
 
+    // ---- the sky: physically based (noon, sunset), gradient; ambient light and reflections from it
+    {
+        view.environment = EnvironmentSettings{};
+        view.environment.tonemapping.mode = static_cast<int32_t>(TonemapMode::Neutral);
+        view.environment.vignette.intensity = 0.0f;
+        const Image noSky = frame({}, 1.0f);
+        const Vec3 shade{-1.0f, 0, -0.5f};  // behind the tall box: only ambient light
+        // noon: blue sky, the shadows lit by it (bluish), a sun about as bright as before
+        view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+        view.lighting.sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});
+        const Image noon = frame({}, 1.0f);
+        noon.writePpm(outPrefix + "_sky_noon.ppm");
+        bool skyPass = false, cubePass = false, aerialPass = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) {
+            skyPass |= p.name == "Sky" && !p.culled;
+            cubePass |= p.name == "Sky Cubemap" && !p.culled;
+            aerialPass |= p.name == "Aerial Perspective (apply)" && !p.culled;
+        }
+        CHECK(skyPass && cubePass && aerialPass);
+        int sx, sy;
+        pixel(shade, sx, sy);
+        const auto shadeColor = noon.color(sx, sy);
+        const auto lit = noon.color(0, 0);
+        (void)lit;
+        std::printf("  physical sky, noon: shadow rgb %.3f %.3f %.3f (no sky: lum %.3f)\n", shadeColor[0], shadeColor[1], shadeColor[2],
+                    lum(noSky, shade));
+        CHECK(shadeColor[2] > shadeColor[0] + 0.02f);  // the blue sky lights the shadow
+        CHECK(lum(noon, shade) > 0.05f);
+
+        // looking at the horizon: the sky above it
+        const SceneView mainView = view;
+        view.cameraPosition = {0, 2, 12};
+        view.view = lookAt(view.cameraPosition, {0, 2.5f, -10}, {0, 1, 0});
+        const Image horizon = frame({}, 1.0f);
+        horizon.writePpm(outPrefix + "_sky_noon_horizon.ppm");
+        const auto zenith = horizon.color(static_cast<int>(W / 2), 8);
+        const auto low = horizon.color(static_cast<int>(W / 2), static_cast<int>(H * 0.40f));
+        std::printf("  physical sky, noon: up rgb %.3f %.3f %.3f, near the horizon %.3f %.3f %.3f\n", zenith[0], zenith[1], zenith[2], low[0], low[1],
+                    low[2]);
+        CHECK(zenith[2] > zenith[0] + 0.05f);  // blue
+        CHECK(low[0] + low[1] + low[2] > 0.3f);
+        // sunset in front of the camera: orange near the sun, a red sun light
+        view.lighting.sunDirection = normalize(Vec3{0.0f, 0.03f, -1.0f});
+        Image sunset;
+        for (int i = 0; i < 2; ++i) sunset = frame({}, 1.0f);
+        sunset.writePpm(outPrefix + "_sky_sunset.ppm");
+        int hx, hy;
+        pixel(view.cameraPosition + Vec3{0.0f, 0.06f, -1.0f} * 100.0f, hx, hy);
+        const auto glow = sunset.color(hx - 40, hy);
+        std::printf("  physical sky, sunset: near the sun rgb %.3f %.3f %.3f\n", glow[0], glow[1], glow[2]);
+        CHECK(glow[0] > glow[2] + 0.05f);
+        // gradient sky: the colors it is given
+        view.environment.sky.type = static_cast<int32_t>(SkyType::Gradient);
+        view.environment.gradientSky.top = {1.0f, 0.1f, 0.1f, 1};
+        view.environment.gradientSky.middle = {0.1f, 1.0f, 0.1f, 1};
+        view.environment.gradientSky.bottom = {0.1f, 0.1f, 1.0f, 1};
+        const Image gradient = frame({}, 1.0f);
+        gradient.writePpm(outPrefix + "_sky_gradient.ppm");
+        const auto top = gradient.color(static_cast<int>(W / 2), 4);
+        std::printf("  gradient sky: top rgb %.3f %.3f %.3f\n", top[0], top[1], top[2]);
+        CHECK(top[0] > top[1] && top[0] > top[2]);
+        // the sky's ambient light can be turned off: the AmbientLight's again
+        view = mainView;
+        view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+        view.environment.sky.ambientFromSky = 0;
+        view.lighting.sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});
+        const Image ambientLight = frame({}, 1.0f);
+        std::printf("  ambient from the AmbientLight: shadow %.3f (no sky %.3f)\n", lum(ambientLight, shade), lum(noSky, shade));
+        CHECK(std::abs(lum(ambientLight, shade) - lum(noSky, shade)) < 0.08f);
+        view.environment = EnvironmentSettings{};
+        view.lighting.sunDirection = SceneLighting{}.sunDirection;
+    }
+
     app.context().waitIdle();
     scene.shutdown();
     app.shutdown();
@@ -837,6 +927,20 @@ void testCameras() {
 }
 
 // Volume profiles: parsing, blending by weight, discrete values, box / sphere falloff, priorities.
+// The sun's light through the atmosphere (CPU): white at noon, red at sunset, none below the horizon.
+void testSunTransmittance() {
+    std::printf("sun transmittance\n");
+    PhysicalSkySettings atm;
+    float noon[3], low[3], below[3];
+    Sky::sunTransmittance(atm, 2.0f, normalize(Vec3{0.2f, 1.0f, 0.1f}), atm.sunDiskSize, noon);
+    Sky::sunTransmittance(atm, 2.0f, normalize(Vec3{1.0f, 0.03f, 0.0f}), atm.sunDiskSize, low);
+    Sky::sunTransmittance(atm, 2.0f, normalize(Vec3{1.0f, -0.2f, 0.0f}), atm.sunDiskSize, below);
+    std::printf("  noon %.3f %.3f %.3f, sunset %.3f %.3f %.3f\n", noon[0], noon[1], noon[2], low[0], low[1], low[2]);
+    CHECK(noon[0] > 0.8f && noon[2] > 0.6f && noon[0] < 1.0f);
+    CHECK(low[0] > 2.0f * low[2] && low[0] < noon[0]);
+    CHECK(below[0] == 0.0f && below[2] == 0.0f);
+}
+
 void testVolumes() {
     std::printf("volumes\n");
     VolumeProfile a, b;
@@ -920,6 +1024,7 @@ int main(int argc, char** argv) {
     testCulling();
     testCameras();
     testVolumes();
+    testSunTransmittance();
     if (!gpuOut.empty()) testGpu(gpuOut, validation);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

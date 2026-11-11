@@ -15,8 +15,9 @@ Co klatkę pipeline opisuje swoje passy w render graphie. Między nimi są **pun
 ```text
 BeforeRendering
 BeforeShadows        | Shadows      (kaskady słońca, atlas świateł lokalnych)
-AfterShadows
+AfterShadows         | Sky        (tablice, cubemapa, harmoniki, aerial perspective)
 BeforeOpaque         | Opaque       (czyści cele kamery, chyba że feature narysował coś wcześniej)
+                     | Sky, Aerial Perspective (apply)
 AfterOpaque          | Grid         (tylko edytor)
 BeforeTransparent    | Transparent  (od tyłu do przodu)
 AfterTransparent
@@ -41,6 +42,22 @@ Scena jest rysowana do koloru kamery w **półprecyzyjnych floatach, liniowo, ws
 Co robią, wynika z **volume'ów** kamery ([Volume](package:me.rendering/volumes.md)); ile mogą kosztować - z **poziomu jakości** (Ustawienia projektu → Quality). Bez volume'ów obraz jest neutralny: stała ekspozycja, przy której domyślne słońce wygląda jak wcześniej, bez tonemappingu.
 
 Renderer features przed post-processingiem widzą obraz HDR (wartości powyżej 1, wstępnie naświetlone); po nim - obraz po korekcji, liniowy 0..1. W shaderach `meFrame.exposure.x` to pre-exposure, a `meExposed(nits)` zamienia fizyczną luminancję na skalę obrazu; emisja i kolory unlit nie są naświetlane (emisja 1 jest biała przy każdej ekspozycji).
+
+## Niebo, światło otoczenia i odbicia
+
+Efekt volume'u **Visual Environment** wybiera niebo: *None* (kolor tła kamery), *Gradient* (trzy kolory), *Cubemap* (tekstura panoramy equirectangular; jasność w nitach) albo *Physically Based* (atmosfera jak ziemska według Hillaire 2020, jak Physically Based Sky w HDRP). W każdej klatce, przed przejściem nieprzezroczystym:
+
+| Przejście | Co robi |
+|---|---|
+| Sky Transmittance, Sky Multiple Scattering | Tablice atmosfery (256x64, 32x32). Tylko gdy zmienią się jej parametry. |
+| Sky View | Światło nieba wokół kamery (192x108), z kierunku słońca i wysokości kamery (y = 0 świata to poziom morza). |
+| Sky Cubemap | Niebo jako cubemapa 128², kilka ścian na klatkę (Quality → sky update frames), przefiltrowana do szorstkich odbić (GGX, jedna szorstkość na mip). |
+| Sky Harmonics | Światło otoczenia: cubemapa jako harmoniki sferyczne L2. |
+| Aerial Perspective | Powietrze przed obiektami: rozpraszanie i przepuszczalność w 32 warstwach widoku do 32 km. |
+
+Po przejściu nieprzezroczystym **Sky** rysuje niebo tam, gdzie nic nie narysowano, a **Aerial Perspective (apply)** zamglenie na tym, co narysowano; materiały przezroczyste nakładają powietrze same. Z włączonym *Ambient From Sky* materiały biorą światło otoczenia (`meAmbient`) i odbicia (`meReflection`) z nieba zamiast z komponentu AmbientLight, a niebo fizyczne barwi światło słońca według tego, ile atmosfery przechodzi (czerwieńsze i ciemniejsze o zachodzie; na CPU `Sky::sunTransmittance`). Materiały widzą niebo przez set 0, bindingi 10–13 (`me_lighting.slang`).
+
+Niebo z cubemapy przyjmuje na razie zwykłe 8-bitowe tekstury: jasność daje *Intensity*, nie plik (obrazy HDR nie są jeszcze importowane). Wypiekane reflection probe'y i oświetlenie nie są częścią tego.
 
 ## Antyaliasing i skala renderowania
 

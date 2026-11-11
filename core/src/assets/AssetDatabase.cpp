@@ -42,7 +42,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".fbx" || ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".dae" || ext == ".3ds" || ext == ".ply" ||
         ext == ".stl")
         return AssetType::Model;
-    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".exr" || ext == ".dds")
+    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".dds")
         return AssetType::Texture;
     if (ext == ".scene") return AssetType::Scene;
     if (ext == ".shadergraph") return AssetType::ShaderGraph;

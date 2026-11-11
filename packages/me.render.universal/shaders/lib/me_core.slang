@@ -41,6 +41,9 @@ struct MEFrame
     float4 prevViewProj[4];      // last frame's world -> clip, without jitter
     float4 viewProjNoJitter[4];  // this frame's world -> clip, without jitter
     float4 jitter;               // xy = this frame's offset in clip space (NDC), zw = last frame's
+    // the sky (me_lighting.slang: meAmbient, meReflection, meApplyAtmosphere)
+    float4 sky;         // x = 1: ambient + reflections from the sky, y = reflection multiplier, z = cube mips for roughness 0..1, w = ambient multiplier
+    float4 atmosphere;  // x = aerial perspective slices (0 = off), y = km covered, z = in-scattering multiplier, w = distance scale
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

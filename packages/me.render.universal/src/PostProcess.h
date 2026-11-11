@@ -79,7 +79,7 @@ public:
     // A render target went away: its exposure history and LUT too.
     void dropTarget(uint32_t target);
 
-private:
+    // ---- for the other passes built on the same descriptor layout (Sky.cpp, Fog.cpp, ...)
     struct Buffer {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
@@ -91,6 +91,10 @@ private:
         VkImageView view = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
     };
+private:
+    friend class Sky;
+    friend class Fog;
+    friend class Clouds;
     struct TargetState {
         Buffer exposure;                                   // GPU: float4 (exposure, EV100, -, valid)
         Buffer readback[VulkanContext::kFramesInFlight];   // host copies of it
@@ -135,6 +139,7 @@ private:
         VkDeviceSize uniformOffset = 0;
         VkDeviceSize uniformSize = 0;    // 0 = sizeof(PostParams)
         VkImageView textures[4] = {};    // VK_NULL_HANDLE: a 1x1 placeholder
+        VkImageLayout layouts[4] = {};   // 0 = SHADER_READ_ONLY_OPTIMAL (GENERAL for images also written in the pass)
         VkImageView storage = VK_NULL_HANDLE;
         VkBuffer histogram = VK_NULL_HANDLE;
         VkBuffer exposure = VK_NULL_HANDLE;

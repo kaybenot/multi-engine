@@ -460,7 +460,8 @@ void PostProcess::writeSet(VkDescriptorSet set, const SetBindings& b) {
     VkDescriptorBufferInfo uniform{b.uniform, b.uniformOffset, b.uniformSize ? b.uniformSize : sizeof(PostParams)};
     VkDescriptorImageInfo images[4];
     for (int i = 0; i < 4; ++i)
-        images[i] = {VK_NULL_HANDLE, b.textures[i] ? b.textures[i] : dummySampled_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        images[i] = {VK_NULL_HANDLE, b.textures[i] ? b.textures[i] : dummySampled_.view,
+                     b.textures[i] && b.layouts[i] ? b.layouts[i] : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo storage{VK_NULL_HANDLE, b.storage ? b.storage : dummyStorage_.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo histogram{b.histogram ? b.histogram : dummyBuffer_.buffer, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo exposure{b.exposure ? b.exposure : dummyBuffer_.buffer, 0, VK_WHOLE_SIZE};

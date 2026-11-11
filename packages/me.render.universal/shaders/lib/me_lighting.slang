@@ -65,12 +65,76 @@ uint meClusterIndex(float3 positionWS)
 float3 meMainLightDirection() { return normalize(meFrame.sunDir.xyz); }  // towards the light
 float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
 
-// Ambient light from a direction: ground -> equator -> sky.
+// The sky (src/Sky.cpp): a prefiltered cubemap (one GGX roughness per mip), its irradiance as
+// spherical harmonics, the aerial perspective volume. Placeholders when there is no sky.
+[[vk::binding(10, 0)]] TextureCube<float4> meSkyCube;
+[[vk::binding(11, 0)]] Texture2DArray<float4> meAerialPerspective;
+[[vk::binding(12, 0)]] StructuredBuffer<float4> meSkyHarmonics;
+[[vk::binding(13, 0)]] SamplerState meSkySampler;
+
+bool meSkyLighting() { return meFrame.sky.x > 0.5; }
+
+// Irradiance / pi from the sky's harmonics (L2), in the cube's units.
+float3 meSkyIrradiance(float3 d)
+{
+    float3 r = meSkyHarmonics[0].rgb * 0.282095;
+    r += meSkyHarmonics[1].rgb * (0.488603 * d.y);
+    r += meSkyHarmonics[2].rgb * (0.488603 * d.z);
+    r += meSkyHarmonics[3].rgb * (0.488603 * d.x);
+    r += meSkyHarmonics[4].rgb * (1.092548 * d.x * d.y);
+    r += meSkyHarmonics[5].rgb * (1.092548 * d.y * d.z);
+    r += meSkyHarmonics[6].rgb * (0.315392 * (3.0 * d.z * d.z - 1.0));
+    r += meSkyHarmonics[7].rgb * (1.092548 * d.x * d.z);
+    r += meSkyHarmonics[8].rgb * (0.546274 * (d.x * d.x - d.y * d.y));
+    return max(r, 0.0);
+}
+
+// Ambient light from a direction (what albedo is multiplied by): the sky's, or the AmbientLight's
+// ground -> equator -> sky gradient.
 float3 meAmbient(float3 n)
 {
+    if (meSkyLighting())
+        return meSkyIrradiance(n) * meFrame.sky.w;
     float up = n.y;
     return up >= 0 ? lerp(meFrame.ambientEquator.rgb, meFrame.ambientSky.rgb, up)
                    : lerp(meFrame.ambientEquator.rgb, meFrame.ambientGround.rgb, -up);
+}
+
+// Light reflected from the environment along r at a perceptual roughness (0..1).
+float3 meReflection(float3 r, float perceptualRoughness)
+{
+    if (!meSkyLighting())
+        return meAmbient(r);
+    float mip = saturate(perceptualRoughness) * meFrame.sky.z;
+    return meSkyCube.SampleLevel(meSkySampler, r, mip).rgb * meFrame.sky.y;
+}
+
+// The air between the camera and a point (physically based sky): color x transmittance +
+// in-scattered light. Unchanged without an aerial perspective.
+float3 meApplyAtmosphere(float3 color, float3 positionWS)
+{
+    float slices = meFrame.atmosphere.x;
+    if (slices < 0.5)
+        return color;
+    float4 clip = mul(meViewProjMatrix(), float4(positionWS, 1.0));
+    float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
+    float km = length(positionWS - meFrame.cameraPos.xyz) * 1e-3 * meFrame.atmosphere.w;
+    float f = km / (meFrame.atmosphere.y / slices) - 1.0;
+    float4 ap;
+    if (f < 0.0)
+    {
+        float4 first = meAerialPerspective.SampleLevel(meSkySampler, float3(uv, 0), 0);
+        float w = saturate(f + 1.0);
+        ap = float4(first.rgb * w, lerp(1.0, first.a, w));
+    }
+    else
+    {
+        f = min(f, slices - 1.0);
+        float s0 = floor(f);
+        ap = lerp(meAerialPerspective.SampleLevel(meSkySampler, float3(uv, s0), 0),
+                  meAerialPerspective.SampleLevel(meSkySampler, float3(uv, min(s0 + 1.0, slices - 1.0)), 0), f - s0);
+    }
+    return color * ap.a + ap.rgb * meFrame.atmosphere.z;
 }
 
 // ------------------------------------------------------------------------------ BRDF
@@ -338,7 +402,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     // ambient: diffuse from the normal, specular from the reflection direction
     float3 r = reflect(-b.v, b.n);
     float3 ambientDiffuse = b.diffuseColor * meAmbient(b.n);
-    float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * meAmbient(r);
+    float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * meReflection(r, b.perceptual);
     float3 ambient = (ambientDiffuse + ambientSpecular) * saturate(s.occlusion);
 
     return direct + ambient + s.emission;

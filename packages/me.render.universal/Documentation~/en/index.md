@@ -15,8 +15,9 @@ Every frame the pipeline describes its passes to a render graph. Between them ar
 ```text
 BeforeRendering
 BeforeShadows        | Shadows      (cascades of the sun, atlas of local lights)
-AfterShadows
+AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial perspective)
 BeforeOpaque         | Opaque       (clears the camera targets unless a feature drew first)
+                     | Sky, Aerial Perspective (apply)
 AfterOpaque          | Grid         (editor only)
 BeforeTransparent    | Transparent  (back to front)
 AfterTransparent
@@ -41,6 +42,22 @@ The scene is drawn into a **half-float, linear, pre-exposed** camera color: ever
 What they do comes from the camera's **volumes** ([Volumes](package:me.rendering/volumes.md)); what they may cost from the **quality level** (Project Settings → Quality). Without volumes the image is neutral: a fixed exposure that shows the default sun as before, no tonemapping.
 
 Renderer features before post-processing see the HDR image (values above 1, pre-exposed); after it, the graded image, linear 0..1. In shaders, `meFrame.exposure.x` is the pre-exposure and `meExposed(nits)` turns a physical luminance into the image's scale; emission and unlit colors are not exposed (an emission of 1 shows as white at any exposure).
+
+## Sky, ambient light and reflections
+
+The **Visual Environment** volume effect picks the sky: *None* (the camera's background color), *Gradient* (three colors), *Cubemap* (an equirectangular panorama texture; its intensity in nits) or *Physically Based* (an Earth-like atmosphere after Hillaire 2020, like HDRP's Physically Based Sky). Every frame, before the opaque pass:
+
+| Pass | What it does |
+|---|---|
+| Sky Transmittance, Sky Multiple Scattering | Lookup tables of the atmosphere (256x64, 32x32). Only when its parameters change. |
+| Sky View | The sky's light around the camera (192x108), from the sun's direction and the camera's altitude (world y = 0 is sea level). |
+| Sky Cubemap | The sky as a 128² cubemap, a few faces per frame (Quality → sky update frames), prefiltered for rough reflections (GGX, one roughness per mip). |
+| Sky Harmonics | The ambient light: the cubemap as L2 spherical harmonics. |
+| Aerial Perspective | The air in front of things: in-scattering and transmittance in 32 slices of the view up to 32 km. |
+
+After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Perspective (apply)** hazes what was; transparent materials apply the air themselves. With *Ambient From Sky* on, materials get their ambient light (`meAmbient`) and reflections (`meReflection`) from the sky instead of the AmbientLight component, and the physically based sky colors the sun's light by how much atmosphere it crosses (redder and dimmer at sunset; `Sky::sunTransmittance` on the CPU). Materials see the sky through set 0, bindings 10–13 (`me_lighting.slang`).
+
+Cubemap skies take ordinary 8-bit textures for now: the brightness comes from *Intensity*, not from the file (HDR images are not imported yet). Baked reflection probes and baked lighting are not part of this.
 
 ## Anti-aliasing and render scale
 
