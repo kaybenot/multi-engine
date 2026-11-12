@@ -288,11 +288,20 @@ void VfxGraphEditor::frameNodes(bool selectedOnly) {
         maxX = std::max(maxX, n.x + w);
         maxY = std::max(maxY, n.y + h);
     }
+    if (!selectedOnly)
+        for (const shadergraph::Note& n : graph().notes) {
+            minX = std::min(minX, n.x);
+            minY = std::min(minY, n.y);
+            maxX = std::max(maxX, n.x + n.w);
+            maxY = std::max(maxY, n.y + n.h);
+        }
     if (minX > maxX) {
         if (selectedOnly) frameNodes(false);
         return;
     }
-    const ImVec2 size(canvasMax_.x - canvasMin_.x, canvasMax_.y - canvasMin_.y);
+    // the preview covers the right of the canvas: frame into what is left
+    const float covered = showPreview_ ? std::min(previewWidth_ + 24.0f, (canvasMax_.x - canvasMin_.x) * 0.5f) : 0.0f;
+    const ImVec2 size(canvasMax_.x - canvasMin_.x - covered, canvasMax_.y - canvasMin_.y);
     const float margin = 60.0f;
     graph().zoom = std::clamp(std::min((size.x - margin) / std::max(maxX - minX, 1.0f), (size.y - margin) / std::max(maxY - minY, 1.0f)), 0.2f, 1.25f);
     graph().viewX = (minX + maxX) * 0.5f - size.x * 0.5f / graph().zoom;
@@ -390,6 +399,27 @@ void VfxGraphEditor::drawToolbar() {
     ImGui::BeginDisabled(redo_.empty());
     if (ImGui::Button(tr("Redo"))) redo();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Arrange"))) {
+        arrange(doc_);
+        changed();
+        frameAfterLayout_ = true;
+    }
+    ImGui::SetItemTooltip("%s", tr("Lays the graph out: a column per particle system, operators on the left of what they feed."));
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Note"))) {
+        shadergraph::Note n;
+        uint32_t id = 1;
+        for (const shadergraph::Note& o : graph().notes) id = std::max(id, o.id + 1);
+        n.id = id;
+        const ImVec2 at = toGraph(ImVec2(canvasMin_.x + 60, canvasMin_.y + 60));
+        n.x = at.x;
+        n.y = at.y;
+        n.text = tr("Double-click to edit.");
+        graph().notes.push_back(n);
+        changed();
+    }
+    ImGui::SetItemTooltip("%s", tr("A sticky note on the canvas (double-click edits it, right-click deletes it)."));
     ImGui::SameLine();
     if (ImGui::Button(tr("Show generated code"))) showCode_ = true;
     ImGui::SameLine();
@@ -620,8 +650,21 @@ void VfxGraphEditor::drawNodeSettings(Node& node) {
     std::vector<PortDef> before, outs;
     NodeLibrary::instance().portsOf(node, before, outs, &graph());
     bool choice = false;
+    if (node.type == "property") {
+        // which blackboard property: by name
+        std::string& id = node.texts["Property"];
+        const Property* current = graph().findProperty(id);
+        if (ImGui::BeginCombo(tr("Property"), current ? current->name.c_str() : tr("(missing property)"))) {
+            for (const Property& p : graph().properties)
+                if (ImGui::Selectable(p.name.c_str(), p.id == id)) {
+                    id = p.id;
+                    c = true;
+                }
+            ImGui::EndCombo();
+        }
+    }
     for (const OptionDef& o : def->options) {
-        if (o.name.rfind("__", 0) == 0) continue;
+        if (!optionRow(o, !context && contextKind(node.type) == ContextKind::None) && !o.multiline) continue;
         ImGui::PushID(o.name.c_str());
         const int old = node.choices.count(o.name) ? node.choices[o.name] : o.defaultChoice;
         if (drawOption(node, o, ImGui::CalcItemWidth(), true)) {
@@ -641,7 +684,7 @@ void VfxGraphEditor::drawNodeSettings(Node& node) {
     for (size_t i = 0; i < ins.size(); ++i) {
         const PortDef& p = ins[i];
         if (!visible[i] || p.type == PortType::Flow || graph().linkTo(node.id, static_cast<int>(i))) continue;
-        if (p.binding != shadergraph::Binding::None && !node.values.count(static_cast<int>(i))) continue;
+        if (p.binding != shadergraph::Binding::None) continue;  // the particle's value unless linked
         if (!header) {
             ImGui::SeparatorText(tr("Values"));
             header = true;

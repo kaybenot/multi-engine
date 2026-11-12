@@ -1,6 +1,9 @@
 #include "VfxGraph.h"
 
 #include <algorithm>
+#include <set>
+
+#include <algorithm>
 #include <fstream>
 
 namespace me::vfxgraph {
@@ -67,6 +70,200 @@ bool VfxDocument::connect(NodeId from, int output, NodeId to, int input, std::st
     }
     graph.links.push_back({from, output, to, input});
     return true;
+}
+
+// ------------------------------------------------------------------------------------ layout
+
+std::vector<bool> visibleInputs(const Node& node, const std::vector<shadergraph::PortDef>& ins) {
+    std::vector<bool> visible(ins.size(), true);
+    const ContextKind k = contextKind(node.type);
+    if ((k == ContextKind::OutputQuad || k == ContextKind::OutputMesh) && ins.size() >= 9) {
+        auto choice = [&](const char* name) {
+            auto it = node.choices.find(name);
+            return it != node.choices.end() ? it->second : 0;
+        };
+        const bool lit = k == ContextKind::OutputQuad ? choice("Lighting") == 1 : choice("Lighting") == 0;
+        const bool clip = k == ContextKind::OutputQuad ? choice("Blend") == 4 : choice("Blend") == 1;
+        for (size_t i = 5; i <= 7; ++i) visible[i] = lit;
+        visible[8] = clip;
+    }
+    return visible;
+}
+
+bool optionRow(const shadergraph::OptionDef& o, bool operatorNode) {
+    if (o.name.rfind("__", 0) == 0 || o.multiline) return false;
+    if (operatorNode && o.choices.empty() && (o.name == "Property" || o.name == "Input" || o.name == "File")) return false;
+    return true;
+}
+
+namespace {
+
+int bodyRows(const Graph& g, const Node& node) {
+    const shadergraph::NodeDef* def = shadergraph::NodeLibrary::instance().find(node.type);
+    int rows = 0;
+    if (def)
+        for (const shadergraph::OptionDef& o : def->options) rows += optionRow(o, false) ? 1 : 0;
+    std::vector<shadergraph::PortDef> ins, outs;
+    shadergraph::NodeLibrary::instance().portsOf(node, ins, outs, &g);
+    const std::vector<bool> visible = visibleInputs(node, ins);
+    for (size_t i = 0; i < ins.size(); ++i)
+        if (visible[i] && ins[i].type != PortType::Flow) ++rows;
+    return rows;
+}
+
+}  // namespace
+
+float contextHeight(const VfxDocument& doc, NodeId context) {
+    using namespace layout;
+    const Node* n = doc.graph.find(context);
+    if (!n) return 0;
+    float h = kContextHeader + static_cast<float>(bodyRows(doc.graph, *n)) * kRow;
+    if (auto it = doc.blocks.find(context); it != doc.blocks.end()) {
+        h += 4;
+        for (NodeId b : it->second)
+            if (const Node* block = doc.graph.find(b)) {
+                const int rows = bodyRows(doc.graph, *block);
+                h += kBlockHeader + static_cast<float>(rows) * kRow + (rows ? 4.0f : 0.0f) + kBlockGap;
+            }
+    }
+    if (contextKind(n->type) != ContextKind::Event) h += kAddRow;
+    return h + 6;
+}
+
+float operatorHeight(const Graph& g, const Node& node) {
+    using namespace layout;
+    const shadergraph::NodeDef* def = shadergraph::NodeLibrary::instance().find(node.type);
+    int options = 0;
+    if (def)
+        for (const shadergraph::OptionDef& o : def->options) options += optionRow(o, true) ? 1 : 0;
+    std::vector<shadergraph::PortDef> ins, outs;
+    shadergraph::NodeLibrary::instance().portsOf(node, ins, outs, &g);
+    return kHeader + static_cast<float>(options + static_cast<int>(std::max(ins.size(), outs.size()))) * kRow + 6;
+}
+
+void arrange(VfxDocument& doc) {
+    using namespace layout;
+    Graph& g = doc.graph;
+    std::set<NodeId> blockIds;
+    for (const auto& [c, list] : doc.blocks) blockIds.insert(list.begin(), list.end());
+    auto flowFrom = [&](NodeId to) {  // contexts whose Flow reaches `to` (not trigger blocks)
+        std::vector<NodeId> out;
+        for (const shadergraph::Link& l : g.links)
+            if (l.toNode == to && !blockIds.count(l.fromNode) && contextKind(g.find(l.fromNode) ? g.find(l.fromNode)->type : "") != ContextKind::None &&
+                std::find(out.begin(), out.end(), l.fromNode) == out.end())
+                out.push_back(l.fromNode);
+        return out;
+    };
+    auto flowTo = [&](NodeId from) {
+        std::vector<NodeId> out;
+        for (const shadergraph::Link& l : g.links)
+            if (l.fromNode == from && std::find(out.begin(), out.end(), l.toNode) == out.end()) {
+                const Node* n = g.find(l.toNode);
+                if (n && contextKind(n->type) != ContextKind::None) out.push_back(l.toNode);
+            }
+        return out;
+    };
+    // systems in their current order (left to right)
+    std::vector<Node*> inits;
+    for (Node& n : g.nodes)
+        if (contextKind(n.type) == ContextKind::Initialize) inits.push_back(&n);
+    std::stable_sort(inits.begin(), inits.end(), [](const Node* a, const Node* b) { return a->x < b->x; });
+
+    std::set<NodeId> placed;
+    float columnX = 0.0f;
+    float bottom = 0.0f;
+    constexpr float kGap = 56.0f, kLane = kOperatorWidth + 50.0f;
+    for (Node* init : inits) {
+        // the column, top to bottom
+        std::vector<NodeId> column;
+        std::vector<NodeId> spawns = flowFrom(init->id), events;
+        for (NodeId s : spawns)
+            for (NodeId e : flowFrom(s))
+                if (!placed.count(e) && std::find(events.begin(), events.end(), e) == events.end()) events.push_back(e);
+        for (NodeId e : events) column.push_back(e);
+        for (NodeId s : spawns)
+            if (!placed.count(s)) column.push_back(s);
+        column.push_back(init->id);
+        std::vector<NodeId> updates = flowTo(init->id);
+        for (NodeId u : updates) {
+            column.push_back(u);
+            for (NodeId o : flowTo(u)) column.push_back(o);
+        }
+        // operators feeding the column (through its blocks too), by depth: depth 1 next to it
+        std::map<NodeId, int> depth;
+        std::map<NodeId, NodeId> owner;  // operator -> the context it feeds (its row)
+        std::vector<NodeId> frontier;
+        for (NodeId c : column) {
+            std::vector<NodeId> targets = {c};
+            if (auto it = doc.blocks.find(c); it != doc.blocks.end()) targets.insert(targets.end(), it->second.begin(), it->second.end());
+            for (NodeId t : targets)
+                for (const shadergraph::Link& l : g.links) {
+                    if (l.toNode != t || placed.count(l.fromNode) || depth.count(l.fromNode)) continue;
+                    const Node* from = g.find(l.fromNode);
+                    if (!from || contextKind(from->type) != ContextKind::None || blockIds.count(l.fromNode)) continue;
+                    depth[l.fromNode] = 1;
+                    owner[l.fromNode] = c;
+                    frontier.push_back(l.fromNode);
+                }
+        }
+        int lanes = 0;
+        for (size_t i = 0; i < frontier.size(); ++i) {
+            const NodeId n = frontier[i];
+            lanes = std::max(lanes, depth[n]);
+            for (const shadergraph::Link& l : g.links) {
+                if (l.toNode != n || placed.count(l.fromNode) || depth.count(l.fromNode)) continue;
+                const Node* from = g.find(l.fromNode);
+                if (!from || contextKind(from->type) != ContextKind::None || blockIds.count(l.fromNode)) continue;
+                depth[l.fromNode] = depth[n] + 1;
+                owner[l.fromNode] = owner[n];
+                frontier.push_back(l.fromNode);
+            }
+        }
+        const float contextX = columnX + static_cast<float>(lanes) * kLane;
+        float y = 0.0f;
+        std::map<NodeId, float> contextY;
+        for (NodeId c : column) {
+            if (placed.count(c)) continue;
+            Node* n = g.find(c);
+            n->x = contextX;
+            n->y = y;
+            contextY[c] = y;
+            placed.insert(c);
+            y += contextHeight(doc, c) + kGap;
+        }
+        bottom = std::max(bottom, y);
+        // operators: in their lane, from the row of the context they feed, stacked downwards
+        std::map<int, float> laneY;
+        for (NodeId c : column)
+            for (NodeId op : frontier) {
+                if (owner[op] != c || placed.count(op)) continue;
+                Node* n = g.find(op);
+                const int d = depth[op];
+                float& ly = laneY[d];
+                ly = std::max(ly, contextY[c]);
+                n->x = contextX - static_cast<float>(d) * kLane;
+                n->y = ly;
+                ly += operatorHeight(g, *n) + 24.0f;
+                placed.insert(op);
+            }
+        for (const auto& [d, ly] : laneY) bottom = std::max(bottom, ly);
+        columnX = contextX + kContextWidth + 120.0f;
+    }
+    // anything else (stray contexts, unlinked operators): a row below
+    float x = 0.0f;
+    for (Node& n : g.nodes) {
+        if (placed.count(n.id) || blockIds.count(n.id)) continue;
+        n.x = x;
+        n.y = bottom + 80.0f;
+        x += (contextKind(n.type) != ContextKind::None ? kContextWidth : kOperatorWidth) + 60.0f;
+    }
+    // notes: left of everything, top
+    float noteY = 0.0f;
+    for (shadergraph::Note& note : g.notes) {
+        note.x = -note.w - 60.0f;
+        note.y = noteY;
+        noteY += note.h + 20.0f;
+    }
 }
 
 // ------------------------------------------------------------------------------------ files
@@ -228,6 +425,8 @@ const std::vector<TemplateInfo>& templates() {
         {Template::Fireflies, "Fireflies", "Glowing bugs wandering around, each a real light that fades in and out."},
         {Template::Fountain, "Fountain", "A water jet falling back and splashing on the ground."},
         {Template::Portal, "Portal", "A spinning ring of energy with a light in the middle."},
+        {Template::Trails, "Trails", "Glowing comets on swirling paths, each drawing a ribbon trail (Output Particle Strip)."},
+        {Template::Aura, "Aura", "Embers rising from the surface of the entity's model (put it on a character: follows its animation)."},
         {Template::Empty, "Empty", "Spawn, Initialize, Update and an Output, nothing in them."},
     };
     return t;
@@ -609,11 +808,48 @@ VfxDocument makeTemplate(Template which) {
             light(glow, 2000, 8);
             break;
         }
+        case Template::Aura: {
+            auto s = b.system("Embers", true, 2048, true);
+            rate(s.spawn, 120);
+            const NodeId mesh = b.block(s.init, "vfx.pos.mesh");
+            b.choose(mesh, "Source", 1);
+            b.set(mesh, 0, {0.02f, 0, 0, 0}).set(mesh, 1, {0.15f, 0, 0, 0});
+            lifetime(s.init, 0.6f, 1.4f);
+            size(s.init, 0.02f, 0.05f);
+            b.attribute(s.init, "color", 1, {1, 0.45f, 0.1f, 0}, {1, 0.8f, 0.3f, 0});
+            b.set(b.block(s.update, "vfx.force.add"), 0, {0, 1.2f, 0, 0});
+            b.set(b.block(s.update, "vfx.force.turbulence"), 0, {0.8f, 0, 0, 0});
+            const NodeId o = quad(s, 0, false);
+            alphaOverLife(o, "0:0, 0.15:1, 0.7:1, 1:0");
+            b.set(b.block(o, "vfx.out.color"), 1, {5, 0, 0, 0});
+            break;
+        }
+        case Template::Trails: {
+            auto s = b.system("Comets", true, 128, true);
+            rate(s.spawn, 5);
+            lifetime(s.init, 2.0f, 3.0f);
+            direction(s.init, {0, 1, 0, 0}, 70, 2.5f, 4.5f);
+            size(s.init, 0.1f, 0.16f);
+            b.attribute(s.init, "color", 1, {0.25f, 0.6f, 1, 0}, {0.85f, 0.35f, 1, 0});
+            const NodeId turb = b.block(s.update, "vfx.force.turbulence");
+            b.set(turb, 0, {4, 0, 0, 0}).set(turb, 1, {0.35f, 0, 0, 0});
+            b.set(b.block(s.update, "vfx.force.drag"), 0, {0.6f, 0, 0, 0});
+            alphaOverLife(s.update, "0:1, 0.75:1, 1:0");
+            b.node(b.doc.blocks[s.update].back()).choices["Composition"] = 0;
+            const NodeId head = quad(s, 0, false);
+            b.set(b.block(head, "vfx.out.color"), 1, {6, 0, 0, 0});
+            const NodeId trail = b.output(s, "vfx.ctx.strip");
+            b.text(trail, "Points", "32").text(trail, "Sample Interval", "0.02").text(trail, "Trail Time", "0.6");
+            b.set(trail, 5, {0.8f, 0, 0, 0});
+            b.set(b.block(trail, "vfx.out.color"), 1, {3, 0, 0, 0});
+            break;
+        }
     }
     // blackboard: nothing exposed by default; the view starts at the first column
     g.viewX = 280.0f;
     g.viewY = 60.0f;
     g.zoom = 0.8f;
+    arrange(b.doc);
     return b.doc;
 }
 

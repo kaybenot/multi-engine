@@ -195,6 +195,7 @@ int main(int argc, char** argv) {
             const NodeId context = contextOfKind(doc, kind);
             if (!context) continue;
             const NodeId b = doc.addBlock(context, def.id);
+            if (def.id == "vfx.pos.mesh") doc.graph.find(b)->choices["Source"] = 1;  // the entity's model: no asset needed
             // trigger blocks need a system to spawn into
             if (def.id.rfind("vfx.trigger.", 0) == 0) {
                 const NodeId init = doc.addNode("vfx.ctx.init", 600, 0);

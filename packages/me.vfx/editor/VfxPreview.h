@@ -49,7 +49,8 @@ private:
     render::VulkanContext* context_ = nullptr;
     std::unique_ptr<render::SceneRenderer> renderer_;
     std::shared_ptr<vfx::CompiledEffect> effect_;
-    render::MeshHandle plane_ = 0;
+    render::MeshHandle plane_ = 0, sphere_ = 0;
+    static constexpr uint32_t kPreviewEntity = 1;  // the stand-in model of Position: Mesh (This Entity's Model)
     VkDescriptorSet texture_ = VK_NULL_HANDLE;
     uint32_t width_ = 0, height_ = 0;
     bool wanted_ = false;

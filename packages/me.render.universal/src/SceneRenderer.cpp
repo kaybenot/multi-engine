@@ -591,8 +591,8 @@ VkPipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
         vertexInput.pVertexBindingDescriptions = bindings;
         vertexInput.vertexAttributeDescriptionCount = 4;
         vertexInput.pVertexAttributeDescriptions = attributes;
-    } else if (source == ShaderVertexSource::ParticleQuad) {
-        // no vertex buffers: quads come from the particle buffers
+    } else if (source == ShaderVertexSource::ParticleQuad || source == ShaderVertexSource::ParticleStrip) {
+        // no vertex buffers: quads and trail ribbons come from the particle buffers
     } else if (meshes) {
         vertexInput.vertexBindingDescriptionCount = 3;
         vertexInput.pVertexBindingDescriptions = bindings;
@@ -762,7 +762,10 @@ VkPipeline SceneRenderer::pipelineFor(MaterialHandle material, VkFormat color, V
 VkPipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle) {
     if (handle >= shaders_.size() || !shaders_[handle].alive) return VK_NULL_HANDLE;
     GpuShader& s = shaders_[handle];
-    if (s.meta->state.vertexSource != 0) return VK_NULL_HANDLE;  // particles cast no shadows (yet)
+    // particles: only mesh particles cast shadows (quads and trails do not)
+    const uint8_t source = s.meta->state.vertexSource;
+    if (source != 0 && (source != static_cast<uint8_t>(ShaderVertexSource::ParticleMesh) || s.meta->state.transparent || !vfx_))
+        return VK_NULL_HANDLE;
     const VkFormat format = shadowMaps_.format;
     if (s.shadowPipeline && s.shadowFormat == format) return s.shadowPipeline;
     if (s.shadowFailed && s.shadowFormat == format) return VK_NULL_HANDLE;
@@ -786,6 +789,7 @@ VkPipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle) {
     d.color = VK_FORMAT_UNDEFINED;
     d.depth = format;
     d.shadow = true;
+    d.vertexSource = source;
     if (vs && (ps || !clip)) s.shadowPipeline = createPipeline(d);
     if (vs) vkDestroyShaderModule(device, vs, nullptr);
     if (ps) vkDestroyShaderModule(device, ps, nullptr);
@@ -929,11 +933,12 @@ MeshHandle SceneRenderer::upload(const MeshData& mesh) {
     const size_t ibytes = mesh.indices.size() * sizeof(uint32_t);
     const size_t sbytes = skinned ? mesh.skin.size() * sizeof(SkinVertex) : 0;
     // skinned meshes: the compute pass reads the vertices as a storage buffer
-    const VkBufferUsageFlags vertexUsage =
-        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | (skinned ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0u);
+    // device addresses: visual effects read vertices / indices directly (Position: Mesh)
+    const VkBufferUsageFlags vertexUsage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                           (skinned ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0u);
     Buffer staging;
     if (vbytes == 0 || ibytes == 0 || !createBuffer(gpu.vertices, vbytes, vertexUsage, false) ||
-        !createBuffer(gpu.indices, ibytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false) ||
+        !createBuffer(gpu.indices, ibytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false) ||
         (skinned && !createBuffer(gpu.skin, sbytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)) ||
         !createBuffer(staging, vbytes + ibytes + sbytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) {
         logError("mesh upload failed ({} vertices)", mesh.vertices.size());
@@ -2656,6 +2661,9 @@ SceneRenderer::EffectStats SceneRenderer::effectStats() const {
     s.systems = v.systems;
     s.particles = v.particles;
     s.lights = v.lights;
+    s.parked = v.parked;
+    s.reused = v.reused;
+    s.budgetScale = v.budgetScale;
     return s;
 }
 
@@ -2857,7 +2865,7 @@ void SceneRenderer::planSkinning(uint32_t frameIndex) {
         size_t capacity = std::max<size_t>(ring.skinned.capacity * 2, 4u << 20);
         while (capacity < outBytes) capacity *= 2;
         destroyBufferLater(ring.skinned);
-        if (!createBuffer(ring.skinned, capacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)) {
+        if (!createBuffer(ring.skinned, capacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false)) {
             logError("skinning buffer allocation failed ({} bytes)", capacity);
             ring.skinned = Buffer{};
             skinJobs_.clear();
@@ -3286,6 +3294,7 @@ void SceneRenderer::recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet
             vkCmdBeginRendering(cmd, &ri);
             viewport(0, 0, d.size);
             drawCasters(d);
+            if (vfx_) vfx_->drawShadows(cmd, casterSet, d.frameOffset);  // mesh particles: main light only
             vkCmdEndRendering(cmd);
         }
     }

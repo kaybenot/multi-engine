@@ -29,6 +29,13 @@ static const uint kVfxUpdateArgs = 8;         // x, y, z of the Update dispatch
 static const uint kVfxEventArgs = 12;         // x, y, z of the Initialize dispatch of GPU events
 static const uint kVfxDrawArgs = 16;          // per output: 5 uints (indexed draw: index count, instances, first, offset, first instance)
 static const uint kVfxSorted = 56;            // particles in the sorted list (per view)
+static const uint kVfxTrailSlot = 5;          // trails: the slot written last (the newest point)
+static const uint kVfxTrailSample = 6;        // trails: 1 when Update writes a point this frame
+
+// Trails (Output Particle Strip): VFX_TRAIL points per particle, world space, w = when (effect time).
+#ifndef VFX_TRAIL
+#define VFX_TRAIL 0
+#endif
 static const uint VFX_EVENT_STRIDE = 4;       // float4 per GPU event: position + age, velocity + lifetime, color, (size, texIndex, -, -)
 
 // Push constants of every effect pipeline (simulation and drawing; 128 bytes).
@@ -62,12 +69,15 @@ static const uint VFX_BATCH_EVENT = 2;        // spawned by an event sent from g
 [[vk::binding(10, 3)]] RWStructuredBuffer<float4> vfxEventsOut3;
 [[vk::binding(11, 3)]] RWStructuredBuffer<float4> vfxLightsOut;   // 6 float4 per light (MELight)
 [[vk::binding(12, 3)]] RWStructuredBuffer<uint> vfxGlobals;       // 0 = lights this frame, 1 = light capacity
+[[vk::binding(14, 3)]] RWStructuredBuffer<float4> vfxTrail;       // VFX_TRAIL points per particle
+[[vk::binding(15, 3)]] StructuredBuffer<uint4> vfxMeshInfo;       // Position: Mesh (Vfx::MeshInfo)
 #else
 [[vk::binding(0, 3)]] StructuredBuffer<uint> vfxCounters;
 [[vk::binding(1, 3)]] StructuredBuffer<float4> vfxParticles;
 [[vk::binding(2, 3)]] StructuredBuffer<uint> vfxAlive0;
 [[vk::binding(3, 3)]] StructuredBuffer<uint> vfxAlive1;
 [[vk::binding(6, 3)]] StructuredBuffer<uint2> vfxSort;
+[[vk::binding(14, 3)]] StructuredBuffer<float4> vfxTrail;
 #endif
 [[vk::binding(0, 2)]] Sampler2D vfxSceneColor;
 [[vk::binding(1, 2)]] Sampler2D vfxSceneDepth;
@@ -367,5 +377,36 @@ void vfxEmitLight(float3 positionWS, float3 color, float lumens, float range)
     vfxLightsOut[b + 3] = 0;
     vfxLightsOut[b + 4] = float4(1, 0, 0, 0);
     vfxLightsOut[b + 5] = float4(0, 1, 0, 0);  // w = 0: no shadow
+}
+#endif
+
+// ------------------------------------------------------------------------------ meshes
+// Position: Mesh. vfxMeshInfo (this frame, written by the renderer): 0..2 the mesh's model ->
+// world rows (float bits), 3.x triangles, 4 = device addresses of the vertices (MeshVertex,
+// 36 bytes: position, normal, ...) and of the indices (uint32).
+#if defined(VFX_SIMULATION) && defined(VFX_MESH_SAMPLING) && VFX_MESH_SAMPLING
+float3 vfxSampleMesh(uint seed, uint salt, out float3 normalWS)
+{
+    normalWS = float3(0, 1, 0);
+    uint triangles = vfxMeshInfo[3].x;
+    if (triangles == 0)
+        return vfxEffectPosition();
+    uint4 a = vfxMeshInfo[4];
+    float* vertices = (float*)((uint64_t(a.y) << 32) | uint64_t(a.x));
+    uint* indices = (uint*)((uint64_t(a.w) << 32) | uint64_t(a.z));
+    uint t = min(uint(vfxRandom(seed, salt) * float(triangles)), triangles - 1);
+    uint i0 = indices[t * 3] * 9, i1 = indices[t * 3 + 1] * 9, i2 = indices[t * 3 + 2] * 9;
+    // a uniform point in the triangle
+    float r1 = sqrt(vfxRandom(seed, salt + 1u)), r2 = vfxRandom(seed, salt + 2u);
+    float3 w = float3(1.0 - r1, r1 * (1.0 - r2), r1 * r2);
+    float3 p = float3(vertices[i0], vertices[i0 + 1], vertices[i0 + 2]) * w.x + float3(vertices[i1], vertices[i1 + 1], vertices[i1 + 2]) * w.y +
+               float3(vertices[i2], vertices[i2 + 1], vertices[i2 + 2]) * w.z;
+    float3 n = float3(vertices[i0 + 3], vertices[i0 + 4], vertices[i0 + 5]) * w.x + float3(vertices[i1 + 3], vertices[i1 + 4], vertices[i1 + 5]) * w.y +
+               float3(vertices[i2 + 3], vertices[i2 + 4], vertices[i2 + 5]) * w.z;
+    float4 r0 = asfloat(vfxMeshInfo[0]), rr1 = asfloat(vfxMeshInfo[1]), rr2 = asfloat(vfxMeshInfo[2]);
+    float3 world = float3(dot(r0.xyz, p) + r0.w, dot(rr1.xyz, p) + rr1.w, dot(rr2.xyz, p) + rr2.w);
+    float3 nw = float3(dot(r0.xyz, n), dot(rr1.xyz, n), dot(rr2.xyz, n));
+    normalWS = dot(nw, nw) > 1e-12 ? normalize(nw) : float3(0, 1, 0);
+    return world;
 }
 #endif

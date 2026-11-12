@@ -29,8 +29,35 @@ struct VfxDocument {
     bool connect(NodeId from, int output, NodeId to, int input, std::string* why = nullptr);
 };
 
+// ---- canvas layout (graph units; the window multiplies them by its zoom). Shared by the window
+// and arrange(), so arranged contexts never overlap.
+namespace layout {
+constexpr float kHeader = 24.0f;        // operator title
+constexpr float kContextHeader = 36.0f;
+constexpr float kBlockHeader = 24.0f;
+constexpr float kRow = 22.0f;
+constexpr float kContextWidth = 350.0f;
+constexpr float kBlockInset = 6.0f;
+constexpr float kBlockGap = 4.0f;
+constexpr float kAddRow = 26.0f;
+constexpr float kOperatorWidth = 230.0f;  // what arrange() assumes (the window measures text)
+}  // namespace layout
+
+// Inputs a context / block shows (Output: Normal / Metallic / Smoothness only when lit, Alpha
+// Clip only for the Alpha Clip blend).
+std::vector<bool> visibleInputs(const Node& node, const std::vector<shadergraph::PortDef>& ins);
+// Options drawn as rows (not internal ones, not multi-line code).
+bool optionRow(const shadergraph::OptionDef& o, bool operatorNode);
+// Height of a context with its blocks / of an operator, in graph units.
+float contextHeight(const VfxDocument& doc, NodeId context);
+float operatorHeight(const Graph& g, const Node& node);
+// Lays the graph out: one column per particle system (events and spawns, Initialize, Update,
+// outputs, top to bottom), the operators feeding a column on its left, notes above. Contexts of
+// no system keep their place below.
+void arrange(VfxDocument& doc);
+
 // Templates of new effects (Create > Visual Effect > ...): ready to play, easy to change.
-enum class Template { Simple, Fire, Smoke, Sparks, Explosion, MagicOrb, Rain, Snow, Fireflies, Fountain, Portal, Empty };
+enum class Template { Simple, Fire, Smoke, Sparks, Explosion, MagicOrb, Rain, Snow, Fireflies, Fountain, Portal, Trails, Aura, Empty };
 struct TemplateInfo {
     Template id;
     const char* name;         // menu / file name

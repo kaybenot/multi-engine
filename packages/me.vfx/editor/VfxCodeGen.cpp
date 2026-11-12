@@ -302,13 +302,15 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
         for (NodeId o : s.outputs) {
             const Node* on = g.find(o);
             const ContextKind kind = on ? contextKind(on->type) : ContextKind::None;
-            if (kind != ContextKind::OutputQuad && kind != ContextKind::OutputMesh) continue;
+            if (kind != ContextKind::OutputQuad && kind != ContextKind::OutputMesh && kind != ContextKind::OutputStrip) continue;
+            const bool strip = kind == ContextKind::OutputStrip;
             OutputCode oc;
             oc.context = o;
             oc.kind = kind;
             currentContext() = kind;
             emitter.beginStage(true);
             blocksInto(o, kind, false);
+            if (strip) scope([&] { emitter.line("    P.scale.x *= " + emitter.input(o, 5) + ";  // Width"); });
             oc.vertex = emitter.takeLines();
             emitter.beginStage(false);
             emitter.line("    // #node " + std::to_string(o) + " " + contextTitle(kind));
@@ -318,11 +320,13 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
             emitter.line("    s.baseColor = " + emitter.input(o, 2) + " * mainTex.rgb;");
             emitter.line("    s.alpha = " + emitter.input(o, 3) + " * mainTex.a;");
             emitter.line("    s.emission = " + emitter.input(o, 4) + ";");
-            oc.normal = g.linkTo(o, 5) != nullptr;
-            if (oc.normal) emitter.line("    s.normal = " + emitter.input(o, 5) + ";");
-            emitter.line("    s.metallic = " + emitter.input(o, 6) + ";");
-            emitter.line("    s.smoothness = " + emitter.input(o, 7) + ";");
-            emitter.line("    s.alphaClip = " + emitter.input(o, 8) + ";");
+            if (!strip) {
+                oc.normal = g.linkTo(o, 5) != nullptr;
+                if (oc.normal) emitter.line("    s.normal = " + emitter.input(o, 5) + ";");
+                emitter.line("    s.metallic = " + emitter.input(o, 6) + ";");
+                emitter.line("    s.smoothness = " + emitter.input(o, 7) + ";");
+                emitter.line("    s.alphaClip = " + emitter.input(o, 8) + ";");
+            }
             oc.fragment = emitter.takeLines();
             outputCode[si].push_back(std::move(oc));
         }
@@ -460,6 +464,7 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
         sys.worldSpace = choiceOf(init, "Space") == 1;
         sys.boundsCenter = vec3(init, "Bounds Center", sys.boundsCenter);
         sys.boundsSize = vec3(init, "Bounds Size", sys.boundsSize);
+        sys.lodDistance = std::max(number(init, "LOD Distance", 0), 0.0f);
         for (int t : s.targets) sys.eventTargets.push_back(static_cast<uint32_t>(t));
         if (!s.parents.empty()) sys.eventParent = s.parents.front().second;
 
@@ -473,6 +478,32 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
         if (usage.find("P.alpha") != std::string::npos) inherit += "    if (S.fromEvent) P.alpha = S.color.a;\n";
         if (usage.find("P.size") != std::string::npos) inherit += "    if (S.fromEvent) P.size = S.size;\n";
         sys.depthCollision = updateBodies[si].find("vfxSceneDepthAt") != std::string::npos;
+        // Position: Mesh: one mesh per system
+        bool meshSampling = false;
+        for (NodeId ctx : {s.init, s.update})
+            for (NodeId b : enabledBlocks(ctx)) {
+                const Node* bn = g.find(b);
+                if (!bn || bn->type != "vfx.pos.mesh") continue;
+                const bool entity = choiceOf(*bn, "Source") == 1;
+                const uint64_t mesh = entity ? 0 : AssetDatabase::idFromString(textOf(*bn, "Mesh"));
+                if (!entity && !mesh) err(b, "pick the mesh (a model asset), or Source: This Entity's Model");
+                if (meshSampling && (entity != sys.sampleEntity || mesh != sys.sampleMesh))
+                    err(b, "a system samples one mesh: use the same Source and Mesh in every Position: Mesh block");
+                sys.sampleEntity = entity;
+                sys.sampleMesh = mesh;
+                meshSampling = true;
+            }
+        // trails: as many points as the longest strip output asks for, as often as the most frequent
+        for (NodeId o : s.outputs) {
+            const Node* on = g.find(o);
+            if (!on || contextKind(on->type) != ContextKind::OutputStrip) continue;
+            const uint32_t points = static_cast<uint32_t>(std::clamp(number(*on, "Points", 24), 2.0f, static_cast<float>(vfx::kMaxTrailPoints)));
+            const float interval = std::max(number(*on, "Sample Interval", 0.02f), 0.0f);
+            sys.trailInterval = sys.trailPoints ? std::min(sys.trailInterval, interval) : interval;
+            sys.trailPoints = std::max(sys.trailPoints, points);
+            if (static_cast<uint64_t>(sys.capacity) * sys.trailPoints * 16 > (256ull << 20))
+                err(o, "the trails would need over 256 MB: fewer Points or a smaller Capacity");
+        }
         uint32_t stride = 2;
         const std::string particle = particleCode(usage, true, stride);
         sys.stride = stride;
@@ -481,7 +512,8 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
         sim.name = readable(sys.name) + ".sim";
         sim.system = static_cast<int>(si);
         sim.entries = {"csInit:compute", "csUpdate:compute"};
-        sim.source = header("system \"" + sys.name + "\": simulation", sys.worldSpace, true) + includes + shared + particle;
+        sim.source = header("system \"" + sys.name + "\": simulation", sys.worldSpace, true) + "#define VFX_TRAIL " + std::to_string(sys.trailPoints) + "\n" +
+                     "#define VFX_MESH_SAMPLING " + std::string(meshSampling ? "1" : "0") + "\n" + includes + shared + particle;
         sim.source += "VfxParticle vfxNewParticle(VfxSource S, uint seed, uint id)\n{\n    VfxParticle P = vfxDefaultParticle();\n    P.seed = seed;\n    P.particleId = id;\n";
         sim.source += inherit + "    uint SEED = seed;\n    uint spawnIndex = S.spawnIndex;\n    float dt = vfxDeltaTime();\n";
         sim.source += "    // #node " + std::to_string(s.init) + " Initialize Particle\n" + initBodies[si] + "    return P;\n}\n\n";
@@ -510,15 +542,16 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
                 if (c.context == o) oc = &c;
             if (!oc) continue;
             const bool mesh = kind == ContextKind::OutputMesh;
-            out.kind = mesh ? vfx::OutputKind::Mesh : vfx::OutputKind::Quad;
+            const bool strip = kind == ContextKind::OutputStrip;
+            out.kind = mesh ? vfx::OutputKind::Mesh : strip ? vfx::OutputKind::Strip : vfx::OutputKind::Quad;
             // blend: quads list Additive first, meshes Opaque first
             static const int quadBlend[] = {0, 1, 2, 3, 4};   // Additive, Alpha, Premultiplied, Opaque, Alpha Clip
             static const int meshBlend[] = {3, 4, 1, 0, 2};   // Opaque, Alpha Clip, Alpha, Additive, Premultiplied -> the quad order
-            const int choice = std::clamp(choiceOf(on, "Blend"), 0, 4);
+            const int choice = std::clamp(choiceOf(on, "Blend"), 0, strip ? 2 : 4);  // strips: Additive, Alpha, Premultiplied
             const int blend = mesh ? meshBlend[choice] : quadBlend[choice];
             const bool transparent = blend <= 2;
             CompiledShader sh = shaderBase(sys.name + " / " + out.name);
-            sh.state.vertexSource = static_cast<uint8_t>(mesh ? ShaderVertexSource::ParticleMesh : ShaderVertexSource::ParticleQuad);
+            sh.state.vertexSource = static_cast<uint8_t>(mesh ? ShaderVertexSource::ParticleMesh : strip ? ShaderVertexSource::ParticleStrip : ShaderVertexSource::ParticleQuad);
             sh.state.transparent = transparent;
             sh.state.blend = blend == 0 ? BlendMode::Additive : blend == 2 ? BlendMode::Premultiply : BlendMode::Alpha;
             sh.state.depthWrite = !transparent;
@@ -526,15 +559,16 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
             sh.state.cull = mesh ? CullMode::Back : CullMode::Off;
             sh.state.queue = static_cast<int32_t>(number(on, "Queue", 0));
             const int sort = choiceOf(on, "Sort");
-            out.sort = transparent && (sort == 1 || (sort == 0 && blend != 0));
+            out.sort = !strip && transparent && (sort == 1 || (sort == 0 && blend != 0));
             if (out.sort && sys.capacity > vfx::kMaxSortedCapacity) {
                 err(o, "sorting works for systems of up to " + std::to_string(vfx::kMaxSortedCapacity) + " particles (Sort: Off, or a smaller Capacity)");
                 out.sort = false;
             }
+            out.castShadows = mesh && !transparent && choiceOf(on, "Cast Shadows") == 0;
             const float soft = transparent ? std::max(number(on, "Soft Particles", 0), 0.0f) : 0.0f;
             out.sceneDepth = soft > 0.0f;
-            int shape = mesh ? 0 : choiceOf(on, "Shape");
-            if (!mesh) shape = shape == 0 ? (oc->textured ? 0 : 1) : shape - 1;
+            int shape = mesh || strip ? 0 : choiceOf(on, "Shape");
+            if (!mesh && !strip) shape = shape == 0 ? (oc->textured ? 0 : 1) : shape - 1;
             const std::vector<float> flip = numbers(textOf(on, "Flipbook"));
             const int columns = flip.size() >= 2 ? std::max(0, static_cast<int>(flip[0])) : 0;
             const int rows = flip.size() >= 2 ? std::max(1, static_cast<int>(flip[1])) : 1;
@@ -550,6 +584,15 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
             file.entries = {"vsMain:vertex", "psMain:fragment"};
             std::string defs = header("system \"" + sys.name + "\": " + out.name, sys.worldSpace, false);
             defs += "#define VFX_OUTPUT_MESH " + std::string(mesh ? "1" : "0") + "\n";
+            defs += "#define VFX_TRAIL " + std::to_string(sys.trailPoints) + "\n";
+            if (strip) {
+                const float trailTime = std::max(number(on, "Trail Time", 0), 0.0f);
+                defs += "#define VFX_OUTPUT_STRIP 1\n";
+                defs += "#define VFX_TRAIL_TIMED " + std::string(trailTime > 0.0f ? "1" : "0") + "\n#define VFX_TRAIL_TIME " + floatLiteral(trailTime) + "\n";
+                defs += "#define VFX_TRAIL_TAPER " + floatLiteral(std::clamp(number(on, "Taper", 1), 0.0f, 1.0f)) + "\n";
+                defs += "#define VFX_TRAIL_FADE " + floatLiteral(std::clamp(number(on, "Fade", 1), 0.0f, 1.0f)) + "\n";
+                defs += "#define VFX_TRAIL_UV " + std::to_string(choiceOf(on, "Texture") == 1 ? 1 : 0) + "\n";
+            }
             defs += "#define VFX_ORIENT " + std::to_string(mesh ? 0 : choiceOf(on, "Orientation")) + "\n";
             defs += "#define VFX_STRETCH " + floatLiteral(mesh ? 0.0f : number(on, "Stretch", 0.05f)) + "\n";
             defs += "#define VFX_SORTED " + std::string(out.sort ? "1" : "0") + "\n";
@@ -557,7 +600,7 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
             defs += "#define VFX_SHAPE " + std::to_string(shape) + "\n";
             defs += "#define VFX_FLIPBOOK_COLUMNS " + std::to_string(columns) + "\n#define VFX_FLIPBOOK_ROWS " + std::to_string(rows) + "\n";
             defs += "#define VFX_FLIPBOOK_BLEND " + std::string(choiceOf(on, "Flipbook Blend") == 1 ? "1" : "0") + "\n";
-            defs += "#define ME_UNLIT " + std::string(choiceOf(on, "Lighting") == (mesh ? 0 : 1) ? "0" : "1") + "\n";
+            defs += "#define ME_UNLIT " + std::string(!strip && choiceOf(on, "Lighting") == (mesh ? 0 : 1) ? "0" : "1") + "\n";
             defs += "#define ME_TRANSPARENT " + std::string(transparent ? "1" : "0") + "\n";
             defs += "#define ME_PREMULTIPLY " + std::string(blend == 2 ? "1" : "0") + "\n";
             defs += "#define ME_ALPHA_CLIP " + std::string(blend == 4 ? "1" : "0") + "\n";

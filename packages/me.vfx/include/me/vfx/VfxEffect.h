@@ -75,7 +75,9 @@ struct DirectEvent {
     uint32_t count = 1;
 };
 
-enum class OutputKind : uint8_t { Quad, Mesh, Light };
+// Strip: a ribbon through each particle's last positions (trails of projectiles, swords, comets).
+enum class OutputKind : uint8_t { Quad, Mesh, Light, Strip };
+constexpr uint32_t kMaxTrailPoints = 64;
 
 struct EffectOutput {
     OutputKind kind = OutputKind::Quad;
@@ -85,6 +87,7 @@ struct EffectOutput {
     bool sort = false;        // back to front per view (blended outputs)
     bool sceneDepth = false;  // reads the scene depth (soft particles)
     bool sceneColor = false;  // reads the scene color behind (distortion)
+    bool castShadows = false; // opaque mesh outputs: drawn into the main light's shadow cascades
 };
 
 struct EffectSystem {
@@ -103,6 +106,16 @@ struct EffectSystem {
     std::vector<EffectOutput> outputs;
     bool lights = false;                // emits particle lights (Output Particle Light)
     bool depthCollision = false;        // reads last frame's scene depth (Collide with Depth Buffer)
+    // Strip outputs: every particle remembers its last `trailPoints` positions (world space), one
+    // every `trailInterval` seconds (0: every frame). 0 points: no trail memory.
+    uint32_t trailPoints = 0;
+    float trailInterval = 0.0f;
+    // Position: Mesh: the mesh sampled (a model asset), or the model of the entity playing the
+    // effect (skinned: as posed this frame).
+    uint64_t sampleMesh = 0;
+    bool sampleEntity = false;
+    // Farther from the camera than this (m) it spawns fewer particles, none at twice it (0: off).
+    float lodDistance = 0.0f;
 };
 
 struct CompiledEffect {

@@ -77,6 +77,7 @@ enum class ShaderVertexSource : uint8_t {
     Mesh = 0,           // mesh vertices + one SceneInstance per instance (shader graphs)
     ParticleQuad = 1,   // no vertex buffers: 6 vertices (a quad) per particle, read from the effect's buffers
     ParticleMesh = 2,   // a mesh's vertices, one instance per particle
+    ParticleStrip = 3,  // no vertex buffers: a ribbon (6 vertices per segment) through each particle's trail
 };
 
 struct CompiledShader {

@@ -105,6 +105,7 @@ private:
     void drawPropertySettings(Property& p);
     void drawCanvas();
     void layoutNodes();
+    void pushDownOverlaps();
     int bodyRows(const Node& node, Layout& l) const;  // fills inVisible, optionRows
     void placeRows(const Node& node, Layout& l, float x, float y, float width);
     void drawContext(Node& node, Layout& l);
@@ -160,7 +161,7 @@ private:
     std::map<NodeId, Layout> layout_;
     std::set<NodeId> selection_;
     std::string selectedProperty_;
-    enum class Drag { None, Nodes, Link, Box, Pan, Block } drag_ = Drag::None;
+    enum class Drag { None, Nodes, Link, Box, Pan, Block, Note } drag_ = Drag::None;
     PinRef dragPin_;
     NodeId dragBlock_ = shadergraph::kNoNode;
     ImVec2 dragStart_;
@@ -198,6 +199,19 @@ private:
     bool showCode_ = false;
     int codeFile_ = 0;
     std::string eventName_ = "OnPlay";
+    bool frameAfterLayout_ = true;  // frame the graph once laid out (on open, after Arrange)
+    // sticky notes
+    int dragNote_ = -1;
+    int editNote_ = -1;
+    bool openNoteEditor_ = false;
+    std::string noteText_;
+    void drawNotes();
+    // Popups opened from the canvas (curves, gradients, asset lists) use the normal UI size, not the zoom.
+    void pushNormalUi();
+    void popNormalUi();
+    float uiFontSize_ = 0.0f, uiFrameRounding_ = 0.0f;
+    ImVec2 uiFramePadding_, uiInnerSpacing_;
+    int noteAt(ImVec2 s) const;
 };
 
 }  // namespace me::vfxgraph

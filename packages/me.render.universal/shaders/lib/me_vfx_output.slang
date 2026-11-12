@@ -10,6 +10,10 @@
 //   SGSurface sgSurface(MEGraphInput IN, VfxParticle P);
 // and these switches:
 //   VFX_OUTPUT_MESH      0 quads (6 vertices per particle), 1 a mesh per particle
+//   VFX_OUTPUT_STRIP     1: a ribbon through the particle's trail (6 vertices per segment), with
+//                        VFX_TRAIL points, VFX_TRAIL_TIMED 0/1 + VFX_TRAIL_TIME (s: older points are cut), VFX_TRAIL_TAPER and
+//                        VFX_TRAIL_FADE (0..1: narrower / more transparent at the end),
+//                        VFX_TRAIL_UV (0: the texture along the whole trail, 1: once per segment)
 //   VFX_ORIENT           quads: 0 face the camera plane, 1 face the camera position, 2 along the
 //                        velocity, 3 horizontal (facing up), 4 vertical (turning around Y), 5 fixed (angle)
 //   VFX_STRETCH          along the velocity: extra length per m/s
@@ -26,6 +30,22 @@
 
 #ifndef VFX_OUTPUT_MESH
 #define VFX_OUTPUT_MESH 0
+#endif
+#ifndef VFX_OUTPUT_STRIP
+#define VFX_OUTPUT_STRIP 0
+#endif
+#ifndef VFX_TRAIL_TIMED
+#define VFX_TRAIL_TIMED 0
+#define VFX_TRAIL_TIME 0.0
+#endif
+#ifndef VFX_TRAIL_TAPER
+#define VFX_TRAIL_TAPER 1.0
+#endif
+#ifndef VFX_TRAIL_FADE
+#define VFX_TRAIL_FADE 1.0
+#endif
+#ifndef VFX_TRAIL_UV
+#define VFX_TRAIL_UV 0
 #endif
 #ifndef VFX_ORIENT
 #define VFX_ORIENT 0
@@ -159,7 +179,90 @@ float vfxSpaceScale()
 #endif
 }
 
-#if VFX_OUTPUT_MESH
+#if VFX_OUTPUT_STRIP && VFX_TRAIL > 1
+// Point k of a particle's trail: 0 = where it is now, then older and older (world space).
+// w: how old (s); points past VFX_TRAIL_TIME are pulled onto the last one in time.
+float4 vfxTrailPoint(uint index, VfxParticle P, int k)
+{
+    if (k <= 0)
+        return float4(vfxCenterWS(P), 0.0);
+    uint newest = vfxCounters[vfxCounterBase() + kVfxTrailSlot];
+    uint slot = (newest + VFX_TRAIL - uint(k - 1)) % VFX_TRAIL;
+    float4 p = vfxTrail[index * VFX_TRAIL + slot];
+    return float4(p.xyz, max(vfxTotalTime() - p.w, 0.0));
+}
+
+[shader("vertex")]
+VfxVaryings vsMain(uint vertexId : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
+{
+    uint index = vfxParticleIndex(instance);
+    VfxParticle P = vfxLoad(index);
+    vfxOutputParticle(P);
+
+    // segment s joins points s and s + 1: two triangles; x = which point, y = which side
+    const uint2 corners[6] = { uint2(0, 0), uint2(1, 0), uint2(1, 1), uint2(0, 0), uint2(1, 1), uint2(0, 1) };
+    uint segment = vertexId / 6;
+    uint2 c = corners[vertexId % 6];
+    int k = int(segment + c.x);
+    float4 here = vfxTrailPoint(index, P, k);
+    float visible = 1.0;
+    // the trail's time limit: the first point past it moves back onto the limit, the ones after
+    // it have no width (an empty segment)
+#if VFX_TRAIL_TIMED
+    if (k > 0 && here.w > VFX_TRAIL_TIME)
+    {
+        float4 newer = vfxTrailPoint(index, P, k - 1);
+        if (newer.w < VFX_TRAIL_TIME)
+        {
+            float t = (VFX_TRAIL_TIME - newer.w) / max(here.w - newer.w, 1e-6);
+            here = float4(lerp(newer.xyz, here.xyz, saturate(t)), VFX_TRAIL_TIME);
+        }
+        else
+        {
+            here = newer;
+            visible = 0.0;
+        }
+    }
+#endif
+    float4 before = vfxTrailPoint(index, P, max(k - 1, 0));
+    float4 after = vfxTrailPoint(index, P, min(k + 1, VFX_TRAIL - 1));
+    float3 along = before.xyz - after.xyz;
+    if (dot(along, along) < 1e-10)
+        along = vfxVelocityWS(P);
+    along = dot(along, along) > 1e-10 ? normalize(along) : float3(0, 1, 0);
+    float3 toCamera = meFrame.cameraPos.w > 0.5 ? -meFrame.cameraDir.xyz : normalize(meFrame.cameraPos.xyz - here.xyz);
+    float3 side = cross(along, toCamera);
+    side = dot(side, side) > 1e-10 ? normalize(side) : float3(1, 0, 0);
+
+    // 0 at the particle, 1 at the end of the trail (by time when limited, else by points)
+#if VFX_TRAIL_TIMED
+    float u = saturate(here.w / VFX_TRAIL_TIME);
+#else
+    float u = float(k) / float(VFX_TRAIL - 1);
+#endif
+    float width = P.size * P.scale.x * vfxSpaceScale() * lerp(1.0, 1.0 - VFX_TRAIL_TAPER, u) * visible;
+
+    VfxVaryings o;
+    o.positionWS = here.xyz + side * (float(c.y) - 0.5) * width;
+    o.position = meWorldToClip(o.positionWS);
+    o.normalWS = normalize(cross(side, along));
+    if (dot(o.normalWS, toCamera) < 0.0)
+        o.normalWS = -o.normalWS;
+    o.tangentWS = along;
+    o.bitangentWS = side;
+#if VFX_TRAIL_UV == 1
+    float2 uv = float2(float(c.x), float(c.y));
+#else
+    float2 uv = float2(u, float(c.y));
+#endif
+    o.uv0 = float4(uv, uv);
+    o.uv1 = float4(uv, 0, 0);
+    o.color = float4(P.color, P.alpha * lerp(1.0, 1.0 - VFX_TRAIL_FADE, u));
+    o.particle = index;
+    o.instance = instance;
+    return o;
+}
+#elif VFX_OUTPUT_MESH
 struct VfxMeshVertex
 {
     [[vk::location(0)]] float3 position;

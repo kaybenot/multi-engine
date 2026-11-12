@@ -6,23 +6,23 @@
 
 #include <imgui.h>
 
-#include "VfxNodes.h"
+#include "VfxGraph.h"
 
 namespace me::vfxgraph::ui {
 
-// Canvas metrics in graph units (multiplied by the zoom on screen).
-constexpr float kHeader = 24.0f;       // operator title
-constexpr float kContextHeader = 36.0f;
-constexpr float kBlockHeader = 24.0f;
-constexpr float kRow = 22.0f;
+// Canvas metrics in graph units (multiplied by the zoom on screen): shared with arrange().
+using layout::kAddRow;
+using layout::kBlockGap;
+using layout::kBlockHeader;
+using layout::kBlockInset;
+using layout::kContextHeader;
+using layout::kContextWidth;
+using layout::kHeader;
+using layout::kRow;
 constexpr float kPad = 8.0f;
 constexpr float kPin = 5.0f;
 constexpr float kField = 46.0f;        // one number field of an operator's inline value
-constexpr float kContextWidth = 350.0f;
 constexpr float kLabelColumn = 140.0f; // labels of context / block rows
-constexpr float kBlockInset = 6.0f;
-constexpr float kBlockGap = 4.0f;
-constexpr float kAddRow = 26.0f;
 
 inline ImU32 typeColor(PortType t, int alpha = 255) {
     const auto c = [&](int r, int g, int b) { return IM_COL32(r, g, b, alpha); };
@@ -49,7 +49,8 @@ inline ImU32 contextColor(ContextKind k) {
         case ContextKind::Initialize: return IM_COL32(52, 112, 160, 255);
         case ContextKind::Update: return IM_COL32(56, 132, 92, 255);
         case ContextKind::OutputQuad:
-        case ContextKind::OutputMesh: return IM_COL32(140, 64, 120, 255);
+        case ContextKind::OutputMesh:
+        case ContextKind::OutputStrip: return IM_COL32(140, 64, 120, 255);
         case ContextKind::OutputLight: return IM_COL32(170, 140, 50, 255);
         default: return IM_COL32(86, 86, 92, 255);
     }

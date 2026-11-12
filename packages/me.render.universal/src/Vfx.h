@@ -43,6 +43,9 @@ public:
         uint32_t systems = 0;
         uint32_t particles = 0;   // living (a few frames old)
         uint32_t lights = 0;      // particle lights reported (a few frames old)
+        uint32_t parked = 0;      // instances kept for reuse
+        uint32_t reused = 0;      // instances that reused a parked one (since start)
+        float budgetScale = 1.0f; // spawn share of far effects over the quality level's particle budget
     };
 
     Vfx();
@@ -69,6 +72,8 @@ public:
     RGTexture recordColorCopy(RenderGraph& graph, RGTexture color);
 
     void drawOpaque(RGContext& c);
+    // Opaque mesh outputs with Cast Shadows into one shadow view (its FrameData at frameOffset of frameSet).
+    void drawShadows(VkCommandBuffer cmd, VkDescriptorSet frameSet, size_t frameOffset);
     struct TransparentDraw {
         float distance2 = 0.0f;
         int32_t queue = 0;
@@ -133,10 +138,17 @@ private:
         std::vector<Batch> batches;      // this frame's spawns
         uint32_t spawnIndex = 0;         // particles spawned so far (spawn index of the next one)
         uint32_t alive = 0;              // last readback
+        // trails (Output Particle Strip): the points, the slot written last, time since the last point
+        VkDeviceSize trail = 0, trailSize = 0;
+        VkDeviceSize meshInfo = 0;       // Position: Mesh: MeshInfo, written every frame
+        uint32_t trailSlot = 0;
+        float trailClock = 0.0f;
+        float spawnCarry = 0.0f;         // fraction of a particle (spawn scaling)
     };
     struct Instance {
         uint64_t id = 0;
         uint64_t asset = 0;
+        uint32_t entity = 0;             // SceneEffect::entity
         Effect* effect = nullptr;
         uint64_t effectVersion = 0;
         Buffer buffer;
@@ -182,8 +194,20 @@ private:
     VkPipeline computePipeline(const std::vector<uint32_t>& spirv, const char* entry);
     VkDescriptorSet allocateSet();
     void writeSystemSet(Instance& inst, size_t system);
-    void bindCommon(VkCommandBuffer cmd, VkPipelineBindPoint point, MaterialHandle material, VkDescriptorSet inputs, VkDescriptorSet systemSet);
+    void bindCommon(VkCommandBuffer cmd, VkPipelineBindPoint point, MaterialHandle material, VkDescriptorSet inputs, VkDescriptorSet systemSet,
+                    VkDescriptorSet frameSet = VK_NULL_HANDLE, size_t frameOffset = 0);
+    void pushOutput(VkCommandBuffer cmd, const Instance& inst, uint32_t system, uint32_t output);
+    void drawOutputArgs(VkCommandBuffer cmd, const Instance& inst, uint32_t system, uint32_t output);
     void push(VkCommandBuffer cmd, const Instance& inst, uint32_t system, uint32_t list);
+    void startInstance(Instance& inst, const SceneEffect& se);
+    // Position: Mesh (vfxMeshInfo in me_vfx.slang): model -> world rows, triangles, device addresses.
+    struct MeshInfo {
+        float rows[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        uint32_t triangles = 0, pad[3] = {};
+        uint32_t vertices[2] = {}, indices[2] = {};
+    };
+    uint64_t deviceAddress(VkBuffer buffer) const;
+    MeshInfo meshInfo(const Instance& inst, const vfx::EffectSystem& s) const;
     void dispatchBuiltin(VkCommandBuffer cmd, VkPipeline pipeline, const Instance& inst, uint32_t system, uint32_t groups);
     VkDescriptorSet inputSet(uint32_t frameIndex, VkImageView color, VkImageView depth);
     void drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, VkDescriptorSet inputs);
@@ -206,6 +230,9 @@ private:
     std::vector<std::unique_ptr<Effect>> effects_;
     uint64_t effectVersion_ = 0;
     std::vector<std::unique_ptr<Instance>> instances_;
+    std::vector<std::unique_ptr<Instance>> parked_;  // unused, kept for the next instance of their effect
+    float budgetScale_ = 1.0f;                        // spawn share over the particle budget
+    uint64_t budgetFrame_ = UINT64_MAX;
     Readback readbacks_[VulkanContext::kFramesInFlight];
     size_t alignment_ = 256;
     // this render()

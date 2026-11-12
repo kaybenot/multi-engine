@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <set>
 
 #include <imgui_internal.h>  // ImRect, BeginDragDropTargetCustom
 
@@ -33,7 +34,6 @@ const char* bindingLabel(Binding b) {
     }
 }
 
-bool skipOption(const OptionDef& o) { return o.name.rfind("__", 0) == 0 || o.multiline; }
 
 ImVec2 add(ImVec2 a, ImVec2 b, float s) { return ImVec2(a.x + b.x * s, a.y + b.y * s); }
 
@@ -70,27 +70,13 @@ ImVec2 VfxGraphEditor::toGraph(ImVec2 s) const {
     return ImVec2((s.x - canvasMin_.x) / graph().zoom + graph().viewX, (s.y - canvasMin_.y) / graph().zoom + graph().viewY);
 }
 
-std::vector<bool> VfxGraphEditor::inputVisibility(const Node& node, const std::vector<PortDef>& ins) const {
-    std::vector<bool> visible(ins.size(), true);
-    const ContextKind k = contextKind(node.type);
-    if ((k == ContextKind::OutputQuad || k == ContextKind::OutputMesh) && ins.size() >= 9) {
-        auto choice = [&](const char* name) {
-            auto it = node.choices.find(name);
-            return it != node.choices.end() ? it->second : 0;
-        };
-        const bool lit = k == ContextKind::OutputQuad ? choice("Lighting") == 1 : choice("Lighting") == 0;
-        const bool clip = k == ContextKind::OutputQuad ? choice("Blend") == 4 : choice("Blend") == 1;
-        for (size_t i = 5; i <= 7; ++i) visible[i] = lit;
-        visible[8] = clip;
-    }
-    return visible;
-}
+std::vector<bool> VfxGraphEditor::inputVisibility(const Node& node, const std::vector<PortDef>& ins) const { return visibleInputs(node, ins); }
 
 int VfxGraphEditor::bodyRows(const Node& node, Layout& l) const {
     l.optionRows = 0;
     if (l.def)
         for (const OptionDef& o : l.def->options)
-            if (!skipOption(o)) ++l.optionRows;
+            if (optionRow(o, false)) ++l.optionRows;
     l.inVisible = inputVisibility(node, l.inDefs);
     int rows = l.optionRows;
     for (size_t i = 0; i < l.inDefs.size(); ++i)
@@ -112,7 +98,31 @@ void VfxGraphEditor::placeRows(const Node& node, Layout& l, float x, float y, fl
     }
 }
 
+// A context that grew (a block added) pushes the contexts its Flow leads to down, so a column
+// never overlaps itself. Only down, never up: what the user placed stays where it is otherwise.
+void VfxGraphEditor::pushDownOverlaps() {
+    std::set<NodeId> blockIds;
+    for (const auto& [c, list] : doc_.blocks) blockIds.insert(list.begin(), list.end());
+    for (int pass = 0; pass < 8; ++pass) {
+        bool moved = false;
+        for (const shadergraph::Link& l : graph().links) {
+            if (blockIds.count(l.fromNode)) continue;
+            Node* from = graph().find(l.fromNode);
+            Node* to = graph().find(l.toNode);
+            if (!from || !to || contextKind(from->type) == ContextKind::None || contextKind(to->type) == ContextKind::None) continue;
+            if (std::abs(from->x - to->x) > kContextWidth) continue;  // another column
+            const float bottom = from->y + contextHeight(doc_, from->id) + 30.0f;
+            if (to->y < bottom && to->y > from->y) {
+                to->y = bottom;
+                moved = true;
+            }
+        }
+        if (!moved) break;
+    }
+}
+
 void VfxGraphEditor::layoutNodes() {
+    pushDownOverlaps();
     layout_.clear();
     const float z = graph().zoom;
     for (const Node& node : graph().nodes) {
@@ -190,7 +200,7 @@ void VfxGraphEditor::layoutNodes() {
         l.optionRows = 0;
         if (l.def)
             for (const OptionDef& o : l.def->options) {
-                if (skipOption(o) || (o.choices.empty() && (o.name == "Property" || o.name == "Input" || o.name == "File"))) continue;
+                if (!optionRow(o, true)) continue;
                 ++l.optionRows;
                 w = std::max(w, ImGui::CalcTextSize(o.name.c_str()).x + (o.name == "Curve" || o.name == "Gradient" ? 150.0f : 120.0f));
             }
@@ -314,15 +324,12 @@ bool VfxGraphEditor::drawInlineValue(Node& node, int input, const PortDef& port,
     ImGui::PushID(input);
     const float h = ImGui::GetFrameHeight();
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - h * 0.5f));
-    if (port.binding != Binding::None && !node.values.count(input)) {
-        // bound to the particle (color, alpha): click to type a value instead
-        if (ImGui::SmallButton(bindingLabel(port.binding))) {
-            node.values[input] = port.value;
-            c = true;
-        }
-        ImGui::SetItemTooltip("%s", tr("Uses the particle's value. Click to set a fixed value, or link an operator."));
+    if (port.binding != Binding::None) {
+        // bound to the particle (color, alpha, position): link an operator to replace it
+        ImGui::TextDisabled("%s", bindingLabel(port.binding));
+        ImGui::SetItemTooltip("%s", tr("Uses the particle's value. Link an operator (Color, a property, ...) to replace it."));
         ImGui::PopID();
-        return c;
+        return false;
     }
     if (type == PortType::Texture2D) {
         c = assetPicker("t", AssetType::Texture, node.textures[input], width * z);
@@ -350,14 +357,6 @@ bool VfxGraphEditor::drawInlineValue(Node& node, int input, const PortDef& port,
             }
             ImGui::PopStyleVar();
         }
-        if (port.binding != Binding::None) {
-            ImGui::SameLine();
-            if (ImGui::SmallButton("x")) {
-                node.values.erase(input);
-                c = true;
-            }
-            ImGui::SetItemTooltip("%s", tr("Back to the particle's value."));
-        }
     }
     ImGui::PopID();
     return c;
@@ -378,7 +377,7 @@ bool VfxGraphEditor::drawBody(Node& node, Layout& l) {
     bool choice = false;
     if (l.def)
         for (const OptionDef& o : l.def->options) {
-            if (skipOption(o)) continue;
+            if (!optionRow(o, false)) continue;
             const ImVec2 at = toScreen(labelX, y + kRow * 0.5f);
             dl->AddText(nullptr, fontSize, ImVec2(at.x, at.y - fontSize * 0.5f), IM_COL32(170, 170, 180, 255), tr(o.name.c_str()));
             if (widgets) {
@@ -530,7 +529,7 @@ void VfxGraphEditor::drawOperator(Node& node, Layout& l) {
     bool choice = false;
     if (l.def)
         for (const OptionDef& o : l.def->options) {
-            if (skipOption(o) || (o.choices.empty() && (o.name == "Property" || o.name == "Input" || o.name == "File"))) continue;
+            if (!optionRow(o, true)) continue;
             const float cy = y + kRow * z * 0.5f;
             dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, cy - fontSize * 0.5f), IM_COL32(170, 170, 180, 255), tr(o.name.c_str()));
             if (widgets) {
@@ -576,10 +575,49 @@ void VfxGraphEditor::drawOperator(Node& node, Layout& l) {
     if (c) changed();
 }
 
+void VfxGraphEditor::pushNormalUi() {
+    ImGui::PushFont(nullptr, uiFontSize_ > 0.0f ? uiFontSize_ : ImGui::GetStyle().FontSizeBase);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, uiFramePadding_);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, uiInnerSpacing_);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, uiFrameRounding_);
+}
+
+void VfxGraphEditor::popNormalUi() {
+    ImGui::PopStyleVar(3);
+    ImGui::PopFont();
+}
+
+// ==================================================================================== notes
+
+int VfxGraphEditor::noteAt(ImVec2 s) const {
+    for (int i = static_cast<int>(graph().notes.size()) - 1; i >= 0; --i) {
+        const shadergraph::Note& n = graph().notes[static_cast<size_t>(i)];
+        const ImVec2 a = toScreen(n.x, n.y), b = toScreen(n.x + n.w, n.y + n.h);
+        if (s.x >= a.x && s.x <= b.x && s.y >= a.y && s.y <= b.y) return i;
+    }
+    return -1;
+}
+
+void VfxGraphEditor::drawNotes() {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float z = graph().zoom;
+    for (const shadergraph::Note& n : graph().notes) {
+        const ImVec2 a = toScreen(n.x, n.y), b = toScreen(n.x + n.w, n.y + n.h);
+        dl->AddRectFilled(a, b, IM_COL32(74, 68, 40, 235), 4.0f * z);
+        dl->AddRect(a, b, IM_COL32(150, 136, 70, 255), 4.0f * z);
+        const float pad = 8.0f * z;
+        dl->PushClipRect(a, b, true);
+        dl->AddText(nullptr, ImGui::GetFontSize(), ImVec2(a.x + pad, a.y + pad), IM_COL32(240, 232, 200, 255), n.text.c_str(), nullptr,
+                    b.x - a.x - 2 * pad);
+        dl->PopClipRect();
+    }
+}
+
 // ==================================================================================== canvas
 
 void VfxGraphEditor::drawCanvas() {
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove;
+    // no keyboard navigation on the canvas: Space would press the last clicked button ("+ Add block")
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(26, 27, 31, 255));
     ImGui::BeginChild("canvas", ImVec2(0, 0), ImGuiChildFlags_None, flags);
     ImGui::PopStyleColor();
@@ -607,6 +645,12 @@ void VfxGraphEditor::drawCanvas() {
         dl->AddText(ImVec2((canvasMin_.x + canvasMax_.x - ts.x) * 0.5f, (canvasMin_.y + canvasMax_.y) * 0.5f), IM_COL32(140, 140, 150, 255), text);
     }
 
+    uiFontSize_ = ImGui::GetStyle().FontSizeBase;
+    uiFramePadding_ = ImGui::GetStyle().FramePadding;
+    uiInnerSpacing_ = ImGui::GetStyle().ItemInnerSpacing;
+    uiFrameRounding_ = ImGui::GetStyle().FrameRounding;
+    // canvas widgets never take keyboard navigation (Space would press the last clicked button)
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * z);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3 * z, 1 * z));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(3 * z, 2 * z));
@@ -614,11 +658,16 @@ void VfxGraphEditor::drawCanvas() {
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);  // sizes in graph units
     layoutNodes();
     ImGui::PopFont();
+    if (frameAfterLayout_ && avail.x > 100 && avail.y > 100) {
+        frameAfterLayout_ = false;
+        frameNodes(false);
+    }
 
     const ImVec2 mouse = io.MousePos;
     const bool canvasHovered = ImGui::IsWindowHovered() && mouse.x >= canvasMin_.x && mouse.y >= canvasMin_.y && mouse.x < canvasMax_.x && mouse.y < canvasMax_.y;
     hoveredLink_ = canvasHovered && drag_ == Drag::None ? linkAt(mouse) : -1;
 
+    drawNotes();
     // links behind the nodes
     for (size_t i = 0; i < graph().links.size(); ++i) {
         const Link& link = graph().links[i];
@@ -661,6 +710,7 @@ void VfxGraphEditor::drawCanvas() {
     }
     ImGui::PopStyleVar(3);
     ImGui::PopFont();
+    ImGui::PopItemFlag();
 
     // block being moved: where it lands
     if (drag_ == Drag::Block && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f)) {
@@ -700,7 +750,7 @@ void VfxGraphEditor::drawCanvas() {
     if (canvasHovered && !overWidget) {
         if (io.MouseWheel != 0) {
             const ImVec2 before = toGraph(mouse);
-            graph().zoom = std::clamp(graph().zoom * (io.MouseWheel > 0 ? 1.12f : 1.0f / 1.12f), 0.2f, 2.0f);
+            graph().zoom = std::clamp(graph().zoom * std::pow(1.12f, std::clamp(io.MouseWheel, -6.0f, 6.0f)), 0.15f, 2.0f);
             graph().viewX = before.x - (mouse.x - canvasMin_.x) / graph().zoom;
             graph().viewY = before.y - (mouse.y - canvasMin_.y) / graph().zoom;
         }
@@ -749,6 +799,15 @@ void VfxGraphEditor::drawCanvas() {
                         selectedProperty_ = n->texts.count("Property") ? n->texts.at("Property") : std::string();
                         inspectorTab_ = InspectorTab::Property;
                     }
+            } else if (const int note = noteAt(mouse); note >= 0) {
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    editNote_ = note;
+                    noteText_ = graph().notes[static_cast<size_t>(note)].text;
+                    ImGui::OpenPopup("editNote");
+                } else {
+                    drag_ = Drag::Note;
+                    dragNote_ = note;
+                }
             } else {
                 if (!io.KeyCtrl && !io.KeyShift) selection_.clear();
                 inspectorTab_ = selection_.empty() ? InspectorTab::Effect : inspectorTab_;
@@ -767,6 +826,15 @@ void VfxGraphEditor::drawCanvas() {
                 n->x += io.MouseDelta.x / graph().zoom;
                 n->y += io.MouseDelta.y / graph().zoom;
             }
+        if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
+            pendingCommit_ = true;
+            ++revision_;
+        }
+    }
+    if (drag_ == Drag::Note && dragNote_ >= 0 && dragNote_ < static_cast<int>(graph().notes.size()) && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+        shadergraph::Note& n = graph().notes[static_cast<size_t>(dragNote_)];
+        n.x += io.MouseDelta.x / graph().zoom;
+        n.y += io.MouseDelta.y / graph().zoom;
         if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
             pendingCommit_ = true;
             ++revision_;
@@ -827,6 +895,9 @@ void VfxGraphEditor::drawCanvas() {
             } else if (hoveredLink_ >= 0) {
                 menuLink_ = hoveredLink_;
                 ImGui::OpenPopup("linkMenu");
+            } else if (const int note = noteAt(mouse); note >= 0) {
+                editNote_ = note;
+                ImGui::OpenPopup("noteMenu");
             } else {
                 openSearch_ = true;
                 searchGraphPos_ = toGraph(mouse);
@@ -834,6 +905,42 @@ void VfxGraphEditor::drawCanvas() {
             }
         }
         rightDragged_ = false;
+    }
+    if (ImGui::BeginPopup("noteMenu")) {
+        if (ImGui::MenuItem(tr("Edit note")) && editNote_ >= 0 && editNote_ < static_cast<int>(graph().notes.size())) {
+            noteText_ = graph().notes[static_cast<size_t>(editNote_)].text;
+            openNoteEditor_ = true;
+        }
+        if (ImGui::MenuItem(tr("Delete note")) && editNote_ >= 0 && editNote_ < static_cast<int>(graph().notes.size())) {
+            graph().notes.erase(graph().notes.begin() + editNote_);
+            editNote_ = -1;
+            changed();
+        }
+        ImGui::EndPopup();
+    }
+    if (openNoteEditor_) {
+        ImGui::OpenPopup("editNote");
+        openNoteEditor_ = false;
+    }
+    if (ImGui::BeginPopup("editNote")) {
+        if (editNote_ >= 0 && editNote_ < static_cast<int>(graph().notes.size())) {
+            shadergraph::Note& n = graph().notes[static_cast<size_t>(editNote_)];
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            if (inputString("##note", noteText_, true, ImVec2(360, 140))) {
+                n.text = noteText_;
+                changed();
+            }
+            float wh[2] = {n.w, n.h};
+            ImGui::SetNextItemWidth(200);
+            if (ImGui::DragFloat2(tr("Size"), wh, 1.0f, 80.0f, 1200.0f, "%.0f")) {
+                n.w = wh[0];
+                n.h = wh[1];
+                changed();
+            }
+        } else {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
     }
     if (ImGui::BeginPopup("linkMenu")) {
         if (ImGui::MenuItem(tr("Delete link")) && menuLink_ >= 0 && menuLink_ < static_cast<int>(graph().links.size())) {
@@ -915,7 +1022,7 @@ void VfxGraphEditor::drawCanvas() {
         if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Y, false) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)))) redo();
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) frameNodes(!selection_.empty());
-        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false) && !openBlockMenu_) {
             openSearch_ = true;
             searchGraphPos_ = at;
             searchPin_ = {};
@@ -1102,18 +1209,24 @@ void VfxGraphEditor::drawBlockMenu() {
     const std::string q = lower(blockSearch_);
     std::map<std::string, std::vector<const NodeDef*>> byCategory;
     std::vector<const NodeDef*> flat;
+    std::vector<std::pair<int, const NodeDef*>> ranked;
     for (const NodeDef& def : NodeLibrary::instance().all()) {
         if (!(blockContexts(def.id) & bit)) continue;
         if (!q.empty()) {
-            bool hit = lower(def.name).find(q) != std::string::npos || lower(def.category).find(q) != std::string::npos;
-            for (const std::string& k : def.keywords) hit |= lower(k).find(q) != std::string::npos;
-            if (!hit) continue;
-            flat.push_back(&def);
+            // names first ("angle" -> Set Angle Random, not Set Attribute whose options mention angles)
+            const std::string name = lower(def.name);
+            int score = name.rfind(q, 0) == 0 ? 100 : name.find(q) != std::string::npos ? 80 : lower(def.category).find(q) != std::string::npos ? 30 : 0;
+            for (const std::string& k : def.keywords)
+                if (lower(k).find(q) != std::string::npos) score = std::max(score, 20);
+            if (!score) continue;
+            ranked.push_back({score, &def});
         }
         std::string category = def.category;
         if (category.rfind("Block/", 0) == 0) category = category.substr(6);
         byCategory[category].push_back(&def);
     }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& [score, def] : ranked) flat.push_back(def);
     auto item = [&](const NodeDef& def) {
         if (ImGui::Selectable((def.name + "##" + def.id).c_str())) {
             addBlock(blockMenuContext_, def.id, blockMenuAt_);

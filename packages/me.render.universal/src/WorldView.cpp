@@ -225,6 +225,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             SceneEffect se;
             se.id = vfx::entityEffectId(&world, e);
             se.asset = v->asset;
+            se.entity = e;
             place(e, se);
             se.playRate = v->playRate;
             se.seed = v->seed;
@@ -253,6 +254,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         if (shot.follow != kInvalidEntity) {
             SceneEffect at;
             if (world.alive(shot.follow) && place(shot.follow, at)) {
+                se.entity = shot.follow;  // samples the model of what it follows (Position: Mesh)
                 se.position = at.position + shot.position;
                 se.yaw = at.yaw;
                 se.pitch = at.pitch;

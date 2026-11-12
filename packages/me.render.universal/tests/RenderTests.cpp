@@ -1327,7 +1327,8 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
     view.lighting.sunIntensity = 2000.0f;  // dusk: emission and particle lights show
     view.lighting.ambientIntensity = 1500.0f;
     view.environment.exposure.fixedEV = 10.0f;
-    std::vector<DrawItem> items = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.6f, 0.6f, 0.6f)};
+    std::vector<DrawItem> items = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.6f, 0.6f, 0.6f), box({0, 1.0f, 0}, {0.5f, 1.0f, 0.5f}, 0.3f, 0.3f, 0.35f)};
+    items[1].entity = 77;  // the model the effects' entity has (Position: Mesh, Source: This Entity's Model)
     for (size_t i = 0; i < files.size(); ++i) {
         const std::string name = files[i].stem().string();
         const int errorsBefore = g_vulkanErrors;
@@ -1335,6 +1336,7 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
         fx.id = 1000 + i;
         fx.asset = i + 1;
         fx.seed = 7;
+        fx.entity = 77;
         uint32_t most = 0, lights = 0;
         for (int frame = 0; frame < 70; ++frame) {
             view.lighting.effects = {fx};

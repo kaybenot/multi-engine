@@ -309,6 +309,12 @@
     "Which Volume layers affect this camera (bit mask).": "Które warstwy Volume wpływają na tę kamerę (maska bitowa).",
     "Entity whose position picks box / sphere volumes (0 = the camera). Games set the local player here.": "Encja, której pozycja wybiera volume'y pudełkowe i sferyczne (0 = kamera). Gry ustawiają tu lokalnego gracza.",
     "Anti-aliasing": "Antyaliasing",
-    "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost; MSAA: sharp geometry edges without history (forward rendering), shader aliasing stays.": "TAA jest najgładszy i zasila wolumetrykę oraz upscaling; SMAA / FXAA nigdy nie smużą; MSAA: ostre krawędzie geometrii bez historii (rendering forward), aliasing cieniowania zostaje."
+    "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost; MSAA: sharp geometry edges without history (forward rendering), shader aliasing stays.": "TAA jest najgładszy i zasila wolumetrykę oraz upscaling; SMAA / FXAA nigdy nie smużą; MSAA: ostre krawędzie geometrii bez historii (rendering forward), aliasing cieniowania zostaje.",
+    "Effect particles": "Cząsteczki efektów",
+    "Visual effects spawn this share of their particles (fewer on weaker machines).": "Efekty wizualne tworzą taką część swoich cząsteczek (mniej na słabszych komputerach).",
+    "Effect distance": "Zasięg efektów",
+    "Multiplies the effects' LOD Distance: how far away they still spawn all their particles.": "Mnoży LOD Distance efektów: jak daleko jeszcze tworzą wszystkie cząsteczki.",
+    "Effect particle budget": "Budżet cząsteczek efektów",
+    "Living particles of all effects before the farthest ones spawn fewer (0: no limit).": "Żywe cząsteczki wszystkich efektów, po przekroczeniu których najdalsze tworzą mniej (0: bez limitu)."
   }
 }

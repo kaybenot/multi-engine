@@ -163,6 +163,8 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     vkGetPhysicalDeviceFeatures(gpu_, &supported);
     features.features.depthClamp = supported.depthClamp;
     depthClamp_ = supported.depthClamp == VK_TRUE;
+    // 64-bit integers in shaders: buffer device addresses (VFX Graph: sampling meshes' vertices)
+    features.features.shaderInt64 = supported.shaderInt64;
 
     const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};

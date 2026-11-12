@@ -383,6 +383,17 @@ public:
                     l.skyUpdateFrames = static_cast<uint32_t>(frames);
                     changed = true;
                 }
+                ui::propertyRow(tr("Effect particles"), tr("Visual effects spawn this share of their particles (fewer on weaker machines)."));
+                if (ImGui::SliderFloat("##vfxSpawn", &l.vfxSpawnScale, 0.1f, 1.0f, "%.2f")) changed = true;
+                ui::propertyRow(tr("Effect distance"), tr("Multiplies the effects' LOD Distance: how far away they still spawn all their particles."));
+                if (ImGui::SliderFloat("##vfxDistance", &l.vfxDistanceScale, 0.1f, 4.0f, "%.2f")) changed = true;
+                ui::propertyRow(tr("Effect particle budget"),
+                                tr("Living particles of all effects before the farthest ones spawn fewer (0: no limit)."));
+                int budget = static_cast<int>(std::min<uint32_t>(l.vfxParticleBudget, 1u << 30));
+                if (ImGui::DragInt("##vfxBudget", &budget, 10000.0f, 0, 1 << 26)) {
+                    l.vfxParticleBudget = static_cast<uint32_t>(std::max(budget, 0));
+                    changed = true;
+                }
                 ui::endProperties();
             }
             ImGui::PopID();

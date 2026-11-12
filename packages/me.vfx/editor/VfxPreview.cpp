@@ -39,6 +39,7 @@ bool VfxPreview::init(render::VulkanContext& context, render::AssetLoader loader
     };
     renderer_->setAssetLoader(std::move(loader));
     plane_ = renderer_->addMesh(makePlaneMesh(40.0f));
+    sphere_ = renderer_->addMesh(makeSphereMesh(1.0f, 32, 16));
     return true;
 }
 
@@ -140,8 +141,8 @@ void VfxPreview::renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float
     if (!lightsOn) {
         // night: particle lights and emission show
         view.lighting.sunIntensity = 0.0f;
-        view.lighting.ambientIntensity = 600.0f;
-        view.environment.exposure.fixedEV = 6.0f;
+        view.lighting.ambientIntensity = 15.0f;
+        view.environment.exposure.fixedEV = 3.5f;
     }
     view.environment.bloom.intensity = bloom;
 
@@ -162,13 +163,36 @@ void VfxPreview::renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float
     events_.clear();
     if (effect_) view.lighting.effects.push_back(std::move(e));
 
-    render::DrawItem item;
-    item.mesh = plane_;
-    item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 1.0f;
-    for (float& c : item.instance.color) c = 0.55f;
-    item.instance.color[3] = 1.0f;
-    const size_t count = ground ? 1 : 0;
-    renderer_->render(cmd, frameIndex, view, std::span<const render::DrawItem>(&item, count));
+    std::vector<render::DrawItem> items;
+    if (ground) {
+        render::DrawItem item;
+        item.mesh = plane_;
+        item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 1.0f;
+        for (float& c : item.instance.color) c = 0.55f;
+        item.instance.color[3] = 1.0f;
+        items.push_back(item);
+    }
+    // effects that sample "This Entity's Model" (Position: Mesh) get a stand-in: a sphere
+    bool entityMesh = false;
+    if (effect_)
+        for (const vfx::EffectSystem& s : effect_->systems) entityMesh = entityMesh || s.sampleEntity;
+    if (entityMesh) {
+        render::DrawItem item;
+        item.mesh = sphere_;
+        item.entity = kPreviewEntity;
+        item.instance.position[1] = 1.0f;
+        item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 0.8f;
+        for (float& c : item.instance.color) c = 0.35f;
+        item.instance.color[3] = 1.0f;
+        if (moving) {
+            const float a = clock_ * 1.2f;
+            item.instance.position[0] = std::cos(a) * 2.5f;
+            item.instance.position[2] = std::sin(a) * 2.5f;
+        }
+        items.push_back(item);
+        if (!view.lighting.effects.empty()) view.lighting.effects[0].entity = kPreviewEntity;
+    }
+    renderer_->render(cmd, frameIndex, view, items);
 }
 
 }  // namespace me::vfxgraph

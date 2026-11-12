@@ -121,6 +121,12 @@ void csInit(uint3 id : SV_DispatchThreadID)
     uint seed = vfxHash(vfxPush.seeds.x ^ vfxHash(vfxPush.seeds.y + id.x * 0x9E3779B9U));
     VfxParticle P = vfxNewParticle(s, seed, vfxHash(seed ^ 0x51ED27u));
     vfxStore(index, P);
+#if VFX_TRAIL > 0
+    // a new particle's trail starts where it is (no stale points of the slot's previous particle)
+    float4 point = float4(vfxSimToWorld(P.position), vfxTotalTime());
+    for (uint k = 0; k < VFX_TRAIL; ++k)
+        vfxTrail[index * VFX_TRAIL + k] = point;
+#endif
     vfxAppendAlive(index);
 }
 
@@ -137,6 +143,10 @@ void csUpdate(uint3 id : SV_DispatchThreadID)
     if (vfxUpdateParticle(P))
     {
         vfxStore(index, P);
+#if VFX_TRAIL > 0
+        if (vfxCounters[base + kVfxTrailSample] != 0)
+            vfxTrail[index * VFX_TRAIL + vfxCounters[base + kVfxTrailSlot]] = float4(vfxSimToWorld(P.position), vfxTotalTime());
+#endif
         vfxAppendAlive(index);
     }
     else

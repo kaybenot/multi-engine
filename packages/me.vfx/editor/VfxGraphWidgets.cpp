@@ -81,9 +81,11 @@ bool VfxGraphEditor::assetPicker(const char* id, AssetType type, uint64_t& asset
     ImGui::SetItemTooltip("%s", tr("Click to pick, or drag an asset here from the Project panel. Right-click: clear."));
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && asset) asset = 0, c = true;
     if (ImGui::BeginPopup("pickAsset")) {
+        pushNormalUi();
         if (ImGui::Selectable(tr("(none)"))) asset = 0, c = true;
         for (const AssetInfo* info : context_.assets().all())
             if (info->type == type && ImGui::Selectable(info->relative.c_str(), info->id == asset)) asset = info->id, c = true;
+        popNormalUi();
         ImGui::EndPopup();
     }
     ImGui::PopID();
@@ -124,7 +126,7 @@ bool VfxGraphEditor::drawOption(Node& node, const OptionDef& o, float width, boo
         v.resize(4, 0.0f);
         ImGui::SetNextItemWidth(width);
         const bool integer = o.defaultText.find('.') == std::string::npos && n == 1 &&
-                             (o.name == "Capacity" || o.name == "Count" || o.name == "Loop Count" || o.name == "Queue");
+                             (o.name == "Capacity" || o.name == "Count" || o.name == "Loop Count" || o.name == "Queue" || o.name == "Points");
         if (integer) {
             int i = static_cast<int>(std::lround(v[0]));
             if (ImGui::DragInt("##n", &i, 1.0f, 0, o.name == "Capacity" ? static_cast<int>(vfx::kMaxCapacity) : 1 << 20)) {
@@ -137,6 +139,7 @@ bool VfxGraphEditor::drawOption(Node& node, const OptionDef& o, float width, boo
         if (c) text = formatNumbers(v.data(), n);
         return c;
     }
+    if (o.multiline) return inputString("##t", text, true, ImVec2(width, full ? 180.0f : 60.0f));
     ImGui::SetNextItemWidth(width);
     return inputString("##t", text);
 }
@@ -172,6 +175,7 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
         curveKey_ = -1;
     }
     if (ImGui::BeginPopup("curveEditor")) {
+        pushNormalUi();
         ImGui::TextDisabled("%s", tr("Drag keys; double-click adds one, right-click removes it. X: life (0..1)."));
         const ImVec2 size2(380, 200);
         const ImVec2 ea = ImGui::GetCursorScreenPos(), eb(ea.x + size2.x, ea.y + size2.y);
@@ -247,10 +251,12 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
         ImGui::SetNextItemWidth(size2.x);
         if (inputString("##raw", raw, false, ImVec2(0, 0), ImGuiInputTextFlags_EnterReturnsTrue)) {
             text = formatCurve(parseCurve(raw));
+            popNormalUi();
             ImGui::EndPopup();
             ImGui::PopID();
             return true;
         }
+        popNormalUi();
         ImGui::EndPopup();
     }
     if (c) text = formatCurve(keys);
@@ -273,6 +279,7 @@ bool VfxGraphEditor::gradientWidget(const char* id, std::string& text, ImVec2 si
         gradientKey_ = 0;
     }
     if (ImGui::BeginPopup("gradientEditor")) {
+        pushNormalUi();
         ImGui::TextDisabled("%s", tr("Click a marker to edit it, drag to move; double-click the bar adds a key."));
         const ImVec2 size2(380, 34);
         const ImVec2 ea = ImGui::GetCursorScreenPos();
@@ -319,10 +326,12 @@ bool VfxGraphEditor::gradientWidget(const char* id, std::string& text, ImVec2 si
         ImGui::SetNextItemWidth(size2.x);
         if (inputString("##raw", raw, false, ImVec2(0, 0), ImGuiInputTextFlags_EnterReturnsTrue)) {
             text = formatGradient(parseGradient(raw));
+            popNormalUi();
             ImGui::EndPopup();
             ImGui::PopID();
             return true;
         }
+        popNormalUi();
         ImGui::EndPopup();
     }
     if (c) {
@@ -347,10 +356,12 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
     dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + w + 6, at.y + h + 88), IM_COL32(20, 20, 24, 240), 6.0f);
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - 24));
     ImGui::TextUnformatted(tr("Preview"));
-    ImGui::SameLine(w - 50);
+    ImGui::SetCursorScreenPos(ImVec2(at.x + w - 46, at.y - 25));  // SameLine(x) counts from the canvas, not from here
     if (ImGui::SmallButton("-")) previewWidth_ = std::max(220.0f, previewWidth_ - 60);
+    ImGui::SetItemTooltip("%s", tr("Smaller preview"));
     ImGui::SameLine();
     if (ImGui::SmallButton("+")) previewWidth_ = std::min(900.0f, previewWidth_ + 60);
+    ImGui::SetItemTooltip("%s", tr("Bigger preview"));
     ImGui::SetCursorScreenPos(at);
     if (previewReady_) preview_.draw(ImVec2(w, h));
     else ImGui::Dummy(ImVec2(w, h));

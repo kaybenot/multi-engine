@@ -130,11 +130,12 @@ void registerContexts(NodeLibrary& lib) {
         NodeDef d = def("vfx.ctx.init", "Initialize Particle", "Context",
                         "One particle system: new particles get their attributes here (once). Capacity: the most particles alive at once. "
                         "Local space: particles move with the effect; World: they stay where they were spawned (trails, smoke). Bounds "
-                        "(local): the box the particles stay in (culling, sorting).");
+                        "(local): the box the particles stay in (culling, sorting). LOD Distance (m, 0: off): farther from the camera "
+                        "it spawns fewer particles, none at twice the distance (the quality level scales it).");
         d.inputs = {in("Flow", FLOW)};
         d.outputs = {out("Flow", FLOW)};
         d.options = {text("Name", "System"), text("Capacity", "1024"), choice("Space", {"Local", "World"}), text("Bounds Center", "0 1 0"),
-                     text("Bounds Size", "4 4 4")};
+                     text("Bounds Size", "4 4 4"), text("LOD Distance", "0")};
         context(d);
     }
     {
@@ -181,10 +182,31 @@ void registerContexts(NodeLibrary& lib) {
     {
         NodeDef d = def("vfx.ctx.mesh", "Output Particle Mesh", "Context",
                         "Draws a mesh (a model asset) for every particle, turned by its Angle (degrees) and sized by Size x Scale: "
-                        "debris, leaves, coins. Opaque by default (with the opaque objects).");
+                        "debris, leaves, coins. Opaque by default (with the opaque objects); opaque and alpha-clipped meshes cast "
+                        "shadows from the main light (Cast Shadows).");
         d.inputs = surfacePorts(true);
         d.options = {text("Mesh", ""), choice("Blend", {"Opaque", "Alpha Clip", "Alpha", "Additive", "Premultiplied"}), choice("Lighting", {"Lit", "Unlit"}),
-                     choice("Sort", {"Auto", "On", "Off"}), text("Soft Particles", "0"), text("Queue", "0")};
+                     choice("Sort", {"Auto", "On", "Off"}), text("Soft Particles", "0"), text("Queue", "0"),
+                     choice("Cast Shadows", {"On", "Off"})};
+        context(d);
+    }
+    {
+        NodeDef d = def("vfx.ctx.strip", "Output Particle Strip", "Context",
+                        "A ribbon through every particle's last positions: trails of projectiles, sword swings, comets, magic. "
+                        "Points: how many positions each particle remembers (2-64), one every Sample Interval seconds (0: every "
+                        "frame); Trail Time cuts points older than that (s, 0: all). Width x the particle's Size; Taper and Fade make "
+                        "the end narrower / more transparent (0..1). The trail stays in world space even in a local-space system.");
+        d.inputs = {in("Flow", FLOW), in("Main Texture", TEX), inBound("Base Color", V3, Binding::TintedColor), inBound("Alpha", F, Binding::TintedAlpha),
+                    colorIn("Emission", {0, 0, 0, 0}), in("Width", F, {1, 0, 0, 0})};
+        d.options = {choice("Blend", {"Additive", "Alpha", "Premultiplied"}),
+                     text("Points", "24"),
+                     text("Sample Interval", "0.02"),
+                     text("Trail Time", "0"),
+                     text("Taper", "1"),
+                     text("Fade", "1"),
+                     choice("Texture", {"Along the Trail", "Per Segment"}),
+                     text("Queue", "0")};
+        d.keywords = {"trail", "ribbon", "strip", "smear", "swoosh"};
         context(d);
     }
     {
@@ -486,6 +508,24 @@ void registerShapeBlocks(NodeLibrary& lib) {
             }
         };
         d.keywords = {"grid", "order", "ring", "array"};
+        addBlock(lib, d, kInitBlock);
+    }
+    {
+        NodeDef d = def("vfx.pos.mesh", "Position: Mesh", "Block/Position",
+                        "A random point on a mesh's surface (and its normal): a model asset, or This Entity's Model - the model of the "
+                        "entity playing the effect, animated (skinned) ones as they move this frame: auras, burning, dissolving "
+                        "characters. Offset pushes the point out along the normal (m), Speed gives it velocity along it. Triangles are "
+                        "picked evenly (denser where the mesh has more of them).");
+        d.inputs = {in("Offset (along normal)", F, {0, 0, 0, 0}), in("Speed (along normal)", F, {0, 0, 0, 0})};
+        d.options = {choice("Source", {"Mesh Asset", "This Entity's Model"}), text("Mesh", "")};
+        d.emit = [](EmitContext& c) {
+            const std::string n = "m" + std::to_string(c.node().id);
+            c.line("float3 " + n + "_n;");
+            c.line("float3 " + n + "_p = vfxSampleMesh(SEED, " + id(c) + ", " + n + "_n);");
+            c.line("P.position = vfxWorldToSim(" + n + "_p + " + n + "_n * " + c.input(0) + ");");
+            c.line("P.velocity += vfxWorldDirToSim(" + n + "_n) * " + c.input(1) + ";");
+        };
+        d.keywords = {"surface", "skinned", "character", "model", "aura", "emit from mesh", "vertices"};
         addBlock(lib, d, kInitBlock);
     }
 }
@@ -1176,6 +1216,7 @@ ContextKind contextKind(const std::string& type) {
     if (type == "vfx.ctx.quad") return ContextKind::OutputQuad;
     if (type == "vfx.ctx.mesh") return ContextKind::OutputMesh;
     if (type == "vfx.ctx.light") return ContextKind::OutputLight;
+    if (type == "vfx.ctx.strip") return ContextKind::OutputStrip;
     return ContextKind::None;
 }
 
@@ -1188,6 +1229,7 @@ const char* contextTitle(ContextKind k) {
         case ContextKind::OutputQuad: return "Output Particle Quad";
         case ContextKind::OutputMesh: return "Output Particle Mesh";
         case ContextKind::OutputLight: return "Output Particle Light";
+        case ContextKind::OutputStrip: return "Output Particle Strip";
         default: return "";
     }
 }
@@ -1205,6 +1247,7 @@ uint8_t contextBit(ContextKind k) {
         case ContextKind::Update: return kUpdateBlock;
         case ContextKind::OutputQuad:
         case ContextKind::OutputMesh:
+        case ContextKind::OutputStrip:
         case ContextKind::OutputLight: return kOutputBlock;
         default: return 0;
     }

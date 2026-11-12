@@ -18,7 +18,7 @@ constexpr uint32_t kMagic = 0x5846454Du;  // "MEFX"
 constexpr uint32_t kVersion = 1;
 
 const char* const kSpawnTypes[] = {"rate", "burst", "periodicBurst", "variableRate", "perDistance"};
-const char* const kOutputKinds[] = {"quad", "mesh", "light"};
+const char* const kOutputKinds[] = {"quad", "mesh", "light", "strip"};
 
 template <class E, size_t N>
 E enumFrom(const json& j, const char* key, const char* const (&names)[N], E fallback) {
@@ -102,6 +102,11 @@ bool writeCompiledEffect(const fs::path& path, const CompiledEffect& effect, std
         js["eventTargets"] = s.eventTargets;
         js["lights"] = s.lights;
         js["depthCollision"] = s.depthCollision;
+        js["trailPoints"] = s.trailPoints;
+        js["trailInterval"] = s.trailInterval;
+        js["sampleMesh"] = s.sampleMesh;
+        js["sampleEntity"] = s.sampleEntity;
+        js["lodDistance"] = s.lodDistance;
         json spawners = json::array();
         for (const SpawnContext& c : s.spawners) {
             json jc;
@@ -127,6 +132,7 @@ bool writeCompiledEffect(const fs::path& path, const CompiledEffect& effect, std
             jo["name"] = o.name;
             jo["mesh"] = AssetDatabase::idToString(o.mesh);
             jo["sort"] = o.sort;
+            if (o.castShadows) jo["castShadows"] = true;
             jo["sceneDepth"] = o.sceneDepth;
             jo["sceneColor"] = o.sceneColor;
             jo["shader"] = o.kind == OutputKind::Light ? -1 : blobs.shader(o.shader);
@@ -229,6 +235,11 @@ bool readCompiledEffect(const fs::path& path, CompiledEffect& effect, std::strin
         if (s.eventTargets.size() > kMaxEventTargets) s.eventTargets.resize(kMaxEventTargets);
         s.lights = js.value("lights", false);
         s.depthCollision = js.value("depthCollision", false);
+        s.trailPoints = std::min(js.value("trailPoints", 0u), kMaxTrailPoints);
+        s.trailInterval = js.value("trailInterval", 0.0f);
+        s.sampleMesh = js.value("sampleMesh", uint64_t{0});
+        s.sampleEntity = js.value("sampleEntity", false);
+        s.lodDistance = std::max(js.value("lodDistance", 0.0f), 0.0f);
         for (const json& jc : js.value("spawners", json::array())) {
             SpawnContext c;
             c.startEvents = jc.value("start", std::vector<std::string>{"OnPlay"});
@@ -253,6 +264,7 @@ bool readCompiledEffect(const fs::path& path, CompiledEffect& effect, std::strin
             o.name = jo.value("name", "");
             o.mesh = AssetDatabase::idFromString(jo.value("mesh", ""));
             o.sort = jo.value("sort", false);
+            o.castShadows = jo.value("castShadows", false);
             o.sceneDepth = jo.value("sceneDepth", false);
             o.sceneColor = jo.value("sceneColor", false);
             if (o.kind != OutputKind::Light && !shader(jo.value("shader", -1), o.shader)) return fail("broken output shader in compiled effect");

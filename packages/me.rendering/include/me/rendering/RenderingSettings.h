@@ -90,6 +90,10 @@ struct QualityLevel {
     bool depthOfField = true;
     bool motionBlur = true;
     uint32_t skyUpdateFrames = 4;        // the sky's ambient / reflections are refreshed over this many frames
+    // visual effects (package me.vfx)
+    float vfxSpawnScale = 1.0f;          // 0.1..1: particles spawned (fewer on weaker machines)
+    float vfxDistanceScale = 1.0f;       // multiplies effects' LOD Distance (how far they spawn fully)
+    uint32_t vfxParticleBudget = 2u << 20;  // living particles before far effects spawn fewer (0: no limit)
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;

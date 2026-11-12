@@ -114,7 +114,10 @@ json QualityLevel::write() const {
             {"screenSpaceReflections", screenSpaceReflections},
             {"depthOfField", depthOfField},
             {"motionBlur", motionBlur},
-            {"skyUpdateFrames", skyUpdateFrames}};
+            {"skyUpdateFrames", skyUpdateFrames},
+            {"vfxSpawnScale", vfxSpawnScale},
+            {"vfxDistanceScale", vfxDistanceScale},
+            {"vfxParticleBudget", vfxParticleBudget}};
 }
 
 void QualityLevel::read(const json& j) {
@@ -139,6 +142,11 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "depthOfField", depthOfField);
     jsonRead(j, "motionBlur", motionBlur);
     jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
+    jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
+    jsonRead(j, "vfxDistanceScale", vfxDistanceScale);
+    jsonRead(j, "vfxParticleBudget", vfxParticleBudget);
+    vfxSpawnScale = std::clamp(vfxSpawnScale, 0.1f, 1.0f);
+    vfxDistanceScale = std::clamp(vfxDistanceScale, 0.1f, 4.0f);
     lutSize = lutSize <= 16 ? 16 : lutSize <= 32 ? 32 : 64;
     renderScale = std::clamp(renderScale, 0.5f, 1.0f);
     taaSharpness = std::clamp(taaSharpness, 0.0f, 1.0f);
@@ -165,6 +173,9 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.depthOfField = false;
     low.motionBlur = false;
     low.skyUpdateFrames = 8;
+    low.vfxSpawnScale = 0.5f;
+    low.vfxDistanceScale = 0.6f;
+    low.vfxParticleBudget = 512u << 10;
     QualityLevel medium;
     medium.name = "Medium";
     medium.highQualityBloom = false;
@@ -175,6 +186,9 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.waterQuality = 1;
     medium.screenSpaceReflections = false;
     medium.skyUpdateFrames = 6;
+    medium.vfxSpawnScale = 0.75f;
+    medium.vfxDistanceScale = 0.8f;
+    medium.vfxParticleBudget = 1u << 20;
     QualityLevel high;
     high.name = "High";
     QualityLevel ultra;
@@ -184,6 +198,8 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.cloudsQuality = 3;
     ultra.waterQuality = 3;
     ultra.skyUpdateFrames = 2;
+    ultra.vfxDistanceScale = 1.5f;
+    ultra.vfxParticleBudget = 4u << 20;
     return {low, medium, high, ultra};
 }
 

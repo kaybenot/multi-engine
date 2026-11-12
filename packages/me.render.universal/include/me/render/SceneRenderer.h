@@ -223,6 +223,7 @@ struct SceneEffect {
     bool paused = false;
     vfx::PropertyOverrides overrides;
     std::vector<vfx::EffectEvent> events;  // sent this frame (delivered by the first view)
+    uint32_t entity = 0;      // the entity playing it (DrawItem::entity): Position: Mesh samples its model
 };
 
 struct SceneLighting {
@@ -412,6 +413,8 @@ public:
     // Visual effects (package me.vfx): what the last render() drew, why an effect cannot be shown.
     struct EffectStats {
         uint32_t effects = 0, systems = 0, particles = 0, lights = 0;
+        uint32_t parked = 0, reused = 0;  // instances kept for reuse / reused (one-shots without allocations)
+        float budgetScale = 1.0f;         // < 1: over the particle budget, far effects spawn this share
     };
     EffectStats effectStats() const;
     std::string effectError(uint64_t assetId) const;

@@ -31,9 +31,11 @@ using shadergraph::Node;
 using shadergraph::NodeId;
 using shadergraph::PortType;
 
-enum class ContextKind : uint8_t { None, Event, Spawn, Initialize, Update, OutputQuad, OutputMesh, OutputLight };
+enum class ContextKind : uint8_t { None, Event, Spawn, Initialize, Update, OutputQuad, OutputMesh, OutputLight, OutputStrip };
 ContextKind contextKind(const std::string& type);
-inline bool isOutput(ContextKind k) { return k == ContextKind::OutputQuad || k == ContextKind::OutputMesh || k == ContextKind::OutputLight; }
+inline bool isOutput(ContextKind k) {
+    return k == ContextKind::OutputQuad || k == ContextKind::OutputMesh || k == ContextKind::OutputLight || k == ContextKind::OutputStrip;
+}
 const char* contextTitle(ContextKind k);
 
 // Which contexts a block may be in (bits); 0 = not a block.
