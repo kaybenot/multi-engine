@@ -13,14 +13,19 @@
 
 namespace me {
 
-enum class ColliderShape : uint32_t { Box = 0, Sphere = 1, Capsule = 2 };
+// Mesh: the triangles of a model (its collision file, Library/Imported/<id>.col, written by the
+// importers: the modeler's .polymesh files, models imported through assimp). Exact for static
+// colliders (level geometry: floors, stairs, ramps); kinematic and dynamic bodies collide with
+// the mesh's convex hull.
+enum class ColliderShape : uint32_t { Box = 0, Sphere = 1, Capsule = 2, Mesh = 3 };
 
 struct Collider {
     uint32_t shape = 0;           // ColliderShape
     Vec3 size{1.0f, 1.0f, 1.0f};  // Box: full size (multiplied by Transform.scale)
     float radius = 0.5f;          // Sphere / Capsule
     float height = 2.0f;          // Capsule: total height, caps included
-    Vec3 center{0.0f, 0.5f, 0.0f};  // offset from the entity origin (models stand on y = 0)
+    Vec3 center{0.0f, 0.5f, 0.0f};  // offset from the entity origin (models stand on y = 0); not used by Mesh
+    uint64_t mesh = 0;            // Mesh: AssetId of the model (0 = the entity's Model)
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };

@@ -310,47 +310,91 @@ void EditScene::removeMissing(EntityId e, const std::string& component) {
     markChanged();
 }
 
+std::string EditScene::captureExtras() const {
+    if (participants_.empty()) return {};
+    json all = json::object();
+    for (const auto& [key, p] : participants_) all[key] = p.capture();
+    return all.dump();
+}
+
+void EditScene::restoreExtras(const std::string& extras) {
+    if (extras.empty() || participants_.empty()) return;
+    const json all = json::parse(extras, nullptr, false);
+    if (!all.is_object()) return;
+    for (const auto& [key, p] : participants_)
+        if (all.contains(key)) p.restore(all[key]);
+}
+
+void EditScene::addUndoParticipant(const std::string& key, std::function<json()> capture, std::function<void(const json&)> restore) {
+    participants_[key] = {std::move(capture), std::move(restore)};
+    committedExtras_ = captureExtras();
+}
+
+void EditScene::removeUndoParticipant(const std::string& key) {
+    participants_.erase(key);
+    committedExtras_ = captureExtras();
+}
+
 void EditScene::commit() {
     if (!pending_) return;
     pending_ = false;
     std::string now = save().dump();
-    if (now == committed_) return;
+    std::string nowExtras = captureExtras();
+    if (now == committed_ && nowExtras == committedExtras_) return;
     undo_.push_back(std::move(committed_));
-    if (undo_.size() > kMaxUndo) undo_.erase(undo_.begin());
+    undoExtras_.push_back(std::move(committedExtras_));
+    if (undo_.size() > kMaxUndo) {
+        undo_.erase(undo_.begin());
+        undoExtras_.erase(undoExtras_.begin());
+    }
     redo_.clear();
+    redoExtras_.clear();
     committed_ = std::move(now);
+    committedExtras_ = std::move(nowExtras);
 }
 
 bool EditScene::undo() {
     commit();
     if (undo_.empty()) return false;
     redo_.push_back(std::move(committed_));
+    redoExtras_.push_back(std::move(committedExtras_));
     committed_ = std::move(undo_.back());
+    committedExtras_ = std::move(undoExtras_.back());
     undo_.pop_back();
+    undoExtras_.pop_back();
     load(json::parse(committed_));
+    restoreExtras(committedExtras_);
     return true;
 }
 
 void EditScene::revert() {
     pending_ = false;
     if (!committed_.empty()) load(json::parse(committed_));
+    restoreExtras(committedExtras_);
 }
 
 bool EditScene::redo() {
     commit();
     if (redo_.empty()) return false;
     undo_.push_back(std::move(committed_));
+    undoExtras_.push_back(std::move(committedExtras_));
     committed_ = std::move(redo_.back());
+    committedExtras_ = std::move(redoExtras_.back());
     redo_.pop_back();
+    redoExtras_.pop_back();
     load(json::parse(committed_));
+    restoreExtras(committedExtras_);
     return true;
 }
 
 void EditScene::resetHistory() {
     undo_.clear();
     redo_.clear();
+    undoExtras_.clear();
+    redoExtras_.clear();
     pending_ = false;
     committed_ = save().dump();
+    committedExtras_ = captureExtras();
     saved_ = committed_;
 }
 

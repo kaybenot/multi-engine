@@ -8,7 +8,7 @@ Project Settings → **Packages** lists the engine's packages with a switch each
 
 A package declares what it needs in its `package.json`, e.g. Physics needs Netcode. Switching a package on switches on what it needs; a package another one needs stays on (the Package Manager says why). Version ranges are checked when the project opens.
 
-Each package also says **where it runs**: on the game server, the game client and/or in the editor. A game build contains only the packages of each side: the dedicated server has no renderer, the client no database, and editor-only packages (Shader Graph, Model import, Version control) are in no build at all.
+Each package also says **where it runs**: on the game server, the game client and/or in the editor. A game build contains only the packages of each side: the dedicated server has no renderer, the client no database, and editor-only packages (Shader Graph, Model import, Modeler, Version control) are in no build at all.
 
 ## Packages of a project
 

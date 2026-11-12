@@ -48,7 +48,7 @@ Asystent dostaje listę narzędzi z opisami. Narzędzia edytora:
 | Build | `game_build` (opcjonalnie z uruchomieniem serwera i klientów), `game_stop` |
 | Dokumentacja | `docs_list`, `docs_read` (ten podręcznik i strony pakietów); te same strony są też zasobami MCP (`multi-engine://docs/...`) |
 
-Pakiety dokładają własne narzędzia z prefiksem: `git_*` (status, diff, historia, commit, push, pull), `db_*` (tabele, wiersze, zapytania tylko do odczytu, polecenia SQL), `physics_*` (kolizje i ciała z modelu jednym wywołaniem), `profiler_record` (kilka sekund nagrania jako podsumowanie), `shadergraph_*` i `material_create`, `model_import` (skala i rozmiar modelu). Wyłączony pakiet zabiera swoje narzędzia, a asystent dostaje powiadomienie, że lista się zmieniła.
+Pakiety dokładają własne narzędzia z prefiksem: `git_*` (status, diff, historia, commit, push, pull), `db_*` (tabele, wiersze, zapytania tylko do odczytu, polecenia SQL), `physics_*` (kolizje i ciała z modelu jednym wywołaniem), `profiler_record` (kilka sekund nagrania jako podsumowanie), `shadergraph_*` i `material_create`, `model_import` (skala i rozmiar modelu), `modeler_*` (bryły graybox, edycja ich ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli). Wyłączony pakiet zabiera swoje narzędzia, a asystent dostaje powiadomienie, że lista się zmieniła.
 
 ## Mniej tokenów, mniej błędów
 

@@ -29,6 +29,9 @@ struct ImportSettings {
     RootMotion rootMotion = RootMotion::InPlace;  // "rootMotion": "inPlace" / "keep"
 };
 
+// A model file this package imports: AssetType::Model but not the modeler's .polymesh.
+bool isAssimpModel(const std::filesystem::path& file);
+
 ImportSettings readImportSettings(const std::filesystem::path& modelFile);
 void writeImportSettings(const std::filesystem::path& modelFile, const ImportSettings& settings);
 

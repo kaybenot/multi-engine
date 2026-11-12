@@ -129,9 +129,16 @@ public:
     std::string managedProjectFolder() const;
     std::vector<AssetId> managedListAssets(uint32_t kinds) const;
     EntityId createEntity(const char* name) override;
+    void destroyEntity(EntityId entity) override {
+        if (session_ || !edit_.world().alive(entity)) return;
+        edit_.destroy(entity);
+        std::erase(selection_, entity);
+        if (selected_ == entity) selected_ = kInvalidEntity;
+    }
     EntityId createCamera();  // Entity > Camera: Camera + ClientOnly, looking at the view's center
     void markSceneChanged() override { edit_.markChanged(); }
     bool sceneDirty() const override { return edit_.dirty(); }
+    std::filesystem::path sceneFile() const override { return edit_.file(); }
     bool saveScene() override;
     bool reloadScene() override;
     PlaySession* playSession() override { return session_.get(); }
@@ -277,7 +284,14 @@ private:
     // selection of several entities (Hierarchy.cpp)
     void syncSelection();
     bool isSelected(EntityId e) const;
-    std::vector<EntityId> selectedEntities() const;
+    std::vector<EntityId> selectedEntities() const override;
+    void selectEntities(const std::vector<EntityId>& entities) override { managedSelect(entities); }
+    void addUndoParticipant(const std::string& key, std::function<nlohmann::json()> capture,
+                            std::function<void(const nlohmann::json&)> restore) override {
+        edit_.addUndoParticipant(key, std::move(capture), std::move(restore));
+    }
+    void removeUndoParticipant(const std::string& key) override { edit_.removeUndoParticipant(key); }
+    void holdUndoStep(bool hold) override { undoHeld_ = hold; }
     void clickSelect(EntityId e, bool ctrl, bool shift, const std::vector<EntityId>* order = nullptr);
     void deleteSelection();
     void duplicateSelection();
@@ -664,6 +678,7 @@ private:
     bool snap_ = false;
     float snapMove_ = 1.0f, snapAngle_ = 15.0f, snapScale_ = 0.1f;
     bool gizmoWasUsing_ = false;
+    bool undoHeld_ = false;  // EditorContext::holdUndoStep: a package's drag in the scene view
 
     // project settings / package manager windows
     std::string settingsPage_ = "Player";

@@ -45,6 +45,19 @@ public sealed class CrateSystem : ServerSystem
 
 Collidery można też dodać w edytorze: zaznacz encję, Add Component → Collider, a **Dopasuj do modelu** dobierze kształt do siatki. Widok sceny → Gizmos → *Show all colliders* je rysuje.
 
+## Kolizja w kształcie modelu (Mesh)
+
+Kształt `Mesh` koliduje trójkątami samego modelu, a nie pudełkiem dookoła. Postać wchodzi wtedy po schodach, rampach i łukach dokładnie tak, jak wyglądają. Trójkąty są w pliku kolizji `Library/Imported/<id>.col`, który zapisują importery: [Modeler](package:me.modeler) dla każdej bryły graybox (nowe bryły dostają taki collider same) oraz import modeli dla modeli bez szkieletu. Dostaje go także serwer dedykowany, który nie ma plików `.mesh`.
+
+```csharp
+World.Add(stairs, Collider.FromMesh());          // trójkąty Modelu tej encji
+World.Add(rock, Collider.FromMesh(rockModel));   // trójkąty innego modelu
+```
+
+- Statyczne collidery (bez `RigidBody` albo `Static`) i kinematyczne kolidują dokładnie. Ciała dynamiczne zderzają się z otoczką wypukłą siatki, bo Jolt nie symuluje wklęsłych siatek.
+- `Transform.Scale` skaluje siatkę, a `Center` nie jest używane.
+- Model bez pliku kolizji (zaimportowany przed tą wersją) koliduje jak sześcian 1 m, dopóki nie zaimportujesz go ponownie. Inspektor mówi wtedy, co zrobić.
+
 ## Ustawienia
 
 Ustawienia projektu → **Physics**: grawitacja, częstotliwość symulacji (kroki kolizji na sekundę, niezależne od ticków), maksymalna liczba ciał i siła, z jaką postacie pchają ciała dynamiczne.
@@ -52,7 +65,7 @@ Ustawienia projektu → **Physics**: grawitacja, częstotliwość symulacji (kro
 ## Uwagi
 
 - `Velocity` ciała jest zapisywane co tick: czytaj je do efektów, ustaw, żeby coś rzucić.
-- `Transform.Scale` skaluje też collider.
+- `Transform.Scale` skaluje też collider (także siatkę `Mesh`).
 - `LockRotation` trzyma ciało dynamiczne w pionie (np. pchana beczka, która nie może się przewrócić).
 - [Physics.Raycast](api:Physics.Raycast) na serwerze pyta prawdziwą symulację; na kliencie - collidery, które ten klient widzi.
 

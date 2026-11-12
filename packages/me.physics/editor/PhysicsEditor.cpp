@@ -2,11 +2,17 @@
 // model", collider wireframes in the scene view and the Physics page of the project settings.
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <unordered_map>
+#include <vector>
 
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Widgets.h"
+#include "me/physics/CollisionMesh.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/physics/PhysicsSettings.h"
 #include "me/render/SceneRenderer.h"
@@ -29,13 +35,19 @@ public:
             const auto shape = static_cast<ColliderShape>(reinterpret_cast<const Collider*>(data)->shape);
             if (f.name == "shape") {
                 out.kind = FieldWidget::Kind::Enum;
-                out.options = {TR_NOOP("Box"), TR_NOOP("Sphere"), TR_NOOP("Capsule")};
+                out.options = {TR_NOOP("Box"), TR_NOOP("Sphere"), TR_NOOP("Capsule"), TR_NOOP("Mesh")};
+                out.tooltip = TR_NOOP("Mesh: the model's own triangles (stairs, ramps, level geometry). Exact for static colliders; dynamic bodies collide with its convex hull.");
                 return true;
             }
             // only the sizes the chosen shape uses
-            if ((f.name == "size" && shape != ColliderShape::Box) || (f.name == "radius" && shape == ColliderShape::Box) ||
-                (f.name == "height" && shape != ColliderShape::Capsule)) {
+            const bool mesh = shape == ColliderShape::Mesh;
+            if ((f.name == "size" && shape != ColliderShape::Box) || (f.name == "radius" && (shape == ColliderShape::Box || mesh)) ||
+                (f.name == "height" && shape != ColliderShape::Capsule) || (f.name == "center" && mesh) || (f.name == "mesh" && !mesh)) {
                 out.kind = FieldWidget::Kind::Hidden;
+                return true;
+            }
+            if (f.name == "mesh") {
+                out.tooltip = TR_NOOP("The model whose triangles collide. Empty: the entity's Model.");
                 return true;
             }
         } else if (c.name == kRigidBodyName) {
@@ -69,6 +81,15 @@ public:
             return false;
         }
         if (c.name != kColliderName) return false;
+        if (const Collider* col = world.get<Collider>(e); col && col->shape == static_cast<uint32_t>(ColliderShape::Mesh)) {
+            const Model* model = world.get<Model>(e);
+            const uint64_t asset = col->mesh ? col->mesh : model ? model->mesh : 0;
+            std::error_code ec;
+            if (!asset) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("No mesh: pick one, or give the entity a Model."));
+            else if (!std::filesystem::exists(context_->assets().importedPath(asset, ".col"), ec))
+                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("This model has no collision mesh yet: reimport it (a 1 m box collides until then)."));
+            return false;
+        }
         // Size the collider from the model's bounds (in the model's own space; Transform.scale is
         // applied on top by physics, like for the mesh).
         const Model* model = world.get<Model>(e);
@@ -198,6 +219,44 @@ public:
     }
 
 private:
+    // Edges of a mesh collider's triangles (pairs of points), for the wireframe; read again when
+    // the collision file changes.
+    struct CollisionEdges {
+        std::filesystem::file_time_type stamp{};
+        std::vector<Vec3> points;
+    };
+    const CollisionEdges& collisionEdges(uint64_t asset) {
+        static const CollisionEdges none;
+        if (!asset) return none;
+        const std::filesystem::path file = context_->assets().importedPath(asset, ".col");
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(file, ec);
+        if (ec) return none;
+        CollisionEdges& edges = edges_[asset];
+        if (edges.stamp == stamp && !edges.points.empty()) return edges;
+        edges = {stamp, {}};
+        CollisionMesh mesh;
+        if (!readCollisionMesh(file, mesh)) return edges;
+        // only edges where the surface bends (or ends): no diagonals across flat quads
+        std::map<std::pair<uint32_t, uint32_t>, std::vector<Vec3>> normals;
+        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+            const Vec3 p0 = mesh.vertices[mesh.indices[i]], p1 = mesh.vertices[mesh.indices[i + 1]], p2 = mesh.vertices[mesh.indices[i + 2]];
+            const Vec3 n = render::normalize(render::cross(p1 - p0, p2 - p0));
+            for (int k = 0; k < 3; ++k) {
+                uint32_t a = mesh.indices[i + k], b = mesh.indices[i + (k + 1) % 3];
+                if (a > b) std::swap(a, b);
+                if (a != b) normals[{a, b}].push_back(n);
+            }
+        }
+        for (const auto& [edge, ns] : normals) {
+            if (ns.size() == 2 && render::dot(ns[0], ns[1]) > 0.999f) continue;
+            edges.points.push_back(mesh.vertices[edge.first]);
+            edges.points.push_back(mesh.vertices[edge.second]);
+        }
+        return edges;
+    }
+    std::unordered_map<uint64_t, CollisionEdges> edges_;
+
     bool showAll() const {
         const auto& s = context_->packageSettings(kModuleId);
         return s.is_object() && s.value("showAllColliders", false);
@@ -214,6 +273,7 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
     const ComponentId characterId = reg.idOf(kCharacterControllerName);
     if (transformId == kInvalidComponent || colliderId == kInvalidComponent) return;
     ClientHost* viewer = view.playing ? context_->viewedClient() : nullptr;
+    const ComponentId modelId = reg.idOf(kModelName);
 
     auto drawEntity = [&](EntityId e) {
         Transform t = *static_cast<const Transform*>(world->get(transformId, e));
@@ -265,6 +325,17 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         const Vec3 s = t.scale;
         const Vec3 center{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z};
         switch (static_cast<ColliderShape>(c->shape)) {
+            case ColliderShape::Mesh: {
+                uint64_t asset = c->mesh;
+                if (!asset && modelId != kInvalidComponent)
+                    if (const auto* model = static_cast<const Model*>(world->get(modelId, e))) asset = model->mesh;
+                const CollisionEdges& edges = collisionEdges(asset);
+                for (size_t i = 0; i + 1 < edges.points.size(); i += 2) {
+                    const Vec3 a = edges.points[i], b = edges.points[i + 1];
+                    line({a.x * s.x, a.y * s.y, a.z * s.z}, {b.x * s.x, b.y * s.y, b.z * s.z}, color);
+                }
+                break;
+            }
             case ColliderShape::Sphere: {
                 float radius = c->radius * std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
                 circle(center, {1, 0, 0}, {0, 0, 1}, radius, color);
@@ -288,7 +359,6 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         }
     };
 
-    const ComponentId modelId = reg.idOf(kModelName);
     if (showAll()) {
         for (EntityId e : world->entitiesWith(colliderId)) drawEntity(e);
         if (characterId != kInvalidComponent)

@@ -1,7 +1,9 @@
 #pragma once
 // What the editor offers to the editor parts of packages (EditorPackage::context_).
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -47,8 +49,26 @@ public:
     virtual void selectEntity(EntityId entity) = 0;
     // New entity (Transform + Name) in front of the camera, selected, as one undo step.
     virtual EntityId createEntity(const char* name) = 0;
+    // Removes an entity of the edited scene (with its Hierarchy data); part of the next undo step.
+    virtual void destroyEntity(EntityId entity) = 0;
     virtual void markSceneChanged() = 0;  // after changing the edit world (undo step, dirty flag)
+    // Every selected entity (Ctrl/Shift+click, the Hierarchy), selectedEntity() among them. Empty: none.
+    virtual std::vector<EntityId> selectedEntities() const = 0;
+    // Replaces the selection; the last one becomes selectedEntity() (the one in the inspector).
+    virtual void selectEntities(const std::vector<EntityId>& entities) = 0;
+
+    // Undo of data that lives outside the scene (a package's own files, e.g. meshes being
+    // modeled): every undo step stores what `capture` returns next to the scene, and undo / redo
+    // hand it back to `restore`. Capture must be cheap and deterministic (it is compared with the
+    // last step to see whether anything changed). One participant per key.
+    virtual void addUndoParticipant(const std::string& key, std::function<nlohmann::json()> capture,
+                                    std::function<void(const nlohmann::json&)> restore) = 0;
+    virtual void removeUndoParticipant(const std::string& key) = 0;
+    // While held, finished edits are not turned into undo steps yet (a drag in the scene view
+    // that is not an ImGui widget): the step is made when the hold ends.
+    virtual void holdUndoStep(bool hold) = 0;
     virtual bool sceneDirty() const = 0;
+    virtual std::filesystem::path sceneFile() const = 0;  // empty: not saved yet
     virtual bool saveScene() = 0;
     virtual bool reloadScene() = 0;  // after the file changed on disk (git pull / switch)
 

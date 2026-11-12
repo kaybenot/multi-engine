@@ -1,5 +1,6 @@
 // Runtime object of package me.physics: registers the physics components and gives every
 // server and client world a JoltPhysicsWorld configured from Project Settings > Physics.
+#include "me/assets/AssetDatabase.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
 #include "me/physics/JoltPhysics.h"
@@ -18,6 +19,7 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Collider, radius, Float, Reliable),
                                               ME_FIELD(Collider, height, Float, Reliable),
                                               ME_FIELD(Collider, center, Vec3, Reliable),
+                                              ME_FIELD_ASSET(Collider, mesh, Reliable, ME_ASSET_TYPE(Model)),
                                           });
     registry.add<RigidBody>(kRigidBodyName, {
                                                 ME_FIELD(RigidBody, motion, UInt, Reliable),

@@ -45,6 +45,19 @@ public sealed class CrateSystem : ServerSystem
 
 Colliders can also be added in the editor: select an entity, Add Component → Collider, and **Fit to model** sizes the shape to its mesh. Scene view → Gizmos → *Show all colliders* draws them.
 
+## Colliding as the model looks (Mesh)
+
+The `Mesh` shape collides with the model's own triangles instead of a box around it. A character then walks up stairs, ramps and arches exactly as they look. The triangles are in a collision file, `Library/Imported/<id>.col`, which the importers write: the [Modeler](package:me.modeler) for every graybox shape (new shapes get such a collider by themselves) and model import for models without a skeleton. The dedicated server gets it too, even though it has no `.mesh` files.
+
+```csharp
+World.Add(stairs, Collider.FromMesh());          // the triangles of this entity's Model
+World.Add(rock, Collider.FromMesh(rockModel));   // the triangles of another model
+```
+
+- Static colliders (no `RigidBody`, or `Static`) and kinematic ones collide exactly. Dynamic bodies collide with the mesh's convex hull, because Jolt does not simulate concave meshes.
+- `Transform.Scale` scales the mesh, and `Center` is not used.
+- A model without a collision file (imported before this version) collides as a 1 m cube until you reimport it. The Inspector then says what to do.
+
 ## Settings
 
 Project Settings → **Physics**: gravity, simulation rate (collision steps per second, independent of the tick rate), the maximum number of bodies and how hard characters push dynamic bodies.
@@ -52,7 +65,7 @@ Project Settings → **Physics**: gravity, simulation rate (collision steps per 
 ## Notes
 
 - A body's `Velocity` is written back every tick: read it for effects, set it to throw something.
-- `Transform.Scale` scales the collider too.
+- `Transform.Scale` scales the collider too (a `Mesh` one as well).
 - `LockRotation` keeps a dynamic body upright (e.g. a pushed barrel that must not tip over).
 - [Physics.Raycast](api:Physics.Raycast) on the server queries the real simulation; on a client, the colliders that client sees.
 

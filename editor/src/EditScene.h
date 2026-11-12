@@ -3,6 +3,7 @@
 // components whose C# type is currently missing (script deleted, renamed or not compiled
 // yet). Their data is kept and written back on save, so a failed build never loses data.
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -89,6 +90,10 @@ public:
 
     bool dirty() const { return pending_ || committed_ != saved_; }
 
+    // Data outside the scene that undo / redo follow too (EditorContext::addUndoParticipant).
+    void addUndoParticipant(const std::string& key, std::function<nlohmann::json()> capture, std::function<void(const nlohmann::json&)> restore);
+    void removeUndoParticipant(const std::string& key);
+
 private:
     std::unique_ptr<ComponentRegistry> registry_;
     std::unique_ptr<RpcRegistry> rpcs_;
@@ -101,6 +106,16 @@ private:
 
     std::vector<std::string> undo_, redo_;
     std::string committed_;  // state after the last commit
+    // Undo participants: what they captured, step by step (parallel to undo_ / redo_).
+    struct Participant {
+        std::function<nlohmann::json()> capture;
+        std::function<void(const nlohmann::json&)> restore;
+    };
+    std::unordered_map<std::string, Participant> participants_;
+    std::vector<std::string> undoExtras_, redoExtras_;
+    std::string committedExtras_;
+    std::string captureExtras() const;
+    void restoreExtras(const std::string& extras);
     std::string saved_;      // state when last loaded/saved
     bool pending_ = false;
 };

@@ -53,7 +53,8 @@ const AnimationInfo& animationInfo(const AssetDatabase& assets, AssetId id) {
 
 class ModelImportModule final : public EditorPackage {
 public:
-    bool importsFile(const fs::path& file) const override { return AssetDatabase::typeFromExtension(file) == AssetType::Model; }
+    // Models in files assimp reads (.polymesh files are the modeler's: package me.modeler).
+    bool importsFile(const fs::path& file) const override { return isAssimpModel(file); }
 
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override { return importOutdatedModels(assets, force); }
 
@@ -63,7 +64,7 @@ public:
     }
 
     bool drawAssetInspector(const AssetInfo& info) override {
-        if (info.type != AssetType::Model) return false;
+        if (info.type != AssetType::Model || !isAssimpModel(info.path)) return false;
         const fs::path& path = info.path;
         ImportSettings settings = readImportSettings(path);
         ImGui::SeparatorText(tr("Import"));
@@ -100,7 +101,7 @@ public:
         if (ImGui::Button(tr("Use these settings for every model in this folder"))) {
             int count = 0;
             for (const AssetInfo* other : context_->assets().all())
-                if (other->type == AssetType::Model && other->id != info.id && other->path.parent_path() == path.parent_path()) {
+                if (other->type == AssetType::Model && isAssimpModel(other->path) && other->id != info.id && other->path.parent_path() == path.parent_path()) {
                     writeImportSettings(other->path, settings);
                     ++count;
                 }
@@ -170,6 +171,7 @@ public:
                     if (path.is_relative()) path = context_->project().root / path;
                     const AssetInfo* info = context_->assets().findByPath(path.lexically_normal());
                     if (!info || info->type != AssetType::Model) throw ToolError("'" + args.string("path") + "' is not a model asset (assets_list type=Model shows them).");
+                    if (!isAssimpModel(info->path)) throw ToolError("'" + args.string("path") + "' is a modeler mesh (.polymesh): modeler_* tools edit it.");
                     ImportSettings settings = readImportSettings(info->path);
                     bool changed = false;
                     if (args.has("scale")) {

@@ -104,6 +104,8 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 
 Pakiety dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszystkie kształty kolizji” robi pakiet fizyki).
 
+**Modeler (graybox).** Pakiet `me.modeler` dokłada do widoku sceny tryby Obiekt / Wierzchołek / Krawędź / Ściana i okno **Modeler** obok Inspektora. Poziom układa się z brył rysowanych prosto w scenie (prostopadłościan, walec, schody, rampa, łuk, ściana z otworem, rzut dowolnego kształtu) z przyciąganiem do siatki i do narożników, a potem edytuje jak w UModeler / ProBuilder: wyciąganie (Shift+przeciągnięcie gizma), wstawianie, fazowanie, cięcie pętlą, nóż, mostki, scalanie, odejmowanie brył, lustro, malowanie kolorami graybox. Każda bryła ma kolizję `Mesh`, więc od razu da się po niej chodzić w trybie gry. Zaimportowany model (FBX, glTF, ...) modeler zamienia na edytowalną kopię: łączy rozcięte punkty i składa trójkąty w czworokąty. Wszystko cofa Ctrl+Z, a bryły można wyeksportować do OBJ i dopracować w Blenderze. Szczegóły są na stronie pakietu w dokumentacji.
+
 **Hub projektów.** Edytor startuje od listy projektów (jak Unity Hub): otwórz, utwórz nowy z szablonu, dodaj istniejący folder albo sklonuj repozytorium z gita. Plik → Zamknij projekt (hub) wraca do huba. W ustawieniach huba można włączyć otwieranie ostatniego projektu od razu.
 
 **Tryb edycji.** Scena to lista encji z komponentami. Nie ma klas obiektów jak w Unity: przeciwnik z respawnem to encja z komponentami `ServerOnly` + `Spawner` (prefab, ile naraz, co ile sekund), a zachowanie robią systemy C#, które takie encje czytają.
@@ -430,7 +432,7 @@ Fizyka to pakiet `me.physics` (`packages/me.physics`), który można wyłączyć
 
 | Komponent | Co robi |
 |---|---|
-| `Collider` | Kształt: prostopadłościan, kula albo kapsuła (rozmiar razy `Transform.Scale`, przesunięcie `Center`). Bez `RigidBody` to obiekt statyczny: ściana, drzewo, podłoga. Encja z kolizją, ale bez modelu, jest w grze niewidoczna (sam obszar kolizji). W edytorze jest pokazana konturem. |
+| `Collider` | Kształt: prostopadłościan, kula, kapsuła albo siatka (`Mesh`: trójkąty modelu z `Library/Imported/<id>.col`, dokładne dla schodów, ramp i geometrii poziomu; ciała dynamiczne zderzają się z jej otoczką wypukłą). Rozmiar razy `Transform.Scale`, przesunięcie `Center`. Bez `RigidBody` to obiekt statyczny: ściana, drzewo, podłoga. Encja z kolizją, ale bez modelu, jest w grze niewidoczna (sam obszar kolizji). W edytorze jest pokazana konturem. |
 | `RigidBody` | Ruch: `Static`, `Kinematic` (przesuwa go kod gry przez `Transform`, np. drzwi czy platformy, i pcha inne ciała) albo `Dynamic` (symulowany: spada, zderza się, można go pchać). Masa, tarcie, sprężystość, tłumienie, grawitacja, blokada obrotu. `Velocity` można zapisać, żeby rzucić ciałem. |
 | `CharacterController` | Postać chodząca (Jolt CharacterVirtual): zbocza (`MaxSlope`), schody (`StepHeight`), grawitacja, skok, kontrola w powietrzu, pchanie skrzynek. Gracze sterują nią przez wejście z predykcją (niżej). NPC idą tam, gdzie kod serwera ustawi `Move`. Zapis `Velocity` na serwerze to odrzut. |
 | `AlwaysRelevant` | Encja trafia do każdego klienta niezależnie od odległości (podłoga, teren, duże kolizje). |
@@ -518,6 +520,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
 | `me.modelimport.assimp` | edytor | import FBX / glTF / OBJ / ... do `.mesh` (+ szkielet `.skel` i klipy `.anim`) | |
+| `me.modeler` | edytor | modelowanie i graybox w edytorze (jak UModeler / ProBuilder): kształty rysowane w widoku sceny, edycja punktów / krawędzi / ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli; pliki `.polymesh` kompilowane do `.mesh` i siatek kolizji `.col` | |
 | `me.versioncontrol.git` | edytor | okno Kontrola wersji | |
 
 Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes).
@@ -581,7 +584,7 @@ bin\tools\Engine.Tools.exe mcp                                              (Cla
 
 **Mniej tokenów i błędów.** Wyniki narzędzi to zwięzły JSON. Asystent zagląda do kodu bez czytania całych plików (`csharp_outline`, `csharp_find`, `files_search`) i zmienia tylko potrzebne fragmenty (`file_edit`). Błędy kompilatora i reguły silnika sprawdza w sekundę bez budowania (`csharp_check`, przez serwer języka C# edytora kodu). Wiele encji tworzy i zmienia jednym wywołaniem (`scene_create_entities`, `scene_update_entities`), a grę testuje jednym `play_run`: tryb gry działa kilka sekund albo do warunku i wraca podsumowanie błędów, logu i zmian w świecie serwera. Nowe projekty mają `AGENTS.md` i `CLAUDE.md` z zasadami silnika i projektu, a serwer udostępnia gotowe prompty z `templates/prompts` (w Claude Code jako komendy `/mcp__multi-engine__new_feature`, `fix_errors`, `review_scene`, `test_play`).
 
-**Narzędzia pakietów.** Serwer MCP jest częścią edytora, a narzędzia dokładają pakiety. Część edytorowa pakietu rejestruje je w `EditorPackage::registerTools` (API: `editor/include/me/editor/EditorTools.h`, niezależne od MCP), a C# gry i pakietów przez atrybut `[EditorTool]` na metodzie statycznej. Pakiety silnika dodają `git_*`, `db_*`, `physics_*`, `profiler_record`, `shadergraph_*` / `material_create` i `model_import`. Wyłączony pakiet zabiera swoje narzędzia, a klienci dostają powiadomienie o zmianie listy. Szczegóły i przykłady są w podręczniku: Pomoc → Dokumentacja → Asystenci AI (MCP).
+**Narzędzia pakietów.** Serwer MCP jest częścią edytora, a narzędzia dokładają pakiety. Część edytorowa pakietu rejestruje je w `EditorPackage::registerTools` (API: `editor/include/me/editor/EditorTools.h`, niezależne od MCP), a C# gry i pakietów przez atrybut `[EditorTool]` na metodzie statycznej. Pakiety silnika dodają `git_*`, `db_*`, `physics_*`, `profiler_record`, `shadergraph_*` / `material_create`, `model_import` i `modeler_*` (bryły graybox, ich edycja, operacje boolowskie). Wyłączony pakiet zabiera swoje narzędzia, a klienci dostają powiadomienie o zmianie listy. Szczegóły i przykłady są w podręczniku: Pomoc → Dokumentacja → Asystenci AI (MCP).
 
 ## Ustawienia projektu
 
@@ -686,6 +689,7 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
   me.profiler/             nagrywanie, okna Profiler i Debugger klatki
   me.shadergraph/          Shader Graph, materiały, import tekstur (tylko edytor) + testy wszystkich node'ów
   me.modelimport.assimp/   import modeli (tylko edytor)
+  me.modeler/              modeler i graybox w edytorze: PolyMesh (.polymesh), kształty, operacje, CSG, widok sceny (tylko edytor)
   me.versioncontrol.git/   okno Kontrola wersji (tylko edytor)
 cmake/Packages.cmake me_add_package (biblioteka pakietu z package.json, punkty wejścia, zależności)
 cmake/Sdk.cmake      instalacja SDK (build/<Config>/sdk) dla pakietów budowanych poza silnikiem

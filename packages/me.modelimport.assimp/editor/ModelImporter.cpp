@@ -19,6 +19,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/editor/Platform.h"
+#include "me/physics/CollisionMesh.h"
 #include "StandardLit.h"
 
 namespace me::editor {
@@ -709,12 +710,19 @@ bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std
         if (!writeMaterials(assets, info->path, model, error)) return false;
     if (!writeMesh(assets.importedPath(id, ".mesh"), model.mesh, error)) return false;
     const fs::path skel = assets.importedPath(id, ".skel"), clips = assets.importedPath(id, ".anim");
+    const fs::path collision = assets.importedPath(id, ".col");
     std::error_code ec;
     if (model.skeleton.bones.empty()) {
         fs::remove(skel, ec);
         fs::remove(clips, ec);
-        return true;
+        // static models: their triangles for Mesh colliders (package me.physics)
+        CollisionMesh col;
+        col.vertices.reserve(model.mesh.vertices.size());
+        for (const MeshVertex& v : model.mesh.vertices) col.vertices.push_back({v.position[0], v.position[1], v.position[2]});
+        col.indices = model.mesh.indices;
+        return writeCollisionMesh(collision, col, error);
     }
+    fs::remove(collision, ec);  // skinned: no mesh collider (the bind pose is not what you see)
     if (!anim::writeSkeleton(skel, model.skeleton, error)) return false;
     if (model.clips.clips.empty()) {
         fs::remove(clips, ec);
@@ -723,14 +731,23 @@ bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std
     return anim::writeClips(clips, model.clips, error);
 }
 
+bool isAssimpModel(const fs::path& file) {
+    if (AssetDatabase::typeFromExtension(file) != AssetType::Model) return false;
+    std::string ext = pathToUtf8(file.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext != ".polymesh";
+}
+
 std::vector<AssetId> importOutdatedModels(AssetDatabase& assets, bool force) {
     std::vector<AssetId> imported;
     for (const AssetInfo* info : assets.all()) {
-        if (info->type != AssetType::Model) continue;
+        if (!isAssimpModel(info->path)) continue;
         fs::path target = assets.importedPath(info->id, ".mesh");
         std::error_code ec;
         const fs::path clips = assets.importedPath(info->id, ".anim");
+        // (static models made before collision meshes existed have no .col: import them once more)
         bool outdated = force || !fs::exists(target, ec) || meshFileVersion(target) < kMeshFileVersion ||
+                        (!fs::exists(assets.importedPath(info->id, ".skel"), ec) && !fs::exists(assets.importedPath(info->id, ".col"), ec)) ||
                         (fs::exists(clips, ec) && anim::clipFileVersion(clips) < anim::kClipFileVersion);
         if (!outdated) {
             auto built = fs::last_write_time(target, ec);

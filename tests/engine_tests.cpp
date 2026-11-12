@@ -1177,7 +1177,7 @@ static void testClientOnlyEntities() {
 
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
-    CHECK(sizeof(InputState) == 1628);
+    CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
     const InputControlInfo* space = findInputControl("Keyboard/Space");
     CHECK(space && space->code == 44 && space->kind == InputControlKind::Button);
     CHECK(keyboardControl(26) && std::string_view(keyboardControl(26)->path) == "Keyboard/W");

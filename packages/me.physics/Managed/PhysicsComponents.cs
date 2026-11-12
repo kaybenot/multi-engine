@@ -15,6 +15,11 @@ public enum ColliderShape : uint
     Sphere = 1,
     /// <summary>An upright capsule of <see cref="Collider.Radius"/> and total <see cref="Collider.Height"/>.</summary>
     Capsule = 2,
+    /// <summary>
+    /// The triangles of a model (<see cref="Collider.Mesh"/>, or the entity's Model): stairs, ramps,
+    /// level geometry. Exact for static colliders; dynamic bodies collide with its convex hull.
+    /// </summary>
+    Mesh = 3,
 }
 
 /// <summary>How a <see cref="RigidBody"/> moves.</summary>
@@ -43,8 +48,10 @@ public partial struct Collider : IComponent
     [Sync(SyncMode.Reliable)] public float Radius;
     /// <summary>Capsule: total height in meters, including both rounded ends.</summary>
     [Sync(SyncMode.Reliable)] public float Height;
-    /// <summary>Offset of the shape's center from the entity's origin (the defaults put the shape on the ground).</summary>
+    /// <summary>Offset of the shape's center from the entity's origin (the defaults put the shape on the ground). Not used by meshes.</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Center;
+    /// <summary>Mesh: the model whose triangles collide; none = the entity's Model.</summary>
+    [Sync(SyncMode.Reliable)] public AssetRef Mesh;
 
     /// <summary>The shape, typed.</summary>
     public ColliderShape ShapeType { readonly get => (ColliderShape)Shape; set => Shape = (uint)value; }
@@ -57,6 +64,7 @@ public partial struct Collider : IComponent
         Radius = 0.5f;
         Height = 2f;
         Center = new Vector3(0, 0.5f, 0);
+        Mesh = default;
     }
 
     /// <summary>A box standing on the entity's origin.</summary>
@@ -71,6 +79,15 @@ public partial struct Collider : IComponent
     /// <summary>A sphere resting on the entity's origin.</summary>
     /// <param name="radius">Radius in meters.</param>
     public static Collider Sphere(float radius) => new() { ShapeType = ColliderShape.Sphere, Radius = radius, Center = new Vector3(0, radius, 0) };
+
+    /// <summary>The triangles of a model (level geometry). Static entities collide exactly; dynamic ones with the convex hull.</summary>
+    /// <param name="mesh">The model; none = the entity's own Model.</param>
+    /// <example>
+    /// <code>
+    /// World.Add(stairs, Collider.FromMesh());   // collides like its Model looks
+    /// </code>
+    /// </example>
+    public static Collider FromMesh(AssetRef mesh = default) => new() { ShapeType = ColliderShape.Mesh, Mesh = mesh, Center = Vector3.Zero };
 
     /// <summary>An upright capsule standing on the entity's origin (characters, pillars).</summary>
     /// <param name="radius">Radius in meters.</param>

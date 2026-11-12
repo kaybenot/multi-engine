@@ -1,0 +1,22 @@
+{
+  "id": "me.modeler",
+  "displayName": "Modeler (graybox)",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Tools",
+  "description": "Graybox level design and 3D modeling inside the editor, like UModeler / ProBuilder: draw boxes, cylinders, stairs, ramps, arches, walls with openings and floor plans straight in the scene view with grid and corner snapping; edit points, edges and faces (extrude, inset, bevel, loop cut, knife, bridge, merge, subdivide, booleans, mirror); paint graybox colors; make imported models editable. Meshes are .polymesh files under Assets/ compiled to the engine's .mesh and to collision meshes (Mesh colliders, me.physics). Editor only: games never contain the modeler.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.rendering": "^0.4.0"
+  },
+  "optionalDependencies": {
+    "me.physics": "^0.4.0"
+  },
+  "contexts": [
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "editor"
+  ]
+}

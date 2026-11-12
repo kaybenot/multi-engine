@@ -48,7 +48,7 @@ The assistant gets the list of tools with their descriptions. The editor's tools
 | Build | `game_build` (optionally starting the server and clients), `game_stop` |
 | Documentation | `docs_list`, `docs_read` (this manual and the package pages); the same pages are MCP resources too (`multi-engine://docs/...`) |
 
-Packages add their own tools with a prefix: `git_*` (status, diff, history, commit, push, pull), `db_*` (tables, rows, read-only queries, SQL commands), `physics_*` (collider and body sized from the model in one call), `profiler_record` (a few seconds of recording as a summary), `shadergraph_*` and `material_create`, `model_import` (scale and size of a model). A switched-off package takes its tools with it, and the assistant is told that the list changed.
+Packages add their own tools with a prefix: `git_*` (status, diff, history, commit, push, pull), `db_*` (tables, rows, read-only queries, SQL commands), `physics_*` (collider and body sized from the model in one call), `profiler_record` (a few seconds of recording as a summary), `shadergraph_*` and `material_create`, `model_import` (scale and size of a model), `modeler_*` (graybox shapes, editing their faces, booleans, editable copies of imported models). A switched-off package takes its tools with it, and the assistant is told that the list changed.
 
 ## Fewer tokens, fewer mistakes
 

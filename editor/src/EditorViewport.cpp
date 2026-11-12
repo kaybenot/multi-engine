@@ -259,6 +259,8 @@ void EditorApp::drawViewportToolbar() {
         }
         ImGui::EndPopup();
     }
+    // packages (the modeler's modes, ...)
+    forEachPackage("drawSceneToolbar", [](EditorPackage& m) { m.drawSceneToolbar(); });
     // C# [ToolbarItem("Scene")] methods
     drawManagedToolbarItems("Scene");
     // right side: which world this is (play mode: server or a client, chosen in the Hierarchy)
@@ -533,15 +535,45 @@ void EditorApp::drawViewport() {
         }
     }
 
+    // --- packages' interactive tools (modeling, painting): may take the mouse and keys
+    SceneToolInput tool;
+    {
+        const float aspect = viewportSize_.y > 0 ? viewportSize_.x / viewportSize_.y : 1.0f;
+        tool.draw = draw;
+        tool.view = camera_.view();
+        tool.projection = camera_.projection(aspect);
+        tool.viewProj = lastViewProj_;
+        tool.projectionGL = camera_.projectionGL(aspect);
+        tool.origin = viewportOrigin_;
+        tool.size = viewportSize_;
+        tool.cameraPosition = camera_.position;
+        tool.cameraForward = camera_.forward();
+        tool.world = viewedWorld();
+        tool.selected = inspectAsset_ ? kInvalidEntity : selected_;
+        tool.playing = session_ != nullptr;
+        tool.hovered = hovered && !flying_;
+        tool.flying = flying_;
+        tool.focused = ImGui::IsWindowFocused();
+        tool.mouse = ImGui::GetMousePos();
+        viewportRay(tool.mouse, tool.rayOrigin, tool.rayDirection);
+        tool.gizmoOperation = gizmoOperation_;
+        tool.gizmoLocal = gizmoLocal_;
+        tool.snap = snap_;
+        tool.snapMove = snapMove_;
+        tool.snapAngle = snapAngle_;
+        tool.snapScale = snapScale_;
+        forEachPackage("sceneTool", [&](EditorPackage& m) { m.sceneTool(tool); });
+    }
+
     // --- gizmo, then the toolbar on top of it
-    const bool overGizmo = drawGizmo();
+    const bool overGizmo = tool.captureMouse || tool.hideGizmo ? false : drawGizmo();
     if (ImGuizmo::IsUsing() && !gizmoWasUsing_) inspectAsset_ = false;
     gizmoWasUsing_ = ImGuizmo::IsUsing();
     const bool overUi = ImGui::IsAnyItemHovered();
     viewportActive_ = hovered || ImGui::IsWindowFocused();
 
     // --- picking (play mode too: the entities of the world in the view)
-    if (hovered && !overUi && !overGizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (hovered && !overUi && !overGizmo && !tool.captureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         EntityId hit = pick(ImGui::GetMousePos());
         const ImVec2 mouse = ImGui::GetMousePos();
         for (const LightIcon& icon : lightIcons_)  // icons are on top of the scene
@@ -558,7 +590,7 @@ void EditorApp::drawViewport() {
     }
 
     // --- keys (view hovered or focused)
-    if (viewportActive_ && !flying_ && !io.WantTextInput) {
+    if (viewportActive_ && !flying_ && !io.WantTextInput && !tool.captureKeyboard) {
         if (ImGui::IsKeyPressed(ImGuiKey_F)) focusRequested_ = true;
         if (!io.KeyCtrl) {
             if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmoOperation_ = 0;

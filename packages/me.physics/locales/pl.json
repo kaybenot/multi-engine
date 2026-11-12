@@ -21,6 +21,11 @@
     "Simulation rate (Hz)": "Częstotliwość symulacji (Hz)",
     "Static": "Statyczne",
     "Static: never moves. Kinematic: moved by game code (doors, platforms), pushes others.\nDynamic: simulated on the server (falls, collides, can be pushed).": "Statyczne: nigdy się nie rusza. Kinematyczne: porusza je kod gry (drzwi, platformy), popycha inne.\nDynamiczne: symulowane na serwerze (spada, zderza się, można je pchać).",
-    "Used by the server and by client-side prediction. Changes apply the next time you press Play (and in new game builds).": "Używane przez serwer i predykcję klienta. Zmiany działają po następnym Graj (i w nowych buildach gry)."
+    "Used by the server and by client-side prediction. Changes apply the next time you press Play (and in new game builds).": "Używane przez serwer i predykcję klienta. Zmiany działają po następnym Graj (i w nowych buildach gry).",
+    "Mesh": "Siatka",
+    "Mesh: the model's own triangles (stairs, ramps, level geometry). Exact for static colliders; dynamic bodies collide with its convex hull.": "Siatka: trójkąty samego modelu (schody, rampy, geometria poziomu). Dokładna dla statycznych kolizji; ciała dynamiczne zderzają się z jej otoczką wypukłą.",
+    "The model whose triangles collide. Empty: the entity's Model.": "Model, którego trójkąty kolidują. Puste: Model tej encji.",
+    "No mesh: pick one, or give the entity a Model.": "Brak siatki: wybierz ją albo dodaj encji Model.",
+    "This model has no collision mesh yet: reimport it (a 1 m box collides until then).": "Ten model nie ma jeszcze siatki kolizji: zaimportuj go ponownie (do tego czasu koliduje sześcian 1 m)."
   }
 }

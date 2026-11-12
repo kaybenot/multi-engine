@@ -417,9 +417,10 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         int files = 0;
         if (!copyContent(p.root, side.dir / "Content", files, error)) return false;
         if (side.dir == clientDir && !copyAudio(p.root, side.dir / "Content", files, error)) return false;
-        // animation clips: the server reads their metadata (lengths) too, clients the keys
+        // animation clips: the server reads their metadata (lengths) too, clients the keys;
+        // collision meshes (Mesh colliders): both simulate them
         for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
-            if (entry.path().extension() != ".anim") continue;
+            if (entry.path().extension() != ".anim" && entry.path().extension() != ".col") continue;
             if (!copyFile(entry.path(), side.dir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
             ++files;
         }

@@ -1303,7 +1303,7 @@ void EditorApp::drawUi() {
     handleShortcuts();
 
     // One undo step per finished interaction (not per frame of a drag).
-    if (!session_ && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing()) edit_.commit();
+    if (!session_ && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !undoHeld_) edit_.commit();
     if (!ImGui::IsAnyItemActive()) savePrefabIfChanged();
 }
 

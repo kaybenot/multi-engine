@@ -74,6 +74,52 @@ struct SceneOverlay {
     }
 };
 
+// The scene view handed to a package's scene tool (EditorPackage::sceneTool()) every frame, after
+// the overlays and before the editor's own gizmo and click-to-select. A tool that takes over the
+// mouse (drawing a shape, picking faces) sets the `capture...` flags: the editor then leaves the
+// clicks, its gizmo and its keys alone for this frame. Rays and points are in world space.
+struct SceneToolInput {
+    ImDrawList* draw = nullptr;
+    render::Mat4 view, projection, viewProj;
+    render::Mat4 projectionGL;  // OpenGL-style projection for ImGuizmo
+    ImVec2 origin;              // screen position of the view's top-left corner
+    ImVec2 size;
+    Vec3 cameraPosition, cameraForward;
+    World* world = nullptr;     // edit world, or the play world in the view
+    EntityId selected = kInvalidEntity;
+    bool playing = false;
+    // The mouse is over the scene image (not over a window or a widget drawn on top of it) and
+    // the camera is not flying (right button held).
+    bool hovered = false;
+    bool flying = false;
+    bool focused = false;       // the Scene window has the keyboard
+    ImVec2 mouse;
+    Vec3 rayOrigin, rayDirection;  // through the mouse
+    // The editor's transform tool and snapping (toolbar): 0 move, 1 rotate, 2 scale.
+    int gizmoOperation = 0;
+    bool gizmoLocal = false;
+    bool snap = false;
+    float snapMove = 1.0f, snapAngle = 15.0f, snapScale = 0.1f;
+
+    // ---- set by the tool
+    bool captureMouse = false;     // no click-to-select, no gizmo of the selected entity
+    bool captureKeyboard = false;  // the scene view's keys (W/E/R, F, Delete, Ctrl+D) are the tool's
+    bool hideGizmo = false;        // no gizmo of the selected entity (the tool draws its own)
+
+    bool project(Vec3 p, ImVec2& out) const {
+        float sx, sy, depth;
+        if (!render::projectToScreen(viewProj, p, sx, sy, depth)) return false;
+        out = ImVec2(origin.x + sx * size.x, origin.y + sy * size.y);
+        return true;
+    }
+    void line(Vec3 a, Vec3 b, ImU32 color, float thickness = 1.5f) const {
+        float ax, ay, bx, by;
+        if (!render::clipSegmentToScreen(viewProj, a, b, ax, ay, bx, by)) return;
+        draw->AddLine(ImVec2(origin.x + ax * size.x, origin.y + ay * size.y), ImVec2(origin.x + bx * size.x, origin.y + by * size.y), color,
+                      thickness);
+    }
+};
+
 // How the inspector shows one field of a component (customizeField()).
 struct FieldWidget {
     enum class Kind { Default, Hidden, Enum, Checkbox, Degrees, Color, Slider } kind = Kind::Default;
@@ -133,6 +179,11 @@ public:
 
     // ---- scene view
     virtual void drawSceneOverlay(const SceneOverlay& /*view*/) {}
+    // Items in the scene view's toolbar (after the editor's own; ui::toolbar* functions).
+    virtual void drawSceneToolbar() {}
+    // An interactive tool in the scene view (modeling, painting, placing): every frame while the
+    // Scene view is shown, see SceneToolInput.
+    virtual void sceneTool(SceneToolInput& /*view*/) {}
     // Rendering into the package's own offscreen targets (previews), once per frame before the
     // scene view is rendered. Inside the frame's command buffer.
     virtual void renderOffscreen(VkCommandBuffer /*cmd*/, uint32_t /*frameIndex*/) {}

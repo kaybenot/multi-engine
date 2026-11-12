@@ -8,7 +8,7 @@ Ustawienia projektu → **Packages** pokazuje pakiety silnika, każdy z przełą
 
 Pakiet deklaruje w `package.json`, czego potrzebuje, np. Fizyka potrzebuje Netcode. Włączenie pakietu włącza to, czego potrzebuje; pakiet, którego potrzebuje inny, zostaje włączony (Package Manager mówi dlaczego). Zakresy wersji są sprawdzane przy otwieraniu projektu.
 
-Każdy pakiet mówi też, **gdzie działa**: na serwerze gry, w kliencie gry i/lub w edytorze. Build gry zawiera tylko pakiety danej strony: serwer dedykowany nie ma renderera, klient nie ma bazy danych, a pakiety tylko dla edytora (Shader Graph, import modeli, kontrola wersji) nie trafiają do żadnego buildu.
+Każdy pakiet mówi też, **gdzie działa**: na serwerze gry, w kliencie gry i/lub w edytorze. Build gry zawiera tylko pakiety danej strony: serwer dedykowany nie ma renderera, klient nie ma bazy danych, a pakiety tylko dla edytora (Shader Graph, import modeli, modeler, kontrola wersji) nie trafiają do żadnego buildu.
 
 ## Pakiety projektu
 
