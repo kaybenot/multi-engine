@@ -1,0 +1,26 @@
+{
+  "id": "me.vfx",
+  "displayName": "Visual Effects (VFX Graph)",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "GPU particles authored in a node graph, like Unity's VFX Graph: Spawn, Initialize, Update and Output contexts with stackable blocks (shapes, forces, turbulence, attractors, collisions with shapes and the depth buffer, size / color over life, flipbooks, GPU events that spawn particles in other systems) wired to operators (math, noise, curves, gradients and every Shader Graph node). Outputs are lit or unlit quads, meshes and particle lights that light the whole scene through the clustered forward renderer. The VisualEffect component plays an effect on an entity (the server replicates it); C# sends events, sets exposed properties and plays one-shots (VisualEffects).",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.netcode": "^0.4.0",
+    "me.rendering": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.Vfx"
+  ]
+}

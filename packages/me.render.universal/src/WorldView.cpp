@@ -1,5 +1,10 @@
 #include "me/render/WorldView.h"
 
+#include <cstring>
+
+#include "me/vfx/VfxComponents.h"
+#include "me/vfx/VfxRuntime.h"
+
 #include "me/netcode/NetComponents.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
@@ -196,6 +201,69 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             out.waters.push_back(sw);
         }
     out.waterTime = client ? client->renderTime() : -1.0;
+
+    // visual effects (package me.vfx): VisualEffect components, then the one-shots game code played;
+    // events and property values game code set wait in vfx::VfxRuntime for the world's next view
+    out.effects.clear();
+    vfx::VfxRuntime::WorldRequests requests = vfx::VfxRuntime::instance().take(&world);
+    auto place = [&](EntityId e, SceneEffect& se) {
+        const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr;
+        if (!stored) return false;
+        Transform t = *stored;
+        if (client) client->sampleTransform(e, t);
+        se.position = t.position;
+        se.yaw = t.yaw;
+        se.pitch = t.pitch;
+        se.roll = t.roll;
+        se.scale = t.scale;
+        return true;
+    };
+    if (const ComponentId id = reg.idOf(kVisualEffectName); id != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(id)) {
+            const auto* v = static_cast<const VisualEffect*>(world.get(id, e));
+            if (!v || !v->asset) continue;
+            SceneEffect se;
+            se.id = vfx::entityEffectId(&world, e);
+            se.asset = v->asset;
+            place(e, se);
+            se.playRate = v->playRate;
+            se.seed = v->seed;
+            se.restart = v->restart;
+            se.stopped = (v->flags & kVfxStopped) != 0;
+            se.paused = (v->flags & kVfxPaused) != 0;
+            char text[sizeof(v->properties) + 1] = {};
+            std::memcpy(text, v->properties, sizeof(v->properties));
+            se.overrides = vfx::parseOverrides(text);
+            if (auto it = requests.overrides.find(e); it != requests.overrides.end())
+                for (const auto& [name, value] : it->second) vfx::setOverride(se.overrides, name, value);
+            if (auto it = requests.events.find(e); it != requests.events.end()) se.events = std::move(it->second);
+            out.effects.push_back(std::move(se));
+        }
+    for (const vfx::OneShot& shot : requests.oneShots) {
+        SceneEffect se;
+        se.id = shot.id;
+        se.asset = shot.asset;
+        se.position = shot.position;
+        se.yaw = shot.yaw;
+        se.pitch = shot.pitch;
+        se.roll = shot.roll;
+        se.scale = {shot.scale, shot.scale, shot.scale};
+        se.seed = shot.seed;
+        se.overrides = shot.overrides;
+        if (shot.follow != kInvalidEntity) {
+            SceneEffect at;
+            if (world.alive(shot.follow) && place(shot.follow, at)) {
+                se.position = at.position + shot.position;
+                se.yaw = at.yaw;
+                se.pitch = at.pitch;
+                se.roll = at.roll;
+            } else {
+                se.stopped = true;  // what it followed is gone: no new particles
+            }
+        }
+        if (auto it = requests.oneShotEvents.find(shot.id); it != requests.oneShotEvents.end()) se.events = std::move(it->second);
+        out.effects.push_back(std::move(se));
+    }
 }
 
 void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint64_t defaultProfile, EnvironmentSettings& out,

@@ -1,0 +1,1212 @@
+#include "Vfx.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+
+#include "ClusteredForward.h"
+#include "me/core/Log.h"
+#include "me/core/Profiler.h"
+#include "me/vfx/VfxRuntime.h"
+
+namespace me::render {
+namespace {
+
+constexpr uint32_t kSetBindings = 14;     // set 3 (me_vfx.slang)
+constexpr uint32_t kSetsPerPool = 64;
+constexpr uint32_t kForgetFrames = 240;   // an instance no view showed for this long is destroyed
+constexpr VkDeviceSize kReadbackBytes = 64 * 1024;
+constexpr uint32_t kCounters = vfx::kCountersPerSystem;
+constexpr uint32_t kDrawArgs = 16, kUpdateArgs = 8, kEventArgs = 12, kSortedCounter = 56;
+
+// Must match VfxPush in shaders/lib/me_vfx.slang.
+struct Push {
+    float t[12];
+    uint32_t counts[4];
+    float time[4];
+    uint32_t seeds[4];
+    float eventPos[4];
+    float eventData[4];
+};
+static_assert(sizeof(Push) == 128);
+
+std::vector<uint32_t> readSpirv(const std::string& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) return {};
+    const size_t size = static_cast<size_t>(file.tellg());
+    if (size == 0 || size % 4) return {};
+    std::vector<uint32_t> words(size / 4);
+    file.seekg(0);
+    file.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(size));
+    return words;
+}
+
+VkDeviceSize alignUp(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
+
+uint32_t hash(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+
+uint32_t nextPow2(uint32_t v) {
+    uint32_t p = 1;
+    while (p < v) p <<= 1;
+    return p;
+}
+
+// The engine's rotation order (meRotate in me_core.slang): roll (Z), pitch (X), yaw (Y).
+Vec3 rotate(Vec3 v, float yaw, float pitch, float roll) {
+    const float sr = std::sin(roll), cr = std::cos(roll);
+    v = {v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z};
+    const float sp = std::sin(pitch), cp = std::cos(pitch);
+    v = {v.x, v.y * cp - v.z * sp, v.y * sp + v.z * cp};
+    const float sy = std::sin(yaw), cy = std::cos(yaw);
+    return {v.x * cy + v.z * sy, v.y, -v.x * sy + v.z * cy};
+}
+
+void memoryBarrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStages, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStages,
+                   VkAccessFlags2 dstAccess) {
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask = srcStages;
+    b.srcAccessMask = srcAccess;
+    b.dstStageMask = dstStages;
+    b.dstAccessMask = dstAccess;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.memoryBarrierCount = 1;
+    d.pMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
+}
+
+constexpr VkPipelineStageFlags2 kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+constexpr VkAccessFlags2 kRW = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+void computeToCompute(VkCommandBuffer cmd) {
+    memoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                  kRW | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+}
+
+double steadySeconds() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+bool hasEvent(const std::vector<std::string>& names, const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); }
+
+}  // namespace
+
+Vfx::Vfx() = default;
+Vfx::~Vfx() = default;
+
+// ================================================================================== init
+
+bool Vfx::createBuffer(Buffer& out, VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible) {
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = std::max<VkDeviceSize>(size, 16);
+    bci.usage = usage;
+    VmaAllocationCreateInfo aci{};
+    aci.usage = VMA_MEMORY_USAGE_AUTO;
+    if (hostVisible) aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(ctx_->allocator(), &bci, &aci, &out.buffer, &out.allocation, &info) != VK_SUCCESS) return false;
+    out.mapped = info.pMappedData;
+    out.size = bci.size;
+    return true;
+}
+
+void Vfx::destroyBuffer(Buffer& b) {
+    if (!b.buffer) return;
+    const Buffer old = b;
+    b = Buffer{};
+    VmaAllocator allocator = ctx_->allocator();
+    ctx_->defer([allocator, old] { vmaDestroyBuffer(allocator, old.buffer, old.allocation); });
+}
+
+VkPipeline Vfx::computePipeline(const std::vector<uint32_t>& spirv, const char* entry) {
+    if (spirv.empty()) return VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mci.codeSize = spirv.size() * 4;
+    mci.pCode = spirv.data();
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(ctx_->device(), &mci, nullptr, &module) != VK_SUCCESS) return VK_NULL_HANDLE;
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = module;
+    ci.stage.pName = entry;
+    ci.layout = layout_;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (vkCreateComputePipelines(ctx_->device(), VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+    vkDestroyShaderModule(ctx_->device(), module, nullptr);
+    return pipeline;
+}
+
+bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std::string* error) {
+    renderer_ = &renderer;
+    ctx_ = renderer.ctx_;
+    bindVulkan(*ctx_);
+    alignment_ = renderer.alignment_;
+    VkDevice device = ctx_->device();
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why;
+        return false;
+    };
+
+    // --- set 3: the particle buffers of one system (and the frame's particle lights)
+    {
+        VkDescriptorSetLayoutBinding b[kSetBindings]{};
+        for (uint32_t i = 0; i < kSetBindings; ++i)
+            b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        ci.bindingCount = kSetBindings;
+        ci.pBindings = b;
+        if (vkCreateDescriptorSetLayout(device, &ci, nullptr, &setLayout_) != VK_SUCCESS) return fail("vkCreateDescriptorSetLayout (vfx)");
+        VkDescriptorSetLayout sets[4] = {renderer.frameSetLayout_, renderer.textureSetLayout_, renderer.inputSetLayout_, setLayout_};
+        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
+        VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        lci.setLayoutCount = 4;
+        lci.pSetLayouts = sets;
+        lci.pushConstantRangeCount = 1;
+        lci.pPushConstantRanges = &range;
+        if (vkCreatePipelineLayout(device, &lci, nullptr, &layout_) != VK_SUCCESS) return fail("vkCreatePipelineLayout (vfx)");
+    }
+    poolsRef_ = std::make_shared<std::vector<VkDescriptorPool>>();
+
+    // --- global buffers: particle lights, light count, cluster bins; a placeholder
+    const VkBufferUsageFlags storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    if (!createBuffer(lights_, VkDeviceSize{kMaxLights} * 96, storage, false) || !createBuffer(globals_, 256, storage, false) ||
+        !createBuffer(bins_, VkDeviceSize{ClusteredLights::kClusters} * kBinStride * 4, storage, false) || !createBuffer(dummy_, 256, storage, false))
+        return fail("vfx buffers");
+    // --- placeholders of set 2: a black color, a far depth
+    {
+        Image& c = dummyColor_;
+        Image& d = dummyDepth_;
+        if (!renderer.createImage(c.image, SceneRenderer::kHdrFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1) ||
+            !renderer.createImage(d.image, SceneRenderer::kDepthFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1))
+            return fail("vfx placeholder images");
+        const VkBuffer globals = globals_.buffer, bins = bins_.buffer, dummy = dummy_.buffer;
+        const VkImage ci = c.image.image, di = d.image.image;
+        ctx_->immediate([&](VkCommandBuffer cmd) {
+            const uint32_t init[2] = {0, kMaxLights};
+            vkCmdUpdateBuffer(cmd, globals, 0, sizeof(init), init);
+            vkCmdFillBuffer(cmd, bins, 0, VK_WHOLE_SIZE, 0);
+            vkCmdFillBuffer(cmd, dummy, 0, VK_WHOLE_SIZE, 0);
+            VulkanContext::imageBarrier(cmd, ci, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                        VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            VulkanContext::imageBarrier(cmd, di, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                        VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            VkClearColorValue black{};
+            VkImageSubresourceRange colorRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(cmd, ci, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &colorRange);
+            VkClearDepthStencilValue far{1.0f, 0};
+            VkImageSubresourceRange depthRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+            vkCmdClearDepthStencilImage(cmd, di, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &far, 1, &depthRange);
+            const VkPipelineStageFlags2 readers = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kCompute;
+            VulkanContext::imageBarrier(cmd, ci, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                        VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, readers, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            VulkanContext::imageBarrier(cmd, di, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                        VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, readers, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            memoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+        });
+        c.valid = d.valid = true;
+    }
+    for (Readback& r : readbacks_)
+        if (!createBuffer(r.buffer, kReadbackBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true)) return fail("vfx readback buffers");
+
+    // --- the renderer's kernels
+    const std::string dir = shaderDirectory + "/";
+    auto builtin = [&](const char* entry) { return computePipeline(readSpirv(dir + "vfx." + entry + ".spv"), entry); };
+    reset_ = builtin("csReset");
+    begin_ = builtin("csBegin");
+    eventArgs_ = builtin("csEventArgs");
+    finalize_ = builtin("csFinalize");
+    sortKeys_ = builtin("csSortKeys");
+    bitonic_ = builtin("csBitonicStep");
+    lightBin_ = builtin("csLightBin");
+    if (!reset_ || !begin_ || !eventArgs_ || !finalize_ || !sortKeys_ || !bitonic_ || !lightBin_) return fail("vfx kernels missing (shaders/vfx.*.spv)");
+
+    // the global set: no system, only the lights and their bins
+    globalSet_ = allocateSet();
+    if (!globalSet_) return fail("vfx descriptor set");
+    {
+        VkDescriptorBufferInfo infos[kSetBindings];
+        for (uint32_t i = 0; i < kSetBindings; ++i) infos[i] = {dummy_.buffer, 0, VK_WHOLE_SIZE};
+        infos[11] = {lights_.buffer, 0, VK_WHOLE_SIZE};
+        infos[12] = {globals_.buffer, 0, VK_WHOLE_SIZE};
+        infos[13] = {bins_.buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet writes[kSetBindings]{};
+        for (uint32_t i = 0; i < kSetBindings; ++i) {
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[i].dstSet = globalSet_;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(device, kSetBindings, writes, 0, nullptr);
+    }
+    return true;
+}
+
+void Vfx::shutdown() {
+    if (!ctx_) return;
+    for (auto& inst : instances_) destroyInstance(*inst);
+    instances_.clear();
+    for (auto& e : effects_) destroyEffect(*e);
+    effects_.clear();
+    VkDevice device = ctx_->device();
+    for (VkPipeline* p : {&reset_, &begin_, &eventArgs_, &finalize_, &sortKeys_, &bitonic_, &lightBin_})
+        if (*p) {
+            VkPipeline old = *p;
+            ctx_->defer([device, old] { vkDestroyPipeline(device, old, nullptr); });
+            *p = VK_NULL_HANDLE;
+        }
+    for (Buffer* b : {&lights_, &globals_, &bins_, &dummy_}) destroyBuffer(*b);
+    for (Readback& r : readbacks_) destroyBuffer(r.buffer);
+    for (auto& [target, image] : depthHistory_) renderer_->destroyImageLater(image.image);
+    depthHistory_.clear();
+    renderer_->destroyImageLater(dummyColor_.image);
+    renderer_->destroyImageLater(dummyDepth_.image);
+    std::shared_ptr<std::vector<VkDescriptorPool>> pools = poolsRef_;
+    VkDescriptorSetLayout setLayout = setLayout_;
+    VkPipelineLayout layout = layout_;
+    ctx_->defer([device, pools, setLayout, layout] {
+        if (pools)
+            for (VkDescriptorPool p : *pools) vkDestroyDescriptorPool(device, p, nullptr);
+        if (pools) pools->clear();
+        if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
+        if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+    });
+    pools_.clear();
+    setLayout_ = VK_NULL_HANDLE;
+    layout_ = VK_NULL_HANDLE;
+    globalSet_ = VK_NULL_HANDLE;
+    ctx_ = nullptr;
+}
+
+VkDescriptorSet Vfx::allocateSet() {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        for (VkDescriptorPool pool : pools_) {
+            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            ai.descriptorPool = pool;
+            ai.descriptorSetCount = 1;
+            ai.pSetLayouts = &setLayout_;
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            if (vkAllocateDescriptorSets(ctx_->device(), &ai, &set) == VK_SUCCESS) return set;
+        }
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * kSetBindings};
+        VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        ci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+        ci.maxSets = kSetsPerPool;
+        ci.poolSizeCount = 1;
+        ci.pPoolSizes = &size;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        if (vkCreateDescriptorPool(ctx_->device(), &ci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+        pools_.push_back(pool);
+        poolsRef_->push_back(pool);
+    }
+    return VK_NULL_HANDLE;
+}
+
+// ================================================================================== effects
+
+Vfx::Effect* Vfx::effectFor(uint64_t asset) {
+    for (auto& e : effects_)
+        if (e->asset == asset) return e->ok ? e.get() : nullptr;
+    auto e = std::make_unique<Effect>();
+    e->asset = asset;
+    e->version = ++effectVersion_;
+    Effect* out = e.get();
+    effects_.push_back(std::move(e));
+    auto data = std::make_shared<vfx::CompiledEffect>();
+    const AssetLoader& loader = renderer_->assetLoader_;
+    if (!loader.effect || !loader.effect(asset, *data)) {
+        out->error = "the visual effect is not compiled (open it in the VFX Graph and fix its errors, or reimport it)";
+        logWarn("visual effect {}: {}", AssetDatabase::idToString(asset), out->error);
+        return nullptr;
+    }
+    out->data = data;
+    std::string why;
+    out->propertyShader = renderer_->createShader(data->propertyShader, &why);
+    bool ok = out->propertyShader != 0;
+    for (const vfx::EffectSystem& s : data->systems) {
+        out->init.push_back(computePipeline(s.initSpirv, "csInit"));
+        out->update.push_back(computePipeline(s.updateSpirv, "csUpdate"));
+        ok = ok && out->init.back() && out->update.back();
+        std::vector<ShaderHandle> shaders;
+        for (const vfx::EffectOutput& o : s.outputs) {
+            ShaderHandle h = 0;
+            if (o.kind != vfx::OutputKind::Light) {
+                h = renderer_->createShader(o.shader, &why);
+                ok = ok && h != 0;
+            }
+            shaders.push_back(h);
+        }
+        out->outputShaders.push_back(std::move(shaders));
+    }
+    out->ok = ok;
+    if (!ok) {
+        out->error = why.empty() ? "cannot create the effect's pipelines" : why;
+        logWarn("visual effect {}: {}", AssetDatabase::idToString(asset), out->error);
+        destroyEffect(*out);
+        out->error = why.empty() ? "cannot create the effect's pipelines" : why;
+        return nullptr;
+    }
+    return out;
+}
+
+void Vfx::destroyEffect(Effect& e) {
+    VkDevice device = ctx_->device();
+    for (auto* list : {&e.init, &e.update})
+        for (VkPipeline p : *list)
+            if (p) ctx_->defer([device, p] { vkDestroyPipeline(device, p, nullptr); });
+    e.init.clear();
+    e.update.clear();
+    for (const auto& shaders : e.outputShaders)
+        for (ShaderHandle h : shaders)
+            if (h) renderer_->destroyShader(h);
+    e.outputShaders.clear();
+    if (e.propertyShader) renderer_->destroyShader(e.propertyShader);
+    e.propertyShader = 0;
+    e.ok = false;
+}
+
+std::string Vfx::effectError(uint64_t asset) const {
+    for (const auto& e : effects_)
+        if (e->asset == asset) return e->error;
+    return {};
+}
+
+void Vfx::invalidate(uint64_t asset) {
+    for (auto it = effects_.begin(); it != effects_.end(); ++it) {
+        if ((*it)->asset != asset) continue;
+        for (auto& inst : instances_)
+            if (inst->effect == it->get()) {
+                destroyInstance(*inst);
+                inst->effect = nullptr;
+            }
+        destroyEffect(**it);
+        effects_.erase(it);
+        return;
+    }
+}
+
+void Vfx::invalidateAll() {
+    for (auto& inst : instances_) {
+        destroyInstance(*inst);
+        inst->effect = nullptr;
+    }
+    for (auto& e : effects_) destroyEffect(*e);
+    effects_.clear();
+}
+
+void Vfx::destroyTarget(uint32_t target) {
+    auto it = depthHistory_.find(target);
+    if (it == depthHistory_.end()) return;
+    renderer_->destroyImageLater(it->second.image);
+    depthHistory_.erase(it);
+}
+
+// ================================================================================== instances
+
+bool Vfx::createInstance(Instance& inst, const SceneEffect& se) {
+    const vfx::CompiledEffect& fx = *inst.effect->data;
+    inst.effectVersion = inst.effect->version;
+    inst.systems.assign(fx.systems.size(), System{});
+    // the buffer: counters of every system, then each system's particles, lists, events, sort keys
+    VkDeviceSize at = alignUp(VkDeviceSize{kCounters} * 4 * fx.systems.size(), alignment_);
+    for (size_t i = 0; i < fx.systems.size(); ++i) {
+        const vfx::EffectSystem& s = fx.systems[i];
+        System& sys = inst.systems[i];
+        const VkDeviceSize cap = s.capacity;
+        bool receives = false;
+        for (const vfx::EffectSystem& other : fx.systems)
+            for (uint32_t t : other.eventTargets) receives = receives || t == i;
+        bool sorted = false;
+        for (const vfx::EffectOutput& o : s.outputs) sorted = sorted || o.sort;
+        sys.sortCount = sorted && s.capacity <= vfx::kMaxSortedCapacity ? nextPow2(s.capacity) : 0;
+        sys.particlesSize = cap * s.stride * 16;
+        sys.listSize = cap * 4;
+        sys.eventsSize = receives ? cap * vfx::kEventStride * 16 : 64;
+        sys.sortSize = sys.sortCount ? VkDeviceSize{sys.sortCount} * 8 : 64;
+        auto take = [&](VkDeviceSize bytes) {
+            const VkDeviceSize offset = at;
+            at = alignUp(at + bytes, alignment_);
+            return offset;
+        };
+        sys.particles = take(sys.particlesSize);
+        sys.alive0 = take(sys.listSize);
+        sys.alive1 = take(sys.listSize);
+        sys.dead = take(sys.listSize);
+        sys.events = take(sys.eventsSize);
+        sys.sort = take(sys.sortSize);
+        sys.spawners.assign(s.spawners.size(), vfx::Spawner{});
+        sys.reset = true;
+    }
+    if (!createBuffer(inst.buffer, at,
+                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      false)) {
+        logError("visual effect: cannot allocate {} bytes of particles", at);
+        return false;
+    }
+    for (size_t i = 0; i < inst.systems.size(); ++i) {
+        inst.systems[i].set = allocateSet();
+        if (!inst.systems[i].set) return false;
+        writeSystemSet(inst, i);
+    }
+    // materials: the simulation's (properties) and one per output, with this instance's values
+    MaterialFile values;
+    inst.propertyMaterial = renderer_->createMaterial(inst.effect->propertyShader, values);
+    for (size_t i = 0; i < inst.systems.size(); ++i)
+        for (ShaderHandle h : inst.effect->outputShaders[i]) inst.systems[i].materials.push_back(h ? renderer_->createMaterial(h, values) : 0);
+    inst.overridesKey = "\x01";  // applied on the first frame
+    inst.seed = se.seed ? se.seed : hash(static_cast<uint32_t>(inst.id) ^ static_cast<uint32_t>(inst.id >> 32) ^ static_cast<uint32_t>(steadySeconds() * 1000.0));
+    inst.restart = se.restart;
+    inst.started = false;
+    inst.time = 0.0f;
+    inst.clock = -1.0;
+    return true;
+}
+
+void Vfx::destroyInstance(Instance& inst) {
+    destroyBuffer(inst.buffer);
+    VkDevice device = ctx_->device();
+    for (System& sys : inst.systems) {
+        if (sys.set) {
+            VkDescriptorSet set = sys.set;
+            std::shared_ptr<std::vector<VkDescriptorPool>> pools = poolsRef_;
+            // the set's pool is not known: free through each (only one accepts it)
+            ctx_->defer([device, pools, set] {
+                for (VkDescriptorPool p : *pools)
+                    if (vkFreeDescriptorSets(device, p, 1, &set) == VK_SUCCESS) break;
+            });
+        }
+        for (MaterialHandle m : sys.materials)
+            if (m) renderer_->destroyMaterial(m);
+    }
+    if (inst.propertyMaterial) renderer_->destroyMaterial(inst.propertyMaterial);
+    inst.propertyMaterial = 0;
+    inst.systems.clear();
+}
+
+void Vfx::writeSystemSet(Instance& inst, size_t system) {
+    const vfx::CompiledEffect& fx = *inst.effect->data;
+    const System& sys = inst.systems[system];
+    const vfx::EffectSystem& s = fx.systems[system];
+    const VkBuffer b = inst.buffer.buffer;
+    VkDescriptorBufferInfo infos[kSetBindings] = {
+        {b, 0, VkDeviceSize{kCounters} * 4 * fx.systems.size()},
+        {b, sys.particles, sys.particlesSize},
+        {b, sys.alive0, sys.listSize},
+        {b, sys.alive1, sys.listSize},
+        {b, sys.dead, sys.listSize},
+        {b, sys.events, sys.eventsSize},
+        {b, sys.sort, sys.sortSize},
+        {dummy_.buffer, 0, VK_WHOLE_SIZE},
+        {dummy_.buffer, 0, VK_WHOLE_SIZE},
+        {dummy_.buffer, 0, VK_WHOLE_SIZE},
+        {dummy_.buffer, 0, VK_WHOLE_SIZE},
+        {lights_.buffer, 0, VK_WHOLE_SIZE},
+        {globals_.buffer, 0, VK_WHOLE_SIZE},
+        {bins_.buffer, 0, VK_WHOLE_SIZE},
+    };
+    for (size_t t = 0; t < s.eventTargets.size() && t < vfx::kMaxEventTargets; ++t) {
+        const uint32_t target = s.eventTargets[t];
+        if (target < inst.systems.size()) infos[7 + t] = {b, inst.systems[target].events, inst.systems[target].eventsSize};
+    }
+    VkWriteDescriptorSet writes[kSetBindings]{};
+    for (uint32_t i = 0; i < kSetBindings; ++i) {
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        writes[i].dstSet = sys.set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &infos[i];
+    }
+    vkUpdateDescriptorSets(ctx_->device(), kSetBindings, writes, 0, nullptr);
+}
+
+void Vfx::applyOverrides(Instance& inst, const vfx::PropertyOverrides& overrides) {
+    const std::string key = vfx::formatOverrides(overrides);
+    if (key == inst.overridesKey) return;
+    inst.overridesKey = key;
+    const vfx::CompiledEffect& fx = *inst.effect->data;
+    MaterialFile values;
+    for (const auto& [name, v] : overrides) {
+        const int p = fx.findProperty(name);
+        if (p < 0) continue;
+        const ShaderProperty& prop = fx.properties[static_cast<size_t>(p)];
+        if (prop.type == ShaderPropertyType::Texture2D) continue;
+        values.values[prop.reference] = v;
+    }
+    renderer_->updateMaterial(inst.propertyMaterial, values);
+    for (System& sys : inst.systems)
+        for (MaterialHandle m : sys.materials)
+            if (m) renderer_->updateMaterial(m, values);
+}
+
+// ================================================================================== per render
+
+void Vfx::readStats(uint32_t frameIndex) {
+    Readback& r = readbacks_[frameIndex];
+    const uint64_t frame = ctx_->frameNumber();
+    if (r.frame == frame) return;  // this frame's (several views): keep appending
+    if (r.frame != UINT64_MAX && r.buffer.mapped) {
+        // this slot's commands are finished (its fence was waited before the frame began)
+        vmaInvalidateAllocation(ctx_->allocator(), r.buffer.allocation, 0, VK_WHOLE_SIZE);
+        const auto* words = static_cast<const uint32_t*>(r.buffer.mapped);
+        uint32_t particles = 0;
+        for (const Readback::Entry& e : r.entries) {
+            uint32_t alive = 0;
+            Instance* inst = nullptr;
+            for (auto& i : instances_)
+                if (i->id == e.id) inst = i.get();
+            for (uint32_t s = 0; s < e.systems; ++s) {
+                const uint32_t n = words[(e.offset / 4) + s];
+                alive += n;
+                if (inst && s < inst->systems.size()) inst->systems[s].alive = n;
+            }
+            particles += alive;
+            vfx::VfxRuntime::instance().report(e.id, alive, e.finishedSpawning && alive == 0);
+        }
+        stats_.lights = r.hasLights ? std::min(words[0], kMaxLights) : 0u;  // a frame without particle lights has none
+        stats_.particles = particles;
+    }
+    r.frame = frame;
+    r.entries.clear();
+    r.hasLights = false;
+}
+
+void Vfx::begin(const SceneView& view, uint32_t frameIndex, uint32_t target, const Mat4& viewProj) {
+    ME_PROFILE_SCOPE("Render: vfx");
+    view_ = &view;
+    frameIndex_ = frameIndex;
+    target_ = target;
+    simulated_.clear();
+    visible_.clear();
+    sorted_.clear();
+    opaque_.clear();
+    transparent_.clear();
+    binLights_ = false;
+    depthCopy_ = colorCopy_ = false;
+    viewInputs_ = VK_NULL_HANDLE;
+    stats_.instances = stats_.systems = 0;
+    if (!ctx_) return;
+    readStats(frameIndex);
+    const uint64_t frame = ctx_->frameNumber();
+    const double now = steadySeconds();
+
+    for (const SceneEffect& se : view.lighting.effects) {
+        if (!se.asset) continue;
+        Instance* inst = nullptr;
+        for (auto& i : instances_)
+            if (i->id == se.id) inst = i.get();
+        if (inst && inst->asset != se.asset) {
+            destroyInstance(*inst);
+            inst->effect = nullptr;
+        }
+        if (!inst) {
+            instances_.push_back(std::make_unique<Instance>());
+            inst = instances_.back().get();
+            inst->id = se.id;
+        }
+        inst->asset = se.asset;
+        inst->lastSeen = frame;
+        if (!inst->effect) {
+            inst->effect = effectFor(se.asset);
+            if (!inst->effect) continue;
+            if (!createInstance(*inst, se)) {
+                destroyInstance(*inst);
+                inst->effect = nullptr;
+                continue;
+            }
+        }
+        const vfx::CompiledEffect& fx = *inst->effect->data;
+        // transform (rows of local -> world)
+        const Vec3 ax = rotate({se.scale.x, 0, 0}, se.yaw, se.pitch, se.roll);
+        const Vec3 ay = rotate({0, se.scale.y, 0}, se.yaw, se.pitch, se.roll);
+        const Vec3 az = rotate({0, 0, se.scale.z}, se.yaw, se.pitch, se.roll);
+        const float t[12] = {ax.x, ay.x, az.x, se.position.x, ax.y, ay.y, az.y, se.position.y, ax.z, ay.z, az.z, se.position.z};
+        std::memcpy(inst->transform, t, sizeof(t));
+        applyOverrides(*inst, se.overrides);
+
+        // --- the simulation: once per frame (the first view that shows the effect)
+        if (inst->lastSim != frame) {
+            inst->lastSim = frame;
+            float dt = inst->clock < 0.0 ? 0.0f : static_cast<float>(std::min(now - inst->clock, 0.1));
+            inst->clock = now;
+            dt *= std::max(se.playRate, 0.0f);
+            if (se.paused) dt = 0.0f;
+            inst->simDt = dt;
+            inst->frameSeed = hash(static_cast<uint32_t>(frame) * 0x9E3779B9u ^ inst->seed);
+            std::vector<vfx::EffectEvent> events = std::move(inst->pending);
+            inst->pending.clear();
+            events.insert(events.end(), se.events.begin(), se.events.end());
+            if (se.restart != inst->restart) {  // from the start: every particle goes
+                inst->restart = se.restart;
+                for (System& sys : inst->systems) {
+                    sys.reset = true;
+                    for (vfx::Spawner& sp : sys.spawners) sp.reset();
+                    sys.spawnIndex = 0;
+                }
+                inst->started = false;
+                inst->time = 0.0f;
+            }
+            if (!inst->started) {
+                inst->started = true;
+                inst->stopped = se.stopped;
+                if (!se.stopped) events.insert(events.begin(), vfx::EffectEvent{"OnPlay"});
+            } else if (se.stopped != inst->stopped) {
+                inst->stopped = se.stopped;
+                events.push_back(vfx::EffectEvent{se.stopped ? "OnStop" : "OnPlay"});
+            }
+            std::vector<std::array<float, 4>> values;
+            vfx::effectPropertyValues(fx, se.overrides, values);
+            const float moved = inst->hasPosition ? std::sqrt(distanceSq(se.position, inst->position)) : 0.0f;
+            inst->position = se.position;
+            inst->hasPosition = true;
+            for (size_t si = 0; si < inst->systems.size(); ++si) {
+                System& sys = inst->systems[si];
+                const vfx::EffectSystem& s = fx.systems[si];
+                sys.batches.clear();
+                uint32_t batchIndex = 0;
+                auto addBatch = [&](uint32_t count, const vfx::EffectEvent* e) {
+                    if (count == 0) return;
+                    Batch b;
+                    b.count = std::min(count, s.capacity);
+                    b.seed = hash(inst->frameSeed ^ hash(static_cast<uint32_t>(si) * 7919u + batchIndex++));
+                    b.firstIndex = sys.spawnIndex;
+                    sys.spawnIndex += b.count;
+                    if (e) {
+                        b.event = true;
+                        b.eventPos[0] = e->position.x;
+                        b.eventPos[1] = e->position.y;
+                        b.eventPos[2] = e->position.z;
+                        b.eventPos[3] = e->hasPosition ? 1.0f : 0.0f;
+                        b.eventData[0] = e->velocity.x;
+                        b.eventData[1] = e->velocity.y;
+                        b.eventData[2] = e->velocity.z;
+                        uint32_t packed = 0;
+                        for (int c = 0; c < 4; ++c)
+                            packed |= static_cast<uint32_t>(std::lround(std::clamp(e->color[static_cast<size_t>(c)], 0.0f, 1.0f) * 255.0f)) << (c * 8);
+                        std::memcpy(&b.eventData[3], &packed, 4);
+                    }
+                    sys.batches.push_back(b);
+                };
+                for (const vfx::EffectEvent& e : events) {
+                    for (size_t k = 0; k < s.spawners.size(); ++k) {
+                        if (hasEvent(s.spawners[k].startEvents, e.name)) sys.spawners[k].start();
+                        else if (hasEvent(s.spawners[k].stopEvents, e.name)) sys.spawners[k].stop();
+                    }
+                    for (const vfx::DirectEvent& d : s.directEvents)
+                        if (d.name == e.name) addBatch(e.count ? e.count : d.count, &e);
+                }
+                uint32_t count = 0;
+                for (size_t k = 0; k < s.spawners.size(); ++k)
+                    count += sys.spawners[k].step(s.spawners[k], dt, values, moved, inst->frameSeed ^ static_cast<uint32_t>(k));
+                addBatch(count, nullptr);
+            }
+            inst->time += dt;
+            simulated_.push_back(inst);
+            renderer_->useMaterial(inst->propertyMaterial);
+            for (const vfx::EffectSystem& s : fx.systems)
+                if (s.lights) lightsFrame_ = frame;
+        } else if (!se.events.empty()) {
+            inst->pending.insert(inst->pending.end(), se.events.begin(), se.events.end());  // the next simulation gets them
+        }
+
+        // --- what this view draws: culled by the systems' bounds
+        Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+        for (const vfx::EffectSystem& s : fx.systems)
+            for (int corner = 0; corner < 8; ++corner) {
+                const Vec3 l{s.boundsCenter.x + s.boundsSize.x * ((corner & 1) ? 0.5f : -0.5f), s.boundsCenter.y + s.boundsSize.y * ((corner & 2) ? 0.5f : -0.5f),
+                             s.boundsCenter.z + s.boundsSize.z * ((corner & 4) ? 0.5f : -0.5f)};
+                const Vec3 w{t[0] * l.x + t[1] * l.y + t[2] * l.z + t[3], t[4] * l.x + t[5] * l.y + t[6] * l.z + t[7], t[8] * l.x + t[9] * l.y + t[10] * l.z + t[11]};
+                lo = {std::min(lo.x, w.x), std::min(lo.y, w.y), std::min(lo.z, w.z)};
+                hi = {std::max(hi.x, w.x), std::max(hi.y, w.y), std::max(hi.z, w.z)};
+            }
+        inst->boundsMin = lo;
+        inst->boundsMax = hi;
+        int outside[6] = {};
+        for (int corner = 0; corner < 8; ++corner) {
+            const Vec3 p{(corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z};
+            float c[4];
+            for (int r = 0; r < 4; ++r) c[r] = viewProj.m[0][r] * p.x + viewProj.m[1][r] * p.y + viewProj.m[2][r] * p.z + viewProj.m[3][r];
+            outside[0] += c[0] < -c[3];
+            outside[1] += c[0] > c[3];
+            outside[2] += c[1] < -c[3];
+            outside[3] += c[1] > c[3];
+            outside[4] += c[2] < 0.0f;
+            outside[5] += c[2] > c[3];
+        }
+        inst->visible = std::none_of(std::begin(outside), std::end(outside), [](int n) { return n == 8; });
+        if (!inst->visible) continue;
+        const uint32_t vi = static_cast<uint32_t>(visible_.size());
+        visible_.push_back(inst);
+        ++stats_.instances;
+        stats_.systems += static_cast<uint32_t>(fx.systems.size());
+        for (size_t si = 0; si < fx.systems.size(); ++si) {
+            const vfx::EffectSystem& s = fx.systems[si];
+            const System& sys = inst->systems[si];
+            bool sortedHere = false;
+            for (size_t o = 0; o < s.outputs.size(); ++o) {
+                const vfx::EffectOutput& out = s.outputs[o];
+                if (out.kind == vfx::OutputKind::Light || !sys.materials[o]) continue;
+                renderer_->useMaterial(sys.materials[o]);
+                const CompiledShader& sh = out.shader;
+                if (sh.state.transparent) {
+                    TransparentDraw d;
+                    const Vec3 lc = s.boundsCenter;
+                    const Vec3 c{t[0] * lc.x + t[1] * lc.y + t[2] * lc.z + t[3], t[4] * lc.x + t[5] * lc.y + t[6] * lc.z + t[7],
+                                 t[8] * lc.x + t[9] * lc.y + t[10] * lc.z + t[11]};
+                    d.distance2 = distanceSq(c, view.cameraPosition);
+                    d.queue = sh.state.queue;
+                    d.instance = vi;
+                    d.system = static_cast<uint32_t>(si);
+                    d.output = static_cast<uint32_t>(o);
+                    transparent_.push_back(d);
+                } else {
+                    opaque_.push_back({vi, static_cast<uint32_t>(si), static_cast<uint32_t>(o)});
+                }
+                if (out.sort && sys.sortCount) sortedHere = true;
+                depthCopy_ = depthCopy_ || out.sceneDepth;
+                colorCopy_ = colorCopy_ || out.sceneColor;
+            }
+            if (sortedHere) sorted_.push_back({inst, static_cast<uint32_t>(si)});
+            if (s.depthCollision) depthCopy_ = true;
+        }
+    }
+    // depth collisions read the next frame's copy: keep copying while a simulated system needs it
+    for (Instance* inst : simulated_)
+        for (const vfx::EffectSystem& s : inst->effect->data->systems) depthCopy_ = depthCopy_ || s.depthCollision;
+    // transparent outputs: far to near (sorted with the transparent meshes by the renderer)
+    std::stable_sort(transparent_.begin(), transparent_.end(), [](const TransparentDraw& a, const TransparentDraw& b) {
+        if (a.queue != b.queue) return a.queue < b.queue;
+        return a.distance2 > b.distance2;
+    });
+    binLights_ = lightsFrame_ == frame;  // particle lights of this frame (a frame without simulation has none)
+
+    // effects no view showed for a while
+    for (auto it = instances_.begin(); it != instances_.end();) {
+        if (frame - (*it)->lastSeen > kForgetFrames) {
+            destroyInstance(**it);
+            it = instances_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// ================================================================================== recording
+
+void Vfx::bindCommon(VkCommandBuffer cmd, VkPipelineBindPoint point, MaterialHandle material, VkDescriptorSet inputs, VkDescriptorSet systemSet) {
+    SceneRenderer& r = *renderer_;
+    const size_t materialOffset = material < r.materialOffsets_.size() && r.materialOffsets_[material] != SIZE_MAX ? r.materialOffsets_[material] : 0;
+    const uint32_t offsets[2] = {static_cast<uint32_t>(r.build_.frameOffset), static_cast<uint32_t>(materialOffset)};
+    vkCmdBindDescriptorSets(cmd, point, layout_, 0, 1, &r.build_.frameSet, 2, offsets);
+    if (material && material < r.materials_.size() && r.materials_[material].textures)
+        vkCmdBindDescriptorSets(cmd, point, layout_, 1, 1, &r.materials_[material].textures, 0, nullptr);
+    if (inputs) vkCmdBindDescriptorSets(cmd, point, layout_, 2, 1, &inputs, 0, nullptr);
+    if (systemSet) vkCmdBindDescriptorSets(cmd, point, layout_, 3, 1, &systemSet, 0, nullptr);
+}
+
+void Vfx::push(VkCommandBuffer cmd, const Instance& inst, uint32_t system, uint32_t list) {
+    Push p{};
+    std::memcpy(p.t, inst.transform, sizeof(p.t));
+    p.counts[1] = inst.effect->data->systems[system].capacity;
+    p.counts[2] = list;
+    p.counts[3] = system;
+    p.time[0] = inst.simDt;
+    p.time[1] = inst.time;
+    p.time[2] = static_cast<float>(ctx_->frameNumber() % 16777216);
+    p.seeds[0] = inst.seed;
+    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(p), &p);
+}
+
+void Vfx::dispatchBuiltin(VkCommandBuffer cmd, VkPipeline pipeline, const Instance& inst, uint32_t system, uint32_t groups) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    push(cmd, inst, system, inst.systems[system].simRead);
+    vkCmdDispatch(cmd, std::max(groups, 1u), 1, 1);
+}
+
+VkDescriptorSet Vfx::inputSet(uint32_t frameIndex, VkImageView color, VkImageView depth) {
+    VkDescriptorSet set = renderer_->allocateInputSet(frameIndex);
+    if (!set) return VK_NULL_HANDLE;
+    VkDescriptorImageInfo images[2] = {
+        {renderer_->samplers_[1][1], color ? color : dummyColor_.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {renderer_->samplers_[0][1], depth ? depth : dummyDepth_.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+    };
+    VkWriteDescriptorSet writes[2]{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[i].pImageInfo = &images[i];
+    }
+    vkUpdateDescriptorSets(ctx_->device(), 2, writes, 0, nullptr);
+    return set;
+}
+
+void Vfx::recordSimulation(RenderGraph& graph) {
+    if (simulated_.empty()) return;
+    // the depth history this target had at the start of the frame (collisions)
+    VkImageView history = VK_NULL_HANDLE;
+    if (auto it = depthHistory_.find(target_); it != depthHistory_.end() && it->second.valid) history = it->second.image.view;
+    for (Instance* inst : simulated_)
+        for (System& sys : inst->systems) {
+            sys.simRead = sys.readList;
+            sys.readList = 1 - sys.readList;  // what this frame's simulation writes is drawn
+        }
+    // readback of the living particles (statistics, finished one-shots)
+    Readback& rb = readbacks_[frameIndex_];
+    std::vector<std::pair<Instance*, VkDeviceSize>> copies;
+    VkDeviceSize at = rb.entries.empty() ? 16 : 0;  // word 0: the light count
+    for (const Readback::Entry& e : rb.entries) at = std::max(at, e.offset + e.systems * 4);
+    if (rb.entries.empty() && binLights_) rb.hasLights = true;
+    for (Instance* inst : simulated_) {
+        const uint32_t n = static_cast<uint32_t>(inst->systems.size());
+        if (at + n * 4 > kReadbackBytes) break;
+        bool spawning = false;
+        for (const System& sys : inst->systems) {
+            spawning = spawning || !sys.batches.empty();
+            for (const vfx::Spawner& sp : sys.spawners) spawning = spawning || sp.active();
+        }
+        rb.entries.push_back({inst->id, at, n, !spawning && inst->time > 0.25f});
+        copies.push_back({inst, at});
+        at += n * 4;
+    }
+    const bool firstOfFrame = rb.hasLights;
+    std::vector<Instance*> list = simulated_;
+    const uint32_t frameIndex = frameIndex_;
+    graph.addPass("VFX Simulation", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+        b.sideEffects();
+        return [this, list, copies, history, frameIndex, firstOfFrame](RGContext& c) {
+            ME_PROFILE_SCOPE("Render: vfx simulation");
+            VkCommandBuffer cmd = c.cmd;
+            const VkPipelineStageFlags2 all = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            memoryBarrier(cmd, all, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT | kCompute,
+                          VK_ACCESS_2_TRANSFER_WRITE_BIT | kRW);
+            vkCmdFillBuffer(cmd, globals_.buffer, 0, 4, 0);  // no particle light yet this frame
+            // new systems: the outputs' draw arguments (vertices / indices per particle)
+            for (Instance* inst : list) {
+                const vfx::CompiledEffect& fx = *inst->effect->data;
+                for (size_t si = 0; si < inst->systems.size(); ++si) {
+                    if (!inst->systems[si].reset) continue;
+                    uint32_t args[vfx::kMaxOutputs * 5] = {};
+                    for (size_t o = 0; o < fx.systems[si].outputs.size(); ++o) {
+                        const vfx::EffectOutput& out = fx.systems[si].outputs[o];
+                        if (out.kind == vfx::OutputKind::Mesh) {
+                            const MeshHandle h = renderer_->meshFor(out.mesh);
+                            const auto& mesh = renderer_->meshes_[h < renderer_->meshes_.size() ? h : 0];
+                            args[o * 5] = mesh.indexCount;
+                        } else {
+                            args[o * 5] = 6;
+                        }
+                    }
+                    vkCmdUpdateBuffer(cmd, inst->buffer.buffer, (si * kCounters + kDrawArgs) * 4, sizeof(args), args);
+                }
+            }
+            memoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kCompute, kRW);
+            // every instance binds its own material (the property block); set 2 is shared
+            const VkDescriptorSet inputs = inputSet(frameIndex, VK_NULL_HANDLE, history);
+            auto bind = [&](Instance* inst, size_t si) {
+                bindCommon(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, inst->propertyMaterial, inputs, inst->systems[si].set);
+            };
+            auto ready = [&](Instance* inst) {
+                return inst->propertyMaterial < renderer_->materials_.size() && renderer_->materials_[inst->propertyMaterial].textures;
+            };
+            // reset
+            bool any = false;
+            for (Instance* inst : list) {
+                if (!ready(inst)) continue;
+                for (size_t si = 0; si < inst->systems.size(); ++si) {
+                    if (!inst->systems[si].reset) continue;
+                    bind(inst, si);
+                    dispatchBuiltin(cmd, reset_, *inst, static_cast<uint32_t>(si), (inst->effect->data->systems[si].capacity + 63) / 64);
+                    inst->systems[si].reset = false;
+                    any = true;
+                }
+            }
+            if (any) computeToCompute(cmd);
+            // begin
+            for (Instance* inst : list) {
+                if (!ready(inst)) continue;
+                for (size_t si = 0; si < inst->systems.size(); ++si) {
+                    bind(inst, si);
+                    dispatchBuiltin(cmd, begin_, *inst, static_cast<uint32_t>(si), 1);
+                }
+            }
+            computeToCompute(cmd);
+            // update: last frame's living particles
+            for (Instance* inst : list) {
+                if (!ready(inst)) continue;
+                for (size_t si = 0; si < inst->systems.size(); ++si) {
+                    bind(inst, si);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, inst->effect->update[si]);
+                    push(cmd, *inst, static_cast<uint32_t>(si), inst->systems[si].simRead);
+                    vkCmdDispatchIndirect(cmd, inst->buffer.buffer, (si * kCounters + kUpdateArgs) * 4);
+                }
+            }
+            computeToCompute(cmd);
+            // GPU events received: how many to spawn
+            any = false;
+            for (Instance* inst : list) {
+                if (!ready(inst)) continue;
+                for (size_t si = 0; si < inst->systems.size(); ++si) {
+                    if (inst->effect->data->systems[si].eventParent < 0) continue;
+                    bind(inst, si);
+                    dispatchBuiltin(cmd, eventArgs_, *inst, static_cast<uint32_t>(si), 1);
+                    any = true;
+                }
+            }
+            if (any) computeToCompute(cmd);
+            // initialize: the CPU's spawn batches, then the GPU events
+            for (Instance* inst : list) {
+                if (!ready(inst)) continue;
+                for (size_t si = 0; si < inst->systems.size(); ++si) {
+                    const System& sys = inst->systems[si];
+                    const bool events = inst->effect->data->systems[si].eventParent >= 0;
+                    if (sys.batches.empty() && !events) continue;
+                    bind(inst, si);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, inst->effect->init[si]);
+                    for (const Batch& batch : sys.batches) {
+                        Push p{};
+                        std::memcpy(p.t, inst->transform, sizeof(p.t));
+                        p.counts[0] = batch.count;
+                        p.counts[1] = inst->effect->data->systems[si].capacity;
+                        p.counts[2] = sys.simRead;
+                        p.counts[3] = static_cast<uint32_t>(si);
+                        p.time[0] = inst->simDt;
+                        p.time[1] = inst->time;
+                        p.time[2] = static_cast<float>(ctx_->frameNumber() % 16777216);
+                        p.time[3] = static_cast<float>(batch.firstIndex);
+                        p.seeds[0] = inst->seed;
+                        p.seeds[1] = batch.seed;
+                        p.seeds[2] = batch.event ? 2u : 0u;
+                        std::memcpy(p.eventPos, batch.eventPos, sizeof(p.eventPos));
+                        std::memcpy(p.eventData, batch.eventData, sizeof(p.eventData));
+                        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(p), &p);
+                        vkCmdDispatch(cmd, (batch.count + 63) / 64, 1, 1);
+                    }
+                    if (events) {
+                        Push p{};
+                        std::memcpy(p.t, inst->transform, sizeof(p.t));
+                        p.counts[1] = inst->effect->data->systems[si].capacity;
+                        p.counts[2] = sys.simRead;
+                        p.counts[3] = static_cast<uint32_t>(si);
+                        p.time[0] = inst->simDt;
+                        p.time[1] = inst->time;
+                        p.seeds[0] = inst->seed;
+                        p.seeds[1] = inst->frameSeed ^ 0xE7E47u;
+                        p.seeds[2] = 1u;
+                        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(p), &p);
+                        vkCmdDispatchIndirect(cmd, inst->buffer.buffer, (si * kCounters + kEventArgs) * 4);
+                    }
+                }
+            }
+            computeToCompute(cmd);
+            // finalize: instance counts of the indirect draws
+            for (Instance* inst : list) {
+                if (!ready(inst)) continue;
+                for (size_t si = 0; si < inst->systems.size(); ++si) {
+                    bind(inst, si);
+                    dispatchBuiltin(cmd, finalize_, *inst, static_cast<uint32_t>(si), 1);
+                }
+            }
+            memoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                          kCompute | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                              VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                          kRW | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+            // living particles -> the readback (read when this frame slot comes around again)
+            const VkBuffer readback = readbacks_[frameIndex].buffer.buffer;
+            if (firstOfFrame) {
+                VkBufferCopy lights{0, 0, 4};
+                vkCmdCopyBuffer(cmd, globals_.buffer, readback, 1, &lights);
+            }
+            for (const auto& [inst, offset] : copies) {
+                std::vector<VkBufferCopy> regions;
+                for (size_t si = 0; si < inst->systems.size(); ++si)
+                    regions.push_back({(si * kCounters + kSortedCounter) * 4, offset + si * 4, 4});
+                vkCmdCopyBuffer(cmd, inst->buffer.buffer, readback, static_cast<uint32_t>(regions.size()), regions.data());
+            }
+        };
+    });
+}
+
+void Vfx::recordViewCompute(RenderGraph& graph) {
+    if (!binLights_ && sorted_.empty()) return;
+    graph.addPass("VFX Lights & Sort", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+        b.sideEffects();
+        return [this](RGContext& c) { viewCompute(c.cmd); };
+    });
+}
+
+void Vfx::viewCompute(VkCommandBuffer cmd) {
+    ME_PROFILE_SCOPE("Render: vfx lights & sort");
+    SceneRenderer& r = *renderer_;
+    // the previous view's draws may still read the bins and sort keys
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_TRANSFER_BIT | kCompute, VK_ACCESS_2_TRANSFER_WRITE_BIT | kRW);
+    const uint32_t frameOffsets[2] = {static_cast<uint32_t>(r.build_.frameOffset), 0};
+    if (binLights_) {
+        vkCmdFillBuffer(cmd, bins_.buffer, 0, VK_WHOLE_SIZE, 0);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kCompute, kRW);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &r.build_.frameSet, 2, frameOffsets);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 3, 1, &globalSet_, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lightBin_);
+        Push p{};
+        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(p), &p);
+        vkCmdDispatch(cmd, kMaxLights / 64, 1, 1);
+    }
+    if (!sorted_.empty()) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &r.build_.frameSet, 2, frameOffsets);
+        for (const auto& [inst, si] : sorted_) {
+            const System& sys = inst->systems[si];
+            const vfx::EffectSystem& s = inst->effect->data->systems[si];
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 3, 1, &sys.set, 0, nullptr);
+            Push p{};
+            std::memcpy(p.t, inst->transform, sizeof(p.t));
+            p.counts[0] = sys.sortCount;
+            p.counts[2] = sys.readList;
+            p.counts[3] = si;
+            p.seeds[1] = s.stride;
+            p.seeds[2] = s.worldSpace ? 1u : 0u;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sortKeys_);
+            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(p), &p);
+            vkCmdDispatch(cmd, (sys.sortCount + 63) / 64, 1, 1);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bitonic_);
+            for (uint32_t k = 2; k <= sys.sortCount; k <<= 1)
+                for (uint32_t j = k >> 1; j > 0; j >>= 1) {
+                    memoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, kRW);
+                    p.seeds[1] = j;
+                    p.seeds[3] = k;
+                    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(p), &p);
+                    vkCmdDispatch(cmd, (sys.sortCount + 63) / 64, 1, 1);
+                }
+        }
+    }
+    memoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kCompute | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                  VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+}
+
+RGTexture Vfx::recordDepthCopy(RenderGraph& graph, RGTexture depth) {
+    if (!depthCopy_ || !depth) return {};
+    const RGTextureDesc desc = graph.desc(depth);
+    if (desc.samples > 1) return {};
+    Image& h = depthHistory_[target_];
+    if (h.width != desc.width || h.height != desc.height || !h.image.image) {
+        renderer_->destroyImageLater(h.image);
+        h = Image{};
+        if (!renderer_->createImage(h.image, desc.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+                                    desc.width, desc.height)) {
+            depthHistory_.erase(target_);
+            return {};
+        }
+        h.width = desc.width;
+        h.height = desc.height;
+    }
+    RGImportedTexture imp;
+    imp.image = h.image.image;
+    imp.view = h.image.view;
+    imp.layout = h.valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    imp.stages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kCompute;
+    imp.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    imp.finalStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kCompute;
+    imp.finalAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    const RGTexture copy = graph.importTexture("VFX Depth", desc, imp);
+    graph.addPass("VFX Depth", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
+        b.read(depth, RGUsage::TransferSrc);
+        b.write(copy, RGUsage::TransferDst);
+        return [=](RGContext& c) {
+            VkImageCopy region{};
+            region.extent = {desc.width, desc.height, 1};
+            region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            vkCmdCopyImage(c.cmd, c.image(depth), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.image(copy), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        };
+    });
+    h.valid = true;
+    return copy;
+}
+
+RGTexture Vfx::recordColorCopy(RenderGraph& graph, RGTexture color) {
+    if (!colorCopy_ || !color) return {};
+    const RGTextureDesc desc = graph.desc(color);
+    if (desc.samples > 1) return {};
+    const RGTexture copy = graph.createTexture("VFX Scene Color", desc);
+    graph.addPass("VFX Scene Color", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
+        b.read(color, RGUsage::TransferSrc);
+        b.write(copy, RGUsage::TransferDst);
+        return [=](RGContext& c) {
+            VkImageCopy region{};
+            region.extent = {desc.width, desc.height, 1};
+            region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            vkCmdCopyImage(c.cmd, c.image(color), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.image(copy), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        };
+    });
+    return copy;
+}
+
+// ================================================================================== drawing
+
+void Vfx::drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, VkDescriptorSet inputs) {
+    SceneRenderer& r = *renderer_;
+    const System& sys = inst.systems[system];
+    const vfx::EffectOutput& out = inst.effect->data->systems[system].outputs[output];
+    const MaterialHandle material = sys.materials[output];
+    if (!material || material >= r.materials_.size() || !r.materials_[material].textures) return;
+    r.stats_.calls.push_back({0, out.mesh, inst.asset, sys.alive, out.kind == vfx::OutputKind::Mesh ? 0u : 6u, 0, false, out.shader.state.transparent});
+    if (r.drawLimit_ >= 0 && static_cast<int>(r.stats_.drawCalls) >= r.drawLimit_) {
+        ++r.stats_.drawCalls;
+        return;
+    }
+    ++r.stats_.drawCalls;
+    const VkFormat colorFormat = c.colorCount ? c.colorFormats[0] : VK_FORMAT_UNDEFINED;
+    const VkPipeline pipeline = r.pipelineFor(material, colorFormat, c.depthFormat, -1, -1, -1, c.samples);
+    if (!pipeline) return;
+    VkCommandBuffer cmd = c.cmd;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    bindCommon(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, material, inputs, sys.set);
+    Push p{};
+    std::memcpy(p.t, inst.transform, sizeof(p.t));
+    p.counts[1] = inst.effect->data->systems[system].capacity;
+    p.counts[2] = sys.readList;
+    p.counts[3] = system;
+    p.time[1] = inst.time;
+    p.seeds[0] = inst.seed;
+    p.seeds[3] = output;
+    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(p), &p);
+    const VkDeviceSize args = (VkDeviceSize{system} * kCounters + kDrawArgs + output * 5) * 4;
+    if (out.kind == vfx::OutputKind::Mesh) {
+        const MeshHandle h = r.meshFor(out.mesh);
+        const auto& mesh = r.meshes_[h < r.meshes_.size() ? h : 0];
+        const VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirect(cmd, inst.buffer.buffer, args, 1, 20);
+    } else {
+        vkCmdDrawIndirect(cmd, inst.buffer.buffer, args, 1, 16);
+    }
+}
+
+void Vfx::drawOpaque(RGContext& c) {
+    if (opaque_.empty()) return;
+    const VkDescriptorSet inputs = inputSet(frameIndex_, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    for (const auto& [vi, si, o] : opaque_) drawOutput(c, *visible_[vi], si, o, inputs);
+}
+
+void Vfx::drawTransparent(RGContext& c, const TransparentDraw& draw, RGTexture depthCopy, RGTexture colorCopy) {
+    if (draw.instance >= visible_.size()) return;
+    if (!viewInputs_) viewInputs_ = inputSet(frameIndex_, colorCopy ? c.view(colorCopy) : VK_NULL_HANDLE, depthCopy ? c.view(depthCopy) : VK_NULL_HANDLE);
+    drawOutput(c, *visible_[draw.instance], draw.system, draw.output, viewInputs_);
+}
+
+}  // namespace me::render

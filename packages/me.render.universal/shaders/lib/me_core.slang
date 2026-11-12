@@ -55,6 +55,8 @@ struct MEFrame
     // screen-space effects (me_lighting.slang)
     float4 ao;           // x = 1 ambient occlusion (binding 16), y = how much it also darkens direct light
     float4 ssr;          // x = 1 screen-space reflections (binding 17), y = min smoothness
+    // visual effects (me_lighting.slang)
+    float4 vfx;          // x = 1 particle lights in the cluster bins (bindings 18, 19), y = lights per cluster
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

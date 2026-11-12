@@ -56,6 +56,7 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
         case AssetType::UiStyleSheet: return {"STYLE", IM_COL32(210, 150, 50, 255)};
         case AssetType::Font: return {"FONT", IM_COL32(150, 150, 100, 255)};
         case AssetType::VolumeProfile: return {"VOLUME", IM_COL32(90, 170, 210, 255)};
+        case AssetType::VisualEffect: return {"VFX", IM_COL32(230, 140, 40, 255)};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
             for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -287,6 +288,7 @@ void EditorApp::drawContentBrowser() {
         {static_cast<int>(AssetType::AudioEvent), TR_NOOP("Audio events")},
         {static_cast<int>(AssetType::UiDocument), TR_NOOP("UI documents")}, {static_cast<int>(AssetType::UiStyleSheet), TR_NOOP("UI style sheets")},
         {static_cast<int>(AssetType::Font), TR_NOOP("Fonts")}, {static_cast<int>(AssetType::VolumeProfile), TR_NOOP("Volume profiles")},
+        {static_cast<int>(AssetType::VisualEffect), TR_NOOP("Visual effects")},
         {static_cast<int>(AssetType::Script), TR_NOOP("C# scripts")}, {static_cast<int>(AssetType::Text), TR_NOOP("Text and data")},
     };
     const char* kindName = tr("All files");

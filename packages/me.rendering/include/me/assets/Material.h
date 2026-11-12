@@ -67,6 +67,16 @@ struct ShaderRenderState {
     // A full-screen shader (Shader Graph material "Full Screen"): no mesh, it draws one triangle
     // over the whole target and reads the pass's Blit Source / Scene Depth (renderer features).
     bool fullScreen = false;
+    // Where the vertices come from (ShaderVertexSource): meshes, or particles of a visual effect
+    // (package me.vfx: the VFX Graph compiles its outputs into shaders like this one).
+    uint8_t vertexSource = 0;
+};
+
+// ShaderRenderState::vertexSource
+enum class ShaderVertexSource : uint8_t {
+    Mesh = 0,           // mesh vertices + one SceneInstance per instance (shader graphs)
+    ParticleQuad = 1,   // no vertex buffers: 6 vertices (a quad) per particle, read from the effect's buffers
+    ParticleMesh = 2,   // a mesh's vertices, one instance per particle
 };
 
 struct CompiledShader {
@@ -91,6 +101,9 @@ inline constexpr uint32_t kMaxMaterialBytes = 2048;  // 128 properties
 
 bool writeCompiledShader(const std::filesystem::path& path, const CompiledShader& shader, std::string* error = nullptr);
 bool readCompiledShader(const std::filesystem::path& path, CompiledShader& shader, std::string* error = nullptr);
+// The same in memory (a compiled shader inside another file, e.g. a visual effect's outputs).
+std::vector<uint8_t> serializeCompiledShader(const CompiledShader& shader);
+bool deserializeCompiledShader(const uint8_t* data, size_t size, CompiledShader& shader, std::string* error = nullptr);
 
 // ------------------------------------------------------------------------------------------------
 // Material (.mat): a shader graph and values for some of its properties (the rest keep the

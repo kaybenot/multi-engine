@@ -56,6 +56,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".meuss") return AssetType::UiStyleSheet;     // package me.ui
     if (ext == ".ttf" || ext == ".otf") return AssetType::Font;
     if (ext == ".volume") return AssetType::VolumeProfile;  // package me.rendering
+    if (ext == ".vfx") return AssetType::VisualEffect;      // package me.vfx
     if (ext == ".txt" || ext == ".json" || ext == ".md" || ext == ".csv" || ext == ".xml") return AssetType::Text;
     return AssetType::Unknown;
 }
@@ -78,6 +79,7 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::UiStyleSheet: return "UI style sheet";
         case AssetType::Font: return "font";
         case AssetType::VolumeProfile: return "volume profile";
+        case AssetType::VisualEffect: return "visual effect";
         default: return "file";
     }
 }

@@ -99,12 +99,13 @@ const char* typeLabel(PortType t) {
         case PortType::Texture2D: return "Texture 2D";
         case PortType::Dynamic: return "Dynamic Vector";
         case PortType::DynamicMatrix: return "Dynamic Matrix";
+        case PortType::Flow: return "Flow";
     }
     return "?";
 }
 
 bool canConnect(PortType from, PortType to) {
-    if (from == PortType::Texture2D || to == PortType::Texture2D) return from == to;
+    if (from == PortType::Texture2D || to == PortType::Texture2D || from == PortType::Flow || to == PortType::Flow) return from == to;
     const bool fromMatrix = isMatrix(from) || from == PortType::DynamicMatrix;
     const bool toMatrix = isMatrix(to) || to == PortType::DynamicMatrix;
     return fromMatrix == toMatrix;
@@ -380,7 +381,17 @@ bool fromJson(const json& j, Graph& g, std::string* error) {
     for (const json& lj : j.value("links", json::array())) {
         if (!lj.is_array() || lj.size() != 4) continue;
         Link l{lj[0].get<NodeId>(), lj[1].get<int>(), lj[2].get<NodeId>(), lj[3].get<int>()};
-        if (g.find(l.fromNode) && g.find(l.toNode) && !g.linkTo(l.toNode, l.toPort)) g.links.push_back(l);
+        if (!g.find(l.fromNode) || !g.find(l.toNode)) continue;
+        if (g.linkTo(l.toNode, l.toPort)) {
+            // only Flow inputs (VFX Graph contexts) take several links
+            std::vector<PortDef> ins, outs;
+            NodeLibrary::instance().portsOf(*g.find(l.toNode), ins, outs, &g);
+            if (l.toPort >= static_cast<int>(ins.size()) || ins[static_cast<size_t>(l.toPort)].type != PortType::Flow) continue;
+            bool same = false;
+            for (const Link& o : g.links) same |= o.fromNode == l.fromNode && o.fromPort == l.fromPort && o.toNode == l.toNode && o.toPort == l.toPort;
+            if (same) continue;
+        }
+        g.links.push_back(l);
     }
     for (const json& nj : j.value("notes", json::array())) {
         Note n;

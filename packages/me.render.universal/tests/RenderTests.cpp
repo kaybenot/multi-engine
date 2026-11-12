@@ -1,9 +1,12 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--validation]
+//   render_tests [--gpu <out-prefix>] [--validation] [--vfx <dir of .vfxc files>]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at.
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <thread>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -23,6 +26,7 @@
 #include "me/render/AppWindow.h"
 #include "me/render/WorldView.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/vfx/VfxEffect.h"
 #include "me/world/Builtins.h"
 
 using namespace me;
@@ -1272,6 +1276,106 @@ int testGpu(const std::string& outPrefix, bool validation) {
     return 0;
 }
 
+// Visual effects on the GPU: every compiled effect in `dir` (vfx_graph_tests writes the VFX Graph
+// templates there) plays for a while; it must load, simulate (particles alive) and draw without
+// validation errors.
+int testVfx(const std::string& dir, const std::string& outPrefix, bool validation) {
+    namespace fs = std::filesystem;
+    std::printf("vfx\n");
+    setLogSink(countingSink);
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(dir, ec))
+        if (e.path().extension() == ".vfxc") files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    CHECK(!files.empty());
+    AppWindowSettings ws;
+    ws.title = "render_tests";
+    ws.width = 320;
+    ws.height = 200;
+    ws.context.validation = validation;
+    ws.context.vsync = false;
+    ws.shaderDirectory = ME_SHADER_DIR;
+    AppWindow app;
+    std::string error;
+    if (!app.init(ws, &error)) {
+        std::printf("  no GPU test: %s\n", error.c_str());
+        return 0;
+    }
+    bindVulkan(app.context());
+    SceneRenderer scene;
+    if (!scene.init(app.context(), ws.shaderDirectory, &error)) {
+        std::printf("  renderer: %s\n", error.c_str());
+        app.shutdown();
+        return 1;
+    }
+    AssetLoader loader;
+    loader.effect = [&files](uint64_t id, vfx::CompiledEffect& out) {
+        return id >= 1 && id <= files.size() && vfx::readCompiledEffect(files[static_cast<size_t>(id - 1)], out);
+    };
+    scene.setAssetLoader(loader);
+    const uint32_t W = 640, H = 400;
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 3.5f, 9};
+    view.view = lookAt(view.cameraPosition, {0, 1.2f, 0}, {0, 1, 0});
+    view.fovY = 1.0f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 300.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 2000.0f;  // dusk: emission and particle lights show
+    view.lighting.ambientIntensity = 1500.0f;
+    view.environment.exposure.fixedEV = 10.0f;
+    std::vector<DrawItem> items = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.6f, 0.6f, 0.6f)};
+    for (size_t i = 0; i < files.size(); ++i) {
+        const std::string name = files[i].stem().string();
+        const int errorsBefore = g_vulkanErrors;
+        SceneEffect fx;
+        fx.id = 1000 + i;
+        fx.asset = i + 1;
+        fx.seed = 7;
+        uint32_t most = 0, lights = 0;
+        for (int frame = 0; frame < 70; ++frame) {
+            view.lighting.effects = {fx};
+            if (frame == 20) {  // events reach the effect too (custom events are ignored by effects without them)
+                vfx::EffectEvent e;
+                e.name = "OnPlay";
+                view.lighting.effects[0].events.push_back(e);
+            }
+            // real frames (the frame ring, frame numbers): effects simulate once per frame
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, items); });
+            // statistics come back a few frames late (the readback of the frame ring)
+            const SceneRenderer::EffectStats st = scene.effectStats();
+            if (frame >= 6) {
+                most = std::max(most, st.particles);
+                lights = std::max(lights, st.lights);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        const std::string why = scene.effectError(fx.asset);
+        std::printf("  %-22s particles %5u, lights %4u%s%s\n", name.c_str(), most, lights, why.empty() ? "" : "  error: ", why.c_str());
+        CHECK(why.empty());
+        if (name.rfind("Empty", 0) != 0) CHECK(most > 0);  // Empty: no spawn block
+        for (const char* lit : {"Fire", "Fireflies", "Magic_Orb", "Portal", "Sparks"})
+            if (name == lit) CHECK(lights > 0);  // templates with Output Particle Light
+        CHECK(g_vulkanErrors == errorsBefore);
+        app.context().waitIdle();
+        readback(app.context(), scene.colorImage(), W, H).writePpm(outPrefix + "_vfx_" + name + ".ppm");
+    }
+    view.lighting.effects.clear();
+    app.context().immediate([&](VkCommandBuffer cmd) { scene.render(cmd, 0, view, items); });
+    app.context().waitIdle();
+    scene.shutdown();
+    app.shutdown();
+    std::printf("  vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");
+    CHECK(g_vulkanErrors == 0);
+    setLogSink(nullptr);
+    return 0;
+}
+
 }  // namespace
 
 // Camera entities: the one with the highest priority draws, and its view looks along -Z of its Transform.
@@ -1409,11 +1513,12 @@ void testVolumes() {
 }
 
 int main(int argc, char** argv) {
-    std::string gpuOut;
+    std::string gpuOut, vfxDir;
     bool validation = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpuOut = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
+        else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
     }
     testCascades();
     testAtlas();
@@ -1423,6 +1528,7 @@ int main(int argc, char** argv) {
     testVolumes();
     testSunTransmittance();
     if (!gpuOut.empty()) testGpu(gpuOut, validation);
+    if (!vfxDir.empty()) testVfx(vfxDir, gpuOut.empty() ? std::string("vfx") : gpuOut, validation);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

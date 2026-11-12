@@ -20,8 +20,9 @@ using NodeId = uint32_t;
 inline constexpr NodeId kNoNode = 0;
 
 // What flows through a port. Dynamic is "any float vector": resolved per node from what is
-// connected (like Unity's dynamic vectors). Float..Vec4 are 1..4 components.
-enum class PortType : uint8_t { Float = 1, Vec2 = 2, Vec3 = 3, Vec4 = 4, Bool, Mat2, Mat3, Mat4, Texture2D, Dynamic, DynamicMatrix };
+// connected (like Unity's dynamic vectors). Float..Vec4 are 1..4 components. Flow is not a value:
+// it links contexts of a VFX Graph (package me.vfx), the order things happen in.
+enum class PortType : uint8_t { Float = 1, Vec2 = 2, Vec3 = 3, Vec4 = 4, Bool, Mat2, Mat3, Mat4, Texture2D, Dynamic, DynamicMatrix, Flow };
 
 inline bool isVector(PortType t) { return t >= PortType::Float && t <= PortType::Vec4; }
 inline bool isMatrix(PortType t) { return t == PortType::Mat2 || t == PortType::Mat3 || t == PortType::Mat4; }

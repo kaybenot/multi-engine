@@ -18,7 +18,8 @@ me_add_package(
         src/Fog.cpp
         src/Clouds.cpp
         src/Water.cpp
-        src/ScreenEffects.cpp)
+        src/ScreenEffects.cpp
+        src/Vfx.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too)
@@ -43,7 +44,9 @@ foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex de
               water:vsWater:vertex water:psWater:fragment water:vsUnderwater:vertex water:psUnderwater:fragment
               prepass:psPrepass:fragment screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
               screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
-              msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment)
+              msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
+              vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
+              vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute)
     string(REPLACE ":" ";" _parts ${entry})
     list(GET _parts 0 _file)
     list(GET _parts 1 _entry)

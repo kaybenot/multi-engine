@@ -126,6 +126,8 @@ public:
     void portsOf(const Node& node, std::vector<PortDef>& inputs, std::vector<PortDef>& outputs, const Graph* graph = nullptr) const;
     // Project node libraries (custom .slang nodes): replaces the previous set.
     void setProjectNodes(std::vector<NodeDef> defs);
+    // Built-in nodes of another graph kind (the VFX Graph): kept when project nodes change.
+    void addBuiltin(NodeDef def);
 
 private:
     std::vector<NodeDef> defs_;

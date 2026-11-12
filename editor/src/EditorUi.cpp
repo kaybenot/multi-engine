@@ -395,6 +395,8 @@ Icon assetIcon(int type) {
         case 13: return Icon::Window;       // UiDocument
         case 14: return Icon::Palette;      // UiStyleSheet
         case 15: return Icon::Text;         // Font
+        case 16: return Icon::Gear;         // VolumeProfile
+        case 17: return Icon::Palette;      // VisualEffect
         default: return Icon::File;
     }
 }

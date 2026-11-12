@@ -20,6 +20,8 @@
 //   set 0, binding 6  main light shadow cascades (depth texture array)
 //   set 0, binding 7  local light shadow atlas (depth texture)
 //   set 0, binding 8  comparison sampler (hardware PCF), binding 9: point sampler (PCSS search)
+//   set 0, binding 10-17  sky, fog, clouds, screen-space effects (me_lighting.slang, me_fog.slang)
+//   set 0, binding 18/19  particle lights of visual effects and their cluster bins (src/Vfx.h)
 //   set 1, binding N  the material's texture in slot N (combined image sampler)
 //   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance +
 //                     the bind pose (binding 2: position, normal; the same buffer as binding 0
@@ -46,6 +48,11 @@
 // buffer like a static mesh, so shader graphs see the posed vertices in object space and the
 // shadow passes need nothing special. Without a palette the mesh is drawn as stored (bind pose).
 //
+// Visual effects (package me.vfx, SceneLighting::effects): GPU particles simulated once per
+// frame and drawn per view, see src/Vfx.h for where their passes go. Their outputs are shaders
+// like materials (vertexSource ParticleQuad / ParticleMesh) drawn with the effects' pipeline
+// layout: sets 0-2 as above, set 3 = the particle buffers, 128 bytes of push constants.
+//
 // render() may be called several times per frame (e.g. scene + thumbnails): per-frame data is
 // appended to a ring buffer and every call gets its own descriptor set.
 //
@@ -71,6 +78,7 @@
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
+#include "me/vfx/VfxEffect.h"
 #include "me/water/WaterComponents.h"
 #include "me/render/RenderGraph.h"
 #include "me/render/RendererFeature.h"
@@ -200,6 +208,23 @@ struct SceneWater {
     uint32_t entity = 0;
 };
 
+// A visual effect (package me.vfx) in the world: a VisualEffect component or a one-shot
+// (collectLighting() fills them; src/Vfx.h simulates and draws them).
+struct SceneEffect {
+    uint64_t id = 0;          // stable while it plays: vfx::entityEffectId(), or the one-shot's id
+    uint64_t asset = 0;       // the .vfx
+    Vec3 position;
+    float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+    Vec3 scale{1, 1, 1};
+    float playRate = 1.0f;
+    uint32_t seed = 0;        // 0: random
+    uint32_t restart = 0;     // a change starts it again
+    bool stopped = false;     // spawning stopped (OnStop)
+    bool paused = false;
+    vfx::PropertyOverrides overrides;
+    std::vector<vfx::EffectEvent> events;  // sent this frame (delivered by the first view)
+};
+
 struct SceneLighting {
     Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
     float sunColor[3] = {1.0f, 0.888f, 0.784f};
@@ -213,6 +238,7 @@ struct SceneLighting {
     std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
     std::vector<SceneFogVolume> fogVolumes;  // LocalFogVolume components
     std::vector<SceneWater> waters;          // WaterSurface components
+    std::vector<SceneEffect> effects;        // VisualEffect components and one-shots (package me.vfx)
     double waterTime = -1.0;                 // the waves' clock (the server's time); < 0: SceneView::time
 };
 
@@ -245,6 +271,7 @@ struct AssetLoader {
     std::function<bool(uint64_t assetId, MaterialFile& out)> material;
     std::function<bool(uint64_t shaderAsset, CompiledShader& out)> shader;
     std::function<bool(uint64_t textureAsset, TextureData& out)> texture;
+    std::function<bool(uint64_t effectAsset, vfx::CompiledEffect& out)> effect;  // Library/Imported/<id>.vfxc
 };
 // Reads Assets/*.mat and Library/Imported/<id>.shader / <id>.tex of a project (or game build).
 AssetLoader defaultAssetLoader(const AssetDatabase& assets);
@@ -257,6 +284,7 @@ class Fog;
 class Clouds;
 class Water;
 class ScreenEffects;
+class Vfx;
 
 class SceneRenderer {
 public:
@@ -381,6 +409,12 @@ public:
     void setDrawLimit(int limit) { drawLimit_ = limit; }
     int drawLimit() const { return drawLimit_; }
     const RenderStats& stats() const { return stats_; }
+    // Visual effects (package me.vfx): what the last render() drew, why an effect cannot be shown.
+    struct EffectStats {
+        uint32_t effects = 0, systems = 0, particles = 0, lights = 0;
+    };
+    EffectStats effectStats() const;
+    std::string effectError(uint64_t assetId) const;
 
     VkImageView colorView() const { return targets_[current_].color.view; }
     VkImageView depthView() const { return targets_[current_].depth.view; }
@@ -497,6 +531,7 @@ private:
         bool shadow = false;                      // shadow caster: depth clamp, LESS_OR_EQUAL, writes depth
         int depthTest = -1, depthWrite = -1, cull = -1;  // overrides of state
         uint32_t samples = 1;                     // MSAA sample count of the targets
+        uint8_t vertexSource = 0;                 // ShaderVertexSource: particles use the effects' pipeline layout
     };
     // The frame being built by render() (what features and passes need from it).
     struct FrameBuild {
@@ -536,6 +571,7 @@ private:
         bool failed = false;
     };
     friend class RenderContext;
+    friend class Vfx;
 
     VkPipeline createPipeline(const PipelineDesc& desc);
     void runFeatures(InjectionPoint point);
@@ -638,6 +674,7 @@ private:
     std::unique_ptr<Clouds> clouds_;
     std::unique_ptr<Water> water_;
     std::unique_ptr<ScreenEffects> effects_;
+    std::unique_ptr<Vfx> vfx_;
     std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass
     VkSampler skySampler_ = VK_NULL_HANDLE;  // linear, clamped, mipmapped (frame set binding 13)
     // shadows

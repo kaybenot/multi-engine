@@ -1508,7 +1508,7 @@ void GraphEditor::drawSearchPopup() {
     std::vector<Entry> entries;
     const std::string q = lower(searchText_);
     for (const NodeDef& def : NodeLibrary::instance().all()) {
-        if (def.hidden) continue;
+        if (def.hidden || def.id.rfind("vfx.", 0) == 0) continue;  // VFX Graph nodes (package me.vfx) are not shader nodes
         if (filterByPin) {
             Node sample;
             sample.type = def.id;

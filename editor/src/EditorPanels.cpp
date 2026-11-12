@@ -126,6 +126,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::UiStyleSheet: return tr("UI Style Sheet");
         case AssetType::Font: return tr("Font");
         case AssetType::VolumeProfile: return tr("Volume Profile");
+        case AssetType::VisualEffect: return tr("Visual Effect");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }

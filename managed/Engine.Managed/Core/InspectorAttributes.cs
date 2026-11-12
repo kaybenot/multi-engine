@@ -31,6 +31,8 @@ public enum AssetKind
     Font = 15,
     /// <summary>Volume profiles (.volume: post-processing, sky, fog and clouds of a Volume).</summary>
     VolumeProfile = 16,
+    /// <summary>Visual effects (.vfx: VFX Graphs, GPU particles; package me.vfx).</summary>
+    VisualEffect = 17,
 }
 
 /// <summary>

@@ -21,6 +21,7 @@ enum class AssetType : uint8_t {
     UiStyleSheet,  // .meuss: shared UI styles and color tokens (package me.ui)
     Font,          // .ttf / .otf
     VolumeProfile, // .volume: post-processing, sky, fog and clouds of Volume entities (package me.rendering)
+    VisualEffect,  // .vfx: a VFX Graph (GPU particles; package me.vfx)
 };
 
 struct AssetInfo {

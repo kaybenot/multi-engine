@@ -48,6 +48,16 @@ void NodeLibrary::portsOf(const Node& node, std::vector<PortDef>& inputs, std::v
     outputs = def->outputs;
 }
 
+void NodeLibrary::addBuiltin(NodeDef def) {
+    for (NodeDef& d : defs_)
+        if (d.id == def.id) {
+            d = std::move(def);
+            return;
+        }
+    defs_.insert(defs_.begin() + static_cast<std::ptrdiff_t>(builtinCount_), std::move(def));
+    ++builtinCount_;
+}
+
 void NodeLibrary::setProjectNodes(std::vector<NodeDef> defs) {
     defs_.resize(builtinCount_);
     for (NodeDef& d : defs) defs_.push_back(std::move(d));

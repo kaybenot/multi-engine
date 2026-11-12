@@ -7,6 +7,7 @@
 #include "ScreenEffects.h"
 #include "Sky.h"
 #include "Water.h"
+#include "Vfx.h"
 #include "Shadows.h"
 
 #include <algorithm>
@@ -67,8 +68,9 @@ struct FrameData {
     float clouds[8];        // cloudShadow, cloudShadow2 (me_lighting.slang; Clouds::frameData)
     float ao[4];            // x = 1 ambient occlusion (binding 16), y = how much it darkens direct light
     float ssr[4];           // x = 1 screen-space reflections (binding 17), y = min smoothness
+    float vfx[4];           // x = 1 particle lights binned (bindings 18, 19), y = lights per cluster
 };
-static_assert(sizeof(FrameData) == 1264);
+static_assert(sizeof(FrameData) == 1280);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -79,7 +81,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 18;
+constexpr uint32_t kFrameBindings = 20;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.
@@ -194,6 +196,7 @@ AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
     };
     loader.shader = [db](uint64_t id, CompiledShader& out) { return readCompiledShader(db->importedPath(id, ".shader"), out); };
     loader.texture = [db](uint64_t id, TextureData& out) { return readTexture(db->importedPath(id, ".tex"), out); };
+    loader.effect = [db](uint64_t id, vfx::CompiledEffect& out) { return vfx::readCompiledEffect(db->importedPath(id, ".vfxc"), out); };
     return loader;
 }
 
@@ -264,6 +267,8 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
         b[15] = {15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // cloud shadows
         b[16] = {16, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // ambient occlusion
         b[17] = {17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};  // screen-space reflections
+        b[18] = {18, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr}; // particle lights (visual effects)
+        b[19] = {19, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr}; // their cluster bins
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = kFrameBindings;
         ci.pBindings = b;
@@ -275,7 +280,7 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
     {
         VkDescriptorSetLayoutBinding b[kMaxMaterialTextures]{};
         for (uint32_t i = 0; i < kMaxMaterialTextures; ++i)
-            b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+            b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = kMaxMaterialTextures;
         ci.pBindings = b;
@@ -301,7 +306,9 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
     {
         // set 2: what a pass hands its shaders (full-screen passes: Blit Source, Scene Depth)
         VkDescriptorSetLayoutBinding b[2]{};
-        for (uint32_t i = 0; i < 2; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        // compute too: visual effects read the scene depth in their simulation (depth collisions)
+        for (uint32_t i = 0; i < 2; ++i)
+            b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = 2;
         ci.pBindings = b;
@@ -499,6 +506,16 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
         }
     }
 
+    vfx_ = std::make_unique<Vfx>();
+    {
+        std::string vfxError;
+        if (!vfx_->init(*this, shaderDirectory, &vfxError)) {
+            logWarn("visual effects are unavailable ({})", vfxError);
+            vfx_->shutdown();
+            vfx_.reset();
+        }
+    }
+
     // --- 1x1 shadow maps at depth 1 ("lit"): bound whenever there are no real ones
     {
         const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -568,7 +585,15 @@ VkPipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
         {9, 2, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MeshVertex, normal)},
     };
     VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    if (meshes) {
+    const auto source = static_cast<ShaderVertexSource>(desc.vertexSource);
+    if (source == ShaderVertexSource::ParticleMesh) {  // a mesh per particle: its vertices only (the particle is the instance)
+        vertexInput.vertexBindingDescriptionCount = 1;
+        vertexInput.pVertexBindingDescriptions = bindings;
+        vertexInput.vertexAttributeDescriptionCount = 4;
+        vertexInput.pVertexAttributeDescriptions = attributes;
+    } else if (source == ShaderVertexSource::ParticleQuad) {
+        // no vertex buffers: quads come from the particle buffers
+    } else if (meshes) {
         vertexInput.vertexBindingDescriptionCount = 3;
         vertexInput.pVertexBindingDescriptions = bindings;
         vertexInput.vertexAttributeDescriptionCount = 10;
@@ -654,7 +679,8 @@ VkPipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
     pci.pDepthStencilState = &depth;
     pci.pColorBlendState = &colorBlend;
     pci.pDynamicState = &dynamic;
-    pci.layout = layout_;
+    pci.layout = source != ShaderVertexSource::Mesh && vfx_ ? vfx_->pipelineLayout() : layout_;
+    if (source != ShaderVertexSource::Mesh && !vfx_) return VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS)
         logError("vkCreateGraphicsPipelines failed");
@@ -674,6 +700,7 @@ VkPipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std
         d.psEntry = shaders_[handle].psEntry;
     }
     d.state = shader.state;
+    d.vertexSource = shader.state.vertexSource;
     if (shader.state.fullScreen) {
         d.meshes = false;
         d.depth = VK_FORMAT_UNDEFINED;
@@ -715,6 +742,7 @@ VkPipeline SceneRenderer::pipelineFor(MaterialHandle material, VkFormat color, V
         d.psEntry = s.psEntry;
         d.meshes = !fullScreen;
         d.state = s.meta->state;
+        d.vertexSource = s.meta->state.vertexSource;
         d.color = color;
         d.depth = depth;
         d.depthTest = depthTest;
@@ -734,6 +762,7 @@ VkPipeline SceneRenderer::pipelineFor(MaterialHandle material, VkFormat color, V
 VkPipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle) {
     if (handle >= shaders_.size() || !shaders_[handle].alive) return VK_NULL_HANDLE;
     GpuShader& s = shaders_[handle];
+    if (s.meta->state.vertexSource != 0) return VK_NULL_HANDLE;  // particles cast no shadows (yet)
     const VkFormat format = shadowMaps_.format;
     if (s.shadowPipeline && s.shadowFormat == format) return s.shadowPipeline;
     if (s.shadowFailed && s.shadowFormat == format) return VK_NULL_HANDLE;
@@ -784,7 +813,7 @@ VkPipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t sampl
     const uint32_t slot = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
     if (s.prepassPipeline[slot] || s.prepassFailed[slot]) return s.prepassPipeline[slot];
     const CompiledShader& meta = *s.meta;
-    if (meta.state.transparent || meta.state.fullScreen || meta.state.alphaClip) {
+    if (meta.state.transparent || meta.state.fullScreen || meta.state.alphaClip || meta.state.vertexSource != 0) {
         s.prepassFailed[slot] = true;
         return VK_NULL_HANDLE;
     }
@@ -1297,6 +1326,7 @@ void SceneRenderer::invalidateAsset(uint64_t assetId) {
         if (it->second) destroyShader(it->second);
         shadersByAsset_.erase(it);
     }
+    if (vfx_) vfx_->invalidate(assetId);
     dropAssetMaterials();
 }
 
@@ -1310,6 +1340,7 @@ void SceneRenderer::invalidateAllAssets() {
     for (auto& [id, h] : shadersByAsset_)
         if (h) destroyShader(h);
     shadersByAsset_.clear();
+    if (vfx_) vfx_->invalidateAll();
     dropAssetMaterials();
 }
 
@@ -1492,6 +1523,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     if (fog_) fog_->dropTarget(target);
     if (clouds_) clouds_->dropTarget(target);
     if (effects_) effects_->dropTarget(target);
+    if (vfx_) vfx_->destroyTarget(target);
     if (current_ == target) current_ = 0;
 }
 
@@ -1569,7 +1601,7 @@ VkDescriptorSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
         if (ring.pool == ring.pools.size()) {
             VkDescriptorPoolSize sizes[4] = {
                 {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerPool * 2},
-                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 5},
+                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 7},
                 {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool * 8},
                 {VK_DESCRIPTOR_TYPE_SAMPLER, kSetsPerPool * 3},
             };
@@ -1696,7 +1728,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         if (m >= materials_.size() || !materials_[m].alive) return MaterialHandle{0};
         const GpuShader& sh = shaders_[materials_[m].shader];
         // full-screen materials (renderer features) cannot draw meshes: the default instead
-        return sh.alive && sh.pipeline && !sh.meta->state.fullScreen ? m : MaterialHandle{0};
+        return sh.alive && sh.pipeline && !sh.meta->state.fullScreen && sh.meta->state.vertexSource == 0 ? m : MaterialHandle{0};
     };
     sorted_.assign(items.begin(), items.end());
     for (DrawItem& item : sorted_) item.material = validMaterial(item.material);
@@ -1760,6 +1792,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     for (const DrawItem& item : sorted_) useMaterial(item.material);
     planSkinning(frameIndex);  // which items the compute pass deforms, where their vertices go
+    // visual effects: their instances, this frame's spawns, the materials they draw with
+    if (vfx_) vfx_->begin(view, frameIndex, current_, viewProjNoJitter);
 
     // --- exposure: lights are drawn pre-exposed (in half floats 100000 lux would not fit)
     preExposure_ = post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
@@ -1849,6 +1883,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             return [this](RGContext& c) { recordSkinning(c.cmd); };
         });
     }
+    if (vfx_) vfx_->recordSimulation(graph_);  // particles: once per frame, before anything draws them
     runFeatures(InjectionPoint::BeforeRendering);
     runFeatures(InjectionPoint::BeforeShadows);
     if (!shadowDraws_.empty() && shadowMapsBound) {
@@ -1973,6 +2008,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     fxCamera.farPlane = view.farPlane;
     // features drawing before the opaque objects run first (the prepass then keeps what they drew)
     runFeatures(InjectionPoint::BeforeOpaque);
+    // particle lights into this view's clusters (every lit material reads them), sorted particles
+    if (vfx_) vfx_->recordViewCompute(graph_);
     // MSAA: the opaque objects into multisampled targets, resolved before the sky (unless features
     // already drew into the camera targets: then this frame goes without)
     const uint32_t samples = msaaSamples();
@@ -2024,7 +2061,10 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             readShadows(b);
             readEnvironment(b);
             readScreenEffects(b);
-            return [this, opaqueCount](RGContext& c) { drawRange(c, 0, opaqueCount, false); };
+            return [this, opaqueCount](RGContext& c) {
+                drawRange(c, 0, opaqueCount, false);
+                if (vfx_) vfx_->drawOpaque(c);
+            };
         });
     } else {
         graph_.addPass("Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -2033,7 +2073,10 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             readShadows(b);
             readEnvironment(b);
             readScreenEffects(b);
-            return [this, opaqueCount](RGContext& c) { drawRange(c, 0, opaqueCount, false); };
+            return [this, opaqueCount](RGContext& c) {
+                drawRange(c, 0, opaqueCount, false);
+                if (vfx_) vfx_->drawOpaque(c);
+            };
         });
     }
     // motion vectors: the camera's (from the depth), then objects that moved since the last frame
@@ -2085,14 +2128,43 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         });
     }
     runFeatures(InjectionPoint::BeforeTransparent);
-    if (opaqueCount < sorted_.size()) {
+    // visual effects: the scene behind them (soft particles, distortion; depth collisions next frame)
+    RGTexture vfxDepth, vfxColor;
+    if (vfx_ && build_.depthStarted) vfxDepth = vfx_->recordDepthCopy(graph_, build_.depth);
+    if (vfx_ && build_.colorStarted && vfx_->hasTransparent()) vfxColor = vfx_->recordColorCopy(graph_, build_.color);
+    if (opaqueCount < sorted_.size() || (vfx_ && vfx_->hasTransparent())) {
         graph_.addPass("Transparent", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, build_.color, cameraColorLoad(), clearColor);
             b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
             readShadows(b);
             readEnvironment(b);
             if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
-            return [this, opaqueCount](RGContext& c) { drawRange(c, opaqueCount, sorted_.size(), true); };
+            if (vfxDepth) b.read(vfxDepth);
+            if (vfxColor) b.read(vfxColor);
+            return [this, opaqueCount, vfxDepth, vfxColor](RGContext& c) {
+                if (!vfx_ || !vfx_->hasTransparent()) {
+                    drawRange(c, opaqueCount, sorted_.size(), true);
+                    return;
+                }
+                // meshes and effects together, back to front (queue first)
+                const Vec3 eye = build_.view->cameraPosition;
+                auto meshFirst = [&](size_t item, const Vfx::TransparentDraw& fx) {
+                    const DrawItem& d = sorted_[item];
+                    const int queue = shaders_[materials_[d.material].shader].meta->state.queue;
+                    if (queue != fx.queue) return queue < fx.queue;
+                    const float dx = d.instance.position[0] - eye.x, dy = d.instance.position[1] - eye.y, dz = d.instance.position[2] - eye.z;
+                    return dx * dx + dy * dy + dz * dz >= fx.distance2;
+                };
+                size_t next = opaqueCount;
+                for (const Vfx::TransparentDraw& fx : vfx_->transparentDraws()) {
+                    size_t end = next;
+                    while (end < sorted_.size() && meshFirst(end, fx)) ++end;
+                    drawRange(c, next, end, true);
+                    next = end;
+                    vfx_->drawTransparent(c, fx, vfxDepth, vfxColor);
+                }
+                drawRange(c, next, sorted_.size(), true);
+            };
         });
     }
     runFeatures(InjectionPoint::AfterTransparent);
@@ -2272,6 +2344,10 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
+        if (vfx_ && vfx_->binsLights()) {
+            fd.vfx[0] = 1.0f;
+            fd.vfx[1] = static_cast<float>(Vfx::kBinStride - 1);
+        }
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;
             fd.ssr[1] = std::clamp(env.ssr.minSmoothness, 0.0f, 0.99f);
@@ -2443,7 +2519,20 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             VkDescriptorImageInfo cloudShadow{VK_NULL_HANDLE, clouds_->shadowView(current_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             VkDescriptorImageInfo screenFx[2] = {{VK_NULL_HANDLE, effects_->occlusionView(current_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                                                  {VK_NULL_HANDLE, effects_->reflectionsView(current_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-            VkWriteDescriptorSet writes[15]{};
+            // particle lights (placeholders without visual effects: the shaders do not read them then)
+            const VkDescriptorBufferInfo vfxBuffers[2] = {
+                vfx_ ? VkDescriptorBufferInfo{vfx_->lightBuffer(), 0, VK_WHOLE_SIZE} : VkDescriptorBufferInfo{buffer, base + oLights, lightBytes},
+                vfx_ ? VkDescriptorBufferInfo{vfx_->binBuffer(), 0, VK_WHOLE_SIZE} : VkDescriptorBufferInfo{buffer, base + oIndices, indexBytes},
+            };
+            VkWriteDescriptorSet writes[17]{};
+            for (uint32_t i = 15; i < 17; ++i) {
+                writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                writes[i].dstSet = set;
+                writes[i].dstBinding = 18 + (i - 15);
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[i].pBufferInfo = &vfxBuffers[i - 15];
+            }
             for (uint32_t i = 13; i < 15; ++i) {
                 writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 writes[i].dstSet = set;
@@ -2484,7 +2573,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
                 if (i < 6) writes[i].pBufferInfo = &infos[i];
                 else writes[i].pImageInfo = &images[i - 6];
             }
-            vkUpdateDescriptorSets(ctx_->device(), 15, writes, 0, nullptr);
+            vkUpdateDescriptorSets(ctx_->device(), 17, writes, 0, nullptr);
         };
         writeSet(frameSet, shadowMapsBound);
         if (casterSet) writeSet(casterSet, false);
@@ -2555,6 +2644,24 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamps_, q + 2);
         timestampsWritten_[frameIndex] = true;
     }
+}
+
+// ================================================================================== visual effects
+
+SceneRenderer::EffectStats SceneRenderer::effectStats() const {
+    EffectStats s;
+    if (!vfx_) return s;
+    const Vfx::Stats& v = vfx_->stats();
+    s.effects = v.instances;
+    s.systems = v.systems;
+    s.particles = v.particles;
+    s.lights = v.lights;
+    return s;
+}
+
+std::string SceneRenderer::effectError(uint64_t assetId) const {
+    if (!vfx_) return "visual effects are unavailable on this device";
+    return vfx_->effectError(assetId);
 }
 
 // ================================================================================== motion vectors
@@ -3213,6 +3320,10 @@ void SceneRenderer::shutdown() {
     VkDevice device = ctx_->device();
     ctx_->waitIdle();
     destroyFeatures();
+    if (vfx_) {  // first: it destroys shaders and materials of its own
+        vfx_->shutdown();
+        vfx_.reset();
+    }
     if (motionPipeline_) {
         vkDestroyPipeline(device, motionPipeline_, nullptr);
         motionPipeline_ = VK_NULL_HANDLE;

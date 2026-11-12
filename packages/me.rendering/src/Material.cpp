@@ -91,7 +91,16 @@ const char* propertyTypeName(ShaderPropertyType type) { return enumName(type, kP
 
 // ------------------------------------------------------------------------------------------------ shader
 
-bool writeCompiledShader(const fs::path& path, const CompiledShader& shader, std::string* error) {
+namespace {
+
+void appendU32(std::vector<uint8_t>& out, uint32_t v) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&v);
+    out.insert(out.end(), p, p + 4);
+}
+
+}  // namespace
+
+std::vector<uint8_t> serializeCompiledShader(const CompiledShader& shader) {
     json meta;
     meta["name"] = shader.name;
     meta["uniformBytes"] = shader.uniformBytes;
@@ -101,7 +110,7 @@ bool writeCompiledShader(const fs::path& path, const CompiledShader& shader, std
                      {"cull", enumName(s.cull, kCulls)},       {"depthWrite", s.depthWrite},
                      {"depthTest", enumName(s.depthTest, kDepthTests)}, {"alphaClip", s.alphaClip},
                      {"queue", s.queue},                       {"vertexOffset", s.vertexOffset},
-                     {"fullScreen", s.fullScreen}};
+                     {"fullScreen", s.fullScreen},             {"vertexSource", s.vertexSource}};
     json props = json::array();
     for (const ShaderProperty& p : shader.properties) {
         json j = {{"name", p.name},       {"reference", p.reference}, {"type", enumName(p.type, kPropertyTypes)},
@@ -119,6 +128,22 @@ bool writeCompiledShader(const fs::path& path, const CompiledShader& shader, std
     meta["properties"] = std::move(props);
     const std::string text = meta.dump();
 
+    std::vector<uint8_t> out;
+    appendU32(out, kShaderMagic);
+    appendU32(out, kShaderVersion);
+    appendU32(out, static_cast<uint32_t>(text.size()));
+    out.insert(out.end(), text.begin(), text.end());
+    // the shadow fragment stage is optional (older files end after the fragment stage)
+    for (const auto* code : {&shader.vertexSpirv, &shader.fragmentSpirv, &shader.shadowSpirv}) {
+        appendU32(out, static_cast<uint32_t>(code->size()));
+        const auto* p = reinterpret_cast<const uint8_t*>(code->data());
+        out.insert(out.end(), p, p + code->size() * 4);
+    }
+    return out;
+}
+
+bool writeCompiledShader(const fs::path& path, const CompiledShader& shader, std::string* error) {
+    const std::vector<uint8_t> bytes = serializeCompiledShader(shader);
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -126,25 +151,16 @@ bool writeCompiledShader(const fs::path& path, const CompiledShader& shader, std
         if (error) *error = "cannot write " + path.string();
         return false;
     }
-    writeU32(out, kShaderMagic);
-    writeU32(out, kShaderVersion);
-    writeU32(out, static_cast<uint32_t>(text.size()));
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    // the shadow fragment stage is optional (older files end after the fragment stage)
-    for (const auto* code : {&shader.vertexSpirv, &shader.fragmentSpirv, &shader.shadowSpirv}) {
-        writeU32(out, static_cast<uint32_t>(code->size()));
-        out.write(reinterpret_cast<const char*>(code->data()), static_cast<std::streamsize>(code->size() * 4));
-    }
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     if (!out && error) *error = "write failed: " + path.string();
     return static_cast<bool>(out);
 }
 
-bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::string* error) {
-    std::vector<char> bytes;
-    if (!readFile(path, bytes, error)) return false;
+bool deserializeCompiledShader(const uint8_t* data, size_t size, CompiledShader& shader, std::string* error) {
+    const std::vector<char> bytes(reinterpret_cast<const char*>(data), reinterpret_cast<const char*>(data) + size);
     Reader r{bytes};
     if (r.u32() != kShaderMagic || r.u32() != kShaderVersion) {
-        if (error) *error = "not a compiled shader (or an old version, reimport it): " + path.string();
+        if (error) *error = "not a compiled shader (or an old version, reimport it)";
         return false;
     }
     std::string text(r.u32(), '\0');
@@ -159,12 +175,12 @@ bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::strin
         r.read(shader.shadowSpirv.data(), shader.shadowSpirv.size() * 4);
     }
     if (!r.ok) {
-        if (error) *error = "truncated compiled shader: " + path.string();
+        if (error) *error = "truncated compiled shader";
         return false;
     }
     json meta = json::parse(text, nullptr, false);
     if (meta.is_discarded()) {
-        if (error) *error = "broken compiled shader: " + path.string();
+        if (error) *error = "broken compiled shader";
         return false;
     }
     shader.name = meta.value("name", "");
@@ -181,6 +197,7 @@ bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::strin
     s.queue = state.value("queue", 0);
     s.vertexOffset = state.value("vertexOffset", false);
     s.fullScreen = state.value("fullScreen", false);
+    s.vertexSource = state.value("vertexSource", static_cast<uint8_t>(0));
     shader.properties.clear();
     for (const json& j : meta.value("properties", json::array())) {
         ShaderProperty p;
@@ -202,6 +219,15 @@ bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::strin
         shader.properties.push_back(std::move(p));
     }
     return !shader.vertexSpirv.empty() && !shader.fragmentSpirv.empty();
+}
+
+bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::string* error) {
+    std::vector<char> bytes;
+    if (!readFile(path, bytes, error)) return false;
+    std::string why;
+    if (deserializeCompiledShader(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), shader, &why)) return true;
+    if (error) *error = why + ": " + path.string();
+    return false;
 }
 
 // ------------------------------------------------------------------------------------------------ material
