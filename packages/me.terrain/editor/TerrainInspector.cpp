@@ -1,0 +1,821 @@
+// The inspector of terrains (package me.terrain): the Terrain component's tools, brush, layers and
+// settings, the Terrain Volume's extras, and the terrain material asset.
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "TerrainEditor.h"
+#include "me/assets/Material.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Widgets.h"
+#include "me/world/World.h"
+
+namespace me::editor {
+namespace {
+
+const char* const kShapeNames[] = {TR_NOOP("Plateau"), TR_NOOP("Ramp"),   TR_NOOP("Road"),     TR_NOOP("River Bed"), TR_NOOP("Hill"),  TR_NOOP("Mountain"),
+                                   TR_NOOP("Crater"),  TR_NOOP("Ridge"),  TR_NOOP("Valley"),   TR_NOOP("Terraces"),  TR_NOOP("Noise"), TR_NOOP("Smooth")};
+const char* const kBlendNames[] = {TR_NOOP("Auto"), TR_NOOP("Set (cut and fill)"), TR_NOOP("Raise only"), TR_NOOP("Lower only"), TR_NOOP("Add")};
+
+bool isSplineShape(uint32_t s) { return s == static_cast<uint32_t>(TerrainShape::Road) || s == static_cast<uint32_t>(TerrainShape::River); }
+bool hasEmbankment(uint32_t s) { return s <= static_cast<uint32_t>(TerrainShape::River); }
+
+ImU32 layerColor(const TerrainLayer& l) { return 0xFF000000u | (l.color & 0x00FFFFFFu); }
+
+struct SculptButton {
+    BrushTool tool;
+    SculptExtra extra;
+    const char* label;
+    const char* hint;
+};
+const SculptButton kSculpt[] = {
+    {BrushTool::Raise, SculptExtra::None, TR_NOOP("Raise"), TR_NOOP("Raises the ground (Shift: lowers)")},
+    {BrushTool::Lower, SculptExtra::None, TR_NOOP("Lower"), TR_NOOP("Lowers the ground (Shift: raises)")},
+    {BrushTool::Smooth, SculptExtra::None, TR_NOOP("Smooth"), TR_NOOP("Softens bumps and edges (Shift: sharpens)")},
+    {BrushTool::Flatten, SculptExtra::None, TR_NOOP("Flatten"), TR_NOOP("Pulls the ground towards the target height (Ctrl+click: take it from the ground)")},
+    {BrushTool::SetHeight, SculptExtra::None, TR_NOOP("Set Height"), TR_NOOP("Sets the ground to the target height at once")},
+    {BrushTool::Noise, SculptExtra::None, TR_NOOP("Noise"), TR_NOOP("Adds natural bumps (Shift: the opposite pattern)")},
+    {BrushTool::Terrace, SculptExtra::None, TR_NOOP("Terrace"), TR_NOOP("Cuts slopes into steps")},
+    {BrushTool::Erosion, SculptExtra::None, TR_NOOP("Erosion"), TR_NOOP("Rain carves gullies and leaves sediment below: realistic mountains")},
+    {BrushTool::Thermal, SculptExtra::None, TR_NOOP("Thermal"), TR_NOOP("Loose material slides down until slopes are stable (softens cliffs into scree)")},
+    {BrushTool::Raise, SculptExtra::Ramp, TR_NOOP("Ramp"), TR_NOOP("Drag from the bottom to the top: a straight ramp between the two points")},
+    {BrushTool::Raise, SculptExtra::Stamp, TR_NOOP("Stamp"), TR_NOOP("Click to stamp a shape (hill, mountain, crater, ...) into the ground")},
+};
+
+}  // namespace
+
+// ============================================================================ fields
+
+bool TerrainEditor::customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* data, FieldWidget& out) {
+    if (c.name == kTerrainName) {
+        if (f.name == "data") out.tooltip = "The heights, painted layers and holes (.terrain). Several entities may show the same data.";
+        else if (f.name == "material") out.tooltip = "The layers and their rules (.terrainmat), shared by neighboring terrains. None: grass, dirt, rock and snow.";
+        else if (f.name == "detail") {
+            out.kind = FieldWidget::Kind::Slider;
+            out.min = 1.0f;
+            out.max = 4.0f;
+            out.tooltip = "Level of detail: 1 = the default, 2 = full detail twice as far (more triangles).";
+        } else if (f.name == "castShadows") {
+            out.kind = FieldWidget::Kind::Checkbox;
+            out.label = "Cast Shadows";
+        } else if (f.name == "collision") {
+            out.kind = FieldWidget::Kind::Checkbox;
+            out.tooltip = "A height field collider on the server and the clients (package Physics): characters walk on it, bodies land on it.";
+        } else if (f.name == "friction") {
+            out.kind = FieldWidget::Kind::Slider;
+            out.min = 0.0f;
+            out.max = 1.0f;
+        } else if (f.name == "layers") {
+            out.tooltip = "Rendering layers (a bit mask, layer 0 = 1).";
+        } else {
+            return false;
+        }
+        return true;
+    }
+    if (c.name == kTerrainVolumeName) {
+        static const std::vector<const char*> shapes(std::begin(kShapeNames), std::end(kShapeNames));
+        static const std::vector<const char*> blends(std::begin(kBlendNames), std::end(kBlendNames));
+        const auto* v = reinterpret_cast<const TerrainVolume*>(data);
+        const uint32_t shape = v ? v->shape : 0;
+        if (f.name == "shape") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = shapes;
+        } else if (f.name == "blend") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = blends;
+            out.tooltip = "How the shape meets the ground. Auto: plateaus, ramps and roads cut and fill, rivers only dig, the rest adds.";
+        } else if (f.name == "size") {
+            out.tooltip = isSplineShape(shape) ? "River: y = how deep the bed is below the points. Roads ignore it."
+                                               : "Meters: width (x), height or depth of the shape (y), length (z). Plateaus: the top is at the Transform's height.";
+        } else if (f.name == "falloff") {
+            out.min = 0.0f;
+            out.max = 50.0f;
+            out.tooltip = "Meters over which the edge blends into the ground.";
+        } else if (f.name == "slope") {
+            out.kind = hasEmbankment(shape) ? FieldWidget::Kind::Slider : FieldWidget::Kind::Hidden;
+            out.min = 5.0f;
+            out.max = 80.0f;
+            out.label = "Embankment Slope";
+            out.tooltip = "Degrees: the steepest the ground gets between the shape and the terrain around. Under the characters' max slope "
+                          "(about 45) it is walkable; steeper makes cliffs that block the way.";
+        } else if (f.name == "strength" || f.name == "noise" || f.name == "paintStrength") {
+            out.kind = FieldWidget::Kind::Slider;
+            out.min = 0.0f;
+            out.max = 1.0f;
+            if (f.name == "noise") out.tooltip = "Natural irregularity: ridges and gullies on mountains, a broken outline on plateaus.";
+        } else if (f.name == "noiseScale") {
+            out.min = 1.0f;
+            out.max = 200.0f;
+            out.tooltip = "Meters: the size of the noise's features.";
+        } else if (f.name == "step") {
+            const bool used = shape == static_cast<uint32_t>(TerrainShape::Terraces) || shape == static_cast<uint32_t>(TerrainShape::Smooth);
+            out.kind = used ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
+            out.label = shape == static_cast<uint32_t>(TerrainShape::Smooth) ? "Radius" : "Step Height";
+            out.min = 0.1f;
+            out.max = 50.0f;
+        } else if (f.name == "width") {
+            out.kind = isSplineShape(shape) ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
+            out.min = 0.5f;
+            out.max = 100.0f;
+            out.tooltip = "Meters: the flat band along the points.";
+        } else if (f.name == "ellipse") {
+            out.kind = isSplineShape(shape) ? FieldWidget::Kind::Hidden : FieldWidget::Kind::Checkbox;
+            out.tooltip = "Round footprint (off: rectangle).";
+        } else if (f.name == "paintLayer" || f.name == "points" || f.name == "pointCount") {
+            out.kind = FieldWidget::Kind::Hidden;  // drawn by drawVolumeInspector / edited in the scene view
+        } else if (f.name == "priority") {
+            out.tooltip = "Order: lower first; later volumes shape what earlier ones made (a road over a plateau: higher priority).";
+        } else if (f.name == "seed") {
+            out.tooltip = "Another pattern of the same noise.";
+        } else {
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool TerrainEditor::drawComponentExtras(World& world, EntityId entity, const ComponentDesc& component) {
+    if (component.name == kTerrainName) return drawTerrainInspector(world, entity);
+    if (component.name == kTerrainVolumeName) return drawVolumeInspector(world, entity);
+    return false;
+}
+
+// ============================================================================ texture picker
+
+bool TerrainEditor::texturePicker(const char* id, uint64_t& texture) {
+    bool changed = false;
+    ImGui::PushID(id);
+    const AssetInfo* info = texture ? context_->assets().find(texture) : nullptr;
+    const std::string shown = info ? context_->assets().displayName(texture) : std::string(tr("None"));
+    if (ImGui::Button(shown.c_str(), ImVec2(ImGui::CalcItemWidth(), 0))) ImGui::OpenPopup("pick");
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) {
+            const AssetId dropped = *static_cast<const AssetId*>(p->Data);
+            const AssetInfo* di = context_->assets().find(dropped);
+            if (di && di->type == AssetType::Texture) {
+                texture = dropped;
+                changed = true;
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (ImGui::BeginPopup("pick")) {
+        static char filter[64] = {};
+        ImGui::SetNextItemWidth(260.0f);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::InputTextWithHint("##filter", tr("Search"), filter, sizeof(filter));
+        if (ImGui::Selectable(tr("None"), texture == 0)) {
+            texture = 0;
+            changed = true;
+        }
+        std::string f = filter;
+        std::transform(f.begin(), f.end(), f.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        ImGui::BeginChild("list", ImVec2(320.0f, 260.0f));
+        for (const AssetInfo* a : context_->assets().all()) {
+            if (a->type != AssetType::Texture) continue;
+            std::string lower = a->relative;
+            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (!f.empty() && lower.find(f) == std::string::npos) continue;
+            if (ImGui::Selectable(a->relative.c_str(), a->id == texture)) {
+                texture = a->id;
+                changed = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+// ============================================================================ brush
+
+bool TerrainEditor::drawBrushSettings() {
+    bool changed = false;
+    if (!ui::beginProperties("##terrainBrush")) return false;
+    ui::propertyRow(tr("Shape"), tr("The brush's mask: how much of the effect each point under it gets"));
+    {
+        const char* current = tr(brushMaskName(brush_.mask));
+        if (ImGui::BeginCombo("##mask", current)) {
+            for (uint32_t m = 0; m < static_cast<uint32_t>(BrushMask::Count); ++m) {
+                const auto mask = static_cast<BrushMask>(m);
+                // a small preview of the mask
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const float s = ImGui::GetFrameHeight();
+                Brush preview = brush_;
+                preview.mask = mask;
+                preview.customMask = &customMask_;
+                preview.customSize = static_cast<uint32_t>(std::lround(std::sqrt(static_cast<double>(customMask_.size()))));
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                constexpr int kCells = 12;
+                for (int y = 0; y < kCells; ++y)
+                    for (int x = 0; x < kCells; ++x) {
+                        const float u = (static_cast<float>(x) + 0.5f) / kCells * 2.0f - 1.0f, v = (static_cast<float>(y) + 0.5f) / kCells * 2.0f - 1.0f;
+                        const auto w = static_cast<int>(std::clamp(brushMask(preview, u, v), 0.0f, 1.0f) * 255.0f);
+                        dl->AddRectFilled(ImVec2(at.x + s * x / kCells, at.y + s * y / kCells), ImVec2(at.x + s * (x + 1) / kCells, at.y + s * (y + 1) / kCells),
+                                          IM_COL32(w, w, w, 255));
+                    }
+                ImGui::Dummy(ImVec2(s, s));
+                ImGui::SameLine();
+                if (ImGui::Selectable(tr(brushMaskName(mask)), brush_.mask == mask, 0, ImVec2(0, s))) {
+                    brush_.mask = mask;
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    if (brush_.mask == BrushMask::Texture) {
+        ui::propertyRow(tr("Texture"), tr("Its brightness is the mask (white: full effect)"));
+        uint64_t t = customMaskAsset_;
+        if (texturePicker("##maskTexture", t) || (t && customMask_.empty())) {
+            customMaskAsset_ = t;
+            customMask_.clear();
+            TextureData data;
+            if (t && readTexture(context_->assets().importedPath(t, ".tex"), data) && !data.mips.empty()) {
+                // square, brightness, at most 256 x 256 (the mip closest above)
+                uint32_t w = data.width, h = data.height, level = 0;
+                while (level + 1 < data.mips.size() && w > 256 && h > 256) {
+                    ++level;
+                    w = std::max(1u, w / 2);
+                    h = std::max(1u, h / 2);
+                }
+                const uint32_t n = std::min(w, h);
+                customMask_.resize(size_t{n} * n);
+                for (uint32_t y = 0; y < n; ++y)
+                    for (uint32_t x = 0; x < n; ++x) {
+                        const uint8_t* p = &data.mips[level][(size_t{y} * w + x) * 4];
+                        customMask_[size_t{y} * n + x] = static_cast<uint8_t>((p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8);
+                    }
+            }
+            changed = true;
+        }
+    }
+    ui::propertyRow(tr("Size"), tr("Diameter in meters ([ and ] in the scene view)"));
+    changed |= ui::sliderFloat("##size", &brush_.size, 1.0f, 300.0f, "%.1f m", 0.2f, 4000.0f);
+    ui::propertyRow(tr("Strength"), tr("How fast the brush works (Shift inverts most brushes)"));
+    changed |= ui::sliderFloat("##strength", &brush_.strength, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+    ui::propertyRow(tr("Hardness"), tr("0: soft all the way to the center, 1: a crisp edge"));
+    changed |= ui::sliderFloat("##hardness", &brush_.hardness, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+    ui::propertyRow(tr("Rotation"), tr("Degrees (square, streaks and texture masks)"));
+    changed |= ui::sliderFloat("##rotation", &brush_.rotation, 0.0f, 360.0f, "%.0f", -3600.0f, 3600.0f);
+    ui::propertyRow(tr("Random Rotation"), tr("Every dab turned at random: no repeating pattern"));
+    changed |= ImGui::Checkbox("##randomRotation", &randomRotation_);
+    ui::propertyRow(tr("Spacing"), tr("Distance between dabs along a stroke, in brush sizes"));
+    changed |= ui::sliderFloat("##spacing", &brush_.spacing, 0.02f, 1.0f, "%.2f", 0.01f, 4.0f);
+    if (brush_.mask == BrushMask::Noise || brush_.mask == BrushMask::Rocky || brush_.mask == BrushMask::Dots ||
+        (mode_ == TerrainMode::Sculpt && sculptTool_ == BrushTool::Noise)) {
+        ui::propertyRow(tr("Noise Scale"), tr("Meters: the size of the noise's features"));
+        changed |= ui::sliderFloat("##noiseScale", &brush_.noiseScale, 1.0f, 100.0f, "%.1f m", 0.2f, 2000.0f);
+    }
+    ui::endProperties();
+    return changed;
+}
+
+// ============================================================================ layers (the material)
+
+bool TerrainEditor::drawLayers(uint64_t asset, TerrainMaterial& material, bool editable) {
+    TerrainMaterial m = material;  // edited on a copy: the undo step before the change keeps the original
+    bool changed = false;
+    ImGui::BeginDisabled(!editable);
+    int remove = -1, up = -1;
+    for (size_t i = 0; i < m.layers.size(); ++i) {
+        TerrainLayer& l = m.layers[i];
+        ImGui::PushID(static_cast<int>(i));
+        float color[3] = {static_cast<float>(l.color & 255) / 255.0f, static_cast<float>((l.color >> 8) & 255) / 255.0f,
+                          static_cast<float>((l.color >> 16) & 255) / 255.0f};
+        ImGui::ColorButton("##swatch", ImVec4(color[0], color[1], color[2], 1.0f), ImGuiColorEditFlags_NoTooltip, ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight()));
+        ImGui::SameLine();
+        const std::string header = std::to_string(i) + "  " + l.name + (i == 0 ? std::string("  (") + tr("ground") + ")" : std::string()) + "###layer";
+        const bool open = ImGui::TreeNodeEx(header.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth);
+        if (ImGui::BeginPopupContextItem("layerMenu")) {
+            if (i > 0 && ImGui::MenuItem(tr("Move Down"))) up = static_cast<int>(i) - 1;
+            if (i + 1 < m.layers.size() && ImGui::MenuItem(tr("Move Up"))) up = static_cast<int>(i);
+            if (m.layers.size() > 1 && ImGui::MenuItem(tr("Remove"))) remove = static_cast<int>(i);
+            ImGui::EndPopup();
+        }
+        if (open) {
+            if (ui::beginProperties("##layerProps")) {
+                ui::propertyRow(tr("Name"), tr("Shown in C# (Terrain.LayerName): footstep sounds, effects"));
+                char name[64] = {};
+                std::strncpy(name, l.name.c_str(), sizeof(name) - 1);
+                if (ImGui::InputText("##name", name, sizeof(name))) {
+                    l.name = name;
+                    changed = true;
+                }
+                ui::propertyRow(tr("Albedo"), tr("Color texture; its brightness is the height for height blending when there is no mask"));
+                changed |= texturePicker("albedo", l.albedo);
+                ui::propertyRow(tr("Normal Map"));
+                changed |= texturePicker("normal", l.normal);
+                ui::propertyRow(tr("Mask Map"), tr("R metallic, G occlusion, B height, A smoothness (like HDRP)"));
+                changed |= texturePicker("mask", l.mask);
+                ui::propertyRow(tr("Tint"));
+                if (ImGui::ColorEdit3("##tint", color)) {
+                    l.color = 0xFF000000u | (static_cast<uint32_t>(std::lround(color[2] * 255.0f)) << 16) |
+                              (static_cast<uint32_t>(std::lround(color[1] * 255.0f)) << 8) | static_cast<uint32_t>(std::lround(color[0] * 255.0f));
+                    changed = true;
+                }
+                ui::propertyRow(tr("Tiling"), tr("Meters per repeat of the textures"));
+                changed |= ui::sliderFloat("##tiling", &l.tiling, 0.5f, 30.0f, "%.2f m", 0.05f, 1000.0f);
+                ui::propertyRow(tr("Smoothness"));
+                changed |= ui::sliderFloat("##smooth", &l.smoothness, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                ui::propertyRow(tr("Metallic"));
+                changed |= ui::sliderFloat("##metallic", &l.metallic, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                ui::propertyRow(tr("Normal Strength"));
+                changed |= ui::sliderFloat("##normalStrength", &l.normalStrength, 0.0f, 2.0f, "%.2f", 0.0f, 8.0f);
+                ui::propertyRow(tr("Height Offset"), tr("Pushes the layer up (it wins transitions: rocks through grass) or down"));
+                changed |= ui::sliderFloat("##heightOffset", &l.heightOffset, -1.0f, 1.0f, "%.2f", -1.0f, 1.0f);
+                ui::propertyRow(tr("Triplanar"), tr("On cliffs the textures are projected from the sides too: no stretching"));
+                changed |= ImGui::Checkbox("##triplanar", &l.triplanar);
+                ui::endProperties();
+            }
+            TerrainLayerRule& r = l.rule;
+            if (i == 0) {
+                ui::hint(tr("The bottom layer covers whatever the layers above leave (and is what new terrains show)."));
+            } else if (ImGui::TreeNodeEx(tr("Rule: where it grows by itself"), ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (ui::beginProperties("##rule")) {
+                    ui::propertyRow(tr("Enabled"), tr("Off: only where painted"));
+                    changed |= ImGui::Checkbox("##enabled", &r.enabled);
+                    ImGui::BeginDisabled(!r.enabled);
+                    ui::propertyRow(tr("Height"), tr("Meters above the terrain's Transform"));
+                    changed |= ImGui::DragFloatRange2("##height", &r.heightMin, &r.heightMax, 0.5f, -100000.0f, 100000.0f, "%.1f", "%.1f");
+                    ui::propertyRow(tr("Height Blend"), tr("Meters of blending at the height borders"));
+                    changed |= ui::sliderFloat("##hf", &r.heightFalloff, 0.0f, 50.0f, "%.1f m", 0.0f, 1000.0f);
+                    ui::propertyRow(tr("Height Jitter"), tr("Meters the borders wander: a natural snow line instead of a ruler"));
+                    changed |= ui::sliderFloat("##jitter", &r.heightJitter, 0.0f, 50.0f, "%.1f m", 0.0f, 1000.0f);
+                    ui::propertyRow(tr("Slope"), tr("Degrees: 0 flat, 90 vertical"));
+                    changed |= ImGui::DragFloatRange2("##slope", &r.slopeMin, &r.slopeMax, 0.2f, 0.0f, 90.0f, "%.1f", "%.1f");
+                    ui::propertyRow(tr("Slope Blend"));
+                    changed |= ui::sliderFloat("##sf", &r.slopeFalloff, 0.0f, 20.0f, "%.1f", 0.0f, 90.0f);
+                    ui::propertyRow(tr("Curvature"), tr("-1 ridges and peaks, 0 flat or even slopes, 1 gullies and hollows"));
+                    changed |= ImGui::DragFloatRange2("##curv", &r.curvatureMin, &r.curvatureMax, 0.01f, -1.0f, 1.0f, "%.2f", "%.2f");
+                    ui::propertyRow(tr("Curvature Blend"));
+                    changed |= ui::sliderFloat("##cf", &r.curvatureFalloff, 0.0f, 0.5f, "%.2f", 0.0f, 2.0f);
+                    ui::propertyRow(tr("Noise"), tr("0: no noise, 1: only in the noise's patches"));
+                    changed |= ui::sliderFloat("##noise", &r.noiseAmount, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                    if (r.noiseAmount > 0.0f || r.heightJitter > 0.0f) {
+                        ui::propertyRow(tr("Noise Scale"), tr("Meters: the size of the patches"));
+                        changed |= ui::sliderFloat("##ns", &r.noiseScale, 1.0f, 200.0f, "%.1f m", 0.1f, 5000.0f);
+                        ui::propertyRow(tr("Noise Threshold"), tr("Higher: fewer, smaller patches"));
+                        changed |= ui::sliderFloat("##nt", &r.noiseThreshold, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                    }
+                    ui::propertyRow(tr("Opacity"));
+                    changed |= ui::sliderFloat("##opacity", &r.opacity, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                    ImGui::EndDisabled();
+                    ui::endProperties();
+                }
+                ImGui::TreePop();
+            }
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    if (remove >= 0) {
+        m.layers.erase(m.layers.begin() + remove);
+        changed = true;
+    }
+    if (up >= 0) {
+        std::swap(m.layers[static_cast<size_t>(up)], m.layers[static_cast<size_t>(up) + 1]);
+        changed = true;
+    }
+    if (m.layers.size() < TerrainMaterial::kMaxLayers && ui::button(tr("Add Layer"), ui::Icon::Plus, nullptr, false, -1.0f)) {
+        TerrainLayer l;
+        l.name = "Layer " + std::to_string(m.layers.size());
+        l.rule.enabled = true;
+        l.rule.noiseAmount = 1.0f;
+        l.rule.noiseThreshold = 0.6f;
+        m.layers.push_back(l);
+        changed = true;
+    }
+    if (ImGui::TreeNodeEx(tr("Blending and Detail"))) {
+        if (ui::beginProperties("##materialGlobal")) {
+            ui::propertyRow(tr("Height Blend"), tr("0: soft transitions, 1: sharp ones along the textures' heights (stones poking through sand)"));
+            changed |= ui::sliderFloat("##hb", &m.heightBlend, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+            ui::propertyRow(tr("Triplanar Slope"), tr("Degrees: steeper than this, triplanar layers project from the sides"));
+            changed |= ui::sliderFloat("##ts", &m.triplanarSlope, 10.0f, 80.0f, "%.0f", 0.0f, 90.0f);
+            ui::propertyRow(tr("Far Tiling Mix"), tr("Far away a 4x larger copy of the textures is mixed in: no visible repetition"));
+            changed |= ui::sliderFloat("##dt", &m.distanceTiling, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+            ui::propertyRow(tr("Far Mix Starts"), tr("Meters from the camera"));
+            changed |= ui::sliderFloat("##ds", &m.distanceStart, 5.0f, 200.0f, "%.0f m", 1.0f, 10000.0f);
+            ui::propertyRow(tr("Macro Variation"), tr("Large patches of brighter, darker, warmer and cooler ground"));
+            changed |= ui::sliderFloat("##mv", &m.macroVariation, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+            ui::propertyRow(tr("Macro Scale"), tr("Meters: the size of those patches"));
+            changed |= ui::sliderFloat("##ms", &m.macroScale, 20.0f, 1000.0f, "%.0f m", 1.0f, 100000.0f);
+            ui::propertyRow(tr("Texture Size"), tr("Layer textures are resampled to this (memory: layers x size^2 x 8 bytes)"));
+            int size = static_cast<int>(m.textureSize);
+            const int sizes[] = {256, 512, 1024, 2048};
+            const char* names[] = {"256", "512", "1024", "2048"};
+            int index = 2;
+            for (int k = 0; k < 4; ++k)
+                if (sizes[k] == size) index = k;
+            if (ImGui::Combo("##texSize", &index, names, 4)) {
+                m.textureSize = static_cast<uint32_t>(sizes[index]);
+                changed = true;
+            }
+            ui::endProperties();
+        }
+        ImGui::TreePop();
+    }
+    ImGui::EndDisabled();
+    if (changed && editable) {
+        touchMaterial(asset);  // undo knows the material as it was
+        const uint64_t version = material.version;
+        material = std::move(m);
+        material.version = version;
+        materialEdited(asset);
+    }
+    return changed;
+}
+
+// ============================================================================ the Terrain component
+
+bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
+    Terrain* t = terrainComponent(world, entity);
+    if (!t) return false;
+    const bool playing = context_->playSession() != nullptr;
+    TerrainStore& store = TerrainStore::instance();
+    std::shared_ptr<TerrainData> data = store.data(t->data);
+    bool changed = false;
+    if (!data) {
+        ui::helpBox(tr("No terrain data: pick a .terrain file or make a new one."), 1);
+        if (!playing && ui::button(tr("New Terrain Data (1 km)"), ui::Icon::Plus, nullptr, false, -1.0f)) {
+            const fs::path folder = context_->assets().assetsDir() / "Terrains";
+            std::error_code ec;
+            fs::create_directories(folder, ec);
+            auto d = std::make_shared<TerrainData>();
+            d->create(1025, 1024.0f);
+            fs::path file = folder / "Terrain.terrain";
+            for (int i = 2; fs::exists(file, ec); ++i) file = folder / ("Terrain " + std::to_string(i) + ".terrain");
+            std::string error;
+            if (d->save(file, &error)) {
+                t->data = context_->assets().ensure(file);
+                store.put(t->data, d);
+                store.save(t->data, &error);
+                changed = true;
+            } else {
+                status_ = error;
+            }
+        }
+        return changed;
+    }
+    if (playing) {
+        ui::hint(tr("Play mode: terrains are edited in the edit scene."));
+        return false;
+    }
+    if (data->runtimeOnly()) return false;
+    const Transform* tr0 = transformOf(world, entity);
+    const Vec3 origin = tr0 ? tr0->position : Vec3{};
+
+    // ---- tools
+    ImGui::Spacing();
+    if (ui::beginToolbar("##terrainModes")) {
+        auto toggle = [&](const char* id, ui::Icon icon, const char* label, TerrainMode m, const char* tip) {
+            if (ui::toolbarToggle(id, icon, tr(label), mode_ == m, tr(tip))) mode_ = mode_ == m ? TerrainMode::None : m;
+        };
+        toggle("sculpt", ui::Icon::Tool, "Sculpt", TerrainMode::Sculpt, "Shape the ground with brushes");
+        toggle("paint", ui::Icon::Palette, "Paint", TerrainMode::Paint, "Paint layers over the rules");
+        toggle("holes", ui::Icon::Minus, "Holes", TerrainMode::Holes, "Cut holes for cave entrances (Shift: fill)");
+        toggle("settings", ui::Icon::Gear, "Settings", TerrainMode::Settings, "Size, resolution, import and export, neighbors");
+        ui::endToolbar();
+    }
+    switch (mode_) {
+        case TerrainMode::Sculpt: {
+            const float w = ImGui::GetContentRegionAvail().x;
+            const float bw = std::max(70.0f, (w - ImGui::GetStyle().ItemSpacing.x * 3.0f) / 4.0f);
+            int column = 0;
+            for (const SculptButton& b : kSculpt) {
+                const bool active = extra_ == b.extra && (b.extra != SculptExtra::None || sculptTool_ == b.tool);
+                if (column > 0) ImGui::SameLine();
+                if (ui::button(tr(b.label), ui::Icon::None, tr(b.hint), active, bw)) {
+                    extra_ = b.extra;
+                    if (b.extra == SculptExtra::None) sculptTool_ = b.tool;
+                }
+                column = (column + 1) % 4;
+            }
+            for (const SculptButton& b : kSculpt)
+                if (extra_ == b.extra && (b.extra != SculptExtra::None || sculptTool_ == b.tool)) ui::hint(tr(b.hint));
+            if (extra_ == SculptExtra::Ramp) {
+                if (ui::beginProperties("##ramp")) {
+                    ui::propertyRow(tr("Width"), tr("Meters"));
+                    ui::sliderFloat("##rampWidth", &rampWidth_, 1.0f, 60.0f, "%.1f m", 0.2f, 1000.0f);
+                    ui::propertyRow(tr("Hardness"));
+                    ui::sliderFloat("##rampHard", &brush_.hardness, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                    ui::endProperties();
+                }
+                break;
+            }
+            if (extra_ == SculptExtra::Stamp) {
+                if (ui::beginProperties("##stamp")) {
+                    static const TerrainShape kStamps[] = {TerrainShape::Hill, TerrainShape::Mountain, TerrainShape::Crater, TerrainShape::Ridge,
+                                                          TerrainShape::Valley, TerrainShape::Plateau, TerrainShape::Terraces, TerrainShape::Noise};
+                    ui::propertyRow(tr("Shape"));
+                    if (ImGui::BeginCombo("##stampShape", tr(terrainShapeName(static_cast<TerrainShape>(stamp_.shape))))) {
+                        for (TerrainShape s : kStamps)
+                            if (ImGui::Selectable(tr(terrainShapeName(s)), stamp_.shape == static_cast<uint32_t>(s))) stamp_ = defaultVolume(s);
+                        ImGui::EndCombo();
+                    }
+                    ui::propertyRow(tr("Size"), tr("Meters: width, height, length"));
+                    ImGui::DragFloat3("##stampSize", &stamp_.size.x, 0.5f, -2000.0f, 4000.0f, "%.1f");
+                    ui::propertyRow(tr("Noise"));
+                    ui::sliderFloat("##stampNoise", &stamp_.noise, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                    ui::propertyRow(tr("Opacity"));
+                    ui::sliderFloat("##stampOpacity", &brush_.strength, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                    ui::propertyRow(tr("Rotation"));
+                    ui::sliderFloat("##stampRot", &brush_.rotation, 0.0f, 360.0f, "%.0f", -3600.0f, 3600.0f);
+                    ui::endProperties();
+                }
+                ui::hint(tr("A shape you want to keep editing is better as a Terrain Volume (Entity > Terrain > Terrain Volume)."));
+                break;
+            }
+            drawBrushSettings();
+            if (ui::beginProperties("##sculptExtra")) {
+                if (sculptTool_ == BrushTool::Flatten || sculptTool_ == BrushTool::SetHeight) {
+                    ui::propertyRow(tr("Target Height"), tr("World y (Ctrl+click on the terrain takes it from there)"));
+                    ui::dragFloat("##target", &brush_.targetHeight, 0.1f, -100000.0f, 100000.0f, "%.2f m");
+                    if (sculptTool_ == BrushTool::Flatten) {
+                        const char* modes[] = {tr("Raise and lower"), tr("Raise only"), tr("Lower only")};
+                        int fm = static_cast<int>(brush_.flatten);
+                        ui::propertyRow(tr("Flatten"));
+                        if (ImGui::Combo("##flatten", &fm, modes, 3)) brush_.flatten = static_cast<FlattenMode>(fm);
+                    }
+                }
+                if (sculptTool_ == BrushTool::Terrace) {
+                    ui::propertyRow(tr("Step Height"), tr("Meters"));
+                    ui::sliderFloat("##step", &brush_.terraceStep, 0.2f, 20.0f, "%.1f m", 0.05f, 1000.0f);
+                }
+                if (sculptTool_ == BrushTool::Thermal) {
+                    ui::propertyRow(tr("Stable Slope"), tr("Degrees: material slides off anything steeper"));
+                    ui::sliderFloat("##talus", &brush_.talus, 10.0f, 70.0f, "%.0f", 5.0f, 85.0f);
+                }
+                ui::endProperties();
+            }
+            break;
+        }
+        case TerrainMode::Paint: {
+            std::shared_ptr<TerrainMaterial> m = store.material(t->material);
+            ui::hint(tr("Click a layer, then paint in the scene view (Shift: removes it, the rules show again)."));
+            for (size_t i = 0; i < m->layers.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                const TerrainLayer& l = m->layers[i];
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const float s = ImGui::GetFrameHeight();
+                ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + s, at.y + s), layerColor(l), 3.0f);
+                ImGui::Dummy(ImVec2(s, s));
+                ImGui::SameLine();
+                const bool selected = brush_.tool != BrushTool::RestoreAuto && selectedLayer_ == static_cast<int>(i);
+                if (ImGui::Selectable((std::to_string(i) + "  " + l.name).c_str(), selected, 0, ImVec2(0, s))) {
+                    selectedLayer_ = static_cast<int>(i);
+                    brush_.tool = BrushTool::Paint;
+                }
+                ImGui::PopID();
+            }
+            if (ui::button(tr("Restore Rules"), ui::Icon::Refresh, tr("Erases painting: the material's rules decide again"), brush_.tool == BrushTool::RestoreAuto, -1.0f))
+                brush_.tool = BrushTool::RestoreAuto;
+            drawBrushSettings();
+            if (ui::beginProperties("##paintExtra")) {
+                ui::propertyRow(tr("Target Weight"), tr("How much of the layer painting leads to (1: only this layer)"));
+                ui::sliderFloat("##target", &brush_.paintTarget, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                ui::propertyRow(tr("Only On Slopes"), tr("Paint only where the slope is within the range (degrees)"));
+                ImGui::Checkbox("##fs", &brush_.filterSlope);
+                if (brush_.filterSlope) {
+                    ui::propertyRow("");
+                    ImGui::DragFloatRange2("##slopeRange", &brush_.slopeMin, &brush_.slopeMax, 0.2f, 0.0f, 90.0f, "%.0f", "%.0f");
+                }
+                ui::propertyRow(tr("Only At Heights"), tr("Paint only between these world heights"));
+                ImGui::Checkbox("##fh", &brush_.filterHeight);
+                if (brush_.filterHeight) {
+                    ui::propertyRow("");
+                    ImGui::DragFloatRange2("##heightRange", &brush_.heightMin, &brush_.heightMax, 0.5f, -100000.0f, 100000.0f, "%.1f", "%.1f");
+                }
+                ui::endProperties();
+            }
+            break;
+        }
+        case TerrainMode::Holes:
+            ui::hint(tr("Paint holes where the ground should open (caves, tunnels): no ground, no collision. Shift fills them."));
+            drawBrushSettings();
+            break;
+        case TerrainMode::Settings: {
+            if (ui::beginProperties("##terrainSettings")) {
+                ui::propertyRow(tr("Size"), tr("Meters per side (stretches the heights over the new size)"));
+                float size = data->size();
+                if (ImGui::InputFloat("##size", &size, 0.0f, 0.0f, "%.0f m", ImGuiInputTextFlags_EnterReturnsTrue) && size >= 1.0f &&
+                    std::abs(size - data->size()) > 1e-3f) {
+                    data->setSize(size);
+                    recomposeAll(world, entity);
+                    changed = true;
+                }
+                ui::propertyRow(tr("Resolution"), tr("Samples per side: the detail of the heights (cell = size / (resolution - 1))"));
+                static const uint32_t kRes[] = {129, 257, 513, 1025, 2049, 4097};
+                const std::string current = std::to_string(data->resolution()) + "  (" + std::to_string(data->cellSize()).substr(0, 4) + " m)";
+                if (ImGui::BeginCombo("##res", current.c_str())) {
+                    for (uint32_t r : kRes)
+                        if (ImGui::Selectable(std::to_string(r).c_str(), r == data->resolution()) && r != data->resolution()) {
+                            data->resample(r);
+                            revision_[t->data] = ++revisionCounter_;  // older strokes cannot be undone over another resolution
+                            shadows_.erase(t->data);
+                            recomposeAll(world, entity);
+                            changed = true;
+                        }
+                    ImGui::EndCombo();
+                }
+                ui::propertyRow(tr("Paint Resolution"), tr("Texels per side of the painted layers"));
+                static const uint32_t kPaint[] = {256, 512, 1024, 2048, 4096};
+                if (ImGui::BeginCombo("##paintRes", std::to_string(data->paintResolution()).c_str())) {
+                    for (uint32_t r : kPaint)
+                        if (ImGui::Selectable(std::to_string(r).c_str(), r == data->paintResolution()) && r != data->paintResolution()) {
+                            data->resample(data->resolution(), r);
+                            revision_[t->data] = ++revisionCounter_;
+                            shadows_.erase(t->data);
+                            recomposeAll(world, entity);
+                            changed = true;
+                        }
+                    ImGui::EndCombo();
+                }
+                ui::endProperties();
+            }
+            ImGui::TextDisabled("%s", trf("Heights {:.1f} .. {:.1f} m, {} unsaved", data->minHeight() + origin.y, data->maxHeight() + origin.y,
+                                         data->dirty() ? tr("changes") : tr("no changes"))
+                                          .c_str());
+            ImGui::SeparatorText(tr("Heightmap (16-bit RAW)"));
+            char path[512] = {};
+            std::strncpy(path, rawPath_.c_str(), sizeof(path) - 1);
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::InputTextWithHint("##raw", tr("Path of a .raw / .r16 file"), path, sizeof(path))) rawPath_ = path;
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::DragFloatRange2("##rawRange", &rawMin_, &rawMax_, 1.0f, -10000.0f, 10000.0f, "0 = %.0f m", "65535 = %.0f m");
+            if (ui::button(tr("Import"), ui::Icon::Up, tr("Replaces the sculpted heights (one undo step)"))) {
+                shadowOf(t->data, *data);
+                std::string error;
+                if (data->importRaw(rawPath_, rawMin_, rawMax_, &error)) {
+                    const int n = static_cast<int>(data->resolution());
+                    recordChange(t->data, *data, {0, 0, n, n}, {});
+                    recomposeAll(world, entity);
+                    context_->markSceneChanged();
+                    status_ = tr("Imported.");
+                } else {
+                    status_ = error;
+                }
+            }
+            ImGui::SameLine();
+            if (ui::button(tr("Export"), ui::Icon::File, tr("Writes the final heights (volumes included)"))) {
+                float mn = 0, mx = 0;
+                std::string error;
+                status_ = data->exportRaw(rawPath_, mn, mx, &error) ? trf("Exported: 0 = {:.1f} m, 65535 = {:.1f} m", mn, mx) : error;
+            }
+            ImGui::SeparatorText(tr("Neighbors"));
+            ui::hint(tr("A new terrain next to this one, sharing its material, its edge matching this one's."));
+            const char* sides[] = {"+X", "-X", "+Z", "-Z"};
+            for (int s = 0; s < 4; ++s) {
+                if (s) ImGui::SameLine();
+                if (ui::button(sides[s])) {
+                    Vec3 p = origin;
+                    if (s == 0) p.x += data->size();
+                    if (s == 1) p.x -= data->size();
+                    if (s == 2) p.z += data->size();
+                    if (s == 3) p.z -= data->size();
+                    const uint64_t material = t->material;
+                    createTerrain("Terrain", data->resolution(), data->size(), p, material, data.get(), s);
+                    return true;  // the selection changed
+                }
+            }
+            ImGui::SeparatorText(tr("Files"));
+            if (ui::button(tr("Save Terrain"), ui::Icon::Check, tr("Saving the scene saves terrains too"))) {
+                std::string error;
+                status_ = saveAll(&error) ? tr("Saved.") : error;
+            }
+            break;
+        }
+        default: ui::hint(tr("Pick a tool above to sculpt, paint or cut holes in the scene view.")); break;
+    }
+    if (!status_.empty()) ImGui::TextDisabled("%s", status_.c_str());
+
+    // ---- the material's layers
+    ImGui::Spacing();
+    if (ui::sectionHeader(tr("Layers"), ui::Icon::Palette, t->material ? context_->assets().displayName(t->material).c_str() : tr("default material"), true,
+                          0, false)
+            .open) {
+        std::shared_ptr<TerrainMaterial> m = store.material(t->material);
+        if (!t->material) {
+            ui::hint(tr("The default material (grass, dirt, rock, snow). Make a material file to change it."));
+            if (ui::button(tr("Create Material"), ui::Icon::Plus, nullptr, false, -1.0f)) {
+                t->material = createMaterialFile(context_->assets().assetsDir() / "Terrains", "Terrain");
+                changed = true;
+            }
+        }
+        drawLayers(t->material, *m, t->material != 0);
+    }
+    return changed;
+}
+
+// ============================================================================ the Terrain Volume component
+
+bool TerrainEditor::drawVolumeInspector(World& world, EntityId entity) {
+    TerrainVolume* v = volumeComponent(world, entity);
+    const Transform* t = transformOf(world, entity);
+    if (!v || !t) return false;
+    bool changed = false;
+    const PlacedVolume pv{*v, t->position, t->yaw, entity};
+    const auto shape = static_cast<TerrainShape>(v->shape);
+    const float grade = volumeGrade(pv);
+    if (shape == TerrainShape::Ramp || shape == TerrainShape::Road) {
+        const std::string text = trf("Steepest grade: {:.1f} degrees", grade);
+        ui::helpBox(text.c_str(), grade > 45.0f ? 1 : 0);
+        if (grade > 45.0f) ui::hint(tr("Characters usually walk up to about 45 degrees: make it longer or lower."));
+    }
+    // the layer it paints: names from the terrain under it
+    const TerrainSample under = sampleTerrain(world, t->position, false);
+    std::shared_ptr<TerrainMaterial> material = TerrainStore::instance().material(under.found ? under.material : 0);
+    if (ui::beginProperties("##volumeExtras")) {
+        ui::propertyRow(tr("Paint Layer"), tr("A layer of the terrain's material painted under the shape (roads: the road layer)"));
+        const std::string current = v->paintLayer >= 0 && static_cast<size_t>(v->paintLayer) < material->layers.size()
+                                        ? material->layers[static_cast<size_t>(v->paintLayer)].name
+                                        : std::string(v->paintLayer >= 0 ? std::to_string(v->paintLayer) : tr("None"));
+        if (ImGui::BeginCombo("##paintLayer", current.c_str())) {
+            if (ImGui::Selectable(tr("None"), v->paintLayer < 0)) v->paintLayer = -1, changed = true;
+            for (size_t i = 0; i < material->layers.size(); ++i)
+                if (ImGui::Selectable((std::to_string(i) + "  " + material->layers[i].name).c_str(), v->paintLayer == static_cast<int32_t>(i)))
+                    v->paintLayer = static_cast<int32_t>(i), changed = true;
+            ImGui::EndCombo();
+        }
+        ui::endProperties();
+    }
+    if (shape == TerrainShape::Road || shape == TerrainShape::River) {
+        ui::hint(tr("Drag the points in the scene view. Ctrl+click on the ground adds a point at the end, Alt+click a point removes it, "
+                    "a click on a segment's middle inserts one."));
+        if (ui::button(tr("Snap Points to Ground"), ui::Icon::ChevronDown, nullptr, false, -1.0f)) {
+            for (uint32_t i = 0; i < std::min(v->pointCount, kVolumeMaxPoints); ++i) {
+                const TerrainSample s = sampleTerrain(world, t->position + v->points[i], false);
+                if (s.found) v->points[i].y = s.height - t->position.y;
+            }
+            changed = true;
+        }
+        if (ui::button(tr("Even Out Grade"), ui::Icon::None, tr("Heights of the inner points on a straight line between the ends"), false, -1.0f) &&
+            v->pointCount >= 3) {
+            float total = 0.0f;
+            std::vector<float> along(v->pointCount, 0.0f);
+            for (uint32_t i = 1; i < v->pointCount; ++i) {
+                const Vec3 d = v->points[i] - v->points[i - 1];
+                total += std::sqrt(d.x * d.x + d.z * d.z);
+                along[i] = total;
+            }
+            const float y0 = v->points[0].y, y1 = v->points[v->pointCount - 1].y;
+            for (uint32_t i = 1; i + 1 < v->pointCount; ++i) v->points[i].y = y0 + (y1 - y0) * (total > 0 ? along[i] / total : 0.0f);
+            changed = true;
+        }
+        if (ui::button(tr("Reverse"), ui::Icon::Refresh, nullptr, false, -1.0f)) {
+            std::reverse(v->points, v->points + std::min(v->pointCount, kVolumeMaxPoints));
+            changed = true;
+        }
+    }
+    if (ui::button(tr("Bake Into Terrain"), ui::Icon::Check, tr("Makes the shape part of the sculpted ground and removes the volume (undo brings it back)"),
+                   false, -1.0f)) {
+        for (const TerrainInstance& ti : terrainsIn(world)) {
+            if (ti.data->runtimeOnly()) continue;
+            shadowOf(ti.terrain.data, *ti.data);
+            const TerrainRect r = stampVolume(*ti.data, ti.origin, pv, 1.0f);
+            if (r.empty()) continue;
+            recordChange(ti.terrain.data, *ti.data, r, ti.data->paintRectOf(r));
+        }
+        context_->destroyEntity(entity);
+        context_->markSceneChanged();
+        return true;
+    }
+    return changed;
+}
+
+// ============================================================================ assets
+
+bool TerrainEditor::drawAssetInspector(const AssetInfo& asset) {
+    if (asset.type == AssetType::TerrainMaterial) {
+        std::shared_ptr<TerrainMaterial> m = TerrainStore::instance().material(asset.id);
+        ui::sectionHeader(tr("Terrain Material"), ui::Icon::Palette, nullptr, true, 0, false);
+        ui::hint(tr("Layers stack: the top one takes what its rule wants, the next gets what is left, the bottom one the rest. "
+                    "Painting overrides the rules where painted."));
+        drawLayers(asset.id, *m, context_->playSession() == nullptr);
+        if (ui::button(tr("Save"), ui::Icon::Check, nullptr, false, -1.0f)) {
+            std::string error;
+            if (!TerrainStore::instance().saveMaterial(asset.id, &error)) status_ = error;
+        }
+        return true;
+    }
+    if (asset.type == AssetType::Terrain) {
+        ui::sectionHeader(tr("Terrain Data"), ui::Icon::Grid, nullptr, true, 0, false);
+        std::shared_ptr<TerrainData> d = TerrainStore::instance().data(asset.id);
+        if (!d) {
+            ui::helpBox(tr("Not a terrain file (or a newer version)."), 2);
+            return true;
+        }
+        ImGui::Text("%s", trf("{} x {} samples over {:.0f} m ({:.2f} m each)", d->resolution(), d->resolution(), d->size(), d->cellSize()).c_str());
+        ImGui::Text("%s", trf("Paint: {} x {} texels", d->paintResolution(), d->paintResolution()).c_str());
+        ImGui::Text("%s", trf("Heights {:.1f} .. {:.1f} m above its entity", d->minHeight(), d->maxHeight()).c_str());
+        ui::hint(tr("Edit it on a Terrain entity (Sculpt, Paint, Holes in its inspector)."));
+        return true;
+    }
+    return false;
+}
+
+}  // namespace me::editor

@@ -187,6 +187,13 @@ public:
     // Rendering into the package's own offscreen targets (previews), once per frame before the
     // scene view is rendered. Inside the frame's command buffer.
     virtual void renderOffscreen(VkCommandBuffer /*cmd*/, uint32_t /*frameIndex*/) {}
+    // Geometry the package draws itself (terrains, ...) for clicks and placing: the nearest hit of
+    // a world ray in `world` (distance along the normalized direction) and the entity it belongs
+    // to. Click-to-select and dropping models onto the scene use the nearest of every package's
+    // hit and the models' own.
+    virtual bool raycastScene(const World& /*world*/, Vec3 /*origin*/, Vec3 /*direction*/, float& /*distance*/, EntityId& /*entity*/) {
+        return false;
+    }
 
     // ---- project settings (Edit > Project Settings): pages with English names
     virtual std::vector<std::string> settingsPages() const { return {}; }

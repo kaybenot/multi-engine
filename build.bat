@@ -122,6 +122,8 @@ if /i "%ACTION%"=="test" (
     "%BIN%\ui_tests.exe" || exit /b 1
     rem water: the wave spectrum, determinism, height queries (the server's simulation)
     "%BIN%\water_tests.exe" || exit /b 1
+    rem terrain: data and files, queries, the material's rules, volumes (embankment slopes), brushes
+    "%BIN%\terrain_tests.exe" || exit /b 1
     rem modeler: shapes, editing operations, booleans, .polymesh files, imported triangles to polygons
     "%BIN%\modeler_tests.exe" || exit /b 1
     echo.

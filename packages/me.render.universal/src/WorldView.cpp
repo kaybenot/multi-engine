@@ -201,6 +201,18 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             out.waters.push_back(sw);
         }
     out.waterTime = client ? client->renderTime() : -1.0;
+    out.terrains.clear();
+    if (const ComponentId id = reg.idOf(kTerrainName); id != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(id)) {
+            const auto* t = static_cast<const Terrain*>(world.get(id, e));
+            const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr;
+            if (!t || !t->data) continue;
+            SceneTerrain st;
+            st.terrain = *t;
+            if (stored) st.position = stored->position;  // terrains do not move: no interpolation
+            st.entity = e;
+            out.terrains.push_back(st);
+        }
 
     // visual effects (package me.vfx): VisualEffect components, then the one-shots game code played;
     // events and property values game code set wait in vfx::VfxRuntime for the world's next view

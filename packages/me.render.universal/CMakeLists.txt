@@ -18,6 +18,7 @@ me_add_package(
         src/Fog.cpp
         src/Clouds.cpp
         src/Water.cpp
+        src/Terrain.cpp
         src/ScreenEffects.cpp
         src/Vfx.cpp)
 
@@ -42,6 +43,7 @@ foreach(entry scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex de
               clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment
               waterfft:csWaterRows:compute waterfft:csWaterColumns:compute waterfft:csWaterNormals:compute
               water:vsWater:vertex water:psWater:fragment water:vsUnderwater:vertex water:psUnderwater:fragment
+              terrain:vsTerrain:vertex terrain:psTerrain:fragment terrain:psTerrainPrepass:fragment terrain:psTerrainShadow:fragment
               prepass:psPrepass:fragment screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
               screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
               msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment

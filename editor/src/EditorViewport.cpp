@@ -104,7 +104,11 @@ Vec3 EditorApp::groundPointUnder(ImVec2 mouse) const {
     Vec3 o, d;
     if (!viewportRay(mouse, o, d)) return {};
     Vec3 p = o + d * 20.0f;
-    if (d.y < -1e-3f) {
+    float hit = 0.0f;
+    EntityId hitEntity = kInvalidEntity;
+    if (packageRaycast(o, d, hit, hitEntity)) {
+        p = o + d * hit;  // on what a package draws (a terrain)
+    } else if (d.y < -1e-3f) {
         float t = std::min(-o.y / d.y, 1000.0f);
         if (t > 0) p = o + d * t;
     }
@@ -142,7 +146,30 @@ EntityId EditorApp::pick(ImVec2 mouse) const {
             hit = ref.entity;
         }
     }
+    // what packages draw themselves (terrains): the nearest wins
+    float t = 0.0f;
+    EntityId entity = kInvalidEntity;
+    if (packageRaycast(o, d, t, entity) && t < best && (session_ || !edit_.meta(entity).locked)) hit = entity;
     return hit;
+}
+
+bool EditorApp::packageRaycast(Vec3 origin, Vec3 direction, float& distance, EntityId& entity) const {
+    auto* self = const_cast<EditorApp*>(this);
+    World* world = self->viewedWorld();
+    if (!world) return false;
+    bool any = false;
+    float best = 1e9f;
+    self->forEachPackage("raycastScene", [&](EditorPackage& m) {
+        float t = 0.0f;
+        EntityId e = kInvalidEntity;
+        if (m.raycastScene(*world, origin, direction, t, e) && t >= 0.0f && t < best) {
+            best = t;
+            entity = e;
+            any = true;
+        }
+    });
+    if (any) distance = best;
+    return any;
 }
 
 void EditorApp::focusOn(EntityId e) {
@@ -647,6 +674,8 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
         const ComponentId modelId = reg.idOf(kModelName);
         const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
         const ComponentId colliderId = reg.idOf(kColliderName);
+        // drawn by their package (me.terrain: terrains by the renderer, volumes as outlines): no placeholder
+        const ComponentId terrainId = reg.idOf("MultiEngine.Terrain"), terrainVolumeId = reg.idOf("MultiEngine.TerrainVolume");
         ClientHost* viewer = session_ ? playClient(viewedPlayWorld_) : nullptr;
         const bool selectionVisible = !inspectAsset_;
 
@@ -656,6 +685,8 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world->get(modelId, e)) : nullptr;
             const bool marker = serverOnlyId != kInvalidComponent && world->has(serverOnlyId, e);
             if (!model && !marker && colliderId != kInvalidComponent && world->has(colliderId, e)) continue;  // collision only: wireframe
+            if (!model && ((terrainId != kInvalidComponent && world->has(terrainId, e)) || (terrainVolumeId != kInvalidComponent && world->has(terrainVolumeId, e))))
+                continue;
             if (!model && !marker && (render::isLightOnly(*world, e, modelId) || render::isCameraOnly(*world, e, modelId))) continue;  // icon overlay
             if (marker && !session_ && !settings_.showServerMarkers) continue;
             if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;  // hidden in the Hierarchy

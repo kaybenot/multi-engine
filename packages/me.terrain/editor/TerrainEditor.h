@@ -1,0 +1,169 @@
+#pragma once
+// The terrain's editor package (package me.terrain). Split over several files:
+//
+//   TerrainEditor.cpp     creating terrains, saving, undo of brush strokes, baking the Terrain
+//                         Volumes (watching them and rebuilding what they changed), menus, tools
+//                         for AI assistants (MCP)
+//   TerrainInspector.cpp  the Terrain component's inspector: tools, brush, layers (the material),
+//                         settings; the volumes' inspector; the material asset's inspector
+//   TerrainScene.cpp      the scene view: brushes, the ramp and the stamp, volume outlines and
+//                         spline handles, clicks on terrains (picking)
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorPackage.h"
+#include "me/terrain/TerrainBrushes.h"
+#include "me/terrain/TerrainStore.h"
+#include "me/terrain/TerrainVolumes.h"
+#include "me/world/Builtins.h"
+
+namespace me::editor {
+
+namespace fs = std::filesystem;
+inline constexpr const char* kTerrainPackageId = "me.terrain";
+
+// What the Terrain inspector's toolbar selects.
+enum class TerrainMode : int { None = -1, Sculpt = 0, Paint = 1, Holes = 2, Settings = 3 };
+// Sculpt tools beyond the brushes of TerrainBrushes.h.
+enum class SculptExtra : int { None = 0, Ramp = 1, Stamp = 2 };
+
+class TerrainEditor final : public EditorPackage {
+public:
+    // ---- EditorPackage
+    void attach(EditorContext& context) override;
+    void detach() override;
+    void update(float dt) override;
+    void onEvent(EditorEvent event) override;
+    void onPlayStarted() override;
+    void drawMenu(Menu menu) override;
+    bool customizeField(const ComponentDesc& component, const FieldDesc& field, const uint8_t* data, FieldWidget& out) override;
+    bool drawComponentExtras(World& world, EntityId entity, const ComponentDesc& component) override;
+    bool drawAssetInspector(const AssetInfo& asset) override;
+    void drawCreateMenu(const fs::path& folder) override;
+    void drawSceneOverlay(const SceneOverlay& view) override;
+    void sceneTool(SceneToolInput& view) override;
+    bool raycastScene(const World& world, Vec3 origin, Vec3 direction, float& distance, EntityId& entity) override;
+    void registerTools(ToolRegistry& tools) override;
+
+    // ---- shared by the files
+    // A new terrain entity with its data and material files (Assets/Terrains/). Returns the entity.
+    EntityId createTerrain(const char* name, uint32_t resolution, float size, Vec3 position, uint64_t material = 0, const TerrainData* edgeFrom = nullptr,
+                           int edgeSide = -1);
+    EntityId createVolume(TerrainShape shape, Vec3 position);
+    uint64_t createMaterialFile(const fs::path& folder, const char* name);
+    bool saveAll(std::string* error = nullptr);
+
+    // Brush strokes: begin, any number of dabs, end (one undo step).
+    void beginStroke();
+    void endStroke();
+    // Applies the current brush at a world point to every terrain under it; dt in seconds.
+    void dab(World& world, Vec3 point, float dt, bool invert);
+    // After the base data of a terrain changed in `samples`: final = base + volumes there.
+    void recompose(World& world, EntityId terrain, const TerrainRect& samples);
+    void recomposeAll(World& world, EntityId terrain);
+    std::vector<PlacedVolume> volumesOf(const World& world) const;
+
+    // Undo of terrain data (outside the scene): every changed base region is a delta between revisions.
+    void recordChange(uint64_t asset, TerrainData& data, const TerrainRect& samples, const TerrainRect& texels);
+    void touchMaterial(uint64_t asset);
+    void materialEdited(uint64_t asset);
+
+    // Inspector parts
+    bool drawTerrainInspector(World& world, EntityId entity);
+    bool drawVolumeInspector(World& world, EntityId entity);
+    bool drawLayers(uint64_t materialAsset, TerrainMaterial& material, bool editable);
+    bool drawBrushSettings();
+    bool texturePicker(const char* id, uint64_t& texture);
+
+    // ---- state
+    TerrainMode mode_ = TerrainMode::None;
+    Brush brush_;
+    BrushTool sculptTool_ = BrushTool::Raise;
+    SculptExtra extra_ = SculptExtra::None;
+    float holeStrength_ = 1.0f;
+    bool randomRotation_ = false;
+    TerrainVolume stamp_ = defaultVolume(TerrainShape::Hill);
+    float rampWidth_ = 8.0f;
+    std::vector<uint8_t> customMask_;
+    uint64_t customMaskAsset_ = 0;
+    int selectedLayer_ = 0;
+    std::string rawPath_;
+    float rawMin_ = 0.0f, rawMax_ = 600.0f;
+    std::string status_;  // last message of the inspector (import, save, ...)
+
+    // scene tool
+    bool stroking_ = false;
+    bool rampDragging_ = false;
+    Vec3 rampStart_;
+    Vec3 lastDab_;
+    bool hasLastDab_ = false;
+    int dragPoint_ = -1;            // spline point being dragged
+    EntityId dragVolume_ = kInvalidEntity;
+    Vec3 brushPoint_;
+    bool brushOnTerrain_ = false;
+    std::chrono::steady_clock::time_point lastFrame_ = std::chrono::steady_clock::now();
+
+    // undo
+    struct Region {
+        TerrainRect samples, texels;
+        std::vector<float> heights;
+        std::vector<uint8_t> holes;
+        std::array<std::vector<uint8_t>, TerrainData::kPlanes> paint;
+    };
+    struct Delta {
+        uint64_t asset = 0;
+        uint64_t before = 0, after = 0;  // revisions
+        Region from, to;
+        size_t bytes = 0;
+    };
+    struct Shadow {  // the base data as of the last recorded revision
+        std::vector<float> heights;
+        std::vector<uint8_t> holes;
+        std::array<std::vector<uint8_t>, TerrainData::kPlanes> paint;
+        uint32_t resolution = 0, paintResolution = 0;
+    };
+    std::unordered_map<uint64_t, uint64_t> revision_;  // per terrain asset (0 = as loaded)
+    std::unordered_map<uint64_t, Shadow> shadows_;
+    std::vector<Delta> history_;
+    uint64_t revisionCounter_ = 0;
+    size_t historyBytes_ = 0;
+    std::unordered_map<uint64_t, TerrainRect> strokeSamples_, strokeTexels_;  // per terrain asset during a stroke
+    std::unordered_set<uint64_t> touchedMaterials_;
+    bool restoring_ = false;
+    void registerUndo();
+    void restoreUndo(const nlohmann::json& state);
+    Region capture(const TerrainData& d, const TerrainRect& samples, const TerrainRect& texels) const;
+    Region captureShadow(const Shadow& s, const TerrainRect& samples, const TerrainRect& texels) const;
+    void applyRegion(uint64_t asset, const Region& r);
+    Shadow& shadowOf(uint64_t asset, const TerrainData& d);
+
+    // volume baking: what each volume looked like last time
+    struct Watched {
+        uint64_t hash = 0;
+        VolumeBounds bounds;
+    };
+    std::unordered_map<EntityId, Watched> watched_;
+    std::unordered_map<EntityId, Vec3> terrainOrigins_;
+    bool watchPrimed_ = false;
+    std::chrono::steady_clock::time_point lastCompose_{};
+    std::vector<VolumeBounds> pendingBounds_;
+    void watchVolumes();
+};
+
+// Small helpers shared by the files.
+EntityId terrainOf(const World& world, EntityId entity);  // the entity itself when it has a Terrain
+Terrain* terrainComponent(World& world, EntityId entity);
+TerrainVolume* volumeComponent(World& world, EntityId entity);
+const Transform* transformOf(const World& world, EntityId entity);
+
+}  // namespace me::editor

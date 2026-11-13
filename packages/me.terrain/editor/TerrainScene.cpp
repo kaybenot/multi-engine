@@ -1,0 +1,366 @@
+// The scene view of terrains (package me.terrain): brushes under the mouse, the ramp and the
+// stamp, volume outlines and the points of roads and rivers, clicks on terrains and volumes.
+#include <algorithm>
+#include <cmath>
+
+#include "TerrainEditor.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
+#include "me/world/World.h"
+
+namespace me::editor {
+namespace {
+
+constexpr float kPi = 3.14159265358979f;
+
+// Where a volume's marker is (clicked to select it).
+Vec3 markerOf(const PlacedVolume& pv) {
+    const uint32_t s = pv.volume.shape;
+    if ((s == static_cast<uint32_t>(TerrainShape::Road) || s == static_cast<uint32_t>(TerrainShape::River)) && pv.volume.pointCount > 0)
+        return pv.position + pv.volume.points[0];
+    return pv.position;
+}
+
+ImU32 toolColor(TerrainMode mode, BrushTool tool, bool invert) {
+    if (mode == TerrainMode::Paint) return tool == BrushTool::RestoreAuto || invert ? IM_COL32(230, 160, 60, 255) : IM_COL32(120, 200, 255, 255);
+    if (mode == TerrainMode::Holes) return invert ? IM_COL32(120, 220, 120, 255) : IM_COL32(240, 80, 80, 255);
+    switch (tool) {
+        case BrushTool::Raise: return invert ? IM_COL32(240, 110, 90, 255) : IM_COL32(110, 230, 120, 255);
+        case BrushTool::Lower: return invert ? IM_COL32(110, 230, 120, 255) : IM_COL32(240, 110, 90, 255);
+        case BrushTool::Smooth: return IM_COL32(120, 190, 255, 255);
+        case BrushTool::Flatten:
+        case BrushTool::SetHeight: return IM_COL32(250, 210, 90, 255);
+        case BrushTool::Erosion:
+        case BrushTool::Thermal: return IM_COL32(200, 150, 100, 255);
+        default: return IM_COL32(230, 230, 230, 255);
+    }
+}
+
+}  // namespace
+
+// ============================================================================ picking
+
+bool TerrainEditor::raycastScene(const World& world, Vec3 origin, Vec3 direction, float& distance, EntityId& entity) {
+    float best = 1e9f;
+    bool any = false;
+    float t = 0.0f;
+    uint32_t e = 0;
+    if (raycastTerrain(world, origin, direction, 100000.0f, t, e)) {
+        best = t;
+        entity = e;
+        any = true;
+    }
+    // volumes have no surface: their markers (a small ball, bigger far away) are clicked
+    for (const PlacedVolume& pv : volumesOf(world)) {
+        const Vec3 m = markerOf(pv);
+        const Vec3 to = m - origin;
+        const float along = dot(to, direction);
+        if (along <= 0.0f) continue;
+        const float r = std::max(0.8f, along * 0.012f);
+        const float d2 = lengthSq(to) - along * along;
+        if (d2 > r * r) continue;
+        const float hit = along - std::sqrt(r * r - d2);
+        if (hit < best) {
+            best = hit;
+            entity = static_cast<EntityId>(pv.id);
+            any = true;
+        }
+    }
+    if (any) distance = best;
+    return any;
+}
+
+// ============================================================================ overlay
+
+void TerrainEditor::drawSceneOverlay(const SceneOverlay& view) {
+    if (!view.world || view.playing) return;
+    const World& world = *view.world;
+    for (const PlacedVolume& pv : volumesOf(world)) {
+        const bool selected = static_cast<EntityId>(pv.id) == view.selected;
+        const ImU32 color = selected ? ui::accentColor() : IM_COL32(230, 200, 90, 110);
+        const float thickness = selected ? 2.2f : 1.3f;
+        const auto shape = static_cast<TerrainShape>(pv.volume.shape);
+        std::vector<Vec3> outline = volumeOutline(pv, 64);
+        const bool spline = shape == TerrainShape::Road || shape == TerrainShape::River;
+        // footprints lie on the ground (plateaus and ramps show their top)
+        for (Vec3& p : outline) {
+            if (spline) {
+                p.y += 0.3f;
+                continue;
+            }
+            const TerrainSample s = sampleTerrain(world, p, false);
+            if (shape == TerrainShape::Plateau) p.y = pv.position.y + 0.2f;
+            else if (s.found) p.y = s.height + 0.3f;
+        }
+        for (size_t i = 0; i + 1 < outline.size(); ++i) view.line(outline[i], outline[i + 1], color, thickness);
+        if (spline && selected) {
+            // the flat band's edges
+            const float half = std::max(pv.volume.width, 0.1f) * 0.5f;
+            const std::vector<Vec3> pts = volumeSpline(pv, 2.0f);
+            for (size_t i = 0; i + 1 < pts.size(); ++i) {
+                Vec3 dir = pts[i + 1] - pts[i];
+                dir.y = 0.0f;
+                const float len = std::sqrt(lengthSq(dir));
+                if (len < 1e-4f) continue;
+                const Vec3 side{-dir.z / len * half, 0.0f, dir.x / len * half};
+                view.line(pts[i] + side + Vec3{0, 0.3f, 0}, pts[i + 1] + side + Vec3{0, 0.3f, 0}, IM_COL32(230, 200, 90, 90), 1.0f);
+                view.line(pts[i] - side + Vec3{0, 0.3f, 0}, pts[i + 1] - side + Vec3{0, 0.3f, 0}, IM_COL32(230, 200, 90, 90), 1.0f);
+            }
+        }
+        if (shape == TerrainShape::Ramp) {  // which way it rises
+            const float c = std::cos(pv.yaw), s = std::sin(pv.yaw);
+            const float hz = std::abs(pv.volume.size.z) * 0.5f;
+            const Vec3 fwd{s, 0.0f, c};
+            const Vec3 a = pv.position - fwd * (hz * 0.6f), b = pv.position + fwd * (hz * 0.6f) + Vec3{0, pv.volume.size.y * 0.8f, 0};
+            view.line(a, b, color, thickness);
+        }
+        ImVec2 m;
+        if (view.project(markerOf(pv), m)) {
+            const float r = selected ? 6.0f : 4.5f;
+            view.draw->AddQuadFilled(ImVec2(m.x, m.y - r), ImVec2(m.x + r, m.y), ImVec2(m.x, m.y + r), ImVec2(m.x - r, m.y), color);
+        }
+    }
+}
+
+// ============================================================================ the tool
+
+void TerrainEditor::sceneTool(SceneToolInput& view) {
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::clamp(std::chrono::duration<float>(now - lastFrame_).count(), 0.0f, 0.1f);
+    lastFrame_ = now;
+    if (view.playing || !view.world) {
+        if (stroking_) endStroke();
+        rampDragging_ = false;
+        dragPoint_ = -1;
+        return;
+    }
+    World& world = *view.world;
+    ImGuiIO& io = ImGui::GetIO();
+
+    // ---- the points of a selected road / river
+    if (TerrainVolume* v = volumeComponent(world, view.selected)) {
+        const Transform* t = transformOf(world, view.selected);
+        const auto shape = static_cast<TerrainShape>(v->shape);
+        if (t && (shape == TerrainShape::Road || shape == TerrainShape::River)) {
+            const uint32_t count = std::min(v->pointCount, kVolumeMaxPoints);
+            int hovered = -1, hoveredMid = -1;
+            for (uint32_t i = 0; i < count; ++i) {
+                ImVec2 s;
+                if (!view.project(t->position + v->points[i], s)) continue;
+                const float dx = s.x - view.mouse.x, dy = s.y - view.mouse.y;
+                const bool over = dx * dx + dy * dy < 9.0f * 9.0f;
+                if (over) hovered = static_cast<int>(i);
+                const ImU32 c = static_cast<int>(i) == dragPoint_ || over ? IM_COL32(255, 255, 255, 255) : ui::accentColor();
+                view.draw->AddCircleFilled(s, 6.0f, c);
+                view.draw->AddCircle(s, 6.0f, IM_COL32(0, 0, 0, 160), 0, 1.5f);
+                if (i + 1 < count) {
+                    ImVec2 mid;
+                    if (view.project(t->position + (v->points[i] + v->points[i + 1]) * 0.5f, mid)) {
+                        const float mx = mid.x - view.mouse.x, my = mid.y - view.mouse.y;
+                        const bool overMid = mx * mx + my * my < 7.0f * 7.0f && hovered < 0;
+                        if (overMid) hoveredMid = static_cast<int>(i);
+                        const float r = 4.0f;
+                        view.draw->AddQuadFilled(ImVec2(mid.x, mid.y - r), ImVec2(mid.x + r, mid.y), ImVec2(mid.x, mid.y + r), ImVec2(mid.x - r, mid.y),
+                                                 overMid ? IM_COL32(255, 255, 255, 230) : IM_COL32(255, 255, 255, 120));
+                    }
+                }
+            }
+            float hitT = 0.0f;
+            uint32_t hitE = 0;
+            const bool onGround = raycastTerrain(world, view.rayOrigin, view.rayDirection, 100000.0f, hitT, hitE);
+            const Vec3 ground = view.rayOrigin + view.rayDirection * hitT;
+            if (hovered >= 0 || hoveredMid >= 0 || dragPoint_ >= 0 || (io.KeyCtrl && onGround && view.hovered)) {
+                view.captureMouse = true;
+                view.hideGizmo = true;
+            }
+            if (view.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                if (hovered >= 0 && io.KeyAlt) {
+                    if (count > 2) {
+                        for (uint32_t i = static_cast<uint32_t>(hovered); i + 1 < count; ++i) v->points[i] = v->points[i + 1];
+                        --v->pointCount;
+                        context_->markSceneChanged();
+                    }
+                } else if (hovered >= 0) {
+                    dragPoint_ = hovered;
+                    dragVolume_ = view.selected;
+                    context_->holdUndoStep(true);
+                } else if (hoveredMid >= 0 && count < kVolumeMaxPoints) {
+                    for (uint32_t i = count; i > static_cast<uint32_t>(hoveredMid) + 1; --i) v->points[i] = v->points[i - 1];
+                    v->points[hoveredMid + 1] = (v->points[hoveredMid] + v->points[hoveredMid + 2]) * 0.5f;
+                    ++v->pointCount;
+                    dragPoint_ = hoveredMid + 1;
+                    dragVolume_ = view.selected;
+                    context_->holdUndoStep(true);
+                } else if (io.KeyCtrl && onGround && count < kVolumeMaxPoints) {
+                    v->points[count] = ground - t->position;
+                    ++v->pointCount;
+                    context_->markSceneChanged();
+                }
+            }
+            if (dragPoint_ >= 0 && dragVolume_ == view.selected) {
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    if (onGround && static_cast<uint32_t>(dragPoint_) < count) v->points[dragPoint_] = ground - t->position;
+                } else {
+                    dragPoint_ = -1;
+                    context_->holdUndoStep(false);
+                    context_->markSceneChanged();
+                }
+            }
+            if (dragPoint_ >= 0 || hovered >= 0 || hoveredMid >= 0 || io.KeyCtrl) return;
+        }
+    } else if (dragPoint_ >= 0) {
+        dragPoint_ = -1;
+        context_->holdUndoStep(false);
+    }
+
+    // ---- brushes on a selected terrain
+    const bool brushing = terrainOf(world, view.selected) != kInvalidEntity &&
+                          (mode_ == TerrainMode::Sculpt || mode_ == TerrainMode::Paint || mode_ == TerrainMode::Holes);
+    if (!brushing) {
+        if (stroking_) endStroke();
+        rampDragging_ = false;
+        return;
+    }
+    if ((view.hovered || view.focused) && !io.WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) brush_.size = std::max(0.5f, brush_.size / 1.15f);
+        if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) brush_.size = std::min(4000.0f, brush_.size * 1.15f);
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) mode_ = TerrainMode::None;
+    }
+    float hitT = 0.0f;
+    uint32_t hitE = 0;
+    brushOnTerrain_ = !view.flying && raycastTerrain(world, view.rayOrigin, view.rayDirection, 100000.0f, hitT, hitE);
+    if (brushOnTerrain_) brushPoint_ = view.rayOrigin + view.rayDirection * hitT;
+    if (view.hovered) {
+        view.captureMouse = true;  // clicks paint, they do not select
+        view.hideGizmo = true;
+    }
+    const bool invert = io.KeyShift;
+    const ImU32 color = toolColor(mode_, mode_ == TerrainMode::Paint ? brush_.tool : sculptTool_, invert);
+
+    // ramp: drag from the bottom to the top
+    if (mode_ == TerrainMode::Sculpt && extra_ == SculptExtra::Ramp) {
+        if (brushOnTerrain_ && view.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            rampDragging_ = true;
+            rampStart_ = brushPoint_;
+        }
+        if (rampDragging_) {
+            const Vec3 end = brushPoint_;
+            const Vec3 dir = end - rampStart_;
+            const float len = std::sqrt(dir.x * dir.x + dir.z * dir.z);
+            if (len > 1e-3f) {
+                const Vec3 side{-dir.z / len * rampWidth_ * 0.5f, 0.0f, dir.x / len * rampWidth_ * 0.5f};
+                view.line(rampStart_ + side, end + side, color, 2.0f);
+                view.line(rampStart_ - side, end - side, color, 2.0f);
+                view.line(rampStart_ - side, rampStart_ + side, color, 2.0f);
+                view.line(end - side, end + side, color, 2.0f);
+                const float grade = std::atan2(std::abs(dir.y), len) * 180.0f / kPi;
+                ImVec2 s;
+                if (view.project(end, s))
+                    view.draw->AddText(ImVec2(s.x + 12, s.y - 8), grade > 45.0f ? IM_COL32(255, 120, 90, 255) : IM_COL32(255, 255, 255, 230),
+                                       trf("{:.0f} m, {:.1f} deg", len, grade).c_str());
+            }
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                rampDragging_ = false;
+                if (len > 0.5f) {
+                    for (const TerrainInstance& ti : terrainsIn(world)) {
+                        if (ti.data->runtimeOnly()) continue;
+                        shadowOf(ti.terrain.data, *ti.data);
+                        const BrushResult r = applyRamp(*ti.data, rampStart_ - ti.origin, end - ti.origin, rampWidth_, brush_.hardness, 1.0f);
+                        if (r.heights.empty()) continue;
+                        composeTerrain(*ti.data, ti.origin, volumesOf(world), r.heights);
+                        recordChange(ti.terrain.data, *ti.data, r.heights, {});
+                    }
+                    context_->markSceneChanged();
+                }
+            }
+        }
+        if (brushOnTerrain_) {
+            ImVec2 s;
+            if (view.project(brushPoint_, s)) view.draw->AddCircle(s, 5.0f, color, 0, 2.0f);
+        }
+        return;
+    }
+
+    // stamp: one click
+    if (mode_ == TerrainMode::Sculpt && extra_ == SculptExtra::Stamp) {
+        if (!brushOnTerrain_) return;
+        PlacedVolume pv{stamp_, brushPoint_, brush_.rotation * kPi / 180.0f, 0};
+        std::vector<Vec3> outline = volumeOutline(pv, 48);
+        for (Vec3& q : outline) {
+            const TerrainSample s = sampleTerrain(world, q, false);
+            q.y = (s.found ? s.height : q.y) + 0.3f;
+        }
+        for (size_t i = 0; i + 1 < outline.size(); ++i) view.line(outline[i], outline[i + 1], color, 2.0f);
+        if (view.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            for (const TerrainInstance& ti : terrainsIn(world)) {
+                if (ti.data->runtimeOnly()) continue;
+                shadowOf(ti.terrain.data, *ti.data);
+                const TerrainRect r = stampVolume(*ti.data, ti.origin, pv, brush_.strength);
+                if (r.empty()) continue;
+                composeTerrain(*ti.data, ti.origin, volumesOf(world), r);
+                recordChange(ti.terrain.data, *ti.data, r, ti.data->paintRectOf(r));
+            }
+            context_->markSceneChanged();
+        }
+        return;
+    }
+
+    // Ctrl+click: the target height of flatten / set height from the ground
+    if (brushOnTerrain_ && io.KeyCtrl && view.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && mode_ == TerrainMode::Sculpt) {
+        brush_.targetHeight = brushPoint_.y;
+        return;
+    }
+
+    // ---- the brush under the mouse: its outline on the ground, the hardness inside
+    if (brushOnTerrain_) {
+        const float radius = brush_.size * 0.5f;
+        for (int ring = 0; ring < 2; ++ring) {
+            const float r = ring == 0 ? radius : radius * std::clamp(brush_.hardness, 0.05f, 0.98f);
+            constexpr int kSegments = 56;
+            Vec3 prev{};
+            for (int i = 0; i <= kSegments; ++i) {
+                const float a = static_cast<float>(i) / kSegments * 2.0f * kPi;
+                Vec3 p = brushPoint_ + Vec3{std::cos(a) * r, 0.0f, std::sin(a) * r};
+                const TerrainSample s = sampleTerrain(world, p, false);
+                p.y = (s.found ? s.height : brushPoint_.y) + 0.15f;
+                if (i > 0) view.line(prev, p, ring == 0 ? color : (color & 0x00FFFFFFu) | 0x70000000u, ring == 0 ? 2.0f : 1.2f);
+                prev = p;
+            }
+        }
+        const TerrainSample here = sampleTerrain(world, brushPoint_, mode_ == TerrainMode::Paint);
+        ImVec2 s;
+        if (view.project(brushPoint_, s)) {
+            std::string text = trf("{:.1f} m", brushPoint_.y);
+            if (here.found) text += trf("  {:.0f} deg", here.slope);
+            if (mode_ == TerrainMode::Sculpt && (sculptTool_ == BrushTool::Flatten || sculptTool_ == BrushTool::SetHeight))
+                text += trf("  -> {:.1f} m", brush_.targetHeight);
+            view.draw->AddText(ImVec2(s.x + 14, s.y + 8), IM_COL32(255, 255, 255, 220), text.c_str());
+        }
+    }
+
+    // ---- strokes: dabs along the mouse's path, `spacing` brush sizes apart
+    if (brushOnTerrain_ && view.hovered && !io.KeyCtrl && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        beginStroke();
+        lastDab_ = brushPoint_;
+        hasLastDab_ = true;
+        dab(world, brushPoint_, std::max(dt, 1.0f / 60.0f), invert);
+    } else if (stroking_ && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (brushOnTerrain_) {
+            const float step = std::max(brush_.size * brush_.spacing, 0.05f);
+            const Vec3 d = brushPoint_ - lastDab_;
+            const float len = std::sqrt(d.x * d.x + d.z * d.z);
+            if (!hasLastDab_ || len < step) {
+                dab(world, brushPoint_, dt, invert);  // holding still: the brush keeps working
+            } else {
+                const int n = std::min(static_cast<int>(len / step), 64);
+                for (int i = 1; i <= n; ++i) dab(world, lastDab_ + d * (static_cast<float>(i) / static_cast<float>(n)), dt / static_cast<float>(n), invert);
+            }
+            lastDab_ = brushPoint_;
+            hasLastDab_ = true;
+        }
+    } else if (stroking_) {
+        endStroke();
+    }
+}
+
+}  // namespace me::editor

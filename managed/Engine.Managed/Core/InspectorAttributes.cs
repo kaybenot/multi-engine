@@ -33,6 +33,10 @@ public enum AssetKind
     VolumeProfile = 16,
     /// <summary>Visual effects (.vfx: VFX Graphs, GPU particles; package me.vfx).</summary>
     VisualEffect = 17,
+    /// <summary>Terrain data (.terrain: heights, painted layers, holes; package me.terrain).</summary>
+    Terrain = 18,
+    /// <summary>Terrain materials (.terrainmat: layers and their rules; package me.terrain).</summary>
+    TerrainMaterial = 19,
 }
 
 /// <summary>

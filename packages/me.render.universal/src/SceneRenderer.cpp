@@ -6,6 +6,7 @@
 #include "Fog.h"
 #include "ScreenEffects.h"
 #include "Sky.h"
+#include "Terrain.h"
 #include "Water.h"
 #include "Vfx.h"
 #include "Shadows.h"
@@ -492,6 +493,15 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
             if (post_) logWarn("water is unavailable ({})", waterError);
             water_->shutdown();
             water_.reset();
+        }
+    }
+    terrain_ = std::make_unique<TerrainRenderer>();
+    {
+        std::string terrainError;
+        if (!terrain_->init(*this, post_.get(), frameSetLayout_, &terrainError)) {
+            if (post_) logWarn("terrains are unavailable ({})", terrainError);
+            terrain_->shutdown();
+            terrain_.reset();
         }
     }
     fog_ = std::make_unique<Fog>();
@@ -1332,6 +1342,7 @@ void SceneRenderer::invalidateAsset(uint64_t assetId) {
         shadersByAsset_.erase(it);
     }
     if (vfx_) vfx_->invalidate(assetId);
+    if (terrain_) terrain_->invalidateTexture(assetId);
     dropAssetMaterials();
 }
 
@@ -1346,6 +1357,7 @@ void SceneRenderer::invalidateAllAssets() {
         if (h) destroyShader(h);
     shadersByAsset_.clear();
     if (vfx_) vfx_->invalidateAll();
+    if (terrain_) terrain_->invalidateTexture(0);
     dropAssetMaterials();
 }
 
@@ -1882,6 +1894,21 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         if (build_.atlas) b.read(build_.atlas);
     };
 
+    // --- terrains: what brushes changed (uploaded first), the patches of the camera and the cascades
+    const bool terrainVisible = terrain_ && [&] {
+        TerrainRenderer::Inputs ti;
+        ti.graph = &graph_;
+        ti.frameIndex = frameIndex;
+        ti.terrains = &view.lighting.terrains;
+        ti.camera = view.cameraPosition;
+        ti.viewProj = viewProjNoJitter;
+        // the same detail on screen at any resolution and field of view (1080 lines at 60 degrees = 1)
+        ti.lodScale = view.orthographic ? 1.0f : static_cast<float>(height_) / (2.0f * std::tan(view.fovY * 0.5f)) / 935.3f;
+        if (shadowMapsBound) ti.cascades = &planner.cascades();
+        if (!terrain_->prepare(ti)) return false;
+        useMaterial(0);  // its block fills the material binding of the terrain's set 0
+        return true;
+    }();
     if (!skinJobs_.empty()) {
         graph_.addPass("Skinning", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes vertex buffers the graph does not track
@@ -2018,7 +2045,8 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     // MSAA: the opaque objects into multisampled targets, resolved before the sky (unless features
     // already drew into the camera targets: then this frame goes without)
     const uint32_t samples = msaaSamples();
-    const bool msaa = samples > 1 && opaqueCount > 0 && !build_.colorStarted && !build_.depthStarted && effects_ && effects_->msaaReady();
+    const bool anyOpaque = opaqueCount > 0 || terrainVisible;
+    const bool msaa = samples > 1 && anyOpaque && !build_.colorStarted && !build_.depthStarted && effects_ && effects_->msaaReady();
     RGTexture msColor, msDepth;
     bool msDepthStarted = false;
     if (msaa) {
@@ -2027,7 +2055,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     }
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
-    if ((wantAO || wantSSR) && !prepassSpirv_.empty() && opaqueCount > 0) {
+    if ((wantAO || wantSSR) && !prepassSpirv_.empty() && anyOpaque) {
         const RGTexture normals = graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat});
         if (msaa) {
             // multisampled depth + normals (the opaque pass reuses the depth), sample 0 of both for the effects
@@ -2035,7 +2063,10 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, msNormals, RGLoad::Clear, {0, 0, 0, 0});
                 b.setDepth(msDepth, RGLoad::Clear, 1.0f, true);
-                return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount); };
+                return [this, opaqueCount, terrainVisible](RGContext& c) {
+                    drawPrepass(c, 0, opaqueCount);
+                    if (terrainVisible) drawTerrainPrepass(c);
+                };
             });
             msDepthStarted = true;
             effects_->recordMsaaPrepassResolve(graph_, frameIndex, msDepth, msNormals, build_.depth, normals);
@@ -2044,7 +2075,10 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, normals, RGLoad::Clear, {0, 0, 0, 0});
                 b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
-                return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount); };
+                return [this, opaqueCount, terrainVisible](RGContext& c) {
+                    drawPrepass(c, 0, opaqueCount);
+                    if (terrainVisible) drawTerrainPrepass(c);
+                };
             });
         }
         graph_.setTexture("CameraNormals", normals);
@@ -2066,8 +2100,9 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             readShadows(b);
             readEnvironment(b);
             readScreenEffects(b);
-            return [this, opaqueCount](RGContext& c) {
+            return [this, opaqueCount, terrainVisible](RGContext& c) {
                 drawRange(c, 0, opaqueCount, false);
+                if (terrainVisible) drawTerrainOpaque(c);
                 if (vfx_) vfx_->drawOpaque(c);
             };
         });
@@ -2078,8 +2113,9 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
             readShadows(b);
             readEnvironment(b);
             readScreenEffects(b);
-            return [this, opaqueCount](RGContext& c) {
+            return [this, opaqueCount, terrainVisible](RGContext& c) {
                 drawRange(c, 0, opaqueCount, false);
+                if (terrainVisible) drawTerrainOpaque(c);
                 if (vfx_) vfx_->drawOpaque(c);
             };
         });
@@ -2638,6 +2674,17 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     // --- run it
     graph_.compile();
     graph_.execute(cmd);
+    if (terrainVisible) {
+        const TerrainRenderer::Stats& ts = terrain_->stats();
+        stats_.drawCalls += ts.drawCalls;
+        stats_.triangles += ts.triangles;
+        stats_.shadowDrawCalls += ts.shadowDrawCalls;
+        stats_.shadowTriangles += ts.shadowTriangles;
+        stats_.terrains = ts.terrains;
+        stats_.terrainPatches = ts.patches;
+    } else {
+        stats_.terrains = stats_.terrainPatches = 0;
+    }
     target.prevViewProj = viewProjNoJitter;
     target.prevCamera = view.cameraPosition;
     target.hasPrev = true;
@@ -2985,6 +3032,18 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
     }
 }
 
+void SceneRenderer::drawTerrainOpaque(RGContext& c) {
+    if (!terrain_) return;
+    const size_t material = materialOffsets_.empty() || materialOffsets_[0] == SIZE_MAX ? 0 : materialOffsets_[0];
+    terrain_->drawOpaque(c, build_.frameSet, static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(material));
+}
+
+void SceneRenderer::drawTerrainPrepass(RGContext& c) {
+    if (!terrain_) return;
+    const size_t material = materialOffsets_.empty() || materialOffsets_[0] == SIZE_MAX ? 0 : materialOffsets_[0];
+    terrain_->drawPrepass(c, build_.frameSet, static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(material));
+}
+
 void SceneRenderer::drawGrid(RGContext& c) {
     const SceneView& view = *build_.view;
     stats_.calls.push_back({0, 0, 0, 1, 6, 0, true, true});
@@ -3295,6 +3354,9 @@ void SceneRenderer::recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet
             viewport(0, 0, d.size);
             drawCasters(d);
             if (vfx_) vfx_->drawShadows(cmd, casterSet, d.frameOffset);  // mesh particles: main light only
+            if (terrain_ && terrain_->visible())  // terrains: main light only
+                terrain_->drawShadows(cmd, casterSet, static_cast<uint32_t>(d.frameOffset), static_cast<uint32_t>(materialOffsets_.empty() ? 0 : materialOffsets_[0]),
+                                      d.layer, shadowMaps_.format, depthClamp_);
             vkCmdEndRendering(cmd);
         }
     }
@@ -3352,6 +3414,10 @@ void SceneRenderer::shutdown() {
     if (water_) {
         water_->shutdown();
         water_.reset();
+    }
+    if (terrain_) {
+        terrain_->shutdown();
+        terrain_.reset();
     }
     if (sky_) {
         sky_->shutdown();

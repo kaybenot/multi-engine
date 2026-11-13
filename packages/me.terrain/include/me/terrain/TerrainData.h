@@ -1,0 +1,174 @@
+#pragma once
+// The data of one terrain (a .terrain file): a square heightmap of resolution x resolution
+// samples (2^k + 1, 129..4097) over size x size meters, with
+//
+//   base     what was sculpted and painted by hand (the editor's brushes change it)
+//   final    base + the Terrain Volumes over it: what the game draws and collides with
+//
+// for the heights (meters above the Transform) and the painted layers (16 weights per texel of
+// a separate, usually finer, paint map: 4 RGBA8 planes of 4 layers each; whatever the weights of
+// a texel leave free up to 1 goes to the material's procedural rules, TerrainMaterial.h), plus
+// holes (samples without ground or collision: cave mouths, tunnels).
+//
+// Derived data kept up to date by finalChanged(): a normal / curvature / hole map (RGBA8 per
+// sample, what the renderer samples) and a min / max height quadtree over leaves of 32 x 32
+// cells (the renderer's level of detail selection and fast ray casts).
+//
+// The editor reads and writes everything; game processes (load(..., runtimeOnly)) only the final
+// layers. Files are little endian:
+//   "METERR" + version byte + flags byte, uint32 resolution, uint32 paint resolution,
+//   float size, float min height, float max height, uint32 base plane mask, uint32 final plane mask,
+//   uint16 base heights (quantized to [min, max]), uint16 final heights, hole bits, base paint
+//   planes (paint resolution^2 x 4 bytes each, planes in the mask only), final paint planes.
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "me/core/Export.h"
+#include "me/core/Math.h"
+
+namespace me {
+
+// A rectangle of samples (heights) or texels (paint): [x0, x1) x [z0, z1).
+struct TerrainRect {
+    int x0 = 0, z0 = 0, x1 = 0, z1 = 0;
+    bool empty() const { return x1 <= x0 || z1 <= z0; }
+    int width() const { return x1 - x0; }
+    int height() const { return z1 - z0; }
+    void merge(const TerrainRect& o) {
+        if (o.empty()) return;
+        if (empty()) {
+            *this = o;
+            return;
+        }
+        x0 = x0 < o.x0 ? x0 : o.x0;
+        z0 = z0 < o.z0 ? z0 : o.z0;
+        x1 = x1 > o.x1 ? x1 : o.x1;
+        z1 = z1 > o.z1 ? z1 : o.z1;
+    }
+    TerrainRect clamped(int w, int h) const {
+        TerrainRect r{x0 < 0 ? 0 : x0, z0 < 0 ? 0 : z0, x1 > w ? w : x1, z1 > h ? h : z1};
+        if (r.empty()) return {};
+        return r;
+    }
+    TerrainRect expanded(int n) const { return empty() ? TerrainRect{} : TerrainRect{x0 - n, z0 - n, x1 + n, z1 + n}; }
+};
+
+class ME_EXPORT TerrainData {
+public:
+    static constexpr uint32_t kMaxLayers = 16;
+    static constexpr uint32_t kPlanes = 4;      // RGBA8 paint planes (4 layers each)
+    static constexpr uint32_t kLeafCells = 32;  // cells per side of a quadtree leaf
+    static constexpr uint32_t kMinResolution = 129;
+    static constexpr uint32_t kMaxResolution = 4097;
+
+    // A flat terrain at `height` meters. resolution: rounded to 2^k + 1; paint resolution 0 =
+    // resolution - 1.
+    void create(uint32_t resolution, float size, float height = 0.0f, uint32_t paintResolution = 0);
+    bool valid() const { return resolution_ >= kMinResolution; }
+
+    uint32_t resolution() const { return resolution_; }
+    uint32_t paintResolution() const { return paintResolution_; }
+    float size() const { return size_; }
+    float cellSize() const { return size_ / static_cast<float>(resolution_ - 1); }
+    void setSize(float meters);  // keeps the samples (stretches the terrain)
+    // Resamples heights and holes to a new resolution, the paint to a new paint resolution (0: keep).
+    void resample(uint32_t resolution, uint32_t paintResolution = 0);
+    static uint32_t validResolution(uint32_t wanted);
+
+    // ---- heights (meters above the Transform), row major: index = z * resolution + x
+    const std::vector<float>& heights() const { return final_; }
+    std::vector<float>& finalHeights() { return final_; }  // writers call finalChanged() afterwards
+    std::vector<float>& baseHeights() { return base_; }
+    const std::vector<float>& baseHeights() const { return base_; }
+    float heightAt(int x, int z) const;  // final, clamped to the edges
+    std::vector<uint8_t>& holes() { return holes_; }
+    const std::vector<uint8_t>& holes() const { return holes_; }
+    bool holeAt(int x, int z) const;
+
+    // ---- painted layers: plane p holds layers 4p..4p+3 (RGBA), row major per plane
+    uint8_t* paint(bool final, uint32_t plane) { return (final ? finalPaint_ : basePaint_)[plane].data(); }
+    const uint8_t* paint(bool final, uint32_t plane) const { return (final ? finalPaint_ : basePaint_)[plane].data(); }
+    std::array<std::vector<uint8_t>, kPlanes>& basePaint() { return basePaint_; }
+    std::array<std::vector<uint8_t>, kPlanes>& finalPaint() { return finalPaint_; }
+    // Weight 0..255 of a layer at a paint texel.
+    uint8_t paintAt(bool final, uint32_t layer, int x, int z) const;
+    // Paint texel <-> heightmap sample (rectangles covering each other).
+    TerrainRect paintRectOf(const TerrainRect& samples) const;
+    TerrainRect sampleRectOf(const TerrainRect& texels) const;
+
+    // ---- queries in local meters (x, z from the corner); final data
+    bool contains(float x, float z) const { return x >= 0.0f && z >= 0.0f && x <= size_ && z <= size_; }
+    float height(float x, float z) const;  // on the two triangles of the cell (as collision and rendering)
+    Vec3 normal(float x, float z) const;   // smooth (bilinear over the samples' normals)
+    float curvature(float x, float z) const;  // -1 (ridge) .. 1 (gully), as the material rules see it
+    bool hole(float x, float z) const;
+    void paintWeights(float x, float z, float out[kMaxLayers]) const;  // 0..1, bilinear
+    // Local ray (origin relative to the corner); t = distance along the (normalized) direction.
+    bool raycast(Vec3 origin, Vec3 direction, float maxDistance, float& t) const;
+
+    // ---- derived data (after finalChanged)
+    // RGBA8 per sample: normal x, normal z (* 0.5 + 0.5), curvature (* 0.5 + 0.5), 255 = hole.
+    const std::vector<uint8_t>& derived() const { return derived_; }
+    uint32_t leafCount() const { return leaves_; }  // leaves per side
+    uint32_t treeLevels() const { return static_cast<uint32_t>(tree_.size()); }
+    // Height range of quadtree node (level 0 = leaves of 32 cells, nodes per side = leafCount >> level).
+    void nodeRange(uint32_t level, uint32_t x, uint32_t z, float& minHeight, float& maxHeight) const;
+    float minHeight() const { return tree_.empty() ? 0.0f : tree_.back()[0]; }
+    float maxHeight() const { return tree_.empty() ? 0.0f : tree_.back()[1]; }
+
+    // ---- changes
+    // After changing final heights / holes (`heights`, samples) or final paint (`paint`, texels):
+    // updates the derived map and the quadtree and remembers the change for consumers (GPU).
+    void finalChanged(const TerrainRect& heights, const TerrainRect& paint);
+    void finalChangedAll();
+    // Final = base (no volumes) in a rectangle of samples (and the paint under it).
+    void copyBaseToFinal(const TerrainRect& samples);
+    uint64_t version() const { return version_; }
+    // What changed after `version` (union of rectangles). False: too long ago, take everything.
+    bool changesSince(uint64_t version, TerrainRect& heights, TerrainRect& paint) const;
+    bool dirty() const { return dirty_; }  // changed since loaded / saved
+    void setDirty(bool d) { dirty_ = d; }
+
+    // ---- files
+    bool save(const std::filesystem::path& file, std::string* error = nullptr);
+    // runtimeOnly: only the final data (game processes); base data stays empty, the terrain is read only.
+    bool load(const std::filesystem::path& file, std::string* error = nullptr, bool runtimeOnly = false);
+    bool runtimeOnly() const { return runtimeOnly_; }
+    // The collision file (Library/Imported/<id>.hcol, me/physics/HeightFieldCollision.h).
+    bool writeCollision(const std::filesystem::path& file, std::string* error = nullptr) const;
+    // 16-bit raw heightmaps (little endian, row major) as made by World Machine, Gaea, ...:
+    // value 0 = `minHeight`, 65535 = `maxHeight`. Import resamples to this terrain's resolution.
+    bool importRaw(const std::filesystem::path& file, float minHeight, float maxHeight, std::string* error = nullptr);
+    bool exportRaw(const std::filesystem::path& file, float& minHeight, float& maxHeight, std::string* error = nullptr) const;
+
+private:
+    void updateDerived(const TerrainRect& samples);
+    void updateTree(const TerrainRect& samples);
+    void buildTree();
+    float cellHeight(int x, int z, float fx, float fz) const;
+
+    uint32_t resolution_ = 0;
+    uint32_t paintResolution_ = 0;
+    float size_ = 0.0f;
+    uint32_t leaves_ = 0;
+    std::vector<float> base_, final_;
+    std::vector<uint8_t> holes_;
+    std::array<std::vector<uint8_t>, kPlanes> basePaint_, finalPaint_;
+    std::vector<uint8_t> derived_;
+    std::vector<std::vector<float>> tree_;  // per level: (min, max) per node, row major
+    struct Change {
+        uint64_t version;
+        TerrainRect heights, paint;
+    };
+    std::deque<Change> changes_;
+    uint64_t version_ = 1;
+    uint64_t oldestKnown_ = 1;  // changes before this one were forgotten
+    bool dirty_ = false;
+    bool runtimeOnly_ = false;
+};
+
+}  // namespace me

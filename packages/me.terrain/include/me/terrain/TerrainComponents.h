@@ -1,0 +1,92 @@
+#pragma once
+// Terrains as components (package me.terrain).
+//
+// A Terrain is a square heightmap whose corner (x = 0, z = 0 of the heightmap) is at its
+// Transform's position; heights are meters above the Transform. Rotation and scale of the
+// Transform are ignored (terrains tile side by side: put the next one `size` meters further).
+// The heights, the painted layers and the holes live in a .terrain file (TerrainData.h), the
+// look in a .terrainmat file (TerrainMaterial.h) that tiles can share.
+//
+// A TerrainVolume shapes the terrains under it without touching what was sculpted: plateaus and
+// ramps with embankments no steeper than `slope`, roads and river beds along a spline of points,
+// hills, mountains, craters, ridges, terraces, noise, smoothing. Volumes are edit-time objects:
+// the editor bakes their result into the .terrain file (the game pays nothing for them, the
+// server and every client read the same heights), and they never reach clients.
+#include <cstdint>
+
+#include "me/core/Export.h"
+#include "me/core/Math.h"
+
+namespace me {
+
+class ComponentRegistry;
+
+struct Terrain {
+    uint64_t data = 0;          // AssetId of the .terrain file
+    uint64_t material = 0;      // AssetId of the .terrainmat file (0 = the default material)
+    float detail = 1.0f;        // level of detail: distance multiplier (2 = full detail twice as far)
+    uint32_t castShadows = 1;
+    uint32_t collision = 1;     // a height field collider (package me.physics) on the server and the clients
+    float friction = 0.6f;      // of the collider
+    uint32_t layers = 1;        // rendering layers (like Model::layers)
+};
+
+enum class TerrainShape : uint32_t {
+    Plateau = 0,   // flat top at the Transform's height, embankments at `slope` degrees
+    Ramp = 1,      // an incline along local Z rising `size.y` meters, embankments at `slope`
+    Road = 2,      // a flat band of `width` along the points, embankments at `slope`
+    River = 3,     // a bed `size.y` meters below the points, banks at `slope`
+    Hill = 4,      // a smooth bump `size.y` high (negative: a hollow)
+    Mountain = 5,  // a peak `size.y` high with ridges and gullies
+    Crater = 6,    // a bowl `size.y` deep with a raised rim
+    Ridge = 7,     // a long crest along local Z, `size.y` high
+    Valley = 8,    // a wide U-shaped valley along local Z, `size.y` deep
+    Terraces = 9,  // the ground cut into steps of `step` meters
+    Noise = 10,    // fractal bumps up to `size.y` meters
+    Smooth = 11,   // softens the ground (radius `step` meters)
+    Count
+};
+
+enum class TerrainBlend : uint32_t {
+    Auto = 0,   // what the shape does best (plateaus, ramps and roads: Set; rivers: Lower; hills: Add, ...)
+    Set = 1,    // raise and lower to the shape
+    Raise = 2,  // only where the shape is higher than the ground
+    Lower = 3,  // only where the shape is lower than the ground
+    Add = 4,    // the shape's height added to the ground
+};
+
+inline constexpr uint32_t kVolumeMaxPoints = 16;
+
+struct TerrainVolume {
+    uint32_t shape = 0;             // TerrainShape
+    uint32_t blend = 0;             // TerrainBlend
+    Vec3 size{30.0f, 10.0f, 30.0f}; // footprint width (x) and length (z) in meters, height (y) of the shape
+    float falloff = 6.0f;           // meters over which the edge blends into the ground
+    float slope = 30.0f;            // degrees: the steepest embankment / bank / ramp side it makes
+    float strength = 1.0f;          // 0..1
+    float noise = 0.0f;             // 0..1: natural irregularity of the shape and its edge
+    float noiseScale = 25.0f;       // meters
+    uint32_t seed = 1;
+    float step = 4.0f;              // terraces: step height; smooth: radius (meters)
+    float width = 6.0f;             // road / river: width of the flat band (meters)
+    int32_t paintLayer = -1;        // terrain material layer painted under the shape (-1: none)
+    float paintStrength = 1.0f;     // 0..1
+    int32_t priority = 0;           // order: lower first, later volumes work on the result
+    uint32_t ellipse = 1;           // footprint: 1 = ellipse, 0 = rectangle
+    uint32_t pointCount = 0;        // road / river: points used
+    Vec3 points[kVolumeMaxPoints];  // road / river: the spline's points (meters, relative to the Transform's position)
+};
+
+inline constexpr const char* kTerrainName = "MultiEngine.Terrain";
+inline constexpr const char* kTerrainVolumeName = "MultiEngine.TerrainVolume";
+
+ME_EXPORT void registerTerrainComponents(ComponentRegistry& registry);
+
+// English names (the editor translates them).
+ME_EXPORT const char* terrainShapeName(TerrainShape shape);
+// What `blend = Auto` means for a shape.
+ME_EXPORT TerrainBlend effectiveBlend(const TerrainVolume& v);
+// The defaults that make a shape look right when it is created.
+ME_EXPORT TerrainVolume defaultVolume(TerrainShape shape);
+
+}  // namespace me

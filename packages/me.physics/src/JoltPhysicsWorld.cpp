@@ -15,6 +15,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -37,6 +38,7 @@
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/physics/CollisionMesh.h"
+#include "me/physics/HeightFieldCollision.h"
 #include "me/world/World.h"
 
 namespace me {
@@ -200,6 +202,49 @@ JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
     }
     slot = result.Get();
     return slot;
+}
+
+// Terrains (package me.terrain): static height fields made from their collision files
+// (Library/Imported/<id>.hcol, written by the editor), shared like mesh shapes and made again
+// when the file changes (the terrain was sculpted and saved).
+struct CachedHeightField {
+    std::filesystem::file_time_type stamp{};
+    JPH::RefConst<JPH::Shape> shape;
+    bool failed = false;
+};
+std::mutex g_heightFieldsMutex;
+std::unordered_map<uint64_t, CachedHeightField> g_heightFields;
+
+JPH::RefConst<JPH::Shape> heightFieldShape(uint64_t asset, uint64_t& version) {
+    AssetDatabase* assets = activeAssets();
+    if (!assets || !asset) return nullptr;
+    const std::filesystem::path file = assets->importedPath(asset, ".hcol");
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(file, ec);
+    if (ec) return nullptr;
+    version = static_cast<uint64_t>(stamp.time_since_epoch().count());
+    std::lock_guard lock(g_heightFieldsMutex);
+    CachedHeightField& cached = g_heightFields[asset];
+    if (cached.stamp != stamp) cached = {stamp, nullptr, false};
+    if (cached.shape || cached.failed) return cached.shape;
+    HeightFieldCollision hf;
+    std::string error;
+    if (!readHeightFieldCollision(file, hf, &error)) {
+        logError("physics: {}", error);
+        cached.failed = true;
+        return nullptr;
+    }
+    JPH::HeightFieldShapeSettings settings(hf.heights.data(), JPH::Vec3::sZero(), JPH::Vec3(hf.cellSize, 1.0f, hf.cellSize), hf.samples);
+    settings.mBlockSize = 4;
+    settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.01f);
+    JPH::ShapeSettings::ShapeResult result = settings.Create();
+    if (result.HasError()) {
+        logError("physics: terrain collider of asset {:016x}: {}", asset, result.GetError().c_str());
+        cached.failed = true;
+        return nullptr;
+    }
+    cached.shape = result.Get();
+    return cached.shape;
 }
 
 // Shape of a Collider at a given scale; the shape's local origin is the entity origin.
@@ -422,6 +467,47 @@ struct JoltPhysicsWorld::Impl {
         }
     }
 
+    // A terrain's height field: static, at the entity's position, never rotated (terrains tile).
+    void syncTerrain(EntityId e, uint64_t asset, Vec3 position, float friction) {
+        uint64_t version = 0;
+        JPH::RefConst<JPH::Shape> shape = heightFieldShape(asset, version);
+        uint32_t frictionBits = 0;
+        std::memcpy(&frictionBits, &friction, 4);
+        const uint64_t key = hashCombine(hashCombine(hashCombine(0x7E77A1Full, asset), version), frictionBits);
+        auto it = bodies.find(e);
+        if (it != bodies.end() && it->second.key != key) {
+            removeBody(it->second);
+            bodies.erase(it);
+            it = bodies.end();
+        }
+        if (it != bodies.end()) {
+            BodyRec& rec = it->second;
+            rec.seen = true;
+            if (!nearlyEqual(position, rec.position)) {
+                bi().SetPosition(rec.id, toJR(position), JPH::EActivation::DontActivate);
+                rec.position = position;
+            }
+            return;
+        }
+        if (!shape) return;  // no collision file (yet)
+        JPH::BodyCreationSettings s(shape, toJR(position), JPH::Quat::sIdentity(), JPH::EMotionType::Static, Layers::kStatic);
+        s.mUserData = e;
+        s.mFriction = friction;
+        JPH::Body* body = bi().CreateBody(s);
+        if (!body) {
+            logError("physics: body limit reached, terrain {} has no collision", e);
+            return;
+        }
+        bi().AddBody(body->GetID(), JPH::EActivation::DontActivate);
+        ++addedSinceOptimize;
+        BodyRec rec;
+        rec.id = body->GetID();
+        rec.key = key;
+        rec.position = position;
+        rec.seen = true;
+        bodies.emplace(e, rec);
+    }
+
     // ---- characters
 
     CharRec* createCharacter(EntityId e, const CharacterController& cc, const Transform& t) {
@@ -538,6 +624,32 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         Transform shown = *t;
         if (im.role == Role::Client && rb && rb->motion != static_cast<uint32_t>(BodyMotion::Static) && pose && *pose) (*pose)(e, shown);
         im.syncBody(e, *collider, shown, rb, false, nullptr, dt);
+    }
+
+    // Terrains (package me.terrain: found by name, physics does not link it): a height field each,
+    // unless the entity has a Collider of its own.
+    if (const ComponentId terrainId = reg.idOf("MultiEngine.Terrain"); terrainId != kInvalidComponent) {
+        uint32_t dataOffset = UINT32_MAX, collisionOffset = UINT32_MAX, frictionOffset = UINT32_MAX;
+        for (const FieldDesc& f : reg.get(terrainId).fields) {
+            if (f.name == "data" && f.kind == FieldKind::Asset && f.size == 8) dataOffset = f.offset;
+            if (f.name == "collision" && f.size == 4) collisionOffset = f.offset;
+            if (f.name == "friction" && f.kind == FieldKind::Float && f.size == 4) frictionOffset = f.offset;
+        }
+        if (dataOffset != UINT32_MAX)
+            for (EntityId e : world.entitiesWith(terrainId)) {
+                if (world.has(colliderId, e)) continue;
+                const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+                const auto* bytes = static_cast<const uint8_t*>(world.get(terrainId, e));
+                if (!t || !bytes) continue;
+                uint64_t asset = 0;
+                uint32_t collision = 1;
+                float friction = 0.6f;
+                std::memcpy(&asset, bytes + dataOffset, 8);
+                if (collisionOffset != UINT32_MAX) std::memcpy(&collision, bytes + collisionOffset, 4);
+                if (frictionOffset != UINT32_MAX) std::memcpy(&friction, bytes + frictionOffset, 4);
+                if (!asset || !collision) continue;
+                im.syncTerrain(e, asset, t->position, friction);
+            }
     }
 
     for (auto it = im.bodies.begin(); it != im.bodies.end();) {

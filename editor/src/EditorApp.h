@@ -482,6 +482,8 @@ private:
     Vec3 groundPointUnder(ImVec2 mouse) const;
     Vec3 placementPoint() const;  // in front of the camera, on the ground
     EntityId pick(ImVec2 mouse) const;
+    // The nearest hit of EditorPackage::raycastScene over every package (terrains, ...).
+    bool packageRaycast(Vec3 origin, Vec3 direction, float& distance, EntityId& entity) const;
     void focusOn(EntityId e);
     void sampleStats(float dt);
 

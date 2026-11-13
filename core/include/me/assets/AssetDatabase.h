@@ -22,6 +22,8 @@ enum class AssetType : uint8_t {
     Font,          // .ttf / .otf
     VolumeProfile, // .volume: post-processing, sky, fog and clouds of Volume entities (package me.rendering)
     VisualEffect,  // .vfx: a VFX Graph (GPU particles; package me.vfx)
+    Terrain,       // .terrain: heights, painted layers and holes of a terrain (package me.terrain)
+    TerrainMaterial,  // .terrainmat: the layers of terrains and their rules (package me.terrain)
 };
 
 struct AssetInfo {

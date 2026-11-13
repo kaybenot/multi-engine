@@ -1,0 +1,244 @@
+// CPU tests of terrains: data and files, height and normal queries, ray casts, the quadtree,
+// change tracking, the material's rules and painting, volumes (embankments stay under their
+// slope, roads are flat across), brushes and the collision file.
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+
+#include <nlohmann/json.hpp>
+
+#include "me/physics/HeightFieldCollision.h"
+#include "me/terrain/TerrainBrushes.h"
+#include "me/terrain/TerrainData.h"
+#include "me/terrain/TerrainMaterial.h"
+#include "me/terrain/TerrainVolumes.h"
+
+using namespace me;
+
+namespace {
+int g_failures = 0, g_checks = 0;
+#define CHECK(cond)                                                                 \
+    do {                                                                            \
+        ++g_checks;                                                                 \
+        if (!(cond)) {                                                              \
+            ++g_failures;                                                           \
+            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
+        }                                                                           \
+    } while (0)
+
+bool near(float a, float b, float eps) { return std::abs(a - b) <= eps; }
+
+// The steepest slope (degrees) between neighboring samples inside a rectangle of meters.
+float steepest(const TerrainData& d, float x0, float z0, float x1, float z1) {
+    const float cell = d.cellSize();
+    float worst = 0.0f;
+    for (float z = z0; z < z1; z += cell)
+        for (float x = x0; x < x1; x += cell) {
+            const float h = d.height(x, z), hx = d.height(x + cell, z), hz = d.height(x, z + cell);
+            worst = std::max(worst, std::atan(std::max(std::abs(hx - h), std::abs(hz - h)) / cell) * 57.2958f);
+        }
+    return worst;
+}
+}  // namespace
+
+int main() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "me_terrain_tests";
+    std::filesystem::create_directories(dir);
+
+    std::printf("data\n");
+    {
+        TerrainData d;
+        d.create(250, 256.0f, 5.0f);  // rounded up to 257
+        CHECK(d.resolution() == 257);
+        CHECK(near(d.cellSize(), 1.0f, 1e-6f));
+        CHECK(d.leafCount() == 8);
+        CHECK(d.treeLevels() == 4);
+        CHECK(near(d.height(10.3f, 99.9f), 5.0f, 1e-5f));
+        CHECK(near(d.minHeight(), 5.0f, 1e-5f) && near(d.maxHeight(), 5.0f, 1e-5f));
+        // a slope along x: heights, normals, ray casts
+        for (uint32_t z = 0; z < d.resolution(); ++z)
+            for (uint32_t x = 0; x < d.resolution(); ++x) d.baseHeights()[z * d.resolution() + x] = static_cast<float>(x) * 0.5f;
+        d.copyBaseToFinal({0, 0, 257, 257});
+        d.finalChangedAll();
+        CHECK(near(d.height(10.5f, 3.0f), 5.25f, 1e-4f));
+        const Vec3 n = d.normal(100.0f, 100.0f);
+        CHECK(near(n.x, -0.5f / std::sqrt(1.25f), 1e-3f) && near(n.z, 0.0f, 1e-3f));
+        CHECK(near(d.maxHeight(), 128.0f, 1e-3f));
+        float t = 0.0f;
+        CHECK(d.raycast({50.0f, 200.0f, 50.0f}, {0.0f, -1.0f, 0.0f}, 1000.0f, t));
+        CHECK(near(t, 200.0f - 25.0f, 1e-2f));
+        CHECK(!d.raycast({50.0f, 200.0f, 50.0f}, {0.0f, 1.0f, 0.0f}, 1000.0f, t));
+        // the derived map: normal x of a slope down to -x
+        CHECK(d.derived()[(100 * 257 + 100) * 4 + 0] < 128);
+        // holes: no ray hit
+        for (int z = 40; z < 60; ++z)
+            for (int x = 40; x < 60; ++x) d.holes()[static_cast<size_t>(z) * 257 + static_cast<size_t>(x)] = 1;
+        d.finalChanged({40, 40, 60, 60}, {});
+        CHECK(!d.raycast({50.0f, 200.0f, 50.0f}, {0.0f, -1.0f, 0.0f}, 1000.0f, t) || t > 200.0f);
+        CHECK(d.hole(50.0f, 50.0f));
+        // change tracking
+        const uint64_t v = d.version();
+        d.finalChanged({10, 10, 20, 20}, {});
+        d.finalChanged({100, 100, 110, 105}, {5, 5, 6, 6});
+        TerrainRect hr, pr;
+        CHECK(d.changesSince(v, hr, pr));
+        CHECK(hr.x0 <= 10 && hr.x1 >= 110 && hr.z1 >= 105 && !pr.empty());
+        CHECK(!d.changesSince(0, hr, pr));
+        // files
+        const std::filesystem::path file = dir / "test.terrain";
+        CHECK(d.save(file));
+        TerrainData e;
+        CHECK(e.load(file));
+        CHECK(e.resolution() == 257 && near(e.size(), 256.0f, 1e-4f));
+        CHECK(near(e.height(10.5f, 3.0f), 5.25f, 0.02f));
+        CHECK(e.hole(50.0f, 50.0f));
+        TerrainData r;
+        CHECK(r.load(file, nullptr, true));
+        CHECK(r.runtimeOnly() && r.baseHeights().empty() && near(r.height(200.0f, 7.0f), 100.0f, 0.02f));
+        // collision file
+        CHECK(e.writeCollision(dir / "test.hcol"));
+        HeightFieldCollision hf;
+        CHECK(readHeightFieldCollision(dir / "test.hcol", hf));
+        CHECK(hf.samples == 257 && near(hf.cellSize, 1.0f, 1e-6f) && hf.heights[50 * 257 + 50] == kHeightFieldHole);
+        // resampling keeps the shape
+        e.resample(513);
+        CHECK(e.resolution() == 513 && near(e.height(100.0f, 30.0f), 50.0f, 0.05f));
+    }
+
+    std::printf("material\n");
+    {
+        const TerrainMaterial m = TerrainMaterial::defaultMaterial();
+        CHECK(m.layers.size() == 4);
+        float w[TerrainMaterial::kMaxLayers];
+        // flat, low: grass (or dirt patches) - never rock or snow
+        m.ruleWeights(5.0f, {0, 1, 0}, 0.0f, 10.0f, 10.0f, w);
+        CHECK(w[2] < 0.01f && w[3] < 0.01f);
+        float sum = 0.0f;
+        for (float x : w) sum += x;
+        CHECK(near(sum, 1.0f, 1e-4f));
+        // a cliff: rock
+        const Vec3 cliff = normalize(Vec3{1.0f, 0.4f, 0.0f});
+        m.ruleWeights(20.0f, cliff, 0.0f, 10.0f, 10.0f, w);
+        CHECK(w[2] > 0.9f);
+        // high and flat: snow
+        m.ruleWeights(400.0f, {0, 1, 0}, 0.0f, 10.0f, 10.0f, w);
+        CHECK(w[3] > 0.9f);
+        // painting wins where painted
+        float painted[TerrainMaterial::kMaxLayers] = {};
+        painted[1] = 1.0f;
+        m.layerWeights(400.0f, {0, 1, 0}, 0.0f, 10.0f, 10.0f, painted, w);
+        CHECK(near(w[1], 1.0f, 1e-4f) && w[3] < 1e-4f);
+        // JSON round trip
+        TerrainMaterial copy;
+        CHECK(copy.fromJson(m.toJson()));
+        CHECK(copy.layers.size() == 4 && copy.layers[3].name == "Snow" && near(copy.layers[3].rule.heightMin, 140.0f, 1e-4f));
+        // noise is in 0..1 and not constant
+        float lo = 1.0f, hi = 0.0f;
+        for (int i = 0; i < 200; ++i) {
+            const float n = terrainNoise(static_cast<float>(i) * 0.37f, static_cast<float>(i) * -0.21f, 3u);
+            lo = std::min(lo, n);
+            hi = std::max(hi, n);
+        }
+        CHECK(lo >= 0.0f && hi <= 1.0f && hi - lo > 0.3f);
+    }
+
+    std::printf("volumes\n");
+    {
+        TerrainData d;
+        d.create(257, 256.0f, 0.0f);
+        // a plateau 20 m up, embankments at 30 degrees: never steeper than that (plus the soft toe)
+        PlacedVolume plateau{defaultVolume(TerrainShape::Plateau), {128.0f, 20.0f, 128.0f}, 0.0f, 1};
+        plateau.volume.size = {40.0f, 0.0f, 40.0f};
+        plateau.volume.slope = 30.0f;
+        plateau.volume.falloff = 2.0f;
+        std::vector<PlacedVolume> volumes{plateau};
+        composeTerrain(d, {0, 0, 0}, volumes, {0, 0, 257, 257});
+        CHECK(near(d.height(128.0f, 128.0f), 20.0f, 0.05f));
+        CHECK(near(d.height(110.0f, 145.0f), 20.0f, 0.05f));  // inside the 40 m square
+        CHECK(d.height(20.0f, 20.0f) < 0.5f);                  // far away: untouched
+        const float worst = steepest(d, 60.0f, 60.0f, 196.0f, 196.0f);
+        std::printf("  plateau: steepest %.1f degrees (limit 30)\n", worst);
+        CHECK(worst < 32.0f);
+        CHECK(d.baseHeights()[128 * 257 + 128] == 0.0f);  // the base stays as sculpted
+        // removing it: the base again
+        composeTerrain(d, {0, 0, 0}, {}, {0, 0, 257, 257});
+        CHECK(near(d.height(128.0f, 128.0f), 0.0f, 1e-4f));
+
+        // a road over a hill: flat across its width
+        TerrainData h;
+        h.create(257, 256.0f, 0.0f);
+        PlacedVolume hill{defaultVolume(TerrainShape::Hill), {128.0f, 0.0f, 128.0f}, 0.0f, 1};
+        hill.volume.size = {200.0f, 30.0f, 200.0f};
+        hill.volume.noise = 0.0f;
+        PlacedVolume road{defaultVolume(TerrainShape::Road), {128.0f, 0.0f, 128.0f}, 0.0f, 2};
+        road.volume.width = 8.0f;
+        road.volume.pointCount = 2;
+        road.volume.points[0] = {-100.0f, 5.0f, 0.0f};
+        road.volume.points[1] = {100.0f, 25.0f, 0.0f};
+        road.volume.paintLayer = 1;
+        std::vector<PlacedVolume> both{hill, road};
+        sortVolumes(both);
+        composeTerrain(h, {0, 0, 0}, both, {0, 0, 257, 257});
+        const float a = h.height(128.0f, 126.0f), b = h.height(128.0f, 130.0f);
+        CHECK(near(a, b, 0.1f));         // flat across
+        CHECK(near(a, 15.0f, 0.5f));     // halfway between 5 and 25
+        float w[TerrainData::kMaxLayers];
+        h.paintWeights(128.0f, 128.0f, w);
+        CHECK(w[1] > 0.9f);              // the road layer painted
+        h.paintWeights(128.0f, 60.0f, w);
+        CHECK(w[1] < 0.05f);
+        CHECK(h.height(128.0f, 60.0f) > 5.0f);  // the hill elsewhere
+
+        // stamping into the base
+        TerrainData s;
+        s.create(257, 256.0f, 0.0f);
+        PlacedVolume crater{defaultVolume(TerrainShape::Crater), {128.0f, 0.0f, 128.0f}, 0.0f, 1};
+        crater.volume.noise = 0.0f;
+        const TerrainRect r = stampVolume(s, {0, 0, 0}, crater, 1.0f);
+        CHECK(!r.empty());
+        CHECK(s.baseHeights()[128 * 257 + 128] < -5.0f);
+    }
+
+    std::printf("brushes\n");
+    {
+        TerrainData d;
+        d.create(257, 256.0f, 0.0f);
+        Brush b;
+        b.tool = BrushTool::Raise;
+        b.size = 20.0f;
+        b.strength = 1.0f;
+        const BrushResult r = applyBrush(d, b, 100.0f, 100.0f, 0.1f);
+        CHECK(!r.heights.empty());
+        CHECK(d.baseHeights()[100 * 257 + 100] > 0.1f);
+        CHECK(d.baseHeights()[100 * 257 + 120] == 0.0f);  // outside the brush
+        b.tool = BrushTool::Flatten;
+        b.targetHeight = 0.0f;
+        for (int i = 0; i < 50; ++i) applyBrush(d, b, 100.0f, 100.0f, 0.1f);
+        CHECK(std::abs(d.baseHeights()[100 * 257 + 100]) < 0.05f);
+        // painting a layer, then restoring the rules
+        b.tool = BrushTool::Paint;
+        b.layer = 5;
+        for (int i = 0; i < 20; ++i) applyBrush(d, b, 50.0f, 50.0f, 0.1f);
+        CHECK(d.paintAt(false, 5, 50, 50) > 200);
+        b.tool = BrushTool::RestoreAuto;
+        for (int i = 0; i < 40; ++i) applyBrush(d, b, 50.0f, 50.0f, 0.1f);
+        CHECK(d.paintAt(false, 5, 50, 50) < 20);
+        // erosion moves material but does not explode
+        TerrainData e;
+        e.create(129, 128.0f, 0.0f);
+        PlacedVolume mountain{defaultVolume(TerrainShape::Mountain), {64.0f, 0.0f, 64.0f}, 0.0f, 1};
+        mountain.volume.size = {100.0f, 40.0f, 100.0f};
+        stampVolume(e, {0, 0, 0}, mountain, 1.0f);
+        Brush er;
+        er.tool = BrushTool::Erosion;
+        er.size = 120.0f;
+        er.strength = 1.0f;
+        for (int i = 0; i < 10; ++i) applyBrush(e, er, 64.0f, 64.0f, 0.1f);
+        float top = -1e9f, bottom = 1e9f;
+        for (float h : e.baseHeights()) top = std::max(top, h), bottom = std::min(bottom, h);
+        CHECK(top < 45.0f && bottom > -5.0f);
+    }
+
+    std::printf("%d checks, %d failed\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

@@ -79,6 +79,7 @@
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
 #include "me/vfx/VfxEffect.h"
+#include "me/terrain/TerrainComponents.h"
 #include "me/water/WaterComponents.h"
 #include "me/render/RenderGraph.h"
 #include "me/render/RendererFeature.h"
@@ -161,6 +162,9 @@ struct RenderStats {
     // GPU skinning
     uint32_t skinnedMeshes = 0;
     uint64_t skinnedVertices = 0;
+    // terrains (package me.terrain): patches the camera drew (also counted in drawCalls / triangles)
+    uint32_t terrains = 0;
+    uint32_t terrainPatches = 0;
 };
 
 enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
@@ -208,6 +212,13 @@ struct SceneWater {
     uint32_t entity = 0;
 };
 
+// A terrain (package me.terrain) in the world (src/Terrain.h draws it).
+struct SceneTerrain {
+    Terrain terrain;
+    Vec3 position;     // the Transform's: the heightmap's corner
+    uint32_t entity = 0;
+};
+
 // A visual effect (package me.vfx) in the world: a VisualEffect component or a one-shot
 // (collectLighting() fills them; src/Vfx.h simulates and draws them).
 struct SceneEffect {
@@ -239,6 +250,7 @@ struct SceneLighting {
     std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
     std::vector<SceneFogVolume> fogVolumes;  // LocalFogVolume components
     std::vector<SceneWater> waters;          // WaterSurface components
+    std::vector<SceneTerrain> terrains;      // Terrain components (package me.terrain)
     std::vector<SceneEffect> effects;        // VisualEffect components and one-shots (package me.vfx)
     double waterTime = -1.0;                 // the waves' clock (the server's time); < 0: SceneView::time
 };
@@ -284,6 +296,7 @@ class Sky;
 class Fog;
 class Clouds;
 class Water;
+class TerrainRenderer;
 class ScreenEffects;
 class Vfx;
 
@@ -575,6 +588,7 @@ private:
     };
     friend class RenderContext;
     friend class Vfx;
+    friend class TerrainRenderer;
 
     VkPipeline createPipeline(const PipelineDesc& desc);
     void runFeatures(InjectionPoint point);
@@ -591,6 +605,9 @@ private:
     void bindMeshVertices(VkCommandBuffer cmd, size_t item, const GpuMesh& mesh) const;
     bool createSkinning(const std::string& shaderDirectory);
     void drawGrid(RGContext& c);
+    // Terrains (src/Terrain.h) inside the camera's opaque / prepass passes.
+    void drawTerrainOpaque(RGContext& c);
+    void drawTerrainPrepass(RGContext& c);
     // Motion vectors of the items that moved since the last frame (over the camera's motion).
     void drawObjectMotion(RGContext& c);
     bool createMotionPipeline(const std::string& shaderDirectory);
@@ -676,6 +693,7 @@ private:
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
     std::unique_ptr<Water> water_;
+    std::unique_ptr<TerrainRenderer> terrain_;
     std::unique_ptr<ScreenEffects> effects_;
     std::unique_ptr<Vfx> vfx_;
     std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass

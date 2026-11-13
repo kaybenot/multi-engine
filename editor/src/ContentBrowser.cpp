@@ -57,6 +57,8 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
         case AssetType::Font: return {"FONT", IM_COL32(150, 150, 100, 255)};
         case AssetType::VolumeProfile: return {"VOLUME", IM_COL32(90, 170, 210, 255)};
         case AssetType::VisualEffect: return {"VFX", IM_COL32(230, 140, 40, 255)};
+        case AssetType::Terrain: return {"TERRAIN", IM_COL32(120, 160, 70, 255)};
+        case AssetType::TerrainMaterial: return {"LAYERS", IM_COL32(160, 140, 80, 255)};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
             for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -289,6 +291,7 @@ void EditorApp::drawContentBrowser() {
         {static_cast<int>(AssetType::UiDocument), TR_NOOP("UI documents")}, {static_cast<int>(AssetType::UiStyleSheet), TR_NOOP("UI style sheets")},
         {static_cast<int>(AssetType::Font), TR_NOOP("Fonts")}, {static_cast<int>(AssetType::VolumeProfile), TR_NOOP("Volume profiles")},
         {static_cast<int>(AssetType::VisualEffect), TR_NOOP("Visual effects")},
+        {static_cast<int>(AssetType::Terrain), TR_NOOP("Terrains")}, {static_cast<int>(AssetType::TerrainMaterial), TR_NOOP("Terrain materials")},
         {static_cast<int>(AssetType::Script), TR_NOOP("C# scripts")}, {static_cast<int>(AssetType::Text), TR_NOOP("Text and data")},
     };
     const char* kindName = tr("All files");

@@ -397,6 +397,8 @@ Icon assetIcon(int type) {
         case 15: return Icon::Text;         // Font
         case 16: return Icon::Gear;         // VolumeProfile
         case 17: return Icon::Palette;      // VisualEffect
+        case 18: return Icon::Grid;         // Terrain
+        case 19: return Icon::Palette;      // TerrainMaterial
         default: return Icon::File;
     }
 }
@@ -418,6 +420,8 @@ ImU32 assetColor(int type) {
         case 13: return IM_COL32(120, 200, 255, 255);
         case 14: return IM_COL32(255, 200, 110, 255);
         case 15: return IM_COL32(210, 210, 150, 255);
+        case 18: return IM_COL32(130, 190, 90, 255);   // Terrain
+        case 19: return IM_COL32(200, 170, 100, 255);  // TerrainMaterial
         default: return IM_COL32(170, 170, 170, 255);
     }
 }

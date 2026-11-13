@@ -1,0 +1,58 @@
+#pragma once
+// Terrain Volumes at work (TerrainComponents.h): what a volume does to the heights and the paint
+// of the terrains under it. composeTerrain() rebuilds the final data of a rectangle from the base
+// data and every volume over it (in priority order); the editor calls it whenever the base data
+// or a volume changes, only for the part that changed. stampVolume() bakes one shape into the
+// base data (the Stamp brush).
+//
+// Shapes with embankments (plateau, ramp, road, river) never make the ground steeper than the
+// volume's `slope` between their top and the terrain around: what is outside them is clamped to
+// a cone of that angle around their edge (Set: cut and fill, Raise: fill only, Lower: cut only),
+// with a soft toe `falloff` meters wide. Keep `slope` under the characters' maxSlope and every
+// embankment is walkable.
+#include <cstdint>
+#include <vector>
+
+#include "me/core/Export.h"
+#include "me/core/Math.h"
+#include "me/terrain/TerrainComponents.h"
+#include "me/terrain/TerrainData.h"
+
+namespace me {
+
+// A volume where it is in the world.
+struct PlacedVolume {
+    TerrainVolume volume;
+    Vec3 position;     // world (the Transform's)
+    float yaw = 0.0f;  // radians
+    uint64_t id = 0;   // the entity (same priority: lower id first)
+};
+
+// World x / z the volume can change, embankments included: they may have to reach from the
+// shape's own heights down / up to anywhere between groundMin and groundMax (world y).
+struct VolumeBounds {
+    float minX = 0, minZ = 0, maxX = 0, maxZ = 0;
+    bool overlaps(const VolumeBounds& o) const { return minX <= o.maxX && maxX >= o.minX && minZ <= o.maxZ && maxZ >= o.minZ; }
+};
+ME_EXPORT VolumeBounds volumeBounds(const PlacedVolume& v, float groundMin, float groundMax);
+// The samples of a terrain at `origin` inside world bounds (empty when they miss it).
+ME_EXPORT TerrainRect samplesIn(const TerrainData& data, Vec3 origin, const VolumeBounds& bounds);
+
+// Priority, then id.
+ME_EXPORT void sortVolumes(std::vector<PlacedVolume>& volumes);
+
+// Final = base + volumes in `samples` (and the paint over it); calls data.finalChanged().
+// `volumes` sorted (sortVolumes). Without base data (a terrain loaded for the game) nothing happens.
+ME_EXPORT void composeTerrain(TerrainData& data, Vec3 origin, const std::vector<PlacedVolume>& volumes, TerrainRect samples);
+
+// Bakes a volume's shape into the base heights and paint (`opacity` 0..1). Returns the samples changed.
+ME_EXPORT TerrainRect stampVolume(TerrainData& data, Vec3 origin, const PlacedVolume& volume, float opacity);
+
+// Road / river: the spline through the points in world space, a point every `spacing` meters.
+ME_EXPORT std::vector<Vec3> volumeSpline(const PlacedVolume& volume, float spacing);
+// The outline of the footprint in world x / z (y = the volume's height), for drawing.
+ME_EXPORT std::vector<Vec3> volumeOutline(const PlacedVolume& volume, int segments = 48);
+// Ramp: its steepest grade in degrees; road / river: the steepest part of the spline.
+ME_EXPORT float volumeGrade(const PlacedVolume& volume);
+
+}  // namespace me

@@ -1,0 +1,29 @@
+{
+  "id": "me.terrain",
+  "displayName": "Terrain",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "Large heightmap terrains: CDLOD level of detail with geomorphing (no seams, no popping), a layered material of up to 16 layers with procedural rules (height, slope, curvature, noise) under hand painting, height blending, triplanar cliffs and anti-tiling; sculpting brushes with erosion, non-destructive Terrain Volumes (plateaus and ramps with walkable embankments, roads and rivers along splines, hills, mountains, craters, terraces) and Jolt height field collision on the server and the clients. Terrain.Sample in C# answers height, normal and the surface layer (footsteps) on both sides.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.netcode": "^0.4.0",
+    "me.rendering": "^0.4.0"
+  },
+  "optionalDependencies": {
+    "me.physics": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.Terrain"
+  ]
+}
