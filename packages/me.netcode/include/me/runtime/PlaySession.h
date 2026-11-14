@@ -73,8 +73,6 @@ private:
     PlaySettings settings_;
     MapRegistry maps_;
     std::unordered_map<std::string, std::vector<nlohmann::json>> scenes_;  // map name -> its scenes, parsed
-    // The scenes of the map clients start in (their ClientOnly and Static entities).
-    const std::vector<nlohmann::json>* startScenes() const;
     ComponentRegistry components_;
     RpcRegistry rpcs_;
     std::unique_ptr<LoopbackNetwork> network_;

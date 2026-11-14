@@ -8,10 +8,15 @@
 
 namespace me::proto {
 
-inline constexpr uint32_t kVersion = 2;
+inline constexpr uint32_t kVersion = 3;  // 3: map changes (ChangeMap / Ready / Epoch)
 
 // Every transport message is a sequence of [MsgType:8][body] records terminated by End.
 // Batching many records into one message per tick keeps packet count (and overhead) low.
+//
+// Map changes: a player is in one map instance at a time. The server moves it with ChangeMap
+// (a new epoch); the client drops everything it got from the old instance, loads the new map and
+// answers Ready. Reliable messages are ordered, so they need nothing more; every unreliable
+// message (both ways) starts with an Epoch record, and one of an older epoch is dropped.
 enum class Msg : uint8_t {
     End = 0,
 
@@ -20,9 +25,13 @@ enum class Msg : uint8_t {
     Ack = 2,        // unreliable: newest snapshot tick + bitfield of the 32 before it
     RpcToServer = 3,
     Input = 4,      // unreliable: newest movement commands (each one repeated a few times against loss)
+    Ready = 5,      // reliable:   epoch: the client loaded the map of ChangeMap
+
+    // both ways
+    Epoch = 8,      // first record of every unreliable message: the map epoch it belongs to
 
     // server -> client
-    Welcome = 16,          // reliable: client id, tick rate, current tick
+    Welcome = 16,          // reliable: client id, tick rate
     Reject = 17,           // reliable: reason string, then disconnect
     Spawn = 18,            // reliable: entity, tick, owner flag, all components (full state)
     Despawn = 19,          // reliable: entity
@@ -32,6 +41,7 @@ enum class Msg : uint8_t {
     Snapshot = 23,         // unreliable: tick, then per entity: changed unreliable fields
     RpcToClient = 24,
     CharacterAck = 25,     // unreliable: state of your character after your last processed command
+    ChangeMap = 26,        // reliable: epoch, map name, map asset id, instance id, the instance's tick
 };
 
 // One step of player movement (kCommandRate per second). Quantized the same way on both

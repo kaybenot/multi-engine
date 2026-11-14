@@ -134,8 +134,13 @@ void ClientHost::flush() {
         ackDirty_ = false;
     }
     if (!outUnreliable_.empty()) {
-        proto::writeMsg(outUnreliable_, Msg::End);
-        transport_->send(1, Channel::Unreliable, outUnreliable_.bytes());
+        // The map epoch first: the server drops what was meant for a map this client already left.
+        BitWriter packet;
+        proto::writeMsg(packet, Msg::Epoch);
+        packet.writeVarUInt(epoch_);
+        packet.append(outUnreliable_);
+        proto::writeMsg(packet, Msg::End);
+        transport_->send(1, Channel::Unreliable, packet.bytes());
         outUnreliable_.clear();
     }
     if (!outReliable_.empty()) {
@@ -148,8 +153,12 @@ void ClientHost::flush() {
 
 // ---------------------------------------------------------------- incoming
 
-void ClientHost::handleMessage(Channel, std::span<const uint8_t> data) {
+void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
     BitReader r(data);
+    // Unreliable messages start with the map epoch: what is left of an instance this client left is dropped.
+    if (channel == Channel::Unreliable &&
+        (static_cast<Msg>(r.readU8()) != Msg::Epoch || static_cast<uint32_t>(r.readVarUInt()) != epoch_ || !r.ok()))
+        return;
     while (r.ok()) {
         auto type = static_cast<Msg>(r.readU8());
         if (!r.ok() || type == Msg::End) return;
@@ -157,15 +166,12 @@ void ClientHost::handleMessage(Channel, std::span<const uint8_t> data) {
             case Msg::Welcome: {
                 id_ = static_cast<ClientId>(r.readVarUInt());
                 tickRate_ = std::max<uint32_t>(1, static_cast<uint32_t>(r.readVarUInt()));
-                Tick serverTick = r.readU32();
                 if (!r.ok()) break;
                 connected_ = true;
-                latestTick_ = serverTick;
-                serverTickEstimate_ = serverTick;
-                renderTick_ = serverTick - settings_.interpolationDelay * tickRate_;
                 if (listener_) listener_->onConnected(id_);
                 break;
             }
+            case Msg::ChangeMap: changeMap(r); break;
             case Msg::Reject: {
                 std::string reason = r.readString();
                 logError("server rejected the connection: {}", reason);
@@ -290,8 +296,58 @@ bool ClientHost::readSpawn(BitReader& r) {
     }
     latestTick_ = std::max(latestTick_, tick);
     recordTransform(e, tick);
+    mapReady_ = true;
     if (listener_) listener_->onEntitySpawned(e);
     return true;
+}
+
+// ---------------------------------------------------------------- maps
+
+void ClientHost::preloadMap(const std::string& map) {
+    if (!mapLoader_ || map == loadedMap_) return;
+    for (EntityId e : mapEntities_) world_.destroy(e);
+    mapEntities_ = mapLoader_(world_, map);
+    loadedMap_ = map;
+}
+
+void ClientHost::changeMap(BitReader& r) {
+    const uint32_t epoch = static_cast<uint32_t>(r.readVarUInt());
+    std::string map = r.readString();
+    r.readBits(64);  // the map's asset id (maps are found by name)
+    const uint32_t instance = static_cast<uint32_t>(r.readVarUInt());
+    const Tick tick = r.readU32();
+    if (!r.ok() || epoch <= epoch_) return;
+    epoch_ = epoch;
+    // Everything from the old instance goes (its ids mean nothing in the new one).
+    std::vector<EntityId> replicated;
+    world_.forEachEntity([&](EntityId e) {
+        if (e < kFirstLocalEntity) replicated.push_back(e);
+    });
+    for (EntityId e : replicated) {
+        if (listener_) listener_->onEntityDespawned(e);
+        world_.destroy(e);
+    }
+    pending_.clear();
+    baseline_.clear();
+    history_.clear();
+    ackNewest_ = 0;
+    ackBits_ = 0;
+    ackDirty_ = false;
+    outUnreliable_.clear();  // acks and commands of the old instance
+    resetPrediction();
+    latestTick_ = tick;
+    serverTickEstimate_ = tick;
+    renderTick_ = tick - settings_.interpolationDelay * tickRate_;
+    // The new map's own entities (the same map in another instance: they stay).
+    map_ = std::move(map);
+    instance_ = instance;
+    preloadMap(map_);
+    mapReady_ = false;
+    mapChangedAt_ = time_;
+    if (listener_) listener_->onMapChanged(map_, instance_);
+    // After whatever was queued for the old map (the server drops that), sent with the next flush.
+    proto::writeMsg(outReliable_, Msg::Ready);
+    outReliable_.writeVarUInt(epoch_);
 }
 
 void ClientHost::applyPending(EntityId e, ComponentId c, Tick baseline) {
@@ -376,6 +432,7 @@ bool ClientHost::applySnapshot(BitReader& r) {
     ackNewest_ = tick;
     latestTick_ = std::max(latestTick_, tick);
     ackDirty_ = true;
+    mapReady_ = true;
     ++stats_.snapshotsApplied;
 
     for (EntityId e : moved) recordTransform(e, tick);

@@ -2,10 +2,12 @@
 
 #include <algorithm>
 
+#include "me/assets/Scene.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/replication/Protocol.h"
+#include "me/world/Builtins.h"
 
 namespace me {
 
@@ -131,7 +133,83 @@ void ServerHost::closeEmptyInstances() {
 
 MapInstance* ServerHost::instanceOf(ClientId client) {
     Connection* c = connectionOf(client);
-    return c ? instance(c->instance) : nullptr;
+    return c && !c->inTransit ? instance(c->instance) : nullptr;
+}
+
+// ---------------------------------------------------------------- moving players between instances
+
+bool ServerHost::transfer(ClientId client, std::string_view map, uint64_t group, std::string spawn) {
+    MapInstance* to = placeFor(map, client, group);
+    return to && transferTo(client, to->id(), std::move(spawn));
+}
+
+bool ServerHost::transferTo(ClientId client, MapInstanceId target, std::string spawn) {
+    Connection* c = connectionOf(client);
+    MapInstance* to = instance(target);
+    if (!c || !c->welcomed || !to) return false;
+    // Out of the old instance, with its entity.
+    if (MapInstance* from = c->inTransit ? nullptr : instance(c->instance); from && from->hasMember(client)) {
+        const EntityId entity = from->viewerOf(client);
+        from->depart(client);  // game code sees the entity one last time
+        World& w = from->world();
+        if (entity != kInvalidEntity && w.alive(entity) && w.owner(entity) == client) {
+            c->carried = scene::saveEntity(w, entity);
+            w.destroy(entity);
+        }
+    }
+    c->instance = target;
+    c->spawn = std::move(spawn);
+    c->inTransit = true;
+    ++c->epoch;
+    const MapDefinition* def = maps_ ? maps_->find(to->map()) : nullptr;
+    BitWriter w;
+    proto::writeMsg(w, Msg::ChangeMap);
+    w.writeVarUInt(c->epoch);
+    w.writeString(to->map());
+    w.writeBits(def ? def->id : 0, 64);
+    w.writeVarUInt(to->id());
+    w.writeU32(to->currentTick());
+    proto::writeMsg(w, Msg::End);
+    transport_.send(c->connection, Channel::Reliable, w.bytes());
+    return true;
+}
+
+void ServerHost::arrive(Connection& c) {
+    MapInstance* to = instance(c.instance);
+    c.inTransit = false;
+    if (!to) {  // closed while the player was loading it
+        kick(c.id, "the map instance was closed");
+        return;
+    }
+    const bool first = !c.joined;
+    c.joined = true;
+    if (first) {
+        to->addMember(c.id);  // game code spawns the player's entity
+        return;
+    }
+    EntityId entity = kInvalidEntity;
+    if (!c.carried.is_null()) {
+        World& w = to->world();
+        entity = scene::loadEntity(w, c.carried);  // a new id in this world
+        c.carried = nullptr;
+        if (entity != kInvalidEntity) {
+            w.setOwner(entity, c.id);
+            const MapDefinition* def = maps_ ? maps_->find(to->map()) : nullptr;
+            const SpawnPoint* point = def ? def->spawnPoint(c.spawn) : nullptr;
+            if (auto* t = static_cast<Transform*>(w.get(components_.idOf(kTransformName), entity)); t && point) {
+                t->position = point->position;
+                t->yaw = point->yaw;
+            }
+        }
+    }
+    to->arrive(c.id, entity);
+}
+
+uint32_t ServerHost::epochOf(ClientId client) const {
+    auto it = clientConnections_.find(client);
+    if (it == clientConnections_.end()) return 0;
+    auto c = connections_.find(it->second);
+    return c == connections_.end() ? 0 : c->second.epoch;
 }
 
 // ---------------------------------------------------------------- tick
@@ -198,20 +276,35 @@ void ServerHost::dropClient(ConnectionId connection) {
     if (it == connections_.end()) return;
     const ClientId id = it->second.id;
     const MapInstanceId where = it->second.instance;
+    const bool inTransit = it->second.inTransit;
     connections_.erase(it);
     clientConnections_.erase(id);
-    if (MapInstance* i = instance(where)) i->removeMember(id);
+    if (MapInstance* i = inTransit ? nullptr : instance(where)) i->removeMember(id);
 }
 
 void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data) {
     BitReader r(data);
+    // Unreliable messages start with the map epoch: what the client sent for an older map is dropped.
+    if (ch == Channel::Unreliable &&
+        (static_cast<Msg>(r.readU8()) != Msg::Epoch || static_cast<uint32_t>(r.readVarUInt()) != c.epoch || !r.ok()))
+        return;
     while (r.ok()) {
         auto type = static_cast<Msg>(r.readU8());
         if (!r.ok() || type == Msg::End) return;
 
         if (!c.welcomed && type != Msg::Hello) return;  // nothing is accepted before the handshake
-        MapInstance* in = type == Msg::Hello ? nullptr : instance(c.instance);
-        if (type != Msg::Hello && !in) return;  // between instances: nothing to deliver it to
+        if (type == Msg::Ready) {
+            const uint32_t epoch = static_cast<uint32_t>(r.readVarUInt());
+            if (!r.ok()) return;
+            if (epoch == c.epoch && c.inTransit) {
+                arrive(c);
+                return;  // game code may have kicked or moved the player
+            }
+            continue;
+        }
+        // Between instances (loading a map): RPCs meant for the old map are dropped, unreliable data too.
+        MapInstance* in = type == Msg::Hello || c.inTransit ? nullptr : instance(c.instance);
+        if (!in && type != Msg::Hello && type != Msg::RpcToServer) return;
 
         switch (type) {
             case Msg::Hello: {
@@ -231,16 +324,14 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                     return;
                 }
                 c.welcomed = true;
-                c.instance = target->id();
                 BitWriter w;
                 proto::writeMsg(w, Msg::Welcome);
                 w.writeVarUInt(c.id);
                 w.writeVarUInt(settings_.tickRate);
-                w.writeU32(target->currentTick());
                 proto::writeMsg(w, Msg::End);
                 transport_.send(c.connection, Channel::Reliable, w.bytes());
-                target->addMember(c.id);
-                return;  // the game code may have kicked or moved the player
+                transferTo(c.id, target->id());  // the client loads the map, then the player joins (Ready)
+                return;
             }
             case Msg::Ack: {
                 Tick newest = r.readU32();
@@ -263,6 +354,7 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                     logWarn("client {} sent unknown/invalid rpc {:#x}", c.id, id);
                     return;
                 }
+                if (!in) break;
                 const ClientId from = c.id;
                 in->handleRpc(from, id, payload);
                 // The handler may have kicked this client, which invalidates `c`.

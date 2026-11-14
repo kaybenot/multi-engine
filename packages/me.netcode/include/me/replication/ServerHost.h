@@ -1,5 +1,7 @@
 #pragma once
 #include <functional>
+
+#include <nlohmann/json.hpp>
 #include <memory>
 #include <span>
 #include <string>
@@ -61,7 +63,16 @@ public:
     const std::vector<std::unique_ptr<MapInstance>>& instances() const { return instances_; }
     // The first instance created (play mode, tests). Null before any exists.
     MapInstance* defaultInstance() { return instances_.empty() ? nullptr : instances_.front().get(); }
-    MapInstance* instanceOf(ClientId client);
+    MapInstance* instanceOf(ClientId client);  // null while the player is between instances
+
+    // Moves a player to another map, to an instance chosen by the map's policy (placeFor; group:
+    // the party). The player's entity (its viewer, if the player owns it) goes along: saved and
+    // destroyed here, loaded there with a new id, at the spawn point `spawn` (empty: the map's
+    // first one; a map without spawn points: where it was). The client loads the map and confirms
+    // (Ready); meanwhile the player is in no instance. False: no instance to go to.
+    bool transfer(ClientId client, std::string_view map, uint64_t group = 0, std::string spawn = {});
+    // ...to this instance (Manual maps, the editor's Instances window).
+    bool transferTo(ClientId client, MapInstanceId instance, std::string spawn = {});
 
     // Advances every instance by exactly one fixed step (1 / tickRate); closes instances that stayed
     // empty longer than their map's emptyLifetime (unless the map is persistent).
@@ -79,10 +90,17 @@ private:
         ClientId id = kNoClient;
         ConnectionId connection = 0;
         bool welcomed = false;
-        MapInstanceId instance = kNoMapInstance;  // where the player is (after the handshake)
+        MapInstanceId instance = kNoMapInstance;  // where the player is, or is going to (after the handshake)
+        uint32_t epoch = 0;     // map changes so far (protocol: ChangeMap / Ready / Epoch)
+        bool inTransit = false;  // ChangeMap sent, Ready not received yet: in no instance
+        bool joined = false;     // has been in an instance (the next arrival is a transfer)
+        nlohmann::json carried;  // the player's entity on its way (saveEntity), null if none
+        std::string spawn;       // where it appears
     };
 
     void send(ClientId client, Channel channel, std::span<const uint8_t> data) override;
+    uint32_t epochOf(ClientId client) const override;
+    void arrive(Connection& c);  // Ready: the player enters its instance
     void handleEvent(NetEvent& ev);
     void handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data);
     void dropClient(ConnectionId connection);

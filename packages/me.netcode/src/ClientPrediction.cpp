@@ -145,6 +145,16 @@ void ClientHost::predict(float dt) {
     showPredicted();
 }
 
+void ClientHost::resetPrediction() {
+    predicted_ = kInvalidEntity;
+    steps_.clear();
+    ack_ = CharacterAck{};
+    hasPredictedPose_ = false;
+    renderOffset_ = {};
+    commandAccumulator_ = 0.0;
+    lastAckedCommand_ = 0;  // command numbers keep growing: the new instance accepts them
+}
+
 void ClientHost::reconcile() {
     if (!ack_.pending) return;
     ack_.pending = false;

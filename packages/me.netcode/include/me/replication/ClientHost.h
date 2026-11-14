@@ -1,5 +1,6 @@
 #pragma once
 #include <deque>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -37,6 +38,9 @@ public:
     virtual void onComponentChanged(EntityId, ComponentId, uint64_t /*fieldMask*/) {}
     virtual void onComponentRemoved(EntityId, ComponentId) {}
     virtual void onRpc(RpcId, std::span<const uint8_t> /*payload*/) {}
+    // The server moved this client to another map instance: everything replicated from the old one
+    // is gone (onEntityDespawned was called for it), the map's own entities are loaded.
+    virtual void onMapChanged(const std::string& /*map*/, uint32_t /*instance*/) {}
     virtual void onTick(float /*dt*/) {}
 };
 
@@ -63,6 +67,21 @@ public:
     ClientId id() const { return id_; }
     World& world() { return world_; }
     bool owns(EntityId e) const { return id_ != kNoClient && world_.owner(e) == id_; }
+
+    // ---- maps
+    // Loads the client part of a map (its ClientOnly and Static entities) into the world and returns
+    // the entities it created (they are destroyed when the client goes to another map).
+    using MapLoader = std::function<std::vector<EntityId>(World& world, const std::string& map)>;
+    void setMapLoader(MapLoader loader) { mapLoader_ = std::move(loader); }
+    // Loads `map` before connecting (so its camera exists when game code starts). When the server
+    // puts the client in that map, nothing is loaded again.
+    void preloadMap(const std::string& map);
+    const std::string& map() const { return map_; }  // the map the server put this client in ("" before)
+    uint32_t instanceId() const { return instance_; }
+    uint32_t epoch() const { return epoch_; }  // map changes so far
+    // False from a map change until the first state of the new instance arrives, or a second has
+    // passed (an instance may have nothing to send): the time for a loading screen.
+    bool mapReady() const { return mapReady_ || time_ - mapChangedAt_ > 1.0; }
 
     void sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliable = true);
     void disconnect();
@@ -130,6 +149,7 @@ private:
 
     void handleMessage(Channel ch, std::span<const uint8_t> data);
     bool readSpawn(BitReader& r);
+    void changeMap(BitReader& r);
     bool readComponentInto(BitReader& r, EntityId e, Tick baseline, ComponentId* outId, uint64_t* outMask);
     bool applySnapshot(BitReader& r);
     void applyPending(EntityId e, ComponentId c, Tick baseline);
@@ -140,6 +160,7 @@ private:
     EntityId findOwnCharacter() const;
     void predict(float dt);
     void reconcile();
+    void resetPrediction();  // a map change: nothing predicted so far applies
     void showPredicted();  // own character's Transform = predicted pose (after snapshots overwrote it)
 
     std::unique_ptr<ITransport> transport_;
@@ -148,6 +169,13 @@ private:
     ClientSettings settings_;
     World world_;
     std::unique_ptr<IClientListener> listener_;
+    MapLoader mapLoader_;
+    std::string map_, loadedMap_;
+    std::vector<EntityId> mapEntities_;  // the loaded map's own entities (local ids)
+    uint32_t instance_ = 0;
+    uint32_t epoch_ = 0;
+    bool mapReady_ = false;
+    double mapChangedAt_ = 0.0;
     ComponentId transformId_ = kInvalidComponent;
 
     bool connected_ = false;

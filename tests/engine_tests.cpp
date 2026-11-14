@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -1496,9 +1497,10 @@ static void testSleepingCells() {
     CHECK(w.events().type(static_cast<uint32_t>(woke)).stats.emitted > emitted);
 }
 
-// Replication regression: a deterministic session (the native demo: 200 wandering NPCs, abilities,
-// damage RPCs; 3 clients 60 ms away) must put exactly the same bytes on the
-// wire as before the server was split into ServerHost + MapInstance.
+// Replication fingerprint: a deterministic session (the native demo: 200 wandering NPCs, abilities,
+// damage RPCs; 3 clients 60 ms away) puts exactly these bytes on the wire. It caught nothing when the
+// server was split into ServerHost + MapInstance (the same bytes as before); a change of the numbers
+// means the wire format or replication changed: make sure that was intended, then update them.
 struct ReplicationFingerprint {
     uint64_t reliableBytes, unreliableBytes, snapshotsSent, snapshotsTruncated;
     uint64_t clientBytes[3], applied[3], discarded[3];
@@ -1530,7 +1532,7 @@ static ReplicationFingerprint runReplicationFingerprint() {
     return f;
 }
 
-static void testReplicationRegression() {
+static void testReplicationFingerprint() {
     const ReplicationFingerprint a = runReplicationFingerprint(), b = runReplicationFingerprint();
     std::printf("  REGRESSION %llu %llu %llu %llu", (unsigned long long)a.reliableBytes, (unsigned long long)a.unreliableBytes,
                 (unsigned long long)a.snapshotsSent, (unsigned long long)a.snapshotsTruncated);
@@ -1539,8 +1541,9 @@ static void testReplicationRegression() {
                     (unsigned long long)a.discarded[i], a.entities[i]);
     std::printf("\n");
     CHECK(std::memcmp(&a, &b, sizeof(a)) == 0);  // deterministic
-    // Measured before the split (one ServerHost with one World): the same bytes, snapshots, entities.
-    const ReplicationFingerprint before{2817, 108829, 468, 0, {32772, 44597, 32743}, {154, 154, 154}, {0, 0, 0}, {15, 21, 15}};
+    // Protocol 3: joining waits for Ready (one round trip later than protocol 2: 151 snapshots instead
+    // of 154) and every unreliable message starts with the map epoch.
+    const ReplicationFingerprint before{2754, 106860, 459, 0, {32456, 43497, 32184}, {151, 151, 151}, {0, 0, 0}, {15, 21, 15}};
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
 }
 
@@ -1689,6 +1692,133 @@ static void testInstancePolicies() {
     CHECK(server.instance(w1->id()) != nullptr);  // World is persistent (the default)
 }
 
+// Moving players between maps: ChangeMap / Ready / epoch, the player's entity going along, the
+// client's map part being swapped, nothing of the old instance left on the client.
+class TransferTestModule final : public IGameModule {
+public:
+    const char* name() const override { return "transfer-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        registerNetComponents(c);
+        registerRenderComponents(c);
+        return true;
+    }
+    class Server final : public IServerListener {
+    public:
+        Server(MapInstance& s, TransferTestModule& m) : s_(s), m_(m) {}
+        void onClientConnected(ClientId c) override {
+            World& w = s_.world();
+            const EntityId e = w.create();
+            w.add<Transform>(e)->position = {5, 0, 5};
+            w.setOwner(e, c);
+            s_.setViewer(c, e);
+            ++m_.joined[s_.map()];
+        }
+        void onPlayerEntered(ClientId, EntityId e) override {
+            ++m_.entered[s_.map()];
+            m_.lastEntered = e;
+        }
+        void onPlayerLeft(ClientId c) override {
+            ++m_.left[s_.map()];
+            m_.leftWithEntity = s_.world().alive(s_.viewerOf(c));  // still there while it leaves
+        }
+
+    private:
+        MapInstance& s_;
+        TransferTestModule& m_;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    std::map<std::string, int> joined, entered, left;
+    EntityId lastEntered = kInvalidEntity;
+    bool leftWithEntity = false;
+};
+
+static std::string mapScene(const ComponentRegistry& reg, Vec3 landmark, int cameraPriority) {
+    World w(reg);
+    const EntityId hall = w.create();  // replicated
+    w.add<Transform>(hall)->position = landmark;
+    const EntityId camera = w.create();  // this map's own camera
+    w.add<Transform>(camera);
+    w.add<Camera>(camera)->priority = cameraPriority;
+    w.add(reg.idOf(kClientOnlyName), camera);
+    return scene::saveWorld(w, true).dump();
+}
+
+static void testMapTransfer() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    TransferTestModule module;
+    PlaySettings ps;
+    ps.clientCount = 2;
+    ps.network = {.latencyMs = 50, .jitterMs = 20, .lossPercent = 5};
+    PlayMap town = PlayMap::fromScene("Town", mapScene(reg, {1, 0, 1}, 3));
+    PlayMap dungeon = PlayMap::fromScene("Dungeon", mapScene(reg, {2, 0, 2}, 7));
+    dungeon.map.policy = InstancingPolicy::PerParty;
+    dungeon.map.spawnPoints = {{"Gate", {10, 0, 10}, 1.0f}};
+    ps.maps = {town, dungeon};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    auto run = [&](float seconds) {
+        for (int i = 0; i < static_cast<int>(seconds * 60.0f); ++i) session.update(1.0f / 60.0f);
+    };
+    run(1.0f);
+    ServerHost& server = session.server();
+    ClientHost& client = session.client(0);
+    const ClientId cid = client.id();
+    auto cameraPriority = [&](World& w) {
+        const auto& cams = w.entitiesWith(reg.idOf(kCameraName));
+        return cams.size() == 1 ? w.get<Camera>(cams[0])->priority : -1;
+    };
+    // Joined: the default map, epoch 1, the player's entity spawned by game code.
+    CHECK(client.map() == "Town" && client.epoch() == 1 && client.mapReady());
+    MapInstance* townInstance = server.instanceOf(cid);
+    CHECK(townInstance && townInstance->map() == "Town");
+    if (!townInstance) return;
+    const EntityId p = townInstance->viewerOf(cid);
+    CHECK(p != kInvalidEntity && client.world().alive(p));
+    CHECK(module.joined["Town"] == 2 && cameraPriority(client.world()) == 3);
+
+    // To the dungeon of party 42, at its gate.
+    CHECK(server.transfer(cid, "Dungeon", 42, "Gate"));
+    CHECK(module.left["Town"] == 1 && module.leftWithEntity);
+    CHECK(!townInstance->world().alive(p) && !townInstance->hasMember(cid) && server.instanceOf(cid) == nullptr);
+    run(1.5f);
+    MapInstance* dungeonInstance = server.instanceOf(cid);
+    CHECK(dungeonInstance && dungeonInstance->map() == "Dungeon" && server.groupOf(dungeonInstance->id()) == 42);
+    if (!dungeonInstance) return;
+    const EntityId q = dungeonInstance->viewerOf(cid);
+    CHECK(q != kInvalidEntity && q == module.lastEntered && module.entered["Dungeon"] == 1);
+    CHECK(dungeonInstance->world().owner(q) == cid);
+    const Transform* qt = dungeonInstance->world().get<Transform>(q);
+    CHECK(qt && qt->position.x == 10.0f && qt->yaw == 1.0f);  // at the spawn point
+    CHECK(client.map() == "Dungeon" && client.epoch() == 2 && client.mapReady());
+    CHECK(cameraPriority(client.world()) == 7);  // the dungeon's own entities replaced the town's
+    size_t stale = 0, replicated = 0;
+    client.world().forEachEntity([&](EntityId e) {
+        if (e >= kFirstLocalEntity) return;
+        ++replicated;
+        if (!dungeonInstance->knows(cid, e)) ++stale;  // something of the town left behind
+    });
+    CHECK(stale == 0 && replicated >= 2 && client.world().alive(q) && client.owns(q));
+    // The other player stays in town and no longer sees this one.
+    CHECK(session.client(1).map() == "Town" && !session.client(1).world().alive(p));
+
+    // Back to town (the town's camera again), anywhere (the town has no spawn points).
+    CHECK(server.transfer(cid, "Town"));
+    run(1.5f);
+    CHECK(client.map() == "Town" && client.epoch() == 3 && server.instanceOf(cid) == townInstance);
+    CHECK(cameraPriority(client.world()) == 3 && module.entered["Town"] == 1);
+    const EntityId back = townInstance->viewerOf(cid);
+    CHECK(back != kInvalidEntity && townInstance->world().get<Transform>(back) &&
+          townInstance->world().get<Transform>(back)->position.x == 10.0f);  // where it was
+    CHECK(session.client(1).world().alive(back));  // the other player sees it again
+    // Unknown maps: nothing happens.
+    CHECK(!server.transfer(cid, "Nowhere") && client.epoch() == 3);
+}
+
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
     CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
@@ -1761,9 +1891,10 @@ int main(int argc, char** argv) {
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
-        {"replication regression (same bytes as before map instances)", testReplicationRegression},
+        {"replication fingerprint (bytes on the wire)", testReplicationFingerprint},
         {"map files and the map registry", testMapFiles},
         {"instancing policies", testInstancePolicies},
+        {"moving players between maps", testMapTransfer},
         {"world structural changes", testStructuralChanges},
         {"interest grid (incremental)", testInterestGrid},
         {"simulation cells (sleep, level of detail)", testSimulationCells},

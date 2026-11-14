@@ -86,18 +86,21 @@ PlayMap PlayMap::fromScene(std::string name, std::string sceneJson) {
     return m;
 }
 
-const std::vector<nlohmann::json>* PlaySession::startScenes() const {
-    const MapDefinition* start = maps_.defaultMap();
-    if (!start) return nullptr;
-    auto it = scenes_.find(start->name);
-    return it == scenes_.end() ? nullptr : &it->second;
-}
-
 int PlaySession::addClient() {
     auto client = std::make_unique<ClientHost>(network_->connect(), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
-    if (const auto* scenes = startScenes())  // before game code starts: cameras are there for OnStart
-        for (const nlohmann::json& scene : *scenes) loadClientPart(client->world(), scene);
+    // The client part of a map (ClientOnly and Static entities): the start map now, before game
+    // code starts (cameras are there for OnStart), others when the server moves the client.
+    client->setMapLoader([this](World& world, const std::string& map) {
+        std::vector<EntityId> created;
+        if (auto it = scenes_.find(map); it != scenes_.end())
+            for (const nlohmann::json& scene : it->second) {
+                const std::vector<EntityId> part = loadClientPart(world, scene);
+                created.insert(created.end(), part.begin(), part.end());
+            }
+        return created;
+    });
+    if (const MapDefinition* start = maps_.defaultMap()) client->preloadMap(start->name);
     client->setListener(module_.createClientListener(*client, nextClientIndex_++));
     clients_.push_back(std::move(client));
     return static_cast<int>(clients_.size()) - 1;

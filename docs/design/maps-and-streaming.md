@@ -280,6 +280,21 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   projekty dostają `Assets/Maps/Main.map` od razu. Okno Maps (etap 7) użyje tej samej strony.
   Klient do etapu 5 ładuje zawsze część kliencką mapy domyślnej (protokół zmiany mapy przyjdzie w etapie 5).
 
+* **Etap 5 — protokół 3**: `Welcome` (id, tickRate) → `ChangeMap(epoch, nazwa mapy, id assetu, id instancji,
+  tick instancji)` → klient: usuwa encje zreplikowane (`onEntityDespawned`), czyści stan replikacji i
+  predykcji, podmienia część kliencką mapy (`ClientHost::setMapLoader`; ta sama mapa = bez przeładowania),
+  `onMapChanged` → `Ready(epoch)` (w kolejce niezawodnej po RPC dla starej mapy, które serwer odrzuca).
+  Pierwsze wejście do gry to ten sam przebieg (epoch 1). `Epoch` jest pierwszym rekordem każdego pakietu
+  zawodnego w obie strony; niezawodne są uporządkowane, więc go nie potrzebują. `ClientHost::mapReady()`
+  (ekran ładowania w kliencie gry: do pierwszego stanu nowej instancji albo 1 s).
+* **Etap 5 — przenosiny**: `ServerHost::transfer(gracz, mapa, grupa, spawn)` / `transferTo(gracz, instancja,
+  spawn)`. Encja gracza = jego viewer, jeśli gracz jest jej właścicielem: `onPlayerLeft` (encja jeszcze
+  istnieje) → `saveEntity` + `destroy` → po `Ready`: `loadEntity` (nowe id), właściciel, punkt spawnu
+  (pusty = pierwszy; mapa bez punktów = pozycja bez zmian) → `MapInstance::arrive` → `onPlayerEntered(gracz,
+  encja)`. Pierwsze wejście → `onClientConnected` jak dotąd. Rozłączenie w trakcie przenosin gubi niesioną
+  encję (gra może ją zapisać w `onPlayerLeft`). Test „replication fingerprint” ma nowe liczby (wejście czeka
+  na Ready, rekord epoch).
+
 ---
 
 ## Postęp
@@ -288,7 +303,7 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 2. AOI przyrostowe, Relevance, uśpione komórki
 - [x] 3. MapInstance
 - [x] 4. Asset mapy i rejestr
-- [ ] 5. Zmiana mapy
+- [x] 5. Zmiana mapy
 - [ ] 6. C# API
 - [ ] 7. Edytor: wiele instancji
 - [ ] 8. Komórki

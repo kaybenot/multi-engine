@@ -113,14 +113,23 @@ int main(int argc, char** argv) {
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features
     app.show();
 
-    // The ClientOnly and Static entities (the camera, the level) of the map players start in are
-    // created in every new client world.
-    std::vector<nlohmann::json> scenes;
-    if (const MapDefinition* start = game.maps().defaultMap()) {
+    // The client part of a map (its ClientOnly and Static entities: the camera, the level): the map
+    // players start in right away, others when the server moves the player there.
+    auto loadMap = [&game](World& world, const std::string& name) {
+        std::vector<EntityId> created;
+        const MapDefinition* map = game.maps().find(name);
+        if (!map) {
+            logError("the server sent this client to the map {}, which this build does not have", name);
+            return created;
+        }
         std::vector<std::string> warnings;
-        scenes = loadMapScenes(*start, game.directory() / "Content", &warnings);
-        for (const auto& w : warnings) logWarn("{}", w);
-    }
+        for (const nlohmann::json& scene : loadMapScenes(*map, game.directory() / "Content", &warnings)) {
+            const std::vector<EntityId> part = loadClientPart(world, scene, &warnings);
+            created.insert(created.end(), part.begin(), part.end());
+        }
+        for (const auto& w : warnings) logWarn("{}: {}", name, w);
+        return created;
+    };
 
     InputState input;
     input.clear();
@@ -147,11 +156,9 @@ int main(int argc, char** argv) {
         }
         connection.host = std::make_unique<ClientHost>(std::move(transport), game.components(), game.rpcs(), clientSettings(project));
         notifyClientCreated(&game.packages(), *connection.host);
-        for (const nlohmann::json& scene : scenes) {  // before the game code starts: the camera is there in OnStart
-            std::vector<std::string> warnings;
-            loadClientPart(connection.host->world(), scene, &warnings);
-            for (const auto& w : warnings) logWarn("scene: {}", w);
-        }
+        connection.host->setMapLoader(loadMap);
+        // before the game code starts: the camera is there in OnStart
+        if (const MapDefinition* start = game.maps().defaultMap()) connection.host->preloadMap(start->name);
         connection.host->setListener(game.module().createClientListener(*connection.host, 0));
         connection.host->setInput(&input);
         connection.status = std::format("connecting to {}:{}...", serverHost, serverPort);
@@ -237,9 +244,19 @@ int main(int argc, char** argv) {
         ImGui::Begin("##overlay", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
         ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), connection.status.c_str(), ImGui::GetIO().Framerate);
+        if (connection.host && connection.host->connected() && !connection.host->map().empty())
+            ImGui::TextDisabled("%s #%u", connection.host->map().c_str(), connection.host->instanceId());
         if (profiling::Controller* control = profiling::controller(); control && control->recording())
             ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
         ImGui::End();
+        // Loading screen: between a map change and the first state of the new map instance.
+        if (connection.host && connection.host->connected() && !connection.host->map().empty() && !connection.host->mapReady()) {
+            ImDrawList* fg = ImGui::GetForegroundDrawList();
+            fg->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(8, 10, 14, 235));
+            const std::string text = "Loading " + connection.host->map() + "...";
+            const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+            fg->AddText(ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f), IM_COL32(230, 230, 230, 255), text.c_str());
+        }
 
         // --- what the active camera entity sees (the game moves it); without one: "No camera"
         items.clear();

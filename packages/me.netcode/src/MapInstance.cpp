@@ -113,6 +113,19 @@ void MapInstance::removeMember(ClientId client) {
     if (listener_) listener_->onClientDisconnected(client);
 }
 
+void MapInstance::arrive(ClientId client, EntityId playerEntity) {
+    if (members_.count(client)) return;
+    members_[client].id = client;
+    if (playerEntity != kInvalidEntity) setViewer(client, playerEntity);
+    if (listener_) listener_->onPlayerEntered(client, playerEntity);
+}
+
+void MapInstance::depart(ClientId client) {
+    if (!members_.count(client)) return;
+    if (listener_) listener_->onPlayerLeft(client);  // its entity is still here
+    members_.erase(client);
+}
+
 void MapInstance::handleRpc(ClientId from, RpcId id, std::span<const uint8_t> payload) {
     if (listener_ && members_.count(from)) listener_->onRpc(from, id, payload);
 }
@@ -566,9 +579,14 @@ void MapInstance::replicate() {
             stats_.reliableBytes += reliable.byteCount();
         }
         if (!unreliable.empty()) {
-            proto::writeMsg(unreliable, Msg::End);
-            host_.send(c.id, Channel::Unreliable, unreliable.bytes());
-            stats_.unreliableBytes += unreliable.byteCount();
+            // The map epoch first: a client that moved on drops what is left of this instance.
+            BitWriter packet;
+            proto::writeMsg(packet, Msg::Epoch);
+            packet.writeVarUInt(host_.epochOf(c.id));
+            packet.append(unreliable);
+            proto::writeMsg(packet, Msg::End);
+            host_.send(c.id, Channel::Unreliable, packet.bytes());
+            stats_.unreliableBytes += packet.byteCount();
         }
     }
 }

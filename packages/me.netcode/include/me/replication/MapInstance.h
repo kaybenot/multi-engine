@@ -41,8 +41,13 @@ class IServerListener {
 public:
     virtual ~IServerListener() = default;
     virtual void onStart() {}
-    virtual void onClientConnected(ClientId) {}     // the player is now in this instance
-    virtual void onClientDisconnected(ClientId) {}  // ...and left it (disconnected)
+    virtual void onClientConnected(ClientId) {}     // a player joined the game: it starts in this instance
+    virtual void onClientDisconnected(ClientId) {}  // a player of this instance left the game
+    // A player came from another instance (ServerHost::transfer), with its entity (its viewer,
+    // loaded here with a new id; kInvalidEntity if it had none).
+    virtual void onPlayerEntered(ClientId, EntityId /*playerEntity*/) {}
+    // A player is moving to another instance; its entity still exists (it goes along after this).
+    virtual void onPlayerLeft(ClientId) {}
     virtual void onRpc(ClientId /*from*/, RpcId, std::span<const uint8_t> /*payload*/) {}
     virtual void onTick(float /*dt*/) {}
 };
@@ -54,6 +59,7 @@ public:
     virtual ~IInstanceHost() = default;
     virtual void send(ClientId client, Channel channel, std::span<const uint8_t> data) = 0;
     virtual void kick(ClientId client, std::string_view reason) = 0;
+    virtual uint32_t epochOf(ClientId client) const = 0;  // the map epoch of the player (protocol)
 };
 
 // One running copy of a map: its own World, physics, native systems, game code (listener),
@@ -104,8 +110,12 @@ public:
     double time() const { return static_cast<double>(tick_) * tickInterval(); }  // seconds since the instance started
 
     // --- players (the ServerHost moves them in and out, and routes their messages here)
-    void addMember(ClientId client);     // listener->onClientConnected
-    void removeMember(ClientId client);  // listener->onClientDisconnected
+    void addMember(ClientId client);     // joined the game: listener->onClientConnected
+    void removeMember(ClientId client);  // left the game: listener->onClientDisconnected
+    // Came from another instance with its entity (already in this world): it becomes the viewer;
+    // listener->onPlayerEntered.
+    void arrive(ClientId client, EntityId playerEntity);
+    void depart(ClientId client);  // goes to another instance: listener->onPlayerLeft
     bool hasMember(ClientId client) const { return members_.count(client) != 0; }
     void handleAck(ClientId client, Tick newest, uint32_t bits);
     void handleInput(ClientId client, BitReader& r);  // fails the reader on malformed input
