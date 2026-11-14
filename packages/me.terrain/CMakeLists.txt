@@ -5,7 +5,7 @@
 # height field colliders (Library/Imported/<id>.hcol, written by the editor).
 me_add_package(
     TARGET me_terrain
-    SOURCES src/TerrainData.cpp src/TerrainMaterial.cpp src/TerrainVolumes.cpp src/TerrainBrushes.cpp src/TerrainStore.cpp
+    SOURCES src/TerrainData.cpp src/TerrainMaterial.cpp src/TerrainVolumes.cpp src/TerrainBrushes.cpp src/TerrainErosion.cpp src/TerrainStore.cpp
             src/TerrainComponents.cpp src/TerrainExports.cpp src/TerrainPackage.cpp
     RUNTIME_FACTORY createTerrainPackage
     EDITOR_TARGET me_terrain_editor

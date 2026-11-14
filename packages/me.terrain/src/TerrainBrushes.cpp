@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "me/terrain/TerrainErosion.h"
 #include "me/terrain/TerrainMaterial.h"
 
 namespace me {
@@ -44,103 +45,42 @@ struct BrushFrame {
 
 float softEdge(float r, float hardness) { return 1.0f - smoothstep(std::clamp(hardness, 0.0f, 0.98f), 1.0f, r); }
 
-// bilinear base height (cells) and its gradient (meters per cell)
-void heightGradient(const std::vector<float>& h, uint32_t n, float x, float z, float& height, float& gx, float& gz) {
-    const int ix = std::clamp(static_cast<int>(x), 0, static_cast<int>(n) - 2), iz = std::clamp(static_cast<int>(z), 0, static_cast<int>(n) - 2);
-    const float tx = x - static_cast<float>(ix), tz = z - static_cast<float>(iz);
-    const size_t i = static_cast<size_t>(iz) * n + static_cast<size_t>(ix);
-    const float a = h[i], b = h[i + 1], c = h[i + n], d = h[i + n + 1];
-    gx = (b - a) * (1.0f - tz) + (d - c) * tz;
-    gz = (c - a) * (1.0f - tx) + (d - b) * tx;
-    height = a * (1 - tx) * (1 - tz) + b * tx * (1 - tz) + c * (1 - tx) * tz + d * tx * tz;
-}
-
-void addAt(std::vector<float>& h, uint32_t n, float x, float z, float amount) {
-    const int ix = std::clamp(static_cast<int>(x), 0, static_cast<int>(n) - 2), iz = std::clamp(static_cast<int>(z), 0, static_cast<int>(n) - 2);
-    const float tx = x - static_cast<float>(ix), tz = z - static_cast<float>(iz);
-    const size_t i = static_cast<size_t>(iz) * n + static_cast<size_t>(ix);
-    h[i] += amount * (1 - tx) * (1 - tz);
-    h[i + 1] += amount * tx * (1 - tz);
-    h[i + n] += amount * (1 - tx) * tz;
-    h[i + n + 1] += amount * tx * tz;
-}
-
+// Hydraulic erosion (TerrainErosion.h) from drops scattered over the brush: where they start
+// follows the brush's mask, how much they erode too.
 void hydraulic(TerrainData& data, const Brush& b, const BrushFrame& f, const TerrainRect& rect, float dt) {
-    std::vector<float>& h = data.baseHeights();
     const uint32_t n = data.resolution();
     const float cell = data.cellSize();
     const float area = static_cast<float>(rect.width() * rect.height());
-    const int drops = std::clamp(static_cast<int>(area * saturate(b.strength) * dt * 6.0f), 1, 6000);
-    static uint32_t counter = 0;
+    const int count = std::clamp(static_cast<int>(area * saturate(b.strength) * dt * 6.0f), 1, 6000);
+    static uint32_t counter = 0;  // every dab gets other drops
     Rng rng(b.seed + (++counter) * 9781u);
-    constexpr float inertia = 0.05f, capacityFactor = 4.0f, minCapacity = 0.01f, depositRate = 0.3f, erodeRate = 0.3f, evaporate = 0.02f,
-                    gravity = 4.0f;
-    const float lo = static_cast<float>(std::max(rect.x0, 1)), hiX = static_cast<float>(std::min(rect.x1, static_cast<int>(n) - 1) - 1);
-    const float loZ = static_cast<float>(std::max(rect.z0, 1)), hiZ = static_cast<float>(std::min(rect.z1, static_cast<int>(n) - 1) - 1);
-    for (int d = 0; d < drops; ++d) {
-        float x = lo + rng.next() * (hiX - lo), z = loZ + rng.next() * (hiZ - loZ);
+    const TerrainRect bounds{std::max(rect.x0, 1), std::max(rect.z0, 1), std::min(rect.x1, static_cast<int>(n) - 1), std::min(rect.z1, static_cast<int>(n) - 1)};
+    const float lo = static_cast<float>(bounds.x0), hiX = static_cast<float>(bounds.x1 - 1);
+    const float loZ = static_cast<float>(bounds.z0), hiZ = static_cast<float>(bounds.z1 - 1);
+    std::vector<ErosionDrop> drops;
+    drops.reserve(static_cast<size_t>(count));
+    for (int d = 0; d < count; ++d) {
+        const float x = lo + rng.next() * (hiX - lo), z = loZ + rng.next() * (hiZ - loZ);
         float u, v;
         f.uv(x * cell, z * cell, u, v);
         const float weight = brushMask(b, u, v);
         if (weight <= 0.0f || rng.next() > weight) continue;
-        float dx = 0, dz = 0, speed = 1.0f, water = 1.0f, sediment = 0.0f;
-        for (int life = 0; life < 40; ++life) {
-            float height, gx, gz;
-            heightGradient(h, n, x, z, height, gx, gz);
-            dx = dx * inertia - gx * (1.0f - inertia);
-            dz = dz * inertia - gz * (1.0f - inertia);
-            const float len = std::sqrt(dx * dx + dz * dz);
-            if (len < 1e-6f) break;
-            dx /= len;
-            dz /= len;
-            const float nx = x + dx, nz = z + dz;
-            if (nx < lo || nx > hiX || nz < loZ || nz > hiZ) break;
-            float newHeight, ngx, ngz;
-            heightGradient(h, n, nx, nz, newHeight, ngx, ngz);
-            const float dh = newHeight - height;  // meters
-            const float capacity = std::max(-dh / cell * speed * water * capacityFactor, minCapacity) * cell * 0.25f;
-            if (sediment > capacity || dh > 0.0f) {
-                const float deposit = dh > 0.0f ? std::min(dh, sediment) : (sediment - capacity) * depositRate;
-                sediment -= deposit;
-                addAt(h, n, x, z, deposit);
-            } else {
-                const float erode = std::min((capacity - sediment) * erodeRate, -dh) * weight;
-                addAt(h, n, x, z, -erode);
-                sediment += erode;
-            }
-            speed = std::sqrt(std::max(0.0f, speed * speed - dh / cell * gravity));
-            water *= 1.0f - evaporate;
-            x = nx;
-            z = nz;
-        }
+        drops.push_back({x, z, weight});
     }
+    const ErosionGrid grid{data.baseHeights().data(), static_cast<int>(n), static_cast<int>(n), cell};
+    erodeHydraulic(grid, bounds, drops, HydraulicSettings{});
 }
 
 void thermal(TerrainData& data, const Brush& b, const BrushFrame& f, const TerrainRect& rect, float dt) {
-    std::vector<float>& h = data.baseHeights();
     const uint32_t n = data.resolution();
     const float cell = data.cellSize();
-    const float limit = std::tan(std::clamp(b.talus, 5.0f, 85.0f) * kPi / 180.0f) * cell;
     const int iterations = std::clamp(static_cast<int>(1.0f + saturate(b.strength) * dt * 40.0f), 1, 6);
-    const int dxs[4] = {1, -1, 0, 0}, dzs[4] = {0, 0, 1, -1};
-    for (int it = 0; it < iterations; ++it)
-        for (int z = std::max(rect.z0, 1); z < std::min(rect.z1, static_cast<int>(n) - 1); ++z)
-            for (int x = std::max(rect.x0, 1); x < std::min(rect.x1, static_cast<int>(n) - 1); ++x) {
-                float u, v;
-                f.uv(static_cast<float>(x) * cell, static_cast<float>(z) * cell, u, v);
-                const float m = brushMask(b, u, v) * saturate(b.strength);
-                if (m <= 0.0f) continue;
-                float& hv = h[static_cast<size_t>(z) * n + static_cast<size_t>(x)];
-                for (int k = 0; k < 4; ++k) {
-                    float& hn = h[static_cast<size_t>(z + dzs[k]) * n + static_cast<size_t>(x + dxs[k])];
-                    const float diff = hv - hn;
-                    if (diff > limit) {
-                        const float move = (diff - limit) * 0.25f * m;
-                        hv -= move;
-                        hn += move;
-                    }
-                }
-            }
+    const ErosionGrid grid{data.baseHeights().data(), static_cast<int>(n), static_cast<int>(n), cell};
+    erodeThermal(grid, rect, b.talus, iterations, [&](int x, int z) {
+        float u, v;
+        f.uv(static_cast<float>(x) * cell, static_cast<float>(z) * cell, u, v);
+        return brushMask(b, u, v) * saturate(b.strength) * 0.25f;
+    });
 }
 
 }  // namespace

@@ -1,7 +1,8 @@
 // CPU tests of terrains: data and files, height and normal queries, ray casts, the quadtree,
 // change tracking, the material's rules and painting, volumes (embankments stay under their
 // slope, roads are flat across), brushes, the collision file, the generated layer under the
-// sculpting (generating again keeps the delta, paint and volumes; version 1 files).
+// sculpting (generating again keeps the delta, paint and volumes; version 1 files), erosion
+// (deterministic; thermal erosion of a part with margin matches the whole).
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -12,6 +13,7 @@
 #include "me/physics/HeightFieldCollision.h"
 #include "me/terrain/TerrainBrushes.h"
 #include "me/terrain/TerrainData.h"
+#include "me/terrain/TerrainErosion.h"
 #include "me/terrain/TerrainMaterial.h"
 #include "me/terrain/TerrainVolumes.h"
 
@@ -239,6 +241,45 @@ int main() {
         float top = -1e9f, bottom = 1e9f;
         for (float h : e.baseHeights()) top = std::max(top, h), bottom = std::min(bottom, h);
         CHECK(top < 45.0f && bottom > -5.0f);
+    }
+
+    std::printf("erosion\n");
+    {
+        // a cone 129 x 129, 1 m apart
+        std::vector<float> cone(129 * 129);
+        for (int z = 0; z < 129; ++z)
+            for (int x = 0; x < 129; ++x) cone[static_cast<size_t>(z) * 129 + static_cast<size_t>(x)] = std::max(0.0f, 50.0f - std::hypot(x - 64.0f, z - 64.0f) * 0.9f);
+        std::vector<ErosionDrop> drops;
+        for (int i = 0; i < 4000; ++i) drops.push_back({4.0f + static_cast<float>((i * 37) % 120), 4.0f + static_cast<float>((i * 91) % 120), 1.0f});
+        // hydraulic: the same drops give the same heights bit for bit
+        std::vector<float> a = cone, b = cone, flowA(cone.size()), flowB(cone.size());
+        HydraulicMaps mapsA, mapsB;
+        mapsA.flow = flowA.data();
+        mapsB.flow = flowB.data();
+        erodeHydraulic({a.data(), 129, 129, 1.0f}, {0, 0, 129, 129}, drops, {}, &mapsA);
+        erodeHydraulic({b.data(), 129, 129, 1.0f}, {0, 0, 129, 129}, drops, {}, &mapsB);
+        CHECK(a == b && flowA == flowB);
+        CHECK(a != cone);
+        float flowSum = 0.0f;
+        for (float f : flowA) flowSum += f;
+        CHECK(flowSum > 1000.0f);
+        // thermal: material moves but none is lost; a part with enough margin matches the whole
+        std::vector<float> t = cone;
+        erodeThermal({t.data(), 129, 129, 1.0f}, {0, 0, 129, 129}, 20.0f, 6);
+        double before = 0.0, after = 0.0;
+        for (size_t i = 0; i < cone.size(); ++i) before += cone[i], after += t[i];
+        CHECK(std::abs(before - after) < 0.5);
+        CHECK(t[64 * 129 + 64] < cone[64 * 129 + 64] - 0.5f);  // the peak slid down
+        CHECK(t[64 * 129 + 9] > cone[64 * 129 + 9] + 0.1f);    // onto the foot
+        // the part [22, 108): after 6 passes its samples 8 or more from its edge equal the whole grid's
+        std::vector<float> part(86 * 86);
+        for (int z = 0; z < 86; ++z)
+            for (int x = 0; x < 86; ++x) part[static_cast<size_t>(z) * 86 + static_cast<size_t>(x)] = cone[static_cast<size_t>(z + 22) * 129 + static_cast<size_t>(x + 22)];
+        erodeThermal({part.data(), 86, 86, 1.0f}, {0, 0, 86, 86}, 20.0f, 6);
+        bool same = true;
+        for (int z = 30; z < 100; ++z)
+            for (int x = 30; x < 100; ++x) same &= part[static_cast<size_t>(z - 22) * 86 + static_cast<size_t>(x - 22)] == t[static_cast<size_t>(z) * 129 + static_cast<size_t>(x)];
+        CHECK(same);
     }
 
     std::printf("generated + delta\n");
