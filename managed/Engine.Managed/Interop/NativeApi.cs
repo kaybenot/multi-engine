@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 11;
+    public const uint CurrentVersion = 12;
 
     public uint StructSize;
     public uint Version;
@@ -79,6 +79,19 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*> EditorApi;
 
     public delegate* unmanaged<void*, float*, uint*, int> ServerSimulationLod;
+
+    public delegate* unmanaged<void*, void*> ServerProcess;
+    public delegate* unmanaged<void*, uint*, byte*> ServerMap;
+    public delegate* unmanaged<void*, uint, byte*, ulong, uint, byte*, int> MapsTransfer;
+    public delegate* unmanaged<void*, NativeInstanceInfo*, uint, uint> MapsInstances;
+    public delegate* unmanaged<void*, byte*, uint> MapsOpen;
+    public delegate* unmanaged<void*, uint, void> MapsClose;
+    public delegate* unmanaged<void*, uint, int, void> MapsSetLocked;
+    public delegate* unmanaged<void*, byte*, byte*, float*, int> MapsSpawnPoint;
+    public delegate* unmanaged<void*, uint*, uint, uint> ProcessPlayers;
+    public delegate* unmanaged<void*, uint, uint, byte*, uint, int, void> ProcessSend;
+    public delegate* unmanaged<void*, uint, byte*, void> ProcessKick;
+    public delegate* unmanaged<void*, byte**, uint*, uint> ClientMap;
 }
 
 /// <summary>Mirrors me::EventChannelView: the still readable events of one type, oldest first.</summary>
@@ -112,6 +125,19 @@ internal unsafe struct ManagedExports
     public delegate* unmanaged<byte*, byte*, byte*> PackageRequest;
     public delegate* unmanaged<byte*, void> FreeString;
     public delegate* unmanaged<int, long, long, byte*, int> EditorCall;
+    public delegate* unmanaged<void*, void*, long> CreateGlobalWorld;
+    public delegate* unmanaged<long, uint, uint, int, void> PlayerMoved;
+}
+
+/// <summary>Mirrors me::abi::NativeInstanceInfo: one map instance of a server.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeInstanceInfo
+{
+    public uint Id;
+    public uint Players;
+    public ulong Group;
+    public int Locked;
+    public fixed byte Map[64];
 }
 
 internal static unsafe class Native

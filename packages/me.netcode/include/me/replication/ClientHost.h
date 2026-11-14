@@ -19,6 +19,13 @@
 
 namespace me {
 
+// The client went to another map instance (the event of the client's world; C#: MultiEngine.MapChanged).
+struct MapChanged {
+    char map[64] = {};      // the map's name
+    uint32_t instance = 0;
+};
+inline constexpr const char* kMapChangedName = "MultiEngine.MapChanged";
+
 struct ClientSettings {
     float interpolationDelay = 0.1f;  // seconds behind the newest server state (~2 ticks at 20 Hz)
     float pendingTimeout = 5.0f;      // drop early data for entities whose spawn never arrived
@@ -170,6 +177,7 @@ private:
     World world_;
     std::unique_ptr<IClientListener> listener_;
     MapLoader mapLoader_;
+    int32_t mapChangedEvent_ = -1;
     std::string map_, loadedMap_;
     std::vector<EntityId> mapEntities_;  // the loaded map's own entities (local ids)
     uint32_t instance_ = 0;

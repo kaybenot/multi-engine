@@ -52,14 +52,52 @@ public:
     virtual void onTick(float /*dt*/) {}
 };
 
-// What a map instance needs from the process that runs it: a way to its players. Kept this
-// narrow on purpose, so an instance can later run in a process of its own.
+struct MapDefinition;
+
+// A player entered a map instance: joined the game there, or came from another one (the event of
+// the instance's world; C#: MultiEngine.PlayerEntered).
+struct PlayerEntered {
+    uint32_t player = 0;      // ClientId
+    uint32_t entity = 0;      // the player's entity (its viewer), 0 if none yet
+    bool transferred = false;  // came from another instance (false: joined the game)
+};
+// A player left a map instance: left the game, or went to another one (C#: MultiEngine.PlayerLeft).
+struct PlayerLeft {
+    uint32_t player = 0;
+    bool disconnected = false;  // left the game (false: went to another instance)
+};
+inline constexpr const char* kPlayerEnteredName = "MultiEngine.PlayerEntered";
+inline constexpr const char* kPlayerLeftName = "MultiEngine.PlayerLeft";
+
+// What a map instance needs from the process that runs it: a way to its players, and what game
+// code may ask of the process (moving players, running other instances). An instance knows the
+// process only through this, so it can later run in a process of its own.
 class IInstanceHost {
 public:
+    struct InstanceSummary {
+        MapInstanceId id = 0;
+        std::string map;
+        uint32_t players = 0;
+        bool locked = false;
+        uint64_t group = 0;  // party / player of PerParty and Personal instances
+    };
+
     virtual ~IInstanceHost() = default;
     virtual void send(ClientId client, Channel channel, std::span<const uint8_t> data) = 0;
     virtual void kick(ClientId client, std::string_view reason) = 0;
     virtual uint32_t epochOf(ClientId client) const = 0;  // the map epoch of the player (protocol)
+
+    // ---- the process (see ServerHost for what they do)
+    virtual bool transfer(ClientId client, std::string_view map, uint64_t group = 0, std::string spawn = {}) = 0;
+    virtual bool transferTo(ClientId client, MapInstanceId instance, std::string spawn = {}) = 0;
+    virtual std::vector<InstanceSummary> instanceSummaries() const = 0;
+    virtual MapInstanceId openInstance(std::string_view map) = 0;  // kNoMapInstance: unknown map
+    virtual void closeInstance(MapInstanceId id) = 0;
+    virtual void setLocked(MapInstanceId id, bool locked) = 0;
+    virtual const MapDefinition* mapDefinition(std::string_view map) const = 0;  // null without maps
+    virtual std::vector<ClientId> clients() const = 0;  // every player of the process
+    // An RPC to a player wherever it is (global game code: chat, parties); sent right away.
+    virtual void sendRpcTo(ClientId client, RpcId id, std::span<const uint8_t> payload, bool reliable) = 0;
 };
 
 // One running copy of a map: its own World, physics, native systems, game code (listener),
@@ -129,6 +167,7 @@ public:
     void sendRpcNearby(EntityId center, RpcId id, std::span<const uint8_t> payload, bool reliable = true);
     void broadcastRpc(RpcId id, std::span<const uint8_t> payload, bool reliable = true);  // every player in this instance
     void kick(ClientId client, std::string_view reason) { host_.kick(client, reason); }
+    IInstanceHost& host() { return host_; }  // the process: moving players, other instances
     std::vector<ClientId> clients() const;  // the players in this instance, sorted
     bool knows(ClientId client, EntityId entity) const;  // is the entity replicated to that player?
     // Which parts of the world are simulated (sleeping cells, level of detail).
@@ -210,6 +249,7 @@ private:
     InterestGrid grid_;
     SimulationCells simulation_;
     int32_t cellWokeEvent_ = -1;
+    int32_t playerEnteredEvent_ = -1, playerLeftEvent_ = -1;
     // What interest management knows about a replicated entity.
     enum class Placement : uint8_t { Grid, Wide, Global };  // Wide: Relevance radius above the view distance
     struct Tracked {

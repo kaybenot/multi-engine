@@ -22,6 +22,8 @@ public:
 
     // The game code of one map instance (a server process may run many).
     virtual std::unique_ptr<IServerListener> createServerListener(MapInstance& instance) = 0;
+    // The game code of the whole server process (chat, parties, matchmaking); null if it has none.
+    virtual std::unique_ptr<IProcessListener> createProcessListener(ServerHost& /*server*/) { return nullptr; }
     virtual std::unique_ptr<IClientListener> createClientListener(ClientHost& client, int clientIndex) = 0;
 };
 

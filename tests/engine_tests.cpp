@@ -1819,6 +1819,141 @@ static void testMapTransfer() {
     CHECK(!server.transfer(cid, "Nowhere") && client.epoch() == 3);
 }
 
+// What game code hears about maps: PlayerEntered / PlayerLeft in instance worlds, MapChanged on
+// clients, global (process) code getting every player and RPC, the process services instances see.
+class GlobalTestModule final : public IGameModule {
+public:
+    const char* name() const override { return "global-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry& rpcs) override {
+        registerNetComponents(c);
+        rpcs.add("T.Say", RpcDirection::ToServer);
+        rpcs.add("T.Line", RpcDirection::ToClient);
+        return true;
+    }
+    class Instance final : public IServerListener {
+    public:
+        Instance(MapInstance& s, GlobalTestModule& m) : s_(s), m_(m) {}
+        void onClientConnected(ClientId c) override {
+            const EntityId e = s_.world().create();
+            s_.world().add<Transform>(e);
+            s_.world().setOwner(e, c);
+            s_.setViewer(c, e);
+        }
+        void onRpc(ClientId, RpcId, std::span<const uint8_t>) override { ++m_.instanceRpcs; }
+
+    private:
+        MapInstance& s_;
+        GlobalTestModule& m_;
+    };
+    class Process final : public IProcessListener {
+    public:
+        explicit Process(GlobalTestModule& m) : m_(m) {}
+        void onStart() override { m_.started = true; }
+        void onTick(float) override { ++m_.globalTicks; }
+        void onClientConnected(ClientId c) override { m_.connected.push_back(c); }
+        void onClientDisconnected(ClientId c) override { m_.disconnected.push_back(c); }
+        void onRpc(ClientId, RpcId, std::span<const uint8_t>) override { ++m_.globalRpcs; }
+
+    private:
+        GlobalTestModule& m_;
+    };
+    class Client final : public IClientListener {
+    public:
+        explicit Client(GlobalTestModule& m) : m_(m) {}
+        void onRpc(RpcId, std::span<const uint8_t>) override { ++m_.linesReceived; }
+
+    private:
+        GlobalTestModule& m_;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Instance>(s, *this); }
+    std::unique_ptr<IProcessListener> createProcessListener(ServerHost&) override { return std::make_unique<Process>(*this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<Client>(*this); }
+    bool started = false;
+    int globalTicks = 0, globalRpcs = 0, instanceRpcs = 0, linesReceived = 0;
+    std::vector<ClientId> connected, disconnected;
+};
+
+static void testMapEventsAndGlobalCode() {
+    GlobalTestModule module;
+    PlaySettings ps;
+    ps.clientCount = 2;
+    PlayMap town = PlayMap::fromScene("Town", R"({"entities": []})");
+    PlayMap arena = PlayMap::fromScene("Arena", R"({"entities": []})");
+    arena.map.policy = InstancingPolicy::Manual;
+    arena.map.spawnPoints = {{"North", {0, 0, 50}, 3.0f}};
+    ps.maps = {town, arena};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    auto run = [&](float seconds) {
+        for (int i = 0; i < static_cast<int>(seconds * 60.0f); ++i) session.update(1.0f / 60.0f);
+    };
+    // Event readers: what the instances' worlds emitted.
+    ServerHost& server = session.server();
+    MapInstance& townInstance = *server.defaultInstance();
+    World& tw = townInstance.world();
+    const int32_t enteredType = tw.events().find(kPlayerEnteredName), leftType = tw.events().find(kPlayerLeftName);
+    CHECK(enteredType >= 0 && leftType >= 0);
+    if (enteredType < 0 || leftType < 0) return;
+    std::vector<PlayerEntered> entered;
+    std::vector<PlayerLeft> left;
+    tw.events().subscribe(static_cast<uint32_t>(enteredType), [&](const void* e) { entered.push_back(*static_cast<const PlayerEntered*>(e)); }, "test");
+    tw.events().subscribe(static_cast<uint32_t>(leftType), [&](const void* e) { left.push_back(*static_cast<const PlayerLeft*>(e)); }, "test");
+    run(1.0f);
+
+    CHECK(module.started && module.globalTicks > 10);
+    CHECK(module.connected.size() == 2);  // global code heard both, before they entered a map
+    CHECK(entered.size() == 2 && !entered[0].transferred && entered[0].entity != 0);  // with the entity game code made
+    const ClientId a = session.client(0).id(), b = session.client(1).id();
+
+    // The process as instances see it (the Maps API of game code goes through this).
+    IInstanceHost& process = townInstance.host();
+    CHECK(process.clients().size() == 2 && process.mapDefinition("Arena") && !process.mapDefinition("Nowhere"));
+    CHECK(process.openInstance("Nowhere") == kNoMapInstance);
+    const MapInstanceId arenaId = process.openInstance("Arena");  // Manual: game code opens it
+    CHECK(arenaId != kNoMapInstance);
+    auto summaries = process.instanceSummaries();
+    CHECK(summaries.size() == 2 && summaries[0].map == "Town" && summaries[0].players == 2 && summaries[1].map == "Arena");
+    process.setLocked(arenaId, true);
+    CHECK(process.instanceSummaries()[1].locked);
+    process.setLocked(arenaId, false);
+
+    // RPCs: global code hears every one, the player's instance too.
+    BitWriter w;
+    w.writeU8(1);
+    session.client(0).sendRpc(fnv1a32("T.Say"), w.bytes());
+    run(0.5f);
+    CHECK(module.globalRpcs == 1 && module.instanceRpcs == 1);
+    // To a player anywhere (global code: chat).
+    process.sendRpcTo(b, fnv1a32("T.Line"), w.bytes(), true);
+    run(0.5f);
+    CHECK(module.linesReceived == 1);
+
+    // Into the arena: PlayerLeft (not disconnected) here, MapChanged on the client.
+    ClientHost& client = session.client(0);
+    World& cw = client.world();
+    const int32_t changedType = cw.events().find(kMapChangedName);
+    CHECK(changedType >= 0);
+    std::vector<std::string> changes;
+    if (changedType >= 0)
+        cw.events().subscribe(static_cast<uint32_t>(changedType), [&](const void* e) { changes.push_back(static_cast<const MapChanged*>(e)->map); }, "test");
+    CHECK(process.transferTo(a, arenaId, "North"));
+    run(1.0f);
+    CHECK(left.size() == 1 && left[0].player == a && !left[0].disconnected);
+    CHECK(changes.size() == 1 && changes[0] == "Arena" && client.instanceId() == arenaId);
+    MapInstance* arenaInstance = server.instance(arenaId);
+    CHECK(arenaInstance && arenaInstance->hasMember(a));
+    if (arenaInstance) {
+        const Transform* t = arenaInstance->world().get<Transform>(arenaInstance->viewerOf(a));
+        CHECK(t && t->position.z == 50.0f && t->yaw == 3.0f);
+    }
+
+    // Leaving the game: PlayerLeft (disconnected), global code hears it.
+    session.removeClient(1);
+    run(1.0f);
+    CHECK(left.size() == 2 && left[1].player == b && left[1].disconnected);
+    CHECK(module.disconnected.size() == 1 && module.disconnected[0] == b);
+}
+
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
     CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
@@ -1895,6 +2030,7 @@ int main(int argc, char** argv) {
         {"map files and the map registry", testMapFiles},
         {"instancing policies", testInstancePolicies},
         {"moving players between maps", testMapTransfer},
+        {"map events and global (process) game code", testMapEventsAndGlobalCode},
         {"world structural changes", testStructuralChanges},
         {"interest grid (incremental)", testInterestGrid},
         {"simulation cells (sleep, level of detail)", testSimulationCells},

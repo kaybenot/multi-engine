@@ -99,6 +99,36 @@ foreach (ref readonly var d in Events.Read<Died>()) { ... }   // read (pull)
 
 Details: [EventBus](api:EventBus).
 
+## Maps and instances
+
+A server runs **maps** (Project Settings → Maps): each is one or more scenes plus how many copies of it run (one shared world, channels, a copy per party or per player). A running copy is a **map instance** with its own world, and every [ServerSystem](api:ServerSystem) exists once per instance. Players start in the default map; game code moves them with [Maps.Transfer](api:Maps.Transfer). The client loads the new map (a loading screen) and the player's entity — the one they own and see from ([SetViewer](api:ServerNet.SetViewer)) — goes along:
+
+```csharp
+public sealed class PortalSystem : ServerSystem
+{
+    [Handler]
+    void OnEnterPortal(Player from, EnterPortal msg) =>
+        Maps.Transfer(from, "Dungeon_Crypt", InstanceSelector.Party(msg.Party), spawnPoint: "Entrance");
+
+    public override void OnPlayerLeaving(Player player) { /* the entity still exists here */ }
+    public override void OnPlayerArrived(Player player, EntityId entity) { /* came from another map */ }
+}
+
+[OnMaps("Dungeon_*")]                 // created only in instances of the dungeons
+public sealed class TrapSystem : ServerSystem { /* ... */ }
+```
+
+| Want | Use |
+|---|---|
+| where this code runs | [CurrentWorld.Instance](api:CurrentWorld.Instance) / [Maps.Current](api:Maps.Current) ("Dungeon_Crypt#3") |
+| who came and went | the events [PlayerEntered](api:PlayerEntered) and [PlayerLeft](api:PlayerLeft) (`[Handler] void OnEntered(in PlayerEntered e)`) |
+| a system in some maps only | [OnMaps](api:OnMapsAttribute) with `*` / `?` patterns (client systems run only while their client is in such a map) |
+| the client changed maps | the event [MapChanged](api:MapChanged) |
+| all instances, open / close / lock one | [Maps.Instances](api:Maps.Instances), [Maps.Open](api:Maps.Open), [Maps.Close](api:Maps.Close), [Maps.SetLocked](api:Maps.SetLocked) |
+| a spawn point of a map | [Maps.GetSpawnPoint](api:Maps.GetSpawnPoint) |
+
+**Global systems** ([GlobalSystem](api:GlobalSystem)) belong to the whole server process instead of a map: chat across maps, parties, matchmaking. There is one of each, whatever the number of instances; they hear about every player and every message, and send to players wherever they are ([GlobalNet](api:GlobalNet)). Their `World` is the process's own and is never replicated.
+
 ## Hot reload
 
 Saving a file in `Scripts/` compiles the scripts and reloads them without closing the editor. In play mode, changes to systems apply right away, changes to component layouts after you stop. `[Handler]` subscriptions are re-bound automatically; repeat what you do in `OnStart` in [OnReload](api:GameSystem.OnReload).

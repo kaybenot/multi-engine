@@ -24,13 +24,25 @@ public static unsafe class CurrentWorld
 
     /// <summary>True while game code of a world runs on this thread.</summary>
     public static bool Exists => WorldContext.Current is not null;
-    /// <summary>The server's world (false: a client's).</summary>
-    public static bool IsServer => Context is ServerContext;
+    /// <summary>Server-side code: a map instance's world or global game code (false: a client's).</summary>
+    public static bool IsServer => Context is ServerContext or GlobalContext;
+    /// <summary>Global game code of the server process (<see cref="GlobalSystem"/>): no map instance.</summary>
+    public static bool IsGlobal => Context is GlobalContext;
+    /// <summary>
+    /// The map instance this world is (server), or the client is in (client; the server moves it, see <see cref="MapChanged"/>).
+    /// Empty (<c>Map == ""</c>) in global code and on a client before it entered a map.
+    /// </summary>
+    public static MapInstanceInfo Instance => Context switch
+    {
+        ServerContext s => new MapInstanceInfo(s.Map, new MapInstanceId(s.InstanceId)),
+        ClientContext c => new MapInstanceInfo(c.Map, new MapInstanceId(c.InstanceId)),
+        _ => new MapInstanceInfo("", MapInstanceId.None),
+    };
     /// <summary>The entities and components of the current world.</summary>
     public static World World => Context.World;
-    /// <summary>"server" or "client 0", "client 1", ... (for log messages).</summary>
+    /// <summary>The map instance ("Dungeon#2"), "global" or "client 0", "client 1", ... (for log messages).</summary>
     public static string Name => Context.Name;
-    /// <summary>The native host of the world for packages' C++ code: <c>me::MapInstance*</c> on the server (one running copy of a map), <c>me::ClientHost*</c> on a client.</summary>
+    /// <summary>The native host of the world for packages' C++ code: <c>me::MapInstance*</c> on the server (one running copy of a map), <c>me::ClientHost*</c> on a client, 0 in global code.</summary>
     public static nint NativeHost => Context.NativeHost;
 
     /// <summary>

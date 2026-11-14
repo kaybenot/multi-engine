@@ -189,6 +189,59 @@ const abi::NativeApi& nativeApi() {
         a.eventDispatch = [](void* world) { eventsOf(world).dispatch(); };
         a.packageAssemblies = []() -> const char* { return packageAssemblyList().c_str(); };
         a.editorApi = []() -> const void* { return g_editorApi; };
+        a.serverProcess = [](void* s) -> void* { return &static_cast<MapInstance*>(s)->host(); };
+        a.serverMap = [](void* s, uint32_t* instance) -> const char* {
+            const MapInstance* i = static_cast<MapInstance*>(s);
+            if (instance) *instance = i->id();
+            return i->map().c_str();
+        };
+        a.mapsTransfer = [](void* p, uint32_t client, const char* map, uint64_t group, uint32_t instance, const char* spawn) -> int32_t {
+            IInstanceHost* process = static_cast<IInstanceHost*>(p);
+            const std::string point = spawn ? spawn : "";
+            if (instance) return process->transferTo(client, instance, point) ? 1 : 0;
+            return process->transfer(client, map ? map : "", group, point) ? 1 : 0;
+        };
+        a.mapsInstances = [](void* p, abi::NativeInstanceInfo* out, uint32_t capacity) -> uint32_t {
+            const auto list = static_cast<IInstanceHost*>(p)->instanceSummaries();
+            for (uint32_t i = 0; i < capacity && i < list.size(); ++i) {
+                abi::NativeInstanceInfo& o = out[i];
+                o = abi::NativeInstanceInfo{};
+                o.id = list[i].id;
+                o.players = list[i].players;
+                o.group = list[i].group;
+                o.locked = list[i].locked ? 1 : 0;
+                std::strncpy(o.map, list[i].map.c_str(), sizeof(o.map) - 1);
+            }
+            return static_cast<uint32_t>(list.size());
+        };
+        a.mapsOpen = [](void* p, const char* map) -> uint32_t { return static_cast<IInstanceHost*>(p)->openInstance(map ? map : ""); };
+        a.mapsClose = [](void* p, uint32_t instance) { static_cast<IInstanceHost*>(p)->closeInstance(instance); };
+        a.mapsSetLocked = [](void* p, uint32_t instance, int32_t locked) { static_cast<IInstanceHost*>(p)->setLocked(instance, locked != 0); };
+        a.mapsSpawnPoint = [](void* p, const char* map, const char* name, float* out4) -> int32_t {
+            const MapDefinition* def = static_cast<IInstanceHost*>(p)->mapDefinition(map ? map : "");
+            const SpawnPoint* point = def ? def->spawnPoint(name ? name : "") : nullptr;
+            if (!point) return 0;
+            out4[0] = point->position.x;
+            out4[1] = point->position.y;
+            out4[2] = point->position.z;
+            out4[3] = point->yaw;
+            return 1;
+        };
+        a.processPlayers = [](void* p, uint32_t* out, uint32_t capacity) -> uint32_t {
+            const std::vector<ClientId> players = static_cast<IInstanceHost*>(p)->clients();
+            for (uint32_t i = 0; i < capacity && i < players.size(); ++i) out[i] = players[i];
+            return static_cast<uint32_t>(players.size());
+        };
+        a.processSend = [](void* p, uint32_t client, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
+            static_cast<IInstanceHost*>(p)->sendRpcTo(client, rpc, bytes(data, len), rel != 0);
+        };
+        a.processKick = [](void* p, uint32_t client, const char* reason) { static_cast<IInstanceHost*>(p)->kick(client, reason ? reason : ""); };
+        a.clientMap = [](void* c, const char** map, uint32_t* instance) -> uint32_t {
+            const ClientHost* client = static_cast<ClientHost*>(c);
+            if (map) *map = client->map().c_str();
+            if (instance) *instance = client->instanceId();
+            return client->epoch();
+        };
         a.serverSimulationLod = [](void* s, const float* p, uint32_t* farTickInterval) -> int32_t {
             const SimulationCells& cells = static_cast<MapInstance*>(s)->simulation();
             if (farTickInterval) *farTickInterval = cells.settings().farTickInterval;
@@ -208,10 +261,30 @@ public:
     void onStart() override { x_.start(h_); }
     void onClientConnected(ClientId c) override { x_.playerConnected(h_, c); }
     void onClientDisconnected(ClientId c) override { x_.playerDisconnected(h_, c); }
+    void onPlayerEntered(ClientId c, EntityId e) override { x_.playerMoved(h_, c, e, 1); }
+    void onPlayerLeft(ClientId c) override { x_.playerMoved(h_, c, kInvalidEntity, 0); }
     void onRpc(ClientId from, RpcId id, std::span<const uint8_t> p) override {
         x_.rpc(h_, from, id, p.data(), static_cast<int32_t>(p.size()));
     }
     void onTick(float dt) override { x_.tick(h_, dt); }
+
+private:
+    const abi::ManagedExports& x_;
+    int64_t h_;
+};
+
+// Global game code of a server process (C# GlobalSystem): its own world, every player, every RPC.
+class ManagedProcessListener final : public IProcessListener {
+public:
+    ManagedProcessListener(const abi::ManagedExports& x, int64_t handle) : x_(x), h_(handle) {}
+    ~ManagedProcessListener() override { x_.destroyWorld(h_); }
+    void onStart() override { x_.start(h_); }
+    void onTick(float dt) override { x_.tick(h_, dt); }
+    void onClientConnected(ClientId c) override { x_.playerConnected(h_, c); }
+    void onClientDisconnected(ClientId c) override { x_.playerDisconnected(h_, c); }
+    void onRpc(ClientId from, RpcId id, std::span<const uint8_t> p) override {
+        x_.rpc(h_, from, id, p.data(), static_cast<int32_t>(p.size()));
+    }
 
 private:
     const abi::ManagedExports& x_;
@@ -306,6 +379,13 @@ bool ManagedModule::registerTypes(ComponentRegistry& components, RpcRegistry& rp
 std::unique_ptr<IServerListener> ManagedModule::createServerListener(MapInstance& instance) {
     int64_t h = exports_.createServerWorld(&instance, &instance.world());  // C#: one server context per instance
     return std::make_unique<ManagedServerListener>(exports_, h);
+}
+
+std::unique_ptr<IProcessListener> ManagedModule::createProcessListener(ServerHost& server) {
+    if (!exports_.createGlobalWorld) return nullptr;
+    IInstanceHost& process = server;
+    const int64_t h = exports_.createGlobalWorld(&process, &server.processWorld());
+    return h ? std::make_unique<ManagedProcessListener>(exports_, h) : nullptr;
 }
 
 std::unique_ptr<IClientListener> ManagedModule::createClientListener(ClientHost& client, int clientIndex) {

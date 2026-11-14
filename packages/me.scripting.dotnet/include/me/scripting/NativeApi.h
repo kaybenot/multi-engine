@@ -8,11 +8,12 @@
 //   registry -> me::ComponentRegistry* / me::RpcRegistry*
 //   world    -> me::World*
 //   server   -> me::MapInstance* (one running copy of a map; a server process runs many)
+//   process  -> me::IInstanceHost* (the server process: maps, instances, every player)
 //   client   -> me::ClientHost*
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 11;
+inline constexpr uint32_t kApiVersion = 12;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -24,6 +25,15 @@ struct NativeFieldDesc {
     uint8_t reserved;
     float quantMin;
     float quantMax;
+};
+
+// v12: one map instance of a server (me::IInstanceHost::InstanceSummary), mirrored in C#.
+struct NativeInstanceInfo {
+    uint32_t id;
+    uint32_t players;
+    uint64_t group;  // the party / player of PerParty and Personal instances
+    int32_t locked;
+    char map[64];    // UTF-8, zero terminated
 };
 
 struct NativeApi {
@@ -105,6 +115,21 @@ struct NativeApi {
     // v11: sleeping cells of a server (me/replication/SimulationCells.h): the simulation level of
     // detail at a position (0 near, 1 far, 2 asleep) and the tick interval of far cells.
     int32_t (*serverSimulationLod)(void* server, const float* position3, uint32_t* farTickInterval);
+    // v12: maps and instances (me/maps/Maps.h, me/replication/ServerHost.h). process: the
+    // me::IInstanceHost* of a server world (serverProcess) or of global game code.
+    void* (*serverProcess)(void* server);                        // a MapInstance's process
+    const char* (*serverMap)(void* server, uint32_t* instance);  // a MapInstance's map (and its id)
+    int32_t (*mapsTransfer)(void* process, uint32_t client, const char* map, uint64_t group, uint32_t instance,
+                            const char* spawn);  // instance != 0: into that one; 1 = on its way
+    uint32_t (*mapsInstances)(void* process, NativeInstanceInfo* out, uint32_t capacity);  // returns the total
+    uint32_t (*mapsOpen)(void* process, const char* map);  // a new instance of a map; 0 = unknown map
+    void (*mapsClose)(void* process, uint32_t instance);
+    void (*mapsSetLocked)(void* process, uint32_t instance, int32_t locked);
+    int32_t (*mapsSpawnPoint)(void* process, const char* map, const char* name, float* out4);  // position xyz, yaw; 1 = found
+    uint32_t (*processPlayers)(void* process, uint32_t* out, uint32_t capacity);  // returns the total
+    void (*processSend)(void* process, uint32_t client, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
+    void (*processKick)(void* process, uint32_t client, const char* reason);
+    uint32_t (*clientMap)(void* client, const char** map, uint32_t* instance);  // returns the map epoch
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
@@ -133,6 +158,11 @@ struct ManagedExports {
     // v10: the editor calls C# editor extensions (MultiEngine.Editor): draw a window, run a menu
     // item, draw toolbar items or a component inspector. op / arguments: ManagedEditor.cpp.
     int32_t (*editorCall)(int32_t op, int64_t a, int64_t b, const char* text);
+    // v12: global game code of a server process (GlobalSystem): process = me::IInstanceHost*,
+    // world = its own world (never replicated).
+    int64_t (*createGlobalWorld)(void* process, void* world);
+    // v12: a player came from another map instance (arrived != 0, entity: theirs here) or is leaving for one.
+    void (*playerMoved)(int64_t handle, uint32_t client, uint32_t entity, int32_t arrived);
 };
 
 // int Init(NativeApi* api, const char* gameAssemblyDirUtf8, ManagedExports* exports) — returns 0 on success.

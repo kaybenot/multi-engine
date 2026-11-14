@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 #include "me/core/Log.h"
@@ -21,6 +22,11 @@ ClientHost::ClientHost(std::unique_ptr<ITransport> transport, const ComponentReg
       settings_(settings),
       world_(components) {
     world_.useLocalIdRange();
+    // Field names and kinds as C# describes MultiEngine.MapChanged.
+    mapChangedEvent_ = world_.events().registerType<MapChanged>(kMapChangedName, {
+        FieldDesc{"Map", offsetof(MapChanged, map), sizeof(MapChanged::map), FieldKind::String},
+        FieldDesc{"Instance", offsetof(MapChanged, instance), sizeof(uint32_t), FieldKind::UInt},
+    });
     transformId_ = components.idOf(kTransformName);
     characterId_ = components.idOf(kCharacterControllerName);
 }
@@ -345,6 +351,12 @@ void ClientHost::changeMap(BitReader& r) {
     mapReady_ = false;
     mapChangedAt_ = time_;
     if (listener_) listener_->onMapChanged(map_, instance_);
+    if (mapChangedEvent_ >= 0) {
+        MapChanged event;
+        std::strncpy(event.map, map_.c_str(), sizeof(event.map) - 1);
+        event.instance = instance_;
+        world_.events().emit(static_cast<uint32_t>(mapChangedEvent_), &event, "Maps");
+    }
     // After whatever was queued for the old map (the server drops that), sent with the next flush.
     proto::writeMsg(outReliable_, Msg::Ready);
     outReliable_.writeVarUInt(epoch_);

@@ -294,6 +294,23 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   encja)`. Pierwsze wejście → `onClientConnected` jak dotąd. Rozłączenie w trakcie przenosin gubi niesioną
   encję (gra może ją zapisać w `onPlayerLeft`). Test „replication fingerprint” ma nowe liczby (wejście czeka
   na Ready, rekord epoch).
+* **Etap 6 — C# API**: `Maps.Transfer(player, mapa, InstanceSelector.ByPolicy | Party(id) | Exactly(instancja),
+  spawnPoint)`, `Maps.Instances / Open / Close / SetLocked / GetSpawnPoint / Current`, `CurrentWorld.Instance`
+  (`MapInstanceInfo`: mapa, id, gracze, blokada, grupa) i `CurrentWorld.IsGlobal`; zdarzenia `PlayerEntered`,
+  `PlayerLeft` (emitowane natywnie przez `MapInstance`) i `MapChanged` (klient); `ServerSystem.OnPlayerArrived` /
+  `OnPlayerLeaving` (synchronicznie — zdarzenia są odroczone, a encja przenoszonego gracza znika od razu);
+  `[OnMaps("Dungeon_*")]` (`*`, `?`, bez rozróżniania wielkości liter): system serwera nie powstaje w innych
+  mapach, system klienta działa tylko na pasujących mapach (sprawdzane w `ForEach`, handlerach RPC i zdarzeń).
+* **Etap 6 — systemy globalne**: `GlobalSystem` + `GlobalNet` (gracze procesu, wysyłka do gracza w dowolnej
+  mapie, kick). Natywnie: `IProcessListener` w `ServerHost` (start, tick przed instancjami, połączenie po
+  handshake, rozłączenie, każde RPC — instancja gracza też je dostaje) i świat procesu (`processWorld()`, nigdy
+  nie replikowany; opis zadania mówił „bez World” — świat jest potrzebny dla zdarzeń i stanu systemów
+  globalnych, ale nie zawiera encji map). `CurrentWorld.NativeHost` w kodzie globalnym = 0 (pakiety
+  natywne sprawdzają pusty host); `IsServer` = true (np. `Db` działa).
+* **Etap 6 — granica instancji**: `IInstanceHost` rozszerzony o usługi procesu (`transfer`, `transferTo`,
+  `instanceSummaries`, `openInstance`, `closeInstance`, `setLocked`, `mapDefinition`, `clients`, `sendRpcTo`):
+  instancja nadal zna proces tylko przez ten interfejs. `NativeApi` v12, eksporty `CreateGlobalWorld`,
+  `PlayerMoved`. Nazwa kontekstu serwera w logach to nazwa instancji ("Dungeon_Crypt#3").
 
 ---
 
@@ -304,7 +321,7 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 3. MapInstance
 - [x] 4. Asset mapy i rejestr
 - [x] 5. Zmiana mapy
-- [ ] 6. C# API
+- [x] 6. C# API
 - [ ] 7. Edytor: wiele instancji
 - [ ] 8. Komórki
 - [ ] 9. Streaming klienta

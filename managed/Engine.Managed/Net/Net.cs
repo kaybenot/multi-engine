@@ -51,7 +51,7 @@ public sealed unsafe class ServerNet
         finally { w.Dispose(); }
     }
 
-    /// <summary>Sends a [ClientRpc] message to every connected player.</summary>
+    /// <summary>Sends a [ClientRpc] message to every player in this map instance (every player of the game: <see cref="GlobalNet"/>).</summary>
     /// <param name="message">A [ClientRpc] message.</param>
     public void Broadcast<T>(T message) where T : IRpcMessage<T>
     {
@@ -78,6 +78,63 @@ public sealed unsafe class ServerNet
     {
         using var text = new Utf8String(reason);
         Native.Api->ServerKick(_server, player.Id, text.Ptr);
+    }
+}
+
+/// <summary>
+/// Networking of global game code (<see cref="GlobalSystem"/>): messages to players wherever they are (in any map
+/// instance, or between two), and the list of players.
+/// </summary>
+public sealed unsafe class GlobalNet
+{
+    private readonly void* _process;
+
+    internal GlobalNet(void* process) { _process = process; }
+
+    /// <summary>Every player in the game (any map, or on the way to one), by id.</summary>
+    public Player[] Players
+    {
+        get
+        {
+            uint count = Native.Api->ProcessPlayers(_process, null, 0);
+            var ids = new uint[count];
+            fixed (uint* p = ids) count = Math.Min(count, Native.Api->ProcessPlayers(_process, p, count));
+            var players = new Player[count];
+            for (int i = 0; i < count; ++i) players[i] = new Player(ids[i]);
+            return players;
+        }
+    }
+
+    /// <summary>Sends a [ClientRpc] message to one player, whichever map they are in.</summary>
+    /// <param name="to">The receiving player.</param>
+    /// <param name="message">The message; its [ClientRpc] attribute decides reliable or not.</param>
+    public void Send<T>(Player to, T message) where T : IRpcMessage<T>
+    {
+        RpcChecks.Expect<T>(RpcDirection.ToClient);
+        var w = new NetWriter(64);
+        try
+        {
+            message.Write(ref w);
+            fixed (byte* p = w.WrittenSpan)
+                Native.Api->ProcessSend(_process, to.Id, T.RpcId, p, (uint)w.Length, T.RpcReliable ? 1 : 0);
+        }
+        finally { w.Dispose(); }
+    }
+
+    /// <summary>Sends a [ClientRpc] message to every player of the game.</summary>
+    /// <param name="message">A [ClientRpc] message.</param>
+    public void Broadcast<T>(T message) where T : IRpcMessage<T>
+    {
+        foreach (var player in Players) Send(player, message);
+    }
+
+    /// <summary>Disconnects a player.</summary>
+    /// <param name="player">Who.</param>
+    /// <param name="reason">Shown to the player and logged.</param>
+    public void Kick(Player player, string reason)
+    {
+        using var text = new Utf8String(reason);
+        Native.Api->ProcessKick(_process, player.Id, text.Ptr);
     }
 }
 

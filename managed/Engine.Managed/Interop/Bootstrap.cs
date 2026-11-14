@@ -67,6 +67,8 @@ public static unsafe class Bootstrap
             exports->PackageRequest = &PackageRequest;
             exports->FreeString = &FreeString;
             exports->EditorCall = &EditorCall;
+            exports->CreateGlobalWorld = &CreateGlobalWorld;
+            exports->PlayerMoved = &PlayerMoved;
 
             Log.Info($"C# ready ({RuntimeInformation.FrameworkDescription}): " +
                      string.Join(", ", s_game.Assemblies.Select(a => a.GetName().Name)));
@@ -126,6 +128,35 @@ public static unsafe class Bootstrap
             return Add(context);
         }
         catch (Exception ex) { Fail("CreateServerWorld", ex); return 0; }
+    }
+
+    [UnmanagedCallersOnly]
+    private static long CreateGlobalWorld(void* process, void* world)
+    {
+        try
+        {
+            var context = new GlobalContext(process, world);
+            using var scope = WorldContext.Enter(context);
+            context.Build(s_game!.Types);
+            return Add(context);
+        }
+        catch (Exception ex) { Fail("CreateGlobalWorld", ex); return 0; }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void PlayerMoved(long handle, uint client, uint entity, int arrived)
+    {
+        try
+        {
+            var context = Get(handle);
+            using var scope = WorldContext.Enter(context);
+            var player = new Player(client);
+            if (arrived != 0)
+                context?.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerArrived), s => s.OnPlayerArrived(player, new EntityId(entity)));
+            else
+                context?.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerLeaving), s => s.OnPlayerLeaving(player));
+        }
+        catch (Exception ex) { Fail("PlayerMoved", ex); }
     }
 
     [UnmanagedCallersOnly]
@@ -193,6 +224,8 @@ public static unsafe class Bootstrap
             var player = new Player(client);
             if (context is ServerContext)
                 context.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerConnected), s => s.OnPlayerConnected(player));
+            else if (context is GlobalContext)
+                context.ForEach<GlobalSystem>(nameof(GlobalSystem.OnPlayerConnected), s => s.OnPlayerConnected(player));
             else
                 context?.ForEach<ClientSystem>(nameof(ClientSystem.OnConnected), s => s.OnConnected(player));
         }
@@ -209,6 +242,8 @@ public static unsafe class Bootstrap
             var player = new Player(client);
             if (context is ServerContext)
                 context.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerDisconnected), s => s.OnPlayerDisconnected(player));
+            else if (context is GlobalContext)
+                context.ForEach<GlobalSystem>(nameof(GlobalSystem.OnPlayerDisconnected), s => s.OnPlayerDisconnected(player));
             else
                 context?.ForEach<ClientSystem>(nameof(ClientSystem.OnDisconnected), s => s.OnDisconnected());
         }

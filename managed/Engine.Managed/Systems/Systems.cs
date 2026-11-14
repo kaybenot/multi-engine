@@ -52,7 +52,10 @@ public abstract class GameSystem
     public virtual void OnStop() { }
 }
 
-/// <summary>Gameplay that runs on the (authoritative) server.</summary>
+/// <summary>
+/// Gameplay that runs on the (authoritative) server: one instance of every server system per map instance
+/// (each map instance is a world of its own). <see cref="OnMapsAttribute"/> keeps a system to some maps.
+/// </summary>
 /// <example>
 /// <code>
 /// public sealed class SpawnSystem : ServerSystem
@@ -77,6 +80,49 @@ public abstract class ServerSystem : GameSystem
     /// <param name="player">The new connection.</param>
     public virtual void OnPlayerConnected(Player player) { }
     /// <summary>A player left (or timed out). Their entities stay until you destroy them.</summary>
+    /// <param name="player">The connection that ended.</param>
+    public virtual void OnPlayerDisconnected(Player player) { }
+    /// <summary>A player came from another map (<see cref="Maps.Transfer"/>) with their entity, already in this world (instead of <see cref="OnPlayerConnected"/>).</summary>
+    /// <param name="player">Who.</param>
+    /// <param name="entity">Their entity here (a new id), or EntityId.None if they had none.</param>
+    public virtual void OnPlayerArrived(Player player, EntityId entity) { }
+    /// <summary>A player is going to another map: their entity still exists (save what should not travel); it goes along right after.</summary>
+    /// <param name="player">Who.</param>
+    public virtual void OnPlayerLeaving(Player player) { }
+}
+
+/// <summary>
+/// Game code of the whole server process rather than of one map: chat, parties, matchmaking, moving
+/// players between maps (<see cref="Maps.Transfer"/>). One instance per server, whatever the number of map
+/// instances. It hears about every player (<see cref="OnPlayerConnected"/> when they join the game, before they
+/// are in a map) and every message a client sends (<c>[Handler]</c> methods; the player's map instance gets the
+/// message too).
+/// </summary>
+/// <remarks>
+/// Its <see cref="GameSystem.World"/> belongs to the process and is never replicated: keep state shared by
+/// global systems there (party lists, queues). Entities of maps are not in it.
+/// </remarks>
+/// <example>
+/// <code>
+/// public sealed class ChatSystem : GlobalSystem
+/// {
+///     [Handler]
+///     void OnSay(Player from, SayRequest msg)
+///     {
+///         foreach (var player in Net.Players) Net.Send(player, new ChatLine(from, msg.Text));  // every map
+///     }
+/// }
+/// </code>
+/// </example>
+public abstract class GlobalSystem : GameSystem
+{
+    /// <summary>Messages to players wherever they are, and the list of players.</summary>
+    public GlobalNet Net { get; internal set; } = null!;
+
+    /// <summary>A player joined the game (before they enter their first map).</summary>
+    /// <param name="player">The new connection.</param>
+    public virtual void OnPlayerConnected(Player player) { }
+    /// <summary>A player left the game.</summary>
     /// <param name="player">The connection that ended.</param>
     public virtual void OnPlayerDisconnected(Player player) { }
 }

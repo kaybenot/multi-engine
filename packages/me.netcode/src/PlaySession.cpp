@@ -71,6 +71,9 @@ bool PlaySession::start() {
             instance.start();
         },
         [this](MapInstance& instance) { notifyInstanceDestroyed(modules_, instance); });
+    // Game code of the whole process (C# GlobalSystem: chat, parties, matchmaking) starts first.
+    server_->setProcessListener(module_.createProcessListener(*server_));
+    server_->start();
     // The start map runs from the beginning (the editor shows its world before anyone joins).
     server_->createInstance(maps_.defaultMap() ? maps_.defaultMap()->name : std::string("Main"));
 

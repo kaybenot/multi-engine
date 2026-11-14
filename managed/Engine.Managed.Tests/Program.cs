@@ -84,6 +84,7 @@ internal static partial class Program
         Test("input: hold, tap, multi tap", InputInteractions);
         Test("input: composites, dead zone, strongest binding, modifier", InputValues);
         Test("input: disabled maps, focus, unknown actions, rebinding", InputMapsAndRebinding);
+        Test("maps: [OnMaps] patterns, instance names", MapPatterns);
 
         var providers = new List<(string Name, string Connection)> { ("sqlite", $"Data Source={Path.Combine(root, "test.db")}") };
         if (Environment.GetEnvironmentVariable("ME_TEST_POSTGRES") is { Length: > 0 } pg) providers.Add(("postgres", pg));

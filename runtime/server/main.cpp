@@ -123,6 +123,9 @@ int main(int argc, char** argv) {
             instance.start();
         },
         [&](MapInstance& instance) { notifyInstanceDestroyed(&game.packages(), instance); });
+    // Game code of the whole process (C# GlobalSystem: chat, parties, matchmaking) starts first.
+    server.setProcessListener(game.module().createProcessListener(server));
+    server.start();
     // The default map runs from the start when everybody shares it (one world, or the first channel).
     const MapDefinition* start = maps.defaultMap();
     if (!start) server.createInstance("Main");

@@ -41,6 +41,16 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
                                                                   FieldDesc{"Center", offsetof(CellWoke, center), sizeof(Vec3), FieldKind::Vec3},
                                                                   FieldDesc{"SleptSeconds", offsetof(CellWoke, sleptSeconds), sizeof(float), FieldKind::Float},
                                                               });
+    // Field names and kinds as C# describes them (MultiEngine.PlayerEntered / PlayerLeft).
+    playerEnteredEvent_ = world_.events().registerType<PlayerEntered>(kPlayerEnteredName, {
+        FieldDesc{"Player", offsetof(PlayerEntered, player), sizeof(uint32_t), FieldKind::Raw},
+        FieldDesc{"Entity", offsetof(PlayerEntered, entity), sizeof(uint32_t), FieldKind::UInt},
+        FieldDesc{"Transferred", offsetof(PlayerEntered, transferred), sizeof(bool), FieldKind::Bool},
+    });
+    playerLeftEvent_ = world_.events().registerType<PlayerLeft>(kPlayerLeftName, {
+        FieldDesc{"Player", offsetof(PlayerLeft, player), sizeof(uint32_t), FieldKind::Raw},
+        FieldDesc{"Disconnected", offsetof(PlayerLeft, disconnected), sizeof(bool), FieldKind::Bool},
+    });
 }
 
 MapInstance::~MapInstance() {
@@ -105,12 +115,20 @@ MapInstance::Member* MapInstance::member(ClientId id) {
 void MapInstance::addMember(ClientId client) {
     if (members_.count(client)) return;
     members_[client].id = client;
-    if (listener_) listener_->onClientConnected(client);
+    if (listener_) listener_->onClientConnected(client);  // game code spawns the player's entity
+    if (playerEnteredEvent_ >= 0 && members_.count(client)) {
+        const auto event = PlayerEntered{client, viewerOf(client), false};
+        world_.events().emit(static_cast<uint32_t>(playerEnteredEvent_), &event, "Maps");
+    }
 }
 
 void MapInstance::removeMember(ClientId client) {
     if (!members_.erase(client)) return;
     if (listener_) listener_->onClientDisconnected(client);
+    if (playerLeftEvent_ >= 0) {
+        const auto event = PlayerLeft{client, true};
+        world_.events().emit(static_cast<uint32_t>(playerLeftEvent_), &event, "Maps");
+    }
 }
 
 void MapInstance::arrive(ClientId client, EntityId playerEntity) {
@@ -118,11 +136,19 @@ void MapInstance::arrive(ClientId client, EntityId playerEntity) {
     members_[client].id = client;
     if (playerEntity != kInvalidEntity) setViewer(client, playerEntity);
     if (listener_) listener_->onPlayerEntered(client, playerEntity);
+    if (playerEnteredEvent_ >= 0 && members_.count(client)) {
+        const auto event = PlayerEntered{client, playerEntity, true};
+        world_.events().emit(static_cast<uint32_t>(playerEnteredEvent_), &event, "Maps");
+    }
 }
 
 void MapInstance::depart(ClientId client) {
     if (!members_.count(client)) return;
     if (listener_) listener_->onPlayerLeft(client);  // its entity is still here
+    if (playerLeftEvent_ >= 0) {
+        const auto event = PlayerLeft{client, false};
+        world_.events().emit(static_cast<uint32_t>(playerLeftEvent_), &event, "Maps");
+    }
     members_.erase(client);
 }
 

@@ -18,12 +18,19 @@ uint64_t combinedSchemaHash(const ComponentRegistry& components, const RpcRegist
 }
 
 ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& components, const RpcRegistry& rpcs, ServerSettings settings)
-    : transport_(transport), components_(components), rpcs_(rpcs), settings_(settings) {
+    : transport_(transport), components_(components), rpcs_(rpcs), settings_(settings), processWorld_(components) {
     schemaHash_ = combinedSchemaHash(components, rpcs);
     if (settings_.tickRate == 0) settings_.tickRate = 20;
 }
 
-ServerHost::~ServerHost() { closeAllInstances(); }
+ServerHost::~ServerHost() {
+    closeAllInstances();
+    process_.reset();  // global game code goes before its world
+}
+
+void ServerHost::start() {
+    if (process_) process_->onStart();
+}
 
 void ServerHost::setInstanceCallbacks(InstanceCallback setup, InstanceCallback teardown) {
     setup_ = std::move(setup);
@@ -67,6 +74,36 @@ MapInstance* ServerHost::instance(MapInstanceId id) {
     for (const auto& i : instances_)
         if (i->id() == id) return i.get();
     return nullptr;
+}
+
+MapInstanceId ServerHost::openInstance(std::string_view map) {
+    if (maps_ && !maps_->find(map)) return kNoMapInstance;
+    return createInstance(std::string(map)).id();
+}
+
+std::vector<IInstanceHost::InstanceSummary> ServerHost::instanceSummaries() const {
+    std::vector<InstanceSummary> out;
+    for (const auto& i : instances_) {
+        auto slot = slots_.find(i->id());
+        out.push_back({i->id(), i->map(), static_cast<uint32_t>(i->clients().size()), slot != slots_.end() && slot->second.locked,
+                       slot != slots_.end() ? slot->second.group : 0});
+    }
+    return out;
+}
+
+void ServerHost::sendRpcTo(ClientId client, RpcId id, std::span<const uint8_t> payload, bool reliable) {
+    Connection* c = connectionOf(client);
+    if (!c || !c->welcomed) return;
+    BitWriter w;
+    if (!reliable) {  // unreliable messages carry the map epoch
+        proto::writeMsg(w, Msg::Epoch);
+        w.writeVarUInt(c->epoch);
+    }
+    proto::writeMsg(w, Msg::RpcToClient);
+    w.writeU32(id);
+    w.writeBlob(payload);
+    proto::writeMsg(w, Msg::End);
+    transport_.send(c->connection, reliable ? Channel::Reliable : Channel::Unreliable, w.bytes());
 }
 
 MapInstance* ServerHost::placeFor(std::string_view map, ClientId client, uint64_t group) {
@@ -222,11 +259,18 @@ void ServerHost::tick() {
         NetEvent ev;
         while (transport_.poll(ev)) handleEvent(ev);
     }
+    if (process_) {
+        ME_PROFILE_SCOPE("Gameplay (global)");
+        processWorld_.events().dispatch();  // what connect / RPC handlers emitted
+        process_->onTick(tickInterval());
+        processWorld_.events().dispatch();
+    }
     for (const auto& instance : instances_) {
         ME_PROFILE_SCOPE("Map instance");
         instance->tick();
     }
     ++tick_;
+    processWorld_.events().endFrame();
     closeEmptyInstances();
     {
         ME_PROFILE_SCOPE("Network: send");
@@ -280,6 +324,7 @@ void ServerHost::dropClient(ConnectionId connection) {
     connections_.erase(it);
     clientConnections_.erase(id);
     if (MapInstance* i = inTransit ? nullptr : instance(where)) i->removeMember(id);
+    if (process_) process_->onClientDisconnected(id);
 }
 
 void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data) {
@@ -330,7 +375,9 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                 w.writeVarUInt(settings_.tickRate);
                 proto::writeMsg(w, Msg::End);
                 transport_.send(c.connection, Channel::Reliable, w.bytes());
-                transferTo(c.id, target->id());  // the client loads the map, then the player joins (Ready)
+                const ClientId joined = c.id;
+                if (process_) process_->onClientConnected(joined);  // global game code first
+                if (connectionOf(joined)) transferTo(joined, target->id());  // the client loads the map, then the player joins (Ready)
                 return;
             }
             case Msg::Ack: {
@@ -354,8 +401,13 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                     logWarn("client {} sent unknown/invalid rpc {:#x}", c.id, id);
                     return;
                 }
-                if (!in) break;
                 const ClientId from = c.id;
+                if (process_) {
+                    process_->onRpc(from, id, payload);  // global game code (chat, parties) hears every RPC
+                    if (!connectionOf(from)) return;      // ...and may have kicked the player
+                    in = c.inTransit ? nullptr : instance(c.instance);  // ...or moved it
+                }
+                if (!in) break;
                 in->handleRpc(from, id, payload);
                 // The handler may have kicked this client, which invalidates `c`.
                 if (!connectionOf(from)) return;

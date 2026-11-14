@@ -18,6 +18,20 @@
 
 namespace me {
 
+// Game code of the whole server process rather than of one map instance (C#: GlobalSystem):
+// chat, parties, matchmaking, moving players between maps. It has a world of its own, never
+// replicated: state shared by that code.
+class IProcessListener {
+public:
+    virtual ~IProcessListener() = default;
+    virtual void onStart() {}
+    virtual void onTick(float /*dt*/) {}           // every server tick, before the instances
+    virtual void onClientConnected(ClientId) {}    // handshake done, before it enters a map
+    virtual void onClientDisconnected(ClientId) {}
+    // Every RPC from a player (the player's instance gets it too).
+    virtual void onRpc(ClientId /*from*/, RpcId, std::span<const uint8_t> /*payload*/) {}
+};
+
 // The authoritative server process. It owns the network: connections, the handshake, and which
 // map instance each player is in. The game itself runs in map instances (MapInstance.h); every
 // player is in exactly one of them, and the ServerHost routes the player's messages there.
@@ -27,13 +41,18 @@ namespace me {
 //      player's instance,
 //   2. ticks every instance (characters, gameplay, physics, replication),
 //   3. sends what the instances queued.
-class ServerHost final : private IInstanceHost {
+class ServerHost final : public IInstanceHost {
 public:
     ServerHost(ITransport& transport, const ComponentRegistry& components, const RpcRegistry& rpcs,
                ServerSettings settings = {});
     ~ServerHost() override;
     ServerHost(const ServerHost&) = delete;
     ServerHost& operator=(const ServerHost&) = delete;
+
+    // Game code of the whole process (IProcessListener) and its world; start() calls its onStart.
+    void setProcessListener(std::unique_ptr<IProcessListener> listener) { process_ = std::move(listener); }
+    void start();
+    World& processWorld() { return processWorld_; }
 
     // How the process prepares a new instance before its first tick (packages' hooks, the map's
     // scenes, the game's listener, start()) and what it does before one is destroyed.
@@ -48,16 +67,17 @@ public:
     // A new running copy of `map` (setup callback included). group: the party (PerParty) or the
     // player (Personal) it belongs to; 0 = nobody.
     MapInstance& createInstance(std::string map, uint64_t group = 0);
+    MapInstanceId openInstance(std::string_view map) override;  // createInstance of a known map (game code)
     // Where a player going to `map` belongs by the map's instancing policy: an open instance
     // (not locked, not full), or a new one. group: PerParty: the party (0: the player alone);
     // Personal: ignored (the player). Null for an unknown map, or Manual without an open instance.
     MapInstance* placeFor(std::string_view map, ClientId client, uint64_t group = 0);
     // A locked instance takes no new players (placeFor skips it); its players stay.
-    void setLocked(MapInstanceId id, bool locked);
+    void setLocked(MapInstanceId id, bool locked) override;
     bool locked(MapInstanceId id) const;
     uint64_t groupOf(MapInstanceId id) const;
     // Destroys an instance (teardown callback included); its players are kicked.
-    void closeInstance(MapInstanceId id);
+    void closeInstance(MapInstanceId id) override;
     void closeAllInstances();  // shutdown: teardown callbacks, players are not told
     MapInstance* instance(MapInstanceId id);
     const std::vector<std::unique_ptr<MapInstance>>& instances() const { return instances_; }
@@ -70,9 +90,12 @@ public:
     // destroyed here, loaded there with a new id, at the spawn point `spawn` (empty: the map's
     // first one; a map without spawn points: where it was). The client loads the map and confirms
     // (Ready); meanwhile the player is in no instance. False: no instance to go to.
-    bool transfer(ClientId client, std::string_view map, uint64_t group = 0, std::string spawn = {});
+    bool transfer(ClientId client, std::string_view map, uint64_t group = 0, std::string spawn = {}) override;
     // ...to this instance (Manual maps, the editor's Instances window).
-    bool transferTo(ClientId client, MapInstanceId instance, std::string spawn = {});
+    bool transferTo(ClientId client, MapInstanceId instance, std::string spawn = {}) override;
+    std::vector<InstanceSummary> instanceSummaries() const override;
+    const MapDefinition* mapDefinition(std::string_view map) const override { return maps_ ? maps_->find(map) : nullptr; }
+    void sendRpcTo(ClientId client, RpcId id, std::span<const uint8_t> payload, bool reliable) override;
 
     // Advances every instance by exactly one fixed step (1 / tickRate); closes instances that stayed
     // empty longer than their map's emptyLifetime (unless the map is persistent).
@@ -82,8 +105,11 @@ public:
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }  // ticks since the process started
 
-    std::vector<ClientId> clients() const;  // every connected player (handshake done), sorted
+    std::vector<ClientId> clients() const override;  // every connected player (handshake done), sorted
     void kick(ClientId client, std::string_view reason) override;
+    // ---- for map instances (IInstanceHost)
+    void send(ClientId client, Channel channel, std::span<const uint8_t> data) override;
+    uint32_t epochOf(ClientId client) const override;
 
 private:
     struct Connection {
@@ -98,8 +124,6 @@ private:
         std::string spawn;       // where it appears
     };
 
-    void send(ClientId client, Channel channel, std::span<const uint8_t> data) override;
-    uint32_t epochOf(ClientId client) const override;
     void arrive(Connection& c);  // Ready: the player enters its instance
     void handleEvent(NetEvent& ev);
     void handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data);
@@ -112,6 +136,8 @@ private:
     ServerSettings settings_;
     uint64_t schemaHash_ = 0;
     InstanceCallback setup_, teardown_;
+    World processWorld_;
+    std::unique_ptr<IProcessListener> process_;
     const MapRegistry* maps_ = nullptr;
     std::vector<std::unique_ptr<MapInstance>> instances_;
     struct Slot {  // what placement knows about an instance

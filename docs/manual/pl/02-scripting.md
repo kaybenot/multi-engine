@@ -99,6 +99,36 @@ foreach (ref readonly var d in Events.Read<Died>()) { ... }   // odbiór (pull)
 
 Szczegóły: [EventBus](api:EventBus) i rozdział o zdarzeniach w [Przewodniku po silniku](engine.md#zdarzenia-event-bus).
 
+## Mapy i instancje
+
+Serwer uruchamia **mapy** (Ustawienia projektu → Mapy): każda to jedna lub kilka scen i to, ile jej kopii działa (jeden wspólny świat, kanały, kopia na drużynę albo na gracza). Działająca kopia to **instancja mapy** z własnym światem, a każdy [ServerSystem](api:ServerSystem) istnieje raz na instancję. Gracze zaczynają na mapie domyślnej; kod gry przenosi ich przez [Maps.Transfer](api:Maps.Transfer). Klient wczytuje nową mapę (ekran ładowania), a encja gracza — ta, której jest właścicielem i z której patrzy ([SetViewer](api:ServerNet.SetViewer)) — jedzie razem z nim:
+
+```csharp
+public sealed class PortalSystem : ServerSystem
+{
+    [Handler]
+    void OnEnterPortal(Player from, EnterPortal msg) =>
+        Maps.Transfer(from, "Dungeon_Crypt", InstanceSelector.Party(msg.Party), spawnPoint: "Entrance");
+
+    public override void OnPlayerLeaving(Player player) { /* encja jeszcze tu jest */ }
+    public override void OnPlayerArrived(Player player, EntityId entity) { /* przyszedł z innej mapy */ }
+}
+
+[OnMaps("Dungeon_*")]                 // tworzony tylko w instancjach lochów
+public sealed class TrapSystem : ServerSystem { /* ... */ }
+```
+
+| Chcesz | Użyj |
+|---|---|
+| gdzie działa ten kod | [CurrentWorld.Instance](api:CurrentWorld.Instance) / [Maps.Current](api:Maps.Current) ("Dungeon_Crypt#3") |
+| kto przyszedł i odszedł | zdarzenia [PlayerEntered](api:PlayerEntered) i [PlayerLeft](api:PlayerLeft) (`[Handler] void OnEntered(in PlayerEntered e)`) |
+| system tylko na niektórych mapach | [OnMaps](api:OnMapsAttribute) z wzorcami `*` / `?` (systemy klienta działają tylko, gdy ich klient jest na takiej mapie) |
+| klient zmienił mapę | zdarzenie [MapChanged](api:MapChanged) |
+| wszystkie instancje, otwarcie / zamknięcie / zablokowanie | [Maps.Instances](api:Maps.Instances), [Maps.Open](api:Maps.Open), [Maps.Close](api:Maps.Close), [Maps.SetLocked](api:Maps.SetLocked) |
+| punkt startowy mapy | [Maps.GetSpawnPoint](api:Maps.GetSpawnPoint) |
+
+**Systemy globalne** ([GlobalSystem](api:GlobalSystem)) należą do całego procesu serwera, a nie do mapy: czat między mapami, drużyny, matchmaking. Każdy istnieje raz, niezależnie od liczby instancji; słyszy o każdym graczu i każdej wiadomości i wysyła do graczy, gdziekolwiek są ([GlobalNet](api:GlobalNet)). Jego `World` należy do procesu i nigdy nie jest replikowany.
+
 ## Hot reload
 
 Zapisanie pliku w `Scripts/` kompiluje skrypty i przeładowuje je bez zamykania edytora. W trybie gry zmiany w systemach działają od razu, zmiany w układzie komponentów po zatrzymaniu gry. Subskrypcje z `[Handler]` są podpinane od nowa automatycznie; to, co robisz w `OnStart`, powtórz w [OnReload](api:GameSystem.OnReload).

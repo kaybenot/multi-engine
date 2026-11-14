@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using MultiEngine.Interop;
 
 namespace MultiEngine.Runtime;
@@ -64,6 +65,10 @@ internal abstract unsafe class WorldContext
     public abstract string Name { get; }
     protected abstract Type SystemBase { get; }
     protected abstract void Attach(GameSystem system);
+    /// <summary>Whether a system of this type is created in this world at all (server: [OnMaps]).</summary>
+    protected virtual bool Accepts(Type systemType) => true;
+    /// <summary>Whether a system runs right now (client: [OnMaps] and the map the client is in).</summary>
+    internal virtual bool IsActive(GameSystem system) => true;
 
     /// <summary>Instantiates every system of this side and binds its [Handler] methods.</summary>
     /// <param name="allTypes">Every type of the game assemblies.</param>
@@ -78,7 +83,7 @@ internal abstract unsafe class WorldContext
         Events.Reset();
         EventTypes.RegisterAll(Events, allTypes);
         var types = allTypes
-            .Where(t => t.IsClass && !t.IsAbstract && t.IsSubclassOf(SystemBase) && t.GetConstructor(Type.EmptyTypes) != null)
+            .Where(t => t.IsClass && !t.IsAbstract && t.IsSubclassOf(SystemBase) && t.GetConstructor(Type.EmptyTypes) != null && Accepts(t))
             .OrderBy(t => t.GetCustomAttribute<UpdateOrderAttribute>()?.Order ?? 0)
             .ThenBy(t => t.FullName, StringComparer.Ordinal);
         foreach (var type in types)
@@ -174,7 +179,7 @@ internal abstract unsafe class WorldContext
         bool profile = Native.Api->ProfileActive() != 0;
         foreach (var s in Systems)
         {
-            if (s is not TSystem typed) continue;
+            if (s is not TSystem typed || !IsActive(s)) continue;
             if (profile) Native.Api->ProfileBegin(ProfileName(s, what));
             Events.SetSource(s, what);
             try { action(typed); }
@@ -234,10 +239,11 @@ internal abstract unsafe class WorldContext
                         HandlerBinder.BindEvent(system, method, eventType, Events);
                         continue;
                     }
-                    var (rpcId, raw) = HandlerBinder.Bind(system, method, this is ServerContext);
+                    var (rpcId, raw) = HandlerBinder.Bind(system, method, this is ServerContext or GlobalContext);
                     string what = method.Name;
                     RawHandler handler = (from, payload) =>
                     {
+                        if (!IsActive(system)) return;  // [OnMaps] on a client in another map
                         Events.SetSource(system, what);  // events emitted by the handler come from it
                         raw(from, payload);
                     };
@@ -257,21 +263,55 @@ internal sealed unsafe class ServerContext : WorldContext
 {
     public readonly ServerNet Net;
     private readonly void* _server;
+    /// <summary>The process the instance runs in (me::IInstanceHost*): maps, other instances.</summary>
+    public readonly void* Process;
+    public readonly string Map;
+    public readonly uint InstanceId;
 
     public ServerContext(void* server, void* world) : base(world)
     {
         _server = server;
         Net = new ServerNet(server);
+        Process = Native.Api->ServerProcess(server);
+        uint instance = 0;
+        Map = Marshal.PtrToStringUTF8((IntPtr)Native.Api->ServerMap(server, &instance)) ?? "";
+        InstanceId = instance;
     }
 
     public override nint NativeHost => (nint)_server;
 
-    public override string Name => "server";
+    /// <summary>"Dungeon#2": the map and the instance (logs, the profiler).</summary>
+    public override string Name => Map.Length > 0 ? $"{Map}#{InstanceId}" : "server";
     protected override Type SystemBase => typeof(ServerSystem);
+    protected override bool Accepts(Type systemType) => OnMapsAttribute.Allows(systemType, Map);
 
     protected override void Attach(GameSystem system)
     {
         ((ServerSystem)system).Net = Net;
+    }
+}
+
+/// <summary>Global game code of a server process (GlobalSystem): every player, every map, a world of its own that is never replicated.</summary>
+internal sealed unsafe class GlobalContext : WorldContext
+{
+    public readonly GlobalNet Net;
+    /// <summary>me::IInstanceHost*: the process.</summary>
+    public readonly void* Process;
+
+    public GlobalContext(void* process, void* world) : base(world)
+    {
+        Process = process;
+        Net = new GlobalNet(process);
+    }
+
+    /// <summary>No map instance: packages' native calls get no host here.</summary>
+    public override nint NativeHost => 0;
+    public override string Name => "global";
+    protected override Type SystemBase => typeof(GlobalSystem);
+
+    protected override void Attach(GameSystem system)
+    {
+        ((GlobalSystem)system).Net = Net;
     }
 }
 
@@ -293,6 +333,51 @@ internal sealed unsafe class ClientContext : WorldContext
     public override string Name => $"client {Index}";
     public override nint NativeHost => (nint)_client;
     protected override Type SystemBase => typeof(ClientSystem);
+
+    // The map the client is in (the server moves it): systems with [OnMaps] run only in their maps.
+    private uint _mapEpoch = uint.MaxValue;
+    private string _map = "";
+    private uint _instance;
+    private readonly Dictionary<Type, bool> _activeTypes = new();
+
+    public string Map
+    {
+        get
+        {
+            RefreshMap();
+            return _map;
+        }
+    }
+
+    public uint InstanceId
+    {
+        get
+        {
+            RefreshMap();
+            return _instance;
+        }
+    }
+
+    private void RefreshMap()
+    {
+        byte* map = null;
+        uint instance = 0;
+        uint epoch = Native.Api->ClientMap(_client, &map, &instance);
+        if (epoch == _mapEpoch) return;
+        _mapEpoch = epoch;
+        _map = Marshal.PtrToStringUTF8((IntPtr)map) ?? "";
+        _instance = instance;
+        _activeTypes.Clear();
+    }
+
+    internal override bool IsActive(GameSystem system)
+    {
+        RefreshMap();
+        var type = system.GetType();
+        if (!_activeTypes.TryGetValue(type, out bool active))
+            _activeTypes[type] = active = OnMapsAttribute.Allows(type, _map);
+        return active;
+    }
 
     protected override void Attach(GameSystem system)
     {
@@ -326,16 +411,20 @@ internal static class HandlerBinder
 
     private static void BindEventOf<T>(GameSystem system, MethodInfo method, EventBus bus) where T : unmanaged, IEvent
     {
-        EventCallback<T> callback;
+        EventCallback<T> inner;
         if (method.GetParameters()[0].ParameterType.IsByRef)
         {
-            callback = method.CreateDelegate<EventCallback<T>>(system);
+            inner = method.CreateDelegate<EventCallback<T>>(system);
         }
         else
         {
             var byValue = method.CreateDelegate<Action<T>>(system);
-            callback = (in T e) => byValue(e);
+            inner = (in T e) => byValue(e);
         }
+        EventCallback<T> callback = (in T e) =>
+        {
+            if (system.Context.IsActive(system)) inner(in e);  // [OnMaps] on a client in another map
+        };
         bus.SubscribeAs(callback, $"{system.GetType().Name}.{method.Name}");
     }
 
