@@ -82,15 +82,16 @@ Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyśl
 
 ## W C++: podpięcie pod światy serwera i klienta
 
-Pakiet natywny dowiaduje się o każdym świecie serwera i klienta w swoim procesie, gdy dziedziczy także po `me::NetcodeHooks` - tak [Fizyka](package:me.physics) daje każdemu światu symulację:
+Pakiet natywny dowiaduje się o każdej instancji mapy (świecie serwera) i każdym świecie klienta w swoim procesie, gdy dziedziczy także po `me::NetcodeHooks` (`onServerCreated` dotyczy całego procesu serwera) - tak [Fizyka](package:me.physics) daje każdemu światu symulację:
 
 ```cpp
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
-#include "me/replication/ServerHost.h"
+#include "me/replication/MapInstance.h"
 
 class StatsPackage final : public me::Package, public me::NetcodeHooks {
-    void onServerCreated(me::ServerHost& server) override { me::logInfo("serwer {} działa", (void*)&server); }
+    // serwer uruchamia dowolnie wiele instancji map (kanały, lochy): każda ma własny World
+    void onInstanceCreated(me::MapInstance& instance) override { me::logInfo("{} działa", instance.name()); }
     void onClientCreated(me::ClientHost& client) override { /* podepnij coś do klienta */ }
 };
 ```

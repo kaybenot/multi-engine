@@ -361,11 +361,11 @@ void EditorApp::finishPlayWatch(PlayWatch& w, const std::string& reason) {
     if (session_) {
         out["seconds"] = session_->time() - w.startTime;
         out["time"] = session_->time();
-        json worlds{{"server", session_->server().world().entityCount()}};
+        json worlds{{"server", viewedInstance().world().entityCount()}};
         for (int i = 0; i < session_->clientCount(); ++i) worlds["client" + std::to_string(i)] = session_->client(i).world().entityCount();
         out["entities"] = worlds;
         // components whose entity count changed on the server ("Enemy": "3 -> 5")
-        const auto after = componentCounts(session_->server().world());
+        const auto after = componentCounts(viewedInstance().world());
         json changed = json::object();
         for (const auto& [name, n] : after) {
             const auto it = w.countsBefore.find(name);
@@ -846,7 +846,7 @@ void EditorApp::registerPlayTools() {
         out["paused"] = paused_;
         out["time"] = session_->time();
         out["worlds"] = std::move(worlds);
-        out["serverEntities"] = session_->server().world().entityCount();
+        out["serverEntities"] = viewedInstance().world().entityCount();
         out["viewedWorld"] = viewedPlayWorld_ == 0 ? std::string("server") : "client" + std::to_string(viewedPlayWorld_ - 1);
         out["gameClient"] = gameClient_;
         return out;
@@ -978,7 +978,7 @@ void EditorApp::registerPlayTools() {
                     w.startTime = session_->time();
                     const double speed = std::max(static_cast<double>(timeScale_), 0.05);
                     w.wallDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int64_t>((w.seconds / speed + 30.0) * 1000.0));
-                    w.countsBefore = componentCounts(session_->server().world());
+                    w.countsBefore = componentCounts(viewedInstance().world());
                     playWatches_.push_back(std::move(w));
                 };
                 if (session_) {

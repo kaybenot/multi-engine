@@ -30,7 +30,7 @@ internal abstract unsafe class WorldContext
 
     private readonly Dictionary<Type, object> _services = new();
 
-    /// <summary>ServerHost* / ClientHost* of this world.</summary>
+    /// <summary>MapInstance* / ClientHost* of this world.</summary>
     public abstract nint NativeHost { get; }
 
     public T Service<T>() where T : class

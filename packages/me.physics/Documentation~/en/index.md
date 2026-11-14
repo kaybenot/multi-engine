@@ -71,4 +71,4 @@ Project Settings → **Physics**: gravity, simulation rate (collision steps per 
 
 ## In C++
 
-Other native packages reach the simulation through `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `ServerHost::physics()` returns the world's physics (or null with this package off), with raycasts, impulses and the character movement step used by prediction.
+Other native packages reach the simulation through `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `MapInstance::physics()` returns the world's physics (or null with this package off), with raycasts, impulses and the character movement step used by prediction.

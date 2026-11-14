@@ -113,19 +113,19 @@ const abi::NativeApi& nativeApi() {
         a.getOwner = [](void* world, uint32_t e) -> uint32_t { return static_cast<World*>(world)->owner(e); };
 
         a.serverSend = [](void* s, uint32_t client, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
-            static_cast<ServerHost*>(s)->sendRpc(client, rpc, bytes(data, len), rel != 0);
+            static_cast<MapInstance*>(s)->sendRpc(client, rpc, bytes(data, len), rel != 0);
         };
         a.serverSendNearby = [](void* s, uint32_t e, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
-            static_cast<ServerHost*>(s)->sendRpcNearby(e, rpc, bytes(data, len), rel != 0);
+            static_cast<MapInstance*>(s)->sendRpcNearby(e, rpc, bytes(data, len), rel != 0);
         };
         a.serverBroadcast = [](void* s, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
-            static_cast<ServerHost*>(s)->broadcastRpc(rpc, bytes(data, len), rel != 0);
+            static_cast<MapInstance*>(s)->broadcastRpc(rpc, bytes(data, len), rel != 0);
         };
-        a.serverSetViewer = [](void* s, uint32_t client, uint32_t e) { static_cast<ServerHost*>(s)->setViewer(client, e); };
-        a.serverViewerOf = [](void* s, uint32_t client) -> uint32_t { return static_cast<ServerHost*>(s)->viewerOf(client); };
-        a.serverTick = [](void* s) -> uint32_t { return static_cast<ServerHost*>(s)->currentTick(); };
+        a.serverSetViewer = [](void* s, uint32_t client, uint32_t e) { static_cast<MapInstance*>(s)->setViewer(client, e); };
+        a.serverViewerOf = [](void* s, uint32_t client) -> uint32_t { return static_cast<MapInstance*>(s)->viewerOf(client); };
+        a.serverTick = [](void* s) -> uint32_t { return static_cast<MapInstance*>(s)->currentTick(); };
         a.serverKick = [](void* s, uint32_t client, const char* reason) {
-            static_cast<ServerHost*>(s)->kick(client, reason ? reason : "");
+            static_cast<MapInstance*>(s)->kick(client, reason ? reason : "");
         };
 
         a.clientSend = [](void* c, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
@@ -190,7 +190,7 @@ const abi::NativeApi& nativeApi() {
         a.packageAssemblies = []() -> const char* { return packageAssemblyList().c_str(); };
         a.editorApi = []() -> const void* { return g_editorApi; };
         a.serverSimulationLod = [](void* s, const float* p, uint32_t* farTickInterval) -> int32_t {
-            const SimulationCells& cells = static_cast<ServerHost*>(s)->simulation();
+            const SimulationCells& cells = static_cast<MapInstance*>(s)->simulation();
             if (farTickInterval) *farTickInterval = cells.settings().farTickInterval;
             return static_cast<int32_t>(cells.lod(Vec3{p[0], p[1], p[2]}));
         };
@@ -303,8 +303,8 @@ bool ManagedModule::registerTypes(ComponentRegistry& components, RpcRegistry& rp
     return exports_.registerTypes(&components, &rpcs) == 1;
 }
 
-std::unique_ptr<IServerListener> ManagedModule::createServerListener(ServerHost& server) {
-    int64_t h = exports_.createServerWorld(&server, &server.world());
+std::unique_ptr<IServerListener> ManagedModule::createServerListener(MapInstance& instance) {
+    int64_t h = exports_.createServerWorld(&instance, &instance.world());  // C#: one server context per instance
     return std::make_unique<ManagedServerListener>(exports_, h);
 }
 

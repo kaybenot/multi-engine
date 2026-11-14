@@ -6,7 +6,7 @@
 #include "me/packages/Package.h"
 #include "me/rendering/SkinnedPose.h"
 #include "me/replication/ClientHost.h"
-#include "me/replication/ServerHost.h"
+#include "me/replication/MapInstance.h"
 
 namespace me {
 
@@ -25,7 +25,7 @@ public:
     // Clients pose what they draw. The server poses nothing: it runs the animator state machines
     // (states, gameplay events), which need no poses.
     void onClientCreated(ClientHost& client) override { client.addSystem(std::make_unique<anim::AnimationSystem>(client.world())); }
-    void onServerCreated(ServerHost& server) override { server.addSystem(std::make_unique<anim::AnimatorServerSystem>(server.world())); }
+    void onInstanceCreated(MapInstance& instance) override { instance.addSystem(std::make_unique<anim::AnimatorServerSystem>(instance.world())); }
 
     bool pose(const World& world, EntityId entity, SkinPose& out) const override {
         const anim::AnimationSystem* system = anim::AnimationSystem::forWorld(world);

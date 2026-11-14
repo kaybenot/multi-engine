@@ -6,7 +6,7 @@
 #include "me/physics/JoltPhysics.h"
 #include "me/physics/PhysicsSettings.h"
 #include "me/replication/ClientHost.h"
-#include "me/replication/ServerHost.h"
+#include "me/replication/MapInstance.h"
 
 namespace me {
 
@@ -56,8 +56,8 @@ class PhysicsPackage final : public Package, public NetcodeHooks {
 public:
     void configure(const ProjectSettings& settings) override { settings_ = settings.get<PhysicsSettings>(); }
     void registerComponents(ComponentRegistry& registry) override { registerPhysicsComponents(registry); }
-    void onServerCreated(ServerHost& server) override {
-        server.setPhysics(std::make_unique<JoltPhysicsWorld>(PhysicsWorld::Role::Server, settings_));
+    void onInstanceCreated(MapInstance& instance) override {
+        instance.setPhysics(std::make_unique<JoltPhysicsWorld>(PhysicsWorld::Role::Server, settings_));
     }
     void onClientCreated(ClientHost& client) override {
         client.setPhysics(std::make_unique<JoltPhysicsWorld>(PhysicsWorld::Role::Client, settings_));

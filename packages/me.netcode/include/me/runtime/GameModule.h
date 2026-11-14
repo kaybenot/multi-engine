@@ -10,8 +10,8 @@ namespace me {
 //  - native C++ (tests/native_demo, used by the engine tests),
 //  - ManagedModule, which forwards everything to C# gameplay code (see scripting/).
 //
-// The same module instance serves the server and every client of a play session, so it
-// must not keep per-world state itself: listeners hold it.
+// The same module instance serves every map instance of the server and every client of a play
+// session, so it must not keep per-world state itself: listeners hold it.
 class IGameModule {
 public:
     virtual ~IGameModule() = default;
@@ -20,7 +20,8 @@ public:
     // Called once per session, before any world exists. Register every component and RPC.
     virtual bool registerTypes(ComponentRegistry& components, RpcRegistry& rpcs) = 0;
 
-    virtual std::unique_ptr<IServerListener> createServerListener(ServerHost& server) = 0;
+    // The game code of one map instance (a server process may run many).
+    virtual std::unique_ptr<IServerListener> createServerListener(MapInstance& instance) = 0;
     virtual std::unique_ptr<IClientListener> createClientListener(ClientHost& client, int clientIndex) = 0;
 };
 

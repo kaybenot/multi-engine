@@ -830,7 +830,7 @@ void EditorApp::drawPlayEntityInspector() {
     if (isServer) {
         int visibleOn = 0;
         for (int c = 0; c < session_->clientCount(); ++c)
-            if (session_->server().knows(session_->client(c).id(), selected_)) ++visibleOn;
+            if (viewedInstance().knows(session_->client(c).id(), selected_)) ++visibleOn;
         ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, session_->clientCount()).c_str());
     }
     const bool local = !isServer && selected_ >= kFirstLocalEntity;  // ClientOnly / Static from the scene, or made by client code
@@ -1012,7 +1012,7 @@ void EditorApp::drawNetworkPanel() {
         ImGui::End();
         return;
     }
-    const auto& s = session_->server().stats();
+    const auto& s = viewedInstance().stats();
     float lastR = reliableKBs_[(statsOffset_ + kHistory - 1) % kHistory];
     float lastU = unreliableKBs_[(statsOffset_ + kHistory - 1) % kHistory];
     ImGui::TextUnformatted(trf("Server: tick {}  |  sent: {:.1f} kB/s reliable, {:.1f} kB/s unreliable  |  snapshots cut by budget: {}",

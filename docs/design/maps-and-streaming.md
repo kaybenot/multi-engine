@@ -101,7 +101,7 @@ Status etapów jest aktualizowany na bieżąco w sekcji [Postęp](#postęp).
 ### 2.3 MapInstance i ServerHost
 * `MapInstance`: World, PhysicsWorld, InterestGrid, SimulationCells, HostSystem-y, listener C#,
   `tick()`, replikacja, członkowie (stan replikacji per klient). Nie zna transportu: wysyła przez
-  interfejs `IInstanceOutput` (ServerHost), żeby dało się ją przenieść do innego procesu.
+  interfejs `IInstanceHost` (ServerHost), żeby dało się ją przenieść do innego procesu.
 * `ServerHost`: transport, połączenia, handshake, epoch, routing wiadomości do instancji klienta,
   tworzenie / zamykanie instancji, przenosiny. API `ServerHost` z dziś (`world()`, `physics()`,
   `addSystem`, …) w etapie przejściowym deleguje do jedynej instancji, a testy regresji replikacji
@@ -241,13 +241,32 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   fizyki (Jolt) usypiają się same — bez zmian w me.physics. Usypianie jest domyślnie włączone; komórki
   bez graczy śpią od startu serwera (pierwsze `CellWoke` ma `SleptSeconds` = czas od startu).
 
+* **Etap 3 — MapInstance**: `me/replication/MapInstance.h`: World, fizyka, systemy natywne, listener
+  (kod gry), `InterestGrid`, `SimulationCells`, członkowie (stan replikacji per gracz). Wysyła tylko
+  przez `IInstanceHost` (`send`, `kick`). `ServerHost`: transport, połączenia, handshake, routing
+  Ack/Input/RPC do instancji gracza, `createInstance` / `closeInstance` (gracze dostają kick) /
+  `closeAllInstances` (zamknięcie procesu, bez kicków), `defaultInstance()` (tam trafiają nowi gracze),
+  `setInstanceCallbacks(setup, teardown)` — proces (PlaySession, serwer dedykowany) przygotowuje w nim
+  instancję: hooki pakietów, scena, listener, `start()`. Typ id: `MapInstanceId` (nie `InstanceId`:
+  ta nazwa jest już w me.audio).
+* **API dla pakietów**: `NetcodeHooks::onInstanceCreated/onInstanceDestroyed(MapInstance&)` (fizyka,
+  animacja, woda przeszły z `onServerCreated`), `IGameModule::createServerListener(MapInstance&)`;
+  `kPackageAbiVersion` 4 → 5. Uchwyt serwera w `NativeApi` i w eksportach pakietów (`CurrentWorld.NativeHost`)
+  to teraz `MapInstance*` — sygnatury bez zmian, kod C# gier bez zmian.
+* **Regresja**: test „replication regression” porównuje bajty, snapshoty i encje deterministycznej sesji
+  (demo natywne, 3 klientów, 60 ms) z liczbami zmierzonymi przed podziałem — identyczne. Przy jitterze i
+  utracie pakietów liczby się różnią, bo gracze są teraz w mapie po `ClientId` (wcześniej po
+  `ConnectionId`), więc kolejność wysyłki — a z nią losowania symulowanej sieci — jest inna; zbieżność
+  replikacji w takiej sieci sprawdza dalej `testReplicationConverges`.
+* **Edytor** pokazuje w Play Mode `EditorApp::viewedInstance()` (na razie domyślną instancję; wybór w etapie 7).
+
 ---
 
 ## Postęp
 
 - [x] 1. Warstwa statyczna
 - [x] 2. AOI przyrostowe, Relevance, uśpione komórki
-- [ ] 3. MapInstance
+- [x] 3. MapInstance
 - [ ] 4. Asset mapy i rejestr
 - [ ] 5. Zmiana mapy
 - [ ] 6. C# API

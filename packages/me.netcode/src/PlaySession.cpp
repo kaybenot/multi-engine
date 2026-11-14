@@ -36,22 +36,31 @@ bool PlaySession::start() {
     server_ = std::make_unique<ServerHost>(network_->server(), components_, rpcs_, settings_.server);
     notifyServerCreated(modules_, *server_);
     if (!settings_.sceneJson.empty()) {
-        // The scene becomes the server's initial state; clients receive it through replication
-        // (and create its ClientOnly and Static entities themselves, see addClient()).
         try {
             scene_ = nlohmann::json::parse(settings_.sceneJson);
-            std::vector<EntityId> created;
-            std::vector<std::string> warnings;
-            scene::loadWorld(server_->world(), serverPart(scene_, components_), &created, &warnings, true);
-            for (const auto& w : warnings) logWarn("scene: {}", w);
-            logInfo("play: scene loaded ({} entities)", created.size());
         } catch (const std::exception& e) {
             scene_ = nullptr;
             logError("play: invalid scene: {}", e.what());
         }
     }
-    server_->setListener(module_.createServerListener(*server_));
-    server_->start();
+    // Every map instance: the packages attach to it, the scene becomes its initial state (clients
+    // receive it through replication and create its ClientOnly and Static entities themselves, see
+    // addClient()), then the game code starts.
+    server_->setInstanceCallbacks(
+        [this](MapInstance& instance) {
+            notifyInstanceCreated(modules_, instance);
+            if (scene_.is_object()) {
+                std::vector<EntityId> created;
+                std::vector<std::string> warnings;
+                scene::loadWorld(instance.world(), serverPart(scene_, components_), &created, &warnings, true);
+                for (const auto& w : warnings) logWarn("scene: {}", w);
+                logInfo("play: scene loaded into {} ({} entities)", instance.name(), created.size());
+            }
+            instance.setListener(module_.createServerListener(instance));
+            instance.start();
+        },
+        [this](MapInstance& instance) { notifyInstanceDestroyed(modules_, instance); });
+    server_->createInstance("Main");
 
     for (int i = 0; i < settings_.clientCount; ++i) addClient();
     running_ = true;
@@ -77,7 +86,10 @@ void PlaySession::stop() {
     if (!running_ && !server_) return;
     // Clients first (they hold transports into the network), then the server, then the network.
     for (auto& c : clients_) notifyClientDestroyed(modules_, *c);
-    if (server_) notifyServerDestroyed(modules_, *server_);
+    if (server_) {
+        server_->closeAllInstances();
+        notifyServerDestroyed(modules_, *server_);
+    }
     clients_.clear();
     server_.reset();
     network_.reset();

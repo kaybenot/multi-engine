@@ -670,7 +670,7 @@ core/                rdzeń C++ (me.core.dll): świat, komponenty, zdarzenia, za
   include/me/core/         Log, Hash, Input, Math, Profiler (makra ME_PROFILE_*), Version
 packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, include/, src/, editor/, Managed/,
                      Documentation~/, Samples~/, locales/, tests/)
-  me.netcode/              BitStream, ITransport, ServerHost, ClientHost (+ predykcja), PlaySession, NetcodeHooks
+  me.netcode/              BitStream, ITransport, ServerHost (proces), MapInstance (świat mapy), ClientHost (+ predykcja), PlaySession, NetcodeHooks
   me.net.enet/             transport UDP (ENet)
   me.scripting.dotnet/     DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI z C#)
   me.physics/              Jolt Physics, narzędzia fizyki w edytorze, MultiEngine.Physics (C#)

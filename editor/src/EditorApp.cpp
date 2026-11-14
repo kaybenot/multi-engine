@@ -1135,7 +1135,7 @@ int EditorApp::playWorldCount() const { return session_ ? 1 + session_->clientCo
 
 World* EditorApp::playWorld(int index) {
     if (!session_) return nullptr;
-    if (index == 0) return &session_->server().world();
+    if (index == 0) return &viewedInstance().world();
     if (index - 1 < session_->clientCount()) return &session_->client(index - 1).world();
     return nullptr;
 }
@@ -1233,7 +1233,7 @@ void EditorApp::sampleStats(float dt) {
     statsTimer_ += dt;
     if (statsTimer_ < 1.0f) return;
     statsTimer_ -= 1.0f;
-    const auto& s = session_->server().stats();
+    const auto& s = viewedInstance().stats();
     reliableKBs_[statsOffset_] = static_cast<float>(s.reliableBytes - lastReliable_) / 1024.0f;
     unreliableKBs_[statsOffset_] = static_cast<float>(s.unreliableBytes - lastUnreliable_) / 1024.0f;
     statsOffset_ = (statsOffset_ + 1) % kHistory;

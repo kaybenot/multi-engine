@@ -19,7 +19,7 @@ constexpr RpcId kDamageDealt = fnv1a32("Demo.DamageDealt");
 
 class Server final : public IServerListener {
 public:
-    Server(ServerHost& host, const Config& cfg) : host_(host), cfg_(cfg), rng_(static_cast<uint32_t>(cfg.seed)) {}
+    Server(MapInstance& host, const Config& cfg) : host_(host), cfg_(cfg), rng_(static_cast<uint32_t>(cfg.seed)) {}
 
     void onStart() override {
         World& w = host_.world();
@@ -128,7 +128,7 @@ private:
         return {d(rng_), 0.0f, d(rng_)};
     }
 
-    ServerHost& host_;
+    MapInstance& host_;
     const Config& cfg_;
     std::mt19937 rng_;
     float time_ = 0;
@@ -213,7 +213,7 @@ bool NativeDemoModule::registerTypes(ComponentRegistry& components, RpcRegistry&
     return ok;
 }
 
-std::unique_ptr<IServerListener> NativeDemoModule::createServerListener(ServerHost& server) {
+std::unique_ptr<IServerListener> NativeDemoModule::createServerListener(MapInstance& server) {
     return std::make_unique<Server>(server, config_);
 }
 

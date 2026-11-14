@@ -6,7 +6,7 @@
 #include "me/animation/AnimationSystem.h"
 #include "me/core/Export.h"
 #include "me/replication/ClientHost.h"
-#include "me/replication/ServerHost.h"
+#include "me/replication/MapInstance.h"
 
 using namespace me;
 using namespace me::anim;
@@ -18,7 +18,7 @@ Quat entityRotation(const Transform& t) {
 }
 }  // namespace
 
-// host: ClientHost* (isServer == 0) or ServerHost*. out7 = world position xyz, world rotation
+// host: ClientHost* (isServer == 0) or MapInstance* (a server world). out7 = world position xyz, world rotation
 // xyzw. 1 = found. Only clients pose models: the server always answers 0.
 extern "C" ME_EXPORT int32_t meAnimationBone(void* host, int32_t isServer, uint32_t entity, const char* boneUtf8, float* out7) {
     if (!host || isServer || !boneUtf8) return 0;
@@ -49,7 +49,7 @@ extern "C" ME_EXPORT uint32_t meAnimationState(void* host, int32_t isServer, uin
     const MachineState* m = nullptr;
     const AnimatorController* c = nullptr;
     if (isServer) {
-        const AnimatorServerSystem* s = static_cast<ServerHost*>(host)->findSystem<AnimatorServerSystem>();
+        const AnimatorServerSystem* s = static_cast<MapInstance*>(host)->findSystem<AnimatorServerSystem>();
         if (s) m = s->machine(entity), c = s->controller(entity);
     } else {
         ClientHost* client = static_cast<ClientHost*>(host);

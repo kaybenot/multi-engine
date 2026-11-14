@@ -254,7 +254,9 @@ private:
     // ---- play mode
     void startPlay();
     void stopPlay();
-    World* playWorld(int index);  // 0 = server, 1.. = client (index - 1)
+    World* playWorld(int index);  // 0 = server (the viewed map instance), 1.. = client (index - 1)
+    // The server's map instance the editor shows in play mode (Hierarchy, Inspector, Scene view).
+    MapInstance& viewedInstance() { return *session_->server().defaultInstance(); }
     ClientHost* playClient(int index);
     std::string playWorldName(int index) const;
     int playWorldCount() const;

@@ -30,7 +30,7 @@ public static unsafe class CurrentWorld
     public static World World => Context.World;
     /// <summary>"server" or "client 0", "client 1", ... (for log messages).</summary>
     public static string Name => Context.Name;
-    /// <summary>The native host of the world for packages' C++ code: <c>me::ServerHost*</c> on the server, <c>me::ClientHost*</c> on a client.</summary>
+    /// <summary>The native host of the world for packages' C++ code: <c>me::MapInstance*</c> on the server (one running copy of a map), <c>me::ClientHost*</c> on a client.</summary>
     public static nint NativeHost => Context.NativeHost;
 
     /// <summary>

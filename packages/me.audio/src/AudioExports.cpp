@@ -1,5 +1,5 @@
 // The C functions the package's C# assembly (MultiEngine.Audio) calls with [DllImport("me.audio")].
-// host: the ClientHost* of the calling world (isServer == 0) or the ServerHost*: the server plays
+// host: the ClientHost* of the calling world (isServer == 0) or the MapInstance*: the server plays
 // nothing, so its calls do nothing (the AudioEmitter component replicates instead).
 #include <string_view>
 

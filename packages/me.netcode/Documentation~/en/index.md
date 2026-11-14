@@ -82,15 +82,16 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 
 ## In C++: hooking into server and client worlds
 
-A native package hears about every server and client world created in its process by also deriving from `me::NetcodeHooks` - that is how [Physics](package:me.physics) gives each world its simulation:
+A native package hears about every map instance (a server world) and client world created in its process by also deriving from `me::NetcodeHooks` (`onServerCreated` is for the server process as a whole) - that is how [Physics](package:me.physics) gives each world its simulation:
 
 ```cpp
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
-#include "me/replication/ServerHost.h"
+#include "me/replication/MapInstance.h"
 
 class StatsPackage final : public me::Package, public me::NetcodeHooks {
-    void onServerCreated(me::ServerHost& server) override { me::logInfo("server world {} up", (void*)&server); }
+    // a server runs any number of map instances (channels, dungeons): each has its own World
+    void onInstanceCreated(me::MapInstance& instance) override { me::logInfo("{} up", instance.name()); }
     void onClientCreated(me::ClientHost& client) override { /* attach something to the client */ }
 };
 ```

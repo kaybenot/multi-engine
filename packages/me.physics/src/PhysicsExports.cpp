@@ -5,15 +5,15 @@
 #include "me/core/Export.h"
 #include "me/physics/PhysicsWorld.h"
 #include "me/replication/ClientHost.h"
-#include "me/replication/ServerHost.h"
+#include "me/replication/MapInstance.h"
 
 using namespace me;
 
-// host: ServerHost* (isServer != 0) or ClientHost*. outHit7 = point xyz, normal xyz, distance. 1 = hit.
+// host: MapInstance* (a server world, isServer != 0) or ClientHost*. outHit7 = point xyz, normal xyz, distance. 1 = hit.
 extern "C" ME_EXPORT int32_t mePhysicsRaycast(void* host, int32_t isServer, const float* origin3, const float* direction3, float maxDistance,
                                                uint32_t ignore, float* outHit7, uint32_t* outEntity) {
     if (!host) return 0;
-    PhysicsWorld* physics = isServer ? static_cast<ServerHost*>(host)->physics() : static_cast<ClientHost*>(host)->physics();
+    PhysicsWorld* physics = isServer ? static_cast<MapInstance*>(host)->physics() : static_cast<ClientHost*>(host)->physics();
     RaycastHit hit;
     if (!physics || !physics->raycast({origin3[0], origin3[1], origin3[2]}, {direction3[0], direction3[1], direction3[2]}, maxDistance, hit, ignore))
         return 0;
@@ -26,5 +26,5 @@ extern "C" ME_EXPORT int32_t mePhysicsRaycast(void* host, int32_t isServer, cons
 // Server only: an impulse (N·s) on a dynamic body.
 extern "C" ME_EXPORT void mePhysicsAddImpulse(void* server, uint32_t entity, const float* impulse3) {
     if (!server) return;
-    if (PhysicsWorld* physics = static_cast<ServerHost*>(server)->physics()) physics->addImpulse(entity, {impulse3[0], impulse3[1], impulse3[2]});
+    if (PhysicsWorld* physics = static_cast<MapInstance*>(server)->physics()) physics->addImpulse(entity, {impulse3[0], impulse3[1], impulse3[2]});
 }

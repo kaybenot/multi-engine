@@ -169,7 +169,7 @@ World& EditorApp::toolWorld(const std::string& name) {
     requireProject();
     if (name.empty() || name == "edit") return edit_.world();
     if (!session_) throw ToolError("Play mode is not running, so only the 'edit' world exists (play_start starts it).");
-    if (name == "server") return session_->server().world();
+    if (name == "server") return viewedInstance().world();
     if (name.rfind("client", 0) == 0 && name.size() > 6) {
         const int index = std::atoi(name.c_str() + 6);
         if (index >= 0 && index < session_->clientCount()) return session_->client(index).world();

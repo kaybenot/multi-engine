@@ -12,6 +12,12 @@ void notifyServerCreated(const PackageSet* packages, ServerHost& server) {
 void notifyServerDestroyed(const PackageSet* packages, ServerHost& server) {
     if (packages) packages->eachReverse<NetcodeHooks>([&](NetcodeHooks& h) { h.onServerDestroyed(server); });
 }
+void notifyInstanceCreated(const PackageSet* packages, MapInstance& instance) {
+    if (packages) packages->each<NetcodeHooks>([&](NetcodeHooks& h) { h.onInstanceCreated(instance); });
+}
+void notifyInstanceDestroyed(const PackageSet* packages, MapInstance& instance) {
+    if (packages) packages->eachReverse<NetcodeHooks>([&](NetcodeHooks& h) { h.onInstanceDestroyed(instance); });
+}
 void notifyClientCreated(const PackageSet* packages, ClientHost& client) {
     if (packages) packages->each<NetcodeHooks>([&](NetcodeHooks& h) { h.onClientCreated(client); });
 }

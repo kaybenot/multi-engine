@@ -1,7 +1,7 @@
 #pragma once
 // Physics of one World, as the rest of the engine sees it. The implementation comes from a
 // package (packages/me.physics, on top of Jolt Physics); with the physics package switched off a
-// server / client simply has no PhysicsWorld (ServerHost::physics() returns nullptr).
+// server / client simply has no PhysicsWorld (MapInstance::physics() returns nullptr).
 //
 // ECS stays the source of truth: entities describe what they are with components (Collider,
 // RigidBody, CharacterController) and Transform; sync() creates, updates and removes bodies

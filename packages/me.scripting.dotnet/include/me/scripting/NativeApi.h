@@ -7,7 +7,7 @@
 // Handles (void*) are opaque on the C# side:
 //   registry -> me::ComponentRegistry* / me::RpcRegistry*
 //   world    -> me::World*
-//   server   -> me::ServerHost*
+//   server   -> me::MapInstance* (one running copy of a map; a server process runs many)
 //   client   -> me::ClientHost*
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {

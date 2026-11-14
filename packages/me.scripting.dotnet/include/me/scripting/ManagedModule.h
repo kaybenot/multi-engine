@@ -36,7 +36,7 @@ public:
 
     const char* name() const override { return "managed"; }
     bool registerTypes(ComponentRegistry& components, RpcRegistry& rpcs) override;
-    std::unique_ptr<IServerListener> createServerListener(ServerHost& server) override;
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& instance) override;
     std::unique_ptr<IClientListener> createClientListener(ClientHost& client, int clientIndex) override;
 
     // Re-load Game.*.dll from disk (e.g. after `dotnet build`). Returns false if it failed;

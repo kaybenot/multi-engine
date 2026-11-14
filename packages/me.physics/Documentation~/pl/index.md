@@ -71,4 +71,4 @@ Ustawienia projektu → **Physics**: grawitacja, częstotliwość symulacji (kro
 
 ## W C++
 
-Inne pakiety natywne sięgają do symulacji przez `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `ServerHost::physics()` zwraca fizykę świata (albo null, gdy pakiet jest wyłączony), z promieniami, impulsami i krokiem ruchu postaci używanym przez predykcję.
+Inne pakiety natywne sięgają do symulacji przez `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `MapInstance::physics()` zwraca fizykę świata (albo null, gdy pakiet jest wyłączony), z promieniami, impulsami i krokiem ruchu postaci używanym przez predykcję.

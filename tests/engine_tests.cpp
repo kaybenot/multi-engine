@@ -196,7 +196,7 @@ struct TestState {
 
 class TestServer : public IServerListener {
 public:
-    TestServer(ServerHost& h, TestState& s) : h_(h), s_(s) {}
+    TestServer(MapInstance& h, TestState& s) : h_(h), s_(s) {}
     void onStart() override {
         World& w = h_.world();
         std::uniform_real_distribution<float> d(-s_.area / 2, s_.area / 2), v(-5, 5);
@@ -264,7 +264,7 @@ public:
     }
 
 private:
-    ServerHost& h_;
+    MapInstance& h_;
     TestState& s_;
     std::mt19937 rng_{3};
     EntityId global_ = 0;
@@ -285,7 +285,7 @@ public:
         r.add("T.Pong", RpcDirection::ToClient);
         return true;
     }
-    std::unique_ptr<IServerListener> createServerListener(ServerHost& h) override {
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& h) override {
         return std::make_unique<TestServer>(h, s_);
     }
     std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override {
@@ -327,7 +327,7 @@ static void testReplicationConverges() {
     state.moving = false;
     for (int i = 0; i < 60 * 4; ++i) session.update(dt);
 
-    ServerHost& server = session.server();
+    MapInstance& server = *session.server().defaultInstance();
     World& sw = server.world();
     CHECK(server.clients().size() == 4);
     CHECK(state.rpcsReceived == 1);
@@ -404,6 +404,7 @@ static void testSchemaMismatchIsRejected() {
 
     LoopbackNetwork net;
     ServerHost server(net.server(), cGood, rGood);
+    server.createInstance("Main");
     ClientHost client(net.connect(), cBad, rBad);
     setLogLevel(LogLevel::Error);
     auto prev = logLevel();
@@ -461,8 +462,9 @@ static void testEnetGameplay() {
         return;
     }
     ServerHost server(*serverTransport, components, rpcs);
-    server.setListener(module.createServerListener(server));
-    server.start();
+    MapInstance& main = server.createInstance("Main");
+    main.setListener(module.createServerListener(main));
+    main.start();
 
     std::vector<std::unique_ptr<ClientHost>> clients;
     for (int i = 0; i < 2; ++i) {
@@ -608,9 +610,10 @@ static void testScenesAndAssets() {
         LoopbackNetwork net;
         RpcRegistry rpcs;
         ServerHost server(net.server(), reg, rpcs);
+        MapInstance& main = server.createInstance("Main");
         ClientHost client(net.connect(), reg, rpcs);
-        EntityId se = server.world().create();
-        auto* s = server.world().add<Stats>(se);
+        EntityId se = main.world().create();
+        auto* s = main.world().add<Stats>(se);
         s->loot = 0x1234567890abcdefull;
         std::strcpy(s->title, "Łucznik");
         double time = 0;
@@ -715,7 +718,7 @@ public:
 
     class Server final : public IServerListener {
     public:
-        explicit Server(ServerHost& s) : s_(s) {}
+        explicit Server(MapInstance& s) : s_(s) {}
         void onStart() override {
             World& w = s_.world();
             EntityId ground = addBox(w, {0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
@@ -734,10 +737,10 @@ public:
         std::unordered_map<ClientId, EntityId> players;
 
     private:
-        ServerHost& s_;
+        MapInstance& s_;
     };
 
-    std::unique_ptr<IServerListener> createServerListener(ServerHost& s) override {
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override {
         auto l = std::make_unique<Server>(s);
         server = l.get();
         return l;
@@ -768,7 +771,7 @@ static void testCharacterPrediction() {
     if (own == kInvalidEntity) return;
     EntityId serverEntity = module.server->players[client.id()];
     CHECK(serverEntity == own);
-    World& sw = session.server().world();
+    World& sw = session.server().defaultInstance()->world();
     auto clientPos = [&] { return client.world().get<Transform>(own)->position; };
     auto serverPos = [&] { return sw.get<Transform>(own)->position; };
 
@@ -857,8 +860,8 @@ static void testModulesAndSettings() {
     LoopbackNetwork net(3);
     RpcRegistry rpcs;
     ServerHost server(net.server(), reg, rpcs);
-    notifyServerCreated(&modules, server);
-    CHECK(server.physics() == nullptr);
+    server.setInstanceCallbacks([&](MapInstance& i) { notifyInstanceCreated(&modules, i); }, nullptr);
+    CHECK(server.createInstance("Main").physics() == nullptr);
     for (int i = 0; i < 3; ++i) server.tick();  // runs fine without physics
 
     // Physics on (the default): every world gets one.
@@ -871,8 +874,9 @@ static void testModulesAndSettings() {
     CHECK(reg2.find(kCharacterControllerName) != nullptr);
     LoopbackNetwork net2(4);
     ServerHost server2(net2.server(), reg2, rpcs);
-    notifyServerCreated(&withPhysics, server2);
-    CHECK(server2.physics() != nullptr && server2.physics()->role() == PhysicsWorld::Role::Server);
+    server2.setInstanceCallbacks([&](MapInstance& i) { notifyInstanceCreated(&withPhysics, i); }, nullptr);
+    MapInstance& main2 = server2.createInstance("Main");
+    CHECK(main2.physics() != nullptr && main2.physics()->role() == PhysicsWorld::Role::Server);
 
     // Settings: one file per section, unknown (module) sections kept, values clamped.
     fs::path dir = fs::temp_directory_path() / "me_test_settings";
@@ -1095,7 +1099,7 @@ static void testEventsInHosts() {
     ps.clientCount = 1;
     PlaySession session(module, ps);
     CHECK(session.start());
-    EventBus& server = session.server().world().events();
+    EventBus& server = session.server().defaultInstance()->world().events();
     const int32_t type = server.registerType<TestDamage>("Test.Damage");
     int received = 0;
     server.subscribe<TestDamage>([&](const TestDamage& e) { received += e.amount; }, "test");
@@ -1196,7 +1200,7 @@ static void testSceneLayers() {
             registerPhysicsComponents(c);
             return true;
         }
-        std::unique_ptr<IServerListener> createServerListener(ServerHost&) override { return std::make_unique<IServerListener>(); }
+        std::unique_ptr<IServerListener> createServerListener(MapInstance&) override { return std::make_unique<IServerListener>(); }
         std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
     } module;
     PlaySettings settings;
@@ -1208,9 +1212,9 @@ static void testSceneLayers() {
         const ComponentId cameraId = session.components().idOf(kCameraName);
         const ComponentId colliderId = session.components().idOf(kColliderName);
         const ComponentId modelId = session.components().idOf(kModelName);
-        CHECK(session.server().world().entitiesWith(cameraId).empty());
-        CHECK(session.server().world().entitiesWith(modelId).empty());           // decoration stays on clients
-        CHECK(session.server().world().entitiesWith(colliderId).size() == 1);   // the wall collides on the server
+        CHECK(session.server().defaultInstance()->world().entitiesWith(cameraId).empty());
+        CHECK(session.server().defaultInstance()->world().entitiesWith(modelId).empty());           // decoration stays on clients
+        CHECK(session.server().defaultInstance()->world().entitiesWith(colliderId).size() == 1);   // the wall collides on the server
         for (int i = 0; i < session.clientCount(); ++i) {
             const auto& cams = session.client(i).world().entitiesWith(cameraId);
             CHECK(cams.size() == 1 && cams[0] >= kFirstLocalEntity);
@@ -1221,7 +1225,7 @@ static void testSceneLayers() {
             CHECK(cw.entitiesWith(cameraId).size() == 1);  // replication leaves it alone
             const auto& walls = cw.entitiesWith(colliderId);
             CHECK(walls.size() == 1 && walls[0] >= kFirstLocalEntity);  // its own copy, not a replicated one
-            CHECK(!session.server().knows(session.client(i).id(), wall));
+            CHECK(!session.server().defaultInstance()->knows(session.client(i).id(), wall));
             CHECK(!cw.alive(spawner));
         }
     }
@@ -1356,7 +1360,7 @@ public:
     }
     class Server final : public IServerListener {
     public:
-        Server(ServerHost& s, RelevanceTestModule& m) : s_(s), m_(m) {}
+        Server(MapInstance& s, RelevanceTestModule& m) : s_(s), m_(m) {}
         void onStart() override {
             World& w = s_.world();
             auto make = [&](Vec3 p, float radius) {
@@ -1379,10 +1383,10 @@ public:
         }
 
     private:
-        ServerHost& s_;
+        MapInstance& s_;
         RelevanceTestModule& m_;
     };
-    std::unique_ptr<IServerListener> createServerListener(ServerHost& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
     std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
     EntityId near = kInvalidEntity, landmark = kInvalidEntity, pebble = kInvalidEntity, away = kInvalidEntity;
 };
@@ -1397,7 +1401,7 @@ static void testRelevance() {
         for (int i = 0; i < frames; ++i) session.update(1.0f / 30.0f);
     };
     run(30);
-    ServerHost& server = session.server();
+    MapInstance& server = *session.server().defaultInstance();
     const ClientId c = session.client(0).id();
     CHECK(server.knows(c, module.near));
     CHECK(server.knows(c, module.landmark));
@@ -1430,7 +1434,7 @@ public:
     bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
     class Server final : public IServerListener {
     public:
-        Server(ServerHost& s, SleepTestModule& m) : s_(s), m_(m) {}
+        Server(MapInstance& s, SleepTestModule& m) : s_(s), m_(m) {}
         void onStart() override {
             World& w = s_.world();
             addBox(w, {0, -1, 0}, {400, 1, 400}, BodyMotion::Static, false);
@@ -1455,10 +1459,10 @@ public:
         }
 
     private:
-        ServerHost& s_;
+        MapInstance& s_;
         SleepTestModule& m_;
     };
-    std::unique_ptr<IServerListener> createServerListener(ServerHost& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
     std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
     EntityId awakeNpc = kInvalidEntity, sleepingNpc = kInvalidEntity, viewer = kInvalidEntity;
 };
@@ -1474,7 +1478,7 @@ static void testSleepingCells() {
         for (int i = 0; i < static_cast<int>(seconds * 60.0f); ++i) session.update(1.0f / 60.0f);
     };
     run(2.0f);
-    World& w = session.server().world();
+    World& w = session.server().defaultInstance()->world();
     const Vec3 a = w.get<Transform>(module.awakeNpc)->position, b = w.get<Transform>(module.sleepingNpc)->position;
     std::printf("  awake NPC walked %.2f m, sleeping NPC %.2f m\n", a.x - 5.0f, b.x - 3000.0f);
     CHECK(a.x > 6.0f);                     // walked
@@ -1489,6 +1493,54 @@ static void testSleepingCells() {
     run(1.0f);
     CHECK(w.get<Transform>(module.sleepingNpc)->position.x > 3000.5f);
     CHECK(w.events().type(static_cast<uint32_t>(woke)).stats.emitted > emitted);
+}
+
+// Replication regression: a deterministic session (the native demo: 200 wandering NPCs, abilities,
+// damage RPCs; 3 clients 60 ms away) must put exactly the same bytes on the
+// wire as before the server was split into ServerHost + MapInstance.
+struct ReplicationFingerprint {
+    uint64_t reliableBytes, unreliableBytes, snapshotsSent, snapshotsTruncated;
+    uint64_t clientBytes[3], applied[3], discarded[3];
+    size_t entities[3];
+};
+
+static ReplicationFingerprint runReplicationFingerprint() {
+    demo::NativeDemoModule module;
+    PlaySettings ps;
+    ps.clientCount = 3;
+    ps.network = {.latencyMs = 60};  // no jitter or loss: nothing depends on the order packets are sent in
+    ps.server.snapshotBudgetBytes = 800;
+    ps.seed = 99;
+    PlaySession session(module, ps);
+    ReplicationFingerprint f{};
+    if (!session.start()) return f;
+    for (int i = 0; i < 60 * 8; ++i) session.update(1.0f / 60.0f);
+    const auto& s = session.server().defaultInstance()->stats();
+    f.reliableBytes = s.reliableBytes;
+    f.unreliableBytes = s.unreliableBytes;
+    f.snapshotsSent = s.snapshotsSent;
+    f.snapshotsTruncated = s.snapshotsTruncated;
+    for (int i = 0; i < 3; ++i) {
+        f.clientBytes[i] = session.client(i).stats().bytesReceived;
+        f.applied[i] = session.client(i).stats().snapshotsApplied;
+        f.discarded[i] = session.client(i).stats().snapshotsDiscarded;
+        f.entities[i] = session.client(i).world().entityCount();
+    }
+    return f;
+}
+
+static void testReplicationRegression() {
+    const ReplicationFingerprint a = runReplicationFingerprint(), b = runReplicationFingerprint();
+    std::printf("  REGRESSION %llu %llu %llu %llu", (unsigned long long)a.reliableBytes, (unsigned long long)a.unreliableBytes,
+                (unsigned long long)a.snapshotsSent, (unsigned long long)a.snapshotsTruncated);
+    for (int i = 0; i < 3; ++i)
+        std::printf(" | %llu %llu %llu %zu", (unsigned long long)a.clientBytes[i], (unsigned long long)a.applied[i],
+                    (unsigned long long)a.discarded[i], a.entities[i]);
+    std::printf("\n");
+    CHECK(std::memcmp(&a, &b, sizeof(a)) == 0);  // deterministic
+    // Measured before the split (one ServerHost with one World): the same bytes, snapshots, entities.
+    const ReplicationFingerprint before{2817, 108829, 468, 0, {32772, 44597, 32743}, {154, 154, 154}, {0, 0, 0}, {15, 21, 15}};
+    CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
 }
 
 // The control table the editor binds input actions to (the C# side has the same one).
@@ -1563,6 +1615,7 @@ int main(int argc, char** argv) {
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
+        {"replication regression (same bytes as before map instances)", testReplicationRegression},
         {"world structural changes", testStructuralChanges},
         {"interest grid (incremental)", testInterestGrid},
         {"simulation cells (sleep, level of detail)", testSimulationCells},

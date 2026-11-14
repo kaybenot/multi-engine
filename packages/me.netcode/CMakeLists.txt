@@ -7,6 +7,7 @@ me_add_package(
         src/LoopbackTransport.cpp
         src/Protocol.cpp
         src/RpcRegistry.cpp
+        src/MapInstance.cpp
         src/ServerHost.cpp
         src/SimulationCells.cpp
         src/ClientHost.cpp

@@ -50,7 +50,7 @@ public:
 
     const char* name() const override { return "native-demo"; }
     bool registerTypes(me::ComponentRegistry& components, me::RpcRegistry& rpcs) override;
-    std::unique_ptr<me::IServerListener> createServerListener(me::ServerHost& server) override;
+    std::unique_ptr<me::IServerListener> createServerListener(me::MapInstance& server) override;
     std::unique_ptr<me::IClientListener> createClientListener(me::ClientHost& client, int clientIndex) override;
 
     const Config& config() const { return config_; }

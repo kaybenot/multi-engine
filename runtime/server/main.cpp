@@ -87,21 +87,28 @@ int main(int argc, char** argv) {
     notifyServerCreated(&game.packages(), server);
 
     if (!sceneOverride.empty()) config.startupScene = sceneOverride;
-    std::string sceneText;
-    if (!config.startupScene.empty()) {
-        nlohmann::json scene;
-        if (scene::readJson(game.directory() / "Content" / config.startupScene, scene, &error)) {
-            std::vector<EntityId> created;
-            std::vector<std::string> warnings;
-            scene::loadWorld(server.world(), serverPart(scene, game.components()), &created, &warnings, true);  // ClientOnly, decoration: the clients' part
-            for (const auto& w : warnings) logWarn("scene: {}", w);
-            logInfo("scene {}: {} entities", config.startupScene, created.size());
-        } else {
-            logWarn("{}", error);
-        }
+    nlohmann::json scene;
+    if (!config.startupScene.empty() && !scene::readJson(game.directory() / "Content" / config.startupScene, scene, &error)) {
+        logWarn("{}", error);
+        scene = nullptr;
     }
-    server.setListener(game.module().createServerListener(server));
-    server.start();
+    // Every map instance: the packages attach to it, the scene becomes its initial state (its
+    // ClientOnly entities and the decoration are the clients' part), then the game code starts.
+    server.setInstanceCallbacks(
+        [&](MapInstance& instance) {
+            notifyInstanceCreated(&game.packages(), instance);
+            if (scene.is_object()) {
+                std::vector<EntityId> created;
+                std::vector<std::string> warnings;
+                scene::loadWorld(instance.world(), serverPart(scene, game.components()), &created, &warnings, true);
+                for (const auto& w : warnings) logWarn("scene: {}", w);
+                logInfo("{}: scene {}, {} entities", instance.name(), config.startupScene, created.size());
+            }
+            instance.setListener(game.module().createServerListener(instance));
+            instance.start();
+        },
+        [&](MapInstance& instance) { notifyInstanceDestroyed(&game.packages(), instance); });
+    server.createInstance("Main");
     logInfo("{} server listening on UDP port {} ({} Hz). Ctrl+C stops it.", config.productName(), net.port, settings.tickRate);
 
     // Profiling (package me.profiler): ticks are the frames; up to 10 minutes at 20 Hz are kept.
@@ -138,7 +145,9 @@ int main(int argc, char** argv) {
         auto now = std::chrono::steady_clock::now();
         size_t players = server.clients().size();
         if (players != lastPlayers || now - lastReport > std::chrono::seconds(30)) {
-            logInfo("tick {}: {} player(s), {} entities", server.currentTick(), players, server.world().entityCount());
+            size_t entities = 0;
+            for (const auto& instance : server.instances()) entities += instance->world().entityCount();
+            logInfo("tick {}: {} player(s), {} instance(s), {} entities", server.currentTick(), players, server.instances().size(), entities);
             lastPlayers = players;
             lastReport = now;
         }
@@ -151,6 +160,7 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_until(next);
     }
     saveProfile();
+    server.closeAllInstances();
     notifyServerDestroyed(&game.packages(), server);
     logInfo("server stopped");
     return 0;

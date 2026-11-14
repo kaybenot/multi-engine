@@ -7,7 +7,7 @@
 #include "me/physics/PhysicsComponents.h"
 #include "me/physics/PhysicsWorld.h"
 #include "me/replication/HostSystem.h"
-#include "me/replication/ServerHost.h"
+#include "me/replication/MapInstance.h"
 #include "me/water/WaterSimulation.h"
 #include "me/world/Builtins.h"
 
@@ -18,13 +18,13 @@ constexpr float kWaterDensity = 1000.0f;  // kg/m³
 
 class BuoyancySystem final : public HostSystem {
 public:
-    explicit BuoyancySystem(ServerHost& server) : server_(server) {}
+    explicit BuoyancySystem(MapInstance& instance) : instance_(instance) {}
     void update(World& world, float dt) override {
-        PhysicsWorld* physics = server_.physics();
+        PhysicsWorld* physics = instance_.physics();
         const ComponentRegistry& reg = world.registry();
         const ComponentId buoyancyId = reg.idOf(kBuoyancyName), transformId = reg.idOf(kTransformName), bodyId = reg.idOf(kRigidBodyName);
         if (!physics || buoyancyId == kInvalidComponent || transformId == kInvalidComponent || bodyId == kInvalidComponent) return;
-        const double time = server_.time();
+        const double time = instance_.time();
         for (EntityId e : world.entitiesWith(buoyancyId)) {
             const auto* b = static_cast<const Buoyancy*>(world.get(buoyancyId, e));
             const auto* t = static_cast<const Transform*>(world.get(transformId, e));
@@ -43,13 +43,13 @@ public:
     }
 
 private:
-    ServerHost& server_;
+    MapInstance& instance_;
 };
 
 class WaterPackage final : public Package, public NetcodeHooks {
 public:
     void registerComponents(ComponentRegistry& registry) override { registerWaterComponents(registry); }
-    void onServerCreated(ServerHost& server) override { server.addSystem(std::make_unique<BuoyancySystem>(server)); }
+    void onInstanceCreated(MapInstance& instance) override { instance.addSystem(std::make_unique<BuoyancySystem>(instance)); }
 };
 
 }  // namespace

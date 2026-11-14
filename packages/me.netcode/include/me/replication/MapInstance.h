@@ -1,0 +1,228 @@
+#pragma once
+#include <array>
+#include <deque>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "me/net/BitStream.h"
+#include "me/net/Transport.h"
+#include "me/physics/PhysicsWorld.h"
+#include "me/replication/HostSystem.h"
+#include "me/replication/InterestGrid.h"
+#include "me/replication/Protocol.h"
+#include "me/replication/RpcRegistry.h"
+#include "me/replication/SimulationCells.h"
+#include "me/world/World.h"
+
+namespace me {
+
+// A running copy of a map on a server (several may run the same map: channels, dungeons).
+using MapInstanceId = uint32_t;
+inline constexpr MapInstanceId kNoMapInstance = 0;
+
+struct ServerSettings {
+    uint32_t tickRate = 20;                // simulation + send rate (Hz)
+    float interestRadius = 120.0f;         // entities closer than this are sent to a client (Relevance: per entity)
+    float interestHysteresis = 1.15f;      // ...and dropped only beyond radius * hysteresis
+    float gridCellSize = 64.0f;
+    uint32_t snapshotBudgetBytes = 1200;   // unreliable bytes per client per tick (~MTU)
+    uint32_t maxClients = 4096;
+    SimulationSettings simulation;         // sleeping cells, simulation level of detail
+};
+
+// Gameplay hooks of one map instance. The C++ demo implements this directly; the C# bridge
+// forwards to managed code (one C# server context per instance).
+class IServerListener {
+public:
+    virtual ~IServerListener() = default;
+    virtual void onStart() {}
+    virtual void onClientConnected(ClientId) {}     // the player is now in this instance
+    virtual void onClientDisconnected(ClientId) {}  // ...and left it (disconnected)
+    virtual void onRpc(ClientId /*from*/, RpcId, std::span<const uint8_t> /*payload*/) {}
+    virtual void onTick(float /*dt*/) {}
+};
+
+// What a map instance needs from the process that runs it: a way to its players. Kept this
+// narrow on purpose, so an instance can later run in a process of its own.
+class IInstanceHost {
+public:
+    virtual ~IInstanceHost() = default;
+    virtual void send(ClientId client, Channel channel, std::span<const uint8_t> data) = 0;
+    virtual void kick(ClientId client, std::string_view reason) = 0;
+};
+
+// One running copy of a map: its own World, physics, native systems, game code (listener),
+// interest management, sleeping cells and the replication state of every player in it.
+// Instances know nothing of each other: the ServerHost (the process) owns the network, routes
+// each player's messages to the instance the player is in, and ticks the instances.
+//
+// Each tick():
+//   1. moves characters: players by their commands (the same steps their client predicted),
+//      NPCs by CharacterController.move (physics module) while their cell is awake,
+//   2. runs gameplay (listener->onTick) and the packages' native systems,
+//   3. simulates physics (rigid bodies) and writes the results into the components,
+//   4. replicates: for every player in the instance, figures out which entities it should see
+//      (AOI) and sends only what changed since the player last confirmed it, plus the state of
+//      its own character after its last command (for prediction).
+class MapInstance {
+public:
+    MapInstance(IInstanceHost& host, MapInstanceId id, std::string map, const ComponentRegistry& components, const ServerSettings& settings);
+    ~MapInstance();
+    MapInstance(const MapInstance&) = delete;
+    MapInstance& operator=(const MapInstance&) = delete;
+
+    MapInstanceId id() const { return id_; }
+    const std::string& map() const { return map_; }
+    std::string name() const;  // "Main#1": map and instance id (logs, tools)
+
+    void setListener(std::unique_ptr<IServerListener> listener);
+    void start();  // calls listener->onStart()
+    void tick();   // one fixed step (1 / tickRate); the network is received and flushed by the ServerHost
+
+    World& world() { return world_; }
+    const World& world() const { return world_; }
+    // Physics comes from the physics package (null when the project does not use it). Install it
+    // before the first tick (NetcodeHooks::onInstanceCreated).
+    PhysicsWorld* physics() { return physics_.get(); }
+    void setPhysics(std::unique_ptr<PhysicsWorld> physics) { physics_ = std::move(physics); }
+    // Native per-tick systems of packages (HostSystem.h): run every tick after the C# systems.
+    void addSystem(std::unique_ptr<HostSystem> system) { systems_.push_back(std::move(system)); }
+    template <class T>
+    T* findSystem() const {
+        for (const auto& s : systems_)
+            if (T* t = dynamic_cast<T*>(s.get())) return t;
+        return nullptr;
+    }
+    const ServerSettings& settings() const { return settings_; }
+    float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
+    Tick currentTick() const { return tick_; }
+    double time() const { return static_cast<double>(tick_) * tickInterval(); }  // seconds since the instance started
+
+    // --- players (the ServerHost moves them in and out, and routes their messages here)
+    void addMember(ClientId client);     // listener->onClientConnected
+    void removeMember(ClientId client);  // listener->onClientDisconnected
+    bool hasMember(ClientId client) const { return members_.count(client) != 0; }
+    void handleAck(ClientId client, Tick newest, uint32_t bits);
+    void handleInput(ClientId client, BitReader& r);  // fails the reader on malformed input
+    void handleRpc(ClientId from, RpcId id, std::span<const uint8_t> payload);
+
+    // --- gameplay API
+    void setViewer(ClientId client, EntityId entity);  // the entity whose position drives AOI
+    EntityId viewerOf(ClientId client) const;
+    void sendRpc(ClientId client, RpcId id, std::span<const uint8_t> payload, bool reliable = true);
+    // To every player that currently sees `center` (including its owner).
+    void sendRpcNearby(EntityId center, RpcId id, std::span<const uint8_t> payload, bool reliable = true);
+    void broadcastRpc(RpcId id, std::span<const uint8_t> payload, bool reliable = true);  // every player in this instance
+    void kick(ClientId client, std::string_view reason) { host_.kick(client, reason); }
+    std::vector<ClientId> clients() const;  // the players in this instance, sorted
+    bool knows(ClientId client, EntityId entity) const;  // is the entity replicated to that player?
+    // Which parts of the world are simulated (sleeping cells, level of detail).
+    const SimulationCells& simulation() const { return simulation_; }
+    // Interest management index (replicated entities with a position).
+    const InterestGrid& interest() const { return grid_; }
+
+    struct Stats {
+        uint64_t reliableBytes = 0;
+        uint64_t unreliableBytes = 0;
+        uint64_t snapshotsSent = 0;
+        uint64_t snapshotsTruncated = 0;  // budget ran out; the rest goes next tick
+    };
+    const Stats& stats() const { return stats_; }
+
+private:
+    struct CompShadow {
+        std::vector<uint8_t> acked;         // unreliable fields: what the client confirmed
+        Tick ackedTick = 0;
+        std::vector<uint8_t> reliableSent;  // reliable fields: what we already sent (delivery is guaranteed)
+    };
+    struct EntityView {
+        Tick spawnTick = 0;
+        bool isOwner = false;
+        uint32_t starvation = 0;  // ticks with pending changes that did not fit into the budget
+        std::unordered_map<ComponentId, CompShadow> comps;
+    };
+    struct SentEntry {
+        EntityId entity;
+        ComponentId component;
+        uint64_t mask;
+        std::vector<uint8_t> values;  // full component bytes at send time; only `mask` fields matter
+    };
+    struct SentSnapshot {
+        Tick tick = 0;
+        bool acked = false;
+        std::vector<SentEntry> entries;
+    };
+    static constexpr size_t kSnapshotHistory = 64;
+
+    // A player in this instance and what it was sent.
+    struct Member {
+        ClientId id = kNoClient;
+        EntityId viewer = kInvalidEntity;
+        std::unordered_map<EntityId, EntityView> known;
+        std::array<SentSnapshot, kSnapshotHistory> history;
+        BitWriter reliableRpcs;    // queued during gameplay, flushed after replication
+        BitWriter unreliableRpcs;
+        // movement commands for the player's character (its viewer entity)
+        std::deque<proto::MoveCommand> commands;
+        uint32_t lastQueuedCommand = 0;
+        uint32_t lastProcessedCommand = 0;
+    };
+
+    void moveCharacters();
+    void updateSimulation();
+    // Interest management index: kept up to date from the world's structural changes, Relevance
+    // radii and positions (replicated entities only).
+    void syncInterest();
+    void reclassify(EntityId e);
+    EntityId controlledCharacter(const Member& m);
+    void applyAck(Member& m, Tick tick);
+    void replicate();
+    void writeSpawn(BitWriter& w, Member& m, EntityId e);
+    void writeComponentFull(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, bool isOwner);
+    void queueRpc(Member& m, RpcId id, std::span<const uint8_t> payload, bool reliable);
+    Member* member(ClientId id);
+    uint64_t replicatedMask(const ComponentDesc& desc, bool isOwner) const;
+
+    IInstanceHost& host_;
+    MapInstanceId id_;
+    std::string map_;
+    const ComponentRegistry& components_;
+    ServerSettings settings_;
+    World world_;
+    std::unique_ptr<PhysicsWorld> physics_;
+    std::vector<std::unique_ptr<HostSystem>> systems_;
+    std::unique_ptr<IServerListener> listener_;
+    InterestGrid grid_;
+    SimulationCells simulation_;
+    int32_t cellWokeEvent_ = -1;
+    // What interest management knows about a replicated entity.
+    enum class Placement : uint8_t { Grid, Wide, Global };  // Wide: Relevance radius above the view distance
+    struct Tracked {
+        Placement placement = Placement::Grid;
+        ClientId owner = kNoClient;
+        float radius = 0.0f;  // Relevance (0 = view distance)
+    };
+    std::unordered_map<EntityId, Tracked> tracked_;
+    std::unordered_set<EntityId> globals_;  // replicated without a Transform, AlwaysRelevant, global components
+    std::unordered_set<EntityId> wide_;
+    std::unordered_map<ClientId, std::unordered_set<EntityId>> owned_;
+    std::vector<Vec3> viewerPositions_;
+    ComponentId transformId_ = kInvalidComponent;
+    ComponentId serverOnlyId_ = kInvalidComponent;
+    ComponentId staticId_ = kInvalidComponent;
+    ComponentId relevanceId_ = kInvalidComponent;
+    ComponentId alwaysRelevantId_ = kInvalidComponent;
+    std::vector<ComponentId> globalComponents_;  // ComponentDesc::alwaysRelevant (lights of the whole world, ...)
+    ComponentId characterId_ = kInvalidComponent;
+
+    Tick tick_ = 0;
+    std::unordered_map<ClientId, Member> members_;
+    Stats stats_;
+};
+
+}  // namespace me
