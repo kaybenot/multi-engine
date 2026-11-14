@@ -8,6 +8,7 @@ me_add_package(
         src/Protocol.cpp
         src/RpcRegistry.cpp
         src/Maps.cpp
+        src/MapCells.cpp
         src/MapInstance.cpp
         src/ServerHost.cpp
         src/SimulationCells.cpp

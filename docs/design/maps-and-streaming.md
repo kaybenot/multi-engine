@@ -319,6 +319,18 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   admina w etapie 12. Play Settings: mapa startowa per klient ("Map" albo "Map#2" — druga instancja,
   otwierana w razie potrzeby; `PlaySettings::clientStartMaps`, `ServerHost::setJoinPlacement`); klient wczytuje
   wcześniej swoją mapę startową. `MapInstance::Stats` ma czas ticka, `World::approximateBytes()` pamięć.
+* **Etap 8 — komórki**: `me/maps/MapCells.h`: `<mapa>.cells/` obok pliku `.map` (`MapDefinition::cells`,
+  ustawiane przez `MapRegistry`), `global.cell` + `x_z.cell` (format sceny) + `index.json` (rozmiar komórki,
+  liczba encji i granice per komórka). Do części globalnej trafiają encje bez `Transform`, z `AlwaysRelevant`,
+  z komponentem `alwaysRelevant` (teren, słońce, woda) oraz kamera / UI / słuchacz audio (rzeczy klienta całej
+  mapy). `AssetDatabase` pomija foldery `*.cells` (to dane mapy, nie assety: bez `.meta`). Serwer
+  (`loadMapScenes`) ładuje sceny mapy i wszystkie komórki.
+* **Etap 8 — edytor**: `EditScene::loadCells(folder, cellSize, region)` — komórki (wszystkie albo region) jako
+  jedna edytowana scena; `saveFile` zapisuje per komórka (puste komórki z regionu znikają, encja przeniesiona
+  do niewczytanej komórki jest dopisywana do jej pliku), "Save As" zapisuje zwykłą scenę. W Project Settings >
+  Maps (i oknie Maps) przy mapie streamingowej: mapa komórek (komórki z encjami, wczytane podświetlone,
+  zaznaczanie regionu przeciąganiem), "Edit all cells", "Edit the region", "Add the open scene to the cells".
+  Tryb Play używa niezapisanego stanu edytowanych komórek (+ komórki spoza regionu z dysku).
 
 ---
 
@@ -331,7 +343,7 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 5. Zmiana mapy
 - [x] 6. C# API
 - [x] 7. Edytor: wiele instancji
-- [ ] 8. Komórki
+- [x] 8. Komórki
 - [ ] 9. Streaming klienta
 - [ ] 10. Rendering względem kamery
 - [ ] 11. Równoległość

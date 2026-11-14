@@ -149,6 +149,7 @@ void AssetDatabase::scanDirectory(const fs::path& dir) {
         std::string name = p.filename().string();
         if (!name.empty() && name[0] == '.') continue;  // hidden files
         if (entry.is_directory(ec)) {
+            if (p.extension() == ".cells") continue;  // the cells of a streaming map: its data, not assets
             readOrCreateMeta(p, AssetType::Folder);
             scanDirectory(p);
         } else {

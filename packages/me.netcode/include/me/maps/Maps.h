@@ -65,6 +65,9 @@ struct MapDefinition {
     bool persistent = true;        // never closed when empty
     std::vector<SpawnPoint> spawnPoints;
     MapStreaming streaming;
+    // Streaming maps: the folder of the map's cells ("Assets/Maps/Overworld.cells", MapCells.h), next
+    // to the .map file. Not saved: set by MapRegistry::load (and by whoever makes a map in memory).
+    std::string cells;
 
     // A map of one scene that everybody shares (what a startup scene was).
     static MapDefinition fromScene(std::string name, std::string scene);
@@ -117,7 +120,8 @@ private:
 };
 
 // Reads the scenes of a map (JSON, see me/assets/Scene.h) from `root` (a project or a build's
-// Content folder). Scenes that cannot be read are skipped with an error in `warnings`.
+// Content folder): its scenes, then for a streaming map the global part and every cell of its cells
+// folder (what a server loads). Scenes that cannot be read are skipped with an error in `warnings`.
 std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const std::filesystem::path& root,
                                           std::vector<std::string>* warnings = nullptr);
 

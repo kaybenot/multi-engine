@@ -8,6 +8,7 @@
 #include "code/LspClient.h"
 
 #include <algorithm>
+#include <optional>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -456,6 +457,7 @@ void EditorApp::rebuildTypes() {
 // ============================================================================ scenes
 
 std::string EditorApp::sceneDisplayName() const {
+    if (edit_.editingCells()) return trf("{} (cells)", pathToUtf8(edit_.file().stem()));
     return edit_.file().empty() ? std::string(tr("Untitled")) : pathToUtf8(edit_.file().stem());
 }
 
@@ -481,6 +483,14 @@ bool EditorApp::reloadScene() {
     std::error_code ec;
     if (!fs::exists(edit_.file(), ec)) return false;
     const EntityId keep = selected_;
+    if (edit_.editingCells()) {  // the same cells again
+        const CellRegion* region = edit_.cellRegion();
+        const std::optional<CellRegion> copy = region ? std::optional<CellRegion>(*region) : std::nullopt;
+        std::string error;
+        if (!edit_.loadCells(edit_.file(), edit_.cellSize(), copy ? &*copy : nullptr, &error)) return false;
+        if (edit_.world().alive(keep)) selected_ = keep;
+        return true;
+    }
     if (!openScene(edit_.file())) return false;
     if (edit_.world().alive(keep)) selected_ = keep;
     return true;
@@ -498,7 +508,9 @@ bool EditorApp::saveScene() {
         logError("{}", trf("Cannot save scene: {}", error));
         return false;
     }
-    assets_.ensure(edit_.file());
+    if (!edit_.editingCells()) assets_.ensure(edit_.file());  // cells are the map's data, not an asset
+    invalidateMaps();
+    mapsPage_.indexOf.clear();  // the cell map reads the new index
     logInfo("{}", trf("Scene saved: {}", pathToUtf8(edit_.file().filename())));
     std::error_code ec;
     fs::remove(recoveryFile(), ec);

@@ -1,0 +1,220 @@
+#include "me/maps/MapCells.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <set>
+
+#include "me/assets/Scene.h"
+#include "me/core/Json.h"
+#include "me/world/ComponentRegistry.h"
+
+namespace me {
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const char* kTransform = "MultiEngine.Transform";
+// Client-side things of the whole map even though they have a position: the camera, UI, the listener.
+constexpr const char* kAlwaysGlobal[] = {"MultiEngine.AlwaysRelevant", "MultiEngine.Camera", "MultiEngine.UiDocument", "MultiEngine.AudioListener"};
+
+nlohmann::json emptyScene() { return {{"version", scene::kVersion}, {"entities", nlohmann::json::array()}}; }
+
+bool parseCellFile(const fs::path& file, CellCoord& out) {
+    if (file.extension() != ".cell" || file.filename() == kGlobalCellFile) return false;
+    int x = 0, z = 0;
+    char tail = 0;
+    const std::string stem = file.stem().string();
+    if (std::sscanf(stem.c_str(), "%d_%d%c", &x, &z, &tail) != 2) return false;
+    out = {x, z};
+    return true;
+}
+
+std::vector<CellCoord> cellFiles(const fs::path& folder) {
+    std::vector<CellCoord> out;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(folder, ec)) {
+        CellCoord c;
+        if (entry.is_regular_file(ec) && parseCellFile(entry.path(), c)) out.push_back(c);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+CellIndex::Entry describe(CellCoord c, const nlohmann::json& scene) {
+    CellIndex::Entry e;
+    e.cell = c;
+    bool first = true;
+    if (auto it = scene.find("entities"); it != scene.end() && it->is_array())
+        for (const auto& entity : *it) {
+            ++e.entities;
+            Vec3 p;
+            if (!entityPosition(entity, p)) continue;
+            if (first) e.boundsMin = e.boundsMax = p;
+            e.boundsMin = {std::min(e.boundsMin.x, p.x), std::min(e.boundsMin.y, p.y), std::min(e.boundsMin.z, p.z)};
+            e.boundsMax = {std::max(e.boundsMax.x, p.x), std::max(e.boundsMax.y, p.y), std::max(e.boundsMax.z, p.z)};
+            first = false;
+        }
+    return e;
+}
+
+}  // namespace
+
+const CellIndex::Entry* CellIndex::find(CellCoord c) const {
+    for (const Entry& e : cells)
+        if (e.cell == c) return &e;
+    return nullptr;
+}
+
+bool CellIndex::read(const fs::path& folder, std::string* error) {
+    nlohmann::json j;
+    if (!scene::readJson(folder / kCellIndexFile, j, error)) return false;
+    cells.clear();
+    jsonRead(j, "cellSize", cellSize);
+    if (!(cellSize > 0.0f)) cellSize = 256.0f;
+    if (auto it = j.find("cells"); it != j.end() && it->is_array())
+        for (const auto& c : *it) {
+            Entry e;
+            jsonRead(c, "x", e.cell.x);
+            jsonRead(c, "z", e.cell.z);
+            jsonRead(c, "entities", e.entities);
+            if (auto m = c.find("min"); m != c.end()) e.boundsMin = jsonVec3(*m, Vec3{});
+            if (auto m = c.find("max"); m != c.end()) e.boundsMax = jsonVec3(*m, Vec3{});
+            cells.push_back(e);
+        }
+    return true;
+}
+
+bool CellIndex::write(const fs::path& folder, std::string* error) const {
+    nlohmann::json list = nlohmann::json::array();
+    for (const Entry& e : cells)
+        list.push_back({{"x", e.cell.x}, {"z", e.cell.z}, {"entities", e.entities}, {"min", jsonVec3(e.boundsMin)}, {"max", jsonVec3(e.boundsMax)}});
+    return scene::writeJson(folder / kCellIndexFile, {{"version", kVersion}, {"cellSize", cellSize}, {"cells", list}}, error);
+}
+
+std::string cellsFolderOf(const std::string& mapPath) {
+    const size_t dot = mapPath.rfind('.');
+    const size_t slash = mapPath.find_last_of("/\\");
+    const bool hasExtension = dot != std::string::npos && (slash == std::string::npos || dot > slash);
+    return (hasExtension ? mapPath.substr(0, dot) : mapPath) + ".cells";
+}
+
+std::string cellFileName(CellCoord c) { return std::to_string(c.x) + "_" + std::to_string(c.z) + ".cell"; }
+
+CellCoord cellOf(Vec3 p, float cellSize) {
+    const float size = cellSize > 0.0f ? cellSize : 256.0f;
+    return {static_cast<int32_t>(std::floor(p.x / size)), static_cast<int32_t>(std::floor(p.z / size))};
+}
+
+Vec3 cellCenter(CellCoord c, float cellSize) {
+    return {(static_cast<float>(c.x) + 0.5f) * cellSize, 0.0f, (static_cast<float>(c.z) + 0.5f) * cellSize};
+}
+
+bool entityPosition(const nlohmann::json& entity, Vec3& out) {
+    if (!entity.is_object()) return false;
+    auto comps = entity.find("components");
+    if (comps == entity.end() || !comps->is_object()) return false;
+    auto t = comps->find(kTransform);
+    if (t == comps->end() || !t->is_object()) return false;
+    auto p = t->find("position");
+    out = p != t->end() ? jsonVec3(*p, Vec3{}) : Vec3{};
+    return true;
+}
+
+bool isGlobalEntity(const nlohmann::json& entity, const ComponentRegistry* registry) {
+    Vec3 p;
+    if (!entityPosition(entity, p)) return true;
+    const nlohmann::json& comps = entity["components"];
+    for (const char* name : kAlwaysGlobal)
+        if (comps.contains(name)) return true;
+    if (registry)
+        for (const auto& [name, value] : comps.items())
+            if (const ComponentDesc* desc = registry->find(name); desc && desc->alwaysRelevant) return true;
+    return false;
+}
+
+CellSplit splitIntoCells(const nlohmann::json& scene, float cellSize, const ComponentRegistry* registry) {
+    CellSplit out;
+    out.global = emptyScene();
+    if (auto it = scene.find("folders"); it != scene.end()) out.global["folders"] = *it;  // the editor's Hierarchy folders
+    auto entities = scene.find("entities");
+    if (entities == scene.end() || !entities->is_array()) return out;
+    for (const auto& entity : *entities) {
+        Vec3 p;
+        if (isGlobalEntity(entity, registry) || !entityPosition(entity, p)) {
+            out.global["entities"].push_back(entity);
+            continue;
+        }
+        nlohmann::json& cell = out.cells[cellOf(p, cellSize)];
+        if (cell.is_null()) cell = emptyScene();
+        cell["entities"].push_back(entity);
+    }
+    return out;
+}
+
+nlohmann::json loadCell(const fs::path& folder, CellCoord c, std::string* error) {
+    nlohmann::json j;
+    std::error_code ec;
+    if (!fs::exists(folder / cellFileName(c), ec)) return emptyScene();
+    if (!scene::readJson(folder / cellFileName(c), j, error) || !j.is_object()) return emptyScene();
+    return j;
+}
+
+nlohmann::json loadGlobalCell(const fs::path& folder, std::string* error) {
+    nlohmann::json j;
+    std::error_code ec;
+    if (!fs::exists(folder / kGlobalCellFile, ec)) return emptyScene();
+    if (!scene::readJson(folder / kGlobalCellFile, j, error) || !j.is_object()) return emptyScene();
+    return j;
+}
+
+nlohmann::json loadCells(const fs::path& folder, const CellRegion* region, std::vector<CellCoord>* loaded, std::vector<std::string>* warnings) {
+    std::string error;
+    nlohmann::json out = loadGlobalCell(folder, &error);
+    if (!error.empty() && warnings) warnings->push_back(error);
+    if (!out.contains("entities") || !out["entities"].is_array()) out["entities"] = nlohmann::json::array();
+    for (CellCoord c : cellFiles(folder)) {
+        if (region && !region->contains(c)) continue;
+        error.clear();
+        nlohmann::json cell = loadCell(folder, c, &error);
+        if (!error.empty() && warnings) warnings->push_back(error);
+        if (auto it = cell.find("entities"); it != cell.end() && it->is_array())
+            for (auto& e : *it) out["entities"].push_back(std::move(e));
+        if (loaded) loaded->push_back(c);
+    }
+    return out;
+}
+
+bool saveCells(const fs::path& folder, const CellSplit& split, float cellSize, const CellRegion* region, std::string* error) {
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    if (!scene::writeJson(folder / kGlobalCellFile, split.global, error)) return false;
+    CellIndex index;
+    index.read(folder);  // missing: a new one
+    index.cellSize = cellSize;
+    std::map<CellCoord, CellIndex::Entry> entries;
+    for (const auto& e : index.cells) entries[e.cell] = e;
+    auto isLoaded = [&](CellCoord c) { return !region || region->contains(c); };
+
+    // Loaded cells without entities now: their files go.
+    for (CellCoord c : cellFiles(folder))
+        if (isLoaded(c) && !split.cells.count(c)) {
+            fs::remove(folder / cellFileName(c), ec);
+            entries.erase(c);
+        }
+    for (const auto& [c, cellScene] : split.cells) {
+        nlohmann::json content = cellScene;
+        if (!isLoaded(c)) {  // moved into a cell that was not loaded: added to what is there
+            nlohmann::json existing = loadCell(folder, c);
+            for (const auto& e : cellScene["entities"]) existing["entities"].push_back(e);
+            content = std::move(existing);
+        }
+        if (!scene::writeJson(folder / cellFileName(c), content, error)) return false;
+        entries[c] = describe(c, content);
+    }
+    index.cells.clear();
+    for (const auto& [c, e] : entries) index.cells.push_back(e);
+    return index.write(folder, error);
+}
+
+}  // namespace me

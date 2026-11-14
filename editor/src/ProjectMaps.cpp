@@ -89,6 +89,7 @@ bool EditorApp::saveMaps(std::vector<MapDefinition>& maps, const std::string& de
         }
         if (!m.save(file, error)) return false;
         if (!m.id) m.id = assets_.ensure(file);
+        if (const AssetInfo* info = assets_.find(m.id)) m.cells = cellsFolderOf(info->relative);  // streaming: next to the .map
         settings.maps.push_back(m.id);
         if (m.name == defaultMap) settings.defaultMap = m.id;
     }
@@ -107,6 +108,22 @@ std::vector<PlayMap> EditorApp::playMaps(std::string& startMap) {
     for (const MapDefinition& m : projectMaps().maps()) {
         PlayMap pm;
         pm.map = m;
+        pm.map.cells.clear();  // its cells are given as scenes below
+        if (m.streaming.enabled && !m.cells.empty()) {
+            const fs::path folder = project_.root / pathFromUtf8(m.cells);
+            if (edit_.editingCells() && open == m.cells) {  // being edited: unsaved changes included
+                pm.scenesJson.push_back(openJson);
+                if (const CellRegion* region = edit_.cellRegion()) {  // ...and the cells around the region from disk
+                    CellIndex index;
+                    index.read(folder);
+                    for (const auto& cell : index.cells)
+                        if (!region->contains(cell.cell)) pm.scenesJson.push_back(loadCell(folder, cell.cell).dump());
+                }
+                if (startMap.empty()) startMap = m.name;
+            } else {
+                pm.scenesJson.push_back(loadCells(folder).dump());
+            }
+        }
         for (const std::string& scene : m.scenes) {
             if (scene == open) {  // what is being edited, unsaved changes included
                 pm.scenesJson.push_back(openJson);
@@ -127,6 +144,121 @@ std::vector<PlayMap> EditorApp::playMaps(std::string& startMap) {
         startMap = name;
     }
     return out;
+}
+
+bool EditorApp::openCells(const MapDefinition& map, const CellRegion* region) {
+    if (map.cells.empty()) return false;
+    std::string error;
+    if (!edit_.loadCells(project_.root / pathFromUtf8(map.cells), map.streaming.cellSize, region, &error)) {
+        logError("{}", trf("Cannot open the cells: {}", error));
+        return false;
+    }
+    selected_ = kInvalidEntity;
+    mapsPage_.indexOf.clear();
+    logInfo("{}", trf("Cells of {} opened: {} cells, {} entities", map.name, edit_.loadedCells().size(), edit_.world().entityCount()));
+    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); });
+    return true;
+}
+
+bool EditorApp::addSceneToCells(const MapDefinition& map) {
+    if (map.cells.empty() || edit_.editingCells()) return false;
+    const fs::path folder = project_.root / pathFromUtf8(map.cells);
+    CellSplit split = splitIntoCells(edit_.save(), map.streaming.cellSize, &edit_.registry());
+    nlohmann::json global = loadGlobalCell(folder);  // added to what is there
+    for (auto& e : split.global["entities"]) global["entities"].push_back(std::move(e));
+    split.global = std::move(global);
+    const CellRegion none{{1, 1}, {0, 0}};  // no cell counts as loaded: every entity is added to its cell
+    std::string error;
+    if (!saveCells(folder, split, map.streaming.cellSize, &none, &error)) {
+        logError("{}", error);
+        return false;
+    }
+    mapsPage_.indexOf.clear();
+    logInfo("{}", trf("{} entities added to the cells of {}", edit_.world().entityCount(), map.name));
+    return true;
+}
+
+void EditorApp::drawCellsSection(const MapDefinition& map) {
+    if (map.cells.empty()) {
+        ImGui::TextDisabled("%s", tr("Save the map first: its cells are kept next to its .map file."));
+        return;
+    }
+    const fs::path folder = project_.root / pathFromUtf8(map.cells);
+    if (mapsPage_.indexOf != map.name) {
+        mapsPage_.index = CellIndex{};
+        mapsPage_.index.read(folder);  // none yet: an empty map
+        mapsPage_.indexOf = map.name;
+    }
+    const CellIndex& index = mapsPage_.index;
+    const bool editingThis = edit_.editingCells() && relativePath(edit_.file()) == map.cells;
+    ImGui::TextDisabled("%s", trf("{}  |  {} cells", map.cells, index.cells.size()).c_str());
+
+    // The cell map: every cell with entities, the loaded ones highlighted; drag to choose a region.
+    CellRegion bounds{{0, 0}, {0, 0}};
+    for (size_t i = 0; i < index.cells.size(); ++i) {
+        const CellCoord c = index.cells[i].cell;
+        if (i == 0) bounds = {c, c};
+        bounds.min = {std::min(bounds.min.x, c.x), std::min(bounds.min.z, c.z)};
+        bounds.max = {std::max(bounds.max.x, c.x), std::max(bounds.max.z, c.z)};
+    }
+    bounds.min = {bounds.min.x - 1, bounds.min.z - 1};
+    bounds.max = {bounds.max.x + 1, bounds.max.z + 1};
+    const int columns = bounds.max.x - bounds.min.x + 1, rows = bounds.max.z - bounds.min.z + 1;
+    const float side = std::clamp(ImGui::GetContentRegionAvail().x / static_cast<float>(std::max(columns, 1)), 6.0f, 28.0f);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("cellmap", ImVec2(side * static_cast<float>(columns), side * static_cast<float>(rows)));
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    auto cellAt = [&](ImVec2 p) {  // +z goes up on the map, like the top view
+        return CellCoord{bounds.min.x + static_cast<int32_t>((p.x - origin.x) / side), bounds.max.z - static_cast<int32_t>((p.y - origin.y) / side)};
+    };
+    auto rectOf = [&](CellCoord c) {
+        const ImVec2 a(origin.x + static_cast<float>(c.x - bounds.min.x) * side, origin.y + static_cast<float>(bounds.max.z - c.z) * side);
+        return std::pair<ImVec2, ImVec2>(a, ImVec2(a.x + side - 1, a.y + side - 1));
+    };
+    for (int x = bounds.min.x; x <= bounds.max.x; ++x)
+        for (int z = bounds.min.z; z <= bounds.max.z; ++z) {
+            const CellCoord c{x, z};
+            const auto [a, b] = rectOf(c);
+            const CellIndex::Entry* entry = index.find(c);
+            const bool loaded = editingThis && std::find(edit_.loadedCells().begin(), edit_.loadedCells().end(), c) != edit_.loadedCells().end();
+            ImU32 color = entry ? IM_COL32(90, 140, 110, 255) : IM_COL32(60, 60, 66, 255);
+            if (loaded) color = IM_COL32(110, 200, 140, 255);
+            d->AddRectFilled(a, b, color);
+            if (mapsPage_.region.contains(c)) d->AddRect(a, b, IM_COL32(255, 220, 90, 255), 0.0f, 2.0f);
+        }
+    if (ImGui::IsItemHovered()) {
+        const CellCoord c = cellAt(ImGui::GetIO().MousePos);
+        const CellIndex::Entry* entry = index.find(c);
+        ImGui::SetTooltip("%s", trf("Cell {}, {}: {} entities", c.x, c.z, entry ? entry->entities : 0u).c_str());
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            mapsPage_.dragging = true;
+            mapsPage_.dragStart = c;
+        }
+    }
+    if (mapsPage_.dragging) {
+        const CellCoord c = cellAt(ImGui::GetIO().MousePos);
+        mapsPage_.region = {{std::min(c.x, mapsPage_.dragStart.x), std::min(c.z, mapsPage_.dragStart.z)},
+                            {std::max(c.x, mapsPage_.dragStart.x), std::max(c.z, mapsPage_.dragStart.z)}};
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) mapsPage_.dragging = false;
+    }
+    ImGui::TextDisabled("%s", tr("Drag over the map to choose a region. Light green: loaded in the Scene view."));
+    int r[4] = {mapsPage_.region.min.x, mapsPage_.region.min.z, mapsPage_.region.max.x, mapsPage_.region.max.z};
+    if (ImGui::InputInt4(tr("Region (x, z to x, z)"), r))
+        mapsPage_.region = {{std::min(r[0], r[2]), std::min(r[1], r[3])}, {std::max(r[0], r[2]), std::max(r[1], r[3])}};
+
+    ImGui::BeginDisabled(session_ != nullptr);
+    if (ui::button(tr("Edit all cells"), ui::Icon::World)) runOrAskToSaveAll([this, map] { openCells(map, nullptr); });
+    ImGui::SameLine();
+    if (ui::button(tr("Edit the region"), ui::Icon::Grid)) {
+        const CellRegion region = mapsPage_.region;
+        runOrAskToSaveAll([this, map, region] { openCells(map, &region); });
+    }
+    ImGui::BeginDisabled(edit_.editingCells() || edit_.world().entityCount() == 0);
+    if (ui::button(tr("Add the open scene to the cells"), ui::Icon::Plus,
+                   tr("Every entity of the open scene goes into its cell (by position); the scene file stays as it is.")))
+        addSceneToCells(map);
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
 }
 
 void EditorApp::drawMapsSettings() {
@@ -213,7 +345,7 @@ void EditorApp::drawMapsSettings() {
             ImGui::TextUnformatted(m.scenes[i].c_str());
             ImGui::PopID();
         }
-        const std::string open = edit_.file().empty() ? std::string() : relativePath(edit_.file());
+        const std::string open = edit_.file().empty() || edit_.editingCells() ? std::string() : relativePath(edit_.file());
         ImGui::BeginDisabled(open.empty() || std::find(m.scenes.begin(), m.scenes.end(), open) != m.scenes.end());
         if (ui::button(tr("Add the open scene"), ui::Icon::Scene)) {
             m.scenes.push_back(open);
@@ -275,6 +407,7 @@ void EditorApp::drawMapsSettings() {
         ImGui::BeginDisabled(!m.streaming.enabled);
         changed |= ui::sliderFloat(tr("Cell size"), &m.streaming.cellSize, 64.0f, 1024.0f, "%.0f m", 16.0f, 4096.0f, 1.0f);
         ImGui::EndDisabled();
+        if (m.streaming.enabled) drawCellsSection(m);
 
         ImGui::Spacing();
         if (ui::button(tr("Remove from the project's maps"), ui::Icon::Close, tr("The .map file stays in Assets"))) {

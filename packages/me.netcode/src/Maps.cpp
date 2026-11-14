@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/Scene.h"
+#include "me/maps/MapCells.h"
 #include "me/core/Json.h"
 #include "me/runtime/ProjectSettings.h"
 
@@ -168,6 +169,7 @@ void MapRegistry::load(const ProjectSettings& settings, const AssetDatabase& ass
             continue;
         }
         map.id = id;
+        map.cells = cellsFolderOf(info->relative);
         if (find(map.name)) {
             if (warnings) warnings->push_back("two maps are called " + map.name + ": " + info->relative + " is left out");
             continue;
@@ -218,6 +220,8 @@ std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const fs::pa
         if (scene::readJson(root / utf8Path(scene), j, &error)) out.push_back(std::move(j));
         else if (warnings) warnings->push_back("map " + map.name + ": " + error);
     }
+    if (map.streaming.enabled && !map.cells.empty())
+        out.push_back(loadCells(root / utf8Path(map.cells), nullptr, nullptr, warnings));  // the server: every cell
     return out;
 }
 

@@ -108,6 +108,7 @@ void EditScene::clear() {
     meta_.clear();
     folders_.clear();
     file_.clear();
+    cells_ = {};
     resetHistory();
 }
 
@@ -126,12 +127,41 @@ bool EditScene::loadFile(const fs::path& file, std::string* error) {
     for (const auto& [e, comps] : missing_) missingCount += comps.size();
     if (missingCount) logWarn("scene: {} component(s) of unknown type - data kept (scripts not built, or a package is disabled?)", missingCount);
     file_ = file;
+    cells_ = {};
+    resetHistory();
+    return true;
+}
+
+bool EditScene::loadCells(const fs::path& folder, float cellSize, const CellRegion* region, std::string* error) {
+    std::error_code ec;
+    if (!fs::is_directory(folder, ec)) fs::create_directories(folder, ec);  // a new streaming map: no cells yet
+    if (!fs::is_directory(folder, ec)) {
+        if (error) *error = "cannot create " + folder.string();
+        return false;
+    }
+    std::vector<CellCoord> loaded;
+    std::vector<std::string> warnings;
+    const json data = me::loadCells(folder, region, &loaded, &warnings);
+    load(data, &warnings);
+    for (const auto& w : warnings)
+        if (w.rfind("unknown component", 0) != 0) logWarn("cells: {}", w);
+    file_ = folder;
+    cells_ = {true, cellSize > 0.0f ? cellSize : 256.0f, region != nullptr, region ? *region : CellRegion{}, std::move(loaded)};
     resetHistory();
     return true;
 }
 
 bool EditScene::saveFile(const fs::path& file, std::string* error) {
-    if (!scene::writeJson(file, save(), error)) return false;
+    if (cells_.active && file == file_) {  // a streaming map: back into its cells
+        const CellSplit split = splitIntoCells(save(), cells_.cellSize, registry_.get());
+        if (!saveCells(file_, split, cells_.cellSize, cellRegion(), error)) return false;
+        cells_.loaded.clear();
+        for (const auto& [c, s] : split.cells)
+            if (!cells_.hasRegion || cells_.region.contains(c)) cells_.loaded.push_back(c);
+    } else {
+        if (!scene::writeJson(file, save(), error)) return false;
+        cells_ = {};  // "Save As" a scene: no longer the cells
+    }
     file_ = file;
     commit();
     saved_ = committed_;

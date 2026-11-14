@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/maps/MapCells.h"
 #include "me/packages/Package.h"
 #include "me/runtime/GameModule.h"
 #include "me/world/World.h"
@@ -47,6 +48,15 @@ public:
     void clear();
     bool loadFile(const std::filesystem::path& file, std::string* error = nullptr);
     bool saveFile(const std::filesystem::path& file, std::string* error = nullptr);
+
+    // Streaming maps (me/maps/MapCells.h): the cells of a map edited as one scene: their global part and
+    // the cells in `region` (every cell without one). file() is then the cells folder, and saveFile()
+    // with it writes the entities back per cell (one that moved goes to its new cell, loaded or not).
+    bool loadCells(const std::filesystem::path& folder, float cellSize, const CellRegion* region, std::string* error = nullptr);
+    bool editingCells() const { return cells_.active; }
+    float cellSize() const { return cells_.cellSize; }
+    const CellRegion* cellRegion() const { return cells_.active && cells_.hasRegion ? &cells_.region : nullptr; }
+    const std::vector<CellCoord>& loadedCells() const { return cells_.loaded; }
     const std::filesystem::path& file() const { return file_; }
     void setFile(const std::filesystem::path& file) { file_ = file; }
 
@@ -108,6 +118,13 @@ private:
     std::vector<std::string> folders_;  // sorted
     void normalizeFolders();
     std::filesystem::path file_;
+    struct CellsMode {
+        bool active = false;
+        float cellSize = 256.0f;
+        bool hasRegion = false;
+        CellRegion region;
+        std::vector<CellCoord> loaded;
+    } cells_;
 
     std::vector<std::string> undo_, redo_;
     std::string committed_;  // state after the last commit

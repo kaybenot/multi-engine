@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "EditScene.h"
+#include "me/world/Builtins.h"
 #include "ProjectLayout.h"
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
@@ -412,6 +413,52 @@ void testSceneFolders() {
     CHECK(scene.meta(a).folder == "Enemies/Goblins");
 }
 
+// The cells of a streaming map edited as one scene: all of them, or a region; saved back per cell.
+void testSceneCells() {
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "me_test_cells" / "World.cells";
+    std::error_code ec;
+    fs::remove_all(folder.parent_path(), ec);
+    EditScene scene;
+    CHECK(scene.loadCells(folder, 100.0f, nullptr));  // a new map: no cells yet
+    CHECK(scene.editingCells() && scene.world().entityCount() == 0);
+    const ComponentId transformId = scene.registry().idOf(kTransformName);
+    auto place = [&](const char* name, Vec3 p) {
+        const EntityId e = scene.createEntity(name);
+        static_cast<Transform*>(scene.world().get(transformId, e))->position = p;
+        return e;
+    };
+    place("A", {10, 0, 10});    // cell 0, 0
+    place("B", {150, 0, 10});   // cell 1, 0
+    const EntityId c = place("C", {-50, 0, 250});  // cell -1, 2
+    std::string error;
+    CHECK(scene.saveFile(scene.file(), &error));
+    CHECK(fs::exists(folder / "0_0.cell") && fs::exists(folder / "1_0.cell") && fs::exists(folder / "-1_2.cell") && fs::exists(folder / "global.cell"));
+    CellIndex index;
+    CHECK(index.read(folder) && index.cells.size() == 3 && index.cellSize == 100.0f);
+
+    // A region: only cell (0, 0) and the global part.
+    const CellRegion region{{0, 0}, {0, 0}};
+    CHECK(scene.loadCells(folder, 100.0f, &region));
+    CHECK(scene.world().entityCount() == 1 && scene.loadedCells().size() == 1);
+    // A moves into a cell that is not loaded: it is added to that cell's file; (0, 0) is then empty and goes.
+    EntityId a = kInvalidEntity;
+    scene.world().forEachEntity([&](EntityId e) { a = e; });
+    static_cast<Transform*>(scene.world().get(transformId, a))->position = {160, 0, 20};
+    scene.markChanged();
+    CHECK(scene.saveFile(scene.file(), &error));
+    CHECK(!fs::exists(folder / "0_0.cell"));
+    CHECK(loadCell(folder, CellCoord{1, 0})["entities"].size() == 2);
+    CHECK(index.read(folder) && index.cells.size() == 2 && index.find(CellCoord{1, 0})->entities == 2);
+    // Everything again: three entities in two cells.
+    CHECK(scene.loadCells(folder, 100.0f, nullptr));
+    CHECK(scene.world().entityCount() == 3 && scene.loadedCells().size() == 2);
+    (void)c;
+    // "Save As" a scene file: no longer the cells.
+    CHECK(scene.saveFile(folder.parent_path() / "Flat.scene", &error) && !scene.editingCells());
+    fs::remove_all(folder.parent_path(), ec);
+}
+
 // Themes: JSON round trip.
 void testThemes() {
     const auto& builtins = ui::builtinThemes();
@@ -437,6 +484,7 @@ int main() {
                           {"MCP protocol", testMcpProtocol},
                           {"project layout", testProjectLayout},
                           {"scene folders", testSceneFolders},
+                          {"cells of a streaming map", testSceneCells},
                           {"themes", testThemes}};
     for (const Test& t : tests) {
         const int before = g_failures;

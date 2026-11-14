@@ -29,6 +29,7 @@
 #include "me/core/Log.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
+#include "me/maps/MapCells.h"
 #include "me/maps/Maps.h"
 #include "me/net/LoopbackTransport.h"
 #include "me/netcode/NetcodeHooks.h"
@@ -1988,6 +1989,68 @@ static void testPlaySessionStartMaps() {
     CHECK(a && a->stats().tickMsAverage > 0.0f && a->world().approximateBytes() > 0);
 }
 
+// Cells of a streaming map: which entities go where, the files, a region, the server loading them all.
+static void testMapCells() {
+    namespace fs = std::filesystem;
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World w(reg);
+    auto at = [&](Vec3 p) {
+        const EntityId e = w.create();
+        w.add<Transform>(e)->position = p;
+        return e;
+    };
+    at({10, 0, 10});                            // cell 0, 0
+    at({300, 0, -10});                          // cell 1, -1
+    at({-1, 0, 0});                             // cell -1, 0
+    const EntityId sun = at({0, 50, 0});
+    w.add<DirectionalLight>(sun);               // always relevant: the whole map
+    const EntityId camera = at({500, 2, 500});
+    w.add<Camera>(camera);                      // the client's camera: the whole map
+    const EntityId settings = w.create();       // no position
+    (void)settings;
+    nlohmann::json scene = scene::saveWorld(w, true);
+    scene["folders"] = nlohmann::json::array({"Lights"});
+    const CellSplit split = splitIntoCells(scene, 256.0f, &reg);
+    CHECK(split.global["entities"].size() == 3 && split.global["folders"].size() == 1);
+    CHECK(split.cells.size() == 3 && split.cells.count(CellCoord{0, 0}) && split.cells.count(CellCoord{1, -1}) && split.cells.count(CellCoord{-1, 0}));
+    CHECK(cellOf({-0.5f, 0, 255.9f}, 256.0f) == (CellCoord{-1, 0}) && cellFileName(CellCoord{-2, 5}) == "-2_5.cell");
+    CHECK(cellsFolderOf("Assets/Maps/Overworld.map") == "Assets/Maps/Overworld.cells");
+
+    const fs::path root = fs::temp_directory_path() / "me_test_map_cells";
+    fs::remove_all(root);
+    const fs::path folder = root / "Assets" / "Maps" / "Overworld.cells";
+    CHECK(saveCells(folder, split, 256.0f, nullptr));
+    CellIndex index;
+    CHECK(index.read(folder) && index.cells.size() == 3);
+    const CellIndex::Entry* e = index.find(CellCoord{1, -1});
+    CHECK(e && e->entities == 1 && e->boundsMin.x == 300.0f);
+    std::vector<CellCoord> loaded;
+    CHECK(loadCells(folder, nullptr, &loaded)["entities"].size() == 6 && loaded.size() == 3);
+    const CellRegion region{{0, -1}, {1, 0}};
+    loaded.clear();
+    CHECK(loadCells(folder, &region, &loaded)["entities"].size() == 5 && loaded.size() == 2);  // global 3 + two cells
+
+    // A streaming map: the server loads its scenes and every cell.
+    MapDefinition map = MapDefinition::fromScene("Overworld", "");
+    map.scenes.clear();
+    map.streaming.enabled = true;
+    map.cells = "Assets/Maps/Overworld.cells";
+    const std::vector<nlohmann::json> scenes = loadMapScenes(map, root);
+    size_t total = 0;
+    for (const auto& s : scenes) total += s["entities"].size();
+    CHECK(total == 6);
+    // The asset database leaves the cells alone (no .meta files: they are the map's data).
+    AssetDatabase assets;
+    CHECK(assets.open(root));
+    CHECK(!fs::exists(folder / "0_0.cell.meta") && !fs::exists(fs::path(folder) += ".meta"));
+    assets.close();
+    fs::remove_all(root);
+}
+
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
     CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
@@ -2066,6 +2129,7 @@ int main(int argc, char** argv) {
         {"moving players between maps", testMapTransfer},
         {"map events and global (process) game code", testMapEventsAndGlobalCode},
         {"play mode: start maps per client, instance statistics", testPlaySessionStartMaps},
+        {"cells of streaming maps", testMapCells},
         {"world structural changes", testStructuralChanges},
         {"interest grid (incremental)", testInterestGrid},
         {"simulation cells (sleep, level of detail)", testSimulationCells},

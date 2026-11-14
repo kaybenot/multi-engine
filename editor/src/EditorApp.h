@@ -469,6 +469,11 @@ private:
     void drawMapsSettings();  // Project Settings > Maps
     // Writes the maps being edited (new ones to Assets/Maps/) and the Maps section.
     bool saveMaps(std::vector<MapDefinition>& maps, const std::string& defaultMap, std::string* error);
+    // Streaming maps: the map's cells (all, or a region) become the open scene; saving writes them per cell.
+    bool openCells(const MapDefinition& map, const CellRegion* region);
+    // Adds the entities of the open scene to a streaming map's cells (each into its cell).
+    bool addSceneToCells(const MapDefinition& map);
+    void drawCellsSection(const MapDefinition& map);  // Project Settings > Maps: the cells of a streaming map
     bool drawRendererFeatures(std::vector<RendererFeatureEntry>& list);  // Project Settings > Rendering
     bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
     void drawPackageManager();
@@ -600,6 +605,12 @@ private:
         std::string defaultMap;
         std::string selected;
         bool dirty = false;
+        // the cell map of the selected streaming map
+        std::string indexOf;  // which map's index is loaded ("" = none)
+        CellIndex index;
+        CellRegion region{{0, 0}, {0, 0}};
+        bool dragging = false;
+        CellCoord dragStart;
     } mapsPage_;
     bool paused_ = false;
     bool stepOnce_ = false;
