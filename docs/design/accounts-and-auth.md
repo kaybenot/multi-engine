@@ -292,12 +292,31 @@ potem `ticket` z zapisanym refresh tokenem); jeśli żaden nie da poświadczenia
 * **Odcisk replikacji** (`testReplicationFingerprint`) zmienił się celowo: `Welcome` niesie konto, a klienci trybu gry
   łączą się przy pierwszym `update` (gdy mają poświadczenie), klatkę później — 150 snapshotów zamiast 151.
 
+* **Etap 2 — most C# ↔ C++**: bez nowych `ManagedExports`. Weryfikator (`ManagedAuth.cpp` w me.scripting.dotnet)
+  rozmawia z C# przez istniejący `packageRequest("me.auth", json)` (operacje `server.start/begin/cancel/ended/admin/stop`,
+  `client.start/poll/welcomed/rejected/stop`; poświadczenia i bilety w base64), a werdykt wraca przez nowe
+  `NativeApi.processAuthComplete` (v13). Serwery, do których C# może wysłać werdykt, są w rejestrze pod mutexem —
+  werdykt dla zatrzymanego serwera (koniec trybu gry) jest odrzucany. Pozostałe funkcje v13: `processAccount`,
+  `clientAccount`, `processReject` (ban, podwójne logowanie), `clientDisconnect` (wylogowanie, `ClientNet.Disconnect`).
+* **`player.Account` w `OnPlayerDisconnected`**: `ServerHost` trzyma konto wychodzącego gracza (`leaving_`) na czas
+  powiadomień, bo to tam gra zapisuje dane gracza.
+* **Dostawca `session` nie jest klasą** — klucz biletów należy do procesu serwera, więc obsługuje go potok
+  (`ServerAuth`), a po stronie klienta `ClientAuth` (bilet w pamięci procesu: przeżywa ponowne tworzenie klienta przez
+  pętlę klienta gry, nie przeżywa restartu gry). Format: `v1.<payload base64url>.<HMAC-SHA256>`.
+* **Zdarzenie „gracz uwierzytelniony”**: `AuthServer.PlayerAuthenticated` (wątek roboczy, przed `Welcome`); dla kodu gry
+  właściwym miejscem jest `GlobalSystem.OnPlayerConnected`, gdzie `player.Account` już jest. Na kliencie zamiast zdarzenia
+  `Auth.Version` (licznik zmian) — zdarzenie z wątku roboczego kusiłoby do dotykania World.
+* **Reguły gry (`IPlayerAdmission`) i mapowanie kont (`IAccountMapper`) działają poza wątkiem serwera** (mogą czekać
+  na bazę); dokumentacja mówi, że World nie, `Db` tak.
+* **Ustawienia handshake** (`helloTimeout`, `authTimeout`, `maxPendingConnections`) są w Project Settings → Network.
+* **Opcje serwera bez wartości** (`--allow-dev`, `--allow-guest`) — `GameRuntime::managedArgs` zna teraz przełączniki.
+
 ---
 
 ## Postęp
 
 - [x] 1. Handshake
-- [ ] 2. Rdzeń `me.auth`
+- [x] 2. Rdzeń `me.auth`
 - [ ] 3. Dostawcy JWT i webhook
 - [ ] 4. Steam
 - [ ] 5. Usługa kont

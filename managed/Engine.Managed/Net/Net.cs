@@ -157,6 +157,12 @@ public sealed unsafe class ClientNet
     public bool IsMine(EntityId entity) => Self.IsValid && _world.OwnerOf(entity) == Self;
 
     /// <summary>
+    /// Leaves the server (e.g. signing out: <c>Auth.LogoutAsync</c>). A game client starts again offline a few
+    /// seconds later (its login screen); a test client of play mode stays disconnected.
+    /// </summary>
+    public void Disconnect() => Native.Api->ClientDisconnect(_client);
+
+    /// <summary>
     /// Where the player wants to walk: a direction on the ground (world space, length 0..1) and
     /// whether to jump. Call it every frame. The engine moves your CharacterController right away
     /// (prediction, no waiting for the server) and sends the same input to the server, which

@@ -601,11 +601,25 @@ static void testAuthenticationHandshake() {
     run(25);
     CHECK(server.pendingConnections() == 0);
 
-    // 5. A kick after Welcome: code "kicked", and the authenticator hears the player left.
+    // 5. A kick after Welcome: code "kicked", and the authenticator hears the player left. Game code
+    // hearing that the player left still sees the account (to save the player's data by it).
+    struct Leaving final : IProcessListener {
+        ServerHost* server = nullptr;
+        std::string account;
+        void onClientDisconnected(ClientId c) override {
+            if (const PlayerAccount* a = server->accountOf(c)) account = a->accountId;
+        }
+    };
+    auto leavingOwned = std::make_unique<Leaving>();
+    Leaving& leaving = *leavingOwned;
+    leaving.server = &server;
+    server.setProcessListener(std::move(leavingOwned));
     server.kick(id1, "bye");
     run(10);
     CHECK(c1->closed() && c1->rejectCode() == reject::kKicked && c1->closeReason() == "bye");
     CHECK(auth.left == std::vector<ClientId>{id1});
+    CHECK(leaving.account == "test:42");
+    CHECK(server.accountOf(id1) == nullptr);
     CHECK(server.clients().empty());
 
     // 6. A client whose credential source says "no authentication" connects with an empty provider.

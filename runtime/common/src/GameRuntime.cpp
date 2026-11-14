@@ -72,16 +72,26 @@ namespace {
 struct ManagedOption {
     const char* flag;
     const char* key;
+    bool takesValue = true;  // false: a switch (C# gets "true")
 };
-constexpr ManagedOption kManagedOptions[] = {{"--db", "db"}, {"--db-provider", "dbProvider"}, {"--user-data", "userData"}};
+constexpr ManagedOption kManagedOptions[] = {
+    {"--db", "db"},
+    {"--db-provider", "dbProvider"},
+    {"--user-data", "userData"},
+    // package me.auth: who may play on a dedicated server (overrides Project Settings > Auth > Build)
+    {"--auth-providers", "authProviders"},
+    {"--allow-dev", "allowDev", false},
+    {"--allow-guest", "allowGuest", false},
+};
 }  // namespace
 
 nlohmann::json GameRuntime::managedArgs(int argc, char** argv) {
     nlohmann::json args = nlohmann::json::object();
-    for (int i = 1; i + 1 < argc; ++i) {
+    for (int i = 1; i < argc; ++i) {
         for (const ManagedOption& o : kManagedOptions) {
             if (std::string_view(argv[i]) != o.flag) continue;
-            args[o.key] = argv[++i];
+            if (!o.takesValue) args[o.key] = "true";
+            else if (i + 1 < argc) args[o.key] = argv[++i];
             break;
         }
     }
@@ -89,9 +99,11 @@ nlohmann::json GameRuntime::managedArgs(int argc, char** argv) {
 }
 
 int GameRuntime::managedArgCount(int argc, char** argv, int i) {
-    if (i + 1 >= argc) return 0;
-    for (const ManagedOption& o : kManagedOptions)
-        if (std::string_view(argv[i]) == o.flag) return 2;
+    for (const ManagedOption& o : kManagedOptions) {
+        if (std::string_view(argv[i]) != o.flag) continue;
+        if (!o.takesValue) return 1;
+        return i + 1 < argc ? 2 : 0;
+    }
     return 0;
 }
 

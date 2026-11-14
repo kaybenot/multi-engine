@@ -85,6 +85,12 @@ internal static partial class Program
         Test("input: composites, dead zone, strongest binding, modifier", InputValues);
         Test("input: disabled maps, focus, unknown actions, rebinding", InputMapsAndRebinding);
         Test("maps: [OnMaps] patterns, instance names", MapPatterns);
+        Test("auth: settings, profiles, ${NAME}", AuthSettings);
+        Test("auth: session tickets", AuthSessionTickets);
+        Test("auth: the server's pipeline (providers, bans, admission, duplicates, no blocking)", AuthServerPipeline);
+        Test("auth: builds refuse dev accounts, whitelist, duplicate logins", AuthBuildsRefuseDev);
+        Test("auth: the client's sign-in", () => AuthClientSignIn(root));
+        Test("auth: secure storage, guests, bans on disk", () => AuthStorageAndGuests(root));
 
         var providers = new List<(string Name, string Connection)> { ("sqlite", $"Data Source={Path.Combine(root, "test.db")}") };
         if (Environment.GetEnvironmentVariable("ME_TEST_POSTGRES") is { Length: > 0 } pg) providers.Add(("postgres", pg));

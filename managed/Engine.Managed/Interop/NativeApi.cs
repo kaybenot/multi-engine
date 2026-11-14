@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 12;
+    public const uint CurrentVersion = 13;
 
     public uint StructSize;
     public uint Version;
@@ -92,6 +92,13 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, uint, uint, byte*, uint, int, void> ProcessSend;
     public delegate* unmanaged<void*, uint, byte*, void> ProcessKick;
     public delegate* unmanaged<void*, byte**, uint*, uint> ClientMap;
+
+    // v13: accounts and sign-in (me/replication/Auth.h, package me.auth)
+    public delegate* unmanaged<void*, uint, byte*, uint, uint> ProcessAccount;
+    public delegate* unmanaged<void*, byte*, uint, uint> ClientAccount;
+    public delegate* unmanaged<void*, uint, byte*, int> ProcessAuthComplete;
+    public delegate* unmanaged<void*, uint, byte*, byte*, byte*, void> ProcessReject;
+    public delegate* unmanaged<void*, void> ClientDisconnect;
 }
 
 /// <summary>Mirrors me::EventChannelView: the still readable events of one type, oldest first.</summary>

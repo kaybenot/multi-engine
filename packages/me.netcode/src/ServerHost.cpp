@@ -499,14 +499,18 @@ void ServerHost::dropClient(ConnectionId connection) {
     const bool welcomed = it->second.welcomed;
     // Left while being verified (a refused or timed-out one has its verdict already).
     const bool verifying = it->second.stage == AuthStage::Verifying && !it->second.rejected;
+    // Game code still sees who left while it hears about it (saving the player's data by account).
+    if (it->second.hasAccount) leaving_.emplace(id, std::move(it->second.account));
     connections_.erase(it);
     clientConnections_.erase(id);
     if (!welcomed) {  // left during the handshake: the game never heard of it
         if (verifying && authenticator_) authenticator_->cancel(id);
+        leaving_.erase(id);
         return;
     }
     if (MapInstance* i = inTransit ? nullptr : instance(where)) i->removeMember(id);
     if (process_) process_->onClientDisconnected(id);
+    leaving_.erase(id);
     if (authenticator_) authenticator_->ended(id);
 }
 
@@ -521,7 +525,10 @@ uint32_t ServerHost::pendingConnections() const {
 
 const PlayerAccount* ServerHost::accountOf(ClientId client) const {
     auto it = clientConnections_.find(client);
-    if (it == clientConnections_.end()) return nullptr;
+    if (it == clientConnections_.end()) {
+        auto left = leaving_.find(client);  // during OnPlayerDisconnected
+        return left != leaving_.end() ? &left->second : nullptr;
+    }
     auto c = connections_.find(it->second);
     return c != connections_.end() && c->second.hasAccount ? &c->second.account : nullptr;
 }

@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 12;
+inline constexpr uint32_t kApiVersion = 13;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -130,6 +130,18 @@ struct NativeApi {
     void (*processSend)(void* process, uint32_t client, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
     void (*processKick)(void* process, uint32_t client, const char* reason);
     uint32_t (*clientMap)(void* client, const char** map, uint32_t* instance);  // returns the map epoch
+    // v13: accounts and sign-in (me/replication/Auth.h, package me.auth). Accounts as JSON
+    // ({"accountId","displayName","provider","claims":{...}}); the return value is its length in bytes
+    // (0: no account), the buffer gets as much as fits.
+    uint32_t (*processAccount)(void* process, uint32_t client, char* buffer, uint32_t capacity);
+    uint32_t (*clientAccount)(void* client, char* buffer, uint32_t capacity);
+    // The verdict on a client's Hello (ServerHost::completeAuth), any thread: {"accepted":bool,
+    // "account":{...},"sessionTicket":"base64","code","reason","details"}. 0: that server is gone.
+    int32_t (*processAuthComplete)(void* process, uint32_t client, const char* decisionJson);
+    // Disconnects a player with a Reject code (Auth.h reject::k*): bans, a duplicate sign-in.
+    void (*processReject)(void* process, uint32_t client, const char* code, const char* reason, const char* details);
+    // The client leaves the server (signing out); the game client comes back offline.
+    void (*clientDisconnect)(void* client);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

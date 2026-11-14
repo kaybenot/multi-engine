@@ -264,6 +264,17 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("An instance without players ticks every Nth tick: its time runs N times slower until a player comes."));
+        ImGui::SeparatorText(tr("Handshake"));
+        changed |= ui::sliderFloat(tr("Hello timeout"), &n.helloTimeout, 1.0f, 60.0f, "%.0f s", 1.0f, 600.0f, 1.0f);
+        help(tr("A new connection that sends no Hello in this time is dropped."));
+        changed |= ui::sliderFloat(tr("Auth timeout"), &n.authTimeout, 1.0f, 60.0f, "%.0f s", 1.0f, 600.0f, 1.0f);
+        help(tr("How long verifying a player's sign-in may take (package me.auth: Steam, a token service) before the player is refused."));
+        int pending = static_cast<int>(n.maxPendingConnections);
+        if (ui::sliderInt(tr("Max pending connections"), &pending, 1, 1024, "%d", 1, 100000)) {
+            n.maxPendingConnections = static_cast<uint32_t>(pending);
+            changed = true;
+        }
+        help(tr("Connections still in the handshake at once; more are refused (server full). Protects against floods of connections that never sign in."));
         if (changed) s.set(n);
     } else if (settingsPage_ == "Prediction") {
         PredictionSettings p = s.get<PredictionSettings>();

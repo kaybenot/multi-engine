@@ -181,6 +181,7 @@ private:
     std::unique_ptr<IServerAuthenticator> authenticator_;
     std::mutex authMutex_;
     std::vector<std::pair<ClientId, AuthDecision>> authDecisions_;
+    std::unordered_map<ClientId, PlayerAccount> leaving_;  // while game code hears a player left
     void dropClient(ConnectionId connection);
     Connection* connectionOf(ClientId id);
 

@@ -9,43 +9,49 @@ Pakiet działa na serwerze (i w edytorze): klienci nigdy nie łączą się z baz
 Komponenty żyją tak długo jak świat; to, co ma przetrwać restart serwera, trafia do bazy. Przykład **Visit Counter** niżej to najkrótszy kompletny przykład; ten pokazuje typowy przypadek:
 
 ```csharp
-// Scripts/Shared
-[Component] public partial struct Account : IComponent { public FixedString64 Name; }   // bez [Sync]: tylko serwer
-[ServerRpc] public partial record Login(FixedString64 Account);
-
 // Scripts/Server
 public sealed class PersistenceSystem : ServerSystem
 {
-    [Handler]
-    async void OnLogin(Player player, Login msg)
+    static readonly AssetRef s_hero = new(0x5e1f0c2a7b3d4e01);  // Hero.prefab
+    readonly Dictionary<EntityId, string> _accounts = new();   // bohater -> AccountId
+
+    public override async void OnPlayerConnected(Player player)
     {
-        string account = msg.Account;
-        var save = await Db.LoadOrCreateAsync<PlayerSave>(account);
-        var hero = Net.ViewerOf(player);
-        if (!World.IsAlive(hero)) return;              // gracz wyszedł w międzyczasie
-        World.Add(hero, new Account { Name = account });
-        World.Get<Transform>(hero).Position = save.Position;
+        // Kim jest gracz, sprawdził handshake (pakiet me.auth): nigdy nazwa przysłana przez klienta.
+        if (player.Account is not { } account) return;  // projekt bez me.auth nie ma kont
+        var save = await Db.LoadOrCreateAsync<PlayerSave>(account.AccountId);
+        var hero = World.Instantiate(s_hero, save.Position);
+        World.SetOwner(hero, player);
+        Net.SetViewer(player, hero);
+        _accounts[hero] = account.AccountId;
     }
 
-    public override void OnPlayerDisconnected(Player player) => Save(Net.ViewerOf(player));
+    public override void OnPlayerDisconnected(Player player)
+    {
+        var hero = Net.ViewerOf(player);
+        Save(hero);
+        _accounts.Remove(hero);
+    }
 
     public override void OnTick(float dt)
     {
         if (Net.Tick % (60 * 20) != 0) return;         // co minutę przy 20 Hz: awaria procesu zabiera najwyżej minutę
-        foreach (var hero in World.Query<Account>()) Save(hero);
+        foreach (var hero in _accounts.Keys) Save(hero);
     }
 
     void Save(EntityId hero)
     {
-        if (!World.TryGet<Account>(hero, out var account)) return;
-        Db.Save(new PlayerSave { Account = account.Name, Position = World.Get<Transform>(hero).Position });
+        if (!_accounts.TryGetValue(hero, out var account) || !World.IsAlive(hero)) return;
+        Db.Save(new PlayerSave { Account = account, Position = World.Get<Transform>(hero).Position });
     }
 }
 ```
 
 `PlayerSave` to klasa rekordu pokazana w sekcji [Rekordy](#rekordy).
 
-Silnik nie ma jeszcze logowania ani kont (jest w planach razem z uwierzytelnianiem połączeń). Do tego czasu klucz konta przychodzi od klienta, jak w przykładzie.
+Kluczem jest `player.Account.AccountId` (pakiet [me.auth](../../../me.auth/Documentation~/pl/index.md)): stały dla tej samej osoby i tego samego sposobu logowania (`steam:7656...`, `me:<guid>`, w trybie gry `dev:1`, `dev:2`, ...). Jest ustawiony jeszcze w `OnPlayerDisconnected`, więc tam zapisuje się dane gracza.
+
+**Jedna tabela, jeden właściciel.** Tabelę zapisuje albo serwer gry (przez `Db`), albo coś innego (strona www, usługa kont z [me.auth](../../../me.auth/Documentation~/pl/index.md)), nigdy oba naraz: `Db` zapisuje całe rekordy w tle, więc nadpisałby zmiany zrobione w międzyczasie z zewnątrz. Serwer gry może czytać tabelę, której właścicielem jest ktoś inny (surowy SQL albo klasa rekordu, której nigdy nie zapisuje).
 
 ## Rekordy
 

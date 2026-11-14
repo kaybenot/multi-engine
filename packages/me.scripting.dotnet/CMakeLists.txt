@@ -4,6 +4,6 @@ if(NOT ME_WITH_DOTNET)
 endif()
 me_add_package(
     TARGET me_scripting
-    SOURCES src/DotNetHost.cpp src/ManagedModule.cpp
+    SOURCES src/DotNetHost.cpp src/ManagedModule.cpp src/ManagedAuth.cpp
     PRIVATE_LINK ${CMAKE_DL_LIBS})
 target_compile_definitions(me_scripting PUBLIC ME_WITH_DOTNET=1)

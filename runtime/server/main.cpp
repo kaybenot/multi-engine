@@ -2,6 +2,11 @@
 //
 //   <Game>Server.exe [--port 7777] [--bind 127.0.0.1] [--map Dungeon | --scene Assets/Scenes/X.scene]
 //                    [--profile [seconds]] [--db "<connection string>"] [--db-provider postgres]
+//                    [--auth-providers steam,ticket] [--allow-dev] [--allow-guest]
+//
+// --auth-providers: who may play (package me.auth) instead of Project Settings → Auth → build
+// (also the environment variable ME_AUTH_PROVIDERS). The dev and guest providers let anyone claim
+// any account: a build refuses them unless --allow-dev / --allow-guest (LAN parties, tests).
 //
 // --db / --db-provider choose the database (package me.database) instead of Project Settings →
 // Database → build. The environment variables ME_DB_CONNECTION / ME_DB_PROVIDER do the same,
@@ -114,7 +119,8 @@ int main(int argc, char** argv) {
         } else {
             std::printf("usage: %s [--port N] [--bind ADDRESS] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--verbose]\n"
                         "          [--admin-port N] [--admin-bind ADDRESS] [--admin-token-file FILE]\n"
-                        "          [--db \"<connection string>\"] [--db-provider sqlite|postgres|mysql] [--user-data FOLDER]\n", argv[0]);
+                        "          [--db \"<connection string>\"] [--db-provider sqlite|postgres|mysql] [--user-data FOLDER]\n"
+                        "          [--auth-providers LIST] [--allow-dev] [--allow-guest]\n", argv[0]);
             return 2;
         }
     }

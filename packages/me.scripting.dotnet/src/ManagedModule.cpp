@@ -11,6 +11,7 @@
 #include "me/runtime/ProjectSettings.h"
 #include "me/scripting/DotNetHost.h"
 #include "me/world/Builtins.h"
+#include "ManagedAuth.h"
 
 namespace me {
 namespace {
@@ -236,6 +237,23 @@ const abi::NativeApi& nativeApi() {
             static_cast<IInstanceHost*>(p)->sendRpcTo(client, rpc, bytes(data, len), rel != 0);
         };
         a.processKick = [](void* p, uint32_t client, const char* reason) { static_cast<IInstanceHost*>(p)->kick(client, reason ? reason : ""); };
+        a.processAccount = [](void* p, uint32_t client, char* buffer, uint32_t capacity) -> uint32_t {
+            return managed_auth::writeAccount(static_cast<IInstanceHost*>(p)->accountOf(client), buffer, capacity);
+        };
+        a.clientAccount = [](void* c, char* buffer, uint32_t capacity) -> uint32_t {
+            const ClientHost* client = static_cast<ClientHost*>(c);
+            return client->connected() ? managed_auth::writeAccount(&client->account(), buffer, capacity) : 0;
+        };
+        a.processAuthComplete = [](void* p, uint32_t client, const char* decision) -> int32_t {
+            return managed_auth::complete(p, client, decision);
+        };
+        a.processReject = [](void* p, uint32_t client, const char* code, const char* reason, const char* details) {
+            IInstanceHost* process = static_cast<IInstanceHost*>(p);
+            // Only a ServerHost knows codes; any other host kicks.
+            if (auto* server = dynamic_cast<ServerHost*>(process)) server->reject(client, code ? code : reject::kKicked, reason ? reason : "", details ? details : "");
+            else process->kick(client, reason ? reason : "");
+        };
+        a.clientDisconnect = [](void* c) { static_cast<ClientHost*>(c)->disconnect(); };
         a.clientMap = [](void* c, const char** map, uint32_t* instance) -> uint32_t {
             const ClientHost* client = static_cast<ClientHost*>(c);
             if (map) *map = client->map().c_str();
@@ -391,6 +409,14 @@ std::unique_ptr<IProcessListener> ManagedModule::createProcessListener(ServerHos
 std::unique_ptr<IClientListener> ManagedModule::createClientListener(ClientHost& client, int clientIndex) {
     int64_t h = exports_.createClientWorld(&client, &client.world(), clientIndex);
     return std::make_unique<ManagedClientListener>(exports_, h, client);
+}
+
+std::unique_ptr<IServerAuthenticator> ManagedModule::createAuthenticator(ServerHost& server) {
+    return managed_auth::createAuthenticator(*this, server);
+}
+
+std::unique_ptr<ICredentialSource> ManagedModule::createCredentialSource(ClientHost&, int clientIndex) {
+    return managed_auth::createCredentialSource(*this, clientIndex);
 }
 
 bool ManagedModule::reload(bool allowSchemaChange) { return exports_.reload(allowSchemaChange ? 1 : 0) == 1; }

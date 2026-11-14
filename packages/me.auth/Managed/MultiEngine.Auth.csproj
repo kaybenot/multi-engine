@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- C# part of package me.auth: accounts and sign-in. The provider abstraction (IAuthProvider), the
+       server's verification pipeline (bans, the game's admission rules, session tickets), the client's
+       Auth API and secure storage, and the dev / guest / session providers. Providers of other
+       packages (me.auth.steam, me.auth.oidc, ...) build on its public API. -->
+  <PropertyGroup>
+    <RootNamespace>MultiEngine</RootNamespace>
+    <AssemblyName>MultiEngine.Auth</AssemblyName>
+    <!-- every public type and member needs a /// comment: the package's API documentation comes from them -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>$(WarningsAsErrors);CS1591;CS1573;CS1572;CS1574</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\..\managed\Engine.Managed\Engine.Managed.csproj" Private="false" />
+    <InternalsVisibleTo Include="Engine.Managed.Tests" />
+  </ItemGroup>
+</Project>

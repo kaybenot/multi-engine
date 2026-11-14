@@ -39,6 +39,9 @@ public:
     std::unique_ptr<IServerListener> createServerListener(MapInstance& instance) override;
     std::unique_ptr<IProcessListener> createProcessListener(ServerHost& server) override;
     std::unique_ptr<IClientListener> createClientListener(ClientHost& client, int clientIndex) override;
+    // Package me.auth (C#) verifies players and signs clients in; null without it.
+    std::unique_ptr<IServerAuthenticator> createAuthenticator(ServerHost& server) override;
+    std::unique_ptr<ICredentialSource> createCredentialSource(ClientHost& client, int clientIndex) override;
 
     // Re-load Game.*.dll from disk (e.g. after `dotnet build`). Returns false if it failed;
     // the previous code keeps running in that case. Component/message definitions may only

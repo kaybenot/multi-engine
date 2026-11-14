@@ -46,6 +46,17 @@ public readonly record struct Player(uint Id)
     public bool IsValid => Id != 0;
     /// <summary>"Player3".</summary>
     public override string ToString() => $"Player{Id}";
+
+    /// <summary>
+    /// Who the player is: the account the server verified in the handshake (package me.auth). Use its
+    /// <see cref="MultiEngine.Account.AccountId"/> as the key of everything saved about the player.
+    /// </summary>
+    /// <remarks>
+    /// On the server (server and global systems): every connected player's. On a client: only its own
+    /// (<c>Net.Self.Account</c>). Null for a player who has left, and in projects without the me.auth
+    /// package (the server takes everyone then, without accounts).
+    /// </remarks>
+    public Account? Account => Accounts.Of(this);
 }
 
 /// <summary>
