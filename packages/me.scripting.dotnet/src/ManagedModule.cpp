@@ -46,6 +46,7 @@ ComponentDesc describe(const char* name, uint32_t size, const abi::NativeFieldDe
         f.quantBits = fields[i].quantBits;
         f.quantMin = fields[i].quantMin;
         f.quantMax = fields[i].quantMax;
+        f.flags = fields[i].flags;
         d.fields.push_back(std::move(f));
     }
     return d;

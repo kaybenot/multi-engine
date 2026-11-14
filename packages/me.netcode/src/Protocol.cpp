@@ -34,7 +34,8 @@ void storeInt(uint8_t* p, uint32_t size, uint64_t bits) {
 void writeFloat32(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
     float v;
     std::memcpy(&v, p, 4);
-    if (f.quantBits) w.writeQuantized(v, f.quantMin, f.quantMax, f.quantBits);
+    if (f.quantBits && (f.flags & kFieldAngle)) w.writeQuantizedWrapped(v, f.quantMin, f.quantMax, f.quantBits);
+    else if (f.quantBits) w.writeQuantized(v, f.quantMin, f.quantMax, f.quantBits);
     else w.writeFloat(v);
 }
 void readFloat32(BitReader& r, const FieldDesc& f, uint8_t* p) {

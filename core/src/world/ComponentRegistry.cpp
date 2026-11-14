@@ -41,6 +41,8 @@ bool validateField(const ComponentDesc& c, const FieldDesc& f) {
     }
     if (f.quantBits > 32) return bad("quantBits must be <= 32");
     if (f.quantBits && !(f.quantMax > f.quantMin)) return bad("quantMax must be > quantMin");
+    if ((f.flags & kFieldAngle) && !f.quantBits) return bad("an angle field must be quantized");
+    if (f.flags & ~kFieldAngle) return bad("unknown field flags");
     if (static_cast<int>(f.mode) > static_cast<int>(SyncMode::OwnerOnly)) return bad("unknown sync mode");
     return true;
 }
@@ -131,6 +133,7 @@ void ComponentRegistry::finalize() {
             h = hashCombine(h, (uint64_t{f.offset} << 32) | f.size);
             h = hashCombine(h, (uint64_t{static_cast<uint8_t>(f.kind)} << 16) | (uint64_t{static_cast<uint8_t>(f.mode)} << 8) | f.quantBits);
             h = hashCombine(h, (uint64_t{qmin} << 32) | qmax);
+            if (f.flags) h = hashCombine(h, f.flags);
         }
     }
     for (auto& [type, name] : nativeTypes_) nativeIds_[type] = byName_[name];

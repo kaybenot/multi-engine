@@ -330,8 +330,11 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
                     scratch_.assign(desc.size, 0);
                     dst = scratch_.data();
                 }
-                if (proto::readFields(r, desc, dst, mask) && dst != scratch_.data() && listener_)
-                    listener_->onComponentChanged(e, id, mask);
+                if (proto::readFields(r, desc, dst, mask) && dst != scratch_.data()) {
+                    // reliable Transform fields join the interpolation history at the newest known tick
+                    if (id == transformId_ && latestTick_) recordTransform(e, latestTick_);
+                    if (listener_) listener_->onComponentChanged(e, id, mask);
+                }
                 break;
             }
             case Msg::Snapshot: applySnapshot(r); break;
@@ -626,8 +629,16 @@ bool ClientHost::sampleTransform(EntityId e, Transform& out) const {
     for (size_t i = 0; i + 1 < h.size(); ++i) {
         if (rt >= h[i].tick && rt < h[i + 1].tick) {
             float t = static_cast<float>((rt - h[i].tick) / static_cast<double>(h[i + 1].tick - h[i].tick));
-            out.position = lerp(h[i].transform.position, h[i + 1].transform.position, t);
-            out.yaw = lerpAngle(h[i].transform.yaw, h[i + 1].transform.yaw, t);
+            // Everything from the history, never from the live component: a rotation that came in
+            // a newer message must not show up ahead of the position it belongs with.
+            const Transform& a = h[i].transform;
+            const Transform& b = h[i + 1].transform;
+            out = a;
+            out.position = lerp(a.position, b.position, t);
+            out.yaw = lerpAngle(a.yaw, b.yaw, t);
+            out.pitch = lerpAngle(a.pitch, b.pitch, t);
+            out.roll = lerpAngle(a.roll, b.roll, t);
+            out.scale = lerp(a.scale, b.scale, t);
             return true;
         }
     }

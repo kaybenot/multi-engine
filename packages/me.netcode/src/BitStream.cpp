@@ -44,6 +44,15 @@ void BitWriter::writeDouble(double d) {
     writeBits(u, 64);
 }
 
+float BitWriter::wrapToRange(float v, float min, float max) {
+    const double period = static_cast<double>(max) - static_cast<double>(min);
+    if (!(period > 0.0) || !std::isfinite(v)) return min;
+    double t = std::fmod(static_cast<double>(v) - min, period);
+    if (t < 0.0) t += period;
+    if (t >= period) t = 0.0;
+    return static_cast<float>(min + t);
+}
+
 void BitWriter::writeQuantized(float v, float min, float max, int bits) {
     const uint64_t maxQ = (bits >= 64) ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
     float t = (max > min) ? (v - min) / (max - min) : 0.0f;

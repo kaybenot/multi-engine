@@ -579,7 +579,7 @@ void EditorApp::drawPreferences() {
     }
     // Adding a language: write a file with every text of the editor (translations kept).
     if (ImGui::TreeNode(tr("Add or complete a translation"))) {
-        ImGui::TextWrapped("%s", tr("Creates editor/locales/<code>.json with every text of the editor and its modules. Fill in the empty values, then restart the editor (or switch the language)."));
+        ImGui::TextWrapped("%s", tr("Creates <code>.json with every text in editor/locales and, for each package, in packages/<id>/locales. Fill in the empty values, then restart the editor (or switch the language)."));
         static char code[16] = {};
         static char name[64] = {};
         ImGui::SetNextItemWidth(80);
@@ -589,17 +589,23 @@ void EditorApp::drawPreferences() {
         ImGui::InputTextWithHint(tr("Name"), "Deutsch", name, sizeof(name));
         ImGui::BeginDisabled(code[0] == 0);
         if (ImGui::Button(tr("Create / update file"))) {
-            std::vector<fs::path> sources = {options_.engineDir / "editor"};
+            // every domain to its own file: the editor's sources, then each package's editor sources
+            std::vector<std::pair<fs::path, fs::path>> domains = {{options_.engineDir / "editor", options_.engineDir / "editor" / "locales"}};
             std::error_code ec;
-            for (const auto& entry : fs::directory_iterator(options_.engineDir / "modules", ec))
-                if (fs::is_directory(entry.path() / "editor", ec)) sources.push_back(entry.path() / "editor");
-            std::vector<std::string> keys = collectSourceStrings(sources);
+            for (const auto& entry : fs::directory_iterator(options_.engineDir / "packages", ec))
+                if (fs::is_directory(entry.path() / "editor", ec)) domains.push_back({entry.path() / "editor", entry.path() / "locales"});
             std::string lower = code;
             std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            std::string error;
-            size_t missing = writeLanguageTemplate(options_.engineDir / "editor" / "locales", lower, name[0] ? name : lower, name[0] ? name : lower, keys, &error);
-            if (!error.empty()) logError("{}", error);
-            else logInfo("{}", trf("Translation file written: {} texts, {} still to translate.", keys.size(), missing));
+            size_t total = 0, missing = 0;
+            for (const auto& [sources, locales] : domains) {
+                std::vector<std::string> keys = collectSourceStrings({sources});
+                if (keys.empty()) continue;
+                std::string error;
+                missing += writeLanguageTemplate(locales, lower, name[0] ? name : lower, name[0] ? name : lower, keys, &error);
+                total += keys.size();
+                if (!error.empty()) logError("{}", error);
+            }
+            logInfo("{}", trf("Translation files written: {} texts, {} still to translate.", total, missing));
             revealInFileManager(options_.engineDir / "editor" / "locales" / (lower + ".json"));
         }
         ImGui::EndDisabled();

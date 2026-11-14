@@ -31,6 +31,12 @@ enum class SyncMode : uint8_t {
     OwnerOnly = 3,   // like Reliable, but only to the client that owns the entity
 };
 
+// FieldDesc::flags
+// An angle (Float / Vec3 with quantBits): the value is wrapped into [quantMin, quantMax) before it is
+// quantized, so an angle that keeps growing on the server (yaw += x) arrives as the same angle
+// modulo the range instead of being clamped at its end.
+inline constexpr uint8_t kFieldAngle = 1;
+
 struct FieldDesc {
     std::string name;
     uint32_t offset = 0;
@@ -43,6 +49,7 @@ struct FieldDesc {
     // FieldKind::Asset: which kinds of files it takes, bits (1 << AssetType); 0 = any. Only the
     // editor reads it (the inspector's picker); see ME_FIELD_ASSET.
     uint32_t assetTypes = 0;
+    uint8_t flags = 0;  // kField* bits
 };
 
 inline constexpr size_t kMaxFieldsPerComponent = 64;  // field masks are uint64_t
@@ -145,6 +152,9 @@ private:
         #member, static_cast<uint32_t>(offsetof(Type, member)), static_cast<uint32_t>(sizeof(Type::member)), \
             ::me::FieldKind::Asset, ::me::SyncMode::mode, 0, 0.0f, 0.0f, (types)                     \
     }
+
+// An angle in radians, wrapped into [-pi, pi) and sent with `bits` bits (see kFieldAngle).
+#define ME_FIELD_ANGLE(Type, member, kind, mode, bits)                                                  ::me::FieldDesc {                                                                                        #member, static_cast<uint32_t>(offsetof(Type, member)), static_cast<uint32_t>(sizeof(Type::member)),             ::me::FieldKind::kind, ::me::SyncMode::mode, static_cast<uint8_t>(bits), -3.14159265f, 3.14159265f, 0,             ::me::kFieldAngle                                                                            }
 
 #define ME_FIELD_Q(Type, member, kind, mode, bits, minValue, maxValue)                              \
     ::me::FieldDesc {                                                                                \

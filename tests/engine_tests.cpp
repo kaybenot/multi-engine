@@ -396,6 +396,91 @@ static void testReplicationConverges() {
     CHECK(server.clients().size() == 3);
 }
 
+// An angle the server keeps adding to (yaw += x, never wrapped by game code) must reach clients as
+// the same angle modulo a full turn, not get stuck at the end of the quantization range.
+static constexpr float kPi = 3.14159265358979f;
+namespace {
+class SpinModule final : public IGameModule {
+public:
+    const char* name() const override { return "spin-test"; }
+    bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
+    class Server final : public IServerListener {
+    public:
+        explicit Server(MapInstance& s, SpinModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            m_.entity = s_.world().create();
+            s_.world().add<Transform>(m_.entity);
+        }
+        void onClientConnected(ClientId c) override { s_.setViewer(c, m_.entity); }
+        void onTick(float dt) override {
+            if (!m_.spinning) return;
+            auto* t = s_.world().get<Transform>(m_.entity);
+            t->yaw += 4.0f * dt;
+            t->pitch += 4.0f * dt;
+            t->roll -= 4.0f * dt;
+        }
+
+    private:
+        MapInstance& s_;
+        SpinModule& m_;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    bool spinning = true;
+    EntityId entity = kInvalidEntity;
+};
+}  // namespace
+
+static void testAnglesWrap() {
+    CHECK(std::abs(BitWriter::wrapToRange(7.0f, -kPi, kPi) - (7.0f - 2 * kPi)) < 1e-5f);
+    CHECK(std::abs(BitWriter::wrapToRange(-7.0f, -kPi, kPi) - (-7.0f + 2 * kPi)) < 1e-5f);
+    CHECK(BitWriter::wrapToRange(NAN, -kPi, kPi) == -kPi);
+
+    SpinModule module;
+    PlaySettings ps;
+    ps.clientCount = 1;
+    ps.network = {.latencyMs = 40, .jitterMs = 10, .lossPercent = 0};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    const float dt = 1.0f / 60.0f;
+    auto angleDiff = [](float a, float b) {
+        float d = std::fmod(std::abs(a - b), 2 * kPi);
+        return std::min(d, 2 * kPi - d);
+    };
+    // check while spinning (the client is a little behind, so only that it keeps moving) ...
+    // Yaw, pitch and roll turn at the same speed, so the interpolated (rendered) rotation must keep
+    // them equal: all three come from the same moment, none ahead of the others.
+    float lastYaw = 0, worstSkew = 0;
+    int yawChanges = 0;
+    for (int i = 0; i < 60 * 6; ++i) {
+        session.update(dt);
+        Transform seen;
+        if (session.client(0).world().get<Transform>(module.entity) && session.client(0).sampleTransform(module.entity, seen)) {
+            if (i > 60 * 3 && angleDiff(seen.yaw, lastYaw) > 0.02f) ++yawChanges;
+            if (i > 60) worstSkew = std::max({worstSkew, angleDiff(seen.yaw, seen.pitch), angleDiff(seen.yaw, -seen.roll)});
+            lastYaw = seen.yaw;
+        }
+    }
+    std::printf("  interpolated yaw / pitch / roll apart by at most %.4f rad\n", worstSkew);
+    CHECK(yawChanges > 60);  // 3 s after the yaw passed pi it still turns on the client
+    // Pitch / roll still come over the reliable channel, which carries no tick: they can be one
+    // server tick (0.2 rad here) off the snapshot they are recorded with. Before, they were the live
+    // values, a whole interpolation delay (> 0.4 rad) ahead.
+    CHECK(worstSkew < 0.25f);
+    // ... and after it stops, the same angle on both sides
+    module.spinning = false;
+    for (int i = 0; i < 60; ++i) session.update(dt);
+    const auto* st = session.server().defaultInstance()->world().get<Transform>(module.entity);
+    const auto* ct = session.client(0).world().get<Transform>(module.entity);
+    CHECK(st && ct);
+    if (!st || !ct) return;
+    CHECK(std::abs(st->yaw) > 20.0f);  // really far outside [-pi, pi]
+    CHECK(angleDiff(st->yaw, ct->yaw) < 0.01f);
+    CHECK(angleDiff(st->pitch, ct->pitch) < 0.01f);
+    CHECK(angleDiff(st->roll, ct->roll) < 0.01f);
+    CHECK(ct->yaw >= -kPi && ct->yaw <= kPi);
+}
+
 static void testSchemaMismatchIsRejected() {
     TestState s1, s2;
     TestModule good(s1), bad(s2, /*alteredSchema*/ true);
@@ -956,7 +1041,10 @@ static void testPhysicsWorld() {
     CHECK(s.grounded && std::abs(s.position.y) < 0.05f);
     for (int i = 0; i < 180; ++i) s = physics.moveCharacter(hero, *cc, {0, 1, false}, kCommandDt);  // 3 s towards +Z
     CHECK(s.position.z > 3.5f && s.position.z < 4.5f - cc->radius + 0.05f);  // blocked by the wall
-    CHECK(std::abs(s.yaw) < 0.01f);  // faces +Z
+    // faces where it walks: the engine's forward (-sin yaw, 0, -cos yaw) points to +Z
+    CHECK(std::abs(-std::sin(s.yaw)) < 0.01f && -std::cos(s.yaw) > 0.99f);
+    s = physics.moveCharacter(hero, *cc, {1, 0, false}, kCommandDt);  // a step towards +X
+    CHECK(-std::sin(s.yaw) > 0.99f && std::abs(-std::cos(s.yaw)) < 0.01f);
     s = physics.moveCharacter(hero, *cc, {0, 0, true}, kCommandDt);
     float peak = s.position.y;
     for (int i = 0; i < 30; ++i) peak = std::max(peak, physics.moveCharacter(hero, *cc, {}, kCommandDt).position.y);
@@ -2712,6 +2800,7 @@ int main(int argc, char** argv) {
         {"bitstream", testBitStream},
         {"loopback ordering", testLoopbackOrdering},
         {"replication converges under loss", testReplicationConverges},
+        {"angles wrap when replicated", testAnglesWrap},
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
         {"authentication in the handshake", testAuthenticationHandshake},
         {"handshake without authentication", testHandshakeWithoutAuthentication},

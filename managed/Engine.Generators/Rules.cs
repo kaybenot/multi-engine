@@ -44,9 +44,9 @@ namespace MultiEngine.Generators
             "A message's content is the parameter list of its record. A message without data still needs an empty list, as in partial record Ping().");
 
         public static readonly DiagnosticDescriptor BadQuantize = new DiagnosticDescriptor(
-            "ME006", "Invalid [Quantize]", "[Quantize] on '{0}': only float and Vector3 fields can be quantized, with 1 to 32 bits and max greater than min",
+            "ME006", "Invalid [Quantize] / [Angle]", "[Quantize] / [Angle] on '{0}': only float and Vector3 fields can be quantized, with 1 to 32 bits and max greater than min",
             Category, DiagnosticSeverity.Error, true,
-            "[Quantize(min, max, bits)] maps a float (or each axis of a Vector3) from [min, max] onto an integer of the given number of bits.");
+            "[Quantize(min, max, bits)] maps a float (or each axis of a Vector3) from [min, max] onto an integer of the given number of bits. [Angle] wraps the value into that range (default [-π, π), 16 bits) instead of clamping it.");
 
         public static readonly DiagnosticDescriptor SyncOnEvent = new DiagnosticDescriptor(
             "ME007", "[Sync] / [Quantize] on an event", "[{0}] on '{1}' has no effect: events stay in the world that emitted them (send an RPC to reach the other side)",

@@ -160,6 +160,24 @@ public sealed class QuantizeAttribute : Attribute
     public int Bits { get; }
 }
 
+/// <summary>Marks a float / Vector3 field as an angle in radians, so it replicates modulo a full turn.</summary>
+/// <remarks>
+/// Before it is sent the value is wrapped into the [Quantize] range (or [-π, π) with 16 bits, about
+/// 0.005°, when there is no [Quantize]) instead of being clamped: a server that keeps adding to a yaw
+/// (<c>Yaw += speed * dt</c>) is seen by clients as the same angle, not one stuck at π.
+/// The client receives the wrapped value (within the range), not the server's raw number.
+/// </remarks>
+/// <example>
+/// <code>
+/// [Sync, Angle] public float Heading;                                  // 16 bits
+/// [Sync, Angle, Quantize(-MathF.PI, MathF.PI, 10)] public float Spin;  // 10 bits
+/// </code>
+/// </example>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class AngleAttribute : Attribute
+{
+}
+
 /// <summary>A message the client sends to the server. Declare as <c>partial record Name(params...)</c>.</summary>
 /// <remarks>
 /// Send it from a client system with <see cref="ClientNet.Send{T}"/>; handle it in a server
@@ -259,5 +277,6 @@ public sealed class UpdateOrderAttribute : Attribute
 /// <param name="QuantBits">Bits per value with [Quantize], else 0.</param>
 /// <param name="QuantMin">[Quantize] minimum.</param>
 /// <param name="QuantMax">[Quantize] maximum.</param>
+/// <param name="Flags">Field flags: 1 = an [Angle] (wrapped into the quantization range before it is sent).</param>
 public readonly record struct FieldLayout(
-    string Name, uint Offset, uint Size, FieldKind Kind, SyncMode Mode, byte QuantBits, float QuantMin, float QuantMax);
+    string Name, uint Offset, uint Size, FieldKind Kind, SyncMode Mode, byte QuantBits, float QuantMin, float QuantMax, byte Flags = 0);

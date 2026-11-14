@@ -96,6 +96,7 @@ internal sealed unsafe class NativeFields : IDisposable
                 QuantBits = layout[i].QuantBits,
                 QuantMin = layout[i].QuantMin,
                 QuantMax = layout[i].QuantMax,
+                Flags = layout[i].Flags,
             };
         }
     }

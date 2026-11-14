@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <iterator>
 #include <fstream>
+#include <map>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -19,6 +20,7 @@
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
 
 using namespace me;
 using namespace me::editor;
@@ -474,6 +476,52 @@ void testThemes() {
     CHECK(!ui::themeFromJson(json::object(), back));
 }
 
+// The real locale files: the same English key translated differently by the editor and by a
+// package ("Edit", "Volume", ...) keeps the editor's text in the editor and the package's text in
+// that package (packages/<id>/locales is the domain of tr() in packages/<id>/editor).
+static void testTranslationDomains() {
+    namespace fs = std::filesystem;
+    const fs::path root = ME_SOURCE_DIR;
+    auto strings = [](const fs::path& file) {
+        std::map<std::string, std::string> out;
+        std::ifstream in(file, std::ios::binary);
+        json j = json::parse(in, nullptr, false);
+        if (j.is_object() && j.contains("strings") && j["strings"].is_object())
+            for (const auto& [en, text] : j["strings"].items())
+                if (text.is_string() && !text.get<std::string>().empty()) out[en] = text.get<std::string>();
+        return out;
+    };
+    std::vector<LocaleFolder> folders = {{"", root / "editor" / "locales"}};
+    for (const auto& e : fs::directory_iterator(root / "packages"))
+        if (fs::exists(e.path() / "locales" / "pl.json")) folders.push_back({e.path().filename().string(), e.path() / "locales"});
+    loadLanguages(folders);
+    setLanguage("pl");
+    CHECK(language() == "pl");
+
+    const auto editor = strings(root / "editor" / "locales" / "pl.json");
+    CHECK(editor.size() > 500);
+    size_t wrongEditor = 0, wrongPackage = 0, collisions = 0;
+    for (const auto& [en, text] : editor)
+        if (text != tr(en.c_str())) ++wrongEditor;
+    for (const auto& [id, folder] : folders) {
+        if (id.empty()) continue;
+        for (const auto& [en, text] : strings(folder / "pl.json")) {
+            if (text != trIn(id.c_str(), en.c_str())) ++wrongPackage;
+            if (auto it = editor.find(en); it != editor.end() && it->second != text) {
+                ++collisions;
+                std::printf("  %-14s \"%s\": editor \"%s\", package \"%s\"\n", id.c_str(), en.c_str(), it->second.c_str(), text.c_str());
+            }
+        }
+    }
+    std::printf("  %zu editor texts, %zu keys translated differently by a package\n", editor.size(), collisions);
+    CHECK(wrongEditor == 0);   // no package changes an editor text
+    CHECK(wrongPackage == 0);  // and every package sees its own
+    // a text only a package translates still reaches the editor (menu items a package adds)
+    CHECK(std::string(tr("Blend Tree (1D)")) != "Blend Tree (1D)");
+    setLanguage("en");
+    CHECK(std::string(tr("Edit")) == "Edit");
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -485,7 +533,8 @@ int main() {
                           {"project layout", testProjectLayout},
                           {"scene folders", testSceneFolders},
                           {"cells of a streaming map", testSceneCells},
-                          {"themes", testThemes}};
+                          {"themes", testThemes},
+                          {"translation domains", testTranslationDomains}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

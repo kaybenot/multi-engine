@@ -28,7 +28,7 @@ public partial struct Health : IComponent
 }
 ```
 
-[Sync](api:SyncAttribute) decides what reaches clients ([SyncMode](api:SyncMode)): `Unreliable` for things that change all the time (position), `Reliable` for rare changes that must not be lost (HP), `OwnerOnly` for the owner's private data (gold). Fields without `[Sync]` exist only on the server. [Quantize](api:QuantizeAttribute) sends `float` and `Vector3` with fewer bits.
+[Sync](api:SyncAttribute) decides what reaches clients ([SyncMode](api:SyncMode)): `Unreliable` for things that change all the time (position), `Reliable` for rare changes that must not be lost (HP), `OwnerOnly` for the owner's private data (gold). Fields without `[Sync]` exist only on the server. [Quantize](api:QuantizeAttribute) sends `float` and `Vector3` with fewer bits (values outside the range are clamped); [Angle](api:AngleAttribute) marks an angle in radians, which is wrapped into the range instead, so a server that keeps adding to it is seen correctly by clients.
 
 Component data lives in the world's (C++) memory. [World.Get](api:World.Get) returns a `ref`, so writing through it changes the real state — on the server, that is all replication needs:
 

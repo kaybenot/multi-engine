@@ -202,6 +202,8 @@ extern \"C\" ME_EXPORT const me::editor::EditorPackageEntry* mePackageEditorEntr
         set_target_properties(${P_EDITOR_TARGET} PROPERTIES OUTPUT_NAME ${id}.editor)
         me_shared_library(${P_EDITOR_TARGET})
         target_include_directories(${P_EDITOR_TARGET} PRIVATE ${optional_includes})
+        # tr() of this library looks in packages/<id>/locales first (me/editor/I18n.h)
+        target_compile_definitions(${P_EDITOR_TARGET} PRIVATE ME_I18N_DOMAIN="${id}")
         target_link_libraries(${P_EDITOR_TARGET} PUBLIC MultiEngine::editor)
         if(P_TARGET)
             target_link_libraries(${P_EDITOR_TARGET} PUBLIC ${P_TARGET})

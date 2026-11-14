@@ -765,7 +765,9 @@ CharacterState JoltPhysicsWorld::moveCharacter(EntityId e, const CharacterContro
     ch.ExtendedUpdate(dt, gravity, update, JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, Layers::kMoving),
                       JPH::DefaultObjectLayerFilter(g.objectPairs, Layers::kMoving), {}, {}, im.temp);
 
-    if (len > 0.01f) it->second.yaw = std::atan2(x, z);  // models face +Z
+    // The engine's forward is -Z (Transform forward = (-sin yaw, 0, -cos yaw); imported characters
+    // are turned to face it), so the yaw that faces the walking direction (x, z) is atan2(-x, -z).
+    if (len > 0.01f) it->second.yaw = std::atan2(-x, -z);
     return characterState(e);
 }
 

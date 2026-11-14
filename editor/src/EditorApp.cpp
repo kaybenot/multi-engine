@@ -148,10 +148,10 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     for (const std::string& e : PackageCatalog::instance().scanErrors()) logError("{}", e);
 
     // Translations: the editor's own and those of every package (packages/<id>/locales).
-    std::vector<fs::path> localeFolders = {options_.engineDir / "editor" / "locales"};
+    std::vector<LocaleFolder> localeFolders = {{"", options_.engineDir / "editor" / "locales"}};
     std::error_code ec;
     for (const PackageManifest& m : PackageCatalog::instance().packages())
-        if (fs::is_directory(m.folder / "locales", ec)) localeFolders.push_back(m.folder / "locales");
+        if (fs::is_directory(m.folder / "locales", ec)) localeFolders.push_back({m.id, m.folder / "locales"});
     loadLanguages(localeFolders);
     if (settings_.language.empty()) {  // first start: the system's language if we have it
         settings_.language = systemLanguage();

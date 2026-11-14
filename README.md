@@ -432,7 +432,7 @@ Kod bazy jest w C# (`managed/Engine.Managed/Database`, przez ADO.NET). Sterownik
 | **Pola `Reliable` / `OwnerOnly`** (HP, złoto) | Kanał niezawodny i uporządkowany, wysyłane tylko przy zmianie. |
 | **AOI (interest management)** | Siatka 2D. Klient dostaje tylko encje w promieniu `interestRadius` od swojego „viewera”, z histerezą przy wychodzeniu. Spawn i despawn są automatyczne. |
 | **Budżet pasma** | Snapshot ma ok. 1200 B na klienta na tick. Encje, które się nie zmieściły, dostają wyższy priorytet w następnym ticku. |
-| **Kwantyzacja** | `[Quantize(min, max, bits)]`: pozycja zajmuje 24 bity na oś zamiast 32, kąt 12 bitów. |
+| **Kwantyzacja** | `[Quantize(min, max, bits)]`: pozycja zajmuje 24 bity na oś zamiast 32, kąt 12 bitów. `[Angle]` zawija kąt do zakresu (zamiast obcinać), więc rosnący bez końca kąt na serwerze dociera do klientów poprawnie. |
 | **Interpolacja** | Klient renderuje ok. 100 ms w przeszłości i interpoluje między stanami (`ClientNet.TryGetInterpolated`). |
 | **RPC** | Typowane wiadomości. ID to hash FNV-1a nazwy, liczony tak samo w C++ i C#. Serwer odrzuca nieznane ID i wiadomości w złym kierunku. |
 | **Zgodność wersji** | Przy połączeniu klient i serwer porównują hash schematu (komponenty i wiadomości). Niezgodny klient jest odrzucany. |

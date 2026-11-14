@@ -41,7 +41,7 @@ namespace MultiEngine.Generators
         {
             public INamedTypeSymbol GameSystem = null!, ServerSystem = null!, ClientSystem = null!, Player = null!;
             public INamedTypeSymbol Handler = null!, ServerRpc = null!, ClientRpc = null!, Event = null!, Component = null!;
-            public INamedTypeSymbol? Sync, Quantize, ServerNet, ClientNet, IEvent;
+            public INamedTypeSymbol? Sync, Quantize, Angle, ServerNet, ClientNet, IEvent;
 
             public static EngineTypes? From(Compilation c)
             {
@@ -61,7 +61,7 @@ namespace MultiEngine.Generators
                     return null;
                 t.GameSystem = gameSystem; t.ServerSystem = server; t.ClientSystem = client; t.Player = player; t.Handler = handler;
                 t.ServerRpc = serverRpc; t.ClientRpc = clientRpc; t.Event = ev; t.Component = component;
-                t.Sync = T("SyncAttribute"); t.Quantize = T("QuantizeAttribute");
+                t.Sync = T("SyncAttribute"); t.Quantize = T("QuantizeAttribute"); t.Angle = T("AngleAttribute");
                 t.ServerNet = T("ServerNet"); t.ClientNet = T("ClientNet"); t.IEvent = T("IEvent");
                 return t;
             }
@@ -175,6 +175,8 @@ namespace MultiEngine.Generators
                     context.ReportDiagnostic(Diagnostic.Create(Rules.SyncOutsideComponent, location, "Sync", field.Name, owner.Name));
                 if (EngineTypes.Has(field, engine.Quantize))
                     context.ReportDiagnostic(Diagnostic.Create(Rules.SyncOutsideComponent, location, "Quantize", field.Name, owner.Name));
+                if (EngineTypes.Has(field, engine.Angle))
+                    context.ReportDiagnostic(Diagnostic.Create(Rules.SyncOutsideComponent, location, "Angle", field.Name, owner.Name));
             }
             else if (owner.TypeKind == TypeKind.Class && (EngineTypes.Has(field, engine.Sync) || EngineTypes.Has(field, engine.Quantize)))
             {

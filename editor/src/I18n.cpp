@@ -18,10 +18,16 @@ namespace fs = std::filesystem;
 
 namespace {
 
-struct Table {
-    LanguageInfo info;
+struct Domain {
     std::unordered_map<std::string, std::string> strings;    // English -> translation (node-based: stable)
     std::unordered_map<std::string_view, const char*> lookup;  // views of `strings` (non-empty translations)
+};
+
+struct Table {
+    LanguageInfo info;
+    std::map<std::string, Domain> domains;                     // "" = the editor, else a package id
+    std::vector<std::string> domainOrder;                      // packages in load order (the fallback's order)
+    std::unordered_map<std::string_view, const char*> packages;  // every package's strings (first loaded wins)
 };
 
 struct State {
@@ -37,14 +43,24 @@ State& state() {
 }
 
 void rebuildLookup(Table& t) {
-    t.lookup.clear();
-    size_t translated = 0;
-    for (const auto& [en, text] : t.strings) {
-        if (text.empty()) continue;
-        t.lookup.emplace(en, text.c_str());
-        ++translated;
+    std::unordered_map<std::string_view, bool> distinct;
+    t.packages.clear();
+    for (auto& [name, d] : t.domains) {
+        d.lookup.clear();
+        for (const auto& [en, text] : d.strings) {
+            if (text.empty()) continue;
+            d.lookup.emplace(en, text.c_str());
+            distinct.emplace(en, true);
+        }
     }
-    t.info.translated = translated;
+    for (const std::string& name : t.domainOrder)
+        for (const auto& [en, text] : t.domains[name].lookup) t.packages.emplace(en, text);
+    t.info.translated = distinct.size();
+}
+
+const char* find(const std::unordered_map<std::string_view, const char*>& lookup, const char* english) {
+    auto it = lookup.find(english);
+    return it == lookup.end() ? nullptr : it->second;
 }
 
 bool readFile(const fs::path& file, nlohmann::json& out) {
@@ -56,11 +72,11 @@ bool readFile(const fs::path& file, nlohmann::json& out) {
 
 }  // namespace
 
-void loadLanguages(const std::vector<fs::path>& folders) {
+void loadLanguages(const std::vector<LocaleFolder>& folders) {
     State& s = state();
     s.tables.clear();
     s.current = nullptr;
-    for (const fs::path& folder : folders) {
+    for (const auto& [domain, folder] : folders) {
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(folder, ec)) {
             if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
@@ -77,9 +93,12 @@ void loadLanguages(const std::vector<fs::path>& folders) {
             if (j.contains("name")) table->info.name = j.value("name", code);
             if (j.contains("englishName")) table->info.englishName = j.value("englishName", code);
             if (table->info.name.empty()) table->info.name = code;
+            if (!domain.empty() && std::find(table->domainOrder.begin(), table->domainOrder.end(), domain) == table->domainOrder.end())
+                table->domainOrder.push_back(domain);
+            auto& strings = table->domains[domain].strings;
             if (auto it = j.find("strings"); it != j.end() && it->is_object())
                 for (const auto& [en, text] : it->items())
-                    if (text.is_string() && (!text.get<std::string>().empty() || !table->strings.count(en))) table->strings[en] = text.get<std::string>();
+                    if (text.is_string() && (!text.get<std::string>().empty() || !strings.count(en))) strings[en] = text.get<std::string>();
         }
     }
     s.list.clear();
@@ -124,12 +143,19 @@ std::string systemLanguage() {
     return result;
 }
 
-const char* tr(const char* english) {
+const char* trIn(const char* domain, const char* english) {
     const Table* t = state().current;
     if (!t || !english) return english;
-    auto it = t->lookup.find(english);
-    return it == t->lookup.end() ? english : it->second;
+    if (domain && *domain)
+        if (auto d = t->domains.find(domain); d != t->domains.end())
+            if (const char* text = find(d->second.lookup, english)) return text;
+    if (auto d = t->domains.find(std::string()); d != t->domains.end())
+        if (const char* text = find(d->second.lookup, english)) return text;
+    const char* text = find(t->packages, english);
+    return text ? text : english;
 }
+
+const char* tr(const char* english) { return trIn(nullptr, english); }
 
 // ============================================================================ tooling
 

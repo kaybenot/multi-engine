@@ -22,6 +22,10 @@ public:
     void writeDouble(double d);
     // Maps [min,max] onto `bits` bits. Values outside the range are clamped.
     void writeQuantized(float v, float min, float max, int bits);
+    // For periodic values (angles): wraps v into [min,max) first, so nothing is clamped.
+    void writeQuantizedWrapped(float v, float min, float max, int bits) { writeQuantized(wrapToRange(v, min, max), min, max, bits); }
+    // v moved by whole periods (max - min) into [min, max). NaN / infinity become min.
+    static float wrapToRange(float v, float min, float max);
     void writeBytes(const void* data, size_t size);
     void writeString(std::string_view s);
     // Length-prefixed blob (varint length + bytes).

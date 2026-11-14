@@ -13,7 +13,7 @@ internal unsafe struct NativeFieldDesc
     public byte Kind;
     public byte Mode;
     public byte QuantBits;
-    public byte Reserved;
+    public byte Flags;
     public float QuantMin;
     public float QuantMax;
 }

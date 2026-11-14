@@ -22,7 +22,7 @@ struct NativeFieldDesc {
     uint8_t kind;  // me::FieldKind
     uint8_t mode;  // me::SyncMode
     uint8_t quantBits;
-    uint8_t reserved;
+    uint8_t flags;  // me::kField* (kFieldAngle)
     float quantMin;
     float quantMax;
 };

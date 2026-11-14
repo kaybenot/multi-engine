@@ -28,7 +28,7 @@ public partial struct Health : IComponent
 }
 ```
 
-[Sync](api:SyncAttribute) decyduje, co trafia do klientów ([SyncMode](api:SyncMode)): `Unreliable` dla rzeczy, które zmieniają się ciągle (pozycja), `Reliable` dla rzadkich zmian, których nie można zgubić (HP), `OwnerOnly` dla danych tylko właściciela (złoto). Pola bez `[Sync]` istnieją tylko na serwerze. [Quantize](api:QuantizeAttribute) zmniejsza liczbę bitów dla `float` i `Vector3`.
+[Sync](api:SyncAttribute) decyduje, co trafia do klientów ([SyncMode](api:SyncMode)): `Unreliable` dla rzeczy, które zmieniają się ciągle (pozycja), `Reliable` dla rzadkich zmian, których nie można zgubić (HP), `OwnerOnly` dla danych tylko właściciela (złoto). Pola bez `[Sync]` istnieją tylko na serwerze. [Quantize](api:QuantizeAttribute) zmniejsza liczbę bitów dla `float` i `Vector3` (wartości spoza zakresu są obcinane); [Angle](api:AngleAttribute) oznacza kąt w radianach, który zamiast tego jest zawijany do zakresu, więc serwer może go zwiększać bez końca, a klienci i tak widzą właściwy kąt.
 
 Dane komponentu żyją w pamięci świata (C++). [World.Get](api:World.Get) zwraca `ref`, więc zapis przez niego zmienia prawdziwy stan, a na serwerze to wystarcza do replikacji:
 

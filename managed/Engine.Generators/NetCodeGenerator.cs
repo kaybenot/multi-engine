@@ -144,14 +144,15 @@ namespace MultiEngine.Generators
                 string mode = "None";
                 byte quantBits = 0;
                 float quantMin = 0, quantMax = 0;
+                bool angle = false;
                 foreach (var a in field.GetAttributes())
                 {
                     string? attrName = a.AttributeClass?.ToDisplayString();
-                    if (isEvent && (attrName == "MultiEngine.SyncAttribute" || attrName == "MultiEngine.QuantizeAttribute"))
+                    if (isEvent && (attrName == "MultiEngine.SyncAttribute" || attrName == "MultiEngine.QuantizeAttribute" || attrName == "MultiEngine.AngleAttribute"))
                     {
                         // Warnings do not stop generation (Output.Emit drops sources only on errors).
                         output.Warnings.Add(Diagnostic.Create(SyncOnEvent, location,
-                            attrName == "MultiEngine.SyncAttribute" ? "Sync" : "Quantize", field.Name));
+                            attrName == "MultiEngine.SyncAttribute" ? "Sync" : attrName == "MultiEngine.AngleAttribute" ? "Angle" : "Quantize", field.Name));
                         continue;
                     }
                     if (attrName == "MultiEngine.SyncAttribute")
@@ -174,6 +175,21 @@ namespace MultiEngine.Generators
                         }
                         quantBits = (byte)bits;
                     }
+                    else if (attrName == "MultiEngine.AngleAttribute")
+                    {
+                        if (kind != "Vec3" && field.Type.SpecialType != SpecialType.System_Single)
+                        {
+                            output.Diagnostics.Add(Diagnostic.Create(BadQuantize, location, field.Name));
+                            continue;
+                        }
+                        angle = true;
+                    }
+                }
+                if (angle && quantBits == 0)
+                {
+                    quantMin = -(float)System.Math.PI;
+                    quantMax = (float)System.Math.PI;
+                    quantBits = 16;
                 }
 
                 string fieldType = field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
@@ -181,7 +197,7 @@ namespace MultiEngine.Generators
                     $"            new {Ns}FieldLayout(\"{field.Name}\", " +
                     $"(uint){UnsafeCls}.ByteOffset(ref b, ref {UnsafeCls}.As<{fieldType}, byte>(ref {UnsafeCls}.AsRef(in s.{field.Name}))), " +
                     $"(uint){UnsafeCls}.SizeOf<{fieldType}>(), {Ns}FieldKind.{kind}, {Ns}SyncMode.{mode}, " +
-                    $"{quantBits}, {Float(quantMin)}, {Float(quantMax)}),");
+                    $"{quantBits}, {Float(quantMin)}, {Float(quantMax)}" + (angle ? ", 1" : "") + "),");
             }
             if (entries.Count > 64)
                 output.Diagnostics.Add(Diagnostic.Create(BadComponentField, syntax.Identifier.GetLocation(), "(more than 64 fields)", symbol.Name));
