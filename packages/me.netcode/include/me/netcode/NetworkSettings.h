@@ -23,6 +23,9 @@ struct NetworkSettings {
     float simulationCellSize = 128.0f;   // m
     float sleepDelay = 10.0f;            // s without players nearby before a cell sleeps
     uint32_t farTickInterval = 4;        // awake cells no player sees: game code ticks every Nth tick
+    // Map instances (ServerHost): ticked side by side on worker threads; ones without players less often.
+    uint32_t instanceThreads = 0;        // 0: one per CPU core, 1: one after another on the server's thread
+    uint32_t emptyInstanceTickInterval = 4;  // an instance without players ticks every Nth tick (1: always)
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;

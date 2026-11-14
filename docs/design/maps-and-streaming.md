@@ -367,6 +367,29 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   (`Position` i `Transform` dodają origin). Opcja CMake nazywa się `ME_PHYSICS_DOUBLE_PRECISION` (OFF, włącza
   `DOUBLE_PRECISION` Jolta = `JPH_DOUBLE_PRECISION`); nie jest włączona ani budowana w CI. Test render_tests:
   ta sama scena 50 km od środka daje ten sam obraz.
+* **Etap 11 — równoległe instancje**: `ServerHost::tick` tickuje instancje w puli wątków (`ServerSettings::instanceThreads`,
+  w projekcie Network > Map instances; 0 = rdzenie CPU, 1 = po kolei; wątek wywołujący też pracuje). Zamiast
+  kolejek wysyłki per instancja z planu: **wszystko, o co instancja prosi proces** (pakiety, transfer, transferTo,
+  openInstance, closeInstance, setLocked, kick, sendRpcTo) trafia w trakcie ticku do kolejki tej instancji i jest
+  wykonywane po tickach wszystkich, instancja po instancji. Dzięki temu w trakcie ticku stan procesu się nie
+  zmienia (odczyty — listy instancji, gracze, mapy — są bezpieczne z każdego wątku), a wynik nie zależy od liczby
+  wątków (test: 4 instancje, 1 i 4 wątki → te same bajty u klientów). Zmiana semantyki: transfer z systemu
+  serwerowego zwraca "przyjęto" (gracz i mapa istnieją), przeniesienie następuje po ticku; jeśli wtedy się nie
+  uda (Manual bez otwartej instancji), jest logowane. `openInstance` w trakcie ticku od razu rezerwuje id
+  (atomowo), instancja powstaje po ticku — id instancji otwartych w tym samym ticku przez różne instancje
+  mogą zależeć od kolejności wątków. Wyjątek C++ z ticku instancji jest logowany, nie zabija procesu.
+* **Etap 11 — puste instancje**: instancja bez graczy tickuje co `emptyTickInterval` ticków (Network > Empty
+  instance tick interval, domyślnie 4; w `ServerSettings` domyślnie 1, żeby biblioteka bez ustawień działała jak
+  wcześniej), rozłożone po id. Jej czas (tick, `time()`) płynie wolniej — świadoma decyzja zamiast ticku z
+  większym krokiem (fizyka i predykcja zakładają stały krok). Zamykanie po `emptyLifetime` już było (etap 4).
+* **Etap 11 — współdzielona fizyka statyczna**: w kodzie już były współdzielone w całym procesie (lepiej niż "per
+  mapa" z planu) kształty mesh i height field (cache po pliku kolizji, z mutexem). Doszedł cache prymitywów
+  (box / sphere / capsule po rozmiarze i skali, limit 4096), więc identyczne kolidery wszystkich instancji mapy
+  mają jeden kształt Jolt. Wspólny `JobSystemThreadPool` dostał więcej barier (256) i zadań, bo kilka światów
+  fizyki robi `Update` naraz (każdy ma własny `TempAllocator`).
+* **Etap 11 — C#**: statyczne słowniki czytane w trakcie ticku (`EventRouter`, `ComponentTypes`, nazwy
+  profilera, rejestr światów w `Bootstrap`) są współbieżne; `WorldContext.Current` już był `[ThreadStatic]`.
+  Dokumentacja: kod systemów serwerowych nie powinien dzielić pól `static` między instancjami bez blokady.
 
 ---
 
@@ -382,5 +405,5 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 8. Komórki
 - [x] 9. Streaming klienta
 - [x] 10. Rendering względem kamery
-- [ ] 11. Równoległość
+- [x] 11. Równoległość
 - [ ] 12. Admin + MCP

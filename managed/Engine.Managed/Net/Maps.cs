@@ -89,12 +89,15 @@ public static unsafe class Maps
     /// goes along: game code of this map gets <see cref="PlayerLeft"/> while it still exists, the new map gets
     /// <see cref="PlayerEntered"/> with the entity (a new id there), placed at <paramref name="spawnPoint"/>.
     /// Until the client has loaded the map the player is in no instance.
+    /// Called from a server system, the move happens after this instance's tick (instances tick side by side):
+    /// until then the player is still here.
     /// </summary>
     /// <param name="player">Who.</param>
     /// <param name="map">The map's name (its .map file's name).</param>
     /// <param name="selector">Which instance; by default the map's policy decides.</param>
     /// <param name="spawnPoint">A spawn point of the map; empty: its first one (a map without spawn points: the entity keeps its position).</param>
-    /// <returns>False when there is no such map, or no instance to go to (a Manual map without an open one).</returns>
+    /// <returns>False when there is no such player or map, or no instance to go to (a Manual map without an open one;
+    /// from a server system this is found out after the tick and logged).</returns>
     /// <exception cref="InvalidOperationException">Not on the server.</exception>
     public static bool Transfer(Player player, string map, InstanceSelector selector = default, string spawnPoint = "")
     {
@@ -128,7 +131,8 @@ public static unsafe class Maps
 
     /// <summary>Starts a new instance of a map (Manual maps: an arena for a match). Send players there with <see cref="Transfer"/> and <see cref="InstanceSelector.Exactly"/>.</summary>
     /// <param name="map">The map's name.</param>
-    /// <returns>The new instance, or <see cref="MapInstanceId.None"/> for an unknown map.</returns>
+    /// <returns>The new instance, or <see cref="MapInstanceId.None"/> for an unknown map. Called from a server system, the
+    /// instance starts after this instance's tick (a Transfer there in the same tick is fine).</returns>
     /// <exception cref="InvalidOperationException">Not on the server.</exception>
     public static MapInstanceId Open(string map)
     {
@@ -136,12 +140,12 @@ public static unsafe class Maps
         return new MapInstanceId(Native.Api->MapsOpen(Process, name.Ptr));
     }
 
-    /// <summary>Closes a map instance; its players are disconnected (move them first).</summary>
+    /// <summary>Closes a map instance; its players are disconnected (move them first). From a server system: after the tick.</summary>
     /// <param name="instance">Which.</param>
     /// <exception cref="InvalidOperationException">Not on the server.</exception>
     public static void Close(MapInstanceId instance) => Native.Api->MapsClose(Process, instance.Value);
 
-    /// <summary>A locked instance takes no new players (its players stay): a match that started, a full raid.</summary>
+    /// <summary>A locked instance takes no new players (its players stay): a match that started, a full raid. From a server system: after the tick.</summary>
     /// <param name="instance">Which.</param>
     /// <param name="locked">Locked or open again.</param>
     /// <exception cref="InvalidOperationException">Not on the server.</exception>

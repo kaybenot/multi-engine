@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using MultiEngine.Interop;
@@ -376,17 +377,18 @@ internal static unsafe class EventRouter
         }
     }
 
-    private static readonly Dictionary<long, Entry> s_entries = new();
-    private static long s_next = 1;
+    // (map instances tick on several threads: subscribing in one while another dispatches)
+    private static readonly ConcurrentDictionary<long, Entry> s_entries = new();
+    private static long s_next;
 
     public static long Add(Entry entry)
     {
-        long key = s_next++;
+        long key = Interlocked.Increment(ref s_next);
         s_entries[key] = entry;
         return key;
     }
 
-    public static Entry? Remove(long key) => s_entries.Remove(key, out var entry) ? entry : null;
+    public static Entry? Remove(long key) => s_entries.TryRemove(key, out var entry) ? entry : null;
 
     [UnmanagedCallersOnly]
     internal static void OnEvent(long key, void* data)

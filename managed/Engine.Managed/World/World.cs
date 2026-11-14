@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using MultiEngine.Interop;
@@ -226,7 +227,7 @@ public readonly unsafe struct ComponentType
 /// <summary>Maps C# component types to native ids. Reset when types are re-registered or reloaded.</summary>
 internal static unsafe class ComponentTypes
 {
-    private static readonly Dictionary<Type, int> s_ids = new();
+    private static readonly ConcurrentDictionary<Type, int> s_ids = new();  // (worlds tick on several threads)
 
     public static int Id<T>(void* world) where T : unmanaged, IComponent
     {

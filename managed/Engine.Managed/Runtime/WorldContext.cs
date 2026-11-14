@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using MultiEngine.Interop;
@@ -206,7 +207,8 @@ internal abstract unsafe class WorldContext
             Log.Error($"[{Name}] {where} threw: {ex}\n(the same error is not shown again)");
     }
 
-    private static readonly Dictionary<(Type, string), IntPtr> s_profileNames = new();
+    // (map instances tick on several threads)
+    private static readonly ConcurrentDictionary<(Type, string), IntPtr> s_profileNames = new();
 
     /// <summary>Hot reload: the cache holds game types, which would keep the old assemblies loaded.</summary>
     public static void ClearNameCache() => s_profileNames.Clear();
@@ -218,7 +220,7 @@ internal abstract unsafe class WorldContext
         if (!s_profileNames.TryGetValue(key, out var name))
         {
             using var text = new Utf8String($"{system.GetType().Name}.{what}");
-            name = (IntPtr)Native.Api->ProfileName(text.Ptr);
+            name = (IntPtr)Native.Api->ProfileName(text.Ptr);  // interned natively: the same pointer for the same text
             s_profileNames[key] = name;
         }
         return (byte*)name;

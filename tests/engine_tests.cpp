@@ -1,6 +1,7 @@
 // Minimal self-contained test runner (no external deps). Run: build/bin/engine_tests
 #include <algorithm>
 #include <chrono>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1995,6 +1996,115 @@ static void testPlaySessionStartMaps() {
 }
 
 // Cells of a streaming map: which entities go where, the files, a region, the server loading them all.
+// Instances ticking side by side: one per player (Personal) with moving entities, players sent to
+// another map from inside their instance's tick (done after the tick), and an empty instance that
+// ticks less often. One thread or four: the same bytes reach every client.
+class ParallelTestModule final : public IGameModule {
+public:
+    const char* name() const override { return "parallel-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        registerNetComponents(c);
+        return true;
+    }
+    class Server final : public IServerListener {
+    public:
+        Server(MapInstance& s, ParallelTestModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            for (int k = 0; k < 40; ++k) {
+                const EntityId e = w.create();
+                w.add<Transform>(e)->position = {static_cast<float>(k), 0, static_cast<float>(s_.id())};
+                movers_.push_back(e);
+            }
+        }
+        void onClientConnected(ClientId c) override {
+            World& w = s_.world();
+            const EntityId e = w.create();
+            w.add<Transform>(e);
+            w.setOwner(e, c);
+            s_.setViewer(c, e);
+        }
+        void onTick(float) override {
+            ++ticks_;
+            World& w = s_.world();
+            for (size_t k = 0; k < movers_.size(); ++k)
+                w.get<Transform>(movers_[k])->position.x = static_cast<float>(k) + std::sin(0.1f * static_cast<float>(ticks_ + k) + static_cast<float>(s_.id()));
+            if (s_.map() == "Home" && ticks_ == 30)
+                for (ClientId c : s_.clients()) {
+                    m_.accepted += s_.host().transfer(c, "Hub") ? 1 : 0;
+                    m_.stayedDuringTick += s_.hasMember(c) ? 1 : 0;  // the move happens after the tick
+                }
+        }
+
+    private:
+        MapInstance& s_;
+        ParallelTestModule& m_;
+        std::vector<EntityId> movers_;
+        uint32_t ticks_ = 0;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    std::atomic<int> accepted{0}, stayedDuringTick{0};
+};
+
+static void testParallelInstances() {
+    struct Result {
+        std::vector<uint64_t> bytes;
+        std::vector<size_t> entities;
+        std::vector<MapInstanceId> where;
+        std::vector<std::pair<MapInstanceId, Tick>> instances;
+        uint32_t threads = 0;
+        int accepted = 0, stayed = 0;
+        Tick emptyTicks = 0;
+    };
+    auto run = [](uint32_t threads) {
+        ParallelTestModule module;
+        PlaySettings ps;
+        ps.clientCount = 4;
+        PlayMap home = PlayMap::fromScene("Home", R"({"entities": []})");
+        home.map.policy = InstancingPolicy::Personal;  // an instance per player: 4 at once
+        PlayMap hub = PlayMap::fromScene("Hub", R"({"entities": []})");
+        PlayMap quiet = PlayMap::fromScene("Quiet", R"({"entities": []})");
+        quiet.map.policy = InstancingPolicy::Manual;
+        quiet.map.persistent = true;
+        ps.maps = {home, hub, quiet};
+        ps.network = {.latencyMs = 30};  // no jitter or loss: nothing depends on the order packets are sent in
+        ps.server.instanceThreads = threads;
+        ps.server.emptyTickInterval = 5;
+        Result r;
+        PlaySession session(module, ps);
+        if (!session.start()) return r;
+        ServerHost& server = session.server();
+        const MapInstanceId quietId = server.openInstance("Quiet");
+        const Tick quietStart = server.instance(quietId) ? server.instance(quietId)->currentTick() : 0;
+        const Tick serverStart = server.currentTick();
+        for (int i = 0; i < 60; ++i) {
+            session.update(1.0f / 60.0f);
+            r.threads = std::max(r.threads, server.tickThreads());
+        }
+        for (int i = 0; i < 60 * 3; ++i) session.update(1.0f / 60.0f);
+        if (MapInstance* q = server.instance(quietId)) r.emptyTicks = (q->currentTick() - quietStart) * 1000 / std::max<Tick>(1, server.currentTick() - serverStart);
+        for (int i = 0; i < 4; ++i) {
+            r.bytes.push_back(session.client(i).stats().bytesReceived);
+            r.entities.push_back(session.client(i).world().entityCount());
+            r.where.push_back(session.client(i).instanceId());
+        }
+        for (const auto& i : server.instances()) r.instances.emplace_back(i->id(), i->currentTick());
+        r.accepted = module.accepted;
+        r.stayed = module.stayedDuringTick;
+        return r;
+    };
+    const Result serial = run(1), parallel = run(4);
+    std::printf("  threads %u / %u, empty instance: %.2f ticks per server tick\n", serial.threads, parallel.threads,
+                static_cast<double>(serial.emptyTicks) / 1000.0);
+    CHECK(serial.threads == 1 && parallel.threads == 4);  // four players at Home: four instances at once
+    CHECK(serial.accepted == 4 && serial.stayed == 4);    // transfer from a tick: taken, done after it
+    CHECK(serial.where.size() == 4 && serial.where[0] != kNoMapInstance && serial.where[0] == serial.where[3]);  // all in the Hub
+    CHECK(serial.emptyTicks >= 150 && serial.emptyTicks <= 250);  // every 5th tick
+    CHECK(serial.bytes == parallel.bytes && serial.entities == parallel.entities && serial.where == parallel.where);
+    CHECK(serial.instances == parallel.instances && serial.accepted == parallel.accepted && serial.emptyTicks == parallel.emptyTicks);
+}
+
 static void testMapCells() {
     namespace fs = std::filesystem;
     ComponentRegistry reg;
@@ -2267,6 +2377,7 @@ int main(int argc, char** argv) {
         {"moving players between maps", testMapTransfer},
         {"map events and global (process) game code", testMapEventsAndGlobalCode},
         {"play mode: start maps per client, instance statistics", testPlaySessionStartMaps},
+        {"map instances ticking in parallel", testParallelInstances},
         {"cells of streaming maps", testMapCells},
         {"streaming cells on clients", testCellStreaming},
         {"foliage files", testFoliageFiles},

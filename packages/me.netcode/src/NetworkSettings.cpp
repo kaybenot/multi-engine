@@ -20,7 +20,9 @@ json NetworkSettings::write() const {
             {"sleepCells", sleepCells},
             {"simulationCellSize", simulationCellSize},
             {"sleepDelay", sleepDelay},
-            {"farTickInterval", farTickInterval}};
+            {"farTickInterval", farTickInterval},
+            {"instanceThreads", instanceThreads},
+            {"emptyInstanceTickInterval", emptyInstanceTickInterval}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -34,6 +36,8 @@ void NetworkSettings::read(const json& j) {
     jsonRead(j, "simulationCellSize", simulationCellSize);
     jsonRead(j, "sleepDelay", sleepDelay);
     jsonRead(j, "farTickInterval", farTickInterval);
+    jsonRead(j, "instanceThreads", instanceThreads);
+    jsonRead(j, "emptyInstanceTickInterval", emptyInstanceTickInterval);
     if (port == 0) port = 7777;
     tickRate = std::clamp<uint32_t>(tickRate, 1, 240);
     interestRadius = std::max(1.0f, interestRadius);
@@ -43,6 +47,8 @@ void NetworkSettings::read(const json& j) {
     simulationCellSize = std::clamp(simulationCellSize, 8.0f, 4096.0f);
     sleepDelay = std::clamp(sleepDelay, 0.0f, 3600.0f);
     farTickInterval = std::clamp<uint32_t>(farTickInterval, 1, 600);
+    instanceThreads = std::min<uint32_t>(instanceThreads, 256);
+    emptyInstanceTickInterval = std::clamp<uint32_t>(emptyInstanceTickInterval, 1, 600);
 }
 
 json PredictionSettings::write() const {
@@ -73,6 +79,8 @@ ServerSettings serverSettings(const ProjectSettings& settings) {
     s.simulation.cellSize = network.simulationCellSize;
     s.simulation.sleepDelay = network.sleepDelay;
     s.simulation.farTickInterval = network.farTickInterval;
+    s.instanceThreads = network.instanceThreads;
+    s.emptyTickInterval = network.emptyInstanceTickInterval;
     return s;
 }
 

@@ -1,6 +1,9 @@
 #include "me/replication/ServerHost.h"
 
 #include <algorithm>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 #include "me/assets/Scene.h"
 #include "me/core/Hash.h"
@@ -12,6 +15,79 @@
 namespace me {
 
 using proto::Msg;
+
+namespace {
+// The instance this thread is ticking (ServerHost::tickInstances): what it asks of the process waits.
+struct Ticking {
+    const ServerHost* host = nullptr;
+    std::vector<std::function<void()>>* queue = nullptr;
+};
+thread_local Ticking t_ticking;
+}  // namespace
+
+// Threads that tick map instances: run(count, job) does job(0..count-1) on them and on the calling
+// thread, and returns when every job is done. Every worker takes part in every batch.
+class ServerHost::Workers {
+public:
+    explicit Workers(unsigned count) {
+        for (unsigned i = 0; i < count; ++i) threads_.emplace_back([this] { loop(); });
+    }
+    ~Workers() {
+        {
+            std::lock_guard lock(mutex_);
+            quit_ = true;
+        }
+        wake_.notify_all();
+        for (std::thread& t : threads_) t.join();
+    }
+    unsigned size() const { return static_cast<unsigned>(threads_.size()); }
+    void run(size_t count, const std::function<void(size_t)>& job) {
+        {
+            std::lock_guard lock(mutex_);
+            job_ = &job;
+            count_ = count;
+            next_.store(0);
+            busy_ = threads_.size();
+            ++batch_;
+        }
+        wake_.notify_all();
+        work();
+        std::unique_lock lock(mutex_);
+        done_.wait(lock, [&] { return busy_ == 0; });
+        job_ = nullptr;
+    }
+
+private:
+    void work() {
+        for (size_t i = next_.fetch_add(1); i < count_; i = next_.fetch_add(1)) (*job_)(i);
+    }
+    void loop() {
+        uint64_t seen = 0;
+        for (;;) {
+            {
+                std::unique_lock lock(mutex_);
+                wake_.wait(lock, [&] { return quit_ || batch_ != seen; });
+                if (quit_) return;
+                seen = batch_;
+            }
+            work();
+            std::lock_guard lock(mutex_);
+            if (--busy_ == 0) done_.notify_one();
+        }
+    }
+
+    std::vector<std::thread> threads_;
+    std::mutex mutex_;
+    std::condition_variable wake_, done_;
+    const std::function<void(size_t)>* job_ = nullptr;
+    size_t count_ = 0;
+    std::atomic<size_t> next_{0};
+    size_t busy_ = 0;
+    uint64_t batch_ = 0;
+    bool quit_ = false;
+};
+
+std::vector<std::function<void()>>* ServerHost::deferred() { return t_ticking.host == this ? t_ticking.queue : nullptr; }
 
 uint64_t combinedSchemaHash(const ComponentRegistry& components, const RpcRegistry& rpcs) {
     return hashCombine(components.schemaHash(), rpcs.schemaHash());
@@ -39,9 +115,10 @@ void ServerHost::setInstanceCallbacks(InstanceCallback setup, InstanceCallback t
 
 // ---------------------------------------------------------------- instances
 
-MapInstance& ServerHost::createInstance(std::string map, uint64_t group) {
-    IInstanceHost& self = *this;  // the private base is only reachable from here
-    instances_.push_back(std::make_unique<MapInstance>(self, nextInstanceId_++, std::move(map), components_, settings_));
+MapInstance& ServerHost::createInstance(std::string map, uint64_t group) { return createInstance(nextInstanceId_++, std::move(map), group); }
+
+MapInstance& ServerHost::createInstance(MapInstanceId id, std::string map, uint64_t group) {
+    instances_.push_back(std::make_unique<MapInstance>(*this, id, std::move(map), components_, settings_));
     MapInstance& instance = *instances_.back();
     slots_[instance.id()].group = group;
     if (setup_) setup_(instance);
@@ -49,6 +126,10 @@ MapInstance& ServerHost::createInstance(std::string map, uint64_t group) {
 }
 
 void ServerHost::closeInstance(MapInstanceId id) {
+    if (auto* later = deferred()) {
+        later->push_back([this, id] { closeInstance(id); });
+        return;
+    }
     auto it = std::find_if(instances_.begin(), instances_.end(), [&](const auto& i) { return i->id() == id; });
     if (it == instances_.end()) return;
     for (ClientId client : (*it)->clients()) kick(client, "the map instance was closed");
@@ -78,6 +159,11 @@ MapInstance* ServerHost::instance(MapInstanceId id) {
 
 MapInstanceId ServerHost::openInstance(std::string_view map) {
     if (maps_ && !maps_->find(map)) return kNoMapInstance;
+    if (auto* later = deferred()) {  // the id now, the instance after the tick
+        const MapInstanceId id = nextInstanceId_++;
+        later->push_back([this, id, name = std::string(map)] { createInstance(id, name, 0); });
+        return id;
+    }
     return createInstance(std::string(map)).id();
 }
 
@@ -92,6 +178,12 @@ std::vector<IInstanceHost::InstanceSummary> ServerHost::instanceSummaries() cons
 }
 
 void ServerHost::sendRpcTo(ClientId client, RpcId id, std::span<const uint8_t> payload, bool reliable) {
+    if (auto* later = deferred()) {
+        later->push_back([this, client, id, bytes = std::vector<uint8_t>(payload.begin(), payload.end()), reliable] {
+            sendRpcTo(client, id, bytes, reliable);
+        });
+        return;
+    }
     Connection* c = connectionOf(client);
     if (!c || !c->welcomed) return;
     BitWriter w;
@@ -136,6 +228,10 @@ MapInstance* ServerHost::placeFor(std::string_view map, ClientId client, uint64_
 }
 
 void ServerHost::setLocked(MapInstanceId id, bool locked) {
+    if (auto* later = deferred()) {
+        later->push_back([this, id, locked] { setLocked(id, locked); });
+        return;
+    }
     if (auto it = slots_.find(id); it != slots_.end()) it->second.locked = locked;
 }
 
@@ -176,11 +272,36 @@ MapInstance* ServerHost::instanceOf(ClientId client) {
 // ---------------------------------------------------------------- moving players between instances
 
 bool ServerHost::transfer(ClientId client, std::string_view map, uint64_t group, std::string spawn) {
+    if (auto* later = deferred()) {  // checked now, done after the tick
+        const Connection* c = connectionOf(client);
+        if (!c || !c->welcomed || (maps_ && !maps_->find(map))) return false;
+        later->push_back([this, client, name = std::string(map), group, spawn = std::move(spawn)]() mutable {
+            if (!transferNow(client, name, group, std::move(spawn))) logWarn("player {} could not go to map {}: no instance to go to", client, name);
+        });
+        return true;
+    }
+    return transferNow(client, map, group, std::move(spawn));
+}
+
+bool ServerHost::transferNow(ClientId client, std::string_view map, uint64_t group, std::string spawn) {
     MapInstance* to = placeFor(map, client, group);
-    return to && transferTo(client, to->id(), std::move(spawn));
+    return to && transferToNow(client, to->id(), std::move(spawn));
 }
 
 bool ServerHost::transferTo(ClientId client, MapInstanceId target, std::string spawn) {
+    if (auto* later = deferred()) {
+        const Connection* c = connectionOf(client);
+        // (an instance opened during this tick exists only after it: its id is fine)
+        if (!c || !c->welcomed || target == kNoMapInstance || target >= nextInstanceId_.load()) return false;
+        later->push_back([this, client, target, spawn = std::move(spawn)]() mutable {
+            if (!transferToNow(client, target, std::move(spawn))) logWarn("player {} could not go to instance {}", client, target);
+        });
+        return true;
+    }
+    return transferToNow(client, target, std::move(spawn));
+}
+
+bool ServerHost::transferToNow(ClientId client, MapInstanceId target, std::string spawn) {
     Connection* c = connectionOf(client);
     MapInstance* to = instance(target);
     if (!c || !c->welcomed || !to) return false;
@@ -265,10 +386,7 @@ void ServerHost::tick() {
         process_->onTick(tickInterval());
         processWorld_.events().dispatch();
     }
-    for (const auto& instance : instances_) {
-        ME_PROFILE_SCOPE("Map instance");
-        instance->tick();
-    }
+    tickInstances();
     ++tick_;
     processWorld_.events().endFrame();
     closeEmptyInstances();
@@ -277,6 +395,42 @@ void ServerHost::tick() {
         transport_.flush();
     }
     ME_PROFILE_COUNTER("Clients", connections_.size());
+}
+
+void ServerHost::tickInstances() {
+    // Instances without players tick every emptyTickInterval-th tick (spread over the ticks by id).
+    const uint32_t every = std::max<uint32_t>(settings_.emptyTickInterval, 1);
+    std::vector<MapInstance*> due;
+    for (const auto& i : instances_)
+        if (every == 1 || !i->clients().empty() || (tick_ + i->id()) % every == 0) due.push_back(i.get());
+    deferred_.resize(due.size());
+    const std::function<void(size_t)> job = [&](size_t k) {
+        t_ticking = {this, &deferred_[k]};
+        try {
+            ME_PROFILE_SCOPE("Map instance");
+            due[k]->tick();
+        } catch (const std::exception& e) {
+            logError("{}: the tick failed: {}", due[k]->name(), e.what());
+        }
+        t_ticking = {};
+    };
+    const unsigned most = settings_.instanceThreads ? settings_.instanceThreads : std::max(1u, std::thread::hardware_concurrency());
+    const unsigned threads = static_cast<unsigned>(std::min<size_t>(most, due.size()));
+    if (threads <= 1) {
+        for (size_t k = 0; k < due.size(); ++k) job(k);
+        tickThreads_ = 1;
+    } else {
+        // as many workers as the settings allow (some sit a batch out while there are fewer instances)
+        if (!workers_) workers_ = std::make_unique<Workers>(most - 1);
+        workers_->run(due.size(), job);
+        tickThreads_ = threads;
+    }
+    // What the instances asked of the process, instance by instance.
+    ME_PROFILE_SCOPE("Map instances: requests");
+    for (auto& queue : deferred_) {
+        for (auto& request : queue) request();
+        queue.clear();
+    }
 }
 
 // ---------------------------------------------------------------- connections
@@ -289,6 +443,10 @@ ServerHost::Connection* ServerHost::connectionOf(ClientId id) {
 }
 
 void ServerHost::send(ClientId client, Channel channel, std::span<const uint8_t> data) {
+    if (auto* later = deferred()) {
+        later->push_back([this, client, channel, bytes = std::vector<uint8_t>(data.begin(), data.end())] { send(client, channel, bytes); });
+        return;
+    }
     if (Connection* c = connectionOf(client)) transport_.send(c->connection, channel, data);
 }
 
@@ -431,6 +589,10 @@ std::vector<ClientId> ServerHost::clients() const {
 }
 
 void ServerHost::kick(ClientId client, std::string_view reason) {
+    if (auto* later = deferred()) {
+        later->push_back([this, client, why = std::string(reason)] { kick(client, why); });
+        return;
+    }
     Connection* c = connectionOf(client);
     if (!c) return;
     logInfo("kicking client {}: {}", client, reason);

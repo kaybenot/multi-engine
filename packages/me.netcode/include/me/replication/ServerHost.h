@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <functional>
 
 #include <nlohmann/json.hpp>
@@ -39,8 +40,16 @@ public:
 // Each tick():
 //   1. reads network messages: handshakes here, acks / movement commands / RPCs go to the
 //      player's instance,
-//   2. ticks every instance (characters, gameplay, physics, replication),
-//   3. sends what the instances queued.
+//   2. ticks every instance (characters, gameplay, physics, replication) side by side on worker
+//      threads (ServerSettings::instanceThreads); an instance is on one thread at a time, and
+//      instances without players tick every emptyTickInterval-th tick,
+//   3. does what the instances asked of the process meanwhile, instance by instance in order:
+//      their packets, moving players, opening / closing / locking instances, kicks,
+//   4. sends.
+// So while an instance ticks the process does not change: game code can read it (instance
+// summaries, players, maps) from any instance, and what it asks happens after the tick (transfer
+// returns whether the request was taken; a move that turns out impossible is logged). The result
+// does not depend on the number of threads.
 class ServerHost final : public IInstanceHost {
 public:
     ServerHost(ITransport& transport, const ComponentRegistry& components, const RpcRegistry& rpcs,
@@ -102,9 +111,12 @@ public:
     const MapDefinition* mapDefinition(std::string_view map) const override { return maps_ ? maps_->find(map) : nullptr; }
     void sendRpcTo(ClientId client, RpcId id, std::span<const uint8_t> payload, bool reliable) override;
 
-    // Advances every instance by exactly one fixed step (1 / tickRate); closes instances that stayed
-    // empty longer than their map's emptyLifetime (unless the map is persistent).
+    // Advances every instance by exactly one fixed step (1 / tickRate) (or none: an empty instance
+    // between its ticks); closes instances that stayed empty longer than their map's emptyLifetime
+    // (unless the map is persistent).
     void tick();
+    // Threads that ticked instances in the last tick (1: one after another).
+    uint32_t tickThreads() const { return tickThreads_; }
 
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
@@ -130,6 +142,16 @@ private:
     };
 
     void arrive(Connection& c);  // Ready: the player enters its instance
+    // While instances tick: the queue of the instance this thread ticks (null otherwise: act now).
+    std::vector<std::function<void()>>* deferred();
+    MapInstance& createInstance(MapInstanceId id, std::string map, uint64_t group);
+    bool transferNow(ClientId client, std::string_view map, uint64_t group, std::string spawn);
+    bool transferToNow(ClientId client, MapInstanceId instance, std::string spawn);
+    void tickInstances();
+    class Workers;
+    std::unique_ptr<Workers> workers_;
+    std::vector<std::vector<std::function<void()>>> deferred_;  // per ticking instance
+    uint32_t tickThreads_ = 1;
     void handleEvent(NetEvent& ev);
     void handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data);
     void dropClient(ConnectionId connection);
@@ -153,7 +175,7 @@ private:
     };
     std::unordered_map<MapInstanceId, Slot> slots_;
     void closeEmptyInstances();
-    MapInstanceId nextInstanceId_ = 1;
+    std::atomic<MapInstanceId> nextInstanceId_{1};  // (openInstance may reserve one during the tick)
 
     Tick tick_ = 0;
     ClientId nextClientId_ = 1;

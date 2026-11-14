@@ -30,6 +30,7 @@
 #include <cstring>
 #include <filesystem>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -111,7 +112,9 @@ JoltGlobals& jolt() {
         JPH::RegisterTypes();
         auto* g = new JoltGlobals();  // lives until the process ends (worlds may outlive statics)
         int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 2u, 9u)) - 1;
-        g->jobs = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, threads);
+        // shared by every physics world of the process; map instances tick side by side (ServerHost),
+        // so several worlds update at once: one barrier each, more jobs in flight
+        g->jobs = std::make_unique<JPH::JobSystemThreadPool>(4 * JPH::cMaxPhysicsJobs, 256, threads);
         return g;
     }();
     return *globals;
@@ -301,6 +304,24 @@ JPH::RefConst<JPH::Shape> makeShape(const Collider& c, Vec3 scale, bool dynamic 
     return shifted.HasError() ? inner.Get() : shifted.Get();
 }
 
+// Box, sphere and capsule colliders: one shape per size, shared by every body and every physics
+// world of the process (instances of a map have the same static colliders). Shapes are immutable.
+std::mutex g_primitiveShapesMutex;
+std::unordered_map<std::string, JPH::RefConst<JPH::Shape>> g_primitiveShapes;
+
+JPH::RefConst<JPH::Shape> sharedShape(const Collider& c, Vec3 scale, bool dynamic) {
+    if (static_cast<ColliderShape>(c.shape) == ColliderShape::Mesh) return makeShape(c, scale, dynamic);  // (cached by file)
+    const float key[] = {static_cast<float>(c.shape), c.size.x, c.size.y, c.size.z, c.radius, c.height,
+                         c.center.x, c.center.y, c.center.z, scale.x, scale.y, scale.z};
+    std::string bytes(reinterpret_cast<const char*>(key), sizeof(key));
+    std::lock_guard lock(g_primitiveShapesMutex);
+    if (auto it = g_primitiveShapes.find(bytes); it != g_primitiveShapes.end()) return it->second;
+    if (g_primitiveShapes.size() >= 4096) g_primitiveShapes.clear();  // many sizes (scaled at runtime): start over
+    JPH::RefConst<JPH::Shape> shape = makeShape(c, scale, dynamic);
+    g_primitiveShapes.emplace(std::move(bytes), shape);
+    return shape;
+}
+
 // Capsule standing on the entity origin (feet at y = 0).
 JPH::RefConst<JPH::Shape> makeCharacterShape(float radius, float height) {
     radius = std::max(0.05f, radius);
@@ -404,7 +425,7 @@ struct JoltPhysicsWorld::Impl {
         const JPH::Quat rotation = toQuat(t.yaw, t.pitch, t.roll);
         if (it == bodies.end()) {
             JPH::RefConst<JPH::Shape> shape = characterProxy ? makeCharacterShape(cc->radius, cc->height)
-                                                             : makeShape(collider, t.scale, motion == JPH::EMotionType::Dynamic);
+                                                             : sharedShape(collider, t.scale, motion == JPH::EMotionType::Dynamic);
             JPH::BodyCreationSettings s(shape, toJR(t.position), rotation, motion,
                                         motion == JPH::EMotionType::Static ? Layers::kStatic : Layers::kMoving);
             s.mUserData = e;

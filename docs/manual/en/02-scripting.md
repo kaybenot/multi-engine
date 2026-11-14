@@ -129,6 +129,8 @@ public sealed class TrapSystem : ServerSystem { /* ... */ }
 
 **Global systems** ([GlobalSystem](api:GlobalSystem)) belong to the whole server process instead of a map: chat across maps, parties, matchmaking. There is one of each, whatever the number of instances; they hear about every player and every message, and send to players wherever they are ([GlobalNet](api:GlobalNet)). Their `World` is the process's own and is never replicated.
 
+**Instances tick side by side** on several threads (Project Settings → Network → Map instances), each on one thread at a time, while global systems run before them on the server's thread. So a server system should keep to its own world: `static` fields shared by instances need a lock, or belong in a global system. What a server system asks of the process — [Maps.Transfer](api:Maps.Transfer), [Maps.Open](api:Maps.Open), [Maps.Close](api:Maps.Close), [Maps.SetLocked](api:Maps.SetLocked), kicks, messages to players elsewhere — happens after its instance's tick, in the same order whatever the number of threads; until then the player is still here. An instance without players ticks less often (every Nth tick, the same setting): its time runs slower until someone comes.
+
 ## Hot reload
 
 Saving a file in `Scripts/` compiles the scripts and reloads them without closing the editor. In play mode, changes to systems apply right away, changes to component layouts after you stop. `[Handler]` subscriptions are re-bound automatically; repeat what you do in `OnStart` in [OnReload](api:GameSystem.OnReload).

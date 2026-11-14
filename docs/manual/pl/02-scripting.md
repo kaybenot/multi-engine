@@ -129,6 +129,8 @@ public sealed class TrapSystem : ServerSystem { /* ... */ }
 
 **Systemy globalne** ([GlobalSystem](api:GlobalSystem)) należą do całego procesu serwera, a nie do mapy: czat między mapami, drużyny, matchmaking. Każdy istnieje raz, niezależnie od liczby instancji; słyszy o każdym graczu i każdej wiadomości i wysyła do graczy, gdziekolwiek są ([GlobalNet](api:GlobalNet)). Jego `World` należy do procesu i nigdy nie jest replikowany.
 
+**Instancje tickują równolegle** na kilku wątkach (Project Settings → Network → Map instances), każda naraz tylko na jednym, a systemy globalne działają przed nimi na wątku serwera. Dlatego system serwerowy powinien trzymać się swojego świata: pola `static` wspólne dla instancji wymagają blokady albo należą do systemu globalnego. To, o co system serwerowy prosi proces — [Maps.Transfer](api:Maps.Transfer), [Maps.Open](api:Maps.Open), [Maps.Close](api:Maps.Close), [Maps.SetLocked](api:Maps.SetLocked), wyrzucenie gracza, wiadomości do graczy gdzie indziej — dzieje się po ticku jego instancji, w tej samej kolejności niezależnie od liczby wątków; do tego czasu gracz jest jeszcze tutaj. Instancja bez graczy tickuje rzadziej (co N-ty tick, to samo ustawienie): jej czas płynie wolniej, aż ktoś przyjdzie.
+
 ## Hot reload
 
 Zapisanie pliku w `Scripts/` kompiluje skrypty i przeładowuje je bez zamykania edytora. W trybie gry zmiany w systemach działają od razu, zmiany w układzie komponentów po zatrzymaniu gry. Subskrypcje z `[Handler]` są podpinane od nowa automatycznie; to, co robisz w `OnStart`, powtórz w [OnReload](api:GameSystem.OnReload).

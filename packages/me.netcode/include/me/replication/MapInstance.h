@@ -33,6 +33,10 @@ struct ServerSettings {
     uint32_t snapshotBudgetBytes = 1200;   // unreliable bytes per client per tick (~MTU)
     uint32_t maxClients = 4096;
     SimulationSettings simulation;         // sleeping cells, simulation level of detail
+    // Instances tick side by side on this many threads (0: one per CPU core; 1: one after another
+    // on the thread that calls ServerHost::tick). See ServerHost::tick.
+    uint32_t instanceThreads = 0;
+    uint32_t emptyTickInterval = 1;  // an instance without players ticks every Nth tick (1: every tick)
 };
 
 // Gameplay hooks of one map instance. The C++ demo implements this directly; the C# bridge

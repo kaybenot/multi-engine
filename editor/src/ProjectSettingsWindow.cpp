@@ -251,6 +251,19 @@ void EditorApp::drawProjectSettings() {
         }
         help(tr("Awake cells that no player sees: Simulation.ShouldTick is true every Nth tick there."));
         ImGui::EndDisabled();
+        ImGui::SeparatorText(tr("Map instances"));
+        int threads = static_cast<int>(n.instanceThreads);
+        if (ui::sliderInt(tr("Instance threads"), &threads, 0, 32, threads == 0 ? tr("auto (CPU cores)") : "%d", 0, 256)) {
+            n.instanceThreads = static_cast<uint32_t>(threads);
+            changed = true;
+        }
+        help(tr("Map instances tick side by side, each on one thread at a time. What game code asks of the server (moving players, opening instances, kicks) happens after every instance ticked. 1: one after another."));
+        int emptyInterval = static_cast<int>(n.emptyInstanceTickInterval);
+        if (ui::sliderInt(tr("Empty instance tick interval"), &emptyInterval, 1, 20, "%d", 1, 600)) {
+            n.emptyInstanceTickInterval = static_cast<uint32_t>(emptyInterval);
+            changed = true;
+        }
+        help(tr("An instance without players ticks every Nth tick: its time runs N times slower until a player comes."));
         if (changed) s.set(n);
     } else if (settingsPage_ == "Prediction") {
         PredictionSettings p = s.get<PredictionSettings>();

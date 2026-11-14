@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using MultiEngine.Runtime;
@@ -10,8 +11,9 @@ namespace MultiEngine.Interop;
 /// </summary>
 public static unsafe class Bootstrap
 {
-    private static readonly Dictionary<long, WorldContext> s_worlds = new();
-    private static long s_nextHandle = 1;
+    // read from several threads (map instances tick side by side); worlds come and go between ticks
+    private static readonly ConcurrentDictionary<long, WorldContext> s_worlds = new();
+    private static long s_nextHandle;
     private static string s_directory = "";
     private static GameAssemblySet? s_game;
 
@@ -34,7 +36,7 @@ public static unsafe class Bootstrap
             // Called again when the editor opens another project: drop the previous game code.
             if (s_game is not null)
             {
-                foreach (var context in s_worlds.Values)
+                foreach (var context in Worlds())
                 {
                     context.ClearSystems();
                     context.Shutdown();
@@ -178,7 +180,7 @@ public static unsafe class Bootstrap
     {
         try
         {
-            if (!s_worlds.Remove(handle, out var context)) return;
+            if (!s_worlds.TryRemove(handle, out var context)) return;
             using var scope = WorldContext.Enter(context);
             context.ForEach<GameSystem>(nameof(GameSystem.OnStop), s => s.OnStop());
             context.ClearSystems();
@@ -353,13 +355,13 @@ public static unsafe class Bootstrap
             return null;
         }
 
-        foreach (var context in s_worlds.Values) context.ClearSystems();
+        foreach (var context in Worlds()) context.ClearSystems();
         ForgetGameTypes();
         var oldCode = s_game.Unload();
         s_game = fresh;
 
         Packages.TypesLoaded(fresh.Types);
-        foreach (var context in s_worlds.Values)
+        foreach (var context in Worlds())
         {
             using var scope = WorldContext.Enter(context);
             context.Build(fresh.Types, reloading: true);
@@ -379,7 +381,7 @@ public static unsafe class Bootstrap
 
     private static long Add(WorldContext context)
     {
-        long handle = s_nextHandle++;
+        long handle = Interlocked.Increment(ref s_nextHandle);
         s_worlds[handle] = context;
         return handle;
     }
@@ -387,7 +389,10 @@ public static unsafe class Bootstrap
     private static WorldContext? Get(long handle) => s_worlds.TryGetValue(handle, out var c) ? c : null;
 
     /// <summary>A live world (play mode server or client), for editor tools that run inside one.</summary>
-    internal static WorldContext? FindWorld(Func<WorldContext, bool> match) => s_worlds.Values.FirstOrDefault(match);
+    internal static WorldContext? FindWorld(Func<WorldContext, bool> match) => Worlds().FirstOrDefault(match);
+
+    /// <summary>Every world, oldest first.</summary>
+    private static IEnumerable<WorldContext> Worlds() => s_worlds.OrderBy(p => p.Key).Select(p => p.Value);
 
     private static void Fail(string where, Exception ex)
     {
