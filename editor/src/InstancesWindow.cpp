@@ -239,8 +239,12 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                             // Who the player is (package me.auth): name, account, provider.
                             const std::string account = p.value("accountId", std::string());
                             if (!account.empty()) {
-                                ImGui::SameLine();
-                                ImGui::TextUnformatted(p.value("displayName", std::string()).c_str());
+                                // The name, unless it only repeats the label (dev accounts are "Player N" by default).
+                                const std::string name = p.value("displayName", std::string());
+                                if (!name.empty() && name != "Player " + std::to_string(player) && name != trf("Player {}", player)) {
+                                    ImGui::SameLine();
+                                    ImGui::TextUnformatted(name.c_str());
+                                }
                                 ImGui::SameLine();
                                 ImGui::TextDisabled("%s  (%s)", account.c_str(), p.value("provider", std::string()).c_str());
                             }

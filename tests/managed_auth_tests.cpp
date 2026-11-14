@@ -88,7 +88,22 @@ int main() {
     }
     CHECK(session.client(2).connected() && session.client(2).account().accountId == "dev:3");
 
+    CHECK(runAdminCommand(session.server(), {{"command", "unban"}, {"account", "dev:1"}}).value("ok", false));
     session.stop();
+
+    // Play again in the same editor: the clients do not bring the last server's session tickets
+    // (this server has another key) and the lifted ban lets the first one back in.
+    {
+        PlaySession again(*module, ps);
+        CHECK(again.start());
+        for (int i = 0; i < 200 && (again.server().clients().size() < 2 || !again.client(1).connected()); ++i) {
+            again.update(1.0f / 60.0f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(again.client(0).connected() && again.client(0).account().provider == "dev");
+        CHECK(again.client(1).connected() && again.client(1).account().provider == "dev");
+        again.stop();
+    }
     module.reset();
     std::error_code ec;
     fs::remove_all(project, ec);

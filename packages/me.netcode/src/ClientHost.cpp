@@ -278,7 +278,8 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
                 std::string reason = r.readString();
                 std::string details = r.readString(64 * 1024);
                 if (!r.ok() && code.empty()) code = reject::kVersion;  // a server of another protocol version
-                if (code == reject::kKicked) logWarn("kicked by the server: {}", reason);
+                // A player already in the game was removed (kicked, banned): a warning. Refused at the door: an error.
+                if (code == reject::kKicked || phase_ == Phase::Connected) logWarn("removed by the server: {} ({})", reason, code);
                 else logError("the server refused the connection: {} ({})", reason, code);
                 if (credentials_) credentials_->rejected(code, reason, details);
                 close(std::move(code), std::move(reason));

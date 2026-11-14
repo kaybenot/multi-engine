@@ -81,6 +81,9 @@ public sealed class AuthPackage : ManagedPackage
     {
         var config = AuthConfig.ForThisProcess();
         DevAccounts.Names = config.DevAccounts;
+        // Play mode: a new session signs its test clients in from scratch. What they kept from the last
+        // session (a session ticket of a server that is gone, a refusal) is of no use to this one.
+        if (!config.IsBuild) Auth.ResetClients();
         var server = new ServerAuth(config,
             complete: (client, decision) =>
             {
