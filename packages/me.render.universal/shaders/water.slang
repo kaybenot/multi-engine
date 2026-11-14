@@ -66,7 +66,7 @@ WaterVaryings vsWater([[vk::location(0)]] float2 grid)
     {
         float2 offset = sign(grid) * pow(abs(grid), 2.5) * water.misc.y;
         world = float3(water.camera.x + offset.x, water.transform.y, water.camera.z + offset.y);
-        waveUv = world.xz;
+        waveUv = meAbsoluteWorld(world).xz;  // the waves stay put when the render origin moves
     }
     else
     {

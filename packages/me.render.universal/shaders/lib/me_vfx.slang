@@ -331,7 +331,7 @@ float vfxLinearDepth(float raw) { return meLinearEyeDepth(raw); }
 // front of (> 0) or behind (< 0) the surface the point is, in meters. False off screen.
 bool vfxSceneDepthAt(float3 positionWS, out float2 uv, out float distance)
 {
-    float4 clip = mul(mePrevViewProjMatrix(), float4(positionWS, 1));
+    float4 clip = mul(mePrevViewProjMatrix(), float4(positionWS - meFrame.origin.xyz, 1));  // world -> render space
     uv = 0;
     distance = 1e9;
     if (clip.w <= 1e-4)
@@ -371,7 +371,7 @@ void vfxEmitLight(float3 positionWS, float3 color, float lumens, float range)
         return;
     const float toShader = 1.0 / (4.0 * ME_PI * ME_PI);  // lumens -> candela / pi (like point lights, before pre-exposure)
     uint b = index * 6;
-    vfxLightsOut[b + 0] = float4(positionWS, max(range, 0.01));
+    vfxLightsOut[b + 0] = float4(positionWS - meFrame.origin.xyz, max(range, 0.01));  // world -> render space
     vfxLightsOut[b + 1] = float4(max(color, 0.0) * max(lumens, 0.0) * toShader, 0);  // type 0: point
     vfxLightsOut[b + 2] = float4(0, 0, -1, -1);
     vfxLightsOut[b + 3] = 0;

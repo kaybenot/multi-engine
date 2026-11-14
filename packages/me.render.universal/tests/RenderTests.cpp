@@ -495,7 +495,41 @@ int testGpu(const std::string& outPrefix, bool validation) {
     items[4].instance.position[0] -= 0.5f;
 
     // everything together (to look at)
-    frame({spot, point}, 1.0f).writePpm(outPrefix + "_all.ppm");
+    const Image all = frame({spot, point}, 1.0f);
+    all.writePpm(outPrefix + "_all.ppm");
+
+    // camera-relative rendering: the same scene 50 km from the world's center looks the same (the
+    // renderer draws it relative to a render origin near the camera; in plain floats the vertices
+    // would be off by centimeters)
+    {
+        const Vec3 away{50000, 0, -30000};
+        const SceneView home = view;
+        const std::vector<DrawItem> homeItems = items;
+        for (DrawItem& item : items) {
+            item.instance.position[0] += away.x;
+            item.instance.position[2] += away.z;
+        }
+        SceneLight farSpot = spot, farPoint = point;
+        farSpot.position = spot.position + away;
+        farPoint.position = point.position + away;
+        view.cameraPosition = home.cameraPosition + away;
+        view.view = lookAt(view.cameraPosition, Vec3{0, 0, 1} + away, {0, 1, 0});
+        frame({farSpot, farPoint}, 1.0f);  // the render origin moved: a camera cut, then a settled frame
+        const Image far = frame({farSpot, farPoint}, 1.0f);
+        far.writePpm(outPrefix + "_far.ppm");
+        view = home;  // (pixel() projects with the view at the world's center)
+        items = homeItems;
+        float worst = 0;
+        for (Vec3 p : {sunShadow, sunLit, spotShadow, spotLit, pointShadow, pointLit, Vec3{0, 2, 0}, Vec3{3, 1, -3}})
+            worst = std::max(worst, std::abs(lum(far, p) - lum(all, p)));
+        double diff = 0;
+        for (size_t i = 0; i < all.rgba.size(); ++i) diff += std::abs(int(all.rgba[i]) - int(far.rgba[i]));
+        diff /= static_cast<double>(all.rgba.size());
+        std::printf("  50 km away: worst spot %.4f, mean difference %.3f / 255\n", worst, diff);
+        CHECK(worst < 0.02f);
+        CHECK(diff < 1.5);
+        frame({spot, point}, 1.0f);  // back at the center
+    }
 
     // ---- render graph and renderer features
     {

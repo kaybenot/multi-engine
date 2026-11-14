@@ -290,8 +290,9 @@ TerrainLayerSample terrainSampleLayer(uint index, float3 positionWS, float3 n, f
     // layers without a texture: a little grain so flat colors do not look like plastic
     if (l.flags.x < 0.5)
     {
-        float grain = terrainNoise(positionWS.xz * scale * 6.0, index * 31u + 7u);
-        float fine = terrainValueNoise(positionWS.xz * scale * 23.0, index * 31u + 11u);
+        float2 world = meAbsoluteWorld(positionWS).xz;  // (not the render space: it moves)
+        float grain = terrainNoise(world * scale * 6.0, index * 31u + 7u);
+        float fine = terrainValueNoise(world * scale * 23.0, index * 31u + 11u);
         s.albedo *= 0.88 + 0.18 * grain + 0.06 * (fine - 0.5);
         s.height = saturate(grain * 0.8 + 0.1 + l.surface.w);
     }
@@ -311,7 +312,7 @@ struct TerrainPixel
 TerrainPixel terrainPixel(TerrainVaryings v, TerrainGeometry g)
 {
     TerrainPixel px;
-    terrainWeights(g, v.local, v.positionWS.xz, px.weights);
+    terrainWeights(g, v.local, meAbsoluteWorld(v.positionWS).xz, px.weights);
     uint count = uint(terrain.material1.z + 0.5);
     // the four strongest layers
     uint top[4] = {0, 0, 0, 0};
@@ -404,7 +405,7 @@ TerrainPixel terrainPixel(TerrainVaryings v, TerrainGeometry g)
     // large-scale variation: brightness and warmth drift over the land
     if (terrain.material1.x > 0.0)
     {
-        float2 m = v.positionWS.xz * terrain.material1.y;
+        float2 m = meAbsoluteWorld(v.positionWS).xz * terrain.material1.y;
         float bright = terrainNoise(m, 911u);
         float warm = terrainNoise(m * 0.7 + 31.0, 4517u);
         float3 tint = float3(1.0 + (warm - 0.5) * 0.25, 1.0, 1.0 - (warm - 0.5) * 0.3) * (0.78 + bright * 0.44);

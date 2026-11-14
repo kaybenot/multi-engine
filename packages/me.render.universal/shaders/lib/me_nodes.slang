@@ -60,7 +60,8 @@ float meFresnel(float3 normal, float3 viewDir, float power)
 ME_FOR_FLOATS(ME_SPHERE_MASK)
 
 // Space conversions of the Transform node (0 Object, 1 World, 2 View, 3 Tangent, 4 Absolute World,
-// 5 Clip, 6 Screen). kind: 0 position, 1 direction, 2 normal.
+// 5 Clip, 6 Screen). kind: 0 position, 1 direction, 2 normal. World is what positionWS is (relative
+// to the render origin near the camera), Absolute World adds the origin back (me_core.slang).
 float3 meToWorld(MEGraphInput IN, float3 v, int space, int kind)
 {
     if (space == 0)
@@ -72,6 +73,8 @@ float3 meToWorld(MEGraphInput IN, float3 v, int space, int kind)
         float3 w = IN.tangentWS * v.x + IN.bitangentWS * v.y + IN.normalWS * v.z;
         return kind == 0 ? IN.positionWS + w : w;
     }
+    if (space == 4 && kind == 0)
+        return v - meFrame.origin.xyz;
     return v;
 }
 float3 meFromWorld(MEGraphInput IN, float3 w, int space, int kind)
@@ -85,6 +88,8 @@ float3 meFromWorld(MEGraphInput IN, float3 w, int space, int kind)
         float3 d = kind == 0 ? w - IN.positionWS : w;
         return float3(dot(d, IN.tangentWS), dot(d, IN.bitangentWS), dot(d, IN.normalWS));
     }
+    if (space == 4 && kind == 0)
+        return meAbsoluteWorld(w);
     if (space == 5)
     {
         float4 c = meWorldToClip(w);

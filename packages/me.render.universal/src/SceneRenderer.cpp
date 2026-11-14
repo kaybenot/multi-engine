@@ -70,8 +70,9 @@ struct FrameData {
     float ao[4];            // x = 1 ambient occlusion (binding 16), y = how much it darkens direct light
     float ssr[4];           // x = 1 screen-space reflections (binding 17), y = min smoothness
     float vfx[4];           // x = 1 particle lights binned (bindings 18, 19), y = lights per cluster
+    float origin[4];        // xyz = the render origin: world = render space + origin (camera-relative rendering)
 };
-static_assert(sizeof(FrameData) == 1280);
+static_assert(sizeof(FrameData) == 1296);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -1682,7 +1683,46 @@ MaterialHandle SceneRenderer::builtinEffect(BuiltinEffect effect) const {
     return i < std::size(builtinMaterials_) ? builtinMaterials_[i] : 0;
 }
 
-void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
+// Camera-relative rendering: everything the GPU gets is relative to a render origin near the camera
+// (world - origin), so vertex positions keep their precision far from the world's center. The origin
+// moves in steps of kRenderOriginStep (on the XZ plane; heights stay): a step resets the temporal
+// history like a camera cut, so it should be rare, and its size keeps the editor grid's lines in place.
+// Visual effects keep their particles in world space (they live across steps); their shaders and the
+// noise of terrain, water, clouds and fog add the origin back where world positions matter.
+void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {
+    Target& target = targets_[current_];
+    const Vec3 origin{std::round(world.cameraPosition.x / kRenderOriginStep) * kRenderOriginStep, 0.0f,
+                      std::round(world.cameraPosition.z / kRenderOriginStep) * kRenderOriginStep};
+    if (origin.x != target.origin.x || origin.z != target.origin.z) {
+        target.prevInstances.clear();  // in the old render space (the camera cut drops the rest)
+        target.origin = origin;
+    }
+    if (origin.x == 0.0f && origin.z == 0.0f) {  // near the world's center: render space is world space
+        renderView(cmd, frameIndex, world, worldItems);
+        return;
+    }
+    SceneView view = world;
+    view.renderOrigin = origin;
+    view.cameraPosition = world.cameraPosition - origin;
+    Mat4 shift = Mat4::identity();  // render space -> world space
+    shift.m[3][0] = origin.x;
+    shift.m[3][2] = origin.z;
+    view.view = world.view * shift;
+    for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
+    for (SceneFogVolume& f : view.lighting.fogVolumes) f.position = f.position - origin;
+    for (SceneWater& w : view.lighting.waters) w.position = w.position - origin;
+    for (SceneTerrain& t : view.lighting.terrains) t.position = t.position - origin;
+    // (view.lighting.effects stay in world space, see above)
+    std::vector<DrawItem>& items = rebased_;
+    items.assign(worldItems.begin(), worldItems.end());
+    for (DrawItem& item : items) {
+        item.instance.position[0] -= origin.x;
+        item.instance.position[2] -= origin.z;
+    }
+    renderView(cmd, frameIndex, view, items);
+}
+
+void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
     ME_PROFILE_SCOPE("Render: scene");
     Target& target = targets_[current_];
     if (!target.color.image) return;
@@ -1963,6 +2003,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         ci.width = width_;
         ci.height = height_;
         ci.cameraPosition = view.cameraPosition;
+        ci.renderOrigin = view.renderOrigin;
         ci.viewProj = viewProjNoJitter;
         ci.preExposure = preExposure_;
         ci.time = view.time;
@@ -2381,6 +2422,9 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
         const EnvironmentSettings& env = view.environment;
         if (fogRecorded) std::memcpy(fd.fog, fog_->frameData(), sizeof(fd.fog));
         if (cloudsRecorded) std::memcpy(fd.clouds, clouds_->frameData(), sizeof(fd.clouds));
+        fd.origin[0] = view.renderOrigin.x;
+        fd.origin[1] = view.renderOrigin.y;
+        fd.origin[2] = view.renderOrigin.z;
         if (effects_ && effects_->occlusionTexture()) {
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);

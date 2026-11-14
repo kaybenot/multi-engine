@@ -168,7 +168,7 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 ### 2.9 Rendering względem kamery
 * `SceneRenderer` liczy macierze modeli względem pozycji kamery (odejmowanie w double po stronie CPU),
   macierz widoku bez translacji. Bez zmian formatu danych; `JPH_DOUBLE_PRECISION` jako opcja CMake
-  (`ME_DOUBLE_PRECISION_PHYSICS`, domyślnie OFF) — kod nie zamyka tej drogi.
+  (`ME_PHYSICS_DOUBLE_PRECISION`, domyślnie OFF) — kod nie zamyka tej drogi.
 
 ### 2.10 Równoległość i współdzielenie
 * Instancje tickowane w puli wątków (`std::thread` × N, praca = instancje do ticku). Każda instancja
@@ -352,6 +352,21 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   terenie — na później.
 * **Etap 9 — nakładka**: `render::drawStreamingOverlay` (nagłówek w me.render.universal): komórki wokół kamery
   per poziom, ładowane, pamięć, czasy; klient gry F3, edytor Play Settings > Streaming overlay.
+* **Etap 10 — zmiana planu (rendering względem kamery)**: zamiast przeliczać macierze każdego modelu względem
+  kamery w double, `SceneRenderer::render` przesuwa całą klatkę o **origin renderowania** — pozycję kamery
+  zaokrągloną do 1000 m na płaszczyźnie XZ (wysokość zostaje). Powody: pozycje w silniku są i tak floatami
+  (`Vec3`, `SceneInstance::position`), więc double na CPU nic by nie dał; odjęcie wielokrotności 1000 m jest
+  dokładne, a bliskie kamery wierzchołki trafiają do GPU jako małe liczby (precyzja shaderów i głębi); stały
+  origin między krokami nie psuje TAA/motion vectorów, a krok 1000 m nie przesuwa linii siatki edytora.
+  Przesunięcie origin czyści poprzednie macierze instancji (jak cięcie kamery). Przy origin 0 (mapy do ~500 m)
+  ścieżka jest dokładnie ta sama co wcześniej. Przesuwane: macierz widoku, pozycja kamery, DrawItem-y, światła,
+  objętości mgły, woda, teren. Efekty VFX trzymają cząstki w świecie (żyją dłużej niż krok origin), więc ich
+  shadery same odejmują `meFrame.origin` (środek cząstki, ślady, światła cząstek, kolizje z głębią, sortowanie).
+  Szumy terenu, wody (ocean), mgły i chmur liczone są od pozycji w świecie (`meAbsoluteWorld`), więc nie skaczą.
+  W Shader Graph "World" = przestrzeń renderu (jak w Unity przy camera-relative), "Absolute World" = świat
+  (`Position` i `Transform` dodają origin). Opcja CMake nazywa się `ME_PHYSICS_DOUBLE_PRECISION` (OFF, włącza
+  `DOUBLE_PRECISION` Jolta = `JPH_DOUBLE_PRECISION`); nie jest włączona ani budowana w CI. Test render_tests:
+  ta sama scena 50 km od środka daje ten sam obraz.
 
 ---
 
@@ -366,6 +381,6 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 7. Edytor: wiele instancji
 - [x] 8. Komórki
 - [x] 9. Streaming klienta
-- [ ] 10. Rendering względem kamery
+- [x] 10. Rendering względem kamery
 - [ ] 11. Równoległość
 - [ ] 12. Admin + MCP

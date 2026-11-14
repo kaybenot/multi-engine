@@ -153,12 +153,13 @@ float vfxShapeMask(float2 quadUV)
 #endif
 }
 
+// (particles live in the world; what is drawn is relative to the render origin, see me_core.slang)
 float3 vfxCenterWS(VfxParticle P)
 {
 #if VFX_WORLD_SPACE
-    return P.position;
+    return P.position - meFrame.origin.xyz;
 #else
-    return vfxLocalToWorld(P.position);
+    return vfxLocalToWorld(P.position) - meFrame.origin.xyz;
 #endif
 }
 float3 vfxVelocityWS(VfxParticle P)
@@ -189,7 +190,7 @@ float4 vfxTrailPoint(uint index, VfxParticle P, int k)
     uint newest = vfxCounters[vfxCounterBase() + kVfxTrailSlot];
     uint slot = (newest + VFX_TRAIL - uint(k - 1)) % VFX_TRAIL;
     float4 p = vfxTrail[index * VFX_TRAIL + slot];
-    return float4(p.xyz, max(vfxTotalTime() - p.w, 0.0));
+    return float4(p.xyz - meFrame.origin.xyz, max(vfxTotalTime() - p.w, 0.0));
 }
 
 [shader("vertex")]

@@ -53,6 +53,12 @@ set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
 set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "" FORCE)
 set(JPH_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)  # the engine uses RTTI and derives from Jolt classes
+# Double precision positions (JPH_DOUBLE_PRECISION) for worlds tens of kilometers wide: physics far
+# from the origin keeps millimeters. Off: the engine's positions are floats (Vec3), the renderer is
+# camera-relative (SceneRenderer), and 1-2 km maps do not need it. The conversions in
+# JoltPhysicsWorld.cpp are written for both (not built that way yet); turning it on changes Jolt's ABI, so rebuild everything.
+option(ME_PHYSICS_DOUBLE_PRECISION "Jolt Physics with double precision positions (JPH_DOUBLE_PRECISION)" OFF)
+set(DOUBLE_PRECISION ${ME_PHYSICS_DOUBLE_PRECISION} CACHE BOOL "" FORCE)
 FetchContent_Declare(jolt
     URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.6.0.tar.gz
     SOURCE_SUBDIR Build)

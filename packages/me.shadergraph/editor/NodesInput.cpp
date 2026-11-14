@@ -237,6 +237,7 @@ void registerInputNodes(NodeLibrary& lib) {
                 case 0: c.line(o + " = IN.positionOS;"); break;
                 case 2: c.line(o + " = meWorldToView(IN.positionWS);"); break;
                 case 3: c.line(o + " = " + toTangent("IN.positionWS") + ";"); break;
+                case 4: c.line(o + " = meAbsoluteWorld(IN.positionWS);"); break;  // World is relative to the render origin
                 default: c.line(o + " = IN.positionWS;"); break;
             }
         };

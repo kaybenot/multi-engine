@@ -94,6 +94,7 @@ void csSortKeys(uint3 id : SV_DispatchThreadID)
         float3 p = vfxParticles[index * vfxPush.seeds.y].xyz;
         if ((vfxPush.seeds.z & 1u) == 0)
             p = vfxLocalToWorld(p);
+        p -= meFrame.origin.xyz;  // world -> render space
         float d = meFrame.cameraPos.w > 0.5 ? dot(p - meFrame.cameraPos.xyz, meFrame.cameraDir.xyz) : length(p - meFrame.cameraPos.xyz);
         entry = uint2(asuint(max(d, 1e-6)), index);
     }

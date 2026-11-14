@@ -37,6 +37,7 @@ public:
         const QualityLevel* quality = nullptr;
         uint32_t width = 0, height = 0;  // render resolution
         Vec3 cameraPosition;
+        Vec3 renderOrigin;  // camera-relative rendering: the noise is sampled at render space + this (world)
         Mat4 viewProj;                   // without jitter
         float preExposure = 1.0f;
         float time = 0.0f;

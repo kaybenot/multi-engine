@@ -273,6 +273,9 @@ struct SceneView {
     // collectEnvironment(), WorldView.h). The default is neutral: a fixed exposure that shows the
     // default sun like the engine's first renderer did, no tonemapping, no effects.
     EnvironmentSettings environment;
+    // Set by the renderer, not by callers: render() takes everything in world space and gives its
+    // parts (and the shaders: meFrame.origin) render space = world - renderOrigin (camera-relative).
+    Vec3 renderOrigin;
 
     Mat4 viewProj() const { return projection * view; }
 };
@@ -387,7 +390,8 @@ public:
     // previous image view stays valid until the GPU is done with it (deferred destruction).
     bool ensureTarget(uint32_t width, uint32_t height);
 
-    // Records drawing into `cmd`. Afterwards the color image is in SHADER_READ_ONLY_OPTIMAL.
+    // Records drawing into `cmd`. Afterwards the color image is in SHADER_READ_ONLY_OPTIMAL. Positions
+    // are world positions; the GPU gets them relative to a render origin near the camera (see SceneView::renderOrigin).
     void render(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
 
     // Renderer features (Project Settings > Rendering > Renderer Features). Cheap to call every
@@ -672,7 +676,12 @@ private:
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;
         std::unordered_map<uint64_t, SceneInstance> prevInstances;  // (entity, mesh part) -> transform
+        Vec3 origin;  // the render origin of the last frame (camera-relative rendering)
     };
+    // The render origin moves in steps of this size (m) on the XZ plane (see render()).
+    static constexpr float kRenderOriginStep = 1000.0f;
+    std::vector<DrawItem> rebased_;  // this frame's items in render space
+    void renderView(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     std::vector<Target> targets_ = std::vector<Target>(1, Target{.used = true});
     TargetHandle current_ = 0;
     FrameRing rings_[VulkanContext::kFramesInFlight];

@@ -386,8 +386,9 @@ bool Clouds::record(const Inputs& in) {
     set4(p.shape, std::clamp(vc.coverage, 0.0f, 1.0f), std::max(vc.shapeScale, 0.01f) / 8000.0f, std::clamp(vc.erosion, 0.0f, 1.0f),
          std::max(vc.erosionScale, 0.01f) / 1200.0f);
     const float windAngle = vc.windDirection * kPi / 180.0f, windDistance = vc.windSpeed / 3.6f * in.time;
-    set4(p.wind, -std::cos(windAngle) * windDistance, -std::sin(windAngle) * windDistance, std::max(vc.ambientDimmer, 0.0f),
-         std::max(vc.sunDimmer, 0.0f));
+    // the wind's offset also brings render-space positions back to the world: the clouds stay put when the render origin moves
+    set4(p.wind, -std::cos(windAngle) * windDistance + in.renderOrigin.x, -std::sin(windAngle) * windDistance + in.renderOrigin.z,
+         std::max(vc.ambientDimmer, 0.0f), std::max(vc.sunDimmer, 0.0f));
     const uint32_t q = std::clamp<uint32_t>(quality.cloudsQuality, 1, 3);
     const uint32_t steps = q == 1 ? 32 : q == 2 ? 48 : 64, lightSteps = q == 1 ? 4 : 6;
     set4(p.light, std::clamp(vc.powderEffect, 0.0f, 1.0f), static_cast<float>(steps), static_cast<float>(lightSteps),
@@ -397,7 +398,8 @@ bool Clouds::record(const Inputs& in) {
     set4(p.layer, std::max(cl.altitude, 100.0f), std::max(cl.scale, 0.01f) / 20000.0f, std::clamp(cl.coverage, 0.0f, 1.0f),
          std::clamp(cl.opacity, 0.0f, 1.0f));
     set4(p.layerTint, cl.tint[0], cl.tint[1], cl.tint[2], layer ? 1.0f : 0.0f);
-    set4(p.layerWind, -std::cos(layerAngle) * layerDistance, -std::sin(layerAngle) * layerDistance, volumetric ? 1.0f : 0.0f, 0.0f);
+    set4(p.layerWind, -std::cos(layerAngle) * layerDistance + in.renderOrigin.x, -std::sin(layerAngle) * layerDistance + in.renderOrigin.z,
+         volumetric ? 1.0f : 0.0f, 0.0f);
     set4(p.misc, 1.0f, in.layerTexture ? 1.0f : 0.0f, in.cubeScale / std::max(in.preExposure, 1e-30f));
 
     const VkDescriptorSet* frameSet = in.frameSet;

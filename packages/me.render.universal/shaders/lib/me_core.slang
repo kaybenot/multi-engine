@@ -57,6 +57,9 @@ struct MEFrame
     float4 ssr;          // x = 1 screen-space reflections (binding 17), y = min smoothness
     // visual effects (me_lighting.slang)
     float4 vfx;          // x = 1 particle lights in the cluster bins (bindings 18, 19), y = lights per cluster
+    // camera-relative rendering: positions here (positionWS, cameraPos, lights, ...) are relative to a
+    // render origin near the camera; the world position is position + origin (meAbsoluteWorld)
+    float4 origin;       // xyz = the render origin in the world
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;
@@ -173,6 +176,9 @@ float3 meWorldToViewDir(float3 d) { return mul((float3x3)meViewMatrix(), d); }
 float3 meViewToWorldDir(float3 d) { return mul((float3x3)meInvViewMatrix(), d); }
 float4 meViewToClip(float3 p) { return mul(meProjMatrix(), float4(p, 1)); }
 float3 meCameraPosition() { return meFrame.cameraPos.xyz; }
+// A position of the render space (what positionWS is: relative to a render origin near the camera)
+// in the world, e.g. for textures or noise that must not move when the render origin does.
+float3 meAbsoluteWorld(float3 positionWS) { return positionWS + meFrame.origin.xyz; }
 
 // Depth buffer values (0 = near plane, 1 = far plane) -> distance from the camera plane in world units for a raw depth.
 float meLinearEyeDepth(float rawDepth)

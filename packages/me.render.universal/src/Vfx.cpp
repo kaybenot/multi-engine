@@ -736,7 +736,7 @@ void Vfx::begin(const SceneView& view, uint32_t frameIndex, uint32_t target, con
             std::vector<std::array<float, 4>> values;
             vfx::effectPropertyValues(fx, se.overrides, values);
             const float moved = inst->hasPosition ? std::sqrt(distanceSq(se.position, inst->position)) : 0.0f;
-            const float distance = std::sqrt(distanceSq(se.position, view.cameraPosition));
+            const float distance = std::sqrt(distanceSq(se.position, view.cameraPosition + view.renderOrigin));  // effects are in world space
             inst->position = se.position;
             inst->hasPosition = true;
             for (size_t si = 0; si < inst->systems.size(); ++si) {
@@ -816,7 +816,7 @@ void Vfx::begin(const SceneView& view, uint32_t frameIndex, uint32_t target, con
         inst->boundsMax = hi;
         int outside[6] = {};
         for (int corner = 0; corner < 8; ++corner) {
-            const Vec3 p{(corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z};
+            const Vec3 p = Vec3{(corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z} - view.renderOrigin;  // world -> render space
             float c[4];
             for (int r = 0; r < 4; ++r) c[r] = viewProj.m[0][r] * p.x + viewProj.m[1][r] * p.y + viewProj.m[2][r] * p.z + viewProj.m[3][r];
             outside[0] += c[0] < -c[3];
@@ -846,7 +846,7 @@ void Vfx::begin(const SceneView& view, uint32_t frameIndex, uint32_t target, con
                     const Vec3 lc = s.boundsCenter;
                     const Vec3 c{t[0] * lc.x + t[1] * lc.y + t[2] * lc.z + t[3], t[4] * lc.x + t[5] * lc.y + t[6] * lc.z + t[7],
                                  t[8] * lc.x + t[9] * lc.y + t[10] * lc.z + t[11]};
-                    d.distance2 = distanceSq(c, view.cameraPosition);
+                    d.distance2 = distanceSq(c, view.cameraPosition + view.renderOrigin);
                     d.queue = sh.state.queue;
                     d.instance = vi;
                     d.system = static_cast<uint32_t>(si);

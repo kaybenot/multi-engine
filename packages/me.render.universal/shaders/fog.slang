@@ -142,7 +142,7 @@ void csInject(uint3 id : SV_DispatchThreadID)
     // density: height fog (with noise), local volumes
     float extinction = meFogDensity(p.y);
     if (fog.noise.x > 0.0)
-        extinction *= saturate(lerp(1.0, fogNoise((p - fog.wind.xyz * fog.noise.z) * fog.noise.y) * 2.0, fog.noise.x));
+        extinction *= saturate(lerp(1.0, fogNoise((meAbsoluteWorld(p) - fog.wind.xyz * fog.noise.z) * fog.noise.y) * 2.0, fog.noise.x));
     float3 scattering = fog.scatter.rgb * extinction;
     uint volumes = uint(fog.noise.w);
     for (uint i = 0; i < volumes; ++i)
@@ -155,7 +155,7 @@ void csInject(uint3 id : SV_DispatchThreadID)
             continue;
         float e = v.albedoExtinction.w * saturate(min(min(inside.x, inside.y), inside.z) / max(v.halfSize.w, 1e-3));
         if (v.noise.x > 0.0)
-            e *= saturate(lerp(1.0, fogNoise((p - v.scroll.xyz * fog.noise.z) * v.noise.y) * 2.0, v.noise.x));
+            e *= saturate(lerp(1.0, fogNoise((meAbsoluteWorld(p) - v.scroll.xyz * fog.noise.z) * v.noise.y) * 2.0, v.noise.x));
         extinction += e;
         scattering += v.albedoExtinction.rgb * e;
     }
