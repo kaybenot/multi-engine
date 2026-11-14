@@ -6,8 +6,6 @@
 #include <cmath>
 #include <cstring>
 
-#include <imgui_internal.h>  // ImRect, BeginDragDropTargetCustom
-
 #include "CustomNodes.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
@@ -23,11 +21,6 @@ using editor::trf;
 
 namespace {
 
-// Canvas metrics in graph units (multiplied by the zoom on screen).
-constexpr float kHeader = 24.0f;
-constexpr float kRow = 22.0f;
-constexpr float kPad = 8.0f;
-constexpr float kPin = 5.0f;
 constexpr float kField = 46.0f;  // one number field of an inline value
 
 ImU32 typeColor(PortType t, int alpha = 255) {
@@ -97,11 +90,6 @@ bool inputString(const char* label, std::string& s, bool multiline = false, ImVe
     return ImGui::InputText(label, s.data(), s.capacity() + 1, flags, resizeCallback, &s);
 }
 
-std::string lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
 float inlineWidth(const PortDef& p, PortType t) {
     if (p.binding != Binding::None) return ImGui::CalcTextSize(bindingLabel(p.binding)).x + 8;
     if (t == PortType::Texture2D) return 96;
@@ -110,12 +98,11 @@ float inlineWidth(const PortDef& p, PortType t) {
     return kField * static_cast<float>(std::max(1, components(t)));
 }
 
-bool hasCompatiblePort(const NodeDef& def, const Node& sample, PortType type, bool needInput) {
+bool hasCompatiblePort(const Node& sample, PortType type, bool needInput) {
     std::vector<PortDef> ins, outs;
     NodeLibrary::instance().portsOf(sample, ins, outs);
     for (const PortDef& p : needInput ? ins : outs)
         if (needInput ? canConnect(type, p.type) : canConnect(p.type, type)) return true;
-    (void)def;
     return false;
 }
 
@@ -139,9 +126,7 @@ GraphEditor::~GraphEditor() { preview_.shutdown(); }
 
 bool GraphEditor::load(std::string* error) {
     if (!loadGraph(path_, graph_, error)) return false;
-    committed_ = toJson(graph_);
-    undo_.clear();
-    redo_.clear();
+    undo_.reset(toJson(graph_));
     revision_ = savedRevision_ = 1;
     requestCompile();
     compileAt_ = 0;  // right away
@@ -174,13 +159,13 @@ void GraphEditor::onAssetsChanged() {
 
 void GraphEditor::changed() {
     ++revision_;
-    pendingCommit_ = true;
+    undo_.markChanged();
     requestCompile();
 }
 
 void GraphEditor::valueChanged(const std::string& reference) {
     ++revision_;
-    pendingCommit_ = true;
+    undo_.markChanged();
     // The preview was compiled with live constants: when the edited value has a slot in its
     // material block, only the values change - the preview follows while dragging.
     bool live = resultValid_ && result_.ok;
@@ -195,89 +180,70 @@ void GraphEditor::valueChanged(const std::string& reference) {
     }
 }
 
-void GraphEditor::commitUndo() {
-    if (!pendingCommit_) return;
-    pendingCommit_ = false;
-    undo_.push_back(committed_);
-    if (undo_.size() > 200) undo_.erase(undo_.begin());
-    redo_.clear();
-    committed_ = toJson(graph_);
+void GraphEditor::commitUndo() { undo_.commit(toJson(graph_)); }
+
+void GraphEditor::restore(json doc) {
+    const editor::CanvasView v = view();  // the view is not part of undo
+    fromJson(doc, graph_);
+    setView(v);
+    canvas_.selection().clear();
+    ++revision_;
+    requestCompile();
 }
 
 void GraphEditor::undo() {
-    commitUndo();
-    if (undo_.empty()) return;
-    const float vx = graph_.viewX, vy = graph_.viewY, zoom = graph_.zoom;  // the view is not part of undo
-    redo_.push_back(toJson(graph_));
-    fromJson(undo_.back(), graph_);
-    undo_.pop_back();
-    graph_.viewX = vx, graph_.viewY = vy, graph_.zoom = zoom;
-    committed_ = toJson(graph_);
-    selection_.clear();
-    ++revision_;
-    requestCompile();
+    json doc = toJson(graph_);
+    if (undo_.undo(doc)) restore(std::move(doc));
 }
 
 void GraphEditor::redo() {
-    commitUndo();
-    if (redo_.empty()) return;
-    const float vx = graph_.viewX, vy = graph_.viewY, zoom = graph_.zoom;
-    undo_.push_back(toJson(graph_));
-    fromJson(redo_.back(), graph_);
-    redo_.pop_back();
-    graph_.viewX = vx, graph_.viewY = vy, graph_.zoom = zoom;
-    committed_ = toJson(graph_);
-    selection_.clear();
-    ++revision_;
-    requestCompile();
+    json doc = toJson(graph_);
+    if (undo_.redo(doc)) restore(std::move(doc));
 }
 
 // ==================================================================================== actions
 
 NodeId GraphEditor::addNode(const std::string& type, ImVec2 graphPos) {
     const NodeId id = graph_.add(type, graphPos.x, graphPos.y);
-    selection_ = {id};
+    canvas_.selection() = {id};
     changed();
     return id;
 }
 
-void GraphEditor::deleteSelection() {
+void GraphEditor::deleteNodes(const std::set<editor::CanvasNodeId>& nodes) {
     bool any = false;
-    for (NodeId id : selection_) {
+    for (NodeId id : std::set<NodeId>(nodes)) {  // a copy: `nodes` may be the selection
         const Node* n = graph_.find(id);
         const NodeDef* def = n ? NodeLibrary::instance().find(n->type) : nullptr;
         if (!n || (def && !def->removable)) continue;
         graph_.remove(id);
         any = true;
     }
-    selection_.clear();
+    canvas_.selection().clear();
     if (any) changed();
 }
 
-void GraphEditor::copySelection() {
-    json nodes = json::array(), links = json::array();
+void GraphEditor::copyNodes(const std::set<editor::CanvasNodeId>& nodes) {
     Graph temp;
-    for (NodeId id : selection_) {
+    for (NodeId id : nodes) {
         const Node* n = graph_.find(id);
         const NodeDef* def = n ? NodeLibrary::instance().find(n->type) : nullptr;
         if (n && (!def || def->removable)) temp.nodes.push_back(*n);
     }
     for (const Link& l : graph_.links)
-        if (selection_.count(l.fromNode) && selection_.count(l.toNode)) temp.links.push_back(l);
+        if (nodes.count(l.fromNode) && nodes.count(l.toNode)) temp.links.push_back(l);
     if (temp.nodes.empty()) return;
     json j = toJson(temp);
     j.erase("properties");
-    ImGui::SetClipboardText((std::string(kClipboardTag) + j.dump()).c_str());
+    editor::copyGraphClipboard(kClipboardTag, j);
 }
 
-void GraphEditor::paste(ImVec2 graphPos) {
-    const char* text = ImGui::GetClipboardText();
-    if (!text || std::strncmp(text, kClipboardTag, std::strlen(kClipboardTag)) != 0) return;
-    json j = json::parse(text + std::strlen(kClipboardTag), nullptr, false);
-    if (j.is_discarded()) return;
+std::set<editor::CanvasNodeId> GraphEditor::paste(float x, float y) {
+    json j;
+    if (!editor::readGraphClipboard(kClipboardTag, j)) return {};
     Graph pasted;
     j["properties"] = toJson(graph_)["properties"];  // property nodes keep pointing at this graph's properties
-    if (!fromJson(j, pasted)) return;
+    if (!fromJson(j, pasted)) return {};
     // fromJson adds master nodes when missing: skip them
     float minX = 1e9f, minY = 1e9f;
     for (const Node& n : pasted.nodes)
@@ -286,55 +252,23 @@ void GraphEditor::paste(ImVec2 graphPos) {
             minY = std::min(minY, n.y);
         }
     std::map<NodeId, NodeId> remap;
-    selection_.clear();
+    std::set<editor::CanvasNodeId> added;
     for (const Node& n : pasted.nodes) {
         if (n.type == "master.vertex" || n.type == "master.fragment") continue;
         Node copy = n;
         copy.id = graph_.nextId++;
-        copy.x = graphPos.x + (n.x - minX);
-        copy.y = graphPos.y + (n.y - minY);
+        copy.x = x + (n.x - minX);
+        copy.y = y + (n.y - minY);
         remap[n.id] = copy.id;
-        selection_.insert(copy.id);
+        added.insert(copy.id);
         graph_.nodes.push_back(std::move(copy));
     }
     for (const Link& l : pasted.links)
         if (remap.count(l.fromNode) && remap.count(l.toNode)) graph_.links.push_back({remap[l.fromNode], l.fromPort, remap[l.toNode], l.toPort});
     if (!remap.empty()) changed();
+    return added;
 }
 
-void GraphEditor::duplicateSelection() {
-    copySelection();
-    float x = 1e9f, y = 1e9f;
-    for (NodeId id : selection_)
-        if (const Node* n = graph_.find(id)) {
-            x = std::min(x, n->x);
-            y = std::min(y, n->y);
-        }
-    if (x < 1e8f) paste(ImVec2(x + 30, y + 30));
-}
-
-void GraphEditor::frameNodes(bool selectedOnly) {
-    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
-    for (const Node& n : graph_.nodes) {
-        if (selectedOnly && !selection_.count(n.id)) continue;
-        auto it = layout_.find(n.id);
-        const float w = it != layout_.end() ? (it->second.max.x - it->second.min.x) / graph_.zoom : 200.0f;
-        const float h = it != layout_.end() ? (it->second.max.y - it->second.min.y) / graph_.zoom : 100.0f;
-        minX = std::min(minX, n.x);
-        minY = std::min(minY, n.y);
-        maxX = std::max(maxX, n.x + w);
-        maxY = std::max(maxY, n.y + h);
-    }
-    if (minX > maxX) {
-        if (selectedOnly) frameNodes(false);
-        return;
-    }
-    const ImVec2 size(canvasMax_.x - canvasMin_.x, canvasMax_.y - canvasMin_.y);
-    const float margin = 60.0f;
-    graph_.zoom = std::clamp(std::min((size.x - margin) / std::max(maxX - minX, 1.0f), (size.y - margin) / std::max(maxY - minY, 1.0f)), 0.2f, 1.25f);
-    graph_.viewX = (minX + maxX) * 0.5f - size.x * 0.5f / graph_.zoom;
-    graph_.viewY = (minY + maxY) * 0.5f - size.y * 0.5f / graph_.zoom;
-}
 
 // ==================================================================================== compile
 
@@ -348,7 +282,7 @@ void GraphEditor::pollCompile() {
         compileRequested_ = false;
         CodeGenOptions options;
         options.name = name_;
-        previewedNode_ = previewSelected_ && selection_.size() == 1 ? *selection_.begin() : kNoNode;
+        previewedNode_ = previewSelected_ && canvas_.selection().size() == 1 ? *canvas_.selection().begin() : kNoNode;
         // Full-screen graphs draw no mesh: the preview shows what feeds Base Color instead (with a
         // placeholder for the image, which only exists inside a Full Screen Pass).
         if (previewedNode_ == kNoNode && graph_.settings.model == MaterialModel::FullScreen)
@@ -420,25 +354,27 @@ bool GraphEditor::draw() {
         drawInspector();
         ImGui::EndChild();
         ImGui::SameLine(0, 2);
-        drawCanvas();
+        editor::CanvasView v = view();
+        canvas_.draw(*this, v, focused_);
+        setView(v);
     }
     ImGui::End();
     drawSearchPopup();
     drawCodeWindow();
     drawClosePrompt();
     // one undo step per finished interaction
-    if (pendingCommit_ && !ImGui::IsAnyItemActive() && drag_ == Drag::None) commitUndo();
+    if (undo_.pending() && !ImGui::IsAnyItemActive() && !canvas_.interacting()) commitUndo();
     return open_;
 }
 
 void GraphEditor::drawToolbar() {
     if (ImGui::Button(tr("Save"))) save();
     ImGui::SameLine();
-    ImGui::BeginDisabled(undo_.empty() && !pendingCommit_);
+    ImGui::BeginDisabled(!undo_.canUndo());
     if (ImGui::Button(tr("Undo"))) undo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(redo_.empty());
+    ImGui::BeginDisabled(!undo_.canRedo());
     if (ImGui::Button(tr("Redo"))) redo();
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -467,8 +403,10 @@ void GraphEditor::drawToolbar() {
             ImGui::EndTooltip();
         }
         if (ImGui::IsItemClicked() && !nodeErrors_.empty()) {
-            selection_ = {nodeErrors_.begin()->first};
-            frameNodes(true);
+            canvas_.selection() = {nodeErrors_.begin()->first};
+            editor::CanvasView v = view();
+            canvas_.frame(v, true);
+            setView(v);
         }
     }
     ImGui::Separator();
@@ -512,9 +450,8 @@ void GraphEditor::drawEngineInputs() {
         if (!open) continue;
         ImGui::PushID(e.id.c_str());
         if (ImGui::Selectable(e.name.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick) && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            const NodeId id = addNode("engine", toGraph(ImVec2((canvasMin_.x + canvasMax_.x) * 0.5f, (canvasMin_.y + canvasMax_.y) * 0.5f)));
+            const NodeId id = addNode("engine", canvas_.center(view()));
             graph_.find(id)->texts["Input"] = e.id;
-            selection_ = {id};
             changed();
         }
         if (ImGui::BeginDragDropSource()) {
@@ -656,7 +593,7 @@ void GraphEditor::drawInspector() {
     switch (inspectorTab_) {
         case InspectorTab::Graph: drawGraphSettings(); break;
         case InspectorTab::Node: {
-            Node* node = selection_.size() == 1 ? graph_.find(*selection_.begin()) : nullptr;
+            Node* node = canvas_.selection().size() == 1 ? graph_.find(*canvas_.selection().begin()) : nullptr;
             if (node) drawNodeSettings(*node);
             else ImGui::TextDisabled("%s", tr("Select one node."));
             break;
@@ -922,14 +859,6 @@ void GraphEditor::drawPropertySettings(Property& p) {
 
 // ==================================================================================== canvas
 
-ImVec2 GraphEditor::toScreen(float x, float y) const {
-    return ImVec2(canvasMin_.x + (x - graph_.viewX) * graph_.zoom, canvasMin_.y + (y - graph_.viewY) * graph_.zoom);
-}
-
-ImVec2 GraphEditor::toGraph(ImVec2 s) const {
-    return ImVec2((s.x - canvasMin_.x) / graph_.zoom + graph_.viewX, (s.y - canvasMin_.y) / graph_.zoom + graph_.viewY);
-}
-
 std::vector<PortDef> GraphEditor::visibleInputs(const Node& node, std::vector<bool>& visible) const {
     std::vector<PortDef> ins, outs;
     NodeLibrary::instance().portsOf(node, ins, outs, &graph_);
@@ -947,130 +876,71 @@ std::vector<PortDef> GraphEditor::visibleInputs(const Node& node, std::vector<bo
     return ins;
 }
 
-void GraphEditor::layoutNodes() {
-    layout_.clear();
-    const float z = graph_.zoom;
+void GraphEditor::canvasNodes(std::vector<editor::CanvasNode>& nodes) {
+    info_.clear();
     for (const Node& node : graph_.nodes) {
-        NodeLayout& l = layout_[node.id];
-        l.def = NodeLibrary::instance().find(node.type);
-        std::vector<PortDef> outs;
+        NodeInfo& info = info_[node.id];
+        info.def = NodeLibrary::instance().find(node.type);
         {
             std::vector<PortDef> ins;
-            NodeLibrary::instance().portsOf(node, ins, outs, &graph_);
+            NodeLibrary::instance().portsOf(node, ins, info.outs, &graph_);
         }
-        l.ins = visibleInputs(node, l.inVisible);
-        l.outs = outs;
+        info.ins = visibleInputs(node, info.inVisible);
         // resolved types for colors: dynamic ports take the widest connected type
         int width = 0;
-        for (size_t i = 0; i < l.ins.size(); ++i)
-            if (const Link* link = graph_.linkTo(node.id, static_cast<int>(i)); link && l.ins[i].type == PortType::Dynamic)
-                if (auto it = layout_.find(link->fromNode); it != layout_.end() && link->fromPort < static_cast<int>(it->second.outTypes.size()))
+        for (size_t i = 0; i < info.ins.size(); ++i)
+            if (const Link* link = graph_.linkTo(node.id, static_cast<int>(i)); link && info.ins[i].type == PortType::Dynamic)
+                if (auto it = info_.find(link->fromNode); it != info_.end() && link->fromPort < static_cast<int>(it->second.outTypes.size()))
                     width = std::max(width, std::max(1, components(it->second.outTypes[static_cast<size_t>(link->fromPort)])));
         auto concrete = [&](PortType t) { return t == PortType::Dynamic ? vectorOf(width ? width : 1) : t; };
-        for (const PortDef& p : l.ins) l.inTypes.push_back(concrete(p.type));
-        for (const PortDef& p : l.outs) l.outTypes.push_back(concrete(p.type));
+        for (const PortDef& p : info.ins) info.inTypes.push_back(concrete(p.type));
+        for (const PortDef& p : info.outs) info.outTypes.push_back(concrete(p.type));
 
-        // size (graph units)
-        const std::string title = nodeTitle(node);
-        float w = ImGui::CalcTextSize(title.c_str()).x + 30;
-        int optionRows = 0;
-        if (l.def && node.type != "property" && node.type != "util.custom")
-            for (const OptionDef& o : l.def->options)
-                if (!o.choices.empty() || !o.multiline) {
-                    if (o.choices.empty() && (o.name == "Property" || o.name == "File" || o.name == "Input")) continue;
-                    ++optionRows;
-                    w = std::max(w, ImGui::CalcTextSize(o.name.c_str()).x + 130);
-                }
-        int visibleIns = 0;
-        for (bool v : l.inVisible) visibleIns += v ? 1 : 0;
-        const int rows = std::max(visibleIns, static_cast<int>(l.outs.size()));
-        int row = 0;
-        for (size_t i = 0; i < l.ins.size() || static_cast<int>(i) < rows; ++i) {
-            float rw = 2 * kPad + 16;
-            if (i < l.ins.size()) {
-                rw += ImGui::CalcTextSize(l.ins[i].name.c_str()).x + 6;
-                if (!graph_.linkTo(node.id, static_cast<int>(i))) rw += inlineWidth(l.ins[i], l.inTypes[i]);
+        editor::CanvasNode& n = nodes.emplace_back();
+        n.id = node.id;
+        n.x = node.x;
+        n.y = node.y;
+        n.title = nodeTitle(node);
+        n.header = headerColor(info.def);
+        n.marked = previewedNode_ == node.id;
+        n.description = info.def ? info.def->description : std::string();
+        n.error = errorOf(node.id);
+        // options on the node (choices, short texts)
+        if (info.def && node.type != "property" && node.type != "util.custom")
+            for (const OptionDef& o : info.def->options) {
+                if (o.multiline || (o.choices.empty() && (o.name == "Property" || o.name == "File" || o.name == "Input"))) continue;
+                info.options.push_back(&o);
+                n.options.push_back(o.name);
             }
-            if (static_cast<size_t>(row) < l.outs.size()) rw += ImGui::CalcTextSize(l.outs[static_cast<size_t>(row)].name.c_str()).x + 16;
-            w = std::max(w, rw);
-            if (i < l.ins.size() && !l.inVisible[i]) continue;
-            ++row;
+        for (size_t i = 0; i < info.ins.size(); ++i) {
+            editor::CanvasPort& p = n.ins.emplace_back();
+            p.name = info.ins[i].name;
+            p.color = typeColor(info.inTypes[i]);
+            p.visible = info.inVisible[i];
+            p.connected = graph_.linkTo(node.id, static_cast<int>(i)) != nullptr;
+            p.inlineWidth = inlineWidth(info.ins[i], info.inTypes[i]);
         }
-        w = std::max(w, 130.0f);
-        const float h = kHeader + static_cast<float>(optionRows) * kRow + static_cast<float>(rows) * kRow + 6;
-        l.header = kHeader * z;
-        l.min = toScreen(node.x, node.y);
-        l.max = ImVec2(l.min.x + w * z, l.min.y + h * z);
-        // pins
-        const float firstRow = node.y + kHeader + static_cast<float>(optionRows) * kRow + kRow * 0.5f + 2;
-        l.inPins.assign(l.ins.size(), ImVec2(-1e9f, -1e9f));
-        int r = 0;
-        for (size_t i = 0; i < l.ins.size(); ++i) {
-            if (!l.inVisible[i]) continue;
-            l.inPins[i] = toScreen(node.x, firstRow + static_cast<float>(r++) * kRow);
+        for (size_t i = 0; i < info.outs.size(); ++i) {
+            editor::CanvasPort& p = n.outs.emplace_back();
+            p.name = info.outs[i].name;
+            p.color = typeColor(info.outTypes[i]);
+            for (const Link& link : graph_.links)
+                if (link.fromNode == node.id && link.fromPort == static_cast<int>(i)) p.connected = true;
         }
-        for (size_t i = 0; i < l.outs.size(); ++i) l.outPins.push_back(toScreen(node.x + w, firstRow + static_cast<float>(i) * kRow));
+    }
+}
+
+void GraphEditor::canvasLinks(std::vector<editor::CanvasLink>& links) {
+    for (const Link& l : graph_.links) {
+        auto from = info_.find(l.fromNode);
+        const PortType t = from != info_.end() && l.fromPort < static_cast<int>(from->second.outTypes.size())
+                               ? from->second.outTypes[static_cast<size_t>(l.fromPort)]
+                               : PortType::Float;
+        links.push_back({{l.fromNode, l.fromPort, true}, {l.toNode, l.toPort, false}, typeColor(t)});
     }
 }
 
-GraphEditor::PinRef GraphEditor::pinAt(ImVec2 s) const {
-    const float r = std::max(8.0f, kPin * 2.0f * graph_.zoom);
-    for (auto it = graph_.nodes.rbegin(); it != graph_.nodes.rend(); ++it) {
-        auto l = layout_.find(it->id);
-        if (l == layout_.end()) continue;
-        for (size_t i = 0; i < l->second.outPins.size(); ++i) {
-            const ImVec2 p = l->second.outPins[i];
-            if ((p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y) < r * r) return {it->id, static_cast<int>(i), true};
-        }
-        for (size_t i = 0; i < l->second.inPins.size(); ++i) {
-            const ImVec2 p = l->second.inPins[i];
-            if ((p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y) < r * r) return {it->id, static_cast<int>(i), false};
-        }
-    }
-    return {};
-}
-
-NodeId GraphEditor::nodeAt(ImVec2 s) const {
-    for (auto it = graph_.nodes.rbegin(); it != graph_.nodes.rend(); ++it) {
-        auto l = layout_.find(it->id);
-        if (l != layout_.end() && s.x >= l->second.min.x && s.x <= l->second.max.x && s.y >= l->second.min.y && s.y <= l->second.max.y) return it->id;
-    }
-    return kNoNode;
-}
-
-namespace {
-ImVec2 bezier(ImVec2 p0, ImVec2 p1, ImVec2 p2, ImVec2 p3, float t) {
-    const float u = 1 - t;
-    const float a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-    return ImVec2(a * p0.x + b * p1.x + c * p2.x + d * p3.x, a * p0.y + b * p1.y + c * p2.y + d * p3.y);
-}
-void linkCurve(ImVec2 a, ImVec2 b, float zoom, ImVec2& c1, ImVec2& c2) {
-    const float d = std::max(40.0f * zoom, std::abs(b.x - a.x) * 0.5f);
-    c1 = ImVec2(a.x + d, a.y);
-    c2 = ImVec2(b.x - d, b.y);
-}
-}  // namespace
-
-int GraphEditor::linkAt(ImVec2 s) const {
-    for (size_t i = 0; i < graph_.links.size(); ++i) {
-        const Link& link = graph_.links[i];
-        auto a = layout_.find(link.fromNode), b = layout_.find(link.toNode);
-        if (a == layout_.end() || b == layout_.end() || link.fromPort >= static_cast<int>(a->second.outPins.size()) ||
-            link.toPort >= static_cast<int>(b->second.inPins.size()))
-            continue;
-        const ImVec2 p0 = a->second.outPins[static_cast<size_t>(link.fromPort)], p3 = b->second.inPins[static_cast<size_t>(link.toPort)];
-        ImVec2 p1, p2;
-        linkCurve(p0, p3, graph_.zoom, p1, p2);
-        for (int k = 0; k <= 24; ++k) {
-            const ImVec2 p = bezier(p0, p1, p2, p3, static_cast<float>(k) / 24.0f);
-            if ((p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y) < 36.0f) return static_cast<int>(i);
-        }
-    }
-    return -1;
-}
-
-bool GraphEditor::drawInlineValue(Node& node, int input, const PortDef& port, PortType type, ImVec2 at, float width) {
-    const float z = graph_.zoom;
+bool GraphEditor::drawInlineValue(Node& node, int input, const PortDef& port, PortType type, ImVec2 at, float width, float z) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float fontSize = ImGui::GetFontSize();
     if (port.binding != Binding::None) {
@@ -1112,401 +982,147 @@ bool GraphEditor::drawInlineValue(Node& node, int input, const PortDef& port, Po
     return c;
 }
 
-void GraphEditor::drawNode(Node& node, NodeLayout& l) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float z = graph_.zoom;
-    const float fontSize = ImGui::GetFontSize();
-    const bool selected = selection_.count(node.id) > 0;
-    const std::string error = errorOf(node.id);
-    const float rounding = 6.0f * z;
-    dl->AddRectFilled(ImVec2(l.min.x + 3 * z, l.min.y + 4 * z), ImVec2(l.max.x + 3 * z, l.max.y + 4 * z), IM_COL32(0, 0, 0, 70), rounding);  // shadow
-    dl->AddRectFilled(l.min, l.max, IM_COL32(38, 39, 44, 245), rounding);
-    dl->AddRectFilled(l.min, ImVec2(l.max.x, l.min.y + l.header), headerColor(l.def), rounding, ImDrawFlags_RoundTop);
-    const std::string title = nodeTitle(node);
-    dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, l.min.y + (l.header - fontSize) * 0.5f), IM_COL32(240, 240, 240, 255), title.c_str());
-    if (previewedNode_ == node.id) dl->AddCircleFilled(ImVec2(l.max.x - 10 * z, l.min.y + l.header * 0.5f), 4 * z, IM_COL32(120, 220, 255, 255));
-    const ImU32 border = !error.empty() ? IM_COL32(235, 70, 70, 255) : selected ? IM_COL32(255, 200, 70, 255) : IM_COL32(20, 20, 24, 255);
-    dl->AddRect(l.min, l.max, border, rounding, (selected || !error.empty() ? 2.0f : 1.0f) * std::max(z, 0.6f));
-
-    ImGui::PushID(static_cast<int>(node.id));
+void GraphEditor::drawNodeWidgets(const editor::CanvasNode& cn, const editor::CanvasNodeLayout& l, float z) {
+    Node* node = graph_.find(cn.id);
+    auto infoIt = info_.find(cn.id);
+    if (!node || infoIt == info_.end() || z < 0.45f) return;
+    const NodeInfo& info = infoIt->second;
     bool c = false;
     std::string valueEdit;  // an inline value was edited: the reference of its live slot
-    const bool widgets = z >= 0.45f;
-    // options on the node (choices, short texts)
-    float y = l.min.y + l.header;
-    if (l.def && node.type != "property" && node.type != "util.custom") {
-        for (const OptionDef& o : l.def->options) {
-            if (o.multiline || (o.choices.empty() && (o.name == "Property" || o.name == "File" || o.name == "Input"))) continue;
-            const float cy = y + kRow * z * 0.5f;
-            dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, cy - fontSize * 0.5f), IM_COL32(170, 170, 180, 255), o.name.c_str());
-            if (widgets) {
-                const float labelW = ImGui::CalcTextSize(o.name.c_str()).x + 12 * z;
-                ImGui::SetCursorScreenPos(ImVec2(l.min.x + kPad * z + labelW, cy - ImGui::GetFrameHeight() * 0.5f));
-                ImGui::SetNextItemWidth(std::max(40.0f * z, l.max.x - l.min.x - 2 * kPad * z - labelW));
-                ImGui::PushID(o.name.c_str());
-                if (!o.choices.empty()) {
-                    int& v = node.choices[o.name];
-                    v = std::clamp(v, 0, static_cast<int>(o.choices.size()) - 1);
-                    if (ImGui::BeginCombo("##o", o.choices[static_cast<size_t>(v)].c_str())) {
-                        for (size_t i = 0; i < o.choices.size(); ++i)
-                            if (ImGui::Selectable(o.choices[i].c_str(), static_cast<int>(i) == v)) v = static_cast<int>(i), c = true;
-                        ImGui::EndCombo();
-                    }
-                } else {
-                    auto it = node.texts.find(o.name);
-                    if (it == node.texts.end()) it = node.texts.emplace(o.name, o.defaultText).first;
-                    c |= inputString("##t", it->second);
-                }
-                ImGui::PopID();
+    for (size_t i = 0; i < info.options.size(); ++i) {
+        const OptionDef& o = *info.options[i];
+        ImGui::SetCursorScreenPos(ImVec2(l.optionWidgets[i].x, l.optionWidgets[i].y - ImGui::GetFrameHeight() * 0.5f));
+        ImGui::SetNextItemWidth(l.optionWidths[i]);
+        ImGui::PushID(o.name.c_str());
+        if (!o.choices.empty()) {
+            int& v = node->choices[o.name];
+            v = std::clamp(v, 0, static_cast<int>(o.choices.size()) - 1);
+            if (ImGui::BeginCombo("##o", o.choices[static_cast<size_t>(v)].c_str())) {
+                for (size_t k = 0; k < o.choices.size(); ++k)
+                    if (ImGui::Selectable(o.choices[k].c_str(), static_cast<int>(k) == v)) v = static_cast<int>(k), c = true;
+                ImGui::EndCombo();
             }
-            y += kRow * z;
+        } else {
+            auto it = node->texts.find(o.name);
+            if (it == node->texts.end()) it = node->texts.emplace(o.name, o.defaultText).first;
+            c |= inputString("##t", it->second);
         }
+        ImGui::PopID();
     }
-    // ports
-    for (size_t i = 0; i < l.ins.size(); ++i) {
-        if (!l.inVisible[i]) continue;
-        const ImVec2 p = l.inPins[i];
-        const bool linked = graph_.linkTo(node.id, static_cast<int>(i)) != nullptr;
-        const ImU32 col = typeColor(l.inTypes[i]);
-        if (linked) dl->AddCircleFilled(p, kPin * z, col);
-        else dl->AddCircle(p, kPin * z, col, 0, 1.5f * std::max(z, 0.6f));
-        dl->AddText(nullptr, fontSize, ImVec2(p.x + 10 * z, p.y - fontSize * 0.5f), IM_COL32(215, 215, 220, 255), l.ins[i].name.c_str());
-        if (!linked && widgets) {
-            const float x = p.x + 10 * z + ImGui::CalcTextSize(l.ins[i].name.c_str()).x + 6 * z;
-            if (drawInlineValue(node, static_cast<int>(i), l.ins[i], l.inTypes[i], ImVec2(x, p.y), inlineWidth(l.ins[i], l.inTypes[i])))
-                valueEdit = l.inTypes[i] == PortType::Texture2D ? "_Tex" + std::to_string(node.id) + "_" + std::to_string(i)
-                                                                 : liveReference(node.id, static_cast<int>(i));
-        }
+    for (size_t i = 0; i < info.ins.size(); ++i) {
+        if (!info.inVisible[i] || cn.ins[i].connected) continue;
+        if (drawInlineValue(*node, static_cast<int>(i), info.ins[i], info.inTypes[i], l.inValues[i], inlineWidth(info.ins[i], info.inTypes[i]), z))
+            valueEdit = info.inTypes[i] == PortType::Texture2D ? "_Tex" + std::to_string(node->id) + "_" + std::to_string(i)
+                                                                : liveReference(node->id, static_cast<int>(i));
     }
-    for (size_t i = 0; i < l.outs.size(); ++i) {
-        const ImVec2 p = l.outPins[i];
-        const ImU32 col = typeColor(l.outTypes[i]);
-        bool linked = false;
-        for (const Link& link : graph_.links)
-            if (link.fromNode == node.id && link.fromPort == static_cast<int>(i)) linked = true;
-        if (linked) dl->AddCircleFilled(p, kPin * z, col);
-        else dl->AddCircle(p, kPin * z, col, 0, 1.5f * std::max(z, 0.6f));
-        const float tw = ImGui::CalcTextSize(l.outs[i].name.c_str()).x;
-        dl->AddText(nullptr, fontSize, ImVec2(p.x - 10 * z - tw, p.y - fontSize * 0.5f), IM_COL32(215, 215, 220, 255), l.outs[i].name.c_str());
-    }
-    ImGui::PopID();
     if (c) changed();
     else if (!valueEdit.empty()) valueChanged(valueEdit);
 }
 
-void GraphEditor::drawCanvas() {
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(28, 29, 33, 255));
-    ImGui::BeginChild("canvas", ImVec2(0, 0), ImGuiChildFlags_None, flags);
-    ImGui::PopStyleColor();
-    canvasMin_ = ImGui::GetCursorScreenPos();
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    canvasMax_ = ImVec2(canvasMin_.x + avail.x, canvasMin_.y + avail.y);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImGuiIO& io = ImGui::GetIO();
-    const float z = graph_.zoom;
+void GraphEditor::moveNodes(const std::set<editor::CanvasNodeId>& nodes, float dx, float dy) {
+    for (NodeId id : nodes)
+        if (Node* n = graph_.find(id)) {
+            n->x += dx;
+            n->y += dy;
+        }
+    undo_.markChanged();
+    ++revision_;  // positions are saved too (no recompile needed)
+}
 
-    // grid
-    const float step = 20.0f * z;
-    if (step > 4.0f) {
-        const float ox = std::fmod(-graph_.viewX * z, step), oy = std::fmod(-graph_.viewY * z, step);
-        int k = static_cast<int>(std::floor(graph_.viewX / 20.0f));
-        for (float x = canvasMin_.x + ox; x < canvasMax_.x; x += step, ++k)
-            dl->AddLine(ImVec2(x, canvasMin_.y), ImVec2(x, canvasMax_.y), k % 5 == 0 ? IM_COL32(48, 49, 55, 255) : IM_COL32(36, 37, 42, 255));
-        k = static_cast<int>(std::floor(graph_.viewY / 20.0f));
-        for (float y = canvasMin_.y + oy; y < canvasMax_.y; y += step, ++k)
-            dl->AddLine(ImVec2(canvasMin_.x, y), ImVec2(canvasMax_.x, y), k % 5 == 0 ? IM_COL32(48, 49, 55, 255) : IM_COL32(36, 37, 42, 255));
-    }
+void GraphEditor::bringToFront(editor::CanvasNodeId node) {
+    auto it = std::find_if(graph_.nodes.begin(), graph_.nodes.end(), [&](const Node& n) { return n.id == node; });
+    if (it != graph_.nodes.end()) std::rotate(it, it + 1, graph_.nodes.end());
+}
 
-    // text and widgets at the zoomed size
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * z);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3 * z, 1 * z));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(3 * z, 2 * z));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * z);
-    // sizes are measured at zoom 1 (graph units)
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);
-    layoutNodes();
-    ImGui::PopFont();
+bool GraphEditor::connect(editor::CanvasPin output, editor::CanvasPin input) {
+    std::string why;
+    if (graph_.connect(output.node, output.port, input.node, input.port, &why)) {
+        changed();
+        return true;
+    }
+    if (!why.empty()) logWarn("{}", trf("Cannot connect: {}", why));
+    return false;
+}
 
-    // links (behind the nodes)
-    const ImVec2 mouse = io.MousePos;
-    const bool canvasHovered = ImGui::IsWindowHovered() && mouse.x >= canvasMin_.x && mouse.y >= canvasMin_.y && mouse.x < canvasMax_.x &&
-                               mouse.y < canvasMax_.y;
-    hoveredLink_ = canvasHovered && drag_ == Drag::None ? linkAt(mouse) : -1;
-    for (size_t i = 0; i < graph_.links.size(); ++i) {
-        const Link& link = graph_.links[i];
-        auto a = layout_.find(link.fromNode), b = layout_.find(link.toNode);
-        if (a == layout_.end() || b == layout_.end() || link.fromPort >= static_cast<int>(a->second.outPins.size()) ||
-            link.toPort >= static_cast<int>(b->second.inPins.size()) || !b->second.inVisible[static_cast<size_t>(link.toPort)])
-            continue;
-        const ImVec2 p0 = a->second.outPins[static_cast<size_t>(link.fromPort)], p3 = b->second.inPins[static_cast<size_t>(link.toPort)];
-        ImVec2 p1, p2;
-        linkCurve(p0, p3, z, p1, p2);
-        const bool hot = static_cast<int>(i) == hoveredLink_;
-        dl->AddBezierCubic(p0, p1, p2, p3, typeColor(a->second.outTypes[static_cast<size_t>(link.fromPort)], hot ? 255 : 200),
-                           (hot ? 3.5f : 2.2f) * std::max(z, 0.5f));
-    }
-    if (drag_ == Drag::Link && dragPin_.valid()) {
-        auto l = layout_.find(dragPin_.node);
-        if (l != layout_.end()) {
-            const ImVec2 pin = dragPin_.output ? l->second.outPins[static_cast<size_t>(dragPin_.port)] : l->second.inPins[static_cast<size_t>(dragPin_.port)];
-            const PortType t = dragPin_.output ? l->second.outTypes[static_cast<size_t>(dragPin_.port)] : l->second.inTypes[static_cast<size_t>(dragPin_.port)];
-            const ImVec2 a = dragPin_.output ? pin : mouse, b = dragPin_.output ? mouse : pin;
-            ImVec2 p1, p2;
-            linkCurve(a, b, z, p1, p2);
-            dl->AddBezierCubic(a, p1, p2, b, typeColor(t), 2.5f * std::max(z, 0.5f));
-        }
-    }
+editor::CanvasPin GraphEditor::detachInput(editor::CanvasPin input) {
+    const Link* link = graph_.linkTo(input.node, input.port);
+    if (!link) return {};
+    const editor::CanvasPin from{link->fromNode, link->fromPort, true};
+    graph_.disconnectInput(input.node, input.port);
+    changed();
+    return from;
+}
 
-    // nodes, in order (the last is on top)
-    for (Node& node : graph_.nodes) {
-        auto it = layout_.find(node.id);
-        if (it == layout_.end()) continue;
-        const NodeLayout& l = it->second;
-        if (l.max.x < canvasMin_.x || l.min.x > canvasMax_.x || l.max.y < canvasMin_.y || l.min.y > canvasMax_.y) continue;  // off screen
-        drawNode(node, it->second);
-    }
-    ImGui::PopStyleVar(3);
-    ImGui::PopFont();
+void GraphEditor::deleteLink(const editor::CanvasLink& link) {
+    const auto it = std::find_if(graph_.links.begin(), graph_.links.end(), [&](const Link& l) {
+        return l.fromNode == link.from.node && l.fromPort == link.from.port && l.toNode == link.to.node && l.toPort == link.to.port;
+    });
+    if (it == graph_.links.end()) return;
+    graph_.links.erase(it);
+    changed();
+}
 
-    // node tooltips (descriptions / errors)
-    const bool overWidget = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive();
-    const NodeId hoveredNode = canvasHovered ? nodeAt(mouse) : kNoNode;
-    if (hoveredNode && !overWidget && drag_ == Drag::None) {
-        const NodeLayout& l = layout_[hoveredNode];
-        const std::string error = errorOf(hoveredNode);
-        if (mouse.y < l.min.y + l.header || !error.empty()) {
-            if (ImGui::BeginTooltip()) {
-                if (l.def) ImGui::TextUnformatted(l.def->description.c_str());
-                if (!error.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", error.c_str());
-                ImGui::EndTooltip();
-            }
-        }
-    }
+void GraphEditor::disconnectNodes(const std::set<editor::CanvasNodeId>& nodes) {
+    graph_.links.erase(std::remove_if(graph_.links.begin(), graph_.links.end(), [&](const Link& l) { return nodes.count(l.fromNode) || nodes.count(l.toNode); }),
+                       graph_.links.end());
+    changed();
+}
 
-    // ---- mouse
-    if (canvasHovered && !overWidget) {
-        if (io.MouseWheel != 0) {  // zoom around the cursor
-            const ImVec2 before = toGraph(mouse);
-            graph_.zoom = std::clamp(graph_.zoom * (io.MouseWheel > 0 ? 1.12f : 1.0f / 1.12f), 0.2f, 2.5f);
-            graph_.viewX = before.x - (mouse.x - canvasMin_.x) / graph_.zoom;
-            graph_.viewY = before.y - (mouse.y - canvasMin_.y) / graph_.zoom;
+void GraphEditor::nodeClicked(editor::CanvasNodeId node, bool doubleClick) {
+    inspectorTab_ = InspectorTab::Node;
+    if (doubleClick)
+        if (const Node* n = graph_.find(node); n && n->type == "property") {
+            selectedProperty_ = n->texts.count("Property") ? n->texts.at("Property") : std::string();
+            inspectorTab_ = InspectorTab::Property;
         }
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            ImGui::SetWindowFocus();
-            dragStart_ = mouse;
-            const PinRef pin = pinAt(mouse);
-            if (pin.valid()) {
-                drag_ = Drag::Link;
-                dragPin_ = pin;
-                if (!pin.output) {  // dragging a connected input picks its link up
-                    if (const Link* link = graph_.linkTo(pin.node, pin.port)) {
-                        dragPin_ = {link->fromNode, link->fromPort, true};
-                        graph_.disconnectInput(pin.node, pin.port);
-                        changed();
-                    }
-                }
-            } else if (hoveredLink_ >= 0 && io.KeyAlt) {
-                graph_.links.erase(graph_.links.begin() + hoveredLink_);
-                changed();
-            } else if (hoveredNode) {
-                if (io.KeyCtrl || io.KeyShift) {
-                    if (!selection_.erase(hoveredNode)) selection_.insert(hoveredNode);
-                } else if (!selection_.count(hoveredNode)) {
-                    selection_ = {hoveredNode};
-                }
-                inspectorTab_ = InspectorTab::Node;
-                // bring to front
-                auto it = std::find_if(graph_.nodes.begin(), graph_.nodes.end(), [&](const Node& n) { return n.id == hoveredNode; });
-                if (it != graph_.nodes.end()) std::rotate(it, it + 1, graph_.nodes.end());
-                drag_ = Drag::Nodes;
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                    if (const Node* n = graph_.find(hoveredNode); n && n->type == "property") {
-                        selectedProperty_ = n->texts.count("Property") ? n->texts.at("Property") : std::string();
-                        inspectorTab_ = InspectorTab::Property;
-                    }
-            } else {
-                if (!io.KeyCtrl && !io.KeyShift) selection_.clear();
-                drag_ = io.KeyAlt ? Drag::Pan : Drag::Box;
-            }
-        }
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) drag_ = Drag::Pan;
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-            dragStart_ = mouse;
-            rightDragged_ = false;
-        }
-    }
-    // dragging
-    if (drag_ == Drag::Nodes && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
-        for (NodeId id : selection_)
-            if (Node* n = graph_.find(id)) {
-                n->x += io.MouseDelta.x / graph_.zoom;
-                n->y += io.MouseDelta.y / graph_.zoom;
-            }
-        if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
-            pendingCommit_ = true;
-            ++revision_;  // positions are saved too (no recompile needed)
-        }
-    }
-    if (drag_ == Drag::Pan || (ImGui::IsMouseDragging(ImGuiMouseButton_Right, 4.0f) && canvasHovered) || (rightDragged_ && ImGui::IsMouseDown(ImGuiMouseButton_Right))) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) rightDragged_ = true;
-        graph_.viewX -= io.MouseDelta.x / graph_.zoom;
-        graph_.viewY -= io.MouseDelta.y / graph_.zoom;
-    }
-    if (drag_ == Drag::Box) {
-        const ImVec2 a(std::min(dragStart_.x, mouse.x), std::min(dragStart_.y, mouse.y)), b(std::max(dragStart_.x, mouse.x), std::max(dragStart_.y, mouse.y));
-        dl->AddRectFilled(a, b, IM_COL32(90, 150, 255, 40));
-        dl->AddRect(a, b, IM_COL32(90, 150, 255, 200));
-        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-            for (const auto& [id, l] : layout_)
-                if (l.max.x >= a.x && l.min.x <= b.x && l.max.y >= a.y && l.min.y <= b.y) selection_.insert(id);
-        }
-    }
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (drag_ == Drag::Link && dragPin_.valid()) {
-            const PinRef target = pinAt(mouse);
-            if (target.valid() && target.output != dragPin_.output) {
-                std::string why;
-                const bool ok = dragPin_.output ? graph_.connect(dragPin_.node, dragPin_.port, target.node, target.port, &why)
-                                                : graph_.connect(target.node, target.port, dragPin_.node, dragPin_.port, &why);
-                if (ok) changed();
-                else if (!why.empty()) logWarn("{}", trf("Cannot connect: {}", why));
-            } else if (!target.valid() && canvasHovered) {
-                // dropped on empty space: pick a node to connect
-                openSearch_ = true;
-                searchGraphPos_ = toGraph(mouse);
-                searchPin_ = dragPin_;
-            }
-        }
-        drag_ = Drag::None;
-        dragPin_ = {};
-    }
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Middle) && drag_ == Drag::Pan) drag_ = Drag::None;
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-        if (!rightDragged_ && canvasHovered && !overWidget) {
-            if (hoveredNode) {
-                if (!selection_.count(hoveredNode)) selection_ = {hoveredNode};
-                ImGui::OpenPopup("nodeMenu");
-            } else if (hoveredLink_ >= 0) {
-                ImGui::OpenPopup("linkMenu");
-            } else {
-                openSearch_ = true;
-                searchGraphPos_ = toGraph(mouse);
-                searchPin_ = {};
-            }
-        }
-        rightDragged_ = false;
-    }
-    static int menuLink = -1;
-    if (ImGui::IsPopupOpen("linkMenu") && menuLink < 0) menuLink = hoveredLink_;
-    if (ImGui::BeginPopup("linkMenu")) {
-        if (ImGui::MenuItem(tr("Delete link")) && menuLink >= 0 && menuLink < static_cast<int>(graph_.links.size())) {
-            graph_.links.erase(graph_.links.begin() + menuLink);
-            changed();
-        }
-        ImGui::EndPopup();
-    } else {
-        menuLink = -1;
-    }
-    if (ImGui::BeginPopup("nodeMenu")) {
-        if (ImGui::MenuItem(tr("Copy"), "Ctrl+C")) copySelection();
-        if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) duplicateSelection();
-        if (ImGui::MenuItem(tr("Preview this node"), nullptr, previewSelected_ && selection_.size() == 1)) {
-            previewSelected_ = !previewSelected_ || selection_.size() != 1;
-            requestCompile();
-        }
-        if (ImGui::MenuItem(tr("Disconnect all"))) {
-            for (NodeId id : selection_)
-                graph_.links.erase(std::remove_if(graph_.links.begin(), graph_.links.end(), [&](const Link& l) { return l.fromNode == id || l.toNode == id; }),
-                                   graph_.links.end());
-            changed();
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("Delete"), "Del")) deleteSelection();
-        ImGui::EndPopup();
-    }
+}
 
-    // properties dropped from the blackboard
-    if (ImGui::BeginDragDropTargetCustom(ImRect(canvasMin_, canvasMax_), ImGui::GetID("canvasDrop"))) {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("SG_PROPERTY")) {
-            const NodeId id = addNode("property", toGraph(mouse));
-            graph_.find(id)->texts["Property"] = static_cast<const char*>(p->Data);
-            changed();
-        }
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("SG_ENGINE")) {
-            const NodeId id = addNode("engine", toGraph(mouse));
-            graph_.find(id)->texts["Input"] = static_cast<const char*>(p->Data);
-            changed();
-        }
-        ImGui::EndDragDropTarget();
+void GraphEditor::nodeMenu(const std::set<editor::CanvasNodeId>& selection) {
+    if (ImGui::MenuItem(tr("Preview this node"), nullptr, previewSelected_ && selection.size() == 1)) {
+        previewSelected_ = !previewSelected_ || selection.size() != 1;
+        requestCompile();
     }
+}
 
-    // ---- keys
-    if (focused_ && !io.WantTextInput) {
-        const ImVec2 at = canvasHovered ? toGraph(mouse) : toGraph(ImVec2((canvasMin_.x + canvasMax_.x) * 0.5f, (canvasMin_.y + canvasMax_.y) * 0.5f));
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) deleteSelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) {
-            copySelection();
-            deleteSelection();
-        }
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) paste(at);
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false))
-            for (const Node& n : graph_.nodes) selection_.insert(n.id);
-        if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) undo();
-        if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Y, false) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)))) redo();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
-        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) frameNodes(!selection_.empty());
-        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-            openSearch_ = true;
-            searchGraphPos_ = at;
-            searchPin_ = {};
-        }
+void GraphEditor::canvasDrop(float x, float y) {
+    // properties and engine inputs dropped from the side panel
+    if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("SG_PROPERTY")) {
+        const NodeId id = addNode("property", ImVec2(x, y));
+        graph_.find(id)->texts["Property"] = static_cast<const char*>(p->Data);
+        changed();
     }
-
-    drawPreviewOverlay(canvasMin_, canvasMax_);
-    ImGui::EndChild();
+    if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("SG_ENGINE")) {
+        const NodeId id = addNode("engine", ImVec2(x, y));
+        graph_.find(id)->texts["Input"] = static_cast<const char*>(p->Data);
+        changed();
+    }
 }
 
 // ==================================================================================== node search
 
 void GraphEditor::drawSearchPopup() {
-    if (openSearch_) {
-        ImGui::OpenPopup("##sgsearch");
-        openSearch_ = false;
-        searchText_.clear();
-        searchIndex_ = 0;
-        ImGui::SetNextWindowPos(ImGui::GetIO().MousePos);
-    }
-    ImGui::SetNextWindowSize(ImVec2(340, 420));
-    if (!ImGui::BeginPopup("##sgsearch")) return;
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(-1);
-    if (inputString("##q", searchText_)) searchIndex_ = 0;
-    if (ImGui::IsItemHovered() || ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus();
-
+    if (!search_.isOpen()) return;
+    const editor::CanvasPin pin = search_.pin();
     // what the pending link needs
     PortType pinType = PortType::Float;
     bool filterByPin = false;
-    if (searchPin_.valid()) {
-        auto l = layout_.find(searchPin_.node);
-        if (l != layout_.end()) {
-            pinType = searchPin_.output ? l->second.outTypes[static_cast<size_t>(searchPin_.port)] : l->second.inTypes[static_cast<size_t>(searchPin_.port)];
-            filterByPin = true;
+    if (pin.valid()) {
+        auto it = info_.find(pin.node);
+        if (it != info_.end()) {
+            const std::vector<PortType>& types = pin.output ? it->second.outTypes : it->second.inTypes;
+            if (pin.port < static_cast<int>(types.size())) {
+                pinType = types[static_cast<size_t>(pin.port)];
+                filterByPin = true;
+            }
         }
     }
-    struct Entry {
+    struct Choice {
         const NodeDef* def = nullptr;
         const Property* property = nullptr;
         const EngineInput* engine = nullptr;
-        int score = 0;
-        std::string label() const { return property ? property->name : engine ? engine->group + " " + engine->name : def->name; }
-        std::string key() const { return property ? property->id : engine ? engine->id : def->id; }
-        std::string category() const { return property ? tr("Properties") : engine ? std::string(tr("Engine Inputs")) : def->category; }
     };
-    std::vector<Entry> entries;
-    const std::string q = lower(searchText_);
+    std::vector<Choice> choices;
+    std::vector<editor::NodeSearchEntry> entries;
     for (const NodeDef& def : NodeLibrary::instance().all()) {
         if (def.hidden || def.id.rfind("vfx.", 0) == 0) continue;  // VFX Graph nodes (package me.vfx) are not shader nodes
         if (filterByPin) {
@@ -1514,104 +1130,50 @@ void GraphEditor::drawSearchPopup() {
             sample.type = def.id;
             for (const OptionDef& o : def.options)
                 if (o.choices.empty()) sample.texts[o.name] = o.defaultText;
-            if (!hasCompatiblePort(def, sample, pinType, searchPin_.output)) continue;
+            if (!hasCompatiblePort(sample, pinType, pin.output)) continue;
         }
-        int score = 0;
-        if (!q.empty()) {
-            const std::string name = lower(def.name);
-            if (name.rfind(q, 0) == 0) score = 100;
-            else if (name.find(q) != std::string::npos) score = 60;
-            else if (lower(def.category).find(q) != std::string::npos) score = 20;
-            else
-                for (const std::string& k : def.keywords)
-                    if (lower(k).find(q) != std::string::npos) score = std::max(score, 40);
-            if (!score) continue;
-        }
-        entries.push_back({&def, nullptr, nullptr, score});
+        choices.push_back({&def, nullptr, nullptr});
+        entries.push_back({def.name, def.category, def.description, def.keywords, def.id});
     }
     for (const Property& p : graph_.properties) {
-        if (!q.empty() && lower(p.name).find(q) == std::string::npos) continue;
-        entries.push_back({nullptr, &p, nullptr, q.empty() ? 0 : 80});
+        choices.push_back({nullptr, &p, nullptr});
+        entries.push_back({p.name, tr("Properties"), {}, {}, "property:" + p.id});
     }
     for (const EngineInput& e : engineInputs()) {
-        if (filterByPin && !(searchPin_.output ? false : canConnect(e.type, pinType))) continue;
-        int score = 0;
-        if (!q.empty()) {
-            const std::string name = lower(e.group + " " + e.name);
-            if (name.rfind(q, 0) == 0) score = 90;
-            else if (name.find(q) != std::string::npos) score = 50;
-            else continue;
-        }
-        entries.push_back({nullptr, nullptr, &e, score});
+        if (filterByPin && !(pin.output ? false : canConnect(e.type, pinType))) continue;
+        choices.push_back({nullptr, nullptr, &e});
+        entries.push_back({e.group + " " + e.name, tr("Engine Inputs"), e.description, {}, "engine:" + e.id});
     }
-    if (!q.empty())
-        std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.score > b.score; });
-
-    auto create = [&](const Entry& e) {
-        NodeId id = kNoNode;
-        if (e.property) {
-            id = addNode("property", searchGraphPos_);
-            graph_.find(id)->texts["Property"] = e.property->id;
-        } else if (e.engine) {
-            id = addNode("engine", searchGraphPos_);
-            graph_.find(id)->texts["Input"] = e.engine->id;
-        } else {
-            id = addNode(e.def->id, searchGraphPos_);
-        }
-        if (searchPin_.valid()) {
-            std::vector<PortDef> ins, outs;
-            NodeLibrary::instance().portsOf(*graph_.find(id), ins, outs, &graph_);
-            if (searchPin_.output) {
-                for (size_t i = 0; i < ins.size(); ++i)
-                    if (canConnect(pinType, ins[i].type) && graph_.connect(searchPin_.node, searchPin_.port, id, static_cast<int>(i))) break;
-            } else {
-                for (size_t i = 0; i < outs.size(); ++i)
-                    if (canConnect(outs[i].type, pinType) && graph_.connect(id, static_cast<int>(i), searchPin_.node, searchPin_.port)) break;
-                // the new node goes to the left of the input it feeds
-                graph_.find(id)->x -= 220;
-            }
-        }
-        changed();
-        ImGui::CloseCurrentPopup();
-    };
-
-    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) searchIndex_ = std::min(searchIndex_ + 1, static_cast<int>(entries.size()) - 1);
-    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) searchIndex_ = std::max(searchIndex_ - 1, 0);
-    const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter);
-
-    ImGui::BeginChild("results");
-    if (q.empty()) {
-        // browse by category
-        std::map<std::string, std::vector<const Entry*>> byCategory;
-        for (const Entry& e : entries) byCategory[e.category()].push_back(&e);
-        for (const auto& [category, list] : byCategory) {
-            if (!ImGui::TreeNodeEx(category.c_str(), filterByPin ? ImGuiTreeNodeFlags_DefaultOpen : 0)) continue;
-            for (const Entry* e : list) {
-                const std::string label = e->label() + "##" + e->key();
-                if (ImGui::Selectable(label.c_str())) create(*e);
-                if (e->def && ImGui::IsItemHovered() && !e->def->description.empty()) ImGui::SetTooltip("%s", e->def->description.c_str());
-            }
-            ImGui::TreePop();
-        }
+    const int picked = search_.draw("##sgsearch", entries, filterByPin);
+    if (picked < 0) return;
+    const Choice& e = choices[static_cast<size_t>(picked)];
+    const ImVec2 at(search_.x(), search_.y());
+    NodeId id = kNoNode;
+    if (e.property) {
+        id = addNode("property", at);
+        graph_.find(id)->texts["Property"] = e.property->id;
+    } else if (e.engine) {
+        id = addNode("engine", at);
+        graph_.find(id)->texts["Input"] = e.engine->id;
     } else {
-        for (size_t i = 0; i < entries.size(); ++i) {
-            const Entry& e = entries[i];
-            const std::string label = e.label() + "##" + e.key();
-            const bool current = static_cast<int>(i) == searchIndex_;
-            if (ImGui::Selectable(label.c_str(), current) || (current && enter)) {
-                create(e);
-                break;
-            }
-            if (current) ImGui::SetScrollHereY();
-            ImGui::SameLine(220);
-            ImGui::TextDisabled("%s", e.property ? tr("Property") : e.engine ? tr("Engine Inputs") : e.def->category.c_str());
-            if (e.def && ImGui::IsItemHovered() && !e.def->description.empty()) ImGui::SetTooltip("%s", e.def->description.c_str());
-        }
-        if (entries.empty()) ImGui::TextDisabled("%s", tr("Nothing found."));
+        id = addNode(e.def->id, at);
     }
-    ImGui::EndChild();
-    ImGui::EndPopup();
+    if (pin.valid()) {
+        std::vector<PortDef> ins, outs;
+        NodeLibrary::instance().portsOf(*graph_.find(id), ins, outs, &graph_);
+        if (pin.output) {
+            for (size_t i = 0; i < ins.size(); ++i)
+                if (canConnect(pinType, ins[i].type) && graph_.connect(pin.node, pin.port, id, static_cast<int>(i))) break;
+        } else {
+            for (size_t i = 0; i < outs.size(); ++i)
+                if (canConnect(outs[i].type, pinType) && graph_.connect(id, static_cast<int>(i), pin.node, pin.port)) break;
+            // the new node goes to the left of the input it feeds
+            graph_.find(id)->x -= 220;
+        }
+    }
+    changed();
 }
+
 
 // ==================================================================================== preview, code, close
 

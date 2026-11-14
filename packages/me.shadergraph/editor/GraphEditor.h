@@ -4,9 +4,10 @@
 //   left:   Blackboard (material properties), Engine Inputs (camera, lights, time, ... to drag
 //           onto the canvas) and the Graph Inspector (graph settings, the
 //           selected node's settings, the selected property)
-//   center: the canvas: nodes and links. Right-click or Space: add a node. Drag from a pin:
-//           connect (drop on empty space: add a node already connected). Middle / right drag:
-//           pan, wheel: zoom, F: frame. Ctrl+C/V/D, Delete, Ctrl+Z/Y, Ctrl+S.
+//   center: the canvas (me/editor/NodeCanvas.h, shared with the other graph windows): nodes and
+//           links. Right-click or Space: add a node. Drag from a pin: connect (drop on empty
+//           space: add a node already connected). Middle / right drag: pan, wheel: zoom, F: frame.
+//           Ctrl+C/V/D, Delete, Ctrl+Z/Y, Ctrl+S.
 //   corner: the main preview (the graph compiled in the background as you edit).
 #include <filesystem>
 #include <map>
@@ -22,6 +23,7 @@
 #include "NodeLibrary.h"
 #include "Preview.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/editor/NodeCanvas.h"
 
 namespace me::editor {
 class EditorContext;
@@ -29,10 +31,10 @@ class EditorContext;
 
 namespace me::shadergraph {
 
-class GraphEditor {
+class GraphEditor : private editor::NodeCanvasHost {
 public:
     GraphEditor(editor::EditorContext& context, AssetId asset);
-    ~GraphEditor();
+    ~GraphEditor() override;
 
     bool load(std::string* error);
     // Draws the window. Returns false once it was closed.
@@ -48,20 +50,13 @@ public:
     const std::string& title() const { return name_; }
 
 private:
-    struct PinRef {
-        NodeId node = kNoNode;
-        int port = -1;
-        bool output = false;
-        bool valid() const { return node != kNoNode && port >= 0; }
-    };
-    struct NodeLayout {
-        ImVec2 min, max;  // screen rect
-        float header = 0;
-        std::vector<ImVec2> inPins, outPins;      // screen positions (by port index)
-        std::vector<bool> inVisible;              // master node ports hidden by settings
-        std::vector<PortDef> ins, outs;
-        std::vector<PortType> inTypes, outTypes;  // resolved for drawing (colors)
+    // A node as the canvas drew it last frame: its ports with the resolved types.
+    struct NodeInfo {
         const NodeDef* def = nullptr;
+        std::vector<PortDef> ins, outs;
+        std::vector<bool> inVisible;              // master node ports hidden by settings
+        std::vector<PortType> inTypes, outTypes;  // dynamic ports resolved (colors, the search)
+        std::vector<const OptionDef*> options;    // the option rows on the node
     };
 
     // --- actions (all go through these, so undo works)
@@ -70,14 +65,34 @@ private:
     // the new values at once when the value has a live slot, otherwise this is changed().
     void valueChanged(const std::string& reference);
     void commitUndo();
+    void restore(nlohmann::json doc);  // an undo / redo snapshot (the view stays)
     void undo();
     void redo();
     NodeId addNode(const std::string& type, ImVec2 graphPos);
-    void deleteSelection();
-    void duplicateSelection();
-    void copySelection();
-    void paste(ImVec2 graphPos);
-    void frameNodes(bool selectedOnly);
+    editor::CanvasView view() const { return {graph_.viewX, graph_.viewY, graph_.zoom}; }
+    void setView(const editor::CanvasView& v) { graph_.viewX = v.x, graph_.viewY = v.y, graph_.zoom = v.zoom; }
+
+    // --- the canvas
+    void canvasNodes(std::vector<editor::CanvasNode>& nodes) override;
+    void canvasLinks(std::vector<editor::CanvasLink>& links) override;
+    void drawNodeWidgets(const editor::CanvasNode& node, const editor::CanvasNodeLayout& layout, float zoom) override;
+    void moveNodes(const std::set<editor::CanvasNodeId>& nodes, float dx, float dy) override;
+    void bringToFront(editor::CanvasNodeId node) override;
+    bool connect(editor::CanvasPin output, editor::CanvasPin input) override;
+    editor::CanvasPin detachInput(editor::CanvasPin input) override;
+    void deleteLink(const editor::CanvasLink& link) override;
+    void disconnectNodes(const std::set<editor::CanvasNodeId>& nodes) override;
+    void deleteNodes(const std::set<editor::CanvasNodeId>& nodes) override;
+    void copyNodes(const std::set<editor::CanvasNodeId>& nodes) override;
+    std::set<editor::CanvasNodeId> paste(float x, float y) override;
+    void requestUndo() override { undo(); }
+    void requestRedo() override { redo(); }
+    void requestSave() override { save(); }
+    void openSearch(float x, float y, editor::CanvasPin pin) override { search_.open(x, y, pin); }
+    void nodeClicked(editor::CanvasNodeId node, bool doubleClick) override;
+    void nodeMenu(const std::set<editor::CanvasNodeId>& selection) override;
+    void canvasDrop(float x, float y) override;
+    void drawOverlay(ImVec2 min, ImVec2 max) override { drawPreviewOverlay(min, max); }
 
     // --- drawing
     void drawToolbar();
@@ -88,10 +103,7 @@ private:
     void drawGraphSettings();
     void drawNodeSettings(Node& node);
     void drawPropertySettings(Property& property);
-    void drawCanvas();
-    void layoutNodes();
-    void drawNode(Node& node, NodeLayout& layout);
-    bool drawInlineValue(Node& node, int input, const PortDef& port, PortType type, ImVec2 at, float width);
+    bool drawInlineValue(Node& node, int input, const PortDef& port, PortType type, ImVec2 at, float width, float zoom);
     void drawSearchPopup();
     void drawPreviewOverlay(ImVec2 canvasMin, ImVec2 canvasMax);
     void drawCodeWindow();
@@ -101,11 +113,6 @@ private:
     std::vector<PortDef> visibleInputs(const Node& node, std::vector<bool>& visible) const;
 
     // --- helpers
-    ImVec2 toScreen(float x, float y) const;
-    ImVec2 toGraph(ImVec2 screen) const;
-    PinRef pinAt(ImVec2 screen) const;
-    NodeId nodeAt(ImVec2 screen) const;
-    int linkAt(ImVec2 screen) const;
     void requestCompile();
     void pollCompile();
     std::string errorOf(NodeId node) const;
@@ -121,28 +128,13 @@ private:
     bool focusRequested_ = true;
     bool focused_ = false;
     bool closePrompt_ = false;
+    editor::JsonUndo undo_;
 
-    // undo
-    std::vector<nlohmann::json> undo_, redo_;
-    nlohmann::json committed_;
-    bool pendingCommit_ = false;
-
-    // canvas state
-    ImVec2 canvasMin_, canvasMax_;
-    std::map<NodeId, NodeLayout> layout_;
-    std::set<NodeId> selection_;
+    // canvas
+    editor::NodeCanvas canvas_;
+    editor::NodeSearch search_;
+    std::map<NodeId, NodeInfo> info_;
     std::string selectedProperty_;
-    enum class Drag { None, Nodes, Link, Box, Pan } drag_ = Drag::None;
-    PinRef dragPin_;
-    ImVec2 dragStart_;
-    bool rightDragged_ = false;
-    int hoveredLink_ = -1;
-    // node search
-    bool openSearch_ = false;
-    ImVec2 searchGraphPos_;
-    PinRef searchPin_;  // connect the new node to this pin
-    std::string searchText_;
-    int searchIndex_ = 0;
     // inspector
     enum class InspectorTab { Graph, Node, Property } inspectorTab_ = InspectorTab::Graph;
     std::string renameProperty_;

@@ -42,6 +42,7 @@ add_library(me_editor SHARED
     src/ProjectTools.cpp
     src/CrashHandler.cpp
     src/Thumbnails.cpp
+    src/NodeCanvas.cpp
     src/code/CodeDocument.cpp
     src/code/CodeEditor.cpp
     src/code/CodeEditorDraw.cpp
