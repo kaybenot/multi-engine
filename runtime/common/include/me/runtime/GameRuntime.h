@@ -4,11 +4,11 @@
 //
 //   <Game>Server/ or <Game>/          (one folder for the server, one for the client)
 //     <Game>Server.exe / <Game>.exe
-//     game.json                       name, startup scene, project settings, packages
+//     game.json                       name, project settings (maps: Project Settings > Maps), packages
 //     *.dll / lib*.so                 the core and the libraries of the game's packages
 //     Managed/                        Engine.Managed.dll (+ runtimeconfig) and Game.*.dll
 //                                     (the server gets Game.Server.dll, the client Game.Client.dll)
-//     Content/Assets/...              scenes, prefabs (+ .meta files with asset ids)
+//     Content/Assets/...              maps, scenes, prefabs (+ .meta files with asset ids)
 //     Managed/Database/               database drivers (server only, when the Database module is on)
 //     Content/Library/Imported/       converted meshes (client only)
 //     shaders/                        compiled shaders (client only)
@@ -20,6 +20,7 @@
 #include <string>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/maps/Maps.h"
 #include "me/packages/Package.h"
 #include "me/replication/RpcRegistry.h"
 #include "me/runtime/ProjectSettings.h"
@@ -31,7 +32,7 @@ class ManagedModule;
 
 struct GameConfig {
     std::string name = "Game";
-    std::string startupScene;  // relative to Content/, e.g. "Assets/Scenes/Main.scene"
+    std::string startupScene;  // projects from before maps: their default map's scene, relative to Content/
     std::string engineVersion;
     ProjectSettings settings;  // the project's settings when it was built
     std::vector<PackageManifest> packages;  // the packages in the build (libraries next to the executable)
@@ -68,6 +69,8 @@ public:
     const PackageSet& packages() const { return packages_; }
     const ComponentRegistry& components() const { return components_; }
     const RpcRegistry& rpcs() const { return rpcs_; }
+    // The game's maps (game.json: Project Settings > Maps; builds from before maps: their startup scene).
+    MapRegistry& maps() { return maps_; }
 
 private:
     std::filesystem::path dir_;
@@ -77,6 +80,7 @@ private:
     std::unique_ptr<ManagedModule> module_;
     ComponentRegistry components_;
     RpcRegistry rpcs_;
+    MapRegistry maps_;
 };
 
 // Folder of the running executable.

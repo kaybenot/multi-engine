@@ -63,11 +63,11 @@ Silnik i gra są osobno, jak w Unity/Unreal. Projekt to folder w dowolnym miejsc
 
 ```
 MojaGra/
-  MojaGra.meproject     nazwa, scena startowa
+  MojaGra.meproject     nazwa, wersja silnika
   ProjectSettings/      ustawienia projektu (Player, Network, Physics, ...) i lista pakietów, idzie do gita
   Packages/             pakiety projektu (C# z gita, folderu albo rejestru), każdy z package.json
   MojaGra.sln           skrypty C# (otwórz w VS Code / Rider, jeśli chcesz)
-  Assets/               wszystko, czego gra używa: sceny, prefaby, modele, tekstury...
+  Assets/               wszystko, czego gra używa: mapy (.map), sceny, prefaby, modele, tekstury...
   Scripts/Shared/       komponenty i wiadomości (serwer + klient)  -> Game.Shared.dll
   Scripts/Server/       systemy serwera (+ komponenty tylko serwera) -> Game.Server.dll
   Scripts/Client/       systemy klienta                             -> Game.Client.dll
@@ -367,7 +367,7 @@ if (Input.PressedControl is { } c) Input.Action("Jump").SetBinding(0, c);   // k
 
 Jest jeden sposób użycia: system klienta czyta stan akcji w `OnTick`. Silnik liczy wszystkie akcje raz na klatkę, zanim ruszy pierwszy system, więc każdy system widzi te same wartości, bez callbacków i bez alokacji. Zdarzenia nie pasują do wartości ciągłych (ruch, rozglądanie się), a przyciski i tak mają pola „w tej klatce” (`Triggered`, `WasPressed`, `WasReleased`). C# liczy akcje z `InputState` (`core/include/me/core/Input.h`: klawisze, mysz, pad z SDL3), który wypełnia okno klienta albo okno Gra w edytorze (`me.graphics`: `InputCollector`). Dla rzeczy, które nie są akcjami, zostaje dostęp do urządzeń (`Input.MousePosition`, `Input.IsDown(Key.F3)`), a `Input.CursorLocked` blokuje kursor do obracania kamerą.
 
-**Kamery** (`Camera` w `me.rendering`): encja z `Camera` (perspektywa / ortograficzna, pole widzenia, zakres, priorytet, kolor tła) i `Transform`. Klient rysuje kamerę o najwyższym priorytecie, patrzącą wzdłuż -Z encji. Kamera jest po stronie klienta: w scenie ma komponent **`ClientOnly`** (`me.netcode`), więc serwer jej nie tworzy, a każdy klient tworzy własną kopię z lokalnym id, zanim wystartuje kod gry (tryb gry: `PlaySession`, build: klient czyta scenę startową). Systemy klienta przesuwają ją dowolnie (`Camera.FindActive(World)`, `Transform.LookAt`, `Camera.ScreenPointToRay`). Bez kamery klient pokazuje „No camera”. Renderer rysuje kilka widoków jednym zestawem zasobów (`SceneRenderer::createTarget` / `setTarget`): tak edytor ma okna Scena i Gra, a później kamery będą mogły rysować do tekstur.
+**Kamery** (`Camera` w `me.rendering`): encja z `Camera` (perspektywa / ortograficzna, pole widzenia, zakres, priorytet, kolor tła) i `Transform`. Klient rysuje kamerę o najwyższym priorytecie, patrzącą wzdłuż -Z encji. Kamera jest po stronie klienta: w scenie ma komponent **`ClientOnly`** (`me.netcode`), więc serwer jej nie tworzy, a każdy klient tworzy własną kopię z lokalnym id, zanim wystartuje kod gry (tryb gry: `PlaySession`, build: klient czyta sceny mapy domyślnej). Systemy klienta przesuwają ją dowolnie (`Camera.FindActive(World)`, `Transform.LookAt`, `Camera.ScreenPointToRay`). Bez kamery klient pokazuje „No camera”. Renderer rysuje kilka widoków jednym zestawem zasobów (`SceneRenderer::createTarget` / `setTarget`): tak edytor ma okna Scena i Gra, a później kamery będą mogły rysować do tekstur.
 
 ## Zapis danych: baza danych i Prefs
 

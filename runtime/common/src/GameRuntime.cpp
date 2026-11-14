@@ -124,6 +124,9 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     }
     components_.finalize();
     logInfo("{}: {} components, {} messages", config_.name, components_.count(), rpcs_.count());
+    std::vector<std::string> mapWarnings;
+    maps_.load(config_.settings, assets_, config_.startupScene, &mapWarnings);
+    for (const auto& w : mapWarnings) logWarn("maps: {}", w);
     return true;
 }
 

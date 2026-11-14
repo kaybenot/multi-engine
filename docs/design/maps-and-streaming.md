@@ -260,6 +260,26 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   replikacji w takiej sieci sprawdza dalej `testReplicationConverges`.
 * **Edytor** pokazuje w Play Mode `EditorApp::viewedInstance()` (na razie domyślną instancję; wybór w etapie 7).
 
+* **Etap 4 — decyzje użytkownika** (zapytany, bo to format plików projektów): mapy jako pliki `.map` w
+  `Assets/` (asset z id, `AssetType::Map`) + `ProjectSettings/Maps.json` (`maps`: lista id, `defaultMap`);
+  migracja `startupScene` **w pamięci** (projekt bez sekcji Maps dostaje mapę "Main" ze sceny startowej,
+  nic nie jest zapisywane, `startupScene` zostaje w `.meproject` dla starszych edytorów); mapa nazywa
+  się jak plik (`Dungeon_Crypt.map` → "Dungeon_Crypt").
+* **Etap 4 — kod**: `me/maps/Maps.h` (me.netcode): `MapDefinition` (format pliku, clamp wartości),
+  `MapSettings`, `MapRegistry` (wczytanie przez `AssetDatabase`, migracja, mapy ad hoc), `loadMapScenes`.
+  `ServerHost::setMaps` / `placeFor(map, client, group)` — polityki Shared / Channels (limit, domyślnie
+  100) / PerParty (`group` = drużyna; bez drużyny drużyna jednoosobowa) / Personal / Manual, blokada
+  instancji (`setLocked`), zamykanie pustych po `emptyLifetime` (mapy `persistent` nigdy; domyślnie
+  `persistent = true`). Nowi gracze → `placeFor(defaultMap)`. Serwer dedykowany: `--map`, `--scene` jako
+  mapa ad hoc; instancja mapy domyślnej Shared/Channels startuje od razu. `GameRuntime::maps()` (serwer i
+  klient). `PlaySettings`: `maps` (`PlayMap`: definicja + sceny jako JSON) i `startMap` zamiast `sceneJson`;
+  edytor gra mapą otwartej sceny (z niezapisanymi zmianami) albo mapą ad hoc z samej sceny.
+* **Etap 4 — edytor**: Project Settings > Maps (lista, nowa mapa z otwartej sceny, dodanie istniejącego
+  `.map`, sceny, zasada, limity, czas życia, punkty startowe, streaming), inspektor assetu `.map`, "Set as
+  startup scene" ustawia pierwszą scenę mapy domyślnej (projekt sprzed map: `startupScene`), nowe
+  projekty dostają `Assets/Maps/Main.map` od razu. Okno Maps (etap 7) użyje tej samej strony.
+  Klient do etapu 5 ładuje zawsze część kliencką mapy domyślnej (protokół zmiany mapy przyjdzie w etapie 5).
+
 ---
 
 ## Postęp
@@ -267,7 +287,7 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 1. Warstwa statyczna
 - [x] 2. AOI przyrostowe, Relevance, uśpione komórki
 - [x] 3. MapInstance
-- [ ] 4. Asset mapy i rejestr
+- [x] 4. Asset mapy i rejestr
 - [ ] 5. Zmiana mapy
 - [ ] 6. C# API
 - [ ] 7. Edytor: wiele instancji

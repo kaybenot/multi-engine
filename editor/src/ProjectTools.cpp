@@ -5,7 +5,9 @@
 #include <random>
 #include <sstream>
 
+#include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/maps/Maps.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -155,7 +157,17 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
     out = Project{};
     out.name = name;
     out.root = root;
-    out.startupScene = "Assets/Scenes/Main.scene";
+    // The default map: the template's main scene, one world shared by everybody.
+    const AssetId mapId = AssetDatabase::newId();
+    const fs::path mapFile = root / "Assets" / "Maps" / "Main.map";
+    fs::create_directories(mapFile.parent_path(), ec);
+    if (!MapDefinition::fromScene("Main", "Assets/Scenes/Main.scene").save(mapFile, error) ||
+        !scene::writeJson(fs::path(mapFile) += ".meta", nlohmann::json{{"guid", AssetDatabase::idToString(mapId)}, {"type", AssetDatabase::typeName(AssetType::Map)}}, error))
+        return false;
+    MapSettings maps;
+    maps.maps = {mapId};
+    maps.defaultMap = mapId;
+    out.settings.set(maps);
     // ProjectSettings/: defaults, so the files are there to look at and commit
     return out.save(error) && out.saveSettings(error);
 }

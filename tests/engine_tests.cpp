@@ -28,6 +28,7 @@
 #include "me/core/Log.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
+#include "me/maps/Maps.h"
 #include "me/net/LoopbackTransport.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/netcode/NetworkSettings.h"
@@ -1205,7 +1206,7 @@ static void testSceneLayers() {
     } module;
     PlaySettings settings;
     settings.clientCount = 2;
-    settings.sceneJson = scene.dump();
+    settings.maps = {PlayMap::fromScene("Main", scene.dump())};
     PlaySession session(module, settings);
     CHECK(session.start());
     if (session.running()) {
@@ -1543,6 +1544,151 @@ static void testReplicationRegression() {
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
 }
 
+// ---------------------------------------------------------------- maps
+
+static void testMapFiles() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_test_maps";
+    fs::remove_all(root);
+    fs::create_directories(root / "Assets" / "Maps");
+
+    MapDefinition crypt;
+    crypt.scenes = {"Assets/Scenes/Crypt.scene", "Assets/Scenes/CryptLights.scene"};
+    crypt.policy = InstancingPolicy::PerParty;
+    crypt.maxPlayers = 5;
+    crypt.emptyLifetime = 120;
+    crypt.persistent = false;
+    crypt.spawnPoints = {{"Entrance", {1, 2, 3}, 0.5f}};
+    crypt.streaming = {true, 512};
+    CHECK(crypt.save(root / "Assets" / "Maps" / "Dungeon_Crypt.map"));
+    MapDefinition back;
+    CHECK(back.load(root / "Assets" / "Maps" / "Dungeon_Crypt.map"));
+    CHECK(back.name == "Dungeon_Crypt");  // the file's name
+    CHECK(back.scenes == crypt.scenes && back.policy == InstancingPolicy::PerParty && back.maxPlayers == 5);
+    CHECK(back.emptyLifetime == 120.0f && !back.persistent && back.streaming.enabled && back.streaming.cellSize == 512.0f);
+    CHECK(back.spawnPoints.size() == 1 && back.spawnPoints[0].name == "Entrance" && back.spawnPoints[0].position.y == 2.0f);
+    CHECK(back.spawnPoint("Entrance") && back.spawnPoint("") && !back.spawnPoint("Exit"));
+    // Hand-written files: bad values are clamped, unknown policies keep the default, nothing throws.
+    MapDefinition odd;
+    CHECK(odd.fromJson(nlohmann::json::parse(R"({"instancing": {"policy": "Nope", "emptyLifetime": -5}, "streaming": {"cellSize": 1}})")));
+    CHECK(odd.policy == InstancingPolicy::Shared && odd.emptyLifetime == 0.0f && odd.streaming.cellSize == 16.0f);
+    CHECK(!odd.fromJson(nlohmann::json::array()));
+    MapDefinition channels;
+    channels.policy = InstancingPolicy::Channels;
+    CHECK(channels.playerLimit() == 100);
+
+    // The registry: maps listed in Project Settings > Maps, read through the asset database.
+    AssetDatabase assets;
+    CHECK(assets.open(root));
+    const AssetId cryptId = assets.ensure(root / "Assets" / "Maps" / "Dungeon_Crypt.map");
+    CHECK(cryptId != 0 && assets.find(cryptId)->type == AssetType::Map);
+    MapDefinition town = MapDefinition::fromScene("", "Assets/Scenes/Town.scene");
+    CHECK(town.save(root / "Assets" / "Maps" / "Town.map"));
+    const AssetId townId = assets.ensure(root / "Assets" / "Maps" / "Town.map");
+    ProjectSettings settings;
+    MapSettings ms;
+    ms.maps = {cryptId, townId, AssetDatabase::newId()};  // the last one does not exist
+    ms.defaultMap = townId;
+    settings.set(ms);
+    MapRegistry registry;
+    std::vector<std::string> warnings;
+    registry.load(settings, assets, "Assets/Scenes/Old.scene", &warnings);
+    CHECK(!registry.migrated() && registry.maps().size() == 2 && warnings.size() == 1);
+    CHECK(registry.defaultMap() && registry.defaultMap()->name == "Town");
+    CHECK(registry.find("Dungeon_Crypt") && registry.findById(cryptId) == registry.find("Dungeon_Crypt"));
+    // Round trip of the section.
+    MapSettings again;
+    again.read(ms.write());
+    CHECK(again.maps == ms.maps && again.defaultMap == townId);
+
+    // A project from before maps: its startup scene becomes "Main", in memory only.
+    MapRegistry old;
+    old.load(ProjectSettings{}, assets, "Assets/Scenes/Old.scene");
+    CHECK(old.migrated() && old.maps().size() == 1 && old.defaultMap()->name == "Main");
+    CHECK(old.defaultMap()->scenes == std::vector<std::string>{"Assets/Scenes/Old.scene"} && old.defaultMap()->policy == InstancingPolicy::Shared);
+    CHECK(!fs::exists(root / "Assets" / "Maps" / "Main.map"));
+    MapRegistry none;
+    none.load(ProjectSettings{}, assets, "");
+    CHECK(none.empty() && !none.defaultMap());
+    assets.close();
+    fs::remove_all(root);
+}
+
+// Where players go by the instancing policy of a map, locked instances, empty ones closing.
+static void testInstancePolicies() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    reg.finalize();
+    RpcRegistry rpcs;
+    LoopbackNetwork net;
+    ServerSettings ss;
+    ss.tickRate = 10;
+    ServerHost server(net.server(), reg, rpcs, ss);
+    MapRegistry maps;
+    MapDefinition world = MapDefinition::fromScene("World", "");
+    world.policy = InstancingPolicy::Channels;
+    world.maxPlayers = 2;
+    MapDefinition dungeon = MapDefinition::fromScene("Dungeon", "");
+    dungeon.policy = InstancingPolicy::PerParty;
+    dungeon.persistent = false;
+    dungeon.emptyLifetime = 1.0f;
+    MapDefinition home = MapDefinition::fromScene("Home", "");
+    home.policy = InstancingPolicy::Personal;
+    MapDefinition arena = MapDefinition::fromScene("Arena", "");
+    arena.policy = InstancingPolicy::Manual;
+    MapDefinition town = MapDefinition::fromScene("Town", "");
+    for (const MapDefinition& m : {world, dungeon, home, arena, town}) maps.add(m);
+    server.setMaps(&maps);
+    int setups = 0;
+    server.setInstanceCallbacks([&](MapInstance&) { ++setups; }, nullptr);
+
+    auto join = [&](std::string_view map, ClientId c, uint64_t group = 0) {
+        MapInstance* i = server.placeFor(map, c, group);
+        if (i) i->addMember(c);
+        return i;
+    };
+    // Channels: a new channel when the open ones are full.
+    MapInstance* w1 = join("World", 1);
+    CHECK(w1 && join("World", 2) == w1);
+    MapInstance* w2 = join("World", 3);
+    CHECK(w2 && w2 != w1 && w2->map() == "World");
+    // Shared: always the same one.
+    MapInstance* t = join("Town", 4);
+    CHECK(t && join("Town", 5) == t);
+    // PerParty: one per party; a player without a party is a party of one.
+    MapInstance* d1 = join("Dungeon", 6, 77);
+    CHECK(d1 && join("Dungeon", 7, 77) == d1 && join("Dungeon", 8, 78) != d1);
+    MapInstance* solo = join("Dungeon", 9);
+    CHECK(solo && solo != d1 && join("Dungeon", 10) != solo);
+    // Personal: one each.
+    MapInstance* h1 = join("Home", 11);
+    CHECK(h1 && join("Home", 12) != h1 && server.groupOf(h1->id()) != 0);
+    // Manual: only instances someone opened.
+    CHECK(join("Arena", 13) == nullptr);
+    MapInstance& arenaInstance = server.createInstance("Arena");
+    CHECK(join("Arena", 13) == &arenaInstance);
+    // Unknown maps: nowhere.
+    CHECK(server.placeFor("Nowhere", 14) == nullptr);
+    // Locked: no new players (a Channels map opens another channel).
+    server.setLocked(w2->id(), true);
+    CHECK(server.locked(w2->id()));
+    MapInstance* w3 = join("World", 15);
+    CHECK(w3 && w3 != w2 && w3 != w1);
+    CHECK(setups == static_cast<int>(server.instances().size()));
+
+    // Empty instances close after their map's emptyLifetime (persistent maps never).
+    const size_t before = server.instances().size();
+    for (ClientId c : {6u, 7u}) d1->removeMember(c);
+    const MapInstanceId d1Id = d1->id();
+    for (int i = 0; i < 15; ++i) server.tick();  // 1.5 s
+    CHECK(server.instance(d1Id) == nullptr);
+    CHECK(server.instances().size() == before - 1);
+    w1->removeMember(1);
+    w1->removeMember(2);
+    for (int i = 0; i < 40; ++i) server.tick();
+    CHECK(server.instance(w1->id()) != nullptr);  // World is persistent (the default)
+}
+
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
     CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
@@ -1616,6 +1762,8 @@ int main(int argc, char** argv) {
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
         {"replication regression (same bytes as before map instances)", testReplicationRegression},
+        {"map files and the map registry", testMapFiles},
+        {"instancing policies", testInstancePolicies},
         {"world structural changes", testStructuralChanges},
         {"interest grid (incremental)", testInterestGrid},
         {"simulation cells (sleep, level of detail)", testSimulationCells},

@@ -449,6 +449,20 @@ private:
 
     // ---- project settings, packages (ProjectSettingsWindow.cpp, PackageManager.cpp)
     void drawProjectSettings();
+    // ---- maps (ProjectMaps.cpp)
+    // The project's maps (Project Settings > Maps), read once and kept until invalidateMaps().
+    // A project from before maps gets "Main" from its startup scene (in memory).
+    const MapRegistry& projectMaps();
+    void invalidateMaps() { mapsLoaded_ = false; }
+    // Where the game starts: the default map's first scene ("" if there is none).
+    std::string startupScenePath();
+    // "Set as startup scene": the default map's first scene (a project from before maps: its startup scene).
+    void setStartupScene(const std::string& scene);
+    // Play mode: the project's maps (the open scene with its unsaved changes); startMap: the map of the open scene.
+    std::vector<PlayMap> playMaps(std::string& startMap);
+    void drawMapsSettings();  // Project Settings > Maps
+    // Writes the maps being edited (new ones to Assets/Maps/) and the Maps section.
+    bool saveMaps(std::vector<MapDefinition>& maps, const std::string& defaultMap, std::string* error);
     bool drawRendererFeatures(std::vector<RendererFeatureEntry>& list);  // Project Settings > Rendering
     bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
     void drawPackageManager();
@@ -571,6 +585,16 @@ private:
     // play
     PlaySettings playSettings_;
     std::unique_ptr<PlaySession> session_;
+    MapRegistry maps_;
+    bool mapsLoaded_ = false;
+    // Project Settings > Maps: the maps being edited (written when an edit is finished)
+    struct MapsPage {
+        bool loaded = false;
+        std::vector<MapDefinition> maps;
+        std::string defaultMap;
+        std::string selected;
+        bool dirty = false;
+    } mapsPage_;
     bool paused_ = false;
     bool stepOnce_ = false;
     float timeScale_ = 1.0f;

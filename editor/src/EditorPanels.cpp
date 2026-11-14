@@ -130,6 +130,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::VisualEffect: return tr("Visual Effect");
         case AssetType::Terrain: return tr("Terrain");
         case AssetType::TerrainMaterial: return tr("Terrain Material");
+        case AssetType::Map: return tr("Map");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -949,7 +950,8 @@ void EditorApp::drawAssetInspector() {
             break;
         case AssetType::Scene: {
             const bool current = edit_.file() == path;
-            const bool startup = project_.startupScene == pathToUtf8(path.lexically_relative(project_.root).generic_u8string());
+            const std::string rel = pathToUtf8(path.lexically_relative(project_.root).generic_u8string());
+            const bool startup = startupScenePath() == rel;  // the default map's first scene
             if (current) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("This scene is open."));
             if (startup) ImGui::TextDisabled("%s", tr("Startup scene of the project."));
             ImGui::BeginDisabled(current || session_);
@@ -957,12 +959,24 @@ void EditorApp::drawAssetInspector() {
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::BeginDisabled(startup);
-            if (ImGui::Button(tr("Set as startup scene"))) {
-                project_.startupScene = pathToUtf8(path.lexically_relative(project_.root).generic_u8string());
-                std::string error;
-                if (!project_.save(&error)) logError("{}", error);
-            }
+            if (ImGui::Button(tr("Set as startup scene"))) setStartupScene(rel);
             ImGui::EndDisabled();
+            break;
+        }
+        case AssetType::Map: {
+            const MapDefinition* map = info ? projectMaps().findById(info->id) : nullptr;
+            if (!map) ImGui::TextDisabled("%s", tr("Not one of the project's maps yet (Project Settings > Maps)."));
+            else {
+                if (projectMaps().defaultMap() == map) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("Players start in this map."));
+                ImGui::TextUnformatted(trf("{}: {}", tr("Instances"), instancingPolicyName(map->policy)).c_str());
+                for (const std::string& scene : map->scenes) ImGui::BulletText("%s", scene.c_str());
+            }
+            if (ImGui::Button(tr("Edit in Project Settings"))) {
+                settingsPage_ = "Maps";
+                mapsPage_.loaded = false;
+                if (map) mapsPage_.selected = map->name;
+                focusWindow("ProjectSettings");
+            }
             break;
         }
         case AssetType::Folder:

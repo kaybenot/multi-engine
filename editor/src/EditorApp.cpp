@@ -345,9 +345,10 @@ bool EditorApp::openProject(const fs::path& folder) {
     saveSettings();
 
     loadManagedModule();
-    fs::path startup = project_.root / pathFromUtf8(project_.startupScene);
+    const std::string startupScene = startupScenePath();  // the default map's first scene
+    const fs::path startup = project_.root / pathFromUtf8(startupScene);
     std::error_code ec;
-    if (!project_.startupScene.empty() && fs::exists(startup, ec)) openScene(startup);
+    if (!startupScene.empty() && fs::exists(startup, ec)) openScene(startup);
     else newScene();
     // the C# language server loads the scripts in the background: completion is ready when a file is opened
     codeEditor_.openProject(project_.root, options_.engineDir, language());
@@ -642,6 +643,7 @@ bool EditorApp::inContent(const fs::path& path) const { return inAssets(path) ||
 
 void EditorApp::refreshAssets() {
     invalidateFolderListings();  // the Project window reads the folders again
+    invalidateMaps();            // .map files may have been added, renamed or edited
     if (!assets_.isOpen()) return;
     ME_PROFILE_SCOPE("Editor: refresh assets");
     assets_.refresh();
@@ -1085,7 +1087,7 @@ void EditorApp::startPlay() {
     }
     savePrefabIfChanged();
     edit_.commit();
-    playSettings_.sceneJson = edit_.save().dump();
+    playSettings_.maps = playMaps(playSettings_.startMap);  // players start in the map of the open scene
     playSettings_.server = serverSettings(project_.settings);
     playSettings_.client = clientSettings(project_.settings);
     packages_.configure(project_.settings);

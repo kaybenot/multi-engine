@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "me/net/BitStream.h"
+#include "me/maps/Maps.h"
 #include "me/net/Transport.h"
 #include "me/replication/MapInstance.h"
 #include "me/replication/Protocol.h"
@@ -37,18 +38,34 @@ public:
     using InstanceCallback = std::function<void(MapInstance&)>;
     void setInstanceCallbacks(InstanceCallback setup, InstanceCallback teardown);
 
-    // A new running copy of `map` (setup callback included).
-    MapInstance& createInstance(std::string map);
+    // The maps the server runs (instancing policies, player limits, the default map). Without
+    // them every map is Shared and new players join the first instance. Must outlive the server.
+    void setMaps(const MapRegistry* maps) { maps_ = maps; }
+    const MapRegistry* maps() const { return maps_; }
+
+    // A new running copy of `map` (setup callback included). group: the party (PerParty) or the
+    // player (Personal) it belongs to; 0 = nobody.
+    MapInstance& createInstance(std::string map, uint64_t group = 0);
+    // Where a player going to `map` belongs by the map's instancing policy: an open instance
+    // (not locked, not full), or a new one. group: PerParty: the party (0: the player alone);
+    // Personal: ignored (the player). Null for an unknown map, or Manual without an open instance.
+    MapInstance* placeFor(std::string_view map, ClientId client, uint64_t group = 0);
+    // A locked instance takes no new players (placeFor skips it); its players stay.
+    void setLocked(MapInstanceId id, bool locked);
+    bool locked(MapInstanceId id) const;
+    uint64_t groupOf(MapInstanceId id) const;
     // Destroys an instance (teardown callback included); its players are kicked.
     void closeInstance(MapInstanceId id);
     void closeAllInstances();  // shutdown: teardown callbacks, players are not told
     MapInstance* instance(MapInstanceId id);
     const std::vector<std::unique_ptr<MapInstance>>& instances() const { return instances_; }
-    // The instance new players join (the first one created). Null before any exists.
+    // The first instance created (play mode, tests). Null before any exists.
     MapInstance* defaultInstance() { return instances_.empty() ? nullptr : instances_.front().get(); }
     MapInstance* instanceOf(ClientId client);
 
-    void tick();  // advance every instance by exactly one fixed step (1 / tickRate)
+    // Advances every instance by exactly one fixed step (1 / tickRate); closes instances that stayed
+    // empty longer than their map's emptyLifetime (unless the map is persistent).
+    void tick();
 
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
@@ -77,7 +94,15 @@ private:
     ServerSettings settings_;
     uint64_t schemaHash_ = 0;
     InstanceCallback setup_, teardown_;
+    const MapRegistry* maps_ = nullptr;
     std::vector<std::unique_ptr<MapInstance>> instances_;
+    struct Slot {  // what placement knows about an instance
+        uint64_t group = 0;
+        bool locked = false;
+        float emptyFor = 0.0f;  // s without players
+    };
+    std::unordered_map<MapInstanceId, Slot> slots_;
+    void closeEmptyInstances();
     MapInstanceId nextInstanceId_ = 1;
 
     Tick tick_ = 0;

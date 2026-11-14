@@ -1,10 +1,12 @@
 #pragma once
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "me/maps/Maps.h"
 #include "me/net/LoopbackTransport.h"
 #include "me/runtime/GameModule.h"
 
@@ -14,12 +16,21 @@ class PackageSet;
 
 namespace me {
 
+// A map of a play session, with its scenes as JSON (the editor passes the open scene with its
+// unsaved changes). Entity ids stored in the scenes are kept (the editor's selection carries over).
+// A map instance loads the scenes (without their ClientOnly entities and decoration); every client
+// creates their ClientOnly entities and loads their Static ones itself.
+struct PlayMap {
+    MapDefinition map;
+    std::vector<std::string> scenesJson;  // in the order of map.scenes
+
+    static PlayMap fromScene(std::string name, std::string sceneJson);  // a Shared map of one scene
+};
+
 struct PlaySettings {
     int clientCount = 1;
-    std::string sceneJson;  // scene loaded into the server world before systems start (may be empty);
-                            // entity ids stored in it are kept (editor selection carries over).
-                            // Its ClientOnly entities (cameras, ...) go to every client instead;
-                            // Static ones are loaded by every client (and by the server if it needs them).
+    std::vector<PlayMap> maps;  // may be empty (an empty world)
+    std::string startMap;       // where players start; empty = the first map
     NetConditions network;  // simulated lag / jitter / loss between server and clients
     ServerSettings server;
     ClientSettings client;
@@ -60,7 +71,10 @@ private:
     IGameModule& module_;
     const PackageSet* modules_;
     PlaySettings settings_;
-    nlohmann::json scene_;  // settings_.sceneJson parsed (null when empty or invalid)
+    MapRegistry maps_;
+    std::unordered_map<std::string, std::vector<nlohmann::json>> scenes_;  // map name -> its scenes, parsed
+    // The scenes of the map clients start in (their ClientOnly and Static entities).
+    const std::vector<nlohmann::json>* startScenes() const;
     ComponentRegistry components_;
     RpcRegistry rpcs_;
     std::unique_ptr<LoopbackNetwork> network_;

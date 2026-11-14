@@ -24,6 +24,7 @@ enum class AssetType : uint8_t {
     VisualEffect,  // .vfx: a VFX Graph (GPU particles; package me.vfx)
     Terrain,       // .terrain: heights, painted layers and holes of a terrain (package me.terrain)
     TerrainMaterial,  // .terrainmat: the layers of terrains and their rules (package me.terrain)
+    Map,           // .map: the scenes of a map and how the server runs copies of it (package me.netcode)
 };
 
 struct AssetInfo {

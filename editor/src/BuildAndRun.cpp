@@ -89,6 +89,7 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         input.engineManagedDir = options_.managedDir;
         input.shaderDir = options_.shaderDir;
         input.outputDir = project_.buildsDir();
+        input.startScene = startupScenePath();
         runAfterBuild_ = runAfter;
         gameBuildState_ = 1;
         gameBuildError_.clear();

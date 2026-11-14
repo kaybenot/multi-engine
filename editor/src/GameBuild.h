@@ -52,6 +52,7 @@ struct GameBuildInput {
     std::filesystem::path engineManagedDir;  // Engine.Managed.dll (+ runtimeconfig)
     std::filesystem::path shaderDir;         // compiled shaders
     std::filesystem::path outputDir;         // <project>/Builds
+    std::string startScene;                  // the default map's first scene (empty: the project has no map to run)
     ToolchainStatus toolchain;               // for builds of other platforms
 };
 

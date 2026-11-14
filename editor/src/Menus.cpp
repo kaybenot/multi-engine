@@ -61,11 +61,8 @@ void EditorApp::drawMainMenu() {
             std::strncpy(nameBuffer_, sceneDisplayName().c_str(), sizeof(nameBuffer_) - 1);
             openModal(Modal::SaveSceneAs);
         }
-        if (ImGui::MenuItem(tr("Set as Startup Scene"), nullptr, false, editing && !edit_.file().empty())) {
-            project_.startupScene = pathToUtf8(edit_.file().lexically_relative(project_.root).generic_u8string());
-            std::string error;
-            if (!project_.save(&error)) logError("{}", error);
-        }
+        if (ImGui::MenuItem(tr("Set as Startup Scene"), nullptr, false, editing && !edit_.file().empty()))
+            setStartupScene(relativePath(edit_.file()));  // the default map's first scene
         ImGui::Separator();
         if (ImGui::MenuItem(tr("New Project..."))) runOrAskToSave([this] { openModal(Modal::NewProject); });
         if (ImGui::MenuItem(tr("Open Project..."))) showOpenDialog(DialogKind::OpenProject);

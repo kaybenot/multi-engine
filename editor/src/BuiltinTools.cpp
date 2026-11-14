@@ -835,12 +835,8 @@ void EditorApp::registerSceneTools() {
                 if (edit_.file().empty()) throw ToolError("The scene has never been saved: give a path, e.g. 'Assets/Scenes/Main.scene'.");
                 if (!saveScene()) throw ToolError("The scene could not be saved (see console_read).");
                 const std::string rel = relativePath(edit_.file());
-                if (args.boolean("setAsStartup", false)) {
-                    project_.startupScene = rel;
-                    std::string error;
-                    if (!project_.save(&error)) throw ToolError(error);
-                }
-                return ToolResult::json({{"path", rel}, {"entities", edit_.world().entityCount()}, {"startupScene", project_.startupScene}});
+                if (args.boolean("setAsStartup", false)) setStartupScene(rel);  // the default map's first scene
+                return ToolResult::json({{"path", rel}, {"entities", edit_.world().entityCount()}, {"startupScene", startupScenePath()}});
             },
     });
 

@@ -63,6 +63,20 @@ public partial struct Health : IComponent
 
 Change it on the server through `ref` ([World.Get](api:World.Get)); replication picks the change up by itself.
 
+## Maps and instances
+
+A **map** is one or more scenes plus how the server runs copies of it. Each map is a file in the project's `Assets` (`Assets/Maps/Dungeon_Crypt.map`; the map is called by the file's name), and **Project Settings → Maps** lists the project's maps and the default one, where players start. A running copy is a **map instance**, with its own world; the map's **policy** decides how many there are:
+
+| Policy | Instances |
+|---|---|
+| Shared | one world for everybody |
+| Channels | a new channel whenever the open ones are full (max players; 100 when 0) |
+| PerParty | one per party |
+| Personal | one per player |
+| Manual | only the ones game code or the editor opens |
+
+A map also has spawn points, whether its instances stay open when empty (persistent) or close after a while, and whether it streams (an open world split into cells). The game server takes `--map Name` to start players in another map, or `--scene Assets/Scenes/X.scene` to run one scene as a map. Projects from before maps run their startup scene as the map "Main" until the maps are saved in Project Settings.
+
 ## Settings
 
 Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick), the interpolation delay of clients and sleeping cells (cell size, how long a cell stays awake after the last player left, how often far cells tick). Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.

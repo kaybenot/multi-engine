@@ -1,0 +1,299 @@
+// The project's maps in the editor: Project Settings > Maps, where the game starts, and the maps of
+// play mode (me/maps/Maps.h).
+#include <algorithm>
+#include <cstring>
+
+#include "EditorApp.h"
+#include "EditorHelpers.h"
+#include "me/assets/Scene.h"
+#include "me/core/Log.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/Platform.h"
+#include "me/editor/Widgets.h"
+
+namespace me::editor {
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* policyLabel(InstancingPolicy p) {
+    switch (p) {
+        case InstancingPolicy::Shared: return tr("Shared (one world for everybody)");
+        case InstancingPolicy::Channels: return tr("Channels (a new copy when full)");
+        case InstancingPolicy::PerParty: return tr("Per party");
+        case InstancingPolicy::Personal: return tr("Personal (a copy per player)");
+        case InstancingPolicy::Manual: return tr("Manual (opened by game code)");
+    }
+    return "";
+}
+
+// "Map", "Map 2", ...: a file name not used by another map.
+std::string newMapName(const std::vector<MapDefinition>& maps, const std::string& base) {
+    for (int i = 1;; ++i) {
+        std::string name = i == 1 ? base : base + " " + std::to_string(i);
+        if (std::none_of(maps.begin(), maps.end(), [&](const MapDefinition& m) { return m.name == name; })) return name;
+    }
+}
+
+}  // namespace
+
+const MapRegistry& EditorApp::projectMaps() {
+    if (!mapsLoaded_) {
+        std::vector<std::string> warnings;
+        maps_.load(project_.settings, assets_, project_.startupScene, &warnings);
+        for (const auto& w : warnings) logWarn("maps: {}", w);
+        mapsLoaded_ = true;
+    }
+    return maps_;
+}
+
+std::string EditorApp::startupScenePath() {
+    const MapDefinition* def = projectMaps().defaultMap();
+    return def && !def->scenes.empty() ? def->scenes.front() : std::string();
+}
+
+void EditorApp::setStartupScene(const std::string& scene) {
+    std::string error;
+    if (!project_.settings.findSection(MapSettings::kSection)) {  // a project from before maps
+        project_.startupScene = scene;
+        if (!project_.save(&error)) logError("{}", error);
+        invalidateMaps();
+        mapsPage_.loaded = false;
+        return;
+    }
+    std::vector<MapDefinition> maps = projectMaps().maps();
+    const MapDefinition* def = projectMaps().defaultMap();
+    if (!def) {  // no map yet: a new default one with this scene
+        maps.push_back(MapDefinition::fromScene(newMapName(maps, "Main"), scene));
+    } else {
+        for (MapDefinition& m : maps)
+            if (m.name == def->name) {
+                m.scenes.erase(std::remove(m.scenes.begin(), m.scenes.end(), scene), m.scenes.end());
+                m.scenes.insert(m.scenes.begin(), scene);
+            }
+    }
+    const std::string defaultName = def ? def->name : maps.back().name;
+    if (!saveMaps(maps, defaultName, &error)) logError("{}", error);
+}
+
+bool EditorApp::saveMaps(std::vector<MapDefinition>& maps, const std::string& defaultMap, std::string* error) {
+    MapSettings settings;
+    for (MapDefinition& m : maps) {
+        fs::path file;
+        if (const AssetInfo* info = m.id ? assets_.find(m.id) : nullptr) {
+            file = info->path;
+        } else {  // new (or made from the startup scene): Assets/Maps/<name>.map
+            file = project_.assetsDir() / "Maps" / pathFromUtf8(m.name + MapDefinition::kExtension);
+            std::error_code ec;
+            fs::create_directories(file.parent_path(), ec);
+        }
+        if (!m.save(file, error)) return false;
+        if (!m.id) m.id = assets_.ensure(file);
+        settings.maps.push_back(m.id);
+        if (m.name == defaultMap) settings.defaultMap = m.id;
+    }
+    project_.settings.set(settings);
+    saveProjectSettings();
+    invalidateFolderListings();
+    invalidateMaps();
+    return true;
+}
+
+std::vector<PlayMap> EditorApp::playMaps(std::string& startMap) {
+    std::vector<PlayMap> out;
+    const std::string open = edit_.file().empty() ? std::string() : relativePath(edit_.file());
+    const std::string openJson = edit_.save().dump();
+    startMap.clear();
+    for (const MapDefinition& m : projectMaps().maps()) {
+        PlayMap pm;
+        pm.map = m;
+        for (const std::string& scene : m.scenes) {
+            if (scene == open) {  // what is being edited, unsaved changes included
+                pm.scenesJson.push_back(openJson);
+                if (startMap.empty()) startMap = m.name;
+                continue;
+            }
+            nlohmann::json j;
+            std::string error;
+            if (scene::readJson(project_.root / pathFromUtf8(scene), j, &error)) pm.scenesJson.push_back(j.dump());
+            else logWarn("map {}: {}", m.name, error);
+        }
+        out.push_back(std::move(pm));
+    }
+    if (startMap.empty()) {  // the open scene is in no map: it runs as a map of its own
+        std::string name = edit_.file().empty() ? std::string("Untitled") : pathToUtf8(edit_.file().stem());
+        while (std::any_of(out.begin(), out.end(), [&](const PlayMap& p) { return p.map.name == name; })) name += "*";
+        out.push_back(PlayMap::fromScene(name, openJson));
+        startMap = name;
+    }
+    return out;
+}
+
+void EditorApp::drawMapsSettings() {
+    if (!mapsPage_.loaded) {
+        const MapRegistry& reg = projectMaps();
+        mapsPage_.maps = reg.maps();
+        mapsPage_.defaultMap = reg.defaultMap() ? reg.defaultMap()->name : std::string();
+        if (mapsPage_.selected.empty() || !reg.find(mapsPage_.selected)) mapsPage_.selected = mapsPage_.defaultMap;
+        mapsPage_.loaded = true;
+        mapsPage_.dirty = false;
+    }
+    std::vector<MapDefinition>& maps = mapsPage_.maps;
+    bool changed = false;
+    ImGui::TextWrapped("%s", tr("A map is one or more scenes and how the server runs copies of it (instances). Players start in the default map; game code moves them to others."));
+    if (projectMaps().migrated())
+        ui::helpBox(tr("This project has a startup scene but no maps yet: it runs as the map \"Main\" made from that scene. Changing anything here saves it as Assets/Maps/Main.map."));
+    ImGui::Spacing();
+
+    // --- the list
+    if (ImGui::BeginChild("maps", ImVec2(200, 0), ImGuiChildFlags_Borders)) {
+        for (const MapDefinition& m : maps) {
+            const std::string label = m.name == mapsPage_.defaultMap ? m.name + "  " + tr("(default)") : m.name;
+            if (ImGui::Selectable(label.c_str(), m.name == mapsPage_.selected)) mapsPage_.selected = m.name;
+        }
+        if (maps.empty()) ImGui::TextDisabled("%s", tr("No maps."));
+        ImGui::Spacing();
+        if (ui::button(tr("New map"), ui::Icon::Plus, tr("A new map with the open scene"), false, -1)) {
+            MapDefinition m;
+            m.name = newMapName(maps, edit_.file().empty() ? std::string("Map") : pathToUtf8(edit_.file().stem()));
+            if (!edit_.file().empty()) m.scenes.push_back(relativePath(edit_.file()));
+            if (maps.empty()) mapsPage_.defaultMap = m.name;
+            mapsPage_.selected = m.name;
+            maps.push_back(std::move(m));
+            changed = true;
+        }
+        // .map files in Assets that are not maps of the project yet
+        for (const AssetInfo* info : assets_.all()) {
+            if (info->type != AssetType::Map || std::any_of(maps.begin(), maps.end(), [&](const MapDefinition& m) { return m.id == info->id; })) continue;
+            const std::string label = trf("+ {}", pathToUtf8(info->path.stem()));
+            if (ImGui::SmallButton(label.c_str())) {
+                MapDefinition m;
+                std::string error;
+                if (m.load(info->path, &error)) {
+                    m.id = info->id;
+                    mapsPage_.selected = m.name;
+                    maps.push_back(std::move(m));
+                    changed = true;
+                } else {
+                    logError("{}", error);
+                }
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Add this .map file to the project's maps"));
+        }
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+
+    // --- the selected map
+    ImGui::BeginChild("map");
+    auto selected = std::find_if(maps.begin(), maps.end(), [&](const MapDefinition& m) { return m.name == mapsPage_.selected; });
+    if (selected == maps.end()) {
+        ui::emptyState(tr("No map selected"), tr("Create a map or pick one on the left."), ui::Icon::World);
+    } else {
+        MapDefinition& m = *selected;
+        ImGui::TextUnformatted(m.name.c_str());
+        if (const AssetInfo* info = m.id ? assets_.find(m.id) : nullptr) ImGui::TextDisabled("%s", info->relative.c_str());
+        else ImGui::TextDisabled("%s", trf("Assets/Maps/{}.map (not saved yet)", m.name).c_str());
+        bool isDefault = m.name == mapsPage_.defaultMap;
+        if (ImGui::Checkbox(tr("Players start here (default map)"), &isDefault) && isDefault) {
+            mapsPage_.defaultMap = m.name;
+            changed = true;
+        }
+
+        ImGui::SeparatorText(tr("Scenes"));
+        for (size_t i = 0; i < m.scenes.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            if (ui::iconButton("remove", ui::Icon::Minus, tr("Remove from the map"))) {
+                m.scenes.erase(m.scenes.begin() + static_cast<std::ptrdiff_t>(i));
+                changed = true;
+                ImGui::PopID();
+                break;
+            }
+            ImGui::SameLine();
+            ImGui::TextUnformatted(m.scenes[i].c_str());
+            ImGui::PopID();
+        }
+        const std::string open = edit_.file().empty() ? std::string() : relativePath(edit_.file());
+        ImGui::BeginDisabled(open.empty() || std::find(m.scenes.begin(), m.scenes.end(), open) != m.scenes.end());
+        if (ui::button(tr("Add the open scene"), ui::Icon::Scene)) {
+            m.scenes.push_back(open);
+            changed = true;
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SeparatorText(tr("Instances"));
+        if (ImGui::BeginCombo(tr("Policy"), policyLabel(m.policy))) {
+            for (InstancingPolicy p : {InstancingPolicy::Shared, InstancingPolicy::Channels, InstancingPolicy::PerParty,
+                                       InstancingPolicy::Personal, InstancingPolicy::Manual})
+                if (ImGui::Selectable(policyLabel(p), p == m.policy)) {
+                    m.policy = p;
+                    changed = true;
+                }
+            ImGui::EndCombo();
+        }
+        int maxPlayers = static_cast<int>(m.maxPlayers);
+        if (ImGui::DragInt(tr("Max players per instance"), &maxPlayers, 1.0f, 0, 100000)) {
+            m.maxPlayers = static_cast<uint32_t>(std::max(0, maxPlayers));
+            changed = true;
+        }
+        ImGui::TextDisabled("%s", m.maxPlayers == 0 ? (m.policy == InstancingPolicy::Channels ? tr("0: 100 per channel") : tr("0: no limit")) : "");
+        changed |= ImGui::Checkbox(tr("Persistent (never closed when empty)"), &m.persistent);
+        ImGui::BeginDisabled(m.persistent);
+        changed |= ui::sliderFloat(tr("Close when empty for"), &m.emptyLifetime, 0.0f, 3600.0f, "%.0f s", 0.0f, 7.0f * 24 * 3600, 1.0f);
+        ImGui::EndDisabled();
+
+        ImGui::SeparatorText(tr("Spawn points"));
+        for (size_t i = 0; i < m.spawnPoints.size(); ++i) {
+            SpawnPoint& p = m.spawnPoints[i];
+            ImGui::PushID(static_cast<int>(1000 + i));
+            if (ui::iconButton("remove", ui::Icon::Minus, tr("Remove the spawn point"))) {
+                m.spawnPoints.erase(m.spawnPoints.begin() + static_cast<std::ptrdiff_t>(i));
+                changed = true;
+                ImGui::PopID();
+                break;
+            }
+            ImGui::SameLine();
+            char name[64] = {};
+            std::strncpy(name, p.name.c_str(), sizeof(name) - 1);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+            if (ImGui::InputText("##name", name, sizeof(name))) {
+                p.name = name;
+                changed = true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+            changed |= ImGui::DragFloat3("##position", &p.position.x, 0.1f);
+            ImGui::PopID();
+        }
+        if (ui::button(tr("Add a spawn point at the view's center"), ui::Icon::Plus)) {
+            m.spawnPoints.push_back({m.spawnPoints.empty() ? std::string("Start") : trf("Spawn {}", m.spawnPoints.size() + 1), placementPoint(), 0.0f});
+            changed = true;
+        }
+
+        ImGui::SeparatorText(tr("Open world"));
+        changed |= ImGui::Checkbox(tr("Streaming (the map is split into cells)"), &m.streaming.enabled);
+        ImGui::BeginDisabled(!m.streaming.enabled);
+        changed |= ui::sliderFloat(tr("Cell size"), &m.streaming.cellSize, 64.0f, 1024.0f, "%.0f m", 16.0f, 4096.0f, 1.0f);
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        if (ui::button(tr("Remove from the project's maps"), ui::Icon::Close, tr("The .map file stays in Assets"))) {
+            if (mapsPage_.defaultMap == m.name) mapsPage_.defaultMap.clear();
+            maps.erase(selected);
+            if (mapsPage_.defaultMap.empty() && !maps.empty()) mapsPage_.defaultMap = maps.front().name;
+            mapsPage_.selected = mapsPage_.defaultMap;
+            changed = true;
+        }
+    }
+    ImGui::EndChild();
+
+    // written when the edit is finished (not every frame of a drag)
+    if (changed) mapsPage_.dirty = true;
+    if (mapsPage_.dirty && !ImGui::IsAnyItemActive()) {
+        mapsPage_.dirty = false;
+        std::string error;
+        if (!saveMaps(maps, mapsPage_.defaultMap, &error)) logError("{}", error);  // the settings too
+    }
+}
+
+}  // namespace me::editor

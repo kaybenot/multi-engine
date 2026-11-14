@@ -33,44 +33,71 @@ bool PlaySession::start() {
     network_ = std::make_unique<LoopbackNetwork>(settings_.seed);
     network_->setConditions(settings_.network);
 
+    // The maps and their scenes.
+    for (const PlayMap& m : settings_.maps) {
+        std::vector<nlohmann::json>& scenes = scenes_[m.map.name];
+        for (const std::string& text : m.scenesJson) {
+            try {
+                scenes.push_back(nlohmann::json::parse(text));
+            } catch (const std::exception& e) {
+                logError("play: map {}: invalid scene: {}", m.map.name, e.what());
+            }
+        }
+        maps_.add(m.map);
+    }
+    if (!settings_.startMap.empty() && !maps_.setDefault(settings_.startMap)) logWarn("play: no map {} to start in", settings_.startMap);
+
     server_ = std::make_unique<ServerHost>(network_->server(), components_, rpcs_, settings_.server);
     notifyServerCreated(modules_, *server_);
-    if (!settings_.sceneJson.empty()) {
-        try {
-            scene_ = nlohmann::json::parse(settings_.sceneJson);
-        } catch (const std::exception& e) {
-            scene_ = nullptr;
-            logError("play: invalid scene: {}", e.what());
-        }
-    }
-    // Every map instance: the packages attach to it, the scene becomes its initial state (clients
-    // receive it through replication and create its ClientOnly and Static entities themselves, see
-    // addClient()), then the game code starts.
+    if (!maps_.empty()) server_->setMaps(&maps_);
+    // Every map instance: the packages attach to it, its map's scenes become its initial state (clients
+    // receive them through replication and create their ClientOnly and Static entities themselves,
+    // see addClient()), then the game code starts.
     server_->setInstanceCallbacks(
         [this](MapInstance& instance) {
             notifyInstanceCreated(modules_, instance);
-            if (scene_.is_object()) {
-                std::vector<EntityId> created;
-                std::vector<std::string> warnings;
-                scene::loadWorld(instance.world(), serverPart(scene_, components_), &created, &warnings, true);
-                for (const auto& w : warnings) logWarn("scene: {}", w);
-                logInfo("play: scene loaded into {} ({} entities)", instance.name(), created.size());
+            if (auto it = scenes_.find(instance.map()); it != scenes_.end()) {
+                size_t entities = 0;
+                for (const nlohmann::json& scene : it->second) {
+                    std::vector<EntityId> created;
+                    std::vector<std::string> warnings;
+                    scene::loadWorld(instance.world(), serverPart(scene, components_), &created, &warnings, true);
+                    for (const auto& w : warnings) logWarn("scene: {}", w);
+                    entities += created.size();
+                }
+                logInfo("play: {} started ({} entities)", instance.name(), entities);
             }
             instance.setListener(module_.createServerListener(instance));
             instance.start();
         },
         [this](MapInstance& instance) { notifyInstanceDestroyed(modules_, instance); });
-    server_->createInstance("Main");
+    // The start map runs from the beginning (the editor shows its world before anyone joins).
+    server_->createInstance(maps_.defaultMap() ? maps_.defaultMap()->name : std::string("Main"));
 
     for (int i = 0; i < settings_.clientCount; ++i) addClient();
     running_ = true;
     return true;
 }
 
+PlayMap PlayMap::fromScene(std::string name, std::string sceneJson) {
+    PlayMap m;
+    m.map.name = std::move(name);  // Shared, its one scene given as JSON (not a file)
+    m.scenesJson.push_back(std::move(sceneJson));
+    return m;
+}
+
+const std::vector<nlohmann::json>* PlaySession::startScenes() const {
+    const MapDefinition* start = maps_.defaultMap();
+    if (!start) return nullptr;
+    auto it = scenes_.find(start->name);
+    return it == scenes_.end() ? nullptr : &it->second;
+}
+
 int PlaySession::addClient() {
     auto client = std::make_unique<ClientHost>(network_->connect(), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
-    if (scene_.is_object()) loadClientPart(client->world(), scene_);  // before game code starts: cameras are there for OnStart
+    if (const auto* scenes = startScenes())  // before game code starts: cameras are there for OnStart
+        for (const nlohmann::json& scene : *scenes) loadClientPart(client->world(), scene);
     client->setListener(module_.createClientListener(*client, nextClientIndex_++));
     clients_.push_back(std::move(client));
     return static_cast<int>(clients_.size()) - 1;

@@ -405,7 +405,11 @@ void EditorApp::registerProjectTools() {
                     return ToolResult::json(out);
                 }
                 out["projectOpen"] = true;
-                out["project"] = {{"name", project_.name}, {"folder", pathToUtf8(project_.root)}, {"startupScene", project_.startupScene}};
+                json mapNames = json::array();
+                for (const MapDefinition& m : projectMaps().maps()) mapNames.push_back(m.name);
+                const MapDefinition* defaultMap = projectMaps().defaultMap();
+                out["project"] = {{"name", project_.name}, {"folder", pathToUtf8(project_.root)}, {"startupScene", startupScenePath()},
+                                  {"maps", mapNames}, {"defaultMap", defaultMap ? defaultMap->name : std::string()}};
                 json sceneInfo{{"file", edit_.file().empty() ? json(nullptr) : json(relativePath(edit_.file()))},
                                {"unsavedChanges", edit_.dirty()},
                                {"entities", edit_.world().entityCount()},

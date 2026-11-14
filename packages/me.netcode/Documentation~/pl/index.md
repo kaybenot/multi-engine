@@ -63,6 +63,20 @@ public partial struct Health : IComponent
 
 Zmieniasz go na serwerze przez `ref` ([World.Get](api:World.Get)); replikacja sama zauważy zmianę.
 
+## Mapy i instancje
+
+**Mapa** to jedna lub kilka scen i to, jak serwer uruchamia jej kopie. Każda mapa to plik w `Assets` projektu (`Assets/Maps/Dungeon_Crypt.map`; nazwa mapy to nazwa pliku), a **Ustawienia projektu → Mapy** wymieniają mapy projektu i mapę domyślną, na której zaczynają gracze. Działająca kopia to **instancja mapy** z własnym światem; ile ich jest, decyduje **zasada** mapy:
+
+| Zasada | Instancje |
+|---|---|
+| Shared | jeden świat dla wszystkich |
+| Channels | nowy kanał, gdy otwarte są pełne (maks. graczy; 100, gdy 0) |
+| PerParty | jedna na drużynę |
+| Personal | jedna na gracza |
+| Manual | tylko te, które otworzy kod gry albo edytor |
+
+Mapa ma też punkty startowe, informację, czy jej puste instancje zostają otwarte (stała), czy zamykają się po czasie, i czy jest streamowana (otwarty świat podzielony na komórki). Serwer gry przyjmuje `--map Nazwa` (gracze zaczynają na innej mapie) albo `--scene Assets/Scenes/X.scene` (jedna scena jako mapa). Projekty sprzed map uruchamiają swoją scenę startową jako mapę "Main", dopóki mapy nie zostaną zapisane w ustawieniach projektu.
+
 ## Ustawienia
 
 Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyślnie 20 Hz), zasięg widzenia, maksymalna liczba graczy, budżet snapshotu (bajty na klienta na tick), opóźnienie interpolacji klientów i uśpione komórki (rozmiar komórki, jak długo komórka nie śpi po wyjściu ostatniego gracza, co który tick działają dalekie komórki). Ustawienia projektu → **Prediction**: kiedy i jak płynnie klient poprawia przewidzianą postać.

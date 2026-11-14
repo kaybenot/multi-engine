@@ -148,7 +148,7 @@ void EditorApp::drawProjectSettings() {
         std::string name;
         EditorPackage* module;
     };
-    std::vector<Page> pages = {{"Player", nullptr},    {"Input", nullptr},    {"Network", nullptr},
+    std::vector<Page> pages = {{"Player", nullptr},     {"Maps", nullptr},      {"Input", nullptr},   {"Network", nullptr},
                                {"Prediction", nullptr}, {"Rendering", nullptr}, {"Packages", nullptr}};
     for (ActivePackage& m : editorPackages_) {
         if (m.faulted || !m.module) continue;
@@ -188,6 +188,8 @@ void EditorApp::drawProjectSettings() {
         help(tr("Off: each player's settings (Prefs in C#) are in their user folder, e.g. %APPDATA%\\Company\\Game\\prefs.json. "
                 "On: in Saved/prefs.json next to the game, for portable games. The game folder may be read-only (Program Files) "
                 "and is replaced by updates, so leave it off unless the game is portable."));
+    } else if (settingsPage_ == "Maps") {
+        drawMapsSettings();  // writes the .map files and this section itself
     } else if (settingsPage_ == "Input") {
         ImGui::TextWrapped("%s", tr("Input actions: what the player does (Jump, Move, Look) and the keys, buttons and sticks bound to it, with hold / tap interactions and composites for axes. Client systems read them with Input.Action(\"Name\")."));
         if (ImGui::Button(tr("Open Input Actions"))) focusWindow("InputActions");

@@ -7,8 +7,8 @@
 //
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 //
-// Connects to a game server over UDP, receives the world through replication (plus the startup
-// scene's ClientOnly and Static entities, created locally: the camera, the level), renders what the active camera entity
+// Connects to a game server over UDP, receives the world through replication (plus the
+// default map's ClientOnly and Static entities, created locally: the camera, the level), renders what the active camera entity
 // sees and passes keyboard, mouse and gamepad to the C# client systems (ClientSystem.Input, which
 // evaluates the input actions). Reconnects automatically if the server is not there (yet).
 #include <chrono>
@@ -113,12 +113,13 @@ int main(int argc, char** argv) {
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features
     app.show();
 
-    // The startup scene's ClientOnly and Static entities (the camera, the level) are created in every new client world.
-    nlohmann::json scene;
-    if (!game.config().startupScene.empty() &&
-        !scene::readJson(game.directory() / "Content" / game.config().startupScene, scene, &error)) {
-        logWarn("{}", error);
-        scene = nullptr;
+    // The ClientOnly and Static entities (the camera, the level) of the map players start in are
+    // created in every new client world.
+    std::vector<nlohmann::json> scenes;
+    if (const MapDefinition* start = game.maps().defaultMap()) {
+        std::vector<std::string> warnings;
+        scenes = loadMapScenes(*start, game.directory() / "Content", &warnings);
+        for (const auto& w : warnings) logWarn("{}", w);
     }
 
     InputState input;
@@ -146,7 +147,7 @@ int main(int argc, char** argv) {
         }
         connection.host = std::make_unique<ClientHost>(std::move(transport), game.components(), game.rpcs(), clientSettings(project));
         notifyClientCreated(&game.packages(), *connection.host);
-        if (scene.is_object()) {  // before the game code starts: the camera is there in OnStart
+        for (const nlohmann::json& scene : scenes) {  // before the game code starts: the camera is there in OnStart
             std::vector<std::string> warnings;
             loadClientPart(connection.host->world(), scene, &warnings);
             for (const auto& w : warnings) logWarn("scene: {}", w);

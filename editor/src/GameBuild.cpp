@@ -337,8 +337,8 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (error) *error = "scripts are not built (Library/Managed/Game.Shared.dll missing)";
         return false;
     }
-    if (p.startupScene.empty() || !fs::exists(p.root / pathFromUtf8(p.startupScene), ec)) {
-        if (error) *error = "the project has no startup scene (File > Set as startup scene)";
+    if (in.startScene.empty() || !fs::exists(p.root / pathFromUtf8(in.startScene), ec)) {
+        if (error) *error = "the project has no default map with a scene (Project Settings > Maps, or File > Set as Startup Scene)";
         return false;
     }
     // Native executables: the editor's own for its platform, a separate engine build otherwise.
@@ -371,7 +371,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
 
     GameConfig config;
     config.name = p.name;
-    config.startupScene = p.startupScene;
+    config.startupScene = p.startupScene;  // projects from before maps (no Maps section): their default map
     config.engineVersion = kEngineVersion;
     config.settings = p.settings;  // network, physics, enabled modules, ...
 

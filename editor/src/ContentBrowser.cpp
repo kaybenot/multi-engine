@@ -61,6 +61,7 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
         case AssetType::VisualEffect: return {"VFX", IM_COL32(230, 140, 40, 255)};
         case AssetType::Terrain: return {"TERRAIN", IM_COL32(120, 160, 70, 255)};
         case AssetType::TerrainMaterial: return {"LAYERS", IM_COL32(160, 140, 80, 255)};
+        case AssetType::Map: return {"MAP", IM_COL32(90, 200, 140, 255)};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
             for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -293,11 +294,8 @@ void EditorApp::drawItemContextMenu(const fs::path& path) {
     if (info) forEachPackage("drawFileContextMenu", [&](EditorPackage& m) { m.drawFileContextMenu(*info); });
     if (type == AssetType::Prefab && info && ImGui::MenuItem(tr("Place in scene"), nullptr, false, !session_))
         placeAsset(info->id, placementPoint());
-    if (type == AssetType::Scene && ImGui::MenuItem(tr("Set as startup scene"))) {
-        project_.startupScene = pathToUtf8(path.lexically_relative(project_.root).generic_u8string());
-        std::string error;
-        if (!project_.save(&error)) logError("{}", error);
-    }
+    if (type == AssetType::Scene && ImGui::MenuItem(tr("Set as startup scene")))
+        setStartupScene(pathToUtf8(path.lexically_relative(project_.root).generic_u8string()));  // the default map's first scene
     if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in code editor"))) openScript(path);
     if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in external editor"))) openInScriptEditor(settings_.scriptEditor, project_.root, path);
     if (isDir) {
@@ -340,6 +338,7 @@ void EditorApp::drawContentBrowser() {
         {static_cast<int>(AssetType::Font), TR_NOOP("Fonts")}, {static_cast<int>(AssetType::VolumeProfile), TR_NOOP("Volume profiles")},
         {static_cast<int>(AssetType::VisualEffect), TR_NOOP("Visual effects")},
         {static_cast<int>(AssetType::Terrain), TR_NOOP("Terrains")}, {static_cast<int>(AssetType::TerrainMaterial), TR_NOOP("Terrain materials")},
+        {static_cast<int>(AssetType::Map), TR_NOOP("Maps")},
         {static_cast<int>(AssetType::Script), TR_NOOP("C# scripts")}, {static_cast<int>(AssetType::Text), TR_NOOP("Text and data")},
     };
     const char* kindName = tr("All files");

@@ -37,6 +37,8 @@ public enum AssetKind
     Terrain = 18,
     /// <summary>Terrain materials (.terrainmat: layers and their rules; package me.terrain).</summary>
     TerrainMaterial = 19,
+    /// <summary>Maps (.map: scenes and how the server runs copies of them; package me.netcode).</summary>
+    Map = 20,
 }
 
 /// <summary>

@@ -30,10 +30,11 @@ void ServerHost::setInstanceCallbacks(InstanceCallback setup, InstanceCallback t
 
 // ---------------------------------------------------------------- instances
 
-MapInstance& ServerHost::createInstance(std::string map) {
+MapInstance& ServerHost::createInstance(std::string map, uint64_t group) {
     IInstanceHost& self = *this;  // the private base is only reachable from here
     instances_.push_back(std::make_unique<MapInstance>(self, nextInstanceId_++, std::move(map), components_, settings_));
     MapInstance& instance = *instances_.back();
+    slots_[instance.id()].group = group;
     if (setup_) setup_(instance);
     return instance;
 }
@@ -45,6 +46,7 @@ void ServerHost::closeInstance(MapInstanceId id) {
     if (teardown_) teardown_(**it);
     for (auto& [conn, c] : connections_)
         if (c.instance == id) c.instance = kNoMapInstance;
+    slots_.erase(id);
     instances_.erase(it);
 }
 
@@ -54,6 +56,7 @@ void ServerHost::closeAllInstances() {
         if (teardown_) teardown_(*instances_.back());
         for (auto& [conn, c] : connections_)
             if (c.instance == instances_.back()->id()) c.instance = kNoMapInstance;
+        slots_.erase(instances_.back()->id());
         instances_.pop_back();
     }
 }
@@ -62,6 +65,68 @@ MapInstance* ServerHost::instance(MapInstanceId id) {
     for (const auto& i : instances_)
         if (i->id() == id) return i.get();
     return nullptr;
+}
+
+MapInstance* ServerHost::placeFor(std::string_view map, ClientId client, uint64_t group) {
+    const MapDefinition* def = maps_ ? maps_->find(map) : nullptr;
+    if (maps_ && !def) return nullptr;
+    const InstancingPolicy policy = def ? def->policy : InstancingPolicy::Shared;
+    const uint32_t limit = def ? def->playerLimit() : 0;
+    // A personal instance belongs to the player; a party without a party is a party of one.
+    if (policy == InstancingPolicy::Personal || (policy == InstancingPolicy::PerParty && group == 0)) group = (uint64_t{1} << 63) | client;
+    for (const auto& i : instances_) {
+        if (i->map() != map) continue;
+        const Slot& slot = slots_[i->id()];
+        if (slot.locked) continue;
+        switch (policy) {
+            case InstancingPolicy::Shared: return i.get();
+            case InstancingPolicy::Channels:
+            case InstancingPolicy::Manual:
+                if (limit == 0 || i->clients().size() < limit) return i.get();
+                break;
+            case InstancingPolicy::PerParty:
+            case InstancingPolicy::Personal:
+                if (slot.group == group && (limit == 0 || i->clients().size() < limit)) return i.get();
+                break;
+        }
+    }
+    if (policy == InstancingPolicy::Manual) return nullptr;  // only game code / the editor opens these
+    if (policy == InstancingPolicy::Shared) group = 0;
+    if (policy == InstancingPolicy::Channels) group = 0;
+    return &createInstance(std::string(map), group);
+}
+
+void ServerHost::setLocked(MapInstanceId id, bool locked) {
+    if (auto it = slots_.find(id); it != slots_.end()) it->second.locked = locked;
+}
+
+bool ServerHost::locked(MapInstanceId id) const {
+    auto it = slots_.find(id);
+    return it != slots_.end() && it->second.locked;
+}
+
+uint64_t ServerHost::groupOf(MapInstanceId id) const {
+    auto it = slots_.find(id);
+    return it == slots_.end() ? 0 : it->second.group;
+}
+
+void ServerHost::closeEmptyInstances() {
+    if (!maps_) return;
+    std::vector<MapInstanceId> close;
+    for (const auto& i : instances_) {
+        Slot& slot = slots_[i->id()];
+        if (!i->clients().empty()) {
+            slot.emptyFor = 0.0f;
+            continue;
+        }
+        slot.emptyFor += tickInterval();
+        const MapDefinition* def = maps_->find(i->map());
+        if (def && !def->persistent && slot.emptyFor >= def->emptyLifetime) close.push_back(i->id());
+    }
+    for (MapInstanceId id : close) {
+        if (MapInstance* i = instance(id)) logInfo("{}: closed (no players for {:.0f} s)", i->name(), slots_[id].emptyFor);
+        closeInstance(id);
+    }
 }
 
 MapInstance* ServerHost::instanceOf(ClientId client) {
@@ -84,6 +149,7 @@ void ServerHost::tick() {
         instance->tick();
     }
     ++tick_;
+    closeEmptyInstances();
     {
         ME_PROFILE_SCOPE("Network: send");
         transport_.flush();
@@ -157,7 +223,9 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                                                           : "game data mismatch (client and server built from different code)");
                     return;
                 }
-                MapInstance* target = defaultInstance();
+                // New players go to the default map (by its policy), or the first instance without maps.
+                const MapDefinition* start = maps_ ? maps_->defaultMap() : nullptr;
+                MapInstance* target = start ? placeFor(start->name, c.id) : maps_ ? nullptr : defaultInstance();
                 if (!target) {
                     kick(c.id, "the server has no map running");
                     return;

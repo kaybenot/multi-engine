@@ -142,6 +142,7 @@ void EditorApp::setPackageEnabled(const std::string& id, bool enabled) {
 void EditorApp::saveProjectSettings() {
     std::string error;
     if (!project_.saveSettings(&error)) logError("{}", error);
+    invalidateMaps();  // Project Settings > Maps may have changed
     packages_.configure(project_.settings);
     configureManaged();
     forEachPackage("onProjectSettingsChanged", [](EditorPackage& m) { m.onProjectSettingsChanged(); });
