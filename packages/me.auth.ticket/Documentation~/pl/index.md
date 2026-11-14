@@ -1,6 +1,6 @@
 # Logowanie: konta silnika
 
-Własne konta gry: gracze rejestrują się i logują e-mailem i hasłem w **twojej usłudze kont**, która daje klientowi gry krótkotrwałe **bilety gry**. Serwer gry sprawdza bilet samym kluczem publicznym usługi: nigdy nie widzi haseł i nie pyta usługi. Dostawca `ticket` pakietu [me.auth](../../../me.auth/Documentation~/pl/index.md).
+Własne konta gry: gracze rejestrują się i logują e-mailem i hasłem w **twojej usłudze kont**, która daje klientowi gry krótkotrwałe **bilety gry**. Serwer gry sprawdza bilet samym kluczem publicznym usługi: nigdy nie widzi haseł i nie pyta usługi. Dostawca `ticket` pakietu [me.auth](package:me.auth).
 
 ```
  klient gry ──e-mail, hasło──► usługa kont ──► refresh token (trzymany zaszyfrowany) + bilet (JWT ES256, 5 min)

@@ -1,6 +1,6 @@
 # Sign-in: Engine Accounts
 
-Your game's own accounts: players register and sign in with an email and a password at **your account service**, which gives the game client short-lived **game tickets**. The game server checks a ticket with the service's public key alone: it never sees passwords and never asks the service. Provider `ticket` of [me.auth](../../../me.auth/Documentation~/en/index.md).
+Your game's own accounts: players register and sign in with an email and a password at **your account service**, which gives the game client short-lived **game tickets**. The game server checks a ticket with the service's public key alone: it never sees passwords and never asks the service. Provider `ticket` of [me.auth](package:me.auth).
 
 ```
  game client ──email, password──► account service ──► refresh token (kept encrypted) + ticket (JWT ES256, 5 min)

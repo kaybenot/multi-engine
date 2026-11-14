@@ -1,6 +1,6 @@
 # Sign-in: OpenID Connect / JWT
 
-Accounts of a service you already use: **Supabase, Firebase, Auth0, Keycloak, Amazon Cognito, Epic Online Services (Connect), Google, Apple**, or any other that signs its tokens (JWT) with published keys. Provider `oidc` of [me.auth](../../../me.auth/Documentation~/en/index.md).
+Accounts of a service you already use: **Supabase, Firebase, Auth0, Keycloak, Amazon Cognito, Epic Online Services (Connect), Google, Apple**, or any other that signs its tokens (JWT) with published keys. Provider `oidc` of [me.auth](package:me.auth).
 
 The client gets a token from the service; the game server checks it with the service's keys: the signature, the issuer, the audience, the expiry. The keys come from the service (OpenID Connect discovery, the JWKS) and are cached; when the service rotates them, a token with an unknown key makes the server fetch them again.
 
@@ -66,4 +66,4 @@ Without a preset:
 - **Supabase**: projects with asymmetric JWT keys work with the preset as it is. Older projects sign with the JWT secret: put it in `jwtSecret` as `${SUPABASE_JWT_SECRET}` (it never goes to clients).
 - **Firebase**: the client signs in with an email and a password, or passes the ID token of the Firebase SDK (`LoginWithTokenAsync`).
 - **EOS**: pass the Connect interface's ID token (`EOS_Connect_CopyIdToken`). The preset does not check the issuer; set `issuer` to what your tokens carry to check it too.
-- **Discord, PlayFab, services with opaque tokens**: use [me.auth.webhook](../../../me.auth.webhook/Documentation~/en/index.md).
+- **Discord, PlayFab, services with opaque tokens**: use [me.auth.webhook](package:me.auth.webhook).

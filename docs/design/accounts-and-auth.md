@@ -323,6 +323,15 @@ potem `ticket` z zapisanym refresh tokenem); jeśli żaden nie da poświadczenia
 * **Ciała JSON z długością** (`AuthHttp.Json`), nie chunked — część backendów serverless nie przyjmuje chunked.
 * **Preset EOS nie sprawdza wystawcy** (klucze są Epic, `aud` = client id); dokumentacja mówi, jak go dodać.
 
+* **Etap 4 — Steam w C#**: płaskie API (`SteamAPI_InitFlat` z SDK 1.58+, fallback `SteamAPI_Init`; akcesory
+  `SteamUser_v023/v022/v021`; callbacki przez manual dispatch) przez `NativeLibrary` i wskaźniki funkcji. Bibliotekę
+  wskazuje `sdkPath` / `library` / `ME_STEAMWORKS_SDK` albo leży obok gry. `SteamAppId` ustawiany procesowi, gdy gra
+  nie jest uruchomiona ze Steama (bez `steam_appid.txt`). Gra z własnym Steamworks.NET: `initSteam: false` i
+  przekazanie biletu. Serwer: Web API (`partner.steam-api.com` domyślnie), nazwa z `GetPlayerSummaries`, bany wydawcy
+  odrzucane domyślnie, VAC i family sharing na życzenie. `BeginAuthSession` — opisane jako możliwe rozszerzenie.
+  Test z App ID 480 działa, gdy ustawione jest `ME_TEST_STEAM_SDK` (i opcjonalnie `STEAM_WEB_API_KEY`).
+* **Linki między stronami pakietów**: `package:me.auth` (konwencja generatora dokumentacji).
+
 ---
 
 ## Postęp
@@ -330,6 +339,6 @@ potem `ticket` z zapisanym refresh tokenem); jeśli żaden nie da poświadczenia
 - [x] 1. Handshake
 - [x] 2. Rdzeń `me.auth`
 - [x] 3. Dostawcy JWT i webhook
-- [ ] 4. Steam
+- [x] 4. Steam
 - [ ] 5. Usługa kont
 - [ ] 6. Edytor, admin, UI, dokumentacja

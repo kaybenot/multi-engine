@@ -49,9 +49,9 @@ public sealed class PersistenceSystem : ServerSystem
 
 `PlayerSave` to klasa rekordu pokazana w sekcji [Rekordy](#rekordy).
 
-Kluczem jest `player.Account.AccountId` (pakiet [me.auth](../../../me.auth/Documentation~/pl/index.md)): stały dla tej samej osoby i tego samego sposobu logowania (`steam:7656...`, `me:<guid>`, w trybie gry `dev:1`, `dev:2`, ...). Jest ustawiony jeszcze w `OnPlayerDisconnected`, więc tam zapisuje się dane gracza.
+Kluczem jest `player.Account.AccountId` (pakiet [me.auth](package:me.auth)): stały dla tej samej osoby i tego samego sposobu logowania (`steam:7656...`, `me:<guid>`, w trybie gry `dev:1`, `dev:2`, ...). Jest ustawiony jeszcze w `OnPlayerDisconnected`, więc tam zapisuje się dane gracza.
 
-**Jedna tabela, jeden właściciel.** Tabelę zapisuje albo serwer gry (przez `Db`), albo coś innego (strona www, usługa kont z [me.auth](../../../me.auth/Documentation~/pl/index.md)), nigdy oba naraz: `Db` zapisuje całe rekordy w tle, więc nadpisałby zmiany zrobione w międzyczasie z zewnątrz. Serwer gry może czytać tabelę, której właścicielem jest ktoś inny (surowy SQL albo klasa rekordu, której nigdy nie zapisuje).
+**Jedna tabela, jeden właściciel.** Tabelę zapisuje albo serwer gry (przez `Db`), albo coś innego (strona www, usługa kont z [me.auth](package:me.auth)), nigdy oba naraz: `Db` zapisuje całe rekordy w tle, więc nadpisałby zmiany zrobione w międzyczasie z zewnątrz. Serwer gry może czytać tabelę, której właścicielem jest ktoś inny (surowy SQL albo klasa rekordu, której nigdy nie zapisuje).
 
 ## Rekordy
 

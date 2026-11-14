@@ -1,6 +1,6 @@
 # Sign-in: Webhook
 
-Your own backend decides who a player is. The game server sends the player's token to a URL of yours (HTTPS) and gets back yes or no and the account. For services without JWTs (PlayFab session tickets, Discord access tokens checked by your backend) and for studios that already have player accounts. Provider `webhook` of [me.auth](../../../me.auth/Documentation~/en/index.md).
+Your own backend decides who a player is. The game server sends the player's token to a URL of yours (HTTPS) and gets back yes or no and the account. For services without JWTs (PlayFab session tickets, Discord access tokens checked by your backend) and for studios that already have player accounts. Provider `webhook` of [me.auth](package:me.auth).
 
 ## Usage example
 

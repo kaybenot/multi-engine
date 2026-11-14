@@ -1,6 +1,6 @@
 # Logowanie: webhook
 
-Kim jest gracz, decyduje twój backend. Serwer gry wysyła token gracza na twój URL (HTTPS) i dostaje odpowiedź tak/nie i konto. Dla usług bez JWT (bilety sesji PlayFab, tokeny Discorda sprawdzane przez twój backend) i dla studiów, które już mają konta graczy. Dostawca `webhook` pakietu [me.auth](../../../me.auth/Documentation~/pl/index.md).
+Kim jest gracz, decyduje twój backend. Serwer gry wysyła token gracza na twój URL (HTTPS) i dostaje odpowiedź tak/nie i konto. Dla usług bez JWT (bilety sesji PlayFab, tokeny Discorda sprawdzane przez twój backend) i dla studiów, które już mają konta graczy. Dostawca `webhook` pakietu [me.auth](package:me.auth).
 
 ## Przykład użycia
 

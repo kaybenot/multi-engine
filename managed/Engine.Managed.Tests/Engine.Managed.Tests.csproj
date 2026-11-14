@@ -17,5 +17,6 @@
     <ProjectReference Include="..\..\packages\me.auth.ticket\Managed\MultiEngine.Auth.Ticket.csproj" />
     <ProjectReference Include="..\..\packages\me.auth.oidc\Managed\MultiEngine.Auth.Oidc.csproj" />
     <ProjectReference Include="..\..\packages\me.auth.webhook\Managed\MultiEngine.Auth.Webhook.csproj" />
+    <ProjectReference Include="..\..\packages\me.auth.steam\Managed\MultiEngine.Auth.Steam.csproj" />
   </ItemGroup>
 </Project>

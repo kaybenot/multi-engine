@@ -49,9 +49,9 @@ public sealed class PersistenceSystem : ServerSystem
 
 `PlayerSave` is the record class shown under [Records](#records).
 
-The key is `player.Account.AccountId` (package [me.auth](../../../me.auth/Documentation~/en/index.md)): stable for the same person and the same way of signing in (`steam:7656...`, `me:<guid>`, in play mode `dev:1`, `dev:2`, ...). It is still set in `OnPlayerDisconnected`, so that is where the player's data is saved.
+The key is `player.Account.AccountId` (package [me.auth](package:me.auth)): stable for the same person and the same way of signing in (`steam:7656...`, `me:<guid>`, in play mode `dev:1`, `dev:2`, ...). It is still set in `OnPlayerDisconnected`, so that is where the player's data is saved.
 
-**One table, one owner.** A table is written either by the game server (through `Db`) or by something else (a website, the account service of [me.auth](../../../me.auth/Documentation~/en/index.md)), never by both: `Db` writes whole records in the background, so it would overwrite changes made from outside meanwhile. The game server may read a table someone else owns (raw SQL, or a record class it never saves).
+**One table, one owner.** A table is written either by the game server (through `Db`) or by something else (a website, the account service of [me.auth](package:me.auth)), never by both: `Db` writes whole records in the background, so it would overwrite changes made from outside meanwhile. The game server may read a table someone else owns (raw SQL, or a record class it never saves).
 
 ## Records
 

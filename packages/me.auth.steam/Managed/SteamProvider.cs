@@ -1,0 +1,121 @@
+using System.Globalization;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+
+namespace MultiEngine.Authentication;
+
+/// <summary>
+/// Steam accounts (provider "steam"). The client asks the running Steam client for a ticket for the
+/// Web API (GetAuthTicketForWebApi); the game server checks it with the Steam Web API
+/// (ISteamUserAuth/AuthenticateUserTicket) and gets the SteamID, the license owner and bans. The
+/// account is <c>steam:&lt;SteamID64&gt;</c>, the display name the Steam persona name.
+/// </summary>
+/// <remarks>
+/// <para>Settings (<c>providers.steam</c>): <c>appId</c> (480 = Spacewar, for tests), <c>webApiKey</c> (server only: a
+/// publisher Web API key, as <c>${STEAM_WEB_API_KEY}</c>), <c>identity</c> (default "multi-engine": the same on both
+/// sides), <c>sdkPath</c> or <c>library</c> (the client's Steamworks SDK or steam_api64.dll), <c>apiHost</c> (default
+/// https://partner.steam-api.com), <c>fetchName</c> (default true), <c>denyVacBanned</c>, <c>denyFamilySharing</c>
+/// (default false), <c>denyPublisherBanned</c> (default true).</para>
+/// <para>Claims: <c>steam.owner</c> (the SteamID that owns the license), <c>steam.familyShared</c>,
+/// <c>steam.vacBanned</c>, <c>steam.publisherBanned</c>.</para>
+/// <para>A game that already runs the Steam API itself (Steamworks.NET, Facepunch.Steamworks) passes its own
+/// Web API ticket: <c>Auth.LoginAsync("steam", new() { ["ticket"] = hex })</c>; set <c>"initSteam": false</c>.</para>
+/// </remarks>
+public sealed class SteamProvider : IAuthProvider
+{
+    /// <summary>"steam".</summary>
+    public const string ProviderId = "steam";
+
+    /// <inheritdoc/>
+    public string Id => ProviderId;
+
+    /// <inheritdoc/>
+    public IReadOnlyCollection<string> ServerOnlySettings => ["webApiKey"];
+
+    private static string Identity(ProviderSettings settings) => settings.Text("identity") ?? "multi-engine";
+
+    // ------------------------------------------------------------------ the client
+
+    /// <inheritdoc/>
+    public async Task<Credential?> AcquireAsync(AcquireContext context, CancellationToken cancel)
+    {
+        if (context.Parameter("ticket") is { } given) return Credential.FromText(given);
+        if (context.Settings.Bool("initSteam") == false) return null;  // the game passes tickets itself
+        uint appId = (uint)(context.Settings.Number("appId") ?? 0);
+        try { SteamClient.Load(context.Settings, appId); }
+        catch (AuthException) when (!context.Interactive)
+        {
+            return null;  // no Steam now: other providers, or the login screen (which shows why when the player picks Steam)
+        }
+        uint handle = SteamClient.RequestTicketForWebApi(Identity(context.Settings));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (SteamClient.Pump(handle) is { } hex) return Credential.FromText(hex, SteamClient.PersonaName);
+            await Task.Delay(20, cancel);
+        }
+        SteamClient.Cancel(handle);
+        throw new AuthException(RejectCodes.AuthUnavailable, "Steam did not send the ticket in time");
+    }
+
+    // ------------------------------------------------------------------ the server
+
+    /// <inheritdoc/>
+    public async Task<Verdict> VerifyAsync(VerifyContext context, CancellationToken cancel)
+    {
+        var settings = context.Settings;
+        string ticket = context.CredentialText.Trim();
+        if (ticket.Length is 0 or > SteamClient.MaxTicketBytes * 2 || !ticket.All(Uri.IsHexDigit))
+            return Verdict.Reject(RejectCodes.AuthFailed, "not a Steam ticket");
+        string key = settings.Require("webApiKey");
+        string appId = settings.Require("appId");
+        string host = (settings.Text("apiHost") ?? "https://partner.steam-api.com").TrimEnd('/');
+        AuthHttp.RequireHttps(host, "apiHost");
+        string url = $"{host}/ISteamUserAuth/AuthenticateUserTicket/v1/?key={Uri.EscapeDataString(key)}&appid={Uri.EscapeDataString(appId)}" +
+                     $"&ticket={ticket}&identity={Uri.EscapeDataString(Identity(settings))}";
+        using var response = await context.Http.GetAsync(url, cancel);
+        if ((int)response.StatusCode is 401 or 403)
+            throw new AuthException(RejectCodes.AuthNotConfigured, "the Steam Web API refused the key (a publisher key for this app id is needed)");
+        if (!response.IsSuccessStatusCode) throw new HttpRequestException($"the Steam Web API answered {(int)response.StatusCode}");
+        var answer = await response.Content.ReadFromJsonAsync<JsonObject>(cancel);
+        if (answer?["response"]?["error"] is JsonObject error)
+            return Verdict.Reject(RejectCodes.AuthFailed, $"Steam: {(string?)error["errordesc"]} ({(int?)error["errorcode"]})");
+        if (answer?["response"]?["params"] is not JsonObject p || (string?)p["result"] != "OK")
+            return Verdict.Reject(RejectCodes.AuthFailed, "Steam did not accept the ticket");
+
+        string steamId = (string?)p["steamid"] ?? "";
+        if (steamId.Length == 0 || !ulong.TryParse(steamId, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            return Verdict.Reject(RejectCodes.AuthFailed, "Steam gave no SteamID");
+        string owner = (string?)p["ownersteamid"] ?? steamId;
+        bool vac = (bool?)p["vacbanned"] == true, publisher = (bool?)p["publisherbanned"] == true, shared = owner != steamId;
+        if (publisher && settings.Bool("denyPublisherBanned") != false) return Verdict.Reject(RejectCodes.Banned, "this Steam account is banned from the game");
+        if (vac && settings.Bool("denyVacBanned") == true) return Verdict.Reject(RejectCodes.Banned, "VAC-banned accounts cannot join this server");
+        if (shared && settings.Bool("denyFamilySharing") == true) return Verdict.Reject(RejectCodes.Rejected, "a family-shared copy cannot join this server");
+
+        var claims = new Dictionary<string, string>
+        {
+            ["steam.owner"] = owner,
+            ["steam.familyShared"] = shared ? "true" : "false",
+            ["steam.vacBanned"] = vac ? "true" : "false",
+            ["steam.publisherBanned"] = publisher ? "true" : "false",
+        };
+        string name = settings.Bool("fetchName") == false ? "" : await PersonaNameAsync(context, host, key, steamId, cancel);
+        return Verdict.Accept("steam:" + steamId, name, claims, ProviderId);
+    }
+
+    private static async Task<string> PersonaNameAsync(VerifyContext context, string host, string key, string steamId, CancellationToken cancel)
+    {
+        // The name is a courtesy: the player is verified without it.
+        try
+        {
+            var answer = await context.Http.GetFromJsonAsync<JsonObject>(
+                $"{host}/ISteamUser/GetPlayerSummaries/v2/?key={Uri.EscapeDataString(key)}&steamids={steamId}", cancel);
+            return (string?)answer?["response"]?["players"]?[0]?["personaname"] ?? "";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or TaskCanceledException && !cancel.IsCancellationRequested)
+        {
+            Log.Info($"auth: steam: no persona name for {steamId} ({ex.Message})");
+            return "";
+        }
+    }
+}
