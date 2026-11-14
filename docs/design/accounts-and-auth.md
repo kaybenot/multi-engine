@@ -342,6 +342,24 @@ potem `ticket` z zapisanym refresh tokenem); jeśli żaden nie da poświadczenia
   zamiast własnego podpisu SigV4. Test end-to-end w `tests/AccountService.Tests` (poza szablonem, bo szablon się
   kopiuje), uruchamiany przez `build.bat test` / `build.sh test`.
 
+* **Etap 6 — admin**: `sessions`, `ban`, `unban`, `bans` w kanale admina i konsoli trafiają do
+  `IServerAuthenticator::adminCommand` (bany są w C#, w `me.auth`); `status` pokazuje konto każdego gracza. Okno
+  Instances pokazuje konto i dostawcę przy graczu i ma menu „Ban...”. Narzędzia MCP: `list_sessions`, `ban_account`,
+  `unban_account`, `list_bans` (nazwy z prefiksem obszaru, bo `ban` samo w sobie jest niejednoznaczne).
+* **Etap 6 — build gry**: `GameBuildInput::packageRequest`; dla każdej strony me.auth zwraca sekcję Auth (klient bez
+  `ServerOnlySettings` dostawców i bez `session.key`) i pliki dostawców (`IAuthProvider.BuildFiles`: biblioteka Steam
+  obok klienta). Brak SDK Steam przy włączonym Steam przerywa build z komunikatem.
+* **`EditorContext::packageRequest`** — ogólny kanał do C# pakietu (`databaseRequest` stał się jego szczególnym
+  przypadkiem).
+* **Sample logowania** wymaga `me.ui` i `me.auth.ticket` (rejestracja i reset hasła przez `TicketAccounts`); przyciski
+  Steam / przeglądarka / gość pokazują się tylko, gdy projekt ma tych dostawców. `ui_tests` sprawdza teraz, że
+  wszystkie dokumenty UI w samplach pakietów wczytują się bez ostrzeżeń.
+* **Test integracyjny z .NET** (`tests/managed_auth_tests.cpp`): prawdziwy `ManagedModule` z `MultiEngine.Auth`,
+  sesja trybu gry z dwoma klientami (konta dev z ustawień), ban przez ścieżkę admina → klient dostaje `banned`.
+* **Nie zrobione / do rozważenia później**: szyfrowanie transportu (opisane w bezpieczeństwie), `BeginAuthSession`
+  dla Steam (powiadomienia o licencji w trakcie gry), systemowy keyring na Linuksie/macOS, gotowa implementacja
+  łączenia kont (jest punkt `IAccountMapper` i przykład tabeli w dokumentacji).
+
 ---
 
 ## Postęp
@@ -351,4 +369,4 @@ potem `ticket` z zapisanym refresh tokenem); jeśli żaden nie da poświadczenia
 - [x] 3. Dostawcy JWT i webhook
 - [x] 4. Steam
 - [x] 5. Usługa kont
-- [ ] 6. Edytor, admin, UI, dokumentacja
+- [x] 6. Edytor, admin, UI, dokumentacja

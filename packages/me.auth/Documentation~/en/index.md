@@ -127,6 +127,27 @@ The dedicated server's command line overrides the build profile: `--auth-provide
 
 Refresh tokens and a guest's device id are kept **encrypted**, never in Prefs: DPAPI on Windows (only this Windows account on this machine can read them); on Linux and macOS AES-GCM with a key in a file only the user can read (it protects against leaked files, not against programs of the same user; the system keyring is the stronger option to add). Builds keep them in the user's folder of the game (`%APPDATA%\Company\Game\Auth`, `--user-data` moves it), play mode in `Saved/Auth/Client<n>`.
 
+## Which provider for me
+
+| Your game | Providers | What to do |
+|---|---|---|
+| On Steam | `steam` | [me.auth.steam](package:me.auth.steam): the Steamworks SDK path, the app id, a publisher Web API key on the server. No login screen: players are signed in by Steam. |
+| Uses a backend service (Supabase, Firebase, Auth0, Keycloak, Cognito, EOS, PlayFab) | `oidc` (or `webhook` for PlayFab) | [me.auth.oidc](package:me.auth.oidc) with a preset; the client signs in with an email and a password, in the browser, or passes the token of the service's SDK. |
+| Its own accounts on its own website | `ticket` | Run `templates/services/AccountService` (registration, confirming emails, password resets) and [me.auth.ticket](package:me.auth.ticket) with its public key. The **Login Screen** sample is a ready screen for it. |
+| A studio backend that already knows its players | `webhook` | [me.auth.webhook](package:me.auth.webhook): the server asks your URL. |
+| LAN, co-op, a jam | `guest` | Allow guests in the build profile (`allowGuest` or `--allow-guest`). Anyone can claim any guest account. |
+| Several stores and platforms | several at once | E.g. `steam` + `ticket`: the client tries Steam silently, the login screen offers the rest. One game account for several ways to sign in: an `IAccountMapper` with a table of linked accounts. |
+
+Whatever the provider, game code is the same: `player.Account.AccountId` is the key of the player's data.
+
+## Game builds
+
+The client of a game build gets Project Settings → Auth **without** the server's secrets: each provider's server-only settings (API keys, webhook secrets, `jwtSecret`) and the session key are left out, and the build's log says which files providers added (the Steam library next to the client). The server gets the settings as they are (secrets there should be `${NAME}` anyway).
+
+The editor's **Project Settings → Auth** page sets everything above: the providers per profile (checkboxes of the providers the enabled packages have), the client's order, dev accounts, session tickets, admission, and each provider's settings as JSON (with the `${NAME}` variables this machine does not have). For the engine's own accounts it makes a key pair: the public key goes into the settings, the private one is shown once for the account service.
+
+While a server runs, **Window → Server → Instances** shows every player's account and bans them.
+
 ## Your own provider
 
 A class that implements `IAuthProvider`, in a package or in the game's scripts (Shared: both sides use it):

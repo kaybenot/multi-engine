@@ -159,6 +159,7 @@ public:
     bool& windowOpen(const std::string& id, bool openByDefault = false) override;
     void focusWindow(const std::string& id) override;
     std::string databaseRequest(const std::string& json) override;
+    std::string packageRequest(const std::string& package, const std::string& json) override;
     ToolRegistry& tools() override { return tools_; }
 
 private:

@@ -127,6 +127,27 @@ Linia poleceń serwera dedykowanego nadpisuje profil build: `--auth-providers st
 
 Refresh tokeny i id urządzenia gościa są trzymane **zaszyfrowane**, nigdy w Prefs: na Windows DPAPI (odczyta je tylko to konto Windows na tym komputerze); na Linuksie i macOS AES-GCM z kluczem w pliku, który może czytać tylko użytkownik (chroni przed wyciekiem plików, nie przed programami tego samego użytkownika; silniejszą opcją do dodania jest systemowy keyring). Buildy trzymają je w folderze użytkownika gry (`%APPDATA%\Firma\Gra\Auth`, `--user-data` go przenosi), tryb gry w `Saved/Auth/Client<n>`.
 
+## Który dostawca dla mnie
+
+| Twoja gra | Dostawcy | Co zrobić |
+|---|---|---|
+| Na Steamie | `steam` | [me.auth.steam](package:me.auth.steam): ścieżka do Steamworks SDK, app id, na serwerze klucz Web API wydawcy. Bez ekranu logowania: gracza loguje Steam. |
+| Używa usługi backendowej (Supabase, Firebase, Auth0, Keycloak, Cognito, EOS, PlayFab) | `oidc` (albo `webhook` dla PlayFab) | [me.auth.oidc](package:me.auth.oidc) z presetem; klient loguje się e-mailem i hasłem, w przeglądarce albo podaje token z SDK usługi. |
+| Własne konta na własnej stronie | `ticket` | Uruchom `templates/services/AccountService` (rejestracja, potwierdzanie maili, reset hasła) i [me.auth.ticket](package:me.auth.ticket) z jej kluczem publicznym. Sample **Login Screen** to gotowy ekran do tego. |
+| Backend studia, który już zna graczy | `webhook` | [me.auth.webhook](package:me.auth.webhook): serwer pyta twój URL. |
+| LAN, co-op, game jam | `guest` | Zezwól na gości w profilu build (`allowGuest` albo `--allow-guest`). Każdy może podać się za dowolne konto gościa. |
+| Kilka sklepów i platform | kilku naraz | Np. `steam` + `ticket`: klient po cichu próbuje Steama, ekran logowania daje resztę. Jedno konto gry dla kilku sposobów logowania: `IAccountMapper` z tabelą połączonych kont. |
+
+Bez względu na dostawcę kod gry jest ten sam: `player.Account.AccountId` to klucz danych gracza.
+
+## Buildy gry
+
+Klient buildu gry dostaje Project Settings → Auth **bez** sekretów serwera: ustawienia każdego dostawcy oznaczone jako tylko dla serwera (klucze API, sekrety webhooków, `jwtSecret`) i klucz sesji są pomijane, a log buildu mówi, jakie pliki dodali dostawcy (bibliotekę Steam obok klienta). Serwer dostaje ustawienia bez zmian (sekrety i tak powinny być jako `${NAZWA}`).
+
+Strona edytora **Project Settings → Auth** ustawia wszystko powyżej: dostawców w profilach (pola wyboru dostawców, których mają włączone pakiety), kolejność klienta, konta dev, bilety sesji, reguły wejścia i ustawienia każdego dostawcy jako JSON (z listą zmiennych `${NAZWA}`, których nie ma na tym komputerze). Dla kont silnika robi parę kluczy: publiczny trafia do ustawień, prywatny jest pokazany raz, dla usługi kont.
+
+W trakcie działania serwera **Window → Server → Instances** pokazuje konto każdego gracza i pozwala go zbanować.
+
 ## Własny dostawca
 
 Klasa implementująca `IAuthProvider`, w pakiecie albo w skryptach gry (Shared: używają jej obie strony):

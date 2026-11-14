@@ -84,7 +84,7 @@ Ich narzędzia są na paskach na górze widoku: narzędzie transformacji (W/E/R)
 
 ## Serwery: mapy i instancje
 
-**Window → Server → Instances** pokazuje mapy serwera, ich uruchomione instancje (gracze, encje, obudzone komórki symulacji, czas ticku, pamięć) i graczy w każdej z nich. Przyciski otwierają instancję mapy, blokują lub zamykają instancję, przenoszą gracza do innej instancji albo go wyrzucają. Lista **Server** na górze wybiera, czyj to serwer:
+**Window → Server → Instances** pokazuje mapy serwera, ich uruchomione instancje (gracze, encje, obudzone komórki symulacji, czas ticku, pamięć) i graczy w każdej z nich. Przyciski otwierają instancję mapy, blokują lub zamykają instancję, przenoszą gracza do innej instancji albo go wyrzucają. Z pakietem me.auth każdy gracz pokazuje swoje konto (nazwę, id konta, dostawcę) i można go zbanować (na godzinę, dzień, tydzień, miesiąc, na zawsze). Lista **Server** na górze wybiera, czyj to serwer:
 
 - **Play mode**: serwer trybu gry. **View** pokazuje instancję w Hierarchii, Inspektorze i widoku Sceny.
 - **Dedicated server**: serwer z builda gry uruchomiony z `--admin-port`. Podaj jego adres, port admina i token, potem **Connect**; okno odświeża się co sekundę.
@@ -97,7 +97,7 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:7780/admin
 curl -H "Authorization: Bearer <token>" -d "{\"command\": \"create_instance\", \"map\": \"Arena\"}" http://127.0.0.1:7780/admin
 ```
 
-**Konsola** serwera przyjmuje te same komendy: `status`, `transfer 3 Dungeon_Crypt` (albo `transfer 3 #4`: instancja), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [powód]`, `help`, `quit`. To, co loguje kod instancji, zaczyna się od jej nazwy (`[Dungeon_Crypt#2] ...`), a w profilerze tick każdej instancji jest osobną strefą (`[Dungeon_Crypt#2] tick`). Asystenci AI mają to samo jako narzędzia: `list_instances`, `transfer_player`, `create_instance`, `close_instance` ([Asystenci AI](06-ai-assistants.md)).
+**Konsola** serwera przyjmuje te same komendy: `status`, `transfer 3 Dungeon_Crypt` (albo `transfer 3 #4`: instancja), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [powód]`, a z pakietem me.auth `sessions`, `ban 3 7d cheating` (gracz albo id konta: `ban steam:7656... griefing`; bez czasu: na zawsze), `unban steam:7656...`, `bans`; `help`, `quit`. To, co loguje kod instancji, zaczyna się od jej nazwy (`[Dungeon_Crypt#2] ...`), a w profilerze tick każdej instancji jest osobną strefą (`[Dungeon_Crypt#2] tick`). Asystenci AI mają to samo jako narzędzia: `list_instances`, `transfer_player`, `create_instance`, `close_instance`, `list_sessions`, `ban_account`, `unban_account`, `list_bans` ([Asystenci AI](06-ai-assistants.md)).
 
 ## Motywy
 

@@ -719,7 +719,36 @@ void testTemplatesAndBindings() {
 
 }  // namespace
 
+// Every UI document and style sheet in the samples of the engine's packages loads without warnings
+// (samples are copied into projects as they are: a typo there is the first thing a user meets).
+static void testSampleDocuments() {
+    namespace fs = std::filesystem;
+    int documents = 0;
+    std::error_code ec;
+    for (const auto& entry : fs::recursive_directory_iterator(ME_UI_PACKAGES_DIR, fs::directory_options::skip_permission_denied, ec)) {
+        const std::string path = entry.path().generic_string();
+        if (path.find("/Samples~/") == std::string::npos) continue;
+        std::string error;
+        if (entry.path().extension() == ".meui") {
+            DocumentDesc doc;
+            std::vector<std::string> warnings;
+            const bool ok = readDocument(entry.path(), doc, &error, &warnings);
+            if (!ok || !warnings.empty()) std::printf("  %s: %s %s\n", path.c_str(), error.c_str(), warnings.empty() ? "" : warnings[0].c_str());
+            CHECK(ok && warnings.empty());
+            ++documents;
+        } else if (entry.path().extension() == ".meuss") {
+            StyleSheetDesc sheet;
+            const bool ok = readStyleSheet(entry.path(), sheet, &error);
+            if (!ok) std::printf("  %s: %s\n", path.c_str(), error.c_str());
+            CHECK(ok);
+            ++documents;
+        }
+    }
+    CHECK(documents >= 5);  // me.ui's and me.auth's samples
+}
+
 int main() {
+    testSampleDocuments();
     testColorsAndJson();
     testExpressions();
     testScaler();

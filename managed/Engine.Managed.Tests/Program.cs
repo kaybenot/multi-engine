@@ -96,6 +96,7 @@ internal static partial class Program
         Test("auth: OpenID Connect (me.auth.oidc): JWKS, rotation, presets, PKCE, device code", () => AuthOidcProvider(root));
         Test("auth: webhook and PlayFab (me.auth.webhook)", AuthWebhookProvider);
         Test("auth: Steam (me.auth.steam): Web API, tickets, no SDK", AuthSteam);
+        Test("auth: game builds: the client's settings without secrets, provider files", AuthBuildSides);
 
         var providers = new List<(string Name, string Connection)> { ("sqlite", $"Data Source={Path.Combine(root, "test.db")}") };
         if (Environment.GetEnvironmentVariable("ME_TEST_POSTGRES") is { Length: > 0 } pg) providers.Add(("postgres", pg));

@@ -442,6 +442,9 @@ struct Authenticator final : IServerAuthenticator {
     void begin(const AuthRequest& request) override { begun.push_back(request); }
     void cancel(ClientId client) override { cancelled.push_back(client); }
     void ended(ClientId client) override { left.push_back(client); }
+    std::string adminCommand(const std::string& json) override {
+        return json.find("\"sessions\"") != std::string::npos ? R"({"ok":true,"handledBy":"test"})" : std::string();
+    }
 };
 struct Credentials final : ICredentialSource {
     State state = State::NeedsUser;
@@ -553,6 +556,17 @@ static void testAuthenticationHandshake() {
     const PlayerAccount* account = server.accountOf(id1);
     CHECK(account && account->accountId == "test:42" && account->claimsJson == R"({"level":"gold"})");
     CHECK(server.pendingConnections() == 0);
+    // The admin channel: status shows who the players are; account commands go to the authenticator.
+    const nlohmann::json status = runAdminCommand(server, {{"command", "status"}});
+    CHECK(status["instances"][0]["players"].size() == 1 && status["instances"][0]["players"][0].value("accountId", std::string()) == "test:42");
+    CHECK(runAdminCommand(server, {{"command", "sessions"}}).value("handledBy", std::string()) == "test");
+    CHECK(!runAdminCommand(server, {{"command", "bans"}}).value("ok", true));  // the test's authenticator does not handle it
+    auto ban = parseAdminCommand("ban #3 7d spamming in chat", nullptr);
+    CHECK(ban && (*ban)["player"] == "3" && (*ban)["duration"] == "7d" && (*ban)["reason"] == "spamming in chat");
+    auto banAccount = parseAdminCommand("ban steam:765 griefing", nullptr);
+    CHECK(banAccount && (*banAccount)["account"] == "steam:765" && !banAccount->contains("duration") && (*banAccount)["reason"] == "griefing");
+    auto unban = parseAdminCommand("unban steam:765", nullptr);
+    CHECK(unban && (*unban)["command"] == "unban" && (*unban)["account"] == "steam:765");
 
     // 2. Refused: the code and the details reach the client and its credential source.
     authtest::Credentials* creds2 = nullptr;
@@ -658,6 +672,7 @@ static void testHandshakeWithoutAuthentication() {
     CHECK(a.connected() && b.connected());
     CHECK(a.account().accountId.empty());
     CHECK(server.clients().size() == 2);
+    CHECK(runAdminCommand(server, {{"command", "sessions"}}).value("error", std::string()).find("me.auth") != std::string::npos);
     for (ClientId c : server.clients()) CHECK(server.accountOf(c) == nullptr);
     // A factory that fails closes the client with its error.
     ClientHost failing(ClientHost::TransportFactory([](std::string* error) -> std::unique_ptr<ITransport> {

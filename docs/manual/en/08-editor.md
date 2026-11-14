@@ -84,7 +84,7 @@ Their tools are toolbars at the top of the view: transform tool (W/E/R), world o
 
 ## Servers: maps and instances
 
-**Window → Server → Instances** shows a server's maps, their running instances (players, entities, awake simulation cells, tick time, memory) and the players in each. Buttons open an instance of a map, lock or close an instance, move a player to another instance or kick them. The **Server** list at the top chooses whose:
+**Window → Server → Instances** shows a server's maps, their running instances (players, entities, awake simulation cells, tick time, memory) and the players in each. Buttons open an instance of a map, lock or close an instance, move a player to another instance or kick them. With package me.auth every player shows their account (name, account id, provider) and can be banned (an hour, a day, a week, a month, forever). The **Server** list at the top chooses whose:
 
 - **Play mode**: the server of play mode. **View** shows an instance in the Hierarchy, the Inspector and the Scene view.
 - **Dedicated server**: a server of a game build started with `--admin-port`. Give its address, the admin port and the token, then **Connect**; the window refreshes every second.
@@ -97,7 +97,7 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:7780/admin
 curl -H "Authorization: Bearer <token>" -d "{\"command\": \"create_instance\", \"map\": \"Arena\"}" http://127.0.0.1:7780/admin
 ```
 
-The server's **console** takes the same commands: `status`, `transfer 3 Dungeon_Crypt` (or `transfer 3 #4`: an instance), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [reason]`, `help`, `quit`. What the code of an instance logs starts with its name (`[Dungeon_Crypt#2] ...`), and in the profiler every instance's tick is a zone of its own (`[Dungeon_Crypt#2] tick`). AI assistants have the same as tools: `list_instances`, `transfer_player`, `create_instance`, `close_instance` ([AI assistants](06-ai-assistants.md)).
+The server's **console** takes the same commands: `status`, `transfer 3 Dungeon_Crypt` (or `transfer 3 #4`: an instance), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [reason]`, and with package me.auth `sessions`, `ban 3 7d cheating` (a player, or an account id: `ban steam:7656... griefing`; without a duration: forever), `unban steam:7656...`, `bans`; `help`, `quit`. What the code of an instance logs starts with its name (`[Dungeon_Crypt#2] ...`), and in the profiler every instance's tick is a zone of its own (`[Dungeon_Crypt#2] tick`). AI assistants have the same as tools: `list_instances`, `transfer_player`, `create_instance`, `close_instance`, `list_sessions`, `ban_account`, `unban_account`, `list_bans` ([AI assistants](06-ai-assistants.md)).
 
 ## Themes
 

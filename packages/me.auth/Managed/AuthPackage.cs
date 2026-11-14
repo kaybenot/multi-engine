@@ -55,6 +55,9 @@ public sealed class AuthPackage : ManagedPackage
                 "server.admin" => s_servers.TryGetValue(Process(request), out var admin)
                     ? admin.Admin(request["command"] as JsonObject ?? new JsonObject()).ToJsonString()
                     : "{\"ok\":false,\"handled\":false}",
+                "build.side" => BuildSide((string?)request["side"] ?? "client", (string?)request["platform"] ?? "Windows"),
+                "editor.providers" => EditorProviders(),
+                "editor.generateKeys" => GenerateKeys(),
                 "client.start" => StartClient((int)Client(request)),
                 "client.stop" => Ok(() => Auth.Client((int)Client(request)).HostStopped()),
                 "client.poll" => Auth.Client((int)Client(request)).Poll().ToJsonString(),
@@ -123,6 +126,62 @@ public sealed class AuthPackage : ManagedPackage
         DevAccounts.Names = config.DevAccounts;
         Auth.Client(index).HostStarted();
         return "{\"ok\":true}";
+    }
+
+    // ------------------------------------------------------------------ the editor: game builds, Project Settings → Auth
+
+    /// <summary>
+    /// What a game build's side gets: the Auth settings (the client's without any provider's server-only
+    /// settings and without the session key) and the providers' files (the Steam library).
+    /// </summary>
+    internal static string BuildSide(string side, string platform)
+    {
+        var section = (EngineEnvironment.Section(AuthConfig.Section)?.DeepClone() as JsonObject) ?? new JsonObject();
+        bool client = side == "client";
+        if (client)
+        {
+            (section["session"] as JsonObject)?.Remove("key");
+            if (section["providers"] is JsonObject providers)
+                foreach (var (id, node) in providers.ToList())
+                    if (node is JsonObject settings && AuthRegistry.Provider(id) is { } provider)
+                        foreach (string secret in provider.ServerOnlySettings) settings.Remove(secret);
+        }
+        var files = new JsonArray();
+        var config = AuthConfig.Read(section, isBuild: true, EngineEnvironment.ProductName, _ => null);
+        foreach (string id in config.ServerProviders.Concat(config.ClientProviders).Distinct())
+        {
+            if (AuthRegistry.Provider(id) is not { } provider) continue;
+            foreach (var file in provider.BuildFiles(config.SettingsOf(id), side, platform))
+                files.Add(new JsonObject { ["from"] = file.From, ["to"] = file.To, ["why"] = file.Why });
+        }
+        return new JsonObject { ["ok"] = true, ["auth"] = section, ["files"] = files }.ToJsonString();
+    }
+
+    /// <summary>The providers the loaded packages and scripts have, for the settings page.</summary>
+    private static string EditorProviders()
+    {
+        var list = new JsonArray();
+        foreach (var (id, provider) in AuthRegistry.Current.Providers.OrderBy(p => p.Key))
+            list.Add(new JsonObject
+            {
+                ["id"] = id,
+                ["insecure"] = provider.Insecure,
+                ["serverOnly"] = new JsonArray(provider.ServerOnlySettings.Select(s => (JsonNode?)s).ToArray()),
+                ["assembly"] = provider.GetType().Assembly.GetName().Name,
+            });
+        return new JsonObject { ["ok"] = true, ["providers"] = list }.ToJsonString();
+    }
+
+    /// <summary>A new ES256 key pair for an account service (the private key never goes into the project).</summary>
+    private static string GenerateKeys()
+    {
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        return new JsonObject
+        {
+            ["ok"] = true,
+            ["privateKey"] = key.ExportPkcs8PrivateKeyPem(),
+            ["publicKey"] = key.ExportSubjectPublicKeyInfoPem(),
+        }.ToJsonString();
     }
 
     // ------------------------------------------------------------------ helpers

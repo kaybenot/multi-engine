@@ -14,6 +14,14 @@ add_dependencies(engine_tests me_packages)
 me_warnings(engine_tests)
 add_test(NAME engine_tests COMMAND engine_tests)
 
+# Accounts with .NET: package me.auth's C# behind the netcode (needs the engine's C#: bin/managed).
+if(TARGET me_scripting)
+    add_executable(managed_auth_tests managed_auth_tests.cpp)
+    target_link_libraries(managed_auth_tests PRIVATE me_core me_netcode me_scripting)
+    target_compile_definitions(managed_auth_tests PRIVATE ME_MANAGED_DIR="${PROJECT_SOURCE_DIR}/bin/managed")
+    me_warnings(managed_auth_tests)
+endif()
+
 # The editor's tool registry and MCP server (no window needed).
 if(TARGET me_editor)
     add_executable(editor_tools_tests editor_tools_tests.cpp)

@@ -34,6 +34,25 @@ public sealed class SteamProvider : IAuthProvider
 
     private static string Identity(ProviderSettings settings) => settings.Text("identity") ?? "multi-engine";
 
+    /// <summary>The client of a build gets the Steam library of the SDK (sdkPath / library) for its platform.</summary>
+    public IEnumerable<BuildFile> BuildFiles(ProviderSettings settings, string side, string platform)
+    {
+        if (side != "client" || settings.Bool("initSteam") == false) yield break;
+        (string folder, string name) = platform switch
+        {
+            "Linux" => ("linux64", "libsteam_api.so"),
+            "MacOS" => ("osx", "libsteam_api.dylib"),
+            _ => ("win64", "steam_api64.dll"),
+        };
+        string? from = settings.Text("sdkPath") is { } sdk ? Path.Combine(sdk, "redistributable_bin", folder, name)
+                       : Environment.GetEnvironmentVariable("ME_STEAMWORKS_SDK") is { Length: > 0 } env ? Path.Combine(env, "redistributable_bin", folder, name)
+                       : settings.Text("library");
+        if (from is null || !File.Exists(from))
+            throw new AuthException(RejectCodes.AuthNotConfigured,
+                $"the Steam library for {platform} is not there ({from ?? "set Project Settings → Auth → steam → sdkPath"}): the client could not sign in with Steam");
+        yield return new BuildFile(from, name, "Steamworks SDK");
+    }
+
     // ------------------------------------------------------------------ the client
 
     /// <inheritdoc/>

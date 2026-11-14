@@ -1,0 +1,9 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Sign-in with Steam accounts (provider \"steam\" of me.auth): the client gets a ticket from the running Steam client (GetAuthTicketForWebApi), the game server checks it with the Steam Web API (AuthenticateUserTicket) and gets the SteamID, the owner of the license (family sharing) and VAC / publisher bans. The Steamworks SDK is not part of the engine: point the package at your copy of the SDK (or of steam_api64.dll); without it the package builds and says clearly what is missing.": "Logowanie kontami Steam (dostawca \"steam\" pakietu me.auth): klient bierze bilet z działającego klienta Steam (GetAuthTicketForWebApi), serwer gry sprawdza go przez Steam Web API (AuthenticateUserTicket) i dostaje SteamID, właściciela licencji (family sharing) oraz bany VAC / wydawcy. Steamworks SDK nie jest częścią silnika: wskaż pakietowi swoją kopię SDK (albo steam_api64.dll); bez niej pakiet się buduje i jasno mówi, czego brakuje.",
+    "Sign-in: Steam": "Logowanie: Steam"
+  }
+}

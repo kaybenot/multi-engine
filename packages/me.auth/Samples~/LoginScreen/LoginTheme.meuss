@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "tokens": {
+    "accent": "#4a90e2",
+    "text": "#ffffff",
+    "muted": "#aab3c0",
+    "panel": "#161a21f2",
+    "danger": "#ff7a7a",
+    "steam": "#1b2838"
+  },
+  "classes": {
+    "title": {"fontSize": 44, "color": "$text", "textAlign": "center"},
+    "subtitle": {"fontSize": 24, "color": "$muted", "textAlign": "center"},
+    "status": {"fontSize": 20, "color": "$muted", "textAlign": "center"},
+    "error": {"color": "$danger"},
+    "panel": {"background": "$panel", "radius": 14, "shadowColor": "#00000099", "shadowSize": 18, "shadowOffset": [0, 6]},
+    "primary": {"background": "$accent", "hover": {"background": "#6aa8f0"}, "pressed": {"background": "#3a78c2"}},
+    "steam": {"background": "$steam", "hover": {"background": "#2a475e"}},
+    "link": {"background": "#00000000", "color": "$muted", "hover": {"color": "$text"}}
+  }
+}

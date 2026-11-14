@@ -1,0 +1,9 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Sign-in through your own backend (provider \"webhook\" of me.auth): the game server sends the player's token to a URL of yours over HTTPS and gets back yes or no and the account. For services without JWTs (PlayFab session tickets: built-in mode) and studio backends. Timeouts, retries, a short cache.": "Logowanie przez twój własny backend (dostawca \"webhook\" pakietu me.auth): serwer gry wysyła token gracza na twój URL przez HTTPS i dostaje odpowiedź tak/nie i konto. Dla usług bez JWT (bilety sesji PlayFab: wbudowany tryb) i backendów studiów. Limity czasu, ponowienia, krótki cache.",
+    "Sign-in: Webhook": "Logowanie: webhook"
+  }
+}

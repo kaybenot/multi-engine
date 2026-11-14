@@ -236,6 +236,14 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                             const uint32_t player = p.value("id", 0u), entity = p.value("entity", 0u);
                             ImGui::PushID(static_cast<int>(player));
                             ImGui::BulletText("%s", (entity != kInvalidEntity ? trf("Player {} (entity #{})", player, entity) : trf("Player {}", player)).c_str());
+                            // Who the player is (package me.auth): name, account, provider.
+                            const std::string account = p.value("accountId", std::string());
+                            if (!account.empty()) {
+                                ImGui::SameLine();
+                                ImGui::TextUnformatted(p.value("displayName", std::string()).c_str());
+                                ImGui::SameLine();
+                                ImGui::TextDisabled("%s  (%s)", account.c_str(), p.value("provider", std::string()).c_str());
+                            }
                             ImGui::SameLine();
                             if (ImGui::SmallButton(tr("Move to..."))) ImGui::OpenPopup("move");
                             if (ImGui::BeginPopup("move")) {
@@ -246,6 +254,21 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                             }
                             ImGui::SameLine();
                             if (ImGui::SmallButton(tr("Kick"))) command = {{"command", "kick"}, {"player", player}, {"reason", "kicked from the editor"}};
+                            if (!account.empty()) {
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton(tr("Ban..."))) ImGui::OpenPopup("ban");
+                                if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                                    ImGui::SetTooltip("%s", tr("Bans the account (package me.auth) and kicks it. The console's unban, or the MCP tool unban_account, lifts it."));
+                                if (ImGui::BeginPopup("ban")) {
+                                    ImGui::TextDisabled("%s", account.c_str());
+                                    const std::pair<const char*, const char*> durations[] = {
+                                        {tr("1 hour"), "1h"}, {tr("1 day"), "1d"}, {tr("7 days"), "7d"}, {tr("30 days"), "30d"}, {tr("Forever"), ""}};
+                                    for (const auto& [label, duration] : durations)
+                                        if (ImGui::MenuItem(label))
+                                            command = {{"command", "ban"}, {"player", player}, {"duration", duration}, {"reason", "banned from the editor"}, {"by", "editor"}};
+                                    ImGui::EndPopup();
+                                }
+                            }
                             ImGui::PopID();
                         }
                         if (players.empty()) ImGui::TextDisabled("%s", tr("No players."));
@@ -331,6 +354,57 @@ void EditorApp::registerServerTools() {
         .handler = [this, answer](const ToolArgs& args, ToolCall&) {
             return answer(runServerCommand({{"command", "close_instance"}, {"instance", args.integer("instance")}}));
         },
+    });
+
+    // Accounts (package me.auth): who plays as whom, bans.
+    tools_.add({
+        .name = "list_sessions",
+        .title = "List signed-in players",
+        .description = std::string("Lists who plays as which account: player id, account id (\"steam:7656...\", \"me:<id>\", \"dev:1\"), display "
+                                   "name and the provider that verified it; also how many are being verified and which sign-in providers the "
+                                   "server takes. Needs package me.auth. ") +
+                       kWhere,
+        .readOnly = true,
+        .handler = [this, answer](const ToolArgs&, ToolCall&) { return answer(runServerCommand({{"command", "sessions"}})); },
+    });
+    tools_.add({
+        .name = "ban_account",
+        .title = "Ban an account",
+        .description = std::string("Bans an account (by account id, or the account of a connected player) and kicks it where it plays. "
+                                   "Without a duration the ban is forever. Bans are kept by the server (Saved/Auth/bans.json, or the "
+                                   "game's own store). Needs package me.auth. ") +
+                       kWhere,
+        .input = ToolSchema()
+                     .string("account", "The account id, e.g. \"steam:76561198000000000\"")
+                     .integer("player", "A connected player's id instead (list_sessions)")
+                     .string("duration", "How long: 30m, 12h, 7d, 4w (empty: forever)")
+                     .string("reason", "Why (shown to the player)"),
+        .handler =
+            [this, answer](const ToolArgs& args, ToolCall&) {
+                json command{{"command", "ban"}, {"duration", args.string("duration", "")}, {"reason", args.string("reason", "")}, {"by", "AI assistant"}};
+                if (args.has("account")) command["account"] = args.string("account");
+                else if (args.has("player")) command["player"] = args.integer("player");
+                else throw ToolError("Give 'account' or 'player'.");
+                return answer(runServerCommand(command));
+            },
+    });
+    tools_.add({
+        .name = "unban_account",
+        .title = "Lift a ban",
+        .description = std::string("Lifts the ban of an account (list_bans). Needs package me.auth. ") + kWhere,
+        .input = ToolSchema().string("account", "The account id", true),
+        .handler = [this, answer](const ToolArgs& args, ToolCall&) {
+            return answer(runServerCommand({{"command", "unban"}, {"account", args.string("account")}}));
+        },
+    });
+    tools_.add({
+        .name = "list_bans",
+        .title = "List bans",
+        .description = std::string("Lists the server's bans: account, reason, until when (null: forever), who banned, whether it still holds. "
+                                   "Needs package me.auth. ") +
+                       kWhere,
+        .readOnly = true,
+        .handler = [this, answer](const ToolArgs&, ToolCall&) { return answer(runServerCommand({{"command", "bans"}})); },
     });
 }
 

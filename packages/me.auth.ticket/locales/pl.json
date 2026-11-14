@@ -1,0 +1,9 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Sign-in with the engine's own accounts (provider \"ticket\" of me.auth): players register and sign in with an email and a password at your account service (templates/services/AccountService, or any backend of yours), which issues short-lived game tickets: JWTs signed with ES256. The game server needs only the public key. The client keeps the refresh token encrypted and signs in silently next time.": "Logowanie własnymi kontami silnika (dostawca \"ticket\" pakietu me.auth): gracze rejestrują się i logują e-mailem i hasłem w twojej usłudze kont (templates/services/AccountService albo dowolny twój backend), która wydaje krótkotrwałe bilety gry: JWT podpisane ES256. Serwer gry potrzebuje tylko klucza publicznego. Klient trzyma refresh token zaszyfrowany i następnym razem loguje się po cichu.",
+    "Sign-in: Engine Accounts": "Logowanie: konta silnika"
+  }
+}

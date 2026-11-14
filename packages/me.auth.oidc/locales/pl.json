@@ -1,0 +1,9 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Sign-in with any OpenID Connect or JWT service (provider \"oidc\" of me.auth): Supabase, Firebase, Auth0, Keycloak, Amazon Cognito, Epic Online Services Connect, Google, Apple, ... with ready presets. The server checks tokens against the service's keys (discovery, JWKS with caching and key rotation). The client signs in in the system browser (authorization code + PKCE), with a device code, with an email and a password (Supabase, Firebase), or takes a token the game got from a service's SDK.": "Logowanie dowolną usługą OpenID Connect albo JWT (dostawca \"oidc\" pakietu me.auth): Supabase, Firebase, Auth0, Keycloak, Amazon Cognito, Epic Online Services Connect, Google, Apple, ... z gotowymi presetami. Serwer sprawdza tokeny kluczami usługi (discovery, JWKS z cache i rotacją kluczy). Klient loguje się w systemowej przeglądarce (authorization code + PKCE), kodem urządzenia, e-mailem i hasłem (Supabase, Firebase) albo bierze token, który gra dostała z SDK usługi.",
+    "Sign-in: OpenID Connect / JWT": "Logowanie: OpenID Connect / JWT"
+  }
+}

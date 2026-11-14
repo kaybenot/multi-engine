@@ -111,6 +111,8 @@ if /i "%ACTION%"=="test" (
     xcopy /e /i /q tests\sdk_project "!SDKPROJ!" >nul
     call scripts\build-package.bat "!SDKPROJ!\Packages\com.example.hello\Native" "!SDKPROJ!\Library\PackageBuilds\com.example.hello\obj" "!SDKPROJ!\Library\PackageBuilds\com.example.hello" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\sdk-test.log" 2>&1 || ( type "%BUILDDIR%\sdk-test.log" & echo BLAD: package z SDK. & exit /b 1 )
     "%BIN%\engine_tests.exe" --sdk-project "!SDKPROJ!" || exit /b 1
+    rem accounts with .NET: package me.auth's C# behind the netcode (play mode, dev accounts, bans)
+    "%BIN%\managed_auth_tests.exe" || exit /b 1
     rem the editor's tool registry and MCP server (AI assistants)
     "%BIN%\editor_tools_tests.exe" || exit /b 1
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files

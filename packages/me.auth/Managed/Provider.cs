@@ -72,7 +72,22 @@ public interface IAuthProvider
     /// <summary>Client: forget what the provider keeps for this player (tokens in <see cref="AcquireContext.Store"/>): <see cref="MultiEngine.Auth.LogoutAsync"/>.</summary>
     /// <param name="context">Settings and storage.</param>
     Task SignOutAsync(AcquireContext context) => Task.CompletedTask;
+
+    /// <summary>
+    /// Files a game build needs next to the game's executable for this provider (e.g. the Steam library
+    /// on the client). Called by the editor's game build for each side.
+    /// </summary>
+    /// <param name="settings">This provider's settings.</param>
+    /// <param name="side">"client" or "server".</param>
+    /// <param name="platform">"Windows", "Linux" or "MacOS".</param>
+    IEnumerable<BuildFile> BuildFiles(ProviderSettings settings, string side, string platform) => [];
 }
+
+/// <summary>A file a game build copies (see <see cref="IAuthProvider.BuildFiles"/>).</summary>
+/// <param name="From">Where it is (absolute).</param>
+/// <param name="To">Where it goes, relative to the side's folder (next to the executable: just the file name).</param>
+/// <param name="Why">For the build's log.</param>
+public sealed record BuildFile(string From, string To, string Why);
 
 /// <summary>What the client sends to the server to prove who it is (a ticket, a token). At most 16 KiB.</summary>
 public sealed class Credential

@@ -9,6 +9,46 @@ namespace MultiEngine.Tests;
 // real ticket for app 480 (Spacewar), and checks it when STEAM_WEB_API_KEY is set.
 internal static partial class Program
 {
+    // The editor's game build asks me.auth per side: the client loses the server's secrets.
+    private static void AuthBuildSides()
+    {
+        var before = MultiEngine.Runtime.EngineEnvironment.Current;
+        try
+        {
+            AuthRegistry.Scan(typeof(AuthPackage).Assembly.GetTypes().Concat([typeof(WebhookProvider), typeof(SteamProvider), typeof(OidcProvider)]));
+            var settings = new JsonObject
+            {
+                ["Auth"] = JsonNode.Parse("""
+                    { "build": { "providers": ["webhook", "oidc"] },
+                      "session": { "lifetime": 600, "key": "${SESSION_KEY}" },
+                      "providers": { "webhook": { "url": "https://api.example.com", "secret": "${HOOK}", "timeout": 5 },
+                                     "oidc": { "preset": "supabase", "project": "abc", "jwtSecret": "${JWT}", "apiKey": "anon" } } }
+                    """),
+            };
+            MultiEngine.Runtime.EngineEnvironment.Set(MultiEngine.Runtime.EngineRole.Editor, Path.GetTempPath(), settings);
+            var client = JsonNode.Parse(AuthPackage.BuildSide("client", "Windows"))!;
+            var server = JsonNode.Parse(AuthPackage.BuildSide("server", "Windows"))!;
+            Check((bool?)client["ok"] == true && client["auth"]?["providers"]?["webhook"]?["secret"] is null && client["auth"]?["providers"]?["webhook"]?["url"] is null
+                  && (int?)client["auth"]?["providers"]?["webhook"]?["timeout"] == 5, "the client loses the webhook's secret and URL");
+            Check(client["auth"]?["providers"]?["oidc"]?["jwtSecret"] is null && (string?)client["auth"]?["providers"]?["oidc"]?["apiKey"] == "anon",
+                  "...and the oidc secret, not the public api key");
+            Check(client["auth"]?["session"]?["key"] is null && (int?)client["auth"]?["session"]?["lifetime"] == 600, "...and the session key");
+            Check((string?)server["auth"]?["providers"]?["webhook"]?["secret"] == "${HOOK}" && (string?)server["auth"]?["session"]?["key"] == "${SESSION_KEY}",
+                  "the server keeps everything");
+
+            settings["Auth"]!["build"]!["providers"] = new JsonArray("steam");
+            settings["Auth"]!["providers"]!["steam"] = new JsonObject { ["appId"] = 480, ["sdkPath"] = Path.Combine(Path.GetTempPath(), "no-sdk") };
+            MultiEngine.Runtime.EngineEnvironment.Set(MultiEngine.Runtime.EngineRole.Editor, Path.GetTempPath(), settings);
+            var noSdk = new AuthPackage().HandleRequest("""{"op":"build.side","side":"client","platform":"Windows"}""");
+            Check(noSdk is not null && noSdk.Contains("\"ok\":false") && noSdk.Contains("steam_api64.dll"), "a client build with Steam but no SDK fails, saying why");
+            Check(JsonNode.Parse(AuthPackage.BuildSide("server", "Linux"))?["files"] is JsonArray { Count: 0 }, "the server needs no Steam library");
+        }
+        finally
+        {
+            MultiEngine.Runtime.EngineEnvironment.Set(before.Role, before.ProjectDir, before.Settings, before.Modules, before.Args, before.Name);
+        }
+    }
+
     private static async Task AuthSteam()
     {
         const string Ticket = "140000000A0B0C0D";

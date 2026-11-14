@@ -425,7 +425,24 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             if (!copyFile(entry.path(), side.dir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
             ++files;
         }
-        if (!config.save(side.dir / "game.json", error)) return false;
+        // Package me.auth decides per side: the client's settings lose the server's secrets (API keys,
+        // the session key), and providers may need files next to the game (the Steam library).
+        GameConfig sideConfig = config;
+        if (in.packageRequest && std::find(modules.begin(), modules.end(), "me.auth") != modules.end()) {
+            const nlohmann::json answer = nlohmann::json::parse(
+                in.packageRequest("me.auth", nlohmann::json{{"op", "build.side"}, {"side", side.label}, {"platform", platformInfo(in.platform).folder}}.dump()),
+                nullptr, false);
+            if (!answer.is_object() || !answer.value("ok", false)) {
+                if (error) *error = "sign-in (me.auth): " + (answer.is_object() ? answer.value("error", std::string("no answer")) : std::string("no answer"));
+                return false;
+            }
+            if (answer.contains("auth")) sideConfig.settings.section("Auth") = answer["auth"];
+            for (const nlohmann::json& f : answer.value("files", nlohmann::json::array())) {
+                if (!copyFile(fs::u8path(f.value("from", std::string())), side.dir / fs::u8path(f.value("to", std::string())), error)) return false;
+                log("build:   " + f.value("to", std::string()) + " (" + f.value("why", std::string("sign-in")) + ")");
+            }
+        }
+        if (!sideConfig.save(side.dir / "game.json", error)) return false;
         log("build:   " + std::to_string(files) + " content files");
     }
 

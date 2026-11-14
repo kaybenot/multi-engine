@@ -90,6 +90,7 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         input.shaderDir = options_.shaderDir;
         input.outputDir = project_.buildsDir();
         input.startScene = startupScenePath();
+        input.packageRequest = [this](const std::string& package, const std::string& json) { return packageRequest(package, json); };
         runAfterBuild_ = runAfter;
         gameBuildState_ = 1;
         gameBuildError_.clear();

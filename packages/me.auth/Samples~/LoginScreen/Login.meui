@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "styleSheets": ["a17c0e5d3b2f4a01"],
+  "navigation": true,
+  "firstFocus": "SignInEmail",
+  "root": {
+    "type": "Panel",
+    "name": "Root",
+    "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]},
+    "style": {"background": "#05070bd9"},
+    "children": [
+      {
+        "type": "Panel",
+        "name": "Box",
+        "classes": ["panel"],
+        "layout": {"size": [560, "auto"], "padding": 40, "container": "column", "gap": 14},
+        "children": [
+          {"type": "Text", "name": "Title", "classes": ["title"], "layout": {"size": [0, "auto"]}, "text": "My Game"},
+          {"type": "Text", "name": "Status", "classes": ["status"], "layout": {"size": [0, "auto"]}, "text": ""},
+          {
+            "type": "Panel",
+            "name": "SignIn",
+            "layout": {"size": [0, "auto"], "container": "column", "gap": 12},
+            "children": [
+              {"type": "InputField", "name": "SignInEmail", "layout": {"size": [0, 52], "padding": [14, 0]}, "placeholder": "Email", "maxLength": 254},
+              {"type": "InputField", "name": "SignInPassword", "layout": {"size": [0, 52], "padding": [14, 0]}, "placeholder": "Password", "password": true, "maxLength": 256},
+              {"type": "Button", "name": "SignInButton", "classes": ["primary"], "layout": {"size": [0, 60]}, "text": "Sign in"},
+              {"type": "Button", "name": "SteamButton", "classes": ["steam"], "layout": {"size": [0, 56]}, "text": "Sign in with Steam"},
+              {"type": "Button", "name": "BrowserButton", "layout": {"size": [0, 56]}, "text": "Sign in with your account in the browser"},
+              {
+                "type": "Panel",
+                "name": "GuestRow",
+                "layout": {"size": [0, 52], "container": "row", "gap": 10},
+                "children": [
+                  {"type": "InputField", "name": "GuestName", "layout": {"size": [300, 52], "padding": [14, 0]}, "placeholder": "Nickname", "maxLength": 24},
+                  {"type": "Button", "name": "GuestButton", "layout": {"size": [170, 52]}, "text": "Play as guest"}
+                ]
+              },
+              {
+                "type": "Panel",
+                "name": "Links",
+                "layout": {"size": [0, 44], "container": "row", "gap": 10},
+                "children": [
+                  {"type": "Button", "name": "ShowRegister", "classes": ["link"], "layout": {"size": [235, 44]}, "text": "Create an account",
+                   "on": {"click": [{"do": "hide", "target": "SignIn"}, {"do": "show", "target": "Register"}, {"do": "focus", "target": "RegisterEmail"}]}},
+                  {"type": "Button", "name": "ShowForgot", "classes": ["link"], "layout": {"size": [235, 44]}, "text": "Forgot your password?",
+                   "on": {"click": [{"do": "hide", "target": "SignIn"}, {"do": "show", "target": "Forgot"}, {"do": "focus", "target": "ForgotEmail"}]}}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "Panel",
+            "name": "Register",
+            "visible": false,
+            "layout": {"size": [0, "auto"], "container": "column", "gap": 12},
+            "children": [
+              {"type": "InputField", "name": "RegisterEmail", "layout": {"size": [0, 52], "padding": [14, 0]}, "placeholder": "Email", "maxLength": 254},
+              {"type": "InputField", "name": "RegisterName", "layout": {"size": [0, 52], "padding": [14, 0]}, "placeholder": "Name in the game", "maxLength": 32},
+              {"type": "InputField", "name": "RegisterPassword", "layout": {"size": [0, 52], "padding": [14, 0]}, "placeholder": "Password (10+ characters)", "password": true, "maxLength": 256},
+              {"type": "Button", "name": "RegisterButton", "classes": ["primary"], "layout": {"size": [0, 60]}, "text": "Create the account"},
+              {"type": "Button", "name": "RegisterBack", "classes": ["link"], "layout": {"size": [0, 44]}, "text": "Back",
+               "on": {"click": [{"do": "hide", "target": "Register"}, {"do": "show", "target": "SignIn"}, {"do": "focus", "target": "SignInEmail"}]}}
+            ]
+          },
+          {
+            "type": "Panel",
+            "name": "Forgot",
+            "visible": false,
+            "layout": {"size": [0, "auto"], "container": "column", "gap": 12},
+            "children": [
+              {"type": "InputField", "name": "ForgotEmail", "layout": {"size": [0, 52], "padding": [14, 0]}, "placeholder": "Email", "maxLength": 254},
+              {"type": "Button", "name": "ForgotButton", "classes": ["primary"], "layout": {"size": [0, 60]}, "text": "Send me a link"},
+              {"type": "Button", "name": "ForgotBack", "classes": ["link"], "layout": {"size": [0, 44]}, "text": "Back",
+               "on": {"click": [{"do": "hide", "target": "Forgot"}, {"do": "show", "target": "SignIn"}, {"do": "focus", "target": "SignInEmail"}]}}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

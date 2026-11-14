@@ -90,6 +90,8 @@ public:
     // request in, a JSON answer out ({"ok": false, "error": "..."} when it fails). Blocks while
     // the database works: call it from a worker thread (it is thread-safe).
     virtual std::string databaseRequest(const std::string& json) = 0;
+    // The same for the C# part of any package (ManagedPackage::HandleRequest), e.g. "me.auth".
+    virtual std::string packageRequest(const std::string& package, const std::string& json) = 0;
 
     // ---- tools for programs outside the editor (AI assistants through MCP, see EditorTools.h).
     // Packages add theirs in EditorPackage::registerTools(); this is for calling or listing them.

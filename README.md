@@ -518,13 +518,18 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze, okluzja i transmisja przez `AcousticGeometry`, pogłos pomieszczenia | |
 | `me.ui` | klient, edytor | UI gry: dokumenty `.meui` (kotwice, kontenery, skalowanie), style i arkusze `.meuss`, bindingi do komponentów, zdarzenia UI na EventBus, reakcje, nawigacja padem, okno Kreator UI, `UiDocument` (ekran / świat 3D) | `MultiEngine.UI` |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
+| `me.auth` | wszędzie | konta i logowanie: weryfikacja graczy w handshake, `player.Account`, dostawcy (dev, gość, bilety sesji, własni), bany, reguły wejścia, `Auth.LoginAsync` dla ekranu logowania, bezpieczny magazyn tokenów, Project Settings → Auth | `MultiEngine.Auth` |
+| `me.auth.ticket` | wszędzie | własne konta gry: bilety JWT ES256 z usługi kont (`templates/services/AccountService`) | `MultiEngine.Auth.Ticket` |
+| `me.auth.oidc` | wszędzie | OpenID Connect / JWT: Supabase, Firebase, Auth0, Keycloak, Cognito, EOS, Google, Apple; PKCE w przeglądarce, device code | `MultiEngine.Auth.Oidc` |
+| `me.auth.webhook` | wszędzie | weryfikacja przez własny backend albo PlayFab | `MultiEngine.Auth.Webhook` |
+| `me.auth.steam` | wszędzie | konta Steam (bilety Web API; Steamworks SDK podaje twórca) | `MultiEngine.Auth.Steam` |
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
 | `me.modelimport.assimp` | edytor | import FBX / glTF / OBJ / ... do `.mesh` (+ szkielet `.skel` i klipy `.anim`) | |
 | `me.modeler` | edytor | modelowanie i graybox w edytorze (jak UModeler / ProBuilder): kształty rysowane w widoku sceny, edycja punktów / krawędzi / ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli; pliki `.polymesh` kompilowane do `.mesh` i siatek kolizji `.col` | |
 | `me.versioncontrol.git` | edytor | okno Kontrola wersji | |
 
-Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes).
+Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes, Login Screen).
 
 ```jsonc
 // packages/<id>/package.json (tak samo w Packages/<id>/ projektu)
@@ -724,7 +729,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 4. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
 5. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
 6. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
-7. **Bezpieczeństwo.** Szyfrowanie i uwierzytelnianie połączeń, rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
+7. **Bezpieczeństwo.** Szyfrowanie połączeń (uwierzytelnianie graczy już jest: pakiet `me.auth`), rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
 8. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
 9. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
 10. **Dźwięk, etap 3.** Geometria akustyczna z siatek modeli, bake'owane sondy i pathing Steam Audio, pogłos splotowy, efekty na ścieżkach eventów (filtry, pogłos), instrumenty zagnieżdżone, banki w buildzie gry.

@@ -54,6 +54,9 @@ struct GameBuildInput {
     std::filesystem::path outputDir;         // <project>/Builds
     std::string startScene;                  // the default map's first scene (empty: the project has no map to run)
     ToolchainStatus toolchain;               // for builds of other platforms
+    // Asks the C# part of a package (ManagedModule::packageRequest; null: C# is not loaded). Used for
+    // what packages decide per side (me.auth: settings without the server's secrets, the Steam library).
+    std::function<std::string(const std::string& package, const std::string& json)> packageRequest;
 };
 
 struct GameBuildOutput {

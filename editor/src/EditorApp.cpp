@@ -411,11 +411,14 @@ void EditorApp::configureManaged() {
 #endif
 }
 
-std::string EditorApp::databaseRequest(const std::string& json) {
+std::string EditorApp::databaseRequest(const std::string& json) { return packageRequest("me.database", json); }
+
+std::string EditorApp::packageRequest(const std::string& package, const std::string& json) {
 #ifdef ME_WITH_DOTNET
     std::lock_guard lock(managedMutex_);
-    if (managedModule_) return managedModule_->databaseRequest(json);
+    if (managedModule_) return managedModule_->packageRequest(package, json);
 #endif
+    (void)package;
     (void)json;
     return R"json({"ok":false,"error":"C# is not loaded (build the scripts)"})json";
 }

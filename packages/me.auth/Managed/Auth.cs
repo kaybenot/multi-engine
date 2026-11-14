@@ -100,6 +100,10 @@ public static class Auth
     /// <summary>The providers this client tries, in order (Project Settings → Auth → Client), without "session".</summary>
     public static IReadOnlyList<string> Providers => AuthConfig.ForThisProcess().ClientProviders.Where(p => p != "session").ToList();
 
+    /// <summary>A provider's settings as this process sees them (Project Settings → Auth → providers.&lt;id&gt;; client builds: without server-only ones).</summary>
+    /// <param name="provider">The provider id.</param>
+    public static ProviderSettings Settings(string provider) => AuthConfig.ForThisProcess().SettingsOf(provider);
+
     /// <summary>True when a provider is set up for this client and its package is there.</summary>
     /// <param name="provider">"steam", "ticket", "oidc", "guest", ...</param>
     public static bool HasProvider(string provider) => AuthRegistry.Provider(provider) is not null &&

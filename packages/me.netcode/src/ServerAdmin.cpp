@@ -49,7 +49,12 @@ json status(ServerHost& server) {
     json instances = json::array();
     for (const auto& i : server.instances()) {
         json players = json::array();
-        for (ClientId c : i->clients()) players.push_back({{"id", c}, {"entity", i->viewerOf(c)}});
+        for (ClientId c : i->clients()) {
+            json p{{"id", c}, {"entity", i->viewerOf(c)}};
+            if (const PlayerAccount* a = server.accountOf(c))  // package me.auth: who the player is
+                p.update({{"accountId", a->accountId}, {"displayName", a->displayName}, {"provider", a->provider}});
+            players.push_back(std::move(p));
+        }
         instances.push_back({{"id", i->id()},
                              {"map", i->map()},
                              {"name", i->name()},
@@ -86,6 +91,10 @@ const std::vector<AdminCommandInfo>& adminCommands() {
         {"close_instance", "close <#instance>", "Closes an instance; its players are disconnected."},
         {"lock_instance", "lock <#instance> | unlock <#instance>", "A locked instance takes no new players; its players stay."},
         {"kick", "kick <player> [reason]", "Disconnects a player."},
+        {"sessions", "sessions", "Who plays as which account (package me.auth)."},
+        {"ban", "ban <player | account> [30m | 12h | 7d] [reason]", "Bans an account (forever without a duration) and kicks it where it plays (package me.auth)."},
+        {"unban", "unban <account>", "Lifts a ban (package me.auth)."},
+        {"bans", "bans", "Every ban (package me.auth)."},
         {"help", "help", "This list."},
         {"quit", "quit", "Stops the server (console only)."},
     };
@@ -148,6 +157,14 @@ json runAdminCommand(ServerHost& server, const json& command) {
         server.kick(*player, reason.empty() ? "kicked by the admin" : reason);
         return {{"ok", true}};
     }
+    if (name == "sessions" || name == "ban" || name == "unban" || name == "bans") {
+        // Accounts and bans are the authenticator's (package me.auth).
+        IServerAuthenticator* auth = server.authenticator();
+        const std::string answer = auth ? auth->adminCommand(command.dump()) : std::string();
+        if (answer.empty()) return fail("this server has no sign-in (package me.auth is not enabled)");
+        json parsed = json::parse(answer, nullptr, false);
+        return parsed.is_object() ? parsed : fail("a broken answer from the authenticator");
+    }
     if (name == "quit") return fail("quit works on the server's console only");
     return fail(name.empty() ? std::string("no \"command\"") : "unknown command " + name + " (help lists them)");
 }
@@ -197,6 +214,29 @@ std::optional<json> parseAdminCommand(std::string_view line, std::string* error)
         for (size_t i = 2; i < words.size(); ++i) reason += (reason.empty() ? "" : " ") + words[i];
         return json{{"command", "kick"}, {"player", words[1]}, {"reason", reason}};
     }
+    if (verb == "sessions" || verb == "bans") return json{{"command", verb}};
+    if (verb == "unban") {
+        if (words.size() < 2) return usage("unban");
+        return json{{"command", "unban"}, {"account", words[1]}};
+    }
+    if (verb == "ban") {
+        if (words.size() < 2) return usage("ban");
+        // A number (or #3) is a connected player; anything else an account id ("steam:7656...").
+        const std::string& who = words[1];
+        const bool player = who.size() > (who[0] == '#' ? 1u : 0u) &&
+                            std::all_of(who.begin() + (who[0] == '#' ? 1 : 0), who.end(), [](char c) { return c >= '0' && c <= '9'; });
+        json c{{"command", "ban"}, {player ? "player" : "account", player && who[0] == '#' ? who.substr(1) : who}, {"by", "console"}};
+        size_t next = 2;
+        if (words.size() > 2 && words[2].size() >= 2 && words[2][0] >= '0' && words[2][0] <= '9' &&
+            std::string_view("smhdw").find(words[2].back()) != std::string_view::npos) {
+            c["duration"] = words[2];
+            next = 3;
+        }
+        std::string reason;
+        for (size_t i = next; i < words.size(); ++i) reason += (reason.empty() ? "" : " ") + words[i];
+        c["reason"] = reason;
+        return c;
+    }
     return bad("unknown command " + verb + " (help lists them)");
 }
 
@@ -218,12 +258,34 @@ std::string formatAdminAnswer(const json& command, const json& answer) {
                                i.value("entities", 0u), i.value("awakeCells", 0u), i.value("tickMs", 0.0),
                                static_cast<double>(i.value("bytes", uint64_t{0})) / (1024.0 * 1024.0));
             std::string players;
-            for (const auto& p : i["players"]) players += std::format("{}{} (entity {})", players.empty() ? "" : ", ", p.value("id", 0u), p.value("entity", 0u));
+            for (const auto& p : i["players"]) {
+                const std::string account = p.value("accountId", std::string());
+                players += std::format("{}{} (entity {}{})", players.empty() ? "" : ", ", p.value("id", 0u), p.value("entity", 0u),
+                                       account.empty() ? std::string() : ", " + p.value("displayName", std::string()) + " " + account);
+            }
             if (!players.empty()) out += "        players: " + players + "\n";
         }
         return out;
     }
     if (name == "create_instance") return "opened " + answer.value("name", std::string()) + "\n";
+    if (name == "sessions") {
+        std::string out = std::format("{} player(s) signed in, {} being verified; sign-in:", answer["sessions"].size(), answer.value("verifying", 0));
+        for (const auto& p : answer["providers"]) out += " " + p.get<std::string>();
+        out += "\n";
+        for (const auto& s : answer["sessions"])
+            out += std::format("  {:>5}  {:<40} {:<24} {}\n", s.value("player", 0u), s.value("accountId", std::string()), s.value("displayName", std::string()),
+                               s.value("provider", std::string()));
+        return out;
+    }
+    if (name == "bans") {
+        std::string out = std::format("{} ban(s)\n", answer["bans"].size());
+        for (const auto& b : answer["bans"])
+            out += std::format("  {:<40} {:<26} {}{}\n", b.value("accountId", std::string()),
+                               b["until"].is_string() ? "until " + b["until"].get<std::string>().substr(0, 16) : std::string("forever"),
+                               b.value("reason", std::string()), b.value("active", true) ? "" : " (ended)");
+        return out;
+    }
+    if (name == "ban") return "banned " + answer["ban"].value("accountId", std::string()) + "\n";
     return "done\n";
 }
 

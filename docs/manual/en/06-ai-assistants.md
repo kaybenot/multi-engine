@@ -47,6 +47,7 @@ The assistant gets the list of tools with their descriptions. The editor's tools
 | View and diagnostics | `view_screenshot` (PNG of the Scene or Game view), `view_camera`, `console_read` |
 | Build | `game_build` (optionally starting the server and clients), `game_stop` |
 | Server | `list_instances`, `transfer_player`, `create_instance`, `close_instance`: the map instances of play mode, or of a dedicated server the Instances window is connected to ([Servers](08-editor.md#servers-maps-and-instances)) |
+| Accounts | `list_sessions`, `ban_account`, `unban_account`, `list_bans`: who plays as which account and the bans of the same server (package me.auth) |
 | Documentation | `docs_list`, `docs_read` (this manual and the package pages); the same pages are MCP resources too (`multi-engine://docs/...`) |
 
 Packages add their own tools with a prefix: `git_*` (status, diff, history, commit, push, pull), `db_*` (tables, rows, read-only queries, SQL commands), `physics_*` (collider and body sized from the model in one call), `profiler_record` (a few seconds of recording as a summary), `shadergraph_*` and `material_create`, `model_import` (scale and size of a model), `modeler_*` (graybox shapes, editing their faces, booleans, editable copies of imported models). A switched-off package takes its tools with it, and the assistant is told that the list changed.
