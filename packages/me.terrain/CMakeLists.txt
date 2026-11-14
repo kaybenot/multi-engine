@@ -17,7 +17,7 @@ me_add_package(
             src/TerrainComponents.cpp src/TerrainExports.cpp src/TerrainPackage.cpp
     RUNTIME_FACTORY createTerrainPackage
     EDITOR_TARGET me_terrain_editor
-    EDITOR_SOURCES editor/TerrainEditor.cpp editor/TerrainInspector.cpp editor/TerrainScene.cpp
+    EDITOR_SOURCES editor/TerrainEditor.cpp editor/TerrainInspector.cpp editor/TerrainScene.cpp editor/TerrainGenerators.cpp
     EDITOR_LINK me_terrain_heightmap
     EDITOR_FACTORY createTerrainEditor)
 

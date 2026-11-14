@@ -146,7 +146,12 @@ json TerrainMaterial::toJson() const {
               {"noiseScale", r.noiseScale},
               {"noiseAmount", r.noiseAmount},
               {"noiseThreshold", r.noiseThreshold},
-              {"opacity", r.opacity}}},
+              {"opacity", r.opacity},
+              {"mask", r.mask},
+              {"maskMin", r.maskMin},
+              {"maskMax", r.maskMax},
+              {"maskFalloff", r.maskFalloff},
+              {"maskStrength", r.maskStrength}}},
         });
     }
     return {{"version", 1},
@@ -206,6 +211,11 @@ bool TerrainMaterial::fromJson(const json& j, std::string* error) {
                 jsonRead(*rj, "noiseAmount", r.noiseAmount);
                 jsonRead(*rj, "noiseThreshold", r.noiseThreshold);
                 jsonRead(*rj, "opacity", r.opacity);
+                jsonRead(*rj, "mask", r.mask);
+                jsonRead(*rj, "maskMin", r.maskMin);
+                jsonRead(*rj, "maskMax", r.maskMax);
+                jsonRead(*rj, "maskFalloff", r.maskFalloff);
+                jsonRead(*rj, "maskStrength", r.maskStrength);
             }
             l.tiling = std::max(l.tiling, 0.05f);
             m.layers.push_back(std::move(l));
@@ -241,10 +251,15 @@ bool TerrainMaterial::load(const std::filesystem::path& file, std::string* error
     return fromJson(j, error);
 }
 
-float TerrainMaterial::ruleMask(uint32_t index, float height, float slope, float curvature, float x, float z) const {
+bool TerrainMaterial::usesMasks() const {
+    return std::any_of(layers.begin(), layers.end(), [](const TerrainLayer& l) { return l.rule.usesMask(); });
+}
+
+float TerrainMaterial::ruleMask(uint32_t index, float height, float slope, float curvature, float x, float z, const float* mask) const {
     if (index >= layers.size()) return 0.0f;
     const TerrainLayerRule& r = layers[index].rule;
     if (!r.enabled || r.opacity <= 0.0f) return 0.0f;
+    if (r.usesMask() && !mask) return 0.0f;  // baked into the paint (renderer, game)
     const uint32_t seed = index * 7919u + 1u;
     const float invScale = 1.0f / std::max(r.noiseScale, 0.1f);
     float h = height;
@@ -258,17 +273,19 @@ float TerrainMaterial::ruleMask(uint32_t index, float height, float slope, float
         const float patch = smoothstep(r.noiseThreshold - 0.08f, r.noiseThreshold + 0.08f, n);
         m *= 1.0f + (patch - 1.0f) * std::clamp(r.noiseAmount, 0.0f, 1.0f);
     }
+    if (r.usesMask() && *mask >= 0.0f && m > 0.0f)
+        m *= 1.0f + (band(*mask, r.maskMin, r.maskMax, r.maskFalloff, 0.0f, 1.0f) - 1.0f) * std::clamp(r.maskStrength, 0.0f, 1.0f);
     return std::clamp(m, 0.0f, 1.0f);
 }
 
-void TerrainMaterial::ruleWeights(float height, Vec3 normal, float curvature, float x, float z, float out[kMaxLayers]) const {
+void TerrainMaterial::ruleWeights(float height, Vec3 normal, float curvature, float x, float z, float out[kMaxLayers], const float* masks) const {
     for (uint32_t i = 0; i < kMaxLayers; ++i) out[i] = 0.0f;
     const uint32_t n = static_cast<uint32_t>(std::min<size_t>(layers.size(), kMaxLayers));
     if (n == 0) return;
     const float slope = std::acos(std::clamp(normal.y, -1.0f, 1.0f)) * (180.0f / 3.14159265f);
     float remaining = 1.0f;
     for (uint32_t i = n - 1; i >= 1; --i) {
-        const float w = remaining * ruleMask(i, height, slope, curvature, x, z);
+        const float w = remaining * ruleMask(i, height, slope, curvature, x, z, masks ? masks + i : nullptr);
         out[i] = w;
         remaining -= w;
     }

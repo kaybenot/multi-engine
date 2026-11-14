@@ -29,6 +29,12 @@ struct Terrain {
     uint32_t collision = 1;     // a height field collider (package me.physics) on the server and the clients
     float friction = 0.6f;      // of the collider
     uint32_t layers = 1;        // rendering layers (like Model::layers)
+    // Edit time only (never sent): what makes the generated layer of the heights and the masks
+    // (TerrainGenerator.h). Empty: nothing (sculpted or imported heights).
+    char generator[64] = {};      // the generator's type, e.g. "me.terrain.graph"
+    uint64_t generatorAsset = 0;  // its source, e.g. a .terraingraph file
+    uint32_t generatorSeed = 1;
+    uint32_t generatorAuto = 0;   // 1: generated again whenever the source is saved
 };
 
 enum class TerrainShape : uint32_t {

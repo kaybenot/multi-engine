@@ -4,6 +4,8 @@
 //   TerrainEditor.cpp     creating terrains, saving, undo of brush strokes, baking the Terrain
 //                         Volumes (watching them and rebuilding what they changed), menus, tools
 //                         for AI assistants (MCP)
+//   TerrainGenerators.cpp generators of other packages (TerrainGenerator.h): generating terrains,
+//                         live previews, regenerating when a source is saved
 //   TerrainInspector.cpp  the Terrain component's inspector: tools, brush, layers (the material),
 //                         settings; the volumes' inspector; the material asset's inspector
 //   TerrainScene.cpp      the scene view: brushes, the ramp and the stamp, volume outlines and
@@ -24,6 +26,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/terrain/TerrainBrushes.h"
+#include "me/terrain/TerrainGenerator.h"
 #include "me/terrain/TerrainHeightmap.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/terrain/TerrainVolumes.h"
@@ -39,7 +42,7 @@ enum class TerrainMode : int { None = -1, Sculpt = 0, Paint = 1, Holes = 2, Sett
 // Sculpt tools beyond the brushes of TerrainBrushes.h.
 enum class SculptExtra : int { None = 0, Ramp = 1, Stamp = 2 };
 
-class TerrainEditor final : public EditorPackage {
+class TerrainEditor final : public EditorPackage, public TerrainGeneratorHost {
 public:
     // ---- EditorPackage
     void attach(EditorContext& context) override;
@@ -57,6 +60,16 @@ public:
     bool raycastScene(const World& world, Vec3 origin, Vec3 direction, float& distance, EntityId& entity) override;
     void registerTools(ToolRegistry& tools) override;
 
+    // ---- TerrainGeneratorHost (TerrainGenerators.cpp)
+    std::vector<GeneratedTerrain> terrains(uint64_t asset) override;
+    uint32_t selectedTerrain() override;
+    bool generate(uint32_t entity) override;
+    void preview(uint32_t entity, const TerrainGeneratorResult& result, uint32_t resolution) override;
+    void endPreview(uint32_t entity) override;
+    void sourceSaved(uint64_t asset) override;
+    void endPreviews();  // every live preview (before saving, undo, strokes, play)
+    bool drawGenerator(EntityId entity, Terrain& terrain, TerrainData& data);
+
     // ---- shared by the files
     // A new terrain entity with its data and material files (Assets/Terrains/). Returns the entity.
     EntityId createTerrain(const char* name, uint32_t resolution, float size, Vec3 position, uint64_t material = 0, const TerrainData* edgeFrom = nullptr,
@@ -73,14 +86,20 @@ public:
     // After the base data of a terrain changed in `samples`: final = base + volumes there.
     void recompose(World& world, EntityId terrain, const TerrainRect& samples);
     void recomposeAll(World& world, EntityId terrain);
+    // composeTerrain with the terrain's material (its mask rules baked in)
+    void compose(const TerrainInstance& terrain, const std::vector<PlacedVolume>& volumes, const TerrainRect& samples);
+    // A material changed: terrains using it compose again when its rules read masks (throttled).
+    void materialRulesChanged(uint64_t asset);
     std::vector<PlacedVolume> volumesOf(const World& world) const;
 
     // Undo of terrain data (outside the scene): every changed base region (with the generated layer
     // under it) is a step between revisions.
-    void recordChange(uint64_t asset, TerrainData& data, const TerrainRect& samples, const TerrainRect& texels);
+    // masks: the terrain's masks changed too (they are part of the step).
+    void recordChange(uint64_t asset, TerrainData& data, const TerrainRect& samples, const TerrainRect& texels, bool masks = false);
     // A change of all of a terrain's heights (generate, import, bake / clear the delta): one undo
     // step, the volumes composed again, the scene marked changed.
-    void changeHeights(World& world, EntityId entity, uint64_t asset, TerrainData& data, const std::function<bool(TerrainData&)>& change);
+    void changeHeights(World& world, EntityId entity, uint64_t asset, TerrainData& data, const std::function<bool(TerrainData&)>& change,
+                       bool masks = false);
     void touchMaterial(uint64_t asset);
     void materialEdited(uint64_t asset);
 
@@ -127,6 +146,8 @@ public:
         std::vector<float> heights, generated;
         std::vector<uint8_t> holes;
         std::array<std::vector<uint8_t>, TerrainData::kPlanes> paint;
+        bool hasMasks = false;
+        std::vector<TerrainMask> masks;
     };
     struct Delta {
         uint64_t asset = 0;
@@ -138,6 +159,7 @@ public:
         std::vector<float> heights, generated;
         std::vector<uint8_t> holes;
         std::array<std::vector<uint8_t>, TerrainData::kPlanes> paint;
+        std::vector<TerrainMask> masks;
         uint32_t resolution = 0, paintResolution = 0;
     };
     std::unordered_map<uint64_t, uint64_t> revision_;  // per terrain asset (0 = as loaded)
@@ -166,6 +188,18 @@ public:
     std::chrono::steady_clock::time_point lastCompose_{};
     std::vector<VolumeBounds> pendingBounds_;
     void watchVolumes();
+
+    // live previews of generators: what each terrain had before
+    struct Preview {
+        std::vector<float> base, generated;
+        std::vector<TerrainMask> masks;
+        bool dirty = false;
+    };
+    std::unordered_map<EntityId, Preview> previews_;
+    // materials whose rules read masks (or did): their terrains compose again after a change
+    std::unordered_set<uint64_t> maskMaterials_, pendingMaterials_;
+    std::chrono::steady_clock::time_point lastMaterialCompose_{};
+    void composePendingMaterials();
 };
 
 // Small helpers shared by the files.

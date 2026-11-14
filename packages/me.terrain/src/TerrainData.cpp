@@ -12,6 +12,10 @@ namespace me {
 namespace {
 
 constexpr char kMagic[6] = {'M', 'E', 'T', 'E', 'R', 'R'};
+// masks file: "METMSK" + version byte, uint32 paint resolution, uint32 count, then per mask
+// uint32 name length, the name (UTF-8), paint resolution^2 bytes
+constexpr char kMasksMagic[6] = {'M', 'E', 'T', 'M', 'S', 'K'};
+constexpr uint8_t kMasksVersion = 1;
 constexpr uint8_t kFileVersion = 2;  // 1: base heights instead of generated + delta
 constexpr size_t kHistory = 96;  // remembered changes (consumers further behind reload everything)
 
@@ -129,6 +133,13 @@ void TerrainData::resample(uint32_t resolution, uint32_t paintResolution) {
             resamplePlane(finalPaint_[p], paintResolution_, out, pr);
             finalPaint_[p] = std::move(out);
         }
+        for (TerrainMask& m : masks_) {
+            std::vector<uint8_t> four(m.values.size() * 4), out;
+            for (size_t i = 0; i < m.values.size(); ++i) four[i * 4] = m.values[i];
+            resamplePlane(four, paintResolution_, out, pr);
+            m.values.resize(size_t{pr} * pr);
+            for (size_t i = 0; i < m.values.size(); ++i) m.values[i] = out[i * 4];
+        }
         paintResolution_ = pr;
     }
     finalChangedAll();
@@ -162,6 +173,40 @@ float TerrainData::largestDelta() const {
     float m = 0.0f;
     for (size_t i = 0; i < base_.size(); ++i) m = std::max(m, std::abs(base_[i] - generated_[i]));
     return m;
+}
+
+// ================================================================================ masks
+
+void TerrainData::setMasks(std::vector<TerrainMask> masks) {
+    const size_t texels = size_t{paintResolution_} * paintResolution_;
+    masks.erase(std::remove_if(masks.begin(), masks.end(), [&](const TerrainMask& m) { return m.name.empty() || m.values.size() != texels; }),
+                masks.end());
+    masks_ = std::move(masks);
+    dirty_ = true;
+}
+
+const TerrainMask* TerrainData::mask(std::string_view name) const {
+    for (const TerrainMask& m : masks_)
+        if (m.name == name) return &m;
+    return nullptr;
+}
+
+float TerrainData::maskValue(std::string_view name, float x, float z) const {
+    const TerrainMask* m = mask(name);
+    if (!m || !valid()) return -1.0f;
+    const int n = static_cast<int>(paintResolution_);
+    const float u = std::clamp(x / size_ * static_cast<float>(n) - 0.5f, 0.0f, static_cast<float>(n - 1));
+    const float v = std::clamp(z / size_ * static_cast<float>(n) - 0.5f, 0.0f, static_cast<float>(n - 1));
+    const int x0 = std::min(static_cast<int>(u), n - 1), z0 = std::min(static_cast<int>(v), n - 1);
+    const int x1 = std::min(x0 + 1, n - 1), z1 = std::min(z0 + 1, n - 1);
+    const float tx = u - static_cast<float>(x0), tz = v - static_cast<float>(z0);
+    auto at = [&](int px, int pz) { return static_cast<float>(m->values[static_cast<size_t>(pz) * paintResolution_ + static_cast<size_t>(px)]); };
+    const float top = at(x0, z0) + (at(x1, z0) - at(x0, z0)) * tx, bottom = at(x0, z1) + (at(x1, z1) - at(x0, z1)) * tx;
+    return (top + (bottom - top) * tz) / 255.0f;
+}
+
+std::filesystem::path TerrainData::masksFile(const std::filesystem::path& terrainFile) {
+    return std::filesystem::path(terrainFile).replace_extension(".terrainmasks");
 }
 
 // ================================================================================ access
@@ -597,6 +642,26 @@ bool TerrainData::save(const std::filesystem::path& file, std::string* error) {
             return false;
         }
     }
+    // the masks next to it (or none)
+    const std::filesystem::path masksPath = masksFile(file);
+    if (masks_.empty()) {
+        std::filesystem::remove(masksPath, ec);
+    } else {
+        std::ofstream out(masksPath, std::ios::binary | std::ios::trunc);
+        out.write(kMasksMagic, 6);
+        put(out, kMasksVersion);
+        put(out, paintResolution_);
+        put(out, static_cast<uint32_t>(masks_.size()));
+        for (const TerrainMask& m : masks_) {
+            put(out, static_cast<uint32_t>(m.name.size()));
+            out.write(m.name.data(), static_cast<std::streamsize>(m.name.size()));
+            out.write(reinterpret_cast<const char*>(m.values.data()), static_cast<std::streamsize>(m.values.size()));
+        }
+        if (!out) {
+            if (error) *error = "cannot write " + masksPath.string();
+            return false;
+        }
+    }
     dirty_ = false;
     return true;
 }
@@ -676,6 +741,29 @@ bool TerrainData::load(const std::filesystem::path& file, std::string* error, bo
         return false;
     }
     runtimeOnly_ = runtimeOnly;
+    // the masks (edit time only; a missing or unreadable file: no masks)
+    masks_.clear();
+    if (!runtimeOnly) {
+        std::ifstream m(masksFile(file), std::ios::binary);
+        char mmagic[6] = {};
+        uint8_t mversion = 0;
+        uint32_t mres = 0, count = 0;
+        m.read(mmagic, 6);
+        if (m && std::memcmp(mmagic, kMasksMagic, 6) == 0 && get(m, mversion) && mversion == kMasksVersion && get(m, mres) && mres == paintRes &&
+            get(m, count) && count <= 256) {
+            for (uint32_t i = 0; i < count; ++i) {
+                uint32_t length = 0;
+                if (!get(m, length) || length > 256) break;
+                TerrainMask mask;
+                mask.name.resize(length);
+                m.read(mask.name.data(), length);
+                mask.values.resize(size_t{paintRes} * paintRes);
+                m.read(reinterpret_cast<char*>(mask.values.data()), static_cast<std::streamsize>(mask.values.size()));
+                if (!m) break;
+                masks_.push_back(std::move(mask));
+            }
+        }
+    }
     finalChangedAll();
     dirty_ = false;
     return true;

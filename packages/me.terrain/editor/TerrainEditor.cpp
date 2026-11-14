@@ -61,9 +61,12 @@ void TerrainEditor::attach(EditorContext& context) {
     brush_.size = 24.0f;
     brush_.strength = 0.5f;
     registerUndo();
+    TerrainGenerators::instance().setHost(this);
 }
 
 void TerrainEditor::detach() {
+    endPreviews();
+    TerrainGenerators::instance().setHost(nullptr);
     context_->removeUndoParticipant(kTerrainPackageId);
     TerrainStore::instance().setDebugView(TerrainDebugView::None);
     TerrainStore::instance().clear();
@@ -86,12 +89,13 @@ void TerrainEditor::onEvent(EditorEvent event) {
 void TerrainEditor::onPlayStarted() {
     // the play mode's server reads the collision files: they must show what is drawn
     std::string error;
-    if (!saveAll(&error)) logError("terrain: {}", error);
+    if (!saveAll(&error)) logError("terrain: {}", error);  // previews end there
     stroking_ = rampDragging_ = false;
     dragPoint_ = -1;
 }
 
 bool TerrainEditor::saveAll(std::string* error) {
+    endPreviews();  // previews are never saved
     TerrainStore& store = TerrainStore::instance();
     bool ok = true;
     for (uint64_t id : store.unsavedData()) {
@@ -274,8 +278,33 @@ void TerrainEditor::recompose(World& world, EntityId terrain, const TerrainRect&
     if (samples.empty()) return;
     for (const TerrainInstance& t : terrainsIn(world)) {
         if (t.entity != terrain || t.data->runtimeOnly()) continue;
-        composeTerrain(*t.data, t.origin, volumesOf(world), samples);
+        compose(t, volumesOf(world), samples);
     }
+}
+
+void TerrainEditor::compose(const TerrainInstance& t, const std::vector<PlacedVolume>& volumes, const TerrainRect& samples) {
+    const std::shared_ptr<TerrainMaterial> material = TerrainStore::instance().material(t.terrain.material);
+    composeTerrain(*t.data, t.origin, volumes, samples, material.get());
+}
+
+void TerrainEditor::materialRulesChanged(uint64_t asset) {
+    const bool masks = TerrainStore::instance().material(asset)->usesMasks();
+    // a material that stopped reading masks still has them baked in: once more
+    if (masks || maskMaterials_.count(asset)) pendingMaterials_.insert(asset);
+    if (masks) maskMaterials_.insert(asset);
+    else maskMaterials_.erase(asset);
+}
+
+void TerrainEditor::composePendingMaterials() {
+    if (pendingMaterials_.empty()) return;
+    // while a slider is dragged: at most ~4 times a second
+    const auto clock = std::chrono::steady_clock::now();
+    if (clock - lastMaterialCompose_ < std::chrono::milliseconds(250) && ImGui::IsMouseDown(ImGuiMouseButton_Left)) return;
+    lastMaterialCompose_ = clock;
+    World& world = context_->editWorld();
+    for (const TerrainInstance& t : terrainsIn(world))
+        if (pendingMaterials_.count(t.terrain.material) && !t.data->runtimeOnly()) recomposeAll(world, t.entity);
+    pendingMaterials_.clear();
 }
 
 void TerrainEditor::recomposeAll(World& world, EntityId terrain) {
@@ -331,7 +360,7 @@ void TerrainEditor::watchVolumes() {
         if (t.data->runtimeOnly()) continue;
         TerrainRect rect;
         for (const VolumeBounds& b : pendingBounds_) rect.merge(samplesIn(*t.data, t.origin, b));
-        if (!rect.empty()) composeTerrain(*t.data, t.origin, volumes, rect);
+        if (!rect.empty()) compose(t, volumes, rect);
     }
     pendingBounds_.clear();
 }
@@ -339,11 +368,13 @@ void TerrainEditor::watchVolumes() {
 void TerrainEditor::update(float /*dt*/) {
     if (context_->playSession()) return;
     watchVolumes();
+    composePendingMaterials();
 }
 
 // ============================================================================ brush strokes
 
 void TerrainEditor::beginStroke() {
+    endPreviews();
     stroking_ = true;
     hasLastDab_ = false;
     strokeSamples_.clear();
@@ -406,7 +437,7 @@ void TerrainEditor::dab(World& world, Vec3 point, float dt, bool invert) {
         strokeTexels_[asset].merge(r.paint);
         TerrainRect rect = r.heights;
         rect.merge(d.sampleRectOf(r.paint));
-        if (!rect.empty()) composeTerrain(d, t.origin, volumesOf(world), rect);
+        if (!rect.empty()) compose(t, volumesOf(world), rect);
     }
 }
 
@@ -418,6 +449,7 @@ TerrainEditor::Shadow& TerrainEditor::shadowOf(uint64_t asset, const TerrainData
         s.heights = d.baseHeights();
         s.generated = d.generatedHeights();
         s.holes = d.holes();
+        s.masks = d.masks();
         for (uint32_t p = 0; p < TerrainData::kPlanes; ++p) {
             const uint8_t* src = d.paint(false, p);
             const size_t bytes = size_t{d.paintResolution()} * d.paintResolution() * 4;
@@ -473,12 +505,18 @@ TerrainEditor::Region TerrainEditor::captureShadow(const Shadow& s, const Terrai
     return r;
 }
 
-void TerrainEditor::recordChange(uint64_t asset, TerrainData& d, const TerrainRect& samples, const TerrainRect& texels) {
+void TerrainEditor::recordChange(uint64_t asset, TerrainData& d, const TerrainRect& samples, const TerrainRect& texels, bool masks) {
     Shadow& s = shadowOf(asset, d);
     Delta delta;
     delta.asset = asset;
     delta.from = captureShadow(s, samples, texels);
     delta.to = capture(d, samples, texels);
+    if (masks) {
+        delta.from.hasMasks = delta.to.hasMasks = true;
+        delta.from.masks = std::move(s.masks);
+        delta.to.masks = d.masks();
+        s.masks = d.masks();
+    }
     // the shadow follows
     const size_t n = d.resolution(), pn = d.paintResolution();
     for (int z = samples.z0; z < samples.z1; ++z)
@@ -511,6 +549,7 @@ void TerrainEditor::recordChange(uint64_t asset, TerrainData& d, const TerrainRe
     delta.after = ++revisionCounter_;
     auto bytesOf = [](const Region& r) {
         size_t b = (r.heights.size() + r.generated.size()) * sizeof(float) + r.holes.size();
+        for (const TerrainMask& m : r.masks) b += m.values.size();
         for (const auto& p : r.paint) b += p.size();
         return b;
     };
@@ -526,11 +565,13 @@ void TerrainEditor::recordChange(uint64_t asset, TerrainData& d, const TerrainRe
     registerUndo();
 }
 
-void TerrainEditor::changeHeights(World& world, EntityId entity, uint64_t asset, TerrainData& data, const std::function<bool(TerrainData&)>& change) {
+void TerrainEditor::changeHeights(World& world, EntityId entity, uint64_t asset, TerrainData& data, const std::function<bool(TerrainData&)>& change,
+                                  bool masks) {
+    endPreviews();
     shadowOf(asset, data);  // the data as it is before the change
     if (!change(data)) return;
     const int n = static_cast<int>(data.resolution());
-    recordChange(asset, data, {0, 0, n, n}, {});
+    recordChange(asset, data, {0, 0, n, n}, {}, masks);
     recomposeAll(world, entity);
     context_->markSceneChanged();
 }
@@ -561,13 +602,18 @@ void TerrainEditor::applyRegion(uint64_t asset, const Region& r) {
                 offset += bytes;
             }
         }
+    if (r.hasMasks) {
+        d->setMasks(r.masks);
+        s.masks = d->masks();
+    }
     d->setDirty(true);
     World& world = context_->editWorld();
     for (const TerrainInstance& t : terrainsIn(world))
         if (t.terrain.data == asset) {
             TerrainRect rect = r.samples;
             rect.merge(d->sampleRectOf(r.texels));
-            composeTerrain(*d, t.origin, volumesOf(world), rect);
+            if (r.hasMasks) rect = {0, 0, static_cast<int>(d->resolution()), static_cast<int>(d->resolution())};
+            compose(t, volumesOf(world), rect);
         }
 }
 
@@ -591,6 +637,7 @@ void TerrainEditor::registerUndo() {
 void TerrainEditor::restoreUndo(const nlohmann::json& state) {
     if (!state.is_object()) return;
     if (stroking_) endStroke();
+    endPreviews();
     restoring_ = true;
     // terrains: walk the revisions to the target (missing = as loaded)
     std::unordered_set<uint64_t> assets;
@@ -622,6 +669,7 @@ void TerrainEditor::restoreUndo(const nlohmann::json& state) {
         if (j.is_discarded()) continue;
         m->fromJson(j);
         TerrainStore::instance().materialChanged(id);
+        materialRulesChanged(id);
     }
     restoring_ = false;
 }
@@ -635,6 +683,7 @@ void TerrainEditor::touchMaterial(uint64_t asset) {
 void TerrainEditor::materialEdited(uint64_t asset) {
     if (!asset) return;
     TerrainStore::instance().materialChanged(asset);
+    materialRulesChanged(asset);
     context_->markSceneChanged();
 }
 

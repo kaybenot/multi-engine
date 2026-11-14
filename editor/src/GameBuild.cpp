@@ -51,8 +51,9 @@ int copyAssembly(const fs::path& dir, const std::string& name, const fs::path& t
 }
 
 // Assets the game needs at run time: everything except model and texture sources (converted to
-// .mesh / .tex), scripts (compiled) and Slang node libraries (compiled into shaders). .meta files
-// come along: they hold the asset ids.
+// .mesh / .tex), scripts (compiled), Slang node libraries (compiled into shaders) and terrain edit
+// data (.terrainmasks: generator masks, baked into the terrain; .terraingraph: terrain graphs of
+// package me.terrain.graph). .meta files come along: they hold the asset ids.
 bool copyContent(const fs::path& project, const fs::path& to, int& files, std::string* error) {
     const fs::path assets = project / "Assets";
     std::error_code ec;
@@ -62,7 +63,8 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
         fs::path source = file;
         if (file.extension() == ".meta") source = fs::path(file).replace_extension();  // the meta's asset
         AssetType type = fs::is_directory(source, ec) ? AssetType::Folder : AssetDatabase::typeFromExtension(source);
-        if (type == AssetType::Model || type == AssetType::Texture || source.extension() == ".cs" || source.extension() == ".slang") continue;
+        const fs::path ext = source.extension();
+        if (type == AssetType::Model || type == AssetType::Texture || ext == ".cs" || ext == ".slang" || ext == ".terrainmasks" || ext == ".terraingraph") continue;
         if (!copyFile(file, to / "Assets" / file.lexically_relative(assets), error)) return false;
         ++files;
     }

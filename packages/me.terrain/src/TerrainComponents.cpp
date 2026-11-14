@@ -15,6 +15,10 @@ void registerTerrainComponents(ComponentRegistry& registry) {
                                             ME_FIELD(Terrain, collision, UInt, Reliable),
                                             ME_FIELD(Terrain, friction, Float, Reliable),
                                             ME_FIELD(Terrain, layers, UInt, Reliable),
+                                            ME_FIELD(Terrain, generator, String, None),
+                                            ME_FIELD_ASSET(Terrain, generatorAsset, None, 0),
+                                            ME_FIELD(Terrain, generatorSeed, UInt, None),
+                                            ME_FIELD(Terrain, generatorAuto, UInt, None),
                                         });
     registry.setAlwaysRelevant(kTerrainName);
     registry.setServerStatic(kTerrainName);  // Static terrain: the server keeps it (collision, height queries)

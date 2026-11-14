@@ -417,6 +417,68 @@ int main() {
         CHECK(o2.load(old) && near(o2.height(100.0f, 5.0f), o.height(100.0f, 5.0f), 0.01f));
     }
 
+    std::printf("masks\n");
+    {
+        TerrainData d;
+        d.create(129, 128.0f, 0.0f, 128);
+        // "Wet": 1 on the left half, 0 on the right
+        TerrainMask wet{"Wet", std::vector<uint8_t>(128 * 128, 0)};
+        for (int z = 0; z < 128; ++z)
+            for (int x = 0; x < 64; ++x) wet.values[static_cast<size_t>(z) * 128 + static_cast<size_t>(x)] = 255;
+        d.setMasks({wet, TerrainMask{"Wrong size", std::vector<uint8_t>(10, 0)}});
+        CHECK(d.masks().size() == 1 && d.mask("Wet") && !d.mask("Dry"));
+        CHECK(near(d.maskValue("Wet", 20.0f, 20.0f), 1.0f, 1e-4f) && near(d.maskValue("Wet", 100.0f, 20.0f), 0.0f, 1e-4f));
+        CHECK(d.maskValue("Dry", 20.0f, 20.0f) < 0.0f);
+        // layer 1 (mud) grows only where wet
+        TerrainMaterial m;
+        m.layers.resize(2);
+        m.layers[1].rule.enabled = true;
+        m.layers[1].rule.mask = "Wet";
+        m.layers[1].rule.maskMin = 0.5f;
+        m.layers[1].rule.maskFalloff = 0.05f;
+        CHECK(m.usesMasks());
+        // the renderer and the game never see it procedurally
+        float w[TerrainMaterial::kMaxLayers];
+        m.ruleWeights(0.0f, {0, 1, 0}, 0.0f, 20.0f, 20.0f, w);
+        CHECK(w[1] == 0.0f && near(w[0], 1.0f, 1e-5f));
+        // a hand-painted texel on the dry side stays as painted
+        d.basePaint()[0][(static_cast<size_t>(10) * 128 + 100) * 4 + 0] = 255;
+        composeTerrain(d, {0, 0, 0}, {}, {0, 0, 129, 129}, &m);
+        CHECK(d.paintAt(true, 1, 20, 20) == 255 && d.paintAt(true, 0, 20, 20) == 0);      // baked: mud where wet
+        CHECK(d.paintAt(true, 1, 100, 20) == 0 && d.paintAt(true, 0, 100, 20) == 0);      // dry: left to the renderer
+        CHECK(d.paintAt(true, 0, 100, 10) == 255);                                        // painted by hand
+        CHECK(d.paintAt(false, 1, 20, 20) == 0);                                          // the base paint is untouched
+        float painted[TerrainData::kMaxLayers], final[TerrainMaterial::kMaxLayers];
+        d.paintWeights(20.5f, 20.5f, painted);
+        m.layerWeights(0.0f, {0, 1, 0}, 0.0f, 20.5f, 20.5f, painted, final);
+        CHECK(final[1] > 0.99f);  // what Terrain.Sample answers in the game
+        // a mask the terrain does not have is ignored: the rule alone (everywhere here)
+        m.layers[1].rule.mask = "Missing";
+        composeTerrain(d, {0, 0, 0}, {}, {0, 0, 129, 129}, &m);
+        CHECK(d.paintAt(true, 1, 100, 20) == 255);
+        // no mask rules any more: nothing baked
+        m.layers[1].rule.mask.clear();
+        composeTerrain(d, {0, 0, 0}, {}, {0, 0, 129, 129}, &m);
+        CHECK(d.paintAt(true, 1, 20, 20) == 0);
+        // files: the masks next to the terrain, not read by games
+        const std::filesystem::path file = dir / "masks.terrain";
+        CHECK(d.save(file) && std::filesystem::exists(TerrainData::masksFile(file)));
+        TerrainData e;
+        CHECK(e.load(file) && e.mask("Wet") && e.mask("Wet")->values == wet.values);
+        TerrainData g;
+        CHECK(g.load(file, nullptr, true) && g.masks().empty());
+        // resampling the paint resamples the masks
+        e.resample(129, 256);
+        CHECK(e.mask("Wet")->values.size() == 256 * 256 && near(e.maskValue("Wet", 20.0f, 20.0f), 1.0f, 0.01f));
+        // without masks the file goes away
+        d.setMasks({});
+        CHECK(d.save(file) && !std::filesystem::exists(TerrainData::masksFile(file)));
+        // JSON keeps the mask rule
+        m.layers[1].rule.mask = "Wet";
+        TerrainMaterial copy;
+        CHECK(copy.fromJson(m.toJson()) && copy.layers[1].rule.mask == "Wet" && near(copy.layers[1].rule.maskMin, 0.5f, 1e-6f));
+    }
+
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

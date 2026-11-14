@@ -740,7 +740,8 @@ bool TerrainRenderer::prepare(const Inputs& in) {
             set4(o.surface, std::clamp(l.metallic, 0.0f, 1.0f), std::clamp(l.smoothness, 0.0f, 1.0f), std::max(l.normalStrength, 0.0f),
                  std::clamp(l.heightOffset, -1.0f, 1.0f));
             set4(o.flags, l.albedo ? 1.0f : 0.0f, l.normal ? 1.0f : 0.0f, l.mask ? 1.0f : 0.0f, l.triplanar ? 1.0f : 0.0f);
-            set4(o.rule0, r.enabled ? std::clamp(r.opacity, 0.0f, 1.0f) : 0.0f, r.heightMin, r.heightMax, r.heightFalloff);
+            // layers with a mask rule are baked into the paint (the renderer has no masks)
+            set4(o.rule0, r.enabled && !r.usesMask() ? std::clamp(r.opacity, 0.0f, 1.0f) : 0.0f, r.heightMin, r.heightMax, r.heightFalloff);
             set4(o.rule1, std::max(r.heightJitter, 0.0f), r.slopeMin, r.slopeMax, r.slopeFalloff);
             set4(o.rule2, r.curvatureMin, r.curvatureMax, r.curvatureFalloff, 1.0f / std::max(r.noiseScale, 0.1f));
             set4(o.rule3, std::clamp(r.noiseAmount, 0.0f, 1.0f), r.noiseThreshold, static_cast<float>(static_cast<uint32_t>(i) * 7919u + 1u));

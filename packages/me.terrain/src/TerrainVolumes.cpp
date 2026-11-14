@@ -453,7 +453,7 @@ void sortVolumes(std::vector<PlacedVolume>& volumes) {
     });
 }
 
-void composeTerrain(TerrainData& data, Vec3 origin, const std::vector<PlacedVolume>& volumes, TerrainRect samples) {
+void composeTerrain(TerrainData& data, Vec3 origin, const std::vector<PlacedVolume>& volumes, TerrainRect samples, const TerrainMaterial* material) {
     if (!data.valid() || data.runtimeOnly()) return;
     const int n = static_cast<int>(data.resolution());
     const TerrainRect rect = samples.clamped(n, n);
@@ -471,7 +471,57 @@ void composeTerrain(TerrainData& data, Vec3 origin, const std::vector<PlacedVolu
         pr = {std::max(pr.x0, paint.x0), std::max(pr.z0, paint.z0), std::min(pr.x1, paint.x1), std::min(pr.z1, paint.z1)};
         if (!pr.empty()) applyPaint(data, origin, pv, pr, data.finalPaint(), 1.0f);
     }
+    if (material && material->usesMasks()) bakeMaskRules(data, origin, *material, paint);
     data.finalChanged(rect, paint);
+}
+
+void bakeMaskRules(TerrainData& data, Vec3 origin, const TerrainMaterial& material, const TerrainRect& texels) {
+    const uint32_t pr = data.paintResolution();
+    const TerrainRect t = texels.clamped(static_cast<int>(pr), static_cast<int>(pr));
+    if (t.empty() || !data.valid()) return;
+    const uint32_t count = static_cast<uint32_t>(std::min<size_t>(material.layers.size(), TerrainData::kMaxLayers));
+    // the masks of the layers that read one (missing: ignored)
+    std::vector<const TerrainMask*> masks(count, nullptr);
+    bool any = false;
+    for (uint32_t l = 0; l < count; ++l)
+        if (material.layers[l].rule.usesMask()) {
+            masks[l] = data.mask(material.layers[l].rule.mask);
+            any = true;
+        }
+    if (!any) return;
+    auto& planes = data.finalPaint();
+    for (auto& plane : planes)
+        if (plane.empty()) plane.assign(size_t{pr} * pr * 4, 0);
+    const float texel = data.size() / static_cast<float>(pr);
+    for (int z = t.z0; z < t.z1; ++z)
+        for (int x = t.x0; x < t.x1; ++x) {
+            const float lx = (static_cast<float>(x) + 0.5f) * texel, lz = (static_cast<float>(z) + 0.5f) * texel;
+            const size_t at = static_cast<size_t>(z) * pr + static_cast<size_t>(x);
+            float values[TerrainData::kMaxLayers];
+            for (uint32_t l = 0; l < count; ++l) values[l] = masks[l] ? static_cast<float>(masks[l]->values[at]) / 255.0f : -1.0f;
+            float rules[TerrainData::kMaxLayers];
+            material.ruleWeights(data.height(lx, lz), data.normal(lx, lz), data.curvature(lx, lz), origin.x + lx, origin.z + lz, rules, values);
+            bool shows = false;
+            for (uint32_t l = 0; l < count; ++l) shows |= material.layers[l].rule.usesMask() && rules[l] > 0.002f;
+            if (!shows) continue;  // the renderer's own rules are right here
+            // painted over the rules (TerrainMaterial::layerWeights), then 255 in total
+            float painted[TerrainData::kMaxLayers], sum = 0.0f;
+            for (uint32_t l = 0; l < TerrainData::kMaxLayers; ++l) {
+                painted[l] = l < count ? static_cast<float>(planes[l / 4][at * 4 + l % 4]) / 255.0f : 0.0f;
+                sum += painted[l];
+            }
+            const float free = std::clamp(1.0f - sum, 0.0f, 1.0f), scale = sum > 1.0f ? 1.0f / sum : 1.0f;
+            int total = 0, strongest = 0;
+            uint8_t out[TerrainData::kMaxLayers] = {};
+            for (uint32_t l = 0; l < count; ++l) {
+                const float w = painted[l] * scale + free * rules[l];
+                out[l] = static_cast<uint8_t>(std::lround(std::clamp(w, 0.0f, 1.0f) * 255.0f));
+                total += out[l];
+                if (out[l] > out[strongest]) strongest = static_cast<int>(l);
+            }
+            out[strongest] = static_cast<uint8_t>(std::clamp(out[strongest] + 255 - total, 0, 255));  // rounding: exactly covered
+            for (uint32_t l = 0; l < TerrainData::kMaxLayers; ++l) planes[l / 4][at * 4 + l % 4] = out[l];
+        }
 }
 
 TerrainRect stampVolume(TerrainData& data, Vec3 origin, const PlacedVolume& pv, float opacity) {

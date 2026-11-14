@@ -3,7 +3,8 @@
 // of the terrains under it. composeTerrain() rebuilds the final data of a rectangle from the base
 // data and every volume over it (in priority order); the editor calls it whenever the base data
 // or a volume changes, only for the part that changed. stampVolume() bakes one shape into the
-// base data (the Stamp brush).
+// base data (the Stamp brush). With a material whose rules read masks, composing also bakes those
+// rules into the final paint (bakeMaskRules).
 //
 // Shapes with embankments (plateau, ramp, road, river) never make the ground steeper than the
 // volume's `slope` between their top and the terrain around: what is outside them is clamped to
@@ -17,6 +18,7 @@
 #include "me/core/Math.h"
 #include "me/terrain/TerrainComponents.h"
 #include "me/terrain/TerrainData.h"
+#include "me/terrain/TerrainMaterial.h"
 
 namespace me {
 
@@ -41,9 +43,16 @@ ME_EXPORT TerrainRect samplesIn(const TerrainData& data, Vec3 origin, const Volu
 // Priority, then id.
 ME_EXPORT void sortVolumes(std::vector<PlacedVolume>& volumes);
 
-// Final = base + volumes in `samples` (and the paint over it); calls data.finalChanged().
+// Final = base + volumes in `samples` (and the paint over it), then the material's mask rules
+// baked in (material: nullptr or one without mask rules: none); calls data.finalChanged().
 // `volumes` sorted (sortVolumes). Without base data (a terrain loaded for the game) nothing happens.
-ME_EXPORT void composeTerrain(TerrainData& data, Vec3 origin, const std::vector<PlacedVolume>& volumes, TerrainRect samples);
+ME_EXPORT void composeTerrain(TerrainData& data, Vec3 origin, const std::vector<PlacedVolume>& volumes, TerrainRect samples,
+                              const TerrainMaterial* material = nullptr);
+
+// Where a layer whose rule reads a mask shows, the whole layer stack (rules with the terrain's
+// masks, the final paint over them) is written into the final paint texels: the renderer and the
+// game then see it as painted. Elsewhere the final paint stays as it is. `texels`: paint texels.
+ME_EXPORT void bakeMaskRules(TerrainData& data, Vec3 origin, const TerrainMaterial& material, const TerrainRect& texels);
 
 // Bakes a volume's shape into the base heights and paint (`opacity` 0..1). Returns the samples changed.
 ME_EXPORT TerrainRect stampVolume(TerrainData& data, Vec3 origin, const PlacedVolume& volume, float opacity);

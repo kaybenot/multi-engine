@@ -267,7 +267,7 @@ void TerrainEditor::sceneTool(SceneToolInput& view) {
                         shadowOf(ti.terrain.data, *ti.data);
                         const BrushResult r = applyRamp(*ti.data, rampStart_ - ti.origin, end - ti.origin, rampWidth_, brush_.hardness, 1.0f);
                         if (r.heights.empty()) continue;
-                        composeTerrain(*ti.data, ti.origin, volumesOf(world), r.heights);
+                        compose(ti, volumesOf(world), r.heights);
                         recordChange(ti.terrain.data, *ti.data, r.heights, {});
                     }
                     context_->markSceneChanged();
@@ -297,7 +297,7 @@ void TerrainEditor::sceneTool(SceneToolInput& view) {
                 shadowOf(ti.terrain.data, *ti.data);
                 const TerrainRect r = stampVolume(*ti.data, ti.origin, pv, brush_.strength);
                 if (r.empty()) continue;
-                composeTerrain(*ti.data, ti.origin, volumesOf(world), r);
+                compose(ti, volumesOf(world), r);
                 recordChange(ti.terrain.data, *ti.data, r, ti.data->paintRectOf(r));
             }
             context_->markSceneChanged();

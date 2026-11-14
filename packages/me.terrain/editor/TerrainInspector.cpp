@@ -70,6 +70,8 @@ bool TerrainEditor::customizeField(const ComponentDesc& c, const FieldDesc& f, c
             out.max = 1.0f;
         } else if (f.name == "layers") {
             out.tooltip = "Rendering layers (a bit mask, layer 0 = 1).";
+        } else if (f.name == "generator" || f.name == "generatorAsset" || f.name == "generatorSeed" || f.name == "generatorAuto") {
+            out.kind = FieldWidget::Kind::Hidden;  // Settings > Generator
         } else {
             return false;
         }
@@ -366,6 +368,37 @@ bool TerrainEditor::drawLayers(uint64_t asset, TerrainMaterial& material, bool e
                     }
                     ui::propertyRow(tr("Opacity"));
                     changed |= ui::sliderFloat("##opacity", &r.opacity, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                    ui::propertyRow(tr("Mask"), tr("A mask of the terrain (from its generator: flow, deposition, ...). Layers that use one are baked into the paint. A mask the terrain does not have is ignored."));
+                    {
+                        // the masks of the scene's terrains, to pick from
+                        std::vector<std::string> names;
+                        for (const TerrainInstance& ti : terrainsIn(context_->editWorld()))
+                            for (const TerrainMask& mk : ti.data->masks())
+                                if (std::find(names.begin(), names.end(), mk.name) == names.end()) names.push_back(mk.name);
+                        if (ImGui::BeginCombo("##mask", r.mask.empty() ? tr("None") : r.mask.c_str())) {
+                            if (ImGui::Selectable(tr("None"), r.mask.empty())) r.mask.clear(), changed = true;
+                            for (const std::string& n : names)
+                                if (ImGui::Selectable(n.c_str(), n == r.mask)) r.mask = n, changed = true;
+                            ImGui::Separator();
+                            char typed[64] = {};
+                            std::strncpy(typed, r.mask.c_str(), sizeof(typed) - 1);
+                            ImGui::SetNextItemWidth(200.0f);
+                            if (ImGui::InputTextWithHint("##maskName", tr("Name"), typed, sizeof(typed), ImGuiInputTextFlags_EnterReturnsTrue)) {
+                                r.mask = typed;
+                                changed = true;
+                                ImGui::CloseCurrentPopup();
+                            }
+                            ImGui::EndCombo();
+                        }
+                    }
+                    if (!r.mask.empty()) {
+                        ui::propertyRow(tr("Mask Range"), tr("Values of the mask (0..1) where the layer grows"));
+                        changed |= ImGui::DragFloatRange2("##maskRange", &r.maskMin, &r.maskMax, 0.005f, 0.0f, 1.0f, "%.2f", "%.2f");
+                        ui::propertyRow(tr("Mask Blend"));
+                        changed |= ui::sliderFloat("##maskFalloff", &r.maskFalloff, 0.0f, 0.5f, "%.2f", 0.0f, 1.0f);
+                        ui::propertyRow(tr("Mask Strength"), tr("0: the mask changes nothing, 1: the layer only where the mask allows"));
+                        changed |= ui::sliderFloat("##maskStrength", &r.maskStrength, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
+                    }
                     ImGui::EndDisabled();
                     ui::endProperties();
                 }
@@ -601,6 +634,8 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
             drawBrushSettings();
             break;
         case TerrainMode::Settings: {
+            changed |= drawGenerator(entity, *t, *data);
+            ImGui::SeparatorText(tr("Size"));
             if (ui::beginProperties("##terrainSettings")) {
                 ui::propertyRow(tr("Size"), tr("Meters per side (stretches the heights over the new size)"));
                 float size = data->size();

@@ -44,6 +44,14 @@ public unsafe partial struct Terrain : IComponent
     [Sync(SyncMode.Reliable)] public float Friction;
     /// <summary>Rendering layers (a bit mask, layer 0 = 1).</summary>
     [Sync(SyncMode.Reliable)] public uint Layers;
+    /// <summary>Editor only: the type of generator that makes the heights (e.g. "me.terrain.graph"); empty: none.</summary>
+    public FixedString64 Generator;
+    /// <summary>Editor only: the generator's source (e.g. a .terraingraph file).</summary>
+    public AssetRef GeneratorAsset;
+    /// <summary>Editor only: the generator's seed.</summary>
+    public uint GeneratorSeed;
+    /// <summary>Editor only: 1 = generated again whenever the generator's source is saved.</summary>
+    public uint GeneratorAuto;
 
     /// <summary>Default detail, shadows and collision on.</summary>
     public Terrain()
@@ -55,6 +63,10 @@ public unsafe partial struct Terrain : IComponent
         Collision = 1;
         Friction = 0.6f;
         Layers = 1;
+        Generator = default;
+        GeneratorAsset = default;
+        GeneratorSeed = 1;
+        GeneratorAuto = 0;
     }
 
     [DllImport("me.terrain", EntryPoint = "meTerrainSample")]

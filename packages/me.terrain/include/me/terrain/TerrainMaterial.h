@@ -11,6 +11,12 @@
 //
 // The renderer evaluates the same rules per pixel (shaders/terrain.slang, keep both in sync);
 // layerWeights() here is what the server and C# see (Terrain.Sample: footstep sounds, effects).
+//
+// A rule may also depend on a mask of the terrain (TerrainData's masks, made by a generator: where
+// water flows, where sediment lies, ...). Masks exist only in the editor, so such a layer is never
+// evaluated by the renderer or the game: composing the terrain bakes the whole stack into the final
+// paint wherever that layer shows (bakeMaskRules, TerrainVolumes.h). A mask the terrain does not
+// have is ignored (the rule works as if it had no mask).
 // When a pixel is drawn, the four strongest layers are blended by their heights (height
 // blending), cliffs use triplanar mapping (layers marked so), and textures are mixed with a
 // larger scale of themselves far away (no visible tiling).
@@ -40,6 +46,11 @@ struct TerrainLayerRule {
     float noiseAmount = 0.0f;       // 0 = no noise, 1 = only where the noise is above the threshold
     float noiseThreshold = 0.5f;    // 0..1: higher = fewer, smaller patches
     float opacity = 1.0f;           // 0..1
+    std::string mask;               // a terrain mask by name (empty: none)
+    float maskMin = 0.5f, maskMax = 1.0f;  // where the mask's value (0..1) lets the layer grow
+    float maskFalloff = 0.1f;
+    float maskStrength = 1.0f;      // 0 = the mask does nothing, 1 = only where it allows
+    bool usesMask() const { return enabled && !mask.empty(); }
 };
 
 struct TerrainLayer {
@@ -81,13 +92,16 @@ public:
 
     // The procedural weight of each layer (before painting), summing to 1.
     // height: meters above the Transform; normal: unit; curvature: -1..1; x, z: world meters (the
-    // noise patterns continue across neighboring terrains).
-    void ruleWeights(float height, Vec3 normal, float curvature, float x, float z, float out[kMaxLayers]) const;
+    // noise patterns continue across neighboring terrains). masks: per layer the value of its rule's
+    // mask there (0..1; negative: the terrain has no such mask, ignored); nullptr (game, renderer):
+    // layers with a mask rule are left out - they are baked into the paint.
+    void ruleWeights(float height, Vec3 normal, float curvature, float x, float z, float out[kMaxLayers], const float* masks = nullptr) const;
     // Final weights with the painted ones (TerrainData::paintWeights).
     void layerWeights(float height, Vec3 normal, float curvature, float x, float z, const float painted[kMaxLayers],
                       float out[kMaxLayers]) const;
-    // The mask of one layer's rule alone (0..1).
-    float ruleMask(uint32_t layer, float height, float slopeDegrees, float curvature, float x, float z) const;
+    // The mask of one layer's rule alone (0..1). mask: that layer's mask value (see ruleWeights).
+    float ruleMask(uint32_t layer, float height, float slopeDegrees, float curvature, float x, float z, const float* mask = nullptr) const;
+    bool usesMasks() const;  // any layer's rule reads a mask
 };
 
 // The noise the rules use (the terrain shader has the same): fractal value noise in 0..1.

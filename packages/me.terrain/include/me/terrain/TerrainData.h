@@ -16,6 +16,12 @@
 // a texel leave free up to 1 goes to the material's procedural rules, TerrainMaterial.h), plus
 // holes (samples without ground or collision: cave mouths, tunnels).
 //
+// Masks: named weights 0..1 per paint texel that a generator made along with the heights (where
+// water flows, where sediment lies, ...). They are edit-time data, kept next to the .terrain file
+// (<name>.terrainmasks, never read by games): the material's rules can use them (TerrainLayerRule::
+// mask, baked into the final paint when composing, TerrainVolumes.h) and later tools (scattering)
+// can read them by name.
+//
 // Derived data kept up to date by finalChanged(): a normal / curvature / hole map (RGBA8 per
 // sample, what the renderer samples) and a min / max height quadtree over leaves of 32 x 32
 // cells (the renderer's level of detail selection and fast ray casts).
@@ -34,6 +40,7 @@
 #include <deque>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "me/core/Export.h"
@@ -64,6 +71,11 @@ struct TerrainRect {
         return r;
     }
     TerrainRect expanded(int n) const { return empty() ? TerrainRect{} : TerrainRect{x0 - n, z0 - n, x1 + n, z1 + n}; }
+};
+
+struct TerrainMask {
+    std::string name;
+    std::vector<uint8_t> values;  // paint resolution^2, row major, 0..255
 };
 
 class ME_EXPORT TerrainData {
@@ -118,6 +130,16 @@ public:
     TerrainRect paintRectOf(const TerrainRect& samples) const;
     TerrainRect sampleRectOf(const TerrainRect& texels) const;
 
+    // ---- masks (edit time; empty in game processes)
+    const std::vector<TerrainMask>& masks() const { return masks_; }
+    // Replaces every mask; masks of another size than the paint resolution are dropped.
+    void setMasks(std::vector<TerrainMask> masks);
+    const TerrainMask* mask(std::string_view name) const;
+    // A mask at local meters (bilinear, 0..1); -1 when there is no mask of that name.
+    float maskValue(std::string_view name, float x, float z) const;
+    // The masks file of a .terrain file.
+    static std::filesystem::path masksFile(const std::filesystem::path& terrainFile);
+
     // ---- queries in local meters (x, z from the corner); final data
     bool contains(float x, float z) const { return x >= 0.0f && z >= 0.0f && x <= size_ && z <= size_; }
     float height(float x, float z) const;  // on the two triangles of the cell (as collision and rendering)
@@ -153,6 +175,7 @@ public:
 
     // ---- files
     bool save(const std::filesystem::path& file, std::string* error = nullptr);
+    // Writes the masks file too (and removes it when there are no masks).
     // runtimeOnly: only the final data (game processes); base data stays empty, the terrain is read only.
     bool load(const std::filesystem::path& file, std::string* error = nullptr, bool runtimeOnly = false);
     bool runtimeOnly() const { return runtimeOnly_; }
@@ -173,6 +196,7 @@ private:
     std::vector<float> generated_, base_, final_;
     std::vector<uint8_t> holes_;
     std::array<std::vector<uint8_t>, kPlanes> basePaint_, finalPaint_;
+    std::vector<TerrainMask> masks_;
     std::vector<uint8_t> derived_;
     std::vector<std::vector<float>> tree_;  // per level: (min, max) per node, row major
     struct Change {
