@@ -808,8 +808,7 @@ void EditorApp::drawPlayHierarchy() {
                                 tr("Which world the Hierarchy, the Inspector and the Scene view show")))
             ImGui::OpenPopup("world");
         if (ImGui::BeginPopup("world")) {
-            for (int i = 0; i < playWorldCount(); ++i)
-                if (ImGui::Selectable(playWorldName(i).c_str(), i == viewedPlayWorld_)) viewedPlayWorld_ = i;
+            drawPlayWorldItems();
             ImGui::EndPopup();
         }
         ui::toolbarNextItem();

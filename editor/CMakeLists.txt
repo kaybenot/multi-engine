@@ -34,6 +34,7 @@ add_library(me_editor SHARED
     src/PackageBuild.cpp
     src/ProjectSettingsWindow.cpp
     src/ProjectMaps.cpp
+    src/InstancesWindow.cpp
     src/RendererFeaturesUi.cpp
     src/EditScene.cpp
     src/EditorSettings.cpp

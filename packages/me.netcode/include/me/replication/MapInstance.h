@@ -180,6 +180,8 @@ public:
         uint64_t unreliableBytes = 0;
         uint64_t snapshotsSent = 0;
         uint64_t snapshotsTruncated = 0;  // budget ran out; the rest goes next tick
+        float tickMs = 0.0f;         // how long the last tick took
+        float tickMsAverage = 0.0f;  // smoothed over about a second
     };
     const Stats& stats() const { return stats_; }
 

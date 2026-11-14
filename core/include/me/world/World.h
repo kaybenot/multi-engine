@@ -68,6 +68,9 @@ public:
     void trackStructuralChanges(bool on);
     std::vector<EntityId> takeStructuralChanges();
 
+    // Roughly how much memory the entities and components take (bytes; tools, statistics).
+    size_t approximateBytes() const;
+
     // Client worlds hand out local ids from a separate range (see kFirstLocalEntity).
     void useLocalIdRange() { nextId_ = kFirstLocalEntity; }
 

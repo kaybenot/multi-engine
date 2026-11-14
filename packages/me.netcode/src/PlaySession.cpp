@@ -1,5 +1,7 @@
 #include "me/runtime/PlaySession.h"
 
+#include <cstdlib>
+
 #include <nlohmann/json.hpp>
 
 #include "me/assets/Scene.h"
@@ -74,6 +76,8 @@ bool PlaySession::start() {
     // Game code of the whole process (C# GlobalSystem: chat, parties, matchmaking) starts first.
     server_->setProcessListener(module_.createProcessListener(*server_));
     server_->start();
+    // Test clients may start somewhere else (Play Settings: a map / an instance per client).
+    server_->setJoinPlacement([this](ClientId client, ConnectionId link) { return placeTestClient(client, link); });
     // The start map runs from the beginning (the editor shows its world before anyone joins).
     server_->createInstance(maps_.defaultMap() ? maps_.defaultMap()->name : std::string("Main"));
 
@@ -89,7 +93,32 @@ PlayMap PlayMap::fromScene(std::string name, std::string sceneJson) {
     return m;
 }
 
+std::string PlaySession::startOf(int clientIndex) const {
+    if (clientIndex >= 0 && clientIndex < static_cast<int>(settings_.clientStartMaps.size()) && !settings_.clientStartMaps[clientIndex].empty())
+        return settings_.clientStartMaps[clientIndex];
+    return maps_.defaultMap() ? maps_.defaultMap()->name : std::string();
+}
+
+MapInstance* PlaySession::placeTestClient(ClientId client, ConnectionId link) {
+    auto it = clientOfLink_.find(link);
+    if (it == clientOfLink_.end()) return nullptr;
+    std::string map = startOf(it->second);
+    int ordinal = 0;  // "Map#2": the map's 2nd instance
+    if (const size_t hash = map.rfind('#'); hash != std::string::npos) {
+        ordinal = std::atoi(map.c_str() + hash + 1);
+        map.resize(hash);
+    }
+    if (!maps_.find(map)) return nullptr;
+    if (ordinal <= 0) return server_->placeFor(map, client);
+    std::vector<MapInstance*> mine;
+    for (const auto& i : server_->instances())
+        if (i->map() == map) mine.push_back(i.get());
+    while (static_cast<int>(mine.size()) < ordinal) mine.push_back(&server_->createInstance(map));
+    return mine[static_cast<size_t>(ordinal - 1)];
+}
+
 int PlaySession::addClient() {
+    clientOfLink_[++linksMade_] = nextClientIndex_;  // the loopback network numbers links 1, 2, ...
     auto client = std::make_unique<ClientHost>(network_->connect(), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
     // The client part of a map (ClientOnly and Static entities): the start map now, before game
@@ -103,7 +132,7 @@ int PlaySession::addClient() {
             }
         return created;
     });
-    if (const MapDefinition* start = maps_.defaultMap()) client->preloadMap(start->name);
+    if (std::string start = startOf(nextClientIndex_); !start.empty()) client->preloadMap(start.substr(0, start.rfind('#')));
     client->setListener(module_.createClientListener(*client, nextClientIndex_++));
     clients_.push_back(std::move(client));
     return static_cast<int>(clients_.size()) - 1;

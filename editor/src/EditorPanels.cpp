@@ -180,6 +180,7 @@ void EditorApp::drawPlaySettings() {
     ImGui::SeparatorText(tr("Session"));
     ImGui::BeginDisabled(running);
     ui::sliderInt(tr("Clients"), &playSettings_.clientCount, 0, 16, "%d", 0, 256);
+    drawClientStartMaps();
     ImGui::EndDisabled();
     // Server settings belong to the project (game builds use them too).
     const NetworkSettings& net = project_.settings.get<NetworkSettings>();
@@ -831,7 +832,7 @@ void EditorApp::drawPlayEntityInspector() {
     if (isServer) {
         int visibleOn = 0;
         for (int c = 0; c < session_->clientCount(); ++c)
-            if (viewedInstance().knows(session_->client(c).id(), selected_)) ++visibleOn;
+            if (viewedInstance() && viewedInstance()->knows(session_->client(c).id(), selected_)) ++visibleOn;
         ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, session_->clientCount()).c_str());
     }
     const bool local = !isServer && selected_ >= kFirstLocalEntity;  // ClientOnly / Static from the scene, or made by client code
@@ -1026,7 +1027,8 @@ void EditorApp::drawNetworkPanel() {
         ImGui::End();
         return;
     }
-    const auto& s = viewedInstance().stats();
+    static const MapInstance::Stats none{};
+    const auto& s = viewedInstance() ? viewedInstance()->stats() : none;
     float lastR = reliableKBs_[(statsOffset_ + kHistory - 1) % kHistory];
     float lastU = unreliableKBs_[(statsOffset_ + kHistory - 1) % kHistory];
     ImGui::TextUnformatted(trf("Server: tick {}  |  sent: {:.1f} kB/s reliable, {:.1f} kB/s unreliable  |  snapshots cut by budget: {}",

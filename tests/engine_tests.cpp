@@ -1954,6 +1954,40 @@ static void testMapEventsAndGlobalCode() {
     CHECK(module.disconnected.size() == 1 && module.disconnected[0] == b);
 }
 
+// Play mode with several instances: each test client starts where Play Settings say ("Map" by the
+// map's policy, "Map#2" its second instance), instances report what the Instances window shows.
+static void testPlaySessionStartMaps() {
+    TransferTestModule module;
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    PlaySettings ps;
+    ps.clientCount = 3;
+    PlayMap town = PlayMap::fromScene("Town", mapScene(reg, {1, 0, 1}, 3));
+    PlayMap arena = PlayMap::fromScene("Arena", mapScene(reg, {2, 0, 2}, 7));
+    arena.map.policy = InstancingPolicy::Channels;
+    ps.maps = {town, arena};
+    ps.clientStartMaps = {"", "Arena#2", "Arena"};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    for (int i = 0; i < 60; ++i) session.update(1.0f / 60.0f);
+    ServerHost& server = session.server();
+    MapInstance* a = server.instanceOf(session.client(0).id());
+    MapInstance* b = server.instanceOf(session.client(1).id());
+    MapInstance* c = server.instanceOf(session.client(2).id());
+    CHECK(a && a->map() == "Town" && session.client(0).map() == "Town");
+    CHECK(b && b->map() == "Arena" && session.client(1).map() == "Arena");
+    CHECK(c && c->map() == "Arena" && c != b);  // the policy picked the first channel, client 1 asked for the second
+    CHECK(server.instances().size() == 3);
+    // Each client preloaded its own start map: its camera is that map's.
+    const auto& cams = session.client(1).world().entitiesWith(reg.idOf(kCameraName));
+    CHECK(cams.size() == 1 && session.client(1).world().get<Camera>(cams[0])->priority == 7);
+    // What the Instances window shows.
+    CHECK(a && a->stats().tickMsAverage > 0.0f && a->world().approximateBytes() > 0);
+}
+
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
     CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
@@ -2031,6 +2065,7 @@ int main(int argc, char** argv) {
         {"instancing policies", testInstancePolicies},
         {"moving players between maps", testMapTransfer},
         {"map events and global (process) game code", testMapEventsAndGlobalCode},
+        {"play mode: start maps per client, instance statistics", testPlaySessionStartMaps},
         {"world structural changes", testStructuralChanges},
         {"interest grid (incremental)", testInterestGrid},
         {"simulation cells (sleep, level of detail)", testSimulationCells},

@@ -363,7 +363,8 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                 }
                 // New players go to the default map (by its policy), or the first instance without maps.
                 const MapDefinition* start = maps_ ? maps_->defaultMap() : nullptr;
-                MapInstance* target = start ? placeFor(start->name, c.id) : maps_ ? nullptr : defaultInstance();
+                MapInstance* target = joinPlacement_ ? joinPlacement_(c.id, c.connection) : nullptr;
+                if (!target) target = start ? placeFor(start->name, c.id) : maps_ ? nullptr : defaultInstance();
                 if (!target) {
                     kick(c.id, "the server has no map running");
                     return;

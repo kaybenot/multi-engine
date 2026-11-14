@@ -290,18 +290,29 @@ void EditorApp::drawViewportToolbar() {
     forEachPackage("drawSceneToolbar", [](EditorPackage& m) { m.drawSceneToolbar(); });
     // C# [ToolbarItem("Scene")] methods
     drawManagedToolbarItems("Scene");
-    // right side: which world this is (play mode: server or a client, chosen in the Hierarchy)
+    // right side: which world this is (play mode: a server instance or a client, chosen here or in the Hierarchy)
     const std::string info = session_ ? trf("{}  |  {} objects", playWorldName(viewedPlayWorld_), drawn_.size())
                                       : trf("{}  |  {} objects", sceneDisplayName(), drawn_.size());
     const bool clientWorld = session_ && viewedPlayWorld_ > 0;
-    const float infoW = ImGui::CalcTextSize(info.c_str()).x + (clientWorld ? ImGui::CalcTextSize(tr("Interpolation")).x + ImGui::GetFrameHeight() * 2 : 0.0f);
+    const float infoW = ImGui::CalcTextSize(info.c_str()).x + (clientWorld ? ImGui::CalcTextSize(tr("Interpolation")).x + ImGui::GetFrameHeight() * 2 : 0.0f) +
+                        (session_ ? ImGui::GetFrameHeight() * 2 : 0.0f);
     ui::toolbarAlignRight(infoW + ImGui::GetStyle().ItemSpacing.x * 2);
     if (clientWorld) {
         if (ui::toolbarToggle("interp", Icon::Client, tr("Interpolation"), interpolate_,
                               tr("Show the client's smoothed positions (what its player sees) instead of the last received ones.")))
             interpolate_ = !interpolate_;
     }
-    ui::toolbarText(info.c_str());
+    if (session_) {
+        if (ui::toolbarDropdown("sceneWorld", viewedPlayWorld_ == 0 ? Icon::Server : Icon::Client, info.c_str(),
+                                tr("Which world the Scene view, the Hierarchy and the Inspector show")))
+            ImGui::OpenPopup("sceneWorld");
+        if (ImGui::BeginPopup("sceneWorld")) {
+            drawPlayWorldItems();
+            ImGui::EndPopup();
+        }
+    } else {
+        ui::toolbarText(info.c_str());
+    }
     ui::endToolbar();
 }
 

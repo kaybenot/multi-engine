@@ -64,6 +64,11 @@ public:
     void setMaps(const MapRegistry* maps) { maps_ = maps; }
     const MapRegistry* maps() const { return maps_; }
 
+    // Where a new player goes instead of the default map (the editor's play mode: a start map per test
+    // client). Null result: the default map.
+    using JoinPlacement = std::function<MapInstance*(ClientId client, ConnectionId connection)>;
+    void setJoinPlacement(JoinPlacement placement) { joinPlacement_ = std::move(placement); }
+
     // A new running copy of `map` (setup callback included). group: the party (PerParty) or the
     // player (Personal) it belongs to; 0 = nobody.
     MapInstance& createInstance(std::string map, uint64_t group = 0);
@@ -136,6 +141,7 @@ private:
     ServerSettings settings_;
     uint64_t schemaHash_ = 0;
     InstanceCallback setup_, teardown_;
+    JoinPlacement joinPlacement_;
     World processWorld_;
     std::unique_ptr<IProcessListener> process_;
     const MapRegistry* maps_ = nullptr;

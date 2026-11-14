@@ -31,6 +31,9 @@ struct PlaySettings {
     int clientCount = 1;
     std::vector<PlayMap> maps;  // may be empty (an empty world)
     std::string startMap;       // where players start; empty = the first map
+    // Per test client (by index): "Map" (by the map's policy) or "Map#2" (its 2nd instance, opened if
+    // needed); empty or missing = startMap.
+    std::vector<std::string> clientStartMaps;
     NetConditions network;  // simulated lag / jitter / loss between server and clients
     ServerSettings server;
     ClientSettings client;
@@ -73,6 +76,11 @@ private:
     PlaySettings settings_;
     MapRegistry maps_;
     std::unordered_map<std::string, std::vector<nlohmann::json>> scenes_;  // map name -> its scenes, parsed
+    std::unordered_map<ConnectionId, int> clientOfLink_;  // loopback link -> test client index
+    ConnectionId linksMade_ = 0;
+    // The start of a test client: clientStartMaps[index] ("Map" / "Map#2"), else startMap.
+    std::string startOf(int clientIndex) const;
+    MapInstance* placeTestClient(ClientId client, ConnectionId link);
     ComponentRegistry components_;
     RpcRegistry rpcs_;
     std::unique_ptr<LoopbackNetwork> network_;

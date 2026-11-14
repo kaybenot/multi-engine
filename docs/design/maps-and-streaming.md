@@ -311,6 +311,14 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   `instanceSummaries`, `openInstance`, `closeInstance`, `setLocked`, `mapDefinition`, `clients`, `sendRpcTo`):
   instancja nadal zna proces tylko przez ten interfejs. `NativeApi` v12, eksporty `CreateGlobalWorld`,
   `PlayerMoved`. Nazwa kontekstu serwera w logach to nazwa instancji ("Dungeon_Crypt#3").
+* **Etap 7 — edytor**: wybór instancji serwera w menu świata Hierarchy i (nowym) w pasku Scene view
+  (`viewedInstanceId_`; Inspector pokazuje encje wybranej instancji, Game view dalej swojego klienta). Okna
+  Window > Server > **Maps** (ta sama strona co Project Settings > Maps) i **Instances** (Proces → Mapa →
+  Instancja → Gracze: gracze, encje, obudzone komórki, czas ticka, pamięć; akcje: pokaż, zablokuj, zamknij,
+  nowa instancja, przenieś gracza, kick) — na razie dla serwera trybu Play; serwer dedykowany przez kanał
+  admina w etapie 12. Play Settings: mapa startowa per klient ("Map" albo "Map#2" — druga instancja,
+  otwierana w razie potrzeby; `PlaySettings::clientStartMaps`, `ServerHost::setJoinPlacement`); klient wczytuje
+  wcześniej swoją mapę startową. `MapInstance::Stats` ma czas ticka, `World::approximateBytes()` pamięć.
 
 ---
 
@@ -322,7 +330,7 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 4. Asset mapy i rejestr
 - [x] 5. Zmiana mapy
 - [x] 6. C# API
-- [ ] 7. Edytor: wiele instancji
+- [x] 7. Edytor: wiele instancji
 - [ ] 8. Komórki
 - [ ] 9. Streaming klienta
 - [ ] 10. Rendering względem kamery

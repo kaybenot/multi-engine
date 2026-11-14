@@ -368,6 +368,11 @@ void EditorApp::drawWindowMenu() {
         ImGui::MenuItem(tr("Network"), nullptr, &windowOpen("Network", true));
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu(tr("Server"))) {
+        ImGui::MenuItem(tr("Maps"), nullptr, &windowOpen("Maps", false));
+        ImGui::MenuItem(tr("Instances"), nullptr, &windowOpen("Instances", false));
+        ImGui::EndMenu();
+    }
     // modules add their own windows to this menu too (Profiler, Frame Debugger)
     if (ImGui::BeginMenu(tr("Analysis"))) {
         ImGui::MenuItem(tr("Events"), "Ctrl+8", &windowOpen("Events", false));

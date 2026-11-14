@@ -255,8 +255,14 @@ private:
     void startPlay();
     void stopPlay();
     World* playWorld(int index);  // 0 = server (the viewed map instance), 1.. = client (index - 1)
-    // The server's map instance the editor shows in play mode (Hierarchy, Inspector, Scene view).
-    MapInstance& viewedInstance() { return *session_->server().defaultInstance(); }
+    // The server's map instance the editor shows in play mode (Hierarchy, Inspector, Scene view);
+    // chosen in the Hierarchy / Scene view / Instances window. Null when the server runs none.
+    MapInstance* viewedInstance();
+    // The worlds to look at (server instances, clients): the items of the Hierarchy's and Scene view's menu.
+    void drawPlayWorldItems();
+    void drawMapsWindow();       // Window > Server > Maps
+    void drawInstancesWindow();  // Window > Server > Instances
+    void drawClientStartMaps();  // Play Settings: where each test client starts
     ClientHost* playClient(int index);
     std::string playWorldName(int index) const;
     int playWorldCount() const;
@@ -599,6 +605,8 @@ private:
     bool stepOnce_ = false;
     float timeScale_ = 1.0f;
     int viewedPlayWorld_ = 0;     // Scene view + Hierarchy: 0 = server, 1.. = clients
+    MapInstanceId viewedInstanceId_ = 0;  // ...which instance of the server (0: the first)
+    MapInstanceId statsInstance_ = 0;     // the instance the Network window's numbers come from
     bool interpolate_ = true;
     InputState playInput_{};      // the Game view's keyboard / mouse / gamepad
     render::InputCollector gameInput_;

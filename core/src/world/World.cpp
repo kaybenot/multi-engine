@@ -116,6 +116,13 @@ const std::vector<EntityId>& World::entitiesWith(ComponentId c) const {
     return c < pools_.size() ? pools_[c].dense : kEmpty;
 }
 
+size_t World::approximateBytes() const {
+    size_t bytes = entities_.size() * (sizeof(EntityId) + sizeof(EntityRecord) + 16);
+    for (const auto& [id, rec] : entities_) bytes += rec.components.capacity() * sizeof(ComponentId);
+    for (const Pool& p : pools_) bytes += p.data.capacity() + p.dense.capacity() * sizeof(EntityId) + p.index.size() * (sizeof(EntityId) + sizeof(uint32_t) + 16);
+    return bytes;
+}
+
 void World::noteChange(EntityId e, EntityRecord* record) {
     if (!trackChanges_ || record->changeQueued) return;
     record->changeQueued = true;

@@ -1,6 +1,7 @@
 #include "me/replication/MapInstance.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -60,6 +61,16 @@ MapInstance::~MapInstance() {
 std::string MapInstance::name() const { return (map_.empty() ? std::string("Instance") : map_) + "#" + std::to_string(id_); }
 
 void MapInstance::tick() {
+    const auto started = std::chrono::steady_clock::now();
+    struct Timer {  // on every path out: the statistics of the editor's Instances window
+        MapInstance& self;
+        std::chrono::steady_clock::time_point started;
+        ~Timer() {
+            const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
+            self.stats_.tickMs = ms;
+            self.stats_.tickMsAverage += (ms - self.stats_.tickMsAverage) * 0.05f;
+        }
+    } timer{*this, started};
     EventBus& events = world_.events();
     events.dispatch();  // what connect / RPC handlers emitted
     const float dt = tickInterval();

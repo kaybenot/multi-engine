@@ -1137,7 +1137,7 @@ int EditorApp::playWorldCount() const { return session_ ? 1 + session_->clientCo
 
 World* EditorApp::playWorld(int index) {
     if (!session_) return nullptr;
-    if (index == 0) return &viewedInstance().world();
+    if (index == 0) return viewedInstance() ? &viewedInstance()->world() : nullptr;
     if (index - 1 < session_->clientCount()) return &session_->client(index - 1).world();
     return nullptr;
 }
@@ -1148,7 +1148,10 @@ ClientHost* EditorApp::playClient(int index) {
 }
 
 std::string EditorApp::playWorldName(int index) const {
-    if (index == 0) return tr("Server");
+    if (index == 0) {
+        MapInstance* viewed = const_cast<EditorApp*>(this)->viewedInstance();
+        return viewed ? trf("Server: {}", viewed->name()) : std::string(tr("Server"));
+    }
     ClientHost* c = const_cast<EditorApp*>(this)->playClient(index);
     return c ? trf("Client {} (player {})", index - 1, c->id()) : std::string("?");
 }
@@ -1235,7 +1238,14 @@ void EditorApp::sampleStats(float dt) {
     statsTimer_ += dt;
     if (statsTimer_ < 1.0f) return;
     statsTimer_ -= 1.0f;
-    const auto& s = viewedInstance().stats();
+    MapInstance* viewed = viewedInstance();
+    if (!viewed) return;
+    const auto& s = viewed->stats();
+    if (viewed->id() != statsInstance_) {  // another instance: its own counters
+        statsInstance_ = viewed->id();
+        lastReliable_ = s.reliableBytes;
+        lastUnreliable_ = s.unreliableBytes;
+    }
     reliableKBs_[statsOffset_] = static_cast<float>(s.reliableBytes - lastReliable_) / 1024.0f;
     unreliableKBs_[statsOffset_] = static_cast<float>(s.unreliableBytes - lastUnreliable_) / 1024.0f;
     statsOffset_ = (statsOffset_ + 1) % kHistory;
@@ -1294,6 +1304,8 @@ void EditorApp::drawUi() {
         panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
         panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);
         panel("ProjectLayout", false, "Project layout", &EditorApp::drawProjectLayoutWindow);
+        panel("Maps", false, "Maps", &EditorApp::drawMapsWindow);
+        panel("Instances", false, "Instances", &EditorApp::drawInstancesWindow);
         if (bool& open = windowOpen("CodeEditor", false)) guard("Code editor", [this, &open] { codeEditor_.draw(&open); });
         forEachPackage("drawWindows", [](EditorPackage& m) { m.drawWindows(); });
         guard("C# windows", [this] { drawManagedWindows(); });  // EditorWindow subclasses (Scripts/Editor)
