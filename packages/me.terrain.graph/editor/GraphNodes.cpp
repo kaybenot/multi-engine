@@ -1152,7 +1152,8 @@ void registerBuiltinNodes(NodeLibrary& lib) {
                     num("Evaporation", 0.02f, 0.0f, 0.5f), num("Inertia", 0.05f, 0.0f, 0.9f, "0: straight down the slope, higher: wider bends"),
                     num("Flow Scale", 8.0f, 0.1f, 100.0f, "Flow and Wetness: how much water makes 0.5"),
                     num("Deposit Scale", 0.5f, 0.01f, 10.0f, "Deposition: meters of sediment that make 1"), seedParam()};
-        d.margin = [](const EvalContext& c) { return kBlock + std::clamp(static_cast<int>(c.value("Lifetime")), 4, 200) + 3; };
+        // a sample blends the blocks centered up to one block away; each simulates a block and `Lifetime` around it
+        d.margin = [](const EvalContext& c) { return 2 * kBlock + std::clamp(static_cast<int>(c.value("Lifetime")), 4, 200) + 2; };
         d.range = [](const Graph&, const Node&, const std::vector<Range>& in, std::vector<Range>& out) { out = {inRange(in, 0), Range{}, Range{}, Range{}}; };
         d.evaluate = [](EvalContext& c) {
             if (!c.inputs[0]) {

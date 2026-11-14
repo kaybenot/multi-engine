@@ -80,6 +80,7 @@ void TerrainEditor::onEvent(EditorEvent event) {
     } else if (event == EditorEvent::SceneOpened) {
         watched_.clear();
         terrainOrigins_.clear();
+        terrainMaterials_.clear();
         watchPrimed_ = false;
         pendingBounds_.clear();
         mode_ = TerrainMode::None;
@@ -345,11 +346,21 @@ void TerrainEditor::watchVolumes() {
         for (const TerrainInstance& t : terrains) {
             auto it = terrainOrigins_.find(t.entity);
             if (it != terrainOrigins_.end() && distanceSq(it->second, t.origin) > 1e-8f && !volumes.empty()) recomposeAll(world, t.entity);
+            // another material: its mask rules (or the old one's) are baked into the paint
+            auto m = terrainMaterials_.find(t.entity);
+            if (m != terrainMaterials_.end() && m->second != t.terrain.material && !t.data->runtimeOnly()) {
+                TerrainStore& store = TerrainStore::instance();
+                if (store.material(m->second)->usesMasks() || store.material(t.terrain.material)->usesMasks()) recomposeAll(world, t.entity);
+            }
         }
     }
     watched_ = std::move(now);
     terrainOrigins_.clear();
-    for (const TerrainInstance& t : terrains) terrainOrigins_[t.entity] = t.origin;
+    terrainMaterials_.clear();
+    for (const TerrainInstance& t : terrains) {
+        terrainOrigins_[t.entity] = t.origin;
+        terrainMaterials_[t.entity] = t.terrain.material;
+    }
     watchPrimed_ = true;
     if (pendingBounds_.empty()) return;
     // while a volume is dragged: at most ~30 times a second

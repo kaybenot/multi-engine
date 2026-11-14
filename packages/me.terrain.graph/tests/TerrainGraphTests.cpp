@@ -170,6 +170,20 @@ int main() {
         CHECK(worst == 0.0f && worstNorth == 0.0f);
         // terrains elsewhere in the world: different heights (world space, not a copy)
         CHECK(std::abs(west.heights[64 * 129 + 64] - east.heights[64 * 129 + 64]) > 1e-3f);
+        // a terrain overlapping half of another: the same values everywhere they overlap, not just at an edge
+        EvalResult middle;
+        CHECK(e.evaluate(g, request(64, 0), middle));
+        float overlap = 0.0f;
+        for (int z = 0; z < 129; ++z)
+            for (int x = 0; x <= 64; ++x)
+                overlap = std::max(overlap, std::abs(west.heights[static_cast<size_t>(z) * 129 + static_cast<size_t>(x + 64)] - middle.heights[static_cast<size_t>(z) * 129 + static_cast<size_t>(x)]));
+        bool masksMatch = true;
+        for (size_t m = 0; m < west.masks.size(); ++m)
+            for (int z = 0; z < 128; ++z)
+                for (int x = 0; x < 64; ++x)
+                    masksMatch &= west.masks[m].values[static_cast<size_t>(z) * 128 + static_cast<size_t>(x + 64)] == middle.masks[m].values[static_cast<size_t>(z) * 128 + static_cast<size_t>(x)];
+        std::printf("  largest difference where two terrains overlap: %g m\n", overlap);
+        CHECK(overlap == 0.0f && masksMatch);
     }
 
     std::printf("cache\n");

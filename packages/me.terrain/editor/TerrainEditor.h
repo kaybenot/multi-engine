@@ -184,6 +184,7 @@ public:
     };
     std::unordered_map<EntityId, Watched> watched_;
     std::unordered_map<EntityId, Vec3> terrainOrigins_;
+    std::unordered_map<EntityId, uint64_t> terrainMaterials_;  // another material with mask rules: compose again
     bool watchPrimed_ = false;
     std::chrono::steady_clock::time_point lastCompose_{};
     std::vector<VolumeBounds> pendingBounds_;
