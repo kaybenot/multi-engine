@@ -39,8 +39,44 @@ void AudioDesigner::stopPreview() {
     preview_ = 0;
 }
 
+AudioDesigner::AudioDesigner() {
+    doc_.bind({
+        .snapshot = [this] { return event_.toJson(); },
+        .restore = [this](const nlohmann::json& j) {
+            event_ = AudioEventDesc::fromJson(j);
+            if (track_ >= static_cast<int>(event_.tracks.size())) track_ = event_.tracks.empty() ? -1 : 0;
+            if (track_ < 0 || instrument_ >= static_cast<int>(event_.tracks[static_cast<size_t>(track_)].instruments.size())) instrument_ = -1;
+        },
+        .save = [this](std::string* error) {
+            if (!loaded_ || !writeAudioEvent(path_, event_, error)) return false;
+            AudioEngine::instance().reloadProject();  // what games and play mode hear
+            return true;
+        },
+    });
+}
+
+void AudioDesigner::drawWindow(EditorContext& context, bool& open, bool focus) {
+    ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
+    if (focus) ImGui::SetNextWindowFocus();
+    if (ImGui::Begin(doc_.title(tr("Audio Designer"), "AudioDesigner").c_str(), &open)) {
+        doc_.handleShortcuts();
+        draw(context);
+    }
+    ImGui::End();
+    if (!open && doc_.dirty()) {  // closing with unsaved changes: ask first
+        open = true;
+        doc_.guard([&open] { open = false; });
+    }
+    doc_.endFrame();
+    doc_.drawGuard();
+}
+
 void AudioDesigner::open(EditorContext& context, const fs::path& file) {
     if (file == path_ && loaded_) return;
+    doc_.guard([this, &context, file] { load(context, file); });
+}
+
+void AudioDesigner::load(EditorContext& context, const fs::path& file) {
     stopPreview();
     path_ = file;
     const AssetInfo* info = context.assets().findByPath(file);
@@ -53,10 +89,11 @@ void AudioDesigner::open(EditorContext& context, const fs::path& file) {
     curve_ = 0;
     previewParams_.clear();
     for (const AudioParameterDesc& p : event_.parameters) previewParams_[p.name] = p.defaultValue;
+    doc_.opened();
 }
 
 void AudioDesigner::reloadIfChanged(EditorContext& context, const fs::path& file) {
-    if (file != path_ || path_.empty() || drag_ != Drag::None) return;
+    if (file != path_ || path_.empty() || drag_ != Drag::None || doc_.dirty()) return;  // unsaved edits win
     AudioEventDesc disk;
     if (!readAudioEvent(file, disk)) return;
     if (loaded_ && disk.toJson() == event_.toJson()) return;  // our own save
@@ -68,14 +105,12 @@ void AudioDesigner::reloadIfChanged(EditorContext& context, const fs::path& file
     track_ = track < static_cast<int>(event_.tracks.size()) ? track : (event_.tracks.empty() ? -1 : 0);
     instrument_ = track_ >= 0 && instrument < static_cast<int>(event_.tracks[static_cast<size_t>(track_)].instruments.size()) ? instrument : -1;
     for (const AudioParameterDesc& p : event_.parameters) previewParams_.try_emplace(p.name, p.defaultValue);
+    doc_.opened();
     (void)context;
 }
 
 void AudioDesigner::save(EditorContext& context) {
-    if (!loaded_) return;
-    std::string error;
-    if (!writeAudioEvent(path_, event_, &error)) logError("{}", error);
-    AudioEngine::instance().reloadProject();
+    if (loaded_) doc_.changed();
     (void)context;
 }
 

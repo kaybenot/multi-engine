@@ -174,11 +174,11 @@ public:
         return changed;
     }
 
+    void windows(std::vector<WindowEntry>& out) const override {
+        out.push_back({"AudioDesigner", tr("Audio"), tr("Audio Designer")});
+        out.push_back({"AudioMixer", tr("Audio"), tr("Audio Mixer")});
+    }
     void drawMenu(Menu menu) override {
-        if (menu == Menu::Window) {
-            ImGui::MenuItem(tr("Audio Designer"), nullptr, &context_->windowOpen("AudioDesigner"));
-            ImGui::MenuItem(tr("Audio Mixer"), nullptr, &context_->windowOpen("AudioMixer"));
-        }
         if (menu == Menu::Entity && ImGui::BeginMenu(tr("Audio"))) {
             if (ImGui::MenuItem(tr("Audio Emitter"))) createEntityWith(TR_NOOP("Audio Emitter"), kAudioEmitterName);
             if (ImGui::MenuItem(tr("Audio Listener"))) createEntityWith(TR_NOOP("Audio Listener"), kAudioListenerName);
@@ -191,10 +191,8 @@ public:
 
     void drawWindows() override {
         if (bool& open = context_->windowOpen("AudioDesigner"); open) {
-            ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
-            if (focusDesigner_) ImGui::SetNextWindowFocus(), focusDesigner_ = false;
-            if (ImGui::Begin(windowTitle("Audio Designer", "AudioDesigner").c_str(), &open)) designer_.draw(*context_);
-            ImGui::End();
+            designer_.drawWindow(*context_, open, focusDesigner_);
+            focusDesigner_ = false;
         }
         if (bool& open = context_->windowOpen("AudioMixer"); open) {
             ImGui::SetNextWindowSize(ImVec2(460, 520), ImGuiCond_FirstUseEver);

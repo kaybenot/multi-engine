@@ -6,20 +6,26 @@
 #include <string>
 
 #include "me/animation/AnimatorController.h"
+#include "me/editor/AssetDocument.h"
 
 namespace me::editor {
 
 class EditorContext;
 
+// Edits one .animator file. Changes are kept until saved (Ctrl+S; undo / redo, the unsaved
+// marker and the question before they are lost come from AssetDocument).
 class AnimatorWindow {
 public:
-    void open(const std::filesystem::path& file);
-    void draw(EditorContext& context);
+    AnimatorWindow();
+    void open(const std::filesystem::path& file);  // asks first when the current file has unsaved changes
+    // The window (title with the unsaved marker); `open` = false asks before closing with unsaved changes.
+    void drawWindow(EditorContext& context, bool& open);
     const std::filesystem::path& file() const { return path_; }
     void reloadIfShowing(const std::filesystem::path& file);
 
 private:
-    void save();
+    void load(const std::filesystem::path& file);
+    void draw(EditorContext& context);
     void drawParameters();
     void drawGraph(EditorContext& context);
     void drawSelection(EditorContext& context);
@@ -37,6 +43,7 @@ private:
     float panX_ = 0, panY_ = 0;
     float anyX_ = -260, anyY_ = -120;  // where "Any State" is drawn (not saved)
     int dragging_ = -2;
+    AssetDocument doc_;
 };
 
 }  // namespace me::editor

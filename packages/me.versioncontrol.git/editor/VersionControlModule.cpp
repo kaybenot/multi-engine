@@ -71,8 +71,8 @@ public:
         if (event != EditorEvent::SceneOpened) git_.refresh();
     }
 
-    void drawMenu(Menu menu) override {
-        if (menu == Menu::Window) ImGui::MenuItem(tr("Version control"), "Ctrl+0", &context_->windowOpen("Git", true));
+    void windows(std::vector<WindowEntry>& out) const override {
+        out.push_back({"Git", tr("General"), tr("Version control"), "Ctrl+0", true});
     }
     void drawWindows() override {
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_0)) context_->windowOpen("Git", true) = true;

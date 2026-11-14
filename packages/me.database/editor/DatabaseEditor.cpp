@@ -153,10 +153,7 @@ public:
         }
     }
 
-    void drawMenu(Menu menu) override {
-        if (menu == Menu::Window) ImGui::MenuItem(tr("Database"), "Ctrl+9", &context_->windowOpen("Database"));
-    }
-
+    void windows(std::vector<WindowEntry>& out) const override { out.push_back({"Database", tr("Data"), tr("Database"), "Ctrl+9"}); }
     void drawWindows() override {
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_9) && !ImGui::GetIO().WantTextInput) {
             context_->windowOpen("Database") = true;

@@ -64,6 +64,19 @@ MeshData makeCubeMesh();
 MeshData makeSphereMesh(float radius = 0.5f, int segments = 48, int rings = 24);
 MeshData makePlaneMesh(float size = 1.0f);
 
+// Built-in meshes (Entity > 3D Object): reserved asset ids, made on the fly (never files), standing
+// on the ground like the cube: a sphere and a cylinder 1 m wide and high, a 1 x 1 m plane, a capsule
+// 1 m wide and 2 m high. A Model's mesh may name them like any imported model.
+enum class BuiltinMesh : uint64_t {
+    Sphere = 0x4D45'0000'0000'0001ull,
+    Plane = 0x4D45'0000'0000'0002ull,
+    Cylinder = 0x4D45'0000'0000'0003ull,
+    Capsule = 0x4D45'0000'0000'0004ull,
+};
+// False when `assetId` is not a built-in mesh.
+bool builtinMesh(uint64_t assetId, MeshData& out);
+const char* builtinMeshName(uint64_t assetId);  // "Sphere", ...; nullptr when it is not one
+
 inline uint32_t packColor(float r, float g, float b, float a = 1.0f) {
     auto c = [](float v) { return static_cast<uint32_t>(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f); };
     return c(r) | (c(g) << 8) | (c(b) << 16) | (c(a) << 24);

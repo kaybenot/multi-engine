@@ -37,7 +37,20 @@ namespace me::editor {
 class EditorContext;
 
 // Menus packages can add items to (Unity-style menu bar), plus the scene view's Gizmos menu.
+// Windows are not added to Menu::Window by hand: a package lists them in EditorPackage::windows().
 enum class Menu { File, Edit, Assets, Entity, Component, Window, Tools, Help, Gizmos };
+
+// A window of a package in the editor's Window menu: Window > category > title. The editor sorts
+// them into categories shared with its own windows and with C# [EditorWindow("Window/...")] ones
+// ("General", "Analysis", "Animation", "Audio", "Data", "Tools", "UI", ...). Labels are translated by
+// the package (its tr()), the shortcut is only shown (the package handles the key).
+struct WindowEntry {
+    std::string id;              // the windowOpen() id
+    std::string category;        // tr("Animation"); empty = directly in the Window menu
+    std::string title;           // tr("Animator")
+    const char* shortcut = nullptr;  // "Ctrl+7"
+    bool openByDefault = false;
+};
 
 // What happened, for packages that keep their own state in sync.
 enum class EditorEvent {
@@ -149,6 +162,7 @@ public:
 
     // ---- UI
     virtual void drawMenu(Menu /*menu*/) {}  // inside that menu: add MenuItems
+    virtual void windows(std::vector<WindowEntry>& /*out*/) const {}  // the package's windows, for the Window menu
     virtual void drawWindows() {}            // the package's own windows
     // Status bar text (right side of the menu bar), e.g. the git branch. Empty = nothing.
     virtual std::string statusText() const { return {}; }

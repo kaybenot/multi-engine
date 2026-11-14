@@ -11,6 +11,7 @@
 #include <ImGuizmo.h>
 // clang-format on
 
+#include "me/assets/Mesh.h"
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
@@ -258,6 +259,14 @@ void EditorApp::drawCreateEntityItems() {
             EntityId e = createEntity("Cube");
             edit_.world().add<Model>(e);
         }
+        // built-in meshes (me/assets/Mesh.h): no files, the renderer makes them
+        static const std::pair<BuiltinMesh, const char*> kBuiltin[] = {{BuiltinMesh::Sphere, TR_NOOP("Sphere")}, {BuiltinMesh::Plane, TR_NOOP("Plane")},
+                                                                   {BuiltinMesh::Cylinder, TR_NOOP("Cylinder")}, {BuiltinMesh::Capsule, TR_NOOP("Capsule")}};
+        for (const auto& [mesh, name] : kBuiltin)
+            if (ImGui::MenuItem(tr(name))) {
+                EntityId e = createEntity(name);
+                edit_.world().add<Model>(e)->mesh = static_cast<uint64_t>(mesh);
+            }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Light"))) {
@@ -356,41 +365,72 @@ void EditorApp::drawComponentMenu() {
 }
 
 void EditorApp::drawWindowMenu() {
-    if (ImGui::BeginMenu(tr("General"))) {
-        ImGui::MenuItem(tr("Scene"), "Ctrl+1", true, false);  // always open: the center of the layout
-        ImGui::MenuItem(tr("Game"), "Ctrl+6", &windowOpen("Game", true));
-        ImGui::MenuItem(tr("Code Editor"), "Ctrl+2", &windowOpen("CodeEditor", false));
-        ImGui::MenuItem(tr("Inspector"), "Ctrl+3", &windowOpen("Inspector", true));
-        ImGui::MenuItem(tr("Hierarchy"), "Ctrl+4", &windowOpen("Hierarchy", true));
-        ImGui::MenuItem(tr("Project"), "Ctrl+5", &windowOpen("Content", true));
-        ImGui::MenuItem(tr("Console"), "Ctrl+Shift+C", &windowOpen("Console", true));
-        ImGui::MenuItem(tr("Input Actions"), nullptr, &windowOpen("InputActions", false));
+    // Every window by category: the editor's own, the packages' (EditorPackage::windows) and the C#
+    // [EditorWindow("Window/<category>/<title>")] ones, merged by the (translated) category name.
+    struct Item {
+        std::string title;
+        const char* shortcut = nullptr;
+        bool* open = nullptr;        // a native window
+        std::string managedPath;     // a C# menu item ("Window/...")
+        bool enabled = true;
+    };
+    std::vector<std::pair<std::string, std::vector<Item>>> categories;  // in order of first appearance
+    std::vector<Item> loose;  // directly in the Window menu
+    auto add = [&](const std::string& category, Item item) {
+        if (category.empty()) {
+            loose.push_back(std::move(item));
+            return;
+        }
+        auto it = std::find_if(categories.begin(), categories.end(), [&](const auto& c) { return c.first == category; });
+        if (it == categories.end()) it = categories.insert(categories.end(), {category, {}});
+        it->second.push_back(std::move(item));
+    };
+    auto window = [&](const char* category, const char* title, const char* shortcut, const char* id, bool openByDefault) {
+        add(category ? tr(category) : std::string(), Item{tr(title), shortcut, &windowOpen(id, openByDefault)});
+    };
+    add(tr("General"), Item{tr("Scene"), "Ctrl+1", nullptr, {}, false});  // always open: the center of the layout
+    window("General", "Game", "Ctrl+6", "Game", true);
+    window("General", "Code Editor", "Ctrl+2", "CodeEditor", false);
+    window("General", "Inspector", "Ctrl+3", "Inspector", true);
+    window("General", "Hierarchy", "Ctrl+4", "Hierarchy", true);
+    window("General", "Project", "Ctrl+5", "Content", true);
+    window("General", "Console", "Ctrl+Shift+C", "Console", true);
+    window("General", "Input Actions", nullptr, "InputActions", false);
+    window("Multiplayer", "Play Settings", nullptr, "PlaySettings", true);
+    window("Multiplayer", "Network", nullptr, "Network", true);
+    window("Server", "Maps", nullptr, "Maps", false);
+    window("Server", "Instances", nullptr, "Instances", false);
+    window("Analysis", "Events", "Ctrl+8", "Events", false);
+    window("Analysis", "Prefs", nullptr, "Prefs", false);
+    window(nullptr, "Package Manager", nullptr, "PackageManager", false);
+    window(nullptr, "Build Settings", "Ctrl+Shift+B", "BuildSettings", false);
+    window(nullptr, "Project Settings", nullptr, "ProjectSettings", false);
+    window(nullptr, "AI Assistants (MCP)", nullptr, "AiAssistants", false);
+    std::vector<WindowEntry> entries;
+    forEachPackage("windows", [&](EditorPackage& m) { m.windows(entries); });
+    for (const WindowEntry& w : entries) add(w.category, Item{w.title, w.shortcut, &windowOpen(w.id, w.openByDefault)});
+    for (const ManagedMenuItem& m : managedMenus_) {  // "Window/Level/Waves": category Level
+        if (m.path.rfind("Window/", 0) != 0) continue;
+        const std::string rest = m.path.substr(7);
+        const size_t slash = rest.find('/');
+        add(slash == std::string::npos ? std::string() : tr(rest.substr(0, slash).c_str()),
+            Item{slash == std::string::npos ? rest : rest.substr(slash + 1), nullptr, nullptr, m.path, !(m.editModeOnly && session_)});
+    }
+    auto draw = [&](const Item& item) {
+        if (item.open) {
+            ImGui::MenuItem(item.title.c_str(), item.shortcut, item.open, item.enabled);
+        } else if (!item.managedPath.empty()) {
+            if (ImGui::MenuItem(item.title.c_str(), nullptr, false, item.enabled)) runManagedMenuItem(item.managedPath);
+        } else {
+            ImGui::MenuItem(item.title.c_str(), item.shortcut, true, false);
+        }
+    };
+    for (const auto& [category, items] : categories) {
+        if (!ImGui::BeginMenu(category.c_str())) continue;
+        for (const Item& item : items) draw(item);
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu(tr("Multiplayer"))) {
-        ImGui::MenuItem(tr("Play Settings"), nullptr, &windowOpen("PlaySettings", true));
-        ImGui::MenuItem(tr("Network"), nullptr, &windowOpen("Network", true));
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu(tr("Server"))) {
-        ImGui::MenuItem(tr("Maps"), nullptr, &windowOpen("Maps", false));
-        ImGui::MenuItem(tr("Instances"), nullptr, &windowOpen("Instances", false));
-        ImGui::EndMenu();
-    }
-    // modules add their own windows to this menu too (Profiler, Frame Debugger)
-    if (ImGui::BeginMenu(tr("Analysis"))) {
-        ImGui::MenuItem(tr("Events"), "Ctrl+8", &windowOpen("Events", false));
-        ImGui::MenuItem(tr("Prefs"), nullptr, &windowOpen("Prefs", false));
-        ImGui::EndMenu();
-    }
-    ImGui::MenuItem(tr("Package Manager"), nullptr, &windowOpen("PackageManager", false));
-    ImGui::MenuItem(tr("Build Settings"), "Ctrl+Shift+B", &windowOpen("BuildSettings", false));
-    ImGui::MenuItem(tr("Project Settings"), nullptr, &windowOpen("ProjectSettings", false));
-    ImGui::MenuItem(tr("AI Assistants (MCP)"), nullptr, &windowOpen("AiAssistants", false));
-    // windows of modules (Version control, Analysis > Profiler, ...)
-    ImGui::Separator();
-    forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Window); });
-    drawManagedMenuItems("Window");
+    for (const Item& item : loose) draw(item);
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Reset Window Layout"))) {
         layoutBuilt_ = false;

@@ -470,6 +470,12 @@ void EditorApp::drawManagedMenuItems(const char* menu) {
     }
 }
 
+void EditorApp::runManagedMenuItem(const std::string& path) {
+    auto it = std::find_if(managedMenus_.begin(), managedMenus_.end(), [&](const ManagedMenuItem& m) { return m.path == path; });
+    editorCall(kRunMenu, 0, 0, path.c_str());
+    if (it != managedMenus_.end() && !it->window) commitToolChange();  // what the item did to the scene: one undo step
+}
+
 std::vector<std::string> EditorApp::managedTopMenus() const {
     static const char* kBuiltin[] = {"File", "Edit", "Assets", "Entity", "Component", "Window", "Tools", "Help"};
     std::vector<std::string> out;

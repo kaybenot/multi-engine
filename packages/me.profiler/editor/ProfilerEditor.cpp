@@ -36,13 +36,9 @@ void ProfilerEditor::update(float dt) {
     if (followLatest_ || selected_ >= static_cast<int>(capture_.frames.size())) selected_ = static_cast<int>(capture_.frames.size()) - 1;
 }
 
-void ProfilerEditor::drawMenu(Menu menu) {
-    if (menu != Menu::Window) return;
-    if (ImGui::BeginMenu(tr("Analysis"))) {
-        ImGui::MenuItem(tr("Profiler"), "Ctrl+7", &context_->windowOpen("Profiler"));
-        ImGui::MenuItem(tr("Frame Debugger"), nullptr, &context_->windowOpen("FrameDebugger"));
-        ImGui::EndMenu();
-    }
+void ProfilerEditor::windows(std::vector<WindowEntry>& out) const {
+    out.push_back({"Profiler", tr("Analysis"), tr("Profiler"), "Ctrl+7"});
+    out.push_back({"FrameDebugger", tr("Analysis"), tr("Frame Debugger")});
 }
 
 void ProfilerEditor::drawWindows() {

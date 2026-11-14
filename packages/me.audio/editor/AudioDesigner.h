@@ -11,14 +11,19 @@
 
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
+#include "me/editor/AssetDocument.h"
 
 namespace me::editor {
 class EditorContext;
 
+// Edits one audio event. Changes are kept until saved (Ctrl+S; undo / redo, the unsaved marker and the
+// question before they are lost come from AssetDocument); the preview plays what is being edited.
 class AudioDesigner {
 public:
-    void draw(EditorContext& context);
-    // Opens an event (the window is shown by the caller).
+    AudioDesigner();
+    // The window (title with the unsaved marker); `open` = false asks before closing with unsaved changes.
+    void drawWindow(EditorContext& context, bool& open, bool focus);
+    // Opens an event (the window is shown by the caller); asks first when the current one has unsaved changes.
     void open(EditorContext& context, const std::filesystem::path& file);
     // The open event changed on disk (another tool wrote it): reload unless it is being edited here.
     void reloadIfChanged(EditorContext& context, const std::filesystem::path& file);
@@ -32,13 +37,16 @@ private:
     void drawTimeline(EditorContext& context);
     void drawDetails(EditorContext& context);
     void drawTrackDetails(EditorContext& context, audio::AudioTrack& track);
+    void draw(EditorContext& context);
+    void load(EditorContext& context, const std::filesystem::path& file);
     void play(EditorContext& context);
-    void save(EditorContext& context);
+    void save(EditorContext& context);  // marks an edit (the file is written by Ctrl+S)
     void selectInstrument(int track, int instrument);
     float instrumentLength(const audio::AudioInstrument& in) const;
     float timelineEnd() const;
 
     std::filesystem::path path_;
+    AssetDocument doc_;
     AssetId asset_ = 0;
     audio::AudioEventDesc event_;
     bool loaded_ = false;

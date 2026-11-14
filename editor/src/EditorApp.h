@@ -733,6 +733,7 @@ private:
         bool editModeOnly = false;
     };
     std::vector<ManagedMenuItem> managedMenus_;
+    void runManagedMenuItem(const std::string& path);
     std::unordered_set<std::string> managedToolbars_;
     std::unordered_set<std::string> managedInspectors_;
     nlohmann::json managedFieldHints_ = nlohmann::json::object();

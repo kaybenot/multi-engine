@@ -189,6 +189,89 @@ MeshData makeSphereMesh(float radius, int segments, int rings) {
     return mesh;
 }
 
+namespace {
+// A surface of revolution around +Y: `profile` from the top down, each {radius, height, normal
+// radius, normal y}; `segments` around (counter-clockwise seen from outside, like the sphere).
+struct ProfilePoint {
+    float r, y, nr, ny;
+};
+void revolve(MeshData& mesh, const std::vector<ProfilePoint>& profile, int segments) {
+    constexpr float kPi = 3.14159265358979f;
+    const uint32_t first = static_cast<uint32_t>(mesh.vertices.size());
+    const uint32_t row = static_cast<uint32_t>(segments + 1);
+    for (size_t i = 0; i < profile.size(); ++i) {
+        const ProfilePoint& pp = profile[i];
+        for (int s = 0; s <= segments; ++s) {
+            const float u = static_cast<float>(s) / static_cast<float>(segments);
+            const float sn = std::sin(u * 2.0f * kPi), cs = std::cos(u * 2.0f * kPi);
+            MeshVertex v{};
+            v.position[0] = pp.r * sn;
+            v.position[1] = pp.y;
+            v.position[2] = pp.r * cs;
+            v.normal[0] = pp.nr * sn;
+            v.normal[1] = pp.ny;
+            v.normal[2] = pp.nr * cs;
+            v.color = 0xFFFFFFFF;
+            v.uv[0] = u;
+            v.uv[1] = profile.size() > 1 ? static_cast<float>(i) / static_cast<float>(profile.size() - 1) : 0.0f;
+            mesh.vertices.push_back(v);
+        }
+    }
+    for (uint32_t r = 0; r + 1 < profile.size(); ++r)
+        for (uint32_t s = 0; s < static_cast<uint32_t>(segments); ++s) {
+            const uint32_t a = first + r * row + s, b = a + row;
+            for (uint32_t i : {a, b, a + 1, a + 1, b, b + 1}) mesh.indices.push_back(i);
+        }
+}
+}  // namespace
+
+bool builtinMesh(uint64_t assetId, MeshData& out) {
+    constexpr float kPi = 3.14159265358979f;
+    switch (static_cast<BuiltinMesh>(assetId)) {
+        case BuiltinMesh::Sphere: {
+            out = makeSphereMesh(0.5f, 48, 24);
+            for (MeshVertex& v : out.vertices) v.position[1] += 0.5f;  // on the ground
+            break;
+        }
+        case BuiltinMesh::Plane: out = makePlaneMesh(1.0f); break;
+        case BuiltinMesh::Cylinder:
+            out = MeshData{};
+            revolve(out, {{0.0f, 1.0f, 0.0f, 1.0f}, {0.5f, 1.0f, 0.0f, 1.0f}}, 48);    // top
+            revolve(out, {{0.5f, 1.0f, 1.0f, 0.0f}, {0.5f, 0.0f, 1.0f, 0.0f}}, 48);    // side
+            revolve(out, {{0.5f, 0.0f, 0.0f, -1.0f}, {0.0f, 0.0f, 0.0f, -1.0f}}, 48);  // bottom
+            break;
+        case BuiltinMesh::Capsule: {
+            out = MeshData{};
+            std::vector<ProfilePoint> profile;
+            const int half = 12;  // rings per hemisphere
+            const float r = 0.5f;
+            for (int i = 0; i <= half; ++i) {  // the top half: center at 2 - r
+                const float phi = static_cast<float>(i) / half * kPi * 0.5f;
+                profile.push_back({r * std::sin(phi), 2.0f - r + r * std::cos(phi), std::sin(phi), std::cos(phi)});
+            }
+            for (int i = 0; i <= half; ++i) {  // the bottom half: center at r (its first ring closes the side)
+                const float phi = kPi * 0.5f + static_cast<float>(i) / half * kPi * 0.5f;
+                profile.push_back({r * std::sin(phi), r + r * std::cos(phi), std::sin(phi), std::cos(phi)});
+            }
+            revolve(out, profile, 48);
+            break;
+        }
+        default: return false;
+    }
+    computeBounds(out);
+    return true;
+}
+
+const char* builtinMeshName(uint64_t assetId) {
+    switch (static_cast<BuiltinMesh>(assetId)) {
+        case BuiltinMesh::Sphere: return "Sphere";
+        case BuiltinMesh::Plane: return "Plane";
+        case BuiltinMesh::Cylinder: return "Cylinder";
+        case BuiltinMesh::Capsule: return "Capsule";
+        default: return nullptr;
+    }
+}
+
 MeshData makePlaneMesh(float size) {
     MeshData mesh;
     const float h = size * 0.5f;

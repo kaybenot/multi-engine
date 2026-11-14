@@ -109,16 +109,10 @@ public:
         if (asset.type == AssetType::Animation && asset.path.extension() == ".animator" && ImGui::MenuItem(tr("Open Animator"))) openController(asset.path);
     }
 
-    void drawMenu(Menu menu) override {
-        if (menu == Menu::Window) ImGui::MenuItem(tr("Animator"), nullptr, &context_->windowOpen("Animator"));
-    }
-
+    void windows(std::vector<WindowEntry>& out) const override { out.push_back({"Animator", tr("Animation"), tr("Animator")}); }
     void drawWindows() override {
         bool& open = context_->windowOpen("Animator");
-        if (!open) return;
-        ImGui::SetNextWindowSize(ImVec2(1000, 560), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin(windowTitle("Animator", "Animator").c_str(), &open)) animator_.draw(*context_);
-        ImGui::End();
+        if (open) animator_.drawWindow(*context_, open);
     }
 
     bool drawAssetInspector(const AssetInfo& info) override {

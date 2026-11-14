@@ -42,7 +42,39 @@ float distanceToSegment(ImVec2 p, ImVec2 a, ImVec2 b) {
 }
 }  // namespace
 
+AnimatorWindow::AnimatorWindow() {
+    doc_.bind({
+        .snapshot = [this] { return c_.toJson(); },
+        .restore = [this](const nlohmann::json& j) {
+            AnimatorController::fromJson(j, c_);
+            selectedState_ = selectedTransition_ = -1;
+        },
+        .save = [this](std::string* error) { return writeAnimatorController(path_, c_, error); },
+    });
+}
+
 void AnimatorWindow::open(const fs::path& file) {
+    if (file == path_ && loaded_) return;
+    doc_.guard([this, file] { load(file); });
+}
+
+void AnimatorWindow::drawWindow(EditorContext& context, bool& open) {
+    ImGui::SetNextWindowSize(ImVec2(1000, 560), ImGuiCond_FirstUseEver);
+    const bool visible = ImGui::Begin(doc_.title(tr("Animator"), "Animator").c_str(), &open);
+    if (visible) {
+        doc_.handleShortcuts();
+        draw(context);
+    }
+    ImGui::End();
+    if (!open && doc_.dirty()) {  // closing with unsaved changes: ask first (the window stays meanwhile)
+        open = true;
+        doc_.guard([&open] { open = false; });
+    }
+    doc_.endFrame();
+    doc_.drawGuard();
+}
+
+void AnimatorWindow::load(const fs::path& file) {
     path_ = file;
     std::string error;
     loaded_ = readAnimatorController(path_, c_, &error);
@@ -62,15 +94,11 @@ void AnimatorWindow::open(const fs::path& file) {
     anyY_ = minY - 110.0f;
     panX_ = -(minX + maxX) * 0.5f;
     panY_ = -(anyY_ + maxY) * 0.5f;
+    doc_.opened();
 }
 
 void AnimatorWindow::reloadIfShowing(const fs::path& file) {
-    if (!path_.empty() && file == path_) open(file);
-}
-
-void AnimatorWindow::save() {
-    std::string error;
-    if (!writeAnimatorController(path_, c_, &error)) logError("{}", error);
+    if (!path_.empty() && file == path_ && !doc_.dirty()) load(file);  // changed by a tool; unsaved edits win
 }
 
 int AnimatorWindow::addState(const std::string& base, float x, float y) {
@@ -165,7 +193,7 @@ void AnimatorWindow::drawParameters() {
     }
     if (c_.parameters.size() > static_cast<size_t>(me::AnimationParameters::kSlots))
         ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "%s", tr("An entity holds at most 8 parameters."));
-    if (changed) save();
+    if (changed) doc_.changed();
 }
 
 bool AnimatorWindow::drawMotionPicker(EditorContext& context, AnimatorStateDef& s) {
@@ -309,7 +337,7 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
     } else {
         ImGui::TextDisabled("%s", tr("Select a state or a transition."));
     }
-    if (changed) save();
+    if (changed) doc_.changed();
 }
 
 void AnimatorWindow::drawGraph(EditorContext& context) {
@@ -472,7 +500,7 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
     }
     if (selectedState_ >= 0 && ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete)) removeState(selectedState_), changed = true;
     dl->PopClipRect();
-    if (changed) save();
+    if (changed) doc_.changed();
 }
 
 }  // namespace me::editor

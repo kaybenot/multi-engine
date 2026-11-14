@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "me/assets/Mesh.h"
 #include "EditorApp.h"
 #include "EditorHelpers.h"
 #include "me/editor/EditorUi.h"
@@ -95,6 +96,8 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
     if (!value) {
         name = trf("None ({})", expects);
         nameColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    } else if (!info && builtinMeshName(value)) {  // a mesh made by the engine (Entity > 3D Object)
+        name = trf("{} (built-in)", tr(builtinMeshName(value)));
     } else if (!info) {
         name = trf("Missing ({})", AssetDatabase::idToString(value));
         nameColor = IM_COL32(240, 100, 90, 255);

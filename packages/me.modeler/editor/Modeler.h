@@ -83,6 +83,7 @@ public:
     void onEvent(EditorEvent event) override;
     void onPlayStarted() override;
     void drawMenu(Menu menu) override;
+    void windows(std::vector<WindowEntry>& out) const override;
     void drawWindows() override;
     std::string statusText() const override;
     bool drawAssetInspector(const AssetInfo& asset) override;

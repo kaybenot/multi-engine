@@ -995,7 +995,7 @@ MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
     if (it != byAsset_.end()) return it->second;
     MeshHandle handle = 0;
     MeshData data;
-    if (loader_ && loader_(assetId, data) && !data.indices.empty()) handle = upload(data);
+    if (builtinMesh(assetId, data) || (loader_ && loader_(assetId, data) && !data.indices.empty())) handle = upload(data);
     if (handle) meshes_[handle].asset = assetId;
     byAsset_[assetId] = handle;  // 0 is cached too: no retry every frame until invalidated
     return handle;

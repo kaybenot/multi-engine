@@ -1056,11 +1056,9 @@ AssetId ModelerEditor::convertModel(AssetId model, const ConvertOptions& options
 
 // ============================================================================ menus
 
+void ModelerEditor::windows(std::vector<WindowEntry>& out) const { out.push_back({"Modeler", tr("Tools"), tr("Modeler"), nullptr, true}); }
+
 void ModelerEditor::drawMenu(Menu menu) {
-    if (menu == Menu::Window) {
-        ImGui::MenuItem(tr("Modeler"), nullptr, &context_->windowOpen("Modeler", true));
-        return;
-    }
     if (menu == Menu::Gizmos) {
         if (ImGui::MenuItem(tr("Graybox wireframe"), nullptr, &settings_.wireframe)) saveSettings();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Edges of the selected graybox objects (modeler)."));

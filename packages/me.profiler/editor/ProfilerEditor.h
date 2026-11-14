@@ -16,7 +16,7 @@ public:
     void attach(EditorContext& context) override;
     void detach() override;
     void update(float dt) override;
-    void drawMenu(Menu menu) override;
+    void windows(std::vector<WindowEntry>& out) const override;
     void drawWindows() override;
     void registerTools(ToolRegistry& tools) override;  // profiler_record (ProfilerTools.cpp)
 

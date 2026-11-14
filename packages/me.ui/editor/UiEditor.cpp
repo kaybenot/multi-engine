@@ -124,13 +124,8 @@ public:
     }
 
     // ---- menus and windows
+    void windows(std::vector<WindowEntry>& out) const override { out.push_back({"UiBuilder", tr("UI"), tr("UI Builder")}); }
     void drawMenu(Menu menu) override {
-        if (menu == Menu::Window) {
-            if (ImGui::BeginMenu(tr("UI"))) {
-                ImGui::MenuItem(tr("UI Builder"), nullptr, &context_->windowOpen("UiBuilder"));
-                ImGui::EndMenu();
-            }
-        }
         if (menu == Menu::Entity) {
             if (ImGui::BeginMenu(tr("UI"))) {
                 if (ImGui::MenuItem(tr("Screen UI (new document)"))) createUiEntity(false);
