@@ -16,6 +16,8 @@ std::vector<ComponentId> sortedEntityComponents(const World& world, EntityId e);
 // Its Name, else the model's file name, else "Entity #12".
 std::string entityDisplayName(const World& world, EntityId e);
 const char* assetTypeName(AssetType type);  // translated ("Model", "Prefab", ...)
+// The Project window caches what is in the folders (ContentBrowser.cpp): read them again.
+void invalidateFolderListings();
 
 // Asset fields (AssetPicker.cpp): mask = bits (1 << AssetType), 0 = any kind of file.
 bool assetTypeAllowed(uint32_t mask, AssetType type);

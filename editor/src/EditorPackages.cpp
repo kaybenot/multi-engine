@@ -9,6 +9,7 @@
 #include "EditorApp.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 #include "me/render/SceneRenderer.h"
 
 #ifdef ME_WITH_DOTNET
@@ -21,7 +22,8 @@ using nlohmann::json;
 
 // ============================================================================ errors
 
-bool EditorApp::guard(const char* what, const std::function<void()>& fn) {
+bool EditorApp::guard(const char* what, const std::function<void()>& fn, const char* zone) {
+    ME_PROFILE_SCOPE(zone ? zone : what);  // every panel / package hook is its own zone in the profiler
     ImGuiContext* g = ImGui::GetCurrentContext();
     const bool inFrame = g && g->WithinFrameScope;
     ImGuiErrorRecoveryState state;
@@ -47,7 +49,9 @@ bool EditorApp::guard(const char* what, const std::function<void()>& fn) {
 void EditorApp::forEachPackage(const char* what, const std::function<void(EditorPackage&)>& fn) {
     for (ActivePackage& m : editorPackages_) {
         if (m.faulted || !m.module) continue;
-        if (!guard(what, [&] { fn(*m.module); })) {
+        // which package costs what (named only while the profiler records)
+        const char* zone = profiling::sink() ? profiling::intern(m.id + ": " + what) : what;
+        if (!guard(what, [&] { fn(*m.module); }, zone)) {
             m.faulted = true;
             logError("{}", trf("Package {} was switched off after an error in {}. It comes back when the project is opened again.", m.id, what));
         }

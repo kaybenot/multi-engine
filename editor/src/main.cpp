@@ -112,6 +112,7 @@ int main(int argc, char** argv) {
         window.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) { app.renderScene(cmd, frameIndex); });
     }
 
+    SDL_HideWindow(window.window());  // closed at once for the user; saving and stopping servers follow
     window.context().waitIdle();
     app.shutdown();
     window.shutdown();

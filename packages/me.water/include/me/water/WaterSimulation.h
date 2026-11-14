@@ -38,6 +38,13 @@ public:
     float patchSize(uint32_t band) const { return patch_[band]; }
     // Initial amplitudes h0(k) of a band, row-major (kz, kx), wave number index n -> k = 2π (n - N/2) / L.
     const std::vector<std::complex<float>>& amplitudes(uint32_t band) const { return h0_[band]; }
+    // Angular frequency ω(k) = sqrt(g |k|) of every texel of a band (same layout): the phase at a
+    // time is ω t.
+    const std::vector<double>& frequencies(uint32_t band) const { return omega_[band]; }
+    // No wave of this spectrum is ever higher than this above (or lower below) the rest level
+    // (meters, amplitude 1): the sum of the amplitudes. Loose, but free: what is above it needs
+    // no height query.
+    float heightBound() const { return heightBound_; }
 
     // Displacement (x, y, z) of the surface point that started at (x, z), at a time (seconds):
     // the sum of the bands, choppiness and amplitude applied.
@@ -54,17 +61,32 @@ public:
     static std::shared_ptr<WaterSimulation> get(const WaterSpectrum& spectrum);
 
 private:
-    struct Band {
+    // The waves of a band at one time. A few times are kept: the server's buoyancy, the clients'
+    // render times and the C# queries ask for different ones in the same frame.
+    static constexpr uint32_t kTimes = 4;
+    struct Field {
         double time = -1.0;
-        std::vector<Vec3> field;  // (dx, h, dz) per texel, N x N
+        uint64_t used = 0;
+        std::vector<Vec3> texels;  // (dx, h, dz) per texel, N x N
     };
-    void evaluate(uint32_t band, double time);
-    Vec3 sampleBand(uint32_t band, float x, float z);
+    // What evolves a texel, worked out once: h(k, t) = h0(k) e^{iωt} + conj(h0(-k)) e^{-iωt}.
+    struct Mode {
+        float aRe, aIm;  // h0(k)
+        float bRe, bIm;  // conj(h0(-k))
+        float kx, kz;    // k / |k| (0 at k = 0)
+    };
+    const std::vector<Vec3>& evaluate(uint32_t band, double time);
+    Vec3 sampleBand(const std::vector<Vec3>& field, uint32_t band, float x, float z) const;
 
     WaterSpectrum spectrum_;
     float patch_[kBands] = {};
+    float heightBound_ = 0.0f;
     std::vector<std::complex<float>> h0_[kBands];
-    Band bands_[kBands];
+    std::vector<double> omega_[kBands];
+    std::vector<Mode> modes_[kBands];
+    Field fields_[kBands][kTimes];
+    uint64_t useCount_ = 0;
+    std::vector<float> scratch_;  // the two packed transforms (h + i dx, dz), complex interleaved
     std::mutex mutex_;
 };
 

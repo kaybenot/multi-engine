@@ -1,6 +1,7 @@
 // EditorApp: project / scene / script / asset management, play mode, menus and dialogs.
 // Panels are in EditorPanels.cpp, EditorViewport.cpp and ContentBrowser.cpp.
 #include "EditorApp.h"
+#include "EditorHelpers.h"
 #include "ProjectLayout.h"
 #include "me/editor/EditorUi.h"
 
@@ -199,8 +200,9 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
 }
 
 void EditorApp::shutdown() {
-    stopMcpServer();    // no new requests
-    tools_.shutdown();  // pending tool calls fail, new ones are refused
+    // pending tool calls fail first (an MCP request waiting for one would hold up stopping the server)
+    tools_.shutdown();
+    stopMcpServer();  // no new requests
     screenshots_.clear();
     settings_.modules["codeEditor"] = codeEditor_.settings();
     if (projectOpen_) saveManagedWindows();  // C# windows reopen next time
@@ -639,6 +641,7 @@ bool EditorApp::inAssets(const fs::path& path) const { return projectOpen_ && is
 bool EditorApp::inContent(const fs::path& path) const { return inAssets(path) || (projectOpen_ && isUnder(path, project_.audioDir())); }
 
 void EditorApp::refreshAssets() {
+    invalidateFolderListings();  // the Project window reads the folders again
     if (!assets_.isOpen()) return;
     ME_PROFILE_SCOPE("Editor: refresh assets");
     assets_.refresh();

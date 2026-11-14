@@ -1,6 +1,8 @@
 // CPU tests of the water simulation: wave heights match the wind, the simulation is
 // deterministic, height queries invert the choppy displacement, lakes / rivers / the ocean are
 // found where they are.
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -79,6 +81,24 @@ int main() {
         }
         std::printf("  worst horizontal error %.4f m\n", worst);
         CHECK(worst < 0.05f);
+    }
+    std::printf("speed and height bound\n");
+    {
+        WaterSimulation sim({0, 10.0f, 20.0f, 5});
+        // a new time every query: the whole simulation runs each time (as it does every frame)
+        const int steps = 20;
+        float highest = 0.0f;
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < steps; ++i) highest = std::max(highest, std::abs(sim.displacement(1.0f, 2.0f, 3.0 + i * 0.016, 1.0f, 1.0f).y));
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / steps;
+        // the same times again: kept (several hosts ask for different times in one frame)
+        const auto again = std::chrono::steady_clock::now();
+        for (int i = steps - 4; i < steps; ++i) sim.displacement(7.0f, 8.0f, 3.0 + i * 0.016, 1.0f, 1.0f);
+        const double cachedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - again).count() / 4;
+        for (int i = 0; i < 400; ++i) highest = std::max(highest, std::abs(sim.displacement(i * 1.7f, i * -0.9f, 5.0 + i * 0.05, 1.0f, 1.0f).y));
+        std::printf("  %.3f ms per time step (%.4f ms kept), highest wave %.2f m, bound %.2f m\n", ms, cachedMs, highest, sim.heightBound());
+        CHECK(highest <= sim.heightBound());
+        CHECK(cachedMs < ms);
     }
     std::printf("water in a world\n");
     {

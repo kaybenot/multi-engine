@@ -391,15 +391,13 @@ bool Water::record(const Inputs& in) {
             Buffer& phases = fp.phases[fp.phase++];
             auto* e = static_cast<float*>(phases.mapped);
             for (uint32_t b = 0; b < kBands; ++b) {
-                const double dk = 6.283185307179586 / spectrum->simulation->patchSize(b);
-                for (uint32_t m = 0; m < kN; ++m)
-                    for (uint32_t n = 0; n < kN; ++n) {
-                        const double kx = dk * (static_cast<double>(n) - kN / 2.0), kz = dk * (static_cast<double>(m) - kN / 2.0);
-                        const double phase = std::sqrt(WaterSimulation::kGravity * std::sqrt(kx * kx + kz * kz)) * in.time;
-                        float* v = e + ((size_t{b} * kN + m) * kN + n) * 2;
-                        v[0] = static_cast<float>(std::cos(phase));
-                        v[1] = static_cast<float>(std::sin(phase));
-                    }
+                const std::vector<double>& omega = spectrum->simulation->frequencies(b);
+                float* v = e + size_t{b} * kN * kN * 2;
+                for (size_t i = 0; i < size_t{kN} * kN; ++i) {
+                    const double phase = omega[i] * in.time;  // double: the time grows large
+                    v[2 * i] = static_cast<float>(std::cos(phase));
+                    v[2 * i + 1] = static_cast<float>(std::sin(phase));
+                }
             }
             vmaFlushAllocation(ctx_->allocator(), phases.allocation, 0, VK_WHOLE_SIZE);
             const float fftParams[4] = {static_cast<float>(kBands), spectrum->simulation->patchSize(0), spectrum->simulation->patchSize(1),
@@ -491,8 +489,10 @@ bool Water::record(const Inputs& in) {
             const float lz = ocean ? in.cameraPosition.z : d.x * back.x + d.z * back.z;
             const bool inside = ocean || (std::abs(lx) < std::abs(s.size.x) * 0.5f && std::abs(lz) < std::abs(s.size.z) * 0.5f &&
                                           in.cameraPosition.y > w.position.y - std::abs(s.size.y));
-            if (inside && in.cameraPosition.y < w.position.y + 50.0f) {
-                const float amplitude = std::max(s.amplitude, 0.0f) * waterEdgeFade(s, lx, lz);
+            const float amplitude = std::max(s.amplitude, 0.0f) * waterEdgeFade(s, lx, lz);
+            // above the highest crest these waves can have: certainly not under them (no query)
+            const float highest = std::min(spectrum->simulation->heightBound() * amplitude, 50.0f);
+            if (inside && in.cameraPosition.y < w.position.y + highest) {
                 const float flow = ocean ? 0.0f : static_cast<float>(s.currentSpeed * in.time);
                 const float h = w.position.y + spectrum->simulation->height(lx, lz + flow, in.time, std::max(s.choppiness, 0.0f), amplitude);
                 // lakes and rivers win over the ocean (smaller first)

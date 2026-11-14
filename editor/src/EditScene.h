@@ -77,7 +77,12 @@ public:
 
     // Undo / redo. Call markChanged() after every modification; commit() turns the pending
     // changes into one undo step (the editor calls it when no widget/gizmo drag is active).
-    void markChanged() { pending_ = true; }
+    void markChanged() {
+        pending_ = true;
+        ++revision_;
+    }
+    // Grows with every change (markChanged(), load, clear): panels cache what they show by it.
+    uint64_t revision() const { return revision_; }
     void commit();
     bool undo();
     bool redo();
@@ -118,6 +123,7 @@ private:
     void restoreExtras(const std::string& extras);
     std::string saved_;      // state when last loaded/saved
     bool pending_ = false;
+    uint64_t revision_ = 0;
 };
 
 }  // namespace me::editor

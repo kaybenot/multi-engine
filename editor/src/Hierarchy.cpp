@@ -10,9 +10,11 @@
 //   - eye / lock: hide an entity in the Scene view or make it unclickable there (editor only).
 //   - several selected entities (Ctrl / Shift + click): delete, duplicate, move, hide together.
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <unordered_map>
 
 #include "EditorApp.h"
 #include "EditorHelpers.h"
@@ -106,6 +108,47 @@ std::string leafName(const std::string& path) {
 std::string parentOf(const std::string& path) {
     const size_t slash = path.rfind('/');
     return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+// What the rows show (name, components, kind) and their order by name, worked out when the
+// scene changes instead of every frame for every entity (and every name once per comparison of
+// the sort): that was most of the Hierarchy's cost. Built again when the scene changes
+// (EditScene::revision()), when it is another world, and every few seconds (what changes without
+// markChanged(): a model's file renamed, ...).
+struct HierarchyRow {
+    std::string label, comps;
+    KindInfo kind;
+};
+struct HierarchyRows {
+    const World* world = nullptr;
+    uint64_t revision = 0;
+    std::chrono::steady_clock::time_point built;
+    std::vector<EntityId> sorted;  // by name (case-insensitive), then id
+    std::unordered_map<EntityId, HierarchyRow> rows;
+};
+HierarchyRows g_editRows;
+constexpr auto kHierarchyMaxAge = std::chrono::seconds(2);
+
+const HierarchyRows& editRows(const World& world, const EditScene& scene) {
+    HierarchyRows& c = g_editRows;
+    const auto now = std::chrono::steady_clock::now();
+    if (c.world == &world && c.revision == scene.revision() && now - c.built < kHierarchyMaxAge && c.rows.size() == world.entityCount()) return c;
+    c.world = &world;
+    c.revision = scene.revision();
+    c.built = now;
+    c.rows.clear();
+    c.sorted.clear();
+    std::vector<std::pair<std::string, EntityId>> keys;
+    keys.reserve(world.entityCount());
+    world.forEachEntity([&](EntityId e) {
+        HierarchyRow row{entityDisplayName(world, e), componentList(world, e, scene.missing(e)), kindOf(world, e, scene.meta(e).prefab)};
+        keys.emplace_back(toLowerCase(row.label), e);
+        c.rows.emplace(e, std::move(row));
+    });
+    std::sort(keys.begin(), keys.end());
+    c.sorted.reserve(keys.size());
+    for (const auto& k : keys) c.sorted.push_back(k.second);
+    return c;
 }
 
 }  // namespace
@@ -290,8 +333,16 @@ void EditorApp::drawEntityContextMenu(EntityId e) {
 
 void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<EntityId>& order, bool showFolder) {
     const EntityMeta& meta = edit_.meta(e);
-    const std::string label = entityDisplayName(world, e);
-    const KindInfo kind = kindOf(world, e, meta.prefab);
+    // the cached row (editRows()); worked out here only for an entity it does not know yet
+    HierarchyRow computed;
+    const HierarchyRow* row = nullptr;
+    if (auto it = g_editRows.rows.find(e); g_editRows.world == &world && it != g_editRows.rows.end()) row = &it->second;
+    if (!row) {
+        computed = {entityDisplayName(world, e), componentList(world, e, edit_.missing(e)), kindOf(world, e, meta.prefab)};
+        row = &computed;
+    }
+    const std::string& label = row->label;
+    const KindInfo kind = row->kind;
     const ImGuiStyle& style = ImGui::GetStyle();
     const float fs = ImGui::GetFontSize();
     ImGui::PushID(static_cast<int>(e));
@@ -332,7 +383,7 @@ void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<Entity
     d->PushClipRect(ImVec2(x, start.y), ImVec2(textEnd, max.y), true);
     d->AddText(ImVec2(x, cy - fs * 0.5f), text, label.c_str());
     x += ImGui::CalcTextSize(label.c_str()).x + style.ItemSpacing.x;
-    std::string extra = showFolder && !meta.folder.empty() ? meta.folder : componentList(world, e, edit_.missing(e));
+    const std::string& extra = showFolder && !meta.folder.empty() ? meta.folder : row->comps;
     if (!extra.empty()) d->AddText(ImVec2(x, cy - fs * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled, dim ? 0.6f : 1.0f), extra.c_str());
     d->PopClipRect();
     auto toggle = [&](const char* id, bool on, Icon onIcon, Icon offIcon, float bx, const char* tip) {
@@ -407,17 +458,19 @@ void EditorApp::drawEditHierarchy() {
     }
 
     // ---- what is shown
-    std::vector<EntityId> ids;
-    world.forEachEntity([&](EntityId e) { ids.push_back(e); });
-    std::sort(ids.begin(), ids.end(), [&](EntityId a, EntityId b) {
-        const std::string la = toLowerCase(entityDisplayName(world, a)), lb = toLowerCase(entityDisplayName(world, b));
-        return la != lb ? la < lb : a < b;
-    });
+    const HierarchyRows& cache = editRows(world, edit_);
+    const std::vector<EntityId> ids = cache.sorted;  // a copy: the menus below may create / delete entities
     const std::string filter = toLowerCase(hierarchyFilter_);
     const bool searching = !filter.empty();
     std::vector<EntityId> shown;
-    for (EntityId e : ids)
-        if (!searching || matchesSearch(filter, entityDisplayName(world, e), componentList(world, e, edit_.missing(e)), e)) shown.push_back(e);
+    if (!searching) {
+        shown = ids;
+    } else {
+        for (EntityId e : ids) {
+            const HierarchyRow& row = cache.rows.at(e);
+            if (matchesSearch(filter, row.label, row.comps, e)) shown.push_back(e);
+        }
+    }
 
     ImGui::TextDisabled("%s", searching ? trf("{} of {} entities", shown.size(), ids.size()).c_str()
                                         : trf("{}: {} entities", sceneDisplayName(), ids.size()).c_str());
@@ -607,7 +660,8 @@ void EditorApp::drawEditHierarchy() {
                     key = prefab ? assets_.displayName(prefab) : std::string("~") + tr("Not placed from a prefab");
                     looks[key] = {prefab ? Icon::Prefab : Icon::Entity, prefab ? ui::assetColor(5) : IM_COL32(160, 160, 170, 255)};
                 } else {
-                    const KindInfo k = kindOf(world, e, edit_.meta(e).prefab);
+                    const auto cached = cache.rows.find(e);
+                    const KindInfo k = cached != cache.rows.end() ? cached->second.kind : kindOf(world, e, edit_.meta(e).prefab);
                     key = std::to_string(static_cast<int>(k.kind)) + kindTitle(k.kind);
                     looks[key] = {k.icon, k.color};
                 }
@@ -734,26 +788,38 @@ void EditorApp::drawPlayHierarchy() {
     if (!world) return;
     ClientHost* viewer = playClient(viewedPlayWorld_);
 
-    std::vector<EntityId> ids;
-    ids.reserve(world->entityCount());
-    world->forEachEntity([&](EntityId e) { ids.push_back(e); });
-    std::sort(ids.begin(), ids.end());
-
+    // the rows are worked out a few times a second, not every frame (a play world can be large)
     const std::string filter = toLowerCase(hierarchyFilter_);
     struct Row {
         EntityId e;
         std::string label, comps;
         KindInfo kind;
     };
-    std::vector<Row> rows;
-    rows.reserve(ids.size());
-    for (EntityId e : ids) {
-        std::string label = entityDisplayName(*world, e);
-        std::string comps = componentList(*world, e, nullptr);
-        if (!matchesSearch(filter, label, comps, e)) continue;
-        rows.push_back({e, std::move(label), std::move(comps), kindOf(*world, e, 0)});
+    static std::vector<Row> rows;
+    static size_t total = 0;
+    static const World* builtFor = nullptr;
+    static std::string builtFilter;
+    static std::chrono::steady_clock::time_point built;
+    const auto now = std::chrono::steady_clock::now();
+    if (builtFor != world || builtFilter != filter || now - built > std::chrono::milliseconds(250)) {
+        builtFor = world;
+        builtFilter = filter;
+        built = now;
+        std::vector<EntityId> ids;
+        ids.reserve(world->entityCount());
+        world->forEachEntity([&](EntityId e) { ids.push_back(e); });
+        std::sort(ids.begin(), ids.end());
+        total = ids.size();
+        rows.clear();
+        rows.reserve(ids.size());
+        for (EntityId e : ids) {
+            std::string label = entityDisplayName(*world, e);
+            std::string comps = componentList(*world, e, nullptr);
+            if (!matchesSearch(filter, label, comps, e)) continue;
+            rows.push_back({e, std::move(label), std::move(comps), kindOf(*world, e, 0)});
+        }
     }
-    ImGui::TextDisabled("%s", trf("{} / {} entities", rows.size(), ids.size()).c_str());
+    ImGui::TextDisabled("%s", trf("{} / {} entities", rows.size(), total).c_str());
 
     if (ImGui::BeginChild("entities", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
         const float fs = ImGui::GetFontSize();

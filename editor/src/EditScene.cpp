@@ -102,6 +102,7 @@ void EditScene::rebuildTypes(IGameModule* module, const PackageSet* modules) {
 }
 
 void EditScene::clear() {
+    ++revision_;
     world_ = std::make_unique<World>(*registry_);
     missing_.clear();
     meta_.clear();
@@ -223,6 +224,7 @@ json EditScene::save() const {
 }
 
 void EditScene::load(const json& sceneData, std::vector<std::string>* warnings) {
+    ++revision_;
     world_ = std::make_unique<World>(*registry_);
     missing_.clear();
     meta_.clear();

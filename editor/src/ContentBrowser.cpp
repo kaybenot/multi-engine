@@ -3,7 +3,9 @@
 // onto asset fields, drop files from Explorer to import them.
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
+#include <map>
 
 #include <imgui_internal.h>
 
@@ -67,7 +69,39 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
     }
 }
 
-std::vector<fs::path> listFolder(const fs::path& folder) {
+// What is on disk is read at most every two seconds per folder (and again right after the editor's
+// own file operations: invalidateFolderListings()), not every frame: reading the folders of the
+// tree and the grid every frame was most of the Project window's cost.
+struct FolderListing {
+    std::vector<fs::path> entries;  // folders first, then files, each by name
+    std::vector<char> isDir;        // per entry
+    bool subfolders = false;
+    std::chrono::steady_clock::time_point read;
+    uint64_t generation = 0;
+};
+constexpr auto kListingMaxAge = std::chrono::seconds(2);
+// Folders past that age are read again a few per frame, not all in the same frame (a stall).
+constexpr int kRefreshesPerFrame = 2;
+int g_refreshFrame = -1, g_refreshes = 0;
+std::map<fs::path, FolderListing> g_listings;
+uint64_t g_listingGeneration = 1;
+
+bool listingFresh(std::chrono::steady_clock::time_point read, uint64_t generation) {
+    return generation == g_listingGeneration && std::chrono::steady_clock::now() - read < kListingMaxAge;
+}
+
+// Stays valid while other folders are listed (a std::map node), until this folder is read again.
+const FolderListing& listFolder(const fs::path& folder) {
+    FolderListing& cached = g_listings[folder];
+    if (listingFresh(cached.read, cached.generation)) return cached;
+    if (cached.generation == g_listingGeneration) {  // only old (not changed by the editor)
+        if (ImGui::GetFrameCount() != g_refreshFrame) {
+            g_refreshFrame = ImGui::GetFrameCount();
+            g_refreshes = 0;
+        }
+        if (g_refreshes >= kRefreshesPerFrame) return cached;
+        ++g_refreshes;
+    }
     std::vector<fs::path> dirs, files;
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(folder, ec)) {
@@ -77,16 +111,28 @@ std::vector<fs::path> listFolder(const fs::path& folder) {
     auto byName = [](const fs::path& a, const fs::path& b) { return lower(pathToUtf8(a.filename())) < lower(pathToUtf8(b.filename())); };
     std::sort(dirs.begin(), dirs.end(), byName);
     std::sort(files.begin(), files.end(), byName);
-    dirs.insert(dirs.end(), files.begin(), files.end());
-    return dirs;
+    FolderListing out;
+    out.subfolders = !dirs.empty();
+    out.isDir.assign(dirs.size(), 1);
+    out.isDir.resize(dirs.size() + files.size(), 0);
+    out.entries = std::move(dirs);
+    out.entries.insert(out.entries.end(), files.begin(), files.end());
+    out.read = std::chrono::steady_clock::now();
+    out.generation = g_listingGeneration;
+    cached = std::move(out);
+    return cached;
 }
 
-bool hasSubfolders(const fs::path& folder) {
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(folder, ec))
-        if (entry.is_directory(ec) && !hiddenEntry(entry.path())) return true;
-    return false;
-}
+// Search results (file name filter and / or kind), cached the same way.
+struct SearchListing {
+    std::string filter;
+    int kind = -1;
+    std::vector<fs::path> roots;
+    std::vector<fs::path> items;
+    std::vector<char> isDir;
+    std::chrono::steady_clock::time_point read;
+    uint64_t generation = 0;
+} g_search;
 
 // Truncates text with "..." to fit a width.
 std::string fitText(const std::string& text, float width) {
@@ -100,6 +146,8 @@ std::string fitText(const std::string& text, float width) {
 }
 
 }  // namespace
+
+void invalidateFolderListings() { ++g_listingGeneration; }
 
 bool EditorApp::acceptMoveDrop(const fs::path& targetFolder) {
     bool done = false;
@@ -124,7 +172,8 @@ void EditorApp::drawFolderTree(const fs::path& folder, const char* label) {
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth |
                                ImGuiTreeNodeFlags_FramePadding;
     if (contentFolder_ == folder) flags |= ImGuiTreeNodeFlags_Selected;
-    if (!hasSubfolders(folder)) flags |= ImGuiTreeNodeFlags_Leaf;
+    const FolderListing& listing = listFolder(folder);
+    if (!listing.subfolders) flags |= ImGuiTreeNodeFlags_Leaf;
     if (label) flags |= ImGuiTreeNodeFlags_DefaultOpen;
     // keep the path to the current folder expanded
     auto rel = contentFolder_.lexically_relative(folder);
@@ -160,9 +209,8 @@ void EditorApp::drawFolderTree(const fs::path& folder, const char* label) {
         ImGui::EndPopup();
     }
     if (open) {
-        std::error_code ec;
-        for (const fs::path& child : listFolder(folder))
-            if (fs::is_directory(child, ec)) drawFolderTree(child, nullptr);
+        for (size_t i = 0; i < listing.entries.size(); ++i)
+            if (listing.isDir[i]) drawFolderTree(listing.entries[i], nullptr);
         ImGui::TreePop();
     }
 }
@@ -481,28 +529,40 @@ void EditorApp::drawContentGrid() {
 
     // items: the current folder, or search results across Assets + Scripts; one kind of file
     std::vector<fs::path> items;
+    std::vector<char> itemIsDir;
     const std::string filter = lower(contentFilter_);
     const bool searching = !filter.empty() || contentKind_ >= 0;
-    auto kindMatches = [&](const fs::path& p) {
-        if (contentKind_ < 0) return true;
-        if (fs::is_directory(p, ec)) return false;
-        return static_cast<int>(AssetDatabase::typeFromExtension(p)) == contentKind_;
-    };
     if (!searching) {
-        items = listFolder(contentFolder_);
+        const FolderListing& listing = listFolder(contentFolder_);
+        items = listing.entries;
+        itemIsDir = listing.isDir;
     } else {
-        for (const fs::path& root : {project_.assetsDir(), project_.audioDir(), project_.scriptsDir(), project_.packagesDir()}) {
-            for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-                if (hiddenEntry(it->path())) {
-                    if (it->is_directory(ec)) it.disable_recursion_pending();
-                    continue;
+        const std::vector<fs::path> roots = {project_.assetsDir(), project_.audioDir(), project_.scriptsDir(), project_.packagesDir()};
+        if (g_search.filter != filter || g_search.kind != contentKind_ || g_search.roots != roots || !listingFresh(g_search.read, g_search.generation)) {
+            g_search.items.clear();
+            g_search.isDir.clear();
+            for (const fs::path& root : roots) {
+                for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                    const bool dir = it->is_directory(ec);
+                    if (hiddenEntry(it->path())) {
+                        if (dir) it.disable_recursion_pending();
+                        continue;
+                    }
+                    if (!filter.empty() && lower(pathToUtf8(it->path().filename())).find(filter) == std::string::npos) continue;
+                    if (contentKind_ >= 0 && (dir || static_cast<int>(AssetDatabase::typeFromExtension(it->path())) != contentKind_)) continue;
+                    g_search.items.push_back(it->path());
+                    g_search.isDir.push_back(dir ? 1 : 0);
+                    if (g_search.items.size() >= 500) break;
                 }
-                if (!filter.empty() && lower(pathToUtf8(it->path().filename())).find(filter) == std::string::npos) continue;
-                if (!kindMatches(it->path())) continue;
-                items.push_back(it->path());
-                if (items.size() >= 500) break;
             }
+            g_search.filter = filter;
+            g_search.kind = contentKind_;
+            g_search.roots = roots;
+            g_search.read = std::chrono::steady_clock::now();
+            g_search.generation = g_listingGeneration;
         }
+        items = g_search.items;
+        itemIsDir = g_search.isDir;
     }
 
     if (items.empty()) {
@@ -521,7 +581,7 @@ void EditorApp::drawContentGrid() {
 
     for (size_t i = 0; i < items.size(); ++i) {
         const fs::path& path = items[i];
-        const bool isDir = fs::is_directory(path, ec);
+        const bool isDir = itemIsDir[i] != 0;
         const AssetInfo* info = assets_.findByPath(path);
         if (i % columns) ImGui::SameLine(0, 6.0f);
         ImGui::PushID(pathToUtf8(path).c_str());

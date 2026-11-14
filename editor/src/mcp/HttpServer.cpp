@@ -20,6 +20,7 @@ constexpr SocketHandle kNoSocket = INVALID_SOCKET;
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 using SocketHandle = int;
@@ -48,6 +49,19 @@ void shutdownSocket(SocketHandle s) {
     ::shutdown(s, SD_BOTH);
 #else
     ::shutdown(s, SHUT_RDWR);
+#endif
+}
+
+// Waits up to `ms` until `s` can be read (or accepted from): > 0 ready, 0 timeout, < 0 error.
+// Blocking accept() / recv() are never left waiting on their own: on some Windows setups (network
+// filter drivers) closing or shutting down the socket from another thread does not wake them.
+int waitReadable(SocketHandle s, int ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{s, POLLRDNORM, 0};
+    return WSAPoll(&p, 1, ms);
+#else
+    pollfd p{s, POLLIN, 0};
+    return ::poll(&p, 1, ms);
 #endif
 }
 
@@ -145,11 +159,20 @@ struct HttpServer::Client final : HttpConnection {
     bool write(const std::string& data) override { return streaming && sendAll(socket, data.data(), data.size()); }
     bool stopping() const override { return !server->running_.load(); }
 
+    // recv() that gives up when the server stops (see waitReadable()).
+    int receive(char* data, int size) {
+        while (!stopping()) {
+            const int ready = waitReadable(socket, 100);
+            if (ready < 0) return -1;
+            if (ready > 0) return static_cast<int>(::recv(socket, data, size, 0));
+        }
+        return -1;
+    }
     // Reads until `buffer` holds `n` bytes. False: connection closed / error / server stopping.
     bool fill(size_t n) {
         char chunk[16384];
         while (buffer.size() < n) {
-            const int got = static_cast<int>(::recv(socket, chunk, sizeof(chunk), 0));
+            const int got = receive(chunk, sizeof(chunk));
             if (got <= 0) return false;
             buffer.append(chunk, static_cast<size_t>(got));
         }
@@ -165,7 +188,7 @@ struct HttpServer::Client final : HttpConnection {
                 errorStatus = 400;
                 return false;
             }
-            const int got = static_cast<int>(::recv(socket, chunk, sizeof(chunk), 0));
+            const int got = receive(chunk, sizeof(chunk));
             if (got <= 0) return false;
             buffer.append(chunk, static_cast<size_t>(got));
         }
@@ -279,11 +302,11 @@ void HttpServer::stop() {
         if (acceptThread_.joinable()) acceptThread_.join();
         return;
     }
-    const auto listen = static_cast<SocketHandle>(listenSocket_);
-    shutdownSocket(listen);
-    closeSocket(listen);  // unblocks accept()
-    listenSocket_ = static_cast<uint64_t>(kNoSocket);
+    // the accept loop sees running_ within its poll timeout; the socket is closed only after it
+    // is done with it (closing it under a blocked accept() does not wake it on every Windows setup)
     if (acceptThread_.joinable()) acceptThread_.join();
+    closeSocket(static_cast<SocketHandle>(listenSocket_));
+    listenSocket_ = static_cast<uint64_t>(kNoSocket);
     {
         std::lock_guard lock(clientsMutex_);
         for (auto& c : clients_) shutdownSocket(c->socket);  // unblocks recv()
@@ -307,14 +330,21 @@ void HttpServer::wait(int ms) {
 }
 
 void HttpServer::acceptLoop() {
+    const auto listen = static_cast<SocketHandle>(listenSocket_);
     while (running_.load()) {
+        const int ready = waitReadable(listen, 100);  // stop() is seen within 100 ms
+        if (ready == 0) continue;
+        if (ready < 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
         sockaddr_in from{};
 #ifdef _WIN32
         int len = sizeof(from);
 #else
         socklen_t len = sizeof(from);
 #endif
-        const SocketHandle s = ::accept(static_cast<SocketHandle>(listenSocket_), reinterpret_cast<sockaddr*>(&from), &len);
+        const SocketHandle s = ::accept(listen, reinterpret_cast<sockaddr*>(&from), &len);
         if (s == kNoSocket) {
             if (!running_.load()) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));

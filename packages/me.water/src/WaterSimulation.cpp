@@ -34,26 +34,57 @@ struct Pcg {
     }
 };
 
-// In-place radix-2 FFT of n complex numbers (inverse transform, unnormalized: sum F e^{+i...}).
-void ifft(std::complex<double>* a, uint32_t n, uint32_t stride) {
-    for (uint32_t i = 1, j = 0; i < n; ++i) {
-        uint32_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(a[i * stride], a[j * stride]);
+// The tables of the N-point transform: e^{+i 2π j / N} (j < N / 2) and the bit-reversed order.
+struct FftTables {
+    float twiddle[WaterSimulation::kSize];  // cos, sin interleaved
+    uint32_t reversed[WaterSimulation::kSize];
+    FftTables() {
+        const uint32_t n = WaterSimulation::kSize;
+        for (uint32_t j = 0; j < n / 2; ++j) {
+            twiddle[2 * j] = static_cast<float>(std::cos(kTwoPi * j / n));
+            twiddle[2 * j + 1] = static_cast<float>(std::sin(kTwoPi * j / n));
+        }
+        for (uint32_t i = 0, j = 0; i < n; ++i) {
+            reversed[i] = j;
+            uint32_t bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+        }
+    }
+};
+const FftTables& fftTables() {
+    static const FftTables tables;
+    return tables;
+}
+
+// In-place radix-2 inverse FFT (unnormalized: sum F e^{+i...}) of N complex numbers stored as
+// interleaved floats, `stride` complex numbers apart. Plain floats and tables: this runs for every
+// band every frame the waves are queried, Debug builds included.
+void ifft(float* a, uint32_t stride) {
+    const uint32_t n = WaterSimulation::kSize;
+    const FftTables& t = fftTables();
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t j = t.reversed[i];
+        if (i < j) {
+            float* p = a + size_t{i} * stride * 2;
+            float* q = a + size_t{j} * stride * 2;
+            std::swap(p[0], q[0]);
+            std::swap(p[1], q[1]);
+        }
     }
     for (uint32_t len = 2; len <= n; len <<= 1) {
-        const double angle = kTwoPi / static_cast<double>(len);
-        const std::complex<double> wl(std::cos(angle), std::sin(angle));
-        for (uint32_t i = 0; i < n; i += len) {
-            std::complex<double> w(1.0, 0.0);
-            for (uint32_t j = 0; j < len / 2; ++j) {
-                const std::complex<double> u = a[(i + j) * stride], v = a[(i + j + len / 2) * stride] * w;
-                a[(i + j) * stride] = u + v;
-                a[(i + j + len / 2) * stride] = u - v;
-                w *= wl;
+        const uint32_t half = len / 2, step = n / len;
+        for (uint32_t i = 0; i < n; i += len)
+            for (uint32_t j = 0; j < half; ++j) {
+                const float wr = t.twiddle[2 * j * step], wi = t.twiddle[2 * j * step + 1];
+                float* u = a + size_t{i + j} * stride * 2;
+                float* v = a + size_t{i + j + half} * stride * 2;
+                const float vr = v[0] * wr - v[1] * wi, vi = v[0] * wi + v[1] * wr;
+                v[0] = u[0] - vr;
+                v[1] = u[1] - vi;
+                u[0] += vr;
+                u[1] += vi;
             }
-        }
     }
 }
 
@@ -96,53 +127,83 @@ WaterSimulation::WaterSimulation(const WaterSpectrum& spectrum) : spectrum_(spec
                 h0[size_t{m} * N + n] = {static_cast<float>(g1) * a, static_cast<float>(g2) * a};
             }
     }
-}
-
-void WaterSimulation::evaluate(uint32_t b, double time) {
-    Band& band = bands_[b];
-    if (band.time == time && !band.field.empty()) return;
-    const uint32_t N = kSize;
-    const double dk = kTwoPi / patch_[b];
-    std::vector<std::complex<double>> h(size_t{N} * N), dx(size_t{N} * N), dz(size_t{N} * N);
-    const std::vector<std::complex<float>>& h0 = h0_[b];
-    for (uint32_t m = 0; m < N; ++m)
-        for (uint32_t n = 0; n < N; ++n) {
-            const size_t i = size_t{m} * N + n;
-            const double kx = dk * (static_cast<double>(n) - N / 2.0), kz = dk * (static_cast<double>(m) - N / 2.0);
-            const double k = std::sqrt(kx * kx + kz * kz);
-            if (k < 1e-9) continue;
-            const double omega = std::sqrt(static_cast<double>(kGravity) * k);
-            const std::complex<double> e(std::cos(omega * time), std::sin(omega * time));
-            const std::complex<float> a = h0[i];
-            const std::complex<float> b0 = h0[size_t{(N - m) % N} * N + (N - n) % N];  // h0(-k)
-            const std::complex<double> value = std::complex<double>(a.real(), a.imag()) * e + std::conj(std::complex<double>(b0.real(), b0.imag())) * std::conj(e);
-            h[i] = value;
-            // horizontal displacement: -i k / |k| h
-            dx[i] = std::complex<double>(0.0, -kx / k) * value;
-            dz[i] = std::complex<double>(0.0, -kz / k) * value;
-        }
-    for (auto* f : {&h, &dx, &dz}) {
-        for (uint32_t m = 0; m < N; ++m) ifft(f->data() + size_t{m} * N, N, 1);
-        for (uint32_t n = 0; n < N; ++n) ifft(f->data() + n, N, N);
+    // what evolves each texel, once (evaluate() runs every frame the waves are queried)
+    double bound = 0.0;
+    for (uint32_t b = 0; b < kBands; ++b) {
+        const double dk = kTwoPi / patch_[b];
+        const std::vector<std::complex<float>>& h0 = h0_[b];
+        omega_[b].assign(size_t{N} * N, 0.0);
+        modes_[b].assign(size_t{N} * N, Mode{});
+        for (uint32_t m = 0; m < N; ++m)
+            for (uint32_t n = 0; n < N; ++n) {
+                const size_t i = size_t{m} * N + n;
+                const double kx = dk * (static_cast<double>(n) - N / 2.0), kz = dk * (static_cast<double>(m) - N / 2.0);
+                const double k = std::sqrt(kx * kx + kz * kz);
+                omega_[b][i] = std::sqrt(static_cast<double>(kGravity) * k);
+                if (k < 1e-9) continue;  // no wave (h stays 0)
+                const std::complex<float> a = h0[i], minus = h0[size_t{(N - m) % N} * N + (N - n) % N];  // h0(-k)
+                Mode& mode = modes_[b][i];
+                mode = {a.real(), a.imag(), minus.real(), -minus.imag(), static_cast<float>(kx / k), static_cast<float>(kz / k)};
+                bound += std::abs(a) + std::abs(minus);
+            }
     }
-    band.field.resize(size_t{N} * N);
+    heightBound_ = static_cast<float>(bound);
+}
+
+const std::vector<Vec3>& WaterSimulation::evaluate(uint32_t b, double time) {
+    // kept from a moment ago (the same frame: several queries; other hosts: other times)?
+    Field* slot = &fields_[b][0];
+    for (Field& f : fields_[b]) {
+        if (f.time == time && !f.texels.empty()) {
+            f.used = ++useCount_;
+            return f.texels;
+        }
+        if (f.used < slot->used) slot = &f;
+    }
+    const uint32_t N = kSize;
+    // Two transforms instead of three: h and Dx = -i k_x / |k| h are both the spectra of real
+    // fields, so one transform of h + i Dx = (1 + k_x / |k|) h gives h (real part) and Dx
+    // (imaginary part); Dz = -i k_z / |k| h has its own.
+    scratch_.resize(size_t{N} * N * 4);
+    float* hx = scratch_.data();
+    float* dz = hx + size_t{N} * N * 2;
+    const std::vector<Mode>& modes = modes_[b];
+    const std::vector<double>& omega = omega_[b];
+    for (size_t i = 0; i < size_t{N} * N; ++i) {
+        const Mode& md = modes[i];
+        const double phase = omega[i] * time;
+        const float c = static_cast<float>(std::cos(phase)), s = static_cast<float>(std::sin(phase));
+        // h = h0(k) e^{iωt} + conj(h0(-k)) e^{-iωt}
+        const float hr = md.aRe * c - md.aIm * s + md.bRe * c + md.bIm * s;
+        const float hi = md.aRe * s + md.aIm * c - md.bRe * s + md.bIm * c;
+        hx[2 * i] = (1.0f + md.kx) * hr;
+        hx[2 * i + 1] = (1.0f + md.kx) * hi;
+        dz[2 * i] = md.kz * hi;  // -i kz h
+        dz[2 * i + 1] = -md.kz * hr;
+    }
+    for (float* f : {hx, dz}) {
+        for (uint32_t m = 0; m < N; ++m) ifft(f + size_t{m} * N * 2, 1);
+        for (uint32_t n = 0; n < N; ++n) ifft(f + size_t{n} * 2, N);
+    }
+    slot->texels.resize(size_t{N} * N);
     for (uint32_t m = 0; m < N; ++m)
         for (uint32_t n = 0; n < N; ++n) {
             const size_t i = size_t{m} * N + n;
-            const double sign = ((m + n) & 1) ? -1.0 : 1.0;  // the grid's k starts at -N/2
-            band.field[i] = {static_cast<float>(dx[i].real() * sign), static_cast<float>(h[i].real() * sign), static_cast<float>(dz[i].real() * sign)};
+            const float sign = ((m + n) & 1) ? -1.0f : 1.0f;  // the grid's k starts at -N/2
+            slot->texels[i] = {hx[2 * i + 1] * sign, hx[2 * i] * sign, dz[2 * i] * sign};
         }
-    band.time = time;
+    slot->time = time;
+    slot->used = ++useCount_;
+    return slot->texels;
 }
 
-Vec3 WaterSimulation::sampleBand(uint32_t b, float x, float z) {
+Vec3 WaterSimulation::sampleBand(const std::vector<Vec3>& f, uint32_t b, float x, float z) const {
     const uint32_t N = kSize;
     const float u = x / patch_[b] * N, v = z / patch_[b] * N;
     const float fu = std::floor(u), fv = std::floor(v);
     const float tu = u - fu, tv = v - fv;
     auto wrap = [N](float c) { return static_cast<uint32_t>(((static_cast<int64_t>(c) % N) + N) % N); };
     const uint32_t x0 = wrap(fu), x1 = (x0 + 1) % N, z0 = wrap(fv), z1 = (z0 + 1) % N;
-    const std::vector<Vec3>& f = bands_[b].field;
     const Vec3 a = f[size_t{z0} * N + x0] * (1.0f - tu) + f[size_t{z0} * N + x1] * tu;
     const Vec3 c = f[size_t{z1} * N + x0] * (1.0f - tu) + f[size_t{z1} * N + x1] * tu;
     return a * (1.0f - tv) + c * tv;
@@ -151,10 +212,7 @@ Vec3 WaterSimulation::sampleBand(uint32_t b, float x, float z) {
 Vec3 WaterSimulation::displacement(float x, float z, double time, float choppiness, float amplitude) {
     std::lock_guard lock(mutex_);
     Vec3 d;
-    for (uint32_t b = 0; b < kBands; ++b) {
-        evaluate(b, time);
-        d = d + sampleBand(b, x, z);
-    }
+    for (uint32_t b = 0; b < kBands; ++b) d = d + sampleBand(evaluate(b, time), b, x, z);
     return {d.x * choppiness * amplitude, d.y * amplitude, d.z * choppiness * amplitude};
 }
 
@@ -182,13 +240,13 @@ float WaterSimulation::significantHeight(double time, float amplitude) {
     std::lock_guard lock(mutex_);
     double variance = 0.0;
     for (uint32_t b = 0; b < kBands; ++b) {
-        evaluate(b, time);
+        const std::vector<Vec3>& field = evaluate(b, time);
         double sum = 0.0, sum2 = 0.0;
-        for (const Vec3& v : bands_[b].field) {
+        for (const Vec3& v : field) {
             sum += v.y;
             sum2 += double{v.y} * v.y;
         }
-        const double n = static_cast<double>(bands_[b].field.size());
+        const double n = static_cast<double>(field.size());
         variance += sum2 / n - (sum / n) * (sum / n);
     }
     return 4.0f * static_cast<float>(std::sqrt(std::max(variance, 0.0))) * amplitude;

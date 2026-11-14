@@ -204,7 +204,8 @@ private:
     // Calls fn(package) for every working editor package; one that throws is switched off.
     void forEachPackage(const char* what, const std::function<void(EditorPackage&)>& fn);
     // Runs `fn`, turning a C++ exception into an error message (and a restored ImGui state).
-    bool guard(const char* what, const std::function<void()>& fn);
+    // zone: its name in the profiler (default: what)
+    bool guard(const char* what, const std::function<void()>& fn, const char* zone = nullptr);
 
     // ---- scenes
     void newScene();
