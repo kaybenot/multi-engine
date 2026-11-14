@@ -2,10 +2,10 @@
 #include <array>
 #include <memory>
 #include <span>
-#include <unordered_map>
-#include <vector>
-
 #include <deque>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include "me/net/BitStream.h"
 #include "me/physics/PhysicsWorld.h"
@@ -13,18 +13,20 @@
 #include "me/replication/Protocol.h"
 #include "me/net/Transport.h"
 #include "me/replication/RpcRegistry.h"
-#include "me/replication/SpatialGrid.h"
+#include "me/replication/InterestGrid.h"
+#include "me/replication/SimulationCells.h"
 #include "me/world/World.h"
 
 namespace me {
 
 struct ServerSettings {
     uint32_t tickRate = 20;                // simulation + send rate (Hz)
-    float interestRadius = 120.0f;         // entities closer than this are sent to a client
+    float interestRadius = 120.0f;         // entities closer than this are sent to a client (Relevance: per entity)
     float interestHysteresis = 1.15f;      // ...and dropped only beyond radius * hysteresis
     float gridCellSize = 64.0f;
     uint32_t snapshotBudgetBytes = 1200;   // unreliable bytes per client per tick (~MTU)
     uint32_t maxClients = 4096;
+    SimulationSettings simulation;         // sleeping cells, simulation level of detail
 };
 
 // Gameplay hooks. The C++ demo implements this directly; the C# bridge forwards to managed code.
@@ -85,6 +87,10 @@ public:
     void kick(ClientId client, std::string_view reason);
     std::vector<ClientId> clients() const;
     bool knows(ClientId client, EntityId entity) const;  // is the entity replicated to that client?
+    // Which parts of the world are simulated (sleeping cells, level of detail).
+    const SimulationCells& simulation() const { return simulation_; }
+    // Interest management index (replicated entities with a position).
+    const InterestGrid& interest() const { return grid_; }
 
     struct Stats {
         uint64_t reliableBytes = 0;
@@ -139,6 +145,11 @@ private:
     void handleAck(Client& c, Tick newest, uint32_t bits);
     void handleInput(Client& c, BitReader& r);
     void moveCharacters();
+    void updateSimulation();
+    // Interest management index: kept up to date from the world's structural changes, Relevance
+    // radii and positions (replicated entities only).
+    void syncInterest();
+    void reclassify(EntityId e);
     EntityId controlledCharacter(const Client& c);
     void applyAck(Client& c, Tick tick);
     void replicate();
@@ -158,10 +169,25 @@ private:
     std::unique_ptr<PhysicsWorld> physics_;
     std::vector<std::unique_ptr<HostSystem>> systems_;
     std::unique_ptr<IServerListener> listener_;
-    SpatialGrid grid_;
+    InterestGrid grid_;
+    SimulationCells simulation_;
+    int32_t cellWokeEvent_ = -1;
+    // What interest management knows about a replicated entity.
+    enum class Placement : uint8_t { Grid, Wide, Global };  // Wide: Relevance radius above the view distance
+    struct Tracked {
+        Placement placement = Placement::Grid;
+        ClientId owner = kNoClient;
+        float radius = 0.0f;  // Relevance (0 = view distance)
+    };
+    std::unordered_map<EntityId, Tracked> tracked_;
+    std::unordered_set<EntityId> globals_;  // replicated without a Transform, AlwaysRelevant, global components
+    std::unordered_set<EntityId> wide_;
+    std::unordered_map<ClientId, std::unordered_set<EntityId>> owned_;
+    std::vector<Vec3> viewerPositions_;
     ComponentId transformId_ = kInvalidComponent;
     ComponentId serverOnlyId_ = kInvalidComponent;
     ComponentId staticId_ = kInvalidComponent;
+    ComponentId relevanceId_ = kInvalidComponent;
     ComponentId alwaysRelevantId_ = kInvalidComponent;
     std::vector<ComponentId> globalComponents_;  // ComponentDesc::alwaysRelevant (lights of the whole world, ...)
     ComponentId characterId_ = kInvalidComponent;

@@ -39,10 +39,18 @@ struct Static {
     uint8_t reserved = 0;
 };
 
+// How far away players see this entity (interest management), instead of the server's view
+// distance (Project Settings > Network). Bigger for landmarks, bosses, big ships; smaller for
+// small things nobody notices from afar (saves bandwidth). Server only: never sent.
+struct Relevance {
+    float radius = 0.0f;  // m; 0 = the view distance
+};
+
 inline constexpr const char* kServerOnlyName = "MultiEngine.ServerOnly";
 inline constexpr const char* kAlwaysRelevantName = "MultiEngine.AlwaysRelevant";
 inline constexpr const char* kClientOnlyName = "MultiEngine.ClientOnly";
 inline constexpr const char* kStaticName = "MultiEngine.Static";
+inline constexpr const char* kRelevanceName = "MultiEngine.Relevance";
 
 void registerNetComponents(ComponentRegistry& registry);
 

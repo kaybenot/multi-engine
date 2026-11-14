@@ -189,6 +189,11 @@ const abi::NativeApi& nativeApi() {
         a.eventDispatch = [](void* world) { eventsOf(world).dispatch(); };
         a.packageAssemblies = []() -> const char* { return packageAssemblyList().c_str(); };
         a.editorApi = []() -> const void* { return g_editorApi; };
+        a.serverSimulationLod = [](void* s, const float* p, uint32_t* farTickInterval) -> int32_t {
+            const SimulationCells& cells = static_cast<ServerHost*>(s)->simulation();
+            if (farTickInterval) *farTickInterval = cells.settings().farTickInterval;
+            return static_cast<int32_t>(cells.lod(Vec3{p[0], p[1], p[2]}));
+        };
         return a;
     }();
     return api;

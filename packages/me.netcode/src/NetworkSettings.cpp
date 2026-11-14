@@ -16,7 +16,11 @@ json NetworkSettings::write() const {
             {"interestRadius", interestRadius},
             {"maxClients", maxClients},
             {"snapshotBudgetBytes", snapshotBudgetBytes},
-            {"interpolationDelay", interpolationDelay}};
+            {"interpolationDelay", interpolationDelay},
+            {"sleepCells", sleepCells},
+            {"simulationCellSize", simulationCellSize},
+            {"sleepDelay", sleepDelay},
+            {"farTickInterval", farTickInterval}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -26,12 +30,19 @@ void NetworkSettings::read(const json& j) {
     jsonRead(j, "maxClients", maxClients);
     jsonRead(j, "snapshotBudgetBytes", snapshotBudgetBytes);
     jsonRead(j, "interpolationDelay", interpolationDelay);
+    jsonRead(j, "sleepCells", sleepCells);
+    jsonRead(j, "simulationCellSize", simulationCellSize);
+    jsonRead(j, "sleepDelay", sleepDelay);
+    jsonRead(j, "farTickInterval", farTickInterval);
     if (port == 0) port = 7777;
     tickRate = std::clamp<uint32_t>(tickRate, 1, 240);
     interestRadius = std::max(1.0f, interestRadius);
     maxClients = std::max<uint32_t>(1, maxClients);
     snapshotBudgetBytes = std::clamp<uint32_t>(snapshotBudgetBytes, 200, 60000);
     interpolationDelay = std::clamp(interpolationDelay, 0.0f, 1.0f);
+    simulationCellSize = std::clamp(simulationCellSize, 8.0f, 4096.0f);
+    sleepDelay = std::clamp(sleepDelay, 0.0f, 3600.0f);
+    farTickInterval = std::clamp<uint32_t>(farTickInterval, 1, 600);
 }
 
 json PredictionSettings::write() const {
@@ -58,6 +69,10 @@ ServerSettings serverSettings(const ProjectSettings& settings) {
     s.interestRadius = network.interestRadius;
     s.maxClients = network.maxClients;
     s.snapshotBudgetBytes = network.snapshotBudgetBytes;
+    s.simulation.sleep = network.sleepCells;
+    s.simulation.cellSize = network.simulationCellSize;
+    s.simulation.sleepDelay = network.sleepDelay;
+    s.simulation.farTickInterval = network.farTickInterval;
     return s;
 }
 

@@ -8,6 +8,7 @@ me_add_package(
         src/Protocol.cpp
         src/RpcRegistry.cpp
         src/ServerHost.cpp
+        src/SimulationCells.cpp
         src/ClientHost.cpp
         src/ClientPrediction.cpp
         src/PlaySession.cpp

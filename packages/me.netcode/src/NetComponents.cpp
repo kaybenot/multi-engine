@@ -10,6 +10,7 @@ void registerNetComponents(ComponentRegistry& registry) {
     registry.add<ServerOnly>(kServerOnlyName, {});
     registry.add<ClientOnly>(kClientOnlyName, {});
     registry.add<Static>(kStaticName, {});
+    registry.add<Relevance>(kRelevanceName, {ME_FIELD(Relevance, radius, Float, None)});
 
     // A marker with no fields is not "replicated" by itself; AlwaysRelevant is read by the
     // server's interest management and never sent.

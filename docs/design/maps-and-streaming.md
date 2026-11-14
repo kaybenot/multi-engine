@@ -227,13 +227,26 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 * **Kandydat na Static w edytorze**: ma `Transform` i `Model`/`Collider`/`Terrain`, nie ma
   komponentów gry (spoza `MultiEngine.*`), `CharacterController`, kamery, ruchomego `RigidBody` ani
   komponentów z polami Unreliable (poza `Transform`).
+* **Etap 2 — AOI**: `SpatialGrid` usunięty, zastąpiony przez `InterestGrid` (encje trwale w komórkach,
+  zmiana komórki tylko przy przekroczeniu granicy, promień per encja w elemencie siatki). `World`
+  dostał `trackStructuralChanges/takeStructuralChanges` (tworzenie, usuwanie, dodanie/usunięcie
+  komponentu, zmiana właściciela) i `forEachWith` (iteracja po gęstej puli). ServerHost trzyma indeks
+  replikowanych encji (`Grid` / `Wide` / `Global` + właściciel) i przelicza go tylko dla zmienionych
+  encji; promienie `Relevance` są sprawdzane osobnym przejściem po puli `Relevance` (to zwykłe pole),
+  pozycje — jednym przejściem po gęstej puli `Transform`.
+* **Etap 2 — uśpione komórki**: `SimulationCells` (me.netcode), ustawienia w Project Settings >
+  Network (`sleepCells`, `simulationCellSize`, `sleepDelay`, `farTickInterval`). Serwer nie przesuwa
+  NPC (`CharacterController` bez gracza) w uśpionych komórkach; C# dostaje `Simulation.Lod/LodAt/
+  IsAwake/ShouldTick` i zdarzenie `CellWoke` przez `NativeApi` v11 (`serverSimulationLod`). Ciała
+  fizyki (Jolt) usypiają się same — bez zmian w me.physics. Usypianie jest domyślnie włączone; komórki
+  bez graczy śpią od startu serwera (pierwsze `CellWoke` ma `SleptSeconds` = czas od startu).
 
 ---
 
 ## Postęp
 
 - [x] 1. Warstwa statyczna
-- [ ] 2. AOI przyrostowe, Relevance, uśpione komórki
+- [x] 2. AOI przyrostowe, Relevance, uśpione komórki
 - [ ] 3. MapInstance
 - [ ] 4. Asset mapy i rejestr
 - [ ] 5. Zmiana mapy

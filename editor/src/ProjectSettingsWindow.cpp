@@ -235,6 +235,20 @@ void EditorApp::drawProjectSettings() {
         }
         help(tr("How far behind the server clients show other entities. About two ticks hides lost packets."));
         ImGui::TextDisabled("%s", trf("Two ticks at {} Hz = {:.0f} ms", n.tickRate, 2000.0f / static_cast<float>(std::max(1u, n.tickRate))).c_str());
+        ImGui::SeparatorText(tr("Sleeping cells"));
+        changed |= ImGui::Checkbox(tr("Sleep cells without players"), &n.sleepCells);
+        help(tr("Parts of the world without players are not simulated: NPC characters stand still, game code skips them (Simulation.ShouldTick) and catches up when a player comes (the CellWoke event)."));
+        ImGui::BeginDisabled(!n.sleepCells);
+        changed |= ui::sliderFloat(tr("Simulation cell size"), &n.simulationCellSize, 32.0f, 1024.0f, "%.0f m", 8.0f, 4096.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Sleep delay"), &n.sleepDelay, 0.0f, 120.0f, "%.0f s", 0.0f, 3600.0f, 1.0f);
+        help(tr("How long a cell stays awake after the last player left it."));
+        int farInterval = static_cast<int>(n.farTickInterval);
+        if (ui::sliderInt(tr("Far tick interval"), &farInterval, 1, 20, "%d", 1, 600)) {
+            n.farTickInterval = static_cast<uint32_t>(farInterval);
+            changed = true;
+        }
+        help(tr("Awake cells that no player sees: Simulation.ShouldTick is true every Nth tick there."));
+        ImGui::EndDisabled();
         if (changed) s.set(n);
     } else if (settingsPage_ == "Prediction") {
         PredictionSettings p = s.get<PredictionSettings>();

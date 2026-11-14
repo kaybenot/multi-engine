@@ -27,10 +27,12 @@ ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& component
       rpcs_(rpcs),
       settings_(settings),
       world_(components),
-      grid_(settings.gridCellSize) {
+      grid_(settings.gridCellSize),
+      simulation_(settings.simulation, settings.interestRadius) {
     transformId_ = components.idOf(kTransformName);
     serverOnlyId_ = components.idOf(kServerOnlyName);
     staticId_ = components.idOf(kStaticName);
+    relevanceId_ = components.idOf(kRelevanceName);
     alwaysRelevantId_ = components.idOf(kAlwaysRelevantName);
     // Scene-wide lights matter wherever the player is: replicated like AlwaysRelevant.
     for (size_t i = 0; i < components.count(); ++i)
@@ -38,6 +40,13 @@ ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& component
     characterId_ = components.idOf(kCharacterControllerName);
     schemaHash_ = combinedSchemaHash(components, rpcs);
     if (settings_.tickRate == 0) settings_.tickRate = 20;
+    world_.trackStructuralChanges(true);  // interest management follows the world incrementally
+    cellWokeEvent_ = world_.events().registerType<CellWoke>(kCellWokeName, {
+                                                                  FieldDesc{"CellX", offsetof(CellWoke, cellX), sizeof(int32_t), FieldKind::Int},
+                                                                  FieldDesc{"CellZ", offsetof(CellWoke, cellZ), sizeof(int32_t), FieldKind::Int},
+                                                                  FieldDesc{"Center", offsetof(CellWoke, center), sizeof(Vec3), FieldKind::Vec3},
+                                                                  FieldDesc{"SleptSeconds", offsetof(CellWoke, sleptSeconds), sizeof(float), FieldKind::Float},
+                                                              });
 }
 
 ServerHost::~ServerHost() {
@@ -64,6 +73,10 @@ void ServerHost::tick() {
     if (physics_) {
         ME_PROFILE_SCOPE("Physics: sync");
         physics_->sync(world_, dt);  // entities created / moved since the last tick
+    }
+    {
+        ME_PROFILE_SCOPE("Simulation cells");
+        updateSimulation();
     }
     {
         ME_PROFILE_SCOPE("Characters");
@@ -168,15 +181,27 @@ void ServerHost::moveCharacters() {
         w.writeBool(s.grounded);
     }
 
-    // Everything else with a CharacterController (NPCs): one step per tick towards `move`.
+    // Everything else with a CharacterController (NPCs): one step per tick towards `move`, while
+    // their cell is awake (nobody near: they stand still).
     std::vector<EntityId> npcs(world_.entitiesWith(characterId_).begin(), world_.entitiesWith(characterId_).end());
     for (EntityId e : npcs) {
         if (std::find(playerControlled.begin(), playerControlled.end(), e) != playerControlled.end() || !physics_->hasCharacter(e)) continue;
+        if (const auto* t = static_cast<const Transform*>(world_.get(transformId_, e)); t && !simulation_.awake(t->position)) continue;
         const auto* cc = static_cast<const CharacterController*>(world_.get(characterId_, e));
         Vec3 move = cc->move;
         CharacterState state = physics_->moveCharacter(e, *cc, MoveIntent{move.x, move.z, false}, tickDt);
         physics_->writeCharacter(world_, e, state, move);
     }
+}
+
+void ServerHost::updateSimulation() {
+    viewerPositions_.clear();
+    for (const auto& [conn, c] : clients_)
+        if (c.welcomed)
+            if (const auto* t = static_cast<const Transform*>(world_.get(transformId_, c.viewer))) viewerPositions_.push_back(t->position);
+    simulation_.update(viewerPositions_, time());
+    if (cellWokeEvent_ >= 0)
+        for (const CellWoke& woke : simulation_.woke()) world_.events().emit(static_cast<uint32_t>(cellWokeEvent_), &woke, "Simulation cells");
 }
 
 // ---------------------------------------------------------------- connections & input
@@ -412,45 +437,96 @@ void ServerHost::writeSpawn(BitWriter& w, Client& c, EntityId e) {
     }
 }
 
-void ServerHost::replicate() {
-    // One pass over the world: index positioned entities into the grid and collect
-    // "global" entities (replicated but without a Transform, or AlwaysRelevant) and owned entities.
-    grid_.clear();
-    std::vector<EntityId> globals;
-    std::unordered_map<ClientId, std::vector<EntityId>> owned;
-    world_.forEachEntity([&](EntityId e) {
-        const auto* comps = world_.componentsOf(e);
-        if (serverOnlyId_ != kInvalidComponent && world_.has(serverOnlyId_, e)) return;  // never leaves the server
-        if (staticId_ != kInvalidComponent && world_.has(staticId_, e)) return;          // every client has its own copy
-        bool replicated = false;
+void ServerHost::reclassify(EntityId e) {
+    // Replicated at all? (ServerOnly never leaves the server, every client has its own Static copy.)
+    bool replicated = false;
+    if (const auto* comps = world_.componentsOf(e);
+        comps && !(serverOnlyId_ != kInvalidComponent && world_.has(serverOnlyId_, e)) && !(staticId_ != kInvalidComponent && world_.has(staticId_, e)))
         for (ComponentId id : *comps)
             if (components_.get(id).replicated()) {
                 replicated = true;
                 break;
             }
-        if (!replicated) return;
-        if (ClientId o = world_.owner(e); o != kNoClient) owned[o].push_back(e);
-        const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));
-        bool global = alwaysRelevantId_ != kInvalidComponent && world_.has(alwaysRelevantId_, e);
-        for (size_t g = 0; !global && g < globalComponents_.size(); ++g) global = world_.has(globalComponents_[g], e);
-        if (t && !global) grid_.insert(e, t->position);
-        else globals.push_back(e);
+
+    auto it = tracked_.find(e);
+    if (it != tracked_.end()) {  // forget where it was
+        const Tracked& old = it->second;
+        if (old.placement == Placement::Grid) grid_.remove(e);
+        else if (old.placement == Placement::Wide) wide_.erase(e);
+        else globals_.erase(e);
+        if (old.owner != kNoClient)
+            if (auto o = owned_.find(old.owner); o != owned_.end() && o->second.erase(e) && o->second.empty()) owned_.erase(o);
+        if (!replicated) tracked_.erase(it);
+    }
+    if (!replicated) return;
+
+    Tracked& now = tracked_[e];
+    now.owner = world_.owner(e);
+    const auto* relevance = relevanceId_ != kInvalidComponent ? static_cast<const Relevance*>(world_.get(relevanceId_, e)) : nullptr;
+    now.radius = relevance ? std::max(relevance->radius, 0.0f) : 0.0f;
+    const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));
+    bool global = alwaysRelevantId_ != kInvalidComponent && world_.has(alwaysRelevantId_, e);
+    for (size_t g = 0; !global && g < globalComponents_.size(); ++g) global = world_.has(globalComponents_[g], e);
+    if (!t || global) {
+        now.placement = Placement::Global;
+        globals_.insert(e);
+    } else if (now.radius > settings_.interestRadius) {
+        now.placement = Placement::Wide;  // checked against every client: a grid query that big would cost everyone
+        wide_.insert(e);
+    } else {
+        now.placement = Placement::Grid;
+        grid_.update(e, t->position, now.radius);
+    }
+    if (now.owner != kNoClient) owned_[now.owner].insert(e);
+}
+
+void ServerHost::syncInterest() {
+    // Entities created / destroyed, components added / removed, owners changed.
+    for (EntityId e : world_.takeStructuralChanges()) reclassify(e);
+    // Relevance radii are plain fields: game code may change them any time.
+    if (relevanceId_ != kInvalidComponent) {
+        std::vector<EntityId> changed;
+        world_.forEachWith(relevanceId_, [&](EntityId e, const void* data) {
+            auto it = tracked_.find(e);
+            if (it != tracked_.end() && std::max(static_cast<const Relevance*>(data)->radius, 0.0f) != it->second.radius) changed.push_back(e);
+        });
+        for (EntityId e : changed) reclassify(e);
+    }
+    // Positions: an entity changes its grid cell only when it crossed a cell border.
+    world_.forEachWith(transformId_, [&](EntityId e, const void* data) {
+        if (grid_.contains(e)) {
+            auto it = tracked_.find(e);
+            grid_.update(e, static_cast<const Transform*>(data)->position, it != tracked_.end() ? it->second.radius : 0.0f);
+        }
     });
+}
+
+void ServerHost::replicate() {
+    syncInterest();
 
     for (auto& [conn, c] : clients_) {
         if (!c.welcomed) continue;
 
         // --- who should this client see?
         std::unordered_map<EntityId, float> relevant;
-        for (EntityId e : globals) relevant[e] = 0.0f;
-        if (auto it = owned.find(c.id); it != owned.end())
+        for (EntityId e : globals_) relevant[e] = 0.0f;
+        if (auto it = owned_.find(c.id); it != owned_.end())
             for (EntityId e : it->second) relevant[e] = 0.0f;
         if (const auto* t = static_cast<const Transform*>(world_.get(transformId_, c.viewer))) {
-            const float enter = settings_.interestRadius;
-            const float leave = enter * settings_.interestHysteresis;
-            grid_.query(t->position, leave, [&](EntityId e, float d2) {
-                if (d2 <= enter * enter || c.known.count(e)) relevant.emplace(e, d2);
-            });
+            // An entity comes into view within its radius and leaves beyond radius * hysteresis.
+            const float view = settings_.interestRadius, hysteresis = settings_.interestHysteresis;
+            auto consider = [&](EntityId e, float d2, float radius) {
+                const float enter = radius > 0.0f ? radius : view;
+                const float leave = enter * hysteresis;
+                if (d2 <= enter * enter || (d2 <= leave * leave && c.known.count(e))) relevant.emplace(e, d2);
+            };
+            grid_.query(t->position, view * hysteresis, consider);
+            for (EntityId e : wide_) {
+                const auto* wt = static_cast<const Transform*>(world_.get(transformId_, e));
+                if (!wt) continue;
+                const float dx = wt->position.x - t->position.x, dz = wt->position.z - t->position.z;
+                consider(e, dx * dx + dz * dz, tracked_[e].radius);
+            }
         }
 
         BitWriter reliable;

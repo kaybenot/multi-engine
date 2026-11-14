@@ -52,6 +52,21 @@ public:
     void forEachEntity(F&& f) const {
         for (const auto& [id, rec] : entities_) f(id);
     }
+    // Every entity with component c and its data, in storage order: f(EntityId, const void*).
+    // Faster than entitiesWith() + get() (no lookups). Do not add / remove c while iterating.
+    template <class F>
+    void forEachWith(ComponentId c, F&& f) const {
+        if (c >= pools_.size()) return;
+        const Pool& pool = pools_[c];
+        for (size_t i = 0; i < pool.dense.size(); ++i) f(pool.dense[i], static_cast<const void*>(pool.data.data() + i * pool.stride));
+    }
+
+    // Structural changes, for hosts that keep indexes over the world (the server's interest
+    // management): entities created or destroyed, components added or removed, owner changed.
+    // Off by default; when on, takeStructuralChanges() returns the entities touched since the
+    // last call (destroyed ones included; an entity may appear more than once).
+    void trackStructuralChanges(bool on);
+    std::vector<EntityId> takeStructuralChanges();
 
     // Client worlds hand out local ids from a separate range (see kFirstLocalEntity).
     void useLocalIdRange() { nextId_ = kFirstLocalEntity; }
@@ -71,12 +86,16 @@ private:
     struct EntityRecord {
         ClientId owner = kNoClient;
         std::vector<ComponentId> components;
+        bool changeQueued = false;  // already in changed_
     };
+    void noteChange(EntityId e, EntityRecord* record);
 
     const ComponentRegistry& registry_;
     std::vector<Pool> pools_;
     std::unordered_map<EntityId, EntityRecord> entities_;
     EntityId nextId_ = 1;
+    bool trackChanges_ = false;
+    std::vector<EntityId> changed_;
     EventBus events_;
     static const std::vector<EntityId> kEmpty;
 };

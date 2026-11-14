@@ -65,13 +65,15 @@ Zmieniasz go na serwerze przez `ref` ([World.Get](api:World.Get)); replikacja sa
 
 ## Ustawienia
 
-Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyślnie 20 Hz), zasięg widzenia, maksymalna liczba graczy, budżet snapshotu (bajty na klienta na tick) i opóźnienie interpolacji klientów. Ustawienia projektu → **Prediction**: kiedy i jak płynnie klient poprawia przewidzianą postać.
+Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyślnie 20 Hz), zasięg widzenia, maksymalna liczba graczy, budżet snapshotu (bajty na klienta na tick), opóźnienie interpolacji klientów i uśpione komórki (rozmiar komórki, jak długo komórka nie śpi po wyjściu ostatniego gracza, co który tick działają dalekie komórki). Ustawienia projektu → **Prediction**: kiedy i jak płynnie klient poprawia przewidzianą postać.
 
 | Chcesz | Użyj |
 |---|---|
 | wysłać do jednego gracza / wszystkich blisko encji / wszystkich | [ServerNet.Send](api:ServerNet.Send), [SendNearby](api:ServerNet.SendNearby), [Broadcast](api:ServerNet.Broadcast) |
 | z której encji patrzy gracz (środek zasięgu widzenia) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
 | encję wysyłaną wszystkim bez względu na odległość | komponent [AlwaysRelevant](api:AlwaysRelevant) |
+| inny zasięg widzenia dla jednej encji (punkt orientacyjny widoczny z daleka, kamyk tylko z bliska) | komponent [Relevance](api:Relevance): jego promień zamiast zasięgu widzenia (tylko serwer; zmiana działa od następnego ticka) |
+| pomijać pracę tam, gdzie nie ma graczy (uśpione komórki) | [Simulation.ShouldTick](api:Simulation.ShouldTick) / [Simulation.Lod](api:Simulation.Lod); nadrabianie w handlerze zdarzenia [CellWoke](api:CellWoke). Postacie NPC w uśpionych komórkach same stoją w miejscu |
 | encję sceny tylko na serwerze (spawner, punkt startu) | komponent `ServerOnly` (Encja → Znacznik serwera) |
 | encję sceny tylko u klientów, każdy z własną kopią (kamera, dekoracje, efekty) | komponent `ClientOnly` (Encja → Kamera dodaje go sama): serwer jej nie tworzy, klient tworzy ją z lokalnym id przed startem kodu gry |
 | geometrię poziomu, która się nie rusza i nie ma danych gry (teren, skały, budynki, drzewa) | komponent [Static](api:Static) (Inspector → **Oznacz jako Static**, Hierarchy → **Zaznacz kandydatów na Static**; nowe tereny mają go od razu): nigdy nie jest replikowany, więc nie kosztuje pasma. Serwer i każdy klient wczytują go ze sceny sami; serwer trzyma tylko to, z czym symuluje (kolizje, teren, woda), klienci wszystko, z lokalnymi id |

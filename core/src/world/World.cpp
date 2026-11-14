@@ -18,13 +18,13 @@ World::World(const ComponentRegistry& registry) : registry_(registry) {
 EntityId World::create() {
     while (entities_.count(nextId_) || nextId_ == kInvalidEntity) ++nextId_;
     EntityId id = nextId_++;
-    entities_.emplace(id, EntityRecord{});
+    noteChange(id, &entities_.emplace(id, EntityRecord{}).first->second);
     return id;
 }
 
 bool World::createWithId(EntityId id) {
     if (id == kInvalidEntity || entities_.count(id)) return false;
-    entities_.emplace(id, EntityRecord{});
+    noteChange(id, &entities_.emplace(id, EntityRecord{}).first->second);
     return true;
 }
 
@@ -33,6 +33,7 @@ void World::destroy(EntityId e) {
     if (it == entities_.end()) return;
     auto comps = it->second.components;  // copy: remove() edits the record
     for (ComponentId c : comps) remove(c, e);
+    noteChange(e, &entities_.at(e));
     entities_.erase(e);
 }
 
@@ -48,6 +49,7 @@ void* World::add(ComponentId c, EntityId e) {
     pool.index[e] = slot;
     pool.data.resize(pool.data.size() + pool.stride, 0);
     it->second.components.push_back(c);
+    noteChange(e, &it->second);
     uint8_t* data = pool.data.data() + size_t{slot} * pool.stride;
     const auto& defaults = registry_.get(c).defaults;
     if (!defaults.empty()) std::memcpy(data, defaults.data(), defaults.size());
@@ -76,6 +78,7 @@ void World::remove(ComponentId c, EntityId e) {
     if (it != entities_.end()) {
         auto& list = it->second.components;
         list.erase(std::remove(list.begin(), list.end(), c), list.end());
+        noteChange(e, &it->second);
     }
 }
 
@@ -93,7 +96,10 @@ const void* World::get(ComponentId c, EntityId e) const {
 
 void World::setOwner(EntityId e, ClientId owner) {
     auto it = entities_.find(e);
-    if (it != entities_.end()) it->second.owner = owner;
+    if (it != entities_.end()) {
+        if (it->second.owner != owner) noteChange(e, &it->second);
+        it->second.owner = owner;
+    }
 }
 
 ClientId World::owner(EntityId e) const {
@@ -108,6 +114,25 @@ const std::vector<ComponentId>* World::componentsOf(EntityId e) const {
 
 const std::vector<EntityId>& World::entitiesWith(ComponentId c) const {
     return c < pools_.size() ? pools_[c].dense : kEmpty;
+}
+
+void World::noteChange(EntityId e, EntityRecord* record) {
+    if (!trackChanges_ || record->changeQueued) return;
+    record->changeQueued = true;
+    changed_.push_back(e);
+}
+
+void World::trackStructuralChanges(bool on) {
+    trackChanges_ = on;
+    if (!on) takeStructuralChanges();
+}
+
+std::vector<EntityId> World::takeStructuralChanges() {
+    std::vector<EntityId> out;
+    out.swap(changed_);
+    for (EntityId e : out)
+        if (auto it = entities_.find(e); it != entities_.end()) it->second.changeQueued = false;
+    return out;
 }
 
 }  // namespace me

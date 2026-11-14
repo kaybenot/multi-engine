@@ -12,7 +12,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 10;
+inline constexpr uint32_t kApiVersion = 11;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -102,6 +102,9 @@ struct NativeApi {
     // v10: the editor's functions for C# editor extensions (me::editor EditorGuiApi, see the
     // editor's ManagedEditor.cpp); null outside the editor.
     const void* (*editorApi)();
+    // v11: sleeping cells of a server (me/replication/SimulationCells.h): the simulation level of
+    // detail at a position (0 near, 1 far, 2 asleep) and the tick interval of far cells.
+    int32_t (*serverSimulationLod)(void* server, const float* position3, uint32_t* farTickInterval);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

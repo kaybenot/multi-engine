@@ -38,6 +38,8 @@
 #include "me/profiler/Recorder.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/replication/InterestGrid.h"
+#include "me/replication/SimulationCells.h"
 #include "me/runtime/PlaySession.h"
 #include "me/world/Builtins.h"
 #include "me/world/EventBus.h"
@@ -1225,6 +1227,270 @@ static void testSceneLayers() {
     }
 }
 
+// ---------------------------------------------------------------- interest management, sleeping cells
+
+static void testStructuralChanges() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    reg.finalize();
+    World w(reg);
+    const EntityId a = w.create();  // before tracking: not reported
+    CHECK(w.takeStructuralChanges().empty());
+    w.trackStructuralChanges(true);
+    const EntityId b = w.create();
+    w.add<Transform>(b);
+    w.add<Transform>(b);  // already there: no change
+    std::vector<EntityId> changes = w.takeStructuralChanges();
+    CHECK(changes.size() == 1 && changes[0] == b);
+    w.get<Transform>(b)->position.x = 5.0f;  // field writes are not structural
+    CHECK(w.takeStructuralChanges().empty());
+    w.setOwner(a, 3);
+    w.setOwner(a, 3);  // same owner: no change
+    w.destroy(b);
+    changes = w.takeStructuralChanges();
+    CHECK(changes.size() == 2 && std::count(changes.begin(), changes.end(), a) == 1 && std::count(changes.begin(), changes.end(), b) == 1);
+    w.add<Static>(a);
+    w.remove(reg.idOf(kStaticName), a);
+    changes = w.takeStructuralChanges();
+    CHECK(changes.size() == 1 && changes[0] == a);
+
+    // forEachWith: every entity with the component, with its data
+    World v(reg);
+    for (int i = 0; i < 5; ++i) v.add<Transform>(v.create())->position.x = static_cast<float>(i);
+    float sum = 0;
+    size_t count = 0;
+    v.forEachWith(reg.id<Transform>(), [&](EntityId e, const void* data) {
+        sum += static_cast<const Transform*>(data)->position.x;
+        count += v.alive(e) ? 1 : 0;
+    });
+    CHECK(count == 5 && sum == 10.0f);
+}
+
+static void testInterestGrid() {
+    InterestGrid grid(32.0f);
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> place(-500.0f, 500.0f), step(-3.0f, 3.0f);
+    std::vector<Vec3> pos(400);
+    for (size_t i = 0; i < pos.size(); ++i) {
+        pos[i] = {place(rng), 0.0f, place(rng)};
+        grid.update(static_cast<EntityId>(i + 1), pos[i]);
+    }
+    CHECK(grid.size() == pos.size());
+    size_t updates = 0, mismatches = 0;
+    for (int frame = 0; frame < 60; ++frame) {
+        for (size_t i = 0; i < pos.size(); ++i) {
+            pos[i].x += step(rng);
+            pos[i].z += step(rng);
+            if (grid.contains(static_cast<EntityId>(i + 1))) {
+                grid.update(static_cast<EntityId>(i + 1), pos[i]);
+                ++updates;
+            }
+        }
+        if (frame % 10 == 0) grid.remove(static_cast<EntityId>(frame + 1));  // some leave
+        const Vec3 center{place(rng), 0.0f, place(rng)};
+        const float radius = 120.0f;
+        std::vector<EntityId> found;
+        grid.query(center, radius, [&](EntityId e, float, float) { found.push_back(e); });
+        std::sort(found.begin(), found.end());
+        std::vector<EntityId> expected;
+        for (size_t i = 0; i < pos.size(); ++i) {
+            const EntityId e = static_cast<EntityId>(i + 1);
+            const float dx = pos[i].x - center.x, dz = pos[i].z - center.z;
+            if (grid.contains(e) && dx * dx + dz * dz <= radius * radius) expected.push_back(e);
+        }
+        if (found != expected) ++mismatches;
+    }
+    CHECK(mismatches == 0);
+    CHECK(grid.size() == pos.size() - 6);
+    // Incremental: entities change cells only when they cross a border (a few percent of the moves).
+    std::printf("  %zu updates, %llu cell changes\n", updates, static_cast<unsigned long long>(grid.cellChanges()));
+    CHECK(grid.cellChanges() > 0 && grid.cellChanges() < updates / 5);
+}
+
+static void testSimulationCells() {
+    SimulationSettings s;
+    s.cellSize = 100.0f;
+    s.sleepDelay = 5.0f;
+    s.farTickInterval = 4;
+    SimulationCells cells(s, 150.0f);  // wake radius: 150 + 100
+    cells.update({}, 0.0);
+    CHECK(cells.lod({0, 0, 0}) == SimulationLod::Asleep && cells.awakeCount() == 0);
+    cells.update({{10, 0, 10}}, 1.0);
+    CHECK(cells.lod({50, 0, 50}) == SimulationLod::Near);
+    CHECK(cells.lod({220, 0, 0}) == SimulationLod::Far);     // cell 2: 190 m away, awake but unseen
+    CHECK(cells.lod({420, 0, 0}) == SimulationLod::Asleep);  // cell 4: beyond the wake radius
+    bool wokeOrigin = false;
+    for (const CellWoke& w : cells.woke())
+        if (w.cellX == 0 && w.cellZ == 0) wokeOrigin = std::abs(w.sleptSeconds - 1.0f) < 1e-4f && w.center.x == 50.0f;
+    CHECK(wokeOrigin);
+    int ticks = 0;
+    for (Tick t = 0; t < 8; ++t) ticks += cells.shouldTick({220, 0, 0}, 7, t) ? 1 : 0;
+    CHECK(ticks == 2);  // far: every 4th tick
+    CHECK(cells.shouldTick({50, 0, 50}, 7, 3) && !cells.shouldTick({420, 0, 0}, 7, 0));
+
+    cells.update({{5000, 0, 0}}, 2.0);  // the player left: still awake for a while
+    CHECK(cells.lod({50, 0, 50}) == SimulationLod::Far);
+    CHECK(!cells.woke().empty());  // around the new position
+    cells.update({{5000, 0, 0}}, 7.5);
+    CHECK(cells.lod({50, 0, 50}) == SimulationLod::Asleep);
+    cells.update({{10, 0, 10}}, 10.0);
+    float slept = -1;
+    for (const CellWoke& w : cells.woke())
+        if (w.cellX == 0 && w.cellZ == 0) slept = w.sleptSeconds;
+    CHECK(std::abs(slept - 2.5f) < 1e-3f);
+
+    s.sleep = false;
+    SimulationCells off(s, 150.0f);
+    off.update({}, 0.0);
+    CHECK(off.lod({10000, 0, 0}) == SimulationLod::Near && off.woke().empty());
+}
+
+// Per-entity view distance (Relevance) and the incremental index in a play session.
+class RelevanceTestModule final : public IGameModule {
+public:
+    const char* name() const override { return "relevance-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        registerNetComponents(c);  // Relevance, Static (a session without packages has none)
+        return true;
+    }
+    class Server final : public IServerListener {
+    public:
+        Server(ServerHost& s, RelevanceTestModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            auto make = [&](Vec3 p, float radius) {
+                const EntityId e = w.create();
+                w.add<Transform>(e)->position = p;
+                if (radius > 0) w.add<Relevance>(e)->radius = radius;
+                return e;
+            };
+            m_.near = make({50, 0, 0}, 0);         // within the view distance (120 m)
+            m_.landmark = make({400, 0, 0}, 500);  // far, but seen from 500 m
+            m_.pebble = make({0, 0, 60}, 30);      // close, but only seen from 30 m
+            m_.away = make({0, 0, 300}, 0);        // too far
+        }
+        void onClientConnected(ClientId c) override {
+            World& w = s_.world();
+            const EntityId e = w.create();
+            w.add<Transform>(e);
+            w.setOwner(e, c);
+            s_.setViewer(c, e);
+        }
+
+    private:
+        ServerHost& s_;
+        RelevanceTestModule& m_;
+    };
+    std::unique_ptr<IServerListener> createServerListener(ServerHost& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    EntityId near = kInvalidEntity, landmark = kInvalidEntity, pebble = kInvalidEntity, away = kInvalidEntity;
+};
+
+static void testRelevance() {
+    RelevanceTestModule module;
+    PlaySettings ps;
+    ps.server.interestRadius = 120.0f;
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    auto run = [&](int frames) {
+        for (int i = 0; i < frames; ++i) session.update(1.0f / 30.0f);
+    };
+    run(30);
+    ServerHost& server = session.server();
+    const ClientId c = session.client(0).id();
+    CHECK(server.knows(c, module.near));
+    CHECK(server.knows(c, module.landmark));
+    CHECK(!server.knows(c, module.pebble));
+    CHECK(!server.knows(c, module.away));
+    CHECK(session.client(0).world().alive(module.landmark));
+
+    // Radii are plain fields: a change is noticed without any structural change.
+    server.world().get<Relevance>(module.pebble)->radius = 100.0f;
+    run(10);
+    CHECK(server.knows(c, module.pebble));
+    // Leaving and coming back through the grid.
+    server.world().get<Transform>(module.near)->position = {1000, 0, 0};
+    run(10);
+    CHECK(!server.knows(c, module.near) && !session.client(0).world().alive(module.near));
+    server.world().get<Transform>(module.near)->position = {30, 0, 0};
+    run(10);
+    CHECK(server.knows(c, module.near));
+    // Static at run time: taken out of replication.
+    server.world().add<Static>(module.near);
+    run(10);
+    CHECK(!server.knows(c, module.near) && !session.client(0).world().alive(module.near));
+    CHECK(!server.interest().contains(module.near));
+}
+
+// NPC characters stand still in sleeping cells; CellWoke is emitted when a player comes.
+class SleepTestModule final : public IGameModule {
+public:
+    const char* name() const override { return "sleep-test"; }
+    bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
+    class Server final : public IServerListener {
+    public:
+        Server(ServerHost& s, SleepTestModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            addBox(w, {0, -1, 0}, {400, 1, 400}, BodyMotion::Static, false);
+            addBox(w, {3000, -1, 0}, {400, 1, 400}, BodyMotion::Static, false);
+            auto npc = [&](Vec3 p) {
+                const EntityId e = w.create();
+                w.add<Transform>(e)->position = p;
+                *w.add<CharacterController>(e) = CharacterController{};
+                w.get<CharacterController>(e)->move = {1, 0, 0};
+                return e;
+            };
+            m_.awakeNpc = npc({5, 0, 5});
+            m_.sleepingNpc = npc({3000, 0, 0});
+        }
+        void onClientConnected(ClientId c) override {
+            World& w = s_.world();
+            const EntityId e = w.create();
+            w.add<Transform>(e)->position = {0, 0, -5};
+            w.setOwner(e, c);
+            s_.setViewer(c, e);
+            m_.viewer = e;
+        }
+
+    private:
+        ServerHost& s_;
+        SleepTestModule& m_;
+    };
+    std::unique_ptr<IServerListener> createServerListener(ServerHost& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    EntityId awakeNpc = kInvalidEntity, sleepingNpc = kInvalidEntity, viewer = kInvalidEntity;
+};
+
+static void testSleepingCells() {
+    SleepTestModule module;
+    PlaySettings ps;
+    PackageSet modules;  // physics on
+    modules.load(ProjectSettings{}, kContextServer | kContextClient);
+    PlaySession session(module, ps, &modules);
+    CHECK(session.start());
+    auto run = [&](float seconds) {
+        for (int i = 0; i < static_cast<int>(seconds * 60.0f); ++i) session.update(1.0f / 60.0f);
+    };
+    run(2.0f);
+    World& w = session.server().world();
+    const Vec3 a = w.get<Transform>(module.awakeNpc)->position, b = w.get<Transform>(module.sleepingNpc)->position;
+    std::printf("  awake NPC walked %.2f m, sleeping NPC %.2f m\n", a.x - 5.0f, b.x - 3000.0f);
+    CHECK(a.x > 6.0f);                     // walked
+    CHECK(b.x == 3000.0f && b.y == 0.0f);  // did not move at all (not even fall)
+    const int32_t woke = w.events().find(kCellWokeName);
+    CHECK(woke >= 0);
+    if (woke < 0) return;
+    const uint64_t emitted = w.events().type(static_cast<uint32_t>(woke)).stats.emitted;
+    CHECK(emitted > 0);
+    // The player goes there: that cell wakes up (CellWoke) and its NPC starts walking.
+    w.get<Transform>(module.viewer)->position = {2990, 0, 0};
+    run(1.0f);
+    CHECK(w.get<Transform>(module.sleepingNpc)->position.x > 3000.5f);
+    CHECK(w.events().type(static_cast<uint32_t>(woke)).stats.emitted > emitted);
+}
+
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
     CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
@@ -1297,6 +1563,11 @@ int main(int argc, char** argv) {
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
+        {"world structural changes", testStructuralChanges},
+        {"interest grid (incremental)", testInterestGrid},
+        {"simulation cells (sleep, level of detail)", testSimulationCells},
+        {"per-entity view distance (Relevance)", testRelevance},
+        {"NPCs in sleeping cells", testSleepingCells},
         {"input controls", testInputControls},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
@@ -1310,6 +1581,7 @@ int main(int argc, char** argv) {
     for (auto& t : tests) {
         int before = g_failures;
         std::printf("[ RUN  ] %s\n", t.name);
+        std::fflush(stdout);  // a crash still shows which test it was
         t.fn();
         std::printf("[ %s ] %s\n", g_failures == before ? " OK " : "FAIL", t.name);
     }

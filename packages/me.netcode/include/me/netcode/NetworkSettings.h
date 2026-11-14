@@ -18,6 +18,11 @@ struct NetworkSettings {
     uint32_t maxClients = 4096;
     uint32_t snapshotBudgetBytes = 1200; // unreliable bytes per client per tick
     float interpolationDelay = 0.1f;     // seconds clients stay behind the server (smoothness vs lag)
+    // Sleeping cells (SimulationCells.h): parts of the world without players are not simulated.
+    bool sleepCells = true;
+    float simulationCellSize = 128.0f;   // m
+    float sleepDelay = 10.0f;            // s without players nearby before a cell sleeps
+    uint32_t farTickInterval = 4;        // awake cells no player sees: game code ticks every Nth tick
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;

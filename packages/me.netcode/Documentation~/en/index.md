@@ -65,13 +65,15 @@ Change it on the server through `ref` ([World.Get](api:World.Get)); replication 
 
 ## Settings
 
-Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick) and the interpolation delay of clients. Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.
+Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick), the interpolation delay of clients and sleeping cells (cell size, how long a cell stays awake after the last player left, how often far cells tick). Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.
 
 | You want | Use |
 |---|---|
 | send to one player / everybody near an entity / everybody | [ServerNet.Send](api:ServerNet.Send), [SendNearby](api:ServerNet.SendNearby), [Broadcast](api:ServerNet.Broadcast) |
 | which entity a player looks from (view distance center) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
 | an entity sent to everybody regardless of distance | the [AlwaysRelevant](api:AlwaysRelevant) component |
+| a different view distance for one entity (a landmark seen from afar, a pebble only up close) | the [Relevance](api:Relevance) component: its radius instead of the view distance (server only; a change counts from the next tick) |
+| skip work where no player is (sleeping cells) | [Simulation.ShouldTick](api:Simulation.ShouldTick) / [Simulation.Lod](api:Simulation.Lod); catch up in a handler of the [CellWoke](api:CellWoke) event. NPC characters in sleeping cells stand still by themselves |
 | a scene entity on the server only (spawner, start point) | the `ServerOnly` component (Entity → Server-only Marker) |
 | a scene entity on clients only, each with its own copy (camera, decoration, effects) | the `ClientOnly` component (Entity → Camera adds it): the server does not create it, every client creates it with a local id before the game code starts |
 | level geometry that never moves and has no game data (terrain, rocks, buildings, trees) | the [Static](api:Static) component (Inspector → **Mark Static**, Hierarchy → **Select Static candidates**; new terrains have it): never replicated, so it costs no bandwidth. The server and every client load it from the scene themselves; the server keeps only what it simulates with (colliders, terrain, water), clients keep everything, with local ids |
