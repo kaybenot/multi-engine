@@ -134,6 +134,7 @@ std::vector<DocPage> docPages(const fs::path& engineDir, const std::string& lang
         std::sort(files.begin(), files.end());
         for (const fs::path& f : files) pages.push_back({prefix + pathToUtf8(f.stem()), firstHeading(f), f});
     };
+    addFolder(engineDir / "docs" / "tutorials", "tutorials/");
     addFolder(engineDir / "docs" / "manual", "manual/");
     for (const PackageManifest& m : PackageCatalog::instance().packages())
         if (!m.folder.empty()) addFolder(m.folder / "Documentation~", "packages/" + m.id + "/");

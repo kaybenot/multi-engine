@@ -162,6 +162,7 @@ void EditorApp::drawMainMenu() {
 
     if (ImGui::BeginMenu(tr("Help"))) {
         if (ImGui::MenuItem(tr("Documentation"))) openDocumentation();
+        if (ImGui::MenuItem(tr("Tutorials (first steps)"))) openDocumentation("tutorials/start.html");
         if (ImGui::MenuItem(tr("C# API Reference"))) openDocumentation("api/index.html");
         if (ImGui::MenuItem(tr("Scripting Guide"))) openDocumentation("manual/scripting.html");
         if (ImGui::MenuItem(tr("Packages"))) openDocumentation("manual/packages.html");
@@ -208,6 +209,7 @@ void EditorApp::drawHubMenu() {
     }
     if (ImGui::BeginMenu(tr("Help"))) {
         if (ImGui::MenuItem(tr("Documentation"))) openDocumentation();
+        if (ImGui::MenuItem(tr("Tutorials (first steps)"))) openDocumentation("tutorials/start.html");
         if (ImGui::MenuItem(tr("About Multi Engine"))) openModal(Modal::About);
         if (ImGui::MenuItem(tr("Show Engine Folder"))) revealInFileManager(options_.engineDir);
         ImGui::EndMenu();

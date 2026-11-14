@@ -1,0 +1,40 @@
+# Start here
+
+These tutorials take you from an empty project to a small multiplayer game: a few players run around a level and collect coins, while the server enforces the rules and keeps the score in a database. Each part takes 10–20 minutes and ends with something you can run. They are meant to be read in order.
+
+| Part | What you learn |
+|---|---|
+| [1. Your first scene](first-scene.md) | the project hub, the editor's windows, entities and components, light and camera, play mode (F5) |
+| [2. Your first script](first-script.md) | a component and a server system in C#, hot reload, what reaches the clients (`[Sync]`) |
+| [3. The player character](player.md) | prefabs, spawning players, movement with prediction, a follow camera, two clients at once |
+| [4. Coins](coins.md) | RPC messages both ways, validation on the server, events, fields only the owner sees |
+| [5. Saving and building](saving-and-build.md) | a database without SQL, the Database window, a server and a client that run without the editor |
+
+## Before you start
+
+- The engine is built (`build.bat`), or you have an unpacked release with `MultiEngine.bat`. Start the editor with `build.bat editor` or `MultiEngine.bat`.
+- You know basic C# (classes, structs, loops). You do not need to know Unity or network programming.
+- The editor can be in English or Polish (Edit → Preferences → Language). These pages use the English names.
+
+## Three things worth knowing up front
+
+**1. Entities, components, systems (ECS).** There are no game object classes like `MonoBehaviour`. An **entity** is just a number. A **component** is a piece of data attached to an entity (position, model, health). A **system** is code that goes over the entities with given components every tick and does something with them. An enemy is an entity with `Transform`, `Model` and, say, `Health`; its behavior is a system that reads `Health`.
+
+**2. The server decides, the client shows.** Every game is networked, even with one player. The server runs all the game logic and sends each client what it can see. The client reads the player's input, draws and plays effects. Play mode in the editor (F5) runs the server and the clients in one process, so from the first minute you see the game the way players will.
+
+**3. Three script folders.** Where a file lives decides who gets it:
+
+| Folder | What you write there | Who gets it |
+|---|---|---|
+| `Scripts/Shared` | components, messages, events | server and client |
+| `Scripts/Server` | game logic (`ServerSystem`) | the server only |
+| `Scripts/Client` | input, camera, effects (`ClientSystem`) | the client only |
+
+Server code never ships to players, so it cannot be read or changed on their side.
+
+## When something does not work
+
+- The **Console** (Ctrl+Shift+C) shows compile errors and exceptions of game code. Double-click an error to open the file at that line.
+- In the code editor, hover a name to see what it does, or press **F1** to open its page in this documentation.
+- The code editor underlines code that compiles but would not work in the game (rules [ME1xx](rules.md)) and says why.
+- Every part of the engine is described in full in the [manual](scripting.md) and on the package pages.

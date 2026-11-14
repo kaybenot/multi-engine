@@ -114,7 +114,7 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Okno** | Ogólne (Scena, Gra, Inspektor, Hierarchia, Projekt, Konsola, Akcje wejścia), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; Prefs; okna pakietów: Profiler, Debugger klatki), Baza danych (Ctrl+9), Kontrola wersji, Przywróć układ okien |
 | **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje pakietów |
 | **Okno → Asystenci AI (MCP)** | Serwer MCP edytora: jak podłączyć Claude Code / Claude Desktop / Cursor / VS Code, podłączeni klienci, włączanie i wyłączanie narzędzi, tryb tylko do odczytu, historia wywołań (opis w „Asystenci AI (MCP)”) |
-| **Pomoc** | Dokumentacja, dokumentacja API C#, przewodnik po skryptach, przewodnik po silniku (ten plik), O programie, folder silnika, logi i raporty awarii |
+| **Pomoc** | Dokumentacja, tutoriale (pierwsze kroki), dokumentacja API C#, przewodnik po skryptach, przewodnik po silniku (ten plik), O programie, folder silnika, logi i raporty awarii |
 
 Pakiety dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszystkie kształty kolizji” robi pakiet fizyki).
 
@@ -183,6 +183,7 @@ Serwer mówi standardowym LSP, więc można go podłączyć do innych edytorów 
 
 `build.bat` przy każdym budowaniu generuje stronę dokumentacji w `bin/docs` (po polsku i po angielsku), podzieloną jak dokumentacja Unity:
 
+- **tutoriale** (`docs/tutorials/<język>/*.md`): pierwsza gra sieciowa krok po kroku, od pustego projektu do builda, dla osób, które pierwszy raz widzą silnik (Pomoc → Tutoriale albo przycisk **Tutoriale** w hubie); strony mają linki „wstecz / dalej”;
 - **podręcznik** rdzenia (`docs/manual/<język>/*.md`): skrypty C#, edytor kodu, zapis danych, pakiety, ten README;
 - **strona każdego pakietu** (`packages/<id>/Documentation~/<język>/*.md`): do czego służy, **przykład użycia**, a do tego - dopisane automatycznie z `package.json` i kodu - czego wymaga, kto go wymaga, gdzie działa, jakie ma biblioteki, przykłady do zaimportowania (`Samples~`), jego API C# i nagłówki C++;
 - **API C#** z komentarzy `///` w `Engine.Managed` i w assembly pakietów (brak komentarza przy publicznym typie albo składowej jest błędem kompilacji), pogrupowane na rdzeń i pakiety;

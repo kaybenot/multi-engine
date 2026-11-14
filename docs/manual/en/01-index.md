@@ -1,7 +1,10 @@
 # Introduction
 
-The Multi Engine documentation has four parts:
+> **New to the engine?** Start with the [tutorials](start.md): in five short parts you build a small multiplayer game, from an empty project to a build.
 
+The Multi Engine documentation has these parts:
+
+- **[Tutorials](start.md)**: your first game, step by step. The best place to begin.
 - **The manual** (this section): how to write a game. Start with [C# scripting](scripting.md), then [input and cameras](input-and-cameras.md) (input actions, cameras as entities, the Scene and Game views), the [code editor](code-editor.md), [saving data](data.md) (database, player settings) and [the editor](editor.md) (hierarchy folders, typed asset fields, the project's layout, themes, editor extensions in C#).
 - **[Packages](../index.html#packages)**: the engine is a small core plus packages (networking, physics, rendering, the database, editor tools...). Every package has its own pages: what it does, what it needs, a usage example, samples to import and its API. [How packages work](packages.md), including adding your own to a compiled engine.
 - **[The API reference](../api/index.html)**: every type and member of the engine's C# API, with descriptions, parameters and examples. It is generated from the `///` comments of the engine's code by every build (`build.bat`), so it always matches the version you use.

@@ -16,6 +16,7 @@ namespace MultiEngine.Tools.Docs;
 ///
 ///   &lt;out&gt;/index.html                     language choice
 ///   &lt;out&gt;/&lt;lang&gt;/index.html              start page: the core and every package
+///   &lt;out&gt;/&lt;lang&gt;/tutorials/*.html        docs/tutorials/&lt;lang&gt;/*.md: step-by-step first steps, in order (with previous / next links)
 ///   &lt;out&gt;/&lt;lang&gt;/manual/*.html           docs/manual/&lt;lang&gt;/*.md (the core), the engine README, the analyzer rules
 ///   &lt;out&gt;/&lt;lang&gt;/packages/&lt;id&gt;/*.html    one section per engine package: its package.json (what it needs,
 ///                                     where it runs), packages/&lt;id&gt;/Documentation~/&lt;lang&gt;/*.md
@@ -38,6 +39,7 @@ internal sealed partial class DocGenerator
     private List<INamedTypeSymbol> _types = new();
     private EngineSources _sources = null!;
     private readonly List<ManualPage> _manual = new();
+    private readonly List<ManualPage> _tutorials = new();
     private int _pages;
 
     private sealed record ManualPage(string Slug, string Title, string Html, List<(int Level, string Text, string Id)> Headings, string Note);
@@ -161,9 +163,21 @@ internal sealed partial class DocGenerator
         Directory.CreateDirectory(Path.Combine(dir, "api"));
         Directory.CreateDirectory(Path.Combine(dir, "manual"));
 
+        LoadTutorials(lang);
         LoadManual(lang);
         LoadPackageDocs(lang);
         var search = new List<object[]>();
+
+        // tutorials: one path through the engine, each page links to the previous and the next one
+        for (int i = 0; i < _tutorials.Count; i++)
+        {
+            var page = _tutorials[i];
+            string body = (page.Note.Length > 0 ? $"<div class=\"note\">{page.Note}</div>\n" : "") + page.Html + TutorialNav(s, i);
+            WritePage(lang, $"tutorials/{page.Slug}.html", page.Title, body, Toc(page.Headings), "tutorials:" + page.Slug);
+            search.Add(new object[] { page.Title, s["Tutorials"], $"tutorials/{page.Slug}.html", "" });
+            foreach (var h in page.Headings.Where(h => h.Level is 2 or 3))
+                search.Add(new object[] { h.Text, page.Title, $"tutorials/{page.Slug}.html#{h.Id}", "" });
+        }
 
         // manual pages
         foreach (var page in _manual)
@@ -202,11 +216,34 @@ internal sealed partial class DocGenerator
         File.WriteAllText(Path.Combine(_output, "assets", $"search-{lang}.js"), $"window.ME_SEARCH={json};\n", new UTF8Encoding(false));
     }
 
+    private void LoadTutorials(string lang)
+    {
+        _tutorials.Clear();
+        _tutorials.AddRange(LoadPages(lang, "tutorials"));
+    }
+
     private void LoadManual(string lang)
     {
         _manual.Clear();
         var s = Strings.For(lang);
-        string root = Path.Combine(_engineDir, "docs", "manual");
+        _manual.AddRange(LoadPages(lang, "manual"));
+        // the engine's README: the full tour of the engine (Polish)
+        string readme = Path.Combine(_engineDir, "README.md");
+        if (File.Exists(readme))
+        {
+            var md = new Markdown(target => ResolveLink(target, "manual/", readme: true));
+            string html = md.ToHtml(File.ReadAllText(readme));
+            _manual.Add(new ManualPage("engine", s["Engine guide (README)"], html, md.Headings, lang == "pl" ? "" : s["This page is in Polish."]));
+        }
+    }
+
+    /// <summary>docs/&lt;section&gt;/&lt;lang&gt;/*.md in file name order ("01-start.md" -> slug "start"), with the
+    /// other language's pages where this one has none.</summary>
+    private List<ManualPage> LoadPages(string lang, string section)
+    {
+        var s = Strings.For(lang);
+        var pages = new List<ManualPage>();
+        string root = Path.Combine(_engineDir, "docs", section);
         var files = new Dictionary<string, (string Path, string Lang)>();
         // every page of the language, plus the other languages' pages it lacks
         foreach (var l in new[] { lang }.Concat(s_languages.Where(x => x != lang)))
@@ -223,20 +260,40 @@ internal sealed partial class DocGenerator
         {
             string slug = Regex.Replace(name, @"^\d+[-_.]", "");
             string text = File.ReadAllText(path);
-            var md = new Markdown(target => ResolveLink(target, "manual/"));
+            var md = new Markdown(target => ResolveLink(target, section + "/"));
             string html = md.ToHtml(text);
             string title = md.Headings.FirstOrDefault(h => h.Level == 1).Text ?? slug;
             string note = fileLang != lang ? s["This page is not translated yet."] : "";
-            _manual.Add(new ManualPage(slug, title, html, md.Headings, note));
+            pages.Add(new ManualPage(slug, title, html, md.Headings, note));
         }
-        // the engine's README: the full tour of the engine (Polish)
-        string readme = Path.Combine(_engineDir, "README.md");
-        if (File.Exists(readme))
+        return pages;
+    }
+
+    /// <summary>Slugs of the tutorial pages (any language): links to them go to tutorials/, other *.md links to manual/.</summary>
+    private HashSet<string> TutorialSlugs()
+    {
+        if (_tutorialSlugs != null) return _tutorialSlugs;
+        _tutorialSlugs = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var lang in s_languages)
         {
-            var md = new Markdown(target => ResolveLink(target, "manual/", readme: true));
-            string html = md.ToHtml(File.ReadAllText(readme));
-            _manual.Add(new ManualPage("engine", s["Engine guide (README)"], html, md.Headings, lang == "pl" ? "" : s["This page is in Polish."]));
+            string dir = Path.Combine(_engineDir, "docs", "tutorials", lang);
+            if (!Directory.Exists(dir)) continue;
+            foreach (var f in Directory.EnumerateFiles(dir, "*.md"))
+                _tutorialSlugs.Add(Regex.Replace(Path.GetFileNameWithoutExtension(f), @"^\d+[-_.]", ""));
         }
+        return _tutorialSlugs;
+    }
+    private HashSet<string>? _tutorialSlugs;
+
+    /// <summary>"Previous / Next" at the end of a tutorial page.</summary>
+    private string TutorialNav(Strings s, int index)
+    {
+        var sb = new StringBuilder("<nav class=\"tutorial-nav\">");
+        if (index > 0)
+            sb.Append($"<a class=\"prev\" href=\"{_tutorials[index - 1].Slug}.html\"><span>{s["Previous"]}</span>{Enc(_tutorials[index - 1].Title)}</a>");
+        if (index + 1 < _tutorials.Count)
+            sb.Append($"<a class=\"next\" href=\"{_tutorials[index + 1].Slug}.html\"><span>{s["Next"]}</span>{Enc(_tutorials[index + 1].Title)}</a>");
+        return sb.Append("</nav>").ToString();
     }
 
     /// <summary>api:..., *.md links and relative links of the README, as seen from a page in <paramref name="from"/>.</summary>
@@ -276,9 +333,10 @@ internal sealed partial class DocGenerator
         var m = Regex.Match(target, @"^(?:\./)?(?:\d+[-_.])?([\w\-]+)\.md(#.*)?$");
         if (m.Success)
         {
-            // a page of the same package, else a page of the manual
-            if (packageSlugs == null || packageSlugs.Contains(m.Groups[1].Value)) return m.Groups[1].Value + ".html" + m.Groups[2].Value;
-            return $"{Up(from)}manual/{m.Groups[1].Value}.html{m.Groups[2].Value}";
+            // a page of the same package, else a tutorial, else a page of the manual
+            if (packageSlugs != null && packageSlugs.Contains(m.Groups[1].Value)) return m.Groups[1].Value + ".html" + m.Groups[2].Value;
+            string section = TutorialSlugs().Contains(m.Groups[1].Value) ? "tutorials" : "manual";
+            return $"{Up(from)}{section}/{m.Groups[1].Value}.html{m.Groups[2].Value}";
         }
         return null;
     }
@@ -360,6 +418,12 @@ internal sealed partial class DocGenerator
     {
         var s = Strings.For(lang);
         var sb = new StringBuilder();
+        if (_tutorials.Count > 0)
+        {
+            sb.Append($"<h4>{s["Tutorials"]}</h4><ul>");
+            foreach (var page in _tutorials) sb.Append($"<li><a href=\"{up}tutorials/{page.Slug}.html\">{Enc(page.Title)}</a></li>");
+            sb.Append("</ul>");
+        }
         sb.Append($"<h4>{s["Manual"]}</h4><ul>");
         foreach (var page in _manual) sb.Append($"<li><a href=\"{up}manual/{page.Slug}.html\">{Enc(page.Title)}</a></li>");
         sb.Append($"<li><a href=\"{up}manual/rules.html\">{s["Analyzer rules"]}</a></li></ul>");
@@ -391,6 +455,7 @@ internal sealed partial class DocGenerator
         var sb = new StringBuilder();
         sb.Append($"<h1>{s["Multi Engine documentation"]}</h1><p class=\"lead\">{s["home.lead"]}</p>");
         sb.Append("<div class=\"cards\">");
+        if (_tutorials.FirstOrDefault() is { } start) sb.Append(Card($"tutorials/{start.Slug}.html", s["Tutorials"], s["home.tutorials"]));
         var first = _manual.FirstOrDefault();
         if (first != null) sb.Append(Card($"manual/{first.Slug}.html", first.Title, s["home.manual"]));
         sb.Append(Card("api/index.html", s["API reference"], s["home.api"]));
@@ -398,6 +463,12 @@ internal sealed partial class DocGenerator
         var engine = _manual.FirstOrDefault(p => p.Slug == "engine");
         if (engine != null) sb.Append(Card("manual/engine.html", engine.Title, s["home.readme"]));
         sb.Append("</div>");
+        if (_tutorials.Count > 0)
+        {
+            sb.Append($"<h2>{s["Tutorials"]}</h2><ul class=\"pages\">");
+            foreach (var page in _tutorials) sb.Append($"<li><a href=\"tutorials/{page.Slug}.html\">{Enc(page.Title)}</a></li>");
+            sb.Append("</ul>");
+        }
         sb.Append($"<h2>{s["Manual"]}</h2><ul class=\"pages\">");
         foreach (var page in _manual) sb.Append($"<li><a href=\"manual/{page.Slug}.html\">{Enc(page.Title)}</a></li>");
         sb.Append("</ul>");
@@ -902,7 +973,9 @@ internal sealed class Strings
         ["This page is in Polish."] = "This page is in Polish (the engine's README).",
         ["Generated from the sources"] = "Generated from the engine's sources",
         ["home.lead"] = "Everything about writing games with Multi Engine: guides, the complete C# API and the rules the code editor checks as you type.",
-        ["home.manual"] = "Start here: components, systems, messages and events.",
+        ["home.manual"] = "Components, systems, messages and events, explained one by one.",
+        ["Tutorials"] = "Tutorials", ["Previous"] = "Previous", ["Next"] = "Next",
+        ["home.tutorials"] = "New to the engine? Start here: a small multiplayer game, step by step.",
         ["home.api"] = "Every type and member of the engine's C# API.",
         ["home.rules"] = "What the analyzer checks, and why.",
         ["home.readme"] = "The full tour of the engine (in Polish).",
@@ -951,7 +1024,9 @@ internal sealed class Strings
         ["This page is in Polish."] = "Ta strona jest po polsku.",
         ["Generated from the sources"] = "Wygenerowane ze źródeł silnika",
         ["home.lead"] = "Wszystko o pisaniu gier w Multi Engine: przewodniki, pełne API C# i reguły, które edytor kodu sprawdza w trakcie pisania.",
-        ["home.manual"] = "Zacznij tutaj: komponenty, systemy, wiadomości i zdarzenia.",
+        ["home.manual"] = "Komponenty, systemy, wiadomości i zdarzenia, opisane po kolei.",
+        ["Tutorials"] = "Tutoriale", ["Previous"] = "Wstecz", ["Next"] = "Dalej",
+        ["home.tutorials"] = "Pierwszy raz w silniku? Zacznij tutaj: mała gra sieciowa krok po kroku.",
         ["home.api"] = "Każdy typ i każda składowa API C# silnika.",
         ["home.rules"] = "Co sprawdza analizator i dlaczego.",
         ["home.readme"] = "Pełny przewodnik po silniku.",

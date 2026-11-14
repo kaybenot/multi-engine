@@ -76,6 +76,9 @@ void EditorApp::drawHub() {
     ImGui::SameLine();
     if (ImGui::Button(tr("Clone from git..."), ImVec2(180, 0))) openModal(Modal::CloneProject);
     ImGui::SameLine();
+    if (ImGui::Button(tr("Tutorials"), ImVec2(140, 0))) openDocumentation("tutorials/start.html");
+    ImGui::SetItemTooltip("%s", tr("New to the engine? A small multiplayer game, step by step (opens the documentation)."));
+    ImGui::SameLine();
     ImGui::SetNextItemWidth(220);
     ImGui::InputTextWithHint("##filter", tr("search"), hubFilter_, sizeof(hubFilter_));
     ImGui::Spacing();

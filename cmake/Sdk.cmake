@@ -37,6 +37,7 @@ install(DIRECTORY templates/ DESTINATION templates PATTERN "bin" EXCLUDE PATTERN
 install(FILES README.md DESTINATION .)
 # The manual (the editor's MCP tools read it) and the scripts the editor builds project packages with.
 install(DIRECTORY docs/manual/ DESTINATION docs/manual)
+install(DIRECTORY docs/tutorials/ DESTINATION docs/tutorials)
 install(FILES scripts/build-package.bat scripts/build-package.sh DESTINATION scripts)
 install(DIRECTORY ${nlohmann_json_SOURCE_DIR}/single_include/ DESTINATION third_party/include)
 

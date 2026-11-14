@@ -45,7 +45,7 @@ Scena jest rysowana do koloru kamery w **półprecyzyjnych floatach, liniowo, ws
 | Color Grading LUT | Balans bieli, kontrast, lift / gamma / gain, cienie / półtony / światła, split toning, odcień i nasycenie oraz tonemapper, wypieczone w tablicę (16³, 32³ albo 64³, w ARRI LogC). Tylko gdy jakaś wartość się zmieniła. |
 | Uber Post | Jedno przejście pełnoekranowe: dystorsja, aberracja chromatyczna, ekspozycja, bloom i brud obiektywu, winieta, LUT, ziarno, kodowanie sRGB z ditheringiem. |
 
-Co robią, wynika z **volume'ów** kamery ([Volume](package:me.rendering/volumes.md)); ile mogą kosztować - z **poziomu jakości** (Ustawienia projektu → Quality). Bez volume'ów obraz jest neutralny: stała ekspozycja, przy której domyślne słońce wygląda jak wcześniej, bez tonemappingu.
+Co robią, wynika z **volume'ów** kamery ([Volume](package:me.rendering/volumes)); ile mogą kosztować - z **poziomu jakości** (Ustawienia projektu → Quality). Bez volume'ów obraz jest neutralny: stała ekspozycja, przy której domyślne słońce wygląda jak wcześniej, bez tonemappingu.
 
 Renderer features przed post-processingiem widzą obraz HDR (wartości powyżej 1, wstępnie naświetlone); po nim - obraz po korekcji, liniowy 0..1. W shaderach `meFrame.exposure.x` to pre-exposure, a `meExposed(nits)` zamienia fizyczną luminancję na skalę obrazu; emisja i kolory unlit nie są naświetlane (emisja 1 jest biała przy każdej ekspozycji).
 
@@ -80,7 +80,7 @@ Niebo z cubemapy przyjmuje na razie zwykłe 8-bitowe tekstury: jasność daje *I
 
 ## Woda
 
-Powierzchnie wody z pakietu [me.water](package:me.water/index.md) (oceany, jeziora, rzeki) są rysowane po niebie i chmurach:
+Powierzchnie wody z pakietu [me.water](package:me.water) (oceany, jeziora, rzeki) są rysowane po niebie i chmurach:
 
 | Przejście | Co robi |
 |---|---|

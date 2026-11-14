@@ -45,7 +45,7 @@ The scene is drawn into a **half-float, linear, pre-exposed** camera color: ever
 | Color Grading LUT | White balance, contrast, lift / gamma / gain, shadows / midtones / highlights, split toning, hue and saturation and the tonemapper, baked into a lookup table (16³, 32³ or 64³, in ARRI LogC). Only when a value changed. |
 | Uber Post | One full-screen pass: lens distortion, chromatic aberration, exposure, bloom and lens dirt, vignette, the LUT, film grain, sRGB encoding with dithering. |
 
-What they do comes from the camera's **volumes** ([Volumes](package:me.rendering/volumes.md)); what they may cost from the **quality level** (Project Settings → Quality). Without volumes the image is neutral: a fixed exposure that shows the default sun as before, no tonemapping.
+What they do comes from the camera's **volumes** ([Volumes](package:me.rendering/volumes)); what they may cost from the **quality level** (Project Settings → Quality). Without volumes the image is neutral: a fixed exposure that shows the default sun as before, no tonemapping.
 
 Renderer features before post-processing see the HDR image (values above 1, pre-exposed); after it, the graded image, linear 0..1. In shaders, `meFrame.exposure.x` is the pre-exposure and `meExposed(nits)` turns a physical luminance into the image's scale; emission and unlit colors are not exposed (an emission of 1 shows as white at any exposure).
 
@@ -80,7 +80,7 @@ The **Cloud Layer** is a cheap 2D layer at an altitude (procedural or from a tex
 
 ## Water
 
-Water surfaces of package [me.water](package:me.water/index.md) (oceans, lakes, rivers) are drawn after the sky and the clouds:
+Water surfaces of package [me.water](package:me.water) (oceans, lakes, rivers) are drawn after the sky and the clouds:
 
 | Pass | What it does |
 |---|---|
