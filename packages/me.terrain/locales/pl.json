@@ -146,13 +146,21 @@
     "Resolution": "Rozdzielczość",
     "Samples per side: the detail of the heights (cell = size / (resolution - 1))": "Próbki na bok: szczegółowość wysokości (komórka = rozmiar / (rozdzielczość - 1))",
     "Paint Resolution": "Rozdzielczość malowania",
+    "Sculpting": "Rzeźbienie",
+    "The brushes changed the generated heights by up to {:.2f} m. Generating or importing again keeps it.": "Pędzle zmieniły wygenerowane wysokości o maksymalnie {:.2f} m. Ponowne generowanie lub import tego nie usuwa.",
+    "Nothing sculpted over the generated heights.": "Nic nie wyrzeźbiono na wygenerowanych wysokościach.",
+    "Bake Into Generated": "Wypal do wygenerowanych",
+    "The sculpting becomes part of the generated heights (one undo step)": "Rzeźbienie staje się częścią wygenerowanych wysokości (jeden krok cofania)",
+    "Clear Sculpting": "Wyczyść rzeźbienie",
+    "Back to the generated heights: every brush stroke is removed (one undo step)": "Powrót do wygenerowanych wysokości: wszystkie pociągnięcia pędzla znikają (jeden krok cofania)",
+    "Sculpting baked into the generated heights.": "Rzeźbienie wypalone do wygenerowanych wysokości.",
+    "Sculpting cleared.": "Rzeźbienie wyczyszczone.",
     "Texels per side of the painted layers": "Teksele na bok malowanych warstw",
     "Heights {:.1f} .. {:.1f} m, {} unsaved": "Wysokości {:.1f} .. {:.1f} m, {} niezapisane",
     "changes": "zmiany",
     "no changes": "brak zmian",
     "Heightmap (16-bit RAW)": "Mapa wysokości (16-bitowy RAW)",
     "Path of a .raw / .r16 file": "Ścieżka pliku .raw / .r16",
-    "Replaces the sculpted heights (one undo step)": "Zastępuje wyrzeźbione wysokości (jeden krok cofania)",
     "Imported.": "Zaimportowano.",
     "Export": "Eksportuj",
     "Writes the final heights (volumes included)": "Zapisuje końcowe wysokości (z wolumenami)",
@@ -226,6 +234,7 @@
     "Shape the ground with brushes": "Kształtuj grunt pędzlami",
     "Paint layers over the rules": "Maluj warstwy ponad regułami",
     "Cut holes for cave entrances (Shift: fill)": "Wycinaj dziury na wejścia do jaskiń (Shift: zasyp)",
-    "Size, resolution, import and export, neighbors": "Rozmiar, rozdzielczość, import i eksport, sąsiedzi"
+    "Size, resolution, import and export, neighbors": "Rozmiar, rozdzielczość, import i eksport, sąsiedzi",
+    "Replaces the generated heights; the sculpting stays on top (one undo step)": "Zastępuje wygenerowane wysokości; rzeźbienie zostaje na wierzchu (jeden krok cofania)"
   }
 }

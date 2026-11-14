@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -73,8 +74,12 @@ public:
     void recomposeAll(World& world, EntityId terrain);
     std::vector<PlacedVolume> volumesOf(const World& world) const;
 
-    // Undo of terrain data (outside the scene): every changed base region is a delta between revisions.
+    // Undo of terrain data (outside the scene): every changed base region (with the generated layer
+    // under it) is a step between revisions.
     void recordChange(uint64_t asset, TerrainData& data, const TerrainRect& samples, const TerrainRect& texels);
+    // A change of all of a terrain's heights (generate, import, bake / clear the delta): one undo
+    // step, the volumes composed again, the scene marked changed.
+    void changeHeights(World& world, EntityId entity, uint64_t asset, TerrainData& data, const std::function<bool(TerrainData&)>& change);
     void touchMaterial(uint64_t asset);
     void materialEdited(uint64_t asset);
 
@@ -116,7 +121,7 @@ public:
     // undo
     struct Region {
         TerrainRect samples, texels;
-        std::vector<float> heights;
+        std::vector<float> heights, generated;
         std::vector<uint8_t> holes;
         std::array<std::vector<uint8_t>, TerrainData::kPlanes> paint;
     };
@@ -127,7 +132,7 @@ public:
         size_t bytes = 0;
     };
     struct Shadow {  // the base data as of the last recorded revision
-        std::vector<float> heights;
+        std::vector<float> heights, generated;
         std::vector<uint8_t> holes;
         std::array<std::vector<uint8_t>, TerrainData::kPlanes> paint;
         uint32_t resolution = 0, paintResolution = 0;

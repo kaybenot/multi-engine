@@ -1,9 +1,11 @@
 // CPU tests of terrains: data and files, height and normal queries, ray casts, the quadtree,
 // change tracking, the material's rules and painting, volumes (embankments stay under their
-// slope, roads are flat across), brushes and the collision file.
+// slope, roads are flat across), brushes, the collision file, the generated layer under the
+// sculpting (generating again keeps the delta, paint and volumes; version 1 files).
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -237,6 +239,90 @@ int main() {
         float top = -1e9f, bottom = 1e9f;
         for (float h : e.baseHeights()) top = std::max(top, h), bottom = std::min(bottom, h);
         CHECK(top < 45.0f && bottom > -5.0f);
+    }
+
+    std::printf("generated + delta\n");
+    {
+        TerrainData d;
+        d.create(129, 128.0f, 0.0f);
+        // sculpt a bump, paint a layer, put a plateau over it
+        Brush b;
+        b.tool = BrushTool::Raise;
+        b.size = 20.0f;
+        b.strength = 1.0f;
+        for (int i = 0; i < 5; ++i) applyBrush(d, b, 40.0f, 40.0f, 0.1f);
+        const float bump = d.baseHeights()[40 * 129 + 40];
+        CHECK(bump > 0.5f && near(d.deltaAt(40 * 129 + 40), bump, 1e-5f) && d.generatedHeights()[40 * 129 + 40] == 0.0f);
+        b.tool = BrushTool::Paint;
+        b.layer = 2;
+        for (int i = 0; i < 20; ++i) applyBrush(d, b, 90.0f, 90.0f, 0.1f);
+        const uint8_t painted = d.paintAt(false, 2, 90, 90);
+        CHECK(painted > 200);
+        PlacedVolume plateau{defaultVolume(TerrainShape::Plateau), {100.0f, 30.0f, 30.0f}, 0.0f, 1};
+        plateau.volume.size = {16.0f, 0.0f, 16.0f};
+        const std::vector<PlacedVolume> volumes{plateau};
+        // generate again (a slope): the bump stays on top, the paint and the plateau too
+        std::vector<float> slope(d.generatedHeights().size());
+        for (uint32_t z = 0; z < 129; ++z)
+            for (uint32_t x = 0; x < 129; ++x) slope[z * 129 + x] = static_cast<float>(x) * 0.25f;
+        d.setGenerated(slope);
+        composeTerrain(d, {0, 0, 0}, volumes, {0, 0, 129, 129});
+        CHECK(near(d.baseHeights()[40 * 129 + 40], 10.0f + bump, 1e-4f));
+        CHECK(near(d.baseHeights()[40 * 129 + 10], 2.5f, 1e-5f));
+        CHECK(d.paintAt(false, 2, 90, 90) == painted);
+        CHECK(near(d.height(100.0f, 30.0f), 30.0f, 0.05f));
+        // files keep the layers apart
+        const std::filesystem::path file = dir / "delta.terrain";
+        CHECK(d.save(file));
+        TerrainData e;
+        CHECK(e.load(file));
+        CHECK(near(e.generatedHeights()[40 * 129 + 40], 10.0f, 0.01f) && near(e.deltaAt(40 * 129 + 40), bump, 0.01f));
+        CHECK(near(e.largestDelta(), d.largestDelta(), 0.01f));
+        // bake and clear
+        e.bakeDelta();
+        CHECK(e.largestDelta() == 0.0f && near(e.generatedHeights()[40 * 129 + 40], 10.0f + bump, 0.02f));
+        d.clearDelta();
+        CHECK(d.largestDelta() == 0.0f && near(d.baseHeights()[40 * 129 + 40], 10.0f, 1e-5f));
+
+        // a version 1 file (base heights, no layers): loads as generated with no delta
+        const std::filesystem::path old = dir / "old.terrain";
+        {
+            std::FILE* f = std::fopen(old.string().c_str(), "wb");
+            CHECK(f != nullptr);
+            auto put = [&](const void* p, size_t n) { std::fwrite(p, 1, n, f); };
+            const uint8_t version = 1, flags = 0;
+            const uint32_t res = 129, paintRes = 128, masks = 0;
+            const float size = 128.0f, mn = 0.0f, mx = 100.0f;
+            put("METERR", 6);
+            put(&version, 1);
+            put(&flags, 1);
+            put(&res, 4);
+            put(&paintRes, 4);
+            put(&size, 4);
+            put(&mn, 4);
+            put(&mx, 4);
+            put(&masks, 4);
+            put(&masks, 4);
+            std::vector<uint16_t> heights(size_t{res} * res);
+            for (uint32_t z = 0; z < res; ++z)
+                for (uint32_t x = 0; x < res; ++x) heights[z * res + x] = static_cast<uint16_t>(x * 500u);  // 0.763 m per sample
+            put(heights.data(), heights.size() * 2);  // base
+            put(heights.data(), heights.size() * 2);  // final
+            const std::vector<uint8_t> holes((size_t{res} * res + 7) / 8, 0);
+            put(holes.data(), holes.size());
+            std::fclose(f);
+        }
+        TerrainData o;
+        CHECK(o.load(old));
+        CHECK(o.largestDelta() == 0.0f);
+        CHECK(near(o.generatedHeights()[5 * 129 + 100], 100.0f * 50000.0f / 65535.0f, 1e-3f));
+        CHECK(near(o.height(100.0f, 5.0f), 100.0f * 50000.0f / 65535.0f, 1e-3f));
+        TerrainData runtime;
+        CHECK(runtime.load(old, nullptr, true) && runtime.generatedHeights().empty());
+        // saved again: the current version
+        CHECK(o.save(old));
+        TerrainData o2;
+        CHECK(o2.load(old) && near(o2.height(100.0f, 5.0f), o.height(100.0f, 5.0f), 0.01f));
     }
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);

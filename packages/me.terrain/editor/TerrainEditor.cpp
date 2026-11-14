@@ -147,6 +147,7 @@ EntityId TerrainEditor::createTerrain(const char* name, uint32_t resolution, flo
                 }
                 data->baseHeights()[static_cast<size_t>(z) * static_cast<size_t>(n) + static_cast<size_t>(x)] = h;
             }
+        data->bakeDelta();  // the copied edge is where it starts, not sculpting
         data->copyBaseToFinal({0, 0, n, n});
         data->finalChangedAll();
     }
@@ -415,6 +416,7 @@ TerrainEditor::Shadow& TerrainEditor::shadowOf(uint64_t asset, const TerrainData
     Shadow& s = shadows_[asset];
     if (s.resolution != d.resolution() || s.paintResolution != d.paintResolution() || s.heights.size() != d.baseHeights().size()) {
         s.heights = d.baseHeights();
+        s.generated = d.generatedHeights();
         s.holes = d.holes();
         for (uint32_t p = 0; p < TerrainData::kPlanes; ++p) {
             const uint8_t* src = d.paint(false, p);
@@ -436,6 +438,7 @@ TerrainEditor::Region TerrainEditor::capture(const TerrainData& d, const Terrain
         for (int x = samples.x0; x < samples.x1; ++x) {
             const size_t i = static_cast<size_t>(z) * n + static_cast<size_t>(x);
             r.heights.push_back(d.baseHeights()[i]);
+            r.generated.push_back(d.generatedHeights()[i]);
             r.holes.push_back(d.holes()[i]);
         }
     if (!texels.empty())
@@ -458,6 +461,7 @@ TerrainEditor::Region TerrainEditor::captureShadow(const Shadow& s, const Terrai
         for (int x = samples.x0; x < samples.x1; ++x) {
             const size_t i = static_cast<size_t>(z) * n + static_cast<size_t>(x);
             r.heights.push_back(s.heights[i]);
+            r.generated.push_back(s.generated[i]);
             r.holes.push_back(s.holes[i]);
         }
     if (!texels.empty())
@@ -481,6 +485,7 @@ void TerrainEditor::recordChange(uint64_t asset, TerrainData& d, const TerrainRe
         for (int x = samples.x0; x < samples.x1; ++x) {
             const size_t i = static_cast<size_t>(z) * n + static_cast<size_t>(x);
             s.heights[i] = d.baseHeights()[i];
+            s.generated[i] = d.generatedHeights()[i];
             s.holes[i] = d.holes()[i];
         }
     if (!texels.empty())
@@ -505,7 +510,7 @@ void TerrainEditor::recordChange(uint64_t asset, TerrainData& d, const TerrainRe
     delta.before = revision_[asset];
     delta.after = ++revisionCounter_;
     auto bytesOf = [](const Region& r) {
-        size_t b = r.heights.size() * sizeof(float) + r.holes.size();
+        size_t b = (r.heights.size() + r.generated.size()) * sizeof(float) + r.holes.size();
         for (const auto& p : r.paint) b += p.size();
         return b;
     };
@@ -521,6 +526,15 @@ void TerrainEditor::recordChange(uint64_t asset, TerrainData& d, const TerrainRe
     registerUndo();
 }
 
+void TerrainEditor::changeHeights(World& world, EntityId entity, uint64_t asset, TerrainData& data, const std::function<bool(TerrainData&)>& change) {
+    shadowOf(asset, data);  // the data as it is before the change
+    if (!change(data)) return;
+    const int n = static_cast<int>(data.resolution());
+    recordChange(asset, data, {0, 0, n, n}, {});
+    recomposeAll(world, entity);
+    context_->markSceneChanged();
+}
+
 void TerrainEditor::applyRegion(uint64_t asset, const Region& r) {
     std::shared_ptr<TerrainData> d = TerrainStore::instance().data(asset);
     if (!d || d->runtimeOnly()) return;
@@ -532,6 +546,7 @@ void TerrainEditor::applyRegion(uint64_t asset, const Region& r) {
             const size_t i = static_cast<size_t>(z) * n + static_cast<size_t>(x);
             if (i >= d->baseHeights().size() || k >= r.heights.size()) continue;
             d->baseHeights()[i] = s.heights[i] = r.heights[k];
+            if (k < r.generated.size()) d->generatedHeights()[i] = s.generated[i] = r.generated[k];
             d->holes()[i] = s.holes[i] = r.holes[k];
         }
     if (!r.texels.empty())

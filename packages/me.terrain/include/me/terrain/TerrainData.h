@@ -2,8 +2,14 @@
 // The data of one terrain (a .terrain file): a square heightmap of resolution x resolution
 // samples (2^k + 1, 129..4097) over size x size meters, with
 //
-//   base     what was sculpted and painted by hand (the editor's brushes change it)
-//   final    base + the Terrain Volumes over it: what the game draws and collides with
+//   generated  heights from a generator (TerrainGenerator.h, e.g. a terrain graph) or an imported
+//              heightmap: the starting point, replaced as a whole when it is generated again
+//   delta      what the brushes sculpted on top of it (base - generated)
+//   base       generated + delta, and what was painted by hand: what the editor's brushes change
+//   final      base + the Terrain Volumes over it: what the game draws and collides with
+//
+// The brushes work on base (they see the sum); whatever they change is the delta. A new generated
+// layer (setGenerated) therefore keeps every stroke, every volume and all painting.
 //
 // for the heights (meters above the Transform) and the painted layers (16 weights per texel of
 // a separate, usually finer, paint map: 4 RGBA8 planes of 4 layers each; whatever the weights of
@@ -18,8 +24,11 @@
 // layers. Files are little endian:
 //   "METERR" + version byte + flags byte, uint32 resolution, uint32 paint resolution,
 //   float size, float min height, float max height, uint32 base plane mask, uint32 final plane mask,
-//   uint16 base heights (quantized to [min, max]), uint16 final heights, hole bits, base paint
-//   planes (paint resolution^2 x 4 bytes each, planes in the mask only), final paint planes.
+//   uint16 generated heights (quantized to [min, max]), float delta min, float delta max, uint16
+//   delta (quantized to [delta min, delta max]; left out when they are equal), uint16 final heights,
+//   hole bits, base paint planes (paint resolution^2 x 4 bytes each, planes in the mask only), final
+//   paint planes. Version 1 files had the base heights where the generated ones are now (they load
+//   as generated, with no delta).
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -82,8 +91,17 @@ public:
     // ---- heights (meters above the Transform), row major: index = z * resolution + x
     const std::vector<float>& heights() const { return final_; }
     std::vector<float>& finalHeights() { return final_; }  // writers call finalChanged() afterwards
-    std::vector<float>& baseHeights() { return base_; }
+    std::vector<float>& baseHeights() { return base_; }  // generated + delta: brushes write here
     const std::vector<float>& baseHeights() const { return base_; }
+    // The generated layer. Writers keep base in step (setGenerated does): base - generated is the delta.
+    std::vector<float>& generatedHeights() { return generated_; }
+    const std::vector<float>& generatedHeights() const { return generated_; }
+    // A new generated layer (resolution^2 heights), keeping the delta: base = heights + delta.
+    void setGenerated(const std::vector<float>& heights);
+    void bakeDelta();   // generated = base: the sculpting becomes part of the generated layer
+    void clearDelta();  // base = generated: the sculpting is gone
+    float deltaAt(size_t sample) const { return base_.empty() ? 0.0f : base_[sample] - generated_[sample]; }
+    float largestDelta() const;  // meters (0: nothing sculpted)
     float heightAt(int x, int z) const;  // final, clamped to the edges
     std::vector<uint8_t>& holes() { return holes_; }
     const std::vector<uint8_t>& holes() const { return holes_; }
@@ -155,7 +173,7 @@ private:
     uint32_t paintResolution_ = 0;
     float size_ = 0.0f;
     uint32_t leaves_ = 0;
-    std::vector<float> base_, final_;
+    std::vector<float> generated_, base_, final_;
     std::vector<uint8_t> holes_;
     std::array<std::vector<uint8_t>, kPlanes> basePaint_, finalPaint_;
     std::vector<uint8_t> derived_;

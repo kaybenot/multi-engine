@@ -12,7 +12,7 @@ namespace me {
 namespace {
 
 constexpr char kMagic[6] = {'M', 'E', 'T', 'E', 'R', 'R'};
-constexpr uint8_t kFileVersion = 1;
+constexpr uint8_t kFileVersion = 2;  // 1: base heights instead of generated + delta
 constexpr size_t kHistory = 96;  // remembered changes (consumers further behind reload everything)
 
 template <class T>
@@ -71,6 +71,7 @@ void TerrainData::create(uint32_t resolution, float size, float height, uint32_t
     size_ = std::max(size, 1.0f);
     leaves_ = (resolution_ - 1) / kLeafCells;
     const size_t n = size_t{resolution_} * resolution_;
+    generated_.assign(n, height);
     base_.assign(n, height);
     final_.assign(n, height);
     holes_.assign(n, 0);
@@ -95,17 +96,23 @@ void TerrainData::resample(uint32_t resolution, uint32_t paintResolution) {
     if (to != resolution_) {
         const uint32_t from = resolution_;
         const float scale = static_cast<float>(from - 1) / static_cast<float>(to - 1);
-        std::vector<float> b(size_t{to} * to), f(size_t{to} * to);
+        std::vector<float> g(size_t{to} * to), b(size_t{to} * to), f(size_t{to} * to);
         std::vector<uint8_t> h(size_t{to} * to);
         for (uint32_t z = 0; z < to; ++z)
             for (uint32_t x = 0; x < to; ++x) {
                 const float sx = static_cast<float>(x) * scale, sz = static_cast<float>(z) * scale;
-                if (!base_.empty()) b[size_t{z} * to + x] = sampleBilinear(base_, from, sx, sz);
+                if (!base_.empty()) {
+                    g[size_t{z} * to + x] = sampleBilinear(generated_, from, sx, sz);
+                    b[size_t{z} * to + x] = sampleBilinear(base_, from, sx, sz);
+                }
                 f[size_t{z} * to + x] = sampleBilinear(final_, from, sx, sz);
                 const uint32_t nx = std::min(static_cast<uint32_t>(std::lround(sx)), from - 1), nz = std::min(static_cast<uint32_t>(std::lround(sz)), from - 1);
                 h[size_t{z} * to + x] = holes_[size_t{nz} * from + nx];
             }
-        if (!base_.empty()) base_ = std::move(b);
+        if (!base_.empty()) {
+            generated_ = std::move(g);
+            base_ = std::move(b);
+        }
         final_ = std::move(f);
         holes_ = std::move(h);
         resolution_ = to;
@@ -126,6 +133,35 @@ void TerrainData::resample(uint32_t resolution, uint32_t paintResolution) {
     }
     finalChangedAll();
     dirty_ = true;
+}
+
+// ================================================================================ generated + delta
+
+void TerrainData::setGenerated(const std::vector<float>& heights) {
+    if (base_.empty() || heights.size() != generated_.size()) return;
+    for (size_t i = 0; i < heights.size(); ++i) {
+        base_[i] += heights[i] - generated_[i];
+        generated_[i] = heights[i];
+    }
+    dirty_ = true;
+}
+
+void TerrainData::bakeDelta() {
+    if (base_.empty()) return;
+    generated_ = base_;
+    dirty_ = true;
+}
+
+void TerrainData::clearDelta() {
+    if (base_.empty()) return;
+    base_ = generated_;
+    dirty_ = true;
+}
+
+float TerrainData::largestDelta() const {
+    float m = 0.0f;
+    for (size_t i = 0; i < base_.size(); ++i) m = std::max(m, std::abs(base_[i] - generated_[i]));
+    return m;
 }
 
 // ================================================================================ access
@@ -483,8 +519,15 @@ bool TerrainData::save(const std::filesystem::path& file, std::string* error) {
         return false;
     }
     float mn = std::numeric_limits<float>::max(), mx = -std::numeric_limits<float>::max();
-    for (float h : base_) mn = std::min(mn, h), mx = std::max(mx, h);
+    for (float h : generated_) mn = std::min(mn, h), mx = std::max(mx, h);
     for (float h : final_) mn = std::min(mn, h), mx = std::max(mx, h);
+    float deltaMin = 0.0f, deltaMax = 0.0f;
+    for (size_t i = 0; i < base_.size(); ++i) {
+        const float d = base_[i] - generated_[i];
+        deltaMin = std::min(deltaMin, d);
+        deltaMax = std::max(deltaMax, d);
+    }
+    if (deltaMax - deltaMin < 1e-4f) deltaMin = deltaMax = 0.0f;  // nothing sculpted: no delta block
     // a little room around (1 cm steps up to ~650 m of range)
     mn = std::floor(mn - 1.0f);
     mx = std::ceil(mx + 1.0f);
@@ -514,13 +557,22 @@ bool TerrainData::save(const std::filesystem::path& file, std::string* error) {
         }
         put(out, baseMask);
         put(out, finalMask);
-        std::vector<uint16_t> q(base_.size());
+        std::vector<uint16_t> q(final_.size());
+        auto write = [&] { out.write(reinterpret_cast<const char*>(q.data()), static_cast<std::streamsize>(q.size() * 2)); };
         auto quantize = [&](const std::vector<float>& src) {
             for (size_t i = 0; i < src.size(); ++i)
                 q[i] = static_cast<uint16_t>(std::lround(std::clamp((src[i] - mn) / range, 0.0f, 1.0f) * 65535.0f));
-            out.write(reinterpret_cast<const char*>(q.data()), static_cast<std::streamsize>(q.size() * 2));
+            write();
         };
-        quantize(base_);
+        quantize(generated_);
+        put(out, deltaMin);
+        put(out, deltaMax);
+        if (deltaMax > deltaMin) {
+            const float deltaRange = deltaMax - deltaMin;
+            for (size_t i = 0; i < base_.size(); ++i)
+                q[i] = static_cast<uint16_t>(std::lround(std::clamp((base_[i] - generated_[i] - deltaMin) / deltaRange, 0.0f, 1.0f) * 65535.0f));
+            write();
+        }
         quantize(final_);
         std::vector<uint8_t> bits((holes_.size() + 7) / 8, 0);
         for (size_t i = 0; i < holes_.size(); ++i)
@@ -560,7 +612,7 @@ bool TerrainData::load(const std::filesystem::path& file, std::string* error, bo
     uint32_t res = 0, paintRes = 0, baseMask = 0, finalMask = 0;
     float size = 0, mn = 0, mx = 0;
     in.read(magic, 6);
-    if (!in || std::memcmp(magic, kMagic, 6) != 0 || !get(in, version) || version != kFileVersion || !get(in, flags) || !get(in, res) ||
+    if (!in || std::memcmp(magic, kMagic, 6) != 0 || !get(in, version) || version < 1 || version > kFileVersion || !get(in, flags) || !get(in, res) ||
         !get(in, paintRes) || !get(in, size) || !get(in, mn) || !get(in, mx) || !get(in, baseMask) || !get(in, finalMask) ||
         validResolution(res) != res || paintRes < 32 || paintRes > 4096 || !(size > 0.0f) || !(mx >= mn)) {
         if (error) *error = file.string() + ": not a terrain file (or a newer version)";
@@ -578,11 +630,26 @@ bool TerrainData::load(const std::filesystem::path& file, std::string* error, bo
     paintResolution_ = paintRes;
     size_ = size;
     leaves_ = (res - 1) / kLeafCells;
+    // generated (version 1: the base heights; they become the generated layer, with no delta)
     if (runtimeOnly) {
-        base_.clear();
+        generated_.clear();
         in.seekg(static_cast<std::streamoff>(n * 2), std::ios::cur);
     } else {
-        readHeights(base_);
+        readHeights(generated_);
+    }
+    base_ = generated_;
+    if (version >= 2) {
+        float deltaMin = 0.0f, deltaMax = 0.0f;
+        get(in, deltaMin);
+        get(in, deltaMax);
+        if (deltaMax > deltaMin) {
+            if (runtimeOnly) {
+                in.seekg(static_cast<std::streamoff>(n * 2), std::ios::cur);
+            } else {
+                in.read(reinterpret_cast<char*>(q.data()), static_cast<std::streamsize>(n * 2));
+                for (size_t i = 0; i < n; ++i) base_[i] += deltaMin + static_cast<float>(q[i]) / 65535.0f * (deltaMax - deltaMin);
+            }
+        }
     }
     readHeights(final_);
     std::vector<uint8_t> bits((n + 7) / 8);
@@ -643,10 +710,11 @@ bool TerrainData::importRaw(const std::filesystem::path& file, float minHeight, 
     std::vector<float> src(raw.size());
     for (size_t i = 0; i < raw.size(); ++i) src[i] = minHeight + static_cast<float>(raw[i]) / 65535.0f * (maxHeight - minHeight);
     const float scale = static_cast<float>(side - 1) / static_cast<float>(resolution_ - 1);
+    std::vector<float> heights(generated_.size());
     for (uint32_t z = 0; z < resolution_; ++z)
         for (uint32_t x = 0; x < resolution_; ++x)
-            base_[size_t{z} * resolution_ + x] = sampleBilinear(src, side, static_cast<float>(x) * scale, static_cast<float>(z) * scale);
-    dirty_ = true;
+            heights[size_t{z} * resolution_ + x] = sampleBilinear(src, side, static_cast<float>(x) * scale, static_cast<float>(z) * scale);
+    setGenerated(heights);
     return true;
 }
 

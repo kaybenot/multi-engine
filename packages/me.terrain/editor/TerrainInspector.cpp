@@ -640,6 +640,29 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
             ImGui::TextDisabled("%s", trf("Heights {:.1f} .. {:.1f} m, {} unsaved", data->minHeight() + origin.y, data->maxHeight() + origin.y,
                                          data->dirty() ? tr("changes") : tr("no changes"))
                                           .c_str());
+            ImGui::SeparatorText(tr("Sculpting"));
+            {
+                const float delta = data->largestDelta();
+                ui::hint(delta > 0.0f ? trf("The brushes changed the generated heights by up to {:.2f} m. Generating or importing again keeps it.", delta).c_str()
+                                      : tr("Nothing sculpted over the generated heights."));
+                ImGui::BeginDisabled(delta <= 0.0f);
+                if (ui::button(tr("Bake Into Generated"), ui::Icon::Check, tr("The sculpting becomes part of the generated heights (one undo step)"))) {
+                    changeHeights(world, entity, t->data, *data, [](TerrainData& d) {
+                        d.bakeDelta();
+                        return true;
+                    });
+                    status_ = tr("Sculpting baked into the generated heights.");
+                }
+                ImGui::SameLine();
+                if (ui::button(tr("Clear Sculpting"), ui::Icon::Close, tr("Back to the generated heights: every brush stroke is removed (one undo step)"))) {
+                    changeHeights(world, entity, t->data, *data, [](TerrainData& d) {
+                        d.clearDelta();
+                        return true;
+                    });
+                    status_ = tr("Sculpting cleared.");
+                }
+                ImGui::EndDisabled();
+            }
             ImGui::SeparatorText(tr("Heightmap (16-bit RAW)"));
             char path[512] = {};
             std::strncpy(path, rawPath_.c_str(), sizeof(path) - 1);
@@ -647,18 +670,10 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
             if (ImGui::InputTextWithHint("##raw", tr("Path of a .raw / .r16 file"), path, sizeof(path))) rawPath_ = path;
             ImGui::SetNextItemWidth(-1.0f);
             ImGui::DragFloatRange2("##rawRange", &rawMin_, &rawMax_, 1.0f, -10000.0f, 10000.0f, "0 = %.0f m", "65535 = %.0f m");
-            if (ui::button(tr("Import"), ui::Icon::Up, tr("Replaces the sculpted heights (one undo step)"))) {
-                shadowOf(t->data, *data);
+            if (ui::button(tr("Import"), ui::Icon::Up, tr("Replaces the generated heights; the sculpting stays on top (one undo step)"))) {
                 std::string error;
-                if (data->importRaw(rawPath_, rawMin_, rawMax_, &error)) {
-                    const int n = static_cast<int>(data->resolution());
-                    recordChange(t->data, *data, {0, 0, n, n}, {});
-                    recomposeAll(world, entity);
-                    context_->markSceneChanged();
-                    status_ = tr("Imported.");
-                } else {
-                    status_ = error;
-                }
+                changeHeights(world, entity, t->data, *data, [&](TerrainData& d) { return d.importRaw(rawPath_, rawMin_, rawMax_, &error); });
+                status_ = error.empty() ? tr("Imported.") : error;
             }
             ImGui::SameLine();
             if (ui::button(tr("Export"), ui::Icon::File, tr("Writes the final heights (volumes included)"))) {
