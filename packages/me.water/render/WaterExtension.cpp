@@ -1,0 +1,97 @@
+// The renderer extension "me.water": WaterSurface components drawn by the Universal Render Pipeline
+// (Water). Registered while the package is loaded (WaterPackage.cpp).
+#include "WaterRendering.h"
+
+#include "WaterRenderer.h"
+#include "me/render/RendererExtension.h"
+#include "me/replication/ClientHost.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+namespace me::render {
+namespace {
+
+class WaterExtension final : public RendererExtension {
+public:
+    bool init(SceneRenderer&, const ExtensionInit& in, std::string* error) override {
+        return water_.init(*in.context, in.post, in.frameSetLayout, error);
+    }
+    void shutdown() override { water_.shutdown(); }
+
+    bool prepare(const ExtensionFrame& f) override {
+        const auto* found = static_cast<const SceneWaters*>(f.data);
+        return found && !found->waters.empty();
+    }
+    // the waves of this frame (compute), after the sky and the fog
+    bool record(const ExtensionFrame& f) override {
+        const auto* found = static_cast<const SceneWaters*>(f.data);
+        local_.assign(found->waters.begin(), found->waters.end());  // world space -> render space
+        for (SceneWater& w : local_) w.position = w.position - f.origin;
+        Water::Inputs wi;
+        wi.graph = f.graph;
+        wi.frameIndex = f.frameIndex;
+        wi.waters = &local_;
+        wi.time = found->time >= 0.0 ? found->time : f.time;
+        wi.quality = f.quality;
+        wi.farPlane = f.farPlane;
+        wi.reflections = f.reflections;
+        wi.cameraPosition = f.camera;
+        wi.width = f.width;
+        wi.height = f.height;
+        wi.frameSet = f.frameSet;
+        wi.frameOffset = f.frameOffset;
+        wi.reads = f.reads;
+        return water_.record(wi);
+    }
+    void recordAfterSky(RenderGraph& graph, RGTexture color, RGTexture depth) override { water_.recordSurfaces(graph, color, depth); }
+    bool cameraInside() const override { return water_.cameraUnderwater(); }
+    void recordCameraInside(RenderGraph& graph, RGTexture color, RGTexture depth) override { water_.recordUnderwater(graph, color, depth); }
+
+private:
+    Water water_;
+    std::vector<SceneWater> local_;
+};
+
+void collect(const World& world, const ClientHost* client, SceneLighting&, std::shared_ptr<void>& out) {
+    if (!out) out = std::make_shared<SceneWaters>();
+    auto& found = *static_cast<SceneWaters*>(out.get());
+    found.waters.clear();
+    found.time = client ? client->renderTime() : -1.0;
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId id = reg.idOf(kWaterSurfaceName), transformId = reg.idOf(kTransformName);
+    if (id == kInvalidComponent) return;
+    for (EntityId e : world.entitiesWith(id)) {
+        const auto* w = static_cast<const WaterSurface*>(world.get(id, e));
+        SceneWater sw;
+        sw.surface = *w;
+        if (const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr) {
+            Transform t = *stored;
+            if (client) client->sampleTransform(e, t);
+            sw.position = t.position;
+            sw.yaw = yawOf(t.rotation);
+        }
+        sw.entity = e;
+        found.waters.push_back(sw);
+    }
+}
+
+int g_registered = 0;
+
+}  // namespace
+
+void registerWaterRendering() {
+    if (g_registered++) return;
+    ExtensionType type;
+    type.id = "me.water";
+    type.order = 10;  // after the terrains (their shadows and depth are under the water)
+    type.create = [] { return std::make_unique<WaterExtension>(); };
+    type.collect = collect;
+    RendererExtensionRegistry::instance().add(std::move(type));
+}
+
+void unregisterWaterRendering() {
+    if (g_registered == 0 || --g_registered) return;
+    RendererExtensionRegistry::instance().remove("me.water");
+}
+
+}  // namespace me::render

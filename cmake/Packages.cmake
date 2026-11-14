@@ -228,6 +228,51 @@ extern \"C\" ME_EXPORT const me::editor::EditorPackageEntry* mePackageEditorEntr
     endif()
 endfunction()
 
+# Compiles Slang shaders to SPIR-V, one file per entry point, into ME_SHADER_OUTPUT_DIR (where the
+# renderer loads them by name: "terrain.vsTerrain"), with the engine's shader library on the include
+# path. Entries: file:entry:stage (file = <source_dir>/<file>.slang). Creates the target <name>.
+#   me_add_shaders(me_terrain_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders terrain:vsTerrain:vertex ...)
+function(me_add_shaders name source_dir)
+    file(GLOB _shader_lib CONFIGURE_DEPENDS ${ME_SHADER_LIB_DIR}/*.slang)
+    set(_spv_outputs)
+    foreach(entry IN LISTS ARGN)
+        string(REPLACE ":" ";" _parts ${entry})
+        list(GET _parts 0 _file)
+        list(GET _parts 1 _entry)
+        list(GET _parts 2 _stage)
+        set(_src ${source_dir}/${_file}.slang)
+        set(_out ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.spv)
+        add_custom_command(
+            OUTPUT ${_out}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${ME_SHADER_OUTPUT_DIR}
+            COMMAND ${ME_SLANGC} ${_src} -I ${ME_SHADER_LIB_DIR} -target spirv -fvk-use-entrypoint-name -entry ${_entry} -stage ${_stage} -o ${_out}
+            DEPENDS ${_src} ${_shader_lib}
+            COMMENT "slangc ${_file}.slang (${_entry})"
+            VERBATIM)
+        list(APPEND _spv_outputs ${_out})
+    endforeach()
+    add_custom_target(${name} DEPENDS ${_spv_outputs})
+endfunction()
+
+# A package's part of the Universal Render Pipeline (renderer extensions, me/render/RendererExtension.h),
+# compiled into its runtime library when the build has graphics: links the renderer, may use its
+# private headers (packages/me.render.universal/src), defines <DEFINE>=1 and compiles the shaders.
+#   me_add_package_rendering(TARGET me_terrain DEFINE ME_TERRAIN_RENDERING SOURCES render/X.cpp SHADERS terrain:vsTerrain:vertex ...)
+function(me_add_package_rendering)
+    cmake_parse_arguments(R "" "TARGET;DEFINE" "SOURCES;SHADERS" ${ARGN})
+    if(NOT ME_BUILD_GRAPHICS)
+        return()
+    endif()
+    target_sources(${R_TARGET} PRIVATE ${R_SOURCES})
+    target_include_directories(${R_TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/packages/me.render.universal/src)
+    target_link_libraries(${R_TARGET} PRIVATE me_render)
+    target_compile_definitions(${R_TARGET} PRIVATE ${R_DEFINE}=1)
+    if(R_SHADERS)
+        me_add_shaders(${R_TARGET}_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders ${R_SHADERS})
+        add_dependencies(${R_TARGET} ${R_TARGET}_shaders)
+    endif()
+endfunction()
+
 # Adds every package folder under `dir` (with package.json + CMakeLists.txt), dependencies
 # first, so a package can link the packages it depends on.
 function(me_add_package_folders dir)

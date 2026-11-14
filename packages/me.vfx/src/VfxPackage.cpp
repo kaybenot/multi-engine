@@ -5,12 +5,19 @@
 #include "me/replication/ClientHost.h"
 #include "me/vfx/VfxComponents.h"
 #include "me/vfx/VfxRuntime.h"
+#ifdef ME_VFX_RENDERING
+#include "../render/VfxRendering.h"
+#endif
 
 namespace me {
 namespace {
 
 class VfxPackage final : public Package, public NetcodeHooks {
 public:
+#ifdef ME_VFX_RENDERING
+    VfxPackage() { render::registerVfxRendering(); }  // the renderer plays effects while the package is on
+    ~VfxPackage() override { render::unregisterVfxRendering(); }
+#endif
     void registerComponents(ComponentRegistry& registry) override { registerVfxComponents(registry); }
     void onClientDestroyed(ClientHost& client) override { vfx::VfxRuntime::instance().forget(&client.world()); }
 };

@@ -1,6 +1,7 @@
 #pragma once
 // Water surfaces of package me.water drawn by the Universal Render Pipeline (shaders/water.slang,
-// waterfft.slang): the waves of every spectrum in view evolved on the GPU from the amplitudes of
+// waterfft.slang), as its renderer extension "me.water" (me/render/RendererExtension.h,
+// WaterExtension.cpp): the waves of every spectrum in view evolved on the GPU from the amplitudes of
 // me::WaterSimulation (the CPU / server simulation: the same waves), the surfaces drawn after the
 // opaque objects and the sky with refraction of a copy of the camera color and depth, and the
 // water between the camera and everything when the camera is under water.
@@ -16,9 +17,24 @@
 #include "me/render/RenderGraph.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rendering/RenderingSettings.h"
+#include "me/water/WaterComponents.h"
 #include "me/water/WaterSimulation.h"
 
 namespace me::render {
+
+// A water surface in the world.
+struct SceneWater {
+    WaterSurface surface;
+    Vec3 position;  // the Transform's (y = rest height)
+    float yaw = 0.0f;
+    uint32_t entity = 0;
+};
+
+// What the extension collects for a view (world space).
+struct SceneWaters {
+    std::vector<SceneWater> waters;
+    double time = -1.0;  // the waves' clock (the server's time); < 0: the view's time
+};
 
 class Water {
 public:
@@ -28,7 +44,7 @@ public:
     struct Inputs {
         RenderGraph* graph = nullptr;
         uint32_t frameIndex = 0;
-        const std::vector<SceneWater>* waters = nullptr;
+        const std::vector<SceneWater>* waters = nullptr;  // render space
         double time = 0.0;
         const QualityLevel* quality = nullptr;
         float farPlane = 1000.0f;

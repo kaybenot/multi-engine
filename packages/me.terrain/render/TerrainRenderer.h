@@ -1,5 +1,6 @@
 #pragma once
-// Terrains of package me.terrain drawn by the Universal Render Pipeline (shaders/terrain.slang).
+// Terrains of package me.terrain drawn by the Universal Render Pipeline (shaders/terrain.slang), as
+// its renderer extension "me.terrain" (me/render/RendererExtension.h, TerrainExtension.cpp).
 //
 // Level of detail: CDLOD (F. Strugar, "Continuous Distance-Dependent Level of Detail for
 // Rendering Heightmaps"). The terrain's min / max quadtree (TerrainData) is walked from the root
@@ -28,10 +29,18 @@
 #include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
 #include "me/render/SceneRenderer.h"
+#include "me/terrain/TerrainComponents.h"
 #include "me/terrain/TerrainData.h"
 #include "me/terrain/TerrainMaterial.h"
 
 namespace me::render {
+
+// A terrain in the world (what the extension collects for a view, in world space).
+struct SceneTerrain {
+    Terrain terrain;
+    Vec3 position;  // the Transform's: the heightmap's corner
+    uint32_t entity = 0;
+};
 
 class TerrainRenderer {
 public:
@@ -43,7 +52,7 @@ public:
     struct Inputs {
         RenderGraph* graph = nullptr;
         uint32_t frameIndex = 0;
-        const std::vector<SceneTerrain>* terrains = nullptr;
+        const std::vector<SceneTerrain>* terrains = nullptr;  // render space
         Vec3 camera;
         Mat4 viewProj;                                     // culling (without jitter)
         float lodScale = 1.0f;                             // view resolution / field of view

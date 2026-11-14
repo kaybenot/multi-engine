@@ -79,9 +79,8 @@
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
 #include "me/vfx/VfxEffect.h"
-#include "me/terrain/TerrainComponents.h"
-#include "me/water/WaterComponents.h"
 #include "me/render/RenderGraph.h"
+#include "me/render/RendererExtension.h"
 #include "me/render/RendererFeature.h"
 #include "me/render/VulkanContext.h"
 #include "me/rendering/Environment.h"
@@ -204,21 +203,6 @@ struct SceneFogVolume {
     Vec3 noiseScroll{0.3f, 0.0f, 0.1f};
 };
 
-// A water surface (package me.water) in the world.
-struct SceneWater {
-    WaterSurface surface;
-    Vec3 position;     // the Transform's (y = rest height)
-    float yaw = 0.0f;
-    uint32_t entity = 0;
-};
-
-// A terrain (package me.terrain) in the world (src/Terrain.h draws it).
-struct SceneTerrain {
-    Terrain terrain;
-    Vec3 position;     // the Transform's: the heightmap's corner
-    uint32_t entity = 0;
-};
-
 // A visual effect (package me.vfx) in the world: a VisualEffect component or a one-shot
 // (collectLighting() fills them; src/Vfx.h simulates and draws them).
 struct SceneEffect {
@@ -249,10 +233,10 @@ struct SceneLighting {
     float ambientIntensity = 100000.0f;
     std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
     std::vector<SceneFogVolume> fogVolumes;  // LocalFogVolume components
-    std::vector<SceneWater> waters;          // WaterSurface components
-    std::vector<SceneTerrain> terrains;      // Terrain components (package me.terrain)
     std::vector<SceneEffect> effects;        // VisualEffect components and one-shots (package me.vfx)
-    double waterTime = -1.0;                 // the waves' clock (the server's time); < 0: SceneView::time
+    // What renderer extensions collected (me/render/RendererExtension.h), by extension id: each its
+    // own type, in world space (terrains: me.terrain, water surfaces: me.water).
+    std::map<std::string, std::shared_ptr<void>> extensions;
 };
 
 struct SceneView {
@@ -298,7 +282,6 @@ class PostProcess;
 class Sky;
 class Fog;
 class Clouds;
-class Water;
 class TerrainRenderer;
 class ScreenEffects;
 class Vfx;
@@ -609,9 +592,13 @@ private:
     void bindMeshVertices(VkCommandBuffer cmd, size_t item, const GpuMesh& mesh) const;
     bool createSkinning(const std::string& shaderDirectory);
     void drawGrid(RGContext& c);
-    // Terrains (src/Terrain.h) inside the camera's opaque / prepass passes.
-    void drawTerrainOpaque(RGContext& c);
-    void drawTerrainPrepass(RGContext& c);
+    // Renderer extensions (RendererExtension.h): created from the registry (again when it changes),
+    // and drawn inside the camera's opaque / prepass passes.
+    void syncExtensions();
+    void shutdownExtensions();
+    ExtensionDraw extensionDraw() const;
+    void drawExtensionsOpaque(RGContext& c);
+    void drawExtensionsPrepass(RGContext& c);
     // Motion vectors of the items that moved since the last frame (over the camera's motion).
     void drawObjectMotion(RGContext& c);
     bool createMotionPipeline(const std::string& shaderDirectory);
@@ -701,8 +688,13 @@ private:
     std::unique_ptr<Sky> sky_;
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
-    std::unique_ptr<Water> water_;
-    std::unique_ptr<TerrainRenderer> terrain_;
+    struct ExtensionSlot {
+        std::string id;
+        std::unique_ptr<RendererExtension> extension;
+        bool active = false;  // draws something in the current render()
+    };
+    std::vector<ExtensionSlot> extensions_;
+    uint64_t extensionsVersion_ = 0;
     std::unique_ptr<ScreenEffects> effects_;
     std::unique_ptr<Vfx> vfx_;
     std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass

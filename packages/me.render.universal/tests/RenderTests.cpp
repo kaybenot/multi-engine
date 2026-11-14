@@ -20,6 +20,10 @@
 
 #include "Shadows.h"
 #include "Sky.h"
+#include "TerrainRendering.h"
+#include "WaterRenderer.h"
+#include "WaterRendering.h"
+#include "VfxRendering.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
@@ -1064,8 +1068,10 @@ int testGpu(const std::string& outPrefix, bool validation) {
         ocean.surface.windSpeed = 5.0f;
         ocean.surface.absorptionDistance = 3.0f;
         ocean.position = {0, 0.4f, 0};
-        view.lighting.waters = {ocean};
-        view.lighting.waterTime = 12.5;
+        auto waters = std::make_shared<SceneWaters>();  // what package me.water's extension collects
+        waters->waters = {ocean};
+        waters->time = 12.5;
+        view.lighting.extensions["me.water"] = waters;
         const Image wet = frame({}, 1.0f);
         wet.writePpm(outPrefix + "_water.ppm");
         bool spectrum = false, waves = false, slopes = false, background = false, surface = false;
@@ -1092,8 +1098,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
             SceneView low = view;
             view.cameraPosition = {0, 1.5f, 14};
             view.view = lookAt(view.cameraPosition, {0, 0.5f, 0}, {0, 1, 0});
-            view.lighting.waters[0].surface.amplitude = 0.15f;
-            view.lighting.waters[0].surface.absorptionDistance = 0.3f;
+            waters->waters[0].surface.amplitude = 0.15f;
+            waters->waters[0].surface.absorptionDistance = 0.3f;
             const Image plainWater = frame({}, 1.0f);
             view.environment.ssr.enabled = 1;
             const Image mirrored = frame({}, 1.0f);
@@ -1108,8 +1114,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         const SceneView aboveView = view;
         view.cameraPosition = {0, -0.6f, 12};
         view.view = lookAt(view.cameraPosition, {0, -0.6f, 0}, {0, 1, 0});
-        view.lighting.waters[0].position.y = 1.0f;
-        view.lighting.waters[0].surface.amplitude = 0.2f;
+        waters->waters[0].position.y = 1.0f;
+        waters->waters[0].surface.amplitude = 0.2f;
         const Image under = frame({}, 1.0f);
         under.writePpm(outPrefix + "_water_under.ppm");
         bool underwaterPass = false;
@@ -1125,7 +1131,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         lake.surface.size = {6, 2, 6};
         lake.surface.absorptionDistance = 0.4f;
         lake.position = {-6, 0.3f, 4};
-        view.lighting.waters = {lake};
+        waters->waters = {lake};
+        view.lighting.extensions["me.water"] = waters;
         const Image withLake = frame({}, 1.0f);
         withLake.writePpm(outPrefix + "_water_lake.ppm");
         int lx, ly;
@@ -1135,8 +1142,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
                     dry.luminance(gx, gy));
         CHECK(inLake[2] - inLake[0] > 0.03f);
         CHECK(std::abs(withLake.luminance(gx, gy) - dry.luminance(gx, gy)) < 0.03f);
-        view.lighting.waters.clear();
-        view.lighting.waterTime = -1.0;
+        view.lighting.extensions.erase("me.water");
         view.environment = EnvironmentSettings{};
     }
 
@@ -1563,6 +1569,10 @@ int main(int argc, char** argv) {
     testCameras();
     testVolumes();
     testSunTransmittance();
+    // what the packages register when they are loaded: terrains, water, effects
+    registerTerrainRendering();
+    registerWaterRendering();
+    registerVfxRendering();
     if (!gpuOut.empty()) testGpu(gpuOut, validation);
     if (!vfxDir.empty()) testVfx(vfxDir, gpuOut.empty() ? std::string("vfx") : gpuOut, validation);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);

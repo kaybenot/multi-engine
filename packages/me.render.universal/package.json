@@ -9,7 +9,9 @@
   "dependencies": {
     "me.graphics": "^0.4.0",
     "me.rendering": "^0.4.0",
-    "me.netcode": "^0.4.0",
+    "me.netcode": "^0.4.0"
+  },
+  "optionalDependencies": {
     "me.water": "^0.4.0",
     "me.terrain": "^0.4.0",
     "me.vfx": "^0.4.0"

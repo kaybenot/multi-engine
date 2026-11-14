@@ -6,8 +6,6 @@
 #include "Fog.h"
 #include "ScreenEffects.h"
 #include "Sky.h"
-#include "Terrain.h"
-#include "Water.h"
 #include "Vfx.h"
 #include "Shadows.h"
 
@@ -485,24 +483,6 @@ bool SceneRenderer::init(VulkanContext& context, const std::string& shaderDirect
                 return false;
             }
             if (post_) logWarn("clouds are unavailable ({})", cloudError);
-        }
-    }
-    water_ = std::make_unique<Water>();
-    {
-        std::string waterError;
-        if (!water_->init(context, post_.get(), frameSetLayout_, &waterError)) {
-            if (post_) logWarn("water is unavailable ({})", waterError);
-            water_->shutdown();
-            water_.reset();
-        }
-    }
-    terrain_ = std::make_unique<TerrainRenderer>();
-    {
-        std::string terrainError;
-        if (!terrain_->init(*this, post_.get(), frameSetLayout_, &terrainError)) {
-            if (post_) logWarn("terrains are unavailable ({})", terrainError);
-            terrain_->shutdown();
-            terrain_.reset();
         }
     }
     fog_ = std::make_unique<Fog>();
@@ -1343,7 +1323,7 @@ void SceneRenderer::invalidateAsset(uint64_t assetId) {
         shadersByAsset_.erase(it);
     }
     if (vfx_) vfx_->invalidate(assetId);
-    if (terrain_) terrain_->invalidateTexture(assetId);
+    for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(assetId);
     dropAssetMaterials();
 }
 
@@ -1358,7 +1338,7 @@ void SceneRenderer::invalidateAllAssets() {
         if (h) destroyShader(h);
     shadersByAsset_.clear();
     if (vfx_) vfx_->invalidateAll();
-    if (terrain_) terrain_->invalidateTexture(0);
+    for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(0);
     dropAssetMaterials();
 }
 
@@ -1710,9 +1690,7 @@ void SceneRenderer::render(VkCommandBuffer cmd, uint32_t frameIndex, const Scene
     view.view = world.view * shift;
     for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
     for (SceneFogVolume& f : view.lighting.fogVolumes) f.position = f.position - origin;
-    for (SceneWater& w : view.lighting.waters) w.position = w.position - origin;
-    for (SceneTerrain& t : view.lighting.terrains) t.position = t.position - origin;
-    // (view.lighting.effects stay in world space, see above)
+    // (view.lighting.effects and the extensions' data stay in world space: ExtensionFrame::origin)
     std::vector<DrawItem>& items = rebased_;
     items.assign(worldItems.begin(), worldItems.end());
     for (DrawItem& item : items) {
@@ -1934,21 +1912,35 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
         if (build_.atlas) b.read(build_.atlas);
     };
 
-    // --- terrains: what brushes changed (uploaded first), the patches of the camera and the cascades
-    const bool terrainVisible = terrain_ && [&] {
-        TerrainRenderer::Inputs ti;
-        ti.graph = &graph_;
-        ti.frameIndex = frameIndex;
-        ti.terrains = &view.lighting.terrains;
-        ti.camera = view.cameraPosition;
-        ti.viewProj = viewProjNoJitter;
-        // the same detail on screen at any resolution and field of view (1080 lines at 60 degrees = 1)
-        ti.lodScale = view.orthographic ? 1.0f : static_cast<float>(height_) / (2.0f * std::tan(view.fovY * 0.5f)) / 935.3f;
-        if (shadowMapsBound) ti.cascades = &planner.cascades();
-        if (!terrain_->prepare(ti)) return false;
-        useMaterial(0);  // its block fills the material binding of the terrain's set 0
-        return true;
-    }();
+    // --- renderer extensions (terrains, water, ...): uploads, culling of the camera and the cascades
+    syncExtensions();
+    ExtensionFrame extensionFrame;
+    extensionFrame.graph = &graph_;
+    extensionFrame.frameIndex = frameIndex;
+    extensionFrame.view = &view;
+    extensionFrame.origin = view.renderOrigin;
+    extensionFrame.camera = view.cameraPosition;
+    extensionFrame.viewProj = viewProjNoJitter;
+    // the same detail on screen at any resolution and field of view (1080 lines at 60 degrees = 1)
+    extensionFrame.lodScale = view.orthographic ? 1.0f : static_cast<float>(height_) / (2.0f * std::tan(view.fovY * 0.5f)) / 935.3f;
+    extensionFrame.width = width_;
+    extensionFrame.height = height_;
+    extensionFrame.time = view.time;
+    extensionFrame.farPlane = view.farPlane;
+    extensionFrame.quality = &quality_;
+    extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
+    if (shadowMapsBound) extensionFrame.cascades = &planner.cascades();
+    extensionFrame.frameSet = &build_.frameSet;
+    extensionFrame.frameOffset = &build_.frameOffset;
+    bool anyExtension = false;
+    for (ExtensionSlot& s : extensions_) {
+        auto data = view.lighting.extensions.find(s.id);
+        extensionFrame.data = data != view.lighting.extensions.end() ? data->second.get() : nullptr;
+        s.active = s.extension->prepare(extensionFrame);
+        anyExtension |= s.active;
+    }
+    if (anyExtension) useMaterial(0);  // its block fills the material binding of extensions' set 0 (terrains)
+    const bool terrainVisible = anyExtension;  // something to draw in the camera's opaque / prepass passes
     if (!skinJobs_.empty()) {
         graph_.addPass("Skinning", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes vertex buffers the graph does not track
@@ -2047,28 +2039,19 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
         };
         return fog_->record(fi);
     }();
-    // --- water: the waves of this frame (drawn after the opaque objects and the sky)
-    const bool waterRecorded = water_ && !view.lighting.waters.empty() && [&] {
-        Water::Inputs wi;
-        wi.graph = &graph_;
-        wi.frameIndex = frameIndex;
-        wi.waters = &view.lighting.waters;
-        wi.time = view.lighting.waterTime >= 0.0 ? view.lighting.waterTime : static_cast<double>(view.time);
-        wi.quality = &quality_;
-        wi.farPlane = view.farPlane;
-        wi.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
-        wi.cameraPosition = view.cameraPosition;
-        wi.width = width_;
-        wi.height = height_;
-        wi.frameSet = &build_.frameSet;
-        wi.frameOffset = &build_.frameOffset;
-        wi.reads = [readShadows, readEnvironment](RGBuilder& b) {
-            readShadows(b);
-            readEnvironment(b);
-        };
-        return water_->record(wi);
-    }();
-    const bool underwater = waterRecorded && water_->cameraUnderwater();
+    // --- extensions' compute passes of this frame (the waves; drawn after the opaque objects and the sky)
+    extensionFrame.reads = [readShadows, readEnvironment](RGBuilder& b) {
+        readShadows(b);
+        readEnvironment(b);
+    };
+    bool underwater = false;
+    for (ExtensionSlot& s : extensions_) {
+        if (!s.active) continue;
+        auto data = view.lighting.extensions.find(s.id);
+        extensionFrame.data = data != view.lighting.extensions.end() ? data->second.get() : nullptr;
+        s.active = s.extension->record(extensionFrame);
+        underwater |= s.active && s.extension->cameraInside();
+    }
     // --- depth + normals prepass (when screen-space ambient occlusion or reflections are on)
     ScreenEffects::Camera fxCamera;
     fxCamera.viewProj = projection * view.view;
@@ -2106,7 +2089,7 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
                 b.setDepth(msDepth, RGLoad::Clear, 1.0f, true);
                 return [this, opaqueCount, terrainVisible](RGContext& c) {
                     drawPrepass(c, 0, opaqueCount);
-                    if (terrainVisible) drawTerrainPrepass(c);
+                    if (terrainVisible) drawExtensionsPrepass(c);
                 };
             });
             msDepthStarted = true;
@@ -2118,7 +2101,7 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
                 b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
                 return [this, opaqueCount, terrainVisible](RGContext& c) {
                     drawPrepass(c, 0, opaqueCount);
-                    if (terrainVisible) drawTerrainPrepass(c);
+                    if (terrainVisible) drawExtensionsPrepass(c);
                 };
             });
         }
@@ -2143,7 +2126,7 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
             readScreenEffects(b);
             return [this, opaqueCount, terrainVisible](RGContext& c) {
                 drawRange(c, 0, opaqueCount, false);
-                if (terrainVisible) drawTerrainOpaque(c);
+                if (terrainVisible) drawExtensionsOpaque(c);
                 if (vfx_) vfx_->drawOpaque(c);
             };
         });
@@ -2156,7 +2139,7 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
             readScreenEffects(b);
             return [this, opaqueCount, terrainVisible](RGContext& c) {
                 drawRange(c, 0, opaqueCount, false);
-                if (terrainVisible) drawTerrainOpaque(c);
+                if (terrainVisible) drawExtensionsOpaque(c);
                 if (vfx_) vfx_->drawOpaque(c);
             };
         });
@@ -2196,11 +2179,14 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
         sky_->recordBackground(graph_, frameIndex, build_.color, build_.depth);
         if (cloudsRecorded) clouds_->recordApply(graph_, frameIndex, build_.color, build_.depth);
     }
-    if (waterRecorded) water_->recordSurfaces(graph_, build_.color, build_.depth);
+    for (ExtensionSlot& s : extensions_)
+        if (s.active) s.extension->recordAfterSky(graph_, build_.color, build_.depth);
     // the air in front of everything (not under water: the water is in front instead)
     if (skyRecorded && !underwater) sky_->recordAerialPerspective(graph_, frameIndex, build_.color, build_.depth);
     if (fogRecorded && !underwater) fog_->recordApply(graph_, frameIndex, build_.color, build_.depth, &build_.frameSet, &build_.frameOffset);
-    if (underwater) water_->recordUnderwater(graph_, build_.color, build_.depth);
+    if (underwater)
+        for (ExtensionSlot& s : extensions_)
+            if (s.active && s.extension->cameraInside()) s.extension->recordCameraInside(graph_, build_.color, build_.depth);
     runFeatures(InjectionPoint::AfterOpaque);
     if (view.drawGrid) {
         graph_.addPass("Grid", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -2718,17 +2704,9 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
     // --- run it
     graph_.compile();
     graph_.execute(cmd);
-    if (terrainVisible) {
-        const TerrainRenderer::Stats& ts = terrain_->stats();
-        stats_.drawCalls += ts.drawCalls;
-        stats_.triangles += ts.triangles;
-        stats_.shadowDrawCalls += ts.shadowDrawCalls;
-        stats_.shadowTriangles += ts.shadowTriangles;
-        stats_.terrains = ts.terrains;
-        stats_.terrainPatches = ts.patches;
-    } else {
-        stats_.terrains = stats_.terrainPatches = 0;
-    }
+    stats_.terrains = stats_.terrainPatches = 0;
+    for (const ExtensionSlot& s : extensions_)
+        if (s.active) s.extension->addStats(stats_);
     target.prevViewProj = viewProjNoJitter;
     target.prevCamera = view.cameraPosition;
     target.hasPrev = true;
@@ -3076,16 +3054,50 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
     }
 }
 
-void SceneRenderer::drawTerrainOpaque(RGContext& c) {
-    if (!terrain_) return;
-    const size_t material = materialOffsets_.empty() || materialOffsets_[0] == SIZE_MAX ? 0 : materialOffsets_[0];
-    terrain_->drawOpaque(c, build_.frameSet, static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(material));
+void SceneRenderer::syncExtensions() {
+    const RendererExtensionRegistry& registry = RendererExtensionRegistry::instance();
+    if (extensionsVersion_ == registry.version()) return;
+    extensionsVersion_ = registry.version();
+    shutdownExtensions();  // a package came or went: build the list again
+    ExtensionInit init;
+    init.context = ctx_;
+    init.post = post_.get();
+    init.frameSetLayout = frameSetLayout_;
+    for (const ExtensionType& type : registry.types()) {
+        if (!type.create) continue;
+        std::unique_ptr<RendererExtension> extension = type.create();
+        std::string error;
+        if (!extension || !extension->init(*this, init, &error)) {
+            if (extension) extension->shutdown();
+            if (post_) logWarn("{} cannot draw ({})", type.id, error);
+            continue;
+        }
+        extensions_.push_back({type.id, std::move(extension), false});
+    }
 }
 
-void SceneRenderer::drawTerrainPrepass(RGContext& c) {
-    if (!terrain_) return;
+void SceneRenderer::shutdownExtensions() {
+    if (extensions_.empty()) return;
+    if (ctx_) ctx_->waitIdle();
+    for (auto it = extensions_.rbegin(); it != extensions_.rend(); ++it) it->extension->shutdown();
+    extensions_.clear();
+}
+
+ExtensionDraw SceneRenderer::extensionDraw() const {
     const size_t material = materialOffsets_.empty() || materialOffsets_[0] == SIZE_MAX ? 0 : materialOffsets_[0];
-    terrain_->drawPrepass(c, build_.frameSet, static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(material));
+    return {build_.frameSet, static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(material)};
+}
+
+void SceneRenderer::drawExtensionsOpaque(RGContext& c) {
+    const ExtensionDraw d = extensionDraw();
+    for (ExtensionSlot& s : extensions_)
+        if (s.active) s.extension->drawOpaque(c, d);
+}
+
+void SceneRenderer::drawExtensionsPrepass(RGContext& c) {
+    const ExtensionDraw d = extensionDraw();
+    for (ExtensionSlot& s : extensions_)
+        if (s.active) s.extension->drawPrepass(c, d);
 }
 
 void SceneRenderer::drawGrid(RGContext& c) {
@@ -3398,9 +3410,18 @@ void SceneRenderer::recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet
             viewport(0, 0, d.size);
             drawCasters(d);
             if (vfx_) vfx_->drawShadows(cmd, casterSet, d.frameOffset);  // mesh particles: main light only
-            if (terrain_ && terrain_->visible())  // terrains: main light only
-                terrain_->drawShadows(cmd, casterSet, static_cast<uint32_t>(d.frameOffset), static_cast<uint32_t>(materialOffsets_.empty() ? 0 : materialOffsets_[0]),
-                                      d.layer, shadowMaps_.format, depthClamp_);
+            for (ExtensionSlot& s : extensions_) {  // terrains: main light only
+                if (!s.active) continue;
+                ExtensionShadowDraw sd;
+                sd.cmd = cmd;
+                sd.casterSet = casterSet;
+                sd.frameOffset = static_cast<uint32_t>(d.frameOffset);
+                sd.materialOffset = static_cast<uint32_t>(materialOffsets_.empty() ? 0 : materialOffsets_[0]);
+                sd.cascade = d.layer;
+                sd.depthFormat = shadowMaps_.format;
+                sd.depthClamp = depthClamp_;
+                s.extension->drawShadows(sd);
+            }
             vkCmdEndRendering(cmd);
         }
     }
@@ -3455,14 +3476,7 @@ void SceneRenderer::shutdown() {
         effects_->shutdown();
         effects_.reset();
     }
-    if (water_) {
-        water_->shutdown();
-        water_.reset();
-    }
-    if (terrain_) {
-        terrain_->shutdown();
-        terrain_.reset();
-    }
+    shutdownExtensions();
     if (sky_) {
         sky_->shutdown();
         sky_.reset();

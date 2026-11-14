@@ -1,8 +1,9 @@
 # Package me.terrain: heightmap terrains as components (data in .terrain files, materials in
 # .terrainmat files), the non-destructive Terrain Volumes, brushes and erosion, height / surface
-# queries every process shares (server, clients, editor) and C# exports. The Universal Render
-# Pipeline draws terrains (packages/me.render.universal/src/Terrain.cpp); me.physics makes their
-# height field colliders (Library/Imported/<id>.hcol, written by the editor).
+# queries every process shares (server, clients, editor) and C# exports. Builds with graphics also
+# draw them: render/ is the renderer extension "me.terrain" of the Universal Render Pipeline (with
+# shaders/terrain.slang). me.physics makes their height field colliders (Library/Imported/<id>.hcol,
+# written by the editor).
 
 # Heightmap files (RAW, PNG): editor only - the terrain editor and terrain generators link it, games
 # never do. PNG decoding comes from stb_image (shipped with assimp).
@@ -20,6 +21,11 @@ me_add_package(
     EDITOR_SOURCES editor/TerrainEditor.cpp editor/TerrainInspector.cpp editor/TerrainScene.cpp editor/TerrainGenerators.cpp
     EDITOR_LINK me_terrain_heightmap
     EDITOR_FACTORY createTerrainEditor)
+me_add_package_rendering(
+    TARGET me_terrain
+    DEFINE ME_TERRAIN_RENDERING
+    SOURCES render/TerrainRenderer.cpp render/TerrainExtension.cpp
+    SHADERS terrain:vsTerrain:vertex terrain:psTerrain:fragment terrain:psTerrainPrepass:fragment terrain:psTerrainShadow:fragment)
 
 if(ME_BUILD_TESTS)
     add_executable(terrain_tests tests/TerrainTests.cpp)

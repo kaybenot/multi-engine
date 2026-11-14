@@ -1265,6 +1265,16 @@ static void testModulesAndSettings() {
     CHECK(!has(enabled, "me.physics"));
     CHECK(has(enabled, "me.net.enet"));
     CHECK(warnings.size() == 1);  // the missing module
+    {
+        // terrains, water and visual effects are extensions of the renderer, not part of it: a
+        // project can turn them off (the required renderer stays)
+        ProjectSettings off;
+        for (const char* id : {"me.terrain", "me.terrain.graph", "me.water", "me.vfx"}) off.packages.enabled[id] = false;
+        std::vector<std::string> offWarnings;
+        auto without = resolveEnabledPackages(catalog, off, &offWarnings);
+        CHECK(!has(without, "me.terrain") && !has(without, "me.water") && !has(without, "me.vfx"));
+        CHECK(has(without, "me.render.universal") && offWarnings.empty());
+    }
 
     // Physics off: the components are not registered and nothing is predicted.
     PackageSet modules;

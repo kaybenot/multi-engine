@@ -5,8 +5,7 @@
 #include <filesystem>
 #include <unordered_map>
 
-#include "me/vfx/VfxComponents.h"
-#include "me/vfx/VfxRuntime.h"
+#include "me/render/RendererExtension.h"
 
 #include "me/netcode/NetComponents.h"
 #include "me/assets/AssetDatabase.h"
@@ -250,98 +249,14 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             fv.noiseScroll = v->noiseScroll;
             out.fogVolumes.push_back(fv);
         }
-    out.waters.clear();
-    if (const ComponentId id = reg.idOf(kWaterSurfaceName); id != kInvalidComponent)
-        for (EntityId e : world.entitiesWith(id)) {
-            const auto* w = static_cast<const WaterSurface*>(world.get(id, e));
-            const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr;
-            SceneWater sw;
-            sw.surface = *w;
-            if (stored) {
-                Transform t = *stored;
-                if (client) client->sampleTransform(e, t);
-                sw.position = t.position;
-                sw.yaw = yawOf(t.rotation);
-            }
-            sw.entity = e;
-            out.waters.push_back(sw);
-        }
-    out.waterTime = client ? client->renderTime() : -1.0;
-    out.terrains.clear();
-    if (const ComponentId id = reg.idOf(kTerrainName); id != kInvalidComponent)
-        for (EntityId e : world.entitiesWith(id)) {
-            const auto* t = static_cast<const Terrain*>(world.get(id, e));
-            const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr;
-            if (!t || !t->data) continue;
-            SceneTerrain st;
-            st.terrain = *t;
-            if (stored) st.position = stored->position;  // terrains do not move: no interpolation
-            st.entity = e;
-            out.terrains.push_back(st);
-        }
-
-    // visual effects (package me.vfx): VisualEffect components, then the one-shots game code played;
-    // events and property values game code set wait in vfx::VfxRuntime for the world's next view
+    // terrains, water surfaces, visual effects, ...: the packages' renderer extensions (each fills its
+    // own data; visual effects go to out.effects)
     out.effects.clear();
-    vfx::VfxRuntime::WorldRequests requests = vfx::VfxRuntime::instance().take(&world);
-    auto place = [&](EntityId e, SceneEffect& se) {
-        const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr;
-        if (!stored) return false;
-        Transform t = *stored;
-        if (client) client->sampleTransform(e, t);
-        se.position = t.position;
-        toYawPitchRoll(t.rotation, se.yaw, se.pitch, se.roll);
-        se.scale = t.scale;
-        return true;
-    };
-    if (const ComponentId id = reg.idOf(kVisualEffectName); id != kInvalidComponent)
-        for (EntityId e : world.entitiesWith(id)) {
-            const auto* v = static_cast<const VisualEffect*>(world.get(id, e));
-            if (!v || !v->asset) continue;
-            SceneEffect se;
-            se.id = vfx::entityEffectId(&world, e);
-            se.asset = v->asset;
-            se.entity = e;
-            place(e, se);
-            se.playRate = v->playRate;
-            se.seed = v->seed;
-            se.restart = v->restart;
-            se.stopped = (v->flags & kVfxStopped) != 0;
-            se.paused = (v->flags & kVfxPaused) != 0;
-            char text[sizeof(v->properties) + 1] = {};
-            std::memcpy(text, v->properties, sizeof(v->properties));
-            se.overrides = vfx::parseOverrides(text);
-            if (auto it = requests.overrides.find(e); it != requests.overrides.end())
-                for (const auto& [name, value] : it->second) vfx::setOverride(se.overrides, name, value);
-            if (auto it = requests.events.find(e); it != requests.events.end()) se.events = std::move(it->second);
-            out.effects.push_back(std::move(se));
-        }
-    for (const vfx::OneShot& shot : requests.oneShots) {
-        SceneEffect se;
-        se.id = shot.id;
-        se.asset = shot.asset;
-        se.position = shot.position;
-        se.yaw = shot.yaw;
-        se.pitch = shot.pitch;
-        se.roll = shot.roll;
-        se.scale = {shot.scale, shot.scale, shot.scale};
-        se.seed = shot.seed;
-        se.overrides = shot.overrides;
-        if (shot.follow != kInvalidEntity) {
-            SceneEffect at;
-            if (world.alive(shot.follow) && place(shot.follow, at)) {
-                se.entity = shot.follow;  // samples the model of what it follows (Position: Mesh)
-                se.position = at.position + shot.position;
-                se.yaw = at.yaw;
-                se.pitch = at.pitch;
-                se.roll = at.roll;
-            } else {
-                se.stopped = true;  // what it followed is gone: no new particles
-            }
-        }
-        if (auto it = requests.oneShotEvents.find(shot.id); it != requests.oneShotEvents.end()) se.events = std::move(it->second);
-        out.effects.push_back(std::move(se));
-    }
+    const RendererExtensionRegistry& extensions = RendererExtensionRegistry::instance();
+    for (auto it = out.extensions.begin(); it != out.extensions.end();)
+        it = extensions.find(it->first) ? std::next(it) : out.extensions.erase(it);  // its package is gone
+    for (const ExtensionType& type : extensions.types())
+        if (type.collect) type.collect(world, client, out, out.extensions[type.id]);
 }
 
 void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint64_t defaultProfile, EnvironmentSettings& out,

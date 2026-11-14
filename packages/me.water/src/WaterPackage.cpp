@@ -10,6 +10,9 @@
 #include "me/replication/MapInstance.h"
 #include "me/water/WaterSimulation.h"
 #include "me/world/Builtins.h"
+#ifdef ME_WATER_RENDERING
+#include "../render/WaterRendering.h"
+#endif
 
 namespace me {
 namespace {
@@ -48,6 +51,10 @@ private:
 
 class WaterPackage final : public Package, public NetcodeHooks {
 public:
+#ifdef ME_WATER_RENDERING
+    WaterPackage() { render::registerWaterRendering(); }  // the renderer draws the surfaces while the package is on
+    ~WaterPackage() override { render::unregisterWaterRendering(); }
+#endif
     void registerComponents(ComponentRegistry& registry) override { registerWaterComponents(registry); }
     void onInstanceCreated(MapInstance& instance) override { instance.addSystem(std::make_unique<BuoyancySystem>(instance)); }
 };

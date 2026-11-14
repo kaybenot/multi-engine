@@ -9,7 +9,8 @@
 #include "ClusteredForward.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
-#include "me/vfx/VfxRuntime.h"
+#include "me/render/RendererExtension.h"
+#include "me/vfx/VfxRenderServices.h"
 
 namespace me::render {
 namespace {
@@ -574,6 +575,11 @@ void Vfx::writeSystemSet(Instance& inst, size_t system) {
     vkUpdateDescriptorSets(ctx_->device(), kSetBindings, writes, 0, nullptr);
 }
 
+namespace {
+// package me.vfx's state (nullptr when it is not loaded: then there are no effects to draw)
+const vfx::RenderServices* vfxServices() { return RendererExtensionRegistry::instance().services<vfx::RenderServices>("me.vfx"); }
+}  // namespace
+
 void Vfx::applyOverrides(Instance& inst, const vfx::PropertyOverrides& overrides) {
     const std::string key = vfx::formatOverrides(overrides);
     if (key == inst.overridesKey) return;
@@ -615,7 +621,7 @@ void Vfx::readStats(uint32_t frameIndex) {
                 if (inst && s < inst->systems.size()) inst->systems[s].alive = n;
             }
             particles += alive;
-            vfx::VfxRuntime::instance().report(e.id, alive, e.finishedSpawning && alive == 0);
+            if (const vfx::RenderServices* services = vfxServices()) services->report(e.id, alive, e.finishedSpawning && alive == 0);
         }
         stats_.lights = r.hasLights ? std::min(words[0], kMaxLights) : 0u;  // a frame without particle lights has none
         stats_.particles = particles;
