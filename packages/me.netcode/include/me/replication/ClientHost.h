@@ -12,6 +12,7 @@
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
 #include "me/physics/PhysicsWorld.h"
+#include "me/replication/Auth.h"
 #include "me/replication/HostSystem.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/RpcRegistry.h"
@@ -61,18 +62,43 @@ public:
 // The server answers with the character's state after the last command it processed; if that
 // differs from what was predicted for that command, the client goes back to the server state
 // and replays the commands the server has not seen yet. The visible jump is blended out.
+//
+// Authentication (me/replication/Auth.h): a client made with a transport factory starts offline.
+// Every frame it asks its credential source (setCredentialSource) for a credential; meanwhile the
+// game's code runs without a server (a login screen). Once there is one (or the source says there
+// is no authentication), it connects and sends Hello with it:
+//
+//   Offline --credential--> Connecting --transport up--> Authenticating --Welcome--> Connected
+//                                                                       --Reject---> Closed
 class ClientHost {
 public:
+    // Connects at once (the transport is already connecting); the credential is asked for when the
+    // connection is up.
     ClientHost(std::unique_ptr<ITransport> transport, const ComponentRegistry& components, const RpcRegistry& rpcs,
                ClientSettings settings = {});
+    // Starts offline and connects (transport = factory()) once its credential source has a credential.
+    // A factory that returns null has failed: the client closes with that error.
+    using TransportFactory = std::function<std::unique_ptr<ITransport>(std::string* error)>;
+    ClientHost(TransportFactory connect, const ComponentRegistry& components, const RpcRegistry& rpcs, ClientSettings settings = {});
     ~ClientHost();
 
     void setListener(std::unique_ptr<IClientListener> listener);
+    // Where the credential for the Hello comes from. Without one the client connects at once and
+    // sends no credential (a server without an authenticator takes it).
+    void setCredentialSource(std::unique_ptr<ICredentialSource> source) { credentials_ = std::move(source); }
+    ICredentialSource* credentialSource() { return credentials_.get(); }
     void update(float dt);  // call every frame
 
+    enum class Phase : uint8_t { Offline, Connecting, Authenticating, Connected, Closed };
+    Phase phase() const { return phase_; }
     bool connected() const { return connected_; }
     bool closed() const { return closed_; }
     ClientId id() const { return id_; }
+    // Who the server says this client is (empty without authentication), after Welcome.
+    const PlayerAccount& account() const { return account_; }
+    // Why the server refused or kicked this client (Auth.h reject::k*; empty: the connection just ended).
+    const std::string& rejectCode() const { return rejectCode_; }
+    const std::string& closeReason() const { return closeReason_; }
     World& world() { return world_; }
     bool owns(EntityId e) const { return id_ != kNoClient && world_.owner(e) == id_; }
 
@@ -164,6 +190,10 @@ private:
     static uint64_t key(EntityId e, ComponentId c) { return (uint64_t{e} << 16) | c; }
 
     void handleMessage(Channel ch, std::span<const uint8_t> data);
+    bool takeCredential();  // asks the credential source; true: Hello can be sent (provider_, credential_ set)
+    void sendHello();
+    void close(std::string code, std::string reason);
+    void runOffline(float dt);  // the game's code without a server (the login screen)
     bool readSpawn(BitReader& r);
     void changeMap(BitReader& r);
     bool readComponentInto(BitReader& r, EntityId e, Tick baseline, ComponentId* outId, uint64_t* outMask);
@@ -197,6 +227,16 @@ private:
     double mapChangedAt_ = 0.0;
     ComponentId transformId_ = kInvalidComponent;
 
+    TransportFactory connect_;
+    std::unique_ptr<ICredentialSource> credentials_;
+    Phase phase_ = Phase::Connecting;
+    bool transportUp_ = false;     // the transport's Connected event came
+    bool credentialReady_ = false;  // provider_ / credential_ hold what the Hello sends
+    bool helloSent_ = false;
+    std::string provider_;
+    std::vector<uint8_t> credential_;
+    PlayerAccount account_;
+    std::string rejectCode_, closeReason_;
     bool connected_ = false;
     bool closed_ = false;
     ClientId id_ = kNoClient;

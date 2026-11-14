@@ -25,6 +25,12 @@ public:
     // The game code of the whole server process (chat, parties, matchmaking); null if it has none.
     virtual std::unique_ptr<IProcessListener> createProcessListener(ServerHost& /*server*/) { return nullptr; }
     virtual std::unique_ptr<IClientListener> createClientListener(ClientHost& client, int clientIndex) = 0;
+
+    // ---- authentication (me/replication/Auth.h); null: none (the server takes everyone)
+    // Who may play on this server (ServerHost::setAuthenticator).
+    virtual std::unique_ptr<IServerAuthenticator> createAuthenticator(ServerHost& /*server*/) { return nullptr; }
+    // Where a client's credential comes from (ClientHost::setCredentialSource); clientIndex as in createClientListener.
+    virtual std::unique_ptr<ICredentialSource> createCredentialSource(ClientHost& /*client*/, int /*clientIndex*/) { return nullptr; }
 };
 
 }  // namespace me

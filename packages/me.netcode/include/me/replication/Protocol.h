@@ -8,7 +8,11 @@
 
 namespace me::proto {
 
-inline constexpr uint32_t kVersion = 3;  // 3: map changes (ChangeMap / Ready / Epoch)
+// 3: map changes (ChangeMap / Ready / Epoch); 4: authentication (Hello carries a credential,
+// Welcome the account, Reject a code) - see me/replication/Auth.h
+inline constexpr uint32_t kVersion = 4;
+
+inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
 // Every transport message is a sequence of [MsgType:8][body] records terminated by End.
 // Batching many records into one message per tick keeps packet count (and overhead) low.
@@ -21,7 +25,7 @@ enum class Msg : uint8_t {
     End = 0,
 
     // client -> server
-    Hello = 1,      // reliable:   version, schema hash
+    Hello = 1,      // reliable:   version, schema hash, provider, credential
     Ack = 2,        // unreliable: newest snapshot tick + bitfield of the 32 before it
     RpcToServer = 3,
     Input = 4,      // unreliable: newest movement commands (each one repeated a few times against loss)
@@ -31,8 +35,8 @@ enum class Msg : uint8_t {
     Epoch = 8,      // first record of every unreliable message: the map epoch it belongs to
 
     // server -> client
-    Welcome = 16,          // reliable: client id, tick rate
-    Reject = 17,           // reliable: reason string, then disconnect
+    Welcome = 16,          // reliable: client id, tick rate, account id, display name, provider, session ticket
+    Reject = 17,           // reliable: code (Auth.h reject::k*), reason, details (JSON or ""), then disconnect
     Spawn = 18,            // reliable: entity, tick, owner flag, all components (full state)
     Despawn = 19,          // reliable: entity
     AddComponent = 20,     // reliable: entity, component (full state)

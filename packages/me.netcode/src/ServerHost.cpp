@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <format>
 #include <mutex>
 #include <thread>
 
@@ -100,6 +101,8 @@ ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& component
 }
 
 ServerHost::~ServerHost() {
+    // First: verifications still running elsewhere must not reach a server that is going away.
+    authenticator_.reset();
     closeAllInstances();
     process_.reset();  // global game code goes before its world
 }
@@ -380,6 +383,11 @@ void ServerHost::tick() {
         NetEvent ev;
         while (transport_.poll(ev)) handleEvent(ev);
     }
+    {
+        ME_PROFILE_SCOPE("Network: handshakes");
+        applyAuthDecisions();
+        expireHandshakes();
+    }
     if (process_) {
         ME_PROFILE_SCOPE("Gameplay (global)");
         processWorld_.events().dispatch();  // what connect / RPC handlers emitted
@@ -453,13 +461,22 @@ void ServerHost::send(ClientId client, Channel channel, std::span<const uint8_t>
 void ServerHost::handleEvent(NetEvent& ev) {
     switch (ev.type) {
         case NetEvent::Type::Connected: {
-            if (connections_.size() >= settings_.maxClients) {
+            // Full, or too many handshakes at once (a flood of connections that never authenticate).
+            if (connections_.size() >= settings_.maxClients || pendingConnections() >= std::max<uint32_t>(1, settings_.maxPendingConnections)) {
+                BitWriter w;
+                proto::writeMsg(w, Msg::Reject);
+                w.writeString(reject::kServerFull);
+                w.writeString("the server is full");
+                w.writeString("");
+                proto::writeMsg(w, Msg::End);
+                transport_.send(ev.connection, Channel::Reliable, w.bytes());
                 transport_.disconnect(ev.connection);
                 return;
             }
             Connection c;
             c.id = nextClientId_++;
             c.connection = ev.connection;
+            c.since = tick_;
             clientConnections_[c.id] = ev.connection;
             connections_.emplace(ev.connection, std::move(c));
             break;
@@ -479,10 +496,141 @@ void ServerHost::dropClient(ConnectionId connection) {
     const ClientId id = it->second.id;
     const MapInstanceId where = it->second.instance;
     const bool inTransit = it->second.inTransit;
+    const bool welcomed = it->second.welcomed;
+    // Left while being verified (a refused or timed-out one has its verdict already).
+    const bool verifying = it->second.stage == AuthStage::Verifying && !it->second.rejected;
     connections_.erase(it);
     clientConnections_.erase(id);
+    if (!welcomed) {  // left during the handshake: the game never heard of it
+        if (verifying && authenticator_) authenticator_->cancel(id);
+        return;
+    }
     if (MapInstance* i = inTransit ? nullptr : instance(where)) i->removeMember(id);
     if (process_) process_->onClientDisconnected(id);
+    if (authenticator_) authenticator_->ended(id);
+}
+
+// ---------------------------------------------------------------- handshake
+
+uint32_t ServerHost::pendingConnections() const {
+    uint32_t n = 0;
+    for (const auto& [link, c] : connections_)
+        if (!c.welcomed && !c.rejected) ++n;
+    return n;
+}
+
+const PlayerAccount* ServerHost::accountOf(ClientId client) const {
+    auto it = clientConnections_.find(client);
+    if (it == clientConnections_.end()) return nullptr;
+    auto c = connections_.find(it->second);
+    return c != connections_.end() && c->second.hasAccount ? &c->second.account : nullptr;
+}
+
+void ServerHost::handleHello(Connection& c, BitReader& r) {
+    const uint32_t version = r.readU32();
+    const uint64_t hash = r.readBits(64);
+    if (!r.ok()) return;
+    if (c.stage != AuthStage::WaitingHello) {
+        reject(c.id, reject::kAuthFailed, "Hello sent twice");
+        return;
+    }
+    // The version first: an older client's Hello ends here (it has no credential).
+    if (version != proto::kVersion) {
+        reject(c.id, reject::kVersion, std::format("protocol version mismatch (client {}, server {})", version, proto::kVersion));
+        return;
+    }
+    AuthRequest request;
+    request.client = c.id;
+    request.provider = r.readString(64);
+    const std::span<const uint8_t> credential = r.readBlob(proto::kMaxCredentialBytes);
+    if (!r.ok()) {
+        reject(c.id, reject::kAuthFailed, "malformed Hello");
+        return;
+    }
+    request.credential.assign(credential.begin(), credential.end());
+    if (hash != schemaHash_) {
+        reject(c.id, reject::kSchema, "game data mismatch (client and server built from different code)");
+        return;
+    }
+    if (!authenticator_) {  // no accounts: everyone is welcome, as before
+        AuthDecision open;
+        open.accepted = true;
+        welcome(c, std::move(open));
+        return;
+    }
+    c.stage = AuthStage::Verifying;
+    c.since = tick_;
+    authenticator_->begin(request);  // the verdict comes back through completeAuth
+}
+
+void ServerHost::completeAuth(ClientId client, AuthDecision decision) {
+    std::lock_guard lock(authMutex_);
+    authDecisions_.emplace_back(client, std::move(decision));
+}
+
+void ServerHost::applyAuthDecisions() {
+    std::vector<std::pair<ClientId, AuthDecision>> decisions;
+    {
+        std::lock_guard lock(authMutex_);
+        decisions.swap(authDecisions_);
+    }
+    for (auto& [client, decision] : decisions) {
+        Connection* c = connectionOf(client);
+        if (!c || c->stage != AuthStage::Verifying || c->rejected) continue;  // gone, timed out, or a verdict nobody asked for
+        if (!decision.accepted) {
+            reject(client, decision.code.empty() ? reject::kAuthFailed : decision.code,
+                   decision.reason.empty() ? "authentication failed" : decision.reason, decision.details);
+            continue;
+        }
+        welcome(*c, std::move(decision));
+    }
+}
+
+void ServerHost::expireHandshakes() {
+    const auto ticks = [this](float seconds) { return static_cast<Tick>(std::max(1.0f, seconds * static_cast<float>(settings_.tickRate))); };
+    std::vector<std::pair<ClientId, AuthStage>> late;
+    for (const auto& [link, c] : connections_) {
+        if (c.welcomed || c.rejected) continue;
+        const Tick limit = ticks(c.stage == AuthStage::Verifying ? settings_.authTimeout : settings_.helloTimeout);
+        if (tick_ - c.since >= limit) late.emplace_back(c.id, c.stage);
+    }
+    for (const auto& [client, stage] : late) {
+        if (stage == AuthStage::Verifying && authenticator_) authenticator_->cancel(client);
+        reject(client, reject::kAuthTimeout,
+               stage == AuthStage::Verifying ? "the credential could not be verified in time" : "no Hello in time");
+    }
+}
+
+void ServerHost::welcome(Connection& c, AuthDecision decision) {
+    // New players go to the default map (by its policy), or the first instance without maps.
+    const MapDefinition* start = maps_ ? maps_->defaultMap() : nullptr;
+    MapInstance* target = joinPlacement_ ? joinPlacement_(c.id, c.connection) : nullptr;
+    if (!target) target = start ? placeFor(start->name, c.id) : maps_ ? nullptr : defaultInstance();
+    if (!target) {
+        reject(c.id, reject::kNoMap, "the server has no map running");
+        return;
+    }
+    c.welcomed = true;
+    c.stage = AuthStage::Done;
+    c.hasAccount = authenticator_ != nullptr;
+    if (c.hasAccount) {
+        c.account = std::move(decision.account);
+        if (c.account.claimsJson.empty()) c.account.claimsJson = "{}";
+        logInfo("client {} is {} ({}, {})", c.id, c.account.accountId, c.account.displayName, c.account.provider);
+    }
+    BitWriter w;
+    proto::writeMsg(w, Msg::Welcome);
+    w.writeVarUInt(c.id);
+    w.writeVarUInt(settings_.tickRate);
+    w.writeString(c.account.accountId);
+    w.writeString(c.account.displayName);
+    w.writeString(c.account.provider);
+    w.writeBlob(decision.sessionTicket);
+    proto::writeMsg(w, Msg::End);
+    transport_.send(c.connection, Channel::Reliable, w.bytes());
+    const ClientId joined = c.id;
+    if (process_) process_->onClientConnected(joined);  // global game code first
+    if (connectionOf(joined)) transferTo(joined, target->id());  // the client loads the map, then the player joins (Ready)
 }
 
 void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data) {
@@ -495,6 +643,7 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
         auto type = static_cast<Msg>(r.readU8());
         if (!r.ok() || type == Msg::End) return;
 
+        if (c.rejected) return;  // on its way out
         if (!c.welcomed && type != Msg::Hello) return;  // nothing is accepted before the handshake
         if (type == Msg::Ready) {
             const uint32_t epoch = static_cast<uint32_t>(r.readVarUInt());
@@ -511,33 +660,9 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
 
         switch (type) {
             case Msg::Hello: {
-                uint32_t version = r.readU32();
-                uint64_t hash = r.readBits(64);
-                if (!r.ok() || c.welcomed) return;
-                if (version != proto::kVersion || hash != schemaHash_) {
-                    kick(c.id, version != proto::kVersion ? "protocol version mismatch"
-                                                          : "game data mismatch (client and server built from different code)");
-                    return;
-                }
-                // New players go to the default map (by its policy), or the first instance without maps.
-                const MapDefinition* start = maps_ ? maps_->defaultMap() : nullptr;
-                MapInstance* target = joinPlacement_ ? joinPlacement_(c.id, c.connection) : nullptr;
-                if (!target) target = start ? placeFor(start->name, c.id) : maps_ ? nullptr : defaultInstance();
-                if (!target) {
-                    kick(c.id, "the server has no map running");
-                    return;
-                }
-                c.welcomed = true;
-                BitWriter w;
-                proto::writeMsg(w, Msg::Welcome);
-                w.writeVarUInt(c.id);
-                w.writeVarUInt(settings_.tickRate);
-                proto::writeMsg(w, Msg::End);
-                transport_.send(c.connection, Channel::Reliable, w.bytes());
-                const ClientId joined = c.id;
-                if (process_) process_->onClientConnected(joined);  // global game code first
-                if (connectionOf(joined)) transferTo(joined, target->id());  // the client loads the map, then the player joins (Ready)
-                return;
+                if (c.welcomed) return;
+                handleHello(c, r);
+                return;  // the rest of the message (if any) was sent before the client was taken
             }
             case Msg::Ack: {
                 Tick newest = r.readU32();
@@ -588,17 +713,22 @@ std::vector<ClientId> ServerHost::clients() const {
     return out;
 }
 
-void ServerHost::kick(ClientId client, std::string_view reason) {
+void ServerHost::kick(ClientId client, std::string_view reason) { reject(client, reject::kKicked, reason); }
+
+void ServerHost::reject(ClientId client, std::string_view code, std::string_view reason, std::string_view details) {
     if (auto* later = deferred()) {
-        later->push_back([this, client, why = std::string(reason)] { kick(client, why); });
+        later->push_back([this, client, c = std::string(code), why = std::string(reason), more = std::string(details)] { reject(client, c, why, more); });
         return;
     }
     Connection* c = connectionOf(client);
-    if (!c) return;
-    logInfo("kicking client {}: {}", client, reason);
+    if (!c || c->rejected) return;
+    logInfo("{} client {}: {} ({})", c->welcomed ? "kicking" : "refusing", client, reason, code);
+    c->rejected = true;
     BitWriter w;
     proto::writeMsg(w, Msg::Reject);
+    w.writeString(code);
     w.writeString(reason);
+    w.writeString(details);
     proto::writeMsg(w, Msg::End);
     transport_.send(c->connection, Channel::Reliable, w.bytes());
     transport_.disconnect(c->connection);  // a Disconnected event follows and cleans up

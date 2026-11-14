@@ -12,6 +12,7 @@
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
 #include "me/physics/PhysicsWorld.h"
+#include "me/replication/Auth.h"
 #include "me/replication/HostSystem.h"
 #include "me/replication/InterestGrid.h"
 #include "me/replication/Protocol.h"
@@ -37,6 +38,12 @@ struct ServerSettings {
     // on the thread that calls ServerHost::tick). See ServerHost::tick.
     uint32_t instanceThreads = 0;
     uint32_t emptyTickInterval = 1;  // an instance without players ticks every Nth tick (1: every tick)
+    // The handshake (me/replication/Auth.h): a new connection must send Hello within helloTimeout s,
+    // its credential must be verified within authTimeout s; at most maxPendingConnections
+    // connections may be waiting for either at a time (more are dropped at once).
+    float helloTimeout = 10.0f;
+    float authTimeout = 15.0f;
+    uint32_t maxPendingConnections = 64;
 };
 
 // Gameplay hooks of one map instance. The C++ demo implements this directly; the C# bridge
@@ -90,6 +97,9 @@ public:
     virtual void send(ClientId client, Channel channel, std::span<const uint8_t> data) = 0;
     virtual void kick(ClientId client, std::string_view reason) = 0;
     virtual uint32_t epochOf(ClientId client) const = 0;  // the map epoch of the player (protocol)
+    // Who the player is (me/replication/Auth.h); null for a server without an authenticator.
+    // Thread-safe while the instances tick (accounts only change between ticks).
+    virtual const PlayerAccount* accountOf(ClientId /*client*/) const { return nullptr; }
 
     // ---- the process (see ServerHost for what they do)
     virtual bool transfer(ClientId client, std::string_view map, uint64_t group = 0, std::string spawn = {}) = 0;

@@ -428,7 +428,231 @@ static void testSchemaMismatchIsRejected() {
     setLogLevel(prev);
     CHECK(!client.connected());
     CHECK(client.closed());
+    CHECK(client.rejectCode() == reject::kSchema);
     CHECK(server.clients().empty());
+}
+
+// ---------------------------------------------------------------- authentication (me/replication/Auth.h)
+
+namespace authtest {
+// Records what the server asks; the test decides (from any thread) through ServerHost::completeAuth.
+struct Authenticator final : IServerAuthenticator {
+    std::vector<AuthRequest> begun;
+    std::vector<ClientId> cancelled, left;
+    void begin(const AuthRequest& request) override { begun.push_back(request); }
+    void cancel(ClientId client) override { cancelled.push_back(client); }
+    void ended(ClientId client) override { left.push_back(client); }
+};
+struct Credentials final : ICredentialSource {
+    State state = State::NeedsUser;
+    std::string provider = "test";
+    std::vector<uint8_t> credential{1, 2, 3};
+    int polls = 0;
+    PlayerAccount account;
+    std::vector<uint8_t> ticket;
+    std::string rejectedCode, rejectedDetails;
+    State poll(std::string& p, std::vector<uint8_t>& c) override {
+        ++polls;
+        if (state == State::Ready) {
+            p = provider;
+            c = credential;
+        }
+        return state;
+    }
+    void welcomed(const PlayerAccount& a, std::span<const uint8_t> t) override {
+        account = a;
+        ticket.assign(t.begin(), t.end());
+    }
+    void rejected(std::string_view code, std::string_view, std::string_view details) override {
+        rejectedCode = code;
+        rejectedDetails = details;
+    }
+};
+struct Listener final : IClientListener {
+    int ticks = 0, connects = 0;
+    void onTick(float) override { ++ticks; }
+    void onConnected(ClientId) override { ++connects; }
+};
+}  // namespace authtest
+
+static void testAuthenticationHandshake() {
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    components.finalize();
+    LoopbackNetwork net;
+    ServerSettings settings;
+    settings.helloTimeout = 1.0f;  // 20 ticks
+    settings.authTimeout = 0.5f;   // 10 ticks
+    ServerHost server(net.server(), components, rpcs, settings);
+    auto ownedAuth = std::make_unique<authtest::Authenticator>();
+    authtest::Authenticator& auth = *ownedAuth;
+    server.setAuthenticator(std::move(ownedAuth));
+    server.createInstance("Main").start();
+    auto prevLevel = logLevel();
+    setLogSink([](LogLevel, std::string_view) {});
+
+    double t = 0;
+    std::vector<ClientHost*> clients;
+    auto run = [&](int frames, bool serverTicks = true) {
+        for (int i = 0; i < frames; ++i) {
+            t += 0.05;
+            net.setTime(t);
+            if (serverTicks) server.tick();
+            for (ClientHost* c : clients) c->update(0.05f);
+        }
+    };
+    auto makeClient = [&](authtest::Credentials*& creds, authtest::Listener*& listener) {
+        auto client = std::make_unique<ClientHost>(ClientHost::TransportFactory([&](std::string*) { return net.connect(); }), components, rpcs);
+        auto c = std::make_unique<authtest::Credentials>();
+        auto l = std::make_unique<authtest::Listener>();
+        creds = c.get();
+        listener = l.get();
+        client->setCredentialSource(std::move(c));
+        client->setListener(std::move(l));
+        clients.push_back(client.get());
+        return client;
+    };
+
+    // 1. Offline until the player signs in: the game's code runs, nothing connects.
+    authtest::Credentials* creds1 = nullptr;
+    authtest::Listener* game1 = nullptr;
+    auto c1 = makeClient(creds1, game1);
+    run(10);
+    CHECK(c1->phase() == ClientHost::Phase::Offline);
+    CHECK(game1->ticks == 10);
+    CHECK(creds1->polls == 10);
+    CHECK(server.pendingConnections() == 0);
+    // Signed in: Hello with the credential; the server waits for the verdict without stopping its ticks.
+    creds1->state = ICredentialSource::State::Ready;
+    const Tick before = server.currentTick();
+    run(5);
+    CHECK(server.currentTick() == before + 5);
+    CHECK(auth.begun.size() == 1);
+    const ClientId id1 = auth.begun.empty() ? kNoClient : auth.begun[0].client;
+    CHECK(!auth.begun.empty() && auth.begun[0].provider == "test" && auth.begun[0].credential == std::vector<uint8_t>({1, 2, 3}));
+    CHECK(c1->phase() == ClientHost::Phase::Authenticating);
+    CHECK(server.clients().empty());
+    CHECK(server.pendingConnections() == 1);
+    CHECK(server.accountOf(id1) == nullptr);
+    // The verdict comes from another thread (an HTTP request finishing, for example).
+    std::thread([&] {
+        AuthDecision ok;
+        ok.accepted = true;
+        ok.account = {"test:42", "Ala", "test", R"({"level":"gold"})"};
+        ok.sessionTicket = {9, 8, 7};
+        server.completeAuth(id1, std::move(ok));
+    }).join();
+    run(10);
+    CHECK(c1->connected());
+    CHECK(c1->phase() == ClientHost::Phase::Connected);
+    CHECK(game1->connects == 1);
+    CHECK(c1->account().accountId == "test:42" && c1->account().displayName == "Ala" && c1->account().provider == "test");
+    CHECK(creds1->account.accountId == "test:42" && creds1->ticket == std::vector<uint8_t>({9, 8, 7}));
+    CHECK(server.clients() == std::vector<ClientId>{id1});
+    const PlayerAccount* account = server.accountOf(id1);
+    CHECK(account && account->accountId == "test:42" && account->claimsJson == R"({"level":"gold"})");
+    CHECK(server.pendingConnections() == 0);
+
+    // 2. Refused: the code and the details reach the client and its credential source.
+    authtest::Credentials* creds2 = nullptr;
+    authtest::Listener* game2 = nullptr;
+    auto c2 = makeClient(creds2, game2);
+    creds2->state = ICredentialSource::State::Ready;
+    run(5);
+    CHECK(auth.begun.size() == 2);
+    AuthDecision no;
+    no.code = reject::kProviderNotAccepted;
+    no.reason = "use Steam";
+    no.details = R"({"accepted":["steam"]})";
+    if (auth.begun.size() == 2) server.completeAuth(auth.begun[1].client, no);
+    // A second verdict for the same client changes nothing.
+    if (auth.begun.size() == 2) server.completeAuth(auth.begun[1].client, AuthDecision{.accepted = true});
+    run(10);
+    CHECK(c2->closed() && !c2->connected());
+    CHECK(c2->rejectCode() == reject::kProviderNotAccepted);
+    CHECK(c2->closeReason() == "use Steam");
+    CHECK(creds2->rejectedCode == reject::kProviderNotAccepted && creds2->rejectedDetails == R"({"accepted":["steam"]})");
+    CHECK(game2->connects == 0);
+    CHECK(server.clients().size() == 1);
+
+    // 3. Never verified: auth_timeout, and the authenticator hears that it may stop.
+    authtest::Credentials* creds3 = nullptr;
+    authtest::Listener* game3 = nullptr;
+    auto c3 = makeClient(creds3, game3);
+    creds3->state = ICredentialSource::State::Ready;
+    run(30);
+    CHECK(auth.begun.size() == 3);
+    CHECK(c3->rejectCode() == reject::kAuthTimeout);
+    CHECK(auth.begun.size() == 3 && auth.cancelled == std::vector<ClientId>{auth.begun[2].client});
+    // ...and a verdict after the timeout is ignored.
+    if (auth.begun.size() == 3) {
+        AuthDecision late;
+        late.accepted = true;
+        server.completeAuth(auth.begun[2].client, late);
+    }
+    run(3);
+    CHECK(server.clients().size() == 1);
+
+    // 4. A connection that never says Hello is dropped after helloTimeout; meanwhile it counts as pending.
+    auto silent = net.connect();
+    run(3);
+    CHECK(server.pendingConnections() == 1);
+    run(25);
+    CHECK(server.pendingConnections() == 0);
+
+    // 5. A kick after Welcome: code "kicked", and the authenticator hears the player left.
+    server.kick(id1, "bye");
+    run(10);
+    CHECK(c1->closed() && c1->rejectCode() == reject::kKicked && c1->closeReason() == "bye");
+    CHECK(auth.left == std::vector<ClientId>{id1});
+    CHECK(server.clients().empty());
+
+    // 6. A client whose credential source says "no authentication" connects with an empty provider.
+    authtest::Credentials* creds4 = nullptr;
+    authtest::Listener* game4 = nullptr;
+    auto c4 = makeClient(creds4, game4);
+    creds4->state = ICredentialSource::State::None;
+    run(5);
+    CHECK(auth.begun.size() == 4 && auth.begun.back().provider.empty() && auth.begun.back().credential.empty());
+
+    clients.clear();
+    setLogSink(nullptr);
+    setLogLevel(prevLevel);
+}
+
+// A server without an authenticator takes clients without accounts, as before (projects without me.auth).
+static void testHandshakeWithoutAuthentication() {
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    components.finalize();
+    LoopbackNetwork net;
+    ServerHost server(net.server(), components, rpcs);
+    server.createInstance("Main").start();
+    // ...with a transport (connects at once) and with a factory without a credential source.
+    ClientHost a(net.connect(), components, rpcs);
+    ClientHost b(ClientHost::TransportFactory([&](std::string*) { return net.connect(); }), components, rpcs);
+    double t = 0;
+    for (int i = 0; i < 20; ++i) {
+        t += 0.05;
+        net.setTime(t);
+        server.tick();
+        a.update(0.05f);
+        b.update(0.05f);
+    }
+    CHECK(a.connected() && b.connected());
+    CHECK(a.account().accountId.empty());
+    CHECK(server.clients().size() == 2);
+    for (ClientId c : server.clients()) CHECK(server.accountOf(c) == nullptr);
+    // A factory that fails closes the client with its error.
+    ClientHost failing(ClientHost::TransportFactory([](std::string* error) -> std::unique_ptr<ITransport> {
+                           *error = "no route";
+                           return nullptr;
+                       }),
+                       components, rpcs);
+    failing.update(0.05f);
+    CHECK(failing.closed() && failing.closeReason() == "no route");
 }
 
 static void testNativeDemoGameplay() {
@@ -1549,7 +1773,9 @@ static void testReplicationFingerprint() {
     CHECK(std::memcmp(&a, &b, sizeof(a)) == 0);  // deterministic
     // Protocol 3: joining waits for Ready (one round trip later than protocol 2: 151 snapshots instead
     // of 154) and every unreliable message starts with the map epoch.
-    const ReplicationFingerprint before{2754, 106860, 459, 0, {32456, 43497, 32184}, {151, 151, 151}, {0, 0, 0}, {15, 21, 15}};
+    // Protocol 4: Welcome carries the account; play mode clients connect on their first update (once they
+    // have a credential), one frame later than before: 150 snapshots instead of 151.
+    const ReplicationFingerprint before{2755, 106184, 456, 0, {32231, 43234, 32010}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
 }
 
@@ -2458,6 +2684,8 @@ int main(int argc, char** argv) {
         {"loopback ordering", testLoopbackOrdering},
         {"replication converges under loss", testReplicationConverges},
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
+        {"authentication in the handshake", testAuthenticationHandshake},
+        {"handshake without authentication", testHandshakeWithoutAuthentication},
         {"native demo gameplay", testNativeDemoGameplay},
         {"gameplay over UDP (ENet)", testEnetGameplay},
         {"scenes, prefabs and assets", testScenesAndAssets},

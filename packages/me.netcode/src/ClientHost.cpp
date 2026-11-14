@@ -31,6 +31,12 @@ ClientHost::ClientHost(std::unique_ptr<ITransport> transport, const ComponentReg
     characterId_ = components.idOf(kCharacterControllerName);
 }
 
+ClientHost::ClientHost(TransportFactory connect, const ComponentRegistry& components, const RpcRegistry& rpcs, ClientSettings settings)
+    : ClientHost(std::unique_ptr<ITransport>{}, components, rpcs, settings) {
+    connect_ = std::move(connect);
+    phase_ = Phase::Offline;
+}
+
 ClientHost::~ClientHost() {
     listener_.reset();  // gameplay goes first: it may still look at the world / physics
 }
@@ -39,9 +45,71 @@ void ClientHost::setListener(std::unique_ptr<IClientListener> listener) { listen
 
 void ClientHost::disconnect() {
     if (closed_) return;
-    transport_->disconnect(1);
+    if (transport_) transport_->disconnect(1);
     closed_ = true;
     connected_ = false;
+    phase_ = Phase::Closed;
+}
+
+void ClientHost::close(std::string code, std::string reason) {
+    const bool wasConnected = connected_;
+    connected_ = false;
+    closed_ = true;
+    phase_ = Phase::Closed;
+    rejectCode_ = std::move(code);
+    closeReason_ = std::move(reason);
+    if (listener_ && (wasConnected || !rejectCode_.empty())) listener_->onDisconnected(closeReason_);
+}
+
+bool ClientHost::takeCredential() {
+    if (!credentials_) {
+        provider_.clear();
+        credential_.clear();
+        return true;
+    }
+    switch (credentials_->poll(provider_, credential_)) {
+        case ICredentialSource::State::Ready:
+            if (credential_.size() > proto::kMaxCredentialBytes) {
+                logError("the {} credential has {} bytes (at most {})", provider_, credential_.size(), proto::kMaxCredentialBytes);
+                close(reject::kAuthFailed, "the credential is too big");
+                return false;
+            }
+            return true;
+        case ICredentialSource::State::None:
+            provider_.clear();
+            credential_.clear();
+            return true;
+        case ICredentialSource::State::Pending:
+        case ICredentialSource::State::NeedsUser: return false;
+    }
+    return false;
+}
+
+void ClientHost::sendHello() {
+    BitWriter w;
+    proto::writeMsg(w, Msg::Hello);
+    w.writeU32(proto::kVersion);
+    w.writeBits(combinedSchemaHash(components_, rpcs_), 64);
+    w.writeString(provider_);
+    w.writeBlob(credential_);
+    proto::writeMsg(w, Msg::End);
+    transport_->send(1, Channel::Reliable, w.bytes());
+    helloSent_ = true;
+    phase_ = Phase::Authenticating;
+    std::fill(credential_.begin(), credential_.end(), uint8_t{0});  // not kept around longer than needed
+    credential_.clear();
+}
+
+void ClientHost::runOffline(float dt) {
+    // The game's code without a server: a login screen in the start map's ClientOnly entities.
+    world_.events().dispatch();
+    for (const auto& system : systems_) system->preUpdate(world_, dt);
+    if (listener_) {
+        ME_PROFILE_SCOPE("Gameplay (client, offline)");
+        listener_->onTick(dt);
+    }
+    for (const auto& system : systems_) system->update(world_, dt);
+    if (world_.events().pending()) world_.events().dispatch();
 }
 
 void ClientHost::sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliable) {
@@ -69,6 +137,21 @@ void ClientHost::update(float dt) {
     } eventFrame{world_.events()};
     if (closed_) return;
 
+    if (phase_ == Phase::Offline) {
+        if (!takeCredential()) {
+            if (!closed_) runOffline(dt);
+            return;
+        }
+        std::string error;
+        transport_ = connect_ ? connect_(&error) : nullptr;
+        if (!transport_) {
+            close("", error.empty() ? "cannot connect" : error);
+            return;
+        }
+        phase_ = Phase::Connecting;
+        credentialReady_ = true;  // Hello goes out as soon as the transport is up
+    }
+
     {
         ME_PROFILE_SCOPE("Network: receive");
         transport_->update();
@@ -76,18 +159,14 @@ void ClientHost::update(float dt) {
         while (!closed_ && transport_->poll(ev)) {
             switch (ev.type) {
                 case NetEvent::Type::Connected: {
-                    BitWriter w;
-                    proto::writeMsg(w, Msg::Hello);
-                    w.writeU32(proto::kVersion);
-                    w.writeBits(combinedSchemaHash(components_, rpcs_), 64);
-                    proto::writeMsg(w, Msg::End);
-                    transport_->send(1, Channel::Reliable, w.bytes());
+                    transportUp_ = true;
+                    phase_ = Phase::Authenticating;
+                    // A client made with a transport asks for its credential now; one made offline has it.
+                    if (credentialReady_ || takeCredential()) sendHello();
                     break;
                 }
                 case NetEvent::Type::Disconnected:
-                    connected_ = false;
-                    closed_ = true;
-                    if (listener_) listener_->onDisconnected("connection closed");
+                    if (!closed_) close("", "connection closed");
                     break;
                 case NetEvent::Type::Message:
                     stats_.bytesReceived += ev.data.size();
@@ -95,6 +174,8 @@ void ClientHost::update(float dt) {
                     break;
             }
         }
+        // A client made with a transport whose credential was not ready when the connection came up.
+        if (!closed_ && transportUp_ && !helloSent_ && takeCredential()) sendHello();
     }
 
     // Early data for entities whose spawn never arrived (e.g. despawned in between).
@@ -174,20 +255,33 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
         if (!r.ok() || type == Msg::End) return;
         switch (type) {
             case Msg::Welcome: {
-                id_ = static_cast<ClientId>(r.readVarUInt());
-                tickRate_ = std::max<uint32_t>(1, static_cast<uint32_t>(r.readVarUInt()));
+                const ClientId id = static_cast<ClientId>(r.readVarUInt());
+                const uint32_t rate = static_cast<uint32_t>(r.readVarUInt());
+                PlayerAccount account;
+                account.accountId = r.readString(512);
+                account.displayName = r.readString(512);
+                account.provider = r.readString(64);
+                const std::span<const uint8_t> ticket = r.readBlob(proto::kMaxCredentialBytes);
                 if (!r.ok()) break;
+                id_ = id;
+                tickRate_ = std::max<uint32_t>(1, rate);
+                account_ = std::move(account);
                 connected_ = true;
+                phase_ = Phase::Connected;
+                if (credentials_) credentials_->welcomed(account_, ticket);
                 if (listener_) listener_->onConnected(id_);
                 break;
             }
             case Msg::ChangeMap: changeMap(r); break;
             case Msg::Reject: {
+                std::string code = r.readString(64);
                 std::string reason = r.readString();
-                logError("server rejected the connection: {}", reason);
-                connected_ = false;
-                closed_ = true;
-                if (listener_) listener_->onDisconnected(reason);
+                std::string details = r.readString(64 * 1024);
+                if (!r.ok() && code.empty()) code = reject::kVersion;  // a server of another protocol version
+                if (code == reject::kKicked) logWarn("kicked by the server: {}", reason);
+                else logError("the server refused the connection: {} ({})", reason, code);
+                if (credentials_) credentials_->rejected(code, reason, details);
+                close(std::move(code), std::move(reason));
                 return;
             }
             case Msg::Spawn: readSpawn(r); break;

@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <functional>
+#include <mutex>
 
 #include <nlohmann/json.hpp>
 #include <memory>
@@ -123,16 +124,35 @@ public:
     Tick currentTick() const { return tick_; }  // ticks since the process started
 
     std::vector<ClientId> clients() const override;  // every connected player (handshake done), sorted
-    void kick(ClientId client, std::string_view reason) override;
+    void kick(ClientId client, std::string_view reason) override;  // Reject code "kicked"
+    // Disconnects a client with a Reject of this code (Auth.h reject::k*), reason and details (JSON or "").
+    void reject(ClientId client, std::string_view code, std::string_view reason, std::string_view details = {});
+
+    // ---- authentication (me/replication/Auth.h)
+    // Who may play. Without one every client is taken (no accounts). Set before clients connect.
+    void setAuthenticator(std::unique_ptr<IServerAuthenticator> authenticator) { authenticator_ = std::move(authenticator); }
+    IServerAuthenticator* authenticator() { return authenticator_.get(); }
+    // The verdict on a client's Hello (IServerAuthenticator::begin). Any thread; applied at the start
+    // of the next tick. A verdict for a client that has gone (or timed out) is ignored.
+    void completeAuth(ClientId client, AuthDecision decision);
+    const PlayerAccount* accountOf(ClientId client) const override;
+    // Connections without Welcome yet (waiting for Hello or being verified).
+    uint32_t pendingConnections() const;
     // ---- for map instances (IInstanceHost)
     void send(ClientId client, Channel channel, std::span<const uint8_t> data) override;
     uint32_t epochOf(ClientId client) const override;
 
 private:
+    enum class AuthStage : uint8_t { WaitingHello, Verifying, Done };
     struct Connection {
         ClientId id = kNoClient;
         ConnectionId connection = 0;
         bool welcomed = false;
+        AuthStage stage = AuthStage::WaitingHello;
+        Tick since = 0;          // the tick the current handshake stage started (timeouts)
+        bool rejected = false;   // Reject sent, the disconnect is on its way: nothing more is read
+        bool hasAccount = false;
+        PlayerAccount account;
         MapInstanceId instance = kNoMapInstance;  // where the player is, or is going to (after the handshake)
         uint32_t epoch = 0;     // map changes so far (protocol: ChangeMap / Ready / Epoch)
         bool inTransit = false;  // ChangeMap sent, Ready not received yet: in no instance
@@ -154,6 +174,13 @@ private:
     uint32_t tickThreads_ = 1;
     void handleEvent(NetEvent& ev);
     void handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data);
+    void handleHello(Connection& c, BitReader& r);
+    void welcome(Connection& c, AuthDecision decision);  // the handshake succeeded: Welcome, then the start map
+    void applyAuthDecisions();                           // the verdicts completeAuth queued
+    void expireHandshakes();                             // helloTimeout / authTimeout
+    std::unique_ptr<IServerAuthenticator> authenticator_;
+    std::mutex authMutex_;
+    std::vector<std::pair<ClientId, AuthDecision>> authDecisions_;
     void dropClient(ConnectionId connection);
     Connection* connectionOf(ClientId id);
 

@@ -154,18 +154,16 @@ int main(int argc, char** argv) {
     };
     auto connect = [&] {
         disconnect();
-        std::string err;
-        auto transport = connectEnet(serverHost, serverPort, &err);
-        if (!transport) {
-            connection.status = err;
-            connection.retryAt = time + 3.0;
-            return;
-        }
-        connection.host = std::make_unique<ClientHost>(std::move(transport), game.components(), game.rpcs(), clientSettings(project));
+        // The client starts offline: it connects once it has its credential (package me.auth: the
+        // player may have to sign in first, in the game's own UI); without me.auth at once.
+        auto transport = [&](std::string* err) { return connectEnet(serverHost, serverPort, err); };
+        connection.host = std::make_unique<ClientHost>(ClientHost::TransportFactory(transport), game.components(), game.rpcs(),
+                                                       clientSettings(project));
         notifyClientCreated(&game.packages(), *connection.host);
         connection.host->setMapLoader(loadMap);
         // before the game code starts: the camera is there in OnStart
         if (const MapDefinition* start = game.maps().defaultMap()) connection.host->preloadMap(start->name);
+        connection.host->setCredentialSource(game.module().createCredentialSource(*connection.host, 0));
         connection.host->setListener(game.module().createClientListener(*connection.host, 0));
         connection.host->setInput(&input);
         connection.status = std::format("connecting to {}:{}...", serverHost, serverPort);
@@ -218,10 +216,18 @@ int main(int argc, char** argv) {
             }
             if (connection.host) {
                 connection.host->update(dt);
-                if (connection.host->connected())
-                    connection.status = std::format("{}:{}  player {}", serverHost, serverPort, connection.host->id());
+                if (connection.host->connected()) {
+                    const PlayerAccount& account = connection.host->account();
+                    connection.status = account.displayName.empty()
+                                            ? std::format("{}:{}  player {}", serverHost, serverPort, connection.host->id())
+                                            : std::format("{}:{}  {}", serverHost, serverPort, account.displayName);
+                } else if (connection.host->phase() == ClientHost::Phase::Offline) {
+                    connection.status = "signing in...";
+                }
                 if (connection.host->closed()) {
-                    connection.status = "disconnected - reconnecting...";
+                    // A refused sign-in does not loop: me.auth keeps the client offline (its login screen) until the player acts.
+                    connection.status = connection.host->closeReason().empty() ? "disconnected - reconnecting..."
+                                                                               : connection.host->closeReason() + " - reconnecting...";
                     disconnect();
                     connection.retryAt = time + 3.0;
                 }

@@ -80,6 +80,8 @@ bool PlaySession::start() {
         [this](MapInstance& instance) { notifyInstanceDestroyed(modules_, instance); });
     // Game code of the whole process (C# GlobalSystem: chat, parties, matchmaking) starts first.
     server_->setProcessListener(module_.createProcessListener(*server_));
+    // Who may play (package me.auth: the dev provider in play mode); none: everyone, without accounts.
+    if (auto authenticator = module_.createAuthenticator(*server_)) server_->setAuthenticator(std::move(authenticator));
     server_->start();
     // Test clients may start somewhere else (Play Settings: a map / an instance per client).
     server_->setJoinPlacement([this](ClientId client, ConnectionId link) { return placeTestClient(client, link); });
@@ -123,9 +125,16 @@ MapInstance* PlaySession::placeTestClient(ClientId client, ConnectionId link) {
 }
 
 int PlaySession::addClient() {
-    clientOfLink_[++linksMade_] = nextClientIndex_;  // the loopback network numbers links 1, 2, ...
-    auto client = std::make_unique<ClientHost>(network_->connect(), components_, rpcs_, settings_.client);
+    // The client connects once it has its credential (me.auth; at once without it). The loopback network
+    // numbers links 1, 2, ... in the order they connect, which is the order clients get their credentials.
+    const int index = nextClientIndex_;
+    auto connect = [this, index](std::string*) -> std::unique_ptr<ITransport> {
+        clientOfLink_[++linksMade_] = index;
+        return network_->connect();
+    };
+    auto client = std::make_unique<ClientHost>(ClientHost::TransportFactory(connect), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
+    client->setCredentialSource(module_.createCredentialSource(*client, index));
     // The client part of a map (ClientOnly and Static entities): the start map now, before game
     // code starts (cameras are there for OnStart), others when the server moves the client.
     client->setMapLoader([this](ClientHost& host, const std::string& map) {
