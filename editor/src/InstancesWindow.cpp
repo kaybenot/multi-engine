@@ -1,17 +1,22 @@
-// The server's map instances in the editor (play mode): which world the Hierarchy / Scene view /
-// Inspector show, Window > Server > Maps and > Instances, and where each test client starts.
+// The server's map instances in the editor: which world the Hierarchy / Scene view / Inspector show
+// in play mode, Window > Server > Maps and > Instances (play mode, or a dedicated server through its
+// admin channel), where each test client starts, and the MCP tools for instances.
 #include <algorithm>
 #include <cstdlib>
 #include <format>
 #include <cstring>
+#include <future>
 #include <map>
 
 #include "EditorApp.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
+#include "me/replication/ServerAdmin.h"
 
 namespace me::editor {
+
+using nlohmann::json;
 
 namespace {
 
@@ -98,81 +103,149 @@ void EditorApp::drawInstancesWindow() {
         ImGui::End();
         return;
     }
-    if (!session_) {
-        ui::emptyState(tr("No server is running"), tr("Press Play: the server of play mode and its map instances show up here."), ui::Icon::Server);
+    // Which server: play mode's, or a dedicated server through its admin channel.
+    int source = dedicated_.show ? 1 : 0;
+    const char* sources[] = {tr("Play mode"), tr("Dedicated server")};
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    if (ImGui::Combo(tr("Server"), &source, sources, 2)) dedicated_.show = source == 1;
+    if (!dedicated_.show) {
+        if (!session_) {
+            ui::emptyState(tr("No server is running"), tr("Press Play: the server of play mode and its map instances show up here."), ui::Icon::Server);
+            ImGui::End();
+            return;
+        }
+        ServerHost& server = session_->server();
+        const json command = drawServerStatus(runAdminCommand(server, {{"command", "status"}}), true);
+        if (!command.is_null())  // after drawing: it changes the lists above
+            if (const json answer = runAdminCommand(server, command); !answer.value("ok", false)) logWarn("{}", answer.value("error", std::string()));
         ImGui::End();
         return;
     }
-    ServerHost& server = session_->server();
-    const MapRegistry* maps = server.maps();
-    ImGui::TextUnformatted(trf("Play mode server  |  tick {}  |  {} players  |  {} instances", server.currentTick(), server.clients().size(),
-                               server.instances().size())
+
+    DedicatedServer& d = dedicated_;
+    ImGui::BeginDisabled(d.connected);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    ImGui::InputText(tr("Address"), d.host, sizeof(d.host));
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    if (ImGui::InputInt(tr("Admin port"), &d.port)) d.port = std::clamp(d.port, 1, 65535);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+    ImGui::InputText(tr("Token"), d.token, sizeof(d.token), ImGuiInputTextFlags_Password);
+    ImGui::EndDisabled();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", tr("A dedicated server started with --admin-port N. Its token is in admin.token next to the server (or the ME_ADMIN_TOKEN environment variable it was started with)."));
+    ImGui::PopTextWrapPos();
+    if (ImGui::Button(d.connected ? tr("Disconnect") : tr("Connect"))) {
+        d.connected = !d.connected;
+        d.status = nullptr;
+        d.error.clear();
+        d.queued.clear();
+        d.nextPoll = {};
+    }
+    // The request on its way, then the next one: commands from the buttons first, the status every second.
+    if (d.request.valid() && d.request.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const json answer = d.request.get();
+        const bool ok = answer.value("ok", false);
+        if (d.requestIsStatus) {
+            if (ok) d.status = answer;
+            d.error = ok ? std::string() : answer.value("error", std::string());
+        } else {
+            if (!ok) logWarn("{}", answer.value("error", std::string()));
+            d.nextPoll = {};  // show what it changed
+        }
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (d.connected && !d.request.valid()) {
+        json command;
+        d.requestIsStatus = false;
+        if (!d.queued.empty()) {
+            command = d.queued.front();
+            d.queued.erase(d.queued.begin());
+        } else if (now >= d.nextPoll) {
+            command = {{"command", "status"}};
+            d.requestIsStatus = true;
+            d.nextPoll = now + std::chrono::seconds(1);
+        }
+        if (!command.is_null())
+            d.request = std::async(std::launch::async, [host = std::string(d.host), port = static_cast<uint16_t>(d.port), token = std::string(d.token), command] {
+                return adminRequest(host, port, token, command);
+            });
+    }
+    ImGui::Separator();
+    if (!d.connected) ImGui::TextDisabled("%s", tr("Not connected."));
+    else if (!d.error.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", d.error.c_str());
+    else if (d.status.is_null()) ImGui::TextDisabled("%s", tr("Connecting..."));
+    else if (json command = drawServerStatus(d.status, false); !command.is_null()) d.queued.push_back(std::move(command));
+    ImGui::End();
+}
+
+json EditorApp::drawServerStatus(const json& status, bool local) {
+    json command;
+    ImGui::TextUnformatted(trf("{}  |  tick {}  |  {} players  |  {} instances  |  {} threads", local ? tr("Play mode server") : tr("Dedicated server"),
+                               status.value("tick", 0u), status.value("players", 0u), status["instances"].size(), status.value("threads", 1u))
                                .c_str());
     ImGui::Separator();
 
     // Map -> its instances (maps without instances too: Manual ones are opened from here)
-    std::map<std::string, std::vector<MapInstance*>> byMap;
-    if (maps)
-        for (const MapDefinition& m : maps->maps()) byMap[m.name];
-    for (const auto& i : server.instances()) byMap[i->map()].push_back(i.get());
+    std::map<std::string, std::string> policies;
+    std::map<std::string, std::vector<const json*>> byMap;
+    for (const json& m : status["maps"]) {
+        policies[m.value("name", std::string())] = m.value("policy", std::string());
+        byMap[m.value("name", std::string())];
+    }
+    for (const json& i : status["instances"]) byMap[i.value("map", std::string())].push_back(&i);
 
-    MapInstanceId toClose = kNoMapInstance;
-    struct Move {
-        ClientId player = kNoClient;
-        MapInstanceId to = kNoMapInstance;
-    } move;
-    ClientId toKick = kNoClient;
     if (ImGui::BeginChild("tree")) {
-        for (auto& [mapName, instances] : byMap) {
-            const MapDefinition* def = maps ? maps->find(mapName) : nullptr;
+        for (const auto& [mapName, instances] : byMap) {
             ImGui::PushID(mapName.c_str());
-            const std::string mapLabel = def ? trf("{}  ({})", mapName, instancingPolicyName(def->policy)) : mapName;
+            auto policy = policies.find(mapName);
+            const std::string mapLabel = policy != policies.end() ? trf("{}  ({})", mapName, policy->second) : mapName;
             const bool mapOpen = ImGui::TreeNodeEx("map", ImGuiTreeNodeFlags_DefaultOpen, "%s", mapLabel.c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton(tr("+ instance"))) {
-                MapInstance& opened = server.createInstance(mapName);
-                logInfo("{}", trf("{}: opened", opened.name()));
-            }
+            if (ImGui::SmallButton(tr("+ instance"))) command = {{"command", "create_instance"}, {"map", mapName}};
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("Start another instance of this map"));
             if (mapOpen) {
-                for (MapInstance* instance : instances) {
-                    ImGui::PushID(static_cast<int>(instance->id()));
-                    const MapInstance::Stats& s = instance->stats();
-                    const bool locked = server.locked(instance->id());
-                    const std::vector<ClientId> players = instance->clients();
-                    const bool viewed = viewedPlayWorld_ == 0 && viewedInstanceId_ == instance->id();
+                for (const json* instance : instances) {
+                    const uint32_t id = instance->value("id", 0u);
+                    const bool locked = instance->value("locked", false);
+                    const json& players = (*instance)["players"];
+                    ImGui::PushID(static_cast<int>(id));
+                    const bool viewed = local && viewedPlayWorld_ == 0 && viewedInstanceId_ == id;
                     const std::string label =
-                        trf("{}{}  |  {} players  |  {} entities  |  {} awake cells  |  tick {:.2f} ms  |  {}", instance->name(),
-                            locked ? tr(" (locked)") : "", players.size(), instance->world().entityCount(), instance->simulation().awakeCount(),
-                            s.tickMsAverage, megabytes(instance->world().approximateBytes()));
+                        trf("{}{}  |  {} players  |  {} entities  |  {} awake cells  |  tick {:.2f} ms  |  {}", instance->value("name", std::string()),
+                            locked ? tr(" (locked)") : "", players.size(), instance->value("entities", 0u), instance->value("awakeCells", 0u),
+                            instance->value("tickMs", 0.0), megabytes(instance->value("bytes", size_t{0})));
                     const bool open = ImGui::TreeNodeEx("instance", ImGuiTreeNodeFlags_DefaultOpen | (viewed ? ImGuiTreeNodeFlags_Selected : 0), "%s",
                                                         label.c_str());
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton(tr("View"))) {
-                        viewedPlayWorld_ = 0;
-                        viewedInstanceId_ = instance->id();
+                    if (local) {
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton(tr("View"))) {
+                            viewedPlayWorld_ = 0;
+                            viewedInstanceId_ = id;
+                        }
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                            ImGui::SetTooltip("%s", tr("Show this instance in the Hierarchy, the Inspector and the Scene view"));
                     }
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("Show this instance in the Hierarchy, the Inspector and the Scene view"));
                     ImGui::SameLine();
-                    if (ImGui::SmallButton(locked ? tr("Unlock") : tr("Lock"))) server.setLocked(instance->id(), !locked);
+                    if (ImGui::SmallButton(locked ? tr("Unlock") : tr("Lock"))) command = {{"command", "lock_instance"}, {"instance", id}, {"locked", !locked}};
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("A locked instance takes no new players; its players stay."));
                     ImGui::SameLine();
-                    if (ImGui::SmallButton(tr("Close"))) toClose = instance->id();
+                    if (ImGui::SmallButton(tr("Close"))) command = {{"command", "close_instance"}, {"instance", id}};
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("Close the instance (its players are disconnected)"));
                     if (open) {
-                        for (ClientId player : players) {
+                        for (const json& p : players) {
+                            const uint32_t player = p.value("id", 0u), entity = p.value("entity", 0u);
                             ImGui::PushID(static_cast<int>(player));
-                            const EntityId entity = instance->viewerOf(player);
                             ImGui::BulletText("%s", (entity != kInvalidEntity ? trf("Player {} (entity #{})", player, entity) : trf("Player {}", player)).c_str());
                             ImGui::SameLine();
                             if (ImGui::SmallButton(tr("Move to..."))) ImGui::OpenPopup("move");
                             if (ImGui::BeginPopup("move")) {
-                                for (const auto& target : server.instances())
-                                    if (target.get() != instance && ImGui::MenuItem(target->name().c_str())) move = {player, target->id()};
+                                for (const json& target : status["instances"])
+                                    if (target.value("id", 0u) != id && ImGui::MenuItem(target.value("name", std::string()).c_str()))
+                                        command = {{"command", "transfer_player"}, {"player", player}, {"instance", target.value("id", 0u)}};
                                 ImGui::EndPopup();
                             }
                             ImGui::SameLine();
-                            if (ImGui::SmallButton(tr("Kick"))) toKick = player;
+                            if (ImGui::SmallButton(tr("Kick"))) command = {{"command", "kick"}, {"player", player}, {"reason", "kicked from the editor"}};
                             ImGui::PopID();
                         }
                         if (players.empty()) ImGui::TextDisabled("%s", tr("No players."));
@@ -187,11 +260,78 @@ void EditorApp::drawInstancesWindow() {
         }
     }
     ImGui::EndChild();
-    // after drawing: these change the lists above
-    if (move.player != kNoClient && !server.transferTo(move.player, move.to)) logWarn("{}", tr("The player could not be moved there."));
-    if (toKick != kNoClient) server.kick(toKick, "kicked from the editor");
-    if (toClose != kNoMapInstance) server.closeInstance(toClose);
-    ImGui::End();
+    return command;
+}
+
+json EditorApp::runServerCommand(const json& command) {
+    const bool dedicated = dedicated_.connected && (dedicated_.show || !session_);
+    if (dedicated) return adminRequest(dedicated_.host, static_cast<uint16_t>(dedicated_.port), dedicated_.token, command);
+    if (session_) return runAdminCommand(session_->server(), command);
+    return {{"ok", false},
+            {"error", "No server is running: start play mode (play_start), or connect Window > Server > Instances to a dedicated server "
+                      "(started with --admin-port)."}};
+}
+
+// ---------------------------------------------------------------- MCP tools
+
+void EditorApp::registerServerTools() {
+    auto answer = [](json result) {
+        if (!result.value("ok", false)) return ToolResult::error(result.value("error", std::string("failed")));
+        result.erase("ok");
+        return ToolResult::json(std::move(result));
+    };
+    constexpr const char* kWhere =
+        "The server is play mode's, or the dedicated server that Window > Server > Instances is connected to (its admin channel) "
+        "when that window shows it or play mode is not running.";
+
+    tools_.add({
+        .name = "list_instances",
+        .title = "List map instances",
+        .description = std::string("Lists the running map instances of the server: per instance its id, map, players (id and their entity), "
+                                   "whether it is locked, entities, awake simulation cells, average tick time (ms) and memory (bytes); also the "
+                                   "maps with their instancing policy and the number of threads ticking instances. ") +
+                       kWhere + " Use the ids with transfer_player and close_instance.",
+        .readOnly = true,
+        .handler = [this, answer](const ToolArgs&, ToolCall&) { return answer(runServerCommand({{"command", "list_instances"}})); },
+    });
+    tools_.add({
+        .name = "transfer_player",
+        .title = "Move a player",
+        .description = std::string("Moves a player to another map (its instancing policy picks the instance) or to a given instance. The "
+                                   "player's entity goes along and the client loads the map. ") +
+                       kWhere,
+        .input = ToolSchema()
+                     .integer("player", "The player's id (list_instances)", true)
+                     .string("map", "A map's name: its policy picks or opens the instance")
+                     .integer("instance", "An instance's id instead of a map")
+                     .string("spawn", "A spawn point of the map (default: its first one)"),
+        .handler =
+            [this, answer](const ToolArgs& args, ToolCall&) {
+                json command{{"command", "transfer_player"}, {"player", args.integer("player")}, {"spawn", args.string("spawn", "")}};
+                if (args.has("instance")) command["instance"] = args.integer("instance");
+                else if (args.has("map")) command["map"] = args.string("map");
+                else throw ToolError("Give 'map' or 'instance'.");
+                return answer(runServerCommand(command));
+            },
+    });
+    tools_.add({
+        .name = "create_instance",
+        .title = "Open a map instance",
+        .description = std::string("Starts a new instance of a map (e.g. an arena of a Manual map) and returns its id. ") + kWhere,
+        .input = ToolSchema().string("map", "The map's name (Project Settings > Maps)", true),
+        .handler = [this, answer](const ToolArgs& args, ToolCall&) {
+            return answer(runServerCommand({{"command", "create_instance"}, {"map", args.string("map")}}));
+        },
+    });
+    tools_.add({
+        .name = "close_instance",
+        .title = "Close a map instance",
+        .description = std::string("Closes a map instance; its players are disconnected (move them first with transfer_player). ") + kWhere,
+        .input = ToolSchema().integer("instance", "The instance's id (list_instances)", true),
+        .handler = [this, answer](const ToolArgs& args, ToolCall&) {
+            return answer(runServerCommand({{"command", "close_instance"}, {"instance", args.integer("instance")}}));
+        },
+    });
 }
 
 }  // namespace me::editor

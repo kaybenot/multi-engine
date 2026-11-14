@@ -390,6 +390,25 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 * **Etap 11 — C#**: statyczne słowniki czytane w trakcie ticku (`EventRouter`, `ComponentTypes`, nazwy
   profilera, rejestr światów w `Bootstrap`) są współbieżne; `WorldContext.Current` już był `[ThreadStatic]`.
   Dokumentacja: kod systemów serwerowych nie powinien dzielić pól `static` między instancjami bez blokady.
+* **Etap 12 — admin**: `me/replication/ServerAdmin.h` (me.netcode): komendy jako JSON (`status` / `list_instances`,
+  `transfer_player`, `create_instance`, `close_instance`, `lock_instance`, `kick`, `help`) wykonywane na wątku
+  serwera między tickami — jedno źródło dla trzech wejść: konsoli serwera dedykowanego (stdin, czytany w osobnym
+  wątku: `status`, `transfer 3 #4`, `open Arena`, `close #4`, `lock`/`unlock`, `kick`, `quit`), kanału admina i
+  edytora. Kanał admina to HTTP (`POST /admin` z komendą, `GET /admin` = status) na osobnym porcie
+  (`--admin-port`, `--admin-bind` domyślnie 127.0.0.1) z tokenem `Authorization: Bearer`: `ME_ADMIN_TOKEN`, inaczej
+  plik `admin.token` obok serwera (`--admin-token-file`), a gdy brak obu — losowy token zapisany do tego pliku.
+  Zamiast nowego protokołu na ENet: HTTP, bo działa z curl i skryptami, a edytor miał już serwer HTTP (MCP) —
+  przeniesiony z `editor/src/mcp` do me.netcode (`me/net/HttpServer.h`, adres nasłuchu jako parametr) i uzupełniony
+  o prostego klienta `httpRequest` (z limitem czasu na połączenie i odpowiedź). Bez TLS: domyślnie tylko localhost;
+  przy `--admin-bind 0.0.0.0` token idzie otwartym tekstem (do sieci zaufanej / tunelu) — zapisane w dokumentacji.
+* **Etap 12 — edytor**: okno Instances rysuje status w formacie admina z dwóch źródeł: trybu gry (bezpośrednio) albo
+  serwera dedykowanego (adres, port, token trzymany tylko w pamięci; zapytania w tle, status co sekundę, komendy
+  w kolejce). Narzędzia MCP `list_instances`, `transfer_player`, `create_instance`, `close_instance` (nazwy z
+  zadania, bez prefiksu obszaru) działają na serwerze, który pokazuje okno (dedykowany, gdy połączony i wybrany albo
+  gdy tryb gry nie działa).
+* **Etap 12 — logi i profiler**: `LogContext` (core) — prefiks wątku `[Mapa#2] ` dla wszystkiego, co loguje kod
+  instancji (tick, RPC, wejście/wyjście graczy, start); wiadomości C#, które już zaczynają się od tej nazwy, nie
+  dostają jej drugi raz. Strefa profilera ticku instancji nazywa się `[Mapa#2] tick`.
 
 ---
 
@@ -406,4 +425,4 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 9. Streaming klienta
 - [x] 10. Rendering względem kamery
 - [x] 11. Równoległość
-- [ ] 12. Admin + MCP
+- [x] 12. Admin + MCP

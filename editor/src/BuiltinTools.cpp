@@ -209,6 +209,7 @@ void EditorApp::registerBuiltinTools() {
     registerAssetTools();
     registerProjectTools();
     registerPlayTools();
+    registerServerTools();
 }
 
 // ============================================================================ scene

@@ -13,10 +13,24 @@
 //
 // --map: the map players start in (default: Project Settings > Maps); --scene: run one scene as a map.
 //
+// --admin-port N opens the admin channel (ServerAdmin.h): HTTP on that port, for the editor's
+// Instances window and its MCP tools (list_instances, transfer_player, create_instance,
+// close_instance) or curl. Every request needs "Authorization: Bearer <token>": the token is the
+// environment variable ME_ADMIN_TOKEN, else the first line of --admin-token-file (default
+// admin.token next to the server; made with a random token when missing). --admin-bind ADDRESS
+// (default 127.0.0.1, this computer only) lets other machines in.
+//
+// The console takes the same commands: status, transfer 3 Dungeon_Crypt, open Arena, close #4,
+// lock #2, kick 3, help, quit.
+//
 // Loads game.json, the maps and the C# server code, then simulates at a fixed tick
 // rate and replicates to clients over UDP (ENet). Ctrl+C stops it.
 #include <atomic>
 #include <chrono>
+#include <deque>
+#include <iostream>
+#include <mutex>
+#include <utility>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +47,7 @@
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
+#include "me/replication/ServerAdmin.h"
 #include "me/replication/ServerHost.h"
 #include "me/runtime/GameRuntime.h"
 #include "me/netcode/NetComponents.h"
@@ -45,6 +60,24 @@ using namespace me;
 namespace {
 std::atomic<bool> g_stop{false};
 void onSignal(int) { g_stop = true; }
+
+// Lines typed into the server's console (read on a thread of their own, run between ticks).
+struct ConsoleInput {
+    std::mutex mutex;
+    std::deque<std::string> lines;
+    void start() {
+        std::thread([this] {
+            for (std::string line; std::getline(std::cin, line);) {
+                std::lock_guard lock(mutex);
+                lines.push_back(line);
+            }
+        }).detach();  // (getline cannot be interrupted: the thread ends with the process)
+    }
+    std::deque<std::string> take() {
+        std::lock_guard lock(mutex);
+        return std::exchange(lines, {});
+    }
+};
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -58,6 +91,9 @@ int main(int argc, char** argv) {
     EnetServerSettings net;
     net.port = config.settings.get<NetworkSettings>().port;
     std::string sceneOverride, mapOverride;
+    AdminChannel::Settings admin;
+    admin.port = 0;  // 0: no admin channel
+    std::filesystem::path adminTokenFile = game.directory() / "admin.token";
     double profileSeconds = -1;  // < 0: no recording; 0: until the server stops
     for (int i = 1; i < argc; ++i) {
         if (int n = GameRuntime::managedArgCount(argc, argv, i)) {
@@ -69,11 +105,15 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) sceneOverride = argv[++i];
         else if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) mapOverride = argv[++i];
         else if (std::strcmp(argv[i], "--verbose") == 0) setLogLevel(LogLevel::Debug);
+        else if (std::strcmp(argv[i], "--admin-port") == 0 && i + 1 < argc) admin.port = static_cast<uint16_t>(std::atoi(argv[++i]));
+        else if (std::strcmp(argv[i], "--admin-bind") == 0 && i + 1 < argc) admin.bindAddress = argv[++i];
+        else if (std::strcmp(argv[i], "--admin-token-file") == 0 && i + 1 < argc) adminTokenFile = argv[++i];
         else if (std::strcmp(argv[i], "--profile") == 0) {
             profileSeconds = 0;
             if (i + 1 < argc && argv[i + 1][0] != '-') profileSeconds = std::atof(argv[++i]);
         } else {
             std::printf("usage: %s [--port N] [--bind ADDRESS] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--verbose]\n"
+                        "          [--admin-port N] [--admin-bind ADDRESS] [--admin-token-file FILE]\n"
                         "          [--db \"<connection string>\"] [--db-provider sqlite|postgres|mysql] [--user-data FOLDER]\n", argv[0]);
             return 2;
         }
@@ -130,7 +170,39 @@ int main(int argc, char** argv) {
     const MapDefinition* start = maps.defaultMap();
     if (!start) server.createInstance("Main");
     else if (start->policy == InstancingPolicy::Shared || start->policy == InstancingPolicy::Channels) server.createInstance(start->name);
-    logInfo("{} server listening on UDP port {} ({} Hz). Ctrl+C stops it.", config.productName(), net.port, settings.tickRate);
+    logInfo("{} server listening on UDP port {} ({} Hz). Ctrl+C or \"quit\" stops it, \"help\" lists the commands.", config.productName(), net.port,
+            settings.tickRate);
+
+    // The admin channel (--admin-port) and the console: the same commands (ServerAdmin.h).
+    AdminChannel adminChannel;
+    if (admin.port != 0) {
+        bool created = false;
+        admin.token = loadAdminToken(adminTokenFile, &created, &error);
+        if (admin.token.empty() || !adminChannel.start(admin, &error)) {
+            logError("admin channel: {}", error);
+            return 1;
+        }
+        logInfo("admin channel on http://{}:{}/admin (token: {}{})", admin.bindAddress, adminChannel.port(),
+                std::getenv("ME_ADMIN_TOKEN") ? std::string("ME_ADMIN_TOKEN") : adminTokenFile.string(), created ? ", new" : "");
+    }
+    ConsoleInput console;
+    console.start();
+    auto runConsole = [&] {
+        for (const std::string& line : console.take()) {
+            std::string why;
+            const auto command = parseAdminCommand(line, &why);
+            if (!command) {
+                if (!why.empty()) std::printf("%s\n", why.c_str());
+                continue;
+            }
+            if (command->value("command", std::string()) == "quit") {
+                g_stop = true;
+                continue;
+            }
+            std::printf("%s", formatAdminAnswer(*command, runAdminCommand(server, *command)).c_str());
+            std::fflush(stdout);
+        }
+    };
 
     // Profiling (package me.profiler): ticks are the frames; up to 10 minutes at 20 Hz are kept.
     const auto profileStart = std::chrono::steady_clock::now();
@@ -162,6 +234,8 @@ int main(int argc, char** argv) {
     auto lastReport = next;
     size_t lastPlayers = 0;
     while (!g_stop) {
+        runConsole();
+        adminChannel.poll(server);
         server.tick();
         auto now = std::chrono::steady_clock::now();
         size_t players = server.clients().size();
@@ -181,6 +255,7 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_until(next);
     }
     saveProfile();
+    adminChannel.stop();
     server.closeAllInstances();
     notifyServerDestroyed(&game.packages(), server);
     logInfo("server stopped");

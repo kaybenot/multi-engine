@@ -46,6 +46,7 @@ The assistant gets the list of tools with their descriptions. The editor's tools
 | Play mode | `play_run` (runs play mode for a while and reports errors, log and what changed), `play_start`, `play_stop`, `play_status`, `play_control` (pause, step, speed, which world is shown); the world `server` / `client0` in the scene tools |
 | View and diagnostics | `view_screenshot` (PNG of the Scene or Game view), `view_camera`, `console_read` |
 | Build | `game_build` (optionally starting the server and clients), `game_stop` |
+| Server | `list_instances`, `transfer_player`, `create_instance`, `close_instance`: the map instances of play mode, or of a dedicated server the Instances window is connected to ([Servers](08-editor.md#servers-maps-and-instances)) |
 | Documentation | `docs_list`, `docs_read` (this manual and the package pages); the same pages are MCP resources too (`multi-engine://docs/...`) |
 
 Packages add their own tools with a prefix: `git_*` (status, diff, history, commit, push, pull), `db_*` (tables, rows, read-only queries, SQL commands), `physics_*` (collider and body sized from the model in one call), `profiler_record` (a few seconds of recording as a summary), `shadergraph_*` and `material_create`, `model_import` (scale and size of a model), `modeler_*` (graybox shapes, editing their faces, booleans, editable copies of imported models). A switched-off package takes its tools with it, and the assistant is told that the list changed.

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -262,6 +263,13 @@ private:
     void drawPlayWorldItems();
     void drawMapsWindow();       // Window > Server > Maps
     void drawInstancesWindow();  // Window > Server > Instances
+    // Draws a server's status (ServerAdmin.h); `local`: the play mode server (View buttons). The
+    // command of a clicked button, or null.
+    nlohmann::json drawServerStatus(const nlohmann::json& status, bool local);
+    // A command for a server (ServerAdmin.h): the play mode server, else the dedicated server the
+    // Instances window is connected to; {"ok": false, "error"} when there is neither.
+    nlohmann::json runServerCommand(const nlohmann::json& command);
+    void registerServerTools();  // list_instances, transfer_player, create_instance, close_instance
     void drawClientStartMaps();  // Play Settings: where each test client starts
     ClientHost* playClient(int index);
     std::string playWorldName(int index) const;
@@ -622,6 +630,20 @@ private:
     int viewedPlayWorld_ = 0;     // Scene view + Hierarchy: 0 = server, 1.. = clients
     MapInstanceId viewedInstanceId_ = 0;  // ...which instance of the server (0: the first)
     MapInstanceId statsInstance_ = 0;     // the instance the Network window's numbers come from
+    // Window > Server > Instances on a dedicated server: its admin channel (the token stays in memory)
+    struct DedicatedServer {
+        bool show = false;  // the window shows it instead of play mode
+        bool connected = false;
+        char host[128] = "127.0.0.1";
+        int port = 7780;
+        char token[128] = "";
+        nlohmann::json status;  // the last answer to "status"
+        std::string error;
+        std::future<nlohmann::json> request;  // on its way (one at a time)
+        bool requestIsStatus = false;
+        std::vector<nlohmann::json> queued;   // commands from the window, sent one by one
+        std::chrono::steady_clock::time_point nextPoll{};
+    } dedicated_;
     bool streamingOverlay_ = true;        // Game view: the cells of a streaming map (Play Settings)
     bool interpolate_ = true;
     InputState playInput_{};      // the Game view's keyboard / mouse / gamepad

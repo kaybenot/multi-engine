@@ -34,6 +34,8 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
     for (size_t i = 0; i < components.count(); ++i)
         if (components.get(static_cast<ComponentId>(i)).alwaysRelevant) globalComponents_.push_back(static_cast<ComponentId>(i));
     characterId_ = components.idOf(kCharacterControllerName);
+    logName_ = name();
+    profileName_ = profiling::intern("[" + logName_ + "] tick");
     if (settings_.tickRate == 0) settings_.tickRate = 20;
     world_.trackStructuralChanges(true);  // interest management follows the world incrementally
     cellWokeEvent_ = world_.events().registerType<CellWoke>(kCellWokeName, {
@@ -61,6 +63,7 @@ MapInstance::~MapInstance() {
 std::string MapInstance::name() const { return (map_.empty() ? std::string("Instance") : map_) + "#" + std::to_string(id_); }
 
 void MapInstance::tick() {
+    const LogContext log(logName_.c_str());  // "[Map#2] ..."
     const auto started = std::chrono::steady_clock::now();
     struct Timer {  // on every path out: the statistics of the editor's Instances window
         MapInstance& self;
@@ -124,6 +127,7 @@ MapInstance::Member* MapInstance::member(ClientId id) {
 }
 
 void MapInstance::addMember(ClientId client) {
+    const LogContext log(logName_.c_str());  // "[Map#2] ..."
     if (members_.count(client)) return;
     members_[client].id = client;
     if (listener_) listener_->onClientConnected(client);  // game code spawns the player's entity
@@ -134,6 +138,7 @@ void MapInstance::addMember(ClientId client) {
 }
 
 void MapInstance::removeMember(ClientId client) {
+    const LogContext log(logName_.c_str());  // "[Map#2] ..."
     if (!members_.erase(client)) return;
     if (listener_) listener_->onClientDisconnected(client);
     if (playerLeftEvent_ >= 0) {
@@ -143,6 +148,7 @@ void MapInstance::removeMember(ClientId client) {
 }
 
 void MapInstance::arrive(ClientId client, EntityId playerEntity) {
+    const LogContext log(logName_.c_str());  // "[Map#2] ..."
     if (members_.count(client)) return;
     members_[client].id = client;
     if (playerEntity != kInvalidEntity) setViewer(client, playerEntity);
@@ -154,6 +160,7 @@ void MapInstance::arrive(ClientId client, EntityId playerEntity) {
 }
 
 void MapInstance::depart(ClientId client) {
+    const LogContext log(logName_.c_str());  // "[Map#2] ..."
     if (!members_.count(client)) return;
     if (listener_) listener_->onPlayerLeft(client);  // its entity is still here
     if (playerLeftEvent_ >= 0) {
@@ -164,12 +171,14 @@ void MapInstance::depart(ClientId client) {
 }
 
 void MapInstance::handleRpc(ClientId from, RpcId id, std::span<const uint8_t> payload) {
+    const LogContext log(logName_.c_str());  // "[Map#2] ..."
     if (listener_ && members_.count(from)) listener_->onRpc(from, id, payload);
 }
 
 void MapInstance::setListener(std::unique_ptr<IServerListener> listener) { listener_ = std::move(listener); }
 
 void MapInstance::start() {
+    const LogContext log(logName_.c_str());  // "[Map#2] ..."
     if (listener_) listener_->onStart();
 }
 

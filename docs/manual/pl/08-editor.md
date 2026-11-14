@@ -82,6 +82,23 @@ Okno Project ma drzewo folderów (obszary `Scripts` mówią, gdzie działają), 
 
 Ich narzędzia są na paskach na górze widoku: narzędzie transformacji (W/E/R), osie świata albo lokalne, przyciąganie (kroki w menu obok), **Gizmos** (co jest rysowane na scenie), kamera Sceny (prędkość, pole widzenia, reset), a po prawej, który świat jest pokazany. Pasek, który się nie mieści, przewija się kółkiem myszy. C# `[ToolbarItem("Scene")]` dodaje tu przyciski.
 
+## Serwery: mapy i instancje
+
+**Window → Server → Instances** pokazuje mapy serwera, ich uruchomione instancje (gracze, encje, obudzone komórki symulacji, czas ticku, pamięć) i graczy w każdej z nich. Przyciski otwierają instancję mapy, blokują lub zamykają instancję, przenoszą gracza do innej instancji albo go wyrzucają. Lista **Server** na górze wybiera, czyj to serwer:
+
+- **Play mode**: serwer trybu gry. **View** pokazuje instancję w Hierarchii, Inspektorze i widoku Sceny.
+- **Dedicated server**: serwer z builda gry uruchomiony z `--admin-port`. Podaj jego adres, port admina i token, potem **Connect**; okno odświeża się co sekundę.
+
+**Kanał admina** serwera dedykowanego to HTTP na osobnym porcie, a każde zapytanie niesie token (`Authorization: Bearer <token>`). Token to zmienna środowiskowa `ME_ADMIN_TOKEN`, a bez niej pierwsza linia pliku `admin.token` obok serwera (`--admin-token-file` wskazuje inny plik); gdy nie ma ani jednego, serwer zapisuje tam nowy, losowy token. Domyślnie połączyć się można tylko z tego komputera; `--admin-bind 0.0.0.0` wpuszcza inne maszyny, więc trzymaj token w tajemnicy.
+
+```text
+MyGameServer.exe --admin-port 7780
+curl -H "Authorization: Bearer <token>" http://127.0.0.1:7780/admin
+curl -H "Authorization: Bearer <token>" -d "{\"command\": \"create_instance\", \"map\": \"Arena\"}" http://127.0.0.1:7780/admin
+```
+
+**Konsola** serwera przyjmuje te same komendy: `status`, `transfer 3 Dungeon_Crypt` (albo `transfer 3 #4`: instancja), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [powód]`, `help`, `quit`. To, co loguje kod instancji, zaczyna się od jej nazwy (`[Dungeon_Crypt#2] ...`), a w profilerze tick każdej instancji jest osobną strefą (`[Dungeon_Crypt#2] tick`). Asystenci AI mają to samo jako narzędzia: `list_instances`, `transfer_player`, `create_instance`, `close_instance` ([Asystenci AI](06-ai-assistants.md)).
+
 ## Motywy
 
 **Edit → Preferences → Appearance**: motyw (Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), rozmiar czcionki, skala interfejsu, kolor akcentu, zaokrąglenia, odstępy, kolumna nazw inspektora i każdy kolor. Zmiany działają od razu; **Save as new theme** zapisuje je jako własny motyw: plik JSON w folderze ustawień edytora (`Themes/`, otwiera go przycisk folderu). Skopiuj taki plik, żeby podzielić się motywem.

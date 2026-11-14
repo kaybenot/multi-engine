@@ -3,6 +3,7 @@
 #include <chrono>
 #include <atomic>
 #include <cmath>
+#include <future>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -45,6 +46,7 @@
 #include "me/rendering/RenderComponents.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/replication/InterestGrid.h"
+#include "me/replication/ServerAdmin.h"
 #include "me/replication/SimulationCells.h"
 #include "me/runtime/PlaySession.h"
 #include "me/world/Builtins.h"
@@ -2105,6 +2107,101 @@ static void testParallelInstances() {
     CHECK(serial.instances == parallel.instances && serial.accepted == parallel.accepted && serial.emptyTicks == parallel.emptyTicks);
 }
 
+// Running a server from outside: the admin commands (console, admin channel, the editor's tools),
+// the admin channel over HTTP with its token, and the log prefix of instance code.
+static std::vector<std::string> g_logLines;
+static void captureLog(LogLevel, std::string_view message) { g_logLines.emplace_back(message); }
+
+static void testServerAdmin() {
+    TransferTestModule module;
+    PlaySettings ps;
+    ps.clientCount = 2;
+    PlayMap town = PlayMap::fromScene("Town", R"({"entities": []})");
+    PlayMap arena = PlayMap::fromScene("Arena", R"({"entities": []})");
+    arena.map.policy = InstancingPolicy::Manual;
+    ps.maps = {town, arena};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    auto run = [&](float seconds) {
+        for (int i = 0; i < static_cast<int>(seconds * 60.0f); ++i) session.update(1.0f / 60.0f);
+    };
+    run(1.0f);
+    ServerHost& server = session.server();
+    using nlohmann::json;
+    json status = runAdminCommand(server, {{"command", "status"}});
+    CHECK(status.value("ok", false) && status["instances"].size() == 1 && status["instances"][0]["players"].size() == 2);
+    CHECK(status["maps"].size() == 2 && status["maps"][1]["policy"] == "Manual");
+    const uint32_t player = status["instances"][0]["players"][0]["id"];
+
+    // Commands and their mistakes.
+    CHECK(!runAdminCommand(server, {{"command", "create_instance"}, {"map", "Nowhere"}}).value("ok", true));
+    CHECK(!runAdminCommand(server, {{"command", "fly"}}).value("ok", true));
+    CHECK(!runAdminCommand(server, {{"command", "transfer_player"}, {"player", player}, {"map", "Arena"}}).value("ok", true));  // Manual: none open
+    const json opened = runAdminCommand(server, {{"command", "create_instance"}, {"map", "Arena"}});
+    CHECK(opened.value("ok", false) && opened.value("name", std::string()).starts_with("Arena#"));
+    const uint32_t arenaId = opened.value("instance", 0u);
+    CHECK(runAdminCommand(server, {{"command", "lock_instance"}, {"instance", "#" + std::to_string(arenaId)}, {"locked", true}}).value("locked", false));
+    CHECK(runAdminCommand(server, {{"command", "lock_instance"}, {"instance", arenaId}, {"locked", false}}).value("ok", false));
+    CHECK(runAdminCommand(server, {{"command", "transfer_player"}, {"player", player}, {"instance", arenaId}}).value("ok", false));
+    run(1.0f);
+    CHECK(server.instanceOf(player) && server.instanceOf(player)->id() == arenaId);
+
+    // The console.
+    std::string why;
+    auto parsed = parseAdminCommand("transfer 7 #3 North", &why);
+    CHECK(parsed && (*parsed)["command"] == "transfer_player" && (*parsed)["player"] == "7" && (*parsed)["instance"] == "#3" && (*parsed)["spawn"] == "North");
+    parsed = parseAdminCommand("open Arena", &why);
+    CHECK(parsed && (*parsed)["command"] == "create_instance" && (*parsed)["map"] == "Arena");
+    parsed = parseAdminCommand("unlock 4", &why);
+    CHECK(parsed && (*parsed)["locked"] == false);
+    CHECK(!parseAdminCommand("transfer 7", &why) && why.starts_with("usage: transfer"));
+    CHECK(!parseAdminCommand("dance", &why) && why.find("help") != std::string::npos);
+    const std::string table = formatAdminAnswer({{"command", "status"}}, runAdminCommand(server, {{"command", "status"}}));
+    CHECK(table.find("Arena#") != std::string::npos && table.find("players: ") != std::string::npos);
+    CHECK(formatAdminAnswer({{"command", "help"}}, runAdminCommand(server, {{"command", "help"}})).find("transfer <player>") != std::string::npos);
+
+    // The admin channel: HTTP with a token; requests wait for the server's thread (poll).
+    namespace fs = std::filesystem;
+    const fs::path tokenFile = fs::temp_directory_path() / "me_test_admin" / "admin.token";
+    fs::remove_all(tokenFile.parent_path());
+    bool created = false;
+    std::string error;
+    const std::string token = loadAdminToken(tokenFile, &created, &error);
+    CHECK(token.size() == 32 && created);
+    CHECK(loadAdminToken(tokenFile, &created, &error) == token && !created);  // the same one next time
+    AdminChannel channel;
+    CHECK(channel.start({.port = 0, .token = token}, &error));
+    auto ask = [&](const std::string& t, const json& command) {
+        auto answer = std::async(std::launch::async, [&, t, command] { return adminRequest("127.0.0.1", channel.port(), t, command); });
+        while (answer.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) channel.poll(server);
+        return answer.get();
+    };
+    const json remote = ask(token, {{"command", "list_instances"}});
+    CHECK(remote.value("ok", false) && remote["instances"].size() == 2);
+    const json refused = ask("wrong", {{"command", "status"}});
+    CHECK(!refused.value("ok", true) && refused.value("error", std::string()).find("token") != std::string::npos);
+    CHECK(ask(token, {{"command", "close_instance"}, {"instance", arenaId}}).value("ok", false) && !server.instance(arenaId));
+    channel.stop();
+    const json gone = adminRequest("127.0.0.1", channel.port(), token, {{"command", "status"}}, 500);
+    CHECK(!gone.value("ok", true));
+    fs::remove_all(tokenFile.parent_path());
+
+    // Instance code logs with the instance's name in front (C# names it itself: not twice).
+    g_logLines.clear();
+    const LogLevel level = logLevel();
+    setLogLevel(LogLevel::Warn);
+    setLogSink(captureLog);
+    {
+        const LogContext context("Town#1");
+        logWarn("hello");
+        logWarn("[Town#1] from C#");
+    }
+    logWarn("outside");
+    setLogSink(nullptr);
+    setLogLevel(level);
+    CHECK(g_logLines.size() == 3 && g_logLines[0] == "[Town#1] hello" && g_logLines[1] == "[Town#1] from C#" && g_logLines[2] == "outside");
+}
+
 static void testMapCells() {
     namespace fs = std::filesystem;
     ComponentRegistry reg;
@@ -2378,6 +2475,7 @@ int main(int argc, char** argv) {
         {"map events and global (process) game code", testMapEventsAndGlobalCode},
         {"play mode: start maps per client, instance statistics", testPlaySessionStartMaps},
         {"map instances ticking in parallel", testParallelInstances},
+        {"server admin: commands, console, admin channel", testServerAdmin},
         {"cells of streaming maps", testMapCells},
         {"streaming cells on clients", testCellStreaming},
         {"foliage files", testFoliageFiles},

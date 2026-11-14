@@ -46,6 +46,7 @@ Asystent dostaje listę narzędzi z opisami. Narzędzia edytora:
 | Tryb gry | `play_run` (uruchamia tryb gry na chwilę i zwraca błędy, log i to, co się zmieniło), `play_start`, `play_stop`, `play_status`, `play_control` (pauza, krok, prędkość, który świat widać); świat `server` / `client0` w narzędziach sceny |
 | Widok i diagnostyka | `view_screenshot` (PNG okna Scena albo Gra), `view_camera`, `console_read` |
 | Build | `game_build` (opcjonalnie z uruchomieniem serwera i klientów), `game_stop` |
+| Serwer | `list_instances`, `transfer_player`, `create_instance`, `close_instance`: instancje map trybu gry albo serwera dedykowanego, z którym połączone jest okno Instances ([Serwery](08-editor.md#serwery-mapy-i-instancje)) |
 | Dokumentacja | `docs_list`, `docs_read` (ten podręcznik i strony pakietów); te same strony są też zasobami MCP (`multi-engine://docs/...`) |
 
 Pakiety dokładają własne narzędzia z prefiksem: `git_*` (status, diff, historia, commit, push, pull), `db_*` (tabele, wiersze, zapytania tylko do odczytu, polecenia SQL), `physics_*` (kolizje i ciała z modelu jednym wywołaniem), `profiler_record` (kilka sekund nagrania jako podsumowanie), `shadergraph_*` i `material_create`, `model_import` (skala i rozmiar modelu), `modeler_*` (bryły graybox, edycja ich ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli). Wyłączony pakiet zabiera swoje narzędzia, a asystent dostaje powiadomienie, że lista się zmieniła.

@@ -82,6 +82,23 @@ The Project window has a folder tree (the `Scripts` areas say where they run), a
 
 Their tools are toolbars at the top of the view: transform tool (W/E/R), world or local axes, snapping (with its steps in the menu next to it), **Gizmos** (what is drawn over the scene), the Scene camera (speed, field of view, reset), and on the right which world is shown. A toolbar that does not fit scrolls with the mouse wheel. C# `[ToolbarItem("Scene")]` adds buttons here.
 
+## Servers: maps and instances
+
+**Window → Server → Instances** shows a server's maps, their running instances (players, entities, awake simulation cells, tick time, memory) and the players in each. Buttons open an instance of a map, lock or close an instance, move a player to another instance or kick them. The **Server** list at the top chooses whose:
+
+- **Play mode**: the server of play mode. **View** shows an instance in the Hierarchy, the Inspector and the Scene view.
+- **Dedicated server**: a server of a game build started with `--admin-port`. Give its address, the admin port and the token, then **Connect**; the window refreshes every second.
+
+A dedicated server's **admin channel** is HTTP on a port of its own, and every request carries its token (`Authorization: Bearer <token>`). The token is the environment variable `ME_ADMIN_TOKEN`, else the first line of `admin.token` next to the server (`--admin-token-file` chooses another file); without either, the server writes a new random token there. By default only this computer can connect; `--admin-bind 0.0.0.0` lets other machines in, so keep the token secret.
+
+```text
+MyGameServer.exe --admin-port 7780
+curl -H "Authorization: Bearer <token>" http://127.0.0.1:7780/admin
+curl -H "Authorization: Bearer <token>" -d "{\"command\": \"create_instance\", \"map\": \"Arena\"}" http://127.0.0.1:7780/admin
+```
+
+The server's **console** takes the same commands: `status`, `transfer 3 Dungeon_Crypt` (or `transfer 3 #4`: an instance), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [reason]`, `help`, `quit`. What the code of an instance logs starts with its name (`[Dungeon_Crypt#2] ...`), and in the profiler every instance's tick is a zone of its own (`[Dungeon_Crypt#2] tick`). AI assistants have the same as tools: `list_instances`, `transfer_player`, `create_instance`, `close_instance` ([AI assistants](06-ai-assistants.md)).
+
 ## Themes
 
 **Edit → Preferences → Appearance**: the theme (Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), font size, interface scale, accent color, rounding, spacing, the inspector's name column and every color. Changes apply at once; **Save as new theme** keeps them as your own theme: a JSON file in the editor's settings folder (`Themes/`, the folder button opens it). Copy such a file to share a theme.

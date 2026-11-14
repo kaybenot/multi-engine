@@ -127,6 +127,8 @@ public:
     MapInstanceId id() const { return id_; }
     const std::string& map() const { return map_; }
     std::string name() const;  // "Main#1": map and instance id (logs, tools)
+    // The profiler zone of its tick ("[Main#1] tick"); its code logs with the prefix "[Main#1]" (LogContext).
+    const char* profileName() const { return profileName_; }
 
     void setListener(std::unique_ptr<IServerListener> listener);
     void start();  // calls listener->onStart()
@@ -246,6 +248,8 @@ private:
     IInstanceHost& host_;
     MapInstanceId id_;
     std::string map_;
+    std::string logName_;  // name()
+    const char* profileName_ = "Map instance";
     const ComponentRegistry& components_;
     ServerSettings settings_;
     World world_;

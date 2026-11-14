@@ -19,4 +19,7 @@ me_add_package(
         src/NetworkSettings.cpp
         src/NetComponents.cpp
         src/NetcodePackage.cpp
+        src/HttpServer.cpp
+        src/ServerAdmin.cpp
+    PRIVATE_LINK $<$<PLATFORM_ID:Windows>:ws2_32>  # HTTP (admin channel, the editor's MCP server)
     RUNTIME_FACTORY createNetcodePackage)

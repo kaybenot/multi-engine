@@ -25,7 +25,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "HttpServer.h"
+#include "me/net/HttpServer.h"
 #include "me/editor/EditorTools.h"
 
 namespace me::editor::mcp {

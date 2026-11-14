@@ -407,7 +407,7 @@ void ServerHost::tickInstances() {
     const std::function<void(size_t)> job = [&](size_t k) {
         t_ticking = {this, &deferred_[k]};
         try {
-            ME_PROFILE_SCOPE("Map instance");
+            ME_PROFILE_SCOPE(due[k]->profileName());
             due[k]->tick();
         } catch (const std::exception& e) {
             logError("{}: the tick failed: {}", due[k]->name(), e.what());

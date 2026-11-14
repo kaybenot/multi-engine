@@ -1,7 +1,8 @@
 #pragma once
-// A small HTTP/1.1 server for the editor's MCP endpoint: localhost only, one thread per
-// connection, keep-alive, Content-Length bodies, and streamed responses (Server-Sent Events).
-// Not a general web server: it serves a few local programs (AI assistants), nothing more.
+// A small HTTP/1.1 server: one thread per connection, keep-alive, Content-Length bodies, and
+// streamed responses (Server-Sent Events). It serves the editor's MCP endpoint (AI assistants on
+// this computer) and the admin channel of dedicated servers (ServerAdmin.h). Not a general web
+// server: a few programs that know what they talk to, nothing more. httpRequest() is the client.
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -14,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace me::editor::mcp {
+namespace me {
 
 struct HttpRequest {
     std::string method;  // "GET", "POST", ...
@@ -54,8 +55,9 @@ public:
     HttpServer(const HttpServer&) = delete;
     HttpServer& operator=(const HttpServer&) = delete;
 
-    // Listens on 127.0.0.1:port (port 0 = any free one). False and `error` when it cannot.
-    bool start(uint16_t port, Handler handler, std::string* error);
+    // Listens on bindAddress:port (port 0 = any free one; the default address: this computer only).
+    // False and `error` when it cannot.
+    bool start(uint16_t port, Handler handler, std::string* error, const std::string& bindAddress = "127.0.0.1");
     // Closes the listening socket and every connection, waits for their threads.
     void stop();
     bool running() const { return running_.load(); }
@@ -83,4 +85,10 @@ private:
     uint64_t notifyCount_ = 0;
 };
 
-}  // namespace me::editor::mcp
+// One request to an HTTP server (host name or IPv4 address), waiting at most timeoutMs for the
+// answer (connecting included). False and `error` when there is no answer; an HTTP error status
+// is an answer. Content-Length and Connection: close are added.
+bool httpRequest(const std::string& host, uint16_t port, const HttpRequest& request, HttpResponse& response, int timeoutMs,
+                 std::string* error);
+
+}  // namespace me

@@ -1,4 +1,4 @@
-#include "HttpServer.h"
+#include "me/net/HttpServer.h"
 
 #include <algorithm>
 #include <cctype>
@@ -18,6 +18,8 @@ using SocketHandle = SOCKET;
 constexpr SocketHandle kNoSocket = INVALID_SOCKET;
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -27,7 +29,7 @@ using SocketHandle = int;
 constexpr SocketHandle kNoSocket = -1;
 #endif
 
-namespace me::editor::mcp {
+namespace me {
 
 namespace {
 
@@ -86,6 +88,7 @@ const char* statusText(int status) {
         case 202: return "Accepted";
         case 204: return "No Content";
         case 400: return "Bad Request";
+        case 401: return "Unauthorized";
         case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
@@ -123,6 +126,40 @@ struct WinsockInit {
     }
 };
 #endif
+
+bool socketsReady(std::string* error) {
+#ifdef _WIN32
+    static WinsockInit winsock;
+    if (!winsock.ok) {
+        if (error) *error = "Winsock could not start";
+        return false;
+    }
+#else
+    (void)error;
+#endif
+    return true;
+}
+
+void setBlocking(SocketHandle s, bool blocking) {
+#ifdef _WIN32
+    u_long nonBlocking = blocking ? 0 : 1;
+    ioctlsocket(s, FIONBIO, &nonBlocking);
+#else
+    const int flags = fcntl(s, F_GETFL, 0);
+    fcntl(s, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK));
+#endif
+}
+
+// Waits up to `ms` until `s` can be written to (a connect() finished): > 0 ready, 0 timeout, < 0 error.
+int waitWritable(SocketHandle s, int ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{s, POLLWRNORM, 0};
+    return WSAPoll(&p, 1, ms);
+#else
+    pollfd p{s, POLLOUT, 0};
+    return ::poll(&p, 1, ms);
+#endif
+}
 
 }  // namespace
 
@@ -246,15 +283,16 @@ HttpServer::HttpServer() : listenSocket_(static_cast<uint64_t>(kNoSocket)) {}
 
 HttpServer::~HttpServer() { stop(); }
 
-bool HttpServer::start(uint16_t port, Handler handler, std::string* error) {
+bool HttpServer::start(uint16_t port, Handler handler, std::string* error, const std::string& bindAddress) {
     stop();
-#ifdef _WIN32
-    static WinsockInit winsock;
-    if (!winsock.ok) {
-        if (error) *error = "Winsock could not start";
+    if (!socketsReady(error)) return false;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, bindAddress.c_str(), &addr.sin_addr) != 1) {
+        if (error) *error = "not an IPv4 address: " + bindAddress;
         return false;
     }
-#endif
     SocketHandle s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == kNoSocket) {
         if (error) *error = "cannot create a socket";
@@ -268,10 +306,6 @@ bool HttpServer::start(uint16_t port, Handler handler, std::string* error) {
     int reuse = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 #endif
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // this computer only
-    addr.sin_port = htons(port);
     if (::bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
         if (error) *error = "port " + std::to_string(port) + " is in use (another editor or program)";
         closeSocket(s);
@@ -392,6 +426,99 @@ void HttpServer::serve(const std::shared_ptr<Client>& client) {
     client->done = true;
 }
 
+bool httpRequest(const std::string& host, uint16_t port, const HttpRequest& request, HttpResponse& response, int timeoutMs,
+                 std::string* error) {
+    auto fail = [&](std::string why) {
+        if (error) *error = std::move(why);
+        return false;
+    };
+    if (!socketsReady(error)) return false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    auto remaining = [&] {
+        return static_cast<int>(std::max<long long>(
+            0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count()));
+    };
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* found = nullptr;
+    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found) != 0 || !found)
+        return fail("unknown host " + host);
+    sockaddr_in address = *reinterpret_cast<const sockaddr_in*>(found->ai_addr);
+    freeaddrinfo(found);
+    const SocketHandle s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == kNoSocket) return fail("cannot create a socket");
+    struct Closer {
+        SocketHandle s;
+        ~Closer() { closeSocket(s); }
+    } closer{s};
+    setBlocking(s, false);  // connect() with a time limit
+    ::connect(s, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    if (waitWritable(s, remaining()) <= 0) return fail("no answer from " + host + ":" + std::to_string(port));
+    int socketError = 0;
+#ifdef _WIN32
+    int errorLength = sizeof(socketError);
+#else
+    socklen_t errorLength = sizeof(socketError);
+#endif
+    getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&socketError), &errorLength);
+    if (socketError != 0) return fail("cannot connect to " + host + ":" + std::to_string(port));
+    setBlocking(s, true);
+
+    std::string head = request.method + " " + request.path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n";
+    for (const auto& [k, v] : request.headers) head += k + ": " + v + "\r\n";
+    head += "Content-Length: " + std::to_string(request.body.size()) + "\r\n\r\n";
+    if (!sendAll(s, head.data(), head.size()) || !sendAll(s, request.body.data(), request.body.size()))
+        return fail("the connection broke while sending");
+
+    // Everything until the server closes the connection (or the body is complete).
+    std::string data;
+    size_t headerEnd = std::string::npos, length = std::string::npos;
+    char chunk[16384];
+    for (;;) {
+        if (headerEnd != std::string::npos && length != std::string::npos && data.size() >= headerEnd + 4 + length) break;
+        const int ready = waitReadable(s, remaining());
+        if (ready <= 0) return fail("no answer from " + host + ":" + std::to_string(port) + " in time");
+        const int got = static_cast<int>(::recv(s, chunk, sizeof(chunk), 0));
+        if (got <= 0) break;
+        data.append(chunk, static_cast<size_t>(got));
+        if (data.size() > kMaxBody) return fail("the answer is too big");
+        if (headerEnd == std::string::npos && (headerEnd = data.find("\r\n\r\n")) != std::string::npos) {
+            const std::string lowered = lower(data.substr(0, headerEnd));
+            if (const size_t at = lowered.find("\r\ncontent-length:"); at != std::string::npos) {
+                try {
+                    length = static_cast<size_t>(std::stoull(lowered.substr(at + 17)));
+                } catch (...) {
+                }
+            }
+        }
+    }
+    if (headerEnd == std::string::npos) return fail("not an HTTP answer");
+    // "HTTP/1.1 200 OK"
+    response = {};
+    const size_t space = data.find(' ');
+    if (space == std::string::npos || space > headerEnd) return fail("not an HTTP answer");
+    try {
+        response.status = std::stoi(data.substr(space + 1, 3));
+    } catch (...) {
+        return fail("not an HTTP answer");
+    }
+    size_t pos = data.find("\r\n") + 2;
+    while (pos < headerEnd) {
+        size_t end = data.find("\r\n", pos);
+        if (end == std::string::npos || end > headerEnd) end = headerEnd;
+        const std::string line = data.substr(pos, end - pos);
+        if (const size_t colon = line.find(':'); colon != std::string::npos) {
+            const std::string key = lower(trim(line.substr(0, colon))), value = trim(line.substr(colon + 1));
+            if (key == "content-type") response.contentType = value;
+            else response.headers.emplace_back(key, value);
+        }
+        pos = end + 2;
+    }
+    response.body = data.substr(headerEnd + 4, length == std::string::npos ? std::string::npos : length);
+    return true;
+}
+
 void HttpServer::reapClients(bool all) {
     std::vector<std::shared_ptr<Client>> finished;
     {
@@ -412,4 +539,4 @@ void HttpServer::reapClients(bool all) {
         }
 }
 
-}  // namespace me::editor::mcp
+}  // namespace me
