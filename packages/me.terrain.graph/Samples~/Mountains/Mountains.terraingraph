@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "nextId": 12,
+  "view": [-60.0, -80.0, 0.8],
+  "nodes": [
+    {"id": 1, "type": "noise.fbm", "x": 0, "y": 0, "thumbnail": true, "texts": {},
+     "values": {"Scale": 700, "Octaves": 6, "Amplitude": 45, "Base": 40, "Seed": 0}},
+    {"id": 2, "type": "noise.ridged", "x": 0, "y": 300, "thumbnail": true, "texts": {},
+     "values": {"Noise": 1, "Scale": 450, "Octaves": 6, "Amplitude": 150, "Base": 0, "Seed": 1}},
+    {"id": 3, "type": "math.add", "x": 280, "y": 150, "thumbnail": true, "texts": {}, "values": {}},
+    {"id": 4, "type": "warp.domain", "x": 500, "y": 150, "thumbnail": true, "texts": {},
+     "values": {"Strength": 45, "Scale": 500, "Octaves": 3, "Seed": 2}},
+    {"id": 5, "type": "erosion.hydraulic", "x": 740, "y": 150, "thumbnail": true, "texts": {},
+     "values": {"Drops": 1.5, "Lifetime": 40, "Erosion": 0.35, "Deposition": 0.3, "Flow Scale": 10, "Deposit Scale": 0.4, "Seed": 3}},
+    {"id": 6, "type": "erosion.thermal", "x": 1000, "y": 150, "thumbnail": true, "texts": {},
+     "values": {"Talus": 38, "Iterations": 24}},
+    {"id": 7, "type": "output.height", "x": 1260, "y": 150, "thumbnail": true, "texts": {}, "values": {}},
+    {"id": 8, "type": "output.mask", "x": 1260, "y": 330, "thumbnail": true, "texts": {"Name": "Flow"}, "values": {}},
+    {"id": 9, "type": "output.mask", "x": 1260, "y": 470, "thumbnail": true, "texts": {"Name": "Deposition"}, "values": {}},
+    {"id": 10, "type": "mask.slope", "x": 1040, "y": 560, "thumbnail": true, "texts": {},
+     "values": {"Min": 32, "Max": 90, "Falloff": 6}},
+    {"id": 11, "type": "output.mask", "x": 1260, "y": 610, "thumbnail": true, "texts": {"Name": "Slope"}, "values": {}}
+  ],
+  "links": [
+    [1, 0, 3, 0],
+    [2, 0, 3, 1],
+    [3, 0, 4, 0],
+    [4, 0, 5, 0],
+    [5, 0, 6, 0],
+    [6, 0, 7, 0],
+    [5, 1, 8, 0],
+    [5, 2, 9, 0],
+    [6, 0, 10, 0],
+    [10, 0, 11, 0]
+  ]
+}

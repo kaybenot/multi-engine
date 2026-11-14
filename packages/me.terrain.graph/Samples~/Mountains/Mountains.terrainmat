@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "textureSize": 1024,
+  "heightBlend": 0.35,
+  "triplanarSlope": 45.0,
+  "distanceTiling": 0.35,
+  "distanceStart": 35.0,
+  "macroVariation": 0.25,
+  "macroScale": 140.0,
+  "layers": [
+    {
+      "name": "Grass", "albedo": null, "normal": null, "mask": null, "color": 4281955420,
+      "tiling": 3.0, "metallic": 0.0, "smoothness": 0.12, "normalStrength": 1.0, "heightOffset": 0.0, "triplanar": false,
+      "rule": {"enabled": false}
+    },
+    {
+      "name": "Sediment", "albedo": null, "normal": null, "mask": null, "color": 4283991432,
+      "tiling": 3.0, "metallic": 0.0, "smoothness": 0.2, "normalStrength": 1.0, "heightOffset": 0.0, "triplanar": false,
+      "rule": {"enabled": true, "slopeMin": 0.0, "slopeMax": 28.0, "slopeFalloff": 5.0, "noiseAmount": 0.3, "noiseScale": 18.0, "noiseThreshold": 0.45,
+               "opacity": 1.0, "mask": "Deposition", "maskMin": 0.2, "maskMax": 1.0, "maskFalloff": 0.1, "maskStrength": 1.0}
+    },
+    {
+      "name": "River Bed", "albedo": null, "normal": null, "mask": null, "color": 4282006346,
+      "tiling": 2.0, "metallic": 0.0, "smoothness": 0.55, "normalStrength": 1.0, "heightOffset": -0.2, "triplanar": false,
+      "rule": {"enabled": true, "slopeMin": 0.0, "slopeMax": 35.0, "slopeFalloff": 5.0, "opacity": 1.0,
+               "mask": "Flow", "maskMin": 0.55, "maskMax": 1.0, "maskFalloff": 0.08, "maskStrength": 1.0}
+    },
+    {
+      "name": "Rock", "albedo": null, "normal": null, "mask": null, "color": 4284902512,
+      "tiling": 6.0, "metallic": 0.0, "smoothness": 0.3, "normalStrength": 1.0, "heightOffset": 0.2, "triplanar": true,
+      "rule": {"enabled": true, "opacity": 1.0, "mask": "Slope", "maskMin": 0.5, "maskMax": 1.0, "maskFalloff": 0.15, "maskStrength": 1.0}
+    },
+    {
+      "name": "Snow", "albedo": null, "normal": null, "mask": null, "color": 4294373612,
+      "tiling": 5.0, "metallic": 0.0, "smoothness": 0.55, "normalStrength": 1.0, "heightOffset": 0.0, "triplanar": false,
+      "rule": {"enabled": true, "heightMin": 175.0, "heightMax": 100000.0, "heightFalloff": 12.0, "heightJitter": 14.0,
+               "slopeMin": 0.0, "slopeMax": 40.0, "slopeFalloff": 6.0, "opacity": 1.0}
+    }
+  ]
+}

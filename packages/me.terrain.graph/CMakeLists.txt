@@ -28,6 +28,7 @@ if(ME_BUILD_TESTS)
     # determinism, seams between neighbors, the cache, files, generating into terrain data
     add_executable(terrain_graph_tests tests/TerrainGraphTests.cpp)
     target_link_libraries(terrain_graph_tests PRIVATE me_terrain_graph_core)
+    target_compile_definitions(terrain_graph_tests PRIVATE ME_TERRAIN_GRAPH_SAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/Samples~/Mountains")
     me_warnings(terrain_graph_tests)
     add_test(NAME terrain_graph_tests COMMAND terrain_graph_tests)
 endif()

@@ -526,7 +526,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
-| `me.terrain` | wszędzie | tereny z mapy wysokości: LOD CDLOD z geomorphingiem, materiał z warstw (reguły wysokości / nachylenia / krzywizny / szumu pod malowaniem, height blend, triplanar), pędzle z erozją, niedestrukcyjne Terrain Volumes (plateau i rampy z chodliwymi nasypami, drogi i rzeki po splajnach, góry, kratery...), kolizja height field (Jolt), `Terrain.Sample` po obu stronach | `MultiEngine.Terrain` |
+| `me.terrain` | wszędzie | tereny z mapy wysokości: LOD CDLOD z geomorphingiem, materiał z warstw (reguły wysokości / nachylenia / krzywizny / szumu / masek generatora pod malowaniem, height blend, triplanar), wysokości warstwami (wygenerowane z generatora albo importu RAW / PNG, rzeźbienie na nich, które przeżywa ponowne generowanie), pędzle z erozją, niedestrukcyjne Terrain Volumes (plateau i rampy z chodliwymi nasypami, drogi i rzeki po splajnach, góry, kratery...), kolizja height field (Jolt), `Terrain.Sample` po obu stronach | `MultiEngine.Terrain` |
 | `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
 | `me.audio` | wszędzie | dźwięk jak projekt FMOD w silniku: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
 | `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze, okluzja i transmisja przez `AcousticGeometry`, pogłos pomieszczenia | |
@@ -539,6 +539,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.auth.steam` | wszędzie | konta Steam (bilety Web API; Steamworks SDK podaje twórca) | `MultiEngine.Auth.Steam` |
 | `me.profiler` | wszędzie | nagrywanie, okna Profiler i Debugger klatki | |
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
+| `me.terrain.graph` | edytor | grafy terenu (`.terraingraph`): szum, kształty, matematyka, filtry, erozja hydrauliczna i termiczna, maski; liczone w przestrzeni świata, wielowątkowo i deterministycznie (sąsiednie tereny bez szwów), podgląd na żywo; wyłączona: tereny zachowują to, co wygenerowano | |
 | `me.modelimport.assimp` | edytor | import FBX / glTF / OBJ / ... do `.mesh` (+ szkielet `.skel` i klipy `.anim`) | |
 | `me.modeler` | edytor | modelowanie i graybox w edytorze (jak UModeler / ProBuilder): kształty rysowane w widoku sceny, edycja punktów / krawędzi / ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli; pliki `.polymesh` kompilowane do `.mesh` i siatek kolizji `.col` | |
 | `me.versioncontrol.git` | edytor | okno Kontrola wersji | |

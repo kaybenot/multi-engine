@@ -1,7 +1,9 @@
 // CPU tests of terrain graphs: every node evaluates, the same seed gives the same result bit for
 // bit with any number of threads, two terrains side by side meet without seams (noise, warp, blur,
 // hydraulic and thermal erosion, flow), the cache recomputes only what changed, files round trip,
-// and generating into terrain data keeps the sculpting, painting and volumes.
+// generating into terrain data keeps the sculpting, painting and volumes, and the sample (graph +
+// material) works together.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -9,6 +11,7 @@
 
 #include "GraphEvaluator.h"
 #include "me/core/Hash.h"
+#include "me/terrain/TerrainMaterial.h"
 #include "me/terrain/TerrainVolumes.h"
 
 using namespace me;
@@ -230,6 +233,34 @@ int main() {
         CHECK(std::abs(d.baseHeights()[50 * 129 + 50] - (r.heights[50 * 129 + 50] + 3.0f)) < 1e-4f);
         CHECK(d.paintAt(false, 4, 10, 10) == 255 && d.mask("Flow") && d.mask("Rivers"));
         CHECK(d.height(100.0f, 100.0f) > d.baseHeights()[100 * 129 + 100] + 1.0f);  // the hill on top
+    }
+
+    std::printf("sample\n");
+    {
+        const std::filesystem::path sample = ME_TERRAIN_GRAPH_SAMPLE;
+        Graph g;
+        std::string error;
+        CHECK(loadGraph(sample / "Mountains.terraingraph", g, &error));
+        TerrainMaterial material;
+        CHECK(material.load(sample / "Mountains.terrainmat", &error));
+        Evaluator e(4);
+        EvalResult r;
+        CHECK(e.evaluate(g, request(0, 0), r) && r.nodeErrors.empty());
+        // every mask the material reads comes out of the graph
+        for (const TerrainLayer& l : material.layers)
+            if (l.rule.usesMask()) CHECK(std::any_of(r.masks.begin(), r.masks.end(), [&](const TerrainMask& m) { return m.name == l.rule.mask; }));
+        CHECK(r.masks.size() == 3);
+        // composed: the mask layers show up in the paint
+        TerrainData d;
+        d.create(129, 128.0f, 0.0f, 128);
+        d.setGenerated(r.heights);
+        d.setMasks(r.masks);
+        composeTerrain(d, {0, 0, 0}, {}, {0, 0, 129, 129}, &material);
+        int baked = 0;
+        for (int z = 0; z < 128; ++z)
+            for (int x = 0; x < 128; ++x) baked += d.paintAt(true, 1, x, z) + d.paintAt(true, 2, x, z) + d.paintAt(true, 3, x, z) > 0 ? 1 : 0;
+        std::printf("  %d of %d texels baked\n", baked, 128 * 128);
+        CHECK(baked > 0);
     }
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);

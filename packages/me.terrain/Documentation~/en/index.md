@@ -6,10 +6,30 @@ Entity → Terrain → Terrain (1 km, 1 m detail) creates a terrain with its fil
 
 | File | What it holds |
 |---|---|
-| `.terrain` | heights (sculpted and final, volumes included), painted layers, holes |
+| `.terrain` | heights (generated, sculpted and final, volumes included), painted layers, holes |
+| `.terrainmasks` | the masks of a generator (editor only: never in a game build) |
 | `.terrainmat` | the layers (textures, tint, tiling) and their rules; several terrains may share it |
 
 The terrain's corner (not its center) is at the Transform's position; rotation and scale are ignored, so terrains tile side by side (Settings → Neighbors makes a neighbor with a matching edge and the same material). Saving the scene saves the terrains too.
+
+## From a graph to the final terrain
+
+The heights are built in layers, each one on top of the previous, and changing one never loses the others:
+
+| Layer | Where it comes from | Kept when the layer below changes |
+|---|---|---|
+| **generated** | a generator (a terrain graph, package Terrain Graph) or an imported heightmap | - |
+| **sculpting** | the Sculpt brushes (erosion, smoothing and flattening included): the difference they made | yes |
+| **volumes** | Terrain Volumes over the terrain | yes |
+| **material** | layer rules, hand painting, masks of the generator | yes |
+
+So the usual workflow: *graph → generated → brushes → volumes → material*. Generate again with another seed or an edited graph and every stroke, volume and painted layer stays where it was. Settings → Sculpting shows how much was sculpted, **Bake Into Generated** makes the sculpting part of the generated layer and **Clear Sculpting** removes it (each one undo step).
+
+Settings → **Generator** picks what makes the generated layer: the generator (packages register theirs, e.g. Terrain Graph), its source file and seed, **Regenerate On Save** (generated again whenever the source is saved) and **Generate** (one undo step). Generators work in world space: terrains side by side with the same source and seed meet without seams. Without the generator's package the terrain keeps the heights and masks it was last generated with; the inspector says the package is not enabled.
+
+### Heightmaps
+
+Settings → **Heightmap** imports a 16-bit RAW / R16 (World Machine, Gaea, ...) or a PNG (16-bit grayscale; 8-bit and color files are read by brightness) into the generated layer, resampled to the terrain's resolution; the sculpting stays on top. **Height Range** is what value 0 and 65535 mean in meters, **Flip** mirrors files made the other way around (rows run along z: the first row is z = 0). Export writes the generated layer or the final heights (sculpting and volumes included), as RAW or 16-bit PNG by the file's extension, with the range of the heights or the one given. Relative paths are relative to the project.
 
 ## Level of detail
 
@@ -21,11 +41,13 @@ Gizmos → Terrain View shows: slope (green walkable < 35°, orange < 50°, red 
 
 Up to 16 layers in a stack. Each has textures (albedo, normal map, mask map like HDRP's: R metallic, G occlusion, B height, A smoothness), a tint, tiling in meters and a **rule**: the product of masks on height (with a jittered border - a natural snow line), slope, curvature (ridges vs gullies) and noise. The top layer takes what its rule wants, the next one what is left, and layer 0 (the ground) the rest. Painting overrides the rules where painted; the Restore Rules brush brings them back.
 
+A rule can also read a **mask** of the terrain (Rule → Mask: its name, the range of values where the layer grows, blend and strength): generators make masks along with the heights - where water flowed, where sediment lies, where it is steep. Masks are edit-time data, so layers that use one are baked into the final paint whenever the terrain is composed (the whole layer stack where such a layer shows); the renderer, the server and `Terrain.Sample` see painted weights. A mask the terrain does not have is ignored (the rule works without it). Changing such a rule recomposes the terrains that use the material.
+
 The default material (grass, dirt on slopes and in patches, rock on cliffs, snow above 140 m) looks right without any texture. When drawn, the four strongest layers blend by the heights of their textures (stones poke through sand), layers marked *Triplanar* project from the sides on cliffs (no stretching), a 4× larger copy of the textures is mixed in far away (no visible repetition), and large patches of brighter, darker, warmer ground break the monotony.
 
 ## Sculpting and painting
 
-The terrain's inspector: **Sculpt** (Raise, Lower, Smooth, Flatten, Set Height, Noise, Terrace, Erosion - hydraulic, Thermal - scree, Ramp - drag from the bottom to the top, Stamp - a shape in one click), **Paint** (a layer, target weight, slope and height filters), **Holes** (cave entrances: no ground, no collision), **Settings** (size, resolution, 16-bit RAW import / export from World Machine / Gaea, neighbors). Shift inverts the brush, Ctrl+click takes the target height from the terrain, `[` and `]` resize it. Brush masks: soft, hard, square, noise, rocky, ring, streaks, dots or any texture. Every stroke is one undo step.
+The terrain's inspector: **Sculpt** (Raise, Lower, Smooth, Flatten, Set Height, Noise, Terrace, Erosion - hydraulic, Thermal - scree, Ramp - drag from the bottom to the top, Stamp - a shape in one click), **Paint** (a layer, target weight, slope and height filters), **Holes** (cave entrances: no ground, no collision), **Settings** (the generator, sculpting, size, resolution, heightmap import / export, neighbors). Shift inverts the brush, Ctrl+click takes the target height from the terrain, `[` and `]` resize it. Brush masks: soft, hard, square, noise, rocky, ring, streaks, dots or any texture. Every stroke is one undo step.
 
 ## Terrain Volumes
 
@@ -55,4 +77,8 @@ if (Terrain.Sample(position, out var ground))
 float y = Terrain.SampleHeight(new Vector3(100, 0, 40), fallback: 0);
 ```
 
-Characters and bodies collide with terrains without any code (package Physics, `Collision` on the component). AI assistants in the editor get the tools `terrain_create`, `terrain_add_volume`, `terrain_sculpt`, `terrain_sample`, `terrain_view` and `terrain_save`.
+Characters and bodies collide with terrains without any code (package Physics, `Collision` on the component). AI assistants in the editor get the tools `terrain_create`, `terrain_add_volume`, `terrain_sculpt`, `terrain_sample`, `terrain_view` and `terrain_save` (and `terrain_generate_from_graph` with the Terrain Graph package).
+
+## Generators in C++
+
+A package adds a generator by implementing `me::TerrainGenerator` (`me/terrain/TerrainGenerator.h`) and registering it with `TerrainGenerators::instance().add()` while it is on: it gets where the terrain is (corner, size, resolution, paint resolution, seed, its current generated layer) and returns heights and named masks. The terrain editor is the host (`TerrainGenerators::instance().host()`): it generates terrains as one undo step, shows live previews without keeping them and regenerates terrains when their source is saved.
