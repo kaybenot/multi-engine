@@ -57,6 +57,11 @@ struct ComponentDesc {
     // Entities with this component reach every client regardless of distance (the sun, the
     // ambient light, global objects): set with ComponentRegistry::setAlwaysRelevant().
     bool alwaysRelevant = false;
+    // Static entities (package me.netcode's Static marker: rocks, buildings, terrain) are loaded
+    // by the server only when they have a component the server simulates with (collision,
+    // terrain): set with ComponentRegistry::setServerStatic(). Without one they are decoration
+    // that only clients load.
+    bool serverStatic = false;
 
     uint64_t unreliableMask = 0;
     uint64_t reliableMask = 0;  // Reliable fields
@@ -93,6 +98,8 @@ public:
 
     // Marks a registered component as always relevant (see ComponentDesc). Before finalize().
     bool setAlwaysRelevant(std::string_view name);
+    // Marks a registered component as one the server needs on static entities (see ComponentDesc).
+    bool setServerStatic(std::string_view name);
 
     void finalize();
     bool finalized() const { return finalized_; }

@@ -11,10 +11,13 @@ namespace me::editor {
 
 std::string_view componentShortName(std::string_view full);  // "Game.Health" -> "Health"
 std::string toLowerCase(std::string s);
-// Components of an entity in display order: Name, Transform, Model, ServerOnly/ClientOnly, the rest by name.
+// Components of an entity in display order: Name, Transform, Model, ServerOnly/ClientOnly/Static, the rest by name.
 std::vector<ComponentId> sortedEntityComponents(const World& world, EntityId e);
 // Its Name, else the model's file name, else "Entity #12".
 std::string entityDisplayName(const World& world, EntityId e);
+// Looks like part of the level (something to see or collide with, without game data, that does not
+// move): the editor suggests marking it Static (package me.netcode), so it is never replicated.
+bool staticCandidate(const World& world, EntityId e);
 const char* assetTypeName(AssetType type);  // translated ("Model", "Prefab", ...)
 // The Project window caches what is in the folders (ContentBrowser.cpp): read them again.
 void invalidateFolderListings();

@@ -171,6 +171,8 @@ EntityId TerrainEditor::createTerrain(const char* name, uint32_t resolution, flo
         t->data = dataId;
         t->material = material;
     }
+    // part of the level: the server and every client load it from the scene, nothing is replicated
+    if (const ComponentId staticId = context_->registry().idOf(kStaticName); staticId != kInvalidComponent) world.add(staticId, e);
     context_->markSceneChanged();
     mode_ = TerrainMode::Sculpt;
     return e;

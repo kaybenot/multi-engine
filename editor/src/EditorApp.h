@@ -297,6 +297,8 @@ private:
     void deleteSelection();
     void duplicateSelection();
     void moveToFolder(const std::vector<EntityId>& entities, const std::string& folder);
+    // Adds / removes the Static marker (package me.netcode) on edited entities (not on ServerOnly / ClientOnly ones).
+    void setStatic(const std::vector<EntityId>& entities, bool isStatic);
     std::string newFolderName(const std::string& parent) const;
     // Where new entities go: the folder selected in the Hierarchy (or of the selected entity).
     std::string currentCreateFolder() const;

@@ -17,6 +17,7 @@ void registerTerrainComponents(ComponentRegistry& registry) {
                                             ME_FIELD(Terrain, layers, UInt, Reliable),
                                         });
     registry.setAlwaysRelevant(kTerrainName);
+    registry.setServerStatic(kTerrainName);  // Static terrain: the server keeps it (collision, height queries)
     // Volumes only matter to the editor (it bakes them): never sent.
     registry.add<TerrainVolume>(kTerrainVolumeName, {
                                                         ME_FIELD(TerrainVolume, shape, UInt, None),

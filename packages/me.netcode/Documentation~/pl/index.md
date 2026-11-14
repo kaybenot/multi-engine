@@ -74,6 +74,7 @@ Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyśl
 | encję wysyłaną wszystkim bez względu na odległość | komponent [AlwaysRelevant](api:AlwaysRelevant) |
 | encję sceny tylko na serwerze (spawner, punkt startu) | komponent `ServerOnly` (Encja → Znacznik serwera) |
 | encję sceny tylko u klientów, każdy z własną kopią (kamera, dekoracje, efekty) | komponent `ClientOnly` (Encja → Kamera dodaje go sama): serwer jej nie tworzy, klient tworzy ją z lokalnym id przed startem kodu gry |
+| geometrię poziomu, która się nie rusza i nie ma danych gry (teren, skały, budynki, drzewa) | komponent [Static](api:Static) (Inspector → **Oznacz jako Static**, Hierarchy → **Zaznacz kandydatów na Static**; nowe tereny mają go od razu): nigdy nie jest replikowany, więc nie kosztuje pasma. Serwer i każdy klient wczytują go ze sceny sami; serwer trzyma tylko to, z czym symuluje (kolizje, teren, woda), klienci wszystko, z lokalnymi id |
 | ruch postaci gracza z predykcją | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + CharacterController ([Fizyka](package:me.physics)) |
 | płynną pozycję cudzej encji między snapshotami | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
 

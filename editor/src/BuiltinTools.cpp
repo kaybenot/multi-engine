@@ -358,7 +358,8 @@ void EditorApp::registerSceneTools() {
             "Creates an entity in the edited scene (one undo step) and selects it. Every entity gets Transform and Name. "
             "Optionally from an asset (a model file -> entity with a Model; a .prefab -> a copy of the prefab) and with component "
             "values: {\"Model\": {\"tint\": \"#ff8800\"}, \"Game.Shared.Spawner\": {\"MaxAlive\": 5}}. "
-            "Server-side things (spawners, player starts) also get the 'ServerOnly' component. Positions are in metres (Y is up).",
+            "Server-side things (spawners, player starts) also get the 'ServerOnly' component; level geometry that never moves and has no "
+            "game data (rocks, buildings, trees, terrain) gets 'Static' (never replicated). Positions are in metres (Y is up).",
         .input = ToolSchema()
                      .string("name", "Name shown in the hierarchy (default: 'Entity' or the asset's name)")
                      .vec3("position", "World position (default: in front of the editor camera, on the ground)")

@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
         if (scene::readJson(game.directory() / "Content" / config.startupScene, scene, &error)) {
             std::vector<EntityId> created;
             std::vector<std::string> warnings;
-            scene::loadWorld(server.world(), withoutClientOnly(scene), &created, &warnings, true);  // ClientOnly: the clients' part
+            scene::loadWorld(server.world(), serverPart(scene, game.components()), &created, &warnings, true);  // ClientOnly, decoration: the clients' part
             for (const auto& w : warnings) logWarn("scene: {}", w);
             logInfo("scene {}: {} entities", config.startupScene, created.size());
         } else {

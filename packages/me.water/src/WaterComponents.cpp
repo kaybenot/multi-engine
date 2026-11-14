@@ -30,6 +30,7 @@ void registerWaterComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Buoyancy, drag, Float, None),
                                           });
     registry.setAlwaysRelevant(kWaterSurfaceName);  // an ocean is seen from everywhere
+    registry.setServerStatic(kWaterSurfaceName);    // a Static ocean: the server still floats things on it
 }
 
 }  // namespace me

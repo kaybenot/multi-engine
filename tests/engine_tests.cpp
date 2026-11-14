@@ -1115,44 +1115,83 @@ static void testEventsInHosts() {
 // engine finds it in the project, loads its library and the package adds its component.
 // ClientOnly entities of a scene (cameras, ...) are not created on the server; every client makes
 // its own copy with a local id. Through a whole play session too.
-static void testClientOnlyEntities() {
+static void testSceneLayers() {
     ComponentRegistry reg;
     registerBuiltins(reg);
     registerNetComponents(reg);
     registerRenderComponents(reg);
+    registerPhysicsComponents(reg);
     reg.finalize();
     World edit(reg);
-    const EntityId ground = edit.create();
+    const EntityId ground = edit.create();  // replicated
     edit.add<Transform>(ground);
-    const EntityId camera = edit.create();
+    const EntityId camera = edit.create();  // ClientOnly
     edit.add<Transform>(camera)->position = {0, 5, 10};
     edit.add<Camera>(camera)->priority = 2;
     edit.add(reg.idOf(kClientOnlyName), camera);
+    const EntityId wall = edit.create();  // Static with a collider: the server needs it
+    edit.add<Transform>(wall)->position = {3, 0, 0};
+    edit.add<Collider>(wall)->size = {1, 4, 8};
+    edit.add(reg.idOf(kStaticName), wall);
+    const EntityId tree = edit.create();  // Static decoration: clients only
+    edit.add<Transform>(tree)->position = {6, 0, 0};
+    edit.add<Model>(tree);
+    edit.add(reg.idOf(kStaticName), tree);
+    const EntityId spawner = edit.create();  // ServerOnly wins over Static
+    edit.add<Transform>(spawner);
+    edit.add(reg.idOf(kServerOnlyName), spawner);
+    edit.add(reg.idOf(kStaticName), spawner);
     const nlohmann::json scene = scene::saveWorld(edit, true);
-    CHECK(scene["entities"].size() == 2);
-    CHECK(!isClientOnlyEntity(scene["entities"][0]) && isClientOnlyEntity(scene["entities"][1]));
+    CHECK(scene["entities"].size() == 5);
+    CHECK(sceneLayer(scene["entities"][0]) == SceneLayer::Replicated);
+    CHECK(sceneLayer(scene["entities"][1]) == SceneLayer::ClientOnly);
+    CHECK(sceneLayer(scene["entities"][2]) == SceneLayer::Static);
+    CHECK(sceneLayer(scene["entities"][3]) == SceneLayer::Static);
+    CHECK(sceneLayer(scene["entities"][4]) == SceneLayer::ServerOnly);
 
     World server(reg);
     std::vector<EntityId> created;
-    CHECK(scene::loadWorld(server, withoutClientOnly(scene), &created, nullptr, true));
-    CHECK(created.size() == 1 && server.get<Camera>(ground) == nullptr);
+    CHECK(scene::loadWorld(server, serverPart(scene, reg), &created, nullptr, true));
+    CHECK(created.size() == 3);  // ground, wall (collides), spawner
+    CHECK(server.alive(ground) && server.alive(wall) && server.alive(spawner));
+    CHECK(!server.alive(camera) && !server.alive(tree));
 
     World client(reg);
     client.useLocalIdRange();
-    const std::vector<EntityId> local = loadClientOnlyEntities(client, scene);
-    CHECK(local.size() == 1);
-    if (local.size() == 1) {
-        CHECK(local[0] >= kFirstLocalEntity);  // never collides with the server's ids
+    std::vector<std::string> warnings;
+    const std::vector<EntityId> local = loadClientPart(client, scene, &warnings);
+    CHECK(local.size() == 3);  // camera, wall, tree
+    CHECK(warnings.empty());
+    bool allLocal = true;
+    for (EntityId e : local) allLocal &= e >= kFirstLocalEntity;  // never collides with the server's ids
+    CHECK(allLocal);
+    CHECK(client.entitiesWith(reg.idOf(kCameraName)).size() == 1);
+    CHECK(client.entitiesWith(reg.idOf(kColliderName)).size() == 1);
+    CHECK(client.entitiesWith(reg.idOf(kModelName)).size() == 1);
+    CHECK(client.entitiesWith(reg.idOf(kServerOnlyName)).empty());
+    if (local.size() == 3) {
         CHECK(client.get<Camera>(local[0]) && client.get<Camera>(local[0])->priority == 2);
         CHECK(client.get<Transform>(local[0]) && client.get<Transform>(local[0])->position.z == 10.0f);
     }
 
-    // A play session: the server without the camera, every client with its own.
+    // A component a client does not know (server data) on a static entity is skipped silently.
+    nlohmann::json withServerData = scene;
+    withServerData["entities"][2]["components"]["Game.Server.LootTable"] = {{"Rolls", 3}};
+    withServerData["entities"][1]["components"]["Game.Server.Unknown"] = {{"X", 1}};
+    World client2(reg);
+    client2.useLocalIdRange();
+    warnings.clear();
+    CHECK(loadClientPart(client2, withServerData, &warnings).size() == 3);
+    CHECK(warnings.size() == 1);  // only the ClientOnly entity's unknown component is worth a warning
+
+    // A play session: the server without the camera and the decoration, every client with its own
+    // copies of both, and nothing static arrives through replication.
     struct SceneModule : IGameModule {
         const char* name() const override { return "scene"; }
         bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
             registerNetComponents(c);
             registerRenderComponents(c);
+            registerPhysicsComponents(c);
             return true;
         }
         std::unique_ptr<IServerListener> createServerListener(ServerHost&) override { return std::make_unique<IServerListener>(); }
@@ -1165,13 +1204,24 @@ static void testClientOnlyEntities() {
     CHECK(session.start());
     if (session.running()) {
         const ComponentId cameraId = session.components().idOf(kCameraName);
+        const ComponentId colliderId = session.components().idOf(kColliderName);
+        const ComponentId modelId = session.components().idOf(kModelName);
         CHECK(session.server().world().entitiesWith(cameraId).empty());
+        CHECK(session.server().world().entitiesWith(modelId).empty());           // decoration stays on clients
+        CHECK(session.server().world().entitiesWith(colliderId).size() == 1);   // the wall collides on the server
         for (int i = 0; i < session.clientCount(); ++i) {
             const auto& cams = session.client(i).world().entitiesWith(cameraId);
             CHECK(cams.size() == 1 && cams[0] >= kFirstLocalEntity);
         }
         for (int i = 0; i < 30; ++i) session.update(1.0f / 30.0f);
-        for (int i = 0; i < session.clientCount(); ++i) CHECK(session.client(i).world().entitiesWith(cameraId).size() == 1);  // replication leaves it alone
+        for (int i = 0; i < session.clientCount(); ++i) {
+            World& cw = session.client(i).world();
+            CHECK(cw.entitiesWith(cameraId).size() == 1);  // replication leaves it alone
+            const auto& walls = cw.entitiesWith(colliderId);
+            CHECK(walls.size() == 1 && walls[0] >= kFirstLocalEntity);  // its own copy, not a replicated one
+            CHECK(!session.server().knows(session.client(i).id(), wall));
+            CHECK(!cw.alive(spawner));
+        }
     }
 }
 
@@ -1246,7 +1296,7 @@ int main(int argc, char** argv) {
         {"profiler", testProfiler},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
-        {"client-only scene entities (cameras)", testClientOnlyEntities},
+        {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
         {"input controls", testInputControls},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");

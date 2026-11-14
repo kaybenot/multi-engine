@@ -18,7 +18,8 @@ struct PlaySettings {
     int clientCount = 1;
     std::string sceneJson;  // scene loaded into the server world before systems start (may be empty);
                             // entity ids stored in it are kept (editor selection carries over).
-                            // Its ClientOnly entities (cameras, ...) go to every client instead.
+                            // Its ClientOnly entities (cameras, ...) go to every client instead;
+                            // Static ones are loaded by every client (and by the server if it needs them).
     NetConditions network;  // simulated lag / jitter / loss between server and clients
     ServerSettings server;
     ClientSettings client;

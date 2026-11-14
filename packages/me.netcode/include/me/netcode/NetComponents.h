@@ -30,18 +30,37 @@ struct AlwaysRelevant {
     uint8_t reserved = 0;
 };
 
+// Marker: part of the level that never moves and has no logic (terrain, rocks, buildings, trees).
+// Never replicated: the server and every client load it from the scene themselves. The server
+// keeps only static entities it simulates with (a component marked with
+// ComponentRegistry::setServerStatic: colliders, terrain), clients keep all of them (with local
+// ids: a static entity has no identity on the network). ClientOnly and ServerOnly win over it.
+struct Static {
+    uint8_t reserved = 0;
+};
+
 inline constexpr const char* kServerOnlyName = "MultiEngine.ServerOnly";
 inline constexpr const char* kAlwaysRelevantName = "MultiEngine.AlwaysRelevant";
 inline constexpr const char* kClientOnlyName = "MultiEngine.ClientOnly";
-
+inline constexpr const char* kStaticName = "MultiEngine.Static";
 
 void registerNetComponents(ComponentRegistry& registry);
 
-// Scenes in a networked game: the server loads the scene without its ClientOnly entities, every
-// client loads only those (with new local ids).
-bool isClientOnlyEntity(const nlohmann::json& entity);    // an entity of a scene file
-nlohmann::json withoutClientOnly(const nlohmann::json& scene);
-// Returns the entities created; warnings: unknown components and the like.
-std::vector<EntityId> loadClientOnlyEntities(World& world, const nlohmann::json& scene, std::vector<std::string>* warnings = nullptr);
+// Where an entity of a scene file lives in a networked game.
+enum class SceneLayer : uint8_t {
+    Replicated,  // created on the server, sent to the clients that see it
+    ServerOnly,  // only on the server
+    ClientOnly,  // every client creates its own copy
+    Static,      // loaded by both sides from the scene, never sent
+};
+SceneLayer sceneLayer(const nlohmann::json& entity);  // an entity of a scene file
+
+// The server's part of a scene: without ClientOnly entities, and with only those Static entities
+// that have a server-static component of `registry` (collision, terrain).
+nlohmann::json serverPart(const nlohmann::json& scene, const ComponentRegistry& registry);
+// Clients: creates the scene's ClientOnly and Static entities in `world` with new local ids.
+// Returns the entities created; warnings: unknown components and the like (components a client
+// does not know on static entities are server data and skipped silently).
+std::vector<EntityId> loadClientPart(World& world, const nlohmann::json& scene, std::vector<std::string>* warnings = nullptr);
 
 }  // namespace me

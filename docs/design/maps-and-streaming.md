@@ -1,0 +1,246 @@
+# Mapy, instancje i otwarty świat ze streamingiem
+
+Dokument projektowy przebudowy systemu scen. Opisuje stan wyjściowy, docelową architekturę,
+kolejne etapy (każdy = osobny commit, kompiluje się `build.bat` i przechodzi `build.bat test`)
+oraz decyzje i odstępstwa od pierwotnego opisu zadania, wynikające z tego, co jest w kodzie.
+
+Status etapów jest aktualizowany na bieżąco w sekcji [Postęp](#postęp).
+
+---
+
+## 1. Stan wyjściowy (sprawdzony w kodzie)
+
+| Obszar | Co jest | Gdzie |
+|---|---|---|
+| Scena | Plik JSON z encjami, komponenty i pola po nazwach. Tylko format pliku, w runtime nie istnieje. | `core/include/me/assets/Scene.h` (`saveWorld/loadWorld/saveEntity/loadEntity`) |
+| Serwer | Wczytuje jedną scenę (`GameConfig::startupScene` albo `--scene`) do jedynego `World`, bez encji `ClientOnly`. Brak zmiany sceny w trakcie gry. | `runtime/server/main.cpp` |
+| `ServerHost` | Jeden `World` + jeden `PhysicsWorld` + jeden `SpatialGrid` + `HostSystem`-y + listener (C#). Transport, klienci, handshake, komendy ruchu, replikacja — wszystko w jednej klasie. | `packages/me.netcode/.../ServerHost.h/.cpp` |
+| AOI | Jeden `interestRadius` (+ histereza) dla wszystkich. `replicate()` co tick czyści i przebudowuje `SpatialGrid` ze **wszystkich** encji z `Transform`, potem dla każdego klienta liczy zbiór widocznych. | `ServerHost::replicate()` |
+| Klient | Jeden `World` (id lokalne od `kFirstLocalEntity = 0x80000000`). Ze sceny wczytuje tylko encje `ClientOnly`, resztę dostaje z replikacji. Każde drzewo / kamień / budynek to encja serwera replikowana przez AOI. | `runtime/client/main.cpp`, `ClientHost` |
+| PlaySession | Serwer + N klientów w jednym procesie, każdy z własnym `World`, wspólny niezmienny `ComponentRegistry`. | `packages/me.netcode/.../PlaySession.h` |
+| C# | `WorldContext.Current` jest `[ThreadStatic]`; `ServerContext` trzyma `ServerHost*` jako `NativeHost`. | `managed/Engine.Managed/Runtime/WorldContext.cs`, `CurrentWorld.cs` |
+| Precyzja | `Transform.position` to `float Vec3`; kwantyzacja pozycji w sieci: ±`kWorldExtent` = 16 384 m, 24 bity. `JoltPhysicsWorld.cpp` ma `#ifdef JPH_DOUBLE_PRECISION`, flaga wyłączona. | `core/include/me/world/Builtins.h` |
+| Teren | CDLOD, kafle obok siebie; komponent `Terrain` jest **AlwaysRelevant i replikowany** (każdy klient dostaje encje terenu przez sieć). | `packages/me.terrain` |
+| Edytor | `EditScene` edytuje jedną scenę; `startupScene` ustawiany w kilku miejscach (Content Browser, menu, narzędzia MCP, GameBuild). | `editor/src/*` |
+
+### Rzeczy w kodzie, których opis zadania nie uwzględniał (i jak je uwzględniam)
+
+1. **Fizyka podpina się do świata przez `NetcodeHooks::onServerCreated(ServerHost&)`** (me.physics,
+   me.animation, me.water i pakiety projektów — `tests/sdk_project`). Po wydzieleniu `MapInstance`
+   fizyka i systemy pakietów są *per instancja*, więc hooki dostają nowe wywołania
+   `onInstanceCreated(MapInstance&) / onInstanceDestroyed(MapInstance&)`. `onServerCreated(ServerHost&)`
+   zostaje dla rzeczy procesowych. Pakiety silnika przechodzą na nowy hook w etapie 3; to zmiana API
+   pakietów natywnych (pakiet z SDK, który używa `onServerCreated` do `setPhysics/addSystem`, musi
+   przejść na `onInstanceCreated`) — opisana w dokumentacji me.netcode.
+2. **C# woła natywne API serwera z `ServerHost*`** (`ServerNet`, `Physics`, `Animation`, `Water`,
+   `Terrain` przez `CurrentWorld.NativeHost`). Po etapie 3 `NativeHost` serwera to `MapInstance*`,
+   a funkcje `Server*` w `NativeApi` przyjmują instancję. Kod C# gier się nie zmienia.
+3. **Teren jest dziś replikowany jako AlwaysRelevant.** Warstwa statyczna (etap 1) to naprawia: teren
+   oznaczony `Static` jest wczytywany lokalnie po obu stronach i nie idzie przez sieć. Nowe tereny
+   tworzone w edytorze dostają `Static` automatycznie. Stare sceny działają jak dotąd.
+4. **Kwantyzacja pozycji ogranicza świat do ±16 km** (`kWorldExtent`). Rendering względem kamery
+   (etap 10) nie zmienia formatu sieci; większe mapy wymagałyby pozycji relatywnych do komórki w
+   protokole — zapisane jako droga na później razem z `JPH_DOUBLE_PRECISION`.
+5. **Fizyka klienta już tworzy ciała ze wszystkich encji z `Collider` w świecie klienta**, także
+   lokalnych (`ClientOnly`). Encje statyczne wczytane lokalnie dostają więc kolizję (predykcja) bez
+   zmian w me.physics; streaming komórek na kliencie (etap 9) sam ogranicza, ile ich jest.
+6. **W silniku nie ma pojęcia "skrypt na encji"** — gameplay to systemy C#, a encje mają tylko dane.
+   "Encja bez skryptów" = encja bez komponentów z kodu gry (`Game.*`) i bez komponentów ruchu
+   (`RigidBody` nie-statyczny, `CharacterController`). Tak definiuję kandydata na `Static` w edytorze.
+
+---
+
+## 2. Docelowa architektura
+
+```
+ proces serwera (ServerHost)
+ ├── transport, klienci (połączenie, handshake, epoch), routing pakietów do instancji
+ ├── systemy globalne C# (GlobalSystem: czat, party, matchmaking, przenosiny)
+ ├── MapRegistry: mapy z Project Settings (polityka, limity, spawn, streaming)
+ └── MapInstance × N   (samodzielna jednostka; kiedyś osobny proces)
+     ├── World, PhysicsWorld (statyczne kształty współdzielone w obrębie mapy), HostSystem-y
+     ├── kontekst C# (ServerContext: systemy z [OnMaps] pasującym do mapy)
+     ├── InterestGrid (AOI przyrostowe) + SimulationCells (uśpione komórki, LOD symulacji)
+     └── członkowie: klient → stan replikacji (known, historia snapshotów, komendy ruchu, RPC)
+```
+
+### 2.1 Warstwa statyczna
+* Znacznik `MultiEngine.Static` (pakiet me.netcode, obok `ServerOnly/ClientOnly/AlwaysRelevant`;
+  lustro w C# `MultiEngine.Static`).
+* Pierwszeństwo: `ClientOnly` > `ServerOnly` > `Static` (encja z `ClientOnly` jest tylko u klientów,
+  z `ServerOnly` tylko na serwerze, nawet jeśli ma też `Static`).
+* Serwer: wczytuje encje `Static` tylko jeśli mają znaczenie dla symulacji (dziś: `Collider` albo
+  `Terrain`; w przyszłości navmesh) — reszta (sama dekoracja) w ogóle nie trafia do pamięci serwera.
+  Encje statyczne zachowują id ze sceny, ale nigdy nie trafiają do replikacji ani do siatki AOI.
+* Klient: wczytuje lokalnie (nowe id z puli lokalnej) encje `ClientOnly` **i** `Static`. Komponenty
+  nieznane klientowi (komponenty tylko serwera) są pomijane bez ostrzeżeń.
+* Encja statyczna nie ma tożsamości sieciowej: id po stronie serwera i klienta są różne. Gra nie
+  odnosi się do nich przez sieć (to, co ma być interaktywne, nie jest `Static`).
+* Edytor: chip „Static” w Inspectorze, ikona w Hierarchy, sugestia dla kandydatów z przyciskiem,
+  akcja „Mark selection Static”. Nowe tereny są `Static`. Teksty EN + PL.
+
+### 2.2 AOI przyrostowe, Relevance, uśpione komórki
+* `InterestGrid` zastępuje przebudowywany co tick `SpatialGrid`: encja jest w siatce trwale i zmienia
+  komórkę tylko przy przekroczeniu granicy. Nowe / usunięte encje i zmiany zestawu komponentów
+  wykrywa dziennik zmian strukturalnych `World` (`World::trackStructuralChanges`), więc klasyfikacja
+  encji (replikowana? globalna? właściciel?) jest liczona tylko dla zmienionych encji. Pozycje są
+  sprawdzane jednym liniowym przejściem po gęstej puli `Transform` (porównanie indeksu komórki).
+* Komponent `MultiEngine.Relevance { float radius; }` — promień widoczności per encja
+  (0 = `ServerSettings.interestRadius`). Encje z promieniem ≤ domyślnego są w siatce i filtrowane
+  własnym promieniem; encje z większym promieniem trafiają do krótkiej listy „szerokich” sprawdzanej
+  osobno (żeby zapytania wszystkich graczy nie rosły do największego promienia).
+* `SimulationCells`: komórki symulacji (rozmiar `ServerSettings.simulationCellSize`, domyślnie 128 m).
+  Komórka jest *aktywna*, gdy w promieniu `wakeRadius` (domyślnie interestRadius + 1 komórka) jest
+  widz jakiegoś gracza; inaczej po `sleepDelay` sekundach zasypia. Encje w uśpionych komórkach:
+  NPC (`CharacterController` bez właściciela) nie są przesuwane, ciała fizyki są dezaktywowane
+  przez Jolt naturalnie. Dla C#: `Simulation.IsAwake(e)`, `Simulation.Lod(e)` (0 = blisko gracza,
+  1 = średnio, 2 = daleko/uśpiona), `Simulation.Due(e, interval)` (rzadszy tick daleko od graczy),
+  zdarzenie `CellWoke { Cell, SleptSeconds }` do nadrabiania (timery liczone od znaczników czasu
+  `Net.Time`). Ustawienia w Project Settings > Network.
+
+### 2.3 MapInstance i ServerHost
+* `MapInstance`: World, PhysicsWorld, InterestGrid, SimulationCells, HostSystem-y, listener C#,
+  `tick()`, replikacja, członkowie (stan replikacji per klient). Nie zna transportu: wysyła przez
+  interfejs `IInstanceOutput` (ServerHost), żeby dało się ją przenieść do innego procesu.
+* `ServerHost`: transport, połączenia, handshake, epoch, routing wiadomości do instancji klienta,
+  tworzenie / zamykanie instancji, przenosiny. API `ServerHost` z dziś (`world()`, `physics()`,
+  `addSystem`, …) w etapie przejściowym deleguje do jedynej instancji, a testy regresji replikacji
+  sprawdzają, że zachowanie jest identyczne.
+* Id encji mogą się powtarzać między instancjami (klient widzi jedną naraz).
+
+### 2.4 Asset mapy i rejestr map
+Plik `*.map` (JSON, w `Assets/`, z `.meta` jak inne assety):
+```json
+{ "version": 1,
+  "name": "Dungeon_Crypt",
+  "scenes": ["Assets/Scenes/Crypt.scene"],
+  "instancing": { "policy": "PerParty", "maxPlayers": 5, "emptyLifetime": 300, "persistent": false },
+  "spawnPoints": [ { "name": "Entrance", "position": [0, 0, 0], "yaw": 0 } ],
+  "streaming": { "enabled": false, "cellSize": 256, "cellsFolder": "Assets/Maps/Crypt.cells" } }
+```
+* Polityki: `Shared` (jedna instancja), `Channels` (nowy kanał po przekroczeniu `maxPlayers`),
+  `PerParty`, `Personal`, `Manual` (tylko z kodu / okna Instances).
+* Project Settings > Maps (`ProjectSettings/Maps.json`): lista map + `defaultMap`. Zastępuje
+  `startupScene`. **Migracja**: projekt bez `Maps.json`, który ma `startupScene`, dostaje w pamięci
+  mapę domyślną `Main` zrobioną z tej sceny (polityka Shared); plik `.map` powstaje dopiero, gdy
+  użytkownik zapisze ustawienia map. Stare sceny ładują się bez zmian. `--scene` serwera dalej działa
+  (tworzy mapę ad hoc).
+* Build gry: `game.json` dostaje sekcję map; pliki `.map` i komórki idą do `Content/`.
+
+### 2.5 Protokół zmiany mapy
+```
+serwer → klient  ChangeMap(mapId, instanceId, epoch, mapAsset)   (reliable)
+klient           czyści encje zreplikowane, ekran ładowania, wczytuje ClientOnly + Static nowej mapy
+klient → serwer  Ready(epoch)                                    (reliable)
+serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna replikację
+```
+* `epoch` (u32, rośnie przy każdej zmianie) jest w nagłówku każdej wiadomości serwera do klienta
+  (Snapshot/Spawn/…) — klient odrzuca pakiety starej instancji; serwer ignoruje Ack/Input ze starym
+  epoch. Wersja protokołu rośnie.
+* Przeniesienie encji gracza między instancjami przez `saveEntity/loadEntity` (te same komponenty,
+  nowe id w nowej instancji), potem `setViewer`.
+
+### 2.6 C# API
+* `Maps.Transfer(Player, string map, InstanceSelector selector = default)`, `InstanceSelector`
+  (`Any`, `New`, `Id(n)`, `Party(id)`, `Personal`).
+* `CurrentWorld.Instance` → `MapInstanceInfo { Map, Id, Name }` (np. „Dungeon_Crypt#2”).
+* Zdarzenia `PlayerEntered { Player }` / `PlayerLeft { Player }` (per instancja).
+* `[OnMaps("Dungeon_*")]` — system tworzony tylko w instancjach pasujących map (wzorce `*`, `?`).
+* `GlobalSystem` — systemy procesu bez `World` (czat, party, matchmaking, przenosiny); własny kontekst
+  bez świata. Nazwy: „Instantiate” zostaje dla prefabów, w API używam `MapInstance`.
+
+### 2.7 Komórki (World Partition)
+* Mapa ze streamingiem dzieli się na siatkę XZ (`cellSize`, domyślnie 256 m). Komórka `(x, z)` to plik
+  `<cellsFolder>/<x>_<z>.cell` w formacie sceny (warstwa statyczna + dynamiczna w jednym pliku,
+  rozróżniane znacznikiem `Static`), plus `index.json` (lista komórek, bounding boxy, HLOD).
+* Edytor: edycja całej mapy jako jednego `World`; przy zapisie encje są rozdzielane po komórkach wg
+  pozycji (encje bez `Transform` i globalne → `global.cell`). Wczytywanie wybranego regionu.
+* Serwer: na start wszystkie komórki (kolizje całości); streaming kolizji serwera — później.
+
+### 2.8 Streaming na kliencie
+* `CellStreamer`: wokół kamery pierścienie z histerezą — pełne (obiekty + kolizje), uproszczone
+  (niższy LOD, bez kolizji), HLOD (jeden połączony mesh na komórkę), horyzont (CDLOD terenu).
+  Odczyt plików i parsowanie JSON w wątku w tle, tworzenie encji / upload GPU limitowany budżetem
+  na klatkę, budżet pamięci w ustawieniach.
+* Roślinność: instancjonowanie GPU (bez encji) — sprawdzę, co jest w me.terrain / renderze.
+* Nakładka debug w Game view: wczytane komórki, pamięć, czasy streamingu.
+
+### 2.9 Rendering względem kamery
+* `SceneRenderer` liczy macierze modeli względem pozycji kamery (odejmowanie w double po stronie CPU),
+  macierz widoku bez translacji. Bez zmian formatu danych; `JPH_DOUBLE_PRECISION` jako opcja CMake
+  (`ME_DOUBLE_PRECISION_PHYSICS`, domyślnie OFF) — kod nie zamyka tej drogi.
+
+### 2.10 Równoległość i współdzielenie
+* Instancje tickowane w puli wątków (`std::thread` × N, praca = instancje do ticku). Każda instancja
+  ma swój `WorldContext` C# (`[ThreadStatic]` Current już to wspiera); dostęp do rzeczy procesowych
+  (transport, wysyłka) przez kolejki per instancja, opróżniane przez ServerHost po ticku.
+* Puste instancje: tick co `emptyTickDivisor` ticków, po `emptyLifetime` zamykane (chyba że stałe).
+* Statyczne kształty fizyki współdzielone w obrębie mapy: cache kształtów Jolt (`RefConst<Shape>`)
+  per mapa, przekazywany instancjom.
+
+### 2.11 Podgląd i zarządzanie
+* Okno **Maps** (lista map, ustawienia), okno **Instances** (Window > Server): drzewo Proces → Mapa →
+  Instancja → Gracze, statystyki (gracze, encje, czas ticka, pamięć), akcje (przenieś gracza,
+  utwórz / zamknij / zablokuj instancję, kick). Działa w Play Mode i po podłączeniu do serwera
+  dedykowanego przez kanał admina.
+* Wybór instancji w Scene view i Hierarchy; Game view pokazuje swojego klienta.
+* Play Settings: mapa startowa per klient testowy.
+* Mapa komórek w edytorze, widok serwera (komórki aktywne / uśpione, gracze, koszt ticka per region).
+* Kanał admina (osobny port, token z pliku / zmiennej środowiskowej), komendy konsoli serwera,
+  narzędzia MCP: `list_instances`, `transfer_player`, `create_instance`, `close_instance`.
+* Logi i profiler z prefiksem instancji (`[Dungeon_Crypt#2]`).
+
+---
+
+## 3. Etapy
+
+| # | Etap | Zakres |
+|---|---|---|
+| 1 | Warstwa statyczna | `Static`, ładowanie po obu stronach, pominięcie w replikacji, edytor (chip, ikona, sugestia), teren `Static`, testy |
+| 2 | AOI przyrostowe, Relevance, uśpione komórki | dziennik zmian `World`, `InterestGrid`, `Relevance`, `SimulationCells`, C# `Simulation`, testy |
+| 3 | MapInstance | wydzielenie z ServerHost, hooki per instancja, NativeApi, testy regresji replikacji |
+| 4 | Asset mapy i rejestr | `.map`, `MapRegistry`, polityki, Project Settings > Maps, migracja `startupScene`, build gry |
+| 5 | Zmiana mapy | `ChangeMap/Ready/epoch`, przeładowanie mapy na kliencie, przenoszenie gracza, testy |
+| 6 | C# API | `Maps.Transfer`, `CurrentWorld.Instance`, `PlayerEntered/Left`, `[OnMaps]`, `GlobalSystem`, docs |
+| 7 | Edytor: wiele instancji | PlaySession z instancjami, okna Maps / Instances, wybór instancji, Play Settings per klient |
+| 8 | Komórki | format komórek, zapis per komórka w edytorze, wczytywanie regionu, mapa komórek |
+| 9 | Streaming klienta | async, pierścienie, HLOD, roślinność, nakładka debug |
+| 10 | Rendering względem kamery | macierze camera-relative, opcja CMake dla podwójnej precyzji fizyki |
+| 11 | Równoległość | pula wątków, usypianie pustych instancji, współdzielone kształty statyczne |
+| 12 | Admin + MCP | kanał admina, konsola serwera, narzędzia MCP, logi / profiler per instancja |
+
+---
+
+## 4. Decyzje i zmiany planu w trakcie
+
+* **Static w me.netcode, nie w core** — `ServerOnly/ClientOnly/AlwaysRelevant` też tam są, a sens
+  `Static` dotyczy replikacji.
+* **Serwer nie trzyma statycznej dekoracji** (encje `Static` bez `Collider`/`Terrain`) — oszczędność
+  pamięci na otwartym świecie; zmienia to wynik `entityCount()` serwera w porównaniu z dziś tylko
+  dla scen, które użyją `Static`.
+* **Które komponenty serwer potrzebuje na encjach statycznych, deklarują pakiety**: nowa flaga
+  `ComponentDesc::serverStatic` (`ComponentRegistry::setServerStatic`), ustawiona dla `Collider`
+  (me.physics), `Terrain` (me.terrain) i `WaterSurface` (me.water, pływanie). me.netcode nie zna
+  nazw komponentów innych pakietów.
+* **Wczytywanie scen**: `withoutClientOnly` / `loadClientOnlyEntities` zastąpione przez
+  `serverPart(scene, registry)` i `loadClientPart(world, scene)` (+ `sceneLayer(entity)`).
+* **Kandydat na Static w edytorze**: ma `Transform` i `Model`/`Collider`/`Terrain`, nie ma
+  komponentów gry (spoza `MultiEngine.*`), `CharacterController`, kamery, ruchomego `RigidBody` ani
+  komponentów z polami Unreliable (poza `Transform`).
+
+---
+
+## Postęp
+
+- [x] 1. Warstwa statyczna
+- [ ] 2. AOI przyrostowe, Relevance, uśpione komórki
+- [ ] 3. MapInstance
+- [ ] 4. Asset mapy i rejestr
+- [ ] 5. Zmiana mapy
+- [ ] 6. C# API
+- [ ] 7. Edytor: wiele instancji
+- [ ] 8. Komórki
+- [ ] 9. Streaming klienta
+- [ ] 10. Rendering względem kamery
+- [ ] 11. Równoległość
+- [ ] 12. Admin + MCP

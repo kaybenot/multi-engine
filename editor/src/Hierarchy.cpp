@@ -18,6 +18,7 @@
 
 #include "EditorApp.h"
 #include "EditorHelpers.h"
+#include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
 #include "me/netcode/NetComponents.h"
 #include "me/rendering/RenderComponents.h"
@@ -30,7 +31,7 @@ using ui::Icon;
 
 namespace {
 
-enum class Kind { Camera, Light, Server, Client, Model, Prefab, Other };
+enum class Kind { Camera, Light, Server, Client, Static, Model, Prefab, Other };
 
 struct KindInfo {
     Kind kind;
@@ -50,6 +51,7 @@ KindInfo kindOf(const World& world, EntityId e, AssetId prefab) {
     if (has(kServerOnlyName)) return {Kind::Server, Icon::Server, IM_COL32(200, 160, 255, 255)};
     if (prefab) return {Kind::Prefab, Icon::Prefab, IM_COL32(110, 170, 255, 255)};
     if (has(kClientOnlyName)) return {Kind::Client, Icon::Client, IM_COL32(110, 220, 200, 255)};
+    if (has(kStaticName)) return {Kind::Static, Icon::Static, IM_COL32(215, 185, 130, 255)};
     if (has(kModelName)) return {Kind::Model, Icon::Model, IM_COL32(170, 190, 210, 255)};
     return {Kind::Other, Icon::Entity, IM_COL32(160, 160, 170, 255)};
 }
@@ -60,6 +62,7 @@ const char* kindTitle(Kind kind) {
         case Kind::Light: return tr("Lights");
         case Kind::Server: return tr("Server only");
         case Kind::Client: return tr("Client only");
+        case Kind::Static: return tr("Static (level)");
         case Kind::Model: return tr("Models");
         case Kind::Prefab: return tr("Prefab instances");
         default: return tr("Other");
@@ -247,6 +250,23 @@ void EditorApp::moveToFolder(const std::vector<EntityId>& entities, const std::s
     if (!folder.empty()) edit_.addFolder(folder);
 }
 
+void EditorApp::setStatic(const std::vector<EntityId>& entities, bool isStatic) {
+    World& world = edit_.world();
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId staticId = reg.idOf(kStaticName);
+    if (staticId == kInvalidComponent) return;  // package me.netcode is off
+    const ComponentId serverOnly = reg.idOf(kServerOnlyName), clientOnly = reg.idOf(kClientOnlyName);
+    bool changed = false;
+    for (EntityId e : entities) {
+        if (!world.alive(e) || world.has(staticId, e) == isStatic) continue;
+        if (isStatic && ((serverOnly != kInvalidComponent && world.has(serverOnly, e)) || (clientOnly != kInvalidComponent && world.has(clientOnly, e)))) continue;
+        if (isStatic) world.add(staticId, e);
+        else world.remove(staticId, e);
+        changed = true;
+    }
+    if (changed) edit_.markChanged();
+}
+
 std::string EditorApp::newFolderName(const std::string& parent) const {
     const std::string base = tr("New Folder");
     for (int i = 1;; ++i) {
@@ -323,6 +343,11 @@ void EditorApp::drawEntityContextMenu(EntityId e) {
             m.locked = !locked;
             edit_.setMeta(x, m);
         }
+    if (const ComponentId staticId = edit_.registry().idOf(kStaticName); staticId != kInvalidComponent) {
+        const bool isStatic = edit_.world().has(staticId, e);
+        if (ImGui::MenuItem(isStatic ? tr("Not Static (replicate it)") : tr("Mark Static (part of the level, never sent)")))
+            setStatic(chosen, !isStatic);
+    }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Create prefab"), nullptr, false, single))
         createPrefabFromEntity(e, inAssets(contentFolder_) ? contentFolder_ : project_.assetsDir() / "Prefabs");
@@ -743,6 +768,16 @@ void EditorApp::drawEditHierarchy() {
                 renamingFolder_ = folder;
                 folderRenameFocus_ = true;
                 hierarchyGroup_ = 0;
+            }
+            if (edit_.registry().idOf(kStaticName) != kInvalidComponent &&
+                ImGui::MenuItem(tr("Select Static candidates"))) {
+                std::vector<EntityId> candidates;
+                edit_.world().forEachEntity([&](EntityId x) {
+                    if (staticCandidate(edit_.world(), x)) candidates.push_back(x);
+                });
+                std::sort(candidates.begin(), candidates.end());
+                selectEntities(candidates);
+                if (candidates.empty()) logInfo("{}", tr("No Static candidates: every entity with a model or collider and no game data is already Static."));
             }
             ImGui::EndPopup();
         }

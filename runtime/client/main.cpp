@@ -8,7 +8,7 @@
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 //
 // Connects to a game server over UDP, receives the world through replication (plus the startup
-// scene's ClientOnly entities, created locally: the camera), renders what the active camera entity
+// scene's ClientOnly and Static entities, created locally: the camera, the level), renders what the active camera entity
 // sees and passes keyboard, mouse and gamepad to the C# client systems (ClientSystem.Input, which
 // evaluates the input actions). Reconnects automatically if the server is not there (yet).
 #include <chrono>
@@ -113,7 +113,7 @@ int main(int argc, char** argv) {
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features
     app.show();
 
-    // The startup scene's ClientOnly entities (the camera, ...) are created in every new client world.
+    // The startup scene's ClientOnly and Static entities (the camera, the level) are created in every new client world.
     nlohmann::json scene;
     if (!game.config().startupScene.empty() &&
         !scene::readJson(game.directory() / "Content" / game.config().startupScene, scene, &error)) {
@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
         notifyClientCreated(&game.packages(), *connection.host);
         if (scene.is_object()) {  // before the game code starts: the camera is there in OnStart
             std::vector<std::string> warnings;
-            loadClientOnlyEntities(connection.host->world(), scene, &warnings);
+            loadClientPart(connection.host->world(), scene, &warnings);
             for (const auto& w : warnings) logWarn("scene: {}", w);
         }
         connection.host->setListener(game.module().createClientListener(*connection.host, 0));

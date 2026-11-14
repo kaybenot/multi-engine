@@ -30,6 +30,7 @@ ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& component
       grid_(settings.gridCellSize) {
     transformId_ = components.idOf(kTransformName);
     serverOnlyId_ = components.idOf(kServerOnlyName);
+    staticId_ = components.idOf(kStaticName);
     alwaysRelevantId_ = components.idOf(kAlwaysRelevantName);
     // Scene-wide lights matter wherever the player is: replicated like AlwaysRelevant.
     for (size_t i = 0; i < components.count(); ++i)
@@ -420,6 +421,7 @@ void ServerHost::replicate() {
     world_.forEachEntity([&](EntityId e) {
         const auto* comps = world_.componentsOf(e);
         if (serverOnlyId_ != kInvalidComponent && world_.has(serverOnlyId_, e)) return;  // never leaves the server
+        if (staticId_ != kInvalidComponent && world_.has(staticId_, e)) return;          // every client has its own copy
         bool replicated = false;
         for (ComponentId id : *comps)
             if (components_.get(id).replicated()) {

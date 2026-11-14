@@ -46,6 +46,8 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                           ME_FIELD(CharacterController, velocity, Vec3, None),
                                           ME_FIELD(CharacterController, grounded, UInt, None),
                                       });
+    // Static level geometry with a Collider is loaded by the server too (it collides with it).
+    registry.setServerStatic(kColliderName);
 }
 
 namespace {

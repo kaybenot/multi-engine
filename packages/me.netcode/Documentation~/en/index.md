@@ -74,6 +74,7 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 | an entity sent to everybody regardless of distance | the [AlwaysRelevant](api:AlwaysRelevant) component |
 | a scene entity on the server only (spawner, start point) | the `ServerOnly` component (Entity → Server-only Marker) |
 | a scene entity on clients only, each with its own copy (camera, decoration, effects) | the `ClientOnly` component (Entity → Camera adds it): the server does not create it, every client creates it with a local id before the game code starts |
+| level geometry that never moves and has no game data (terrain, rocks, buildings, trees) | the [Static](api:Static) component (Inspector → **Mark Static**, Hierarchy → **Select Static candidates**; new terrains have it): never replicated, so it costs no bandwidth. The server and every client load it from the scene themselves; the server keeps only what it simulates with (colliders, terrain, water), clients keep everything, with local ids |
 | move the player's character with prediction | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + a CharacterController ([Physics](package:me.physics)) |
 | a smooth position of a remote entity between snapshots | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
 

@@ -161,6 +161,7 @@ private:
     SpatialGrid grid_;
     ComponentId transformId_ = kInvalidComponent;
     ComponentId serverOnlyId_ = kInvalidComponent;
+    ComponentId staticId_ = kInvalidComponent;
     ComponentId alwaysRelevantId_ = kInvalidComponent;
     std::vector<ComponentId> globalComponents_;  // ComponentDesc::alwaysRelevant (lights of the whole world, ...)
     ComponentId characterId_ = kInvalidComponent;

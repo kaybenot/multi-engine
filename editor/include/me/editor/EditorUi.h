@@ -29,7 +29,7 @@ enum class Icon : uint8_t {
     Camera, Light, Plus, Minus, Search, Folder, FolderOpen, File, Script, Model, Texture, Prefab, Scene,
     Material, Audio, Animation, Text, Entity, Server, Client, Gear, Grid, List, Filter,
     ChevronRight, ChevronDown, Play, Pause, Stop, Step, Warning, Error, Info, Close, Refresh, Up, Dots,
-    Window, Palette, Tool, Link, Check, Home, Package, Sort, Collapse, Expand,
+    Window, Palette, Tool, Link, Check, Home, Package, Sort, Collapse, Expand, Static,
     Count
 };
 

@@ -9,37 +9,63 @@ namespace me {
 void registerNetComponents(ComponentRegistry& registry) {
     registry.add<ServerOnly>(kServerOnlyName, {});
     registry.add<ClientOnly>(kClientOnlyName, {});
+    registry.add<Static>(kStaticName, {});
 
     // A marker with no fields is not "replicated" by itself; AlwaysRelevant is read by the
     // server's interest management and never sent.
     registry.add<AlwaysRelevant>(kAlwaysRelevantName, {});
 }
 
-bool isClientOnlyEntity(const nlohmann::json& entity) {
-    if (!entity.is_object()) return false;
-    auto components = entity.find("components");
-    return components != entity.end() && components->is_object() && components->contains(kClientOnlyName);
+namespace {
+const nlohmann::json* componentsOf(const nlohmann::json& entity) {
+    if (!entity.is_object()) return nullptr;
+    auto it = entity.find("components");
+    return it != entity.end() && it->is_object() ? &*it : nullptr;
+}
+}  // namespace
+
+SceneLayer sceneLayer(const nlohmann::json& entity) {
+    const nlohmann::json* components = componentsOf(entity);
+    if (!components) return SceneLayer::Replicated;
+    if (components->contains(kClientOnlyName)) return SceneLayer::ClientOnly;
+    if (components->contains(kServerOnlyName)) return SceneLayer::ServerOnly;
+    if (components->contains(kStaticName)) return SceneLayer::Static;
+    return SceneLayer::Replicated;
 }
 
-nlohmann::json withoutClientOnly(const nlohmann::json& scene) {
+nlohmann::json serverPart(const nlohmann::json& scene, const ComponentRegistry& registry) {
     nlohmann::json out = scene;
-    if (auto it = out.find("entities"); it != out.end() && it->is_array()) {
-        nlohmann::json kept = nlohmann::json::array();
-        for (const auto& e : *it)
-            if (!isClientOnlyEntity(e)) kept.push_back(e);
-        *it = std::move(kept);
+    auto it = out.find("entities");
+    if (it == out.end() || !it->is_array()) return out;
+    auto neededByServer = [&](const nlohmann::json& entity) {
+        for (const auto& [name, value] : componentsOf(entity)->items())
+            if (const ComponentDesc* desc = registry.find(name); desc && desc->serverStatic) return true;
+        return false;
+    };
+    nlohmann::json kept = nlohmann::json::array();
+    for (auto& e : *it) {
+        const SceneLayer layer = sceneLayer(e);
+        if (layer == SceneLayer::ClientOnly || (layer == SceneLayer::Static && !neededByServer(e))) continue;
+        kept.push_back(std::move(e));
     }
+    *it = std::move(kept);
     return out;
 }
 
-std::vector<EntityId> loadClientOnlyEntities(World& world, const nlohmann::json& scene, std::vector<std::string>* warnings) {
+std::vector<EntityId> loadClientPart(World& world, const nlohmann::json& scene, std::vector<std::string>* warnings) {
     std::vector<EntityId> created;
     auto it = scene.find("entities");
     if (it == scene.end() || !it->is_array()) return created;
+    std::vector<std::string> own;
     for (const auto& e : *it) {
-        if (!isClientOnlyEntity(e)) continue;
-        const EntityId id = scene::loadEntity(world, e, warnings, false);  // a new local id
+        const SceneLayer layer = sceneLayer(e);
+        if (layer != SceneLayer::ClientOnly && layer != SceneLayer::Static) continue;
+        own.clear();
+        const EntityId id = scene::loadEntity(world, e, &own, false);  // a new local id
         if (id != kInvalidEntity) created.push_back(id);
+        if (!warnings) continue;
+        for (std::string& w : own)  // server components of static entities are not the client's business
+            if (layer != SceneLayer::Static || w.rfind("unknown component ", 0) != 0) warnings->push_back(std::move(w));
     }
     return created;
 }

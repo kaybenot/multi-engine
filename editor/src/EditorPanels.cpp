@@ -17,6 +17,7 @@
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
 #include "me/netcode/NetworkSettings.h"
+#include "me/physics/PhysicsComponents.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
@@ -80,7 +81,7 @@ int componentRank(std::string_view name) {
     if (name == kNameName) return 0;
     if (name == kTransformName) return 1;
     if (name == kModelName) return 2;
-    if (name == kServerOnlyName || name == kClientOnlyName) return 3;
+    if (name == kServerOnlyName || name == kClientOnlyName || name == kStaticName) return 3;
     return 4;
 }
 
@@ -142,6 +143,29 @@ std::string toLowerCase(std::string s) { return lower(std::move(s)); }
 std::vector<ComponentId> sortedEntityComponents(const World& world, EntityId e) { return sortedComponents(world, e); }
 std::string entityDisplayName(const World& world, EntityId e) { return entityLabel(world, e); }
 const char* assetTypeName(AssetType type) { return assetTypeLabel(type); }
+
+bool staticCandidate(const World& world, EntityId e) {
+    const ComponentRegistry& reg = world.registry();
+    auto has = [&](const char* name) {
+        const ComponentId id = reg.idOf(name);
+        return id != kInvalidComponent && world.has(id, e);
+    };
+    if (reg.idOf(kStaticName) == kInvalidComponent || reg.idOf(kTransformName) == kInvalidComponent) return false;
+    if (has(kStaticName) || has(kServerOnlyName) || has(kClientOnlyName) || !has(kTransformName)) return false;
+    if (!has(kModelName) && !has(kColliderName) && !has("MultiEngine.Terrain")) return false;  // nothing to see or collide with
+    const auto* comps = world.componentsOf(e);
+    if (!comps) return false;
+    for (ComponentId c : *comps) {
+        const ComponentDesc& desc = reg.get(c);
+        if (desc.name.rfind("MultiEngine.", 0) != 0) return false;  // the game's data: game code works with it
+        if (desc.name == kCharacterControllerName || desc.name == kCameraName) return false;
+        // something that changes all the time (animation, ...): the Transform alone is fine, it never moves
+        if (desc.unreliableMask != 0 && desc.name != kTransformName) return false;
+    }
+    if (const auto* rb = static_cast<const RigidBody*>(reg.idOf(kRigidBodyName) != kInvalidComponent ? world.get(reg.idOf(kRigidBodyName), e) : nullptr))
+        if (rb->motion != static_cast<uint32_t>(BodyMotion::Static)) return false;  // it moves
+    return true;
+}
 
 // ============================================================================ play settings
 
@@ -264,6 +288,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
     if (desc.fields.empty()) {
         ui::hint(desc.name == kServerOnlyName   ? tr("This entity exists only on the server (never sent to clients).")
                  : desc.name == kClientOnlyName ? tr("This entity exists only on clients: each client creates its own copy (cameras, client-side effects).")
+                 : desc.name == kStaticName     ? tr("Part of the level that never moves: the server and every client load it from the scene, nothing is sent (the server only keeps it if it collides).")
                                                 : tr("(no fields)"));
         return false;
     }
@@ -487,6 +512,7 @@ ui::Icon EditorApp::componentIcon(const std::string& name) const {
         return Icon::Light;
     if (name == kServerOnlyName) return Icon::Server;
     if (name == kClientOnlyName) return Icon::Client;
+    if (name == kStaticName) return Icon::Static;
     if (name.rfind("MultiEngine.", 0) != 0) return Icon::Script;  // the game's C#
     return Icon::Entity;
 }
@@ -549,17 +575,23 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
     bool changed = false;
     const ComponentRegistry& reg = world.registry();
     ComponentId toRemove = kInvalidComponent;
-    // A ClientOnly entity never goes through the network: no "sent to clients / server only" marks.
-    const ComponentId clientOnlyId = reg.idOf(kClientOnlyName);
+    // ClientOnly and Static entities never go through the network: no "sent to clients / server only" marks.
+    const ComponentId clientOnlyId = reg.idOf(kClientOnlyName), staticId = reg.idOf(kStaticName);
     const bool clientOnly = clientOnlyId != kInvalidComponent && world.has(clientOnlyId, e);
+    const bool isStatic = !clientOnly && staticId != kInvalidComponent && world.has(staticId, e) &&
+                          !world.has(reg.idOf(kServerOnlyName), e);
     for (ComponentId c : sortedComponents(world, e)) {
         const ComponentDesc& desc = reg.get(c);
         if (desc.name == kNameName) continue;  // edited in the header
         ImGui::PushID(c);
-        const char* where = clientOnly ? "" : desc.replicated() ? tr("synced") : tr("server only");
+        const char* where = clientOnly || isStatic ? "" : desc.replicated() ? tr("synced") : tr("server only");
         const ui::HeaderResult header = ui::sectionHeader(std::string(shortName(desc.name)).c_str(), componentIcon(desc.name), where);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            ImGui::SetTooltip("%s\n%s", desc.name.c_str(), clientOnly ? tr("only on clients") : desc.replicated() ? tr("replicated to clients") : tr("server only"));
+            ImGui::SetTooltip("%s\n%s", desc.name.c_str(),
+                              clientOnly ? tr("only on clients")
+                              : isStatic ? tr("loaded from the scene by every client (and the server), never sent")
+                              : desc.replicated() ? tr("replicated to clients")
+                                                  : tr("server only"));
         if (header.menu) ImGui::OpenPopup("componentMenu");
         if (ImGui::BeginPopupContextItem("componentMenuRight")) {
             bool remove = false;
@@ -735,6 +767,7 @@ void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const 
     if (where) chip(where, IM_COL32(150, 180, 220, 255), nullptr);
     if (has(kServerOnlyName)) chip(tr("Server only"), IM_COL32(200, 160, 255, 255), tr("Created only on the server; clients never get it."));
     else if (has(kClientOnlyName)) chip(tr("Client only"), IM_COL32(110, 220, 200, 255), tr("Every client creates its own copy; the server has none."));
+    else if (has(kStaticName)) chip(tr("Static"), IM_COL32(215, 185, 130, 255), tr("Part of the level: every client loads it from the scene, the server too if it collides. Never sent."));
     else if (!where) chip(tr("Server + clients"), IM_COL32(150, 200, 150, 255), tr("Created on the server; clients that see it get its [Sync] fields."));
     if (&world == &edit_.world() && !session_) {
         const EntityMeta& meta = edit_.meta(e);
@@ -766,6 +799,13 @@ void EditorApp::drawEditEntityInspector(EntityId e) {
         ImGui::Spacing();
     }
 
+    // Level geometry without game data: replicating it to every player who walks by costs bandwidth for nothing.
+    if (staticCandidate(world, e)) {
+        ui::helpBox(tr("This looks like part of the level (nothing moves it, no game data). Mark it Static: it is then loaded by every client from the scene and never sent over the network."));
+        if (ui::button(tr("Mark Static"), ui::Icon::Static)) setStatic(chosen.empty() ? std::vector<EntityId>{e} : chosen, true);
+        ImGui::Spacing();
+    }
+
     bool changed = drawEditableComponents(world, e, edit_.missing(e), [this, e](const std::string& n) { edit_.removeMissing(e, n); });
     if (changed) edit_.markChanged();
 }
@@ -793,9 +833,9 @@ void EditorApp::drawPlayEntityInspector() {
             if (session_->server().knows(session_->client(c).id(), selected_)) ++visibleOn;
         ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, session_->clientCount()).c_str());
     }
-    const bool local = !isServer && selected_ >= kFirstLocalEntity;  // ClientOnly from the scene, or made by client code
+    const bool local = !isServer && selected_ >= kFirstLocalEntity;  // ClientOnly / Static from the scene, or made by client code
     ui::hint(isServer ? tr("Server: changes to [Sync] fields are sent to clients. Play mode changes are not saved.")
-             : local  ? tr("This client's own entity (ClientOnly, or created by client code): changes stay on this client.")
+             : local  ? tr("This client's own entity (ClientOnly or Static from the scene, or created by client code): changes stay on this client.")
                       : tr("Client: read only (state from the server)."));
     ImGui::Spacing();
 

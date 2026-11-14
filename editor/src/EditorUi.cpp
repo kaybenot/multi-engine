@@ -368,6 +368,13 @@ void drawIcon(ImDrawList* d, Icon icon, ImVec2 c, float s, ImU32 col) {
             line(-0.45f, 0, 0.45f, 0);
             if (icon == Icon::Expand) line(0, -0.45f, 0, 0.45f);
             break;
+        case Icon::Static:  // an anchor: part of the level, never moves
+            d->AddCircle(P(0, -0.7f), h * 0.18f, col, 12, t * 1.2f);
+            line(0, -0.5f, 0, 0.85f);
+            line(-0.4f, -0.25f, 0.4f, -0.25f);
+            d->PathArcTo(P(0, 0.2f), h * 0.65f, kPi * 0.15f, kPi * 0.85f, 12);
+            d->PathStroke(col, t * 1.3f);
+            break;
     }
 }
 
