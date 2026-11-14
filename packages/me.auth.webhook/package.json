@@ -1,0 +1,21 @@
+{
+  "id": "me.auth.webhook",
+  "displayName": "Sign-in: Webhook",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Networking",
+  "description": "Sign-in through your own backend (provider \"webhook\" of me.auth): the game server sends the player's token to a URL of yours over HTTPS and gets back yes or no and the account. For services without JWTs (PlayFab session tickets: built-in mode) and studio backends. Timeouts, retries, a short cache.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.auth": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": false,
+  "managed": [
+    "MultiEngine.Auth.Webhook"
+  ]
+}

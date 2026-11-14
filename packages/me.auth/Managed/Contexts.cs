@@ -37,6 +37,11 @@ public sealed class ProviderSettings
     public string Require(string name) => Text(name) ?? throw new AuthException(RejectCodes.AuthNotConfigured,
         $"Project Settings → Auth: the setting \"{name}\" is missing (or its environment variable is not set)");
 
+    /// <summary>A text setting that may be empty on purpose (an id prefix ""): the value, or <paramref name="fallback"/> when the setting is not there at all.</summary>
+    /// <param name="name">The setting.</param>
+    /// <param name="fallback">When it is missing.</param>
+    public string TextOr(string name, string fallback) => Json.ContainsKey(name) ? Text(name) ?? "" : fallback;
+
     /// <summary>A number, or null.</summary>
     /// <param name="name">The setting.</param>
     public double? Number(string name) => double.TryParse(Text(name), System.Globalization.NumberStyles.Float,
@@ -73,7 +78,14 @@ public sealed class ProviderSettings
 /// <summary>What <see cref="IAuthProvider.VerifyAsync"/> gets on the server.</summary>
 public sealed class VerifyContext
 {
-    internal VerifyContext(string provider, byte[] credential, ProviderSettings settings, AuthGame game, Player player, ReplayCache replay)
+    /// <summary>A context for calling a provider outside the engine (tests, tools).</summary>
+    /// <param name="provider">The provider id.</param>
+    /// <param name="credential">The credential.</param>
+    /// <param name="settings">Its settings.</param>
+    /// <param name="game">The game.</param>
+    /// <param name="player">The connection.</param>
+    /// <param name="replay">The replay cache.</param>
+    public VerifyContext(string provider, byte[] credential, ProviderSettings settings, AuthGame game, Player player, ReplayCache replay)
     {
         Provider = provider;
         Credential = credential;
@@ -106,8 +118,19 @@ public sealed class VerifyContext
 /// <summary>What <see cref="IAuthProvider.AcquireAsync"/> gets on the client.</summary>
 public sealed class AcquireContext
 {
-    internal AcquireContext(string provider, ProviderSettings settings, AuthGame game, int clientIndex, bool interactive,
-                            IReadOnlyDictionary<string, string> parameters, SecureStore store)
+    private readonly Action<AuthPrompt?>? _prompt;
+
+    /// <summary>A context for calling a provider outside the engine (tests, tools).</summary>
+    /// <param name="provider">The provider id.</param>
+    /// <param name="settings">Its settings.</param>
+    /// <param name="game">The game.</param>
+    /// <param name="clientIndex">Which client (0).</param>
+    /// <param name="interactive">Whether the player asked.</param>
+    /// <param name="parameters">What the login screen passed.</param>
+    /// <param name="store">Storage.</param>
+    /// <param name="prompt">Receives <see cref="ShowPrompt"/>, or null.</param>
+    public AcquireContext(string provider, ProviderSettings settings, AuthGame game, int clientIndex, bool interactive,
+                          IReadOnlyDictionary<string, string> parameters, SecureStore store, Action<AuthPrompt?>? prompt = null)
     {
         Provider = provider;
         Settings = settings;
@@ -116,7 +139,12 @@ public sealed class AcquireContext
         Interactive = interactive;
         Parameters = parameters;
         Store = store;
+        _prompt = prompt;
     }
+
+    /// <summary>Shows the player what to do outside the game (<see cref="MultiEngine.Auth.Prompt"/>), e.g. a device code; null clears it.</summary>
+    /// <param name="prompt">What to show.</param>
+    public void ShowPrompt(AuthPrompt? prompt) => _prompt?.Invoke(prompt);
 
     /// <summary>The provider id.</summary>
     public string Provider { get; }
@@ -202,6 +230,10 @@ public static class AuthHttp
 
     /// <summary>Keep-alive, 10 s timeout. Requests to http:// URLs are refused by providers outside localhost (see <see cref="RequireHttps"/>).</summary>
     public static HttpClient Client => s_client.Value;
+
+    /// <summary>A JSON body with its length known (not chunked: some serverless backends refuse chunked requests).</summary>
+    /// <param name="json">The body.</param>
+    public static HttpContent Json(JsonNode json) => new StringContent(json.ToJsonString(), Encoding.UTF8, "application/json");
 
     /// <summary>
     /// Throws unless the URL is https, or http to this machine (localhost, 127.0.0.1, ::1: development).

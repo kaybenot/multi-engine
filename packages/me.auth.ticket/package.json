@@ -1,0 +1,21 @@
+{
+  "id": "me.auth.ticket",
+  "displayName": "Sign-in: Engine Accounts",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Networking",
+  "description": "Sign-in with the engine's own accounts (provider \"ticket\" of me.auth): players register and sign in with an email and a password at your account service (templates/services/AccountService, or any backend of yours), which issues short-lived game tickets: JWTs signed with ES256. The game server needs only the public key. The client keeps the refresh token encrypted and signs in silently next time.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.auth": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": false,
+  "managed": [
+    "MultiEngine.Auth.Ticket"
+  ]
+}

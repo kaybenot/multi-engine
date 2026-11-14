@@ -267,7 +267,10 @@ internal sealed class ClientAuth
     }
 
     private AcquireContext ContextFor(AuthConfig config, string id, bool interactive, IReadOnlyDictionary<string, string> parameters) =>
-        new(id, config.SettingsOf(id), config.Game, _index, interactive, parameters, Store.For(id));
+        new(id, config.SettingsOf(id), config.Game, _index, interactive, parameters, Store.For(id), p => Prompt = p);
+
+    /// <summary>What the player has to do outside the game now (a device code), or null.</summary>
+    public AuthPrompt? Prompt { get; private set; }
 
     private void SetState(AuthState state)
     {

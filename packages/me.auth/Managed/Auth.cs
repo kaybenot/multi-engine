@@ -91,6 +91,9 @@ public static class Auth
     /// <summary>Why the last attempt failed (null after a success).</summary>
     public static AuthError? LastError => Current.LastError;
 
+    /// <summary>What the player has to do outside the game while signing in (a device code to type on a website), or null.</summary>
+    public static AuthPrompt? Prompt => Current.Prompt;
+
     /// <summary>The name the client knows while it connects (from the credential), or null.</summary>
     public static string? PendingName => Current.PendingName;
 

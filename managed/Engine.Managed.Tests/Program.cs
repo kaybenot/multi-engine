@@ -91,6 +91,10 @@ internal static partial class Program
         Test("auth: builds refuse dev accounts, whitelist, duplicate logins", AuthBuildsRefuseDev);
         Test("auth: the client's sign-in", () => AuthClientSignIn(root));
         Test("auth: secure storage, guests, bans on disk", () => AuthStorageAndGuests(root));
+        Test("auth: JWT signatures, algorithms, claims", AuthJwt);
+        Test("auth: engine tickets (me.auth.ticket) and the account service's client", () => AuthTicketProvider(root));
+        Test("auth: OpenID Connect (me.auth.oidc): JWKS, rotation, presets, PKCE, device code", () => AuthOidcProvider(root));
+        Test("auth: webhook and PlayFab (me.auth.webhook)", AuthWebhookProvider);
 
         var providers = new List<(string Name, string Connection)> { ("sqlite", $"Data Source={Path.Combine(root, "test.db")}") };
         if (Environment.GetEnvironmentVariable("ME_TEST_POSTGRES") is { Length: > 0 } pg) providers.Add(("postgres", pg));

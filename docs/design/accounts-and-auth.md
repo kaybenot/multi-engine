@@ -311,13 +311,25 @@ potem `ticket` z zapisanym refresh tokenem); jeśli żaden nie da poświadczenia
 * **Ustawienia handshake** (`helloTimeout`, `authTimeout`, `maxPendingConnections`) są w Project Settings → Network.
 * **Opcje serwera bez wartości** (`--allow-dev`, `--allow-guest`) — `GameRuntime::managedArgs` zna teraz przełączniki.
 
+* **Etap 3 — wspólny weryfikator JWT w rdzeniu** (`Jwt`, `JwtKey`, `JwtRules`, `JwtValidator`, `JwksCache`): używają go
+  `ticket`, `oidc` i dostawcy gier. Odrzuca `none` i HS* z kluczem publicznym (pomylenie kluczy); HS256 tylko z
+  sekretem ustawionym po stronie serwera (`jwtSecret`, starsze projekty Supabase).
+* **OIDC po stronie klienta**: oprócz PKCE w przeglądarce (przekierowanie na 127.0.0.1 przez surowy `TcpListener` —
+  `HttpListener` na Windows wymaga rezerwacji URL) i device code doszło logowanie e-mailem i hasłem dla presetów
+  `supabase` i `firebase` (ich REST API), bo tak loguje się większość gier na tych usługach.
+* **Device code** pokazuje kod przez `AcquireContext.ShowPrompt` → `Auth.Prompt`.
+* **`me.auth.webhook` ma tryb `playfab`** (Server API `AuthenticateSessionTicket`), więc PlayFab nie wymaga własnego
+  backendu.
+* **Ciała JSON z długością** (`AuthHttp.Json`), nie chunked — część backendów serverless nie przyjmuje chunked.
+* **Preset EOS nie sprawdza wystawcy** (klucze są Epic, `aud` = client id); dokumentacja mówi, jak go dodać.
+
 ---
 
 ## Postęp
 
 - [x] 1. Handshake
 - [x] 2. Rdzeń `me.auth`
-- [ ] 3. Dostawcy JWT i webhook
+- [x] 3. Dostawcy JWT i webhook
 - [ ] 4. Steam
 - [ ] 5. Usługa kont
 - [ ] 6. Edytor, admin, UI, dokumentacja

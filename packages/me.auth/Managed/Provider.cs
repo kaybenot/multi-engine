@@ -132,6 +132,10 @@ public sealed class Verdict
         return new Verdict(new Account(accountId, displayName, provider, claims), "", "", null);
     }
 
+    /// <summary>A JSON object as claims: strings as they are, other values as their JSON text (null: none).</summary>
+    /// <param name="claims">The object, e.g. a backend's "claims".</param>
+    public static IReadOnlyDictionary<string, string> ClaimsFrom(JsonObject? claims) => Account.ReadClaims(claims);
+
     /// <summary>The account as it is.</summary>
     /// <param name="account">The verified account.</param>
     public static Verdict Accept(Account account) => new(account ?? throw new ArgumentNullException(nameof(account)), "", "", null);

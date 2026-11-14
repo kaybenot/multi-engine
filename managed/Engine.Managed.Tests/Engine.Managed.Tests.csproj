@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Tests of the C# side that need no C++ engine: database (SQLite always; PostgreSQL and
-       MySQL / MariaDB when ME_TEST_POSTGRES / ME_TEST_MYSQL hold connection strings), prefs and
-       await support. Run by `build.bat test` / `./build.sh test`, or directly:
+       MySQL / MariaDB when ME_TEST_POSTGRES / ME_TEST_MYSQL hold connection strings), prefs,
+       await support, accounts and sign-in (me.auth and its providers, against local test servers). Run by `build.bat test` / `./build.sh test`, or directly:
 
          dotnet bin/tests/Engine.Managed.Tests.dll [filter] -->
   <PropertyGroup>
@@ -14,5 +14,8 @@
     <ProjectReference Include="..\Engine.Managed\Engine.Managed.csproj" />
     <ProjectReference Include="..\..\packages\me.database\Managed\MultiEngine.Database.csproj" />
     <ProjectReference Include="..\..\packages\me.auth\Managed\MultiEngine.Auth.csproj" />
+    <ProjectReference Include="..\..\packages\me.auth.ticket\Managed\MultiEngine.Auth.Ticket.csproj" />
+    <ProjectReference Include="..\..\packages\me.auth.oidc\Managed\MultiEngine.Auth.Oidc.csproj" />
+    <ProjectReference Include="..\..\packages\me.auth.webhook\Managed\MultiEngine.Auth.Webhook.csproj" />
   </ItemGroup>
 </Project>
