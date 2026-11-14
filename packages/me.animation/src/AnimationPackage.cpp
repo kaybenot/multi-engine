@@ -1,5 +1,7 @@
 // Package me.animation: the AnimationPlayer component (all processes, so it replicates), and on
 // clients the system that poses skinned models and hands the poses to the renderer.
+#include <cmath>
+
 #include "me/animation/AnimationComponents.h"
 #include "me/animation/AnimationSystem.h"
 #include "me/netcode/NetcodeHooks.h"
@@ -7,6 +9,7 @@
 #include "me/rendering/SkinnedPose.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
+#include "me/world/Builtins.h"
 
 namespace me {
 
@@ -14,9 +17,13 @@ namespace {
 
 class AnimationPackage final : public Package, public NetcodeHooks, public SkinPoseSource {
 public:
-    AnimationPackage() { setSkinPoseSource(this); }
+    AnimationPackage() {
+        setSkinPoseSource(this);
+        setAttachmentBoneLocator(&locateBone);  // Attachment::bone: entities that follow a bone
+    }
     ~AnimationPackage() override {
         if (skinPoseSource() == this) setSkinPoseSource(nullptr);
+        if (attachmentBoneLocator() == &locateBone) setAttachmentBoneLocator(nullptr);
         anim::AnimationAssets::instance().clear();
     }
 
@@ -26,6 +33,20 @@ public:
     // (states, gameplay events), which need no poses.
     void onClientCreated(ClientHost& client) override { client.addSystem(std::make_unique<anim::AnimationSystem>(client.world())); }
     void onInstanceCreated(MapInstance& instance) override { instance.addSystem(std::make_unique<anim::AnimatorServerSystem>(instance.world())); }
+
+    static bool locateBone(const World& world, EntityId entity, const char* bone, Vec3& position, Quat& rotation) {
+        const anim::AnimationSystem* system = anim::AnimationSystem::forWorld(world);
+        anim::Mat34 m;
+        if (!system || !system->boneMatrix(entity, bone, m)) return false;
+        position = {m.m[0][3], m.m[1][3], m.m[2][3]};
+        float r[3][3];
+        for (int col = 0; col < 3; ++col) {  // without the bone's scale
+            const float len = std::sqrt(m.m[0][col] * m.m[0][col] + m.m[1][col] * m.m[1][col] + m.m[2][col] * m.m[2][col]);
+            for (int row = 0; row < 3; ++row) r[row][col] = len > 1e-8f ? m.m[row][col] / len : 0.0f;
+        }
+        rotation = quatFromMatrix(r);
+        return true;
+    }
 
     bool pose(const World& world, EntityId entity, SkinPose& out) const override {
         const anim::AnimationSystem* system = anim::AnimationSystem::forWorld(world);

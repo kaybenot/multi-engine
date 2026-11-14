@@ -111,6 +111,7 @@ void MapInstance::tick() {
         ME_PROFILE_SCOPE("Events");
         events.endFrame();  // delivers what physics emitted; events older than a tick are dropped
     }
+    updateAttachments(world_);  // attached entities follow their parents (as the tick left them)
     ++tick_;
     {
         ME_PROFILE_SCOPE("Replication");

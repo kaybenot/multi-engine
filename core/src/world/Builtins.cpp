@@ -1,5 +1,10 @@
 #include "me/world/Builtins.h"
 
+#include <algorithm>
+#include <unordered_map>
+
+#include "me/world/World.h"
+
 namespace me {
 
 void registerBuiltins(ComponentRegistry& registry) {
@@ -10,6 +15,51 @@ void registerBuiltins(ComponentRegistry& registry) {
                                 ME_FIELD(Transform, scale, Vec3, Reliable),
                             });
     registry.add<Name>(kNameName, {ME_FIELD(Name, text, String, None)});
+    registry.add<Attachment>(kAttachmentName, {
+                                                  ME_FIELD(Attachment, parent, UInt, Reliable),
+                                                  ME_FIELD(Attachment, localPosition, Vec3, Reliable),
+                                                  ME_FIELD(Attachment, localRotation, Quat, Reliable),
+                                                  ME_FIELD(Attachment, bone, String, Reliable),
+                                              });
+}
+
+namespace {
+AttachmentBoneLocator g_boneLocator = nullptr;
+}
+void setAttachmentBoneLocator(AttachmentBoneLocator locator) { g_boneLocator = locator; }
+AttachmentBoneLocator attachmentBoneLocator() { return g_boneLocator; }
+
+std::vector<EntityId> attachedTo(const World& world, EntityId parent) {
+    std::vector<EntityId> out;
+    const ComponentId id = world.registry().idOf(kAttachmentName);
+    if (id == kInvalidComponent || parent == kInvalidEntity) return out;
+    for (EntityId e : world.entitiesWith(id))
+        if (const auto* a = static_cast<const Attachment*>(world.get(id, e)); a && a->parent == parent && e != parent) out.push_back(e);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+void updateAttachments(World& world) {
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId attachmentId = reg.idOf(kAttachmentName), transformId = reg.idOf(kTransformName);
+    if (attachmentId == kInvalidComponent || transformId == kInvalidComponent) return;
+    const auto& attached = world.entitiesWith(attachmentId);
+    if (attached.empty()) return;
+    std::unordered_map<EntityId, int> state;  // 1 = being placed, 2 = placed this call
+    auto place = [&](auto& self, EntityId e, int depth) -> void {
+        int& s = state[e];
+        if (s) return;  // done, or a loop
+        s = 1;
+        const auto* a = static_cast<const Attachment*>(world.get(attachmentId, e));
+        auto* t = static_cast<Transform*>(world.get(transformId, e));
+        if (a && t && a->parent != e && world.alive(a->parent) && depth < kMaxAttachmentDepth) {
+            if (world.has(attachmentId, a->parent)) self(self, a->parent, depth + 1);  // its parent first
+            if (const auto* pt = static_cast<const Transform*>(world.get(transformId, a->parent))) *t = attachedTransform(*pt, *a, *t);
+        }
+        s = 2;
+    };
+    const std::vector<EntityId> list(attached.begin(), attached.end());
+    for (EntityId e : list) place(place, e, 0);
 }
 
 }  // namespace me

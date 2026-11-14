@@ -36,4 +36,17 @@ internal static partial class Program
         cam.LookAt(Vector3.Zero);
         Check(Near(cam.Forward, Vector3.Normalize(-cam.Position)) && Near(cam.Roll, 0), "LookAt faces the target, no roll");
     }
+
+    private static void AttachmentPlacement()
+    {
+        var parent = new Transform { Position = new Vector3(10, 0, 0), Yaw = MathF.PI / 2 };  // faces -X
+        var child = new Transform { Position = new Vector3(9, 2, 0) };
+        var a = Attachment.KeepingPlace(new EntityId(1), parent, child);
+        Check(Near(a.LocalPosition, new Vector3(0, 2, -1)), "KeepingPlace: the offset in the parent's space");
+        Check(Near(a.Place(parent, child).Position, child.Position), "Place puts it back where it was");
+        parent.Position += new Vector3(0, 0, 5);
+        parent.Yaw = 0;  // now faces -Z
+        Check(Near(a.Place(parent, child).Position, new Vector3(10, 2, 4)), "it follows the parent's move and turn");
+        Check(new Attachment().LocalRotation == Quaternion.Identity, "new Attachment: no rotation");
+    }
 }

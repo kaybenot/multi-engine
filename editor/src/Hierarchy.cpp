@@ -408,8 +408,37 @@ void EditorApp::drawEntityContextMenu(EntityId e) {
     if (ImGui::MenuItem(tr("Create prefab"), nullptr, false, single))
         createPrefabFromEntity(e, inAssets(contentFolder_) ? contentFolder_ : project_.assetsDir() / "Prefabs");
     if (ImGui::MenuItem(tr("Show in view"), "F")) focusRequested_ = true;
+    if (!session_ && edit_.world().get<Attachment>(e) && ImGui::MenuItem(tr("Detach (stop following its parent)"))) {
+        for (EntityId x : chosen) edit_.world().remove(edit_.registry().idOf(kAttachmentName), x);
+        edit_.markChanged();
+    }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Delete"), "Del")) deleteSelection();
+}
+
+void EditorApp::attachEntities(const std::vector<EntityId>& entities, EntityId parent) {
+    World& world = edit_.world();
+    const Transform* pt = world.get<Transform>(parent);
+    if (!pt) return;
+    for (EntityId e : entities) {
+        if (e == parent || !world.alive(e)) continue;
+        bool loop = false;  // the parent must not hang on e (or further down)
+        for (EntityId up = parent; up && !loop;) {
+            const Attachment* a = world.get<Attachment>(up);
+            up = a && world.alive(a->parent) ? a->parent : kInvalidEntity;
+            loop = up == e;
+        }
+        if (loop) {
+            logWarn("{}", tr("Cannot attach an entity to one that hangs on it."));
+            continue;
+        }
+        const Transform* t = world.get<Transform>(e);
+        if (!t) continue;
+        Attachment* a = world.add<Attachment>(e);
+        a->parent = parent;
+        attachKeepingPlace(*a, *pt, *t);  // stays where it is
+    }
+    edit_.markChanged();
 }
 
 void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<EntityId>& order, bool showFolder) {
@@ -443,8 +472,15 @@ void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<Entity
         const size_t n = isSelected(e) ? selectedEntities().size() : 1;
         if (n > 1) ImGui::TextUnformatted(trf("{} entities", n).c_str());
         else ImGui::TextUnformatted(label.c_str());
-        ImGui::TextDisabled("%s", tr("Drop on a folder to move, in the Project window to make a prefab"));
+        ImGui::TextDisabled("%s", tr("Drop on a folder to move, on an entity to attach it there, in the Project window to make a prefab"));
         ImGui::EndDragDropSource();
+    }
+    if (!session_ && ImGui::BeginDragDropTarget()) {  // an entity dropped on this one hangs on it (Attachment)
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY")) {
+            const EntityId dragged = *static_cast<const EntityId*>(p->Data);
+            attachEntities(isSelected(dragged) ? selectedEntities() : std::vector<EntityId>{dragged}, e);
+        }
+        ImGui::EndDragDropTarget();
     }
     if (ImGui::BeginPopupContextItem("entity")) {
         drawEntityContextMenu(e);
@@ -594,9 +630,25 @@ void EditorApp::drawEditHierarchy() {
                 drawEntityRow(world, e, lastOrder, searching);
             }
         } else if (hierarchyGroup_ == 0) {
-            // folders: tree of folders, entities of each folder below its subfolders
+            // folders: tree of folders, entities of each folder below its subfolders; an attached entity
+            // (Attachment) is shown under its parent instead (a view only: it stays in its folder)
             std::map<std::string, std::vector<EntityId>> byFolder;
-            for (EntityId e : shown) byFolder[edit_.meta(e).folder].push_back(e);
+            std::unordered_map<EntityId, std::vector<EntityId>> attached;
+            const ComponentId attachmentId = edit_.registry().idOf(kAttachmentName);
+            for (EntityId e : shown) {
+                const auto* a = attachmentId != kInvalidComponent ? static_cast<const Attachment*>(world.get(attachmentId, e)) : nullptr;
+                if (a && a->parent != e && world.alive(a->parent)) attached[a->parent].push_back(e);
+                else byFolder[edit_.meta(e).folder].push_back(e);
+            }
+            auto drawWithAttached = [&](auto& self, EntityId e, int depth) -> void {
+                order.push_back(e);
+                drawEntityRow(world, e, lastOrder, false);
+                auto it = attached.find(e);
+                if (it == attached.end() || depth >= kMaxAttachmentDepth) return;
+                ImGui::Indent();
+                for (EntityId child : it->second) self(self, child, depth + 1);
+                ImGui::Unindent();
+            };
             // number of entities in a folder and its subfolders
             auto countIn = [&](const std::string& folder) {
                 size_t n = 0;
@@ -722,12 +774,9 @@ void EditorApp::drawEditHierarchy() {
                     }
                     ImGui::PopID();
                 }
-                // entities directly in this folder
+                // entities directly in this folder (with what is attached to them)
                 if (auto it = byFolder.find(parent); it != byFolder.end())
-                    for (EntityId e : it->second) {
-                        order.push_back(e);
-                        drawEntityRow(world, e, lastOrder, false);
-                    }
+                    for (EntityId e : it->second) drawWithAttached(drawWithAttached, e, 0);
             };
             drawFolder("");
         } else {

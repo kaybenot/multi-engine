@@ -550,6 +550,120 @@ static void testRotations() {
     CHECK(lt && lt->position.z == 3.0f && angleBetween(lt->rotation, q) < 1e-4f);
 }
 
+// Attachments: a child follows its parent on the server (after the tick) and on clients (from the
+// parent's interpolated transform: never behind it); a prefab with parts creates them all.
+namespace {
+class AttachModule final : public IGameModule {
+public:
+    const char* name() const override { return "attach-test"; }
+    bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
+    class Server final : public IServerListener {
+    public:
+        explicit Server(MapInstance& s, AttachModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            m_.parent = w.create();
+            w.add<Transform>(m_.parent);
+            m_.child = w.create();
+            w.add<Transform>(m_.child);
+            Attachment* a = w.add<Attachment>(m_.child);
+            a->parent = m_.parent;
+            a->localPosition = {0, 1, -2};
+        }
+        void onClientConnected(ClientId c) override { s_.setViewer(c, m_.parent); }
+        void onTick(float dt) override {
+            m_.time += dt;
+            auto* t = s_.world().get<Transform>(m_.parent);
+            t->position = {std::sin(m_.time) * 5.0f, 0, m_.time * 3.0f};
+            t->rotation = quatFromYawPitchRoll(m_.time * 2.0f);
+        }
+
+    private:
+        MapInstance& s_;
+        AttachModule& m_;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    EntityId parent = kInvalidEntity, child = kInvalidEntity;
+    float time = 0.0f;
+};
+}  // namespace
+
+static void testAttachments() {
+    // core: chains are placed parents first, loops are cut
+    {
+        ComponentRegistry reg;
+        registerBuiltins(reg);
+        reg.finalize();
+        World w(reg);
+        const EntityId a = w.create(), b = w.create(), c = w.create();
+        w.add<Transform>(a)->position = {10, 0, 0};
+        w.get<Transform>(a)->rotation = quatFromYawPitchRoll(kPi / 2);  // forward -X
+        w.add<Transform>(b);
+        w.add<Transform>(c);
+        Attachment* bc = w.add<Attachment>(c);  // c hangs on b and comes first in the list
+        bc->parent = b;
+        bc->localPosition = {0, 2, 0};
+        Attachment* ab = w.add<Attachment>(b);  // b hangs on a, one meter in front of it
+        ab->parent = a;
+        ab->localPosition = {0, 0, -1};
+        updateAttachments(w);
+        CHECK(distanceSq(w.get<Transform>(b)->position, {9, 0, 0}) < 1e-8f);
+        CHECK(distanceSq(w.get<Transform>(c)->position, {9, 2, 0}) < 1e-8f);
+        CHECK(attachedTo(w, a) == std::vector<EntityId>{b});
+        w.get<Attachment>(b)->parent = c;  // a loop: placed once, nothing hangs
+        updateAttachments(w);
+        CHECK(std::isfinite(w.get<Transform>(b)->position.x) && std::isfinite(w.get<Transform>(c)->position.y));
+    }
+    // a prefab with a part: both created, the part's parent is the new root
+    {
+        ComponentRegistry reg;
+        registerBuiltins(reg);
+        reg.finalize();
+        World w(reg);
+        w.create();  // the stored ids (1, 2) are taken by other entities here
+        w.create();
+        nlohmann::json prefab = {{"version", scene::kVersion},
+                                 {"entities", nlohmann::json::array({
+                                                  {{"id", 1u}, {"components", {{kTransformName, nlohmann::json::object()}}}},
+                                                  {{"id", 2u}, {"components", {{kTransformName, nlohmann::json::object()},
+                                                                              {kAttachmentName, {{"parent", 1u}, {"localPosition", {0, 0, -3}}}}}}},
+                                              })}};
+        const std::vector<EntityId> created = scene::loadPrefabEntities(w, prefab);
+        CHECK(created.size() == 2 && created[0] != 1 && created[1] != 2);
+        if (created.size() == 2) {
+            CHECK(w.get<Attachment>(created[1]) && w.get<Attachment>(created[1])->parent == created[0]);
+            w.get<Transform>(created[0])->position = {5, 0, 0};
+            updateAttachments(w);
+            CHECK(distanceSq(w.get<Transform>(created[1])->position, {5, 0, -3}) < 1e-8f);
+        }
+    }
+    // replication: on the client the child is drawn from the parent's interpolated transform
+    AttachModule module;
+    PlaySettings ps;
+    ps.clientCount = 1;
+    ps.network = {.latencyMs = 50, .jitterMs = 10, .lossPercent = 5};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    float worst = 0.0f;
+    int samples = 0;
+    for (int i = 0; i < 60 * 4; ++i) {
+        session.update(1.0f / 60.0f);
+        ClientHost& client = session.client(0);
+        Transform p, c;
+        if (!client.world().get<Attachment>(module.child) || !client.sampleTransform(module.parent, p) || !client.sampleTransform(module.child, c)) continue;
+        const Vec3 expected = p.position + rotate(p.rotation, Vec3{0, 1, -2});
+        worst = std::max(worst, std::sqrt(distanceSq(c.position, expected)) + (1.0f - std::abs(dot(c.rotation, p.rotation))));
+        ++samples;
+    }
+    CHECK(samples > 100);
+    CHECK(worst < 1e-4f);  // exactly where the parent is drawn, every frame
+    const World& sw = session.server().defaultInstance()->world();
+    const Transform* sp = sw.get<Transform>(module.parent);
+    const Transform* sc = sw.get<Transform>(module.child);
+    CHECK(sp && sc && std::sqrt(distanceSq(sc->position, sp->position + rotate(sp->rotation, Vec3{0, 1, -2}))) < 1e-4f);  // the server too
+}
+
 static void testSchemaMismatchIsRejected() {
     TestState s1, s2;
     TestModule good(s1), bad(s2, /*alteredSchema*/ true);
@@ -2883,6 +2997,7 @@ int main(int argc, char** argv) {
         {"replication converges under loss", testReplicationConverges},
         {"angles wrap when replicated", testAnglesWrap},
         {"rotations (quaternions, wire format, old scenes)", testRotations},
+        {"attachments and prefabs with parts", testAttachments},
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
         {"authentication in the handshake", testAuthenticationHandshake},
         {"handshake without authentication", testHandshakeWithoutAuthentication},

@@ -323,6 +323,8 @@ private:
     std::string currentCreateFolder() const;
     void putInCurrentFolder(EntityId e);
     void drawEntityRow(World& world, EntityId e, const std::vector<EntityId>& order, bool showFolder);
+    // Hangs the entities on `parent` (Attachment) where they are now; refuses loops.
+    void attachEntities(const std::vector<EntityId>& entities, EntityId parent);
     void drawEntityContextMenu(EntityId e);
     void drawInspector();
     void drawEditEntityInspector(EntityId e);

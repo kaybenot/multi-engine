@@ -17,6 +17,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include <unordered_map>
+#include <vector>
+
 #include <nlohmann/json_fwd.hpp>
 
 #include "me/assets/AssetDatabase.h"
@@ -57,6 +60,14 @@ bool setFieldValue(const FieldDesc& field, const nlohmann::json& value, uint8_t*
 
 bool readJson(const std::filesystem::path& path, nlohmann::json& out, std::string* error = nullptr);
 bool writeJson(const std::filesystem::path& path, const nlohmann::json& data, std::string* error = nullptr);
+
+// A prefab is a small scene: its first entity is the root, the others usually hang on it with
+// Attachment (a weapon, wheels, the parts of a building). Their stored ids ("id") only link them:
+// loading gives them new ids and points every Attachment::parent inside the prefab to the new one.
+// Returns the created entities, the root first.
+std::vector<EntityId> loadPrefabEntities(World& world, const nlohmann::json& prefab, std::vector<std::string>* warnings = nullptr);
+// Points Attachment::parent of `created` from stored ids to the entities created for them.
+void remapAttachments(World& world, const std::vector<EntityId>& created, const std::unordered_map<EntityId, EntityId>& fromStored);
 
 // Prefab instantiation with a small cache (reloads a prefab when its file changes).
 // Used by the server at run time (e.g. a C# spawner calling World.Instantiate).

@@ -129,6 +129,8 @@ public:
     void disconnect();
 
     // Interpolated transform for rendering (renderTick() is in the past by interpolationDelay).
+    // An attached entity (Attachment) is placed from its parent's interpolated transform (or the
+    // parent's bone, when package me.animation poses it), so the two move as one.
     bool sampleTransform(EntityId e, Transform& out) const;
     Tick latestServerTick() const { return latestTick_; }
     double renderTick() const { return renderTick_; }
@@ -226,6 +228,8 @@ private:
     bool mapReady_ = false;
     double mapChangedAt_ = 0.0;
     ComponentId transformId_ = kInvalidComponent;
+    ComponentId attachmentId_ = kInvalidComponent;
+    bool sampleTransform(EntityId e, Transform& out, int depth) const;
 
     TransportFactory connect_;
     std::unique_ptr<ICredentialSource> credentials_;

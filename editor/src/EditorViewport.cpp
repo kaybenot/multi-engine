@@ -222,6 +222,9 @@ bool EditorApp::drawGizmo() {
         if (op == ImGuizmo::TRANSLATE) t->position = position;
         if (op == ImGuizmo::ROTATE) t->rotation = rotation;
         if (op == ImGuizmo::SCALE) t->scale = scale;
+        // an attached entity: the gizmo moves its place on the parent (updateAttachments would undo it)
+        if (Attachment* a = world->get<Attachment>(selected_); a && a->parent != selected_ && world->alive(a->parent))
+            if (const Transform* pt = world->get<Transform>(a->parent)) attachKeepingPlace(*a, *pt, *t);
         if (!session_) edit_.markChanged();
     }
     return ImGuizmo::IsOver() || ImGuizmo::IsUsing();

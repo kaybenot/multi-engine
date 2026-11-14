@@ -6,6 +6,8 @@ Okna edytora dokuje się i łączy w karty jak w innych silnikach. Ta strona opi
 
 Scena gry sieciowej jest płaska: encje z komponentami, bez transformów rodzic/dziecko (serwer porusza każdą encję osobno). Dlatego Hierarchia porządkuje encje **tylko w edytorze**; nic z tego nie trafia do gry.
 
+Kiedy jedna encja ma się poruszać z inną (broń w ręce, koła pojazdu, części budynku), dodaj jej [Attachment](api:Attachment): rodzica, przesunięcie i obrót, a opcjonalnie kość szkieletu rodzica. Po symulacji serwer liczy jej Transform z transformu rodzica, a klienci rysują ją z interpolowanego transformu rodzica (także kości), więc nigdy nie zostaje w tyle. Skala nie jest dziedziczona. **Przeciągnij encję na inną** w Hierarchii, żeby przyczepić ją w miejscu, w którym stoi; Hierarchia pokazuje ją wtedy pod rodzicem (to tylko widok: zostaje w swoim folderze), gizmo przesuwa jej przesunięcie, a menu prawego przycisku ma **Odczep**. **Utwórz prefab** na rodzicu zabiera wszystko, co jest do niego przyczepione, a `World.Instantiate` tworzy całość i zwraca rodzica.
+
 | Narzędzie | Co robi |
 |---|---|
 | **Foldery** | Nazwane, zagnieżdżane grupy (`Enemies/Goblins`). Utwórz przyciskiem folderu albo zaznacz encje i naciśnij **Ctrl+G**. Przeciągaj encje (i foldery) na folder; przeciągnięcie na pustą część listy wyjmuje je z folderu. Nowe encje trafiają do zaznaczonego folderu. Zapisane w pliku sceny pod `"editor"`. |

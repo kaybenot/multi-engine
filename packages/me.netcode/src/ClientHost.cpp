@@ -28,6 +28,7 @@ ClientHost::ClientHost(std::unique_ptr<ITransport> transport, const ComponentReg
         FieldDesc{"Instance", offsetof(MapChanged, instance), sizeof(uint32_t), FieldKind::UInt},
     });
     transformId_ = components.idOf(kTransformName);
+    attachmentId_ = components.idOf(kAttachmentName);
     characterId_ = components.idOf(kCharacterControllerName);
 }
 
@@ -608,10 +609,29 @@ void ClientHost::recordTransform(EntityId e, Tick tick) {
     while (h.size() > 64) h.pop_front();
 }
 
-bool ClientHost::sampleTransform(EntityId e, Transform& out) const {
+bool ClientHost::sampleTransform(EntityId e, Transform& out) const { return sampleTransform(e, out, 0); }
+
+bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {
     if (e == predicted_ && hasPredictedPose_) {  // own character: predicted, not interpolated
         out = predictedPose_;
         return true;
+    }
+    if (const auto* a = attachmentId_ != kInvalidComponent ? static_cast<const Attachment*>(world_.get(attachmentId_, e)) : nullptr;
+        a && a->parent != e && depth < kMaxAttachmentDepth && world_.alive(a->parent)) {
+        Transform parent;
+        const auto* own = static_cast<const Transform*>(world_.get(transformId_, e));
+        if (own && sampleTransform(a->parent, parent, depth + 1)) {
+            Vec3 bonePosition;
+            Quat boneRotation;
+            if (a->bone[0] && attachmentBoneLocator() && attachmentBoneLocator()(world_, a->parent, a->bone, bonePosition, boneRotation)) {
+                Attachment bone;  // the bone, in the parent's space
+                bone.localPosition = {bonePosition.x * parent.scale.x, bonePosition.y * parent.scale.y, bonePosition.z * parent.scale.z};
+                bone.localRotation = boneRotation;
+                parent = attachedTransform(parent, bone, parent);
+            }
+            out = attachedTransform(parent, *a, *own);
+            return true;
+        }
     }
     auto it = history_.find(e);
     if (it == history_.end() || it->second.empty()) {

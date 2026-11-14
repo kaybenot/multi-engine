@@ -313,6 +313,32 @@ bool writeJson(const fs::path& path, const json& data, std::string* error) {
     return static_cast<bool>(out);
 }
 
+void remapAttachments(World& world, const std::vector<EntityId>& created, const std::unordered_map<EntityId, EntityId>& fromStored) {
+    const ComponentId id = world.registry().idOf(kAttachmentName);
+    if (id == kInvalidComponent) return;
+    for (EntityId e : created)
+        if (auto* a = static_cast<Attachment*>(world.get(id, e)))
+            if (auto it = fromStored.find(a->parent); it != fromStored.end()) a->parent = it->second;
+}
+
+std::vector<EntityId> loadPrefabEntities(World& world, const json& prefab, std::vector<std::string>* warnings) {
+    std::vector<EntityId> created;
+    std::unordered_map<EntityId, EntityId> fromStored;
+    auto one = [&](const json& entity) {
+        const EntityId e = loadEntity(world, entity, warnings);
+        if (e == kInvalidEntity) return;
+        if (const EntityId stored = storedId(entity)) fromStored[stored] = e;
+        created.push_back(e);
+    };
+    if (prefab.contains("entities") && prefab["entities"].is_array()) {
+        for (const json& entity : prefab["entities"]) one(entity);
+    } else {
+        one(prefab);  // a single saved entity
+    }
+    remapAttachments(world, created, fromStored);
+    return created;
+}
+
 EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation, std::string* error) {
     struct Cached {
         fs::file_time_type stamp;
@@ -339,18 +365,17 @@ EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, 
         }
         data = &it->second.data;
     }
-    const json* entity = data;
-    if (data->contains("entities") && (*data)["entities"].is_array() && !(*data)["entities"].empty()) entity = &(*data)["entities"][0];
-
-    EntityId e = loadEntity(world, *entity);
-    if (e == kInvalidEntity) {
+    const std::vector<EntityId> created = loadPrefabEntities(world, *data);
+    if (created.empty()) {
         if (error) *error = "malformed prefab " + info->relative;
         return kInvalidEntity;
     }
+    const EntityId e = created.front();
     ComponentId tid = world.registry().idOf(kTransformName);
     auto* t = static_cast<Transform*>(world.add(tid, e));
     t->position = position;
     t->rotation = normalize(rotation);
+    if (created.size() > 1) updateAttachments(world);  // the parts take their places around the root
     return e;
 }
 

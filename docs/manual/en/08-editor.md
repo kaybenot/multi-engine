@@ -6,6 +6,8 @@ The editor's windows dock and tab like in other engines. This page explains how 
 
 A scene of a networked game is flat: entities with components, no parent/child transforms (the server moves every entity on its own). So the Hierarchy organizes entities **in the editor only**; nothing of it reaches the game.
 
+When one entity has to move with another (a weapon in a hand, the wheels of a vehicle, the parts of a building), give it an [Attachment](api:Attachment): its parent, an offset and a rotation, and optionally a bone of the parent's skeleton. After the simulation the server writes its Transform from the parent's, clients draw it from the parent's interpolated transform (bones too), so it never lags behind. Scale is not inherited. **Drag an entity onto another one** in the Hierarchy to attach it where it is; the Hierarchy then shows it under its parent (only a view: it stays in its folder), the gizmo moves its offset, and the right-click menu has **Detach**. **Create prefab** on a parent takes everything attached to it, and `World.Instantiate` creates them all and returns the parent.
+
 | Tool | What it does |
 |---|---|
 | **Folders** | Named, nested groups (`Enemies/Goblins`). Create one with the folder button, or select entities and press **Ctrl+G**. Drag entities (or folders) onto a folder; drag them to the empty part of the list to take them out. New entities go into the selected folder. Saved in the scene file under `"editor"`. |

@@ -738,18 +738,27 @@ bool EditorApp::createPrefabFromEntity(EntityId e, const fs::path& folder) {
     World& world = edit_.world();
     if (!world.alive(e)) return false;
     json data = edit_.saveEntity(e);
-    data.erase("id");
     data.erase("editor");  // the scene's folders etc. are not part of the prefab
     // A prefab is placed by whoever instantiates it: reset position and heading.
     if (data["components"].contains(kTransformName)) {
         data["components"][kTransformName]["position"] = json::array({0, 0, 0});
         data["components"][kTransformName]["rotation"] = json::array({0, 0, 0, 1});
     }
+    // what hangs on it (Attachment, also further down) goes into the prefab too; the stored ids
+    // only link the parts (scene::loadPrefabEntities gives them new ones)
+    json entities = json::array({data});
+    std::vector<EntityId> parts = attachedTo(world, e);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        for (EntityId deeper : attachedTo(world, parts[i])) parts.push_back(deeper);
+        json part = edit_.saveEntity(parts[i]);
+        part.erase("editor");
+        entities.push_back(std::move(part));
+    }
     std::string name = "Entity";
     if (const Name* n = world.get<Name>(e); n && n->text[0]) name = n->text;
     fs::path file = uniquePath(inAssets(folder) ? folder : project_.assetsDir() / "Prefabs", name, ".prefab");
     std::string error;
-    if (!scene::writeJson(file, json{{"version", scene::kVersion}, {"entities", json::array({data})}}, &error)) {
+    if (!scene::writeJson(file, json{{"version", scene::kVersion}, {"entities", std::move(entities)}}, &error)) {
         logError("{}", error);
         return false;
     }
@@ -794,9 +803,21 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
             logError("{}", error);
             return kInvalidEntity;
         }
-        const json& entity = data.contains("entities") && !data["entities"].empty() ? data["entities"][0] : data;
-        e = edit_.instantiate(entity);
-        if (e == kInvalidEntity) return e;
+        // the root, then its parts (Attachment); stored ids only link them
+        const json one = json::array({data});
+        const json& list = data.contains("entities") && data["entities"].is_array() && !data["entities"].empty() ? data["entities"] : one;
+        std::vector<EntityId> created;
+        std::unordered_map<EntityId, EntityId> fromStored;
+        for (const json& entity : list) {
+            const EntityId x = edit_.instantiate(entity);
+            if (x == kInvalidEntity) continue;
+            if (entity.contains("id") && entity["id"].is_number_unsigned()) fromStored[entity["id"].get<EntityId>()] = x;
+            created.push_back(x);
+            if (x != created.front()) putInCurrentFolder(x);
+        }
+        scene::remapAttachments(edit_.world(), created, fromStored);
+        if (created.empty()) return kInvalidEntity;
+        e = created.front();
         EntityMeta meta = edit_.meta(e);
         meta.prefab = asset;  // the Hierarchy can group instances by prefab
         edit_.setMeta(e, meta);
@@ -810,6 +831,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
     }
     Transform* t = edit_.world().add<Transform>(e);
     t->position = position;
+    updateAttachments(edit_.world());
     putInCurrentFolder(e);
     edit_.markChanged();
     selected_ = e;
@@ -1195,6 +1217,7 @@ void EditorApp::update(float dt) {
         onPackageBuildFinished(state == 2);
     }
     pollScriptChanges(dt);
+    if (projectOpen_ && !session_) updateAttachments(edit_.world());  // attached entities follow their parents while editing
     git_.update();  // hub: clone / init results
     codeEditor_.setLanguage(language());
     codeEditor_.update(dt);
