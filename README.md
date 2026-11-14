@@ -57,6 +57,20 @@ ME_CMAKE_ARGS="-DCMAKE_CXX_COMPILER=clang++" ./build.sh
 
 Z edytora na Windows build gry pod Linuksa idzie przez WSL (szczegóły w „Platformy”).
 
+### Udostępnianie silnika (deploy.bat)
+
+Żeby ktoś mógł używać silnika bez budowania go ze źródeł:
+
+```bat
+deploy.bat                 :: build.bat release + paczka: dist\MultiEngine-<wersja>-<commit>-windows-x64\ i .zip
+deploy.bat nobuild         :: bez budowania, pakuje to, co już jest w build\Release
+deploy.bat nozip           :: sam folder, bez .zip
+```
+
+Paczka to zainstalowany silnik (`cmake --install`, opis w `cmake/Sdk.cmake`): edytor, GameServer i GameClient, biblioteki pakietów, C#, shadery, kompilator shaderów (Slang), szablony, dokumentacja, SDK do pakietów C++ i biblioteki uruchomieniowe MSVC. Źródeł w niej nie ma. Edytor sam rozpoznaje taką kopię (obok `bin\editor.exe` jest `cmake\MultiEngineConfig.cmake`) i bierze wszystko z niej, więc folder można rozpakować gdziekolwiek. Wtedy w menu nie ma „Przebuduj edytor ze źródeł”, a build gry pod Linuksa nie działa (potrzebuje źródeł).
+
+Odbiorca rozpakowuje .zip i uruchamia `MultiEngine.bat`, który sprawdza .NET SDK i startuje edytor. Potrzebuje tylko .NET 8+ SDK i karty z Vulkanem 1.3. Wymagania i pierwsze kroki dla niego są w `PIERWSZE-KROKI.txt` w paczce (źródło: `scripts/deploy/`).
+
 ## Projekty gier
 
 Silnik i gra są osobno, jak w Unity/Unreal. Projekt to folder w dowolnym miejscu na dysku (np. obok silnika), zwykle z własnym repozytorium Git:

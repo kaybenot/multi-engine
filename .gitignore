@@ -14,3 +14,6 @@ compile_commands.json
 # Claude's helper for running builds on this machine (not part of the engine)
 .agent/
 scripts/agent-runner.bat
+
+# Packaged engine (deploy.bat)
+dist/

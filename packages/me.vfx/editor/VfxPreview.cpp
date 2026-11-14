@@ -7,6 +7,7 @@
 
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
+#include "me/editor/Platform.h"
 
 namespace me::vfxgraph {
 
@@ -17,10 +18,11 @@ bool VfxPreview::init(render::VulkanContext& context, render::AssetLoader loader
     context_ = &context;
     renderer_ = std::make_unique<render::SceneRenderer>();
 #ifdef ME_SHADER_DIR
-    const std::string shaderDir = ME_SHADER_DIR;
+    std::string shaderDir = ME_SHADER_DIR;
 #else
-    const std::string shaderDir = "shaders";
+    std::string shaderDir = "shaders";
 #endif
+    if (const auto installed = editor::installedEngineDir(); !installed.empty()) shaderDir = editor::pathToUtf8(installed / "bin" / "shaders");
     std::string error;
     if (!renderer_->init(context, shaderDir, &error, 64)) {
         logError("VFX Graph preview: {}", error);

@@ -93,6 +93,11 @@ private:
 // file survives (Windows drops it when a file URL is passed to the shell directly).
 void openUrl(const std::string& url);
 
+// The folder of an installed engine (cmake --install, deploy.bat): <engine>/bin holds editor.exe
+// next to shaders/, managed/ and slang/, and <engine>/cmake/MultiEngineConfig.cmake marks it.
+// Empty when the editor runs from a build of the source checkout (paths baked in at build time).
+std::filesystem::path installedEngineDir();
+
 // "2026-11-08 14:05" in local time (file times are not system_clock on every compiler).
 std::string formatFileTime(std::filesystem::file_time_type time);
 

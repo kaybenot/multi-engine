@@ -32,8 +32,12 @@ foreach(t IN LISTS _package_targets)
 endforeach()
 install(DIRECTORY core/include/ DESTINATION core/include)
 install(FILES cmake/Packages.cmake DESTINATION cmake)
-install(DIRECTORY templates/ DESTINATION templates)
+# Without local builds of the templates (templates/services/*/bin, obj: ignored by git).
+install(DIRECTORY templates/ DESTINATION templates PATTERN "bin" EXCLUDE PATTERN "obj" EXCLUDE)
 install(FILES README.md DESTINATION .)
+# The manual (the editor's MCP tools read it) and the scripts the editor builds project packages with.
+install(DIRECTORY docs/manual/ DESTINATION docs/manual)
+install(FILES scripts/build-package.bat scripts/build-package.sh DESTINATION scripts)
 install(DIRECTORY ${nlohmann_json_SOURCE_DIR}/single_include/ DESTINATION third_party/include)
 
 # Package folders without their sources (headers, manifest, docs, samples, translations, shaders).
@@ -67,8 +71,15 @@ if(TARGET me_graphics)
                   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.h ${imguizmo_SOURCE_DIR}/src/ImGuizmo.h
             DESTINATION third_party/include)
     install(DIRECTORY ${SDL3_SOURCE_DIR}/include/SDL3 DESTINATION third_party/include)
-    if(EXISTS ${ME_SHADER_OUTPUT_DIR})
-        install(DIRECTORY ${ME_SHADER_OUTPUT_DIR}/ DESTINATION bin/shaders FILES_MATCHING PATTERN "*.spv")
+    # OPTIONAL, not if(EXISTS): on the first configure of a build folder the shaders are not compiled yet.
+    install(DIRECTORY ${ME_SHADER_OUTPUT_DIR}/ DESTINATION bin/shaders OPTIONAL FILES_MATCHING PATTERN "*.spv")
+    # The shader compiler: shader graphs and VFX graphs are compiled by the editor
+    # (installedEngineDir() in me/editor/Platform.h). Without the LLVM backend (CPU targets only, 80 MB).
+    if(ME_SLANGC)
+        get_filename_component(_slang_bin ${ME_SLANGC} DIRECTORY)
+        install(DIRECTORY ${_slang_bin}/ DESTINATION bin/slang USE_SOURCE_PERMISSIONS
+                PATTERN "slang-llvm*" EXCLUDE PATTERN "gfx*" EXCLUDE PATTERN "slangd*" EXCLUDE PATTERN "slangi*" EXCLUDE
+                PATTERN "slang.exe" EXCLUDE PATTERN "*.slang" EXCLUDE)
     endif()
 endif()
 if(TARGET me_editor)

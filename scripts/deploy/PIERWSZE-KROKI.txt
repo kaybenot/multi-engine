@@ -1,0 +1,48 @@
+Multi Engine - pierwsze kroki
+=============================
+
+Ten folder to gotowy silnik z edytorem (bez kodu zrodlowego). Mozna go trzymac gdziekolwiek,
+np. C:\MultiEngine albo D:\Narzedzia\MultiEngine. Wersja jest w VERSION.txt.
+
+
+Wymagania
+---------
+
+- Windows 10 lub 11, 64-bit.
+- Karta graficzna z Vulkanem 1.3 i aktualnymi sterownikami (NVIDIA, AMD, Intel z ostatnich lat).
+- .NET SDK 8 lub nowszy (SDK, nie sam runtime): https://dotnet.microsoft.com/download/dotnet/8.0
+  Edytor kompiluje nim skrypty C# gry. MultiEngine.bat sprawdza to przy starcie.
+
+Opcjonalnie:
+- Git (https://git-scm.com) - okno Kontrola wersji i klonowanie projektow w hubie.
+- Visual Studio 2022 Build Tools z komponentem C++ oraz CMake - tylko jesli projekt ma wlasne
+  pakiety C++ (Packages/<id>/Native). Zwykle gry w C# tego nie potrzebuja.
+
+
+Uruchomienie
+------------
+
+1. Uruchom MultiEngine.bat (albo bin\editor.exe).
+2. W hubie projektow: "Nowy projekt" (z szablonu) albo otworz istniejacy folder projektu.
+   Projekty trzymaj poza folderem silnika.
+3. F5 - tryb gry w edytorze (serwer + klienci w jednym procesie).
+   Ctrl+B / F7 - build gry i uruchomienie serwera i klientow jako osobnych procesow.
+
+Dokumentacja: menu Pomoc w edytorze (przewodnik po silniku, dokumentacja API C#, pakiety).
+Logi i raporty awarii: Pomoc -> logi i raporty awarii (folder %APPDATA%\MultiEngine\Editor).
+
+
+Czego ta paczka nie robi
+------------------------
+
+- Nie przebudowuje edytora ze zrodel (tej pozycji nie ma w menu Narzedzia).
+- Nie buduje gry pod Linuksa (to wymaga zrodel silnika i WSL). Buildy Windows dzialaja.
+- Buildy gry (Builds/...) do uruchomienia na innym komputerze potrzebuja tam .NET 8 runtime
+  i Visual C++ Redistributable x64 (https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+
+Aktualizacja
+------------
+
+Nowa wersja to nowy folder: rozpakuj obok i otwieraj projekty z nowego edytora. Projekty
+nie zawieraja sciezki do silnika (edytor zapisuje ja w Library/Engine.props przy otwarciu).

@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "me/core/Log.h"
+#include "me/packages/Package.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -527,6 +528,15 @@ void openInScriptEditor(const std::string& editorCommand, const fs::path& projec
                  (column > 0 ? ":" + std::to_string(column) : "") + "\"";
     }
     launchDetached(editorCommand + " " + quoted(projectRoot) + " -g " + target);
+}
+
+fs::path installedEngineDir() {
+    static const fs::path dir = [] {
+        const fs::path engine = native::executableDirectory().parent_path();
+        std::error_code ec;
+        return fs::exists(engine / "cmake" / "MultiEngineConfig.cmake", ec) ? engine : fs::path();
+    }();
+    return dir;
 }
 
 }  // namespace me::editor

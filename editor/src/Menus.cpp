@@ -141,10 +141,13 @@ void EditorApp::drawMainMenu() {
             layoutIssues_ = checkProjectLayout(project_);
             focusWindow("ProjectLayout");
         }
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) runOrAskToSaveAll([this] { rebuildEditorFromSource(); });
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", tr("Closes the editor, compiles the engine and the editor (build.bat) and starts it again."));
+        // An installed engine (deploy.bat) has no sources to rebuild from.
+        if (installedEngineDir().empty()) {
+            ImGui::Separator();
+            if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) runOrAskToSaveAll([this] { rebuildEditorFromSource(); });
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("Closes the editor, compiles the engine and the editor (build.bat) and starts it again."));
+        }
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Tools); });
         drawManagedMenuItems("Tools");
         ImGui::EndMenu();
@@ -200,7 +203,7 @@ void EditorApp::drawHubMenu() {
     }
     if (ImGui::BeginMenu(tr("Tools"))) {
         if (ImGui::MenuItem(tr("AI Assistants (MCP)"))) focusWindow("AiAssistants");
-        if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) rebuildEditorFromSource();
+        if (installedEngineDir().empty() && ImGui::MenuItem(tr("Rebuild Editor from Source"))) rebuildEditorFromSource();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Help"))) {

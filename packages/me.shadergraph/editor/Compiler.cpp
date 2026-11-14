@@ -11,6 +11,14 @@ namespace me::shadergraph {
 namespace fs = std::filesystem;
 
 std::filesystem::path slangcPath() {
+    // An installed engine carries the compiler in bin/slang (see cmake/Sdk.cmake).
+    if (const fs::path installed = editor::installedEngineDir(); !installed.empty()) {
+#ifdef _WIN32
+        return installed / "bin" / "slang" / "slangc.exe";
+#else
+        return installed / "bin" / "slang" / "slangc";
+#endif
+    }
 #ifdef ME_SLANGC
     return editor::pathFromUtf8(ME_SLANGC);
 #else
@@ -19,6 +27,8 @@ std::filesystem::path slangcPath() {
 }
 
 std::filesystem::path shaderLibraryDir() {
+    if (const fs::path installed = editor::installedEngineDir(); !installed.empty())
+        return installed / "packages" / "me.render.universal" / "shaders" / "lib";
 #ifdef ME_SHADER_LIB_DIR
     return editor::pathFromUtf8(ME_SHADER_LIB_DIR);
 #else

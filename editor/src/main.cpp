@@ -52,6 +52,14 @@ int main(int argc, char** argv) {
         options.userDir = std::filesystem::temp_directory_path() / "MultiEngine";
     }
     if (char* base = const_cast<char*>(SDL_GetBasePath())) options.binDir = editor::pathFromUtf8(base);
+    // An installed engine (deploy.bat) lives anywhere: everything is found next to editor.exe
+    // instead of in the source checkout this editor was built from.
+    if (const std::filesystem::path installed = editor::installedEngineDir(); !installed.empty()) {
+        options.engineDir = installed;
+        options.managedDir = installed / "bin" / "managed";
+        options.shaderDir = installed / "bin" / "shaders";
+        settings.shaderDirectory = editor::pathToUtf8(options.shaderDir);
+    }
     settings.imguiIniFile = editor::pathToUtf8(options.userDir / "layout.ini");
 
     render::AppWindow window;

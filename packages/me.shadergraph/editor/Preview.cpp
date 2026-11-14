@@ -6,6 +6,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include "me/core/Log.h"
+#include "me/editor/Platform.h"
 
 namespace me::shadergraph {
 
@@ -17,10 +18,11 @@ bool Preview::init(render::VulkanContext& context, const render::AssetLoader& lo
     renderer_ = std::make_unique<render::SceneRenderer>();
     std::string error;
 #ifdef ME_SHADER_DIR
-    const std::string shaderDir = ME_SHADER_DIR;
+    std::string shaderDir = ME_SHADER_DIR;
 #else
-    const std::string shaderDir = "shaders";
+    std::string shaderDir = "shaders";
 #endif
+    if (const auto installed = editor::installedEngineDir(); !installed.empty()) shaderDir = editor::pathToUtf8(installed / "bin" / "shaders");
     if (!renderer_->init(context, shaderDir, &error, 64)) {
         logError("shader graph preview: {}", error);
         renderer_.reset();
