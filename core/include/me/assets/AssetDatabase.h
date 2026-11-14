@@ -25,6 +25,7 @@ enum class AssetType : uint8_t {
     Terrain,       // .terrain: heights, painted layers and holes of a terrain (package me.terrain)
     TerrainMaterial,  // .terrainmat: the layers of terrains and their rules (package me.terrain)
     Map,           // .map: the scenes of a map and how the server runs copies of it (package me.netcode)
+    Foliage,       // .foliage: instances of one mesh drawn without entities (grass, trees; package me.rendering)
 };
 
 struct AssetInfo {

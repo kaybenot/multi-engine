@@ -1,11 +1,20 @@
 // The project's maps in the editor: Project Settings > Maps, where the game starts, and the maps of
 // play mode (me/maps/Maps.h).
 #include <algorithm>
+#include <cmath>
+#include <unordered_map>
 #include <cstring>
 
 #include "EditorApp.h"
 #include "EditorHelpers.h"
+#include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
+#include "me/core/Hash.h"
+#include "me/core/Json.h"
+#include "me/core/Math.h"
+#include "me/netcode/NetComponents.h"
+#include "me/rendering/RenderComponents.h"
+#include "me/world/Builtins.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Platform.h"
@@ -109,20 +118,23 @@ std::vector<PlayMap> EditorApp::playMaps(std::string& startMap) {
         PlayMap pm;
         pm.map = m;
         pm.map.cells.clear();  // its cells are given as scenes below
-        if (m.streaming.enabled && !m.cells.empty()) {
+        if (m.streaming.enabled && !m.cells.empty()) {  // its cells: the server loads them all, clients stream them
             const fs::path folder = project_.root / pathFromUtf8(m.cells);
+            auto cells = std::make_shared<CellSplit>();
+            const CellRegion* region = nullptr;
             if (edit_.editingCells() && open == m.cells) {  // being edited: unsaved changes included
-                pm.scenesJson.push_back(openJson);
-                if (const CellRegion* region = edit_.cellRegion()) {  // ...and the cells around the region from disk
-                    CellIndex index;
-                    index.read(folder);
-                    for (const auto& cell : index.cells)
-                        if (!region->contains(cell.cell)) pm.scenesJson.push_back(loadCell(folder, cell.cell).dump());
-                }
+                *cells = splitIntoCells(edit_.save(), m.streaming.cellSize, &edit_.registry());
+                region = edit_.cellRegion();
                 if (startMap.empty()) startMap = m.name;
             } else {
-                pm.scenesJson.push_back(loadCells(folder).dump());
+                cells->global = loadGlobalCell(folder);
             }
+            CellIndex index;
+            index.read(folder);
+            for (const auto& cell : index.cells)  // from disk: the cells not being edited
+                if (!(edit_.editingCells() && open == m.cells) || (region && !region->contains(cell.cell)))
+                    cells->cells[cell.cell] = loadCell(folder, cell.cell);
+            pm.cells = std::move(cells);
         }
         for (const std::string& scene : m.scenes) {
             if (scene == open) {  // what is being edited, unsaved changes included
@@ -175,6 +187,133 @@ bool EditorApp::addSceneToCells(const MapDefinition& map) {
     }
     mapsPage_.indexOf.clear();
     logInfo("{}", trf("{} entities added to the cells of {}", edit_.world().entityCount(), map.name));
+    return true;
+}
+
+bool EditorApp::buildHlods(const MapDefinition& map) {
+    if (map.cells.empty()) return false;
+    const fs::path folder = project_.root / pathFromUtf8(map.cells);
+    CellIndex index;
+    if (!index.read(folder)) {
+        logWarn("{}", tr("The map has no cells yet."));
+        return false;
+    }
+    const float step = std::max(index.cellSize / 64.0f, 0.25f);  // simplification: one vertex per grid step
+    std::unordered_map<uint64_t, MeshData> meshes;
+    auto meshOf = [&](uint64_t id) -> const MeshData* {
+        auto it = meshes.find(id);
+        if (it == meshes.end()) {
+            MeshData m;
+            if (!readMesh(assets_.importedPath(id, ".mesh"), m)) m = MeshData{};
+            it = meshes.emplace(id, std::move(m)).first;
+        }
+        return it->second.vertices.empty() ? nullptr : &it->second;
+    };
+    size_t built = 0;
+    for (CellIndex::Entry& entry : index.cells) {
+        const nlohmann::json scene = loadCell(folder, entry.cell);
+        const Vec3 center = cellCenter(entry.cell, index.cellSize);
+        MeshData merged;
+        for (const auto& e : scene["entities"]) {
+            const nlohmann::json& comps = e["components"];
+            if (!comps.contains(kStaticName) || !comps.contains(kModelName)) continue;  // only what never moves
+            const nlohmann::json& model = comps[kModelName];
+            const uint64_t meshId = model.contains("mesh") && model["mesh"].is_string() ? AssetDatabase::idFromString(model["mesh"].get<std::string>()) : 0;
+            const MeshData* mesh = meshId ? meshOf(meshId) : nullptr;
+            if (!mesh || mesh->skinned()) continue;
+            const nlohmann::json t = comps.contains(kTransformName) ? comps[kTransformName] : nlohmann::json::object();
+            const Vec3 pos = t.contains("position") ? jsonVec3(t["position"], Vec3{}) : Vec3{};
+            const Vec3 scale = t.contains("scale") ? jsonVec3(t["scale"], Vec3{1, 1, 1}) : Vec3{1, 1, 1};
+            float r[3][3];
+            rotationMatrix(t.value("yaw", 0.0f), t.value("pitch", 0.0f), t.value("roll", 0.0f), r);
+            const uint32_t tint = model.contains("tint") && model["tint"].is_number() ? model["tint"].get<uint32_t>() : 0xFFFFFFFFu;
+            const uint32_t base = static_cast<uint32_t>(merged.vertices.size());
+            for (MeshVertex v : mesh->vertices) {
+                const float p[3] = {v.position[0] * scale.x, v.position[1] * scale.y, v.position[2] * scale.z};
+                for (int i = 0; i < 3; ++i) {
+                    v.position[i] = r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2];
+                    const float n = r[i][0] * v.normal[0] + r[i][1] * v.normal[1] + r[i][2] * v.normal[2];
+                    v.normal[i] = n;  // (normalized below; non-uniform scale ignored: far away)
+                }
+                v.position[0] += pos.x - center.x;
+                v.position[1] += pos.y - center.y;
+                v.position[2] += pos.z - center.z;
+                uint32_t color = 0;
+                for (int c = 0; c < 4; ++c)
+                    color |= ((((v.color >> (c * 8)) & 255u) * ((tint >> (c * 8)) & 255u) / 255u) & 255u) << (c * 8);
+                v.color = color;
+                merged.vertices.push_back(v);
+            }
+            for (uint32_t i : mesh->indices) merged.indices.push_back(base + i);
+        }
+        if (merged.indices.empty()) {
+            entry.hlod = 0;
+            continue;
+        }
+        // Vertex clustering: every vertex moves to the average of its grid cell; collapsed triangles go.
+        struct Cluster {
+            double p[3] = {0, 0, 0};
+            float n[3] = {0, 0, 0};
+            uint32_t color = 0;
+            float uv[2] = {0, 0};
+            uint32_t count = 0;
+            uint32_t index = 0;
+        };
+        std::unordered_map<uint64_t, Cluster> clusters;
+        std::vector<uint64_t> keyOf(merged.vertices.size());
+        for (size_t i = 0; i < merged.vertices.size(); ++i) {
+            const MeshVertex& v = merged.vertices[i];
+            auto q = [&](float x) { return static_cast<uint64_t>(static_cast<int64_t>(std::floor(x / step)) & 0x1FFFFF); };
+            const uint64_t k = q(v.position[0]) | (q(v.position[1]) << 21) | (q(v.position[2]) << 42);
+            keyOf[i] = k;
+            Cluster& c = clusters[k];
+            for (int a = 0; a < 3; ++a) {
+                c.p[a] += v.position[a];
+                c.n[a] += v.normal[a];
+            }
+            if (c.count++ == 0) {
+                c.color = v.color;
+                c.uv[0] = v.uv[0];
+                c.uv[1] = v.uv[1];
+            }
+        }
+        MeshData hlod;
+        for (auto& [k, c] : clusters) {
+            MeshVertex v{};
+            for (int a = 0; a < 3; ++a) v.position[a] = static_cast<float>(c.p[a] / c.count);
+            const float len = std::sqrt(c.n[0] * c.n[0] + c.n[1] * c.n[1] + c.n[2] * c.n[2]);
+            for (int a = 0; a < 3; ++a) v.normal[a] = len > 1e-6f ? c.n[a] / len : (a == 1 ? 1.0f : 0.0f);
+            v.color = c.color;
+            v.uv[0] = c.uv[0];
+            v.uv[1] = c.uv[1];
+            c.index = static_cast<uint32_t>(hlod.vertices.size());
+            hlod.vertices.push_back(v);
+        }
+        for (size_t t = 0; t + 2 < merged.indices.size(); t += 3) {
+            const uint32_t a = clusters[keyOf[merged.indices[t]]].index, b = clusters[keyOf[merged.indices[t + 1]]].index,
+                           c = clusters[keyOf[merged.indices[t + 2]]].index;
+            if (a == b || b == c || a == c) continue;
+            hlod.indices.insert(hlod.indices.end(), {a, b, c});
+        }
+        computeBounds(hlod);
+        // A stable id per cell: rebuilding replaces the same file.
+        const uint64_t id = fnv1a64(map.cells + "/" + cellFileName(entry.cell)) | 1;
+        std::string error;
+        if (!writeMesh(assets_.importedPath(id, ".mesh"), hlod, &error)) {
+            logError("{}", error);
+            return false;
+        }
+        entry.hlod = id;
+        ++built;
+        logInfo("{}", trf("HLOD {}: {} -> {} triangles", cellFileName(entry.cell), merged.indices.size() / 3, hlod.indices.size() / 3));
+    }
+    std::string error;
+    if (!index.write(folder, &error)) {
+        logError("{}", error);
+        return false;
+    }
+    mapsPage_.indexOf.clear();
+    logInfo("{}", trf("HLODs of {}: {} cells", map.name, built));
     return true;
 }
 
@@ -253,6 +392,10 @@ void EditorApp::drawCellsSection(const MapDefinition& map) {
         const CellRegion region = mapsPage_.region;
         runOrAskToSaveAll([this, map, region] { openCells(map, &region); });
     }
+    if (ui::button(tr("Build HLODs"), ui::Icon::Model,
+                   tr("For far away: every cell's static models merged into one simplified mesh (rebuild after changing the cells).")))
+        buildHlods(map);
+    ImGui::SameLine();
     ImGui::BeginDisabled(edit_.editingCells() || edit_.world().entityCount() == 0);
     if (ui::button(tr("Add the open scene to the cells"), ui::Icon::Plus,
                    tr("Every entity of the open scene goes into its cell (by position); the scene file stays as it is.")))

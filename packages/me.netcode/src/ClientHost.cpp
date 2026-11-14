@@ -113,6 +113,10 @@ void ClientHost::update(float dt) {
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
 
+    if (streamer_) {  // the map's cells around the camera, before game code looks at the world
+        lastCenter_ = streamingCenter();
+        streamer_->update(world_, lastCenter_);
+    }
     showPredicted();  // snapshots may have overwritten the own character with older server state
     for (const auto& system : systems_) system->preUpdate(world_, dt);  // e.g. the UI takes its clicks first
     if (listener_) {
@@ -311,9 +315,41 @@ bool ClientHost::readSpawn(BitReader& r) {
 
 void ClientHost::preloadMap(const std::string& map) {
     if (!mapLoader_ || map == loadedMap_) return;
+    if (streamer_) {  // the old map's cells go with it
+        streamer_->unloadAll(world_);
+        streamer_.reset();
+    }
     for (EntityId e : mapEntities_) world_.destroy(e);
-    mapEntities_ = mapLoader_(world_, map);
+    mapEntities_ = mapLoader_(*this, map);
     loadedMap_ = map;
+}
+
+void ClientHost::setCellStreamer(std::unique_ptr<CellStreamer> streamer) {
+    if (streamer_) streamer_->unloadAll(world_);
+    streamer_ = std::move(streamer);
+}
+
+Vec3 ClientHost::streamingCenter() const {
+    // the camera with the highest priority (package me.rendering's Camera, found by name)
+    if (const ComponentDesc* camera = components_.find("MultiEngine.Camera")) {
+        uint32_t priorityOffset = UINT32_MAX;
+        for (const FieldDesc& f : camera->fields)
+            if (f.name == "priority" && f.size == sizeof(int32_t)) priorityOffset = f.offset;
+        EntityId best = kInvalidEntity;
+        int32_t bestPriority = INT32_MIN;
+        for (EntityId e : world_.entitiesWith(camera->id)) {
+            int32_t priority = 0;
+            if (priorityOffset != UINT32_MAX) std::memcpy(&priority, static_cast<const uint8_t*>(world_.get(camera->id, e)) + priorityOffset, sizeof(priority));
+            if (world_.has(transformId_, e) && (best == kInvalidEntity || priority > bestPriority)) {
+                best = e;
+                bestPriority = priority;
+            }
+        }
+        Transform t;
+        if (best != kInvalidEntity && sampleTransform(best, t)) return t.position;
+    }
+    if (hasPredictedPose_) return predictedPose_.position;
+    return lastCenter_;
 }
 
 void ClientHost::changeMap(BitReader& r) {

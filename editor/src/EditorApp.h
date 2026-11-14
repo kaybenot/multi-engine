@@ -305,6 +305,8 @@ private:
     void deleteSelection();
     void duplicateSelection();
     void moveToFolder(const std::vector<EntityId>& entities, const std::string& folder);
+    // Selected entities that show the same model as one Foliage entity (package me.rendering).
+    bool convertToFoliage(const std::vector<EntityId>& entities);
     // Adds / removes the Static marker (package me.netcode) on edited entities (not on ServerOnly / ClientOnly ones).
     void setStatic(const std::vector<EntityId>& entities, bool isStatic);
     std::string newFolderName(const std::string& parent) const;
@@ -474,6 +476,8 @@ private:
     // Adds the entities of the open scene to a streaming map's cells (each into its cell).
     bool addSceneToCells(const MapDefinition& map);
     void drawCellsSection(const MapDefinition& map);  // Project Settings > Maps: the cells of a streaming map
+    // Every cell's static models merged into one simplified mesh (Library/Imported), for far away.
+    bool buildHlods(const MapDefinition& map);
     bool drawRendererFeatures(std::vector<RendererFeatureEntry>& list);  // Project Settings > Rendering
     bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
     void drawPackageManager();
@@ -618,6 +622,7 @@ private:
     int viewedPlayWorld_ = 0;     // Scene view + Hierarchy: 0 = server, 1.. = clients
     MapInstanceId viewedInstanceId_ = 0;  // ...which instance of the server (0: the first)
     MapInstanceId statsInstance_ = 0;     // the instance the Network window's numbers come from
+    bool streamingOverlay_ = true;        // Game view: the cells of a streaming map (Play Settings)
     bool interpolate_ = true;
     InputState playInput_{};      // the Game view's keyboard / mouse / gamepad
     render::InputCollector gameInput_;

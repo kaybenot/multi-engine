@@ -46,6 +46,7 @@ struct CellIndex {
         CellCoord cell;
         uint32_t entities = 0;
         Vec3 boundsMin, boundsMax;  // of the entities' positions
+        uint64_t hlod = 0;          // the cell's HLOD mesh (Library/Imported/<id>.mesh, centered on the cell), 0 = none
     };
     float cellSize = 256.0f;
     std::vector<Entry> cells;

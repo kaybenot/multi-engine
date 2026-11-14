@@ -45,6 +45,11 @@ bool PlaySession::start() {
                 logError("play: map {}: invalid scene: {}", m.map.name, e.what());
             }
         }
+        if (m.cells) {  // the server holds every cell; clients stream them (see addClient)
+            scenes.push_back(m.cells->global);
+            for (const auto& [c, cell] : m.cells->cells) scenes.push_back(cell);
+            cells_[m.map.name] = m.cells;
+        }
         maps_.add(m.map);
     }
     if (!settings_.startMap.empty() && !maps_.setDefault(settings_.startMap)) logWarn("play: no map {} to start in", settings_.startMap);
@@ -123,13 +128,21 @@ int PlaySession::addClient() {
     notifyClientCreated(modules_, *client);
     // The client part of a map (ClientOnly and Static entities): the start map now, before game
     // code starts (cameras are there for OnStart), others when the server moves the client.
-    client->setMapLoader([this](World& world, const std::string& map) {
+    client->setMapLoader([this](ClientHost& host, const std::string& map) {
         std::vector<EntityId> created;
-        if (auto it = scenes_.find(map); it != scenes_.end())
-            for (const nlohmann::json& scene : it->second) {
-                const std::vector<EntityId> part = loadClientPart(world, scene);
+        auto cells = cells_.find(map);
+        if (auto it = scenes_.find(map); it != scenes_.end()) {
+            // a streaming map: its scenes and the cells' global part now (the cells come last in scenes_)
+            const size_t count = cells == cells_.end() ? it->second.size() : it->second.size() - cells->second->cells.size();
+            for (size_t i = 0; i < count; ++i) {
+                const std::vector<EntityId> part = loadClientPart(host.world(), it->second[i]);
                 created.insert(created.end(), part.begin(), part.end());
             }
+        }
+        if (cells != cells_.end()) {
+            const MapDefinition* def = maps_.find(map);
+            host.setCellStreamer(std::make_unique<CellStreamer>(cellsFromMemory(cells->second, def ? def->streaming.cellSize : 256.0f)));
+        }
         return created;
     });
     if (std::string start = startOf(nextClientIndex_); !start.empty()) client->preloadMap(start.substr(0, start.rfind('#')));

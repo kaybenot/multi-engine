@@ -331,6 +331,27 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   Maps (i oknie Maps) przy mapie streamingowej: mapa komórek (komórki z encjami, wczytane podświetlone,
   zaznaczanie regionu przeciąganiem), "Edit all cells", "Edit the region", "Add the open scene to the cells".
   Tryb Play używa niezapisanego stanu edytowanych komórek (+ komórki spoza regionu z dysku).
+* **Etap 9 — streaming klienta**: `me/maps/CellStreamer.h` (me.netcode): pierścienie Full (z kolizjami, do
+  predykcji) / Reduced (bez `Collider`) / Hlod / nic, z histerezą; odczyt i parsowanie w wątku roboczym
+  (najbliższe najpierw, nieaktualne zamówienia odrzucane po numerze generacji), tworzenie encji na wątku
+  klienta z limitem `entitiesPerFrame`, stary poziom komórki zostaje do skompletowania nowego; budżet pamięci
+  (szacunek z rozmiaru JSON): zamówienia tylko w granicach budżetu, powyżej — najdalsze komórki wypadają.
+  Źródła: folder (`cellsFromFolder`, build) albo pamięć (`cellsFromMemory`, tryb Play z niezapisanymi zmianami:
+  `PlayMap::cells`). Klient wczytuje od razu sceny mapy i `global.cell`, resztę streamuje
+  (`ClientHost::setCellStreamer`, środek = kamera o najwyższym priorytecie albo własna postać; `MapLoader`
+  dostaje `ClientHost&`). Serwer dalej trzyma wszystkie komórki.
+* **Etap 9 — HLOD**: "Build HLODs" w sekcji komórek: statyczne modele komórki → jeden mesh (wierzchołki
+  względem środka komórki, kolor z tint) uproszczony klasteryzacją wierzchołków (krok = rozmiar komórki / 64)
+  → `Library/Imported/<id>.mesh` (id stałe per komórka; build gry i tak kopiuje wszystkie `.mesh`), id w
+  `index.json` (`hlod`; zapis komórek zachowuje id, trzeba przebudować po zmianach). Impostory na horyzoncie
+  nie są zrobione — horyzont pokrywa teren CDLOD (globalny).
+* **Etap 9 — roślinność**: komponent `Foliage` (me.rendering, lustro w C#) + plik `.foliage`
+  (`AssetType::Foliage`): instancje jednego mesha bez encji; `WorldView` zamienia je na DrawItem-y, które
+  renderer i tak łączy w jedno instancjonowane wywołanie (odcięcie po `maxDistance` od aktywnej kamery,
+  cache plików z odświeżaniem). W edytorze Hierarchy → "Convert to Foliage". Rozmieszczanie pędzlem na
+  terenie — na później.
+* **Etap 9 — nakładka**: `render::drawStreamingOverlay` (nagłówek w me.render.universal): komórki wokół kamery
+  per poziom, ładowane, pamięć, czasy; klient gry F3, edytor Play Settings > Streaming overlay.
 
 ---
 
@@ -344,7 +365,7 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
 - [x] 6. C# API
 - [x] 7. Edytor: wiele instancji
 - [x] 8. Komórki
-- [ ] 9. Streaming klienta
+- [x] 9. Streaming klienta
 - [ ] 10. Rendering względem kamery
 - [ ] 11. Równoległość
 - [ ] 12. Admin + MCP

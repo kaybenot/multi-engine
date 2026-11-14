@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "me/core/Input.h"
+#include "me/maps/CellStreamer.h"
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
 #include "me/physics/PhysicsWorld.h"
@@ -78,7 +79,8 @@ public:
     // ---- maps
     // Loads the client part of a map (its ClientOnly and Static entities) into the world and returns
     // the entities it created (they are destroyed when the client goes to another map).
-    using MapLoader = std::function<std::vector<EntityId>(World& world, const std::string& map)>;
+    // A streaming map's loader also gives the client its cell streamer (setCellStreamer).
+    using MapLoader = std::function<std::vector<EntityId>(ClientHost& client, const std::string& map)>;
     void setMapLoader(MapLoader loader) { mapLoader_ = std::move(loader); }
     // Loads `map` before connecting (so its camera exists when game code starts). When the server
     // puts the client in that map, nothing is loaded again.
@@ -86,6 +88,13 @@ public:
     const std::string& map() const { return map_; }  // the map the server put this client in ("" before)
     uint32_t instanceId() const { return instance_; }
     uint32_t epoch() const { return epoch_; }  // map changes so far
+    // Streaming maps (me/maps/CellStreamer.h): the cells around the camera, updated every frame before
+    // game code. Replaced (its entities removed) when the client goes to another map.
+    void setCellStreamer(std::unique_ptr<CellStreamer> streamer);
+    CellStreamer* cellStreamer() { return streamer_.get(); }
+    // Where the streamer centers: the active camera (the highest Camera priority), else the own character.
+    Vec3 streamingCenter() const;
+
     // False from a map change until the first state of the new instance arrives, or a second has
     // passed (an instance may have nothing to send): the time for a loading screen.
     bool mapReady() const { return mapReady_ || time_ - mapChangedAt_ > 1.0; }
@@ -177,6 +186,8 @@ private:
     World world_;
     std::unique_ptr<IClientListener> listener_;
     MapLoader mapLoader_;
+    std::unique_ptr<CellStreamer> streamer_;
+    Vec3 lastCenter_;
     int32_t mapChangedEvent_ = -1;
     std::string map_, loadedMap_;
     std::vector<EntityId> mapEntities_;  // the loaded map's own entities (local ids)

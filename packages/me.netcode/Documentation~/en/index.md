@@ -77,6 +77,8 @@ A **map** is one or more scenes plus how the server runs copies of it. Each map 
 
 A map also has spawn points, whether its instances stay open when empty (persistent) or close after a while, and whether it streams (an open world split into cells). The game server takes `--map Name` to start players in another map, or `--scene Assets/Scenes/X.scene` to run one scene as a map. Projects from before maps run their startup scene as the map "Main" until the maps are saved in Project Settings.
 
+**Open worlds.** A map with streaming on is split into square cells (Project Settings → Maps → Open world): its entities are kept per cell next to the map file (`Assets/Maps/<map>.cells/`), the editor edits all of them or a region (the cell map in the map's settings) and saves every cell back. The server loads every cell; a client loads the cells around its camera in the background: near ones with colliders, farther ones without, far ones as a baked HLOD (one merged, simplified mesh per cell: **Build HLODs**); the terrain covers the horizon. F3 in the game client (Play Settings → Streaming overlay in the editor) shows the loaded cells, their memory and loading times.
+
 ## Settings
 
 Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick), the interpolation delay of clients and sleeping cells (cell size, how long a cell stays awake after the last player left, how often far cells tick). Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.

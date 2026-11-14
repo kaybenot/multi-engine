@@ -212,7 +212,7 @@ const MapDefinition* MapRegistry::defaultMap() const {
     return maps_.empty() ? nullptr : &maps_.front();
 }
 
-std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const fs::path& root, std::vector<std::string>* warnings) {
+std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const fs::path& root, std::vector<std::string>* warnings, bool cells) {
     std::vector<nlohmann::json> out;
     for (const std::string& scene : map.scenes) {
         nlohmann::json j;
@@ -220,8 +220,10 @@ std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const fs::pa
         if (scene::readJson(root / utf8Path(scene), j, &error)) out.push_back(std::move(j));
         else if (warnings) warnings->push_back("map " + map.name + ": " + error);
     }
-    if (map.streaming.enabled && !map.cells.empty())
-        out.push_back(loadCells(root / utf8Path(map.cells), nullptr, nullptr, warnings));  // the server: every cell
+    if (map.streaming.enabled && !map.cells.empty()) {
+        if (cells) out.push_back(loadCells(root / utf8Path(map.cells), nullptr, nullptr, warnings));  // the server: every cell
+        else out.push_back(loadGlobalCell(root / utf8Path(map.cells)));                                // a client streams the rest
+    }
     return out;
 }
 

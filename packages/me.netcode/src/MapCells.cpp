@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 
 #include "me/assets/Scene.h"
@@ -80,6 +81,9 @@ bool CellIndex::read(const fs::path& folder, std::string* error) {
             jsonRead(c, "entities", e.entities);
             if (auto m = c.find("min"); m != c.end()) e.boundsMin = jsonVec3(*m, Vec3{});
             if (auto m = c.find("max"); m != c.end()) e.boundsMax = jsonVec3(*m, Vec3{});
+            std::string hlod;
+            jsonRead(c, "hlod", hlod);
+            e.hlod = hlod.empty() ? 0 : std::strtoull(hlod.c_str(), nullptr, 16);
             cells.push_back(e);
         }
     return true;
@@ -87,8 +91,15 @@ bool CellIndex::read(const fs::path& folder, std::string* error) {
 
 bool CellIndex::write(const fs::path& folder, std::string* error) const {
     nlohmann::json list = nlohmann::json::array();
-    for (const Entry& e : cells)
-        list.push_back({{"x", e.cell.x}, {"z", e.cell.z}, {"entities", e.entities}, {"min", jsonVec3(e.boundsMin)}, {"max", jsonVec3(e.boundsMax)}});
+    for (const Entry& e : cells) {
+        nlohmann::json j{{"x", e.cell.x}, {"z", e.cell.z}, {"entities", e.entities}, {"min", jsonVec3(e.boundsMin)}, {"max", jsonVec3(e.boundsMax)}};
+        if (e.hlod) {
+            char hex[17];
+            std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(e.hlod));
+            j["hlod"] = hex;
+        }
+        list.push_back(std::move(j));
+    }
     return scene::writeJson(folder / kCellIndexFile, {{"version", kVersion}, {"cellSize", cellSize}, {"cells", list}}, error);
 }
 
@@ -210,7 +221,9 @@ bool saveCells(const fs::path& folder, const CellSplit& split, float cellSize, c
             content = std::move(existing);
         }
         if (!scene::writeJson(folder / cellFileName(c), content, error)) return false;
+        const uint64_t hlod = entries.count(c) ? entries[c].hlod : 0;  // kept (rebuilt with Build HLODs)
         entries[c] = describe(c, content);
+        entries[c].hlod = hlod;
     }
     index.cells.clear();
     for (const auto& [c, e] : entries) index.cells.push_back(e);

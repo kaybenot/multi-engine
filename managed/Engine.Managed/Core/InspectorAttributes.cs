@@ -39,6 +39,8 @@ public enum AssetKind
     TerrainMaterial = 19,
     /// <summary>Maps (.map: scenes and how the server runs copies of them; package me.netcode).</summary>
     Map = 20,
+    /// <summary>Foliage (.foliage: instances of one mesh drawn without entities; package me.rendering).</summary>
+    Foliage = 21,
 }
 
 /// <summary>

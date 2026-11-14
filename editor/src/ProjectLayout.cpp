@@ -54,7 +54,8 @@ bool isContent(AssetType t) {
         case AssetType::VisualEffect:
         case AssetType::Terrain:
         case AssetType::TerrainMaterial:
-        case AssetType::Map: return true;
+        case AssetType::Map:
+        case AssetType::Foliage: return true;
         default: return false;
     }
 }
@@ -124,6 +125,7 @@ const char* assetFolderFor(AssetType type) {
         case AssetType::Terrain:
         case AssetType::TerrainMaterial: return "Terrains";
         case AssetType::Map: return "Maps";
+        case AssetType::Foliage: return "Foliage";
         default: return "";
     }
 }

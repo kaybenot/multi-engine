@@ -9,6 +9,7 @@ me_add_package(
         src/RpcRegistry.cpp
         src/Maps.cpp
         src/MapCells.cpp
+        src/CellStreamer.cpp
         src/MapInstance.cpp
         src/ServerHost.cpp
         src/SimulationCells.cpp

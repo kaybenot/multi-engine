@@ -1,17 +1,66 @@
 #include "me/render/WorldView.h"
 
+#include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <unordered_map>
 
 #include "me/vfx/VfxComponents.h"
 #include "me/vfx/VfxRuntime.h"
 
 #include "me/netcode/NetComponents.h"
+#include "me/assets/AssetDatabase.h"
+#include "me/rendering/Foliage.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
 
 namespace me::render {
 
 namespace {
+
+// .foliage files: read once, again when they change on disk (checked about once a second).
+const std::vector<FoliageInstance>* foliageInstances(uint64_t id) {
+    struct Cached {
+        std::filesystem::file_time_type stamp{};
+        std::chrono::steady_clock::time_point checked{};
+        std::vector<FoliageInstance> instances;
+    };
+    static std::unordered_map<uint64_t, Cached> cache;
+    AssetDatabase* assets = activeAssets();
+    const AssetInfo* info = assets ? assets->find(id) : nullptr;
+    if (!info) return nullptr;
+    Cached& c = cache[id];
+    const auto now = std::chrono::steady_clock::now();
+    if (now - c.checked > std::chrono::seconds(1)) {
+        c.checked = now;
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(info->path, ec);
+        if (!ec && stamp != c.stamp) {
+            c.stamp = stamp;
+            if (!readFoliage(info->path, c.instances)) c.instances.clear();
+        }
+    }
+    return &c.instances;
+}
+
+// The instances of a Foliage entity near the camera, as instances of its mesh (one draw per part).
+void appendFoliageItems(SceneRenderer& renderer, const Transform& t, const Foliage& f, const Vec3* camera, std::vector<DrawItem>& out) {
+    const std::vector<FoliageInstance>* instances = f.instances ? foliageInstances(f.instances) : nullptr;
+    if (!instances || instances->empty()) return;
+    Model model;  // what each instance shows
+    model.mesh = f.mesh;
+    model.material = f.material;
+    model.flags = f.castShadows ? 0u : static_cast<uint32_t>(kModelNoShadowCasting);
+    const float max2 = f.maxDistance > 0.0f ? f.maxDistance * f.maxDistance : 0.0f;
+    for (const FoliageInstance& i : *instances) {
+        Transform it = t;
+        it.position = t.position + i.position;
+        if (camera && max2 > 0.0f && distanceSq(it.position, *camera) > max2) continue;
+        it.yaw = t.yaw + i.yaw;
+        it.scale = t.scale * i.scale;
+        appendModelItems(renderer, makeDrawItem(renderer, it, &model), &model, out);
+    }
+}
 
 void unpackLinear(uint32_t rgba8, float out[3]) {
     for (int i = 0; i < 3; ++i) out[i] = srgbToLinear(static_cast<float>((rgba8 >> (i * 8)) & 255) / 255.0f);
@@ -41,9 +90,26 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
     const ComponentId modelId = reg.idOf(kModelName);
     const ComponentId colliderId = reg.idOf(kColliderName);
     const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
+    const ComponentId foliageId = reg.idOf(kFoliageName);
     if (transformId == kInvalidComponent) return;
+    // Foliage farther than its maxDistance from the active camera is not drawn.
+    Vec3 cameraPosition;
+    const Vec3* camera = nullptr;
+    if (foliageId != kInvalidComponent && !world.entitiesWith(foliageId).empty())
+        if (const EntityId cam = findActiveCamera(world); cam != kInvalidEntity) {
+            Transform ct = *static_cast<const Transform*>(world.get(transformId, cam));
+            if (client) client->sampleTransform(cam, ct);
+            cameraPosition = ct.position;
+            camera = &cameraPosition;
+        }
     for (EntityId e : world.entitiesWith(transformId)) {
         if (serverOnlyId != kInvalidComponent && world.has(serverOnlyId, e)) continue;  // never on clients (the editor's Game view of a scene)
+        if (const auto* foliage = foliageId != kInvalidComponent ? static_cast<const Foliage*>(world.get(foliageId, e)) : nullptr) {
+            Transform t = *static_cast<const Transform*>(world.get(transformId, e));
+            if (client) client->sampleTransform(e, t);
+            appendFoliageItems(renderer, t, *foliage, camera, out);
+            continue;
+        }
         const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
         if (!model && colliderId != kInvalidComponent && world.has(colliderId, e)) continue;  // collision only: invisible
         if (!model && (isLightOnly(world, e, modelId) || isCameraOnly(world, e, modelId))) continue;  // lights and cameras are not drawn

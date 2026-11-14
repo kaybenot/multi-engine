@@ -122,7 +122,8 @@ private:
 // Reads the scenes of a map (JSON, see me/assets/Scene.h) from `root` (a project or a build's
 // Content folder): its scenes, then for a streaming map the global part and every cell of its cells
 // folder (what a server loads). Scenes that cannot be read are skipped with an error in `warnings`.
+// cells: false for clients of a streaming map: only the cells' global part (the rest is streamed).
 std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const std::filesystem::path& root,
-                                          std::vector<std::string>* warnings = nullptr);
+                                          std::vector<std::string>* warnings = nullptr, bool cells = true);
 
 }  // namespace me

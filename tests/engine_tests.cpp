@@ -29,6 +29,7 @@
 #include "me/core/Log.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
+#include "me/maps/CellStreamer.h"
 #include "me/maps/MapCells.h"
 #include "me/maps/Maps.h"
 #include "me/net/LoopbackTransport.h"
@@ -39,6 +40,7 @@
 #include "me/packages/Package.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/profiler/Recorder.h"
+#include "me/rendering/Foliage.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/replication/InterestGrid.h"
@@ -1701,6 +1703,7 @@ public:
     bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
         registerNetComponents(c);
         registerRenderComponents(c);
+        registerPhysicsComponents(c);  // colliders of streamed cells
         return true;
     }
     class Server final : public IServerListener {
@@ -1750,6 +1753,7 @@ static void testMapTransfer() {
     registerBuiltins(reg);
     registerNetComponents(reg);
     registerRenderComponents(reg);
+    registerPhysicsComponents(reg);  // as TransferTestModule (the same component ids)
     reg.finalize();
     TransferTestModule module;
     PlaySettings ps;
@@ -1963,6 +1967,7 @@ static void testPlaySessionStartMaps() {
     registerBuiltins(reg);
     registerNetComponents(reg);
     registerRenderComponents(reg);
+    registerPhysicsComponents(reg);  // as TransferTestModule (the same component ids)
     reg.finalize();
     PlaySettings ps;
     ps.clientCount = 3;
@@ -2051,6 +2056,139 @@ static void testMapCells() {
     fs::remove_all(root);
 }
 
+// Streaming the cells of an open world on a client: rings, what is loaded per level, the worker,
+// the per-frame budget, the memory budget, and a play session whose clients stream.
+static nlohmann::json streamingRow(const ComponentRegistry& reg, int cells, float cellSize) {
+    World w(reg);
+    for (int x = 0; x < cells; ++x) {
+        const float cx = (static_cast<float>(x) + 0.5f) * cellSize;
+        const EntityId rock = w.create();  // static with a collider
+        w.add<Transform>(rock)->position = {cx, 0, 10};
+        w.add<Collider>(rock);
+        w.add(reg.idOf(kStaticName), rock);
+        const EntityId bush = w.create();  // static decoration
+        w.add<Transform>(bush)->position = {cx + 5, 0, 20};
+        w.add<Model>(bush);
+        w.add(reg.idOf(kStaticName), bush);
+        const EntityId npc = w.create();  // replicated: the server sends it, a cell never loads it on a client
+        w.add<Transform>(npc)->position = {cx, 0, 30};
+    }
+    return scene::saveWorld(w, true);
+}
+
+static void testCellStreaming() {
+    namespace fs = std::filesystem;
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    const float size = 100.0f;
+    const fs::path folder = fs::temp_directory_path() / "me_test_streaming" / "Row.cells";
+    fs::remove_all(folder.parent_path());
+    CHECK(saveCells(folder, splitIntoCells(streamingRow(reg, 12, size), size, &reg), size, nullptr));
+    CellIndex index;
+    CHECK(index.read(folder) && index.cells.size() == 12);
+    for (auto& e : index.cells)
+        if (e.cell.x == 6) e.hlod = 0xABCDEFull;  // a baked HLOD for cell 6
+    CHECK(index.write(folder));
+
+    World client(reg);
+    client.useLocalIdRange();
+    StreamingSettings settings;
+    settings.fullDistance = 100;     // cells 0..1 around x = 50
+    settings.reducedDistance = 300;  // ..3
+    settings.hlodDistance = 700;     // cell 6 has an HLOD
+    settings.entitiesPerFrame = 3;
+    CellStreamer streamer(cellsFromFolder(folder), settings);
+    auto settle = [&](Vec3 center) {
+        for (int i = 0; i < 400; ++i) {
+            streamer.update(client, center);
+            if (streamer.stats().pending == 0 && i > 2) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    };
+    // The first frame creates at most entitiesPerFrame entities.
+    streamer.update(client, {50, 0, 0});
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    streamer.update(client, {50, 0, 0});
+    CHECK(client.entityCount() <= 3);
+    settle({50, 0, 0});
+    CHECK(streamer.levelOf({0, 0}) == CellLevel::Full && streamer.levelOf({1, 0}) == CellLevel::Full);
+    CHECK(streamer.levelOf({2, 0}) == CellLevel::Reduced && streamer.levelOf({3, 0}) == CellLevel::Reduced);
+    CHECK(streamer.levelOf({4, 0}) == CellLevel::None && streamer.levelOf({6, 0}) == CellLevel::Hlod);
+    CHECK(streamer.levelOf({11, 0}) == CellLevel::None);
+    // Full: rock with its collider + bush; reduced: the same without colliders; never the NPC.
+    const ComponentId colliderId = reg.idOf(kColliderName), modelId = reg.idOf(kModelName);
+    CHECK(client.entitiesWith(colliderId).size() == 2);  // cells 0 and 1
+    CHECK(client.entityCount() == 2 * 2 + 2 * 2 + 1);    // full + reduced + one HLOD entity
+    bool hlodMesh = false;
+    for (EntityId e : client.entitiesWith(modelId)) hlodMesh |= client.get<Model>(e)->mesh == 0xABCDEFull;
+    CHECK(hlodMesh);
+    CHECK(streamer.stats().full == 2 && streamer.stats().reduced == 2 && streamer.stats().hlod == 1 && streamer.stats().bytes > 0);
+
+    // Hysteresis: a little farther, nothing changes; far away, everything around the old place goes.
+    settle({60, 0, 0});
+    CHECK(streamer.levelOf({1, 0}) == CellLevel::Full && streamer.levelOf({0, 0}) == CellLevel::Full);
+    settle({1150, 0, 0});
+    CHECK(streamer.levelOf({0, 0}) == CellLevel::None && streamer.levelOf({11, 0}) == CellLevel::Full);
+    // The memory budget: only the nearest cells stay.
+    StreamingSettings tight = settings;
+    tight.memoryBudget = streamer.stats().bytes / 3;
+    streamer.unloadAll(client);
+    CHECK(client.entityCount() == 0);
+    CellStreamer small(cellsFromFolder(folder), tight);
+    for (int i = 0; i < 300; ++i) {
+        small.update(client, {1150, 0, 0});
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(small.stats().bytes <= tight.memoryBudget && small.levelOf({11, 0}) == CellLevel::Full);
+    small.unloadAll(client);
+    fs::remove_all(folder.parent_path());
+
+    // A play session with a streaming map: the server holds every cell, clients stream around their camera.
+    TransferTestModule module;
+    PlaySettings ps;
+    PlayMap world = PlayMap::fromScene("Open", R"({"entities": []})");
+    world.map.streaming = {true, size};
+    auto split = std::make_shared<CellSplit>(splitIntoCells(streamingRow(reg, 12, size), size, &reg));
+    {
+        World g(reg);  // the camera: global, at the start of the row
+        const EntityId cam = g.create();
+        g.add<Transform>(cam)->position = {50, 2, 0};
+        g.add<Camera>(cam);
+        g.add(reg.idOf(kClientOnlyName), cam);
+        split->global = scene::saveWorld(g, true);
+    }
+    world.cells = split;
+    ps.maps = {world};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    for (int i = 0; i < 90; ++i) {
+        session.update(1.0f / 60.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(session.server().defaultInstance()->world().entitiesWith(session.components().idOf(kColliderName)).size() == 12);  // every rock collides on the server
+    ClientHost& c = session.client(0);
+    CHECK(c.cellStreamer() != nullptr);
+    if (c.cellStreamer()) {
+        CHECK(c.cellStreamer()->levelOf({0, 0}) == CellLevel::Full && c.cellStreamer()->levelOf({11, 0}) == CellLevel::None);
+        CHECK(c.streamingCenter().x == 50.0f);  // the camera
+    }
+}
+
+static void testFoliageFiles() {
+    namespace fs = std::filesystem;
+    const fs::path file = fs::temp_directory_path() / "me_test_grass.foliage";
+    std::vector<FoliageInstance> in = {{{1, 0, 2}, 0.5f, 1.2f}, {{-3, 0.5f, 4}, 1.5f, 0.8f}};
+    CHECK(writeFoliage(file, in));
+    std::vector<FoliageInstance> out;
+    CHECK(readFoliage(file, out) && out.size() == 2 && out[1].position.y == 0.5f && out[1].yaw == 1.5f && out[1].scale == 0.8f);
+    CHECK(AssetDatabase::typeFromExtension(file) == AssetType::Foliage);
+    fs::remove(file);
+}
+
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
     CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
@@ -2130,6 +2268,8 @@ int main(int argc, char** argv) {
         {"map events and global (process) game code", testMapEventsAndGlobalCode},
         {"play mode: start maps per client, instance statistics", testPlaySessionStartMaps},
         {"cells of streaming maps", testMapCells},
+        {"streaming cells on clients", testCellStreaming},
+        {"foliage files", testFoliageFiles},
         {"world structural changes", testStructuralChanges},
         {"interest grid (incremental)", testInterestGrid},
         {"simulation cells (sleep, level of detail)", testSimulationCells},

@@ -8,6 +8,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
+#include "me/rendering/Foliage.h"
 #include "me/core/Math.h"
 #include "me/world/Builtins.h"
 
@@ -51,6 +52,14 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                         ME_FIELD_ASSET(Model, material, Reliable, ME_ASSET_TYPE(Material) | ME_ASSET_TYPE(ShaderGraph)),
                                         ME_FIELD(Model, layers, UInt, Reliable),
                                     });
+    // Many copies of one mesh without an entity each (Foliage.h): what clients draw.
+    registry.add<Foliage>(kFoliageName, {
+                                            ME_FIELD_ASSET(Foliage, instances, Reliable, ME_ASSET_TYPE(Foliage)),
+                                            ME_FIELD_ASSET(Foliage, mesh, Reliable, ME_ASSET_TYPE(Model)),
+                                            ME_FIELD_ASSET(Foliage, material, Reliable, ME_ASSET_TYPE(Material) | ME_ASSET_TYPE(ShaderGraph)),
+                                            ME_FIELD(Foliage, maxDistance, Float, Reliable),
+                                            ME_FIELD(Foliage, castShadows, UInt, Reliable),
+                                        });
     registry.add<DirectionalLight>(kDirectionalLightName, {
                                                               ME_FIELD(DirectionalLight, color, UInt, Reliable),
                                                               ME_FIELD(DirectionalLight, intensity, Float, Reliable),

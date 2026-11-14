@@ -77,6 +77,8 @@ Zmieniasz go na serwerze przez `ref` ([World.Get](api:World.Get)); replikacja sa
 
 Mapa ma też punkty startowe, informację, czy jej puste instancje zostają otwarte (stała), czy zamykają się po czasie, i czy jest streamowana (otwarty świat podzielony na komórki). Serwer gry przyjmuje `--map Nazwa` (gracze zaczynają na innej mapie) albo `--scene Assets/Scenes/X.scene` (jedna scena jako mapa). Projekty sprzed map uruchamiają swoją scenę startową jako mapę "Main", dopóki mapy nie zostaną zapisane w ustawieniach projektu.
 
+**Otwarte światy.** Mapa z włączonym streamingiem jest dzielona na kwadratowe komórki (Ustawienia projektu → Mapy → Otwarty świat): jej encje leżą per komórka obok pliku mapy (`Assets/Maps/<mapa>.cells/`), edytor edytuje wszystkie albo region (mapa komórek w ustawieniach mapy) i zapisuje każdą komórkę z powrotem. Serwer wczytuje wszystkie komórki; klient wczytuje w tle komórki wokół kamery: bliskie z kolizjami, dalsze bez, dalekie jako wypieczony HLOD (jeden połączony, uproszczony mesh na komórkę: **Zbuduj HLOD**); horyzont pokrywa teren. F3 w kliencie gry (w edytorze Play Settings → Nakładka streamingu) pokazuje wczytane komórki, ich pamięć i czasy wczytywania.
+
 ## Ustawienia
 
 Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyślnie 20 Hz), zasięg widzenia, maksymalna liczba graczy, budżet snapshotu (bajty na klienta na tick), opóźnienie interpolacji klientów i uśpione komórki (rozmiar komórki, jak długo komórka nie śpi po wyjściu ostatniego gracza, co który tick działają dalekie komórki). Ustawienia projektu → **Prediction**: kiedy i jak płynnie klient poprawia przewidzianą postać.

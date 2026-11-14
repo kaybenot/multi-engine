@@ -12,6 +12,7 @@
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
 #include "me/netcode/NetComponents.h"
+#include "me/render/StreamingOverlay.h"
 #include "me/render/ViewOverlay.h"
 #include "me/render/WorldView.h"
 
@@ -167,6 +168,9 @@ void EditorApp::drawGameView() {
         overlay.dt = ImGui::GetIO().DeltaTime;
         draw->PushClipRect(gameOrigin_, ImVec2(gameOrigin_.x + size.x, gameOrigin_.y + size.y), true);
         guard("UI overlay", [&] { render::drawViewOverlays(packages_, overlay); });
+        // a streaming map: the cells around the camera (Play Settings > Streaming overlay)
+        if (ClientHost* client = session_ ? gameClient() : nullptr; client && client->cellStreamer() && streamingOverlay_)
+            render::drawStreamingOverlay(draw, ImVec2(gameOrigin_.x + size.x, gameOrigin_.y), *client->cellStreamer(), client->streamingCenter());
         draw->PopClipRect();
     }
     if (!gameHasCamera_) {

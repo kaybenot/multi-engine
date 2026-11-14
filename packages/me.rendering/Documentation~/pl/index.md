@@ -5,6 +5,7 @@ Jak wygląda świat, jako zwykłe dane wspólne dla wszystkich procesów. Ten pa
 | Komponent | Co to jest |
 |---|---|
 | [Model](api:Model) | siatka z materiałem, kolorem, flagami cieni i warstwami renderowania; bez siatki = zastępczy sześcian 1 m |
+| [Foliage](api:Foliage) | wiele kopii jednego modelu (trawa, krzaki, drzewa) bez encji dla każdej: kopie są w pliku `.foliage` i rysowane jako instancje jednej siatki, do pewnej odległości od kamery. Hierarchy → **Zamień na roślinność** robi ją z encji pokazujących ten sam model |
 | [DirectionalLight](api:DirectionalLight) | słońce: równoległe światło z kaskadowymi cieniami |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | światła lokalne o zasięgu, opcjonalnie z cieniami |
 | [AmbientLight](api:AmbientLight) | kolory nieba / horyzontu / ziemi, lekko oświetlające wszystko |

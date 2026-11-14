@@ -4,6 +4,7 @@ me_add_package(
     TARGET me_rendering
     SOURCES
         src/Mesh.cpp
+        src/Foliage.cpp
         src/Material.cpp
         src/RenderComponents.cpp
         src/SkinnedPose.cpp

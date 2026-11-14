@@ -131,6 +131,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::Terrain: return tr("Terrain");
         case AssetType::TerrainMaterial: return tr("Terrain Material");
         case AssetType::Map: return tr("Map");
+        case AssetType::Foliage: return tr("Foliage");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -202,6 +203,9 @@ void EditorApp::drawPlaySettings() {
         if (session_) session_->setNetworkConditions(playSettings_.network);
     }
     ui::sliderFloat(tr("Time scale"), &timeScale_, 0.1f, 4.0f, "x%.3f", 0.001f, 100.0f, 0.01f);
+    ImGui::Checkbox(tr("Streaming overlay (Game view)"), &streamingOverlay_);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("%s", tr("Open worlds: the cells loaded around the camera, their memory and loading times."));
 
     if (running) {
         ImGui::SeparatorText(tr("Clients"));

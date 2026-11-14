@@ -21,6 +21,8 @@
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
 #include "me/netcode/NetComponents.h"
+#include "me/editor/Platform.h"
+#include "me/rendering/Foliage.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
 
@@ -250,6 +252,57 @@ void EditorApp::moveToFolder(const std::vector<EntityId>& entities, const std::s
     if (!folder.empty()) edit_.addFolder(folder);
 }
 
+// Entities that all show the same model, as one Foliage entity (the copies in a .foliage file).
+bool EditorApp::convertToFoliage(const std::vector<EntityId>& entities) {
+    World& world = edit_.world();
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId transformId = reg.idOf(kTransformName), modelId = reg.idOf(kModelName), foliageId = reg.idOf(kFoliageName);
+    if (entities.size() < 2 || modelId == kInvalidComponent || foliageId == kInvalidComponent) return false;
+    uint64_t mesh = 0, material = 0;
+    Vec3 center;
+    for (EntityId e : entities) {
+        const auto* m = static_cast<const Model*>(world.get(modelId, e));
+        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+        if (!m || !t || (mesh && m->mesh != mesh)) return false;
+        mesh = m->mesh;
+        material = m->material;
+        center = center + t->position * (1.0f / static_cast<float>(entities.size()));
+    }
+    std::vector<FoliageInstance> instances;
+    for (EntityId e : entities) {
+        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+        instances.push_back({t->position - center, t->yaw, t->scale.y});
+    }
+    const std::string base = assets_.find(mesh) ? pathToUtf8(assets_.find(mesh)->path.stem()) : std::string("Foliage");
+    fs::path file;
+    for (int i = 1;; ++i) {
+        file = project_.assetsDir() / "Foliage" / pathFromUtf8(i == 1 ? base + ".foliage" : base + " " + std::to_string(i) + ".foliage");
+        std::error_code ec;
+        if (!fs::exists(file, ec)) break;
+    }
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    std::string error;
+    if (!writeFoliage(file, instances, &error)) {
+        logError("{}", error);
+        return false;
+    }
+    const AssetId id = assets_.ensure(file);
+    invalidateFolderListings();
+    const EntityId foliage = createEntity(trf("{} (foliage)", base).c_str());
+    static_cast<Transform*>(world.get(transformId, foliage))->position = center;
+    auto* f = static_cast<Foliage*>(world.add(foliageId, foliage));
+    f->instances = id;
+    f->mesh = mesh;
+    f->material = material;
+    if (const ComponentId staticId = reg.idOf(kStaticName); staticId != kInvalidComponent) world.add(staticId, foliage);  // part of the level
+    for (EntityId e : entities) edit_.destroy(e);
+    edit_.markChanged();
+    clickSelect(foliage, false, false);
+    logInfo("{}", trf("{} entities -> {} ({} instances)", entities.size(), pathToUtf8(file.filename()), instances.size()));
+    return true;
+}
+
 void EditorApp::setStatic(const std::vector<EntityId>& entities, bool isStatic) {
     World& world = edit_.world();
     const ComponentRegistry& reg = world.registry();
@@ -343,6 +396,9 @@ void EditorApp::drawEntityContextMenu(EntityId e) {
             m.locked = !locked;
             edit_.setMeta(x, m);
         }
+    if (chosen.size() > 1 && edit_.registry().idOf(kFoliageName) != kInvalidComponent &&
+        ImGui::MenuItem(tr("Convert to Foliage (one entity, the copies in a .foliage file)")))
+        if (!convertToFoliage(chosen)) logWarn("{}", tr("Foliage needs entities that all show the same model."));
     if (const ComponentId staticId = edit_.registry().idOf(kStaticName); staticId != kInvalidComponent) {
         const bool isStatic = edit_.world().has(staticId, e);
         if (ImGui::MenuItem(isStatic ? tr("Not Static (replicate it)") : tr("Mark Static (part of the level, never sent)")))

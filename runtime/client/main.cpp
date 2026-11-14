@@ -6,6 +6,7 @@
 // several clients on one machine with different settings.
 //
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
+// F3 shows the cells of a streaming map (an open world) around the camera.
 //
 // Connects to a game server over UDP, receives the world through replication (plus the
 // default map's ClientOnly and Static entities, created locally: the camera, the level), renders what the active camera entity
@@ -37,6 +38,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
 #include "me/render/InputCollector.h"
+#include "me/render/StreamingOverlay.h"
 #include "me/render/ViewOverlay.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/render/WorldView.h"
@@ -115,19 +117,23 @@ int main(int argc, char** argv) {
 
     // The client part of a map (its ClientOnly and Static entities: the camera, the level): the map
     // players start in right away, others when the server moves the player there.
-    auto loadMap = [&game](World& world, const std::string& name) {
+    // A streaming map (an open world): its global part now, the cells around the camera while playing.
+    auto loadMap = [&game](ClientHost& client, const std::string& name) {
         std::vector<EntityId> created;
         const MapDefinition* map = game.maps().find(name);
         if (!map) {
             logError("the server sent this client to the map {}, which this build does not have", name);
             return created;
         }
+        const std::filesystem::path content = game.directory() / "Content";
         std::vector<std::string> warnings;
-        for (const nlohmann::json& scene : loadMapScenes(*map, game.directory() / "Content", &warnings)) {
-            const std::vector<EntityId> part = loadClientPart(world, scene, &warnings);
+        for (const nlohmann::json& scene : loadMapScenes(*map, content, &warnings, false)) {
+            const std::vector<EntityId> part = loadClientPart(client.world(), scene, &warnings);
             created.insert(created.end(), part.begin(), part.end());
         }
         for (const auto& w : warnings) logWarn("{}: {}", name, w);
+        if (map->streaming.enabled && !map->cells.empty())
+            client.setCellStreamer(std::make_unique<CellStreamer>(cellsFromFolder(content / map->cells)));
         return created;
     };
 
@@ -139,6 +145,7 @@ int main(int argc, char** argv) {
     std::vector<render::DrawItem> items;
     double time = 0;
     bool toggleProfile = false;
+    bool streamingOverlay = false;  // F3: the cells of a streaming map
 
     auto disconnect = [&] {
         if (!connection.host) return;
@@ -175,6 +182,7 @@ int main(int argc, char** argv) {
             input.focused = 0;
         }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) streamingOverlay = !streamingOverlay;
     })) {
         ME_PROFILE_FRAME("Client");
         auto now = std::chrono::steady_clock::now();
@@ -249,6 +257,9 @@ int main(int argc, char** argv) {
         if (profiling::Controller* control = profiling::controller(); control && control->recording())
             ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
         ImGui::End();
+        if (streamingOverlay && connection.host && connection.host->cellStreamer())
+            render::drawStreamingOverlay(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y), *connection.host->cellStreamer(),
+                                         connection.host->streamingCenter());
         // Loading screen: between a map change and the first state of the new map instance.
         if (connection.host && connection.host->connected() && !connection.host->map().empty() && !connection.host->mapReady()) {
             ImDrawList* fg = ImGui::GetForegroundDrawList();

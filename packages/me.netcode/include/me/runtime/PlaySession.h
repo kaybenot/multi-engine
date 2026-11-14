@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/maps/CellStreamer.h"
 #include "me/maps/Maps.h"
 #include "me/net/LoopbackTransport.h"
 #include "me/runtime/GameModule.h"
@@ -23,6 +24,9 @@ namespace me {
 struct PlayMap {
     MapDefinition map;
     std::vector<std::string> scenesJson;  // in the order of map.scenes
+    // A streaming map: its cells (me/maps/MapCells.h). The server loads them all, clients stream them
+    // around their camera (CellStreamer). Null: not streaming.
+    std::shared_ptr<const CellSplit> cells;
 
     static PlayMap fromScene(std::string name, std::string sceneJson);  // a Shared map of one scene
 };
@@ -75,7 +79,8 @@ private:
     const PackageSet* modules_;
     PlaySettings settings_;
     MapRegistry maps_;
-    std::unordered_map<std::string, std::vector<nlohmann::json>> scenes_;  // map name -> its scenes, parsed
+    std::unordered_map<std::string, std::vector<nlohmann::json>> scenes_;  // map name -> its scenes, parsed (+ its cells, last)
+    std::unordered_map<std::string, std::shared_ptr<const CellSplit>> cells_;  // streaming maps: their cells
     std::unordered_map<ConnectionId, int> clientOfLink_;  // loopback link -> test client index
     ConnectionId linksMade_ = 0;
     // The start of a test client: clientStartMaps[index] ("Map" / "Map#2"), else startMap.

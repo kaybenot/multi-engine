@@ -60,6 +60,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".terrain") return AssetType::Terrain;       // package me.terrain
     if (ext == ".terrainmat") return AssetType::TerrainMaterial;
     if (ext == ".map") return AssetType::Map;  // package me.netcode
+    if (ext == ".foliage") return AssetType::Foliage;  // package me.rendering
     if (ext == ".txt" || ext == ".json" || ext == ".md" || ext == ".csv" || ext == ".xml") return AssetType::Text;
     return AssetType::Unknown;
 }
@@ -86,6 +87,7 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::Terrain: return "terrain";
         case AssetType::TerrainMaterial: return "terrain material";
         case AssetType::Map: return "map";
+        case AssetType::Foliage: return "foliage";
         default: return "file";
     }
 }
