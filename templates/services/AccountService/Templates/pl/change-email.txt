@@ -1,0 +1,10 @@
+Subject: Potwierdź nowy adres e-mail w {{game}}
+Cześć {{name}},
+
+potwierdź, że {{email}} to twój nowy adres e-mail w {{game}}:
+
+{{link}}
+
+Link działa raz i wygasa za {{hours}} godz. Do tego czasu konto zostaje przy starym adresie.
+
+{{game}}

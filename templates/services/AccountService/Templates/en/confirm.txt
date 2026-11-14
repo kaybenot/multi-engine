@@ -1,0 +1,10 @@
+Subject: Confirm your email for {{game}}
+Hi {{name}},
+
+thanks for creating an account for {{game}}. Confirm your email address by opening this link:
+
+{{link}}
+
+The link works once and expires in {{hours}} hours. If you did not create this account, ignore this email.
+
+{{game}}

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- End-to-end test of the account service template (templates/services/AccountService) with the
+       engine's me.auth.ticket provider: registration, the confirmation mail (file sender), sign-in,
+       refresh rotation, lockout, password reset, email change, deletion. Run by `build.bat test`, or:
+
+         dotnet bin/tests/AccountService/AccountService.Tests.dll -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\bin\tests\AccountService\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\templates\services\AccountService\AccountService.csproj" />
+    <!-- the engine's assemblies are referenced directly so they are copied next to the test -->
+    <ProjectReference Include="..\..\managed\Engine.Managed\Engine.Managed.csproj" />
+    <ProjectReference Include="..\..\packages\me.auth\Managed\MultiEngine.Auth.csproj" />
+    <ProjectReference Include="..\..\packages\me.auth.ticket\Managed\MultiEngine.Auth.Ticket.csproj" />
+  </ItemGroup>
+</Project>

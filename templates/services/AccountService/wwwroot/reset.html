@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Password</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1 data-t="newPassword"></h1>
+    <form id="reset">
+      <input name="password" type="password" required minlength="10" autocomplete="new-password" data-ph="newPassword">
+      <button data-t="save"></button>
+      <p id="reset-message" class="message"></p>
+    </form>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

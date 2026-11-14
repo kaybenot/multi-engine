@@ -127,8 +127,12 @@ if /i "%ACTION%"=="test" (
     rem modeler: shapes, editing operations, booleans, .polymesh files, imported triangles to polygons
     "%BIN%\modeler_tests.exe" || exit /b 1
     echo.
-    echo === Testy C# ^(baza danych, prefs^) ===
+    echo === Testy C# ^(baza danych, prefs, konta^) ===
     dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1
+    echo.
+    echo === Usluga kont ^(templates\services\AccountService^) ===
+    dotnet build tests\AccountService.Tests -c %CONFIG% -nologo -v:minimal || exit /b 1
+    dotnet bin\tests\AccountService\AccountService.Tests.dll || exit /b 1
 )
 if /i "%ACTION%"=="editor" (
     echo.

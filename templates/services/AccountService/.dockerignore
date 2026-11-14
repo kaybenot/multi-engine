@@ -1,0 +1,6 @@
+bin/
+obj/
+out/
+keys/
+mail-outbox/
+*.db

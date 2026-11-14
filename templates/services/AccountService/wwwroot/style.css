@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; --accent: #3b6fd8; }
+body { font-family: system-ui, sans-serif; margin: 0; display: flex; justify-content: center; }
+main { width: 100%; max-width: 380px; padding: 24px 16px; }
+h1 { font-size: 1.3rem; margin: 1.5rem 0 0.6rem; }
+form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+input, button { font: inherit; padding: 9px 10px; border-radius: 6px; border: 1px solid #8888; }
+button { background: var(--accent); color: white; border: none; cursor: pointer; }
+.message { min-height: 1.2em; margin: 4px 0; }
+.error { color: #d33; }

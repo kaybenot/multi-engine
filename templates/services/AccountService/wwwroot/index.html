@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1 data-t="register"></h1>
+    <form id="register">
+      <input name="email" type="email" required autocomplete="email" data-ph="email">
+      <input name="name" maxlength="32" data-ph="name">
+      <input name="password" type="password" required minlength="10" autocomplete="new-password" data-ph="password">
+      <button data-t="register"></button>
+      <p id="register-message" class="message"></p>
+    </form>
+    <h1 data-t="login"></h1>
+    <form id="login">
+      <input name="email" type="email" required autocomplete="email" data-ph="email">
+      <input name="password" type="password" required autocomplete="current-password" data-ph="password">
+      <button data-t="login"></button>
+      <p id="login-message" class="message"></p>
+    </form>
+    <p><a href="forgot.html" data-t="forgot"></a></p>
+    <form id="resend">
+      <input name="email" type="email" required data-ph="email">
+      <button data-t="resend"></button>
+      <p id="resend-message" class="message"></p>
+    </form>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

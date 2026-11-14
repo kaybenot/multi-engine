@@ -98,9 +98,12 @@ if [ "$ACTION" = test ]; then
         if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
     done
     if [ -f bin/tests/Engine.Managed.Tests.dll ]; then
-        echo "=== C# tests (database, prefs) ==="
+        echo "=== C# tests (database, prefs, accounts) ==="
         dotnet bin/tests/Engine.Managed.Tests.dll
     fi
+    echo "=== The account service template (templates/services/AccountService) ==="
+    dotnet build tests/AccountService.Tests -c "$CONFIG" -nologo -v:minimal
+    dotnet bin/tests/AccountService/AccountService.Tests.dll
 fi
 if [ "$ACTION" = editor ]; then
     "$BUILDDIR/bin/editor" "${EDITOR_ARGS[@]}" &

@@ -332,6 +332,16 @@ potem `ticket` z zapisanym refresh tokenem); jeśli żaden nie da poświadczenia
   Test z App ID 480 działa, gdy ustawione jest `ME_TEST_STEAM_SDK` (i opcjonalnie `STEAM_WEB_API_KEY`).
 * **Linki między stronami pakietów**: `package:me.auth` (konwencja generatora dokumentacji).
 
+* **Etap 5 — usługa kont**: ASP.NET Core minimal API, ADO.NET z tymi samymi sterownikami co `Engine.DatabaseDrivers`
+  (wersje przypięte tak samo), Argon2id z NuGet `Konscious.Security.Cryptography.Argon2` (MIT; .NET nie ma Argon2).
+  Oprócz biletu i refresh tokenu logowanie daje `accessToken` (JWT, 15 min, audience `<PublicUrl>#account`) dla stron
+  witryny (`/api/me`, zmiana hasła i maila, usunięcie konta). Rotacja refresh tokenów z wykrywaniem ponownego użycia
+  (wylogowanie wszędzie). Blokada po błędnych hasłach liczona w pamięci per e-mail także dla nieistniejących adresów
+  (brak enumeracji) + limit per IP z wbudowanego rate limitera. Linki z maili prowadzą do stron (`confirm.html`,
+  `reset.html`), które robią POST — GET nie zużywa tokenu (skanery poczty otwierają linki). Amazon SES przez SMTP
+  zamiast własnego podpisu SigV4. Test end-to-end w `tests/AccountService.Tests` (poza szablonem, bo szablon się
+  kopiuje), uruchamiany przez `build.bat test` / `build.sh test`.
+
 ---
 
 ## Postęp
@@ -340,5 +350,5 @@ potem `ticket` z zapisanym refresh tokenem); jeśli żaden nie da poświadczenia
 - [x] 2. Rdzeń `me.auth`
 - [x] 3. Dostawcy JWT i webhook
 - [x] 4. Steam
-- [ ] 5. Usługa kont
+- [x] 5. Usługa kont
 - [ ] 6. Edytor, admin, UI, dokumentacja

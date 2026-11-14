@@ -1,0 +1,10 @@
+Subject: Potwierdź adres e-mail w {{game}}
+Cześć {{name}},
+
+dziękujemy za założenie konta w {{game}}. Potwierdź adres e-mail, otwierając ten link:
+
+{{link}}
+
+Link działa raz i wygasa za {{hours}} godz. Jeśli to nie ty zakładałeś konto, zignoruj tę wiadomość.
+
+{{game}}

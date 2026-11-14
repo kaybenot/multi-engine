@@ -1,0 +1,11 @@
+Subject: Reset your {{game}} password
+Hi {{name}},
+
+open this link to choose a new password:
+
+{{link}}
+
+The link works once and expires in {{minutes}} minutes. Setting a new password signs you out everywhere.
+If you did not ask for this, ignore this email: your password stays as it is.
+
+{{game}}

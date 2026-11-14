@@ -1,0 +1,10 @@
+Subject: Confirm your new email for {{game}}
+Hi {{name}},
+
+confirm that {{email}} is your new email address for {{game}}:
+
+{{link}}
+
+The link works once and expires in {{hours}} hours. Until then your account keeps its old address.
+
+{{game}}

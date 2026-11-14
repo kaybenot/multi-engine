@@ -1,0 +1,11 @@
+Subject: Your {{game}} account
+Hi,
+
+someone (probably you) tried to create a {{game}} account with this email address, but you already have one.
+If you forgot your password, reset it here:
+
+{{link}}
+
+If it was not you, ignore this email: nothing has changed.
+
+{{game}}

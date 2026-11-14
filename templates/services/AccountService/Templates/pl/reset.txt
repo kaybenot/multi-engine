@@ -1,0 +1,11 @@
+Subject: Nowe hasło w {{game}}
+Cześć {{name}},
+
+otwórz ten link, żeby ustawić nowe hasło:
+
+{{link}}
+
+Link działa raz i wygasa za {{minutes}} min. Ustawienie nowego hasła wyloguje cię ze wszystkich urządzeń.
+Jeśli to nie ty prosiłeś o zmianę, zignoruj tę wiadomość: hasło się nie zmieni.
+
+{{game}}

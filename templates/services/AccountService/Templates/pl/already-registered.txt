@@ -1,0 +1,11 @@
+Subject: Twoje konto w {{game}}
+Cześć,
+
+ktoś (pewnie ty) próbował założyć konto w {{game}} na ten adres e-mail, ale masz już konto.
+Jeśli nie pamiętasz hasła, ustaw nowe tutaj:
+
+{{link}}
+
+Jeśli to nie ty, zignoruj tę wiadomość: nic się nie zmieniło.
+
+{{game}}
