@@ -29,7 +29,7 @@ using render::rotationMatrix;
 
 render::Mat4 compose(const Transform& t) {
     float r[3][3];
-    rotationMatrix(t.yaw, t.pitch, t.roll, r);
+    rotationMatrix(t.rotation, r);
     const float s[3] = {t.scale.x, t.scale.y, t.scale.z};
     render::Mat4 m = render::Mat4::identity();
     for (int col = 0; col < 3; ++col)
@@ -40,7 +40,7 @@ render::Mat4 compose(const Transform& t) {
     return m;
 }
 
-void decompose(const render::Mat4& m, Vec3& position, float& yaw, float& pitch, float& roll, Vec3& scale) {
+void decompose(const render::Mat4& m, Vec3& position, Quat& rotation, Vec3& scale) {
     position = {m.m[3][0], m.m[3][1], m.m[3][2]};
     float s[3], r[3][3];
     for (int col = 0; col < 3; ++col) {
@@ -48,9 +48,7 @@ void decompose(const render::Mat4& m, Vec3& position, float& yaw, float& pitch, 
         for (int row = 0; row < 3; ++row) r[row][col] = s[col] > 1e-8f ? m.m[col][row] / s[col] : 0.0f;
     }
     scale = {s[0], s[1], s[2]};
-    pitch = std::asin(std::clamp(-r[1][2], -1.0f, 1.0f));
-    yaw = std::atan2(r[0][2], r[2][2]);
-    roll = std::atan2(r[1][0], r[1][1]);
+    rotation = quatFromMatrix(r);
 }
 
 // Inverse rotation (world -> local) of a vector.
@@ -218,15 +216,11 @@ bool EditorApp::drawGizmo() {
 
     if (ImGuizmo::Manipulate(&view.m[0][0], &proj.m[0][0], op, mode, &model.m[0][0], nullptr, snap_ ? snapValues : nullptr)) {
         Vec3 position, scale;
-        float yaw, pitch, roll;
-        decompose(model, position, yaw, pitch, roll, scale);
+        Quat rotation;
+        decompose(model, position, rotation, scale);
         // Only take what this operation changes (avoids float noise in the other values).
         if (op == ImGuizmo::TRANSLATE) t->position = position;
-        if (op == ImGuizmo::ROTATE) {
-            t->yaw = yaw;
-            t->pitch = pitch;
-            t->roll = roll;
-        }
+        if (op == ImGuizmo::ROTATE) t->rotation = rotation;
         if (op == ImGuizmo::SCALE) t->scale = scale;
         if (!session_) edit_.markChanged();
     }
@@ -460,7 +454,7 @@ void EditorApp::drawViewport() {
                     const auto* cam = cameraId != kInvalidComponent ? static_cast<const Camera*>(world->get(cameraId, e)) : nullptr;
                     if (selectedOne && cam) {
                         float r[3][3];
-                        render::rotationMatrix(t.yaw, t.pitch, t.roll, r);
+                        render::rotationMatrix(t.rotation, r);
                         const Vec3 right{r[0][0], r[1][0], r[2][0]}, up{r[0][1], r[1][1], r[2][1]}, forward{-r[0][2], -r[1][2], -r[2][2]};
                         const float aspect = requestedGameSize_.y > 0 ? requestedGameSize_.x / requestedGameSize_.y : 16.0f / 9.0f;
                         const bool ortho = cam->projection == static_cast<uint32_t>(CameraProjection::Orthographic);
@@ -490,7 +484,7 @@ void EditorApp::drawViewport() {
                 const ImU32 color = selectedOne ? IM_COL32(255, 220, 90, 255) : IM_COL32(255, 220, 90, 170);
                 const ImU32 shapeColor = selectedOne ? IM_COL32(255, 220, 90, 200) : IM_COL32(255, 220, 90, 70);
                 float r[3][3];
-                render::rotationMatrix(t.yaw, t.pitch, t.roll, r);
+                render::rotationMatrix(t.rotation, r);
                 const Vec3 right{r[0][0], r[1][0], r[2][0]}, up{r[0][1], r[1][1], r[2][1]}, forward{-r[0][2], -r[1][2], -r[2][2]};
                 const auto* point = pointId != kInvalidComponent ? static_cast<const PointLight*>(world->get(pointId, e)) : nullptr;
                 const auto* spot = spotId != kInvalidComponent ? static_cast<const SpotLight*>(world->get(spotId, e)) : nullptr;
@@ -708,9 +702,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
             in.position[0] = t.position.x;
             in.position[1] = t.position.y;
             in.position[2] = t.position.z;
-            in.yaw = t.yaw;
-            in.pitch = t.pitch;
-            in.roll = t.roll;
+            toYawPitchRoll(t.rotation, in.yaw, in.pitch, in.roll);
             in.scale[0] = t.scale.x;
             in.scale[1] = t.scale.y;
             in.scale[2] = t.scale.z;

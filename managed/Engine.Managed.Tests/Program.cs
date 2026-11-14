@@ -85,6 +85,7 @@ internal static partial class Program
         Test("input: composites, dead zone, strongest binding, modifier", InputValues);
         Test("input: disabled maps, focus, unknown actions, rebinding", InputMapsAndRebinding);
         Test("maps: [OnMaps] patterns, instance names", MapPatterns);
+        Test("transform: rotation, yaw / pitch / roll, forward, LookAt", TransformRotation);
         Test("auth: settings, profiles, ${NAME}", AuthSettings);
         Test("auth: session tickets", AuthSessionTickets);
         Test("auth: the server's pipeline (providers, bans, admission, duplicates, no blocking)", AuthServerPipeline);

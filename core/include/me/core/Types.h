@@ -23,6 +23,11 @@ struct Vec3 {
     float x = 0, y = 0, z = 0;
 };
 
+// A rotation as a unit quaternion (x, y, z, w); the default is no rotation. Helpers: me/core/Math.h.
+struct Quat {
+    float x = 0, y = 0, z = 0, w = 1;
+};
+
 inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 inline Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 inline Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }

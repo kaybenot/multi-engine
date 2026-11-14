@@ -283,7 +283,8 @@ WaterSample sampleWater(const World& world, Vec3 p, double time) {
         const auto* s = static_cast<const WaterSurface*>(world.get(waterId, e));
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
         if (!s || !t) continue;
-        const Vec3 r{std::cos(t->yaw), 0.0f, -std::sin(t->yaw)}, z{std::sin(t->yaw), 0.0f, std::cos(t->yaw)};
+        const float yaw = yawOf(t->rotation);
+        const Vec3 r{std::cos(yaw), 0.0f, -std::sin(yaw)}, z{std::sin(yaw), 0.0f, std::cos(yaw)};
         const Vec3 d = p - t->position;
         const float x = d.x * r.x + d.z * r.z, zz = d.x * z.x + d.z * z.z;
         if (s->type == static_cast<uint32_t>(WaterType::Ocean)) {

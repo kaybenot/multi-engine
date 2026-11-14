@@ -269,7 +269,7 @@ std::vector<PlacedVolume> TerrainEditor::volumesOf(const World& world) const {
         const auto* v = static_cast<const TerrainVolume*>(world.get(volumeId, e));
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
         if (!v || !t) continue;
-        out.push_back({*v, t->position, t->yaw, e});
+        out.push_back({*v, t->position, yawOf(t->rotation), e});
     }
     sortVolumes(out);
     return out;
@@ -763,7 +763,7 @@ void TerrainEditor::registerTools(ToolRegistry& tools) {
             auto* t = const_cast<Transform*>(transformOf(world, e));
             if (!v || !t) throw ToolError("The volume could not be created.");
             t->position = args.vec3("position");
-            t->yaw = static_cast<float>(args.number("yaw", 0.0)) * 3.14159265f / 180.0f;
+            t->rotation = quatFromYawPitchRoll(static_cast<float>(args.number("yaw", 0.0)) * 3.14159265f / 180.0f);
             if (args.has("size")) v->size = args.vec3("size");
             if (args.has("slope")) v->slope = static_cast<float>(args.number("slope"));
             if (args.has("width")) v->width = static_cast<float>(args.number("width"));

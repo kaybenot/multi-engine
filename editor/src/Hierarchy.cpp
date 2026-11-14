@@ -271,7 +271,7 @@ bool EditorApp::convertToFoliage(const std::vector<EntityId>& entities) {
     std::vector<FoliageInstance> instances;
     for (EntityId e : entities) {
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
-        instances.push_back({t->position - center, t->yaw, t->scale.y});
+        instances.push_back({t->position - center, yawOf(t->rotation), t->scale.y});
     }
     const std::string base = assets_.find(mesh) ? pathToUtf8(assets_.find(mesh)->path.stem()) : std::string("Foliage");
     fs::path file;

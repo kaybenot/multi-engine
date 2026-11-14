@@ -265,8 +265,7 @@ void EditorApp::drawCreateEntityItems() {
             EntityId e = createEntity("Sun");
             if (Transform* t = edit_.world().get<Transform>(e)) {
                 t->position.y += 10.0f;
-                t->yaw = 0.6f;     // from the side and above, like late morning
-                t->pitch = -0.9f;
+                t->rotation = quatFromYawPitchRoll(0.6f, -0.9f);  // from the side and above, like late morning
             }
             edit_.world().add<DirectionalLight>(e);
         }
@@ -284,7 +283,7 @@ void EditorApp::drawCreateEntityItems() {
             EntityId e = createEntity("Spot Light");
             if (Transform* t = edit_.world().get<Transform>(e)) {
                 t->position.y += 4.0f;
-                t->pitch = -1.5708f;  // shines down (lights point along the entity's forward axis, -Z)
+                t->rotation = quatFromYawPitchRoll(0.0f, -1.5708f);  // shines down (lights point along the entity's forward axis, -Z)
             }
             edit_.world().add<SpotLight>(e);
         }
@@ -292,7 +291,7 @@ void EditorApp::drawCreateEntityItems() {
             EntityId e = createEntity("Area Light");
             if (Transform* t = edit_.world().get<Transform>(e)) {
                 t->position.y += 3.0f;
-                t->pitch = -1.5708f;
+                t->rotation = quatFromYawPitchRoll(0.0f, -1.5708f);
             }
             edit_.world().add<AreaLight>(e);
         }

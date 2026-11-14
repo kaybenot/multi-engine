@@ -105,7 +105,8 @@ public:
             const auto* t = static_cast<const Transform*>(view.world->get(transformId, e));
             if (!s || !t || s->type == static_cast<uint32_t>(WaterType::Ocean)) continue;
             const ImU32 color = e == view.selected ? ui::accentColor() : IM_COL32(90, 170, 230, 120);
-            const Vec3 r{std::cos(t->yaw), 0.0f, -std::sin(t->yaw)}, z{std::sin(t->yaw), 0.0f, std::cos(t->yaw)};
+            const float yaw = yawOf(t->rotation);
+            const Vec3 r{std::cos(yaw), 0.0f, -std::sin(yaw)}, z{std::sin(yaw), 0.0f, std::cos(yaw)};
             const float hx = std::abs(s->size.x) * 0.5f, hz = std::abs(s->size.z) * 0.5f, depth = std::abs(s->size.y);
             auto at = [&](float x, float y, float zz) { return t->position + r * x + Vec3{0, y, 0} + z * zz; };
             const Vec3 top[4] = {at(-hx, 0, -hz), at(hx, 0, -hz), at(hx, 0, hz), at(-hx, 0, hz)};

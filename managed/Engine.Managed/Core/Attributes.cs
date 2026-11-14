@@ -19,6 +19,8 @@ public enum FieldKind : byte
     Asset = 6,
     /// <summary>A <see cref="FixedString64"/>: only the used bytes are sent.</summary>
     String = 7,
+    /// <summary>A Quaternion (rotation): "smallest three", 32 bits.</summary>
+    Quat = 8,
 }
 
 /// <summary>How, and to whom, a component field is replicated. Must match me::SyncMode (C++).</summary>

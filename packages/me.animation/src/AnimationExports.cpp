@@ -12,10 +12,7 @@ using namespace me;
 using namespace me::anim;
 
 namespace {
-// Rotation of an entity (R = Ry(yaw) * Rx(pitch) * Rz(roll), like Math.h) as a quaternion.
-Quat entityRotation(const Transform& t) {
-    return axisAngle({0, 1, 0}, t.yaw) * axisAngle({1, 0, 0}, t.pitch) * axisAngle({0, 0, 1}, t.roll);
-}
+Quat entityRotation(const Transform& t) { return normalize(t.rotation); }
 }  // namespace
 
 // host: ClientHost* (isServer == 0) or MapInstance* (a server world). out7 = world position xyz, world rotation

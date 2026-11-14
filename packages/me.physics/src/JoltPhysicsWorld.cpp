@@ -129,19 +129,16 @@ Vec3 fromJ(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 Vec3 fromJ(JPH::RVec3Arg v) { return {float(v.GetX()), float(v.GetY()), float(v.GetZ())}; }
 #endif
 
-// Engine convention: R = Ry(yaw) * Rx(pitch) * Rz(roll) (same as the shaders and the editor).
-JPH::Quat toQuat(float yaw, float pitch, float roll) {
-    return JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw) * JPH::Quat::sRotation(JPH::Vec3::sAxisX(), pitch) *
-           JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), roll);
+// Transform.rotation <-> Jolt (both x, y, z, w). A zero quaternion (default-initialized) is no rotation.
+JPH::Quat toJ(const Quat& q) {
+    const Quat n = me::normalize(q);
+    return JPH::Quat(n.x, n.y, n.z, n.w);
 }
-
-void fromQuat(JPH::QuatArg q, float& yaw, float& pitch, float& roll) {
-    JPH::Mat44 m = JPH::Mat44::sRotation(q.Normalized());
-    // m(row, col); see the decomposition in the editor viewport.
-    pitch = std::asin(std::clamp(-m(1, 2), -1.0f, 1.0f));
-    yaw = std::atan2(m(0, 2), m(2, 2));
-    roll = std::atan2(m(1, 0), m(1, 1));
+Quat fromJ(JPH::QuatArg q) {
+    const JPH::Quat n = q.Normalized();
+    return {n.GetX(), n.GetY(), n.GetZ(), n.GetW()};
 }
+bool sameRotation(const Quat& a, const Quat& b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
 
 bool nearlyEqual(Vec3 a, Vec3 b, float eps = 1e-5f) {
     return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
@@ -353,7 +350,7 @@ struct JoltPhysicsWorld::Impl {
         JPH::EMotionType motion = JPH::EMotionType::Static;
         bool lockRotation = false;
         Vec3 position;  // what physics last wrote / was told, to notice changes made by game code
-        float yaw = 0, pitch = 0, roll = 0;
+        Quat rotation;
         Vec3 velocity;
         bool seen = false;
     };
@@ -422,7 +419,7 @@ struct JoltPhysicsWorld::Impl {
             it = bodies.end();
         }
 
-        const JPH::Quat rotation = toQuat(t.yaw, t.pitch, t.roll);
+        const JPH::Quat rotation = toJ(t.rotation);
         if (it == bodies.end()) {
             JPH::RefConst<JPH::Shape> shape = characterProxy ? makeCharacterShape(cc->radius, cc->height)
                                                              : sharedShape(collider, t.scale, motion == JPH::EMotionType::Dynamic);
@@ -457,9 +454,7 @@ struct JoltPhysicsWorld::Impl {
             rec.motion = motion;
             rec.lockRotation = rb && rb->lockRotation;
             rec.position = t.position;
-            rec.yaw = t.yaw;
-            rec.pitch = t.pitch;
-            rec.roll = t.roll;
+            rec.rotation = t.rotation;
             rec.velocity = rb ? rb->velocity : Vec3{};
             rec.seen = true;
             bodies.emplace(e, rec);
@@ -468,7 +463,7 @@ struct JoltPhysicsWorld::Impl {
 
         BodyRec& rec = it->second;
         rec.seen = true;
-        const bool moved = !nearlyEqual(t.position, rec.position) || t.yaw != rec.yaw || t.pitch != rec.pitch || t.roll != rec.roll;
+        const bool moved = !nearlyEqual(t.position, rec.position) || !sameRotation(t.rotation, rec.rotation);
         if (moved) {
             if (motion == JPH::EMotionType::Kinematic && role == Role::Server) {
                 bi().MoveKinematic(rec.id, toJR(t.position), rotation, std::max(dt, 1e-4f));  // pushes what is in the way
@@ -478,9 +473,7 @@ struct JoltPhysicsWorld::Impl {
                                             motion == JPH::EMotionType::Dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
             }
             rec.position = t.position;
-            rec.yaw = t.yaw;
-            rec.pitch = t.pitch;
-            rec.roll = t.roll;
+            rec.rotation = t.rotation;
         }
         if (rb && motion == JPH::EMotionType::Dynamic && !nearlyEqual(rb->velocity, rec.velocity)) {
             bi().SetLinearVelocity(rec.id, toJ(rb->velocity));  // game code pushed it
@@ -549,7 +542,7 @@ struct JoltPhysicsWorld::Impl {
         rec.character = new JPH::CharacterVirtual(s, toJR(t.position), JPH::Quat::sIdentity(), e, &system);
         rec.radius = cc.radius;
         rec.height = cc.height;
-        rec.yaw = t.yaw;
+        rec.yaw = yawOf(t.rotation);
         rec.position = t.position;
         rec.velocity = cc.velocity;
         rec.character->SetLinearVelocity(toJ(cc.velocity));
@@ -580,7 +573,7 @@ struct JoltPhysicsWorld::Impl {
             rec.character->SetLinearVelocity(toJ(cc.velocity));
             rec.velocity = cc.velocity;
         }
-        rec.yaw = t.yaw;
+        rec.yaw = yawOf(t.rotation);
     }
 };
 
@@ -710,12 +703,10 @@ void JoltPhysicsWorld::step(World& world, float dt) {
         JPH::Quat q;
         im.bi().GetPositionAndRotation(rec.id, p, q);
         t->position = fromJ(p);
-        fromQuat(q, t->yaw, t->pitch, t->roll);
-        if (rec.lockRotation) t->pitch = t->roll = 0.0f;
+        t->rotation = fromJ(q);
+        if (rec.lockRotation) t->rotation = quatFromYawPitchRoll(yawOf(t->rotation));  // only turning around Y
         rec.position = t->position;
-        rec.yaw = t->yaw;
-        rec.pitch = t->pitch;
-        rec.roll = t->roll;
+        rec.rotation = t->rotation;
         if (auto* rb = rigidBodyId != kInvalidComponent ? static_cast<RigidBody*>(world.get(rigidBodyId, e)) : nullptr) {
             rb->velocity = fromJ(im.bi().GetLinearVelocity(rec.id));
             rec.velocity = rb->velocity;
@@ -802,7 +793,7 @@ void JoltPhysicsWorld::writeCharacter(World& world, EntityId e, const CharacterS
     if (it == impl_->characters.end()) return;
     if (auto* t = world.get<Transform>(e)) {
         t->position = state.position;
-        t->yaw = state.yaw;
+        t->rotation = quatFromYawPitchRoll(state.yaw);
     }
     if (auto* cc = world.get<CharacterController>(e)) {
         cc->velocity = state.velocity;

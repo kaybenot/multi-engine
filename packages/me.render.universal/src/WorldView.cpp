@@ -56,7 +56,7 @@ void appendFoliageItems(SceneRenderer& renderer, const Transform& t, const Folia
         Transform it = t;
         it.position = t.position + i.position;
         if (camera && max2 > 0.0f && distanceSq(it.position, *camera) > max2) continue;
-        it.yaw = t.yaw + i.yaw;
+        it.rotation = t.rotation * quatFromYawPitchRoll(i.yaw);
         it.scale = t.scale * i.scale;
         appendModelItems(renderer, makeDrawItem(renderer, it, &model), &model, out);
     }
@@ -140,7 +140,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         Transform t = *stored;
         if (client) client->sampleTransform(e, t);
         float r[3][3];
-        rotationMatrix(t.yaw, t.pitch, t.roll, r);
+        rotationMatrix(t.rotation, r);
         f.position = t.position;
         f.right = normalize(Vec3{r[0][0], r[1][0], r[2][0]});
         f.up = normalize(Vec3{r[0][1], r[1][1], r[2][1]});
@@ -261,7 +261,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
                 Transform t = *stored;
                 if (client) client->sampleTransform(e, t);
                 sw.position = t.position;
-                sw.yaw = t.yaw;
+                sw.yaw = yawOf(t.rotation);
             }
             sw.entity = e;
             out.waters.push_back(sw);
@@ -290,9 +290,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         Transform t = *stored;
         if (client) client->sampleTransform(e, t);
         se.position = t.position;
-        se.yaw = t.yaw;
-        se.pitch = t.pitch;
-        se.roll = t.roll;
+        toYawPitchRoll(t.rotation, se.yaw, se.pitch, se.roll);
         se.scale = t.scale;
         return true;
     };
@@ -414,7 +412,7 @@ EntityId findActiveCamera(const World& world) {
 SceneView cameraView(const Transform& t, const Camera& c, float aspect) {
     SceneView v;
     float r[3][3];
-    rotationMatrix(t.yaw, t.pitch, t.roll, r);
+    rotationMatrix(t.rotation, r);
     // The inverse of the camera's placement (rotation transposed, no scale).
     Mat4 view = Mat4::identity();
     const float p[3] = {t.position.x, t.position.y, t.position.z};

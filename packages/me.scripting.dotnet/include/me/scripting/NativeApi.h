@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 13;
+inline constexpr uint32_t kApiVersion = 14;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -72,10 +72,10 @@ struct NativeApi {
     // client
     void (*clientSend)(void* client, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
     uint32_t (*clientId)(void* client);
-    int32_t (*clientSampleTransform)(void* client, uint32_t entity, float* position3, float* yaw);
+    int32_t (*clientSampleTransform)(void* client, uint32_t entity, float* position3, float* rotation4);  // v14: quaternion
 
     // assets (v2)
-    uint32_t (*instantiate)(void* world, uint64_t prefab, const float* position3, float yaw);  // 0 on failure
+    uint32_t (*instantiate)(void* world, uint64_t prefab, const float* position3, const float* rotation4);  // 0 on failure
 
     // input (v3; v9: InputState with gamepad, mouse position, released keys, cursor lock): the
     // me::InputState of a client (never null; all zero when it has no input). C# writes its

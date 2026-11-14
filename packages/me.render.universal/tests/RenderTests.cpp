@@ -1446,13 +1446,13 @@ void testCameras() {
     CHECK(!projectToScreen(v.viewProj(), Vec3{0, 2, 20}, sx, sy, depth));             // behind the camera
     CHECK(!v.drawGrid && std::abs(v.fovY - 60.0f * 3.14159265f / 180.0f) < 1e-5f);
     // Turned 90° left (yaw +90°): looks along -X.
-    t.yaw = 1.5707963f;
+    t.rotation = quatFromYawPitchRoll(1.5707963f);
     v = cameraView(t, cam, 1.0f);
     CHECK(projectToScreen(v.viewProj(), Vec3{-5, 2, 10}, sx, sy, depth) && std::abs(sx - 0.5f) < 1e-3f && std::abs(sy - 0.5f) < 1e-3f);
     // Orthographic: the size does not depend on the distance.
     cam.projection = static_cast<uint32_t>(CameraProjection::Orthographic);
     cam.orthographicSize = 5.0f;
-    t.yaw = 0;
+    t.rotation = Quat{};
     v = cameraView(t, cam, 1.0f);
     CHECK(v.orthographic);
     CHECK(projectToScreen(v.viewProj(), Vec3{0, 7, 0}, sx, sy, depth) && std::abs(sy - 0.0f) < 1e-4f);    // 5 m up = the top edge
@@ -1515,7 +1515,7 @@ void testVolumes() {
     box.blendDistance = 2.0f;
     Transform t;
     t.position = {100, 0, 0};
-    t.yaw = 0.7853982f;  // rotated 45 degrees: corners reach further along x
+    t.rotation = quatFromYawPitchRoll(0.7853982f);  // rotated 45 degrees: corners reach further along x
     CHECK(volumeWeight(box, t, {100, 1, 0}) == 1.0f);
     CHECK(volumeWeight(box, t, {100, 0, 6.5f}) == 1.0f);            // inside thanks to the rotation (a corner)
     CHECK(volumeWeight(box, t, {106.5f, 0, 0}) == 1.0f);

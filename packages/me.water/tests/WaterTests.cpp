@@ -113,7 +113,7 @@ int main() {
         const EntityId lake = world.create();
         Transform* lt = world.add<Transform>(lake);
         lt->position = {100, 12, 0};
-        lt->yaw = 0.5f;
+        lt->rotation = quatFromYawPitchRoll(0.5f);
         lt->scale = {1, 1, 1};
         WaterSurface ls;
         ls.type = static_cast<uint32_t>(WaterType::River);

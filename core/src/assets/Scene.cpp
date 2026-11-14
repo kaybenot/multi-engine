@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/core/Log.h"
+#include "me/core/Math.h"
 #include "me/world/Builtins.h"
 
 namespace me::scene {
@@ -47,6 +48,7 @@ json fieldToJson(const FieldDesc& f, const uint8_t* p) {
             }
         case FieldKind::Float: return f.size == 8 ? json(load<double>(p)) : json(load<float>(p));
         case FieldKind::Vec3: return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8)});
+        case FieldKind::Quat: return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8), load<float>(p + 12)});
         case FieldKind::Asset: return AssetDatabase::idToString(load<uint64_t>(p));
         case FieldKind::String: return std::string(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), f.size));
         case FieldKind::Raw:
@@ -90,6 +92,18 @@ bool jsonToField(const FieldDesc& f, const json& v, uint8_t* p) {
                 if (!v.is_array() || v.size() != 3) return false;
                 for (int i = 0; i < 3; ++i) store(p + i * 4, v[i].get<float>());
                 return true;
+            case FieldKind::Quat: {
+                if (v.is_object()) {  // {"yaw": degrees, "pitch": degrees, "roll": degrees} (tools, hand-written files)
+                    constexpr float k = 3.14159265f / 180.0f;
+                    const Quat q = quatFromYawPitchRoll(v.value("yaw", 0.0f) * k, v.value("pitch", 0.0f) * k, v.value("roll", 0.0f) * k);
+                    std::memcpy(p, &q, sizeof(q));
+                    return true;
+                }
+                if (!v.is_array() || v.size() != 4) return false;
+                const Quat q = normalize(Quat{v[0].get<float>(), v[1].get<float>(), v[2].get<float>(), v[3].get<float>()});
+                std::memcpy(p, &q, sizeof(q));
+                return true;
+            }
             case FieldKind::Asset: store(p, AssetDatabase::idFromString(v.get<std::string>())); return true;
             case FieldKind::String: {
                 std::string s = v.get<std::string>();
@@ -221,8 +235,25 @@ struct UpgraderEntry {
     std::string name;
     SceneUpgrader upgrade;
 };
+// 3: Transform's yaw / pitch / roll (radians) became one rotation (a quaternion).
+void upgradeTransformRotation(json& components) {
+    auto it = components.find(kTransformName);
+    if (it == components.end() || !it->is_object()) return;
+    json& t = *it;
+    if (t.contains("rotation")) return;
+    auto angle = [&](const char* name) {
+        auto a = t.find(name);
+        float v = a != t.end() && a->is_number() ? a->get<float>() : 0.0f;
+        if (a != t.end()) t.erase(a);
+        return v;
+    };
+    const float yaw = angle("yaw"), pitch = angle("pitch"), roll = angle("roll");
+    const Quat q = quatFromYawPitchRoll(yaw, pitch, roll);
+    t["rotation"] = json::array({q.x, q.y, q.z, q.w});
+}
+
 std::vector<UpgraderEntry>& upgraders() {
-    static std::vector<UpgraderEntry> list;
+    static std::vector<UpgraderEntry> list{{3, "core.transform.rotation", upgradeTransformRotation}};
     return list;
 }
 bool sceneLike(const json& j) { return j.is_object() && j.contains("entities") && j["entities"].is_array(); }
@@ -282,7 +313,7 @@ bool writeJson(const fs::path& path, const json& data, std::string* error) {
     return static_cast<bool>(out);
 }
 
-EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, float yaw, std::string* error) {
+EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation, std::string* error) {
     struct Cached {
         fs::file_time_type stamp;
         json data;
@@ -319,7 +350,7 @@ EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, 
     ComponentId tid = world.registry().idOf(kTransformName);
     auto* t = static_cast<Transform*>(world.add(tid, e));
     t->position = position;
-    t->yaw = yaw;
+    t->rotation = normalize(rotation);
     return e;
 }
 

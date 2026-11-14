@@ -72,7 +72,7 @@ public:
             auto* t = w.get<Transform>(e);
             float a = b->phase + time_ * b->speed;
             t->position = b->center + Vec3{std::cos(a) * b->radius, 0, std::sin(a) * b->radius};
-            t->yaw = std::remainder(a + 1.5708f, 6.2831853f);
+            t->rotation = quatFromYawPitchRoll(a + 1.5708f);
         }
         for (EntityId e : w.entitiesWith(w.registry().id<Walker>())) {
             auto* t = w.get<Transform>(e);

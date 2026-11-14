@@ -37,10 +37,15 @@ bool validateField(const ComponentDesc& c, const FieldDesc& f) {
         case FieldKind::String:
             if (f.size < 2) return bad("String must be at least 2 bytes");
             break;
+        case FieldKind::Quat:
+            if (f.size != 16) return bad("Quat must be 4 x float32");
+            if (f.quantBits && (f.quantBits < 6 || f.quantBits > 20)) return bad("Quat takes 6 to 20 bits per component");
+            if (f.flags) return bad("Quat takes no flags");
+            break;
         default: return bad("unknown field kind");
     }
     if (f.quantBits > 32) return bad("quantBits must be <= 32");
-    if (f.quantBits && !(f.quantMax > f.quantMin)) return bad("quantMax must be > quantMin");
+    if (f.quantBits && f.kind != FieldKind::Quat && !(f.quantMax > f.quantMin)) return bad("quantMax must be > quantMin");
     if ((f.flags & kFieldAngle) && !f.quantBits) return bad("an angle field must be quantized");
     if (f.flags & ~kFieldAngle) return bad("unknown field flags");
     if (static_cast<int>(f.mode) > static_cast<int>(SyncMode::OwnerOnly)) return bad("unknown sync mode");

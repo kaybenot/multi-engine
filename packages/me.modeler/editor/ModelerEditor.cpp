@@ -63,7 +63,7 @@ const std::vector<PaletteColor>& grayboxPalette() {
 
 Mat4 transformMatrix(const Transform& t) {
     float r[3][3];
-    rotationMatrix(t.yaw, t.pitch, t.roll, r);
+    rotationMatrix(t.rotation, r);
     const float s[3] = {t.scale.x, t.scale.y, t.scale.z};
     Mat4 m = Mat4::identity();
     for (int col = 0; col < 3; ++col)
@@ -417,7 +417,7 @@ EntityId ModelerEditor::createGraybox(const PolyMesh& mesh, const std::string& n
     World& world = context_->editWorld();
     if (Transform* t = world.get<Transform>(e)) {
         t->position = position;
-        t->yaw = yaw;
+        t->rotation = quatFromYawPitchRoll(yaw);
     }
     const ComponentId modelId = world.registry().idOf(kModelName);
     if (modelId != kInvalidComponent)
@@ -697,7 +697,7 @@ void ModelerEditor::opDetach(bool toNewObject) {
     World& world = context_->editWorld();
     const Transform t = world.get<Transform>(editEntity_) ? *world.get<Transform>(editEntity_) : Transform{};
     const EntityId keep = editEntity_;
-    const EntityId e = createGraybox(part, "Detached", t.position, t.yaw);
+    const EntityId e = createGraybox(part, "Detached", t.position, 0.0f);
     if (e != kInvalidEntity)
         if (Transform* nt = world.get<Transform>(e)) *nt = t;
     context_->selectEntity(keep);
@@ -1015,7 +1015,7 @@ void ModelerEditor::opReset(EntityId e) {
             std::reverse(f.uv.begin(), f.uv.end());
         }
     d->mesh.shape.reset();
-    t->yaw = t->pitch = t->roll = 0;
+    t->rotation = Quat{};
     t->scale = {1, 1, 1};
     store(id, true);
     history_.push_back("Freeze transform");

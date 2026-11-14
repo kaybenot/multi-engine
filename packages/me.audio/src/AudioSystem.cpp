@@ -15,7 +15,7 @@ namespace {
 // Rotation axes of an entity (R = Ry(yaw) * Rx(pitch) * Rz(roll)): forward = -Z, up = +Y.
 void axesOf(const Transform& t, Vec3& forward, Vec3& up) {
     float r[3][3];
-    rotationMatrix(t.yaw, t.pitch, t.roll, r);
+    rotationMatrix(t.rotation, r);
     forward = {-r[0][2], -r[1][2], -r[2][2]};
     up = {r[0][1], r[1][1], r[2][1]};
 }
@@ -196,7 +196,7 @@ void AudioSystem::updateGeometry(World& world) {
                 t = *stored;
             }
             float r[3][3];
-            rotationMatrix(t.yaw, t.pitch, t.roll, r);
+            rotationMatrix(t.rotation, r);
             const float half[3] = {0.5f * g->size.x * t.scale.x, 0.5f * g->size.y * t.scale.y, 0.5f * g->size.z * t.scale.z};
             AcousticBox box;
             box.center = t.position;

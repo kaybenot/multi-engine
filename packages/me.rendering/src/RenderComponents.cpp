@@ -146,7 +146,7 @@ float volumeWeight(const Volume& v, const Transform& t, Vec3 p) {
         distance = std::max(std::sqrt(lengthSq(d)) - std::abs(v.size.x) * s, 0.0f);
     } else {
         float r[3][3];
-        rotationMatrix(t.yaw, t.pitch, t.roll, r);
+        rotationMatrix(t.rotation, r);
         const float dv[3] = {d.x, d.y, d.z};
         const float half[3] = {std::abs(v.size.x * t.scale.x) * 0.5f, std::abs(v.size.y * t.scale.y) * 0.5f, std::abs(v.size.z * t.scale.z) * 0.5f};
         float outside2 = 0.0f;

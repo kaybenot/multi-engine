@@ -635,9 +635,7 @@ bool ClientHost::sampleTransform(EntityId e, Transform& out) const {
             const Transform& b = h[i + 1].transform;
             out = a;
             out.position = lerp(a.position, b.position, t);
-            out.yaw = lerpAngle(a.yaw, b.yaw, t);
-            out.pitch = lerpAngle(a.pitch, b.pitch, t);
-            out.roll = lerpAngle(a.roll, b.roll, t);
+            out.rotation = slerp(a.rotation, b.rotation, t);
             out.scale = lerp(a.scale, b.scale, t);
             return true;
         }

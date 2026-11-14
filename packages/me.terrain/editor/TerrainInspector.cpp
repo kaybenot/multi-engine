@@ -793,7 +793,7 @@ bool TerrainEditor::drawVolumeInspector(World& world, EntityId entity) {
     const Transform* t = transformOf(world, entity);
     if (!v || !t) return false;
     bool changed = false;
-    const PlacedVolume pv{*v, t->position, t->yaw, entity};
+    const PlacedVolume pv{*v, t->position, yawOf(t->rotation), entity};
     const auto shape = static_cast<TerrainShape>(v->shape);
     const float grade = volumeGrade(pv);
     if (shape == TerrainShape::Ramp || shape == TerrainShape::Road) {

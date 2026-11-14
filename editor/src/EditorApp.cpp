@@ -743,7 +743,7 @@ bool EditorApp::createPrefabFromEntity(EntityId e, const fs::path& folder) {
     // A prefab is placed by whoever instantiates it: reset position and heading.
     if (data["components"].contains(kTransformName)) {
         data["components"][kTransformName]["position"] = json::array({0, 0, 0});
-        data["components"][kTransformName]["yaw"] = 0;
+        data["components"][kTransformName]["rotation"] = json::array({0, 0, 0, 1});
     }
     std::string name = "Entity";
     if (const Name* n = world.get<Name>(e); n && n->text[0]) name = n->text;

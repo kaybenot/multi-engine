@@ -162,6 +162,128 @@ inline Mat4 inverse(const Mat4& a) {
     return r;
 }
 
+// ---------------------------------------------------------------- quaternions
+// Rotations are unit quaternions (me::Quat). Yaw / pitch / roll (radians) mean
+// R = Ry(yaw) * Rx(pitch) * Rz(roll): yaw turns around +Y, then pitch around the entity's X, then roll
+// around its Z. Forward is -Z: yaw 0 looks along -Z, positive pitch looks up.
+
+inline float dot(const Quat& a, const Quat& b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+
+inline Quat normalize(const Quat& q) {
+    const float l = std::sqrt(dot(q, q));
+    if (!(l > 1e-12f)) return {};
+    const float k = 1.0f / l;
+    return {q.x * k, q.y * k, q.z * k, q.w * k};
+}
+
+inline Quat operator*(const Quat& a, const Quat& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+inline Quat conjugate(const Quat& q) { return {-q.x, -q.y, -q.z, q.w}; }
+
+inline Vec3 rotate(const Quat& q, Vec3 v) {
+    const Vec3 u{q.x, q.y, q.z};
+    const Vec3 t = cross(u, v) * 2.0f;
+    return v + t * q.w + cross(u, t);
+}
+
+inline Quat axisAngle(Vec3 axis, float angle) {
+    const Vec3 a = normalize(axis);
+    const float s = std::sin(angle * 0.5f);
+    return {a.x * s, a.y * s, a.z * s, std::cos(angle * 0.5f)};
+}
+
+// Normalized lerp along the shorter arc (fast, good for small steps).
+inline Quat nlerp(const Quat& a, Quat b, float t) {
+    if (dot(a, b) < 0.0f) b = {-b.x, -b.y, -b.z, -b.w};
+    return normalize({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t});
+}
+
+// Spherical interpolation along the shorter arc (constant angular speed).
+inline Quat slerp(const Quat& a, Quat b, float t) {
+    float c = dot(a, b);
+    if (c < 0.0f) {
+        b = {-b.x, -b.y, -b.z, -b.w};
+        c = -c;
+    }
+    if (c > 0.9995f) return nlerp(a, b, t);
+    const float angle = std::acos(std::fmin(c, 1.0f));
+    const float s = std::sin(angle);
+    const float wa = std::sin((1.0f - t) * angle) / s, wb = std::sin(t * angle) / s;
+    return {a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb, a.w * wa + b.w * wb};
+}
+
+// The angle (radians, 0..pi) between two rotations.
+inline float angleBetween(const Quat& a, const Quat& b) { return 2.0f * std::acos(std::fmin(std::fabs(dot(a, b)), 1.0f)); }
+
+inline Quat quatFromYawPitchRoll(float yaw, float pitch = 0.0f, float roll = 0.0f) {
+    const float cy = std::cos(yaw * 0.5f), sy = std::sin(yaw * 0.5f);
+    const float cp = std::cos(pitch * 0.5f), sp = std::sin(pitch * 0.5f);
+    const float cr = std::cos(roll * 0.5f), sr = std::sin(roll * 0.5f);
+    // (y-rotation) * (x-rotation) * (z-rotation)
+    const Quat yx{cy * sp, sy * cp, -sy * sp, cy * cp};
+    return {yx.x * cr + yx.y * sr, yx.y * cr - yx.x * sr, yx.z * cr + yx.w * sr, yx.w * cr - yx.z * sr};
+}
+
+// Rotation as a 3x3 matrix r[row][col].
+inline void rotationMatrix(const Quat& q, float r[3][3]) {
+    const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
+    const float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z, wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
+    r[0][0] = 1 - 2 * (yy + zz); r[0][1] = 2 * (xy - wz);     r[0][2] = 2 * (xz + wy);
+    r[1][0] = 2 * (xy + wz);     r[1][1] = 1 - 2 * (xx + zz); r[1][2] = 2 * (yz - wx);
+    r[2][0] = 2 * (xz - wy);     r[2][1] = 2 * (yz + wx);     r[2][2] = 1 - 2 * (xx + yy);
+}
+
+// The rotation of an orthonormal 3x3 matrix r[row][col] (no scale).
+inline Quat quatFromMatrix(const float r[3][3]) {
+    Quat q;
+    const float trace = r[0][0] + r[1][1] + r[2][2];
+    if (trace > 0.0f) {
+        const float s = std::sqrt(trace + 1.0f) * 2.0f;
+        q = {(r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s, 0.25f * s};
+    } else if (r[0][0] > r[1][1] && r[0][0] > r[2][2]) {
+        const float s = std::sqrt(1.0f + r[0][0] - r[1][1] - r[2][2]) * 2.0f;
+        q = {0.25f * s, (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s, (r[2][1] - r[1][2]) / s};
+    } else if (r[1][1] > r[2][2]) {
+        const float s = std::sqrt(1.0f + r[1][1] - r[0][0] - r[2][2]) * 2.0f;
+        q = {(r[0][1] + r[1][0]) / s, 0.25f * s, (r[1][2] + r[2][1]) / s, (r[0][2] - r[2][0]) / s};
+    } else {
+        const float s = std::sqrt(1.0f + r[2][2] - r[0][0] - r[1][1]) * 2.0f;
+        q = {(r[0][2] + r[2][0]) / s, (r[1][2] + r[2][1]) / s, 0.25f * s, (r[1][0] - r[0][1]) / s};
+    }
+    return normalize(q);
+}
+
+// Yaw / pitch / roll of a rotation (pitch in [-pi/2, pi/2]; looking straight up or down the
+// roll is 0 and the yaw takes the whole turn).
+inline void toYawPitchRoll(const Quat& q, float& yaw, float& pitch, float& roll) {
+    float r[3][3];
+    rotationMatrix(q, r);
+    const float sp = -r[1][2];
+    if (std::fabs(sp) > 0.99999f) {
+        pitch = std::copysign(1.5707963f, sp);
+        yaw = std::atan2(-r[2][0], r[0][0]);
+        roll = 0.0f;
+        return;
+    }
+    pitch = std::asin(sp);
+    yaw = std::atan2(r[0][2], r[2][2]);
+    roll = std::atan2(r[1][0], r[1][1]);
+}
+
+// The direction the rotation faces (its -Z axis), and the heading of that direction on the ground.
+inline Vec3 forwardOf(const Quat& q) { return rotate(q, {0.0f, 0.0f, -1.0f}); }
+inline float yawOf(const Quat& q) {
+    const Vec3 f = forwardOf(q);
+    if (f.x * f.x + f.z * f.z < 1e-8f) {  // looking straight up / down: the heading of its up axis
+        const Vec3 u = rotate(q, {0.0f, f.y > 0 ? -1.0f : 1.0f, 0.0f});
+        return std::atan2(-u.x, -u.z);
+    }
+    return std::atan2(-f.x, -f.z);
+}
+
 // Rotation of an entity as a 3x3 matrix r[row][col]: R = Ry(yaw) * Rx(pitch) * Rz(roll)
 // (the same order as the shaders and the physics).
 inline void rotationMatrix(float yaw, float pitch, float roll, float r[3][3]) {
@@ -193,4 +315,5 @@ using me::perspective;
 using me::projectToScreen;
 using me::rotationMatrix;
 using me::srgbToLinear;
+using me::toYawPitchRoll;
 }  // namespace me::render

@@ -1,5 +1,6 @@
 // Hierarchy, Inspector, Play settings, Network and Console panels.
 #include <algorithm>
+#include <unordered_map>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -244,7 +245,7 @@ FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f
     static const std::vector<const char*> kAreaShapes = {"Rectangle", "Disc"};
     static const std::vector<const char*> kProjections = {"Perspective", "Orthographic"};
     FieldWidget widget;
-    if (isTransform && (f.name == "yaw" || f.name == "pitch" || f.name == "roll")) widget.kind = FieldWidget::Kind::Degrees;
+    if (isTransform && f.name == "rotation") widget.tooltip = "X: pitch (up / down), Y: yaw (around the vertical axis), Z: roll, in degrees.";
     else if (isModel && f.name == "tint") widget.kind = FieldWidget::Kind::Color;
     else if (isLight && f.name.find("olor") != std::string::npos) widget.kind = FieldWidget::Kind::Color;
     else if (isLight && f.name.find("Angle") != std::string::npos) widget.kind = FieldWidget::Kind::Degrees;
@@ -321,7 +322,12 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
 
         // Play mode, client world: highlight values that have not arrived from the server yet.
         bool differs = serverData && f.mode != SyncMode::None && std::memcmp(p, serverData + f.offset, f.size) != 0;
-        if (differs && f.quantBits) {  // quantized values never match bit-for-bit; compare with tolerance
+        if (differs && f.kind == FieldKind::Quat) {  // quantized: compare the angle between the rotations
+            Quat cq, sq;
+            std::memcpy(&cq, p, 16);
+            std::memcpy(&sq, serverData + f.offset, 16);
+            differs = angleBetween(normalize(cq), normalize(sq)) > 0.005f;
+        } else if (differs && f.quantBits) {  // quantized values never match bit-for-bit; compare with tolerance
             float tolerance = (f.quantMax - f.quantMin) / static_cast<float>((1ull << f.quantBits) - 1) * 1.01f;
             differs = false;
             int count = f.kind == FieldKind::Vec3 ? 3 : 1;
@@ -477,6 +483,31 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                     if (widget.kind == FieldWidget::Kind::Color) changed |= ImGui::ColorEdit3(label, reinterpret_cast<float*>(p), ImGuiColorEditFlags_Float);
                     else changed |= ImGui::DragFloat3(label, reinterpret_cast<float*>(p), 0.05f);
                     break;
+                case FieldKind::Quat: {
+                    // Shown as angles in degrees (X pitch, Y yaw, Z roll). The angles shown last are kept
+                    // while the rotation stays the same, so dragging never jumps to another triple of
+                    // angles that means the same rotation.
+                    static std::unordered_map<const void*, std::pair<Quat, Vec3>> shown;
+                    if (shown.size() > 512) shown.clear();
+                    Quat q;
+                    std::memcpy(&q, p, 16);
+                    q = normalize(q);
+                    Vec3 deg;
+                    if (auto it = shown.find(p); it != shown.end() && angleBetween(it->second.first, q) < 1e-4f) {
+                        deg = it->second.second;
+                    } else {
+                        float yaw, pitch, roll;
+                        toYawPitchRoll(q, yaw, pitch, roll);
+                        deg = {pitch * kRadToDeg, yaw * kRadToDeg, roll * kRadToDeg};
+                    }
+                    if (ImGui::DragFloat3(label, &deg.x, 0.5f, 0.0f, 0.0f, "%.1f°")) {
+                        q = quatFromYawPitchRoll(deg.y / kRadToDeg, deg.x / kRadToDeg, deg.z / kRadToDeg);
+                        std::memcpy(p, &q, 16);
+                        changed = true;
+                    }
+                    shown[p] = {q, deg};
+                    break;
+                }
                 case FieldKind::Asset: {
                     uint64_t id;
                     std::memcpy(&id, p, 8);

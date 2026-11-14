@@ -53,7 +53,7 @@ void ClientHost::showPredicted() {
     if (predicted_ == kInvalidEntity || !hasPredictedPose_ || !world_.alive(predicted_)) return;
     if (auto* t = static_cast<Transform*>(world_.get(transformId_, predicted_))) {
         t->position = predictedPose_.position;
-        t->yaw = predictedPose_.yaw;
+        t->rotation = predictedPose_.rotation;
     }
     if (auto* cc = static_cast<CharacterController*>(world_.get(characterId_, predicted_))) {
         cc->velocity = current_.velocity;
@@ -84,7 +84,7 @@ void ClientHost::predict(float dt) {
             const auto* t = static_cast<const Transform*>(world_.get(transformId_, own));
             CharacterState start;
             start.position = t->position;
-            start.yaw = t->yaw;
+            start.yaw = yawOf(t->rotation);
             physics_->setCharacterState(own, start);
             previous_ = current_ = physics_->characterState(own);
         }
@@ -140,7 +140,7 @@ void ClientHost::predict(float dt) {
     const auto* t = static_cast<const Transform*>(world_.get(transformId_, predicted_));
     predictedPose_ = *t;
     predictedPose_.position = lerp(previous_.position, current_.position, alpha) + renderOffset_;
-    predictedPose_.yaw = lerpAngle(previous_.yaw, current_.yaw, alpha);
+    predictedPose_.rotation = quatFromYawPitchRoll(lerpAngle(previous_.yaw, current_.yaw, alpha));
     hasPredictedPose_ = true;
     showPredicted();
 }

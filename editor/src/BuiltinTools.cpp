@@ -75,6 +75,7 @@ std::string fieldTypeName(const FieldDesc& f) {
         case FieldKind::UInt: return "uint" + std::to_string(f.size * 8);
         case FieldKind::Float: return f.size == 8 ? "double" : "float";
         case FieldKind::Vec3: return "vec3 [x, y, z]";
+        case FieldKind::Quat: return "rotation: quaternion [x, y, z, w], or {\"yaw\": deg, \"pitch\": deg, \"roll\": deg}";
         case FieldKind::Asset: return "asset (id as 16 hex digits, or a project path like Assets/Models/Tree.fbx)";
         case FieldKind::String: return "string (at most " + std::to_string(f.size - 1) + " bytes)";
         case FieldKind::Raw:

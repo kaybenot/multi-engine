@@ -192,15 +192,33 @@ public sealed unsafe class ClientNet
         finally { w.Dispose(); }
     }
 
-    /// <summary>Smoothed position for rendering (slightly in the past, interpolated between server updates).</summary>
+    /// <summary>Smoothed position and heading for rendering (slightly in the past, interpolated between server updates).</summary>
+    /// <param name="entity">An entity this client knows.</param>
+    /// <param name="position">Its interpolated position.</param>
+    /// <param name="yaw">Its interpolated heading (radians, see <see cref="Transform.Yaw"/>).</param>
+    /// <returns>False when the entity has no Transform here.</returns>
     public bool TryGetInterpolated(EntityId entity, out Vector3 position, out float yaw)
     {
-        float* pos = stackalloc float[3];
-        float y;
-        bool ok = Native.Api->ClientSampleTransform(_client, entity.Value, pos, &y) != 0;
-        position = ok ? new Vector3(pos[0], pos[1], pos[2]) : default;
-        yaw = ok ? y : 0f;
+        bool ok = TryGetInterpolated(entity, out Transform transform);
+        position = transform.Position;
+        yaw = ok ? transform.Yaw : 0f;
         return ok;
+    }
+
+    /// <summary>Smoothed transform for rendering (slightly in the past): position and rotation (slerp) interpolated between server updates.</summary>
+    /// <param name="entity">An entity this client knows.</param>
+    /// <param name="transform">Its interpolated transform (the scale is the newest one).</param>
+    /// <returns>False when the entity has no Transform here.</returns>
+    public bool TryGetInterpolated(EntityId entity, out Transform transform)
+    {
+        float* pos = stackalloc float[3];
+        float* rot = stackalloc float[4];
+        transform = new Transform();
+        if (Native.Api->ClientSampleTransform(_client, entity.Value, pos, rot) == 0) return false;
+        if (_world.TryGet<Transform>(entity, out var current)) transform.Scale = current.Scale;
+        transform.Position = new Vector3(pos[0], pos[1], pos[2]);
+        transform.Rotation = new Quaternion(rot[0], rot[1], rot[2], rot[3]);
+        return true;
     }
 }
 

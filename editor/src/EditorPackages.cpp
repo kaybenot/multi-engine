@@ -180,8 +180,7 @@ EntityId EditorApp::createCamera() {
     // where the Scene view looks from: the new camera sees what you see
     Transform* t = world.get<Transform>(e);
     t->position = camera_.position;
-    t->yaw = camera_.yaw;
-    t->pitch = camera_.pitch;
+    t->rotation = quatFromYawPitchRoll(camera_.yaw, camera_.pitch);
     world.add<Camera>(e);
     world.add(edit_.registry().idOf(kClientOnlyName), e);  // every client gets its own copy; the server none
     putInCurrentFolder(e);

@@ -35,7 +35,7 @@ public static unsafe class Physics
     /// <example>
     /// <code>
     /// ref var t = ref World.Get&lt;Transform&gt;(shooter);
-    /// var forward = new Vector3(-MathF.Sin(t.Yaw), 0, -MathF.Cos(t.Yaw));
+    /// var forward = t.Forward;
     /// if (Physics.Raycast(t.Position + Vector3.UnitY, forward, 50f, out var hit, ignore: shooter))
     ///     Log.Info($"hit {hit.Entity} at {hit.Distance:0.0} m");
     /// </code>

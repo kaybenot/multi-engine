@@ -4,10 +4,10 @@
       "components": {
         "MultiEngine.Camera": {
           "clearColor": 4280557340,
-          "farClip": 2000.0,
-          "fieldOfView": 60.0,
+          "farClip": 2000,
+          "fieldOfView": 60,
           "nearClip": 0.1,
-          "orthographicSize": 5.0,
+          "orthographicSize": 5,
           "priority": 0,
           "projection": 0
         },
@@ -16,23 +16,26 @@
           "text": "Main Camera"
         },
         "MultiEngine.Transform": {
-          "pitch": -0.4,
           "position": [
-            0.0,
-            6.0,
-            12.0
+            0,
+            6,
+            12
           ],
-          "roll": 0.0,
+          "rotation": [
+            -0.1986693,
+            0,
+            0,
+            0.9800666
+          ],
           "scale": [
-            1.0,
-            1.0,
-            1.0
-          ],
-          "yaw": 0.0
+            1,
+            1,
+            1
+          ]
         }
       },
       "id": 1
     }
   ],
-  "version": 1
+  "version": 3
 }

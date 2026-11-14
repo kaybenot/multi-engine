@@ -235,7 +235,7 @@ public:
         const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
         if (!g || !t) return;
         float r[3][3];
-        rotationMatrix(t->yaw, t->pitch, t->roll, r);
+        rotationMatrix(t->rotation, r);
         const float half[3] = {0.5f * g->size.x * t->scale.x, 0.5f * g->size.y * t->scale.y, 0.5f * g->size.z * t->scale.z};
         Vec3 corner[8];
         for (int c = 0; c < 8; ++c) {

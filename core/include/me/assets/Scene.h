@@ -25,7 +25,8 @@
 namespace me::scene {
 
 // 2: physical light units (package me.rendering converts the lights of version 1 files).
-inline constexpr int kVersion = 2;
+// 3: Transform's yaw / pitch / roll became a rotation quaternion (converted by the core).
+inline constexpr int kVersion = 3;
 
 // Converts the components of one saved entity ({"MultiEngine.PointLight": {...}, ...}) from
 // version toVersion - 1 to toVersion. Packages register theirs when they are loaded; registering
@@ -59,7 +60,7 @@ bool writeJson(const std::filesystem::path& path, const nlohmann::json& data, st
 
 // Prefab instantiation with a small cache (reloads a prefab when its file changes).
 // Used by the server at run time (e.g. a C# spawner calling World.Instantiate).
-EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, float yaw,
+EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation,
                            std::string* error = nullptr);
 
 }  // namespace me::scene

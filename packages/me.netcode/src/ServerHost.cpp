@@ -359,7 +359,7 @@ void ServerHost::arrive(Connection& c) {
             const SpawnPoint* point = def ? def->spawnPoint(c.spawn) : nullptr;
             if (auto* t = static_cast<Transform*>(w.get(components_.idOf(kTransformName), entity)); t && point) {
                 t->position = point->position;
-                t->yaw = point->yaw;
+                t->rotation = quatFromYawPitchRoll(point->yaw);
             }
         }
     }

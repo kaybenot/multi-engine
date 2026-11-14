@@ -1,5 +1,7 @@
 #include "me/replication/Protocol.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace me::proto {
@@ -42,6 +44,45 @@ void readFloat32(BitReader& r, const FieldDesc& f, uint8_t* p) {
     float v = f.quantBits ? r.readQuantized(f.quantMin, f.quantMax, f.quantBits) : r.readFloat();
     std::memcpy(p, &v, 4);
 }
+
+// "Smallest three": the largest component (by magnitude) is left out - it follows from the other
+// three, which all lie in [-1/sqrt2, 1/sqrt2] - and the sign is chosen so it is positive (q and -q
+// are the same rotation). 2 bits for its index + 3 x bits: 32 bits with the default 10.
+constexpr float kQuatRange = 0.70710678f;
+int quatBits(const FieldDesc& f) { return f.quantBits ? f.quantBits : 10; }
+
+void writeQuat(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
+    float q[4];
+    std::memcpy(q, p, 16);
+    float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (!(len > 1e-6f) || !std::isfinite(len)) {
+        q[0] = q[1] = q[2] = 0.0f;
+        q[3] = 1.0f;
+        len = 1.0f;
+    }
+    int largest = 0;
+    for (int i = 1; i < 4; ++i)
+        if (std::abs(q[i]) > std::abs(q[largest])) largest = i;
+    const float k = (q[largest] < 0.0f ? -1.0f : 1.0f) / len;
+    w.writeBits(static_cast<uint64_t>(largest), 2);
+    for (int i = 0; i < 4; ++i)
+        if (i != largest) w.writeQuantized(q[i] * k, -kQuatRange, kQuatRange, quatBits(f));
+}
+
+void readQuat(BitReader& r, const FieldDesc& f, uint8_t* p) {
+    const int largest = static_cast<int>(r.readBits(2));
+    float q[4];
+    float sum = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        if (i == largest) continue;
+        q[i] = r.readQuantized(-kQuatRange, kQuatRange, quatBits(f));
+        sum += q[i] * q[i];
+    }
+    q[largest] = std::sqrt(std::max(0.0f, 1.0f - sum));
+    const float len = std::sqrt(sum + q[largest] * q[largest]);
+    for (float& c : q) c /= len;
+    std::memcpy(p, q, 16);
+}
 }  // namespace
 
 void writeFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, uint64_t mask) {
@@ -61,6 +102,7 @@ void writeFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, u
                 for (int axis = 0; axis < 3; ++axis) writeFloat32(w, f, p + axis * 4);
                 break;
             case FieldKind::Asset: w.writeBits(loadUnsigned(p, 8), 64); break;
+            case FieldKind::Quat: writeQuat(w, f, p); break;
             case FieldKind::String: {
                 size_t len = strnlen(reinterpret_cast<const char*>(p), f.size - 1);
                 w.writeString(std::string_view(reinterpret_cast<const char*>(p), len));
@@ -89,6 +131,7 @@ bool readFields(BitReader& r, const ComponentDesc& desc, uint8_t* data, uint64_t
                 for (int axis = 0; axis < 3; ++axis) readFloat32(r, f, p + axis * 4);
                 break;
             case FieldKind::Asset: storeInt(p, 8, r.readBits(64)); break;
+            case FieldKind::Quat: readQuat(r, f, p); break;
             case FieldKind::String: {
                 std::string text = r.readString(f.size - 1);
                 std::memset(p, 0, f.size);

@@ -134,23 +134,24 @@ const abi::NativeApi& nativeApi() {
             static_cast<ClientHost*>(c)->sendRpc(rpc, bytes(data, len), rel != 0);
         };
         a.clientId = [](void* c) -> uint32_t { return static_cast<ClientHost*>(c)->id(); };
-        a.clientSampleTransform = [](void* c, uint32_t e, float* pos, float* yaw) -> int32_t {
+        a.clientSampleTransform = [](void* c, uint32_t e, float* pos, float* rotation) -> int32_t {
             Transform t;
             if (!static_cast<ClientHost*>(c)->sampleTransform(e, t)) return 0;
             pos[0] = t.position.x;
             pos[1] = t.position.y;
             pos[2] = t.position.z;
-            *yaw = t.yaw;
+            std::memcpy(rotation, &t.rotation, sizeof(t.rotation));
             return 1;
         };
-        a.instantiate = [](void* world, uint64_t prefab, const float* pos, float yaw) -> uint32_t {
+        a.instantiate = [](void* world, uint64_t prefab, const float* pos, const float* rotation) -> uint32_t {
             AssetDatabase* assets = activeAssets();
             if (!assets) {
                 logError("Instantiate: no project assets loaded");
                 return kInvalidEntity;
             }
             std::string error;
-            EntityId e = scene::instantiatePrefab(*static_cast<World*>(world), *assets, prefab, {pos[0], pos[1], pos[2]}, yaw, &error);
+            EntityId e = scene::instantiatePrefab(*static_cast<World*>(world), *assets, prefab, {pos[0], pos[1], pos[2]},
+                                                     Quat{rotation[0], rotation[1], rotation[2], rotation[3]}, &error);
             if (e == kInvalidEntity) logError("Instantiate: {}", error);
             return e;
         };

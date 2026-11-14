@@ -46,6 +46,7 @@
 #include "me/rendering/RenderComponents.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/replication/InterestGrid.h"
+#include "me/replication/Protocol.h"
 #include "me/replication/ServerAdmin.h"
 #include "me/replication/SimulationCells.h"
 #include "me/runtime/PlaySession.h"
@@ -253,7 +254,7 @@ public:
             t->position = t->position + m->velocity * dt;
             if (std::abs(t->position.x) > s_.area / 2) m->velocity.x = -m->velocity.x;
             if (std::abs(t->position.z) > s_.area / 2) m->velocity.z = -m->velocity.z;
-            t->yaw = std::atan2(m->velocity.x, m->velocity.z);
+            t->rotation = quatFromYawPitchRoll(std::atan2(-m->velocity.x, -m->velocity.z));
             if (auto* sc = w.get<Score>(e); sc && roll(rng_) < 10) {
                 sc->value += 1;
                 sc->ratio = sc->value * 0.5f;
@@ -364,7 +365,7 @@ static void testReplicationConverges() {
             }
             if (auto* st = sw.get<Transform>(e)) {
                 auto* ct = cw.get<Transform>(e);
-                if (!ct || std::sqrt(distanceSq(st->position, ct->position)) > 0.01f || std::abs(st->yaw - ct->yaw) > 0.01f)
+                if (!ct || std::sqrt(distanceSq(st->position, ct->position)) > 0.01f || angleBetween(st->rotation, ct->rotation) > 0.01f)
                     ++mismatches;
             }
             if (auto* s = sw.get<Score>(e)) {
@@ -396,28 +397,38 @@ static void testReplicationConverges() {
     CHECK(server.clients().size() == 3);
 }
 
-// An angle the server keeps adding to (yaw += x, never wrapped by game code) must reach clients as
-// the same angle modulo a full turn, not get stuck at the end of the quantization range.
+// An angle the server keeps adding to (angle += x, never wrapped by game code) must reach clients as
+// the same angle modulo a full turn, not get stuck at the end of the quantization range. And the
+// rotation a client renders (slerp between snapshots) must belong to the same moment as the position.
 static constexpr float kPi = 3.14159265358979f;
 namespace {
+struct Spin {
+    float angle = 0.0f;
+};
 class SpinModule final : public IGameModule {
 public:
     const char* name() const override { return "spin-test"; }
-    bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        c.add<Spin>("T.Spin", {ME_FIELD_ANGLE(Spin, angle, Float, Unreliable, 12)});
+        return true;
+    }
     class Server final : public IServerListener {
     public:
         explicit Server(MapInstance& s, SpinModule& m) : s_(s), m_(m) {}
         void onStart() override {
             m_.entity = s_.world().create();
             s_.world().add<Transform>(m_.entity);
+            s_.world().add<Spin>(m_.entity);
         }
         void onClientConnected(ClientId c) override { s_.setViewer(c, m_.entity); }
         void onTick(float dt) override {
             if (!m_.spinning) return;
+            m_.time += dt;
+            s_.world().get<Spin>(m_.entity)->angle += 7.0f * dt;
+            // turns 4 rad/s while it moves 1 m/s: the rendered yaw must stay 4 x the rendered x
             auto* t = s_.world().get<Transform>(m_.entity);
-            t->yaw += 4.0f * dt;
-            t->pitch += 4.0f * dt;
-            t->roll -= 4.0f * dt;
+            t->position.x = m_.time;
+            t->rotation = quatFromYawPitchRoll(4.0f * m_.time);
         }
 
     private:
@@ -427,6 +438,7 @@ public:
     std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
     std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
     bool spinning = true;
+    float time = 0.0f;
     EntityId entity = kInvalidEntity;
 };
 }  // namespace
@@ -439,7 +451,7 @@ static void testAnglesWrap() {
     SpinModule module;
     PlaySettings ps;
     ps.clientCount = 1;
-    ps.network = {.latencyMs = 40, .jitterMs = 10, .lossPercent = 0};
+    ps.network = {.latencyMs = 40, .jitterMs = 10, .lossPercent = 5};
     PlaySession session(module, ps);
     CHECK(session.start());
     const float dt = 1.0f / 60.0f;
@@ -447,38 +459,95 @@ static void testAnglesWrap() {
         float d = std::fmod(std::abs(a - b), 2 * kPi);
         return std::min(d, 2 * kPi - d);
     };
-    // check while spinning (the client is a little behind, so only that it keeps moving) ...
-    // Yaw, pitch and roll turn at the same speed, so the interpolated (rendered) rotation must keep
-    // them equal: all three come from the same moment, none ahead of the others.
-    float lastYaw = 0, worstSkew = 0;
-    int yawChanges = 0;
+    float worstSkew = 0, lastAngle = 0;
+    int angleChanges = 0, samples = 0;
     for (int i = 0; i < 60 * 6; ++i) {
         session.update(dt);
+        ClientHost& client = session.client(0);
+        const auto* spin = client.world().get<Spin>(module.entity);
         Transform seen;
-        if (session.client(0).world().get<Transform>(module.entity) && session.client(0).sampleTransform(module.entity, seen)) {
-            if (i > 60 * 3 && angleDiff(seen.yaw, lastYaw) > 0.02f) ++yawChanges;
-            if (i > 60) worstSkew = std::max({worstSkew, angleDiff(seen.yaw, seen.pitch), angleDiff(seen.yaw, -seen.roll)});
-            lastYaw = seen.yaw;
+        if (!spin || !client.sampleTransform(module.entity, seen)) continue;
+        if (i > 60 * 3 && angleDiff(spin->angle, lastAngle) > 0.02f) ++angleChanges;
+        lastAngle = spin->angle;
+        if (i > 60 && seen.position.x > 0.1f) {
+            worstSkew = std::max(worstSkew, angleDiff(yawOf(seen.rotation), 4.0f * seen.position.x));
+            ++samples;
         }
     }
-    std::printf("  interpolated yaw / pitch / roll apart by at most %.4f rad\n", worstSkew);
-    CHECK(yawChanges > 60);  // 3 s after the yaw passed pi it still turns on the client
-    // Pitch / roll still come over the reliable channel, which carries no tick: they can be one
-    // server tick (0.2 rad here) off the snapshot they are recorded with. Before, they were the live
-    // values, a whole interpolation delay (> 0.4 rad) ahead.
-    CHECK(worstSkew < 0.25f);
-    // ... and after it stops, the same angle on both sides
+    std::printf("  rendered rotation vs position: at most %.4f rad apart (%d frames)\n", worstSkew, samples);
+    CHECK(angleChanges > 30);  // 3 s after the angle passed pi it still turns on the client (changes once per server tick)
+    CHECK(samples > 200);
+    CHECK(worstSkew < 0.02f);  // the rotation is not ahead of (or behind) the position
+    // after it stops: the same angle and rotation on both sides
     module.spinning = false;
     for (int i = 0; i < 60; ++i) session.update(dt);
-    const auto* st = session.server().defaultInstance()->world().get<Transform>(module.entity);
-    const auto* ct = session.client(0).world().get<Transform>(module.entity);
-    CHECK(st && ct);
-    if (!st || !ct) return;
-    CHECK(std::abs(st->yaw) > 20.0f);  // really far outside [-pi, pi]
-    CHECK(angleDiff(st->yaw, ct->yaw) < 0.01f);
-    CHECK(angleDiff(st->pitch, ct->pitch) < 0.01f);
-    CHECK(angleDiff(st->roll, ct->roll) < 0.01f);
-    CHECK(ct->yaw >= -kPi && ct->yaw <= kPi);
+    World& sw = session.server().defaultInstance()->world();
+    World& cw = session.client(0).world();
+    const Spin* ss = sw.get<Spin>(module.entity);
+    const Spin* cs = cw.get<Spin>(module.entity);
+    CHECK(ss && cs);
+    if (!ss || !cs) return;
+    CHECK(std::abs(ss->angle) > 20.0f);  // really far outside [-pi, pi]
+    CHECK(angleDiff(ss->angle, cs->angle) < 0.01f);
+    CHECK(cs->angle >= -kPi && cs->angle <= kPi);
+    CHECK(angleBetween(sw.get<Transform>(module.entity)->rotation, cw.get<Transform>(module.entity)->rotation) < 0.005f);
+}
+
+// Rotations: Euler conversions, the wire format (smallest three, 32 bits) and old scene files.
+static void testRotations() {
+    // yaw / pitch / roll round trip and the engine's axes (forward -Z, yaw turns it towards -X)
+    const Quat q = quatFromYawPitchRoll(0.7f, -0.4f, 0.25f);
+    float yaw, pitch, roll;
+    toYawPitchRoll(q, yaw, pitch, roll);
+    CHECK(std::abs(yaw - 0.7f) < 1e-4f && std::abs(pitch + 0.4f) < 1e-4f && std::abs(roll - 0.25f) < 1e-4f);
+    float r1[3][3], r2[3][3];
+    rotationMatrix(q, r1);
+    rotationMatrix(0.7f, -0.4f, 0.25f, r2);
+    float worst = 0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) worst = std::max(worst, std::abs(r1[i][j] - r2[i][j]));
+    CHECK(worst < 1e-5f);
+    CHECK(angleBetween(quatFromMatrix(r2), q) < 1e-3f);
+    const Vec3 f = forwardOf(quatFromYawPitchRoll(kPi / 2));
+    CHECK(f.x < -0.999f && std::abs(f.z) < 1e-4f);
+    CHECK(std::abs(yawOf(quatFromYawPitchRoll(2.5f, 0.3f)) - 2.5f) < 1e-4f);
+
+    // 32 bits on the wire, within a small fraction of a degree, for any rotation
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    reg.finalize();
+    const ComponentDesc& desc = reg.get(reg.idOf(kTransformName));
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> angle(-kPi, kPi);
+    float worstAngle = 0;
+    for (int i = 0; i < 2000; ++i) {
+        Transform t;
+        t.rotation = quatFromYawPitchRoll(angle(rng), angle(rng) * 0.5f, angle(rng));
+        if (i % 2) t.rotation = {-t.rotation.x, -t.rotation.y, -t.rotation.z, -t.rotation.w};  // the same rotation
+        BitWriter w;
+        const uint64_t rotationOnly = uint64_t{1} << 1;
+        proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&t), rotationOnly);
+        if (i == 0) CHECK(w.bitCount() == 32);
+        Transform back;
+        BitReader r(w.bytes());
+        CHECK(proto::readFields(r, desc, reinterpret_cast<uint8_t*>(&back), rotationOnly));
+        worstAngle = std::max(worstAngle, angleBetween(t.rotation, back.rotation));
+    }
+    std::printf("  rotation on the wire: 32 bits, worst error %.4f degrees\n", worstAngle * 180.0f / kPi);
+    CHECK(worstAngle < 0.005f);  // ~0.2 degrees at worst with 10 bits per component
+
+    // a version 2 file (yaw / pitch / roll) is converted when it is read
+    nlohmann::json old = {{"version", 2},
+                          {"entities", nlohmann::json::array({{{"components", {{kTransformName, {{"position", {1, 2, 3}}, {"yaw", 0.7}, {"pitch", -0.4}, {"roll", 0.25}}}}}}})}};
+    scene::upgradeScene(old);
+    CHECK(old["version"] == scene::kVersion);
+    const nlohmann::json& tj = old["entities"][0]["components"][kTransformName];
+    CHECK(!tj.contains("yaw") && tj.contains("rotation"));
+    World world(reg);
+    std::vector<EntityId> created;
+    CHECK(scene::loadWorld(world, old, &created));
+    const Transform* lt = created.empty() ? nullptr : world.get<Transform>(created[0]);
+    CHECK(lt && lt->position.z == 3.0f && angleBetween(lt->rotation, q) < 1e-4f);
 }
 
 static void testSchemaMismatchIsRejected() {
@@ -888,7 +957,7 @@ static void testScenesAndAssets() {
     auto* t = world.add<Transform>(e);
     CHECK(t->scale.x == 1.0f && t->scale.y == 1.0f);
     t->position = {1, 2, 3};
-    t->pitch = 0.5f;
+    t->rotation = quatFromYawPitchRoll(0.0f, 0.5f);
     auto* st = world.add<Stats>(e);
     CHECK(st->hp == 50 && st->speed == 2.5f);
     st->hp = 7;
@@ -909,7 +978,7 @@ static void testScenesAndAssets() {
     if (!created.empty()) {
         auto* lt = loaded.get<Transform>(created[0]);
         auto* ls = loaded.get<Stats>(created[0]);
-        CHECK(lt && lt->position.y == 2.0f && lt->pitch == 0.5f && lt->scale.z == 1.0f);
+        CHECK(lt && lt->position.y == 2.0f && angleBetween(lt->rotation, quatFromYawPitchRoll(0.0f, 0.5f)) < 1e-5f && lt->scale.z == 1.0f);
         CHECK(ls && ls->hp == 7 && ls->loot == rockId && std::string(ls->title) == "zażółć");
         CHECK(loaded.get<Name>(created[0]) && std::string(loaded.get<Name>(created[0])->text) == "Goblin");
     }
@@ -941,7 +1010,7 @@ static void testScenesAndAssets() {
     const AssetInfo* goblin = db.findByPath(root / "Assets" / "Goblin.prefab");
     CHECK(goblin && goblin->type == AssetType::Prefab);
     if (goblin) {
-        EntityId g = scene::instantiatePrefab(loaded, db, goblin->id, {10, 0, -4}, 1.0f);
+        EntityId g = scene::instantiatePrefab(loaded, db, goblin->id, {10, 0, -4}, quatFromYawPitchRoll(1.0f));
         CHECK(g != kInvalidEntity && loaded.get<Transform>(g)->position.x == 10.0f && loaded.get<Stats>(g)->hp == 7);
     }
 
@@ -1892,7 +1961,9 @@ static void testReplicationFingerprint() {
     // of 154) and every unreliable message starts with the map epoch.
     // Protocol 4: Welcome carries the account; play mode clients connect on their first update (once they
     // have a credential), one frame later than before: 150 snapshots instead of 151.
-    const ReplicationFingerprint before{2755, 106184, 456, 0, {32231, 43234, 32010}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
+    // Transform rotation as a quaternion: the demo's NPCs turn every tick, which now costs 32 bits
+    // ("smallest three") instead of a 12-bit yaw; spawns are smaller (no reliable pitch / roll).
+    const ReplicationFingerprint before{2704, 120857, 456, 0, {36413, 49240, 36233}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
 }
 
@@ -2144,7 +2215,7 @@ static void testMapTransfer() {
     CHECK(q != kInvalidEntity && q == module.lastEntered && module.entered["Dungeon"] == 1);
     CHECK(dungeonInstance->world().owner(q) == cid);
     const Transform* qt = dungeonInstance->world().get<Transform>(q);
-    CHECK(qt && qt->position.x == 10.0f && qt->yaw == 1.0f);  // at the spawn point
+    CHECK(qt && qt->position.x == 10.0f && std::abs(yawOf(qt->rotation) - 1.0f) < 1e-5f);  // at the spawn point
     CHECK(client.map() == "Dungeon" && client.epoch() == 2 && client.mapReady());
     CHECK(cameraPriority(client.world()) == 7);  // the dungeon's own entities replaced the town's
     size_t stale = 0, replicated = 0;
@@ -2295,7 +2366,7 @@ static void testMapEventsAndGlobalCode() {
     CHECK(arenaInstance && arenaInstance->hasMember(a));
     if (arenaInstance) {
         const Transform* t = arenaInstance->world().get<Transform>(arenaInstance->viewerOf(a));
-        CHECK(t && t->position.z == 50.0f && t->yaw == 3.0f);
+        CHECK(t && t->position.z == 50.0f && std::abs(yawOf(t->rotation) - 3.0f) < 1e-5f);
     }
 
     // Leaving the game: PlayerLeft (disconnected), global code hears it.
@@ -2801,6 +2872,7 @@ int main(int argc, char** argv) {
         {"loopback ordering", testLoopbackOrdering},
         {"replication converges under loss", testReplicationConverges},
         {"angles wrap when replicated", testAnglesWrap},
+        {"rotations (quaternions, wire format, old scenes)", testRotations},
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
         {"authentication in the handshake", testAuthenticationHandshake},
         {"handshake without authentication", testHandshakeWithoutAuthentication},

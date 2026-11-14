@@ -55,6 +55,13 @@ std::string formatField(const FieldDesc& f, const uint8_t* p) {
         case FieldKind::Vec3:
             if (f.size == 12) return std::format("({:.2f}, {:.2f}, {:.2f})", load<float>(p), load<float>(p + 4), load<float>(p + 8));
             break;
+        case FieldKind::Quat:
+            if (f.size == 16) {
+                float yaw, pitch, roll;
+                toYawPitchRoll(load<Quat>(p), yaw, pitch, roll);
+                return std::format("(yaw {:.1f}°, pitch {:.1f}°, roll {:.1f}°)", yaw * 57.29578f, pitch * 57.29578f, roll * 57.29578f);
+            }
+            break;
         case FieldKind::Asset:
             if (f.size == 8) return std::format("{:016x}", load<uint64_t>(p));
             break;

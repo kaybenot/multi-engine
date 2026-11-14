@@ -12,57 +12,15 @@
 
 namespace me::anim {
 
-struct Quat {
-    float x = 0, y = 0, z = 0, w = 1;
-};
-
-inline float dot(const Quat& a, const Quat& b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
-
-inline Quat normalize(const Quat& q) {
-    const float l = std::sqrt(dot(q, q));
-    if (l < 1e-12f) return {};
-    const float k = 1.0f / l;
-    return {q.x * k, q.y * k, q.z * k, q.w * k};
-}
-
-inline Quat operator*(const Quat& a, const Quat& b) {
-    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
-}
-
-inline Quat conjugate(const Quat& q) { return {-q.x, -q.y, -q.z, q.w}; }
-
-inline Vec3 rotate(const Quat& q, Vec3 v) {
-    const Vec3 u{q.x, q.y, q.z};
-    const Vec3 t = cross(u, v) * 2.0f;
-    return v + t * q.w + cross(u, t);
-}
-
-inline Quat axisAngle(Vec3 axis, float angle) {
-    const Vec3 a = me::normalize(axis);
-    const float s = std::sin(angle * 0.5f);
-    return {a.x * s, a.y * s, a.z * s, std::cos(angle * 0.5f)};
-}
-
-// Normalized lerp along the shorter arc: what blending poses uses (fast, good for small steps).
-inline Quat nlerp(const Quat& a, Quat b, float t) {
-    if (dot(a, b) < 0.0f) b = {-b.x, -b.y, -b.z, -b.w};
-    return normalize({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t});
-}
-
-// Spherical interpolation (constant angular speed): used when resampling keys on import.
-inline Quat slerp(const Quat& a, Quat b, float t) {
-    float c = dot(a, b);
-    if (c < 0.0f) {
-        b = {-b.x, -b.y, -b.z, -b.w};
-        c = -c;
-    }
-    if (c > 0.9995f) return nlerp(a, b, t);
-    const float angle = std::acos(std::clamp(c, -1.0f, 1.0f));
-    const float s = std::sin(angle);
-    const float wa = std::sin((1.0f - t) * angle) / s, wb = std::sin(t * angle) / s;
-    return {a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb, a.w * wa + b.w * wb};
-}
+// Quaternions are the core's (me/core/Math.h): nlerp blends poses, slerp resamples keys on import.
+using me::axisAngle;
+using me::conjugate;
+using me::dot;
+using me::nlerp;
+using me::normalize;
+using me::Quat;
+using me::rotate;
+using me::slerp;
 
 // A bone relative to its parent.
 struct BoneTransform {

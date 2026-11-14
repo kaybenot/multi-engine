@@ -279,7 +279,7 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         Transform t = *static_cast<const Transform*>(world->get(transformId, e));
         if (viewer) viewer->sampleTransform(e, t);
         float r[3][3];
-        render::rotationMatrix(t.yaw, t.pitch, t.roll, r);
+        render::rotationMatrix(t.rotation, r);
         auto toWorld = [&](Vec3 v) {  // v: local, already scaled
             return Vec3{t.position.x + r[0][0] * v.x + r[0][1] * v.y + r[0][2] * v.z, t.position.y + r[1][0] * v.x + r[1][1] * v.y + r[1][2] * v.z,
                         t.position.z + r[2][0] * v.x + r[2][1] * v.y + r[2][2] * v.z};

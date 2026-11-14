@@ -225,7 +225,10 @@ bool EditorApp::buildHlods(const MapDefinition& map) {
             const Vec3 pos = t.contains("position") ? jsonVec3(t["position"], Vec3{}) : Vec3{};
             const Vec3 scale = t.contains("scale") ? jsonVec3(t["scale"], Vec3{1, 1, 1}) : Vec3{1, 1, 1};
             float r[3][3];
-            rotationMatrix(t.value("yaw", 0.0f), t.value("pitch", 0.0f), t.value("roll", 0.0f), r);
+            Quat q;
+            if (t.contains("rotation") && t["rotation"].is_array() && t["rotation"].size() == 4)
+                q = normalize(Quat{t["rotation"][0].get<float>(), t["rotation"][1].get<float>(), t["rotation"][2].get<float>(), t["rotation"][3].get<float>()});
+            rotationMatrix(q, r);
             const uint32_t tint = model.contains("tint") && model["tint"].is_number() ? model["tint"].get<uint32_t>() : 0xFFFFFFFFu;
             const uint32_t base = static_cast<uint32_t>(merged.vertices.size());
             for (MeshVertex v : mesh->vertices) {

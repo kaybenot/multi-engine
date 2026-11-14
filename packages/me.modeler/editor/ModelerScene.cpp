@@ -392,7 +392,7 @@ void ModelerEditor::sceneDraw(SceneToolInput& view) {
     if (!shapeFromDraw(mesh, position, yaw)) return;
     Transform t;
     t.position = position;
-    t.yaw = yaw;
+    t.rotation = quatFromYawPitchRoll(yaw);
     drawPreview(view, mesh, transformMatrix(t), kPreview);
     // sizes
     Vec3 mn, mx;

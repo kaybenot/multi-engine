@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 
+#include "me/core/Math.h"
 #include "me/core/Types.h"
 #include "me/world/ComponentRegistry.h"
 
@@ -11,13 +12,13 @@ namespace me {
 // Packages add their own: me.rendering (Model, lights: me/rendering/RenderComponents.h),
 // me.netcode (ServerOnly, AlwaysRelevant: me/netcode/NetComponents.h), me.physics, ...
 
-// Placement in the world. Interest management uses `position`; clients interpolate
-// position/yaw between snapshots. pitch/roll/scale change rarely, so they go reliably.
+// Placement in the world. Interest management uses `position`; clients interpolate position and
+// rotation (slerp) between snapshots. Both go over the unreliable channel (the rotation as
+// "smallest three", 32 bits); scale changes rarely, so it goes reliably.
+// Yaw / pitch / roll helpers: me/core/Math.h (quatFromYawPitchRoll, toYawPitchRoll, yawOf).
 struct Transform {
     Vec3 position;
-    float yaw = 0.0f;    // radians, around +Y
-    float pitch = 0.0f;  // radians, around +X (applied after yaw)
-    float roll = 0.0f;   // radians, around +Z
+    Quat rotation;  // unit quaternion; forward is -Z
     Vec3 scale{1.0f, 1.0f, 1.0f};
 };
 

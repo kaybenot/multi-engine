@@ -228,7 +228,7 @@ public:
         if (transformId == kInvalidComponent) return;
         auto drawBox = [&](const Transform& t, Vec3 size, ImU32 color) {
             float r[3][3];
-            rotationMatrix(t.yaw, t.pitch, t.roll, r);
+            rotationMatrix(t.rotation, r);
             const Vec3 h{size.x * t.scale.x * 0.5f, size.y * t.scale.y * 0.5f, size.z * t.scale.z * 0.5f};
             Vec3 corners[8];
             for (int i = 0; i < 8; ++i) {
