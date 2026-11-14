@@ -42,7 +42,7 @@ public partial struct WaterSurface : IComponent
     /// <summary>Another pattern of the same waves.</summary>
     [Sync(SyncMode.Reliable)] public uint Seed;
     /// <summary>The color of deep water (sRGB, packed as 0xAABBGGRR).</summary>
-    [Sync(SyncMode.Reliable)] public uint ScatteringColor;
+    [Sync(SyncMode.Reliable)] public Color32 ScatteringColor;
     /// <summary>Meters you can see into the water.</summary>
     [Sync(SyncMode.Reliable)] public float AbsorptionDistance;
     /// <summary>0..1: how mirror-like the surface is.</summary>

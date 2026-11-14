@@ -47,7 +47,7 @@ public partial struct Camera : IComponent
     /// <summary>With several cameras the highest priority draws.</summary>
     public int Priority;
     /// <summary>Background color where no sky is drawn (sRGB, packed as 0xAABBGGRR).</summary>
-    public uint ClearColor;
+    public Color32 ClearColor;
     /// <summary>Which <see cref="Volume"/> layers affect this camera (bit mask, all by default).</summary>
     public uint VolumeLayers;
     /// <summary>

@@ -7,8 +7,13 @@ namespace MultiEngine;
 public sealed unsafe class ServerNet
 {
     private readonly void* _server;
+    private readonly World _world;
 
-    internal ServerNet(void* server) { _server = server; }
+    internal ServerNet(void* server, World world)
+    {
+        _server = server;
+        _world = world;
+    }
 
     /// <summary>Current server tick (advances by 1 every 1/tickRate seconds).</summary>
     public uint Tick => Native.Api->ServerTick(_server);
@@ -70,6 +75,19 @@ public sealed unsafe class ServerNet
     public void SetViewer(Player player, EntityId entity) => Native.Api->ServerSetViewer(_server, player.Id, entity.Value);
     /// <summary>The entity set with <see cref="SetViewer"/> (EntityId.None if none).</summary>
     public EntityId ViewerOf(Player player) => new(Native.Api->ServerViewerOf(_server, player.Id));
+
+    /// <summary>
+    /// The player's character: the entity they own (<see cref="World.SetOwner"/>) with a CharacterController
+    /// (package me.physics), the one the engine moves with their input. An invalid id when they have none.
+    /// </summary>
+    /// <param name="player">Whose character.</param>
+    /// <returns>The entity, or an invalid id.</returns>
+    /// <example>
+    /// <code>
+    /// [Handler] void OnHeal(Player from, Heal msg) { var self = Net.CharacterOf(from); if (World.IsAlive(self)) ... }
+    /// </code>
+    /// </example>
+    public EntityId CharacterOf(Player player) => _world.CharacterOf(player);
 
     /// <summary>Disconnects a player.</summary>
     /// <param name="player">Who.</param>
@@ -155,6 +173,18 @@ public sealed unsafe class ClientNet
 
     /// <summary>True if the server gave this client ownership of the entity (e.g. its own character).</summary>
     public bool IsMine(EntityId entity) => Self.IsValid && _world.OwnerOf(entity) == Self;
+
+    /// <summary>
+    /// This client's character: the entity it owns with a CharacterController (package me.physics), the
+    /// one the engine predicts. An invalid id until the server has given it one.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// var me = Net.OwnCharacter;
+    /// if (World.IsAlive(me)) camera.LookAt(World.Get&lt;Transform&gt;(me).Position);
+    /// </code>
+    /// </example>
+    public EntityId OwnCharacter => _world.CharacterOf(Self);
 
     /// <summary>
     /// Leaves the server (e.g. signing out: <c>Auth.LogoutAsync</c>). A game client starts again offline a few

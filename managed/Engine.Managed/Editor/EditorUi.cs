@@ -246,7 +246,7 @@ internal static unsafe class EditorUi
             if (field.GetCustomAttribute<LabelAttribute>() is { } l) hint["label"] = l.Text;
             if (field.GetCustomAttribute<HideInInspectorAttribute>() != null) hint["hidden"] = true;
             if (field.GetCustomAttribute<InspectorReadOnlyAttribute>() != null) hint["readOnly"] = true;
-            if (field.GetCustomAttribute<ColorFieldAttribute>() != null) hint["color"] = true;
+            if (field.GetCustomAttribute<ColorFieldAttribute>() != null || field.FieldType == typeof(Color32)) hint["color"] = true;
             if (field.GetCustomAttribute<DegreesAttribute>() != null) hint["degrees"] = true;
             if (field.GetCustomAttribute<AssetTypeAttribute>() is { } a) hint["assetTypes"] = Gui.KindMask(a.Kinds);
             if (hint.Count == 0) continue;

@@ -78,7 +78,7 @@ public partial struct LocalFogVolume : IComponent
     /// <summary>Size of the box in meters (times the Transform's scale).</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Size;
     /// <summary>Color of the light the fog scatters (sRGB, packed as 0xAABBGGRR).</summary>
-    [Sync(SyncMode.Reliable)] public uint Albedo;
+    [Sync(SyncMode.Reliable)] public Color32 Albedo;
     /// <summary>Meters: at this distance the fog hides about 63% of what is behind. Smaller = thicker.</summary>
     [Sync(SyncMode.Reliable)] public float MeanFreePath;
     /// <summary>Meters inside the box over which the fog fades in (soft edges).</summary>

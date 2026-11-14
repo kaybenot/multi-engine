@@ -16,7 +16,7 @@ namespace MultiEngine;
 public partial struct DirectionalLight : IComponent
 {
     /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
-    [Sync(SyncMode.Reliable)] public uint Color;
+    [Sync(SyncMode.Reliable)] public Color32 Color;
     /// <summary>Illuminance in lux (a clear day ~100000, overcast ~10000, sunset ~1000, full moon ~0.3).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
     /// <summary>1 = casts shadows, 0 = does not.</summary>
@@ -40,11 +40,11 @@ public partial struct DirectionalLight : IComponent
 public partial struct AmbientLight : IComponent
 {
     /// <summary>Light coming from above (sRGB, packed as 0xAABBGGRR).</summary>
-    [Sync(SyncMode.Reliable)] public uint SkyColor;
+    [Sync(SyncMode.Reliable)] public Color32 SkyColor;
     /// <summary>Light coming from the horizon (sRGB, packed as 0xAABBGGRR).</summary>
-    [Sync(SyncMode.Reliable)] public uint EquatorColor;
+    [Sync(SyncMode.Reliable)] public Color32 EquatorColor;
     /// <summary>Light coming from below (sRGB, packed as 0xAABBGGRR).</summary>
-    [Sync(SyncMode.Reliable)] public uint GroundColor;
+    [Sync(SyncMode.Reliable)] public Color32 GroundColor;
     /// <summary>Lux reaching an upward surface from a sky of color 1 (the colors scale it).</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
 
@@ -66,7 +66,7 @@ public partial struct AmbientLight : IComponent
 public partial struct PointLight : IComponent
 {
     /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
-    [Sync(SyncMode.Reliable)] public uint Color;
+    [Sync(SyncMode.Reliable)] public Color32 Color;
     /// <summary>Luminous power in lumens (a candle ~13, a 60 W bulb ~800, a street lamp ~20000). In daylight only very strong lights show.</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
     /// <summary>Distance in meters at which the light has faded out completely.</summary>
@@ -92,7 +92,7 @@ public partial struct PointLight : IComponent
 public partial struct SpotLight : IComponent
 {
     /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
-    [Sync(SyncMode.Reliable)] public uint Color;
+    [Sync(SyncMode.Reliable)] public Color32 Color;
     /// <summary>Luminous power in lumens (a candle ~13, a 60 W bulb ~800, a street lamp ~20000). In daylight only very strong lights show.</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
     /// <summary>Distance in meters at which the light has faded out completely.</summary>
@@ -119,12 +119,21 @@ public partial struct SpotLight : IComponent
     }
 }
 
+/// <summary>The shape of an <see cref="AreaLight"/>.</summary>
+public enum AreaLightShape : uint
+{
+    /// <summary>A rectangle of Width × Height.</summary>
+    Rectangle = 0,
+    /// <summary>A disc (an ellipse of Width × Height).</summary>
+    Disc = 1,
+}
+
 /// <summary>Light from a rectangle or disc facing the entity's forward axis (-Z): soft highlights.</summary>
 [Component("MultiEngine.AreaLight")]
 public partial struct AreaLight : IComponent
 {
     /// <summary>Color in sRGB, packed as 0xAABBGGRR (red in the lowest byte; alpha unused).</summary>
-    [Sync(SyncMode.Reliable)] public uint Color;
+    [Sync(SyncMode.Reliable)] public Color32 Color;
     /// <summary>Luminous power in lumens (a candle ~13, a 60 W bulb ~800, a street lamp ~20000). In daylight only very strong lights show.</summary>
     [Sync(SyncMode.Reliable)] public float Intensity;
     /// <summary>Distance in meters at which the light has faded out completely.</summary>
@@ -133,8 +142,8 @@ public partial struct AreaLight : IComponent
     [Sync(SyncMode.Reliable)] public float Width;
     /// <summary>Height of the rectangle (or the disc's diameter along Y), in meters.</summary>
     [Sync(SyncMode.Reliable)] public float Height;
-    /// <summary>0 = rectangle, 1 = disc.</summary>
-    [Sync(SyncMode.Reliable)] public uint Shape;
+    /// <summary>A rectangle or a disc.</summary>
+    [Sync(SyncMode.Reliable)] public AreaLightShape Shape;
     /// <summary>1 = shines from both sides, 0 = only forward (-Z).</summary>
     [Sync(SyncMode.Reliable)] public uint TwoSided;
     /// <summary>1 = casts shadows (computed from the light's center), 0 = does not.</summary>
@@ -150,7 +159,7 @@ public partial struct AreaLight : IComponent
         Range = 15.0f;
         Width = 2.0f;
         Height = 1.0f;
-        Shape = 0;
+        Shape = AreaLightShape.Rectangle;
         TwoSided = 0;
         CastShadows = 0;
         ShadowStrength = 1.0f;

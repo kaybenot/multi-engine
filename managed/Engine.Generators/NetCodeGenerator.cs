@@ -246,6 +246,7 @@ namespace MultiEngine.Generators
             if (display == "MultiEngine.EntityId") return "UInt";
             if (display == "MultiEngine.UiId") return "UInt";  // package me.ui: an element of a UI document
             if (display == "MultiEngine.AssetRef") return "Asset";
+            if (display == "MultiEngine.Color32") return "UInt";  // packed 0xAABBGGRR, the same as a uint color in C++
             if (display == "MultiEngine.FixedString64") return "String";
             return type.IsUnmanagedType ? "Raw" : null;
         }

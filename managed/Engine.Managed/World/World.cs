@@ -151,14 +151,17 @@ public sealed unsafe class World
         if (id >= 0) Native.Api->RemoveComponent(Handle, entity.Value, id);
     }
 
-    private int ComponentIdOf(string name)
-    {
-        using var n = new Utf8String(name);
-        return Native.Api->ComponentId(Handle, n.Ptr);
-    }
+    private int ComponentIdOf(string name) => ComponentTypes.IdByName(Handle, name);
 
-    /// <summary>All entities that have component T (a copy, safe to modify the world while iterating).</summary>
-    /// <typeparam name="T">A [Component] struct.</typeparam>
+    /// <summary>All entities that have component <typeparamref name="A"/>.</summary>
+    /// <remarks>
+    /// <c>foreach</c> allocates nothing: it walks a snapshot taken when the loop starts (a pooled buffer), so
+    /// the loop may create and destroy entities and add or remove components. An entity that lost the
+    /// component (or was destroyed) before its turn is skipped; entities created in the loop are not visited.
+    /// <c>Length</c>, <c>FirstOrDefault()</c> and <c>ToArray()</c> (allocates) are there too, and LINQ works.
+    /// </remarks>
+    /// <typeparam name="A">A [Component] struct.</typeparam>
+    /// <returns>The query; enumerate it.</returns>
     /// <example>
     /// <code>
     /// foreach (var e in World.Query&lt;Health&gt;())
@@ -168,18 +171,81 @@ public sealed unsafe class World
     /// }
     /// </code>
     /// </example>
-    public EntityId[] Query<T>() where T : unmanaged, IComponent
+    public EntityQuery<A> Query<A>() where A : unmanaged, IComponent => new(this);
+
+    /// <summary>All entities that have both components (see <see cref="Query{A}"/>).</summary>
+    /// <typeparam name="A">A [Component] struct.</typeparam>
+    /// <typeparam name="B">Another [Component] struct.</typeparam>
+    /// <returns>The query; enumerate it.</returns>
+    /// <example>
+    /// <code>
+    /// foreach (var e in World.Query&lt;Transform, Enemy&gt;())
+    ///     World.Get&lt;Transform&gt;(e).Yaw += World.Get&lt;Enemy&gt;(e).TurnSpeed * dt;
+    /// </code>
+    /// </example>
+    public EntityQuery<A, B> Query<A, B>() where A : unmanaged, IComponent where B : unmanaged, IComponent => new(this);
+
+    /// <summary>All entities that have the three components (see <see cref="Query{A}"/>).</summary>
+    /// <typeparam name="A">A [Component] struct.</typeparam>
+    /// <typeparam name="B">Another [Component] struct.</typeparam>
+    /// <typeparam name="C">A third [Component] struct.</typeparam>
+    /// <returns>The query; enumerate it.</returns>
+    public EntityQuery<A, B, C> Query<A, B, C>()
+        where A : unmanaged, IComponent where B : unmanaged, IComponent where C : unmanaged, IComponent => new(this);
+
+    /// <summary>
+    /// The component of the one entity that has <typeparamref name="T"/>: state of the whole game kept in a
+    /// component (systems keep no state, rule ME107), e.g. a round timer or a spawner's settings.
+    /// </summary>
+    /// <typeparam name="T">A [Component] struct exactly one entity has.</typeparam>
+    /// <returns>A ref into the component (see <see cref="Get{T}"/> for how long it stays valid).</returns>
+    /// <exception cref="InvalidOperationException">No entity has it, or several do.</exception>
+    /// <example>
+    /// <code>
+    /// ref var round = ref World.GetSingleton&lt;RoundState&gt;();
+    /// round.TimeLeft -= dt;
+    /// </code>
+    /// </example>
+    public ref T GetSingleton<T>() where T : unmanaged, IComponent
+    {
+        if (!TryGetSingleton<T>(out var entity)) throw new InvalidOperationException($"no entity has {T.ComponentName}");
+        return ref Get<T>(entity);
+    }
+
+    /// <summary>The one entity that has <typeparamref name="T"/>, if there is one (see <see cref="GetSingleton{T}"/>).</summary>
+    /// <typeparam name="T">A [Component] struct.</typeparam>
+    /// <param name="entity">The entity, or an invalid id.</param>
+    /// <returns>False when no entity has it.</returns>
+    /// <exception cref="InvalidOperationException">Several entities have it.</exception>
+    /// <example>
+    /// <code>
+    /// if (!World.TryGetSingleton&lt;BoxSpawner&gt;(out var spawner)) return;
+    /// ref var state = ref World.Get&lt;BoxSpawner&gt;(spawner);
+    /// </code>
+    /// </example>
+    public bool TryGetSingleton<T>(out EntityId entity) where T : unmanaged, IComponent
     {
         int id = ComponentTypes.Id<T>(Handle);
-        uint total = Native.Api->Query(Handle, id, null, 0);
-        if (total == 0) return Array.Empty<EntityId>();
-        var result = new EntityId[total];
-        fixed (EntityId* p = result)
-        {
-            uint written = Native.Api->Query(Handle, id, (uint*)p, total);
-            if (written < total) Array.Resize(ref result, (int)written);
-        }
-        return result;
+        uint first;
+        uint total = Native.Api->Query(Handle, id, &first, 1);
+        if (total > 1) throw new InvalidOperationException($"{total} entities have {T.ComponentName}: it is not a singleton");
+        entity = total == 1 ? new EntityId(first) : default;
+        return total == 1;
+    }
+
+    // The character of a player: the entity they own with a CharacterController (package me.physics),
+    // or an invalid id. ServerNet.CharacterOf and ClientNet.OwnCharacter.
+    internal EntityId CharacterOf(Player owner)
+    {
+        if (!owner.IsValid) return default;
+        int id = ComponentIdOf("MultiEngine.CharacterController");
+        if (id < 0) return default;
+        uint[] buffer = QueryCore.Snapshot(Handle, id, ReadOnlySpan<int>.Empty, out int count);
+        EntityId found = default;
+        for (int i = 0; i < count && !found.IsValid; i++)
+            if (Native.Api->GetOwner(Handle, buffer[i]) == owner.Id) found = new EntityId(buffer[i]);
+        QueryCore.Return(buffer);
+        return found;
     }
 
     /// <summary>Creates an entity from a prefab asset (server: it replicates to clients like any other).</summary>
@@ -248,5 +314,21 @@ internal static unsafe class ComponentTypes
         return id;
     }
 
-    public static void Reset() => s_ids.Clear();
+    private static readonly ConcurrentDictionary<string, int> s_idsByName = new();
+
+    // -1 when no such component is registered (not cached: it may come with the next build)
+    public static int IdByName(void* world, string name)
+    {
+        if (s_idsByName.TryGetValue(name, out int cached)) return cached;
+        using var n = new Utf8String(name);
+        int id = Native.Api->ComponentId(world, n.Ptr);
+        if (id >= 0) s_idsByName[name] = id;
+        return id;
+    }
+
+    public static void Reset()
+    {
+        s_ids.Clear();
+        s_idsByName.Clear();
+    }
 }

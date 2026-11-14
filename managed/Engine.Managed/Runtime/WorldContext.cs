@@ -273,7 +273,7 @@ internal sealed unsafe class ServerContext : WorldContext
     public ServerContext(void* server, void* world) : base(world)
     {
         _server = server;
-        Net = new ServerNet(server);
+        Net = new ServerNet(server, World);
         Process = Native.Api->ServerProcess(server);
         uint instance = 0;
         Map = Marshal.PtrToStringUTF8((IntPtr)Native.Api->ServerMap(server, &instance)) ?? "";

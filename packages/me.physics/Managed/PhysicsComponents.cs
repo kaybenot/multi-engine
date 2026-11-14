@@ -40,8 +40,8 @@ public enum BodyMotion : uint
 [Component("MultiEngine.Collider")]
 public partial struct Collider : IComponent
 {
-    /// <summary>The shape as a number (a <see cref="ColliderShape"/>); use <see cref="ShapeType"/> in code.</summary>
-    [Sync(SyncMode.Reliable)] public uint Shape;
+    /// <summary>The shape.</summary>
+    [Sync(SyncMode.Reliable)] public ColliderShape Shape;
     /// <summary>Box: full size along X, Y and Z, in meters (before Transform.Scale).</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Size;
     /// <summary>Sphere and capsule: radius in meters.</summary>
@@ -53,13 +53,10 @@ public partial struct Collider : IComponent
     /// <summary>Mesh: the model whose triangles collide; none = the entity's Model.</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
 
-    /// <summary>The shape, typed.</summary>
-    public ColliderShape ShapeType { readonly get => (ColliderShape)Shape; set => Shape = (uint)value; }
-
     /// <summary>A 1 m box standing on the entity's origin.</summary>
     public Collider()
     {
-        Shape = 0;
+        Shape = ColliderShape.Box;
         Size = Vector3.One;
         Radius = 0.5f;
         Height = 2f;
@@ -74,11 +71,11 @@ public partial struct Collider : IComponent
     /// World.Add(crate, Collider.Box(new Vector3(1, 1, 1)));
     /// </code>
     /// </example>
-    public static Collider Box(Vector3 size) => new() { ShapeType = ColliderShape.Box, Size = size, Center = new Vector3(0, size.Y * 0.5f, 0) };
+    public static Collider Box(Vector3 size) => new() { Shape = ColliderShape.Box, Size = size, Center = new Vector3(0, size.Y * 0.5f, 0) };
 
     /// <summary>A sphere resting on the entity's origin.</summary>
     /// <param name="radius">Radius in meters.</param>
-    public static Collider Sphere(float radius) => new() { ShapeType = ColliderShape.Sphere, Radius = radius, Center = new Vector3(0, radius, 0) };
+    public static Collider Sphere(float radius) => new() { Shape = ColliderShape.Sphere, Radius = radius, Center = new Vector3(0, radius, 0) };
 
     /// <summary>The triangles of a model (level geometry). Static entities collide exactly; dynamic ones with the convex hull.</summary>
     /// <param name="mesh">The model; none = the entity's own Model.</param>
@@ -87,21 +84,21 @@ public partial struct Collider : IComponent
     /// World.Add(stairs, Collider.FromMesh());   // collides like its Model looks
     /// </code>
     /// </example>
-    public static Collider FromMesh(AssetRef mesh = default) => new() { ShapeType = ColliderShape.Mesh, Mesh = mesh, Center = Vector3.Zero };
+    public static Collider FromMesh(AssetRef mesh = default) => new() { Shape = ColliderShape.Mesh, Mesh = mesh, Center = Vector3.Zero };
 
     /// <summary>An upright capsule standing on the entity's origin (characters, pillars).</summary>
     /// <param name="radius">Radius in meters.</param>
     /// <param name="height">Total height in meters, including the rounded ends.</param>
     public static Collider Capsule(float radius, float height) =>
-        new() { ShapeType = ColliderShape.Capsule, Radius = radius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+        new() { Shape = ColliderShape.Capsule, Radius = radius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
 }
 
 /// <summary>Makes a Collider move: kinematic (driven by code) or dynamic (simulated on the server).</summary>
 [Component("MultiEngine.RigidBody")]
 public partial struct RigidBody : IComponent
 {
-    /// <summary>How the body moves, as a number (a <see cref="BodyMotion"/>); use <see cref="MotionType"/> in code.</summary>
-    [Sync(SyncMode.Reliable)] public uint Motion;
+    /// <summary>How the body moves.</summary>
+    [Sync(SyncMode.Reliable)] public BodyMotion Motion;
     /// <summary>Mass in kg; 0 = computed from the shape's volume.</summary>
     public float Mass;
     /// <summary>Friction coefficient (0 = ice, 0.5 = default, 1 = rubber).</summary>
@@ -119,13 +116,10 @@ public partial struct RigidBody : IComponent
     /// <summary>m/s. Kept up to date by the server; assign it to throw / push the body.</summary>
     public Vector3 Velocity;
 
-    /// <summary>How the body moves, typed.</summary>
-    public BodyMotion MotionType { readonly get => (BodyMotion)Motion; set => Motion = (uint)value; }
-
     /// <summary>A dynamic body with default friction and damping, mass from its shape.</summary>
     public RigidBody()
     {
-        Motion = (uint)BodyMotion.Dynamic;
+        Motion = BodyMotion.Dynamic;
         Mass = 0;
         Friction = 0.5f;
         Restitution = 0;

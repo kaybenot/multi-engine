@@ -16,14 +16,14 @@ public sealed class FallingBoxesSystem : ServerSystem
 
     public override void OnStart()
     {
-        if (World.Query<BoxSpawner>().Length > 0) return;  // already set up (the world outlives a hot reload)
+        if (World.TryGetSingleton<BoxSpawner>(out _)) return;  // already set up (the world outlives a hot reload)
         World.Add(World.Create(), new BoxSpawner { NextKick = 2f });
 
         // The floor: a collider without a RigidBody is static. The placeholder cube (Model without a
         // mesh) and the default box collider are both 1 m, standing on y = 0, so one Scale sizes both.
         var floor = World.Create();
         World.Add(floor, new Transform { Position = new Vector3(0, -1, 0), Scale = new Vector3(16, 1, 16) });
-        World.Add(floor, new Model { Tint = Rgb(90, 96, 110) });
+        World.Add(floor, new Model { Tint = new Color32(90, 96, 110) });
         World.Add(floor, new Collider());
 
         // The boxes: a RigidBody makes them dynamic. Mass 1 kg, so an impulse of N kg·m/s gives N m/s.
@@ -32,7 +32,7 @@ public sealed class FallingBoxesSystem : ServerSystem
             var box = World.Create();
             float x = (i % 3 - 1) * 1.1f, z = (i / 3 % 2 - 0.5f) * 1.1f;
             World.Add(box, new Transform { Position = new Vector3(x, 2 + i * 0.8f, z), Yaw = i * 0.4f });
-            World.Add(box, new Model { Tint = Rgb((byte)(120 + i * 10), 140, (byte)(230 - i * 12)) });
+            World.Add(box, new Model { Tint = new Color32((byte)(120 + i * 10), 140, (byte)(230 - i * 12)) });
             World.Add(box, Collider.Box(new Vector3(0.8f, 0.8f, 0.8f)));
             World.Add(box, new RigidBody { Mass = 1f, Restitution = 0.3f });
         }
@@ -41,14 +41,13 @@ public sealed class FallingBoxesSystem : ServerSystem
 
     public override void OnTick(float dt)
     {
-        var spawner = World.Query<BoxSpawner>().FirstOrDefault();
-        if (!spawner.IsValid) return;
-        ref var state = ref World.Get<BoxSpawner>(spawner);
+        if (!World.TryGetSingleton<BoxSpawner>(out _)) return;
+        ref var state = ref World.GetSingleton<BoxSpawner>();  // the sample's state lives in a component (systems keep none)
         state.NextKick -= dt;
         if (state.NextKick > 0) return;
         state.NextKick = 2f;
 
-        var boxes = World.Query<RigidBody>();
+        var boxes = World.Query<RigidBody>().ToArray();  // an array to pick one by index
         if (boxes.Length == 0) return;
         var box = boxes[(int)(state.Kicks++ % (uint)boxes.Length)];
         Physics.AddImpulse(box, new Vector3(0, 6f, 0));  // straight up, 6 m/s
@@ -57,7 +56,4 @@ public sealed class FallingBoxesSystem : ServerSystem
         if (Physics.Raycast(new Vector3(0, 20, 0), -Vector3.UnitY, 40f, out var hit))
             Log.Info($"[physics sample] kicked {box}; the ray from above hit {hit.Entity} {hit.Distance:0.0} m down, at y = {hit.Point.Y:0.00}");
     }
-
-    // Model.Tint is packed sRGB 0xAABBGGRR
-    static uint Rgb(byte r, byte g, byte b) => 0xFF000000u | (uint)b << 16 | (uint)g << 8 | r;
 }

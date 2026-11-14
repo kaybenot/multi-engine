@@ -11,7 +11,7 @@ public partial struct Model : IComponent
     /// <summary>The model asset (an imported .fbx / .gltf / .obj ...).</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
     /// <summary>Color multiplied with the model's colors (sRGB, packed as 0xAABBGGRR; white = unchanged).</summary>
-    [Sync(SyncMode.Reliable)] public uint Tint;
+    [Sync(SyncMode.Reliable)] public Color32 Tint;
     /// <summary>Drawing options: a combination of the Flag... constants, e.g. <see cref="FlagNoShadowCasting"/>.</summary>
     [Sync(SyncMode.Reliable)] public uint Flags;
     /// <summary>The material (.mat or .shadergraph); none = the default lit material.</summary>

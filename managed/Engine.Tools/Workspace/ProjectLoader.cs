@@ -181,6 +181,14 @@ internal static class ProjectLoader
         if (name == "Game.Shared" && projectRoot != null && Directory.Exists(Path.Combine(projectRoot, "Audio", "Events")))
             data.AdditionalFiles.AddRange(Directory.EnumerateFiles(Path.Combine(projectRoot, "Audio", "Events"), "*.audioevent.meta", SearchOption.AllDirectories)
                 .Select(Path.GetFullPath));
+        // the input actions and the maps: the InputActions and MapNames classes (Library/Engine.props)
+        if (name == "Game.Shared" && projectRoot != null)
+        {
+            string input = Path.Combine(projectRoot, "ProjectSettings", "Input.json");
+            if (File.Exists(input)) data.AdditionalFiles.Add(Path.GetFullPath(input));
+            if (Directory.Exists(Path.Combine(projectRoot, "Assets")))
+                data.AdditionalFiles.AddRange(Directory.EnumerateFiles(Path.Combine(projectRoot, "Assets"), "*.map", SearchOption.AllDirectories).Select(Path.GetFullPath));
+        }
 
         // framework: the reference assemblies of the runtime this tool runs on
         string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
