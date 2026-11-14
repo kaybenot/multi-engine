@@ -74,6 +74,9 @@ std::vector<GeneratedTerrain> TerrainEditor::terrains(uint64_t asset) {
         g.request.size = t.data->size();
         g.request.resolution = t.data->resolution();
         g.request.maskResolution = t.data->paintResolution();
+        // during a live preview: what it had before (not the preview itself)
+        auto preview = previews_.find(t.entity);
+        g.request.current = preview != previews_.end() ? &preview->second.generated : &t.data->generatedHeights();
         out.push_back(std::move(g));
     }
     return out;

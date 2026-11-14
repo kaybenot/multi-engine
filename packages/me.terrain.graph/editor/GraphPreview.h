@@ -1,0 +1,93 @@
+#pragma once
+// Previews of the Terrain Graph window:
+//
+//   GraphImage     a texture ImGui draws (pixels written on the CPU, uploaded by the renderer
+//                  backend): the thumbnails of the nodes (an atlas of slots) and the 2D view
+//   PreviewWorker  evaluates the graph on its own thread at a low resolution while it is edited
+//                  (the window never waits), for the selected terrain or a default area; its
+//                  evaluator keeps the results of every node, so an edit recomputes only the
+//                  edited node and what follows it. It also turns the results into images.
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <vector>
+
+#include <imgui.h>
+
+#include "GraphEvaluator.h"
+
+struct ImTextureData;
+
+namespace me::terraingraph {
+
+class GraphImage {
+public:
+    GraphImage(int width, int height);
+    ~GraphImage();
+    GraphImage(const GraphImage&) = delete;
+    GraphImage& operator=(const GraphImage&) = delete;
+    // Writes w x h RGBA pixels (0xAABBGGRR) at x, y and queues the upload.
+    void write(int x, int y, int w, int h, const std::vector<uint32_t>& rgba);
+    ImTextureRef texture() const;
+    ImVec2 uv(int x, int y) const;  // texel corner -> 0..1
+
+private:
+    ImTextureData* data_ = nullptr;
+};
+
+inline constexpr int kThumbnail = 64;   // pixels of a node's thumbnail
+inline constexpr int kViewSize = 256;   // pixels of the 2D view
+
+// An image of a field over a region: grayscale from its range (masks: 0..1), optionally hillshaded.
+std::vector<uint32_t> fieldImage(const Field& field, const Region& region, int size, bool mask, bool hillshade, float cell);
+
+struct PreviewJob {
+    Graph graph;
+    EvalRequest request;
+    std::vector<float> current;  // the terrain's generated layer (request.current points here)
+    NodeId viewNode = kNoNode;   // the node of the 2D view
+    bool hillshade = true;
+    uint64_t revision = 0;
+};
+
+struct PreviewOutput {
+    uint64_t revision = 0;
+    EvalResult result;       // heights and masks at the preview resolution
+    uint32_t resolution = 0;
+    std::map<NodeId, std::vector<uint32_t>> thumbnails;  // kThumbnail^2 each
+    std::vector<uint32_t> view;                          // kViewSize^2
+    NodeId viewNode = kNoNode;
+    Range viewRange;
+    double milliseconds = 0.0;
+    size_t computed = 0;     // nodes computed (the rest came from the cache)
+};
+
+class PreviewWorker {
+public:
+    PreviewWorker();
+    ~PreviewWorker();
+    void setFileResolver(std::function<std::filesystem::path(const std::string&)> resolver);
+    void clearFiles();
+    void request(PreviewJob job);  // replaces a job that has not started
+    bool poll(PreviewOutput& out);  // a finished one
+    bool busy() const { return busy_; }
+
+private:
+    void run();
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::optional<PreviewJob> job_;
+    std::optional<PreviewOutput> done_;
+    std::function<std::filesystem::path(const std::string&)> resolver_;
+    bool resolverChanged_ = false, clearFiles_ = false;
+    std::atomic<bool> busy_{false};
+    bool stop_ = false;
+    std::thread thread_;
+};
+
+}  // namespace me::terraingraph

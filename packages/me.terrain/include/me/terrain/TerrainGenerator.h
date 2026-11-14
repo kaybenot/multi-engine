@@ -31,6 +31,9 @@ struct TerrainGeneratorRequest {
     uint32_t resolution = 0;     // height samples per side
     uint32_t maskResolution = 0; // mask texels per side (the paint resolution; 0: no masks wanted)
     bool preview = false;        // a live preview: lower quality is fine
+    // The terrain's generated layer as it is (resolution^2; nullptr: none). A generator may build
+    // on it (refine an imported heightmap). Valid until the terrain changes.
+    const std::vector<float>* current = nullptr;
 };
 
 struct TerrainGeneratorResult {
