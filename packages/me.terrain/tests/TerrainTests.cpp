@@ -2,10 +2,12 @@
 // change tracking, the material's rules and painting, volumes (embankments stay under their
 // slope, roads are flat across), brushes, the collision file, the generated layer under the
 // sculpting (generating again keeps the delta, paint and volumes; version 1 files), erosion
-// (deterministic; thermal erosion of a part with margin matches the whole).
+// (deterministic; thermal erosion of a part with margin matches the whole), heightmap files
+// (RAW and PNG round trips, flips, resampling).
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -14,6 +16,7 @@
 #include "me/terrain/TerrainBrushes.h"
 #include "me/terrain/TerrainData.h"
 #include "me/terrain/TerrainErosion.h"
+#include "me/terrain/TerrainHeightmap.h"
 #include "me/terrain/TerrainMaterial.h"
 #include "me/terrain/TerrainVolumes.h"
 
@@ -280,6 +283,54 @@ int main() {
         for (int z = 30; z < 100; ++z)
             for (int x = 30; x < 100; ++x) same &= part[static_cast<size_t>(z - 22) * 86 + static_cast<size_t>(x - 22)] == t[static_cast<size_t>(z) * 129 + static_cast<size_t>(x)];
         CHECK(same);
+    }
+
+    std::printf("heightmaps\n");
+    {
+        // heights with a different value everywhere (no symmetry hides a flip)
+        const uint32_t n = 129;
+        std::vector<float> heights(size_t{n} * n);
+        for (uint32_t z = 0; z < n; ++z)
+            for (uint32_t x = 0; x < n; ++x)
+                heights[size_t{z} * n + x] = static_cast<float>(x) * 0.7f + static_cast<float>(z) * 0.11f + std::sin(static_cast<float>(x * z) * 0.01f) * 3.0f;
+        for (const char* name : {"round.raw", "round.png"}) {
+            HeightmapSettings out;
+            const Heightmap map = heightsToHeightmap(heights, n, out, true);
+            CHECK(map.width == n && map.height == n);
+            CHECK(writeHeightmap(dir / name, map));
+            Heightmap read;
+            CHECK(readHeightmap(dir / name, read));
+            CHECK(read.width == n && read.height == n && read.values == map.values);
+            // back to heights at the same resolution: within one step of the 16 bits
+            const std::vector<float> back = heightmapToHeights(read, n, out);
+            float worst = 0.0f;
+            for (size_t i = 0; i < heights.size(); ++i) worst = std::max(worst, std::abs(back[i] - heights[i]));
+            CHECK(worst <= (out.maxHeight - out.minHeight) / 65535.0f + 1e-4f);
+        }
+        // flips: written mirrored, read mirrored again = the same heights
+        HeightmapSettings flipped;
+        flipped.flipX = flipped.flipZ = true;
+        const Heightmap mirrored = heightsToHeightmap(heights, n, flipped, true);
+        CHECK(near(heightmapToHeights(mirrored, n, flipped)[5 * n + 7], heights[5 * n + 7], 0.01f));
+        HeightmapSettings plain = flipped;
+        plain.flipX = plain.flipZ = false;
+        CHECK(near(heightmapToHeights(mirrored, n, plain)[5 * n + 7], heights[(n - 1 - 5) * n + (n - 1 - 7)], 0.01f));
+        // resampled to another resolution: the same shape
+        const std::vector<float> fine = heightmapToHeights(mirrored, 257, flipped);
+        CHECK(near(fine[20 * 257 + 64], heights[10 * n + 32], 0.01f));
+        // into a terrain's generated layer
+        TerrainData d;
+        d.create(257, 256.0f);
+        d.setGenerated(fine);
+        CHECK(near(d.generatedHeights()[20 * 257 + 64], heights[10 * n + 32], 0.01f) && d.largestDelta() == 0.0f);
+        // not heightmaps
+        Heightmap bad;
+        CHECK(!readHeightmap(dir / "missing.png", bad));
+        {
+            std::ofstream f(dir / "odd.raw", std::ios::binary);
+            f << "abc";
+        }
+        CHECK(!readHeightmap(dir / "odd.raw", bad));
     }
 
     std::printf("generated + delta\n");

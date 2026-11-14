@@ -691,47 +691,4 @@ bool TerrainData::writeCollision(const std::filesystem::path& file, std::string*
     return writeHeightFieldCollision(file, hf, error);
 }
 
-bool TerrainData::importRaw(const std::filesystem::path& file, float minHeight, float maxHeight, std::string* error) {
-    if (!valid() || runtimeOnly_) return false;
-    std::error_code ec;
-    const uintmax_t bytes = std::filesystem::file_size(file, ec);
-    const uint32_t side = ec ? 0u : static_cast<uint32_t>(std::lround(std::sqrt(static_cast<double>(bytes / 2))));
-    if (ec || side < 2 || uintmax_t{side} * side * 2 != bytes) {
-        if (error) *error = file.string() + ": not a square 16-bit raw heightmap";
-        return false;
-    }
-    std::ifstream in(file, std::ios::binary);
-    std::vector<uint16_t> raw(size_t{side} * side);
-    in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(bytes));
-    if (!in) {
-        if (error) *error = "cannot read " + file.string();
-        return false;
-    }
-    std::vector<float> src(raw.size());
-    for (size_t i = 0; i < raw.size(); ++i) src[i] = minHeight + static_cast<float>(raw[i]) / 65535.0f * (maxHeight - minHeight);
-    const float scale = static_cast<float>(side - 1) / static_cast<float>(resolution_ - 1);
-    std::vector<float> heights(generated_.size());
-    for (uint32_t z = 0; z < resolution_; ++z)
-        for (uint32_t x = 0; x < resolution_; ++x)
-            heights[size_t{z} * resolution_ + x] = sampleBilinear(src, side, static_cast<float>(x) * scale, static_cast<float>(z) * scale);
-    setGenerated(heights);
-    return true;
-}
-
-bool TerrainData::exportRaw(const std::filesystem::path& file, float& minHeight, float& maxHeight, std::string* error) const {
-    if (!valid()) return false;
-    minHeight = *std::min_element(final_.begin(), final_.end());
-    maxHeight = *std::max_element(final_.begin(), final_.end());
-    const float range = std::max(maxHeight - minHeight, 1e-3f);
-    std::vector<uint16_t> raw(final_.size());
-    for (size_t i = 0; i < raw.size(); ++i) raw[i] = static_cast<uint16_t>(std::lround((final_[i] - minHeight) / range * 65535.0f));
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size() * 2));
-    if (!out) {
-        if (error) *error = "cannot write " + file.string();
-        return false;
-    }
-    return true;
-}
-
 }  // namespace me

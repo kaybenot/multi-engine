@@ -158,10 +158,7 @@ public:
     bool runtimeOnly() const { return runtimeOnly_; }
     // The collision file (Library/Imported/<id>.hcol, me/physics/HeightFieldCollision.h).
     bool writeCollision(const std::filesystem::path& file, std::string* error = nullptr) const;
-    // 16-bit raw heightmaps (little endian, row major) as made by World Machine, Gaea, ...:
-    // value 0 = `minHeight`, 65535 = `maxHeight`. Import resamples to this terrain's resolution.
-    bool importRaw(const std::filesystem::path& file, float minHeight, float maxHeight, std::string* error = nullptr);
-    bool exportRaw(const std::filesystem::path& file, float& minHeight, float& maxHeight, std::string* error = nullptr) const;
+    // Heightmap files (RAW, PNG) are read and written by the editor: TerrainHeightmap.h.
 
 private:
     void updateDerived(const TerrainRect& samples);

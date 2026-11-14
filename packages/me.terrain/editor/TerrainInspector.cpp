@@ -8,7 +8,9 @@
 #include "me/assets/Material.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
+#include "me/terrain/TerrainHeightmap.h"
 #include "me/world/World.h"
 
 namespace me::editor {
@@ -663,24 +665,47 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
                 }
                 ImGui::EndDisabled();
             }
-            ImGui::SeparatorText(tr("Heightmap (16-bit RAW)"));
+            ImGui::SeparatorText(tr("Heightmap"));
             char path[512] = {};
-            std::strncpy(path, rawPath_.c_str(), sizeof(path) - 1);
+            std::strncpy(path, heightmapPath_.c_str(), sizeof(path) - 1);
             ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::InputTextWithHint("##raw", tr("Path of a .raw / .r16 file"), path, sizeof(path))) rawPath_ = path;
-            ImGui::SetNextItemWidth(-1.0f);
-            ImGui::DragFloatRange2("##rawRange", &rawMin_, &rawMax_, 1.0f, -10000.0f, 10000.0f, "0 = %.0f m", "65535 = %.0f m");
-            if (ui::button(tr("Import"), ui::Icon::Up, tr("Replaces the generated heights; the sculpting stays on top (one undo step)"))) {
+            if (ImGui::InputTextWithHint("##heightmap", tr("Path of a .raw / .r16 / .png file (relative: to the project)"), path, sizeof(path))) heightmapPath_ = path;
+            fs::path file = pathFromUtf8(heightmapPath_);
+            if (file.is_relative()) file = context_->assets().root() / file;
+            if (ui::beginProperties("##heightmapSettings")) {
+                ui::propertyRow(tr("Height Range"), tr("Meters of the lowest (0) and the highest (65535) value of the file"));
+                ImGui::DragFloatRange2("##range", &heightmap_.minHeight, &heightmap_.maxHeight, 1.0f, -10000.0f, 10000.0f, "0 = %.0f m", "65535 = %.0f m");
+                ui::propertyRow(tr("Flip"), tr("Files made the other way around: mirrored along x or z"));
+                ImGui::Checkbox("X##flipX", &heightmap_.flipX);
+                ImGui::SameLine();
+                ImGui::Checkbox("Z##flipZ", &heightmap_.flipZ);
+                ui::endProperties();
+            }
+            if (ui::button(tr("Import"), ui::Icon::Up, tr("Replaces the generated heights (resampled to the terrain's resolution); the sculpting stays on top (one undo step)"))) {
                 std::string error;
-                changeHeights(world, entity, t->data, *data, [&](TerrainData& d) { return d.importRaw(rawPath_, rawMin_, rawMax_, &error); });
-                status_ = error.empty() ? tr("Imported.") : error;
+                Heightmap map;
+                if (readHeightmap(file, map, &error))
+                    changeHeights(world, entity, t->data, *data, [&](TerrainData& d) {
+                        d.setGenerated(heightmapToHeights(map, d.resolution(), heightmap_));
+                        return true;
+                    });
+                status_ = error.empty() ? trf("Imported a {} x {} heightmap.", map.width, map.height) : error;
             }
             ImGui::SameLine();
-            if (ui::button(tr("Export"), ui::Icon::File, tr("Writes the final heights (volumes included)"))) {
-                float mn = 0, mx = 0;
+            if (ui::button(tr("Export"), ui::Icon::File, exportFinal_ ? tr("Writes the final heights (volumes included)") : tr("Writes the generated heights"))) {
+                HeightmapSettings settings = heightmap_;
+                const Heightmap map = heightsToHeightmap(exportFinal_ ? data->heights() : data->generatedHeights(), data->resolution(), settings, exportAutoRange_);
                 std::string error;
-                status_ = data->exportRaw(rawPath_, mn, mx, &error) ? trf("Exported: 0 = {:.1f} m, 65535 = {:.1f} m", mn, mx) : error;
+                status_ = writeHeightmap(file, map, &error) ? trf("Exported: 0 = {:.1f} m, 65535 = {:.1f} m", settings.minHeight, settings.maxHeight) : error;
             }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x));
+            int what = exportFinal_ ? 1 : 0;
+            const char* whats[] = {tr("Generated"), tr("Final")};
+            if (ImGui::Combo("##exportWhat", &what, whats, 2)) exportFinal_ = what == 1;
+            ImGui::SetItemTooltip("%s", tr("What Export writes: the generated layer, or the final heights (sculpting and volumes included)"));
+            ImGui::Checkbox(tr("Export Range From Heights"), &exportAutoRange_);
+            ImGui::SetItemTooltip("%s", tr("On: the file uses all 16 bits between the lowest and highest point (the range is shown after exporting). Off: the Height Range above."));
             ImGui::SeparatorText(tr("Neighbors"));
             ui::hint(tr("A new terrain next to this one, sharing its material, its edge matching this one's."));
             const char* sides[] = {"+X", "-X", "+Z", "-Z"};

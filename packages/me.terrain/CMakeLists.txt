@@ -3,6 +3,14 @@
 # queries every process shares (server, clients, editor) and C# exports. The Universal Render
 # Pipeline draws terrains (packages/me.render.universal/src/Terrain.cpp); me.physics makes their
 # height field colliders (Library/Imported/<id>.hcol, written by the editor).
+
+# Heightmap files (RAW, PNG): editor only - the terrain editor and terrain generators link it, games
+# never do. PNG decoding comes from stb_image (shipped with assimp).
+add_library(me_terrain_heightmap STATIC src/TerrainHeightmap.cpp)
+target_include_directories(me_terrain_heightmap PUBLIC include PRIVATE ${assimp_SOURCE_DIR}/contrib/stb)
+set_target_properties(me_terrain_heightmap PROPERTIES POSITION_INDEPENDENT_CODE ON)
+me_warnings(me_terrain_heightmap)
+
 me_add_package(
     TARGET me_terrain
     SOURCES src/TerrainData.cpp src/TerrainMaterial.cpp src/TerrainVolumes.cpp src/TerrainBrushes.cpp src/TerrainErosion.cpp src/TerrainStore.cpp
@@ -10,11 +18,12 @@ me_add_package(
     RUNTIME_FACTORY createTerrainPackage
     EDITOR_TARGET me_terrain_editor
     EDITOR_SOURCES editor/TerrainEditor.cpp editor/TerrainInspector.cpp editor/TerrainScene.cpp
+    EDITOR_LINK me_terrain_heightmap
     EDITOR_FACTORY createTerrainEditor)
 
 if(ME_BUILD_TESTS)
     add_executable(terrain_tests tests/TerrainTests.cpp)
-    target_link_libraries(terrain_tests PRIVATE me_terrain)
+    target_link_libraries(terrain_tests PRIVATE me_terrain me_terrain_heightmap)
     me_warnings(terrain_tests)
     add_test(NAME terrain_tests COMMAND terrain_tests)
 endif()

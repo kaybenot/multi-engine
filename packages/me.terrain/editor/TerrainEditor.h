@@ -24,6 +24,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/terrain/TerrainBrushes.h"
+#include "me/terrain/TerrainHeightmap.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/terrain/TerrainVolumes.h"
 #include "me/world/Builtins.h"
@@ -102,8 +103,10 @@ public:
     std::vector<uint8_t> customMask_;
     uint64_t customMaskAsset_ = 0;
     int selectedLayer_ = 0;
-    std::string rawPath_;
-    float rawMin_ = 0.0f, rawMax_ = 600.0f;
+    std::string heightmapPath_;
+    HeightmapSettings heightmap_;
+    bool exportFinal_ = false;
+    bool exportAutoRange_ = true;
     std::string status_;  // last message of the inspector (import, save, ...)
 
     // scene tool
