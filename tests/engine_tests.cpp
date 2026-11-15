@@ -1767,6 +1767,108 @@ static void testPhysicsWorld() {
     CHECK(physics.bodyCount() == 2);
 }
 
+// Zones (Collider.trigger): entries and exits of bodies and characters, in a deterministic order,
+// when something inside is destroyed, when the zone goes away; on a client for its own character.
+static void testPhysicsTriggers() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    const float dt = 1.0f / 20;
+
+    struct Seen {
+        bool entered;
+        EntityId trigger, entity;
+        bool gone;
+        bool operator==(const Seen&) const = default;
+    };
+    auto listen = [](World& w, std::vector<Seen>& log) {
+        w.events().subscribe<TriggerEntered>([&log](const TriggerEntered& e) { log.push_back({true, e.trigger, e.entity, false}); }, "test");
+        w.events().subscribe<TriggerExited>([&log](const TriggerExited& e) { log.push_back({false, e.trigger, e.entity, e.gone}); }, "test");
+    };
+
+    // ---- server
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
+    addBox(world, {0, -1, 0}, {100, 1, 100}, BodyMotion::Static, false);
+    const EntityId zone = addBox(world, {10, 0, 0}, {6, 3, 6}, BodyMotion::Static, false);  // x 7..13, y 0..3
+    world.get<Collider>(zone)->trigger = 1;
+    addBox(world, {10, 0, 0}, {1, 1, 1}, BodyMotion::Static, false);  // static geometry in the zone: never "in" it
+    const EntityId a = addBox(world, {9, 6, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    const EntityId b = addBox(world, {11, 6, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    physics.sync(world, dt);  // registers the event types
+    CHECK(physics.bodyCount() == 4);  // the zone is no body
+    std::vector<Seen> log;
+    listen(world, log);
+    auto tick = [&] {
+        physics.sync(world, dt);
+        physics.step(world, dt);
+        world.events().endFrame();
+    };
+    for (int i = 0; i < 40; ++i) tick();
+    // both crates fell in during the same step: entity order
+    CHECK((log == std::vector<Seen>{{true, zone, a, false}, {true, zone, b, false}}));
+    // a zone is not solid: the crates rest on the ground inside it
+    CHECK(std::abs(world.get<Transform>(a)->position.y) < 0.05f);
+    RaycastHit hit;
+    CHECK(physics.raycast({8.5f, 10, 2}, {0, -1, 0}, 20, hit) && hit.point.y < 0.01f);  // rays pass through zones
+
+    // destroyed inside: it leaves, "gone"
+    log.clear();
+    world.destroy(a);
+    tick();
+    CHECK((log == std::vector<Seen>{{false, zone, a, true}}));
+
+    // a character walks in and out again
+    log.clear();
+    const EntityId hero = world.create();
+    world.add<Transform>(hero)->position = {0, 0, 0};
+    auto* cc = world.add<CharacterController>(hero);
+    *cc = CharacterController{};
+    tick();
+    for (int i = 0; i < 120 && log.empty(); ++i) {
+        physics.moveCharacter(hero, *cc, {1, 0, false}, kCommandDt);
+        if (i % 3 == 2) tick();
+    }
+    CHECK((log == std::vector<Seen>{{true, zone, hero, false}}));
+    log.clear();
+    for (int i = 0; i < 180 && log.empty(); ++i) {
+        physics.moveCharacter(hero, *cc, {-1, 0, false}, kCommandDt);
+        if (i % 3 == 2) tick();
+    }
+    CHECK((log == std::vector<Seen>{{false, zone, hero, false}}));
+
+    // the zone goes away: what was in it leaves
+    log.clear();
+    world.remove(reg.idOf(kColliderName), zone);
+    tick();
+    CHECK((log == std::vector<Seen>{{false, zone, b, false}}));
+
+    // ---- client: its own (predicted) character is no body there, but zones see it
+    World clientWorld(reg);
+    JoltPhysicsWorld client(PhysicsWorld::Role::Client);
+    addBox(clientWorld, {0, -1, 0}, {100, 1, 100}, BodyMotion::Static, false);
+    const EntityId clientZone = addBox(clientWorld, {10, 0, 0}, {6, 3, 6}, BodyMotion::Static, false);
+    clientWorld.get<Collider>(clientZone)->trigger = 1;
+    const EntityId own = clientWorld.create();
+    clientWorld.add<Transform>(own)->position = {0, 0, 0};
+    *clientWorld.add<CharacterController>(own) = CharacterController{};
+    client.sync(clientWorld, dt, nullptr, own);
+    std::vector<Seen> clientLog;
+    listen(clientWorld, clientLog);
+    CharacterState inside;
+    inside.position = {10, 0, 0};
+    client.setCharacterState(own, inside);
+    client.sync(clientWorld, dt, nullptr, own);
+    clientWorld.events().endFrame();
+    CHECK((clientLog == std::vector<Seen>{{true, clientZone, own, false}}));
+    clientLog.clear();
+    clientWorld.destroy(own);
+    client.sync(clientWorld, dt, nullptr, kInvalidEntity);
+    clientWorld.events().endFrame();
+    CHECK((clientLog == std::vector<Seen>{{false, clientZone, own, true}}));
+}
+
 // The server spawns a character for every player (owned by that player) on a ground with a
 // wall; the test drives client 0 like a player would.
 class PredictionTestModule final : public IGameModule {
@@ -3536,6 +3638,7 @@ int main(int argc, char** argv) {
         {"gameplay over UDP (ENet)", testEnetGameplay},
         {"scenes, prefabs and assets", testScenesAndAssets},
         {"physics world (Jolt)", testPhysicsWorld},
+        {"physics zones (triggers)", testPhysicsTriggers},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},

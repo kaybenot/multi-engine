@@ -360,7 +360,7 @@ Dlaczego tak, a nie klasyczny event bus z natychmiastowymi callbackami:
 - **Push i pull.** `[Handler]` do reakcji, `Read<T>()` do przetwarzania partiami w `OnTick` (np. wszystkie trafienia w tej klatce). Zdarzenie można czytać w klatce, w której powstało, i w następnej, potem znika. Dzięki temu czytelnik widzi je niezależnie od tego, czy działa przed czy po emitującym systemie.
 - **Lokalne.** Każdy świat ma własną szynę (`World.Events`), nic nie idzie przez sieć i nic nie trafia do hasha schematu. Zmiana struktury zdarzenia działa przy hot reloadzie bez zatrzymywania gry. Subskrypcje z `[Handler]` są podpinane od nowa automatycznie, a te z `Subscribe` zrób ponownie w `OnReload`.
 
-C++ (pakiety silnika, np. przyszłe wyzwalacze fizyki) używa tej samej szyny: `world.events().registerType<T>("Nazwa", {ME_FIELD(...)})`, `emit(T{...}, "Pakiet")`, `subscribe<T>(fn, "nazwa")`. Odpowiednik w C# to `[Event]` o tej samej nazwie i układzie pól.
+C++ (pakiety silnika, np. strefy fizyki: `TriggerEntered`) używa tej samej szyny: `world.events().registerType<T>("Nazwa", {ME_FIELD(...)})`, `emit(T{...}, "Pakiet")`, `subscribe<T>(fn, "nazwa")`. Odpowiednik w C# to `[Event]` o tej samej nazwie i układzie pól.
 
 **Podgląd w edytorze:** Okno → Analiza → **Zdarzenia** (Ctrl+8), w trybie gry:
 
@@ -470,10 +470,11 @@ Fizyka to pakiet `me.physics` (`packages/me.physics`), który można wyłączyć
 | `RigidBody` | Ruch: `Static`, `Kinematic` (przesuwa go kod gry przez `Transform`, np. drzwi czy platformy, i pcha inne ciała) albo `Dynamic` (symulowany: spada, zderza się, można go pchać). Masa, tarcie, sprężystość, tłumienie, grawitacja, blokada obrotu. `Velocity` można zapisać, żeby rzucić ciałem. |
 | `CharacterController` | Postać chodząca (Jolt CharacterVirtual): zbocza (`MaxSlope`), schody (`StepHeight`), grawitacja, skok, kontrola w powietrzu, pchanie skrzynek. Gracze sterują nią przez wejście z predykcją (niżej). NPC idą tam, gdzie kod serwera ustawi `Move`. Zapis `Velocity` na serwerze to odrzut. |
 | `AlwaysRelevant` | Encja trafia do każdego klienta niezależnie od odległości (podłoga, teren, duże kolizje). |
+| `Collider` ze strefą (`Trigger`) | Strefa: nic się z nią nie zderza, a wejście i wyjście ciał i postaci to zdarzenia `TriggerEntered` / `TriggerExited` na EventBus (serwer: per instancja mapy, w deterministycznej kolejności, także gdy encja zniknie w strefie albo zmieni mapę; klient: to samo dla tego, co widzi, do efektów). |
 
 Z kodu gry (statyczna klasa `Physics` z assembly `MultiEngine.Physics`, działa na świecie, którego kod się wykonuje): `Physics.Raycast(origin, direction, maxDistance, out hit)` na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
 
-W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, turkusowa postać. Gizmo (pasek widoku sceny) → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
+W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, różowa strefa, turkusowa postać. Gizmo (pasek widoku sceny) → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
 
 ## Animacja szkieletowa
 
@@ -542,7 +543,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.netcode` | serwer, klient, edytor | replikacja z AOI, RPC, predykcja, sieć w pamięci, sesja Play | (w rdzeniu C#: `Net`, `[Sync]`, `[ServerRpc]`) |
 | `me.net.enet` | serwer, klient | transport UDP (ENet) dla buildów | |
 | `me.scripting.dotnet` | wszędzie | hosting .NET, ABI z C# (`NativeApi.h`), assembly pakietów | |
-| `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, raycast, predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
+| `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, strefy (`TriggerEntered` / `TriggerExited`), raycast, predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
 | `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | pipeline renderowania: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
@@ -774,7 +775,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 
 1. **Kooperacja z hostem.** Gracz otwiera swoją grę lokalną dla znajomych: serwer lokalny (`LocalServer`) dostaje drugi transport (ENet) obok sieci w pamięci, kod gry się nie zmienia. Opcjonalnie serwer lokalny na osobnym wątku i tick serwera zaraz po komendach gracza w grach akcji.
 2. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
-3. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
+3. **Więcej fizyki.** Warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
 4. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
 5. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
 6. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).

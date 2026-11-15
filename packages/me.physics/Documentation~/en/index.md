@@ -8,6 +8,7 @@ Rigid bodies, collisions and walking characters, simulated by [Jolt Physics](htt
 | Collider + [RigidBody](api:RigidBody) `Dynamic` | fall, collide, get pushed (crates, barrels, ragdoll parts) |
 | Collider + RigidBody `Kinematic` | move only when game code moves its Transform, pushing dynamic bodies (doors, platforms) |
 | [CharacterController](api:CharacterController) | walk: slopes, steps, gravity, jumping; a player's character is predicted on its client |
+| Collider with `Trigger` = 1 | a zone: nothing collides with it, and bodies and characters coming in and going out are events (portals, traps, checkpoints) |
 
 Clients also get a physics world, built from the colliders they can see: the player's own character is predicted against it, and client code can cast rays (aiming, ground checks).
 
@@ -57,6 +58,38 @@ World.Add(rock, Collider.FromMesh(rockModel));   // the triangles of another mod
 - Static colliders (no `RigidBody`, or `Static`) and kinematic ones collide exactly. Dynamic bodies collide with the mesh's convex hull, because Jolt does not simulate concave meshes.
 - `Transform.Scale` scales the mesh, and `Center` is not used.
 - A model without a collision file (imported before this version) collides as a 1 m cube until you reimport it. The Inspector then says what to do.
+
+## Zones (triggers)
+
+A zone is an ordinary [Collider](api:Collider) with `Trigger` = 1 (in the inspector: *Trigger*; a pink outline in the scene view). Nothing collides with it and rays pass through, but the engine keeps track of what is inside and emits [TriggerEntered](api:TriggerEntered) and [TriggerExited](api:TriggerExited) on the world's EventBus (the zone's entity and the entity that came in or went out).
+
+```csharp
+// Scripts/Server/TrapSystem.cs: spikes hurt whoever steps on them
+public sealed class TrapSystem : ServerSystem
+{
+    [Handler]
+    void OnEntered(in TriggerEntered e)
+    {
+        if (World.Has<Spikes>(e.Trigger) && World.Has<Health>(e.Entity))
+            World.Get<Health>(e.Entity).Current -= World.Get<Spikes>(e.Trigger).Damage;
+    }
+
+    [Handler]
+    void OnExited(in TriggerExited e)
+    {
+        if (e.Gone) return;   // the entity no longer exists (destroyed, moved to another map): do not read its components
+        Log.Info($"{e.Entity} stepped off the spikes");
+    }
+}
+// a zone from code: World.Add(spikes, Collider.TriggerBox(new Vector3(2, 0.5f, 2)));
+```
+
+- **What it detects:** dynamic and kinematic bodies and characters (`CharacterController`). Static geometry standing in a zone is not "in" it.
+- **Where:** on the server after every physics step, separately in every map instance (`MapInstance`): these are gameplay events. Every client gets the same events for what it sees itself (its own character is predicted, so entering shows at once): for effects, sounds and hints, not for decisions.
+- **Order:** deterministic. Zones one after another by entity; in each, exits first, then entries, entities in ascending order. Every entry gets exactly one exit.
+- **Disappearing:** an entity destroyed inside a zone, moved to another map (`Maps.Transfer`) or (on a client) out of view gives `TriggerExited` with `Gone = true`. Removing the zone itself (or its `Collider`) makes everything in it leave. On the new map, a player who appears inside a zone gets an ordinary entry.
+- **Moving zones:** a zone follows its entity's `Transform` (e.g. attached to a boss with `Attachment` as an attack area).
+- **Cost:** one shape query per zone per tick, so hundreds of zones cost nothing.
 
 ## Settings
 

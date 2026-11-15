@@ -11,6 +11,9 @@
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -29,6 +32,8 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -94,6 +99,24 @@ public:
 
 private:
     EntityId entity_;
+};
+
+// Zones see only what moves (dynamic and kinematic bodies, characters): static level geometry
+// overlapping a zone is not "in" it.
+class MovingOnlyBroadPhase final : public JPH::BroadPhaseLayerFilter {
+public:
+    bool ShouldCollide(JPH::BroadPhaseLayer layer) const override { return layer == BroadPhaseLayers::kMoving; }
+};
+class MovingOnlyObjects final : public JPH::ObjectLayerFilter {
+public:
+    bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer != Layers::kStatic; }
+};
+
+// Bodies a shape overlaps (a body can be reported once per sub-shape: callers sort and dedupe).
+class BodyCollector final : public JPH::CollideShapeCollector {
+public:
+    void AddHit(const JPH::CollideShapeResult& result) override { bodies.push_back(result.mBodyID2); }
+    std::vector<JPH::BodyID> bodies;
 };
 
 // ---------------------------------------------------------------- process-wide Jolt setup
@@ -363,6 +386,16 @@ struct JoltPhysicsWorld::Impl {
         bool seen = false;
     };
 
+    // A zone (Collider.trigger): no body, only its shape where the entity is, and what is inside.
+    struct TriggerRec {
+        JPH::RefConst<JPH::Shape> shape;
+        uint64_t key = 0;
+        Vec3 position;
+        Quat rotation;
+        std::vector<EntityId> inside;  // sorted
+        bool seen = false;
+    };
+
     JoltGlobals& globals;  // first: Jolt (allocator, factory) must be set up before any member below
     Role role;
     PhysicsSettings settings;
@@ -370,7 +403,11 @@ struct JoltPhysicsWorld::Impl {
     JPH::PhysicsSystem system;
     std::unordered_map<EntityId, BodyRec> bodies;
     std::unordered_map<EntityId, CharRec> characters;
+    std::map<EntityId, TriggerRec> triggers;  // ordered: events come out in entity order
     size_t addedSinceOptimize = 0;
+    // the world whose EventBus gets the zone events, and their types there
+    World* eventWorld = nullptr;
+    int32_t enteredType = -1, exitedType = -1;
 
     Impl(Role r, const PhysicsSettings& s)
         : globals(jolt()), role(r), settings(s), temp(r == Role::Server ? 16u * 1024 * 1024 : 2u * 1024 * 1024) {
@@ -575,6 +612,93 @@ struct JoltPhysicsWorld::Impl {
         }
         rec.yaw = yawOf(t.rotation);
     }
+
+    // ---- zones (triggers)
+
+    void registerEvents(World& world) {
+        if (eventWorld == &world) return;
+        eventWorld = &world;
+        // field names and kinds as C# describes them (MultiEngine.TriggerEntered / TriggerExited)
+        enteredType = world.events().registerType<TriggerEntered>(kTriggerEnteredName, {
+            FieldDesc{"Trigger", offsetof(TriggerEntered, trigger), sizeof(EntityId), FieldKind::UInt},
+            FieldDesc{"Entity", offsetof(TriggerEntered, entity), sizeof(EntityId), FieldKind::UInt},
+        });
+        exitedType = world.events().registerType<TriggerExited>(kTriggerExitedName, {
+            FieldDesc{"Trigger", offsetof(TriggerExited, trigger), sizeof(EntityId), FieldKind::UInt},
+            FieldDesc{"Entity", offsetof(TriggerExited, entity), sizeof(EntityId), FieldKind::UInt},
+            FieldDesc{"Gone", offsetof(TriggerExited, gone), sizeof(bool), FieldKind::Bool},
+        });
+    }
+
+    template <class T>
+    void emit(World& world, int32_t type, const T& event) {
+        // the bus may have been re-registered by C# with its own description: same size required
+        if (type < 0 || world.events().type(static_cast<uint32_t>(type)).layout.size != sizeof(T)) return;
+        world.events().emit(static_cast<uint32_t>(type), &event, "Physics");
+    }
+
+    void exitAll(World& world, EntityId trigger, TriggerRec& rec) {
+        for (EntityId other : rec.inside) emit(world, exitedType, TriggerExited{trigger, other, !world.alive(other)});
+        rec.inside.clear();
+    }
+
+    void syncTrigger(EntityId e, const Collider& collider, const Transform& t) {
+        const uint64_t key = colliderKey(collider, t.scale, 0xF00Du);
+        TriggerRec& rec = triggers[e];
+        if (!rec.shape || rec.key != key) {
+            rec.shape = sharedShape(collider, t.scale, false);
+            rec.key = key;
+        }
+        rec.position = t.position;
+        rec.rotation = t.rotation;
+        rec.seen = true;
+    }
+
+    // What every zone holds now: dynamic / kinematic bodies and characters (on the server their
+    // inner bodies; on a client the proxies it sees and, tested on its own, the predicted character).
+    // Emits the differences. Deterministic: zones in entity order, exits before entries, by entity.
+    void updateTriggers(World& world, EntityId predicted) {
+        if (triggers.empty()) return;
+        const MovingOnlyBroadPhase broadPhase;
+        const MovingOnlyObjects objects;
+        const JPH::CharacterVirtual* own = nullptr;
+        if (predicted != kInvalidEntity)
+            if (auto it = characters.find(predicted); it != characters.end()) own = it->second.character.GetPtr();
+        std::vector<EntityId> now, changes;
+        for (auto& [trigger, rec] : triggers) {
+            if (!rec.shape) continue;
+            const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rec.rotation), toJR(rec.position)).PreTranslated(rec.shape->GetCenterOfMass());
+            BodyCollector hits;
+            JPH::CollideShapeSettings collide;
+            collide.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+            system.GetNarrowPhaseQuery().CollideShape(rec.shape, JPH::Vec3::sReplicate(1.0f), com, collide, JPH::RVec3::sZero(), hits, broadPhase, objects);
+            now.clear();
+            const JPH::BodyLockInterface& locks = system.GetBodyLockInterfaceNoLock();
+            for (const JPH::BodyID& id : hits.bodies) {
+                JPH::BodyLockRead lock(locks, id);
+                if (!lock.Succeeded()) continue;
+                const auto entity = static_cast<EntityId>(lock.GetBody().GetUserData());
+                if (entity != trigger && entity != kInvalidEntity) now.push_back(entity);
+            }
+            if (own) {  // not a body on clients: shape against shape
+                JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
+                JPH::CollisionDispatch::sCollideShapeVsShape(rec.shape, own->GetShape(), JPH::Vec3::sReplicate(1.0f), JPH::Vec3::sReplicate(1.0f), JPH::Mat44(com),
+                                                            JPH::Mat44(own->GetCenterOfMassTransform()), JPH::SubShapeIDCreator(), JPH::SubShapeIDCreator(),
+                                                            collide, hit);
+                if (hit.HadHit()) now.push_back(predicted);
+            }
+            std::sort(now.begin(), now.end());
+            now.erase(std::unique(now.begin(), now.end()), now.end());
+            if (now == rec.inside) continue;
+            changes.clear();
+            std::set_difference(rec.inside.begin(), rec.inside.end(), now.begin(), now.end(), std::back_inserter(changes));
+            for (EntityId other : changes) emit(world, exitedType, TriggerExited{trigger, other, !world.alive(other)});
+            changes.clear();
+            std::set_difference(now.begin(), now.end(), rec.inside.begin(), rec.inside.end(), std::back_inserter(changes));
+            for (EntityId other : changes) emit(world, enteredType, TriggerEntered{trigger, other});
+            rec.inside.swap(now);
+        }
+    }
 };
 
 // ============================================================================ JoltPhysicsWorld
@@ -595,9 +719,11 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     const ComponentId rigidBodyId = reg.idOf(kRigidBodyName);
     const ComponentId characterId = reg.idOf(kCharacterControllerName);
     if (transformId == kInvalidComponent || colliderId == kInvalidComponent) return;
+    im.registerEvents(world);
 
     for (auto& [e, rec] : im.bodies) rec.seen = false;
     for (auto& [e, rec] : im.characters) rec.seen = false;
+    for (auto& [e, rec] : im.triggers) rec.seen = false;
 
     // Characters: simulated on the server and for the predicted one; kinematic capsules otherwise.
     if (characterId != kInvalidComponent) {
@@ -628,6 +754,15 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
         if (!t) continue;
         const auto* collider = static_cast<const Collider*>(world.get(colliderId, e));
+        if (collider->trigger) {  // a zone: no body (nothing collides with it), only its shape where the entity is
+            Transform shown = *t;
+            if (im.role == Role::Client && pose && *pose) (*pose)(e, shown);  // zones may move (attached to something)
+            Collider resolved = *collider;
+            if (resolved.shape == static_cast<uint32_t>(ColliderShape::Mesh) && resolved.mesh == 0 && modelMeshOffset != UINT32_MAX)
+                if (const auto* model = static_cast<const uint8_t*>(world.get(modelId, e))) std::memcpy(&resolved.mesh, model + modelMeshOffset, sizeof(uint64_t));
+            im.syncTrigger(e, resolved, shown);
+            continue;
+        }
         Collider resolved;
         if (collider->shape == static_cast<uint32_t>(ColliderShape::Mesh) && collider->mesh == 0 && modelMeshOffset != UINT32_MAX) {
             resolved = *collider;
@@ -678,11 +813,21 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         if (!it->second.seen) it = im.characters.erase(it);
         else ++it;
     }
+    for (auto it = im.triggers.begin(); it != im.triggers.end();) {
+        if (!it->second.seen) {  // the zone is gone: whatever was in it leaves
+            im.exitAll(world, it->first, it->second);
+            it = im.triggers.erase(it);
+        } else {
+            ++it;
+        }
+    }
 
     if (im.addedSinceOptimize > 256) {  // many new bodies (scene load): rebuild the broadphase tree
         im.system.OptimizeBroadPhase();
         im.addedSinceOptimize = 0;
     }
+    // Clients simulate nothing (no step): zones are checked against what this client shows.
+    if (im.role == Role::Client) im.updateTriggers(world, predicted);
 }
 
 void JoltPhysicsWorld::step(World& world, float dt) {
@@ -712,6 +857,7 @@ void JoltPhysicsWorld::step(World& world, float dt) {
             rec.velocity = rb->velocity;
         }
     }
+    im.updateTriggers(world, kInvalidEntity);
 }
 
 CharacterState JoltPhysicsWorld::moveCharacter(EntityId e, const CharacterController& cc, const MoveIntent& intent, float dt) {

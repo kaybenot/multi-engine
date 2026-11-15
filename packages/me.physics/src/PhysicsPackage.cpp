@@ -20,6 +20,7 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Collider, height, Float, Reliable),
                                               ME_FIELD(Collider, center, Vec3, Reliable),
                                               ME_FIELD_ASSET(Collider, mesh, Reliable, ME_ASSET_TYPE(Model)),
+                                              ME_FIELD(Collider, trigger, UInt, Reliable),
                                           });
     registry.add<RigidBody>(kRigidBodyName, {
                                                 ME_FIELD(RigidBody, motion, UInt, Reliable),

@@ -26,6 +26,9 @@ struct Collider {
     float height = 2.0f;          // Capsule: total height, caps included
     Vec3 center{0.0f, 0.5f, 0.0f};  // offset from the entity origin (models stand on y = 0); not used by Mesh
     uint64_t mesh = 0;            // Mesh: AssetId of the model (0 = the entity's Model)
+    // 1 = a zone (trigger): nothing collides with it; the server emits TriggerEntered / TriggerExited
+    // when dynamic or kinematic bodies and characters come in and go out (clients too, for what they see).
+    uint32_t trigger = 0;
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };
@@ -58,6 +61,22 @@ struct CharacterController {
     Vec3 velocity;                // current velocity; write it for knockback / launch pads
     uint32_t grounded = 0;
 };
+
+// Events of zones (Collider.trigger = 1) on the EventBus of the world whose physics found them: the
+// server's MapInstance (gameplay) and every client (cosmetics: only what that client sees, its own
+// character predicted). Emitted after each physics step, per zone in entity order: exits first, then
+// entries, each in entity order. Every entry gets exactly one exit.
+struct TriggerEntered {
+    EntityId trigger = kInvalidEntity;  // the zone
+    EntityId entity = kInvalidEntity;   // what came in (a dynamic / kinematic body or a character)
+};
+struct TriggerExited {
+    EntityId trigger = kInvalidEntity;
+    EntityId entity = kInvalidEntity;
+    bool gone = false;  // the entity no longer exists in this world (destroyed, moved to another map, out of this client's view)
+};
+inline constexpr const char* kTriggerEnteredName = "MultiEngine.TriggerEntered";
+inline constexpr const char* kTriggerExitedName = "MultiEngine.TriggerExited";
 
 inline constexpr const char* kColliderName = "MultiEngine.Collider";
 inline constexpr const char* kRigidBodyName = "MultiEngine.RigidBody";

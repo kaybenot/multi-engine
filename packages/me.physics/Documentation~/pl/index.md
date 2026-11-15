@@ -8,6 +8,7 @@ Ciała sztywne, kolizje i chodzące postacie, symulowane przez [Jolt Physics](ht
 | Collider + [RigidBody](api:RigidBody) `Dynamic` | spada, zderza się, da się ją pchnąć (skrzynie, beczki) |
 | Collider + RigidBody `Kinematic` | rusza się tylko, gdy kod gry zmienia jej Transform, i pcha ciała dynamiczne (drzwi, platformy) |
 | [CharacterController](api:CharacterController) | chodzi: zbocza, schody, grawitacja, skoki; postać gracza jest przewidywana na jego kliencie |
+| Collider z `Trigger` = 1 | jest strefą: nic się z nią nie zderza, a wejścia i wyjścia ciał i postaci są zdarzeniami (portale, pułapki, punkty kontrolne) |
 
 Klienci też mają świat fizyki, zbudowany z colliderów, które widzą: własna postać gracza jest w nim przewidywana, a kod klienta może rzucać promienie (celowanie, sprawdzanie podłoża).
 
@@ -57,6 +58,38 @@ World.Add(rock, Collider.FromMesh(rockModel));   // trójkąty innego modelu
 - Statyczne collidery (bez `RigidBody` albo `Static`) i kinematyczne kolidują dokładnie. Ciała dynamiczne zderzają się z otoczką wypukłą siatki, bo Jolt nie symuluje wklęsłych siatek.
 - `Transform.Scale` skaluje siatkę, a `Center` nie jest używane.
 - Model bez pliku kolizji (zaimportowany przed tą wersją) koliduje jak sześcian 1 m, dopóki nie zaimportujesz go ponownie. Inspektor mówi wtedy, co zrobić.
+
+## Strefy (triggery)
+
+Strefa to zwykły [Collider](api:Collider) z polem `Trigger` = 1 (w inspektorze: *Trigger*, w widoku sceny różowy kontur). Nic się z nią nie zderza i promienie przez nią przechodzą, ale silnik pilnuje, co jest w środku, i emituje na EventBus świata zdarzenia [TriggerEntered](api:TriggerEntered) i [TriggerExited](api:TriggerExited) (encja strefy i encja, która weszła albo wyszła).
+
+```csharp
+// Scripts/Server/TrapSystem.cs: kolce zadają obrażenia temu, kto na nie wejdzie
+public sealed class TrapSystem : ServerSystem
+{
+    [Handler]
+    void OnEntered(in TriggerEntered e)
+    {
+        if (World.Has<Spikes>(e.Trigger) && World.Has<Health>(e.Entity))
+            World.Get<Health>(e.Entity).Current -= World.Get<Spikes>(e.Trigger).Damage;
+    }
+
+    [Handler]
+    void OnExited(in TriggerExited e)
+    {
+        if (e.Gone) return;   // encji już nie ma (zniszczona, przeniesiona na inną mapę): nie czytaj jej komponentów
+        Log.Info($"{e.Entity} zszedł z kolców");
+    }
+}
+// strefa z kodu: World.Add(spikes, Collider.TriggerBox(new Vector3(2, 0.5f, 2)));
+```
+
+- **Co wykrywa:** ciała dynamiczne i kinematyczne oraz postacie (`CharacterController`). Statyczna geometria, która stoi w strefie, w niej „nie jest”.
+- **Gdzie:** na serwerze po każdym kroku fizyki, osobno w każdej instancji mapy (`MapInstance`): to zdarzenia rozgrywki. Każdy klient dostaje te same zdarzenia dla tego, co sam widzi (jego postać jest przewidywana, więc wejście jest widać od razu): do efektów, dźwięków i podpowiedzi, nie do decyzji.
+- **Kolejność:** deterministyczna. Strefy po kolei według encji, w każdej najpierw wyjścia, potem wejścia, encje rosnąco. Każde wejście ma dokładnie jedno wyjście.
+- **Zniknięcia:** encja zniszczona w strefie, przeniesiona na inną mapę (`Maps.Transfer`) albo (na kliencie) poza zasięgiem widzenia daje `TriggerExited` z `Gone = true`. Usunięcie samej strefy (albo jej `Collider`) daje wyjście wszystkiego, co w niej było. Na nowej mapie gracz, który pojawił się w strefie, dostaje zwykłe wejście.
+- **Ruchome strefy:** strefa idzie za `Transform` encji (np. przyczepiona przez `Attachment` do bossa jako obszar ataku).
+- **Koszt:** jedno zapytanie o kształt na strefę na tick, więc setki stref nic nie kosztują.
 
 ## Ustawienia
 

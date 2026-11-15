@@ -52,6 +52,15 @@ public partial struct Collider : IComponent
     [Sync(SyncMode.Reliable)] public Vector3 Center;
     /// <summary>Mesh: the model whose triangles collide; none = the entity's Model.</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
+    /// <summary>
+    /// 1 = a zone (trigger): nothing collides with it, and dynamic / kinematic bodies and characters
+    /// that come in and go out raise <see cref="TriggerEntered"/> / <see cref="TriggerExited"/>.
+    /// See <see cref="IsTrigger"/>, <see cref="TriggerBox"/>.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public uint Trigger;
+
+    /// <summary>True for a zone (<see cref="Trigger"/> = 1).</summary>
+    public readonly bool IsTrigger => Trigger != 0;
 
     /// <summary>A 1 m box standing on the entity's origin.</summary>
     public Collider()
@@ -62,7 +71,21 @@ public partial struct Collider : IComponent
         Height = 2f;
         Center = new Vector3(0, 0.5f, 0);
         Mesh = default;
+        Trigger = 0;
     }
+
+    /// <summary>A box zone standing on the entity's origin: reports what comes in and goes out, collides with nothing.</summary>
+    /// <param name="size">Full size along X, Y and Z, in meters.</param>
+    /// <example>
+    /// <code>
+    /// World.Add(portal, Collider.TriggerBox(new Vector3(2, 3, 1)));
+    /// </code>
+    /// </example>
+    public static Collider TriggerBox(Vector3 size) => Box(size) with { Trigger = 1 };
+
+    /// <summary>A sphere zone centered on the entity's origin (Center = 0): reports what comes in and goes out.</summary>
+    /// <param name="radius">Radius in meters.</param>
+    public static Collider TriggerSphere(float radius) => new() { Shape = ColliderShape.Sphere, Radius = radius, Center = Vector3.Zero, Trigger = 1 };
 
     /// <summary>A box standing on the entity's origin.</summary>
     /// <param name="size">Full size along X, Y and Z, in meters.</param>
@@ -181,4 +204,47 @@ public partial struct CharacterController : IComponent
         Velocity = default;
         Grounded = 0;
     }
+}
+
+/// <summary>
+/// A dynamic or kinematic body or a character came into a zone (a <see cref="Collider"/> with
+/// <see cref="Collider.Trigger"/> = 1). Server: gameplay (portals, traps, checkpoints), emitted after
+/// each physics step. Clients: the same for what that client sees (its own character predicted), for
+/// cosmetics only. Order is deterministic: zones by entity, exits before entries, entities in order.
+/// Every entry is followed by exactly one <see cref="TriggerExited"/>.
+/// </summary>
+/// <example>
+/// <code>
+/// [Handler]
+/// void OnTriggerEntered(in TriggerEntered e)
+/// {
+///     var player = World.OwnerOf(e.Entity);            // the player whose character came in
+///     if (player.IsValid &amp;&amp; World.Has&lt;Portal&gt;(e.Trigger))
+///         Maps.Transfer(player, MapNames.Dungeon);
+/// }
+/// </code>
+/// </example>
+[Event("MultiEngine.TriggerEntered")]
+public partial struct TriggerEntered : IEvent
+{
+    /// <summary>The zone.</summary>
+    public EntityId Trigger;
+    /// <summary>What came in.</summary>
+    public EntityId Entity;
+}
+
+/// <summary>
+/// Something left a zone (see <see cref="TriggerEntered"/>), or the zone itself was removed.
+/// <see cref="Gone"/>: the entity no longer exists in this world (destroyed, moved to another map,
+/// out of this client's view), so do not read its components.
+/// </summary>
+[Event("MultiEngine.TriggerExited")]
+public partial struct TriggerExited : IEvent
+{
+    /// <summary>The zone.</summary>
+    public EntityId Trigger;
+    /// <summary>What went out.</summary>
+    public EntityId Entity;
+    /// <summary>True when <see cref="Entity"/> no longer exists here (it did not walk out: it vanished).</summary>
+    public bool Gone;
 }

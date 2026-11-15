@@ -50,6 +50,12 @@ public:
                 out.tooltip = TR_NOOP("The model whose triangles collide. Empty: the entity's Model.");
                 return true;
             }
+            if (f.name == "trigger") {
+                out.kind = FieldWidget::Kind::Checkbox;
+                out.tooltip = TR_NOOP(
+                    "A zone: nothing collides with it. Bodies and characters that come in and go out raise TriggerEntered / TriggerExited (server: gameplay; clients: cosmetics).");
+                return true;
+            }
         } else if (c.name == kRigidBodyName) {
             if (f.name == "motion") {
                 out.kind = FieldWidget::Kind::Enum;
@@ -131,14 +137,16 @@ public:
             .description =
                 "Gives an entity of the edited scene a Collider (box, sphere or capsule, sized from its model unless told "
                 "otherwise) and optionally a RigidBody: 'static' (walls, ground: never moves), 'kinematic' (moved by game code), "
-                "'dynamic' (falls and collides, simulated on the server). One undo step. For finer control set the Collider / "
+                "'dynamic' (falls and collides, simulated on the server); trigger = true makes it a zone (TriggerEntered / TriggerExited events). "
+                "One undo step. For finer control set the Collider / "
                 "RigidBody fields with scene_update_entity.",
             .input = ToolSchema()
                          .integer("id", "Entity id", true)
                          .choice("shape", "Collider shape (default box)", {"box", "sphere", "capsule"})
                          .choice("body", "Rigid body (default: none, which collides like static)", {"none", "static", "kinematic", "dynamic"})
                          .number("mass", "kg for dynamic bodies (default: from the volume)")
-                         .boolean("fitToModel", "Size the collider from the model (default true)"),
+                         .boolean("fitToModel", "Size the collider from the model (default true)")
+                         .boolean("trigger", "A zone instead of a solid collider: nothing collides with it, entries and exits raise TriggerEntered / TriggerExited (default false)"),
             .handler =
                 [this](const ToolArgs& args, ToolCall&) {
                     if (context_->playSession()) throw ToolError("Stop play mode first (play_stop).");
@@ -149,6 +157,7 @@ public:
                     const std::string body = args.string("body", "none");
                     Collider* col = world.add<Collider>(e);
                     col->shape = static_cast<uint32_t>(shape == "sphere" ? ColliderShape::Sphere : shape == "capsule" ? ColliderShape::Capsule : ColliderShape::Box);
+                    col->trigger = args.boolean("trigger", false) ? 1u : 0u;
                     bool fitted = false;
                     if (args.boolean("fitToModel", true))
                         if (const Model* model = world.get<Model>(e)) fitted = fitToModel(*model, *col);
@@ -160,7 +169,7 @@ public:
                         world.remove(context_->registry().idOf(kRigidBodyName), e);
                     }
                     context_->markSceneChanged();
-                    nlohmann::json out{{"id", e}, {"collider", shape}, {"fittedToModel", fitted}, {"body", body}};
+                    nlohmann::json out{{"id", e}, {"collider", shape}, {"fittedToModel", fitted}, {"body", body}, {"trigger", col->trigger != 0}};
                     if (!fitted) out["note"] = "Not fitted to a model (no Model, or its mesh is not loaded): default size 1 m.";
                     return ToolResult::json(out);
                 },
@@ -321,6 +330,7 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         ImU32 color = IM_COL32(110, 230, 110, 255);                                                                // static
         if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic)) color = IM_COL32(110, 160, 255, 255);    // dynamic
         if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Kinematic)) color = IM_COL32(255, 180, 80, 255);   // kinematic
+        if (c->trigger) color = IM_COL32(235, 110, 235, 255);                                                         // zone
         if (!selectedOne) color = (color & 0x00FFFFFFu) | (150u << 24);
         const Vec3 s = t.scale;
         const Vec3 center{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z};
