@@ -29,6 +29,7 @@ void registerAudioComponents(ComponentRegistry& registry) {
     registry.add<AcousticGeometry>(kAcousticGeometryName, {
                                                               ME_FIELD(AcousticGeometry, size, Vec3, Reliable),
                                                               ME_FIELD(AcousticGeometry, material, UInt, Reliable),
+                                                              ME_FIELD(AcousticGeometry, center, Vec3, Reliable),
                                                           });
 }
 

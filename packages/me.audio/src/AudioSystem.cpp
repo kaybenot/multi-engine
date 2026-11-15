@@ -37,6 +37,22 @@ const FieldDesc* fieldOf(const ComponentRegistry& registry, ComponentId id, cons
 
 }  // namespace
 
+AcousticBox acousticBoxOf(const AcousticGeometry& g, const Transform& t) {
+    float r[3][3];
+    rotationMatrix(t.rotation, r);
+    const float half[3] = {0.5f * g.size.x * t.scale.x, 0.5f * g.size.y * t.scale.y, 0.5f * g.size.z * t.scale.z};
+    const float offset[3] = {g.center.x * t.scale.x, g.center.y * t.scale.y, g.center.z * t.scale.z};
+    AcousticBox box;
+    box.center = t.position;
+    for (int i = 0; i < 3; ++i) {
+        const Vec3 axis{r[0][i], r[1][i], r[2][i]};
+        box.center = box.center + axis * offset[i];
+        box.axes[i] = axis * std::fabs(half[i]);
+    }
+    box.material = g.material;
+    return box;
+}
+
 AudioSystem::AudioSystem(ClientHost& client) : client_(client), world_(client.world()) { AudioEngine::instance().addWorld(owner()); }
 
 AudioSystem::~AudioSystem() {
@@ -195,14 +211,7 @@ void AudioSystem::updateGeometry(World& world) {
                 if (!stored) continue;
                 t = *stored;
             }
-            float r[3][3];
-            rotationMatrix(t.rotation, r);
-            const float half[3] = {0.5f * g->size.x * t.scale.x, 0.5f * g->size.y * t.scale.y, 0.5f * g->size.z * t.scale.z};
-            AcousticBox box;
-            box.center = t.position;
-            for (int i = 0; i < 3; ++i) box.axes[i] = Vec3{r[0][i], r[1][i], r[2][i]} * std::fabs(half[i]);
-            box.material = g->material;
-            boxes_.push_back(box);
+            boxes_.push_back(acousticBoxOf(*g, t));
         }
     }
     AudioEngine::instance().setGeometry(owner(), boxes_);

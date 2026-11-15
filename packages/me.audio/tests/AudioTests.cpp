@@ -16,6 +16,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
+#include "me/audio/AudioSystem.h"
 #include "me/audio/Spatializer.h"
 
 using namespace me;
@@ -485,6 +486,26 @@ void testAcoustics(AssetId toneId) {
     AudioEventDesc e;
     e.reverb = false;
     CHECK(!AudioEventDesc::fromJson(e.toJson()).reverb && AudioEventDesc{}.reverb);
+
+    // the box of a component: its center moved by "center" in the entity's space (scaled, turned)
+    {
+        AcousticGeometry g;
+        g.size = {4, 3, 1};
+        g.center = {0, 1.5f, 0};  // a wall standing on its origin
+        g.material = 10;
+        Transform t;
+        t.position = {10, 0, -2};
+        t.scale = {1, 2, 1};
+        AcousticBox b = acousticBoxOf(g, t);
+        CHECK(near(b.center.x, 10.0f) && near(b.center.y, 3.0f) && near(b.center.z, -2.0f) && b.material == 10);
+        CHECK(near(b.axes[0].x, 2.0f) && near(b.axes[1].y, 3.0f) && near(b.axes[2].z, 0.5f));
+        g.center = {1, 0, 0};
+        t.scale = {1, 1, 1};
+        t.rotation = quatFromYawPitchRoll(1.5707963f);  // a quarter turn around Y: local +X is world -Z
+        b = acousticBoxOf(g, t);
+        CHECK(near(b.center.x, 10.0f) && near(b.center.z, -3.0f));
+        CHECK(near(std::fabs(b.axes[0].z), 2.0f) && near(b.axes[0].x, 0.0f));
+    }
 
     FakeSpatializer fake;
     setSpatializer(&fake);

@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
 #include "me/replication/HostSystem.h"
 #include "me/world/Builtins.h"
@@ -19,6 +20,10 @@ class ClientHost;
 }
 
 namespace me::audio {
+
+// The world-space box of an AcousticGeometry on an entity with this Transform (center moved by the
+// component's `center`, axes turned and scaled like the entity).
+AcousticBox acousticBoxOf(const AcousticGeometry& g, const Transform& t);
 
 class AudioSystem final : public HostSystem {
 public:

@@ -51,7 +51,7 @@ struct AudioListener {
 };
 
 // Something sound meets: a wall, a floor, a rock, a door. A box at the entity (its Transform's
-// position and rotation) of `size` meters times the Transform's scale, of a material
+// position and rotation, moved by `center`) of `size` meters times the Transform's scale, of a material
 // (acousticMaterial(): 0 Generic, 1 Brick, 2 Concrete, 3 Ceramic, 4 Gravel, 5 Carpet, 6 Glass,
 // 7 Plaster, 8 Wood, 9 Metal, 10 Rock). With a spatializer that simulates acoustics (Steam Audio)
 // sounds behind it are muffled (occlusion), some of them get through (transmission, by material),
@@ -60,6 +60,8 @@ struct AudioListener {
 struct AcousticGeometry {
     Vec3 size{1.0f, 1.0f, 1.0f};
     uint32_t material = 0;
+    Vec3 center{0.0f, 0.0f, 0.0f};  // the box's center in the entity's space, before scale: {0, h/2, 0} for a
+                                    // wall or a door whose model stands on its origin (Modeler shapes, imported models)
 };
 
 inline constexpr const char* kAudioEmitterName = "MultiEngine.AudioEmitter";

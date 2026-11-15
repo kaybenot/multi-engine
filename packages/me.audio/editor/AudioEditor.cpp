@@ -16,6 +16,7 @@
 #include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
+#include "me/audio/AudioSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
 #include "me/editor/EditorContext.h"
@@ -232,13 +233,11 @@ public:
         const auto* g = static_cast<const AcousticGeometry*>(view.world->get(geometryId, view.selected));
         const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
         if (!g || !t) return;
-        float r[3][3];
-        rotationMatrix(t->rotation, r);
-        const float half[3] = {0.5f * g->size.x * t->scale.x, 0.5f * g->size.y * t->scale.y, 0.5f * g->size.z * t->scale.z};
+        const AcousticBox box = acousticBoxOf(*g, *t);
         Vec3 corner[8];
         for (int c = 0; c < 8; ++c) {
-            Vec3 p = t->position;
-            for (int a = 0; a < 3; ++a) p = p + Vec3{r[0][a], r[1][a], r[2][a]} * (((c >> a) & 1) ? half[a] : -half[a]);
+            Vec3 p = box.center;
+            for (int a = 0; a < 3; ++a) p = p + box.axes[a] * (((c >> a) & 1) ? 1.0f : -1.0f);
             corner[c] = p;
         }
         const ImU32 color = IM_COL32(120, 200, 255, 220);

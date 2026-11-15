@@ -32,7 +32,7 @@ public enum AcousticMaterial : uint
 
 /// <summary>
 /// Something sound meets: a wall, a floor, a rock, a door. A box at the entity (its Transform's position
-/// and rotation) of <see cref="Size"/> meters times the Transform's scale. With Steam Audio (package
+/// and rotation, moved by <see cref="Center"/>) of <see cref="Size"/> meters times the Transform's scale. With Steam Audio (package
 /// me.audio.steamaudio) sounds behind it are muffled (occlusion), some get through (transmission, by
 /// <see cref="Material"/>), and closed spaces get their reverb. It replicates: a door the server opens
 /// opens for the sound too. C++: me::AcousticGeometry, same name and layout.
@@ -44,18 +44,26 @@ public partial struct AcousticGeometry : IComponent
     [Sync(SyncMode.Reliable)] public Vector3 Size;
     /// <summary>An <see cref="AcousticMaterial"/> as a number.</summary>
     [Sync(SyncMode.Reliable)] public uint Material;
+    /// <summary>The box's center in the entity's space, before the scale: <c>(0, height / 2, 0)</c> for a wall or a
+    /// door whose model stands on its origin (Modeler shapes, imported models).</summary>
+    [Sync(SyncMode.Reliable)] public Vector3 Center;
 
     /// <summary>A 1 m box of the generic material.</summary>
     public AcousticGeometry()
     {
         Size = Vector3.One;
         Material = (uint)AcousticMaterial.Generic;
+        Center = Vector3.Zero;
     }
 
     /// <summary>A box of <paramref name="size"/> meters of <paramref name="material"/>.</summary>
-    public AcousticGeometry(Vector3 size, AcousticMaterial material)
+    /// <param name="size">The box in meters, before the Transform's scale.</param>
+    /// <param name="material">What it is made of.</param>
+    /// <param name="center">The box's center in the entity's space (default: the entity's position).</param>
+    public AcousticGeometry(Vector3 size, AcousticMaterial material, Vector3 center = default)
     {
         Size = size;
         Material = (uint)material;
+        Center = center;
     }
 }
