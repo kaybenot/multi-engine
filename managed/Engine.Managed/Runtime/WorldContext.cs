@@ -148,12 +148,18 @@ internal abstract unsafe class WorldContext
     public T GetSystem<T>() where T : GameSystem =>
         _byType.TryGetValue(typeof(T), out var s) ? (T)s : throw new InvalidOperationException($"no system {typeof(T).Name} in {Name}");
 
+    /// <summary>True if a system of this world handles the message.</summary>
+    public bool HandlesRpc(uint rpcId) => _handlers.ContainsKey(rpcId);
+
+    /// <summary>Whether a message nobody here handles is worth a warning (see GlobalContext, ServerContext).</summary>
+    protected virtual bool ReportsUnhandled(uint rpcId) => true;
+
     public void Dispatch(uint from, uint rpcId, ReadOnlySpan<byte> payload)
     {
         using var sync = Sync.Enter();
         if (!_handlers.TryGetValue(rpcId, out var list))
         {
-            Log.Warn($"[{Name}] no [Handler] for message {rpcId:x8}");
+            if (ReportsUnhandled(rpcId)) Log.Warn($"[{Name}] no [Handler] for message {rpcId:x8}");
             return;
         }
         try
@@ -287,6 +293,9 @@ internal sealed unsafe class ServerContext : WorldContext
     protected override Type SystemBase => typeof(ServerSystem);
     protected override bool Accepts(Type systemType) => OnMapsAttribute.Allows(systemType, Map);
 
+    // a message the process's global code handles is not unhandled (chat, parties)
+    protected override bool ReportsUnhandled(uint rpcId) => GlobalContext.Current?.HandlesRpc(rpcId) != true;
+
     protected override void Attach(GameSystem system)
     {
         ((ServerSystem)system).Net = Net;
@@ -304,11 +313,24 @@ internal sealed unsafe class GlobalContext : WorldContext
     {
         Process = process;
         Net = new GlobalNet(process);
+        Current = this;
     }
 
     /// <summary>No map instance: packages' native calls get no host here.</summary>
     public override nint NativeHost => 0;
     public override string Name => "global";
+
+    /// <summary>The global game code of this server process (RPCs reach it before the map instance, on the same thread).</summary>
+    internal static GlobalContext? Current;
+
+    // it hears every message of every player: most of them are for the map instances
+    protected override bool ReportsUnhandled(uint rpcId) => false;
+
+    public override void Shutdown()
+    {
+        if (Current == this) Current = null;
+        base.Shutdown();
+    }
     protected override Type SystemBase => typeof(GlobalSystem);
 
     protected override void Attach(GameSystem system)
