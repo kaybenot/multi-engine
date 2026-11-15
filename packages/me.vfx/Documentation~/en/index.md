@@ -22,6 +22,8 @@ Collisions with the scene depth (rain, sparks) use last frame's depth, so the si
 2. Entity → Effects → **Visual Effect** (or on the file: *Add to the scene*): an entity with a `VisualEffect` component.
 3. Change values in the blocks; the preview recompiles a moment later. Ctrl+S saves and updates the scene.
 
+An AI assistant creates an effect from a template with the MCP tool `vfx_create` (template and a path under `Assets/`), then puts it on an entity (`VisualEffect.asset`) or plays it from C#.
+
 ## The VFX Graph window
 
 - **Contexts** are columns: *Event* → *Spawn* (how many particles and when, on the CPU) → *Initialize Particle* (new particles: position, velocity, lifetime, color, ...) → *Update Particle* (every frame: forces, collisions, changes over life) → *Output Particle Quad / Mesh / Strip / Light*, linked by Flow (white, top to bottom). Every *Initialize* is a particle system with its own capacity.

@@ -17,6 +17,7 @@
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
+#include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
@@ -339,6 +340,54 @@ private:
             return;
         }
         editors_.push_back(std::move(editor));
+    }
+
+    // Tools for AI assistants (MCP): a new effect from a template (like Create > Visual Effect).
+    void registerTools(ToolRegistry& tools) override {
+        std::vector<std::string> names;
+        std::string list;
+        for (const TemplateInfo& t : templates()) {
+            names.push_back(t.name);
+            list += std::string("'") + t.name + "': " + t.description + " ";
+        }
+        tools.add({
+            .name = "vfx_create",
+            .title = "Create a visual effect",
+            .description = "Creates a visual effect (.vfx, VFX Graph) from a template, like Project > Create > Visual Effect, and imports "
+                           "it (compiled to a shader). Put it on an entity with the VisualEffect component (field 'asset'), or play it "
+                           "from C# (VisualEffects.Play / PlayOneShot). Exposed properties (e.g. Rate, Color) can be set per entity. "
+                           "Templates: " + list,
+            .input = ToolSchema()
+                         .choice("template", "Which template", names, true)
+                         .string("path", "Where, e.g. 'Assets/VFX/Torch Fire.vfx'", true)
+                         .boolean("overwrite", "Replace an existing file (default false)"),
+            .timeoutSeconds = 120,
+            .handler =
+                [this](const ToolArgs& args, ToolCall&) {
+                    const std::string name = args.string("template");
+                    const TemplateInfo* found = nullptr;
+                    for (const TemplateInfo& t : templates())
+                        if (name == t.name) found = &t;
+                    if (!found) throw ToolError("No template '" + name + "'.");
+                    fs::path file = pathFromUtf8(args.string("path"));
+                    if (file.is_relative()) file = context_->project().root / file;
+                    if (file.extension() != ".vfx") file += ".vfx";
+                    file = file.lexically_normal();
+                    const fs::path assetsDir = (context_->project().root / "Assets").lexically_normal();
+                    const std::string rel = pathToUtf8(file.lexically_relative(assetsDir));
+                    if (rel.empty() || rel.rfind("..", 0) == 0) throw ToolError("Effects go under Assets/.");
+                    std::error_code ec;
+                    if (fs::exists(file, ec) && !args.boolean("overwrite", false)) throw ToolError("'" + args.string("path") + "' exists (overwrite = true replaces it).");
+                    fs::create_directories(file.parent_path(), ec);
+                    std::string error;
+                    if (!saveDocument(file, makeTemplate(found->id), &error)) throw ToolError(error);
+                    context_->refreshAssets();
+                    const AssetInfo* info = context_->assets().findByPath(file);
+                    return ToolResult::json({{"path", info ? info->relative : pathToUtf8(file)},
+                                             {"assetId", info ? AssetDatabase::idToString(info->id) : std::string()},
+                                             {"template", found->name}});
+                },
+        });
     }
 
     void createEffect(const fs::path& folder, const TemplateInfo& t) {

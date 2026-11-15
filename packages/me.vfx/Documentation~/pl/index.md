@@ -22,6 +22,8 @@ Kolizje z głębią sceny (deszcz, iskry) używają głębi z poprzedniej klatki
 2. Entity → Effects → **Visual Effect** (albo na pliku: *Add to the scene*): encja z komponentem `VisualEffect`.
 3. Zmieniaj wartości w blokach - podgląd przelicza się po chwili. Ctrl+S zapisuje i aktualizuje scenę.
 
+Asystent AI tworzy efekt z szablonu narzędziem MCP `vfx_create` (szablon i ścieżka pod `Assets/`), a potem kładzie go na encji (`VisualEffect.asset`) albo gra z C#.
+
 ## Okno VFX Graph
 
 - **Konteksty** to kolumny: *Event* → *Spawn* (ile cząstek i kiedy, liczone na CPU) → *Initialize Particle* (nowe cząstki: pozycja, prędkość, czas życia, kolor...) → *Update Particle* (co klatkę: siły, kolizje, zmiany w czasie życia) → *Output Particle Quad / Mesh / Strip / Light*. Łączy je przepływ (Flow, białe linie z góry na dół). Każdy *Initialize* to osobny system cząstek z własną pojemnością.
