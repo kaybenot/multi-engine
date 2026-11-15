@@ -1170,6 +1170,10 @@
     "Both: the client with a local server, and a dedicated server.": "Obie: klient z serwerem lokalnym i serwer dedykowany.",
     "Multiplayer: a dedicated server and the client.": "Wieloosobowa: serwer dedykowany i klient.",
     "The server's code (Game.Server.dll, the packages' server parts) goes to the players with the client: anyone can read it. Keep secrets (API keys, passwords) out of the code; a dedicated server reads them from its own configuration.": "Kod serwera (Game.Server.dll, serwerowe części pakietów) trafia do graczy razem z klientem: każdy może go odczytać. Nie trzymaj sekretów (kluczy API, haseł) w kodzie; serwer dedykowany czyta je z własnej konfiguracji.",
-    "Nothing running. A singleplayer client runs its own server.": "Nic nie działa. Klient gry jednoosobowej uruchamia własny serwer."
+    "Nothing running. A singleplayer client runs its own server.": "Nic nie działa. Klient gry jednoosobowej uruchamia własny serwer.",
+    "Singleplayer: the game runs its server inside the client; the code is split into server and client all the same. Can be changed later (Project Settings > Player).": "Jednoosobowa: gra uruchamia swój serwer w kliencie; kod i tak dzieli się na serwer i klienta. Można to zmienić później (Ustawienia projektu > Player).",
+    "Singleplayer: a local server, {} Hz, view distance {:.0f} m": "Jednoosobowa: serwer lokalny, {} Hz, zasięg widzenia {:.0f} m",
+    "Advanced: clients and simulated network": "Zaawansowane: klienci i symulowana sieć",
+    "Singleplayer game (Player > Game type): settings of the network between players are hidden; the local server uses Local game below.": "Gra jednoosobowa (Player > Typ gry): ustawienia sieci między graczami są ukryte; serwer lokalny korzysta z sekcji Gra lokalna poniżej."
   }
 }

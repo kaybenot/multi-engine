@@ -184,6 +184,7 @@ void EditorApp::drawProjectSettings() {
             if (ImGui::Combo(tr("Game type"), &type, types, 3)) {
                 s.player.gameType = static_cast<GameType>(type);
                 changed = true;
+                playDefaultsForGameType();
             }
             help(tr("Multiplayer: a dedicated server and clients; the server's code never reaches players. Singleplayer: the game client runs "
                     "the server in its own process (a local server), the build has no server. Both: a local game and a dedicated server. "
@@ -225,7 +226,13 @@ void EditorApp::drawProjectSettings() {
         }
     } else if (settingsPage_ == "Network") {
         NetworkSettings n = s.get<NetworkSettings>();
+        // Singleplayer: no network between players, so the port, the player limit, the snapshot budget, the
+        // interpolation over the network and the handshake do not apply (Local game below does).
+        const bool networked = s.player.gameType != GameType::Singleplayer;
         ImGui::TextWrapped("%s", tr("The authoritative server and replication. Used in play mode and by game builds."));
+        if (!networked)
+            ui::hint(tr("Singleplayer game (Player > Game type): settings of the network between players are hidden; the local server uses Local game below."));
+        if (networked) {
         int port = n.port;
         if (ImGui::InputInt(tr("UDP port"), &port, 0) && port > 0 && port < 65536) {
             n.port = static_cast<uint16_t>(port);
@@ -237,8 +244,10 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Server simulation and send rate. Higher: smoother and more responsive, more CPU and bandwidth."));
+        }  // networked
         changed |= ui::sliderFloat(tr("View distance"), &n.interestRadius, 10.0f, 2000.0f, "%.0f m", 1.0f, 1000000.0f, 1.0f);
         help(tr("Clients receive entities closer than this to their player (interest management)."));
+        if (networked) {
         int maxClients = static_cast<int>(n.maxClients);
         if (ImGui::DragInt(tr("Max players"), &maxClients, 1.0f, 1, 100000)) {
             n.maxClients = static_cast<uint32_t>(std::max(1, maxClients));
@@ -257,6 +266,7 @@ void EditorApp::drawProjectSettings() {
         }
         help(tr("How far behind the server clients show other entities. About two ticks hides lost packets."));
         ImGui::TextDisabled("%s", trf("Two ticks at {} Hz = {:.0f} ms", n.tickRate, 2000.0f / static_cast<float>(std::max(1u, n.tickRate))).c_str());
+        }  // networked
         ImGui::SeparatorText(tr("Sleeping cells"));
         changed |= ImGui::Checkbox(tr("Sleep cells without players"), &n.sleepCells);
         help(tr("Parts of the world without players are not simulated: NPC characters stand still, game code skips them (Simulation.ShouldTick) and catches up when a player comes (the CellWoke event)."));
@@ -284,6 +294,7 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("An instance without players ticks every Nth tick: its time runs N times slower until a player comes."));
+        if (networked) {
         ImGui::SeparatorText(tr("Handshake"));
         changed |= ui::sliderFloat(tr("Hello timeout"), &n.helloTimeout, 1.0f, 60.0f, "%.0f s", 1.0f, 600.0f, 1.0f);
         help(tr("A new connection that sends no Hello in this time is dropped."));
@@ -295,6 +306,7 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Connections still in the handshake at once; more are refused (server full). Protects against floods of connections that never sign in."));
+        }  // networked
         ImGui::SeparatorText(tr("Local game"));
         ImGui::TextWrapped("%s", tr("A local game (Player > Game type singleplayer or both): the client runs the server and the network is in memory, "
                                     "so there is no lag to hide and no bandwidth to save."));

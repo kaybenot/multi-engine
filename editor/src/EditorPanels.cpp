@@ -179,18 +179,30 @@ void EditorApp::drawPlaySettings() {
     }
     const bool running = session_ != nullptr;
 
+    // A singleplayer game: one player on a local server (an in-memory network); clients and lag are for
+    // testing what the game would do online, so they sit under "Advanced".
+    const bool singleplayer = project_.settings.player.gameType == GameType::Singleplayer;
     ImGui::SeparatorText(tr("Session"));
+    // Server settings belong to the project (game builds use them too).
+    const NetworkSettings& net = project_.settings.get<NetworkSettings>();
+    if (singleplayer)
+        ui::hint(trf("Singleplayer: a local server, {} Hz, view distance {:.0f} m", net.local.tickRate, net.interestRadius).c_str());
+    else
+        ui::hint(trf("Server: {} Hz, view distance {:.0f} m", net.tickRate, net.interestRadius).c_str());
+    if (ImGui::SmallButton(tr("Project Settings..."))) {
+        settingsPage_ = singleplayer ? "Player" : "Network";
+        focusWindow("ProjectSettings");
+    }
+    const bool advanced = !singleplayer || ImGui::CollapsingHeader(tr("Advanced: clients and simulated network"));
+    if (!advanced) {
+        ImGui::BeginDisabled(running);
+        drawClientStartMaps();
+        ImGui::EndDisabled();
+    } else {
     ImGui::BeginDisabled(running);
     ui::sliderInt(tr("Clients"), &playSettings_.clientCount, 0, 16, "%d", 0, 256);
     drawClientStartMaps();
     ImGui::EndDisabled();
-    // Server settings belong to the project (game builds use them too).
-    const NetworkSettings& net = project_.settings.get<NetworkSettings>();
-    ui::hint(trf("Server: {} Hz, view distance {:.0f} m", net.tickRate, net.interestRadius).c_str());
-    if (ImGui::SmallButton(tr("Project Settings..."))) {
-        settingsPage_ = "Network";
-        focusWindow("ProjectSettings");
-    }
 
     ImGui::SeparatorText(tr("Simulated network (live)"));
     float latency = static_cast<float>(playSettings_.network.latencyMs);
@@ -203,6 +215,7 @@ void EditorApp::drawPlaySettings() {
         playSettings_.network = {.latencyMs = latency, .jitterMs = jitter, .lossPercent = loss};
         if (session_) session_->setNetworkConditions(playSettings_.network);
     }
+    }  // advanced
     ui::sliderFloat(tr("Time scale"), &timeScale_, 0.1f, 4.0f, "x%.3f", 0.001f, 100.0f, 0.01f);
     ImGui::Checkbox(tr("Streaming overlay (Game view)"), &streamingOverlay_);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))

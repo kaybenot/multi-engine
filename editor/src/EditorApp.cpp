@@ -327,6 +327,7 @@ bool EditorApp::openProject(const fs::path& folder) {
     scene_->invalidateAllAssets();
     if (thumbnails_) thumbnails_->setAssets(&assets_);
     projectOpen_ = true;
+    playDefaultsForGameType();  // a singleplayer game: one client, no simulated lag
     contentFolder_ = project_.assetsDir();
     swapInRebuiltPackages();  // libraries rebuilt while a previous editor had them loaded
     loadPackages();           // before the first refresh: importers are packages
@@ -1128,8 +1129,10 @@ void EditorApp::startPlay() {
     savePrefabIfChanged();
     edit_.commit();
     playSettings_.maps = playMaps(playSettings_.startMap);  // players start in the map of the open scene
-    playSettings_.server = serverSettings(project_.settings);
-    playSettings_.client = clientSettings(project_.settings);
+    // A singleplayer game plays like its build: the local server's settings (Network > Local game).
+    const bool localGame = project_.settings.player.gameType == GameType::Singleplayer;
+    playSettings_.server = serverSettings(project_.settings, localGame);
+    playSettings_.client = clientSettings(project_.settings, localGame);
     // A game with a local server: test clients play as its player "local" (without package me.auth).
     playSettings_.localAccount = project_.settings.player.hasLocalServer();
     // Session (C#): test clients start as the built game would (Player > Game type, Start mode)
@@ -1162,6 +1165,12 @@ void EditorApp::startPlay() {
 #else
     logError("{}", tr("This editor was built without .NET - C# gameplay is not available."));
 #endif
+}
+
+void EditorApp::playDefaultsForGameType() {
+    if (project_.settings.player.gameType != GameType::Singleplayer) return;
+    playSettings_.clientCount = 1;  // the player
+    playSettings_.network = {};     // an in-memory network: no lag, no loss
 }
 
 void EditorApp::stopPlay() {
@@ -1398,13 +1407,20 @@ void EditorApp::drawModals() {
         fs::path target = pathFromUtf8(newProjectLocation_) / pathFromUtf8(newProjectName_);
         ImGui::TextDisabled("%s", pathToUtf8(target).c_str());
         ImGui::TextDisabled("%s", trf("C# namespace: {}", toIdentifier(newProjectName_)).c_str());
+        {
+            const char* types[] = {tr("Multiplayer (dedicated server)"), tr("Singleplayer (local server)"), tr("Both")};
+            ImGui::Combo(tr("Game type"), &newProjectGameType_, types, 3);
+            ui::hint(tr("Singleplayer: the game runs its server inside the client; the code is split into server and client all the same. "
+                        "Can be changed later (Project Settings > Player)."));
+        }
         ImGui::Checkbox(tr("Create a git repository (version control)"), &newProjectGit_);
         bool valid = newProjectName_[0] != 0 && newProjectLocation_[0] != 0;
         ImGui::BeginDisabled(!valid);
         if (ImGui::Button(tr("Create"), ImVec2(120, 0))) {
             Project created;
             std::string error;
-            if (createProject(options_.engineDir, pathFromUtf8(newProjectLocation_), newProjectName_, created, &error)) {
+            if (createProject(options_.engineDir, pathFromUtf8(newProjectLocation_), newProjectName_, static_cast<GameType>(newProjectGameType_), created,
+                              &error)) {
                 logInfo("{}", trf("Project created: {}", pathToUtf8(created.root)));
                 if (openProject(created.root) && newProjectGit_) initRepository(git_, created.root, options_.engineDir, true);
                 ImGui::CloseCurrentPopup();

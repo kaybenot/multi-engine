@@ -14,13 +14,17 @@ bool isIdentifier(std::string_view text);
 
 // Copies templates/project into <parentFolder>/<name>, fills in the placeholders and writes
 // <name>.meproject and <name>.sln. On success `out` is the new project.
+// gameType: Project Settings > Player > Game type of the new project (and the variant of AGENTS.md).
 bool createProject(const std::filesystem::path& engineDir, const std::filesystem::path& parentFolder,
-                   const std::string& name, Project& out, std::string* error);
+                   const std::string& name, GameType gameType, Project& out, std::string* error);
 
 // AGENTS.md and CLAUDE.md for AI assistants (from templates/project) in an existing project:
 // only the files that are missing are written. Returns the files written.
 std::vector<std::filesystem::path> writeAiGuide(const std::filesystem::path& engineDir, const std::filesystem::path& projectRoot,
-                                                const std::string& projectName, std::string* error);
+                                                const std::string& projectName, GameType gameType, std::string* error);
+// Fills the placeholders of an AGENTS.md / CLAUDE.md template ({{NAME}}, {{NAMESPACE}}, {{GAME_INTRO}},
+// {{GAME_START}}): the first sentence and how the game starts and saves depend on the game type.
+void fillAiGuide(std::string& text, const std::string& projectName, GameType gameType);
 
 enum class ScriptKind { Component, ServerSystem, ClientSystem, Message, Event, EditorWindow, Inspector };
 inline constexpr int kScriptKindCount = 7;

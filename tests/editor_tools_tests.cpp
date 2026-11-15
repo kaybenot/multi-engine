@@ -17,6 +17,7 @@
 #include "EditScene.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
+#include "ProjectTools.h"
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
 #include "me/editor/EditorUi.h"
@@ -522,6 +523,47 @@ static void testTranslationDomains() {
     CHECK(std::string(tr("Edit")) == "Edit");
 }
 
+// New projects by game type (Player > Game type): the setting, and AGENTS.md in the matching variant
+// (first sentence, how the game starts and saves), with no placeholder left.
+static void testNewProjectGameTypes() {
+    namespace fs = std::filesystem;
+    const fs::path parent = fs::temp_directory_path() / "me_editor_tests_projects";
+    std::error_code ec;
+    fs::remove_all(parent, ec);
+    auto read = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    struct Case {
+        const char* name;
+        GameType type;
+        const char* expect;   // in AGENTS.md
+        const char* setting;  // ProjectSettings/Player.json
+    } cases[] = {{"OnlineGame", GameType::Multiplayer, "dedicated, authoritative server", "multiplayer"},
+                 {"SoloGame", GameType::Singleplayer, "single-player game", "singleplayer"},
+                 {"BothGame", GameType::Both, "plays alone", "both"}};
+    for (const Case& c : cases) {
+        Project project;
+        std::string error;
+        CHECK(createProject(ME_SOURCE_DIR, parent, c.name, c.type, project, &error));
+        if (!error.empty()) std::printf("  %s\n", error.c_str());
+        CHECK(project.settings.player.gameType == c.type);
+        const std::string agents = read(parent / c.name / "AGENTS.md");
+        CHECK(agents.find(c.expect) != std::string::npos);
+        CHECK(agents.find("{{") == std::string::npos);
+        CHECK(agents.find("## Starting and saving the game") != std::string::npos);
+        const json player = json::parse(read(parent / c.name / "ProjectSettings" / "Player.json"), nullptr, false);
+        CHECK(player.is_object() && player.value("gameType", std::string()) == c.setting);
+        Project loaded;
+        CHECK(Project::load(parent / c.name, loaded, &error) && loaded.settings.player.gameType == c.type);
+    }
+    // the singleplayer variant tells how to start and save a local game
+    std::string text = "{{GAME_INTRO}}\n{{GAME_START}}";
+    fillAiGuide(text, "Solo", GameType::Singleplayer);
+    CHECK(text.find("Session.StartLocal") != std::string::npos && text.find("SaveGames.SaveAsync") != std::string::npos);
+    fs::remove_all(parent, ec);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -534,7 +576,8 @@ int main() {
                           {"scene folders", testSceneFolders},
                           {"cells of a streaming map", testSceneCells},
                           {"themes", testThemes},
-                          {"translation domains", testTranslationDomains}};
+                          {"translation domains", testTranslationDomains},
+                          {"new projects by game type", testNewProjectGameTypes}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

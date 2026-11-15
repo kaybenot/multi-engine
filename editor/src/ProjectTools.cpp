@@ -104,7 +104,43 @@ bool isIdentifier(std::string_view text) {
     return true;
 }
 
-bool createProject(const fs::path& engineDir, const fs::path& parentFolder, const std::string& name, Project& out,
+void fillAiGuide(std::string& text, const std::string& projectName, GameType gameType) {
+    const char* intro = "A 3D networked game made with **Multi Engine**: a dedicated, authoritative server and clients, ECS";
+    const char* start =
+        "- Player > Game type: **multiplayer**. Players run the client and connect to the dedicated server (`<Game>Server`);\n"
+        "  Player > Start mode `auto` connects at once, `menu` leaves it to a client system (`Session.Connect(address)`).\n"
+        "- Lasting data (accounts, progress, inventories) goes into the database (package me.database: `Db`), on the server.\n"
+        "- The server's code never reaches players: keep secrets and checks there, validate every message from a client.";
+    if (gameType == GameType::Singleplayer) {
+        intro = "A 3D single-player game made with **Multi Engine**: the game client runs the server in its own process (a local "
+                "server, an in-memory network), so the code is split into server and client exactly like a networked game; ECS";
+        start =
+            "- Player > Game type: **singleplayer**. The build is only the client; it starts the local server itself. Do not merge\n"
+            "  server and client code or skip the split \"because there is no network\": the same rules apply (logic on the server,\n"
+            "  presentation on the client, state in components), and the game can get co-op later without a rewrite.\n"
+            "- Player > Start mode `auto` starts the default map at once; `menu`: a client system calls\n"
+            "  `Session.StartLocal(new LocalGame { Map = ..., Save = \"slot\" })` (new game / continue), `Session.Leave()` back to the menu.\n"
+            "- Saving: `SaveGames.SaveAsync(slot)` on the server (the whole game), `SaveGames.List()` / `Latest` in the menu; the slot of\n"
+            "  `LocalGame.Save` is continued and saved on leaving. `[Transient]` keeps momentary state out of saves; check\n"
+            "  `SaveGames.Loaded` before spawning start-of-map things. Pause: `Session.RequestPause(true)`, `Net.ServerPaused`.";
+    } else if (gameType == GameType::Both) {
+        intro = "A 3D game made with **Multi Engine** that plays alone (the client runs a local server in its own process) and online "
+                "(a dedicated, authoritative server): the same server and client code for both, ECS";
+        start =
+            "- Player > Game type: **both**. The client can start a local game (`Session.StartLocal(new LocalGame { Save = \"slot\" })`)\n"
+            "  or join a server (`Session.Connect(address)`); with Start mode `menu` a client system decides. Server code tells\n"
+            "  them apart with `Net.IsLocal` (e.g. pausing and saving only in a local game).\n"
+            "- Local games save into slots (`SaveGames`, `[Transient]`, `SaveGames.Loaded`); online data goes into the database\n"
+            "  (package me.database).\n"
+            "- The client contains the server's code (for local games): keep secrets in the dedicated server's configuration, not in code.";
+    }
+    replaceAll(text, "{{NAME}}", projectName);
+    replaceAll(text, "{{NAMESPACE}}", toIdentifier(projectName));
+    replaceAll(text, "{{GAME_INTRO}}", intro);
+    replaceAll(text, "{{GAME_START}}", start);
+}
+
+bool createProject(const fs::path& engineDir, const fs::path& parentFolder, const std::string& name, GameType gameType, Project& out,
                    std::string* error) {
     const fs::path templ = engineDir / "templates" / "project";
     const fs::path root = parentFolder / name;
@@ -139,6 +175,7 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
         }
         std::string text;
         if (!readText(it->path(), text)) continue;
+        if (rel == "AGENTS.md" || rel == "CLAUDE.md") fillAiGuide(text, name, gameType);
         replaceAll(text, "{{NAME}}", name);
         replaceAll(text, "{{NAMESPACE}}", ns);
         if (!writeText(target, text)) {
@@ -157,6 +194,7 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
     out = Project{};
     out.name = name;
     out.root = root;
+    out.settings.player.gameType = gameType;
     // The default map: the template's main scene, one world shared by everybody.
     const AssetId mapId = AssetDatabase::newId();
     const fs::path mapFile = root / "Assets" / "Maps" / "Main.map";
@@ -172,7 +210,8 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
     return out.save(error) && out.saveSettings(error);
 }
 
-std::vector<fs::path> writeAiGuide(const fs::path& engineDir, const fs::path& projectRoot, const std::string& projectName, std::string* error) {
+std::vector<fs::path> writeAiGuide(const fs::path& engineDir, const fs::path& projectRoot, const std::string& projectName, GameType gameType,
+                                   std::string* error) {
     std::vector<fs::path> written;
     std::error_code ec;
     for (const char* name : {"AGENTS.md", "CLAUDE.md"}) {
@@ -183,8 +222,7 @@ std::vector<fs::path> writeAiGuide(const fs::path& engineDir, const fs::path& pr
             if (error) *error = "template not found: " + (engineDir / "templates" / "project" / name).string();
             return written;
         }
-        replaceAll(text, "{{NAME}}", projectName);
-        replaceAll(text, "{{NAMESPACE}}", toIdentifier(projectName));
+        fillAiGuide(text, projectName, gameType);
         if (!writeText(target, text)) {
             if (error) *error = "cannot write " + target.string();
             return written;

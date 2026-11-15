@@ -297,6 +297,8 @@ private:
     void drawHub();
     void drawDeleteProjectDialog(bool open);
     void drawPlaySettings();
+    // Play settings that fit Player > Game type (singleplayer: one client, no simulated network).
+    void playDefaultsForGameType();
     void drawHierarchy();
     void drawEditHierarchy();
     void drawPlayHierarchy();
@@ -568,6 +570,7 @@ private:
     bool runAfterBuild_ = false;
     bool buildAfterScripts_ = false;
     bool newProjectGit_ = true;
+    int newProjectGameType_ = 0;  // GameType of a new project
     std::vector<RunningGame> running_;
     int buildTarget_ = 0;  // index into gamePlatforms()
     bool serverOnlyBuild_ = false;

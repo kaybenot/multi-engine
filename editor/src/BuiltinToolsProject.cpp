@@ -391,7 +391,8 @@ void EditorApp::registerProjectTools() {
         .name = "project_info",
         .title = "Project and editor state",
         .description =
-            "Where things stand: the open project (name, folder, startup scene), the scene being edited (file, unsaved changes, "
+            "Where things stand: the open project (name, folder, startup scene, maps, game type: multiplayer / singleplayer / both, "
+            "start mode), the scene being edited (file, unsaved changes, "
             "entity count, selection), play mode, the C# script build, enabled packages and the game build. Call it first.",
         .readOnly = true,
         .handler =
@@ -411,7 +412,10 @@ void EditorApp::registerProjectTools() {
                 for (const MapDefinition& m : projectMaps().maps()) mapNames.push_back(m.name);
                 const MapDefinition* defaultMap = projectMaps().defaultMap();
                 out["project"] = {{"name", project_.name}, {"folder", pathToUtf8(project_.root)}, {"startupScene", startupScenePath()},
-                                  {"maps", mapNames}, {"defaultMap", defaultMap ? defaultMap->name : std::string()}};
+                                  {"maps", mapNames}, {"defaultMap", defaultMap ? defaultMap->name : std::string()},
+                                  // Player > Game type and Start mode: where the server runs, how the client starts
+                                  {"gameType", gameTypeName(project_.settings.player.gameType)},
+                                  {"startMode", startModeName(project_.settings.player.startMode)}};
                 json sceneInfo{{"file", edit_.file().empty() ? json(nullptr) : json(relativePath(edit_.file()))},
                                {"unsavedChanges", edit_.dirty()},
                                {"entities", edit_.world().entityCount()},

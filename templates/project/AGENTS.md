@@ -1,7 +1,6 @@
 # {{NAME}}: notes for AI assistants
 
-A 3D networked (MMO-style) game made with **Multi Engine**: authoritative server, ECS, gameplay only in C#
-(namespace `{{NAMESPACE}}`). The Multi Engine editor is an MCP server (`multi-engine`, see `.mcp.json`): keep it
+{{GAME_INTRO}}, gameplay only in C# (namespace `{{NAMESPACE}}`). The Multi Engine editor is an MCP server (`multi-engine`, see `.mcp.json`): keep it
 open with this project and make scene, asset and settings changes through its tools, so undo, asset ids and
 compilation stay right.
 
@@ -21,6 +20,10 @@ compilation stay right.
 Never edit or delete `.meta` files; move and rename assets with `file_move` so their ids stay. C# outside the four
 `Scripts/` areas does not compile and content outside `Assets/` (sounds: outside `Audio/`) has no asset id: the file tools
 refuse such places.
+
+## Starting and saving the game
+
+{{GAME_START}}
 
 ## Engine rules
 
