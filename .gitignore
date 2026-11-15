@@ -17,3 +17,6 @@ scripts/agent-runner.bat
 
 # Packaged engine (deploy.bat)
 dist/
+
+# Images from the renderer tests (render_tests --gpu / --vfx) if one is run from the repository root
+/*.ppm

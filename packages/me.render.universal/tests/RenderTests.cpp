@@ -2,7 +2,9 @@
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
 //   render_tests [--gpu <out-prefix>] [--validation] [--vfx <dir of .vfxc files>]
-// --gpu writes <out-prefix>_*.ppm so the images can be looked at.
+// --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
+// default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
+// the current directory.
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -1554,6 +1556,22 @@ void testVolumes() {
     CHECK(again == old);
 }
 
+// Where the .ppm images go: a prefix with a folder is used as given (the folder is created), a bare
+// one lands in render_tests_out next to the executable.
+static std::string outputPrefix(const char* argv0, const std::string& prefix) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path p(prefix);
+    if (p.has_parent_path()) {
+        fs::create_directories(p.parent_path(), ec);
+        return prefix;
+    }
+    fs::path exe = fs::absolute(fs::path(argv0), ec);
+    fs::path dir = (ec ? fs::temp_directory_path() : exe.parent_path()) / "render_tests_out";
+    fs::create_directories(dir, ec);
+    return (dir / p).string();
+}
+
 int main(int argc, char** argv) {
     std::string gpuOut, vfxDir;
     bool validation = false;
@@ -1573,8 +1591,9 @@ int main(int argc, char** argv) {
     registerTerrainRendering();
     registerWaterRendering();
     registerVfxRendering();
-    if (!gpuOut.empty()) testGpu(gpuOut, validation);
-    if (!vfxDir.empty()) testVfx(vfxDir, gpuOut.empty() ? std::string("vfx") : gpuOut, validation);
+    if (!gpuOut.empty()) testGpu(outputPrefix(argv[0], gpuOut), validation);
+    if (!vfxDir.empty())
+        testVfx(vfxDir, outputPrefix(argv[0], gpuOut.empty() ? std::string("vfx") : gpuOut), validation);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
