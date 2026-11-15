@@ -53,7 +53,12 @@ internal static partial class Program
         var noExp = Claims("1", iss: "https://iss");
         noExp.Remove("exp");
         Check(JwtValidator.Check(Jwt.Parse(Jwt.Sign(noExp, ec)), [ecKey], rules)?.Reason.Contains("never expires") == true, "exp is required");
-        Check(JwtValidator.Check(es, [ecKey], new JwtRules { MaxAge = TimeSpan.FromSeconds(1), ClockSkew = TimeSpan.Zero }) is null, "max age");
+        // a fresh token (iat is whole seconds, and the tests above may take a while on a busy machine)
+        var fresh = Jwt.Parse(Jwt.Sign(Claims("1", iss: "https://iss"), ec));
+        Check(JwtValidator.Check(fresh, [ecKey], new JwtRules { MaxAge = TimeSpan.FromSeconds(5), ClockSkew = TimeSpan.Zero }) is null, "max age");
+        var stale = Claims("1", iss: "https://iss");
+        stale["iat"] = AuthClock.Now.ToUnixTimeSeconds() - 60;
+        Check(JwtValidator.Check(Jwt.Parse(Jwt.Sign(stale, ec)), [ecKey], new JwtRules { MaxAge = TimeSpan.FromSeconds(5), ClockSkew = TimeSpan.Zero })?.Code == RejectCodes.AuthExpired, "older than max age");
 
         // "alg": "none" and key confusion (HS256 "signed" with the public key's text) are refused.
         string Unsigned(string alg, byte[]? hmacKey)
