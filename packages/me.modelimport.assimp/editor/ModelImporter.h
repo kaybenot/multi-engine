@@ -27,6 +27,9 @@ struct ImportSettings {
     bool convertUnits = true;    // "convertUnits": the file's unit -> meters (FBX in centimeters: x 0.01)
     float rotateY = 0.0f;        // "rotateY", degrees: Mixamo / glTF characters face +Z, the engine's forward is -Z (use 180)
     RootMotion rootMotion = RootMotion::InPlace;  // "rootMotion": "inPlace" / "keep"
+    // "excludeNodes": nodes whose meshes are left out (and their children's), by name, * and ? match any text /
+    // one character. Packs often put every variant in one file (all weapons in the hand, all helmets): keep one.
+    std::vector<std::string> excludeNodes;
 };
 
 // A model file this package imports: AssetType::Model but not the modeler's .polymesh.
@@ -63,6 +66,12 @@ struct ModelImport {
     // without textures keep their colors in the vertices and need no materials.
     std::vector<ImportedTexture> textures;
     std::vector<ImportedMaterial> materials;
+    // Nodes of the file that hold meshes (in file order), and whether ImportSettings::excludeNodes left them out.
+    struct MeshNode {
+        std::string name;
+        bool excluded = false;
+    };
+    std::vector<MeshNode> meshNodes;
 };
 
 // Skinned / animated files keep their node hierarchy as a skeleton; parts that are not skinned

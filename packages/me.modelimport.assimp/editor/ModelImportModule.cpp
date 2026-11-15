@@ -1,5 +1,6 @@
 // Model import module (editor only): converts model files in Assets/ into .mesh files and
 // shows their import settings in the inspector.
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <cctype>
@@ -94,6 +95,30 @@ public:
                 ImGui::SetTooltip("%s", tr("In place: walks and runs stay on their entity (game code moves it); how fast they moved is kept "
                                            "as the clip's root speed (Animation.ClipVelocity)."));
         }
+        // nodes left out: "Sword_*, Shield_Spikes" (packs with every variant in one file)
+        std::string joined;
+        for (const std::string& name : settings.excludeNodes) joined += (joined.empty() ? "" : ", ") + name;
+        char buf[512];
+        std::snprintf(buf, sizeof(buf), "%s", joined.c_str());
+        ImGui::InputTextWithHint(tr("Exclude nodes"), tr("names, * ? (comma separated)"), buf, sizeof(buf));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Meshes of these nodes (and their children) are left out: packs often put every weapon or helmet variant "
+                                       "in one file. * matches any text, ? one character."));
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            settings.excludeNodes.clear();
+            std::string item;
+            for (const char* c = buf;; ++c) {
+                if (*c == ',' || *c == 0) {
+                    const size_t a = item.find_first_not_of(' '), b = item.find_last_not_of(' ');
+                    if (a != std::string::npos) settings.excludeNodes.push_back(item.substr(a, b - a + 1));
+                    item.clear();
+                    if (*c == 0) break;
+                } else {
+                    item.push_back(*c);
+                }
+            }
+            changed = true;
+        }
         if (changed) {
             writeImportSettings(path, settings);
             context_->refreshAssets();  // re-imports: the .meta is newer than the mesh
@@ -163,7 +188,8 @@ public:
                          .number("scale", "New import scale (kept in the model's .meta)")
                          .number("rotateY", "New rotation around Y in degrees (0, 90, 180, 270): Mixamo / glTF characters face +Z, the engine's forward is -Z, so 180")
                          .boolean("convertUnits", "Convert the file's unit to meters (default on; FBX in centimeters)")
-                         .choice("rootMotion", "inPlace (default: walks stay on their entity, their speed is kept as rootSpeed) or keep", {"inPlace", "keep"}),
+                         .choice("rootMotion", "inPlace (default: walks stay on their entity, their speed is kept as rootSpeed) or keep", {"inPlace", "keep"})
+                         .stringArray("excludeNodes", "Nodes whose meshes are left out, by name (* and ? match): packs that put every weapon / helmet variant in one file. [] = none. The result lists meshNodes"),
             .timeoutSeconds = 120,
             .handler =
                 [this](const ToolArgs& args, ToolCall&) {
@@ -182,6 +208,12 @@ public:
                     }
                     if (args.has("rotateY")) settings.rotateY = static_cast<float>(args.number("rotateY")), changed = true;
                     if (args.has("convertUnits")) settings.convertUnits = args.boolean("convertUnits", true), changed = true;
+                    if (args.has("excludeNodes")) {
+                        settings.excludeNodes.clear();
+                        for (const auto& name : args.get("excludeNodes"))
+                            if (name.is_string() && !name.get<std::string>().empty()) settings.excludeNodes.push_back(name.get<std::string>());
+                        changed = true;
+                    }
                     if (args.has("rootMotion")) {
                         const std::string m = args.string("rootMotion");
                         if (m != "inPlace" && m != "keep") throw ToolError("rootMotion is 'inPlace' or 'keep'.");
@@ -230,6 +262,11 @@ public:
                                              {"rootSpeed", std::sqrt(c.rootVelocity.x * c.rootVelocity.x + c.rootVelocity.z * c.rootVelocity.z)}});
                         out["rootMotion"] = settings.rootMotion == RootMotion::Keep ? "keep" : "inPlace";
                         out["clips"] = clips;
+                    }
+                    if (!model.meshNodes.empty()) {
+                        nlohmann::json nodes = nlohmann::json::array();
+                        for (const auto& n : model.meshNodes) nodes.push_back(n.excluded ? n.name + " (excluded)" : n.name);
+                        out["meshNodes"] = nodes;
                     }
                     if (!mesh.vertices.empty())
                         out["bounds"] = {{"min", {mn[0], mn[1], mn[2]}}, {"max", {mx[0], mx[1], mx[2]}}, {"size", {mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]}}};

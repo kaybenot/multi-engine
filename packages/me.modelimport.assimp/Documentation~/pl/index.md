@@ -8,6 +8,8 @@ Wprowadza modele 3D do projektu: pliki FBX, glTF / GLB, OBJ, DAE, 3DS, PLY i STL
 2. Przeciągnij model z panelu Projekt do widoku sceny: powstanie encja z komponentem **Model**, który go używa.
 3. Zaznacz plik modelu, żeby zobaczyć ustawienia importu w Inspektorze: **Skala**, **Zamień jednostki na metry** (FBX z Mixamo czy Mayi jest w centymetrach), **Obrót Y** (postacie z Mixamo i glTF patrzą w +Z, przód w silniku to -Z: 180°), dla modeli z animacją **Ruch korzenia**, oraz **Reimport**. **Użyj tych ustawień dla każdego modelu w tym folderze** kopiuje je np. do wszystkich animacji pobranych po jednej w pliku. Ustawienia są w pliku `.meta` obok modelu, więc trafiają do kontroli wersji razem z nim.
 
+   **Pomiń węzły** (`excludeNodes` w `.meta`, narzędzie MCP `model_import`): siatki węzłów o tych nazwach (z `*` i `?`) i ich dzieci nie trafiają do modelu. Paczki postaci często trzymają w jednym pliku każdy wariant broni, tarczy albo hełmu, przypięty do dłoni: zostaw samo ciało i przypnij wybrany przedmiot przez `Attachment` z kością. `model_import` zwraca listę `meshNodes` (węzły z siatkami, pominięte z dopiskiem `(excluded)`).
+
 W C# model to [AssetRef](api:AssetRef): wstaw go do własnego komponentu, wybierz plik w Inspektorze i używaj przy tworzeniu encji:
 
 ```csharp

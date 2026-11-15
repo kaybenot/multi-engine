@@ -25,6 +25,9 @@
     "Skeleton: {} bones": "Szkielet: {} kości",
     "The engine's forward is -Z. Characters from Mixamo and glTF files face +Z: use 180.": "Przód w silniku to -Z. Postacie z Mixamo i plików glTF patrzą w +Z: ustaw 180.",
     "The name to use in AnimationPlayer.Clip / Animation.Play": "Nazwa do użycia w AnimationPlayer.Clip / Animation.Play",
-    "Use these settings for every model in this folder": "Użyj tych ustawień dla każdego modelu w tym folderze"
+    "Use these settings for every model in this folder": "Użyj tych ustawień dla każdego modelu w tym folderze",
+    "Exclude nodes": "Pomiń węzły",
+    "names, * ? (comma separated)": "nazwy, * ? (po przecinku)",
+    "Meshes of these nodes (and their children) are left out: packs often put every weapon or helmet variant in one file. * matches any text, ? one character.": "Siatki tych węzłów (i ich dzieci) są pomijane: paczki często trzymają w jednym pliku każdy wariant broni albo hełmu. * pasuje do dowolnego tekstu, ? do jednego znaku."
   }
 }

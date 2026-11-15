@@ -8,6 +8,8 @@ Brings 3D models into a project: FBX, glTF / GLB, OBJ, DAE, 3DS, PLY and STL fil
 2. Drag the model from the Project panel into the scene view: an entity with a **Model** component that uses it.
 3. Select the model file to see the import settings in the Inspector: **Scale**, **Convert units to meters** (FBX from Mixamo or Maya is in centimeters), **Rotate Y** (Mixamo and glTF characters face +Z, the engine's forward is -Z: 180°), for animated models **Root motion**, and **Reimport**. **Use these settings for every model in this folder** copies them, e.g. to animations downloaded one per file. Settings are kept in the model's `.meta` file next to it, so they go into version control with the model.
 
+   **Exclude nodes** (`excludeNodes` in the `.meta`, MCP tool `model_import`): meshes of nodes with these names (with `*` and `?`) and of their children are left out of the model. Character packs often keep every weapon, shield or helmet variant in one file, parented to the hand: keep the body and attach the chosen item with an `Attachment` to a bone. `model_import` returns `meshNodes` (the nodes with meshes, the excluded ones marked `(excluded)`).
+
 From C#, a model is an [AssetRef](api:AssetRef): put one in your own component, pick the file in the Inspector, and use it for spawned entities:
 
 ```csharp

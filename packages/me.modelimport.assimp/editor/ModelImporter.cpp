@@ -343,7 +343,8 @@ void makeInPlace(const anim::Skeleton& skeleton, anim::AnimationClip& clip) {
     }
 }
 
-bool importSkinned(const aiScene* scene, const RootTransform& root, const ImportSettings& settings, const std::string& fileStem, ModelImport& out,
+bool importSkinned(const aiScene* scene, const RootTransform& root, const ImportSettings& settings, const std::string& fileStem,
+                   const std::vector<bool>& usedMeshes, ModelImport& out,
                    std::string* error) {
     out.mesh = MeshData{};
     out.skeleton = anim::Skeleton{};
@@ -356,6 +357,7 @@ bool importSkinned(const aiScene* scene, const RootTransform& root, const Import
     std::unordered_map<std::string, aiMatrix4x4> offsets;   // bone name -> mesh space -> bone space
     std::unordered_map<std::string, unsigned> offsetMesh;   // ... of which mesh
     for (unsigned m = 0; m < scene->mNumMeshes; ++m) {
+        if (m < usedMeshes.size() && !usedMeshes[m]) continue;  // excluded (excludeNodes): no node holds it any more
         const aiMesh* mesh = scene->mMeshes[m];
         for (unsigned b = 0; b < mesh->mNumBones; ++b) {
             const std::string name = mesh->mBones[b]->mName.C_Str();
@@ -563,6 +565,9 @@ ImportSettings readImportSettings(const fs::path& modelFile) {
         s.convertUnits = j.value("convertUnits", !j.contains("importScale"));
         s.rotateY = j.value("rotateY", 0.0f);
         s.rootMotion = j.value("rootMotion", std::string("inPlace")) == "keep" ? RootMotion::Keep : RootMotion::InPlace;
+        if (const auto it = j.find("excludeNodes"); it != j.end() && it->is_array())
+            for (const auto& name : *it)
+                if (name.is_string() && !name.get<std::string>().empty()) s.excludeNodes.push_back(name.get<std::string>());
     }
     if (!(s.scale > 0)) s.scale = 1.0f;
     return s;
@@ -575,8 +580,42 @@ void writeImportSettings(const fs::path& modelFile, const ImportSettings& settin
     j["convertUnits"] = settings.convertUnits;
     j["rotateY"] = settings.rotateY;
     j["rootMotion"] = settings.rootMotion == RootMotion::Keep ? "keep" : "inPlace";
+    if (settings.excludeNodes.empty()) j.erase("excludeNodes");
+    else j["excludeNodes"] = settings.excludeNodes;
     scene::writeJson(metaOf(modelFile), j);
 }
+
+namespace {
+
+// `*` matches any text, `?` one character; case-sensitive like node names.
+bool globMatch(const char* pattern, const char* text) {
+    if (*pattern == 0) return *text == 0;
+    if (*pattern == '*') return globMatch(pattern + 1, text) || (*text && globMatch(pattern, text + 1));
+    if (*text && (*pattern == '?' || *pattern == *text)) return globMatch(pattern + 1, text + 1);
+    return false;
+}
+
+// ImportSettings::excludeNodes: the meshes of matching nodes (and of their children) are taken off
+// the nodes before anything reads them; lists the nodes with meshes for the editor. Returns which
+// meshes are still used by some node.
+std::vector<bool> excludeNodes(const aiScene* scene, const ImportSettings& settings, ModelImport& out) {
+    std::vector<bool> used(scene->mNumMeshes, false);
+    auto walk = [&](auto& self, aiNode* node, bool excluded) -> void {
+        const std::string name = node->mName.C_Str();
+        for (const std::string& pattern : settings.excludeNodes)
+            if (!pattern.empty() && globMatch(pattern.c_str(), name.c_str())) excluded = true;
+        if (node->mNumMeshes > 0) {
+            out.meshNodes.push_back({name, excluded});
+            if (excluded) node->mNumMeshes = 0;  // the array stays (aiNode deletes it)
+            for (unsigned i = 0; i < node->mNumMeshes; ++i) used[node->mMeshes[i]] = true;
+        }
+        for (unsigned c = 0; c < node->mNumChildren; ++c) self(self, node->mChildren[c], excluded);
+    };
+    if (scene->mRootNode) walk(walk, scene->mRootNode, false);
+    return used;
+}
+
+}  // namespace
 
 bool importModel(const fs::path& source, const ImportSettings& settings, ModelImport& out, std::string* error) {
     Assimp::Importer importer;
@@ -600,9 +639,14 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
     bool bones = false;
     for (unsigned m = 0; m < scene->mNumMeshes; ++m) bones = bones || scene->mMeshes[m]->HasBones();
     out = ModelImport{};
+    const std::vector<bool> used = excludeNodes(scene, settings, out);
+    if (std::find(used.begin(), used.end(), true) == used.end() && scene->mNumAnimations == 0) {
+        if (error) *error = "every mesh of the file is excluded (excludeNodes)";
+        return false;
+    }
     collectMaterials(scene, source, out);  // before PreTransformVertices: it keeps material indices anyway
     if (bones || scene->mNumAnimations > 0) {
-        const bool ok = importSkinned(scene, root, settings, pathToUtf8(source.stem()), out, error);
+        const bool ok = importSkinned(scene, root, settings, pathToUtf8(source.stem()), used, out, error);
         out.fileScale = fileScale;
         return ok;
     }
