@@ -32,9 +32,6 @@ bool PlaySession::start() {
     logInfo("play: {} components, {} rpcs, schema {:#018x}", components_.count(), rpcs_.count(),
             combinedSchemaHash(components_, rpcs_));
 
-    network_ = std::make_unique<LoopbackNetwork>(settings_.seed);
-    network_->setConditions(settings_.network);
-
     // The maps and their scenes.
     for (const PlayMap& m : settings_.maps) {
         std::vector<nlohmann::json>& scenes = scenes_[m.map.name];
@@ -54,39 +51,27 @@ bool PlaySession::start() {
     }
     if (!settings_.startMap.empty() && !maps_.setDefault(settings_.startMap)) logWarn("play: no map {} to start in", settings_.startMap);
 
-    server_ = std::make_unique<ServerHost>(network_->server(), components_, rpcs_, settings_.server);
-    notifyServerCreated(modules_, *server_);
-    if (!maps_.empty()) server_->setMaps(&maps_);
-    // Every map instance: the packages attach to it, its map's scenes become its initial state (clients
-    // receive them through replication and create their ClientOnly and Static entities themselves,
-    // see addClient()), then the game code starts.
-    server_->setInstanceCallbacks(
-        [this](MapInstance& instance) {
-            notifyInstanceCreated(modules_, instance);
-            if (auto it = scenes_.find(instance.map()); it != scenes_.end()) {
-                size_t entities = 0;
-                for (const nlohmann::json& scene : it->second) {
-                    std::vector<EntityId> created;
-                    std::vector<std::string> warnings;
-                    scene::loadWorld(instance.world(), serverPart(scene, components_), &created, &warnings, true);
-                    for (const auto& w : warnings) logWarn("scene: {}", w);
-                    entities += created.size();
-                }
-                logInfo("play: {} started ({} entities)", instance.name(), entities);
-            }
-            instance.setListener(module_.createServerListener(instance));
-            instance.start();
+    // The server: the maps' scenes (as given: the editor passes the open scene with unsaved changes),
+    // the packages, the game code (me.auth: the dev provider in play mode; without it everyone, without
+    // accounts). The start map runs from the beginning (the editor shows its world before anyone joins).
+    LocalServer::Settings server;
+    server.server = settings_.server;
+    server.network = settings_.network;
+    server.seed = settings_.seed;
+    server.localAccount = settings_.localAccount;
+    local_ = std::make_unique<LocalServer>(
+        module_, components_, rpcs_, &maps_,
+        [this](const std::string& map, const LocalServer::SceneLoader& load) {
+            if (auto it = scenes_.find(map); it != scenes_.end())
+                for (const nlohmann::json& scene : it->second) load(scene);
         },
-        [this](MapInstance& instance) { notifyInstanceDestroyed(modules_, instance); });
-    // Game code of the whole process (C# GlobalSystem: chat, parties, matchmaking) starts first.
-    server_->setProcessListener(module_.createProcessListener(*server_));
-    // Who may play (package me.auth: the dev provider in play mode); none: everyone, without accounts.
-    if (auto authenticator = module_.createAuthenticator(*server_)) server_->setAuthenticator(std::move(authenticator));
-    server_->start();
+        server, modules_);
+    if (!local_->start()) {
+        local_.reset();
+        return false;
+    }
     // Test clients may start somewhere else (Play Settings: a map / an instance per client).
-    server_->setJoinPlacement([this](ClientId client, ConnectionId link) { return placeTestClient(client, link); });
-    // The start map runs from the beginning (the editor shows its world before anyone joins).
-    server_->createInstance(maps_.defaultMap() ? maps_.defaultMap()->name : std::string("Main"));
+    local_->server().setJoinPlacement([this](ClientId client, ConnectionId link) { return placeTestClient(client, link); });
 
     for (int i = 0; i < settings_.clientCount; ++i) addClient();
     running_ = true;
@@ -116,11 +101,12 @@ MapInstance* PlaySession::placeTestClient(ClientId client, ConnectionId link) {
         map.resize(hash);
     }
     if (!maps_.find(map)) return nullptr;
-    if (ordinal <= 0) return server_->placeFor(map, client);
+    ServerHost& server = local_->server();
+    if (ordinal <= 0) return server.placeFor(map, client);
     std::vector<MapInstance*> mine;
-    for (const auto& i : server_->instances())
+    for (const auto& i : server.instances())
         if (i->map() == map) mine.push_back(i.get());
-    while (static_cast<int>(mine.size()) < ordinal) mine.push_back(&server_->createInstance(map));
+    while (static_cast<int>(mine.size()) < ordinal) mine.push_back(&server.createInstance(map));
     return mine[static_cast<size_t>(ordinal - 1)];
 }
 
@@ -130,7 +116,7 @@ int PlaySession::addClient() {
     const int index = nextClientIndex_;
     auto connect = [this, index](std::string*) -> std::unique_ptr<ITransport> {
         clientOfLink_[++linksMade_] = index;
-        return network_->connect();
+        return local_->connect();
     };
     auto client = std::make_unique<ClientHost>(ClientHost::TransportFactory(connect), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
@@ -167,35 +153,19 @@ void PlaySession::removeClient(int index) {
 }
 
 void PlaySession::stop() {
-    if (!running_ && !server_) return;
-    // Clients first (they hold transports into the network), then the server, then the network.
+    if (!running_ && !local_) return;
+    // Clients first (they hold transports into the network), then the server and its network. The
+    // packages hear about the clients' end before the server's (as before the split into LocalServer).
     for (auto& c : clients_) notifyClientDestroyed(modules_, *c);
-    if (server_) {
-        server_->closeAllInstances();
-        notifyServerDestroyed(modules_, *server_);
-    }
+    if (local_ && local_->running()) local_->server().closeAllInstances();
     clients_.clear();
-    server_.reset();
-    network_.reset();
+    local_.reset();
     running_ = false;
 }
 
 void PlaySession::update(float dt) {
     if (!running_) return;
-    time_ += dt;
-    network_->setTime(time_);
-
-    const double step = server_->tickInterval();
-    serverAccumulator_ += dt;
-    int steps = 0;
-    while (serverAccumulator_ >= step && steps < 8) {  // cap catch-up after a hitch
-        ME_PROFILE_SCOPE("Server tick");
-        server_->tick();
-        serverAccumulator_ -= step;
-        ++steps;
-    }
-    if (steps == 8) serverAccumulator_ = 0.0;
-
+    local_->update(dt);  // the server first: clients see this frame's ticks
     for (auto& c : clients_) {
         ME_PROFILE_SCOPE("Client update");
         c->update(dt);

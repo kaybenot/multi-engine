@@ -86,6 +86,9 @@ public:
     // Where the credential for the Hello comes from. Without one the client connects at once and
     // sends no credential (a server without an authenticator takes it).
     void setCredentialSource(std::unique_ptr<ICredentialSource> source) { credentials_ = std::move(source); }
+    // Replaces the settings (an offline client about to play locally: other interpolation delay).
+    void setSettings(const ClientSettings& settings) { settings_ = settings; }
+    const ClientSettings& settings() const { return settings_; }
     ICredentialSource* credentialSource() { return credentials_.get(); }
     void update(float dt);  // call every frame
 

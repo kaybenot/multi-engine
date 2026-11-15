@@ -25,7 +25,8 @@ json NetworkSettings::write() const {
             {"emptyInstanceTickInterval", emptyInstanceTickInterval},
             {"helloTimeout", helloTimeout},
             {"authTimeout", authTimeout},
-            {"maxPendingConnections", maxPendingConnections}};
+            {"maxPendingConnections", maxPendingConnections},
+            {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -44,6 +45,14 @@ void NetworkSettings::read(const json& j) {
     jsonRead(j, "helloTimeout", helloTimeout);
     jsonRead(j, "authTimeout", authTimeout);
     jsonRead(j, "maxPendingConnections", maxPendingConnections);
+    if (auto it = j.find("local"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "tickRate", local.tickRate);
+        jsonRead(*it, "interpolationTicks", local.interpolationTicks);
+        jsonRead(*it, "snapshotBudgetBytes", local.snapshotBudgetBytes);
+    }
+    local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, 240);
+    local.interpolationTicks = std::clamp(local.interpolationTicks, 0.0f, 20.0f);
+    if (local.snapshotBudgetBytes != 0) local.snapshotBudgetBytes = std::clamp<uint32_t>(local.snapshotBudgetBytes, 200, 1u << 24);
     if (port == 0) port = 7777;
     tickRate = std::clamp<uint32_t>(tickRate, 1, 240);
     interestRadius = std::max(1.0f, interestRadius);
@@ -77,13 +86,13 @@ void PredictionSettings::read(const json& j) {
     snapDistance = std::max(0.0f, snapDistance);
 }
 
-ServerSettings serverSettings(const ProjectSettings& settings) {
+ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     const NetworkSettings& network = settings.get<NetworkSettings>();
     ServerSettings s;
-    s.tickRate = network.tickRate;
+    s.tickRate = local ? network.local.tickRate : network.tickRate;
     s.interestRadius = network.interestRadius;
     s.maxClients = network.maxClients;
-    s.snapshotBudgetBytes = network.snapshotBudgetBytes;
+    s.snapshotBudgetBytes = local ? network.local.snapshotBudgetBytes : network.snapshotBudgetBytes;
     s.simulation.sleep = network.sleepCells;
     s.simulation.cellSize = network.simulationCellSize;
     s.simulation.sleepDelay = network.sleepDelay;
@@ -96,11 +105,11 @@ ServerSettings serverSettings(const ProjectSettings& settings) {
     return s;
 }
 
-ClientSettings clientSettings(const ProjectSettings& settings) {
+ClientSettings clientSettings(const ProjectSettings& settings, bool local) {
     const NetworkSettings& network = settings.get<NetworkSettings>();
     const PredictionSettings& prediction = settings.get<PredictionSettings>();
     ClientSettings c;
-    c.interpolationDelay = network.interpolationDelay;
+    c.interpolationDelay = local ? network.local.interpolationTicks / static_cast<float>(network.local.tickRate) : network.interpolationDelay;
     c.predictCharacter = prediction.enabled;
     c.correctionThreshold = prediction.correctionThreshold;
     c.correctionSmoothing = prediction.correctionSmoothing;

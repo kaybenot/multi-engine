@@ -1,0 +1,109 @@
+#pragma once
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "me/maps/Maps.h"
+#include "me/replication/ClientHost.h"
+#include "me/runtime/GameModule.h"
+#include "me/runtime/LocalServer.h"
+#include "me/runtime/ProjectSettings.h"
+#include "me/runtime/Session.h"
+
+namespace me {
+class PackageSet;
+}
+
+namespace me {
+
+// The session of a game client: its one ClientHost and, in a local game, the server it runs in
+// its own process (LocalServer). The game client's main loop calls update() every frame; the game's
+// code asks for a local game, a connection or leaving (ISessionControl, C#: Session), and the
+// request is carried out at the start of the next update.
+//
+//   begin(Auto):  singleplayer: a local game on the default map; multiplayer / both: connect
+//   begin(Menu):  an offline client: the game's code runs (its menu) until it asks for something
+//
+// The client stays offline until it has somewhere to go (its credential source is gated), so a
+// menu works with and without package me.auth. A closed connection (kicked, the server went away)
+// is tried again after reconnectDelay, as a new client (fresh game code, offline first).
+class GameSession final : public ISessionControl {
+public:
+    struct Setup {
+        IGameModule* module = nullptr;
+        const ComponentRegistry* components = nullptr;
+        const RpcRegistry* rpcs = nullptr;
+        const PackageSet* packages = nullptr;
+        MapRegistry maps;                      // the game's maps (copied: a local game may start elsewhere)
+        LocalServer::SceneSource serverScenes;  // the scenes a local server loads into its map instances
+        GameType gameType = GameType::Multiplayer;
+        ServerSettings localServer;   // serverSettings(project, true)
+        ClientSettings localClient;   // clientSettings(project, true)
+        ClientSettings remoteClient;  // clientSettings(project)
+        // Opens a connection to "host[:port]" (ENet in the game client). Null: no remote play.
+        std::function<std::unique_ptr<ITransport>(const std::string& address, std::string* error)> connectRemote;
+        // Prepares a new client before its game code starts: map loader, input, package hooks.
+        std::function<void(ClientHost&)> prepareClient;
+        // Before a client goes away (packages' hooks).
+        std::function<void(ClientHost&)> destroyClient;
+        float reconnectDelay = 3.0f;  // s
+    };
+
+    explicit GameSession(Setup setup);
+    ~GameSession() override;
+    GameSession(const GameSession&) = delete;
+    GameSession& operator=(const GameSession&) = delete;
+
+    // The game starts (see above). address: where Auto connects ("host:port").
+    void begin(StartMode mode, const std::string& address);
+    // Every frame: carries out requests, ticks the local server, then updates the client.
+    void update(float dt);
+    // Ends everything (the program quits): the client, then the local server.
+    void end();
+
+    // ISessionControl (the client argument is ignored: a game client has one client)
+    SessionMode mode(const ClientHost& client) const override { return mode_; }
+    bool canStartLocal() const override { return setup_.gameType != GameType::Multiplayer; }
+    bool canConnect() const override { return setup_.gameType != GameType::Singleplayer && setup_.connectRemote != nullptr; }
+    bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) override;
+    bool connect(ClientHost& client, const std::string& address, std::string* error) override;
+    void leave(ClientHost& client) override;
+
+    // The same requests without a client (the game client's command line, tests).
+    bool startLocal(const LocalGame& game, std::string* error = nullptr);
+    bool connect(const std::string& address, std::string* error = nullptr);
+    void leave();
+
+    SessionMode mode() const { return mode_; }
+    ClientHost* client() { return client_.get(); }
+    LocalServer* localServer() { return local_.get(); }
+    const std::string& address() const { return address_; }  // Remote: where to
+    const LocalGame& localGame() const { return game_; }     // Local: what was started
+    // For people (the game client's overlay): "local game", "connecting to ...", "player 3", ...
+    std::string status() const;
+
+private:
+    enum class Request : uint8_t { None, Local, Remote, Leave };
+    void apply();
+    void createClient();
+    void destroyClient();
+    void stopLocal();
+    bool startLocalServer(std::string* error);
+    std::unique_ptr<ITransport> openTransport(std::string* error);
+
+    Setup setup_;
+    std::string defaultMap_;  // the game's default map (a local game may start in another)
+    std::unique_ptr<LocalServer> local_;
+    std::unique_ptr<ClientHost> client_;
+    SessionMode mode_ = SessionMode::None;
+    std::string address_;
+    LocalGame game_;
+    Request request_ = Request::None;
+    LocalGame requestedGame_;
+    std::string requestedAddress_;
+    double time_ = 0.0;
+    double retryAt_ = -1.0;  // >= 0: a new client then
+    std::string lastClose_;
+};
+
+}  // namespace me

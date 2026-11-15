@@ -31,7 +31,7 @@ struct ServerSettings {
     float interestRadius = 120.0f;         // entities closer than this are sent to a client (Relevance: per entity)
     float interestHysteresis = 1.15f;      // ...and dropped only beyond radius * hysteresis
     float gridCellSize = 64.0f;
-    uint32_t snapshotBudgetBytes = 1200;   // unreliable bytes per client per tick (~MTU)
+    uint32_t snapshotBudgetBytes = 1200;   // unreliable bytes per client per tick (~MTU); 0: no limit (local games)
     uint32_t maxClients = 4096;
     SimulationSettings simulation;         // sleeping cells, simulation level of detail
     // Instances tick side by side on this many threads (0: one per CPU core; 1: one after another

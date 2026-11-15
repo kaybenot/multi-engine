@@ -49,6 +49,7 @@
 #include "me/replication/Protocol.h"
 #include "me/replication/ServerAdmin.h"
 #include "me/replication/SimulationCells.h"
+#include "me/runtime/GameSession.h"
 #include "me/runtime/PlaySession.h"
 #include "me/world/Builtins.h"
 #include "me/world/EventBus.h"
@@ -950,6 +951,144 @@ static void testHandshakeWithoutAuthentication() {
                        components, rpcs);
     failing.update(0.05f);
     CHECK(failing.closed() && failing.closeReason() == "no route");
+}
+
+// Player > Game type and Start mode, Network > Local: saved, read back, defaults for old projects.
+static void testGameTypeSettings() {
+    ProjectSettings old;
+    old.fromJson(nlohmann::json{{"Player", {{"productName", "Old"}}}});
+    CHECK(old.player.gameType == GameType::Multiplayer && old.player.startMode == StartMode::Auto);
+    CHECK(!old.player.hasLocalServer() && old.player.hasDedicatedServer());
+
+    ProjectSettings p;
+    p.player.gameType = GameType::Both;
+    p.player.startMode = StartMode::Menu;
+    NetworkSettings n;
+    n.local.tickRate = 50;
+    n.local.interpolationTicks = 2.0f;
+    n.local.snapshotBudgetBytes = 5000;
+    p.set(n);
+    const nlohmann::json saved = p.toJson();
+    CHECK(saved["Player"]["gameType"] == "both" && saved["Player"]["startMode"] == "menu");
+    ProjectSettings q;
+    q.fromJson(saved);
+    CHECK(q.player.gameType == GameType::Both && q.player.startMode == StartMode::Menu);
+    CHECK(q.player.hasLocalServer() && q.player.hasDedicatedServer());
+    CHECK(q.get<NetworkSettings>().local.tickRate == 50 && q.get<NetworkSettings>().local.snapshotBudgetBytes == 5000);
+    // an unknown value keeps the default
+    ProjectSettings bad;
+    bad.fromJson(nlohmann::json{{"Player", {{"gameType", "mmo"}, {"startMode", 3}}}});
+    CHECK(bad.player.gameType == GameType::Multiplayer && bad.player.startMode == StartMode::Auto);
+
+    // a local game: its own tick rate, interpolation in ticks, no snapshot budget; the network's stay as they were
+    ProjectSettings d;
+    const ServerSettings localServer = serverSettings(d, true);
+    const ClientSettings localClient = clientSettings(d, true);
+    CHECK(localServer.tickRate == 60 && localServer.snapshotBudgetBytes == 0);
+    CHECK(std::abs(localClient.interpolationDelay - 0.025f) < 1e-4f);
+    CHECK(serverSettings(d).tickRate == 20 && serverSettings(d).snapshotBudgetBytes == 1200);
+    CHECK(std::abs(clientSettings(d).interpolationDelay - 0.1f) < 1e-4f);
+}
+
+// A game client with a local server (gameType singleplayer): GameSession runs a LocalServer in this
+// process and its one client plays through the in-memory network, as the built game does.
+static void testLocalServerGame() {
+    demo::NativeDemoModule module({.npcCount = 40, .areaSize = 120.0f});
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    CHECK(module.registerTypes(components, rpcs));
+    components.finalize();
+
+    ProjectSettings project;
+    project.player.gameType = GameType::Singleplayer;
+    GameSession::Setup setup;
+    setup.module = &module;
+    setup.components = &components;
+    setup.rpcs = &rpcs;
+    setup.gameType = project.player.gameType;
+    setup.localServer = serverSettings(project, true);
+    setup.localClient = clientSettings(project, true);
+    setup.remoteClient = clientSettings(project);
+    setup.connectRemote = [](const std::string&, std::string* error) -> std::unique_ptr<ITransport> {
+        if (error) *error = "no network in this test";
+        return nullptr;
+    };
+    GameSession session(std::move(setup));
+    CHECK(session.canStartLocal() && !session.canConnect());
+    std::string error;
+    CHECK(!session.connect("127.0.0.1:7777", &error) && !error.empty());  // singleplayer: nowhere to connect to
+
+    // Start mode Auto: a local game on the default map at once.
+    session.begin(StartMode::Auto, "127.0.0.1:7777");
+    CHECK(session.mode() == SessionMode::Local);
+    CHECK(session.localServer() && session.localServer()->running());
+    CHECK(session.localServer()->server().settings().tickRate == 60);
+    const float dt = 1.0f / 60.0f;
+    for (int i = 0; i < 60 * 3; ++i) session.update(dt);
+    ClientHost* client = session.client();
+    CHECK(client && client->connected());
+    if (!client || !client->connected()) return;
+    CHECK(client->account().accountId == "local");  // no me.auth: the local player
+    CHECK(module.clientStats()[0].self != kInvalidEntity);  // the player got their character
+    CHECK(client->owns(module.clientStats()[0].self));
+    CHECK(client->tickRate() == 60);
+
+    // Replication works as over the network: what the client knows matches the server.
+    MapInstance& server = *session.localServer()->server().defaultInstance();
+    size_t known = 0, mismatches = 0;
+    server.world().forEachEntity([&](EntityId e) {
+        if (!server.knows(client->id(), e)) return;
+        ++known;
+        if (!client->world().alive(e)) {
+            ++mismatches;
+            return;
+        }
+        const auto* sh = server.world().get<demo::Health>(e);
+        const auto* ch = client->world().get<demo::Health>(e);
+        if (sh && (!ch || ch->current != sh->current)) ++mismatches;
+        const auto* st = server.world().get<Transform>(e);
+        const auto* ct = client->world().get<Transform>(e);
+        if (st && (!ct || std::sqrt(distanceSq(st->position, ct->position)) > 0.01f)) ++mismatches;
+    });
+    std::printf("  local game: client knows %zu entities, %zu mismatches\n", known, mismatches);
+    CHECK(known > 5);
+    CHECK(mismatches == 0);
+    CHECK(server.stats().snapshotsTruncated == 0);  // no budget in a local game
+
+    // Leave: the server stops, the client starts again offline (a menu) and stays there.
+    session.leave();
+    for (int i = 0; i < 30; ++i) session.update(dt);
+    CHECK(session.mode() == SessionMode::None);
+    CHECK(session.localServer() == nullptr);
+    CHECK(session.client() && session.client()->phase() == ClientHost::Phase::Offline);
+
+    // From the menu: the same client (its game code keeps running) goes into a new local game.
+    ClientHost* menu = session.client();
+    module.clientStats()[0] = {};
+    CHECK(session.startLocal(LocalGame{}, &error));
+    CHECK(!session.startLocal(LocalGame{.map = "NoSuchMap"}, &error));
+    for (int i = 0; i < 60; ++i) session.update(dt);
+    CHECK(session.client() == menu && menu->connected());
+    CHECK(module.clientStats()[0].self != kInvalidEntity);
+
+    // Ending (the program quits): the client first, then the server; nothing is left.
+    session.end();
+    CHECK(session.client() == nullptr && session.localServer() == nullptr && session.mode() == SessionMode::None);
+
+    // Start mode Menu: offline until the game's code asks.
+    GameSession::Setup again;
+    again.module = &module;
+    again.components = &components;
+    again.rpcs = &rpcs;
+    again.gameType = GameType::Singleplayer;
+    again.localServer = serverSettings(project, true);
+    again.localClient = clientSettings(project, true);
+    GameSession menuSession(std::move(again));
+    menuSession.begin(StartMode::Menu, {});
+    for (int i = 0; i < 30; ++i) menuSession.update(dt);
+    CHECK(menuSession.mode() == SessionMode::None && menuSession.localServer() == nullptr);
+    CHECK(menuSession.client() && menuSession.client()->phase() == ClientHost::Phase::Offline);
 }
 
 static void testNativeDemoGameplay() {
@@ -3001,6 +3140,8 @@ int main(int argc, char** argv) {
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
         {"authentication in the handshake", testAuthenticationHandshake},
         {"handshake without authentication", testHandshakeWithoutAuthentication},
+        {"game type and local network settings", testGameTypeSettings},
+        {"local game: client with a local server (GameSession)", testLocalServerGame},
         {"native demo gameplay", testNativeDemoGameplay},
         {"gameplay over UDP (ENet)", testEnetGameplay},
         {"scenes, prefabs and assets", testScenesAndAssets},

@@ -10,6 +10,7 @@
 #include "me/maps/Maps.h"
 #include "me/net/LoopbackTransport.h"
 #include "me/runtime/GameModule.h"
+#include "me/runtime/LocalServer.h"
 
 namespace me {
 class PackageSet;
@@ -42,11 +43,16 @@ struct PlaySettings {
     ServerSettings server;
     ClientSettings client;
     uint64_t seed = 1;
+    // Without package me.auth test clients play as the account "local", like the player of a local
+    // game (gameType singleplayer / both). False: no accounts (a networked game without me.auth).
+    bool localAccount = false;
 };
 
 // What the editor runs when you press Play: one server and N clients in the same process,
 // each with its own World, talking through an in-memory network. Nothing is shared between
 // them except the (immutable) type registries — exactly like separate machines.
+// The server is a LocalServer, the same one a local game (gameType singleplayer / both) runs in
+// the game client; play mode adds test clients and simulated network conditions.
 // `packages` (the project's active packages) add components and hook into every world
 // (NetcodeHooks); it must outlive the session.
 class PlaySession {
@@ -62,15 +68,16 @@ public:
     // clients update once per frame, like a real game loop.
     void update(float dt);
 
-    ServerHost& server() { return *server_; }
+    ServerHost& server() { return local_->server(); }
+    LocalServer& localServer() { return *local_; }
     int clientCount() const { return static_cast<int>(clients_.size()); }
     ClientHost& client(int index) { return *clients_[index]; }
     int addClient();
     void removeClient(int index);
 
-    LoopbackNetwork& network() { return *network_; }
-    void setNetworkConditions(const NetConditions& c) { network_->setConditions(c); }
-    double time() const { return time_; }
+    LoopbackNetwork& network() { return local_->network(); }
+    void setNetworkConditions(const NetConditions& c) { local_->setNetworkConditions(c); }
+    double time() const { return local_ ? local_->time() : 0.0; }
     const ComponentRegistry& components() const { return components_; }
     const RpcRegistry& rpcs() const { return rpcs_; }
 
@@ -88,12 +95,9 @@ private:
     MapInstance* placeTestClient(ClientId client, ConnectionId link);
     ComponentRegistry components_;
     RpcRegistry rpcs_;
-    std::unique_ptr<LoopbackNetwork> network_;
-    std::unique_ptr<ServerHost> server_;
+    std::unique_ptr<LocalServer> local_;
     std::vector<std::unique_ptr<ClientHost>> clients_;
     int nextClientIndex_ = 0;
-    double time_ = 0.0;
-    double serverAccumulator_ = 0.0;
     bool running_ = false;
 };
 

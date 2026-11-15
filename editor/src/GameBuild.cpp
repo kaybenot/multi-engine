@@ -298,10 +298,14 @@ GameBuildOutput gameBuildPaths(const Project& project, const fs::path& outputDir
     const PlatformInfo& info = platformInfo(platform);
     const fs::path base = outputDir / info.folder;
     GameBuildOutput out;
-    out.serverExe = base / (project.name + "Server") / (project.name + "Server" + info.exeSuffix);
+    out.folder = base;
+    if (project.settings.player.hasDedicatedServer())
+        out.serverExe = base / (project.name + "Server") / (project.name + "Server" + info.exeSuffix);
     out.clientExe = base / project.name / (project.name + info.exeSuffix);
     return out;
 }
+
+bool clientContainsServerCode(const Project& project) { return project.settings.player.hasLocalServer(); }
 
 namespace {
 
@@ -330,10 +334,17 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     const PlatformInfo& platform = platformInfo(in.platform);
     const std::string kExe = platform.exeSuffix;
     out = gameBuildPaths(p, in.outputDir, in.platform);
-    const fs::path serverDir = out.serverExe.parent_path();
+    // Player > Game type: a dedicated server folder, a local server in the client, or both.
+    const bool dedicated = p.settings.player.hasDedicatedServer();
+    const bool localServer = p.settings.player.hasLocalServer();
+    const fs::path serverDir = out.serverExe.parent_path();  // empty without a dedicated server
     const fs::path clientDir = out.clientExe.parent_path();
     const fs::path scripts = p.managedDir();
     std::error_code ec;
+    if (in.serverOnly && !dedicated) {
+        if (error) *error = "a singleplayer game has no dedicated server (Project Settings > Player > Game type)";
+        return false;
+    }
 
     if (!fs::exists(scripts / "Game.Shared.dll", ec)) {
         if (error) *error = "scripts are not built (Library/Managed/Game.Shared.dll missing)";
@@ -354,14 +365,21 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     }
     const fs::path serverBin = binDir / ("GameServer" + kExe);
     const fs::path clientBin = binDir / ("GameClient" + kExe);
-    if (!fs::exists(serverBin, ec) || (!in.serverOnly && !fs::exists(clientBin, ec))) {
+    if ((dedicated && !fs::exists(serverBin, ec)) || (!in.serverOnly && !fs::exists(clientBin, ec))) {
         if (error) *error = "GameServer/GameClient not found in " + pathToUtf8(binDir) + ": build the engine";
         return false;
     }
+    if (localServer && !in.serverOnly && !fs::exists(scripts / "Game.Server.dll", ec)) {
+        if (error) *error = "scripts are not built (Library/Managed/Game.Server.dll missing)";
+        return false;
+    }
 
-    // Fresh folders: no files from older builds (removed assets, renamed scripts).
-    std::vector<fs::path> dirs = {serverDir};
+    // Fresh folders: no files from older builds (removed assets, renamed scripts). A singleplayer
+    // build also removes the server folder an earlier multiplayer build left.
+    std::vector<fs::path> dirs;
+    if (dedicated) dirs.push_back(serverDir);
     if (!in.serverOnly) dirs.push_back(clientDir);
+    if (!dedicated) fs::remove_all(out.folder / (p.name + "Server"), ec);
     for (const fs::path& dir : dirs) {
         fs::remove_all(dir, ec);
         if (ec) {
@@ -396,18 +414,28 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
 
     for (const Side& side : sides) {
-        if (in.serverOnly && side.dir == clientDir) continue;
+        const bool client = std::string_view(side.label) == "client";
+        if (in.serverOnly && client) continue;
+        if (!client && !dedicated) continue;
+        // A client with a local server runs the server's code too (and so does what the server needs).
+        const bool runsServer = !client || localServer;
         log(std::string("build: ") + side.label + " -> " + pathToUtf8(side.dir));
+        if (client && localServer) log("build:   with a local server: the server's code (Game.Server.dll) goes to the players");
         if (!copyFile(side.bin, side.exe, error)) return false;
         const fs::path managed = side.dir / "Managed";
         if (copyMatching(in.engineManagedDir, "Engine.Managed.", managed, error) < 1) {
             if (error && error->empty()) *error = "Engine.Managed not found in " + pathToUtf8(in.engineManagedDir);
             return false;
         }
-        if (!copyPackages(in, binDir, modules, side.dir == serverDir ? kContextServer : kContextClient, side.dir, log, error)) return false;
+        const uint32_t context = client ? (localServer ? kContextServer | kContextClient : kContextClient) : kContextServer;
+        if (!copyPackages(in, binDir, modules, context, side.dir, log, error)) return false;
         if (copyMatching(scripts, "Game.Shared.", managed, error) < 0) return false;
         if (copyMatching(scripts, side.scripts, managed, error) < 0) return false;
-        if (database && side.dir == serverDir) {  // clients never get database drivers
+        if (client && localServer && copyMatching(scripts, "Game.Server.", managed, error) < 1) {
+            if (error && error->empty()) *error = "Game.Server.dll not found in " + pathToUtf8(scripts);
+            return false;
+        }
+        if (database && runsServer) {  // clients of multiplayer games never get database drivers
             int drivers = copyDatabaseDrivers(in.engineManagedDir / "Database", managed / "Database", in.platform, error);
             if (drivers < 0) return false;
             if (drivers == 0) {
@@ -418,7 +446,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
         int files = 0;
         if (!copyContent(p.root, side.dir / "Content", files, error)) return false;
-        if (side.dir == clientDir && !copyAudio(p.root, side.dir / "Content", files, error)) return false;
+        if (client && !copyAudio(p.root, side.dir / "Content", files, error)) return false;
         // animation clips: the server reads their metadata (lengths) too, clients the keys;
         // collision meshes (Mesh colliders) and terrain height fields (.hcol): both simulate them
         for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {

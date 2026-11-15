@@ -306,10 +306,13 @@ internal static class PrefsLocation
             case EngineRole.Server:
                 return Path.Combine(userData ?? EngineEnvironment.SavedDir, "prefs.json");
             default:
-                if (userData != null) return Path.Combine(userData, "prefs.json");
+                // A game client running the server of a local game (gameType singleplayer / both): the
+                // server's worlds keep theirs apart from the player's.
+                string file = world is ClientContext ? "prefs.json" : "server-prefs.json";
+                if (userData != null) return Path.Combine(userData, file);
                 if (EngineEnvironment.Bool(EngineEnvironment.Section("Player")?["prefsInGameFolder"]) == true)
-                    return Path.Combine(EngineEnvironment.SavedDir, "prefs.json");
-                return Path.Combine(UserFolder(), "prefs.json");
+                    return Path.Combine(EngineEnvironment.SavedDir, file);
+                return Path.Combine(UserFolder(), file);
         }
     }
 

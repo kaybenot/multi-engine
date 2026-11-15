@@ -177,6 +177,26 @@ void EditorApp::drawProjectSettings() {
         help(tr("Window title and the name of the game. Empty: the project name."));
         changed |= inputText(tr("Company"), s.player.company);
         changed |= inputText(tr("Version"), s.player.version, 32);
+        ImGui::SeparatorText(tr("Game type"));
+        {
+            const char* types[] = {tr("Multiplayer (dedicated server)"), tr("Singleplayer (local server)"), tr("Both")};
+            int type = static_cast<int>(s.player.gameType);
+            if (ImGui::Combo(tr("Game type"), &type, types, 3)) {
+                s.player.gameType = static_cast<GameType>(type);
+                changed = true;
+            }
+            help(tr("Multiplayer: a dedicated server and clients; the server's code never reaches players. Singleplayer: the game client runs "
+                    "the server in its own process (a local server), the build has no server. Both: a local game and a dedicated server. "
+                    "The game's code is the same in every case (Scripts/Shared, Server, Client)."));
+            const char* modes[] = {tr("Auto"), tr("Menu (the game's code decides)")};
+            int mode = static_cast<int>(s.player.startMode);
+            if (ImGui::Combo(tr("Start mode"), &mode, modes, 2)) {
+                s.player.startMode = static_cast<StartMode>(mode);
+                changed = true;
+            }
+            help(tr("Auto: a singleplayer game starts a local game on the default map, a multiplayer game connects to the server at once. "
+                    "Menu: the client stays offline and the game's code calls Session.StartLocal or Session.Connect (a main menu)."));
+        }
         ImGui::SeparatorText(tr("Window"));
         changed |= ImGui::DragInt(tr("Width"), &s.player.windowWidth, 4.0f, 320, 16384);
         changed |= ImGui::DragInt(tr("Height"), &s.player.windowHeight, 4.0f, 240, 16384);
@@ -275,6 +295,29 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Connections still in the handshake at once; more are refused (server full). Protects against floods of connections that never sign in."));
+        ImGui::SeparatorText(tr("Local game"));
+        ImGui::TextWrapped("%s", tr("A local game (Player > Game type singleplayer or both): the client runs the server and the network is in memory, "
+                                    "so there is no lag to hide and no bandwidth to save."));
+        int localTick = static_cast<int>(n.local.tickRate);
+        if (ui::sliderInt(tr("Local tick rate"), &localTick, 5, 128, "%d Hz", 1, 240)) {
+            n.local.tickRate = static_cast<uint32_t>(localTick);
+            changed = true;
+        }
+        changed |= ui::sliderFloat(tr("Local interpolation (ticks)"), &n.local.interpolationTicks, 0.0f, 4.0f, "%.1f", 0.0f, 20.0f, 0.1f);
+        help(tr("How far behind the server the client shows other entities, in ticks. 1.5 ticks at 60 Hz = 25 ms."));
+        ImGui::TextDisabled("%s", trf("= {:.0f} ms", 1000.0f * n.local.interpolationTicks / static_cast<float>(std::max(1u, n.local.tickRate))).c_str());
+        bool localBudget = n.local.snapshotBudgetBytes != 0;
+        if (ImGui::Checkbox(tr("Limit the local snapshot size"), &localBudget)) {
+            n.local.snapshotBudgetBytes = localBudget ? 60000u : 0u;
+            changed = true;
+        }
+        if (localBudget) {
+            int lb = static_cast<int>(n.local.snapshotBudgetBytes);
+            if (ImGui::DragInt(tr("Local snapshot budget (bytes per tick)"), &lb, 100.0f, 200, 1 << 24)) {
+                n.local.snapshotBudgetBytes = static_cast<uint32_t>(std::clamp(lb, 200, 1 << 24));
+                changed = true;
+            }
+        }
         if (changed) s.set(n);
     } else if (settingsPage_ == "Prediction") {
         PredictionSettings p = s.get<PredictionSettings>();

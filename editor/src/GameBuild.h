@@ -5,7 +5,11 @@
 //   <project>/Builds/<Platform>/<Game>Server/<Game>Server(.exe)
 //   <project>/Builds/<Platform>/<Game>/<Game>(.exe)
 //
-// Server code (Game.Server.dll) is never copied into the client folder.
+// What is built depends on Player > Game type (docs/design/singleplayer.md):
+//   multiplayer   server + client; server code (Game.Server.dll) is never copied into the client
+//   singleplayer  only the client, with a local server: Game.Server.dll, the server parts of the
+//                 packages (and database drivers) are in the client folder; no <Game>Server
+//   both          the client as for singleplayer + the dedicated server
 //
 // Platforms: the C# assemblies, content and shaders are the same everywhere; only the native
 // executables (GameServer / GameClient) differ. They come from the editor's own build for the
@@ -60,9 +64,14 @@ struct GameBuildInput {
 };
 
 struct GameBuildOutput {
-    std::filesystem::path serverExe;
+    std::filesystem::path folder;     // Builds/<Platform>
+    std::filesystem::path serverExe;  // empty: the game has no dedicated server (singleplayer)
     std::filesystem::path clientExe;
 };
+
+// True when the game's client folder gets the server's code (a local server: singleplayer / both):
+// the build settings warn about it.
+bool clientContainsServerCode(const Project& project);
 
 // Expected executables of a build (they exist after a successful build).
 GameBuildOutput gameBuildPaths(const Project& project, const std::filesystem::path& outputDir, GamePlatform platform);

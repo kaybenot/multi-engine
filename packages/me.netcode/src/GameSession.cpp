@@ -1,0 +1,219 @@
+#include "me/runtime/GameSession.h"
+
+#include <format>
+
+#include "me/core/Log.h"
+#include "me/netcode/NetcodeHooks.h"
+
+namespace me {
+
+namespace {
+ISessionControl* g_sessionControl = nullptr;
+
+// Keeps an offline client offline until the session has somewhere to go (a menu), then asks the
+// game's own credential source (package me.auth), or connects without a credential.
+class GatedCredentials final : public ICredentialSource {
+public:
+    GatedCredentials(const GameSession& session, std::unique_ptr<ICredentialSource> inner) : session_(session), inner_(std::move(inner)) {}
+    State poll(std::string& provider, std::vector<uint8_t>& credential) override {
+        if (session_.mode() == SessionMode::None) return State::NeedsUser;
+        return inner_ ? inner_->poll(provider, credential) : State::None;
+    }
+    void welcomed(const PlayerAccount& account, std::span<const uint8_t> ticket) override {
+        if (inner_) inner_->welcomed(account, ticket);
+    }
+    void rejected(std::string_view code, std::string_view reason, std::string_view details) override {
+        if (inner_) inner_->rejected(code, reason, details);
+    }
+
+private:
+    const GameSession& session_;
+    std::unique_ptr<ICredentialSource> inner_;
+};
+}  // namespace
+
+const char* sessionModeName(SessionMode mode) {
+    switch (mode) {
+        case SessionMode::Local: return "Local";
+        case SessionMode::Remote: return "Remote";
+        default: return "None";
+    }
+}
+
+void setSessionControl(ISessionControl* control) { g_sessionControl = control; }
+ISessionControl* sessionControl() { return g_sessionControl; }
+
+GameSession::GameSession(Setup setup) : setup_(std::move(setup)) {
+    if (const MapDefinition* start = setup_.maps.defaultMap()) defaultMap_ = start->name;
+}
+
+GameSession::~GameSession() { end(); }
+
+void GameSession::begin(StartMode mode, const std::string& address) {
+    if (mode == StartMode::Auto && setup_.gameType == GameType::Singleplayer) startLocal(LocalGame{});
+    else if (mode == StartMode::Auto && canConnect()) connect(address);
+    else createClient();  // the game's menu decides
+    apply();
+}
+
+bool GameSession::startLocal(ClientHost&, const LocalGame& game, std::string* error) { return startLocal(game, error); }
+bool GameSession::connect(ClientHost&, const std::string& address, std::string* error) { return connect(address, error); }
+void GameSession::leave(ClientHost&) { leave(); }
+
+bool GameSession::startLocal(const LocalGame& game, std::string* error) {
+    if (!canStartLocal()) {
+        if (error) *error = "this game has no local server (Project Settings > Player > Game type: multiplayer)";
+        return false;
+    }
+    if (!game.map.empty() && !setup_.maps.find(game.map)) {
+        if (error) *error = "no map " + game.map + " in this game";
+        return false;
+    }
+    request_ = Request::Local;
+    requestedGame_ = game;
+    return true;
+}
+
+bool GameSession::connect(const std::string& address, std::string* error) {
+    if (!canConnect()) {
+        if (error) *error = "this game does not play over the network (Project Settings > Player > Game type: singleplayer)";
+        return false;
+    }
+    if (address.empty()) {
+        if (error) *error = "no address";
+        return false;
+    }
+    request_ = Request::Remote;
+    requestedAddress_ = address;
+    return true;
+}
+
+void GameSession::leave() { request_ = Request::Leave; }
+
+void GameSession::apply() {
+    const Request request = std::exchange(request_, Request::None);
+    if (request == Request::None) return;
+    // A client that has started connecting cannot go elsewhere: a new one (fresh game code). An
+    // offline one (the menu) just goes, its game code keeps running.
+    const bool reuse = client_ && client_->phase() == ClientHost::Phase::Offline && mode_ == SessionMode::None;
+    if (!reuse) destroyClient();
+    stopLocal();
+    retryAt_ = -1.0;
+    switch (request) {
+        case Request::Local: {
+            game_ = requestedGame_;
+            std::string error;
+            if (!startLocalServer(&error)) {
+                logError("local game: {}", error);
+                mode_ = SessionMode::None;
+                break;
+            }
+            mode_ = SessionMode::Local;
+            logInfo("local game: {}{}", game_.map.empty() ? std::string("default map") : game_.map,
+                    game_.save.empty() ? std::string() : " (saved game " + game_.save + ")");
+            break;
+        }
+        case Request::Remote:
+            address_ = requestedAddress_;
+            mode_ = SessionMode::Remote;
+            logInfo("connecting to {}", address_);
+            break;
+        default: mode_ = SessionMode::None; break;
+    }
+    if (!client_) createClient();
+    client_->setSettings(mode_ == SessionMode::Local ? setup_.localClient : setup_.remoteClient);
+}
+
+bool GameSession::startLocalServer(std::string* error) {
+    if (!defaultMap_.empty()) setup_.maps.setDefault(game_.map.empty() ? defaultMap_ : game_.map);
+    LocalServer::Settings settings;
+    settings.server = setup_.localServer;
+    settings.localAccount = true;
+    local_ = std::make_unique<LocalServer>(*setup_.module, *setup_.components, *setup_.rpcs, &setup_.maps, setup_.serverScenes, settings,
+                                           setup_.packages);
+    if (!local_->start()) {
+        local_.reset();
+        if (error) *error = "the server did not start";
+        return false;
+    }
+    return true;
+}
+
+void GameSession::stopLocal() {
+    if (!local_) return;
+    local_->stop();
+    local_.reset();
+}
+
+std::unique_ptr<ITransport> GameSession::openTransport(std::string* error) {
+    if (mode_ == SessionMode::Local && local_) return local_->connect();
+    if (mode_ == SessionMode::Remote && setup_.connectRemote) return setup_.connectRemote(address_, error);
+    if (error) *error = "nowhere to connect";
+    return nullptr;
+}
+
+void GameSession::createClient() {
+    if (client_) return;
+    auto factory = [this](std::string* error) { return openTransport(error); };
+    client_ = std::make_unique<ClientHost>(ClientHost::TransportFactory(factory), *setup_.components, *setup_.rpcs,
+                                           mode_ == SessionMode::Local ? setup_.localClient : setup_.remoteClient);
+    notifyClientCreated(setup_.packages, *client_);
+    if (setup_.prepareClient) setup_.prepareClient(*client_);
+    // Before the game code starts: the start map's camera is there in OnStart (also behind a menu).
+    const MapDefinition* start = !game_.map.empty() && mode_ == SessionMode::Local ? setup_.maps.find(game_.map) : setup_.maps.defaultMap();
+    if (start) client_->preloadMap(start->name);
+    client_->setCredentialSource(std::make_unique<GatedCredentials>(*this, setup_.module->createCredentialSource(*client_, 0)));
+    client_->setListener(setup_.module->createClientListener(*client_, 0));
+}
+
+void GameSession::destroyClient() {
+    if (!client_) return;
+    if (setup_.destroyClient) setup_.destroyClient(*client_);
+    notifyClientDestroyed(setup_.packages, *client_);
+    client_.reset();
+}
+
+void GameSession::update(float dt) {
+    time_ += dt;
+    apply();
+    if (retryAt_ >= 0.0 && time_ >= retryAt_) {
+        retryAt_ = -1.0;
+        createClient();
+    }
+    if (local_) local_->update(dt);  // the server first: the client sees this frame's ticks
+    if (client_) {
+        client_->update(dt);
+        if (client_->closed() && request_ == Request::None) {
+            // Kicked, refused, or the server went away: a new client (offline first) a bit later.
+            // A refused sign-in does not loop: me.auth keeps the new client offline (its login screen).
+            lastClose_ = client_->closeReason();
+            destroyClient();
+            retryAt_ = time_ + setup_.reconnectDelay;
+        }
+    }
+}
+
+void GameSession::end() {
+    destroyClient();
+    stopLocal();
+    mode_ = SessionMode::None;
+    request_ = Request::None;
+}
+
+std::string GameSession::status() const {
+    const std::string where = mode_ == SessionMode::Local ? std::string("local game") : address_;
+    if (!client_) {
+        if (mode_ == SessionMode::None) return "offline";
+        return (lastClose_.empty() ? std::string("disconnected") : lastClose_) + " - reconnecting...";
+    }
+    if (mode_ == SessionMode::None) return "menu";
+    if (client_->connected()) {
+        const PlayerAccount& account = client_->account();
+        if (mode_ == SessionMode::Local) return where;
+        return account.displayName.empty() ? std::format("{}  player {}", where, client_->id()) : std::format("{}  {}", where, account.displayName);
+    }
+    if (client_->phase() == ClientHost::Phase::Offline) return "signing in...";
+    return mode_ == SessionMode::Local ? std::string("starting the local game...") : "connecting to " + where + "...";
+}
+
+}  // namespace me

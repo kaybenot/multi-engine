@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -33,6 +34,20 @@
 #include "me/core/Types.h"
 
 namespace me {
+
+// Who plays the game and where its server runs (docs/design/singleplayer.md):
+//   Multiplayer   a dedicated server + clients; the server's code never reaches players
+//   Singleplayer  only a client, which runs the server in its own process (a local server)
+//   Both          a client with a local server + a dedicated server
+enum class GameType : uint8_t { Multiplayer, Singleplayer, Both };
+// What a game client does when it starts: Auto = a local game on the start map (Singleplayer) or a
+// connection to the server (Multiplayer, Both); Menu = nothing: it stays offline and the game's
+// code decides (C#: Session.StartLocal / Session.Connect).
+enum class StartMode : uint8_t { Auto, Menu };
+const char* gameTypeName(GameType type);  // "multiplayer", "singleplayer", "both"
+bool gameTypeFromName(std::string_view name, GameType& out);
+const char* startModeName(StartMode mode);  // "auto", "menu"
+bool startModeFromName(std::string_view name, StartMode& out);
 
 struct PlayerSettings {
     std::string productName;      // window title / shown to players; empty = project name
@@ -45,6 +60,13 @@ struct PlayerSettings {
     // Where game clients keep Prefs (C#): false = the player's user folder (%APPDATA%\Company\Game),
     // true = Saved/ next to the executable (portable games, USB sticks).
     bool prefsInGameFolder = false;
+    GameType gameType = GameType::Multiplayer;  // existing projects stay networked games
+    StartMode startMode = StartMode::Auto;
+
+    // The game client can run the server itself (a local game).
+    bool hasLocalServer() const { return gameType != GameType::Multiplayer; }
+    // The game has a dedicated server (its own build folder).
+    bool hasDedicatedServer() const { return gameType != GameType::Singleplayer; }
 };
 
 // A package installed into the project (Packages/<id>) from git, a folder or a registry.

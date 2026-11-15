@@ -1015,8 +1015,10 @@ void EditorApp::registerPlayTools() {
         .name = "game_build",
         .title = "Build the game",
         .description =
-            "Builds the game like File > Build: scripts, then a dedicated server folder and a client folder under Builds/<Platform>/. "
-            "Waits for the result. With run = true it then starts the server and the clients (real UDP, separate processes).",
+            "Builds the game like File > Build: scripts, then a dedicated server folder and a client folder under Builds/<Platform>/ "
+            "(Project Settings > Player > Game type: singleplayer builds only the client, which runs the server itself; both builds the "
+            "client with a local server and the dedicated server). Waits for the result. With run = true it then starts the server "
+            "(if the game has one) and the clients (separate processes).",
         .input = ToolSchema()
                      .boolean("run", "Start the server and clients afterwards (default false)")
                      .choice("platform", "Target platform (default: as set in Build Settings)", {"Windows", "Linux", "macOS"})

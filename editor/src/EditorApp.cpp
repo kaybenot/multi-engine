@@ -1130,6 +1130,8 @@ void EditorApp::startPlay() {
     playSettings_.maps = playMaps(playSettings_.startMap);  // players start in the map of the open scene
     playSettings_.server = serverSettings(project_.settings);
     playSettings_.client = clientSettings(project_.settings);
+    // A game with a local server: test clients play as its player "local" (without package me.auth).
+    playSettings_.localAccount = project_.settings.player.hasLocalServer();
     packages_.configure(project_.settings);
     session_ = std::make_unique<PlaySession>(*managedModule_, playSettings_, &packages_);
     if (!guard("Play", [this] {

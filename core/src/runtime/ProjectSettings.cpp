@@ -9,12 +9,38 @@ namespace me {
 namespace fs = std::filesystem;
 using nlohmann::json;
 
+const char* gameTypeName(GameType type) {
+    switch (type) {
+        case GameType::Singleplayer: return "singleplayer";
+        case GameType::Both: return "both";
+        default: return "multiplayer";
+    }
+}
+
+bool gameTypeFromName(std::string_view name, GameType& out) {
+    if (name == "multiplayer") out = GameType::Multiplayer;
+    else if (name == "singleplayer") out = GameType::Singleplayer;
+    else if (name == "both") out = GameType::Both;
+    else return false;
+    return true;
+}
+
+const char* startModeName(StartMode mode) { return mode == StartMode::Menu ? "menu" : "auto"; }
+
+bool startModeFromName(std::string_view name, StartMode& out) {
+    if (name == "auto") out = StartMode::Auto;
+    else if (name == "menu") out = StartMode::Menu;
+    else return false;
+    return true;
+}
+
 namespace {
 
 json playerJson(const PlayerSettings& s) {
     return {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
             {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
-            {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder}};
+            {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder},
+            {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)}};
 }
 void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "productName", s.productName);
@@ -25,6 +51,8 @@ void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "fullscreen", s.fullscreen);
     jsonRead(j, "vsync", s.vsync);
     jsonRead(j, "prefsInGameFolder", s.prefsInGameFolder);
+    if (auto it = j.find("gameType"); it != j.end() && it->is_string()) gameTypeFromName(it->get<std::string>(), s.gameType);
+    if (auto it = j.find("startMode"); it != j.end() && it->is_string()) startModeFromName(it->get<std::string>(), s.startMode);
     s.windowWidth = std::clamp(s.windowWidth, 320, 16384);
     s.windowHeight = std::clamp(s.windowHeight, 240, 16384);
 }

@@ -1,0 +1,45 @@
+#pragma once
+// Where a game client plays (docs/design/singleplayer.md): nowhere yet (a menu), in a local game
+// (the client runs the server in its own process) or on a server over the network. The game's code
+// decides (C#: Session.StartLocal / Connect / Leave); the program that runs the clients carries it out:
+// the game client (GameSession) and the editor's play mode (PlaySession).
+#include <cstdint>
+#include <string>
+
+namespace me {
+
+class ClientHost;
+
+enum class SessionMode : uint8_t {
+    None,    // offline: the game's code runs without a server (a menu, a login screen)
+    Local,   // a local game: the server runs in this process
+    Remote,  // connected (or connecting) to a server over the network
+};
+const char* sessionModeName(SessionMode mode);  // "None", "Local", "Remote"
+
+// A local game to start: the map players start in (empty: the default map) and the saved game to
+// continue (a slot name; empty: a new game).
+struct LocalGame {
+    std::string map;
+    std::string save;
+};
+
+// What a client's game code may ask for. Requests are carried out between frames (never while
+// the client's code runs); the answer only says whether the request was taken.
+class ISessionControl {
+public:
+    virtual ~ISessionControl() = default;
+    virtual SessionMode mode(const ClientHost& client) const = 0;
+    virtual bool canStartLocal() const = 0;  // the game has a local server (gameType singleplayer / both)
+    virtual bool canConnect() const = 0;     // the game can play over the network (multiplayer / both)
+    virtual bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) = 0;
+    virtual bool connect(ClientHost& client, const std::string& address, std::string* error) = 0;
+    virtual void leave(ClientHost& client) = 0;
+};
+
+// The session control of this process (the game client's or the editor's play mode); null when
+// nothing runs clients. Set by whoever runs them, cleared before they go.
+void setSessionControl(ISessionControl* control);
+ISessionControl* sessionControl();
+
+}  // namespace me

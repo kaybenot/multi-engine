@@ -7,7 +7,8 @@
 //     game.json                       name, project settings (maps: Project Settings > Maps), packages
 //     *.dll / lib*.so                 the core and the libraries of the game's packages
 //     Managed/                        Engine.Managed.dll (+ runtimeconfig) and Game.*.dll
-//                                     (the server gets Game.Server.dll, the client Game.Client.dll)
+//                                     (the server gets Game.Server.dll, the client Game.Client.dll;
+//                                     a client with a local server, gameType singleplayer / both, both)
 //     Content/Assets/...              maps, scenes, prefabs (+ .meta files with asset ids)
 //     Managed/Database/               database drivers (server only, when the Database module is on)
 //     Content/Library/Imported/       converted meshes (client only)
@@ -50,6 +51,8 @@ public:
 
     // Reads game.json, opens Content/, starts the enabled packages of `context`
     // (kContextServer / kContextClient), loads C# from Managed/ and registers all types.
+    // A client of a game with a local server (Player > Game type singleplayer / both) gets the
+    // server context too: it runs the server in its own process.
     // managedArgs: command line options for the C# side (see managedArgs()).
     bool load(const std::filesystem::path& gameDir, uint32_t context, std::string* error,
               const nlohmann::json& managedArgs = nlohmann::json::object());
@@ -63,6 +66,7 @@ public:
     static int managedArgCount(int argc, char** argv, int i);
 
     const GameConfig& config() const { return config_; }
+    uint32_t context() const { return context_; }  // what load() started (kContext* bits)
     const std::filesystem::path& directory() const { return dir_; }
     AssetDatabase& assets() { return assets_; }
     ManagedModule& module() { return *module_; }
@@ -75,6 +79,7 @@ public:
 private:
     std::filesystem::path dir_;
     GameConfig config_;
+    uint32_t context_ = 0;
     AssetDatabase assets_;
     PackageSet packages_;
     std::unique_ptr<ManagedModule> module_;

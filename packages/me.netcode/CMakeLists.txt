@@ -15,6 +15,8 @@ me_add_package(
         src/SimulationCells.cpp
         src/ClientHost.cpp
         src/ClientPrediction.cpp
+        src/LocalServer.cpp
+        src/GameSession.cpp
         src/PlaySession.cpp
         src/NetworkSettings.cpp
         src/NetComponents.cpp

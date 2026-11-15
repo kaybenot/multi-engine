@@ -31,6 +31,13 @@ struct NetworkSettings {
     float helloTimeout = 10.0f;
     float authTimeout = 15.0f;
     uint32_t maxPendingConnections = 64;
+    // A local game (gameType singleplayer / both: the client runs the server in its own process, the
+    // network is in memory, so there is no bandwidth and no lag to hide). JSON: "local": {...}.
+    struct Local {
+        uint32_t tickRate = 60;             // Hz
+        float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)
+        uint32_t snapshotBudgetBytes = 0;   // 0: no limit
+    } local;
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;
@@ -48,7 +55,9 @@ struct PredictionSettings {
 };
 
 // Runtime settings of a server / client host derived from the project's sections.
-ServerSettings serverSettings(const ProjectSettings& settings);
-ClientSettings clientSettings(const ProjectSettings& settings);
+// local: a local game (Network > Local: tick rate, interpolation, no snapshot budget); the rest
+// (interest radius, sleeping cells, prediction) is the same as over the network.
+ServerSettings serverSettings(const ProjectSettings& settings, bool local = false);
+ClientSettings clientSettings(const ProjectSettings& settings, bool local = false);
 
 }  // namespace me

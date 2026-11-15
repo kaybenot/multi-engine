@@ -110,6 +110,10 @@ int GameRuntime::managedArgCount(int argc, char** argv, int i) {
 bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* error, const nlohmann::json& managedArgs) {
     dir_ = gameDir;
     if (!config_.load(gameDir / "game.json", error)) return false;
+    // A client of a game with a local server (gameType singleplayer / both) runs the server too: the
+    // packages' server parts and Game.Server.dll (in the build's Managed/) are loaded as well.
+    if ((context & kContextClient) && config_.settings.player.hasLocalServer()) context |= kContextServer;
+    context_ = context;
     if (!assets_.open(gameDir / "Content", error)) return false;
     setActiveAssets(&assets_);
 
@@ -126,7 +130,7 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     const fs::path managed = gameDir / "Managed";
     module_ = ManagedModule::load(managed, managed, error, ManagedModule::packageAssemblies(packages_, managed, context));
     if (!module_) return false;
-    module_->configure(context & kContextServer ? "server" : "client", gameDir, config_.name, config_.settings, packages_.enabledIds(),
+    module_->configure(context & kContextClient ? "client" : "server", gameDir, config_.name, config_.settings, packages_.enabledIds(),
                        managedArgs);
     registerBuiltins(components_);
     packages_.registerComponents(components_);

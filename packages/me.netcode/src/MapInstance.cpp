@@ -577,7 +577,8 @@ void MapInstance::replicate() {
         if (!candidates.empty()) {
             proto::writeMsg(unreliable, Msg::Snapshot);
             unreliable.writeU32(tick_);
-            const size_t budgetBits = size_t{settings_.snapshotBudgetBytes} * 8;
+            // 0: no budget (a local game: the network is in memory)
+            const size_t budgetBits = settings_.snapshotBudgetBytes ? size_t{settings_.snapshotBudgetBytes} * 8 : SIZE_MAX;
             BitWriter entityBits;
             bool truncated = false;
             for (Candidate& cand : candidates) {

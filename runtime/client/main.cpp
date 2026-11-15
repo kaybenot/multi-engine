@@ -2,16 +2,24 @@
 //
 //   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--user-data FOLDER]
 //
+// --connect: play on that server (a game with a dedicated server: Player > Game type multiplayer
+// or both), whatever Player > Start mode says.
+//
 // --user-data: where Prefs (C#) are stored instead of the player's user folder, e.g. to run
 // several clients on one machine with different settings.
 //
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 // F3 shows the cells of a streaming map (an open world) around the camera.
 //
-// Connects to a game server over UDP, receives the world through replication (plus the
-// default map's ClientOnly and Static entities, created locally: the camera, the level), renders what the active camera entity
-// sees and passes keyboard, mouse and gamepad to the C# client systems (ClientSystem.Input, which
-// evaluates the input actions). Reconnects automatically if the server is not there (yet).
+// Where it plays (GameSession, docs/design/singleplayer.md): a game with a local server
+// (singleplayer / both) runs the server in this process and plays through an in-memory network;
+// otherwise it connects to a game server over UDP. Player > Start mode: auto starts the local game
+// (singleplayer) or connects (multiplayer / both) at once; menu leaves it to the game's code
+// (C#: Session.StartLocal / Session.Connect). Receives the world through replication (plus the map's
+// ClientOnly and Static entities, created locally: the camera, the level), renders what the active
+// camera entity sees and passes keyboard, mouse and gamepad to the C# client systems
+// (ClientSystem.Input, which evaluates the input actions). Reconnects automatically if the server
+// is not there (yet).
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -45,17 +53,12 @@
 #include "me/replication/ClientHost.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/runtime/GameRuntime.h"
+#include "me/runtime/GameSession.h"
 #include "me/scripting/ManagedModule.h"
 
 using namespace me;
 
 namespace {
-
-struct Connection {
-    std::unique_ptr<ClientHost> host;
-    std::string status;
-    double retryAt = 0;
-};
 
 void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
     auto colon = text.rfind(':');
@@ -82,6 +85,7 @@ int main(int argc, char** argv) {
     const ProjectSettings& project = game.config().settings;
     std::string serverHost = "127.0.0.1";
     uint16_t serverPort = project.get<NetworkSettings>().port;
+    bool connectArg = false;
     render::AppWindowSettings settings;
     settings.title = game.config().productName();
     settings.width = project.player.windowWidth;
@@ -90,7 +94,10 @@ int main(int argc, char** argv) {
     settings.context.vsync = project.player.vsync;
     settings.shaderDirectory = (game.directory() / "shaders").string();
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) parseAddress(argv[++i], serverHost, serverPort);
+        if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) {
+            parseAddress(argv[++i], serverHost, serverPort);
+            connectArg = true;
+        }
         else if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
     }
@@ -141,34 +148,53 @@ int main(int argc, char** argv) {
     input.clear();
     input.focused = 1;
     render::InputCollector inputCollector;
-    Connection connection;
     std::vector<render::DrawItem> items;
     double time = 0;
     bool toggleProfile = false;
     bool streamingOverlay = false;  // F3: the cells of a streaming map
 
-    auto disconnect = [&] {
-        if (!connection.host) return;
-        notifyClientDestroyed(&game.packages(), *connection.host);
-        connection.host.reset();
+    // The session: one client (offline first: it connects once it has somewhere to go and its
+    // credential, package me.auth: the player may have to sign in first, in the game's own UI) and,
+    // in a local game, the server of this process. The server's part of a map comes from the same
+    // Content/ (a build with a local server has the server's code and packages too).
+    const std::filesystem::path content = game.directory() / "Content";
+    GameSession::Setup setup;
+    setup.module = &game.module();
+    setup.components = &game.components();
+    setup.rpcs = &game.rpcs();
+    setup.packages = &game.packages();
+    setup.maps = game.maps();
+    setup.gameType = project.player.gameType;
+    setup.localServer = serverSettings(project, true);
+    setup.localClient = clientSettings(project, true);
+    setup.remoteClient = clientSettings(project);
+    setup.serverScenes = [&game, content](const std::string& name, const LocalServer::SceneLoader& load) {
+        const MapDefinition* map = game.maps().find(name);
+        if (!map) return;
+        std::vector<std::string> warnings;
+        for (const nlohmann::json& scene : loadMapScenes(*map, content, &warnings)) load(scene);
+        for (const auto& w : warnings) logWarn("{}: {}", name, w);
     };
-    auto connect = [&] {
-        disconnect();
-        // The client starts offline: it connects once it has its credential (package me.auth: the
-        // player may have to sign in first, in the game's own UI); without me.auth at once.
-        auto transport = [&](std::string* err) { return connectEnet(serverHost, serverPort, err); };
-        connection.host = std::make_unique<ClientHost>(ClientHost::TransportFactory(transport), game.components(), game.rpcs(),
-                                                       clientSettings(project));
-        notifyClientCreated(&game.packages(), *connection.host);
-        connection.host->setMapLoader(loadMap);
-        // before the game code starts: the camera is there in OnStart
-        if (const MapDefinition* start = game.maps().defaultMap()) connection.host->preloadMap(start->name);
-        connection.host->setCredentialSource(game.module().createCredentialSource(*connection.host, 0));
-        connection.host->setListener(game.module().createClientListener(*connection.host, 0));
-        connection.host->setInput(&input);
-        connection.status = std::format("connecting to {}:{}...", serverHost, serverPort);
+    setup.connectRemote = [defaultPort = serverPort](const std::string& address, std::string* err) {
+        std::string host = address;
+        uint16_t port = defaultPort;
+        parseAddress(address, host, port);
+        return connectEnet(host, port, err);
     };
-    connect();
+    setup.prepareClient = [&loadMap, &input](ClientHost& client) {
+        client.setMapLoader(loadMap);
+        client.setInput(&input);
+    };
+    GameSession session(std::move(setup));
+    setSessionControl(&session);
+    const std::string address = std::format("{}:{}", serverHost, serverPort);
+    if (connectArg && session.canConnect()) {
+        session.connect(address);
+        session.update(0.0f);
+    } else {
+        if (connectArg) logWarn("--connect: this game has no dedicated server (Project Settings > Player > Game type)");
+        session.begin(project.player.startMode, address);
+    }
 
     auto last = std::chrono::steady_clock::now();
     while (app.pollEvents([&](const SDL_Event& e) {
@@ -214,26 +240,7 @@ int main(int argc, char** argv) {
                 const float density = SDL_GetWindowPixelDensity(app.window());
                 inputCollector.update(input, mx * density, my * density, static_cast<float>(pw), static_cast<float>(ph));
             }
-            if (connection.host) {
-                connection.host->update(dt);
-                if (connection.host->connected()) {
-                    const PlayerAccount& account = connection.host->account();
-                    connection.status = account.displayName.empty()
-                                            ? std::format("{}:{}  player {}", serverHost, serverPort, connection.host->id())
-                                            : std::format("{}:{}  {}", serverHost, serverPort, account.displayName);
-                } else if (connection.host->phase() == ClientHost::Phase::Offline) {
-                    connection.status = "signing in...";
-                }
-                if (connection.host->closed()) {
-                    // A refused sign-in does not loop: me.auth keeps the client offline (its login screen) until the player acts.
-                    connection.status = connection.host->closeReason().empty() ? "disconnected - reconnecting..."
-                                                                               : connection.host->closeReason() + " - reconnecting...";
-                    disconnect();
-                    connection.retryAt = time + 3.0;
-                }
-            } else if (time >= connection.retryAt) {
-                connect();
-            }
+            session.update(dt);  // requests of the game's code, the local server's ticks, then the client
             inputCollector.applyCursor(app.window(), input);  // the game asked for mouse look (Input.CursorLocked)
             inputCollector.applyTextInput(app.window(), input);  // a text field of the game's UI has focus
             input.endFrame();
@@ -243,6 +250,8 @@ int main(int argc, char** argv) {
             SDL_Delay(16);
             continue;
         }
+        ClientHost* host = session.client();  // (another one after a session change)
+        const std::string status = session.status();
 
         // --- UI: the scene fills the window, a small overlay on top
         app.beginUi();
@@ -257,20 +266,20 @@ int main(int argc, char** argv) {
         ImGui::SetNextWindowBgAlpha(0.45f);
         ImGui::Begin("##overlay", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), connection.status.c_str(), ImGui::GetIO().Framerate);
-        if (connection.host && connection.host->connected() && !connection.host->map().empty())
-            ImGui::TextDisabled("%s #%u", connection.host->map().c_str(), connection.host->instanceId());
+        ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), status.c_str(), ImGui::GetIO().Framerate);
+        if (host && host->connected() && !host->map().empty())
+            ImGui::TextDisabled("%s #%u", host->map().c_str(), host->instanceId());
         if (profiling::Controller* control = profiling::controller(); control && control->recording())
             ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
         ImGui::End();
-        if (streamingOverlay && connection.host && connection.host->cellStreamer())
-            render::drawStreamingOverlay(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y), *connection.host->cellStreamer(),
-                                         connection.host->streamingCenter());
+        if (streamingOverlay && host && host->cellStreamer())
+            render::drawStreamingOverlay(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y), *host->cellStreamer(),
+                                         host->streamingCenter());
         // Loading screen: between a map change and the first state of the new map instance.
-        if (connection.host && connection.host->connected() && !connection.host->map().empty() && !connection.host->mapReady()) {
+        if (host && host->connected() && !host->map().empty() && !host->mapReady()) {
             ImDrawList* fg = ImGui::GetForegroundDrawList();
             fg->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(8, 10, 14, 235));
-            const std::string text = "Loading " + connection.host->map() + "...";
+            const std::string text = "Loading " + host->map() + "...";
             const ImVec2 size = ImGui::CalcTextSize(text.c_str());
             fg->AddText(ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f), IM_COL32(230, 230, 230, 255), text.c_str());
         }
@@ -282,18 +291,18 @@ int main(int argc, char** argv) {
         view.drawGrid = false;
         view.clearColor[0] = view.clearColor[1] = view.clearColor[2] = 0.0f;
         bool hasCamera = false;
-        if (connection.host) {
-            World& world = connection.host->world();
+        if (host) {
+            World& world = host->world();
             const float aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
-            hasCamera = render::cameraView(world, render::findActiveCamera(world), aspect, view, connection.host.get());
+            hasCamera = render::cameraView(world, render::findActiveCamera(world), aspect, view, host);
             if (hasCamera) {
-                render::collectDrawItems(world, renderer, connection.host.get(), items);
-                render::collectLighting(world, view.lighting, connection.host.get());
+                render::collectDrawItems(world, renderer, host, items);
+                render::collectLighting(world, view.lighting, host);
                 render::collectEnvironment(world, render::findActiveCamera(world), view.cameraPosition, rendering.defaultVolumeProfile,
-                                           view.environment, connection.host.get());
+                                           view.environment, host);
             }
         }
-        if (!hasCamera && connection.host && connection.host->connected()) {
+        if (!hasCamera && host && host->connected()) {
             const char* text = "No camera";
             const ImVec2 size = ImGui::CalcTextSize(text);
             ImGui::GetForegroundDrawList()->AddText(ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
@@ -302,7 +311,7 @@ int main(int argc, char** argv) {
         view.time = static_cast<float>(time);
         view.deltaTime = dt;
         // --- the game's UI (package me.ui) and other overlays of packages, over the scene
-        if (connection.host) {
+        if (host) {
             render::ViewOverlay overlay;
             overlay.draw = ImGui::GetBackgroundDrawList();
             overlay.x = vp->Pos.x;
@@ -310,8 +319,8 @@ int main(int argc, char** argv) {
             overlay.width = vp->Size.x;
             overlay.height = vp->Size.y;
             overlay.inputScale = vp->FramebufferScale.x;
-            overlay.world = &connection.host->world();
-            overlay.client = connection.host.get();
+            overlay.world = &host->world();
+            overlay.client = host;
             overlay.renderer = &renderer;
             overlay.camera = hasCamera ? &view : nullptr;
             overlay.dt = dt;
@@ -326,7 +335,8 @@ int main(int argc, char** argv) {
         if (rs.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", rs.gpuMs);
     }
 
-    disconnect();  // before the C# runtime and the window go away
+    setSessionControl(nullptr);
+    session.end();  // the client, then the local server: before the C# runtime and the window go away
     app.context().waitIdle();
     renderer.shutdown();
     app.shutdown();

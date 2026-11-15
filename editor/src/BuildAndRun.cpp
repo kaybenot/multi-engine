@@ -123,20 +123,26 @@ void EditorApp::onGameBuildFinished(bool ok) {
     }
     const GamePlatform platform = targetPlatform(buildTarget_);
     GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
-    logInfo("{}", trf("Game built: {}", pathToUtf8(out.serverExe.parent_path().parent_path())));
+    logInfo("{}", trf("Game built: {}", pathToUtf8(out.folder)));
     if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows)
         logInfo("{}", tr("Linux: copy the folder to the server, then chmod +x the executables (the .NET 8 runtime must be installed there)."));
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::GameBuilt); });
     if (runAfterBuild_) {
         runAfterBuild_ = false;
-        runServer();
-        for (int i = 0; i < settings_.runClients; ++i) runClient();
+        // A singleplayer game has no server to start: its client runs one (at least one client then).
+        const bool dedicated = project_.settings.player.hasDedicatedServer();
+        if (dedicated) runServer();
+        for (int i = 0; i < std::max(settings_.runClients, dedicated ? 0 : 1); ++i) runClient();
     }
 }
 
 void EditorApp::runServer() {
     GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), hostPlatform());
     std::error_code ec;
+    if (out.serverExe.empty()) {
+        logWarn("{}", tr("A singleplayer game has no dedicated server: its client runs the server (Project Settings > Player > Game type)."));
+        return;
+    }
     if (!fs::exists(out.serverExe, ec)) {
         logWarn("{}", tr("No game build yet: Build > Build game."));
         return;
@@ -172,7 +178,11 @@ void EditorApp::runClient() {
     game.label = trf("Client {}", clients + 1);
     game.process = std::make_unique<ChildProcess>();
     std::string error;
-    std::vector<std::string> args = {"--connect", std::format("127.0.0.1:{}", project_.settings.get<NetworkSettings>().port)};
+    // Multiplayer: to the server started here. Singleplayer / both: as a player starts it (Player >
+    // Start mode: a local game or the game's menu).
+    std::vector<std::string> args;
+    if (project_.settings.player.gameType == GameType::Multiplayer)
+        args = {"--connect", std::format("127.0.0.1:{}", project_.settings.get<NetworkSettings>().port)};
     if (!game.process->start(out.clientExe, args, out.clientExe.parent_path(), false, &error)) {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.clientExe.filename()), error));
         return;
@@ -256,15 +266,33 @@ void EditorApp::drawBuildSettings() {
     ImGui::EndGroup();
 
     ImGui::SeparatorText(tr("Options"));
+    const PlayerSettings& player = project_.settings.player;
+    const bool dedicated = player.hasDedicatedServer();
+    if (!dedicated) serverOnlyBuild_ = false;
+    ImGui::BeginDisabled(!dedicated);
     ImGui::Checkbox(tr("Dedicated server only"), &serverOnlyBuild_);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Builds only <Game>Server (no client, no renderer): what a Linux server machine needs."));
-    ImGui::TextDisabled("%s", trf("Game name: {}  |  version {}  (Project Settings > Player)", project_.productName(), project_.settings.player.version).c_str());
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", tr("Builds only <Game>Server (no client, no renderer): what a Linux server machine needs."));
+    ImGui::TextDisabled("%s", trf("Game name: {}  |  version {}  (Project Settings > Player)", project_.productName(), player.version).c_str());
+    const char* typeText = player.gameType == GameType::Singleplayer ? tr("Singleplayer: only the client, which runs the server itself.")
+                           : player.gameType == GameType::Both       ? tr("Both: the client with a local server, and a dedicated server.")
+                                                                     : tr("Multiplayer: a dedicated server and the client.");
+    ImGui::TextDisabled("%s", typeText);
+    if (clientContainsServerCode(project_) && !serverOnlyBuild_) {
+        ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
+        ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s",
+                           tr("The server's code (Game.Server.dll, the packages' server parts) goes to the players with the client: anyone can read it. "
+                              "Keep secrets (API keys, passwords) out of the code; a dedicated server reads them from its own configuration."));
+        ImGui::PopTextWrapPos();
+    }
 
     // ---- build
     ImGui::SeparatorText(tr("Build"));
     GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
-    const bool built = fs::exists(out.serverExe, ec) && (serverOnlyBuild_ || fs::exists(out.clientExe, ec));
-    ImGui::TextDisabled("%s", pathToUtf8(out.serverExe.parent_path().parent_path()).c_str());
+    const fs::path& firstExe = dedicated ? out.serverExe : out.clientExe;
+    const bool built = fs::exists(firstExe, ec) && (serverOnlyBuild_ || fs::exists(out.clientExe, ec));
+    ImGui::TextDisabled("%s", pathToUtf8(out.folder).c_str());
     ImGui::BeginDisabled(building || !status.available);
     if (ImGui::Button(building ? tr("Building...") : tr("Build"), ImVec2(120, 0))) startGameBuild(false);
     ImGui::SameLine();
@@ -275,21 +303,23 @@ void EditorApp::drawBuildSettings() {
     ImGui::SameLine();
     if (ImGui::Button(tr("Open folder"))) {
         fs::create_directories(project_.buildsDir(), ec);
-        revealInFileManager(built ? out.serverExe.parent_path().parent_path() : project_.buildsDir());
+        revealInFileManager(built ? out.folder : project_.buildsDir());
     }
-    if (built) ImGui::TextDisabled("%s", trf("Last build: {}", formatFileTime(fs::last_write_time(out.serverExe, ec))).c_str());
+    if (built) ImGui::TextDisabled("%s", trf("Last build: {}", formatFileTime(fs::last_write_time(firstExe, ec))).c_str());
 
     // ---- run (this machine only)
     ImGui::SeparatorText(tr("Run on this PC"));
     GameBuildOutput local = gameBuildPaths(project_, project_.buildsDir(), hostPlatform());
-    const bool localBuilt = fs::exists(local.serverExe, ec) && fs::exists(local.clientExe, ec);
+    const bool localBuilt = (!dedicated || fs::exists(local.serverExe, ec)) && fs::exists(local.clientExe, ec);
     ImGui::TextDisabled("%s", trf("UDP port {}, {} Hz, view distance {:.0f} m (Project Settings > Network)", project_.settings.get<NetworkSettings>().port,
                                   project_.settings.get<NetworkSettings>().tickRate, project_.settings.get<NetworkSettings>().interestRadius)
                                   .c_str());
     ImGui::SetNextItemWidth(120);
     if (ui::sliderInt(tr("Clients with Build And Run"), &settings_.runClients, 0, 8, "%d", 0, 64)) saveSettings();
     ImGui::BeginDisabled(!localBuilt || building);
+    ImGui::BeginDisabled(!dedicated);
     if (ImGui::Button(tr("Run server"))) runServer();
+    ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button(tr("+ client"))) runClient();
     ImGui::EndDisabled();
@@ -304,7 +334,9 @@ void EditorApp::drawBuildSettings() {
         if (ImGui::SmallButton(tr("stop"))) running_[i].process->terminate();
         ImGui::PopID();
     }
-    if (running_.empty()) ui::hint(tr("Nothing running. Clients connect to 127.0.0.1; on other PCs: <Game>.exe --connect <server IP>"));
+    if (running_.empty())
+        ui::hint(dedicated ? tr("Nothing running. Clients connect to 127.0.0.1; on other PCs: <Game>.exe --connect <server IP>")
+                           : tr("Nothing running. A singleplayer client runs its own server."));
     ImGui::End();
 }
 
