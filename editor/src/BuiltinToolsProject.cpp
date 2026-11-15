@@ -586,6 +586,92 @@ void EditorApp::registerProjectTools() {
     });
 
     tools_.add({
+        .name = "map_cells",
+        .title = "Cells of an open-world map",
+        .description =
+            "The cells of a map with streaming on (Project Settings > Maps > Open world): its entities live per cell next to the "
+            ".map file (Assets/Maps/<map>.cells/); clients stream them around the camera, far ones as HLOD meshes. action "
+            "'info': the cells and their entity counts; 'add_scene': every entity of the open scene goes into its cell by "
+            "position (the scene file stays as it is; usually a scene made only for this); 'open': edit all cells (or 'region' "
+            "[x0, z0, x1, z1] in cell coordinates) in the scene view, scene_save writes them back; 'build_hlods': one merged, "
+            "simplified mesh of every cell's static models (rebuild after changing the cells).",
+        .input = ToolSchema()
+                     .string("map", "The map's name (its .map file's name)", true)
+                     .choice("action", "What to do", {"info", "add_scene", "open", "build_hlods"}, true)
+                     .integerArray("region", "open: [x0, z0, x1, z1] in cells (default: all)")
+                     .choice("unsaved", "open: if the open scene has unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
+        .destructive = true,
+        .timeoutSeconds = 600,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireEditMode();
+                const MapDefinition* found = projectMaps().find(args.string("map"));
+                if (!found) throw ToolError("No map '" + args.string("map") + "' (project_settings_get section Maps).");
+                const MapDefinition map = *found;
+                if (!map.streaming.enabled) throw ToolError("Map '" + map.name + "' does not stream: set streaming.enabled in its .map file first.");
+                if (map.cells.empty()) throw ToolError("Save the map first: its cells are kept next to its .map file.");
+                const std::string action = args.string("action");
+                const fs::path folder = project_.root / pathFromUtf8(map.cells);
+                auto info = [&] {
+                    CellIndex index;
+                    index.read(folder);
+                    json cells = json::array();
+                    for (const CellIndex::Entry& e : index.cells)
+                        cells.push_back({{"cell", {e.cell.x, e.cell.z}}, {"entities", e.entities}, {"hlod", e.hlod != 0}});
+                    return json{{"map", map.name}, {"cellSize", map.streaming.cellSize}, {"folder", map.cells}, {"cells", cells},
+                                {"editingCells", edit_.editingCells()}};
+                };
+                if (action == "info") return ToolResult::json(info());
+                if (action == "build_hlods") {
+                    if (!buildHlods(map)) throw ToolError("No HLODs were built (see console_read).");
+                    return ToolResult::json(info());
+                }
+                if (action == "add_scene") {
+                    if (edit_.editingCells()) throw ToolError("The cells are open: add a normal scene's entities (scene_open it first).");
+                    if (!addSceneToCells(map)) throw ToolError("Nothing was added (see console_read).");
+                    return ToolResult::json(info());
+                }
+                // open
+                if (edit_.dirty()) {
+                    const std::string unsaved = args.string("unsaved", "fail");
+                    if (unsaved == "save") {
+                        if (edit_.file().empty() || !saveScene()) throw ToolError("The open scene could not be saved: scene_save it first.");
+                    } else if (unsaved != "discard") {
+                        throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
+                    }
+                }
+                CellRegion region{};
+                const bool hasRegion = args.has("region");
+                if (hasRegion) {
+                    const auto r = args.get("region").get<std::vector<int64_t>>();
+                    if (r.size() != 4) throw ToolError("region is [x0, z0, x1, z1].");
+                    region = {{static_cast<int32_t>(std::min(r[0], r[2])), static_cast<int32_t>(std::min(r[1], r[3]))},
+                              {static_cast<int32_t>(std::max(r[0], r[2])), static_cast<int32_t>(std::max(r[1], r[3]))}};
+                }
+                if (!openCells(map, hasRegion ? &region : nullptr)) throw ToolError("The cells could not be opened (see console_read).");
+                return ToolResult::json(info());
+            },
+    });
+
+    tools_.add({
+        .name = "scene_convert_to_foliage",
+        .title = "Convert entities to foliage",
+        .description = "Turns entities that all show the same model (trees, rocks, bushes) into one Foliage entity, like Hierarchy > "
+                       "Convert to Foliage: their places, rotations and sizes go into a .foliage file under Assets/Foliage/ and the "
+                       "renderer draws them as instances of one mesh (no entity each). The entities are removed. One undo step; "
+                       "returns the new entity. Make the entities first (scene_create_entities with up to 1000 positions).",
+        .input = ToolSchema().integerArray("ids", "Entities showing the same model (at least 2)", true),
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireEditMode();
+                std::vector<EntityId> ids;
+                for (int64_t id : args.get("ids").get<std::vector<int64_t>>()) ids.push_back(static_cast<EntityId>(id));
+                if (!convertToFoliage(ids)) throw ToolError("Foliage needs at least two entities that all show the same model.");
+                return ToolResult::json({{"foliage", selected_}, {"from", ids.size()}});
+            },
+    });
+
+    tools_.add({
         .name = "packages_import_sample",
         .title = "Import a package sample",
         .description = "Imports a sample of a package like Package Manager > package > Samples > Import: a copy under "
