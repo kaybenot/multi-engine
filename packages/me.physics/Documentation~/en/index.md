@@ -91,6 +91,32 @@ public sealed class TrapSystem : ServerSystem
 - **Moving zones:** a zone follows its entity's `Transform` (e.g. attached to a boss with `Attachment` as an attack area).
 - **Cost:** one shape query per zone per tick, so hundreds of zones cost nothing.
 
+## Queries: ray, overlap, sphere cast
+
+All of them work on the world whose code is running (server: the real simulation; client: what it sees), take `ignore` (e.g. one's own character) and a layer mask (`null` = all), and skip zones.
+
+| Query | For |
+|---|---|
+| [Physics.Raycast](api:Physics.Raycast) | aiming, ground checks, line of sight |
+| [Physics.SphereCast](api:Physics.SphereCast) | a sphere moved along a ray: a camera that does not go into walls, thick projectiles, sword hits |
+| [Physics.OverlapSphere](api:Physics.OverlapSphere) / [OverlapBox](api:Physics.OverlapBox) | "who is here": area attacks, explosions, the area in front of a character |
+
+```csharp
+// the boss's area attack: no allocation, results into a buffer on the stack, entities in order (deterministic)
+Span<EntityId> near = stackalloc EntityId[32];
+int n = Physics.OverlapSphere(bossPosition, 4f, near, ignore: boss, layers: LayerMask.Of(PhysicsLayers.Player));
+foreach (var e in near[..n])
+    World.Get<Health>(e).Current -= 20;
+
+// a third-person camera with collision (a client system)
+if (Physics.SphereCast(head, 0.3f, back, distance, out var hit, ignore: player))
+    distance = hit.Distance;   // how far the sphere's center got
+```
+
+- `OverlapSphere` / `OverlapBox` return how many entities were written into the buffer. If that equals its length, there may have been more.
+- Characters are found on the server (they have a body there). On a client, queries do not see its own predicted character.
+- A `SphereCast` that starts inside something returns a hit with `Distance = 0`.
+
 ## Collision layers
 
 Every [Collider](api:Collider) and [CharacterController](api:CharacterController) has a `Layer` field (0..31, default 0 = *Default*). Layer names and the matrix of who collides with whom are set in Project Settings → **Physics → Collision layers** (saved in `ProjectSettings/Physics.json`: `layers` and the pairs that do *not* collide, `ignoredLayerPairs`). By default everything collides with everything. The inspector shows the `Layer` field as a list of names.

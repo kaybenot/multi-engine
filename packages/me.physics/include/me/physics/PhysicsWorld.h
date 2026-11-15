@@ -79,6 +79,17 @@ public:
     // layerMask: bit n = collision layer n (Project Settings > Physics > Layers); zones are never hit.
     virtual bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
                          uint32_t layerMask = ~0u) const = 0;
+    // Entities whose colliders overlap a sphere / a box (zones never; bodies of characters on the server,
+    // not the predicted character on a client), each once, by entity id. Writes up to `capacity` into
+    // `out` and returns how many it wrote.
+    virtual size_t overlapSphere(Vec3 center, float radius, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+                                 uint32_t layerMask = ~0u) const = 0;
+    virtual size_t overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+                              uint32_t layerMask = ~0u) const = 0;
+    // A sphere moved along a ray: the first collider it touches. hit.point is the contact point,
+    // hit.distance how far the sphere's center moved (0 = it started touching something).
+    virtual bool sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
+                            uint32_t layerMask = ~0u) const = 0;
     virtual void addImpulse(EntityId e, Vec3 impulse) = 0;  // dynamic bodies (server)
 
     virtual size_t bodyCount() const = 0;

@@ -472,7 +472,7 @@ Fizyka to pakiet `me.physics` (`packages/me.physics`), który można wyłączyć
 | `AlwaysRelevant` | Encja trafia do każdego klienta niezależnie od odległości (podłoga, teren, duże kolizje). |
 | `Collider` ze strefą (`Trigger`) | Strefa: nic się z nią nie zderza, a wejście i wyjście ciał i postaci to zdarzenia `TriggerEntered` / `TriggerExited` na EventBus (serwer: per instancja mapy, w deterministycznej kolejności, także gdy encja zniknie w strefie albo zmieni mapę; klient: to samo dla tego, co widzi, do efektów). |
 
-Z kodu gry (statyczna klasa `Physics` z assembly `MultiEngine.Physics`, działa na świecie, którego kod się wykonuje): `Physics.Raycast(origin, direction, maxDistance, out hit, ignore, layers)` na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze. **Warstwy kolizji** (`Collider.Layer`, `CharacterController.Layer`, 0..31) mają nazwy i macierz „kto z kim koliduje” w Ustawieniach projektu → Physics; C# dostaje je jako `PhysicsLayers.<Nazwa>` (generowane jak `InputActions`), a zapytania biorą `LayerMask`. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
+Z kodu gry (statyczna klasa `Physics` z assembly `MultiEngine.Physics`, działa na świecie, którego kod się wykonuje): `Physics.Raycast`, `Physics.SphereCast` (np. kamera z kolizją), `Physics.OverlapSphere` / `OverlapBox` (wynik do `Span<EntityId>`, bez alokacji, w kolejności encji) na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze; zapytania biorą `ignore` i maskę warstw. **Warstwy kolizji** (`Collider.Layer`, `CharacterController.Layer`, 0..31) mają nazwy i macierz „kto z kim koliduje” w Ustawieniach projektu → Physics; C# dostaje je jako `PhysicsLayers.<Nazwa>` (generowane jak `InputActions`), a zapytania biorą `LayerMask`. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
 
 W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, różowa strefa, turkusowa postać. Gizmo (pasek widoku sceny) → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
 
@@ -543,7 +543,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.netcode` | serwer, klient, edytor | replikacja z AOI, RPC, predykcja, sieć w pamięci, sesja Play | (w rdzeniu C#: `Net`, `[Sync]`, `[ServerRpc]`) |
 | `me.net.enet` | serwer, klient | transport UDP (ENet) dla buildów | |
 | `me.scripting.dotnet` | wszędzie | hosting .NET, ABI z C# (`NativeApi.h`), assembly pakietów | |
-| `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, strefy (`TriggerEntered` / `TriggerExited`), raycast, predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
+| `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, strefy (`TriggerEntered` / `TriggerExited`), warstwy kolizji, zapytania (raycast, sphere cast, overlap), predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
 | `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | pipeline renderowania: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
@@ -567,7 +567,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.modeler` | edytor | modelowanie i graybox w edytorze: kształty rysowane w widoku sceny, edycja punktów / krawędzi / ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli; pliki `.polymesh` kompilowane do `.mesh` i siatek kolizji `.col` | |
 | `me.versioncontrol.git` | edytor | okno Kontrola wersji | |
 
-Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes, Login Screen).
+Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Zones and Queries, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes, Login Screen).
 
 ```jsonc
 // packages/<id>/package.json (tak samo w Packages/<id>/ projektu)
@@ -776,7 +776,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 1. **Kooperacja z hostem.** Gracz otwiera swoją grę lokalną dla znajomych: serwer lokalny (`LocalServer`) dostaje drugi transport (ENet) obok sieci w pamięci, kod gry się nie zmienia. Opcjonalnie serwer lokalny na osobnym wątku i tick serwera zaraz po komendach gracza w grach akcji.
 2. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
 3. **Więcej fizyki.** Połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
-4. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
+4. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent).
 5. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
 6. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
 7. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie). Wspólny dokument assetu (`AssetDocument`: cofanie, Ctrl+S, pytanie przy zamykaniu) mają Animator i Projektant dźwięku; Shader Graph, Terrain Graph, VFX Graph i Kreator UI mają jeszcze własne. Animator na wspólnym płótnie `NodeCanvas` i te same skróty w VFX Graph, jedna paleta narzędzi widoku sceny (rzeźbienie terenu, modeler, splajny). Cząsteczki VFX jako pełne rozszerzenie renderera (dziś liczy je renderer).

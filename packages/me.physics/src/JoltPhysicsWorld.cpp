@@ -15,6 +15,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
@@ -1005,6 +1006,79 @@ bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, R
     hit.point = fromJ(point);
     hit.normal = fromJ(body.GetWorldSpaceSurfaceNormal(result.mSubShapeID2, point));
     hit.distance = result.mFraction * maxDistance;
+    return true;
+}
+
+namespace {
+
+// Entities whose bodies overlap a shape placed at `com` (its center of mass in world space), each
+// once, by entity id. Zones have no bodies, so they are never found.
+size_t overlapShape(const JPH::PhysicsSystem& system, const JPH::Shape& shape, JPH::RMat44Arg com, EntityId* out, size_t capacity,
+                    EntityId ignore, uint32_t layerMask) {
+    thread_local BodyCollector hits;  // no allocation per query once it has grown
+    thread_local std::vector<EntityId> found;
+    hits.Reset();
+    hits.bodies.clear();
+    found.clear();
+    JPH::CollideShapeSettings settings;
+    settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+    const LayerMaskFilter layers(layerMask);
+    const IgnoreEntityFilter filter(ignore);
+    const JPH::BodyFilter all;
+    system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), com, settings, JPH::RVec3::sZero(), hits, {}, layers,
+                                              ignore != kInvalidEntity ? static_cast<const JPH::BodyFilter&>(filter) : all);
+    for (const JPH::BodyID& id : hits.bodies) {
+        JPH::BodyLockRead lock(system.GetBodyLockInterface(), id);
+        if (lock.Succeeded()) found.push_back(static_cast<EntityId>(lock.GetBody().GetUserData()));
+    }
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    const size_t n = std::min(capacity, found.size());
+    if (out && n) std::copy_n(found.begin(), n, out);
+    return out ? n : 0;
+}
+
+}  // namespace
+
+size_t JoltPhysicsWorld::overlapSphere(Vec3 center, float radius, EntityId* out, size_t capacity, EntityId ignore, uint32_t layerMask) const {
+    if (!(radius > 0.0f) || !std::isfinite(radius)) return 0;
+    JPH::SphereShape sphere(radius);
+    sphere.SetEmbedded();  // on the stack: Jolt must not free it
+    return overlapShape(impl_->system, sphere, JPH::RMat44::sTranslation(toJR(center)), out, capacity, ignore, layerMask);
+}
+
+size_t JoltPhysicsWorld::overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
+                                    uint32_t layerMask) const {
+    const JPH::Vec3 half(std::max(std::abs(halfExtents.x), 1e-3f), std::max(std::abs(halfExtents.y), 1e-3f), std::max(std::abs(halfExtents.z), 1e-3f));
+    JPH::BoxShape box(half, std::min(JPH::cDefaultConvexRadius, 0.5f * half.ReduceMin()));
+    box.SetEmbedded();
+    return overlapShape(impl_->system, box, JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(center)), out, capacity, ignore, layerMask);
+}
+
+bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore,
+                                  uint32_t layerMask) const {
+    const float len = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
+    if (len < 1e-6f || !(maxDistance > 0.0f) || !(radius > 0.0f)) return false;
+    JPH::SphereShape sphere(radius);
+    sphere.SetEmbedded();
+    const JPH::Vec3 dir = toJ(direction) / len;
+    const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(&sphere, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(toJR(origin)), dir * maxDistance);
+    JPH::ShapeCastSettings settings;
+    settings.mReturnDeepestPoint = true;  // started inside something: where it is deepest
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> closest;
+    const LayerMaskFilter layers(layerMask);
+    const IgnoreEntityFilter filter(ignore);
+    const JPH::BodyFilter all;
+    impl_->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), closest, {}, layers,
+                                                  ignore != kInvalidEntity ? static_cast<const JPH::BodyFilter&>(filter) : all);
+    if (!closest.HadHit()) return false;
+    const JPH::ShapeCastResult& r = closest.mHit;
+    JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), r.mBodyID2);
+    if (!lock.Succeeded()) return false;
+    hit.entity = static_cast<EntityId>(lock.GetBody().GetUserData());
+    hit.point = fromJ(r.mContactPointOn2);
+    hit.normal = fromJ((-r.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY()));
+    hit.distance = r.mFraction * maxDistance;
     return true;
 }
 

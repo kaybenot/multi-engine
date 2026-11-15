@@ -91,6 +91,32 @@ public sealed class TrapSystem : ServerSystem
 - **Ruchome strefy:** strefa idzie za `Transform` encji (np. przyczepiona przez `Attachment` do bossa jako obszar ataku).
 - **Koszt:** jedno zapytanie o kształt na strefę na tick, więc setki stref nic nie kosztują.
 
+## Zapytania: promień, nakładanie się, rzut kuli
+
+Wszystkie działają na świecie, którego kod się wykonuje (serwer: prawdziwa symulacja; klient: to, co widzi), biorą `ignore` (np. własna postać) i maskę warstw (`null` = wszystkie), a strefy pomijają.
+
+| Zapytanie | Do czego |
+|---|---|
+| [Physics.Raycast](api:Physics.Raycast) | celowanie, sprawdzenie podłoża, linia wzroku |
+| [Physics.SphereCast](api:Physics.SphereCast) | kula przesuwana po promieniu: kamera, która nie wchodzi w ściany, grube pociski, trafienie mieczem |
+| [Physics.OverlapSphere](api:Physics.OverlapSphere) / [OverlapBox](api:Physics.OverlapBox) | „kto jest w tym miejscu”: atak obszarowy, wybuch, strefa przed postacią |
+
+```csharp
+// atak obszarowy bossa: bez alokacji, wynik do bufora na stosie, encje rosnąco (deterministycznie)
+Span<EntityId> near = stackalloc EntityId[32];
+int n = Physics.OverlapSphere(bossPosition, 4f, near, ignore: boss, layers: LayerMask.Of(PhysicsLayers.Player));
+foreach (var e in near[..n])
+    World.Get<Health>(e).Current -= 20;
+
+// kamera trzecioosobowa z kolizją (system klienta)
+if (Physics.SphereCast(head, 0.3f, back, distance, out var hit, ignore: player))
+    distance = hit.Distance;   // jak daleko doszedł środek kuli
+```
+
+- Wynik `OverlapSphere` / `OverlapBox` to liczba encji zapisanych do bufora. Jeśli równa się jego długości, mogło ich być więcej.
+- Postacie są znajdowane na serwerze (mają tam ciało). Na kliencie zapytania nie widzą jego własnej, przewidywanej postaci.
+- `SphereCast`, który zaczyna w czymś, zwraca trafienie z `Distance = 0`.
+
 ## Warstwy kolizji
 
 Każdy [Collider](api:Collider) i [CharacterController](api:CharacterController) ma pole `Layer` (0..31, domyślnie 0 = *Default*). Nazwy warstw i macierz „kto z kim koliduje” ustawiasz w Ustawieniach projektu → **Physics → Collision layers** (zapis w `ProjectSettings/Physics.json`: `layers` i pary, które się *nie* zderzają, `ignoredLayerPairs`). Domyślnie wszystko koliduje ze wszystkim. Inspektor pokazuje pole `Layer` jako listę nazw.

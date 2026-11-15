@@ -32,6 +32,12 @@ public:
     void writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) override;
     bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
                  uint32_t layerMask = ~0u) const override;
+    size_t overlapSphere(Vec3 center, float radius, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+                         uint32_t layerMask = ~0u) const override;
+    size_t overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+                      uint32_t layerMask = ~0u) const override;
+    bool sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
+                    uint32_t layerMask = ~0u) const override;
     void addImpulse(EntityId e, Vec3 impulse) override;
     size_t bodyCount() const override;
     size_t characterCount() const override;

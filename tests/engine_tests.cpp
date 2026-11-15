@@ -1938,6 +1938,57 @@ static void testPhysicsLayers() {
     CHECK((entered == std::vector<std::pair<EntityId, EntityId>>{{zone, crate}}));
 }
 
+// Overlap and sphere-cast queries: sorted results, ignore, layer masks, zones never found, a
+// small buffer, a rotated box, a cast that stops at a wall (camera collision).
+static void testPhysicsQueries() {
+    PhysicsSettings settings;
+    settings.layers = {"Default", "Player", "Enemy"};
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server, settings);
+    const EntityId ground = addBox(world, {0, -1, 0}, {100, 1, 100}, BodyMotion::Static, false);
+    const EntityId wall = addBox(world, {0, 0, 5}, {10, 3, 1}, BodyMotion::Static, false);  // z = 4.5 .. 5.5
+    EntityId enemies[3];
+    for (int i = 0; i < 3; ++i) {
+        enemies[i] = addBox(world, {-20.0f + 2.0f * static_cast<float>(i), 0, 0}, {1, 1, 1}, BodyMotion::Kinematic, true);
+        world.get<Collider>(enemies[i])->layer = 2;
+    }
+    const EntityId zone = addBox(world, {-18, 0, 0}, {10, 3, 10}, BodyMotion::Static, false);
+    world.get<Collider>(zone)->trigger = 1;
+    const EntityId hero = world.create();
+    world.add<Transform>(hero)->position = {-18, 0, 1.5f};
+    *world.add<CharacterController>(hero) = CharacterController{};
+    world.get<CharacterController>(hero)->layer = 1;
+    physics.sync(world, 1.0f / 20);
+
+    EntityId out[16];
+    size_t n = physics.overlapSphere({-18, 0.5f, 0}, 3.0f, out, 16);
+    CHECK(n == 5);  // the ground, 3 enemies, the hero; never the zone
+    CHECK(std::is_sorted(out, out + n) && std::find(out, out + n, zone) == out + n && std::find(out, out + n, ground) != out + n);
+    CHECK(physics.overlapSphere({-18, 0.5f, 0}, 3.0f, out, 16, kInvalidEntity, 1u << 2) == 3 && out[0] == enemies[0] && out[2] == enemies[2]);
+    CHECK(physics.overlapSphere({-18, 0.5f, 0}, 3.0f, out, 16, enemies[1], 1u << 2) == 2 && out[0] == enemies[0] && out[1] == enemies[2]);
+    CHECK(physics.overlapSphere({-18, 0.5f, 0}, 3.0f, out, 16, kInvalidEntity, 1u << 1) == 1 && out[0] == hero);  // characters too
+    CHECK(physics.overlapSphere({-18, 0.5f, 0}, 3.0f, out, 2, kInvalidEntity, 1u << 2) == 2 && out[0] == enemies[0]);  // buffer full
+    CHECK(physics.overlapSphere({-18, 30, 0}, 1.0f, out, 16) == 0);
+    // a thin box along X catches the row of enemies; turned 90 degrees around Y it only catches the middle one
+    CHECK(physics.overlapBox({-18, 0.5f, 0}, {3.0f, 0.2f, 0.2f}, Quat{}, out, 16, kInvalidEntity, 1u << 2) == 3);
+    CHECK(physics.overlapBox({-18, 0.5f, 0}, {3.0f, 0.2f, 0.2f}, quatFromYawPitchRoll(1.5707963f), out, 16, kInvalidEntity, 1u << 2) == 1 &&
+          out[0] == enemies[1]);
+
+    // a sphere moving towards the wall stops when it touches it: center at z = 4.5 - radius
+    RaycastHit hit;
+    CHECK(physics.sphereCast({0, 1.5f, 0}, 0.5f, {0, 0, 1}, 20, hit) && hit.entity == wall);
+    CHECK(std::abs(hit.distance - 4.0f) < 0.05f && std::abs(hit.point.z - 4.5f) < 0.05f && hit.normal.z < -0.9f);
+    CHECK(!physics.sphereCast({0, 1.5f, 0}, 0.5f, {0, 0, 1}, 3.0f, hit));                      // too short
+    CHECK(!physics.sphereCast({0, 1.5f, 0}, 0.5f, {0, 0, 1}, 20, hit, wall, 1u << 0) || hit.entity != wall);  // ignored
+    CHECK(!physics.sphereCast({0, 1.5f, 0}, 0.5f, {0, 0, 1}, 20, hit, kInvalidEntity, 1u << 2));  // only enemies: nothing that way
+    // through the zone, into the row of enemies
+    CHECK(physics.sphereCast({-30, 0.5f, 0}, 0.25f, {1, 0, 0}, 30, hit, kInvalidEntity, 1u << 2) && hit.entity == enemies[0]);
+}
+
 // The server spawns a character for every player (owned by that player) on a ground with a
 // wall; the test drives client 0 like a player would.
 class PredictionTestModule final : public IGameModule {
@@ -3709,6 +3760,7 @@ int main(int argc, char** argv) {
         {"physics world (Jolt)", testPhysicsWorld},
         {"physics zones (triggers)", testPhysicsTriggers},
         {"physics collision layers", testPhysicsLayers},
+        {"physics queries (overlaps, sphere cast)", testPhysicsQueries},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
