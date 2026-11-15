@@ -4,7 +4,11 @@
 // decides (C#: Session.StartLocal / Connect / Leave); the program that runs the clients carries it out:
 // the game client (GameSession) and the editor's play mode (PlaySession).
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
+
+#include "me/replication/Auth.h"
 
 namespace me {
 
@@ -41,5 +45,9 @@ public:
 // nothing runs clients. Set by whoever runs them, cleared before they go.
 void setSessionControl(ISessionControl* control);
 ISessionControl* sessionControl();
+
+// Keeps an offline client offline (a menu) while open() is false, then asks `inner` (package
+// me.auth: the player signs in) or lets the client connect without a credential (inner null).
+std::unique_ptr<ICredentialSource> gatedCredentials(std::function<bool()> open, std::unique_ptr<ICredentialSource> inner);
 
 }  // namespace me

@@ -1,6 +1,7 @@
 #include "me/scripting/ManagedModule.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #include <nlohmann/json.hpp>
@@ -9,6 +10,7 @@
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/runtime/Session.h"
 #include "me/scripting/DotNetHost.h"
 #include "me/world/Builtins.h"
 #include "ManagedAuth.h"
@@ -256,6 +258,32 @@ const abi::NativeApi& nativeApi() {
             else process->kick(client, reason ? reason : "");
         };
         a.clientDisconnect = [](void* c) { static_cast<ClientHost*>(c)->disconnect(); };
+        a.sessionMode = [](void* c) -> int32_t {
+            const ISessionControl* session = sessionControl();
+            return session ? static_cast<int32_t>(session->mode(*static_cast<ClientHost*>(c))) : 0;
+        };
+        a.sessionCaps = []() -> int32_t {
+            const ISessionControl* session = sessionControl();
+            return session ? (session->canStartLocal() ? 1 : 0) | (session->canConnect() ? 2 : 0) : 0;
+        };
+        a.sessionStartLocal = [](void* c, const char* map, const char* save, char* error, uint32_t capacity) -> int32_t {
+            std::string why = "no game session in this process";
+            ISessionControl* session = sessionControl();
+            if (session && session->startLocal(*static_cast<ClientHost*>(c), LocalGame{map ? map : "", save ? save : ""}, &why)) return 1;
+            if (error && capacity) std::snprintf(error, capacity, "%s", why.c_str());
+            return 0;
+        };
+        a.sessionConnect = [](void* c, const char* address, char* error, uint32_t capacity) -> int32_t {
+            std::string why = "no game session in this process";
+            ISessionControl* session = sessionControl();
+            if (session && session->connect(*static_cast<ClientHost*>(c), address ? address : "", &why)) return 1;
+            if (error && capacity) std::snprintf(error, capacity, "%s", why.c_str());
+            return 0;
+        };
+        a.sessionLeave = [](void* c) {
+            if (ISessionControl* session = sessionControl()) session->leave(*static_cast<ClientHost*>(c));
+        };
+        a.processIsLocal = [](void* p) -> int32_t { return p && static_cast<IInstanceHost*>(p)->isLocal() ? 1 : 0; };
         a.clientMap = [](void* c, const char** map, uint32_t* instance) -> uint32_t {
             const ClientHost* client = static_cast<ClientHost*>(c);
             if (map) *map = client->map().c_str();

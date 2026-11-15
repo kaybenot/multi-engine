@@ -11,6 +11,8 @@
 #include "me/net/LoopbackTransport.h"
 #include "me/runtime/GameModule.h"
 #include "me/runtime/LocalServer.h"
+#include "me/runtime/ProjectSettings.h"
+#include "me/runtime/Session.h"
 
 namespace me {
 class PackageSet;
@@ -46,6 +48,11 @@ struct PlaySettings {
     // Without package me.auth test clients play as the account "local", like the player of a local
     // game (gameType singleplayer / both). False: no accounts (a networked game without me.auth).
     bool localAccount = false;
+    // Player > Game type and Start mode: how test clients start and what the game's code hears from
+    // Session (C#). Play mode stands in for the build: the play server is the local server of a
+    // local game and the dedicated server of a networked one (see PlaySession's ISessionControl).
+    GameType gameType = GameType::Multiplayer;
+    StartMode startMode = StartMode::Auto;
 };
 
 // What the editor runs when you press Play: one server and N clients in the same process,
@@ -55,10 +62,19 @@ struct PlaySettings {
 // the game client; play mode adds test clients and simulated network conditions.
 // `packages` (the project's active packages) add components and hook into every world
 // (NetcodeHooks); it must outlive the session.
-class PlaySession {
+//
+// Session (C#) in play mode (ISessionControl): play mode stands in for what the build would do.
+//  - Start mode Auto: test clients join the play server at once, as Local (singleplayer) or Remote
+//    (multiplayer, both: the built client would connect); Menu: they stay offline (None) until their
+//    code calls StartLocal (Local) or Connect (Remote: the address is ignored, the play server stands
+//    in for the dedicated server).
+//  - Net.IsLocal of the play server: singleplayer true, multiplayer false, both: as the last request.
+//  - Leave: that test client starts again offline (fresh game code, Mode None), like a game client
+//    going back to its menu; the play server keeps running (Stop ends play mode).
+class PlaySession final : public ISessionControl {
 public:
     PlaySession(IGameModule& module, PlaySettings settings, const PackageSet* modules = nullptr);
-    ~PlaySession();
+    ~PlaySession() override;
 
     bool start();
     void stop();
@@ -81,7 +97,27 @@ public:
     const ComponentRegistry& components() const { return components_; }
     const RpcRegistry& rpcs() const { return rpcs_; }
 
+    // ISessionControl: what a test client's game code asks (C#: Session); see above.
+    SessionMode mode(const ClientHost& client) const override;
+    bool canStartLocal() const override { return settings_.gameType != GameType::Multiplayer; }
+    bool canConnect() const override { return settings_.gameType != GameType::Singleplayer; }
+    bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) override;
+    bool connect(ClientHost& client, const std::string& address, std::string* error) override;
+    void leave(ClientHost& client) override;
+    SessionMode clientMode(int index) const { return index >= 0 && index < clientCount() ? states_[index].mode : SessionMode::None; }
+
 private:
+    struct TestClient {
+        int index = 0;  // the test client's number (its listener, start map, link)
+        SessionMode mode = SessionMode::None;
+    };
+    SessionMode initialMode() const;
+    std::unique_ptr<ClientHost> makeClient(int index);
+    int positionOf(const ClientHost& client) const;
+    TestClient* stateOfIndex(int index);
+    void restartLeaving();
+    std::vector<TestClient> states_;  // parallel to clients_
+    std::vector<int> leaving_;        // test client numbers to start again offline (Leave)
     IGameModule& module_;
     const PackageSet* modules_;
     PlaySettings settings_;

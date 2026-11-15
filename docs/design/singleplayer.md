@@ -75,6 +75,7 @@ public sealed class MainMenuSystem : ClientSystem
 
 - `Session.Mode`: `None` (menu), `Local`, `Remote`; `Session.IsLocal`.
 - Po stronie serwera: `Net.IsLocal` w `ServerNet` / `GlobalNet` (np. pauza dozwolona tylko lokalnie, brak limitów anty-spam).
+- Tryb gry edytora odgrywa zbudowaną grę (dopisane przy wdrożeniu): przy `startMode = auto` klienci testowi od razu są w grze jako `Local` (singleplayer) albo `Remote` (multiplayer, both: zbudowany klient by się połączył), przy `menu` zostają offline. `Net.IsLocal` serwera trybu gry: singleplayer `true`, multiplayer `false` (serwer trybu gry zastępuje dedykowany), both: według ostatniej prośby klienta. Gdyby tryb gry zawsze zwracał `Local`, gra wieloosobowa testowana w edytorze szłaby inną ścieżką kodu niż po zbudowaniu (np. przycisk zapisu dostępny tylko lokalnie). `Connect` w trybie gry łączy z serwerem trybu gry (adres jest pomijany), `Leave` uruchamia tego klienta testowego od nowa offline, serwer działa dalej.
 
 ### 4.4 Czas: pauza i skala
 

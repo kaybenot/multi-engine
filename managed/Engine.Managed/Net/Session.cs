@@ -1,0 +1,174 @@
+using System.Runtime.InteropServices;
+using MultiEngine.Interop;
+using MultiEngine.Runtime;
+
+namespace MultiEngine;
+
+/// <summary>Where this client plays (<see cref="Session.Mode"/>).</summary>
+public enum SessionMode
+{
+    /// <summary>Nowhere yet: the client is offline and its code runs without a server (a main menu, a login screen).</summary>
+    None = 0,
+    /// <summary>A local game: the server runs inside this game client, reached through memory (Player &gt; Game type singleplayer or both).</summary>
+    Local = 1,
+    /// <summary>On a server over the network (connected, or connecting).</summary>
+    Remote = 2,
+}
+
+/// <summary>
+/// A local game to start with <see cref="Session.StartLocal"/>: the map players start in and the saved
+/// game to continue. Both are optional.
+/// </summary>
+/// <example>
+/// <code>
+/// Session.StartLocal(new LocalGame { Map = MapNames.Village });          // a new game on that map
+/// Session.StartLocal(new LocalGame { Save = SaveGames.Latest });          // continue the newest saved game
+/// </code>
+/// </example>
+public readonly record struct LocalGame
+{
+    /// <summary>The map players start in (a name from <c>MapNames</c>); null or empty: the default map (Project Settings &gt; Maps).</summary>
+    public string? Map { get; init; }
+    /// <summary>The saved game (slot) to load into the server before the player joins; null or empty: a new game.</summary>
+    public string? Save { get; init; }
+}
+
+/// <summary>
+/// Client: where the game is played, decided by the game's own code. A game client of a game with a
+/// local server (Project Settings &gt; Player &gt; Game type singleplayer or both) can run the server
+/// itself (<see cref="StartLocal"/>); a game with a dedicated server (multiplayer or both) can connect to
+/// one (<see cref="Connect"/>). With Player &gt; Start mode <c>auto</c> the engine does one of them when
+/// the game starts; with <c>menu</c> the client stays offline (<see cref="SessionMode.None"/>) and the
+/// game's menu calls them.
+/// </summary>
+/// <remarks>
+/// <para>Requests are carried out between frames, never while game code runs: the methods return whether
+/// the request was taken (false: a warning in the log says why), and <see cref="SessionChanged"/> tells the
+/// client's systems when the mode changed.</para>
+/// <para>Leaving a game (<see cref="Leave"/>) or losing the connection ends this client's world: the
+/// engine starts a new client, offline, whose systems start again (<c>OnStart</c>) with
+/// <see cref="Mode"/> = <see cref="SessionMode.None"/>. Going from the menu into a game keeps the client
+/// and its systems.</para>
+/// <para>The game's code does not change between a local and a networked game: server systems run on the
+/// local server, client systems on the client, messages and replication go through memory.
+/// Server code can tell them apart with <see cref="ServerNet.IsLocal"/>.</para>
+/// <para>Play mode in the editor stands in for the built game: Start mode <c>auto</c> puts test clients into
+/// the game at once (<see cref="SessionMode.Local"/> for singleplayer, <see cref="SessionMode.Remote"/>
+/// otherwise), <c>menu</c> leaves them offline. <see cref="Connect"/> joins the play server (the address is
+/// ignored), <see cref="Leave"/> starts that test client again offline while the play server keeps running.</para>
+/// <para>Use it from client systems; on the server it throws.</para>
+/// </remarks>
+/// <example>
+/// A main menu (Player &gt; Start mode: menu):
+/// <code>
+/// public sealed class MainMenuSystem : ClientSystem
+/// {
+///     public override void OnTick(float dt)
+///     {
+///         if (Session.Mode != SessionMode.None) return;              // in a game: no menu
+///         if (Input.WasPressed(Key.N)) Session.StartLocal(new LocalGame { Map = MapNames.Village });
+///         if (Input.WasPressed(Key.J) &amp;&amp; Session.CanConnect) Session.Connect("127.0.0.1:7777");
+///     }
+///
+///     [Handler]
+///     void OnSession(in SessionChanged e) =&gt; Log.Info($"now {e.Mode} (was {e.Previous})");
+/// }
+/// </code>
+/// </example>
+public static unsafe class Session
+{
+    /// <summary>Where this client plays now.</summary>
+    public static SessionMode Mode => (SessionMode)Native.Api->SessionGetMode(Client());
+
+    /// <summary>True in a local game: the server runs inside this game client.</summary>
+    public static bool IsLocal => Mode == SessionMode.Local;
+
+    /// <summary>The game can run the server itself (Player &gt; Game type singleplayer or both).</summary>
+    public static bool CanStartLocal => (Native.Api->SessionCaps() & 1) != 0;
+
+    /// <summary>The game can play on a server over the network (Player &gt; Game type multiplayer or both).</summary>
+    public static bool CanConnect => (Native.Api->SessionCaps() & 2) != 0;
+
+    /// <summary>
+    /// Starts a local game: the server runs in this process with the game's server code and maps, and this
+    /// client joins it. From the menu (<see cref="SessionMode.None"/>) the client keeps its systems; from
+    /// another game that game ends first.
+    /// </summary>
+    /// <param name="game">The start map and the saved game to continue (both optional).</param>
+    /// <returns>True when the request was taken; false (with a warning in the log) when the game has no local
+    /// server, the map does not exist or (play mode) the client is already in a game.</returns>
+    /// <example>
+    /// <code>
+    /// if (Session.CanStartLocal) Session.StartLocal(new LocalGame { Map = MapNames.Village, Save = "slot1" });
+    /// </code>
+    /// </example>
+    public static bool StartLocal(LocalGame game)
+    {
+        void* client = Client();
+        using var map = new Utf8String(game.Map ?? "");
+        using var save = new Utf8String(game.Save ?? "");
+        byte* error = stackalloc byte[256];
+        if (Native.Api->SessionStartLocal(client, map.Ptr, save.Ptr, error, 256) != 0) return true;
+        Log.Warn($"Session.StartLocal: {Marshal.PtrToStringUTF8((IntPtr)error)}");
+        return false;
+    }
+
+    /// <summary>Connects to a game server over the network (a game with a dedicated server: multiplayer or both).</summary>
+    /// <param name="address">"host" or "host:port" (the port of Project Settings &gt; Network when missing).</param>
+    /// <returns>True when the request was taken; false (with a warning in the log) for a singleplayer game.</returns>
+    /// <example>
+    /// <code>
+    /// Session.Connect("play.example.com:7777");
+    /// </code>
+    /// </example>
+    public static bool Connect(string address)
+    {
+        void* client = Client();
+        using var text = new Utf8String(address);
+        byte* error = stackalloc byte[256];
+        if (Native.Api->SessionConnect(client, text.Ptr, error, 256) != 0) return true;
+        Log.Warn($"Session.Connect: {Marshal.PtrToStringUTF8((IntPtr)error)}");
+        return false;
+    }
+
+    /// <summary>
+    /// Leaves the game: a local game's server stops (after saving the game, see <c>SaveGames</c>), a
+    /// connection closes. The client starts again offline (a new world, Mode <see cref="SessionMode.None"/>):
+    /// the game's menu.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// if (Input.WasPressed(Key.Escape) &amp;&amp; Session.Mode != SessionMode.None) Session.Leave();
+    /// </code>
+    /// </example>
+    public static void Leave() => Native.Api->SessionLeave(Client());
+
+    private static void* Client()
+    {
+        if (WorldContext.Current is not ClientContext client)
+            throw new InvalidOperationException("Session is for client systems (the server's code runs where the client put it)");
+        return (void*)client.NativeHost;
+    }
+}
+
+/// <summary>
+/// Client: <see cref="Session.Mode"/> changed, e.g. the menu started a local game or connected. Sent to
+/// the client's own systems at the start of the frame that sees the change.
+/// </summary>
+/// <example>
+/// <code>
+/// [Handler]
+/// void OnSession(in SessionChanged e)
+/// {
+///     menuVisible = e.Mode == SessionMode.None;
+/// }
+/// </code>
+/// </example>
+[Event("MultiEngine.SessionChanged")]
+public partial struct SessionChanged : IEvent
+{
+    /// <summary>Where the client plays now.</summary>
+    public SessionMode Mode;
+    /// <summary>Where it played before.</summary>
+    public SessionMode Previous;
+}

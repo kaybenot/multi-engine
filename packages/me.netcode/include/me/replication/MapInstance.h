@@ -100,6 +100,8 @@ public:
     // Who the player is (me/replication/Auth.h); null for a server without an authenticator.
     // Thread-safe while the instances tick (accounts only change between ticks).
     virtual const PlayerAccount* accountOf(ClientId /*client*/) const { return nullptr; }
+    // The server runs inside a game client: a local game (gameType singleplayer / both). C#: Net.IsLocal.
+    virtual bool isLocal() const { return false; }
 
     // ---- the process (see ServerHost for what they do)
     virtual bool transfer(ClientId client, std::string_view map, uint64_t group = 0, std::string spawn = {}) = 0;

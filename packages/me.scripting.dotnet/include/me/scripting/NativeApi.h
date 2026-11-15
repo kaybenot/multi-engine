@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 14;
+inline constexpr uint32_t kApiVersion = 15;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -142,6 +142,17 @@ struct NativeApi {
     void (*processReject)(void* process, uint32_t client, const char* code, const char* reason, const char* details);
     // The client leaves the server (signing out); the game client comes back offline.
     void (*clientDisconnect)(void* client);
+    // v15: where a client plays (me/runtime/Session.h, the process's ISessionControl: the game client's
+    // GameSession or play mode). mode: me::SessionMode (0 None, 1 Local, 2 Remote). caps: bit 0 local
+    // games, bit 1 connecting. startLocal / connect: 1 = taken (carried out between frames), 0 = refused
+    // with the reason in error (UTF-8, as much as fits).
+    int32_t (*sessionMode)(void* client);
+    int32_t (*sessionCaps)();
+    int32_t (*sessionStartLocal)(void* client, const char* map, const char* save, char* error, uint32_t capacity);
+    int32_t (*sessionConnect)(void* client, const char* address, char* error, uint32_t capacity);
+    void (*sessionLeave)(void* client);
+    // v15: the server runs inside a game client (a local game; IInstanceHost::isLocal).
+    int32_t (*processIsLocal)(void* process);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

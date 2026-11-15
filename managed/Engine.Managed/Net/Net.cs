@@ -18,6 +18,24 @@ public sealed unsafe class ServerNet
     /// <summary>Current server tick (advances by 1 every 1/tickRate seconds).</summary>
     public uint Tick => Native.Api->ServerTick(_server);
 
+    /// <summary>
+    /// True when this server runs inside a game client: a local game (Project Settings &gt; Player &gt; Game type
+    /// singleplayer or both, <see cref="Session.StartLocal"/>). False on a dedicated server. In the editor's play
+    /// mode it follows the game type: true for singleplayer, false for multiplayer (play mode stands in for the
+    /// dedicated server), for both as the last <see cref="Session"/> request of a test client.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// [Handler]
+    /// void OnCheat(Player from, GiveGoldRequest msg)
+    /// {
+    ///     if (!Net.IsLocal) return;                // cheats only in a local game, never on a shared server
+    ///     World.Get&lt;Wallet&gt;(Net.CharacterOf(from)).Gold += msg.Amount;
+    /// }
+    /// </code>
+    /// </example>
+    public bool IsLocal => Native.Api->ProcessIsLocal(Native.Api->ServerProcess(_server)) != 0;
+
     /// <summary>Sends a [ClientRpc] message to one player.</summary>
     /// <param name="to">The receiving player.</param>
     /// <param name="message">The message; its [ClientRpc] attribute decides reliable or not.</param>
@@ -108,6 +126,14 @@ public sealed unsafe class GlobalNet
     private readonly void* _process;
 
     internal GlobalNet(void* process) { _process = process; }
+
+    /// <summary>True when this server runs inside a game client: a local game (see <see cref="ServerNet.IsLocal"/>).</summary>
+    /// <example>
+    /// <code>
+    /// if (!Net.IsLocal) RateLimit(from);   // anti-spam only where other players are
+    /// </code>
+    /// </example>
+    public bool IsLocal => Native.Api->ProcessIsLocal(_process) != 0;
 
     /// <summary>Every player in the game (any map, or on the way to one), by id.</summary>
     public Player[] Players

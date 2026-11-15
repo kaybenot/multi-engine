@@ -119,6 +119,11 @@ public:
     // Threads that ticked instances in the last tick (1: one after another).
     uint32_t tickThreads() const { return tickThreads_; }
 
+    // A local game: the server runs inside a game client (LocalServer). Game code asks with
+    // Net.IsLocal (pausing allowed, no anti-spam limits, ...).
+    void setLocal(bool local) { local_ = local; }
+    bool isLocal() const override { return local_; }
+
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }  // ticks since the process started
@@ -206,6 +211,7 @@ private:
     std::atomic<MapInstanceId> nextInstanceId_{1};  // (openInstance may reserve one during the tick)
 
     Tick tick_ = 0;
+    std::atomic<bool> local_{false};  // read by instances on worker threads
     ClientId nextClientId_ = 1;
     std::unordered_map<ConnectionId, Connection> connections_;
     std::unordered_map<ClientId, ConnectionId> clientConnections_;

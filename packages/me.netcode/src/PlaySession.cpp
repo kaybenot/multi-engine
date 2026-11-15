@@ -1,6 +1,7 @@
 #include "me/runtime/PlaySession.h"
 
 #include <cstdlib>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -59,6 +60,7 @@ bool PlaySession::start() {
     server.network = settings_.network;
     server.seed = settings_.seed;
     server.localAccount = settings_.localAccount;
+    server.local = settings_.gameType == GameType::Singleplayer;  // multiplayer: it stands in for the dedicated server
     local_ = std::make_unique<LocalServer>(
         module_, components_, rpcs_, &maps_,
         [this](const std::string& map, const LocalServer::SceneLoader& load) {
@@ -111,16 +113,33 @@ MapInstance* PlaySession::placeTestClient(ClientId client, ConnectionId link) {
 }
 
 int PlaySession::addClient() {
-    // The client connects once it has its credential (me.auth; at once without it). The loopback network
-    // numbers links 1, 2, ... in the order they connect, which is the order clients get their credentials.
-    const int index = nextClientIndex_;
+    const int index = nextClientIndex_++;
+    states_.push_back({index, initialMode()});
+    clients_.push_back(makeClient(index));
+    return static_cast<int>(clients_.size()) - 1;
+}
+
+SessionMode PlaySession::initialMode() const {
+    if (settings_.startMode == StartMode::Menu) return SessionMode::None;
+    return settings_.gameType == GameType::Singleplayer ? SessionMode::Local : SessionMode::Remote;
+}
+
+std::unique_ptr<ClientHost> PlaySession::makeClient(int index) {
+    // The client connects once it has somewhere to go (Session: at once with Start mode Auto) and its
+    // credential (me.auth; at once without it). The loopback network numbers links 1, 2, ... in the
+    // order they connect, which is the order clients get their credentials.
     auto connect = [this, index](std::string*) -> std::unique_ptr<ITransport> {
         clientOfLink_[++linksMade_] = index;
         return local_->connect();
     };
     auto client = std::make_unique<ClientHost>(ClientHost::TransportFactory(connect), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
-    client->setCredentialSource(module_.createCredentialSource(*client, index));
+    client->setCredentialSource(gatedCredentials(
+        [this, index] {
+            const TestClient* state = stateOfIndex(index);
+            return state && state->mode != SessionMode::None;
+        },
+        module_.createCredentialSource(*client, index)));
     // The client part of a map (ClientOnly and Static entities): the start map now, before game
     // code starts (cameras are there for OnStart), others when the server moves the client.
     client->setMapLoader([this](ClientHost& host, const std::string& map) {
@@ -140,16 +159,98 @@ int PlaySession::addClient() {
         }
         return created;
     });
-    if (std::string start = startOf(nextClientIndex_); !start.empty()) client->preloadMap(start.substr(0, start.rfind('#')));
-    client->setListener(module_.createClientListener(*client, nextClientIndex_++));
-    clients_.push_back(std::move(client));
-    return static_cast<int>(clients_.size()) - 1;
+    if (std::string start = startOf(index); !start.empty()) client->preloadMap(start.substr(0, start.rfind('#')));
+    client->setListener(module_.createClientListener(*client, index));
+    return client;
 }
 
 void PlaySession::removeClient(int index) {
     if (index < 0 || index >= clientCount()) return;
     notifyClientDestroyed(modules_, *clients_[index]);
     clients_.erase(clients_.begin() + index);  // destroying the endpoint disconnects it
+    states_.erase(states_.begin() + index);
+}
+
+// ---- Session (C#) of the test clients
+
+int PlaySession::positionOf(const ClientHost& client) const {
+    for (size_t i = 0; i < clients_.size(); ++i)
+        if (clients_[i].get() == &client) return static_cast<int>(i);
+    return -1;
+}
+
+PlaySession::TestClient* PlaySession::stateOfIndex(int index) {
+    for (TestClient& s : states_)
+        if (s.index == index) return &s;
+    return nullptr;
+}
+
+SessionMode PlaySession::mode(const ClientHost& client) const {
+    const int at = positionOf(client);
+    return at < 0 ? SessionMode::None : states_[at].mode;
+}
+
+bool PlaySession::startLocal(ClientHost& client, const LocalGame& game, std::string* error) {
+    const int at = positionOf(client);
+    if (at < 0) return false;
+    if (!canStartLocal()) {
+        if (error) *error = "this game has no local server (Project Settings > Player > Game type: multiplayer)";
+        return false;
+    }
+    if (states_[at].mode != SessionMode::None) {
+        if (error) *error = "already in a game: Session.Leave first";
+        return false;
+    }
+    if (!game.map.empty()) {
+        if (!maps_.find(game.map)) {
+            if (error) *error = "no map " + game.map + " in this game";
+            return false;
+        }
+        const auto index = static_cast<size_t>(states_[at].index);
+        if (settings_.clientStartMaps.size() <= index) settings_.clientStartMaps.resize(index + 1);
+        settings_.clientStartMaps[index] = game.map;
+    }
+    states_[at].mode = SessionMode::Local;
+    local_->server().setLocal(true);
+    logInfo("play: client {} starts a local game{} (the play server stands in for its local server)", states_[at].index,
+            game.map.empty() ? std::string() : " on " + game.map);
+    return true;
+}
+
+bool PlaySession::connect(ClientHost& client, const std::string& address, std::string* error) {
+    const int at = positionOf(client);
+    if (at < 0) return false;
+    if (!canConnect()) {
+        if (error) *error = "this game does not play over the network (Project Settings > Player > Game type: singleplayer)";
+        return false;
+    }
+    if (states_[at].mode != SessionMode::None) {
+        if (error) *error = "already in a game: Session.Leave first";
+        return false;
+    }
+    states_[at].mode = SessionMode::Remote;
+    if (settings_.gameType == GameType::Both) local_->server().setLocal(false);
+    logInfo("play: client {} connects to {} (the play server stands in for it)", states_[at].index, address);
+    return true;
+}
+
+void PlaySession::leave(ClientHost& client) {
+    const int at = positionOf(client);
+    if (at >= 0) leaving_.push_back(states_[at].index);  // between frames: its code is running now
+}
+
+void PlaySession::restartLeaving() {
+    for (const int index : std::exchange(leaving_, {})) {
+        for (size_t at = 0; at < clients_.size(); ++at) {
+            if (states_[at].index != index) continue;
+            notifyClientDestroyed(modules_, *clients_[at]);
+            clients_[at].reset();  // disconnects; the server hears the player left
+            states_[at].mode = SessionMode::None;
+            clients_[at] = makeClient(index);
+            logInfo("play: client {} left the game (offline again)", index);
+            break;
+        }
+    }
 }
 
 void PlaySession::stop() {
@@ -159,12 +260,15 @@ void PlaySession::stop() {
     for (auto& c : clients_) notifyClientDestroyed(modules_, *c);
     if (local_ && local_->running()) local_->server().closeAllInstances();
     clients_.clear();
+    states_.clear();
+    leaving_.clear();
     local_.reset();
     running_ = false;
 }
 
 void PlaySession::update(float dt) {
     if (!running_) return;
+    restartLeaving();
     local_->update(dt);  // the server first: clients see this frame's ticks
     for (auto& c : clients_) {
         ME_PROFILE_SCOPE("Client update");

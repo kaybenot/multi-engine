@@ -1089,6 +1089,66 @@ static void testLocalServerGame() {
     for (int i = 0; i < 30; ++i) menuSession.update(dt);
     CHECK(menuSession.mode() == SessionMode::None && menuSession.localServer() == nullptr);
     CHECK(menuSession.client() && menuSession.client()->phase() == ClientHost::Phase::Offline);
+    // what the game's code asks through ISessionControl (C#: Session.StartLocal) is carried out next frame
+    CHECK(menuSession.startLocal(*menuSession.client(), LocalGame{}, &error));
+    CHECK(menuSession.mode() == SessionMode::None);  // not yet: between frames
+    for (int i = 0; i < 60; ++i) menuSession.update(dt);
+    CHECK(menuSession.mode(*menuSession.client()) == SessionMode::Local && menuSession.client()->connected());
+    CHECK(menuSession.localServer()->server().isLocal());
+}
+
+// Session (C#) in play mode: test clients start as the built game would (Player > Start mode), the
+// game's code takes them into the play server (StartLocal / Connect) and back offline (Leave).
+static void testPlayModeSession() {
+    demo::NativeDemoModule module({.npcCount = 10, .areaSize = 80.0f});
+    const float dt = 1.0f / 60.0f;
+    {
+        PlaySettings ps;  // a multiplayer game, Start mode Auto: as before, everyone connects
+        ps.clientCount = 1;
+        PlaySession session(module, ps);
+        CHECK(session.start());
+        for (int i = 0; i < 30; ++i) session.update(dt);
+        CHECK(session.client(0).connected());
+        CHECK(session.mode(session.client(0)) == SessionMode::Remote);  // play mode stands in for the dedicated server
+        CHECK(!session.server().isLocal());
+        CHECK(!session.canStartLocal() && session.canConnect());
+    }
+    PlaySettings ps;
+    ps.clientCount = 2;
+    ps.gameType = GameType::Both;
+    ps.startMode = StartMode::Menu;
+    ps.localAccount = true;
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    setSessionControl(&session);
+    for (int i = 0; i < 30; ++i) session.update(dt);
+    CHECK(session.client(0).phase() == ClientHost::Phase::Offline && session.client(1).phase() == ClientHost::Phase::Offline);
+    CHECK(sessionControl()->mode(session.client(0)) == SessionMode::None);
+
+    std::string error;
+    CHECK(sessionControl()->startLocal(session.client(0), LocalGame{}, &error));
+    CHECK(!sessionControl()->startLocal(session.client(0), LocalGame{}, &error) && !error.empty());  // already in a game
+    CHECK(!sessionControl()->startLocal(session.client(1), LocalGame{.map = "NoSuchMap"}, &error));
+    for (int i = 0; i < 30; ++i) session.update(dt);
+    CHECK(session.client(0).connected() && session.client(0).account().accountId == "local");
+    CHECK(session.client(1).phase() == ClientHost::Phase::Offline);  // only the one that asked
+    CHECK(session.server().isLocal());
+
+    CHECK(sessionControl()->connect(session.client(1), "203.0.113.5:7777", &error));
+    for (int i = 0; i < 30; ++i) session.update(dt);
+    CHECK(session.client(1).connected() && session.clientMode(1) == SessionMode::Remote);
+    CHECK(!session.server().isLocal());  // both: as the last request
+    CHECK(session.server().clients().size() == 2);
+
+    // Leave: that test client starts again offline, the play server keeps running
+    sessionControl()->leave(session.client(0));
+    CHECK(session.client(0).connected());  // not yet: between frames
+    for (int i = 0; i < 30; ++i) session.update(dt);
+    CHECK(session.clientCount() == 2);
+    CHECK(session.client(0).phase() == ClientHost::Phase::Offline && session.clientMode(0) == SessionMode::None);
+    CHECK(session.server().clients().size() == 1);
+    CHECK(session.client(1).connected());
+    setSessionControl(nullptr);
 }
 
 static void testNativeDemoGameplay() {
@@ -3142,6 +3202,7 @@ int main(int argc, char** argv) {
         {"handshake without authentication", testHandshakeWithoutAuthentication},
         {"game type and local network settings", testGameTypeSettings},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
+        {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
         {"native demo gameplay", testNativeDemoGameplay},
         {"gameplay over UDP (ENet)", testEnetGameplay},
         {"scenes, prefabs and assets", testScenesAndAssets},

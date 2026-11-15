@@ -45,6 +45,9 @@ public:
         // The default map runs from the start (play mode shows its world before anyone joins; a
         // local game starts it before its player connects anyway).
         bool openDefaultMap = true;
+        // ServerHost::isLocal (C#: Net.IsLocal): the server of a local game. Play mode sets it by the
+        // project's game type (it stands in for the dedicated server of a multiplayer game).
+        bool local = true;
     };
 
     // maps: may be null or empty (an empty world, the instance "Main"); scenes: may be empty.

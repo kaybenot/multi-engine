@@ -330,6 +330,21 @@ internal sealed unsafe class ClientContext : WorldContext
         Net = new ClientNet(client, World);
         Input = new Input(client, this);
         Index = index;
+        _session = (SessionMode)Native.Api->SessionGetMode(client);  // what OnStart sees
+    }
+
+    private SessionMode _session;
+
+    /// <summary>Start of a frame: SessionChanged for the client's systems when Session.Mode changed (the menu went into a game).</summary>
+    internal void CheckSession()
+    {
+        var mode = (SessionMode)Native.Api->SessionGetMode(_client);
+        if (mode == _session) return;
+        var previous = _session;
+        _session = mode;
+        Events.ClearSource();
+        Events.Emit(new SessionChanged { Mode = mode, Previous = previous });
+        Events.Dispatch();
     }
 
     public override string Name => $"client {Index}";

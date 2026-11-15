@@ -49,6 +49,7 @@ bool LocalServer::start() {
     time_ = accumulator_ = 0.0;
 
     server_ = std::make_unique<ServerHost>(serverTransport(), components_, rpcs_, settings_.server);
+    server_->setLocal(settings_.local);
     notifyServerCreated(packages_, *server_);
     if (maps_ && !maps_->empty()) server_->setMaps(maps_);
     // Every map instance: the packages attach to it, its map's scenes become its initial state (clients

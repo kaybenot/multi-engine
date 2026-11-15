@@ -14,9 +14,9 @@ ISessionControl* g_sessionControl = nullptr;
 // game's own credential source (package me.auth), or connects without a credential.
 class GatedCredentials final : public ICredentialSource {
 public:
-    GatedCredentials(const GameSession& session, std::unique_ptr<ICredentialSource> inner) : session_(session), inner_(std::move(inner)) {}
+    GatedCredentials(std::function<bool()> open, std::unique_ptr<ICredentialSource> inner) : open_(std::move(open)), inner_(std::move(inner)) {}
     State poll(std::string& provider, std::vector<uint8_t>& credential) override {
-        if (session_.mode() == SessionMode::None) return State::NeedsUser;
+        if (!open_()) return State::NeedsUser;
         return inner_ ? inner_->poll(provider, credential) : State::None;
     }
     void welcomed(const PlayerAccount& account, std::span<const uint8_t> ticket) override {
@@ -27,10 +27,14 @@ public:
     }
 
 private:
-    const GameSession& session_;
+    std::function<bool()> open_;
     std::unique_ptr<ICredentialSource> inner_;
 };
 }  // namespace
+
+std::unique_ptr<ICredentialSource> gatedCredentials(std::function<bool()> open, std::unique_ptr<ICredentialSource> inner) {
+    return std::make_unique<GatedCredentials>(std::move(open), std::move(inner));
+}
 
 const char* sessionModeName(SessionMode mode) {
     switch (mode) {
@@ -162,7 +166,7 @@ void GameSession::createClient() {
     // Before the game code starts: the start map's camera is there in OnStart (also behind a menu).
     const MapDefinition* start = !game_.map.empty() && mode_ == SessionMode::Local ? setup_.maps.find(game_.map) : setup_.maps.defaultMap();
     if (start) client_->preloadMap(start->name);
-    client_->setCredentialSource(std::make_unique<GatedCredentials>(*this, setup_.module->createCredentialSource(*client_, 0)));
+    client_->setCredentialSource(gatedCredentials([this] { return mode_ != SessionMode::None; }, setup_.module->createCredentialSource(*client_, 0)));
     client_->setListener(setup_.module->createClientListener(*client_, 0));
 }
 

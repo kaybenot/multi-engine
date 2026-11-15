@@ -1,4 +1,4 @@
-// The tutorials' C# compiled as a game project (see TutorialSnippets.csproj).
+// The tutorials' C# and the C# of package samples, compiled as game projects (see TutorialSnippets.csproj).
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -15,7 +15,60 @@ int failures = 0;
 foreach (string tutorials in Directory.GetDirectories(Path.Combine(engine, "docs", "tutorials")).Order())
 {
     string language = Path.GetFileName(tutorials);
-    string project = Path.Combine(Path.GetTempPath(), "me_tutorial_snippets", language);
+    string project = NewProject(language);
+
+    // every complete file: [Component]s, messages and events to Shared, systems to their side. A page
+    // that shows a class again (grown by new code) replaces the earlier version, like the reader does.
+    int files = 0;
+    var byType = new Dictionary<string, string>();
+    foreach (string page in Directory.EnumerateFiles(tutorials, "*.md").Order())
+    {
+        int n = 0;
+        foreach (Match m in Regex.Matches(File.ReadAllText(page).Replace("\r\n", "\n"), "```csharp\n(.*?)```", RegexOptions.Singleline))
+        {
+            string code = m.Groups[1].Value;
+            ++n;
+            if (!Regex.IsMatch(code, @"^namespace\s", RegexOptions.Multiline)) continue;  // an illustration, not a file
+            string area = Regex.IsMatch(code, @":\s*(ServerSystem|GlobalSystem)\b") ? "Server"
+                        : Regex.IsMatch(code, @":\s*ClientSystem\b") ? "Client" : "Shared";
+            string type = Regex.Match(code, @"\b(?:class|struct|record)\s+(\w+)").Groups[1].Value;
+            string file = Path.Combine(project, "Scripts", area, $"Tutorial_{Path.GetFileNameWithoutExtension(page)}_{n}.cs");
+            if (byType.TryGetValue(type, out var earlier)) File.Delete(earlier);
+            else ++files;
+            byType[type] = file;
+            File.WriteAllText(file, code);
+        }
+    }
+    if (!Lint(project, $"tutorials ({language}): {files} files compiled as a game project")) ++failures;
+}
+
+// The C# of package samples (packages/<id>/Samples~/<sample>/Scripts) that need nothing but the engine's
+// C#: copied into a game project as the Package Manager imports them.
+foreach (string package in new[] { "me.netcode" })
+{
+    string project = NewProject("samples-" + package);
+    int files = 0;
+    foreach (string sample in Directory.GetDirectories(Path.Combine(engine, "packages", package, "Samples~")).Order())
+    {
+        string scripts = Path.Combine(sample, "Scripts");
+        if (!Directory.Exists(scripts)) continue;
+        foreach (string cs in Directory.EnumerateFiles(scripts, "*.cs", SearchOption.AllDirectories))
+        {
+            string target = Path.Combine(project, "Scripts", Path.GetRelativePath(scripts, cs));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(cs, Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileName(sample) + "_" + Path.GetFileName(cs)));
+            ++files;
+        }
+    }
+    if (!Lint(project, $"samples of {package}: {files} files compiled as a game project")) ++failures;
+}
+Console.WriteLine($"tutorial snippets: {(failures == 0 ? "ok" : failures + " project(s) failed")}");
+return failures == 0 ? 0 : 1;
+
+// A game project from the template, as "New project" makes it, in a temporary folder.
+string NewProject(string name)
+{
+    string project = Path.Combine(Path.GetTempPath(), "me_tutorial_snippets", name);
     if (Directory.Exists(project)) Directory.Delete(project, true);
     CopyFolder(Path.Combine(engine, "templates", "project"), project);
     foreach (string cs in Directory.EnumerateFiles(Path.Combine(project, "Scripts"), "*.cs", SearchOption.AllDirectories))
@@ -40,29 +93,12 @@ foreach (string tutorials in Directory.GetDirectories(Path.Combine(engine, "docs
         "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../Assets/**/*.map\" />\n" +
         "  </ItemGroup>\n</Project>\n");
 
-    // every complete file: [Component]s, messages and events to Shared, systems to their side. A page
-    // that shows a class again (grown by new code) replaces the earlier version, like the reader does.
-    int files = 0;
-    var byType = new Dictionary<string, string>();
-    foreach (string page in Directory.EnumerateFiles(tutorials, "*.md").Order())
-    {
-        int n = 0;
-        foreach (Match m in Regex.Matches(File.ReadAllText(page).Replace("\r\n", "\n"), "```csharp\n(.*?)```", RegexOptions.Singleline))
-        {
-            string code = m.Groups[1].Value;
-            ++n;
-            if (!Regex.IsMatch(code, @"^namespace\s", RegexOptions.Multiline)) continue;  // an illustration, not a file
-            string area = Regex.IsMatch(code, @":\s*(ServerSystem|GlobalSystem)\b") ? "Server"
-                        : Regex.IsMatch(code, @":\s*ClientSystem\b") ? "Client" : "Shared";
-            string type = Regex.Match(code, @"\b(?:class|struct|record)\s+(\w+)").Groups[1].Value;
-            string file = Path.Combine(project, "Scripts", area, $"Tutorial_{Path.GetFileNameWithoutExtension(page)}_{n}.cs");
-            if (byType.TryGetValue(type, out var earlier)) File.Delete(earlier);
-            else ++files;
-            byType[type] = file;
-            File.WriteAllText(file, code);
-        }
-    }
+    return project;
+}
 
+// Compiles the project with the engine's generator and analyzer (warnings are errors) and reports it.
+bool Lint(string project, string what)
+{
     var lint = Process.Start(new ProcessStartInfo("dotnet", $"\"{tools}\" lint \"{project}\" --engine \"{engine}\" --warnaserror")
     {
         RedirectStandardOutput = true,
@@ -71,15 +107,10 @@ foreach (string tutorials in Directory.GetDirectories(Path.Combine(engine, "docs
     string output = lint.StandardOutput.ReadToEnd() + lint.StandardError.ReadToEnd();
     lint.WaitForExit();
     bool ok = lint.ExitCode == 0;
-    Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} tutorials ({language}): {files} files compiled as a game project");
-    if (!ok)
-    {
-        Console.WriteLine(output);
-        ++failures;
-    }
+    Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {what}");
+    if (!ok) Console.WriteLine(output);
+    return ok;
 }
-Console.WriteLine($"tutorial snippets: {(failures == 0 ? "ok" : failures + " language(s) failed")}");
-return failures == 0 ? 0 : 1;
 
 static void CopyFolder(string from, string to)
 {
