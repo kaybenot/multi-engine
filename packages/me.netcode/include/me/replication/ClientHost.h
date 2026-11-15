@@ -129,6 +129,13 @@ public:
     bool mapReady() const { return mapReady_ || time_ - mapChangedAt_ > 1.0; }
 
     void sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliable = true);
+    // Asks the server to pause or resume (C#: Session.RequestPause); the server decides (a local game:
+    // yes; a dedicated server: the game's code). serverPaused() says what it did.
+    void requestPause(bool pause);
+    // The server is paused (C#: ClientNet.ServerPaused): its world stands still, so does the interpolation
+    // here and the prediction of the own character. Game code and drawing go on (menus).
+    bool serverPaused() const { return serverPaused_; }
+    float serverTimeScale() const { return serverTimeScale_; }  // Simulation.TimeScale of the server
     void disconnect();
 
     // Interpolated transform for rendering (renderTick() is in the past by interpolationDelay).
@@ -248,6 +255,8 @@ private:
     bool closed_ = false;
     ClientId id_ = kNoClient;
     uint32_t tickRate_ = 20;
+    bool serverPaused_ = false;
+    float serverTimeScale_ = 1.0f;
     double time_ = 0.0;
 
     Tick latestTick_ = 0;      // newest server tick heard about (timing only)

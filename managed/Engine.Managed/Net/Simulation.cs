@@ -1,5 +1,6 @@
 using System.Numerics;
 using MultiEngine.Interop;
+using MultiEngine.Runtime;
 
 namespace MultiEngine;
 
@@ -39,6 +40,63 @@ public enum SimulationLod
 /// </example>
 public static unsafe class Simulation
 {
+    /// <summary>
+    /// The whole server stands still: no ticks of map instances or global game code (systems, physics,
+    /// animations), <see cref="ServerNet.Tick"/> does not advance. Handlers of messages still run and what
+    /// they send goes out, so a paused game can be resumed. Clients keep drawing and running their code (menus);
+    /// their interpolation and the prediction of their character stop too (<see cref="ClientNet.ServerPaused"/>).
+    /// </summary>
+    /// <remarks>
+    /// Set it on the server (server or global systems): a change made while map instances tick takes effect after
+    /// the tick. Clients ask with <see cref="Session.RequestPause"/>; on a client this property tells whether the
+    /// server is paused and cannot be set.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Set on a client.</exception>
+    /// <example>
+    /// <code>
+    /// [Handler]
+    /// void OnAdminPause(Player from, AdminPause msg)
+    /// {
+    ///     if (IsAdmin(from)) Simulation.Paused = msg.Paused;
+    /// }
+    /// </code>
+    /// </example>
+    public static bool Paused
+    {
+        get => WorldContext.Current is ClientContext client
+            ? Native.Api->ClientServerPaused((void*)client.NativeHost) != 0
+            : Native.Api->ProcessPaused(Process()) != 0;
+        set => Native.Api->ProcessSetPaused(Process(), value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// How fast the server's simulation runs: 1 = real time, 0.5 = slow motion, 2 = twice as fast (0 to 100).
+    /// It scales the dt of server and global systems, of package systems (animation) and of physics; the tick
+    /// rate stays, so clients interpolate as usual, and players' own characters keep their normal speed (their
+    /// movement is predicted on the client). Set on the server; a client reads the server's value.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Set on a client.</exception>
+    /// <example>
+    /// <code>
+    /// Simulation.TimeScale = 0.25f;   // bullet time for everything but the players
+    /// </code>
+    /// </example>
+    public static float TimeScale
+    {
+        get => WorldContext.Current is ClientContext client
+            ? Native.Api->ClientServerTimeScale((void*)client.NativeHost)
+            : Native.Api->ProcessTimeScale(Process());
+        set => Native.Api->ProcessSetTimeScale(Process(), value);
+    }
+
+    private static void* Process() => WorldContext.Current switch
+    {
+        ServerContext s => s.Process,
+        GlobalContext g => g.Process,
+        ClientContext => throw new InvalidOperationException("only the server pauses or scales the simulation: a client asks with Session.RequestPause"),
+        _ => throw new InvalidOperationException("no world is running here: use this from systems (OnStart, OnTick, handlers)"),
+    };
+
     /// <summary>The level of detail at a position.</summary>
     /// <param name="position">A world position.</param>
     public static SimulationLod LodAt(Vector3 position) => Query(position, out _);

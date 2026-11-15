@@ -32,6 +32,9 @@ public:
     virtual void onClientDisconnected(ClientId) {}
     // Every RPC from a player (the player's instance gets it too).
     virtual void onRpc(ClientId /*from*/, RpcId, std::span<const uint8_t> /*payload*/) {}
+    // A player asks to pause (or resume) the server (C#: Session.RequestPause): 1 = yes, 0 = no,
+    // -1 = no opinion (the default rule: yes in a local game, no on a dedicated server).
+    virtual int onPauseRequest(ClientId /*from*/, bool /*pause*/) { return -1; }
 };
 
 // The authoritative server process. It owns the network: connections, the handshake, and which
@@ -47,6 +50,8 @@ public:
 //   3. does what the instances asked of the process meanwhile, instance by instance in order:
 //      their packets, moving players, opening / closing / locking instances, kicks,
 //   4. sends.
+// While the server is paused (setPaused) only 1. and 4. happen: the world, game code, physics and the
+// tick counter stand still; handshakes, RPC handlers and what they send go on.
 // So while an instance ticks the process does not change: game code can read it (instance
 // summaries, players, maps) from any instance, and what it asks happens after the tick (transfer
 // returns whether the request was taken; a move that turns out impossible is logged). The result
@@ -123,6 +128,15 @@ public:
     // Net.IsLocal (pausing allowed, no anti-spam limits, ...).
     void setLocal(bool local) { local_ = local; }
     bool isLocal() const override { return local_; }
+
+    // Pause: no ticks (instances, global game code, physics, the tick counter) until resumed. Clients
+    // are told (SimulationState): they keep drawing, their interpolation and prediction stop too.
+    void setPaused(bool paused) override;
+    bool paused() const override { return paused_; }
+    // Time scale of the simulation: game code's dt, package systems (animation), physics. 1 = real time;
+    // the tick rate stays (clients interpolate as usual), players' own characters keep their speed.
+    void setTimeScale(float scale) override;
+    float timeScale() const override { return timeScale_; }
 
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
@@ -212,6 +226,11 @@ private:
 
     Tick tick_ = 0;
     std::atomic<bool> local_{false};  // read by instances on worker threads
+    std::atomic<bool> paused_{false};
+    std::atomic<float> timeScale_{1.0f};
+    void sendSimulationState(ConnectionId connection);  // paused, time scale, tick
+    void broadcastSimulationState();
+    void handlePauseRequest(Connection& c, bool pause);
     ClientId nextClientId_ = 1;
     std::unordered_map<ConnectionId, Connection> connections_;
     std::unordered_map<ClientId, ConnectionId> clientConnections_;

@@ -284,6 +284,13 @@ const abi::NativeApi& nativeApi() {
             if (ISessionControl* session = sessionControl()) session->leave(*static_cast<ClientHost*>(c));
         };
         a.processIsLocal = [](void* p) -> int32_t { return p && static_cast<IInstanceHost*>(p)->isLocal() ? 1 : 0; };
+        a.processPaused = [](void* p) -> int32_t { return static_cast<IInstanceHost*>(p)->paused() ? 1 : 0; };
+        a.processSetPaused = [](void* p, int32_t paused) { static_cast<IInstanceHost*>(p)->setPaused(paused != 0); };
+        a.processTimeScale = [](void* p) -> float { return static_cast<IInstanceHost*>(p)->timeScale(); };
+        a.processSetTimeScale = [](void* p, float scale) { static_cast<IInstanceHost*>(p)->setTimeScale(scale); };
+        a.clientRequestPause = [](void* c, int32_t pause) { static_cast<ClientHost*>(c)->requestPause(pause != 0); };
+        a.clientServerPaused = [](void* c) -> int32_t { return static_cast<ClientHost*>(c)->serverPaused() ? 1 : 0; };
+        a.clientServerTimeScale = [](void* c) -> float { return static_cast<ClientHost*>(c)->serverTimeScale(); };
         a.clientMap = [](void* c, const char** map, uint32_t* instance) -> uint32_t {
             const ClientHost* client = static_cast<ClientHost*>(c);
             if (map) *map = client->map().c_str();
@@ -333,6 +340,7 @@ public:
     void onRpc(ClientId from, RpcId id, std::span<const uint8_t> p) override {
         x_.rpc(h_, from, id, p.data(), static_cast<int32_t>(p.size()));
     }
+    int onPauseRequest(ClientId from, bool pause) override { return x_.pauseRequested(h_, from, pause ? 1 : 0); }
 
 private:
     const abi::ManagedExports& x_;

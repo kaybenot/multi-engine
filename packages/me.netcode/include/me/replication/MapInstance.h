@@ -102,6 +102,12 @@ public:
     virtual const PlayerAccount* accountOf(ClientId /*client*/) const { return nullptr; }
     // The server runs inside a game client: a local game (gameType singleplayer / both). C#: Net.IsLocal.
     virtual bool isLocal() const { return false; }
+    // Pause and time scale of the whole server (C#: Simulation.Paused / TimeScale). A change asked while
+    // instances tick happens after the tick.
+    virtual bool paused() const { return false; }
+    virtual void setPaused(bool /*paused*/) {}
+    virtual float timeScale() const { return 1.0f; }
+    virtual void setTimeScale(float /*scale*/) {}
 
     // ---- the process (see ServerHost for what they do)
     virtual bool transfer(ClientId client, std::string_view map, uint64_t group = 0, std::string spawn = {}) = 0;
@@ -145,6 +151,8 @@ public:
     void setListener(std::unique_ptr<IServerListener> listener);
     void start();  // calls listener->onStart()
     void tick();   // one fixed step (1 / tickRate); the network is received and flushed by the ServerHost
+    // A paused server: sends what RPC handlers queued for players (no state, no tick).
+    void flushMessages();
 
     World& world() { return world_; }
     const World& world() const { return world_; }
@@ -164,6 +172,9 @@ public:
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }
     double time() const { return static_cast<double>(tick_) * tickInterval(); }  // seconds since the instance started
+    // Simulated seconds: the sum of every tick's dt (time scale applied; a paused server adds nothing).
+    double simulationTime() const { return simulationTime_; }
+    void setSimulationTime(double seconds) { simulationTime_ = seconds; }  // a loaded saved game
 
     // --- players (the ServerHost moves them in and out, and routes their messages here)
     void addMember(ClientId client);     // joined the game: listener->onClientConnected
@@ -251,6 +262,7 @@ private:
     EntityId controlledCharacter(const Member& m);
     void applyAck(Member& m, Tick tick);
     void replicate();
+    double simulationTime_ = 0.0;
     void writeSpawn(BitWriter& w, Member& m, EntityId e);
     void writeComponentFull(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, bool isOwner);
     void queueRpc(Member& m, RpcId id, std::span<const uint8_t> payload, bool reliable);

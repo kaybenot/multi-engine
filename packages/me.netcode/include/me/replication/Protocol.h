@@ -9,8 +9,9 @@
 namespace me::proto {
 
 // 3: map changes (ChangeMap / Ready / Epoch); 4: authentication (Hello carries a credential,
-// Welcome the account, Reject a code) - see me/replication/Auth.h
-inline constexpr uint32_t kVersion = 4;
+// Welcome the account, Reject a code) - see me/replication/Auth.h; 5: pause and time scale
+// (PauseRequest / SimulationState)
+inline constexpr uint32_t kVersion = 5;
 
 inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
@@ -30,6 +31,7 @@ enum class Msg : uint8_t {
     RpcToServer = 3,
     Input = 4,      // unreliable: newest movement commands (each one repeated a few times against loss)
     Ready = 5,      // reliable:   epoch: the client loaded the map of ChangeMap
+    PauseRequest = 6,  // reliable: u8 paused: the player asks to pause / resume the server
 
     // both ways
     Epoch = 8,      // first record of every unreliable message: the map epoch it belongs to
@@ -46,6 +48,7 @@ enum class Msg : uint8_t {
     RpcToClient = 24,
     CharacterAck = 25,     // unreliable: state of your character after your last processed command
     ChangeMap = 26,        // reliable: epoch, map name, map asset id, instance id, the instance's tick
+    SimulationState = 27,  // reliable: u8 paused, f32 time scale, u32 the server's tick (on change and after Welcome)
 };
 
 // One step of player movement (kCommandRate per second). Quantized the same way on both

@@ -1151,6 +1151,91 @@ static void testPlayModeSession() {
     setSessionControl(nullptr);
 }
 
+// Pause and time scale (Simulation.Paused / TimeScale, Session.RequestPause): a paused server does not
+// tick, its clients' interpolation stops with it; a local game pauses when its player asks, a dedicated
+// server refuses unless the game's code says yes.
+static void testPauseAndTimeScale() {
+    demo::NativeDemoModule module({.npcCount = 30, .areaSize = 100.0f});
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    CHECK(module.registerTypes(components, rpcs));
+    components.finalize();
+    ProjectSettings project;
+    GameSession::Setup setup;
+    setup.module = &module;
+    setup.components = &components;
+    setup.rpcs = &rpcs;
+    setup.gameType = GameType::Singleplayer;
+    setup.localServer = serverSettings(project, true);
+    setup.localClient = clientSettings(project, true);
+    GameSession session(std::move(setup));
+    session.begin(StartMode::Auto, {});
+    const float dt = 1.0f / 60.0f;
+    for (int i = 0; i < 120; ++i) session.update(dt);
+    ClientHost* client = session.client();
+    CHECK(client && client->connected());
+    if (!client || !client->connected()) return;
+    ServerHost& server = session.localServer()->server();
+    MapInstance& instance = *server.defaultInstance();
+
+    // An NPC that moves (the demo's NPCs wander): where it is on the server and what the client shows.
+    EntityId npc = kInvalidEntity;
+    instance.world().forEachEntity([&](EntityId e) {
+        if (npc == kInvalidEntity && instance.world().get<demo::NpcBrain>(e) && client->world().alive(e)) npc = e;
+    });
+    CHECK(npc != kInvalidEntity);
+    if (npc == kInvalidEntity) return;
+
+    client->requestPause(true);
+    for (int i = 0; i < 10; ++i) session.update(dt);
+    CHECK(server.paused() && client->serverPaused());
+    const Tick pausedAt = server.currentTick();
+    const Vec3 serverPos = instance.world().get<Transform>(npc)->position;
+    const double renderTick = client->renderTick();
+    Transform shownBefore, shownAfter;
+    CHECK(client->sampleTransform(npc, shownBefore));
+    const double simulated = instance.simulationTime();
+    for (int i = 0; i < 120; ++i) session.update(dt);  // two seconds of a paused game
+    CHECK(server.currentTick() == pausedAt);
+    CHECK(instance.simulationTime() == simulated);
+    CHECK(distanceSq(instance.world().get<Transform>(npc)->position, serverPos) == 0.0f);
+    CHECK(client->renderTick() == renderTick);  // the interpolation stands still with the server
+    CHECK(client->sampleTransform(npc, shownAfter) && distanceSq(shownBefore.position, shownAfter.position) < 1e-8f);
+    CHECK(client->connected());  // the connection lives on
+
+    client->requestPause(false);
+    for (int i = 0; i < 30; ++i) session.update(dt);
+    CHECK(!server.paused() && !client->serverPaused());
+    CHECK(server.currentTick() > pausedAt);
+    CHECK(client->renderTick() > renderTick);
+
+    // Time scale: the same ticks, half the simulated time.
+    server.setTimeScale(0.5f);
+    const double before = instance.simulationTime();
+    const Tick ticksBefore = server.currentTick();
+    for (int i = 0; i < 60; ++i) session.update(dt);
+    const double expected = 0.5 * (server.currentTick() - ticksBefore) * server.tickInterval();
+    CHECK(std::abs((instance.simulationTime() - before) - expected) < 1e-4);
+    CHECK(client->serverTimeScale() == 0.5f);
+    server.setTimeScale(1.0f);
+    session.end();
+
+    // A dedicated server (play mode of a multiplayer game): the player's request is refused...
+    PlaySettings ps;
+    ps.clientCount = 1;
+    PlaySession play(module, ps);
+    CHECK(play.start());
+    for (int i = 0; i < 30; ++i) play.update(dt);
+    play.client(0).requestPause(true);
+    for (int i = 0; i < 10; ++i) play.update(dt);
+    CHECK(!play.server().paused() && !play.client(0).serverPaused());
+    // ...but the server's own code may pause it, and the client hears it
+    play.server().setPaused(true);
+    for (int i = 0; i < 10; ++i) play.update(dt);
+    CHECK(play.client(0).serverPaused());
+}
+
 static void testNativeDemoGameplay() {
     demo::NativeDemoModule module({.npcCount = 400, .areaSize = 400.0f});
     PlaySettings ps;
@@ -3203,6 +3288,7 @@ int main(int argc, char** argv) {
         {"game type and local network settings", testGameTypeSettings},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
+        {"pause and time scale", testPauseAndTimeScale},
         {"native demo gameplay", testNativeDemoGameplay},
         {"gameplay over UDP (ENet)", testEnetGameplay},
         {"scenes, prefabs and assets", testScenesAndAssets},

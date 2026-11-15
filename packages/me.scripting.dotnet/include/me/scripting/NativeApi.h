@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 15;
+inline constexpr uint32_t kApiVersion = 16;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -153,6 +153,15 @@ struct NativeApi {
     void (*sessionLeave)(void* client);
     // v15: the server runs inside a game client (a local game; IInstanceHost::isLocal).
     int32_t (*processIsLocal)(void* process);
+    // v16: pause and time scale of the server (IInstanceHost::setPaused / setTimeScale; changes asked
+    // while instances tick happen after the tick), and what a client knows of them.
+    int32_t (*processPaused)(void* process);
+    void (*processSetPaused)(void* process, int32_t paused);
+    float (*processTimeScale)(void* process);
+    void (*processSetTimeScale)(void* process, float scale);
+    void (*clientRequestPause)(void* client, int32_t pause);
+    int32_t (*clientServerPaused)(void* client);
+    float (*clientServerTimeScale)(void* client);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
@@ -186,6 +195,8 @@ struct ManagedExports {
     int64_t (*createGlobalWorld)(void* process, void* world);
     // v12: a player came from another map instance (arrived != 0, entity: theirs here) or is leaving for one.
     void (*playerMoved)(int64_t handle, uint32_t client, uint32_t entity, int32_t arrived);
+    // v16: a player asks to pause / resume the server (global world handle): 1 yes, 0 no, -1 no opinion.
+    int32_t (*pauseRequested)(int64_t handle, uint32_t client, int32_t pause);
 };
 
 // int Init(NativeApi* api, const char* gameAssemblyDirUtf8, ManagedExports* exports) — returns 0 on success.

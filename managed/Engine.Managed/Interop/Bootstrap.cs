@@ -71,6 +71,7 @@ public static unsafe class Bootstrap
             exports->EditorCall = &EditorCall;
             exports->CreateGlobalWorld = &CreateGlobalWorld;
             exports->PlayerMoved = &PlayerMoved;
+            exports->PauseRequested = &PauseRequested;
 
             Log.Info($"C# ready ({RuntimeInformation.FrameworkDescription}): " +
                      string.Join(", ", s_game.Assemblies.Select(a => a.GetName().Name)));
@@ -159,6 +160,22 @@ public static unsafe class Bootstrap
                 context?.ForEach<ServerSystem>(nameof(ServerSystem.OnPlayerLeaving), s => s.OnPlayerLeaving(player));
         }
         catch (Exception ex) { Fail("PlayerMoved", ex); }
+    }
+
+    [UnmanagedCallersOnly]
+    private static int PauseRequested(long handle, uint client, int pause)
+    {
+        try
+        {
+            var context = Get(handle);
+            if (context is null) return -1;
+            using var scope = WorldContext.Enter(context);
+            bool? verdict = null;
+            var player = new Player(client);
+            context.ForEach<GlobalSystem>(nameof(GlobalSystem.OnPauseRequested), s => verdict ??= s.OnPauseRequested(player, pause != 0));
+            return verdict is null ? -1 : verdict.Value ? 1 : 0;
+        }
+        catch (Exception ex) { Fail("PauseRequested", ex); return -1; }
     }
 
     [UnmanagedCallersOnly]

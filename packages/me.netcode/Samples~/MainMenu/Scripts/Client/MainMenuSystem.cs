@@ -7,6 +7,7 @@ namespace Samples.MainMenu;
 // Play, then in the Game view:
 //   N    new game: a local game, the server runs inside this client (singleplayer / both)
 //   J    join the server at 127.0.0.1 (multiplayer / both; in play mode the play server stands in)
+//   P    pause / resume (a local game pauses at once; a dedicated server asks the game's code)
 //   Esc  leave the game and go back to this menu (the client starts again offline)
 // This package has no UI, so the menu is written to the console; with package me.ui the same calls go
 // behind buttons (its "Main Menu and HUD" sample).
@@ -30,7 +31,18 @@ public sealed class MainMenuSystem : ClientSystem
         {
             Session.Leave();  // a new client comes, offline: its OnStart shows the menu again
         }
+        else if (Input.WasPressed(Key.P))
+        {
+            Session.RequestPause(!Net.ServerPaused);
+        }
+        if (Net.ServerPaused != _paused)
+        {
+            _paused = Net.ServerPaused;
+            Log.Info(_paused ? "[menu] paused (P: resume, Esc: back to the menu)" : "[menu] resumed");
+        }
     }
+
+    bool _paused;
 
     [Handler]
     void OnSession(in SessionChanged e)

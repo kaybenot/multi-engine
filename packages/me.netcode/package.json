@@ -27,7 +27,7 @@
     },
     {
       "displayName": "Main Menu",
-      "description": "The game's own code decides where the game is played (Session): a new local game (the server runs inside the client), joining a server, and leaving back to the menu. Set Player > Start mode to menu and press N, J or Esc in a game view during Play.",
+      "description": "The game's own code decides where the game is played (Session): a new local game (the server runs inside the client), joining a server, pausing, and leaving back to the menu. Set Player > Start mode to menu and press N, J, P or Esc in a game view during Play.",
       "path": "Samples~/MainMenu"
     }
   ]

@@ -63,6 +63,7 @@ void ClientHost::showPredicted() {
 }
 
 void ClientHost::predict(float dt) {
+    if (serverPaused_) return;  // the server stands still: no commands, the character waits too
     if (!physics_) {  // no physics module: the server moves nothing, there is nothing to predict
         predicted_ = kInvalidEntity;
         ack_.pending = false;

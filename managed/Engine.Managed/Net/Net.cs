@@ -197,6 +197,17 @@ public sealed unsafe class ClientNet
     /// <summary>This client, as the server knows it. Invalid until connected.</summary>
     public Player Self => new(Native.Api->ClientId(_client));
 
+    /// <summary>
+    /// The server is paused (<see cref="Simulation.Paused"/>): its world stands still, so do the interpolated
+    /// entities here and the own character. This client's code keeps running: show a pause menu.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// if (Net.ServerPaused) Ui.Show(pauseMenu); else Ui.Hide(pauseMenu);
+    /// </code>
+    /// </example>
+    public bool ServerPaused => Native.Api->ClientServerPaused(_client) != 0;
+
     /// <summary>True if the server gave this client ownership of the entity (e.g. its own character).</summary>
     public bool IsMine(EntityId entity) => Self.IsValid && _world.OwnerOf(entity) == Self;
 

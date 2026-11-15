@@ -251,7 +251,7 @@ int main(int argc, char** argv) {
             continue;
         }
         ClientHost* host = session.client();  // (another one after a session change)
-        const std::string status = session.status();
+        const std::string status = session.status() + (host && host->serverPaused() ? "  (paused)" : "");
 
         // --- UI: the scene fills the window, a small overlay on top
         app.beginUi();

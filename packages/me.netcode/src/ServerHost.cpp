@@ -1,6 +1,7 @@
 #include "me/replication/ServerHost.h"
 
 #include <algorithm>
+#include <cmath>
 #include <condition_variable>
 #include <format>
 #include <mutex>
@@ -388,10 +389,19 @@ void ServerHost::tick() {
         applyAuthDecisions();
         expireHandshakes();
     }
+    if (paused_) {
+        // Paused: the world stands still. What handlers did meanwhile (events, messages) still goes out.
+        processWorld_.events().dispatch();
+        processWorld_.events().endFrame();
+        for (const auto& i : instances_) i->flushMessages();
+        ME_PROFILE_SCOPE("Network: send");
+        transport_.flush();
+        return;
+    }
     if (process_) {
         ME_PROFILE_SCOPE("Gameplay (global)");
         processWorld_.events().dispatch();  // what connect / RPC handlers emitted
-        process_->onTick(tickInterval());
+        process_->onTick(tickInterval() * timeScale_);
         processWorld_.events().dispatch();
     }
     tickInstances();
@@ -635,6 +645,7 @@ void ServerHost::welcome(Connection& c, AuthDecision decision) {
     w.writeBlob(decision.sessionTicket);
     proto::writeMsg(w, Msg::End);
     transport_.send(c.connection, Channel::Reliable, w.bytes());
+    if (paused_ || timeScale_ != 1.0f) sendSimulationState(c.connection);  // joined a paused (or slowed) game
     const ClientId joined = c.id;
     if (process_) process_->onClientConnected(joined);  // global game code first
     if (connectionOf(joined)) transferTo(joined, target->id());  // the client loads the map, then the player joins (Ready)
@@ -663,7 +674,7 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
         }
         // Between instances (loading a map): RPCs meant for the old map are dropped, unreliable data too.
         MapInstance* in = type == Msg::Hello || c.inTransit ? nullptr : instance(c.instance);
-        if (!in && type != Msg::Hello && type != Msg::RpcToServer) return;
+        if (!in && type != Msg::Hello && type != Msg::RpcToServer && type != Msg::PauseRequest) return;
 
         switch (type) {
             case Msg::Hello: {
@@ -704,12 +715,73 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                 if (!connectionOf(from)) return;
                 break;
             }
+            case Msg::PauseRequest: {
+                const bool pause = r.readU8() != 0;
+                if (!r.ok()) return;
+                const ClientId from = c.id;
+                handlePauseRequest(c, pause);
+                if (!connectionOf(from)) return;  // game code may have kicked the player
+                break;
+            }
             default:
                 logWarn("client {} sent unexpected message type {} on {} channel", c.id, static_cast<int>(type),
                         ch == Channel::Reliable ? "reliable" : "unreliable");
                 return;
         }
     }
+}
+
+// ---------------------------------------------------------------- pause and time scale
+
+void ServerHost::setPaused(bool paused) {
+    if (auto* later = deferred()) {  // asked by an instance's game code: after the tick
+        later->push_back([this, paused] { setPaused(paused); });
+        return;
+    }
+    if (paused_ == paused) return;
+    paused_ = paused;
+    logInfo("server {} at tick {}", paused ? "paused" : "resumed", tick_);
+    broadcastSimulationState();
+}
+
+void ServerHost::setTimeScale(float scale) {
+    if (!std::isfinite(scale)) return;
+    scale = std::clamp(scale, 0.0f, 100.0f);
+    if (auto* later = deferred()) {
+        later->push_back([this, scale] { setTimeScale(scale); });
+        return;
+    }
+    if (timeScale_ == scale) return;
+    timeScale_ = scale;
+    broadcastSimulationState();
+}
+
+void ServerHost::sendSimulationState(ConnectionId connection) {
+    BitWriter w;
+    proto::writeMsg(w, Msg::SimulationState);
+    w.writeU8(paused_ ? 1 : 0);
+    w.writeFloat(timeScale_);
+    w.writeU32(tick_);
+    proto::writeMsg(w, Msg::End);
+    transport_.send(connection, Channel::Reliable, w.bytes());
+}
+
+void ServerHost::broadcastSimulationState() {
+    for (const auto& [connection, c] : connections_)
+        if (c.welcomed && !c.rejected) sendSimulationState(connection);
+}
+
+void ServerHost::handlePauseRequest(Connection& c, bool pause) {
+    // The game's code decides (global game code: C# GlobalSystem.OnPauseRequested); without an opinion a
+    // local game says yes (its one player), a dedicated server no (other players play on).
+    int verdict = process_ ? process_->onPauseRequest(c.id, pause) : -1;
+    if (verdict < 0) verdict = isLocal() ? 1 : 0;
+    if (verdict == 0) {
+        logInfo("client {} asked to {} the server: refused", c.id, pause ? "pause" : "resume");
+        if (connectionOf(c.id)) sendSimulationState(c.connection);  // the client sees nothing changed
+        return;
+    }
+    setPaused(pause);
 }
 
 std::vector<ClientId> ServerHost::clients() const {

@@ -143,6 +143,19 @@ public static unsafe class Session
     /// </example>
     public static void Leave() => Native.Api->SessionLeave(Client());
 
+    /// <summary>
+    /// Asks the server to pause (or resume) the game. In a local game the server agrees by itself; on a
+    /// dedicated server the game's code decides (<see cref="GlobalSystem.OnPauseRequested"/>; without an answer
+    /// it refuses: other players play on). <see cref="ClientNet.ServerPaused"/> shows the result.
+    /// </summary>
+    /// <param name="paused">True: pause; false: resume.</param>
+    /// <example>
+    /// <code>
+    /// if (Input.WasPressed(Key.P)) Session.RequestPause(!Net.ServerPaused);
+    /// </code>
+    /// </example>
+    public static void RequestPause(bool paused) => Native.Api->ClientRequestPause(Client(), paused ? 1 : 0);
+
     private static void* Client()
     {
         if (WorldContext.Current is not ClientContext client)

@@ -125,6 +125,22 @@ public abstract class GlobalSystem : GameSystem
     /// <summary>A player left the game.</summary>
     /// <param name="player">The connection that ended.</param>
     public virtual void OnPlayerDisconnected(Player player) { }
+
+    /// <summary>
+    /// A player asks to pause or resume the server (<see cref="Session.RequestPause"/>). Return true to do it,
+    /// false to refuse, null to leave it to the next global system and finally to the engine's rule: yes in a local
+    /// game (<see cref="GlobalNet.IsLocal"/>), no on a dedicated server. Runs even while the server is paused.
+    /// </summary>
+    /// <param name="player">Who asks.</param>
+    /// <param name="pause">True: pause; false: resume.</param>
+    /// <returns>Yes, no, or no opinion (null).</returns>
+    /// <example>
+    /// <code>
+    /// public override bool? OnPauseRequested(Player player, bool pause) =&gt;
+    ///     Net.IsLocal || Net.Players.Length == 1;   // co-op: whoever plays alone may pause
+    /// </code>
+    /// </example>
+    public virtual bool? OnPauseRequested(Player player, bool pause) => null;
 }
 
 /// <summary>Gameplay that runs on a client: presentation, input, UI.</summary>

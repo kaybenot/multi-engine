@@ -76,7 +76,10 @@ void MapInstance::tick() {
     } timer{*this, started};
     EventBus& events = world_.events();
     events.dispatch();  // what connect / RPC handlers emitted
-    const float dt = tickInterval();
+    // The server's time scale (Simulation.TimeScale): game code, package systems and physics; players'
+    // characters move by their commands in real time (their clients predict them at normal speed).
+    const float dt = tickInterval() * host_.timeScale();
+    simulationTime_ += dt;
     if (physics_) {
         ME_PROFILE_SCOPE("Physics: sync");
         physics_->sync(world_, dt);  // entities created / moved since the last tick
@@ -104,7 +107,7 @@ void MapInstance::tick() {
     if (physics_) {
         ME_PROFILE_SCOPE("Physics: step");
         physics_->sync(world_, dt);  // ...and what gameplay just changed
-        physics_->step(world_, dt);
+        if (dt > 0.0f) physics_->step(world_, dt);  // time scale 0: frozen
     }
     ME_PROFILE_COUNTER("Server events", events.emittedThisFrame());
     {
@@ -451,6 +454,29 @@ void MapInstance::syncInterest() {
             grid_.update(e, static_cast<const Transform*>(data)->position, it != tracked_.end() ? it->second.radius : 0.0f);
         }
     });
+}
+
+void MapInstance::flushMessages() {
+    for (auto& [id, c] : members_) {
+        if (!c.reliableRpcs.empty()) {
+            BitWriter reliable;
+            reliable.append(c.reliableRpcs);
+            proto::writeMsg(reliable, Msg::End);
+            host_.send(c.id, Channel::Reliable, reliable.bytes());
+            stats_.reliableBytes += reliable.byteCount();
+            c.reliableRpcs.clear();
+        }
+        if (!c.unreliableRpcs.empty()) {
+            BitWriter packet;
+            proto::writeMsg(packet, Msg::Epoch);
+            packet.writeVarUInt(host_.epochOf(c.id));
+            packet.append(c.unreliableRpcs);
+            proto::writeMsg(packet, Msg::End);
+            host_.send(c.id, Channel::Unreliable, packet.bytes());
+            stats_.unreliableBytes += packet.byteCount();
+            c.unreliableRpcs.clear();
+        }
+    }
 }
 
 void MapInstance::replicate() {

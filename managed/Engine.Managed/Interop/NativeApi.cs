@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 15;
+    public const uint CurrentVersion = 16;
 
     public uint StructSize;
     public uint Version;
@@ -106,6 +106,14 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, byte*, byte*, uint, int> SessionConnect;
     public delegate* unmanaged<void*, void> SessionLeave;
     public delegate* unmanaged<void*, int> ProcessIsLocal;
+    // v16: pause and time scale
+    public delegate* unmanaged<void*, int> ProcessPaused;
+    public delegate* unmanaged<void*, int, void> ProcessSetPaused;
+    public delegate* unmanaged<void*, float> ProcessTimeScale;
+    public delegate* unmanaged<void*, float, void> ProcessSetTimeScale;
+    public delegate* unmanaged<void*, int, void> ClientRequestPause;
+    public delegate* unmanaged<void*, int> ClientServerPaused;
+    public delegate* unmanaged<void*, float> ClientServerTimeScale;
 }
 
 /// <summary>Mirrors me::EventChannelView: the still readable events of one type, oldest first.</summary>
@@ -141,6 +149,7 @@ internal unsafe struct ManagedExports
     public delegate* unmanaged<int, long, long, byte*, int> EditorCall;
     public delegate* unmanaged<void*, void*, long> CreateGlobalWorld;
     public delegate* unmanaged<long, uint, uint, int, void> PlayerMoved;
+    public delegate* unmanaged<long, uint, int, int> PauseRequested;
 }
 
 /// <summary>Mirrors me::abi::NativeInstanceInfo: one map instance of a server.</summary>

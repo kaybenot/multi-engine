@@ -113,6 +113,11 @@ void ClientHost::runOffline(float dt) {
     if (world_.events().pending()) world_.events().dispatch();
 }
 
+void ClientHost::requestPause(bool pause) {
+    proto::writeMsg(outReliable_, Msg::PauseRequest);
+    outReliable_.writeU8(pause ? 1 : 0);
+}
+
 void ClientHost::sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliable) {
     BitWriter& w = reliable ? outReliable_ : outUnreliable_;
     proto::writeMsg(w, Msg::RpcToServer);
@@ -191,7 +196,8 @@ void ClientHost::update(float dt) {
     // Render time follows an estimate of the server clock (advanced locally, pulled forward by
     // every tick we hear about), a fixed delay behind it, so there are (almost) always two
     // samples to interpolate between.
-    serverTickEstimate_ += static_cast<double>(dt) * tickRate_;
+    // A paused server: the clock (and with it the interpolation) stands still.
+    if (!serverPaused_) serverTickEstimate_ += static_cast<double>(dt) * tickRate_;
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
 
@@ -274,6 +280,18 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
                 break;
             }
             case Msg::ChangeMap: changeMap(r); break;
+            case Msg::SimulationState: {
+                const bool paused = r.readU8() != 0;
+                const float scale = r.readFloat();
+                const Tick tick = r.readU32();
+                if (!r.ok()) break;
+                serverPaused_ = paused;
+                serverTimeScale_ = scale;
+                // the clock goes on from where the server stopped (it did not tick meanwhile)
+                if (tick > latestTick_) latestTick_ = tick;
+                serverTickEstimate_ = std::max(serverTickEstimate_, static_cast<double>(tick));
+                break;
+            }
             case Msg::Reject: {
                 std::string code = r.readString(64);
                 std::string reason = r.readString();
