@@ -91,9 +91,28 @@ public sealed class TrapSystem : ServerSystem
 - **Moving zones:** a zone follows its entity's `Transform` (e.g. attached to a boss with `Attachment` as an attack area).
 - **Cost:** one shape query per zone per tick, so hundreds of zones cost nothing.
 
+## Collision layers
+
+Every [Collider](api:Collider) and [CharacterController](api:CharacterController) has a `Layer` field (0..31, default 0 = *Default*). Layer names and the matrix of who collides with whom are set in Project Settings → **Physics → Collision layers** (saved in `ProjectSettings/Physics.json`: `layers` and the pairs that do *not* collide, `ignoredLayerPairs`). By default everything collides with everything. The inspector shows the `Layer` field as a list of names.
+
+C# gets the names as constants: the generator turns `Physics.json` into the `PhysicsLayers` class (`PhysicsLayers.Player` = the number of the layer *Player*), like `InputActions` and `MapNames`. Renaming a layer in the settings is a compile error wherever the old name was used.
+
+```csharp
+World.Add(ghost, new CharacterController { Layer = PhysicsLayers.Ghost });   // passes through what the matrix leaves unticked
+
+// queries take a layer mask (null = all): LayerMask.Of(...), |, With, Without
+var solid = LayerMask.All.Without(PhysicsLayers.Ghost);
+if (Physics.Raycast(eye, forward, 30f, out var hit, ignore: self, layers: solid)) ...
+```
+
+- Bodies and characters on layers that do not collide pass through each other (the player's character in prediction too: the client has the same settings).
+- A zone on layer X reports only what collides with X (e.g. a zone on a *PlayerOnly* layer that collides only with *Player* ignores crates).
+- A query's mask picks layers regardless of the matrix (a query has no layer of its own).
+- Terrains are on layer 0.
+
 ## Settings
 
-Project Settings → **Physics**: gravity, simulation rate (collision steps per second, independent of the tick rate), the maximum number of bodies and how hard characters push dynamic bodies.
+Project Settings → **Physics**: gravity, simulation rate (collision steps per second, independent of the tick rate), the maximum number of bodies, how hard characters push dynamic bodies, and the collision layers (above).
 
 ## Notes
 

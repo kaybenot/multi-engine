@@ -21,6 +21,7 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Collider, center, Vec3, Reliable),
                                               ME_FIELD_ASSET(Collider, mesh, Reliable, ME_ASSET_TYPE(Model)),
                                               ME_FIELD(Collider, trigger, UInt, Reliable),
+                                              ME_FIELD(Collider, layer, UInt, Reliable),
                                           });
     registry.add<RigidBody>(kRigidBodyName, {
                                                 ME_FIELD(RigidBody, motion, UInt, Reliable),
@@ -46,6 +47,7 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                           ME_FIELD(CharacterController, move, Vec3, None),
                                           ME_FIELD(CharacterController, velocity, Vec3, None),
                                           ME_FIELD(CharacterController, grounded, UInt, None),
+                                          ME_FIELD(CharacterController, layer, UInt, Reliable),
                                       });
     // Static level geometry with a Collider is loaded by the server too (it collides with it).
     registry.setServerStatic(kColliderName);

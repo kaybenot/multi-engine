@@ -91,9 +91,28 @@ public sealed class TrapSystem : ServerSystem
 - **Ruchome strefy:** strefa idzie za `Transform` encji (np. przyczepiona przez `Attachment` do bossa jako obszar ataku).
 - **Koszt:** jedno zapytanie o kształt na strefę na tick, więc setki stref nic nie kosztują.
 
+## Warstwy kolizji
+
+Każdy [Collider](api:Collider) i [CharacterController](api:CharacterController) ma pole `Layer` (0..31, domyślnie 0 = *Default*). Nazwy warstw i macierz „kto z kim koliduje” ustawiasz w Ustawieniach projektu → **Physics → Collision layers** (zapis w `ProjectSettings/Physics.json`: `layers` i pary, które się *nie* zderzają, `ignoredLayerPairs`). Domyślnie wszystko koliduje ze wszystkim. Inspektor pokazuje pole `Layer` jako listę nazw.
+
+C# dostaje nazwy jako stałe: generator robi z `Physics.json` klasę `PhysicsLayers` (`PhysicsLayers.Player` = numer warstwy *Player*), tak jak `InputActions` i `MapNames`. Zmiana nazwy w ustawieniach daje błąd kompilacji tam, gdzie stara nazwa była użyta.
+
+```csharp
+World.Add(ghost, new CharacterController { Layer = PhysicsLayers.Ghost });   // przechodzi przez to, czego macierz nie zaznacza
+
+// zapytania biorą maskę warstw (null = wszystkie): LayerMask.Of(...), |, With, Without
+var solid = LayerMask.All.Without(PhysicsLayers.Ghost);
+if (Physics.Raycast(eye, forward, 30f, out var hit, ignore: self, layers: solid)) ...
+```
+
+- Ciała i postacie z warstw, które się nie zderzają, przenikają się nawzajem (także postać gracza w predykcji, bo klient ma te same ustawienia).
+- Strefa na warstwie X zgłasza tylko to, co koliduje z X (np. strefa na warstwie *PlayerOnly*, która koliduje tylko z *Player*, nie reaguje na skrzynie).
+- Maska zapytania wybiera warstwy niezależnie od macierzy (zapytanie nie ma własnej warstwy).
+- Teren jest na warstwie 0.
+
 ## Ustawienia
 
-Ustawienia projektu → **Physics**: grawitacja, częstotliwość symulacji (kroki kolizji na sekundę, niezależne od ticków), maksymalna liczba ciał i siła, z jaką postacie pchają ciała dynamiczne.
+Ustawienia projektu → **Physics**: grawitacja, częstotliwość symulacji (kroki kolizji na sekundę, niezależne od ticków), maksymalna liczba ciał, siła, z jaką postacie pchają ciała dynamiczne, oraz warstwy kolizji (wyżej).
 
 ## Uwagi
 

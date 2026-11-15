@@ -29,6 +29,7 @@ struct Collider {
     // 1 = a zone (trigger): nothing collides with it; the server emits TriggerEntered / TriggerExited
     // when dynamic or kinematic bodies and characters come in and go out (clients too, for what they see).
     uint32_t trigger = 0;
+    uint32_t layer = 0;  // collision layer 0..31 (Project Settings > Physics > Layers: names, who collides with whom)
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };
@@ -60,6 +61,7 @@ struct CharacterController {
     Vec3 move;                    // wanted direction (length 0..1). Players: their last input
     Vec3 velocity;                // current velocity; write it for knockback / launch pads
     uint32_t grounded = 0;
+    uint32_t layer = 0;  // collision layer 0..31, like Collider.layer
 };
 
 // Events of zones (Collider.trigger = 1) on the EventBus of the world whose physics found them: the

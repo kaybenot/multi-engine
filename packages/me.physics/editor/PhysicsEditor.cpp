@@ -2,9 +2,11 @@
 // model", collider wireframes in the scene view and the Physics page of the project settings.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <map>
 #include <set>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -31,6 +33,18 @@ constexpr const char* kModuleId = "me.physics";
 class PhysicsEditor final : public EditorPackage {
 public:
     bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* data, FieldWidget& out) override {
+        if (f.name == "layer" && (c.name == kColliderName || c.name == kCharacterControllerName)) {
+            // the project's layer names (Project Settings > Physics)
+            const PhysicsSettings p = context_->projectSettings().get<PhysicsSettings>();
+            std::vector<std::string> names;  // rebuilt only when they change: options of other fields point into it
+            for (uint32_t i = 0; i < std::max<uint32_t>(1, static_cast<uint32_t>(p.layers.size())); ++i) names.push_back(p.layerName(i));
+            if (names != layerNames_) layerNames_ = std::move(names);
+            out.kind = FieldWidget::Kind::Enum;
+            out.options.clear();
+            for (const std::string& name : layerNames_) out.options.push_back(name.c_str());
+            out.tooltip = TR_NOOP("Collision layer (Project Settings > Physics > Collision layers): which other layers it collides with, and which queries find it.");
+            return true;
+        }
         if (c.name == kColliderName) {
             const auto shape = static_cast<ColliderShape>(reinterpret_cast<const Collider*>(data)->shape);
             if (f.name == "shape") {
@@ -146,7 +160,8 @@ public:
                          .choice("body", "Rigid body (default: none, which collides like static)", {"none", "static", "kinematic", "dynamic"})
                          .number("mass", "kg for dynamic bodies (default: from the volume)")
                          .boolean("fitToModel", "Size the collider from the model (default true)")
-                         .boolean("trigger", "A zone instead of a solid collider: nothing collides with it, entries and exits raise TriggerEntered / TriggerExited (default false)"),
+                         .boolean("trigger", "A zone instead of a solid collider: nothing collides with it, entries and exits raise TriggerEntered / TriggerExited (default false)")
+                         .string("layer", "Collision layer by name (Project Settings > Physics > Collision layers; default: Default)"),
             .handler =
                 [this](const ToolArgs& args, ToolCall&) {
                     if (context_->playSession()) throw ToolError("Stop play mode first (play_stop).");
@@ -155,9 +170,19 @@ public:
                     if (!world.alive(e)) throw ToolError("No entity " + std::to_string(e) + " in the edited scene.");
                     const std::string shape = args.string("shape", "box");
                     const std::string body = args.string("body", "none");
+                    uint32_t layer = 0;
+                    if (args.has("layer")) {
+                        const PhysicsSettings p = context_->projectSettings().get<PhysicsSettings>();
+                        const std::string want = args.string("layer");
+                        layer = PhysicsSettings::kMaxLayers;
+                        for (uint32_t i = 0; i < PhysicsSettings::kMaxLayers && layer == PhysicsSettings::kMaxLayers; ++i)
+                            if (p.layerName(i) == want) layer = i;
+                        if (layer == PhysicsSettings::kMaxLayers) throw ToolError("No collision layer named '" + want + "' (Project Settings > Physics).");
+                    }
                     Collider* col = world.add<Collider>(e);
                     col->shape = static_cast<uint32_t>(shape == "sphere" ? ColliderShape::Sphere : shape == "capsule" ? ColliderShape::Capsule : ColliderShape::Box);
                     col->trigger = args.boolean("trigger", false) ? 1u : 0u;
+                    col->layer = layer;
                     bool fitted = false;
                     if (args.boolean("fitToModel", true))
                         if (const Model* model = world.get<Model>(e)) fitted = fitToModel(*model, *col);
@@ -219,11 +244,84 @@ public:
         }
         changed |= ui::dragFloat(tr("Character push strength (N)"), &p.characterPushStrength, 5.0f, 0.0f, 1.0e9f, "%.1f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How hard characters push dynamic bodies (crates, barrels)."));
+        changed |= drawLayers(p);
+        ImGui::Spacing();
         if (ImGui::Button(tr("Reset to defaults"))) {
             p = PhysicsSettings{};
             changed = true;
         }
         if (changed) settings.set(p);
+        return changed;
+    }
+
+    // Collision layers: names (C#: PhysicsLayers.<Name>) and the matrix of who collides with whom.
+    bool drawLayers(PhysicsSettings& p) {
+        bool changed = false;
+        ImGui::SeparatorText(tr("Collision layers"));
+        ImGui::TextWrapped("%s", tr("Colliders and characters pick a layer; queries (Raycast, OverlapSphere, SphereCast) take a mask. "
+                                    "C# gets the names as PhysicsLayers.<Name>. Unticked pairs pass through each other."));
+        for (size_t i = 0; i < p.layers.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%s", p.layers[i].c_str());
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%2zu", i);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(220.0f);
+            if (ImGui::InputTextWithHint("##name", tr("(unused)"), buf, sizeof(buf))) {
+                p.layers[i] = buf;
+                changed = true;
+            }
+            int same = 0;
+            for (const std::string& other : p.layers) same += !p.layers[i].empty() && other == p.layers[i];
+            if (same > 1) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("same name twice"));
+            }
+            ImGui::PopID();
+        }
+        ImGui::BeginDisabled(p.layers.size() >= PhysicsSettings::kMaxLayers);
+        if (ImGui::Button(tr("Add layer"))) {
+            p.layers.push_back("Layer" + std::to_string(p.layers.size()));
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(p.layers.size() <= 1);
+        if (ImGui::Button(tr("Remove last"))) {
+            const uint32_t last = static_cast<uint32_t>(p.layers.size() - 1);
+            for (uint32_t b = 0; b < PhysicsSettings::kMaxLayers; ++b) p.setCollides(last, b, true);  // a fresh layer later collides with all
+            p.layers.pop_back();
+            changed = true;
+        }
+        ImGui::EndDisabled();
+
+        // the matrix: rows top to bottom, columns right to left, each pair once
+        const int n = static_cast<int>(p.layers.size());
+        if (n > 0 && ImGui::BeginTable("##matrix", n + 1, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV)) {
+            ImGui::TableSetupColumn("");
+            for (int c = n - 1; c >= 0; --c) ImGui::TableSetupColumn(p.layerName(static_cast<uint32_t>(c)).c_str(), ImGuiTableColumnFlags_AngledHeader);
+            ImGui::TableAngledHeadersRow();
+            for (int r = 0; r < n; ++r) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(p.layerName(static_cast<uint32_t>(r)).c_str());
+                for (int c = n - 1; c >= 0; --c) {
+                    ImGui::TableNextColumn();
+                    if (c < r) continue;
+                    ImGui::PushID(r * 64 + c);
+                    bool on = p.collides(static_cast<uint32_t>(r), static_cast<uint32_t>(c));
+                    if (ImGui::Checkbox("##pair", &on)) {
+                        p.setCollides(static_cast<uint32_t>(r), static_cast<uint32_t>(c), on);
+                        changed = true;
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", trf("{} and {}", p.layerName(static_cast<uint32_t>(r)), p.layerName(static_cast<uint32_t>(c))).c_str());
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndTable();
+        }
         return changed;
     }
 
@@ -265,6 +363,7 @@ private:
         return edges;
     }
     std::unordered_map<uint64_t, CollisionEdges> edges_;
+    std::vector<std::string> layerNames_;  // what the layer fields' options point into
 
     bool showAll() const {
         const auto& s = context_->packageSettings(kModuleId);

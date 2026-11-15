@@ -19,7 +19,7 @@ public readonly record struct RaycastHit(EntityId Entity, Vector3 Point, Vector3
 public static unsafe class Physics
 {
     [DllImport("me.physics", EntryPoint = "mePhysicsRaycast")]
-    private static extern int NativeRaycast(void* host, int isServer, float* origin, float* direction, float maxDistance, uint ignore,
+    private static extern int NativeRaycast(void* host, int isServer, float* origin, float* direction, float maxDistance, uint ignore, uint layerMask,
                                             float* hit, uint* entity);
 
     [DllImport("me.physics", EntryPoint = "mePhysicsAddImpulse")]
@@ -31,6 +31,7 @@ public static unsafe class Physics
     /// <param name="maxDistance">How far to look, in meters.</param>
     /// <param name="hit">The hit, when the method returns true.</param>
     /// <param name="ignore">An entity whose colliders the ray passes through.</param>
+    /// <param name="layers">Only colliders on these layers (null = every layer). Zones are never hit.</param>
     /// <returns>True if something was hit.</returns>
     /// <example>
     /// <code>
@@ -40,13 +41,13 @@ public static unsafe class Physics
     ///     Log.Info($"hit {hit.Entity} at {hit.Distance:0.0} m");
     /// </code>
     /// </example>
-    public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default)
+    public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default, LayerMask? layers = null)
     {
         float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
         float* r = stackalloc float[7];
         uint entity = 0;
-        if (NativeRaycast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, ignore.Value, r, &entity) == 0)
+        if (NativeRaycast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, ignore.Value, (layers ?? LayerMask.All).Bits, r, &entity) == 0)
         {
             hit = default;
             return false;

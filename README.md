@@ -472,7 +472,7 @@ Fizyka to pakiet `me.physics` (`packages/me.physics`), który można wyłączyć
 | `AlwaysRelevant` | Encja trafia do każdego klienta niezależnie od odległości (podłoga, teren, duże kolizje). |
 | `Collider` ze strefą (`Trigger`) | Strefa: nic się z nią nie zderza, a wejście i wyjście ciał i postaci to zdarzenia `TriggerEntered` / `TriggerExited` na EventBus (serwer: per instancja mapy, w deterministycznej kolejności, także gdy encja zniknie w strefie albo zmieni mapę; klient: to samo dla tego, co widzi, do efektów). |
 
-Z kodu gry (statyczna klasa `Physics` z assembly `MultiEngine.Physics`, działa na świecie, którego kod się wykonuje): `Physics.Raycast(origin, direction, maxDistance, out hit)` na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
+Z kodu gry (statyczna klasa `Physics` z assembly `MultiEngine.Physics`, działa na świecie, którego kod się wykonuje): `Physics.Raycast(origin, direction, maxDistance, out hit, ignore, layers)` na serwerze i kliencie oraz `Physics.AddImpulse(entity, impulse)` na serwerze. **Warstwy kolizji** (`Collider.Layer`, `CharacterController.Layer`, 0..31) mają nazwy i macierz „kto z kim koliduje” w Ustawieniach projektu → Physics; C# dostaje je jako `PhysicsLayers.<Nazwa>` (generowane jak `InputActions`), a zapytania biorą `LayerMask`. Serwer symuluje wszystko. Klient niczego nie symuluje: ma te same kształty kolizji (są replikowane) i liczy tylko ruch własnej postaci.
 
 W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, różowa strefa, turkusowa postać. Gizmo (pasek widoku sceny) → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
 
@@ -642,7 +642,7 @@ Edycja → Ustawienia projektu. Każda sekcja to osobny plik w `ProjectSettings/
 | `Input.json` | akcje wejścia: mapy, akcje, bindingi, kompozyty, interakcje, martwa strefa gałek, próg wciśnięcia (okno Akcje wejścia) |
 | `Network.json` | port, tickrate, zasięg widzenia (AOI), maks. klientów, budżet snapshotu, opóźnienie interpolacji |
 | `Prediction.json` | predykcja postaci gracza: włączona, próg korekty, wygładzanie, odległość teleportu |
-| `Physics.json` | grawitacja, kroki symulacji na sekundę, limit ciał, siła pchania przez postacie (strona dodawana przez pakiet fizyki) |
+| `Physics.json` | grawitacja, kroki symulacji na sekundę, limit ciał, siła pchania przez postacie, warstwy kolizji i ich macierz (strona dodawana przez pakiet fizyki; C#: `PhysicsLayers`) |
 | `Rendering.json` | ścieżka renderowania (clustered forward), maks. liczba świateł w widoku, cienie (`shadows`: filtr, jądro PCF, precyzja głębi, kaskady, zasięg, atlas, pamięć cieni, bias) |
 | `Packages.json` | włączone pakiety silnika, pakiety projektu i ich źródła, adres rejestru |
 | `Database.json` | baza danych trybu gry i serwera z buildu (rodzaj, connection string), co ile zapisywać, jak długo czekać przy zamykaniu (strona dodawana przez pakiet bazy danych) |
@@ -775,7 +775,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 
 1. **Kooperacja z hostem.** Gracz otwiera swoją grę lokalną dla znajomych: serwer lokalny (`LocalServer`) dostaje drugi transport (ENet) obok sieci w pamięci, kod gry się nie zmienia. Opcjonalnie serwer lokalny na osobnym wątku i tick serwera zaraz po komendach gracza w grach akcji.
 2. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
-3. **Więcej fizyki.** Warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
+3. **Więcej fizyki.** Połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
 4. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
 5. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
 6. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).

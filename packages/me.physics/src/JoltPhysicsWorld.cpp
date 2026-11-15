@@ -52,11 +52,16 @@ namespace me {
 namespace {
 
 // ---------------------------------------------------------------- layers
-// Two object layers are enough for now: things that never move, and everything else.
+// A Jolt object layer is the collision layer of the collider (Project Settings > Physics > Layers,
+// 0..31) times two, plus 1 for things that move: static bodies sit in their own broad phase tree
+// and never collide with each other. Who collides with whom comes from the project's layer matrix.
 namespace Layers {
-constexpr JPH::ObjectLayer kStatic = 0;
-constexpr JPH::ObjectLayer kMoving = 1;
-constexpr JPH::ObjectLayer kCount = 2;
+constexpr JPH::ObjectLayer kStatic = 0;  // layer 0 ("Default"), static
+constexpr JPH::ObjectLayer encode(uint32_t layer, bool moving) {
+    return static_cast<JPH::ObjectLayer>(((layer % PhysicsSettings::kMaxLayers) << 1) | (moving ? 1u : 0u));
+}
+constexpr uint32_t layerOf(JPH::ObjectLayer o) { return static_cast<uint32_t>(o) >> 1; }
+constexpr bool isMoving(JPH::ObjectLayer o) { return (o & 1u) != 0; }
 }  // namespace Layers
 namespace BroadPhaseLayers {
 constexpr JPH::BroadPhaseLayer kStatic(0);
@@ -68,7 +73,7 @@ class BroadPhaseLayerMap final : public JPH::BroadPhaseLayerInterface {
 public:
     unsigned GetNumBroadPhaseLayers() const override { return BroadPhaseLayers::kCount; }
     JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
-        return layer == Layers::kStatic ? BroadPhaseLayers::kStatic : BroadPhaseLayers::kMoving;
+        return Layers::isMoving(layer) ? BroadPhaseLayers::kMoving : BroadPhaseLayers::kStatic;
     }
 #if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
     const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer layer) const override {
@@ -80,15 +85,32 @@ public:
 class ObjectVsBroadPhase final : public JPH::ObjectVsBroadPhaseLayerFilter {
 public:
     bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer bp) const override {
-        return layer == Layers::kStatic ? bp == BroadPhaseLayers::kMoving : true;
+        return Layers::isMoving(layer) ? true : bp == BroadPhaseLayers::kMoving;
     }
 };
 
+// The project's layer matrix (one per physics world: settings can differ between play sessions).
 class ObjectPairs final : public JPH::ObjectLayerPairFilter {
 public:
+    explicit ObjectPairs(const std::array<uint32_t, PhysicsSettings::kMaxLayers>& masks) : masks_(masks) {}
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
-        return a == Layers::kMoving || b == Layers::kMoving;  // static vs static never
+        if (!Layers::isMoving(a) && !Layers::isMoving(b)) return false;  // static vs static never
+        return (masks_[Layers::layerOf(a)] >> Layers::layerOf(b) & 1u) != 0;
     }
+    bool collides(uint32_t a, uint32_t b) const { return (masks_[a % PhysicsSettings::kMaxLayers] >> (b % PhysicsSettings::kMaxLayers) & 1u) != 0; }
+
+private:
+    std::array<uint32_t, PhysicsSettings::kMaxLayers> masks_;
+};
+
+// Queries: only bodies on the layers of a mask (bit n = layer n).
+class LayerMaskFilter final : public JPH::ObjectLayerFilter {
+public:
+    explicit LayerMaskFilter(uint32_t mask) : mask_(mask) {}
+    bool ShouldCollide(JPH::ObjectLayer layer) const override { return (mask_ >> Layers::layerOf(layer) & 1u) != 0; }
+
+private:
+    uint32_t mask_;
 };
 
 // Ignores bodies that belong to one entity (raycast "ignore").
@@ -102,14 +124,19 @@ private:
 };
 
 // Zones see only what moves (dynamic and kinematic bodies, characters): static level geometry
-// overlapping a zone is not "in" it.
+// overlapping a zone is not "in" it. And only the layers the zone's layer collides with.
 class MovingOnlyBroadPhase final : public JPH::BroadPhaseLayerFilter {
 public:
     bool ShouldCollide(JPH::BroadPhaseLayer layer) const override { return layer == BroadPhaseLayers::kMoving; }
 };
-class MovingOnlyObjects final : public JPH::ObjectLayerFilter {
+class ZoneObjects final : public JPH::ObjectLayerFilter {
 public:
-    bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer != Layers::kStatic; }
+    ZoneObjects(const ObjectPairs& pairs, uint32_t zoneLayer) : pairs_(pairs), zone_(zoneLayer) {}
+    bool ShouldCollide(JPH::ObjectLayer layer) const override { return Layers::isMoving(layer) && pairs_.collides(zone_, Layers::layerOf(layer)); }
+
+private:
+    const ObjectPairs& pairs_;
+    uint32_t zone_;
 };
 
 // Bodies a shape overlaps (a body can be reported once per sub-shape: callers sort and dedupe).
@@ -125,7 +152,6 @@ struct JoltGlobals {
     std::unique_ptr<JPH::JobSystemThreadPool> jobs;
     BroadPhaseLayerMap broadPhaseLayers;
     ObjectVsBroadPhase objectVsBroadPhase;
-    ObjectPairs objectPairs;
 };
 
 JoltGlobals& jolt() {
@@ -380,6 +406,7 @@ struct JoltPhysicsWorld::Impl {
     struct CharRec {
         JPH::Ref<JPH::CharacterVirtual> character;
         float radius = 0, height = 0;
+        uint32_t layer = 0;
         float yaw = 0;
         Vec3 position;  // last written into the Transform
         Vec3 velocity;  // last written into CharacterController.velocity
@@ -392,6 +419,7 @@ struct JoltPhysicsWorld::Impl {
         uint64_t key = 0;
         Vec3 position;
         Quat rotation;
+        uint32_t layer = 0;
         std::vector<EntityId> inside;  // sorted
         bool seen = false;
     };
@@ -399,6 +427,7 @@ struct JoltPhysicsWorld::Impl {
     JoltGlobals& globals;  // first: Jolt (allocator, factory) must be set up before any member below
     Role role;
     PhysicsSettings settings;
+    ObjectPairs pairs;  // the layer matrix (Jolt keeps a reference: declared before the system)
     JPH::TempAllocatorImpl temp;
     JPH::PhysicsSystem system;
     std::unordered_map<EntityId, BodyRec> bodies;
@@ -410,11 +439,11 @@ struct JoltPhysicsWorld::Impl {
     int32_t enteredType = -1, exitedType = -1;
 
     Impl(Role r, const PhysicsSettings& s)
-        : globals(jolt()), role(r), settings(s), temp(r == Role::Server ? 16u * 1024 * 1024 : 2u * 1024 * 1024) {
+        : globals(jolt()), role(r), settings(s), pairs(s.collisionMasks), temp(r == Role::Server ? 16u * 1024 * 1024 : 2u * 1024 * 1024) {
         JoltGlobals& g = globals;
         // Clients only hold proxies of what is around them.
         const unsigned maxBodies = role == Role::Server ? settings.maxBodies : std::max(1024u, settings.maxBodies / 4);
-        system.Init(maxBodies, 0, maxBodies, maxBodies / 2, g.broadPhaseLayers, g.objectVsBroadPhase, g.objectPairs);
+        system.Init(maxBodies, 0, maxBodies, maxBodies / 2, g.broadPhaseLayers, g.objectVsBroadPhase, pairs);
         system.SetGravity(toJ(settings.gravity));
     }
 
@@ -446,7 +475,7 @@ struct JoltPhysicsWorld::Impl {
         // Clients simulate nothing: whatever moves on the server is a kinematic proxy here.
         if (role == Role::Client && motion == JPH::EMotionType::Dynamic) motion = JPH::EMotionType::Kinematic;
 
-        uint64_t key = characterProxy ? hashCombine(hashBytes(cc, 2 * sizeof(float)), 0xC4A2u)
+        uint64_t key = characterProxy ? hashCombine(hashCombine(hashBytes(cc, 2 * sizeof(float)), cc->layer), 0xC4A2u)
                                       : colliderKey(collider, t.scale, static_cast<uint32_t>(motion));
         key = hashCombine(key, rb ? rb->lockRotation : 0u);
         auto it = bodies.find(e);
@@ -461,7 +490,7 @@ struct JoltPhysicsWorld::Impl {
             JPH::RefConst<JPH::Shape> shape = characterProxy ? makeCharacterShape(cc->radius, cc->height)
                                                              : sharedShape(collider, t.scale, motion == JPH::EMotionType::Dynamic);
             JPH::BodyCreationSettings s(shape, toJR(t.position), rotation, motion,
-                                        motion == JPH::EMotionType::Static ? Layers::kStatic : Layers::kMoving);
+                                        Layers::encode(characterProxy ? cc->layer : collider.layer, motion != JPH::EMotionType::Static));
             s.mUserData = e;
             if (rb && !characterProxy) {
                 s.mFriction = rb->friction;
@@ -573,12 +602,13 @@ struct JoltPhysicsWorld::Impl {
         s->mPredictiveContactDistance = 0.1f;
         if (role == Role::Server) {  // a kinematic body inside, so rigid bodies and other characters collide with it
             s->mInnerBodyShape = shape;
-            s->mInnerBodyLayer = Layers::kMoving;
+            s->mInnerBodyLayer = Layers::encode(cc.layer, true);
         }
         CharRec rec;
         rec.character = new JPH::CharacterVirtual(s, toJR(t.position), JPH::Quat::sIdentity(), e, &system);
         rec.radius = cc.radius;
         rec.height = cc.height;
+        rec.layer = cc.layer;
         rec.yaw = yawOf(t.rotation);
         rec.position = t.position;
         rec.velocity = cc.velocity;
@@ -589,7 +619,7 @@ struct JoltPhysicsWorld::Impl {
 
     void syncCharacter(EntityId e, const CharacterController& cc, const Transform& t) {
         auto it = characters.find(e);
-        if (it != characters.end() && (it->second.radius != cc.radius || it->second.height != cc.height)) {
+        if (it != characters.end() && (it->second.radius != cc.radius || it->second.height != cc.height || it->second.layer != cc.layer)) {
             JPH::Ref<JPH::CharacterVirtual> old = it->second.character;
             CharRec* rec = createCharacter(e, cc, t);
             rec->character->SetLinearVelocity(old->GetLinearVelocity());
@@ -651,6 +681,7 @@ struct JoltPhysicsWorld::Impl {
         }
         rec.position = t.position;
         rec.rotation = t.rotation;
+        rec.layer = collider.layer;
         rec.seen = true;
     }
 
@@ -660,15 +691,19 @@ struct JoltPhysicsWorld::Impl {
     void updateTriggers(World& world, EntityId predicted) {
         if (triggers.empty()) return;
         const MovingOnlyBroadPhase broadPhase;
-        const MovingOnlyObjects objects;
         const JPH::CharacterVirtual* own = nullptr;
+        uint32_t ownLayer = 0;
         if (predicted != kInvalidEntity)
-            if (auto it = characters.find(predicted); it != characters.end()) own = it->second.character.GetPtr();
+            if (auto it = characters.find(predicted); it != characters.end()) {
+                own = it->second.character.GetPtr();
+                ownLayer = it->second.layer;
+            }
         std::vector<EntityId> now, changes;
         for (auto& [trigger, rec] : triggers) {
             if (!rec.shape) continue;
             const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rec.rotation), toJR(rec.position)).PreTranslated(rec.shape->GetCenterOfMass());
             BodyCollector hits;
+            const ZoneObjects objects(pairs, rec.layer);
             JPH::CollideShapeSettings collide;
             collide.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
             system.GetNarrowPhaseQuery().CollideShape(rec.shape, JPH::Vec3::sReplicate(1.0f), com, collide, JPH::RVec3::sZero(), hits, broadPhase, objects);
@@ -680,7 +715,7 @@ struct JoltPhysicsWorld::Impl {
                 const auto entity = static_cast<EntityId>(lock.GetBody().GetUserData());
                 if (entity != trigger && entity != kInvalidEntity) now.push_back(entity);
             }
-            if (own) {  // not a body on clients: shape against shape
+            if (own && pairs.collides(rec.layer, ownLayer)) {  // not a body on clients: shape against shape
                 JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
                 JPH::CollisionDispatch::sCollideShapeVsShape(rec.shape, own->GetShape(), JPH::Vec3::sReplicate(1.0f), JPH::Vec3::sReplicate(1.0f), JPH::Mat44(com),
                                                             JPH::Mat44(own->GetCenterOfMassTransform()), JPH::SubShapeIDCreator(), JPH::SubShapeIDCreator(),
@@ -899,8 +934,9 @@ CharacterState JoltPhysicsWorld::moveCharacter(EntityId e, const CharacterContro
     update.mStickToFloorStepDown = JPH::Vec3(0, -std::max(0.0f, cc.stepHeight), 0);
     update.mWalkStairsStepUp = JPH::Vec3(0, std::max(0.0f, cc.stepHeight), 0);
     const JoltGlobals& g = jolt();
-    ch.ExtendedUpdate(dt, gravity, update, JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, Layers::kMoving),
-                      JPH::DefaultObjectLayerFilter(g.objectPairs, Layers::kMoving), {}, {}, im.temp);
+    const JPH::ObjectLayer layer = Layers::encode(it->second.layer, true);  // collides with what its layer collides with
+    ch.ExtendedUpdate(dt, gravity, update, JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, layer),
+                      JPH::DefaultObjectLayerFilter(im.pairs, layer), {}, {}, im.temp);
 
     // The engine's forward is -Z (Transform forward = (-sin yaw, 0, -cos yaw); imported characters
     // are turned to face it), so the yaw that faces the walking direction (x, z) is atan2(-x, -z).
@@ -930,8 +966,9 @@ void JoltPhysicsWorld::setCharacterState(EntityId e, const CharacterState& state
     // Ground contacts belong to the old position: find them again so the next step starts from
     // the same situation as on the server.
     const JoltGlobals& g = jolt();
-    ch.RefreshContacts(JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, Layers::kMoving),
-                       JPH::DefaultObjectLayerFilter(g.objectPairs, Layers::kMoving), {}, {}, impl_->temp);
+    const JPH::ObjectLayer layer = Layers::encode(it->second.layer, true);
+    ch.RefreshContacts(JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, layer),
+                       JPH::DefaultObjectLayerFilter(impl_->pairs, layer), {}, {}, impl_->temp);
 }
 
 void JoltPhysicsWorld::writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) {
@@ -950,7 +987,7 @@ void JoltPhysicsWorld::writeCharacter(World& world, EntityId e, const CharacterS
     it->second.velocity = state.velocity;
 }
 
-bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore) const {
+bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore, uint32_t layerMask) const {
     float len = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
     if (len < 1e-6f || maxDistance <= 0.0f) return false;
     JPH::Vec3 dir = toJ(direction) / len;
@@ -958,7 +995,8 @@ bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, R
     JPH::RayCastResult result;
     IgnoreEntityFilter filter(ignore);
     const JPH::BodyFilter defaultFilter;
-    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, ignore != kInvalidEntity ? filter : defaultFilter)) return false;
+    const LayerMaskFilter layers(layerMask);
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, layers, ignore != kInvalidEntity ? filter : defaultFilter)) return false;
     JPH::RVec3 point = ray.GetPointOnRay(result.mFraction);
     JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), result.mBodyID);
     if (!lock.Succeeded()) return false;

@@ -28,6 +28,15 @@
     "No mesh: pick one, or give the entity a Model.": "Brak siatki: wybierz ją albo dodaj encji Model.",
     "This model has no collision mesh yet: reimport it (a 1 m box collides until then).": "Ten model nie ma jeszcze siatki kolizji: zaimportuj go ponownie (do tego czasu koliduje sześcian 1 m).",
     "A zone: nothing collides with it. Bodies and characters that come in and go out raise TriggerEntered / TriggerExited (server: gameplay; clients: cosmetics).": "Strefa: nic się z nią nie zderza. Ciała i postacie, które do niej wchodzą i z niej wychodzą, wywołują TriggerEntered / TriggerExited (serwer: rozgrywka; klienci: efekty).",
-    "Trigger": "Strefa"
+    "Trigger": "Strefa",
+    "Layer": "Warstwa",
+    "Collision layers": "Warstwy kolizji",
+    "Colliders and characters pick a layer; queries (Raycast, OverlapSphere, SphereCast) take a mask. C# gets the names as PhysicsLayers.<Name>. Unticked pairs pass through each other.": "Collidery i postacie mają warstwę, a zapytania (Raycast, OverlapSphere, SphereCast) biorą maskę. C# dostaje nazwy jako PhysicsLayers.<Nazwa>. Niezaznaczone pary przenikają się.",
+    "(unused)": "(nieużywana)",
+    "same name twice": "ta sama nazwa dwa razy",
+    "Add layer": "Dodaj warstwę",
+    "Remove last": "Usuń ostatnią",
+    "{} and {}": "{} i {}",
+    "Collision layer (Project Settings > Physics > Collision layers): which other layers it collides with, and which queries find it.": "Warstwa kolizji (Ustawienia projektu > Physics > Warstwy kolizji): z którymi warstwami się zderza i które zapytania ją znajdują."
   }
 }

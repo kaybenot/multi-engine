@@ -1869,6 +1869,75 @@ static void testPhysicsTriggers() {
     CHECK((clientLog == std::vector<Seen>{{false, clientZone, own, true}}));
 }
 
+// Collision layers: the settings (names, the matrix saved as pairs that do not collide), bodies
+// and characters that pass through each other, raycast masks, zones that see only some layers.
+static void testPhysicsLayers() {
+    PhysicsSettings settings;
+    settings.layers = {"Default", "Player", "Enemy", "Ghost"};
+    settings.setCollides(3, 1, false);  // Ghost passes through players...
+    settings.setCollides(3, 3, false);  // ...and other ghosts
+    CHECK(!settings.collides(1, 3) && settings.collides(1, 2) && settings.collides(0, 3));
+    PhysicsSettings read;
+    read.read(settings.write());
+    CHECK(read.layers == settings.layers && read.collisionMasks == settings.collisionMasks);
+    CHECK(read.write()["ignoredLayerPairs"].size() == 2);
+    CHECK(PhysicsSettings{}.write()["ignoredLayerPairs"].empty());  // everything collides by default
+
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server, settings);
+    const float dt = 1.0f / 20;
+    addBox(world, {0, -1, 0}, {100, 1, 100}, BodyMotion::Static, false);
+    const EntityId ghostWall = addBox(world, {0, 0, 5}, {10, 3, 1}, BodyMotion::Static, false);  // z = 4.5 .. 5.5
+    world.get<Collider>(ghostWall)->layer = 3;
+    const EntityId wall = addBox(world, {0, 0, -5}, {10, 3, 1}, BodyMotion::Static, false);
+    const EntityId crate = addBox(world, {20, 4, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    world.get<Collider>(crate)->layer = 3;  // a ghost crate still lands on the (Default) ground
+    const EntityId hero = world.create();
+    world.add<Transform>(hero)->position = {0, 0, 0};
+    auto* cc = world.add<CharacterController>(hero);
+    *cc = CharacterController{};
+    cc->layer = 1;  // a player
+    for (int i = 0; i < 40; ++i) {
+        physics.sync(world, dt);
+        physics.step(world, dt);
+    }
+    CHECK(std::abs(world.get<Transform>(crate)->position.y) < 0.05f);
+
+    // the player walks through the ghost wall (+Z) but not through the normal one (-Z)
+    CharacterState s;
+    for (int i = 0; i < 180; ++i) s = physics.moveCharacter(hero, *cc, {0, 1, false}, kCommandDt);
+    CHECK(s.position.z > 6.0f);
+    for (int i = 0; i < 360; ++i) s = physics.moveCharacter(hero, *cc, {0, -1, false}, kCommandDt);
+    CHECK(s.position.z > -4.5f + cc->radius - 0.05f && s.position.z < -3.5f);
+
+    // raycast masks: bit n = layer n
+    RaycastHit hit;
+    CHECK(physics.raycast({0, 1, 0}, {0, 0, 1}, 20, hit, hero) && hit.entity == ghostWall);
+    CHECK(!physics.raycast({0, 1, 0}, {0, 0, 1}, 20, hit, hero, ~(1u << 3)));        // everything but ghosts
+    CHECK(physics.raycast({20, 10, 0}, {0, -1, 0}, 20, hit, kInvalidEntity, 1u << 3) && hit.entity == crate);
+    CHECK(physics.raycast({20, 10, 0}, {0, -1, 0}, 20, hit, kInvalidEntity, 1u << 0) && hit.entity != crate);  // the ground
+    CHECK(physics.raycast({0, 1, 0}, {0, 0, -1}, 20, hit, kInvalidEntity, 1u << 0) && hit.entity == wall);
+
+    // zones see only the layers that collide with theirs: Ghost vs Ghost is off, so a Ghost zone does not
+    // see the ghost crate, a Default zone does
+    const EntityId ghostZone = addBox(world, {20, 0, 0}, {4, 2, 4}, BodyMotion::Static, false);
+    world.get<Collider>(ghostZone)->trigger = 1;
+    world.get<Collider>(ghostZone)->layer = 3;
+    const EntityId zone = addBox(world, {20, 0, 0}, {4, 2, 4}, BodyMotion::Static, false);
+    world.get<Collider>(zone)->trigger = 1;
+    std::vector<std::pair<EntityId, EntityId>> entered;
+    physics.sync(world, dt);
+    world.events().subscribe<TriggerEntered>([&](const TriggerEntered& e) { entered.push_back({e.trigger, e.entity}); }, "test");
+    physics.sync(world, dt);
+    physics.step(world, dt);
+    world.events().endFrame();
+    CHECK((entered == std::vector<std::pair<EntityId, EntityId>>{{zone, crate}}));
+}
+
 // The server spawns a character for every player (owned by that player) on a ground with a
 // wall; the test drives client 0 like a player would.
 class PredictionTestModule final : public IGameModule {
@@ -3639,6 +3708,7 @@ int main(int argc, char** argv) {
         {"scenes, prefabs and assets", testScenesAndAssets},
         {"physics world (Jolt)", testPhysicsWorld},
         {"physics zones (triggers)", testPhysicsTriggers},
+        {"physics collision layers", testPhysicsLayers},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},

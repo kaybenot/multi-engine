@@ -30,7 +30,8 @@ public:
     CharacterState characterState(EntityId e) const override;
     void setCharacterState(EntityId e, const CharacterState& state) override;
     void writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) override;
-    bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity) const override;
+    bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
+                 uint32_t layerMask = ~0u) const override;
     void addImpulse(EntityId e, Vec3 impulse) override;
     size_t bodyCount() const override;
     size_t characterCount() const override;

@@ -76,7 +76,9 @@ public:
     virtual void writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) = 0;
 
     // ---- queries and forces
-    virtual bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity) const = 0;
+    // layerMask: bit n = collision layer n (Project Settings > Physics > Layers); zones are never hit.
+    virtual bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
+                         uint32_t layerMask = ~0u) const = 0;
     virtual void addImpulse(EntityId e, Vec3 impulse) = 0;  // dynamic bodies (server)
 
     virtual size_t bodyCount() const = 0;

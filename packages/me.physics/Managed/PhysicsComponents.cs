@@ -58,6 +58,12 @@ public partial struct Collider : IComponent
     /// See <see cref="IsTrigger"/>, <see cref="TriggerBox"/>.
     /// </summary>
     [Sync(SyncMode.Reliable)] public uint Trigger;
+    /// <summary>
+    /// Collision layer 0..31 (Project Settings > Physics > Layers: names and who collides with whom;
+    /// <c>PhysicsLayers.Player</c> is the number of the layer named Player). 0 = Default. A zone on a layer
+    /// only reports the layers that collide with it.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public uint Layer;
 
     /// <summary>True for a zone (<see cref="Trigger"/> = 1).</summary>
     public readonly bool IsTrigger => Trigger != 0;
@@ -72,6 +78,7 @@ public partial struct Collider : IComponent
         Center = new Vector3(0, 0.5f, 0);
         Mesh = default;
         Trigger = 0;
+        Layer = 0;
     }
 
     /// <summary>A box zone standing on the entity's origin: reports what comes in and goes out, collides with nothing.</summary>
@@ -185,6 +192,8 @@ public partial struct CharacterController : IComponent
     public Vector3 Velocity;
     /// <summary>1 while standing on the ground (set by the engine); see <see cref="IsGrounded"/>.</summary>
     public uint Grounded;
+    /// <summary>Collision layer 0..31, like <see cref="Collider.Layer"/> (e.g. <c>PhysicsLayers.Player</c>).</summary>
+    [Sync(SyncMode.Reliable)] public uint Layer;
 
     /// <summary>True while the character stands on the ground (can jump).</summary>
     public readonly bool IsGrounded => Grounded != 0;
@@ -203,6 +212,7 @@ public partial struct CharacterController : IComponent
         Move = default;
         Velocity = default;
         Grounded = 0;
+        Layer = 0;
     }
 }
 

@@ -44,7 +44,7 @@ foreach (string tutorials in Directory.GetDirectories(Path.Combine(engine, "docs
 
 // The C# of package samples (packages/<id>/Samples~/<sample>/Scripts) that need nothing but the engine's
 // C#: copied into a game project as the Package Manager imports them.
-foreach (string package in new[] { "me.netcode" })
+foreach (string package in new[] { "me.netcode", "me.physics" })
 {
     string project = NewProject("samples-" + package);
     int files = 0;
@@ -82,7 +82,7 @@ string NewProject(string name)
     File.WriteAllText(inputFile, input.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
 
     // Library/Engine.props as the editor writes it: the packages' C# assemblies, and the files the
-    // generator turns into InputActions / MapNames
+    // generator turns into InputActions / MapNames / PhysicsLayers
     Directory.CreateDirectory(Path.Combine(project, "Library"));
     var references = Directory.EnumerateFiles(Path.Combine(engine, "bin", "managed"), "MultiEngine.*.dll").Order()
         .Select(dll => $"    <Reference Include=\"{Path.GetFileNameWithoutExtension(dll)}\"><HintPath>{dll}</HintPath></Reference>");
@@ -90,6 +90,7 @@ string NewProject(string name)
         "<Project>\n  <ItemGroup>\n" + string.Join("\n", references) + "\n  </ItemGroup>\n" +
         "  <ItemGroup Condition=\"'$(MSBuildProjectName)' == 'Game.Shared'\">\n" +
         "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../ProjectSettings/Input.json\" />\n" +
+        "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../ProjectSettings/Physics.json\" />\n" +
         "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../Assets/**/*.map\" />\n" +
         "  </ItemGroup>\n</Project>\n");
 
