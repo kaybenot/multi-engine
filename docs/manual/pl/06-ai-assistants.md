@@ -39,7 +39,7 @@ Asystent dostaje listę narzędzi z opisami. Narzędzia edytora:
 
 | Obszar | Narzędzia |
 |---|---|
-| Projekt | `project_info` (zacznij od niego), `project_list_recent`, `project_open`, `project_create` (nowy projekt z szablonu, jak Plik → Nowy projekt, opcjonalnie z repozytorium git), `packages_list`, `packages_set_enabled`, `project_settings_get` / `_set` |
+| Projekt | `project_info` (zacznij od niego), `project_list_recent`, `project_open`, `project_create` (nowy projekt z szablonu, jak Plik → Nowy projekt, opcjonalnie z repozytorium git), `packages_list`, `packages_set_enabled`, `packages_import_sample` (przykład pakietu do `Assets/Samples`), `project_settings_get` / `_set` |
 | Scena | `scene_list_entities`, `scene_get_entity`, `scene_create_entity`, `scene_update_entity`, `scene_create_entities` / `scene_update_entities` (wiele naraz), `scene_delete_entities`, `scene_duplicate_entity` (także wiele kopii), `scene_select`, `scene_save`, `scene_open`, `scene_new`, `scene_undo`, `components_list`, `prefab_create` |
 | Pliki i zasoby | `assets_list`, `assets_refresh`, `files_list`, `files_search` (tekst w plikach), `file_read`, `file_write`, `file_edit` (tylko zmienione fragmenty), `file_delete` (do kosza), `file_move` (id zasobów zostają) |
 | Skrypty C# | `scripts_create` (z szablonów), `csharp_check` (błędy i reguły silnika w sekundę, bez budowania), `csharp_outline` (typy i składowe z numerami linii), `csharp_find` (gdzie coś jest zadeklarowane i użyte), `scripts_build` (czeka na wynik i zwraca błędy z plikiem i linią), `api_overview` (mapa API pakietów projektu, jedna linia na typ), `csharp_api_search` (typ ze składowymi i przykładami albo wyszukiwanie; tylko pakiety projektu, reszta na żądanie, oznaczona) |

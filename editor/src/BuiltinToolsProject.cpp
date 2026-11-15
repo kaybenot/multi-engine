@@ -586,6 +586,35 @@ void EditorApp::registerProjectTools() {
     });
 
     tools_.add({
+        .name = "packages_import_sample",
+        .title = "Import a package sample",
+        .description = "Imports a sample of a package like Package Manager > package > Samples > Import: a copy under "
+                       "Assets/Samples/<package>/<sample> (scenes, assets, and scripts that compile with the game; change it freely). "
+                       "packages_list lists the packages; without 'sample' this lists the package's samples.",
+        .input = ToolSchema().string("id", "Package id, e.g. 'me.netcode'", true).string("sample", "The sample's name, e.g. 'Chat'"),
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireProject();
+                const PackageManifest* m = PackageCatalog::instance().find(args.string("id"));
+                if (!m) throw ToolError("No package '" + args.string("id") + "' (packages_list shows them).");
+                json list = json::array();
+                for (const PackageSample& s : m->samples) list.push_back({{"name", s.name}, {"description", s.description}});
+                if (!args.has("sample")) return ToolResult::json({{"package", m->id}, {"samples", list}});
+                const std::string name = args.string("sample");
+                for (const PackageSample& s : m->samples) {
+                    if (s.name != name) continue;
+                    const fs::path to = project_.assetsDir() / "Samples" / pathFromUtf8(m->displayName) / pathFromUtf8(s.name);
+                    std::error_code ec;
+                    if (fs::exists(to, ec)) throw ToolError(pathToUtf8(to.lexically_relative(project_.root)) + " is already imported: delete it first.");
+                    importSample(*m, s);
+                    if (!fs::exists(to, ec)) throw ToolError("The sample could not be copied (see console_read).");
+                    return ToolResult::json({{"imported", pathToUtf8(to.lexically_relative(project_.root))}, {"scriptsBuilding", true}});
+                }
+                throw ToolError("No sample '" + name + "' in " + m->id + ": " + list.dump());
+            },
+    });
+
+    tools_.add({
         .name = "project_settings_get",
         .title = "Get project settings",
         .description = "Project settings by section (Player, Network, Prediction, Physics, Rendering, Database, ...), as stored in "
