@@ -5,7 +5,7 @@
 //                          graphs, animations, data. Never C#, never sounds.
 //                          By kind: Assets/Scenes, Prefabs, Models, Textures, Materials, Shaders,
 //                          Animations, Data (a suggestion; any subfolders work).
-//   Audio/                 the game's sound project (package me.audio, like an FMOD project):
+//   Audio/                 the game's sound project (package me.audio):
 //                          Audio/Sources (wav, ogg, flac, mp3), Audio/Events (*.audioevent),
 //                          Mixer.json, audio.project.json. Sounds anywhere else are misplaced.
 //   Scripts/Shared         C# both sides use: components, messages (RPC), events -> Game.Shared

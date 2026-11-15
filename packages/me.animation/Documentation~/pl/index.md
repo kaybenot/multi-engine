@@ -56,10 +56,10 @@ Przykład **Waving Tentacles** ma gotowy model glTF z dwoma klipami, system serw
 
 ## Blend trees
 
-Blend tree (`.blendtree`, Projekt → Create → Animation → Blend Tree) miesza kilka klipów według parametrów, jak w Unity:
+Blend tree (`.blendtree`, Projekt → Create → Animation → Blend Tree) miesza kilka klipów według parametrów:
 
 - **1D**: klipy na progach jednego parametru, np. `Speed`: idle 0, chód 1,5, bieg 4. Między progami klipy mieszają się liniowo.
-- **2D**: klipy w punktach dwóch parametrów, X = w prawo, Y = do przodu: idle (0, 0), chód (0; 1,5), bieg (0, 4), krok w bok w lewo (−1,6; 0) i w prawo. Wagi liczy gradient band interpolation (Unity: „freeform cartesian”).
+- **2D**: klipy w punktach dwóch parametrów, X = w prawo, Y = do przodu: idle (0, 0), chód (0; 1,5), bieg (0, 4), krok w bok w lewo (−1,6; 0) i w prawo. Wagi liczy gradient band interpolation (Johansen 2009), która działa dla punktów rozłożonych dowolnie na płaszczyźnie.
 
 Inspektor pliku pokazuje listę ruchów (model + klip, próg albo pozycja, prędkość), podgląd wag (suwak albo przeciągany punkt na wykresie 2D) i dwa skróty: **Dodaj wszystkie klipy z tego folderu** i **Progi z prędkości korzenia**, które ustawia progi i pozycje z tego, jak szybko i w którą stronę klipy przesuwały postać przed importem „w miejscu” (pliki animacji muszą mieć ten sam *Obrót Y* co postać). Klipy drzewa grają w jednym rytmie (wspólny znormalizowany czas), więc przy przejściu z chodu w bieg stopy nie plączą się.
 
@@ -88,7 +88,7 @@ Parametry są w komponencie [AnimationParameters](api:AnimationParameters) (osie
 
 ## Animator (maszyna stanów)
 
-Kontroler animacji (`.animator`, Projekt → Create → Animation → Animator Controller) to maszyna stanów jak Animator Controller w Unity. Podwójne kliknięcie otwiera okno **Animator** (też Window → Animator):
+Kontroler animacji (`.animator`, Projekt → Create → Animation → Animator Controller) to maszyna stanów animacji: stany odtwarzają klip albo blend tree, a przejścia przełączają je, gdy spełnione są warunki na parametrach. Podwójne kliknięcie otwiera okno **Animator** (też Window → Animator):
 
 - **Stany** grają klip modelu albo blend tree (pole *Motion*, można upuścić plik z Projektu), z prędkością i zapętleniem. Pomarańczowy stan jest domyślny. Prawy klik na tle: nowy stan; na stanie: *Make transition*, *Set as default state*, *Delete state*. Środkowy przycisk przesuwa widok.
 - **Przejścia** (strzałki) mają warunki na parametrach (`Speed > 0.1`, `Grounded true`, `Jump trigger`), opcjonalny *exit time* (znormalizowany czas stanu, np. 0,95 = prawie koniec klipu) i czas przenikania. Stan **Any State** daje przejścia z każdego stanu (np. skok albo trafienie).

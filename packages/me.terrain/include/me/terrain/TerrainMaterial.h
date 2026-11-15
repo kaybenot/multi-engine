@@ -1,6 +1,6 @@
 #pragma once
 // The look of terrains (a .terrainmat file, JSON): up to 16 layers - each a set of textures
-// (albedo, normal map and a mask map like HDRP's: R metallic, G occlusion, B height, A
+// (albedo, normal map and a mask map: R metallic, G occlusion, B height, A
 // smoothness) with a tint, tiling, and a rule that says where the layer grows by itself.
 //
 // Layers form a stack: the top layer's rule takes what it wants, the next one down gets what is

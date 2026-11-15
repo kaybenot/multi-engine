@@ -94,7 +94,7 @@ The package depends on `me.render.universal` in its `package.json` and is built 
 ## Performance
 
 - A feature costs its passes and nothing more. Recording runs once per frame and camera; building and compiling the graph takes microseconds for dozens of passes.
-- **C# is not slower here.** `Record` makes a few calls that describe passes (a few microseconds per frame); the drawing - pipeline binding, descriptor sets, draw calls, barriers - always happens in C++. A C# post-processing effect and the same effect in C++ produce the same GPU work. Unity's URP works the same way.
+- **C# is not slower here.** `Record` makes a few calls that describe passes (a few microseconds per frame); the drawing - pipeline binding, descriptor sets, draw calls, barriers - always happens in C++. A C# post-processing effect and the same effect in C++ produce the same GPU work.
 - What does cost GPU time is the work itself: every full-screen pass reads and writes the whole image, and `DrawRenderers` draws the selected objects again. The Frame Debugger shows each pass's GPU time.
 - Temporary textures are pooled: the same size and format next frame gets the same image, and textures whose lifetimes don't overlap share memory.
 - Passes nobody reads are culled: a feature that renders into a texture no one uses costs nothing on the GPU.

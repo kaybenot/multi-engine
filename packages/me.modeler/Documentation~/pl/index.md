@@ -1,6 +1,6 @@
 # Modeler (graybox)
 
-Szybkie układanie poziomów z prostych brył i modelowanie 3D bez wychodzenia z edytora, podobnie jak UModeler X albo ProBuilder w Unity. Kształty rysuje się prosto w widoku sceny z przyciąganiem do siatki i do narożników innych brył. Potem edytuje się ich punkty, krawędzie i ściany: wyciąganie, wstawianie, fazowanie, cięcie pętlą, nóż, mostki, operacje boolowskie, lustro i malowanie. Modeler potrafi też zrobić edytowalną kopię zaimportowanego modelu.
+Szybkie układanie poziomów z prostych brył i modelowanie 3D bez wychodzenia z edytora. Kształty rysuje się prosto w widoku sceny z przyciąganiem do siatki i do narożników innych brył. Potem edytuje się ich punkty, krawędzie i ściany: wyciąganie, wstawianie, fazowanie, cięcie pętlą, nóż, mostki, operacje boolowskie, lustro i malowanie. Modeler potrafi też zrobić edytowalną kopię zaimportowanego modelu.
 
 Pakiet działa tylko w edytorze. Gra dostaje zwykłe siatki `.mesh` i siatki kolizji `.col`, więc modeler nigdy nie trafia do buildu.
 

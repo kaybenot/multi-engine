@@ -4,7 +4,7 @@ You create a project, get to know the editor's windows and build a simple level:
 
 ## A new project
 
-1. Start the editor. It opens the **project hub** (the list of your games, like Unity Hub).
+1. Start the editor. It opens the **project hub** (the list of your games).
 2. Click **New project...**, type the name `FirstGame` and pick a folder (**Browse...**). A project is an ordinary folder, best next to the engine, not inside it.
 3. Leave **Create a git repository** checked: the game has its own repository, separate from the engine.
 4. **Create**. The editor makes the project from the template and opens it.

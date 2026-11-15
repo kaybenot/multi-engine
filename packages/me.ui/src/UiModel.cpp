@@ -650,7 +650,7 @@ StyleProps* StyleRule::forState(std::string_view state) {
 float ScalerDesc::factor(float viewWidth, float viewHeight) const {
     if (mode == Mode::ConstantSize) return std::max(scale, 0.01f);
     if (reference.x <= 0.0f || reference.y <= 0.0f || viewWidth <= 0.0f || viewHeight <= 0.0f) return 1.0f;
-    // like Unity's "Match Width Or Height": a weighted average in log space, so 0.5 treats
+    // match width or height: a weighted average in log space, so 0.5 treats
     // "twice as wide" and "half as high" symmetrically
     const float w = std::log2(viewWidth / reference.x);
     const float h = std::log2(viewHeight / reference.y);

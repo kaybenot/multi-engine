@@ -1,6 +1,6 @@
 # Water
 
-Oceans, lakes and rivers, like the water system of Unity's HDRP. A [WaterSurface](api:WaterSurface) is data like everything else: put one on an entity and the Universal Render Pipeline draws it; the dedicated server computes the **same waves**, so things float exactly where players see the water.
+Oceans, lakes and rivers. A [WaterSurface](api:WaterSurface) is data like everything else: put one on an entity and the Universal Render Pipeline draws it; the dedicated server computes the **same waves**, so things float exactly where players see the water.
 
 | Type | Where | Notes |
 |---|---|---|

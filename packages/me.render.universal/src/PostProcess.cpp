@@ -68,7 +68,7 @@ void trackballMultiplier(const std::array<float, 4>& t, float out[4]) {
     out[3] = 0;
 }
 
-// White balance as LMS coefficients (the method of Unity's post-processing).
+// White balance as LMS coefficients (chromatic adaptation in LMS cone space).
 void whiteBalanceCoefficients(float temperature, float tint, float out[4]) {
     const float t1 = temperature / 65.0f, t2 = tint / 65.0f;
     const float x = 0.31271f - t1 * (t1 < 0.0f ? 0.1f : 0.05f);

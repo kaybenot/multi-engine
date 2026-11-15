@@ -56,10 +56,10 @@ The **Waving Tentacles** sample has a glTF model with two clips, a server system
 
 ## Blend trees
 
-A blend tree (`.blendtree`, Project → Create → Animation → Blend Tree) mixes clips by parameters, like Unity's:
+A blend tree (`.blendtree`, Project → Create → Animation → Blend Tree) mixes clips by parameters:
 
 - **1D**: clips at thresholds of one parameter, e.g. `Speed`: idle 0, walk 1.5, run 4. Between thresholds clips blend linearly.
-- **2D**: clips at points of two parameters, X = right, Y = forward: idle (0, 0), walk (0, 1.5), run (0, 4), strafe left (−1.6, 0) and right. Weights come from gradient band interpolation (Unity's "freeform cartesian").
+- **2D**: clips at points of two parameters, X = right, Y = forward: idle (0, 0), walk (0, 1.5), run (0, 4), strafe left (−1.6, 0) and right. Weights come from gradient band interpolation (Johansen 2009), which works for points placed anywhere on the plane.
 
 The file's Inspector lists the motions (model + clip, threshold or position, speed), previews the weights (a slider, or a point dragged over the 2D plot) and has two shortcuts: **Add all clips in this folder** and **Thresholds from root speed**, which sets thresholds and positions from how fast and where the clips moved their character before the import made them in place (the animation files need the same *Rotate Y* as the character). A tree's clips play in step (one normalized time), so the feet stay in rhythm while a walk turns into a run.
 
@@ -88,7 +88,7 @@ Parameters live in the [AnimationParameters](api:AnimationParameters) component 
 
 ## Animator (state machine)
 
-An animator controller (`.animator`, Project → Create → Animation → Animator Controller) is a state machine like Unity's Animator Controller. Double-clicking it opens the **Animator** window (also Window → Animator):
+An animator controller (`.animator`, Project → Create → Animation → Animator Controller) is a state machine of animations: states play a clip or a blend tree, and transitions move between them when conditions on parameters hold. Double-clicking it opens the **Animator** window (also Window → Animator):
 
 - **States** play a model's clip or a blend tree (the *Motion* field; a file can be dropped from the Project panel), with a speed and looping. The orange state is the default one. Right-click the background: new state; a state: *Make transition*, *Set as default state*, *Delete state*. The middle mouse button pans.
 - **Transitions** (arrows) have conditions on parameters (`Speed > 0.1`, `Grounded true`, `Jump trigger`), an optional *exit time* (normalized time of the state, e.g. 0.95 = nearly the end of the clip) and a cross-fade time. **Any State** gives transitions from every state (a jump, a hit reaction).

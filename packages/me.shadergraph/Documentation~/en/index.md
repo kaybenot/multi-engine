@@ -1,6 +1,6 @@
 # Shader Graph
 
-Shaders built from nodes in the editor, like Unity's and Unreal's shader graphs. A graph is turned into [Slang](https://shader-slang.com/) code and compiled to SPIR-V; the engine's lighting, shadows and transforms are added around it, so a graph only describes the *surface*: color, normal, metallic, smoothness, emission, alpha, and optionally how vertices move.
+Shaders built from nodes in the editor. A graph is turned into [Slang](https://shader-slang.com/) code and compiled to SPIR-V; the engine's lighting, shadows and transforms are added around it, so a graph only describes the *surface*: color, normal, metallic, smoothness, emission, alpha, and optionally how vertices move.
 
 | Material type | For |
 |---|---|

@@ -1,10 +1,10 @@
 # Audio
 
-Game sound organized like an FMOD Studio project, built into the engine. Everything about sound lives in the project's own **`Audio/`** folder, next to `Assets/` and `Scripts/`. Game code does not play files, it plays **audio events** (`.audioevent`). An event is a small timeline: tracks of instruments, parameters game code sets, automation, conditions and a loop region, and around it volume, pitch, randomization, 3D distance and voice limits.
+Game sound, designed in the editor and kept as a sound project inside the game project. Everything about sound lives in the project's own **`Audio/`** folder, next to `Assets/` and `Scripts/`. Game code does not play files, it plays **audio events** (`.audioevent`). An event is a small timeline: tracks of instruments, parameters game code sets, automation, conditions and a loop region, and around it volume, pitch, randomization, 3D distance and voice limits.
 
 | Where | What happens |
 |---|---|
-| editor | the `Audio/` folder, the **Audio Designer** window (events like in FMOD Studio), the event inspector with previews (in 3D too), the **Audio Mixer** window (buses and snapshots), Project Settings → Audio, emitter range circles in the scene view |
+| editor | the `Audio/` folder, the **Audio Designer** window (events as timelines), the event inspector with previews (in 3D too), the **Audio Mixer** window (buses and snapshots), Project Settings → Audio, emitter range circles in the scene view |
 | server | plays nothing. It sets the [AudioEmitter](api:AudioEmitter) and [AudioParameters](api:AudioParameters) components, which replicate like any component, and sends one-shots to the players in range ([Audio.PlayOneShot](api:Audio.PlayOneShot)) |
 | client | plays the emitters' events, those of [Audio.PlayOneShot](api:Audio.PlayOneShot) / [Audio.Start](api:Audio.Start) and those the server sends, hears through the [AudioListener](api:AudioListener) (or the camera) |
 | audio thread | miniaudio decodes and mixes sample-accurately, and 3D sounds go through the spatializer: Steam Audio (package `me.audio.steamaudio`) or the built-in panner |

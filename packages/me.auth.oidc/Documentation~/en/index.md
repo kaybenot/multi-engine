@@ -13,7 +13,7 @@ await Auth.LoginAsync("oidc", new() { ["email"] = email, ["password"] = password
 // Auth0, Keycloak, Google, ...: the system browser (authorization code + PKCE)
 await Auth.LoginAsync("oidc");
 
-// A token the game got from the service's own SDK (Firebase, EOS, a Unity-style SDK...)
+// A token the game got from the service's own SDK (Firebase, EOS, ...)
 await Auth.LoginWithTokenAsync("oidc", idToken);
 
 // The server: player.Account.AccountId is e.g. "supabase:<user id>", "firebase:<uid>", "oidc:https://issuer|sub"

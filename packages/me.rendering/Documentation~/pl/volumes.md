@@ -1,6 +1,6 @@
 # Volume: post-processing, niebo, mgła i chmury
 
-To, jak wygląda obraz kamery - ekspozycja, tonemapping, bloom, korekcja kolorów, efekty obiektywu, niebo, mgła i chmury - pochodzi z **volume'ów**, jak w Volume framework Unity, ale jako zwykłe dane ECS:
+To, jak wygląda obraz kamery - ekspozycja, tonemapping, bloom, korekcja kolorów, efekty obiektywu, niebo, mgła i chmury - pochodzi z **volume'ów**, czyli zwykłych danych ECS:
 
 - komponent [Volume](api:Volume) na encji: kształt (**Global**, **Box** albo **Sphere**), odległość przejścia, waga, priorytet, maska warstw i **profil**;
 - **profil volume'u** (zasób `.volume`, Utwórz → Volume Profile): efekty, które nadpisuje, i ich wartości.
@@ -29,7 +29,7 @@ Najedź na parametr w inspektorze, żeby zobaczyć jego znaczenie i jednostkę. 
 
 ## Jednostki
 
-Światło jest fizyczne, jak w HDRP: słońce ([DirectionalLight](api:DirectionalLight)) i [AmbientLight](api:AmbientLight) w **luksach**, światła punktowe / reflektory / powierzchniowe w **lumenach**, jasność nieba w **nitach**, ekspozycja w **EV100** (słoneczny dzień ~15, pochmurno ~12, wnętrza ~7, noc ~0). Obraz renderowany jest w HDR i *wstępnie naświetlony* (pre-exposure); automatyczna ekspozycja mierzy go na GPU. Sceny zapisane przed jednostkami fizycznymi są przeliczane przy wczytaniu (1 stare słońce = 100000 lx).
+Światło ma jednostki fizyczne: słońce ([DirectionalLight](api:DirectionalLight)) i [AmbientLight](api:AmbientLight) w **luksach**, światła punktowe / reflektory / powierzchniowe w **lumenach**, jasność nieba w **nitach**, ekspozycja w **EV100** (słoneczny dzień ~15, pochmurno ~12, wnętrza ~7, noc ~0). Obraz renderowany jest w HDR i *wstępnie naświetlony* (pre-exposure); automatyczna ekspozycja mierzy go na GPU. Sceny zapisane przed jednostkami fizycznymi są przeliczane przy wczytaniu (1 stare słońce = 100000 lx).
 
 Wartości domyślne: słońce 100000 lx, światła punktowe milion lumenów - dość, żeby było je widać przy dziennej ekspozycji. Prawdziwe lampy (żarówka 60 W to ~800 lm) potrzebują ciemniejszej sceny albo automatycznej ekspozycji.
 

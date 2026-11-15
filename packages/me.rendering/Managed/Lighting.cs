@@ -8,7 +8,7 @@ namespace MultiEngine;
 /// of day every player sees. Only the main light casts shadows (cascaded shadow maps, set up in
 /// Project Settings > Rendering).
 /// </summary>
-/// <remarks>Light units are physical, like HDRP: the sun and the ambient light in lux, point /
+/// <remarks>Light units are physical: the sun and the ambient light in lux, point /
 /// spot / area lights in lumens; how bright that looks is the camera's exposure (a Volume's
 /// Exposure effect, EV100). With a Physically Based Sky the intensity is the sun above the
 /// atmosphere: the air dims and reddens it near the horizon.</remarks>

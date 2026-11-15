@@ -13,12 +13,12 @@ Te tutoriale prowadzą od pustego projektu do małej gry sieciowej: kilku graczy
 ## Zanim zaczniesz
 
 - Silnik jest zbudowany (`build.bat`) albo masz rozpakowaną paczkę z `MultiEngine.bat`. Edytor uruchamiasz przez `build.bat editor` albo `MultiEngine.bat`.
-- Znasz podstawy C# (klasy, struktury, pętle). Nie musisz znać Unity ani programowania sieciowego.
+- Znasz podstawy C# (klasy, struktury, pętle). Nie musisz mieć doświadczenia z silnikami gier ani z programowaniem sieciowym.
 - Edytor może być po polsku albo po angielsku (Edycja → Ustawienia → Język). Tutoriale podają nazwy po polsku, a angielskie w nawiasie tam, gdzie łatwo się pomylić.
 
 ## Trzy rzeczy, które warto wiedzieć od razu
 
-**1. Encje, komponenty, systemy (ECS).** Nie ma klas obiektów gry jak `MonoBehaviour`. **Encja** to sam numer. **Komponent** to paczka danych przypięta do encji (pozycja, model, HP). **System** to kod, który co klatkę przechodzi po encjach z danymi komponentami i coś z nimi robi. Przeciwnik to więc encja z komponentami `Transform`, `Model` i np. `Health`, a jego zachowanie to system, który czyta `Health`.
+**1. Encje, komponenty, systemy (ECS).** Nie ma klas obiektów gry z własną metodą aktualizacji. **Encja** to sam numer. **Komponent** to paczka danych przypięta do encji (pozycja, model, HP). **System** to kod, który co klatkę przechodzi po encjach z danymi komponentami i coś z nimi robi. Przeciwnik to więc encja z komponentami `Transform`, `Model` i np. `Health`, a jego zachowanie to system, który czyta `Health`.
 
 **2. Serwer decyduje, klient pokazuje.** Każda gra jest sieciowa, nawet gdy gra jedna osoba. Serwer liczy całą logikę i wysyła klientom to, co widzą. Klient zbiera wejście gracza, rysuje i odtwarza efekty. Tryb gry w edytorze (F5) uruchamia serwer i klientów w jednym procesie, więc od pierwszej minuty widzisz grę tak, jak zobaczą ją gracze.
 

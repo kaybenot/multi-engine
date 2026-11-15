@@ -378,7 +378,7 @@ nlohmann::json environmentValueToJson(const EnvironmentParam& p, const EnvValue&
 bool environmentValueFromJson(const EnvironmentParam& p, const nlohmann::json& j, EnvValue& out);
 
 // Blends a profile into `s` with weight t (0..1): numbers and colors are interpolated, on/off
-// switches, enums and textures take the profile's value as soon as t > 0 (like Unity).
+// switches, enums and textures take the profile's value as soon as t > 0.
 void applyVolumeProfile(EnvironmentSettings& s, const VolumeProfile& profile, float t);
 
 // Profiles of the open project by asset id, loaded on first use and reloaded when the file

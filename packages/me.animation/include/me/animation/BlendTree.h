@@ -1,8 +1,8 @@
 #pragma once
-// Blend trees (.blendtree, JSON under Assets/): several clips mixed by one or two parameters, like
-// Unity's blend trees. 1D: clips at thresholds of one parameter (idle 0, walk 1.4, run 4 by
+// Blend trees (.blendtree, JSON under Assets/): several clips mixed by one or two parameters.
+// 1D: clips at thresholds of one parameter (idle 0, walk 1.4, run 4 by
 // "Speed"); 2D: clips at points of two parameters (strafing: X = right, Y = forward), weights by
-// gradient band interpolation (Unity's "freeform cartesian").
+// gradient band interpolation (points may be placed anywhere).
 //
 // Clips of a tree play in step: they share one normalized time, so a walk and a run put their
 // feet down together while they blend. Parameters come from the entity's AnimationParameters.

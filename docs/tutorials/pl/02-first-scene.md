@@ -4,7 +4,7 @@ Utworzysz projekt, poznasz okna edytora i zbudujesz prostą planszę: podłogę,
 
 ## Nowy projekt
 
-1. Uruchom edytor. Startuje od **huba projektów** (listy gier, jak Unity Hub).
+1. Uruchom edytor. Startuje od **huba projektów** (listy twoich gier).
 2. Kliknij **Nowy projekt...**, wpisz nazwę `PierwszaGra` i wybierz folder (**Wybierz...**). Projekt to zwykły folder, najlepiej obok silnika, a nie w nim.
 3. Zostaw zaznaczone **Utwórz repozytorium git**: gra ma własne repozytorium, osobne od silnika.
 4. **Utwórz**. Edytor tworzy projekt z szablonu i go otwiera.

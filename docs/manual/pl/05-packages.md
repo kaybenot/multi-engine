@@ -1,6 +1,6 @@
 # Pakiety
 
-Multi Engine to mały **rdzeń** i **pakiety**, jak w Unity. Rdzeń zna tylko światy, encje i komponenty, zdarzenia, zasoby, sceny, ustawienia projektu oraz to, jak znaleźć, załadować i przełączać pakiety; cała reszta - sieć, fizyka, renderowanie, skrypty C#, baza danych, narzędzia edytora - to pakiety. Każdy pakiet ma w tej dokumentacji własną stronę (zob. [stronę główną](../index.html#packages)): czego potrzebuje, przykład użycia, przykłady do zaimportowania i jego API.
+Multi Engine to mały **rdzeń** i **pakiety**. Rdzeń zna tylko światy, encje i komponenty, zdarzenia, zasoby, sceny, ustawienia projektu oraz to, jak znaleźć, załadować i przełączać pakiety; cała reszta - sieć, fizyka, renderowanie, skrypty C#, baza danych, narzędzia edytora - to pakiety. Każdy pakiet ma w tej dokumentacji własną stronę (zob. [stronę główną](../index.html#packages)): czego potrzebuje, przykład użycia, przykłady do zaimportowania i jego API.
 
 ## Włączanie i wyłączanie pakietów
 

@@ -1,6 +1,6 @@
 # Visual Effects (VFX Graph)
 
-GPU particles built from nodes, like Unity's VFX Graph: from a few sparks to rain that splashes, explosions with debris trailing smoke and thousands of fireflies that each really light the scene. An effect (`.vfx`) is edited in the **VFX Graph** window, the editor compiles it to Slang/SPIR-V (`Library/Imported/<id>.vfxc`) and games only play it.
+GPU particles built from nodes: from a few sparks to rain that splashes, explosions with debris trailing smoke and thousands of fireflies that each really light the scene. An effect (`.vfx`) is edited in the **VFX Graph** window, the editor compiles it to Slang/SPIR-V (`Library/Imported/<id>.vfxc`) and games only play it.
 
 ## How it fits the renderer
 

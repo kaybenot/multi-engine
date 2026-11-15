@@ -13,12 +13,12 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 ## Before you start
 
 - The engine is built (`build.bat`), or you have an unpacked release with `MultiEngine.bat`. Start the editor with `build.bat editor` or `MultiEngine.bat`.
-- You know basic C# (classes, structs, loops). You do not need to know Unity or network programming.
+- You know basic C# (classes, structs, loops). You do not need experience with game engines or network programming.
 - The editor can be in English or Polish (Edit → Preferences → Language). These pages use the English names.
 
 ## Three things worth knowing up front
 
-**1. Entities, components, systems (ECS).** There are no game object classes like `MonoBehaviour`. An **entity** is just a number. A **component** is a piece of data attached to an entity (position, model, health). A **system** is code that goes over the entities with given components every tick and does something with them. An enemy is an entity with `Transform`, `Model` and, say, `Health`; its behavior is a system that reads `Health`.
+**1. Entities, components, systems (ECS).** There are no game object classes with their own update methods. An **entity** is just a number. A **component** is a piece of data attached to an entity (position, model, health). A **system** is code that goes over the entities with given components every tick and does something with them. An enemy is an entity with `Transform`, `Model` and, say, `Health`; its behavior is a system that reads `Health`.
 
 **2. The server decides, the client shows.** Every game is networked, even with one player. The server runs all the game logic and sends each client what it can see. The client reads the player's input, draws and plays effects. Play mode in the editor (F5) runs the server and the clients in one process, so from the first minute you see the game the way players will.
 

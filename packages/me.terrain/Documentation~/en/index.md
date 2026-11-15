@@ -39,7 +39,7 @@ Gizmos → Terrain View shows: slope (green walkable < 35°, orange < 50°, red 
 
 ## Material
 
-Up to 16 layers in a stack. Each has textures (albedo, normal map, mask map like HDRP's: R metallic, G occlusion, B height, A smoothness), a tint, tiling in meters and a **rule**: the product of masks on height (with a jittered border - a natural snow line), slope, curvature (ridges vs gullies) and noise. The top layer takes what its rule wants, the next one what is left, and layer 0 (the ground) the rest. Painting overrides the rules where painted; the Restore Rules brush brings them back.
+Up to 16 layers in a stack. Each has textures (albedo, normal map, mask map: R metallic, G occlusion, B height, A smoothness), a tint, tiling in meters and a **rule**: the product of masks on height (with a jittered border - a natural snow line), slope, curvature (ridges vs gullies) and noise. The top layer takes what its rule wants, the next one what is left, and layer 0 (the ground) the rest. Painting overrides the rules where painted; the Restore Rules brush brings them back.
 
 A rule can also read a **mask** of the terrain (Rule → Mask: its name, the range of values where the layer grows, blend and strength): generators make masks along with the heights - where water flowed, where sediment lies, where it is steep. Masks are edit-time data, so layers that use one are baked into the final paint whenever the terrain is composed (the whole layer stack where such a layer shows); the renderer, the server and `Terrain.Sample` see painted weights. A mask the terrain does not have is ignored (the rule works without it). Changing such a rule recomposes the terrains that use the material.
 

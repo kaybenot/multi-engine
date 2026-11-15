@@ -1,7 +1,7 @@
 #pragma once
 // How 3D sound is rendered: an interface another package implements (me.audio.steamaudio: Steam
-// Audio's HRTF binaural rendering, air absorption, ...) and registers with setSpatializer(), like a
-// spatializer plug-in of FMOD / Unity. Without one, me.audio uses its built-in panner (equal-power
+// Audio's HRTF binaural rendering, air absorption, ...) and registers with setSpatializer().
+// Without one, me.audio uses its built-in panner (equal-power
 // stereo panning + distance attenuation).
 //
 // Every 3D sound that plays gets one SpatialVoice: the audio engine sends the sound's samples

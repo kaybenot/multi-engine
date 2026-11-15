@@ -1,5 +1,5 @@
 #pragma once
-// Packages: everything beyond the core is a package (like Unity's packages). The core only
+// Packages: everything beyond the core is a package. The core only
 // knows worlds, components, events, assets, projects and how to find, load and switch packages
 // on and off; networking, physics, rendering, scripting, the editor's tools... are packages.
 //

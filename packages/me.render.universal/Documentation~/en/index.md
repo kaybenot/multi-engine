@@ -51,7 +51,7 @@ Renderer features before post-processing see the HDR image (values above 1, pre-
 
 ## Sky, ambient light and reflections
 
-The **Visual Environment** volume effect picks the sky: *None* (the camera's background color), *Gradient* (three colors), *Cubemap* (an equirectangular panorama texture; its intensity in nits) or *Physically Based* (an Earth-like atmosphere after Hillaire 2020, like HDRP's Physically Based Sky). Every frame, before the opaque pass:
+The **Visual Environment** volume effect picks the sky: *None* (the camera's background color), *Gradient* (three colors), *Cubemap* (an equirectangular panorama texture; its intensity in nits) or *Physically Based* (an Earth-like atmosphere after Hillaire 2020). Every frame, before the opaque pass:
 
 | Pass | What it does |
 |---|---|
@@ -126,7 +126,7 @@ Renderers that are never given a quality level (thumbnails, previews) use no tem
 
 ## Renderer features
 
-Project Settings → Rendering → **Renderer Features** is the pipeline's list of extra passes, like URP's Renderer Features in Unity: add a feature, place it at an injection point, set its fields, reorder or switch it off. Two are built in:
+Project Settings → Rendering → **Renderer Features** is the pipeline's list of extra passes: add a feature, place it at an injection point, set its fields, reorder or switch it off. Two are built in:
 
 | Feature | Does |
 |---|---|

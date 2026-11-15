@@ -1,6 +1,6 @@
 # Shader Graph
 
-Shadery budowane z node'ów w edytorze, jak shader graphy w Unity i Unrealu. Graf jest zamieniany na kod [Slang](https://shader-slang.com/) i kompilowany do SPIR-V; oświetlenie, cienie i transformacje silnika są dokładane wokół niego, więc graf opisuje tylko *powierzchnię*: kolor, normalną, metaliczność, gładkość, emisję, alfę i opcjonalnie ruch wierzchołków.
+Shadery budowane z node'ów w edytorze. Graf jest zamieniany na kod [Slang](https://shader-slang.com/) i kompilowany do SPIR-V; oświetlenie, cienie i transformacje silnika są dokładane wokół niego, więc graf opisuje tylko *powierzchnię*: kolor, normalną, metaliczność, gładkość, emisję, alfę i opcjonalnie ruch wierzchołków.
 
 | Typ materiału | Do |
 |---|---|

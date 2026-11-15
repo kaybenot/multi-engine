@@ -28,7 +28,7 @@ struct Version {
     auto operator<=>(const Version&) const = default;
 };
 
-// Does `version` satisfy `range`? Ranges (as in npm / Unity packages):
+// Does `version` satisfy `range`? Ranges (as in npm):
 //   ""  or "*"     any version
 //   "1.2.3"        1.2.3 or newer (same as ">=1.2.3")
 //   ">=1.2.3"      1.2.3 or newer

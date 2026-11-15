@@ -1,7 +1,7 @@
 #pragma once
 // Renderer features: extra passes in the Universal Render Pipeline, from any package (C++) or
 // from game code (C#: MultiEngine.Rendering.RendererFeature), switched on and configured in
-// Project Settings > Rendering > Renderer Features - like URP's Renderer Features in Unity.
+// Project Settings > Rendering > Renderer Features.
 //
 // Every frame the pipeline builds a render graph (me/render/RenderGraph.h) in this order, and at
 // each injection point runs the features placed there (in list order):

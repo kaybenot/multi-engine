@@ -1,6 +1,6 @@
 # UI
 
-The game's interface: menus, HUDs, inventories, dialogs, name plates over characters. It is not a "browser" approach like Unity's UI Toolkit (HTML / CSS with a cascade). Elements hang on **anchors** like RectTransform, simple **containers** (row, column, grid, wrap) place things side by side where needed, styles are **classes without a selector cascade** plus named **color tokens**, and the UI talks to the game through the engine's **EventBus** and **bindings** to components.
+The game's interface: menus, HUDs, inventories, dialogs, name plates over characters. It does not lay pages out like a web browser (HTML / CSS with a cascade). Elements hang on **anchors** on their parent, simple **containers** (row, column, grid, wrap) place things side by side where needed, styles are **classes without a selector cascade** plus named **color tokens**, and the UI talks to the game through the engine's **EventBus** and **bindings** to components.
 
 | Where | What happens |
 |---|---|
@@ -26,10 +26,10 @@ Every element has a **name**: code, actions and bindings (`#Volume.value`) find 
 
 ## Layout and resizing
 
-- **Anchors** (*Anchor min / max*) say where an element hangs on its parent (0..1 of its inner rect). With min = max on an axis the element keeps its size and a *Position* from the anchor point (*Pivot* is the element's own point that sits there); with min ≠ max it stretches and *Margin* insets it. The inspector has Unity's 4 × 4 preset grid (Shift also sets the position).
+- **Anchors** (*Anchor min / max*) say where an element hangs on its parent (0..1 of its inner rect). With min = max on an axis the element keeps its size and a *Position* from the anchor point (*Pivot* is the element's own point that sits there); with min ≠ max it stretches and *Margin* insets it. The inspector has a 4 × 4 grid of presets (left / center / right / stretch × top / middle / bottom / stretch; Shift also sets the position).
 - **Containers** place children: *Row*, *Column* (with *Gap*, *Align* across and *Justify* along), *Grid* (columns, fixed or fitted cells), *Wrap* (into the next line when full). A child can *Grow* (share of the free room), *Align self* or *Ignore layout* (back on anchors).
 - **Auto** fits the width or height to the content: text (with wrapping), image, children. *Min / max size* and *Aspect ratio* (1 = square) limit it.
-- **Scaling** (Document → *Scaling*): a document is designed at a reference resolution (1920 × 1080 by default) and scales to other screens like Unity's Canvas Scaler (*Match*: 0 follows the width, 1 the height, 0.5 a log average). *Constant size* keeps a fixed size in points.
+- **Scaling** (Document → *Scaling*): a document is designed at a reference resolution (1920 × 1080 by default) and scales to other screens (*Match*: 0 follows the width, 1 the height, 0.5 a log average). *Constant size* keeps a fixed size in points.
 
 The quickest check is the UI Builder: drag the canvas frame's corner, or pick a preset (4K, 21:9, phone, portrait); the layout follows immediately.
 

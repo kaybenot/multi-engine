@@ -15,7 +15,7 @@ Baza danych to pakiet [Baza danych](package:me.database) (`me.database`, domyśl
 
 ## Prefs
 
-Lokalne ustawienia świata, które przetrwają restart: zamiennik `PlayerPrefs` z Unity, ale z typami.
+Lokalne, typowane ustawienia świata, które przetrwają restart.
 
 ```csharp
 float volume = Prefs.Get("audio.volume", 0.8f);    // wartość domyślna, jeśli nic nie zapisano

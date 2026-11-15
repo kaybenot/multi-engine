@@ -195,7 +195,7 @@ public:
             .name = "animation_controller",
             .title = "Create / change an animator controller",
             .description =
-                "Writes an .animator under Assets/: a state machine of animations (like Unity's Animator Controller). The server runs it "
+                "Writes an .animator under Assets/: a state machine of animations. The server runs it "
                 "(state, gameplay events), clients follow its state and cross-fade the poses. Give the whole controller: parameters "
                 "[{name, type: float|bool|trigger, default}], states [{name, motion: a model file (+ clip) or a .blendtree, speed, loop, "
                 "position: [x, y] in the graph, events: [{name, time: 0..1 of the state, server: true = gameplay event on the server, false = "

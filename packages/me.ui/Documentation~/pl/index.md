@@ -1,6 +1,6 @@
 # UI
 
-Interfejs gry: menu, HUD-y, ekwipunki, okna dialogowe, tabliczki z nazwami nad postaciami. Nie jest to podejście „przeglądarkowe” jak UI Toolkit w Unity (HTML/CSS z kaskadą). Elementy wiesza się na **kotwicach** jak RectTransform, a tam, gdzie trzeba ułożyć coś obok siebie, używa się prostych **kontenerów** (wiersz, kolumna, siatka, zawijanie). Style to **klasy bez kaskady selektorów** i nazwane **kolory (tokeny)**. Z grą UI łączy się przez **EventBus** silnika i **bindingi** do komponentów.
+Interfejs gry: menu, HUD-y, ekwipunki, okna dialogowe, tabliczki z nazwami nad postaciami. Nie układa stron jak przeglądarka (HTML/CSS z kaskadą). Elementy wiesza się na **kotwicach** w rodzicu, a tam, gdzie trzeba ułożyć coś obok siebie, używa się prostych **kontenerów** (wiersz, kolumna, siatka, zawijanie). Style to **klasy bez kaskady selektorów** i nazwane **kolory (tokeny)**. Z grą UI łączy się przez **EventBus** silnika i **bindingi** do komponentów.
 
 | Gdzie | Co się dzieje |
 |---|---|
@@ -26,10 +26,10 @@ Każdy element ma **nazwę**: po niej znajdują go kod, akcje i bindingi (`#Volu
 
 ## Układ i zmiana rozmiaru
 
-- **Kotwice** (*Kotwica min / maks*) mówią, gdzie element wisi na rodzicu (0–1 jego wnętrza). Gdy min = max na danej osi, element ma stały rozmiar i *Pozycję* od punktu kotwicy (*Punkt obrotu* to punkt elementu, który tam siedzi). Gdy min ≠ max, element się rozciąga, a *Margines* odsuwa go od krawędzi. W inspektorze jest siatka 4 × 4 presetów jak w Unity (Shift ustawia też pozycję).
+- **Kotwice** (*Kotwica min / maks*) mówią, gdzie element wisi na rodzicu (0–1 jego wnętrza). Gdy min = max na danej osi, element ma stały rozmiar i *Pozycję* od punktu kotwicy (*Punkt obrotu* to punkt elementu, który tam siedzi). Gdy min ≠ max, element się rozciąga, a *Margines* odsuwa go od krawędzi. W inspektorze jest siatka 4 × 4 presetów (lewo / środek / prawo / rozciągnij × góra / środek / dół / rozciągnij; Shift ustawia też pozycję).
 - **Kontenery** układają dzieci: *Wiersz*, *Kolumna* (z *Odstępem*, *Wyrównaniem* w poprzek i *Rozłożeniem* wzdłuż), *Siatka* (kolumny, stałe albo dopasowane komórki), *Zawijanie* (do następnej linii). Dziecko może mieć *Rośnij* (udział w wolnym miejscu), *Własne wyrównanie* albo *Ignoruj układ* (wraca na kotwice).
 - **Auto** dopasowuje szerokość albo wysokość do zawartości: tekstu (z zawijaniem), obrazka, dzieci. *Min. / Maks. rozmiar* i *Proporcje* (np. 1 = kwadrat) ograniczają rozmiar.
-- **Skalowanie** (Dokument → *Skalowanie*): dokument projektuje się w rozdzielczości referencyjnej (domyślnie 1920 × 1080), a na innym ekranie wszystko skaluje się jak w Canvas Scaler z Unity (*Dopasowanie*: 0 = za szerokością, 1 = za wysokością, 0,5 = średnia logarytmiczna). Tryb *Stały rozmiar* trzyma stały rozmiar w punktach.
+- **Skalowanie** (Dokument → *Skalowanie*): dokument projektuje się w rozdzielczości referencyjnej (domyślnie 1920 × 1080), a na innym ekranie wszystko się skaluje (*Dopasowanie*: 0 = za szerokością, 1 = za wysokością, 0,5 = średnia logarytmiczna). Tryb *Stały rozmiar* trzyma stały rozmiar w punktach.
 
 Najprościej sprawdzić to w kreatorze UI: przeciągnij róg ramki płótna albo wybierz preset (4K, 21:9, telefon, pion). Układ przelicza się od razu.
 

@@ -1,6 +1,6 @@
 # Volumes: post-processing, sky, fog and clouds
 
-How a camera's image looks - its exposure, tonemapping, bloom, color grading, lens effects, the sky, fog and clouds - comes from **volumes**, like Unity's Volume framework, but as plain ECS data:
+How a camera's image looks - its exposure, tonemapping, bloom, color grading, lens effects, the sky, fog and clouds - comes from **volumes**, which are plain ECS data:
 
 - a [Volume](api:Volume) component on an entity: a shape (**Global**, **Box** or **Sphere**), a blend distance, a weight, a priority, a layer mask and a **profile**;
 - a **volume profile** (`.volume` asset, Create → Volume Profile): the effects it overrides and their values.
@@ -29,7 +29,7 @@ Hover a parameter in the inspector for its meaning and unit. The editor tool `re
 
 ## Units
 
-Light is physical, like HDRP: the sun ([DirectionalLight](api:DirectionalLight)) and the [AmbientLight](api:AmbientLight) in **lux**, point / spot / area lights in **lumens**, sky brightness in **nits**, exposure in **EV100** (a sunny day ~15, overcast ~12, indoors ~7, night ~0). The image is rendered in HDR and *pre-exposed*; automatic exposure measures it on the GPU. Scenes saved before physical units are converted when they are loaded (1 old sun = 100000 lux).
+Light uses physical units: the sun ([DirectionalLight](api:DirectionalLight)) and the [AmbientLight](api:AmbientLight) in **lux**, point / spot / area lights in **lumens**, sky brightness in **nits**, exposure in **EV100** (a sunny day ~15, overcast ~12, indoors ~7, night ~0). The image is rendered in HDR and *pre-exposed*; automatic exposure measures it on the GPU. Scenes saved before physical units are converted when they are loaded (1 old sun = 100000 lux).
 
 Default values: a sun of 100000 lux, point lights of a million lumens - bright enough to be seen at daylight exposure. Real lamps (a 60 W bulb is ~800 lm) need a darker scene, or automatic exposure.
 

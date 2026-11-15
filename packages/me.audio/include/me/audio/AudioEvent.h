@@ -1,6 +1,5 @@
 #pragma once
-// The files of a project's sound project (the Audio/ folder, like an FMOD Studio project inside the
-// engine):
+// The files of a project's sound project (the Audio/ folder):
 //
 //   Audio/
 //     audio.project.json   output settings (sample rate, processing block size), global parameters
@@ -9,7 +8,7 @@
 //     Sources/             the sound files (wav, ogg, flac, mp3), any subfolders
 //     Events/              *.audioevent: what game code plays (AudioEmitter, Audio.PlayOneShot)
 //
-// An audio event is a small timeline, like an FMOD event: tracks of instruments placed in time
+// An audio event is a small timeline: tracks of instruments placed in time
 // (each instrument plays one of its sounds: random, shuffle or sequential), an optional loop region,
 // parameters (game code sets them: "Speed", "Health") that drive automation curves (a track's volume
 // or pitch against a parameter) and trigger conditions (an instrument plays only while a parameter
@@ -85,7 +84,7 @@ struct AudioInstrument {
     float fadeIn = 0.0f;   // seconds
     float fadeOut = 0.0f;  // seconds, before the instrument's end (length > 0)
     float probability = 1.0f;  // chance to play when the playhead reaches it
-    // Trigger condition (like FMOD's parameter sheets): plays only if this parameter is within
+    // Trigger condition: plays only if this parameter is within
     // [conditionMin, conditionMax] when the playhead reaches the instrument. Empty = always.
     std::string conditionParameter;
     float conditionMin = 0.0f;

@@ -1,6 +1,6 @@
 # Efekty wizualne (VFX Graph)
 
-Cząsteczki liczone na GPU, budowane z node'ów jak VFX Graph w Unity: od kilku iskier po deszcz z rozbryzgami, wybuchy z odłamkami ciągnącymi dym i tysiące świetlików, z których każdy naprawdę oświetla scenę. Efekt (`.vfx`) edytuje się w oknie **VFX Graph**, edytor kompiluje go do Slang/SPIR-V (`Library/Imported/<id>.vfxc`), a gra tylko go odtwarza.
+Cząsteczki liczone na GPU, budowane z node'ów: od kilku iskier po deszcz z rozbryzgami, wybuchy z odłamkami ciągnącymi dym i tysiące świetlików, z których każdy naprawdę oświetla scenę. Efekt (`.vfx`) edytuje się w oknie **VFX Graph**, edytor kompiluje go do Slang/SPIR-V (`Library/Imported/<id>.vfxc`), a gra tylko go odtwarza.
 
 ## Jak to działa w rendererze
 

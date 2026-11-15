@@ -105,7 +105,7 @@ struct RenderingSettings {
     uint32_t maxLights = 4096;           // point / spot / area lights drawn per frame (nearest first)
     ShadowSettings shadows;
     std::vector<RendererFeatureEntry> features;  // in the order they run at the same injection point
-    // Applied under every Volume (the "default volume" of HDRP): a .volume asset, 0 = built-in defaults.
+    // Applied under every Volume (the default volume): a .volume asset, 0 = built-in defaults.
     uint64_t defaultVolumeProfile = 0;
     std::vector<QualityLevel> qualityLevels;  // Low, Medium, High, Ultra unless the project changed them
     uint32_t defaultQuality = 2;         // index into qualityLevels: the editor and a game's first start

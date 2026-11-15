@@ -1,6 +1,6 @@
 #pragma once
-// Animator controllers (.animator, JSON under Assets/): a state machine of animations, like
-// Unity's Animator Controller. States play a clip or a blend tree; transitions move between them
+// Animator controllers (.animator, JSON under Assets/): a state machine of animations.
+// States play a clip or a blend tree; transitions move between them
 // when their conditions on parameters hold (Speed > 0.1, Jump triggered, Grounded true) and/or the
 // state reached its exit time; events mark moments of a state ("Hit" at 40%).
 //

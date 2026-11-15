@@ -1,6 +1,6 @@
 # Modeler (graybox)
 
-Block out levels with simple shapes and model in 3D without leaving the editor, like UModeler X or ProBuilder in Unity. You draw shapes straight in the scene view, snapping to the grid and to the corners of other shapes. Then you edit their points, edges and faces: extrude, inset, bevel, loop cut, knife, bridge, booleans, mirror and paint. The modeler can also make an editable copy of an imported model.
+Block out levels with simple shapes and model in 3D without leaving the editor. You draw shapes straight in the scene view, snapping to the grid and to the corners of other shapes. Then you edit their points, edges and faces: extrude, inset, bevel, loop cut, knife, bridge, booleans, mirror and paint. The modeler can also make an editable copy of an imported model.
 
 The package runs only in the editor. The game gets ordinary `.mesh` meshes and `.col` collision meshes, so the modeler is never part of a build.
 

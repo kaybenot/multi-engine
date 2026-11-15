@@ -8,7 +8,7 @@ namespace MultiEngine;
 
 /// <summary>
 /// Small local settings that survive restarts: volume, key bindings, the last server address,
-/// "tutorial seen". The engine's answer to Unity's PlayerPrefs, but typed: any value or class
+/// "tutorial seen". Typed: any value or class
 /// that can be written as JSON, not only int / float / string.
 /// </summary>
 /// <remarks>

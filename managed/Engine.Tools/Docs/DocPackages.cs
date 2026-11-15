@@ -6,8 +6,8 @@ using Microsoft.CodeAnalysis;
 namespace MultiEngine.Tools.Docs;
 
 /// <summary>
-/// The packages part of the site: one section per engine package (packages/&lt;id&gt;), like a
-/// Unity package's documentation - what it is, what it needs, a usage example, its samples and its
+/// The packages part of the site: one section per engine package (packages/&lt;id&gt;):
+/// what it is, what it needs, a usage example, its samples and its
 /// API - instead of one long list of classes.
 /// </summary>
 internal sealed partial class DocGenerator

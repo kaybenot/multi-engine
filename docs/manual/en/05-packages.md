@@ -1,6 +1,6 @@
 # Packages
 
-Multi Engine is a small **core** plus **packages**, like Unity. The core only knows worlds, entities and components, events, assets, scenes, project settings and how to find, load and switch packages; everything else - networking, physics, rendering, C# scripting, the database, the editor's tools - is a package. Each package has its own page in these docs (see the [start page](../index.html#packages)) with what it needs, an example of using it, importable samples and its API.
+Multi Engine is a small **core** plus **packages**. The core only knows worlds, entities and components, events, assets, scenes, project settings and how to find, load and switch packages; everything else - networking, physics, rendering, C# scripting, the database, the editor's tools - is a package. Each package has its own page in these docs (see the [start page](../index.html#packages)) with what it needs, an example of using it, importable samples and its API.
 
 ## Switching packages on and off
 

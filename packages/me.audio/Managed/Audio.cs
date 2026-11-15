@@ -5,7 +5,7 @@ using System.Text;
 namespace MultiEngine;
 
 /// <summary>
-/// Sound for game code, like FMOD's RuntimeManager. What plays are audio events: <c>.audioevent</c>
+/// Sound for game code. What plays are audio events: <c>.audioevent</c>
 /// files of the project's <c>Audio/</c> folder (Audio/Events), made in the editor's Audio Designer from
 /// the sounds in Audio/Sources. Reference them through the generated <c>AudioEvents</c> class
 /// (<c>AudioEvents.Weapons.SwordSwing</c>, from the files in Audio/Events) or with <see cref="AssetRef"/>

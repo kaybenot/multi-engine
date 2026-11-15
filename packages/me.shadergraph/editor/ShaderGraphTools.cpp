@@ -72,7 +72,7 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
         .name = "shadergraph_nodes",
         .title = "Shader graph nodes",
         .description =
-            "The nodes a .shadergraph may use (Unity / Unreal-like: math, UV, procedural noise, textures, engine inputs such as "
+            "The nodes a .shadergraph may use (math, UV, procedural noise, textures, engine inputs such as "
             "the sun direction or camera matrices, the project's custom .slang nodes): id (the node's 'type' in the file), "
             "category, description and, with details, the input / output ports and options.",
         .input = ToolSchema()

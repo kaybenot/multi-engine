@@ -1,5 +1,5 @@
 #pragma once
-// The Audio Designer window: the editor's FMOD Studio. Left: the events of Audio/Events (folders,
+// The Audio Designer window: the editor's sound designer. Left: the events of Audio/Events (folders,
 // search, new event). Right: the open event - transport (play / stop / release, the playhead),
 // parameters (sliders that drive the preview), the timeline (tracks with instruments: drag to move,
 // drag the right edge to set a length, double-click or drop a sound file to add one, the loop

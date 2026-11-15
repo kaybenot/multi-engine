@@ -1,4 +1,4 @@
-// Content browser: the project's files (Assets/ and Scripts/), like Unity's Project window.
+// Content browser: the project's files (Assets/ and Scripts/).
 // Create / rename / move / duplicate / delete files, drag models and prefabs into the scene or
 // onto asset fields, drop files from Explorer to import them.
 #include <algorithm>

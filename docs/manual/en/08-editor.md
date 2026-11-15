@@ -62,7 +62,7 @@ Every project has the same layout, and the editor keeps to it:
 | Folder | What goes there |
 |---|---|
 | `Assets/` | **content only**: scenes, prefabs, models, textures, materials, shader graphs, animations, UI documents (`.meui`, `.meuss`), fonts, data. Never C#, never sounds. Suggested subfolders by kind: `Scenes`, `Prefabs`, `Models`, `Textures`, `Materials`, `Shaders`, `Animations`, `UI`, `Fonts`, `Data`. |
-| `Audio/` | the sound project (package `me.audio`, like an FMOD project): `Sources/` (wav, ogg, flac, mp3), `Events/` (`.audioevent`), `Mixer.json`, `audio.project.json` |
+| `Audio/` | the sound project (package `me.audio`): `Sources/` (wav, ogg, flac, mp3), `Events/` (`.audioevent`), `Mixer.json`, `audio.project.json` |
 | `Scripts/Shared` | C# both sides use: components, messages (RPC), events → `Game.Shared.dll` |
 | `Scripts/Server` | server systems (game logic) → `Game.Server.dll` |
 | `Scripts/Client` | client systems (input, camera, effects, UI) → `Game.Client.dll` |

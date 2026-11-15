@@ -2,7 +2,7 @@ namespace MultiEngine;
 
 /// <summary>
 /// Plays an audio event (an <c>.audioevent</c> of the project's <c>Audio/</c> folder) at the entity,
-/// following it while it moves - like FMOD's Studio Event Emitter. Put it in a scene, or set it on the
+/// following it while it moves. Put it in a scene, or set it on the
 /// server with <see cref="Audio.Play(EntityId, AssetRef, float)"/>: it replicates as a few bytes and
 /// every client plays the sound itself (the server never plays anything). C++: me::AudioEmitter
 /// (packages/me.audio/include/me/audio/AudioComponents.h), same name and layout.

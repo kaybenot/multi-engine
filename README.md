@@ -1,6 +1,6 @@
 # Multi Engine
 
-Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest w C++, a gameplay piszesz w C# po obu stronach. To repozytorium to tylko silnik i edytor. Każda gra jest osobnym projektem we własnym folderze i własnym repozytorium Git, jak w Unity.
+Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest w C++, a gameplay piszesz w C# po obu stronach. To repozytorium to tylko silnik i edytor. Każda gra jest osobnym projektem we własnym folderze i własnym repozytorium Git.
 
 - **Tryb gry w edytorze (F5)**: serwer i N klientów w jednym procesie, sieć w pamięci z symulowanym lagiem i utratą pakietów.
 - **Build gry**: osobny serwer dedykowany (bez okna) i osobny klient z oknem, łączące się przez UDP (ENet).
@@ -16,7 +16,7 @@ Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest
 │ me.netcode: replikacja, AOI, RPC, predykcja, tryb Play     │
 │ me.net.enet (UDP) · me.scripting.dotnet (.NET, NativeApi)  │
 │ me.physics (Jolt) · me.rendering (dane) · me.graphics      │
-│ (Vulkan, render graph) · me.render.universal (URP,         │
+│ (Vulkan, render graph) · me.render.universal (forward+,    │
 │ renderer features) · me.audio (+ Steam Audio) ·            │
 │ me.ui (UI gry) · me.database · me.profiler ·               │
 │ edytor: me.shadergraph · me.modelimport.assimp · git       │
@@ -73,7 +73,7 @@ Odbiorca rozpakowuje .zip i uruchamia `MultiEngine.bat`, który sprawdza .NET SD
 
 ## Projekty gier
 
-Silnik i gra są osobno, jak w Unity/Unreal. Projekt to folder w dowolnym miejscu na dysku (np. obok silnika), zwykle z własnym repozytorium Git:
+Silnik i gra są osobno. Projekt to folder w dowolnym miejscu na dysku (np. obok silnika), zwykle z własnym repozytorium Git:
 
 ```
 MojaGra/
@@ -92,7 +92,7 @@ MojaGra/
 
 Projekt nie zawiera ścieżki do silnika. Edytor przy otwarciu zapisuje ją w `Library/Engine.props`. Bez edytora (np. na serwerze CI) wystarczy zmienna środowiskowa `MULTI_ENGINE_DIR`.
 
-Każdy plik w `Assets/` dostaje plik `.meta` ze stałym id (jak w Unity). Komponenty odwołują się do modeli i prefabów przez to id (`AssetRef` w C#), więc zmiana nazwy albo przeniesienie pliku nic nie psuje. Nowy projekt tworzysz w edytorze (Plik → Nowy projekt...), z szablonu w `templates/`.
+Każdy plik w `Assets/` dostaje plik `.meta` ze stałym id. Komponenty odwołują się do modeli i prefabów przez to id (`AssetRef` w C#), więc zmiana nazwy albo przeniesienie pliku nic nie psuje. Nowy projekt tworzysz w edytorze (Plik → Nowy projekt...), z szablonu w `templates/`.
 
 ## Edytor
 
@@ -102,7 +102,7 @@ build.bat editor
 
 Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, Dear ImGui, ImGuizmo, assimp, Slang, ENet, Jolt Physics). Trwa to kilka minut, kolejne budowania są przyrostowe. Język zmienisz w Edycja → Ustawienia... → Język (nazwy języków są pisane w nich samych, a etykiety w bieżącym języku).
 
-**Menu** jest ułożone jak w Unity:
+**Menu** główne:
 
 | Menu | Zawartość |
 |---|---|
@@ -118,11 +118,11 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 
 Pakiety dokładają własne pozycje do tych menu (np. Gizmo → „Pokazuj wszystkie kształty kolizji” robi pakiet fizyki).
 
-**Modeler (graybox).** Pakiet `me.modeler` dokłada do widoku sceny tryby Obiekt / Wierzchołek / Krawędź / Ściana i okno **Modeler** obok Inspektora. Poziom układa się z brył rysowanych prosto w scenie (prostopadłościan, walec, schody, rampa, łuk, ściana z otworem, rzut dowolnego kształtu) z przyciąganiem do siatki i do narożników, a potem edytuje jak w UModeler / ProBuilder: wyciąganie (Shift+przeciągnięcie gizma), wstawianie, fazowanie, cięcie pętlą, nóż, mostki, scalanie, odejmowanie brył, lustro, malowanie kolorami graybox. Każda bryła ma kolizję `Mesh`, więc od razu da się po niej chodzić w trybie gry. Zaimportowany model (FBX, glTF, ...) modeler zamienia na edytowalną kopię: łączy rozcięte punkty i składa trójkąty w czworokąty. Wszystko cofa Ctrl+Z, a bryły można wyeksportować do OBJ i dopracować w Blenderze. Szczegóły są na stronie pakietu w dokumentacji.
+**Modeler (graybox).** Pakiet `me.modeler` dokłada do widoku sceny tryby Obiekt / Wierzchołek / Krawędź / Ściana i okno **Modeler** obok Inspektora. Poziom układa się z brył rysowanych prosto w scenie (prostopadłościan, walec, schody, rampa, łuk, ściana z otworem, rzut dowolnego kształtu) z przyciąganiem do siatki i do narożników, a potem edytuje: wyciąganie (Shift+przeciągnięcie gizma), wstawianie, fazowanie, cięcie pętlą, nóż, mostki, scalanie, odejmowanie brył, lustro, malowanie kolorami graybox. Każda bryła ma kolizję `Mesh`, więc od razu da się po niej chodzić w trybie gry. Zaimportowany model (FBX, glTF, ...) modeler zamienia na edytowalną kopię: łączy rozcięte punkty i składa trójkąty w czworokąty. Wszystko cofa Ctrl+Z, a bryły można wyeksportować do OBJ i dopracować w Blenderze. Szczegóły są na stronie pakietu w dokumentacji.
 
-**Hub projektów.** Edytor startuje od listy projektów (jak Unity Hub): otwórz, utwórz nowy z szablonu, dodaj istniejący folder albo sklonuj repozytorium z gita. Plik → Zamknij projekt (hub) wraca do huba. W ustawieniach huba można włączyć otwieranie ostatniego projektu od razu.
+**Hub projektów.** Edytor startuje od listy projektów: otwórz, utwórz nowy z szablonu, dodaj istniejący folder albo sklonuj repozytorium z gita. Plik → Zamknij projekt (hub) wraca do huba. W ustawieniach huba można włączyć otwieranie ostatniego projektu od razu.
 
-**Tryb edycji.** Scena to lista encji z komponentami. Nie ma klas obiektów jak w Unity: przeciwnik z respawnem to encja z komponentami `ServerOnly` + `Spawner` (prefab, ile naraz, co ile sekund), a zachowanie robią systemy C#, które takie encje czytają.
+**Tryb edycji.** Scena to lista encji z komponentami. Nie ma klas obiektów z własną logiką: przeciwnik z respawnem to encja z komponentami `ServerOnly` + `Spawner` (prefab, ile naraz, co ile sekund), a zachowanie robią systemy C#, które takie encje czytają.
 
 | Panel | Co robi |
 |---|---|
@@ -163,7 +163,7 @@ SampleGame.exe --connect 192.168.1.10:7777 [--user-data D:\Gracz2]
 
 Sterowanie i kamera należą do gry (akcje wejścia z Ustawień projektu, kamera jako encja sceny), więc klient nie ma własnych skrótów poza F9 (nagrywanie profilera). Do uruchomienia potrzebny jest .NET 8+ (runtime).
 
-Skróty (jak w Unity, stare zostały tam, gdzie nie kolidują): Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5/6 Scena/Inspektor/Hierarchia/Projekt/Gra, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+9 baza danych, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
+Skróty: Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5/6 Scena/Inspektor/Hierarchia/Projekt/Gra, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+9 baza danych, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.
 
 ### Edytor kodu, podpowiedzi i linter
 
@@ -183,7 +183,7 @@ Serwer mówi standardowym LSP, więc można go podłączyć do innych edytorów 
 
 ### Dokumentacja
 
-`build.bat` przy każdym budowaniu generuje stronę dokumentacji w `bin/docs` (po polsku i po angielsku), podzieloną jak dokumentacja Unity:
+`build.bat` przy każdym budowaniu generuje stronę dokumentacji w `bin/docs` (po polsku i po angielsku), podzieloną na:
 
 - **tutoriale** (`docs/tutorials/<język>/*.md`): pierwsza gra sieciowa krok po kroku, od pustego projektu do builda, dla osób, które pierwszy raz widzą silnik (Pomoc → Tutoriale albo przycisk **Tutoriale** w hubie); strony mają linki „wstecz / dalej”;
 - **podręcznik** rdzenia (`docs/manual/<język>/*.md`): skrypty C#, edytor kodu, zapis danych, pakiety, ten README;
@@ -216,13 +216,13 @@ W plikach `.md` link `[World.Get](api:World.Get)` prowadzi do strony API, `[Fizy
 - **Skinning na GPU.** Encja z meshem ze szkieletem, którą coś pozuje (pakiet `me.animation`), dostaje w `DrawItem` paletę macierzy kości i granice pozy. Pass compute „Skinning” (pierwszy w grafie) deformuje taki mesh raz na klatkę do bufora wierzchołków tej klatki, a wszystkie późniejsze passy (kamera, kaskady, atlas, renderer features) rysują go jak zwykły mesh. Shader graphy widzą więc pozycję po skinningu w przestrzeni obiektu, a pozę sprzed skinningu dają node'y Bind Pose Position / Bind Pose Normal (osobny strumień wierzchołków; dla statycznych meshy to ten sam bufor). Renderer nie zależy od animacji: pyta `me::skinPoseSource()` (`me/rendering/SkinnedPose.h`).
 - **Kilka renderów na klatkę.** Dane każdego `render()` (klatka, materiały, światła, klastry, instancje) są dopisywane do bufora pierścieniowego klatki i dostają własny zestaw deskryptorów, więc jedna klatka może narysować scenę, podglądy i miniatury. Miniatury i podglądy nie mają cieni (ich renderery nie dostają ustawień cieni).
 - **Render graph** (`me/render/RenderGraph.h`, pakiet `me.graphics`). Każda klatka jest opisana jako passy (Raster, Compute, Transfer, Custom) i zasoby, których używają. Graf sam wstawia bariery i zmiany layoutów, zaczyna i kończy dynamic rendering, odrzuca passy, których wyniku nikt nie czyta, bierze tymczasowe tekstury z puli (tekstury o nienakładających się czasach życia dzielą pamięć) i mierzy czas GPU każdego passa. Budowa grafu to mikrosekundy, więc jest budowany od nowa co klatkę. Debugger klatki pokazuje graf ostatniej klatki.
-- **Renderer features** (jak w URP). Między passami pipeline'u (Shadows, Opaque, Grid, Transparent, Final) jest 10 punktów wstrzyknięcia (BeforeRendering … AfterRendering), w których dowolne features dokładają własne passy. Lista jest w Ustawieniach projektu → Rendering → Renderer Features (dodawanie, kolejność, włączanie, pola). Wbudowane: **Full Screen Pass** (efekt wbudowany albo Shader Graph typu Full Screen z node'ami Blit Source i Scene Depth) i **Render Objects** (ponowne rysowanie obiektów z kolejki i warstw renderowania `Model.Layers`, z innym materiałem i testem głębi: obrysy, x-ray). Własne features pisze się **w C#** (klasa `RendererFeature` w skryptach gry, pola publiczne = ustawienia) albo w C++ w pakiecie. Feature tylko opisuje passy (kilka wywołań na klatkę), a całe rysowanie dzieje się w C++, więc feature w C# jest tak samo wydajny jak w C++.
+- **Renderer features**. Między passami pipeline'u (Shadows, Opaque, Grid, Transparent, Final) jest 10 punktów wstrzyknięcia (BeforeRendering … AfterRendering), w których dowolne features dokładają własne passy. Lista jest w Ustawieniach projektu → Rendering → Renderer Features (dodawanie, kolejność, włączanie, pola). Wbudowane: **Full Screen Pass** (efekt wbudowany albo Shader Graph typu Full Screen z node'ami Blit Source i Scene Depth) i **Render Objects** (ponowne rysowanie obiektów z kolejki i warstw renderowania `Model.Layers`, z innym materiałem i testem głębi: obrysy, x-ray). Własne features pisze się **w C#** (klasa `RendererFeature` w skryptach gry, pola publiczne = ustawienia) albo w C++ w pakiecie. Feature tylko opisuje passy (kilka wywołań na klatkę), a całe rysowanie dzieje się w C++, więc feature w C# jest tak samo wydajny jak w C++.
 - **Rozszerzenia renderera** (`me/render/RendererExtension.h`). Renderer nie zna terenu, wody ani efektów: pakiety rejestrują w `RendererExtensionRegistry` swoje rozszerzenia, kiedy są włączone, a każdy `SceneRenderer` tworzy ich instancje (i odtwarza je, gdy rejestr się zmieni). Rozszerzenie zbiera dane widoku ze świata, przygotowuje je (upload, culling), dokłada passy compute i rysuje w prepassie, passie nieprzezroczystym, kaskadach słońca i po niebie (powierzchnie wody, widok spod wody). Teren (`me.terrain/render`, `shaders/terrain.slang`) i woda (`me.water/render`, `shaders/water*.slang`) mają kod i shadery w swoich pakietach; efekty (`me.vfx`) przekazują rendererowi efekty do zagrania, a cząsteczki liczy jeszcze renderer (dzielą klastry świateł, sortowanie przezroczystych i pipeline'y shader graphów). Każdy z tych trzech pakietów można wyłączyć w Menedżerze pakietów.
 - **Kontrakt na przyszłość:** świat → lista instancji → `SceneRenderer::render` → render graph. Culling na GPU dojdzie jako kolejne passy grafu.
 
 ## Shadery i materiały (Shader Graph)
 
-Pakiet `me.shadergraph` (tylko edytor). Shadery układa się z bloków jak w Unity / Unreal, a gra dostaje gotowy SPIR-V: nie kompiluje niczego w trakcie działania.
+Pakiet `me.shadergraph` (tylko edytor). Shadery układa się z bloków (node'ów), a gra dostaje gotowy SPIR-V: nie kompiluje niczego w trakcie działania.
 
 ```
 Assets/Woda.shadergraph   graf (JSON)        -> Library/Imported/<id>.shader  (SPIR-V + lista właściwości)
@@ -423,7 +423,7 @@ Db.Set("world.day", 12);                                         // pojedyncze w
 
 Kod bazy jest w C# (`managed/Engine.Managed/Database`, przez ADO.NET). Sterowniki (Microsoft.Data.Sqlite, Npgsql, MySqlConnector) buduje `managed/Engine.DatabaseDrivers` do `bin/managed/Database/`. Są ładowane dopiero przy pierwszym użyciu `Db`, a build gry kopiuje je tylko do serwera (z natywnym SQLite dla platformy buildu). Klient nigdy ich nie dostaje. `managed/Engine.Managed.Tests` testuje całość (`build.bat test`): SQLite zawsze, PostgreSQL i MySQL / MariaDB, gdy `ME_TEST_POSTGRES` / `ME_TEST_MYSQL` zawierają connection stringi.
 
-**Prefs** to zamiennik `PlayerPrefs` z Unity z typami: `Prefs.Get("volume", 0.8f)`, `Prefs.Set("volume", 0.5f)`, `Prefs.Section<GraphicsSettings>()` (cała klasa ustawień, zapisywana sama). Wartością może być wszystko, co da się zapisać jako JSON. Zapis jest automatyczny (sekundę po zmianie i przy zamykaniu) i atomowy, z kopią `.bak`, więc awaria nie psuje pliku. Klient trzyma Prefs w folderze użytkownika (`%APPDATA%\Firma\Gra\prefs.json`), a nie w folderze gry, który bywa tylko do odczytu i jest czyszczony przy aktualizacjach. Ustawienia projektu → Player → *Prefs in the game folder* przełącza na `Saved/prefs.json` obok gry (gry przenośne), a `--user-data <folder>` wybiera dowolny folder. W trybie gry serwer i każdy klient mają osobny plik w `Saved/Prefs/` projektu. Okno → Analiza → Prefs pokazuje je i edytuje, także w trakcie gry.
+**Prefs** to lokalne, typowane ustawienia, które przetrwają restart: `Prefs.Get("volume", 0.8f)`, `Prefs.Set("volume", 0.5f)`, `Prefs.Section<GraphicsSettings>()` (cała klasa ustawień, zapisywana sama). Wartością może być wszystko, co da się zapisać jako JSON. Zapis jest automatyczny (sekundę po zmianie i przy zamykaniu) i atomowy, z kopią `.bak`, więc awaria nie psuje pliku. Klient trzyma Prefs w folderze użytkownika (`%APPDATA%\Firma\Gra\prefs.json`), a nie w folderze gry, który bywa tylko do odczytu i jest czyszczony przy aktualizacjach. Ustawienia projektu → Player → *Prefs in the game folder* przełącza na `Saved/prefs.json` obok gry (gry przenośne), a `--user-data <folder>` wybiera dowolny folder. W trybie gry serwer i każdy klient mają osobny plik w `Saved/Prefs/` projektu. Okno → Analiza → Prefs pokazuje je i edytuje, także w trakcie gry.
 
 ## Jak działa sieć
 
@@ -446,7 +446,7 @@ Komponenty bez pól `[Sync]` nigdy nie opuszczają serwera. Mogą istnieć tylko
 
 ## Fizyka (Jolt Physics)
 
-Fizyka to pakiet `me.physics` (`packages/me.physics`), który można wyłączyć w projekcie bez fizyki. Fizykę liczy [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: wielowątkowy, deterministyczny, używany w Horizon Forbidden West i domyślny w Godot 4.6. Komponenty ECS są źródłem prawdy, a Jolt tylko wykonuje obliczenia. Silnik co tick tworzy, zmienia i usuwa ciała tak, żeby zgadzały się z komponentami, a wyniki zapisuje z powrotem do `Transform`. Kod gry nigdy nie widzi typów Jolt.
+Fizyka to pakiet `me.physics` (`packages/me.physics`), który można wyłączyć w projekcie bez fizyki. Fizykę liczy [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: wielowątkowy, deterministyczny, używany m.in. w Horizon Forbidden West. Komponenty ECS są źródłem prawdy, a Jolt tylko wykonuje obliczenia. Silnik co tick tworzy, zmienia i usuwa ciała tak, żeby zgadzały się z komponentami, a wyniki zapisuje z powrotem do `Transform`. Kod gry nigdy nie widzi typów Jolt.
 
 | Komponent | Co robi |
 |---|---|
@@ -481,7 +481,7 @@ Dalej: warstwy z maskami kości, pakiet IK (two-bone, look-at, FABRIK, dopasowan
 
 ## Dźwięk
 
-Pakiety `me.audio` ([dokumentacja](packages/me.audio/Documentation~/pl/index.md)) i `me.audio.steamaudio` ([dokumentacja](packages/me.audio.steamaudio/Documentation~/pl/index.md)). Działa to jak FMOD w Unity, tylko projekt dźwiękowy jest częścią projektu gry: osobny folder **`Audio/`** obok `Assets/` (`Sources/` z plikami wav / ogg / flac / mp3, `Events/` z eventami `.audioevent`, `Mixer.json` z szynami i snapshotami, `audio.project.json` z ustawieniami i parametrami globalnymi). Kod gry odtwarza eventy, nie pliki. Event to oś czasu jak w FMOD Studio: ścieżki z instrumentami, parametry, automatyka, warunki i region pętli, edytowane w oknie **Audio Designer**.
+Pakiety `me.audio` ([dokumentacja](packages/me.audio/Documentation~/pl/index.md)) i `me.audio.steamaudio` ([dokumentacja](packages/me.audio.steamaudio/Documentation~/pl/index.md)). Projekt dźwiękowy jest częścią projektu gry: osobny folder **`Audio/`** obok `Assets/` (`Sources/` z plikami wav / ogg / flac / mp3, `Events/` z eventami `.audioevent`, `Mixer.json` z szynami i snapshotami, `audio.project.json` z ustawieniami i parametrami globalnymi). Kod gry odtwarza eventy, nie pliki. Event to oś czasu: ścieżki z instrumentami, parametry, automatyka, warunki i region pętli, edytowane w oknie **Audio Designer**.
 
 | Dane | Gdzie | Przykład |
 |---|---|---|
@@ -494,7 +494,7 @@ ECS wchodzi w to naturalnie: serwer nic nie gra, tylko ustawia dane (`AudioEmitt
 
 ## UI gry
 
-Pakiet `me.ui` ([dokumentacja](packages/me.ui/Documentation~/pl/index.md)). Menu, HUD-y, ekwipunki i tabliczki nad postaciami. Nie jest to model przeglądarkowy (HTML/CSS z kaskadą jak UI Toolkit w Unity). Elementy wiszą na **kotwicach** jak RectTransform, a ułożyć coś obok siebie pomagają proste **kontenery** (wiersz, kolumna, siatka, zawijanie). Dokument projektuje się w rozdzielczości referencyjnej i skaluje do ekranu jak Canvas Scaler. Style to **klasy bez kaskady selektorów** z **tokenami kolorów** i stanami (hover, pressed, focused, disabled, selected) z płynnymi przejściami. Arkusze stylów (`.meuss`) są wspólne dla wielu dokumentów.
+Pakiet `me.ui` ([dokumentacja](packages/me.ui/Documentation~/pl/index.md)). Menu, HUD-y, ekwipunki i tabliczki nad postaciami. Nie jest to model przeglądarkowy (HTML/CSS z kaskadą). Elementy wiszą na **kotwicach** w rodzicu, a ułożyć coś obok siebie pomagają proste **kontenery** (wiersz, kolumna, siatka, zawijanie). Dokument projektuje się w rozdzielczości referencyjnej i skaluje do ekranu. Style to **klasy bez kaskady selektorów** z **tokenami kolorów** i stanami (hover, pressed, focused, disabled, selected) z płynnymi przejściami. Arkusze stylów (`.meuss`) są wspólne dla wielu dokumentów.
 
 | Dane | Gdzie | Przykład |
 |---|---|---|
@@ -529,12 +529,12 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, raycast, predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
 | `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
-| `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
+| `me.render.universal` | klient, edytor | pipeline renderowania: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
 | `me.terrain` | wszędzie | tereny z mapy wysokości: LOD CDLOD z geomorphingiem, materiał z warstw (reguły wysokości / nachylenia / krzywizny / szumu / masek generatora pod malowaniem, height blend, triplanar), wysokości warstwami (wygenerowane z generatora albo importu RAW / PNG, rzeźbienie na nich, które przeżywa ponowne generowanie), pędzle z erozją, niedestrukcyjne Terrain Volumes (plateau i rampy z chodliwymi nasypami, drogi i rzeki po splajnach, góry, kratery...), kolizja height field (Jolt), `Terrain.Sample` po obu stronach | `MultiEngine.Terrain` |
 | `me.water` | wszędzie | powierzchnie wody (ocean, jezioro, rzeka) jako komponenty: deterministyczna symulacja fal wspólna dla serwera i klientów (`Water.Sample`, wyporność ciał), rysowane przez rozszerzenie renderera (fale FFT na GPU, refrakcja, odbicia, widok spod wody) | `MultiEngine.Water` |
 | `me.vfx` | wszędzie | efekty wizualne (VFX Graph): komponent `VisualEffect`, efekty jednorazowe z C#, okno VFX Graph kompilujące grafy do shaderów; cząsteczki liczone i rysowane na GPU przez renderer (światła cząsteczek w klastrach) | `MultiEngine.Vfx` |
 | `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
-| `me.audio` | wszędzie | dźwięk jak projekt FMOD w silniku: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
+| `me.audio` | wszędzie | dźwięk jako projekt dźwiękowy w projekcie gry: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
 | `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze, okluzja i transmisja przez `AcousticGeometry`, pogłos pomieszczenia | |
 | `me.ui` | klient, edytor | UI gry: dokumenty `.meui` (kotwice, kontenery, skalowanie), style i arkusze `.meuss`, bindingi do komponentów, zdarzenia UI na EventBus, reakcje, nawigacja padem, okno Kreator UI, `UiDocument` (ekran / świat 3D) | `MultiEngine.UI` |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
@@ -547,7 +547,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.shadergraph` | edytor | Shader Graph, materiały, import tekstur | |
 | `me.terrain.graph` | edytor | grafy terenu (`.terraingraph`): szum, kształty, matematyka, filtry, erozja hydrauliczna i termiczna, maski; liczone w przestrzeni świata, wielowątkowo i deterministycznie (sąsiednie tereny bez szwów), podgląd na żywo; wyłączona: tereny zachowują to, co wygenerowano | |
 | `me.modelimport.assimp` | edytor | import FBX / glTF / OBJ / ... do `.mesh` (+ szkielet `.skel` i klipy `.anim`) | |
-| `me.modeler` | edytor | modelowanie i graybox w edytorze (jak UModeler / ProBuilder): kształty rysowane w widoku sceny, edycja punktów / krawędzi / ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli; pliki `.polymesh` kompilowane do `.mesh` i siatek kolizji `.col` | |
+| `me.modeler` | edytor | modelowanie i graybox w edytorze: kształty rysowane w widoku sceny, edycja punktów / krawędzi / ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli; pliki `.polymesh` kompilowane do `.mesh` i siatek kolizji `.col` | |
 | `me.versioncontrol.git` | edytor | okno Kontrola wersji | |
 
 Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes, Login Screen).
@@ -584,7 +584,7 @@ Biblioteka runtime udostępnia obiekt dziedziczący po `me::Package` (`core/incl
 
 Przy ładowaniu silnik sprawdza wersję ABI pakietu (`kPackageAbiVersion`), więc biblioteka zbudowana dla innej wersji silnika jest odrzucana z komunikatem. `build.bat test` buduje przykładowy pakiet z SDK, poza drzewem silnika, i sprawdza, że silnik go ładuje.
 
-**Menedżer pakietów** (Narzędzia → Menedżer pakietów, jak w Unity) ma dwie części:
+**Menedżer pakietów** (Narzędzia → Menedżer pakietów) ma dwie części:
 
 - **Pakiety silnika** włączasz i wyłączasz per projekt (też w Ustawieniach projektu → Packages). Wybór jest zapisany w `ProjectSettings/Packages.json`, wymagane pakiety są zablokowane, a zależności włączają się same. Zmiana działa od razu (bez przebudowy). Komponenty wyłączonego pakietu zostają w scenie z danymi, oznaczone „?”, i wracają po ponownym włączeniu. Build gry dostaje ten sam wybór (`game.json`) i tylko biblioteki włączonych pakietów.
 - **Pakiety projektu** w `Packages/<id>/`: + Dodaj → z gita (adres, opcjonalnie `#tag` albo gałąź) albo z folderu, albo z rejestru. Skąd pochodzi pakiet, jest zapisane w `Packages.json`, więc po sklonowaniu projektu „Przywróć” pobiera brakujące pakiety. Jest też Aktualizuj i Usuń (do kosza). W szczegółach pakietu: dokumentacja, zależności, Build (C++) i **Przykłady → Importuj** (kopia do `Assets/Samples/<pakiet>/<przykład>`, której skrypty kompilują się z grą).
@@ -615,7 +615,7 @@ bin\tools\Engine.Tools.exe mcp                                              (Cla
 
 ## Ustawienia projektu
 
-Edycja → Ustawienia projektu (jak Project Settings w Unity). Każda sekcja to osobny plik w `ProjectSettings/`, więc zmiany dobrze widać w diffie i łatwo je scalić w gicie:
+Edycja → Ustawienia projektu. Każda sekcja to osobny plik w `ProjectSettings/`, więc zmiany dobrze widać w diffie i łatwo je scalić w gicie:
 
 | Plik | Zawartość |
 |---|---|

@@ -84,7 +84,7 @@ bool parseElementType(std::string_view name, ElementType& out);
 
 // How children are placed inside an element.
 enum class Container : uint8_t {
-    None,    // each child by its anchors (free placement, like RectTransform)
+    None,    // each child by its anchors (free placement)
     Row,     // left to right
     Column,  // top to bottom
     Grid,    // cells, `columns` per row
@@ -267,7 +267,7 @@ struct ElementDesc {
 
 // ============================================================================ documents
 
-// How the document's units become pixels (like Unity's Canvas Scaler).
+// How the document's units become pixels.
 struct ScalerDesc {
     enum class Mode : uint8_t {
         ScaleWithScreen,  // the reference resolution is scaled to the screen: same layout on every screen

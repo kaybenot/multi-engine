@@ -314,7 +314,7 @@ bool TerrainEditor::drawLayers(uint64_t asset, TerrainMaterial& material, bool e
                 changed |= texturePicker("albedo", l.albedo);
                 ui::propertyRow(tr("Normal Map"));
                 changed |= texturePicker("normal", l.normal);
-                ui::propertyRow(tr("Mask Map"), tr("R metallic, G occlusion, B height, A smoothness (like HDRP)"));
+                ui::propertyRow(tr("Mask Map"), tr("R metallic, G occlusion, B height, A smoothness"));
                 changed |= texturePicker("mask", l.mask);
                 ui::propertyRow(tr("Tint"));
                 if (ImGui::ColorEdit3("##tint", color)) {

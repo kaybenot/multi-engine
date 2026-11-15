@@ -1,6 +1,6 @@
 # Woda
 
-Oceany, jeziora i rzeki, jak system wody w HDRP z Unity. [WaterSurface](api:WaterSurface) to dane jak wszystko inne: dodaj go do encji, a Universal Render Pipeline go narysuje; serwer dedykowany liczy **te same fale**, więc rzeczy pływają dokładnie tam, gdzie gracze widzą wodę.
+Oceany, jeziora i rzeki. [WaterSurface](api:WaterSurface) to dane jak wszystko inne: dodaj go do encji, a Universal Render Pipeline go narysuje; serwer dedykowany liczy **te same fale**, więc rzeczy pływają dokładnie tam, gdzie gracze widzą wodę.
 
 | Typ | Gdzie | Uwagi |
 |---|---|---|

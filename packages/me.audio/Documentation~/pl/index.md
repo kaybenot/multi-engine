@@ -1,10 +1,10 @@
 # Dźwięk
 
-Dźwięk w grze zorganizowany jak projekt FMOD Studio, tylko wbudowany w silnik. Wszystko, co dotyczy dźwięku, leży w osobnym folderze projektu **`Audio/`**, obok `Assets/` i `Scripts/`. Kod gry nie odtwarza plików, tylko **eventy dźwiękowe** (`.audioevent`). Event to mała oś czasu: ścieżki z instrumentami, parametry sterowane z kodu gry, automatyka, warunki i region pętli, a wokół tego głośność, wysokość, losowość, odległość 3D i limity głosów.
+Dźwięk w grze projektowany w edytorze i trzymany jako projekt dźwiękowy wewnątrz projektu gry. Wszystko, co dotyczy dźwięku, leży w osobnym folderze projektu **`Audio/`**, obok `Assets/` i `Scripts/`. Kod gry nie odtwarza plików, tylko **eventy dźwiękowe** (`.audioevent`). Event to mała oś czasu: ścieżki z instrumentami, parametry sterowane z kodu gry, automatyka, warunki i region pętli, a wokół tego głośność, wysokość, losowość, odległość 3D i limity głosów.
 
 | Gdzie | Co się dzieje |
 |---|---|
-| edytor | folder `Audio/`, okno **Projektant dźwięku** (Audio Designer: eventy jak w FMOD Studio), inspektor eventu z podglądem (też w 3D), okno **Mikser audio** (szyny i snapshoty), Project Settings → Audio, okręgi zasięgu emitera w widoku sceny |
+| edytor | folder `Audio/`, okno **Projektant dźwięku** (Audio Designer: eventy jako osie czasu), inspektor eventu z podglądem (też w 3D), okno **Mikser audio** (szyny i snapshoty), Project Settings → Audio, okręgi zasięgu emitera w widoku sceny |
 | serwer | nie gra niczego. Ustawia komponenty [AudioEmitter](api:AudioEmitter) i [AudioParameters](api:AudioParameters), które replikują się jak każdy komponent, i wysyła jednorazowe dźwięki do graczy w zasięgu ([Audio.PlayOneShot](api:Audio.PlayOneShot)) |
 | klient | gra eventy emiterów, te z [Audio.PlayOneShot](api:Audio.PlayOneShot) / [Audio.Start](api:Audio.Start) i te przysłane przez serwer, słyszy przez [AudioListener](api:AudioListener) (albo kamerę) |
 | wątek audio | miniaudio dekoduje i miksuje z dokładnością do próbki, a dźwięki 3D przechodzą przez spatializer: Steam Audio (pakiet `me.audio.steamaudio`) albo wbudowaną panoramę |

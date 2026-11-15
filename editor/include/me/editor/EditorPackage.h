@@ -36,7 +36,7 @@ namespace me::editor {
 
 class EditorContext;
 
-// Menus packages can add items to (Unity-style menu bar), plus the scene view's Gizmos menu.
+// Menus packages can add items to (the main menu bar), plus the scene view's Gizmos menu.
 // Windows are not added to Menu::Window by hand: a package lists them in EditorPackage::windows().
 enum class Menu { File, Edit, Assets, Entity, Component, Window, Tools, Help, Gizmos };
 

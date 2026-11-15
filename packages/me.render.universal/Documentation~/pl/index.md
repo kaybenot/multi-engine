@@ -51,7 +51,7 @@ Renderer features przed post-processingiem widzą obraz HDR (wartości powyżej 
 
 ## Niebo, światło otoczenia i odbicia
 
-Efekt volume'u **Visual Environment** wybiera niebo: *None* (kolor tła kamery), *Gradient* (trzy kolory), *Cubemap* (tekstura panoramy equirectangular; jasność w nitach) albo *Physically Based* (atmosfera jak ziemska według Hillaire 2020, jak Physically Based Sky w HDRP). W każdej klatce, przed przejściem nieprzezroczystym:
+Efekt volume'u **Visual Environment** wybiera niebo: *None* (kolor tła kamery), *Gradient* (trzy kolory), *Cubemap* (tekstura panoramy equirectangular; jasność w nitach) albo *Physically Based* (atmosfera jak ziemska według Hillaire 2020). W każdej klatce, przed przejściem nieprzezroczystym:
 
 | Przejście | Co robi |
 |---|---|
@@ -126,7 +126,7 @@ Renderery, którym nie podano poziomu jakości (miniatury, podglądy), nie używ
 
 ## Renderer features
 
-Ustawienia projektu → Rendering → **Renderer Features** to lista dodatkowych passów pipeline'u, jak Renderer Features w URP z Unity: dodajesz feature, ustawiasz punkt wstrzyknięcia i pola, zmieniasz kolejność albo go wyłączasz. Dwa są wbudowane:
+Ustawienia projektu → Rendering → **Renderer Features** to lista dodatkowych passów pipeline'u: dodajesz feature, ustawiasz punkt wstrzyknięcia i pola, zmieniasz kolejność albo go wyłączasz. Dwa są wbudowane:
 
 | Feature | Robi |
 |---|---|

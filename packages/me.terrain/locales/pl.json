@@ -75,7 +75,7 @@
     "Color texture; its brightness is the height for height blending when there is no mask": "Tekstura koloru; bez maski jej jasność jest wysokością do mieszania po wysokości",
     "Normal Map": "Normal map",
     "Mask Map": "Mask map",
-    "R metallic, G occlusion, B height, A smoothness (like HDRP)": "R metallic, G occlusion, B wysokość, A smoothness (jak w HDRP)",
+    "R metallic, G occlusion, B height, A smoothness": "R metallic, G occlusion, B wysokość, A smoothness",
     "Tint": "Kolor",
     "Tiling": "Tiling",
     "Meters per repeat of the textures": "Metry na jedno powtórzenie tekstur",

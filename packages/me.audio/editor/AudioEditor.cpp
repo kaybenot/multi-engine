@@ -1,5 +1,5 @@
 // Editor part of package me.audio: the project's Audio/ folder (created with the project's first
-// open, like an FMOD Studio project), the Audio Designer window (events as timelines: tracks,
+// open), the Audio Designer window (events as timelines: tracks,
 // instruments, parameters, automation, loop region - see AudioDesigner.h), the Audio Event inspector
 // (a simple event's sounds and the macros: volume and pitch with randomization, bus, 3D, voices)
 // with previews, previews of sound files, the Audio Mixer window (buses and snapshots of Mixer.json,
@@ -44,7 +44,7 @@ class AudioEditor final : public EditorPackage {
 public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
-        // The sound project of the game: Audio/ next to Assets/ (like an FMOD Studio project).
+        // The sound project of the game: Audio/ next to Assets/.
         if (ensureAudioProject(context.project().audioDir())) {
             logInfo("{}", tr("Created the project's Audio/ folder: sounds go into Audio/Sources, audio events into Audio/Events."));
             context.refreshAssets();
@@ -314,7 +314,7 @@ public:
                 "long ambiences), bus (a bus of Audio/Mixer.json: Music, SFX, Ambience, UI, ...; empty = Master), spatial (false = 2D: "
                 "UI, music), spatialBlend 0..1, minDistance / maxDistance (m), rolloff (inverse | linear | none), hrtf, airAbsorption, "
                 "occlusion, reverb (Steam Audio, from AcousticGeometry), maxInstances (0 = unlimited), stealing (oldest | none), cooldown (s), fadeIn / fadeOut (s). A timeline event "
-                "(like FMOD) in settings: parameters [{name, min, max, default, seekSpeed}], tracks [{name, volumeDb, mute, instruments: "
+                "in settings: parameters [{name, min, max, default, seekSpeed}], tracks [{name, volumeDb, mute, instruments: "
                 "[{name, start, length (0 = the sound's), sounds: [{source: path or id, weight}], playlist, loop, volumeDb, "
                 "volumeRandomDb, pitchSemitones, pitchRandomSemitones, fadeIn, fadeOut, probability 0..1, condition: {parameter, min, "
                 "max}}], automation: [{target: volume | pitch, parameter, points: [[x, dB or semitones], ...]}]}], loopRegion {start, "

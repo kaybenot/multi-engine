@@ -1,7 +1,7 @@
 #pragma once
 // Project assets. Every file under <project>/Assets and <project>/Audio (the project's sounds and
-// audio events, package me.audio) gets a stable 64-bit id stored next to it in "<file>.meta"
-// (like Unity), so components can reference assets (AssetRef / FieldKind::Asset) and the
+// audio events, package me.audio) gets a stable 64-bit id stored next to it in "<file>.meta",
+// so components can reference assets (AssetRef / FieldKind::Asset) and the
 // reference survives renames and moves. Derived data (imported meshes) lives in
 // <project>/Library/Imported and can always be regenerated.
 #include <cstdint>
@@ -56,7 +56,7 @@ public:
 
     const std::filesystem::path& root() const { return root_; }
     std::filesystem::path assetsDir() const { return root_ / "Assets"; }
-    // The project's audio (sounds, audio events, mixer): package me.audio, like an FMOD project.
+    // The project's audio (sounds, audio events, mixer): package me.audio.
     std::filesystem::path audioDir() const { return root_ / "Audio"; }
     std::filesystem::path libraryDir() const { return root_ / "Library"; }
     // Where imported data for an asset is cached, e.g. Library/Imported/<id>.mesh

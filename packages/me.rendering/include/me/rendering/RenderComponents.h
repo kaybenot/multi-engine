@@ -24,7 +24,7 @@ enum ModelFlags : uint32_t {
     kModelNoShadowCasting = 1u << 0,  // not drawn into shadow maps (small props, effects, the sky)
 };
 
-// Light units are physical, like HDRP: the sun and the ambient light in lux, local lights in
+// Light units are physical: the sun and the ambient light in lux, local lights in
 // lumens, the camera's exposure in EV100 (Volume > Exposure). Scenes saved before (version 1,
 // where intensity 1 meant "the sun") are converted when they are loaded.
 

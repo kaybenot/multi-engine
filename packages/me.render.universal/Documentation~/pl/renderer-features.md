@@ -94,7 +94,7 @@ Pakiet wpisuje `me.render.universal` w zależnościach `package.json` i buduje s
 ## Wydajność
 
 - Feature kosztuje tyle, co jego passy, i nic ponad to. Nagrywanie odbywa się raz na klatkę i kamerę; zbudowanie i skompilowanie grafu to mikrosekundy dla kilkudziesięciu passów.
-- **C# nie jest tu wolniejszy.** `Record` wykonuje kilka wywołań opisujących passy (kilka mikrosekund na klatkę); samo rysowanie - wiązanie pipeline'ów, descriptor sety, draw calle, bariery - zawsze dzieje się w C++. Efekt post-processingu w C# i ten sam efekt w C++ dają identyczną pracę GPU. Tak samo działa URP w Unity.
+- **C# nie jest tu wolniejszy.** `Record` wykonuje kilka wywołań opisujących passy (kilka mikrosekund na klatkę); samo rysowanie - wiązanie pipeline'ów, descriptor sety, draw calle, bariery - zawsze dzieje się w C++. Efekt post-processingu w C# i ten sam efekt w C++ dają identyczną pracę GPU.
 - Czas GPU kosztuje sama praca: każdy pass pełnoekranowy czyta i zapisuje cały obraz, a `DrawRenderers` rysuje wybrane obiekty jeszcze raz. Frame Debugger pokazuje czas GPU każdego passa.
 - Tymczasowe tekstury są w puli: ten sam rozmiar i format w następnej klatce dostaje ten sam obraz, a tekstury o nienakładających się czasach życia dzielą pamięć.
 - Passy, których nikt nie czyta, są odrzucane: feature renderujący do tekstury, której nikt nie używa, nic nie kosztuje na GPU.

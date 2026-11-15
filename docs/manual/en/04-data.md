@@ -15,7 +15,7 @@ The database is the [Database](package:me.database) package (`me.database`, on b
 
 ## Prefs
 
-A world's local settings that survive restarts: Unity's `PlayerPrefs`, but typed.
+A world's local, typed settings that survive restarts.
 
 ```csharp
 float volume = Prefs.Get("audio.volume", 0.8f);    // the default when nothing is stored

@@ -1,6 +1,6 @@
 # Audio: Steam Audio
 
-Valve's [Steam Audio](https://valvesoftware.github.io/steam-audio/) (Apache-2.0) as the spatializer of package `me.audio`, like a spatializer plug-in of FMOD or Unity. Every event with *3D sound* on goes through Steam Audio's effects:
+Valve's [Steam Audio](https://valvesoftware.github.io/steam-audio/) (Apache-2.0) as the spatializer of package `me.audio`: the part that places sounds in 3D space around the listener. Every event with *3D sound* on goes through Steam Audio's effects:
 
 | Effect | What it does | Event setting |
 |---|---|---|

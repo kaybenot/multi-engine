@@ -363,7 +363,7 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   objętości mgły, woda, teren. Efekty VFX trzymają cząstki w świecie (żyją dłużej niż krok origin), więc ich
   shadery same odejmują `meFrame.origin` (środek cząstki, ślady, światła cząstek, kolizje z głębią, sortowanie).
   Szumy terenu, wody (ocean), mgły i chmur liczone są od pozycji w świecie (`meAbsoluteWorld`), więc nie skaczą.
-  W Shader Graph "World" = przestrzeń renderu (jak w Unity przy camera-relative), "Absolute World" = świat
+  W Shader Graph "World" = przestrzeń renderu (camera-relative: względem kamery), "Absolute World" = świat
   (`Position` i `Transform` dodają origin). Opcja CMake nazywa się `ME_PHYSICS_DOUBLE_PRECISION` (OFF, włącza
   `DOUBLE_PRECISION` Jolta = `JPH_DOUBLE_PRECISION`); nie jest włączona ani budowana w CI. Test render_tests:
   ta sama scena 50 km od środka daje ten sam obraz.

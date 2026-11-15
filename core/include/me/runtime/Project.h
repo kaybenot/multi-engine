@@ -1,5 +1,5 @@
 #pragma once
-// A game project (separate from the engine, like a Unity/Unreal project):
+// A game project (separate from the engine):
 //
 //   MyGame/
 //     MyGame.meproject      name, startup scene, engine version

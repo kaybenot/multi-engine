@@ -1,4 +1,4 @@
-// Menu bar (Unity-style: File, Edit, Assets, Entity, Component, Window, Tools, Help), play
+// Menu bar (File, Edit, Assets, Entity, Component, Window, Tools, Help), play
 // controls, status, keyboard shortcuts, the default window layout, Preferences and About.
 #include <algorithm>
 #include <cctype>
@@ -578,7 +578,7 @@ void EditorApp::drawDockLayout() {
     ImGui::DockBuilderDockWindow("###PlaySettings", leftBottom);
     ImGui::DockBuilderDockWindow("###Inspector", right);
     ImGui::DockBuilderDockWindow("###Git", right);
-    ImGui::DockBuilderDockWindow("###Game", center);  // a tab next to the Scene view (Unity's layout)
+    ImGui::DockBuilderDockWindow("###Game", center);  // a tab next to the Scene view
     ImGui::DockBuilderDockWindow("###Viewport", center);
     ImGui::DockBuilderDockWindow("###Content", bottom);
     ImGui::DockBuilderDockWindow("###Console", bottom);

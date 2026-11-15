@@ -39,7 +39,7 @@ Gizmos → Terrain View pokazuje: nachylenie (zielone chodliwe < 35°, pomarańc
 
 ## Materiał
 
-Do 16 warstw w stosie. Każda ma tekstury (albedo, normal map, mask map jak w HDRP: R metallic, G occlusion, B wysokość, A smoothness), kolor, tiling w metrach i **regułę**: iloczyn masek wysokości (z poszarpaną granicą - naturalna linia śniegu), nachylenia, krzywizny (grzbiety vs żleby) i szumu. Najwyższa warstwa bierze, co chce jej reguła, następna to, co zostało, a warstwa 0 (grunt) resztę. Malowanie nadpisuje reguły tam, gdzie malowano; pędzel Restore Rules przywraca reguły.
+Do 16 warstw w stosie. Każda ma tekstury (albedo, normal map, mask map: R metallic, G occlusion, B wysokość, A smoothness), kolor, tiling w metrach i **regułę**: iloczyn masek wysokości (z poszarpaną granicą - naturalna linia śniegu), nachylenia, krzywizny (grzbiety vs żleby) i szumu. Najwyższa warstwa bierze, co chce jej reguła, następna to, co zostało, a warstwa 0 (grunt) resztę. Malowanie nadpisuje reguły tam, gdzie malowano; pędzel Restore Rules przywraca reguły.
 
 Reguła może też czytać **maskę** terenu (Rule → Mask: jej nazwa, zakres wartości, w którym warstwa rośnie, przejście i siła): generatory tworzą maski razem z wysokościami - gdzie płynęła woda, gdzie leżą osady, gdzie jest stromo. Maski to dane edytora, więc warstwy, które ich używają, są wypalane do końcowego malowania przy każdym składaniu terenu (cały stos warstw tam, gdzie taka warstwa występuje); renderer, serwer i `Terrain.Sample` widzą malowane wagi. Maska, której teren nie ma, jest pomijana (reguła działa bez niej). Zmiana takiej reguły składa ponownie tereny używające materiału.
 
