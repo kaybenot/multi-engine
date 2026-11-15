@@ -1,5 +1,6 @@
 using MultiEngine;
 using MultiEngine.Rendering;
+using TooltipAttribute = MultiEngine.Rendering.TooltipAttribute;  // MultiEngine has an inspector Tooltip too
 
 namespace Samples.RendererFeatures;
 

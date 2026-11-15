@@ -44,7 +44,7 @@ foreach (string tutorials in Directory.GetDirectories(Path.Combine(engine, "docs
 
 // The C# of package samples (packages/<id>/Samples~/<sample>/Scripts) that need nothing but the engine's
 // C#: copied into a game project as the Package Manager imports them.
-foreach (string package in new[] { "me.netcode", "me.physics" })
+foreach (string package in new[] { "me.netcode", "me.physics", "me.render.universal" })
 {
     string project = NewProject("samples-" + package);
     int files = 0;
