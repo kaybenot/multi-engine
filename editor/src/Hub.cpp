@@ -86,6 +86,7 @@ void EditorApp::drawHub() {
     const float listWidth = vp->WorkSize.x - margin * 2;
     const float listHeight = vp->WorkSize.y - ImGui::GetCursorPosY() - 150;
     std::string removePath;
+    bool openDelete = false;
     if (ImGui::BeginTable("projects", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX,
                           ImVec2(listWidth, std::max(160.0f, listHeight)))) {
         ImGui::TableSetupScrollFreeze(0, 1);
@@ -103,25 +104,37 @@ void EditorApp::drawHub() {
             ImGui::TableNextRow(ImGuiTableRowFlags_None, ImGui::GetTextLineHeight() * 2.2f);
             ImGui::TableNextColumn();
             ImGui::PushID(e.path.c_str());
-            if (!e.exists) ImGui::BeginDisabled();
-            if (ImGui::Selectable(e.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick,
+            // a missing project stays clickable (only dimmed): a disabled item gets no context menu
+            if (!e.exists) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            // AllowOverlap: the "Remove from list" button drawn over the row gets its own clicks
+            if (ImGui::Selectable(e.name.c_str(), false,
+                                  ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_AllowOverlap,
                                   ImVec2(0, ImGui::GetTextLineHeight() * 2.0f)) &&
                 e.exists)
                 openProject(pathFromUtf8(e.path));
-            if (!e.exists) ImGui::EndDisabled();
+            if (!e.exists) ImGui::PopStyleColor();
             if (ImGui::BeginPopupContextItem("ctx")) {
                 if (ImGui::MenuItem(tr("Open"), nullptr, false, e.exists)) openProject(pathFromUtf8(e.path));
                 if (ImGui::MenuItem(tr("Show in Explorer"), nullptr, false, e.exists)) revealInFileManager(pathFromUtf8(e.path));
+                ImGui::Separator();
                 if (ImGui::MenuItem(tr("Remove from list"))) removePath = e.path;
+                if (ImGui::MenuItem(tr("Delete project with files..."), nullptr, false, e.exists)) {
+                    hubDeletePath_ = e.path;
+                    hubDeleteName_ = e.name;
+                    hubDeleteConfirm_[0] = 0;
+                    openDelete = true;
+                }
                 ImGui::EndPopup();
             }
-            ImGui::PopID();
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%s", e.path.c_str());
             if (!e.exists) {
                 ImGui::SameLine();
                 ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("(missing)"));
+                ImGui::SameLine();
+                if (ImGui::SmallButton(tr("Remove from list"))) removePath = e.path;
             }
+            ImGui::PopID();
             ImGui::TableNextColumn();
             if (e.git) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "git");
             else ImGui::TextDisabled("-");
@@ -139,6 +152,7 @@ void EditorApp::drawHub() {
         settings_.removeRecent(removePath);
         saveSettings();
     }
+    drawDeleteProjectDialog(openDelete);
 
     // footer: options + the latest problems (there is no console window here)
     ImGui::Spacing();
@@ -169,6 +183,60 @@ void EditorApp::drawHub() {
         ImGui::TextColored(ImVec4(1, 0.6f, 0.45f, 1), "%s", problems[i].c_str());
     ImGui::EndGroup();
     ImGui::End();
+}
+
+// "Delete project with files": the whole folder goes to the recycle bin (on Linux / macOS it is
+// removed for good). The name has to be typed to confirm.
+void EditorApp::drawDeleteProjectDialog(bool open) {
+    const char* id = "###mDeleteProject";
+    if (open) ImGui::OpenPopup(id);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal((std::string(tr("Delete project")) + " " + id).c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    const fs::path folder = pathFromUtf8(hubDeletePath_);
+    ImGui::TextUnformatted(trf("Delete the project \"{}\" with all its files?", hubDeleteName_).c_str());
+    ImGui::TextDisabled("%s", hubDeletePath_.c_str());
+#ifdef _WIN32
+    ImGui::TextDisabled("%s", tr("The whole folder will be moved to the recycle bin."));
+#else
+    ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The whole folder will be deleted for good."));
+#endif
+    // never the engine itself (a project inside the engine folder is fine, the other way round not)
+    std::error_code ec;
+    const fs::path absFolder = fs::weakly_canonical(folder, ec);
+    const fs::path absEngine = fs::weakly_canonical(options_.engineDir, ec);
+    const auto rel = absEngine.lexically_relative(absFolder);
+    const bool holdsEngine = !absFolder.empty() && !rel.empty() && *rel.begin() != "..";
+    if (holdsEngine) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The engine is inside this folder: it cannot be deleted from here."));
+
+    ImGui::Spacing();
+    ImGui::TextUnformatted(tr("Type the project name to confirm:"));
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(320);
+    const bool enter = ImGui::InputText("##confirm", hubDeleteConfirm_, sizeof(hubDeleteConfirm_), ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool valid = !holdsEngine && !hubDeleteName_.empty() && hubDeleteName_ == hubDeleteConfirm_;
+    ImGui::BeginDisabled(!valid);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.2f, 0.18f, 1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.26f, 0.22f, 1));
+    if (ImGui::Button(tr("Delete"), ImVec2(120, 0)) || (enter && valid)) {
+        Project project;
+        std::string error;
+        if (!Project::load(folder, project)) {
+            logError("{}", trf("Not deleted: {} is not a Multi Engine project (no .meproject).", hubDeletePath_));
+        } else if (moveToTrash(folder, &error)) {
+            logInfo("{}", trf("Project deleted: {}", hubDeletePath_));
+            settings_.removeRecent(hubDeletePath_);
+            saveSettings();
+        } else {
+            logError("{}", trf("Cannot delete the project: {}", error));
+        }
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 }  // namespace me::editor

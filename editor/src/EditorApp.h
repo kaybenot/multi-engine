@@ -295,6 +295,7 @@ private:
 
     // ---- panels
     void drawHub();
+    void drawDeleteProjectDialog(bool open);
     void drawPlaySettings();
     void drawHierarchy();
     void drawEditHierarchy();
@@ -782,6 +783,9 @@ private:
     std::filesystem::path createFolder_;
     char nameBuffer_[128] = {};
     std::filesystem::path deleteTarget_;
+    std::string hubDeletePath_;  // hub: the project folder to delete with its files (confirm dialog)
+    std::string hubDeleteName_;
+    char hubDeleteConfirm_[128] = {};
     char newProjectName_[64] = "MyGame";
     char newProjectLocation_[512] = {};
     std::filesystem::path recoveryCandidate_;
