@@ -108,6 +108,17 @@ const char* levelName(LogLevel level) {
 // editor runs the same commands an assistant can run without the editor (managed/Engine.Tools/AiCommands.cs),
 // so both give the same answers from one implementation.
 
+// "Game UI: menus, HUDs, ..." -> "Game UI": what a package is for, in one line.
+std::string firstSentence(const std::string& text) {
+    size_t end = text.find(". ");
+    const size_t colon = text.find(": ");
+    if (colon != std::string::npos && colon > 20 && (end == std::string::npos || colon < end)) end = colon;
+    std::string first = end == std::string::npos ? text : text.substr(0, end);
+    while (!first.empty() && (first.back() == '.' || first.back() == ' ')) first.pop_back();
+    if (first.size() > 160) first = first.substr(0, 157) + "...";
+    return first;
+}
+
 // One argument on a command line (Windows rules: quotes, backslashes before a quote doubled).
 std::string commandArg(const std::string& arg) {
     if (!arg.empty() && arg.find_first_of(" \t\"") == std::string::npos) return arg;
@@ -163,6 +174,31 @@ ToolResult EditorApp::runEngineTools(ToolCall& call, std::vector<std::string> ar
 
 void EditorApp::refreshAiFiles() {
     if (!projectOpen_) return;
+    // AGENTS.md: the generated part (engine version, game type, the packages the project uses and their docs)
+    AiGuideFacts facts;
+    facts.engineVersion = kEngineVersion;
+    facts.gameType = project_.settings.player.gameType;
+    facts.startMode = project_.settings.player.startMode;
+    std::vector<std::string> ids = packages_.enabledIds();
+    std::sort(ids.begin(), ids.end());
+    for (const std::string& id : ids) {
+        const PackageManifest* m = PackageCatalog::instance().find(id);
+        if (!m) continue;
+        AiGuidePackage p{id, m->displayName.empty() ? id : m->displayName, firstSentence(m->description), {}};
+        std::error_code ec;
+        std::vector<std::string> pages;
+        for (const auto& e : fs::directory_iterator(m->folder / "Documentation~" / "en", ec))
+            if (e.path().extension() == ".md") pages.push_back("packages/" + id + "/" + pathToUtf8(e.path().stem()));
+        std::sort(pages.begin(), pages.end(), [](const std::string& a, const std::string& b) {
+            const bool ai = a.ends_with("/index"), bi = b.ends_with("/index");
+            return ai != bi ? ai : a < b;  // the index first
+        });
+        p.docs = std::move(pages);
+        facts.packages.push_back(std::move(p));
+    }
+    std::string error;
+    if (updateAiGuide(project_.root, facts, &error)) logInfo("{}", tr("AGENTS.md: the generated part was updated (engine, game type, packages)."));
+    else if (!error.empty()) logWarn("AGENTS.md: {}", error);
     // Library/AI/api-overview.md: the API of the packages the project uses, for assistants that read files
     // (also without the editor running). Written only when it changed.
     const fs::path overview = project_.libraryDir() / "AI" / "api-overview.md";

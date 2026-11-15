@@ -185,6 +185,7 @@ void EditorApp::drawProjectSettings() {
                 s.player.gameType = static_cast<GameType>(type);
                 changed = true;
                 playDefaultsForGameType();
+                aiFilesDirty_ = true;  // AGENTS.md names the game type (written after the settings are saved)
             }
             help(tr("Multiplayer: a dedicated server and clients; the server's code never reaches players. Singleplayer: the game client runs "
                     "the server in its own process (a local server), the build has no server. Both: a local game and a dedicated server. "
@@ -194,6 +195,7 @@ void EditorApp::drawProjectSettings() {
             if (ImGui::Combo(tr("Start mode"), &mode, modes, 2)) {
                 s.player.startMode = static_cast<StartMode>(mode);
                 changed = true;
+                aiFilesDirty_ = true;
             }
             help(tr("Auto: a singleplayer game starts a local game on the default map, a multiplayer game connects to the server at once. "
                     "Menu: the client stays offline and the game's code calls Session.StartLocal or Session.Connect (a main menu)."));

@@ -42,7 +42,7 @@ Asystent dostaje listę narzędzi z opisami. Narzędzia edytora:
 | Projekt | `project_info` (zacznij od niego), `project_list_recent`, `project_open`, `packages_list`, `packages_set_enabled`, `project_settings_get` / `_set` |
 | Scena | `scene_list_entities`, `scene_get_entity`, `scene_create_entity`, `scene_update_entity`, `scene_create_entities` / `scene_update_entities` (wiele naraz), `scene_delete_entities`, `scene_duplicate_entity` (także wiele kopii), `scene_select`, `scene_save`, `scene_open`, `scene_new`, `scene_undo`, `components_list`, `prefab_create` |
 | Pliki i zasoby | `assets_list`, `assets_refresh`, `files_list`, `files_search` (tekst w plikach), `file_read`, `file_write`, `file_edit` (tylko zmienione fragmenty), `file_delete` (do kosza), `file_move` (id zasobów zostają) |
-| Skrypty C# | `scripts_create` (z szablonów), `csharp_check` (błędy i reguły silnika w sekundę, bez budowania), `csharp_outline` (typy i składowe z numerami linii), `csharp_find` (gdzie coś jest zadeklarowane i użyte), `scripts_build` (czeka na wynik i zwraca błędy z plikiem i linią), `csharp_api_search` (dokumentacja API silnika) |
+| Skrypty C# | `scripts_create` (z szablonów), `csharp_check` (błędy i reguły silnika w sekundę, bez budowania), `csharp_outline` (typy i składowe z numerami linii), `csharp_find` (gdzie coś jest zadeklarowane i użyte), `scripts_build` (czeka na wynik i zwraca błędy z plikiem i linią), `api_overview` (mapa API pakietów projektu, jedna linia na typ), `csharp_api_search` (typ ze składowymi i przykładami albo wyszukiwanie; tylko pakiety projektu, reszta na żądanie, oznaczona) |
 | Tryb gry | `play_run` (uruchamia tryb gry na chwilę i zwraca błędy, log i to, co się zmieniło), `play_start`, `play_stop`, `play_status`, `play_control` (pauza, krok, prędkość, który świat widać); świat `server` / `client0` w narzędziach sceny |
 | Widok i diagnostyka | `view_screenshot` (PNG okna Scena albo Gra), `view_camera`, `console_read` |
 | Build | `game_build` (opcjonalnie z uruchomieniem serwera i klientów), `game_stop` |
@@ -62,10 +62,26 @@ Narzędzia są zrobione tak, żeby asystent potrzebował mało wywołań i mało
 - **Sprawdzać bez budowania**: `csharp_check` pyta serwer języka C# edytora kodu (Roslyn) o błędy kompilatora i reguły silnika (ME...) we wszystkich skryptach w około sekundę. `scripts_build` jest potrzebny tylko, żeby załadować kod.
 - **Wiele naraz**: `scene_create_entities`, `scene_update_entities` i `scene_duplicate_entity` z `positions` zmieniają wiele encji jednym wywołaniem i jednym krokiem cofania; jedna błędna wartość nie zmienia niczego.
 - **Test jednym wywołaniem**: `play_run` uruchamia tryb gry (budując skrypty, jeśli trzeba), puszcza go przez kilka sekund albo do warunku (linia w logu, pojawienie się komponentu, pierwszy błąd) i odpowiada błędami, ostrzeżeniami, ostatnimi liniami logu, liczbą encji w każdym świecie i komponentami serwera, które się pojawiły albo zniknęły.
-- **Projekt sam się tłumaczy**: nowe projekty zawierają `AGENTS.md` (zasady silnika, foldery, jak używać narzędzi) i `CLAUDE.md` (dołącza go dla Claude Code). Asystenci czytają je na starcie, więc mniej pytają i szukają. Dla starszego projektu: **Zapisz AGENTS.md i CLAUDE.md** w zakładce Connect. Własne uwagi o grze dopisz na końcu `AGENTS.md`.
+- **Projekt sam się tłumaczy**: nowe projekty zawierają `AGENTS.md` (zasady silnika, foldery, jak używać narzędzi, start i zapis gry zależnie od typu gry) i `CLAUDE.md` (dołącza go dla Claude Code). Asystenci czytają je na starcie, więc mniej pytają i szukają. Dla starszego projektu: **Zapisz AGENTS.md i CLAUDE.md** w zakładce Connect. Własne uwagi o grze dopisz w sekcji „This project”.
+- **AGENTS.md aktualny sam**: część pliku między znacznikami `<!-- multi-engine:generated:begin -->` i `<!-- multi-engine:generated:end -->` pisze edytor przy otwarciu projektu, zmianie pakietów i zmianie typu gry: wersja silnika, typ gry i tryb startu, włączone pakiety (do czego służą i id ich stron dokumentacji), gdzie jest mapa API i jak szukać API bez edytora, oraz zasada: nie zgaduj API silnika, sprawdź je przed użyciem. Wszystko poza znacznikami zostaje bez zmian. Starszy plik bez znaczników dostaje tę sekcję na końcu, nic nie jest usuwane, a plik jest zapisywany tylko wtedy, gdy coś się zmieniło.
+- **Mapa API w pliku**: `Library/AI/api-overview.md` to to samo co `api_overview`: jedna linia na publiczny typ pakietów, których używa projekt, pogrupowane według pakietów i przestrzeni nazw (kilka tysięcy tokenów). Edytor odświeża go przy otwarciu projektu, zmianie pakietów i po aktualizacji silnika. `Library/` nie trafia do gita.
 - **Gotowe prompty**: serwer udostępnia prompty MCP, które Claude Code pokazuje jako komendy: `/mcp__multi-engine__new_feature` (funkcja od planu do testu), `fix_errors`, `review_scene`, `test_play`. To pliki Markdown w `templates/prompts` silnika: własne dodasz tak samo (nagłówek `---` z liniami `title:`, `description:` i `arg nazwa: opis (required)`, potem tekst z `{{nazwa}}`).
 
 Każda zmiana sceny z narzędzia to jeden krok cofania (Ctrl+Z w edytorze albo `scene_undo`). Pasek stanu pokazuje na chwilę „AI: nazwa_narzędzia”, gdy asystent czegoś używa. Kliknięcie otwiera okno AI.
+
+## Bez edytora
+
+API i dokumentację silnika asystent może czytać także wtedy, gdy edytor nie działa, np. w skompilowanym silniku bez źródeł. `Engine.Tools` (w `bin/tools` silnika) czyta pliki dokumentacji XML obok assembly (`bin/managed`) i strony Markdown. Narzędzia MCP edytora uruchamiają te same komendy, więc odpowiedzi są takie same:
+
+```text
+dotnet <silnik>/bin/tools/Engine.Tools.dll api World                  typ ze składowymi i przykładami
+dotnet <silnik>/bin/tools/Engine.Tools.dll api "save slot"            składowe pasujące do słów (--all: też wyłączone pakiety)
+dotnet <silnik>/bin/tools/Engine.Tools.dll api-overview [me.physics]  mapa API (całość albo pakiet / przestrzeń nazw)
+dotnet <silnik>/bin/tools/Engine.Tools.dll docs list                  strony dokumentacji (--language pl)
+dotnet <silnik>/bin/tools/Engine.Tools.dll docs read manual/02-scripting
+```
+
+Uruchomione w folderze projektu biorą jego pakiety (`ProjectSettings/Packages.json`), a folder silnika z `Library/Engine.props` (`MultiEngineDir`, zapisuje go edytor). Bez projektu (albo z `--project`, `--engine`) działają na podanych folderach. W `AGENTS.md` projektu ta instrukcja jest w sekcji generowanej.
 
 ## Bezpieczeństwo i kontrola
 

@@ -22,6 +22,32 @@ bool createProject(const std::filesystem::path& engineDir, const std::filesystem
 // only the files that are missing are written. Returns the files written.
 std::vector<std::filesystem::path> writeAiGuide(const std::filesystem::path& engineDir, const std::filesystem::path& projectRoot,
                                                 const std::string& projectName, GameType gameType, std::string* error);
+// The part of AGENTS.md the editor keeps up to date (project open, packages changed, game type changed), between
+// these markers. Everything outside them is the project's own and is never touched.
+inline constexpr const char* kAiGuideBegin = "<!-- multi-engine:generated:begin -->";
+inline constexpr const char* kAiGuideEnd = "<!-- multi-engine:generated:end -->";
+
+struct AiGuidePackage {
+    std::string id;
+    std::string name;     // displayName
+    std::string purpose;  // the first sentence of its description
+    std::vector<std::string> docs;  // ids of its manual pages for docs_read ("packages/me.physics/index")
+};
+struct AiGuideFacts {
+    std::string engineVersion;
+    GameType gameType = GameType::Multiplayer;
+    StartMode startMode = StartMode::Auto;
+    std::vector<AiGuidePackage> packages;  // the ones the project uses, sorted by id
+};
+// The generated section, markers included. The same facts give the same text (no dates, no paths of this machine).
+std::string aiGuideSection(const AiGuideFacts& facts);
+// `text` with `section` between its markers (what was there replaced), or appended at the end when the text has
+// none (a project from before the markers): nothing outside the markers changes.
+std::string mergeAiGuideSection(const std::string& text, const std::string& section);
+// Updates the generated section of <project>/AGENTS.md. A project without AGENTS.md is left alone. Writes only
+// when the text changed; returns true when it did.
+bool updateAiGuide(const std::filesystem::path& projectRoot, const AiGuideFacts& facts, std::string* error = nullptr);
+
 // The command line of Engine.Tools (bin/tools of the engine: Engine.Tools.exe, else dotnet Engine.Tools.dll) with
 // these arguments, quoted. The editor's AI tools run its api / api-overview / docs commands (BuiltinToolsProject.cpp).
 std::string engineToolsCommand(const std::filesystem::path& engineDir, const std::vector<std::string>& args);

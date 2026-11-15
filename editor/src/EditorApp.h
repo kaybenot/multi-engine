@@ -305,6 +305,7 @@ private:
     // The files AI assistants read that the editor keeps up to date: Library/AI/api-overview.md (and AGENTS.md's
     // generated part). Project open, packages changed, game type changed.
     void refreshAiFiles();
+    bool aiFilesDirty_ = false;  // refreshAiFiles on the next frame (Player > Game type / Start mode changed)
     void drawHierarchy();
     void drawEditHierarchy();
     void drawPlayHierarchy();

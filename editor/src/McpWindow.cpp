@@ -201,6 +201,7 @@ void EditorApp::drawMcpWindow() {
                 if (ImGui::SmallButton(tr("Write AGENTS.md and CLAUDE.md"))) {
                     std::string error;
                     const auto written = writeAiGuide(options_.engineDir, project_.root, project_.name, project_.settings.player.gameType, &error);
+                    if (!written.empty()) refreshAiFiles();  // its generated part
                     if (!error.empty()) logError("{}", error);
                     for (const fs::path& f : written) logInfo("{}", trf("Written: {}", pathToUtf8(f)));
                     if (written.empty() && error.empty()) logInfo("{}", tr("AGENTS.md and CLAUDE.md are already in the project (kept as they are)."));

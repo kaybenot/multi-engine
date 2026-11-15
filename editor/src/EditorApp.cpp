@@ -1237,6 +1237,10 @@ void EditorApp::update(float dt) {
         onPackageBuildFinished(state == 2);
     }
     pollScriptChanges(dt);
+    if (aiFilesDirty_) {
+        aiFilesDirty_ = false;
+        refreshAiFiles();
+    }
     if (projectOpen_ && !session_) updateAttachments(edit_.world());  // attached entities follow their parents while editing
     git_.update();  // hub: clone / init results
     codeEditor_.setLanguage(language());

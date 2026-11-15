@@ -42,7 +42,7 @@ The assistant gets the list of tools with their descriptions. The editor's tools
 | Project | `project_info` (start here), `project_list_recent`, `project_open`, `packages_list`, `packages_set_enabled`, `project_settings_get` / `_set` |
 | Scene | `scene_list_entities`, `scene_get_entity`, `scene_create_entity`, `scene_update_entity`, `scene_create_entities` / `scene_update_entities` (many at once), `scene_delete_entities`, `scene_duplicate_entity` (also many copies), `scene_select`, `scene_save`, `scene_open`, `scene_new`, `scene_undo`, `components_list`, `prefab_create` |
 | Files and assets | `assets_list`, `assets_refresh`, `files_list`, `files_search` (text in files), `file_read`, `file_write`, `file_edit` (only the changed parts), `file_delete` (to the recycle bin), `file_move` (asset ids are kept) |
-| C# scripts | `scripts_create` (from the templates), `csharp_check` (errors and the engine's rules in a second, without building), `csharp_outline` (types and members with line numbers), `csharp_find` (where something is declared and used), `scripts_build` (waits and returns the errors with file and line), `csharp_api_search` (the engine's API reference) |
+| C# scripts | `scripts_create` (from the templates), `csharp_check` (errors and the engine's rules in a second, without building), `csharp_outline` (types and members with line numbers), `csharp_find` (where something is declared and used), `scripts_build` (waits and returns the errors with file and line), `api_overview` (a map of the API of the project's packages, one line per type), `csharp_api_search` (a type with its members and examples, or a search; only the project's packages, the others on request and marked) |
 | Play mode | `play_run` (runs play mode for a while and reports errors, log and what changed), `play_start`, `play_stop`, `play_status`, `play_control` (pause, step, speed, which world is shown); the world `server` / `client0` in the scene tools |
 | View and diagnostics | `view_screenshot` (PNG of the Scene or Game view), `view_camera`, `console_read` |
 | Build | `game_build` (optionally starting the server and clients), `game_stop` |
@@ -62,10 +62,26 @@ The tools are made so that an assistant needs few calls and reads little:
 - **Check without building**: `csharp_check` asks the code editor's C# language server (Roslyn) for the compiler's errors and the engine's rules (ME...) of every script in about a second. `scripts_build` is only needed to load the code.
 - **Many at once**: `scene_create_entities`, `scene_update_entities` and `scene_duplicate_entity` with `positions` change many entities in one call and one undo step; one wrong value changes nothing.
 - **Test in one call**: `play_run` starts play mode (building the scripts if needed), runs it for some seconds or until a condition (a log line, a component appearing, the first error) and answers with the errors, warnings, the last log lines, the entity counts of every world and the server components that appeared or disappeared.
-- **The project explains itself**: new projects contain `AGENTS.md` (the engine's rules, the folders, how to use the tools) and `CLAUDE.md` (which includes it for Claude Code). Assistants read them when they start, so they ask and search less. For an older project: **Write AGENTS.md and CLAUDE.md** in the Connect tab. Add your own notes about the game at the end of `AGENTS.md`.
+- **The project explains itself**: new projects contain `AGENTS.md` (the engine's rules, the folders, how to use the tools, how the game starts and saves for its game type) and `CLAUDE.md` (which includes it for Claude Code). Assistants read them when they start, so they ask and search less. For an older project: **Write AGENTS.md and CLAUDE.md** in the Connect tab. Add your own notes about the game in the "This project" section.
+- **AGENTS.md keeps itself up to date**: the part between the markers `<!-- multi-engine:generated:begin -->` and `<!-- multi-engine:generated:end -->` is written by the editor when the project opens, when packages change and when the game type changes: the engine's version, the game type and start mode, the enabled packages (what they are for and the ids of their documentation pages), where the API map is and how to look up the API without the editor, and the rule: do not guess the engine's API, check it before using it. Everything outside the markers stays as it is. An older file without the markers gets the section at its end, nothing is removed, and the file is written only when something changed.
+- **The API map as a file**: `Library/AI/api-overview.md` is the same as `api_overview`: one line per public type of the packages the project uses, grouped by package and namespace (a few thousand tokens). The editor refreshes it when the project opens, when packages change and after an engine update. `Library/` is not in git.
 - **Ready-made prompts**: the server offers MCP prompts, which Claude Code shows as commands: `/mcp__multi-engine__new_feature` (a feature from plan to test), `fix_errors`, `review_scene`, `test_play`. They are Markdown files in `templates/prompts` of the engine: add your own the same way (a `---` header with `title:`, `description:` and `arg name: description (required)` lines, then the text with `{{name}}`).
 
 Every scene change made by a tool is one undo step (Ctrl+Z in the editor, or `scene_undo`). The status bar briefly shows "AI: tool_name" while an assistant uses something. Clicking it opens the AI window.
+
+## Without the editor
+
+An assistant can read the engine's API and documentation also while the editor is not running, e.g. in a compiled engine without its sources. `Engine.Tools` (in the engine's `bin/tools`) reads the XML documentation files next to the assemblies (`bin/managed`) and the Markdown pages. The editor's MCP tools run the same commands, so the answers are the same:
+
+```text
+dotnet <engine>/bin/tools/Engine.Tools.dll api World                  a type with its members and examples
+dotnet <engine>/bin/tools/Engine.Tools.dll api "save slot"            members matching the words (--all: disabled packages too)
+dotnet <engine>/bin/tools/Engine.Tools.dll api-overview [me.physics]  the API map (all, or a package / namespace)
+dotnet <engine>/bin/tools/Engine.Tools.dll docs list                  the documentation pages (--language pl)
+dotnet <engine>/bin/tools/Engine.Tools.dll docs read manual/02-scripting
+```
+
+Run in the project folder they take its packages (`ProjectSettings/Packages.json`) and the engine folder from `Library/Engine.props` (`MultiEngineDir`, written by the editor). Without a project (or with `--project`, `--engine`) they work on the given folders. The project's `AGENTS.md` has these instructions in its generated section.
 
 ## Safety and control
 

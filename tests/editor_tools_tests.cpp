@@ -553,6 +553,7 @@ static void testNewProjectGameTypes() {
         CHECK(agents.find(c.expect) != std::string::npos);
         CHECK(agents.find("{{") == std::string::npos);
         CHECK(agents.find("## Starting and saving the game") != std::string::npos);
+        CHECK(agents.find(kAiGuideBegin) != std::string::npos && agents.find(kAiGuideEnd) != std::string::npos);  // filled on open
         const json player = json::parse(read(parent / c.name / "ProjectSettings" / "Player.json"), nullptr, false);
         CHECK(player.is_object() && player.value("gameType", std::string()) == c.setting);
         Project loaded;
@@ -632,6 +633,57 @@ static void testEngineToolsForAi() {
     fs::remove_all(parent, ec);
 }
 
+// The generated part of AGENTS.md: between its markers only (the rest, "This project" included, stays as the
+// user wrote it), appended to a file from before the markers, and nothing written when nothing changed.
+static void testAiGuideSection() {
+    namespace fs = std::filesystem;
+    AiGuideFacts facts;
+    facts.engineVersion = "0.4.0";
+    facts.gameType = GameType::Singleplayer;
+    facts.startMode = StartMode::Menu;
+    facts.packages = {{"me.netcode", "Netcode", "The authoritative server and its clients", {"packages/me.netcode/index"}},
+                      {"me.physics", "Physics", "Rigid bodies | colliders", {}}};
+    const std::string section = aiGuideSection(facts);
+    CHECK(section.rfind(kAiGuideBegin, 0) == 0 && section.find(kAiGuideEnd) != std::string::npos);
+    CHECK(section.find("Multi Engine 0.4.0") != std::string::npos && section.find("**singleplayer**") != std::string::npos &&
+          section.find("**menu**") != std::string::npos);
+    CHECK(section.find("| `me.netcode` Netcode | The authoritative server and its clients | `packages/me.netcode/index` |") != std::string::npos);
+    CHECK(section.find("Rigid bodies   colliders") != std::string::npos);  // no table cell broken by '|'
+    CHECK(section.find("Library/AI/api-overview.md") != std::string::npos && section.find("Engine.Tools.dll api") != std::string::npos);
+    CHECK(section.find("Do not guess the engine's API") != std::string::npos);
+    CHECK(section == aiGuideSection(facts));  // the same facts, the same text
+
+    // markers: only what is between them changes
+    const std::string mine = "# Game\n\nMy intro.\n\n" + std::string(kAiGuideBegin) + "\nOLD-GENERATED-TEXT\n" + kAiGuideEnd + "\n\n## This project\n\nMy notes.\n";
+    const std::string merged = mergeAiGuideSection(mine, section);
+    CHECK(merged.rfind("# Game\n\nMy intro.\n\n", 0) == 0);
+    CHECK(merged.find("OLD-GENERATED-TEXT") == std::string::npos && merged.find("## This project\n\nMy notes.\n") != std::string::npos);
+    CHECK(mergeAiGuideSection(merged, section) == merged);
+    // a file from before the markers: the section is added at the end, nothing removed
+    const std::string legacy = "# Old game\n\n## This project\n\nKeep me.";
+    const std::string added = mergeAiGuideSection(legacy, section);
+    CHECK(added.rfind(legacy, 0) == 0 && added.find(kAiGuideBegin) > legacy.size());
+    CHECK(mergeAiGuideSection(added, section) == added);
+
+    // the file: written once, then left alone; a project without AGENTS.md is not given one
+    const fs::path root = fs::temp_directory_path() / "me_editor_tests_agents";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    CHECK(!updateAiGuide(root, facts) && !fs::exists(root / "AGENTS.md", ec));
+    { std::ofstream(root / "AGENTS.md", std::ios::binary) << "# Game\r\n\r\n## This project\r\n\r\nNotes.\r\n"; }
+    CHECK(updateAiGuide(root, facts));
+    CHECK(!updateAiGuide(root, facts));  // unchanged: not written
+    std::ifstream in(root / "AGENTS.md", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.find("Notes.\r\n") != std::string::npos && text.find("## Engine and packages (generated)\r\n") != std::string::npos);
+    CHECK(text.find("\r\n") != std::string::npos && text.find("\n") == text.find("\r\n") + 1);  // stays CRLF
+    facts.gameType = GameType::Multiplayer;  // the game type changed: the section follows
+    CHECK(updateAiGuide(root, facts));
+    in.close();
+    fs::remove_all(root, ec);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -646,7 +698,8 @@ int main() {
                           {"themes", testThemes},
                           {"translation domains", testTranslationDomains},
                           {"new projects by game type", testNewProjectGameTypes},
-                          {"engine tools for AI assistants (no editor)", testEngineToolsForAi}};
+                          {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
+                          {"generated part of AGENTS.md", testAiGuideSection}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

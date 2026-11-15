@@ -4,6 +4,10 @@
 open with this project and make scene, asset and settings changes through its tools, so undo, asset ids and
 compilation stay right.
 
+<!-- multi-engine:generated:begin -->
+<!-- The Multi Engine editor fills this part when the project is opened (engine, game type, packages). -->
+<!-- multi-engine:generated:end -->
+
 ## Layout
 
 | Path | What goes there |
@@ -58,7 +62,8 @@ refuse such places.
    editor only, e.g. `Enemies/Goblins`). `scene_save` when the change should be kept.
 5. Testing: `play_run` starts play mode, runs it for a few seconds and reports errors, log lines and what
    changed; `view_screenshot` shows the Scene view, `view_screenshot(view='game')` what the player sees.
-6. Engine API: `csharp_api_search`; the manual: `docs_list` / `docs_read`.
+6. Engine API: `api_overview` (or `Library/AI/api-overview.md`) once, then `csharp_api_search` for a type's members and
+   examples; the manual: `docs_list` / `docs_read`. Do not guess the engine's API: check what the project does not use yet.
 
 ## This project
 

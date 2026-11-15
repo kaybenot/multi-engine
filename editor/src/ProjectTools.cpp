@@ -1,6 +1,7 @@
 #include "ProjectTools.h"
 
 #include <cctype>
+#include <cstring>
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -138,6 +139,74 @@ void fillAiGuide(std::string& text, const std::string& projectName, GameType gam
     replaceAll(text, "{{NAMESPACE}}", toIdentifier(projectName));
     replaceAll(text, "{{GAME_INTRO}}", intro);
     replaceAll(text, "{{GAME_START}}", start);
+}
+
+std::string aiGuideSection(const AiGuideFacts& facts) {
+    std::string s;
+    s += kAiGuideBegin;
+    s += "\n<!-- Kept up to date by the Multi Engine editor (project open, packages, game type). Do not edit between the markers: "
+         "write your notes outside them. -->\n";
+    s += "## Engine and packages (generated)\n\n";
+    s += "- Multi Engine " + facts.engineVersion + ". Game type **" + gameTypeName(facts.gameType) + "**, start mode **" +
+         startModeName(facts.startMode) + "** (Project Settings > Player).\n";
+    s += "- Packages this project uses: only their API exists for it. Others are switched on in Project Settings > Packages "
+         "(`packages_set_enabled`).\n\n";
+    s += "| Package | What it is for | Docs (`docs_read`) |\n|---|---|---|\n";
+    for (const AiGuidePackage& p : facts.packages) {
+        std::string docs;
+        for (size_t i = 0; i < p.docs.size() && i < 3; ++i) docs += (docs.empty() ? "" : ", ") + std::string("`") + p.docs[i] + "`";
+        std::string purpose = p.purpose;
+        for (char& ch : purpose)
+            if (ch == '|' || ch == '\n') ch = ' ';
+        s += "| `" + p.id + "` " + p.name + " | " + purpose + " | " + docs + " |\n";
+    }
+    s += "\n";
+    s += "- API map: `Library/AI/api-overview.md`, one line per type of these packages (the editor refreshes it; tool: `api_overview`).\n";
+    s += "- Without the editor (the engine folder is `MultiEngineDir` in `Library/Engine.props`), in the project folder:\n"
+         "  `dotnet <engine>/bin/tools/Engine.Tools.dll api <name or words>` (a type with its members and examples, or matching "
+         "members), `... api-overview [package]`, `... docs list`, `... docs read <id>`.\n";
+    s += "- **Do not guess the engine's API.** Before using a type or method that the project does not use yet, check it "
+         "(`csharp_api_search` / `api_overview`, or `Engine.Tools api`).\n";
+    s += kAiGuideEnd;
+    s += "\n";
+    return s;
+}
+
+std::string mergeAiGuideSection(const std::string& text, const std::string& section) {
+    const size_t begin = text.find(kAiGuideBegin);
+    const size_t end = begin == std::string::npos ? std::string::npos : text.find(kAiGuideEnd, begin);
+    if (begin != std::string::npos && end != std::string::npos) {
+        size_t after = end + std::strlen(kAiGuideEnd);
+        if (after < text.size() && text[after] == '\r') ++after;
+        if (after < text.size() && text[after] == '\n') ++after;
+        return text.substr(0, begin) + section + text.substr(after);
+    }
+    // a project from before the markers: added at the end, nothing removed
+    std::string out = text;
+    if (!out.empty() && out.back() != '\n') out += '\n';
+    return out + "\n" + section;
+}
+
+bool updateAiGuide(const fs::path& projectRoot, const AiGuideFacts& facts, std::string* error) {
+    const fs::path file = projectRoot / "AGENTS.md";
+    std::error_code ec;
+    if (!fs::exists(file, ec)) return false;
+    std::string text;
+    if (!readText(file, text)) {
+        if (error) *error = "cannot read " + file.string();
+        return false;
+    }
+    // the file's own line ends: a CRLF file stays CRLF
+    const bool crlf = text.find("\r\n") != std::string::npos;
+    std::string section = aiGuideSection(facts);
+    if (crlf) replaceAll(section, "\n", "\r\n");
+    const std::string merged = mergeAiGuideSection(text, section);
+    if (merged == text) return false;
+    if (!writeText(file, merged)) {
+        if (error) *error = "cannot write " + file.string();
+        return false;
+    }
+    return true;
 }
 
 bool createProject(const fs::path& engineDir, const fs::path& parentFolder, const std::string& name, GameType gameType, Project& out,
