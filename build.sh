@@ -106,6 +106,9 @@ if [ "$ACTION" = test ]; then
     echo "=== The account service template (templates/services/AccountService) ==="
     dotnet build tests/AccountService.Tests -c "$CONFIG" -nologo -v:minimal
     dotnet bin/tests/AccountService/AccountService.Tests.dll
+    echo "=== The tutorials' code (docs/tutorials) as a game project ==="
+    dotnet build tests/TutorialSnippets -c "$CONFIG" -nologo -v:minimal
+    dotnet bin/tests/TutorialSnippets/TutorialSnippets.dll "$PWD"
 fi
 if [ "$ACTION" = editor ]; then
     "$BUILDDIR/bin/editor" "${EDITOR_ARGS[@]}" &

@@ -53,8 +53,7 @@ public sealed class SpinnerSystem : ServerSystem
         {
             float speed = World.Get<Spinner>(e).Speed;
             ref var t = ref World.Get<Transform>(e);
-            // Yaw trafia do klientów w zakresie -π..π, więc trzymamy kąt w tym zakresie
-            t.Yaw = MathF.IEEERemainder(t.Yaw + speed * dt, MathF.Tau);
+            t.Yaw += speed * dt;   // obrót wokół osi pionowej
         }
     }
 }
@@ -65,7 +64,8 @@ public sealed class SpinnerSystem : ServerSystem
 Co tu się dzieje:
 
 - Silnik sam tworzy po jednej instancji każdej klasy dziedziczącej po `ServerSystem` i co tick serwera (domyślnie 20 razy na sekundę) woła `OnTick`. Nie trzeba niczego rejestrować.
-- `World.Query<Spinner>()` daje wszystkie encje z tym komponentem.
+- `World.Query<Spinner>()` daje wszystkie encje z tym komponentem (bez alokacji, a pętla może tworzyć i niszczyć encje).
+- `Yaw` to obrót wokół osi pionowej w radianach. Sam obrót jest zapisany jako kwaternion (`Transform.Rotation`), więc kąt może rosnąć bez końca: klienci widzą właściwy obrót.
 - `World.Get<T>` zwraca **referencję** (`ref`) do danych w pamięci silnika. Zapis przez nią zmienia prawdziwy stan, a na serwerze to wystarczy, żeby zmiana poszła do klientów.
 
 ## Co widzą klienci

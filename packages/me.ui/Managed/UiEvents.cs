@@ -3,7 +3,7 @@ namespace MultiEngine;
 /// <summary>
 /// An element of a UI document: the FNV-1a hash of its name (what the generated
 /// <c>UiDocuments.&lt;Document&gt;.&lt;Element&gt;</c> constants hold), or a handle from
-/// <see cref="Ui.Find"/> / <see cref="Ui.Instantiate"/> for elements whose names repeat (list items).
+/// <see cref="Ui.Find(EntityId, string)"/> / <see cref="Ui.Instantiate"/> for elements whose names repeat (list items).
 /// </summary>
 /// <param name="Value">The hash or handle; 0 = the document's root.</param>
 public readonly record struct UiId(uint Value)

@@ -89,26 +89,7 @@ Press **F5**: a character stands on the start point. It does not move yet.
 
 Input exists only on the client, so movement is a client system. The project template already has the actions `Move` (WASD, arrows, left stick), `Look`, `Jump` (Space, the A / Cross button) and `Fire` (Window → General → Input Actions).
 
-First a small helper that finds this client's character. In `Scripts/Client`, create the file `LocalPlayer.cs` (right-click → **Create → C# Client System**, then replace the contents):
-
-```csharp
-using MultiEngine;
-
-namespace FirstGame;
-
-static class LocalPlayer
-{
-    /// <summary>The character this client controls, or EntityId.None until the server has sent it.</summary>
-    public static EntityId Find(World world, ClientNet net)
-    {
-        foreach (var e in world.Query<CharacterController>())
-            if (net.IsMine(e)) return e;
-        return EntityId.None;
-    }
-}
-```
-
-Now a **C# Client System** `PlayerInput`:
+A **C# Client System** `PlayerInput` (right-click on `Scripts/Client` → **Create → C# Client System**):
 
 ```csharp
 using System.Numerics;
@@ -120,8 +101,8 @@ public sealed class PlayerInput : ClientSystem
 {
     public override void OnTick(float dt)
     {
-        Vector2 move = Input.Action("Move").Vector;   // X right, Y forward, length 0..1
-        bool jump = Input.Action("Jump").Triggered;
+        Vector2 move = Input.Action(InputActions.Player.Move).Vector;   // X right, Y forward, length 0..1
+        bool jump = Input.Action(InputActions.Player.Jump).Triggered;
 
         // "forward" is where the camera looks, flattened onto the ground
         Vector3 forward = -Vector3.UnitZ, right = Vector3.UnitX;
@@ -143,7 +124,7 @@ public sealed class PlayerInput : ClientSystem
 }
 ```
 
-`Net.SetMoveIntent` is all the networked movement code you write. The engine moves the character on the client at once (no waiting for the server), sends the same input to the server, and the server runs the movement with the same physics code. When the results differ (someone blocked the player, the server teleported them), the client corrects itself and smooths the jump. The server takes nothing on trust: it only receives a direction and computes the position itself.
+`InputActions.Player.Move` is the name of the action `Move` of the map `Player` (`"Player/Move"`), made from the project's input actions when the scripts compile: a renamed or deleted action is a compile error. `Net.SetMoveIntent` is all the networked movement code you write. The engine moves the character on the client at once (no waiting for the server), sends the same input to the server, and the server runs the movement with the same physics code. When the results differ (someone blocked the player, the server teleported them), the client corrects itself and smooths the jump. The server takes nothing on trust: it only receives a direction and computes the position itself.
 
 Press **F5**, click into the **Game** window (so the keyboard goes to the game) and run. **Esc** gives the mouse back to the editor.
 
@@ -163,7 +144,7 @@ public sealed class FollowCamera : ClientSystem
 
     public override void OnTick(float dt)
     {
-        var player = LocalPlayer.Find(World, Net);
+        var player = Net.OwnCharacter;   // this client's character (invalid until the server sends it)
         var camera = Camera.FindActive(World);
         if (!player.IsValid || !camera.IsValid) return;
 

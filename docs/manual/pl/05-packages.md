@@ -4,7 +4,7 @@ Multi Engine to mały **rdzeń** i **pakiety**, jak w Unity. Rdzeń zna tylko ś
 
 ## Włączanie i wyłączanie pakietów
 
-Ustawienia projektu → **Packages** pokazuje pakiety silnika, każdy z przełącznikiem; Narzędzia → **Package Manager** pokazuje te same pakiety ze szczegółami, zależnościami, dokumentacją i przykładami, a także pakiety zainstalowane w projekcie.
+Ustawienia projektu → **Pakiety** pokazuje pakiety silnika, każdy z przełącznikiem; Narzędzia → **Menedżer pakietów** pokazuje te same pakiety ze szczegółami, zależnościami, dokumentacją i przykładami, a także pakiety zainstalowane w projekcie.
 
 Pakiet deklaruje w `package.json`, czego potrzebuje, np. Fizyka potrzebuje Netcode. Włączenie pakietu włącza to, czego potrzebuje; pakiet, którego potrzebuje inny, zostaje włączony (Package Manager mówi dlaczego). Zakresy wersji są sprawdzane przy otwieraniu projektu.
 
@@ -12,7 +12,7 @@ Każdy pakiet mówi też, **gdzie działa**: na serwerze gry, w kliencie gry i/l
 
 ## Pakiety projektu
 
-Projekt może mieć własne pakiety w `Packages/<id>/`: zainstalowane z gita, folderu albo rejestru (Package Manager → **+ Add**) albo po prostu folder, który zrobisz sam. Opisuje je ten sam `package.json`:
+Projekt może mieć własne pakiety w `Packages/<id>/`: zainstalowane z gita, folderu albo rejestru (Package Manager → **+ Dodaj**) albo po prostu folder, który zrobisz sam. Opisuje je ten sam `package.json`:
 
 ```text
 Packages/com.mystudio.inventory/
@@ -22,7 +22,7 @@ Packages/com.mystudio.inventory/
   Plugins/windows-x64/         gotowe biblioteki natywne (opcjonalnie, zamiast Native/)
   Plugins/Managed/             gotowe assembly C# wymienione w "managed" (opcjonalnie)
   Documentation~/en|pl/        strony tego pakietu (najpierw index.md)
-  Samples~/<Przykład>/         przykłady do zaimportowania (Package Manager → Samples → Import)
+  Samples~/<Przykład>/         przykłady do zaimportowania (Menedżer pakietów → Przykłady → Importuj)
 ```
 
 ```json
@@ -48,7 +48,7 @@ Zakresy wersji: `^1.2.0` (ta sama wersja główna), `~1.2.0` (ta sama pomniejsza
 Tak - po to są pakiety. Silnik otrzymany w postaci skompilowanej (edytor, pliki wykonywalne i **SDK**: nagłówki, biblioteki importu i pliki CMake) przyjmuje nowe pakiety bez przebudowy:
 
 - **Tylko C#**: skrypty w `Packages/<id>/Scripts/...` (kompilują się z grą) albo gotowe assembly w `Plugins/Managed/`, wpisane w `"managed"`. Nic więcej nie trzeba.
-- **C++**: napisz `Native/CMakeLists.txt` z `find_package(MultiEngine)` i `me_add_package(...)`. Edytor sam go zbuduje (Package Manager → **Build**, a sam przy otwarciu projektu ze zmienionymi źródłami) do `Library/PackageBuilds/<id>` i załaduje `<id>.dll` / `<id>.editor.dll`. Możesz też zbudować go sam i dostarczyć tylko biblioteki w `Plugins/windows-x64/` - wtedy użytkownik nie potrzebuje nawet kompilatora.
+- **C++**: napisz `Native/CMakeLists.txt` z `find_package(MultiEngine)` i `me_add_package(...)`. Edytor sam go zbuduje (Package Manager → **Budowanie**, a sam przy otwarciu projektu ze zmienionymi źródłami) do `Library/PackageBuilds/<id>` i załaduje `<id>.dll` / `<id>.editor.dll`. Możesz też zbudować go sam i dostarczyć tylko biblioteki w `Plugins/windows-x64/` - wtedy użytkownik nie potrzebuje nawet kompilatora.
 
 ```cmake
 # Packages/com.mystudio.inventory/Native/CMakeLists.txt

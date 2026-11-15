@@ -64,7 +64,7 @@ World.Add(hero, new Score());
 2. **+** przy akcjach dodaje akcję: nazwa `Interact`, typ **Przycisk** (Button).
 3. PPM na akcji → **Dodaj binding**, potem **Nasłuchuj** i naciśnij **E**. Możesz dodać drugi binding, np. przycisk pada.
 
-Zmiany zapisują się same w `ProjectSettings/Input.json` i od razu działają, także w trwającej grze.
+Zmiany zapisują się same w `ProjectSettings/Input.json` i od razu działają, także w trwającej grze. Po kolejnej kompilacji skryptów kod zna też jej nazwę: `InputActions.Player.Interact`.
 
 ## Serwer: sprawdź i zbierz
 
@@ -153,8 +153,8 @@ public sealed class CoinClient : ClientSystem
 {
     public override void OnTick(float dt)
     {
-        if (!Input.Action("Interact").Triggered) return;
-        var hero = LocalPlayer.Find(World, Net);
+        if (!Input.Action(InputActions.Player.Interact).Triggered) return;
+        var hero = Net.OwnCharacter;
         if (!hero.IsValid || !Net.TryGetInterpolated(hero, out var heroPosition, out _)) return;
 
         // najbliższa moneta w zasięgu

@@ -16,7 +16,7 @@ Kiedy jedna encja ma się poruszać z inną (broń w ręce, koła pojazdu, czę�
 | **Oko / kłódka** | Ukrywa encję w widoku Sceny albo sprawia, że nie da się jej tam kliknąć (tylko edytor: gra nadal ją ma). |
 | **Kilka zaznaczonych** | Ctrl+klik dodaje, Shift+klik zaznacza zakres, Ctrl+A wszystko. Usuń, Duplikuj (Ctrl+D), Przenieś do folderu, Ukryj (H) i Zablokuj działają na wszystkie; Inspektor pokazuje ostatnią. |
 
-Te same listy tworzenia są w **Entity** na pasku menu, pod przyciskiem **+** Hierarchii i w jej menu prawego przycisku: to jedna wspólna lista (pakiety i C# `[MenuItem("Entity/...")]` dopisują do niej swoje pozycje).
+Te same listy tworzenia są w **Encja** na pasku menu, pod przyciskiem **+** Hierarchii i w jej menu prawego przycisku: to jedna wspólna lista (pakiety i C# `[MenuItem("Entity/...")]` dopisują do niej swoje pozycje).
 
 Asystenci AI używają narzędzia `scene_organize` (oraz `folder` w `scene_create_entities` i `scene_list_entities`).
 
@@ -68,7 +68,7 @@ Każdy projekt ma ten sam układ, a edytor go pilnuje:
 | `Scripts/Client` | systemy klienta (wejście, kamera, efekty, UI) → `Game.Client.dll` |
 | `Scripts/Editor` | rozszerzenia edytora (niżej) → `Game.Editor.dll`, ładowane tylko przez edytor, nigdy w buildzie gry |
 | `Packages/<id>/` | pakiet, z tymi samymi czterema obszarami w `Scripts/` |
-| `ProjectSettings/` | ustawienia (okno Project Settings) |
+| `ProjectSettings/` | ustawienia (okno Ustawienia projektu) |
 | `Library/`, `Builds/` | generowane |
 
 C# poza czterema obszarami w ogóle się nie kompiluje, więc edytor trzyma się zasady:
@@ -76,20 +76,20 @@ C# poza czterema obszarami w ogóle się nie kompiluje, więc edytor trzyma się
 - pliki upuszczone do edytora trafiają tam, gdzie powinny (C# do właściwego obszaru `Scripts/`, zgadniętego z zawartości pliku; zawartość do `Assets/`, a upuszczona na samo `Assets/` do folderu swojego rodzaju — Preferencje; dźwięki do `Audio/Sources`);
 - przeniesienia, które złamałyby układ, są odrzucane z podaniem powodu;
 - narzędzia MCP dla asystentów AI (`file_write`, `file_move`) odrzucają złe miejsca i podają właściwe;
-- **Tools → Check Project Layout** pokazuje pliki w złych miejscach (okno Project ma notkę, gdy takie są) i przenosi je jednym kliknięciem.
+- **Narzędzia → Sprawdź układ projektu...** pokazuje pliki w złych miejscach (okno Projekt ma notkę, gdy takie są) i przenosi je jednym kliknięciem.
 
 Okno Project ma drzewo folderów (obszary `Scripts` mówią, gdzie działają), pasek ścieżki, wyszukiwanie w całym projekcie, filtr rodzaju plików, obrazki albo listę (**Ctrl+kółko** zmienia rozmiar obrazków) oraz na dole ścieżkę, rodzaj i id zaznaczonego pliku.
 
 ## Widoki Scena i Gra
 
-Ich narzędzia są na paskach na górze widoku: narzędzie transformacji (W/E/R), osie świata albo lokalne, przyciąganie (kroki w menu obok), **Gizmos** (co jest rysowane na scenie), kamera Sceny (prędkość, pole widzenia, reset), a po prawej, który świat jest pokazany. Pasek, który się nie mieści, przewija się kółkiem myszy. C# `[ToolbarItem("Scene")]` dodaje tu przyciski.
+Ich narzędzia są na paskach na górze widoku: narzędzie transformacji (W/E/R), osie świata albo lokalne, przyciąganie (kroki w menu obok), **Gizmo** (co jest rysowane na scenie), kamera Sceny (prędkość, pole widzenia, reset), a po prawej, który świat jest pokazany. Pasek, który się nie mieści, przewija się kółkiem myszy. C# `[ToolbarItem("Scene")]` dodaje tu przyciski.
 
 ## Serwery: mapy i instancje
 
-**Window → Server → Instances** pokazuje mapy serwera, ich uruchomione instancje (gracze, encje, obudzone komórki symulacji, czas ticku, pamięć) i graczy w każdej z nich. Przyciski otwierają instancję mapy, blokują lub zamykają instancję, przenoszą gracza do innej instancji albo go wyrzucają. Z pakietem me.auth każdy gracz pokazuje swoje konto (nazwę, id konta, dostawcę) i można go zbanować (na godzinę, dzień, tydzień, miesiąc, na zawsze). Lista **Server** na górze wybiera, czyj to serwer:
+**Okno → Serwer → Instancje** pokazuje mapy serwera, ich uruchomione instancje (gracze, encje, obudzone komórki symulacji, czas ticku, pamięć) i graczy w każdej z nich. Przyciski otwierają instancję mapy, blokują lub zamykają instancję, przenoszą gracza do innej instancji albo go wyrzucają. Z pakietem me.auth każdy gracz pokazuje swoje konto (nazwę, id konta, dostawcę) i można go zbanować (na godzinę, dzień, tydzień, miesiąc, na zawsze). Lista **Serwer** na górze wybiera, czyj to serwer:
 
-- **Play mode**: serwer trybu gry. **View** pokazuje instancję w Hierarchii, Inspektorze i widoku Sceny.
-- **Dedicated server**: serwer z builda gry uruchomiony z `--admin-port`. Podaj jego adres, port admina i token, potem **Connect**; okno odświeża się co sekundę.
+- **Tryb gry**: serwer trybu gry. **Pokaż** pokazuje instancję w Hierarchii, Inspektorze i widoku Sceny.
+- **Serwer dedykowany**: serwer z builda gry uruchomiony z `--admin-port`. Podaj jego adres, port admina i token, potem **Połącz**; okno odświeża się co sekundę.
 
 **Kanał admina** serwera dedykowanego to HTTP na osobnym porcie, a każde zapytanie niesie token (`Authorization: Bearer <token>`). Token to zmienna środowiskowa `ME_ADMIN_TOKEN`, a bez niej pierwsza linia pliku `admin.token` obok serwera (`--admin-token-file` wskazuje inny plik); gdy nie ma ani jednego, serwer zapisuje tam nowy, losowy token. Domyślnie połączyć się można tylko z tego komputera; `--admin-bind 0.0.0.0` wpuszcza inne maszyny, więc trzymaj token w tajemnicy.
 
@@ -103,11 +103,11 @@ curl -H "Authorization: Bearer <token>" -d "{\"command\": \"create_instance\", \
 
 ## Motywy
 
-**Edit → Preferences → Appearance**: motyw (Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), rozmiar czcionki, skala interfejsu, kolor akcentu, zaokrąglenia, odstępy, kolumna nazw inspektora i każdy kolor. Zmiany działają od razu; **Save as new theme** zapisuje je jako własny motyw: plik JSON w folderze ustawień edytora (`Themes/`, otwiera go przycisk folderu). Skopiuj taki plik, żeby podzielić się motywem.
+**Edycja → Ustawienia → Wygląd**: motyw (Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), rozmiar czcionki, skala interfejsu, kolor akcentu, zaokrąglenia, odstępy, kolumna nazw inspektora i każdy kolor. Zmiany działają od razu; **Zapisz jako nowy motyw** zapisuje je jako własny motyw: plik JSON w folderze ustawień edytora (`Themes/`, otwiera go przycisk folderu). Skopiuj taki plik, żeby podzielić się motywem.
 
 ## Rozszerzanie edytora w C#
 
-Kod edytora trafia do `Scripts/Editor` (albo `Packages/<id>/Scripts/Editor` w pakiecie). Kompiluje się do `Game.Editor.dll`, które ładuje tylko edytor: może odwoływać się do wszystkiego w grze, a gra nigdy go nie zawiera. Plik utworzysz przez **Create → C# Editor Window** albo **C# Component Inspector** w oknie Project (za pierwszym razem edytor tworzy `Scripts/Editor/Game.Editor.csproj`). API jest w przestrzeni nazw `MultiEngine.Editor`.
+Kod edytora trafia do `Scripts/Editor` (albo `Packages/<id>/Scripts/Editor` w pakiecie). Kompiluje się do `Game.Editor.dll`, które ładuje tylko edytor: może odwoływać się do wszystkiego w grze, a gra nigdy go nie zawiera. Plik utworzysz przez **Utwórz → Okno edytora C#** albo **Inspektor komponentu C#** w oknie Project (za pierwszym razem edytor tworzy `Scripts/Editor/Game.Editor.csproj`). API jest w przestrzeni nazw `MultiEngine.Editor`.
 
 ### Okna
 

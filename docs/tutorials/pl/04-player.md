@@ -89,26 +89,7 @@ Naciśnij **F5**: na punkcie startu stoi postać. Jeszcze się nie rusza.
 
 Wejście istnieje tylko u klienta, więc sterowanie to system klienta. Szablon projektu ma już akcje `Move` (WASD, strzałki, lewa gałka), `Look`, `Jump` (spacja, przycisk A / X) i `Fire` (Okno → Ogólne → Akcje wejścia).
 
-Najpierw mała pomoc, która znajduje postać tego klienta. W `Scripts/Client` utwórz plik `LocalPlayer.cs` (PPM → **Utwórz → System klienta C#**, a potem zamień treść):
-
-```csharp
-using MultiEngine;
-
-namespace PierwszaGra;
-
-static class LocalPlayer
-{
-    /// <summary>Postać, którą steruje ten klient, albo EntityId.None, dopóki serwer jej nie przysłał.</summary>
-    public static EntityId Find(World world, ClientNet net)
-    {
-        foreach (var e in world.Query<CharacterController>())
-            if (net.IsMine(e)) return e;
-        return EntityId.None;
-    }
-}
-```
-
-Teraz **System klienta C#** `PlayerInput`:
+**System klienta C#** `PlayerInput` (PPM na `Scripts/Client` → **Utwórz → System klienta C#**):
 
 ```csharp
 using System.Numerics;
@@ -120,8 +101,8 @@ public sealed class PlayerInput : ClientSystem
 {
     public override void OnTick(float dt)
     {
-        Vector2 move = Input.Action("Move").Vector;   // X w prawo, Y do przodu, długość 0..1
-        bool jump = Input.Action("Jump").Triggered;
+        Vector2 move = Input.Action(InputActions.Player.Move).Vector;   // X w prawo, Y do przodu, długość 0..1
+        bool jump = Input.Action(InputActions.Player.Jump).Triggered;
 
         // „do przodu” to tam, gdzie patrzy kamera, spłaszczone do ziemi
         Vector3 forward = -Vector3.UnitZ, right = Vector3.UnitX;
@@ -143,7 +124,7 @@ public sealed class PlayerInput : ClientSystem
 }
 ```
 
-`Net.SetMoveIntent` to cała obsługa ruchu sieciowego. Silnik od razu przesuwa postać u klienta (bez czekania na serwer), wysyła to samo wejście na serwer, a serwer liczy ruch tym samym kodem fizyki. Gdy wyniki się rozjadą (gracza ktoś zablokował, serwer go teleportował), klient poprawia się sam i wygładza skok. Serwer niczego nie przyjmuje „na słowo”: dostaje tylko kierunek, a pozycję liczy sam.
+`InputActions.Player.Move` to nazwa akcji `Move` z mapy `Player` (`"Player/Move"`), robiona z akcji wejścia projektu przy kompilacji skryptów: zmiana nazwy albo usunięcie akcji to błąd kompilacji. `Net.SetMoveIntent` to cała obsługa ruchu sieciowego. Silnik od razu przesuwa postać u klienta (bez czekania na serwer), wysyła to samo wejście na serwer, a serwer liczy ruch tym samym kodem fizyki. Gdy wyniki się rozjadą (gracza ktoś zablokował, serwer go teleportował), klient poprawia się sam i wygładza skok. Serwer niczego nie przyjmuje „na słowo”: dostaje tylko kierunek, a pozycję liczy sam.
 
 Naciśnij **F5**, kliknij w okno **Gra** (wtedy klawiatura idzie do gry) i biegaj. **Esc** oddaje mysz edytorowi.
 
@@ -163,7 +144,7 @@ public sealed class FollowCamera : ClientSystem
 
     public override void OnTick(float dt)
     {
-        var player = LocalPlayer.Find(World, Net);
+        var player = Net.OwnCharacter;   // postać tego klienta (nieważna, dopóki serwer jej nie przyśle)
         var camera = Camera.FindActive(World);
         if (!player.IsValid || !camera.IsValid) return;
 

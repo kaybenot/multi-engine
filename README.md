@@ -531,6 +531,8 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | URP: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
 | `me.terrain` | wszędzie | tereny z mapy wysokości: LOD CDLOD z geomorphingiem, materiał z warstw (reguły wysokości / nachylenia / krzywizny / szumu / masek generatora pod malowaniem, height blend, triplanar), wysokości warstwami (wygenerowane z generatora albo importu RAW / PNG, rzeźbienie na nich, które przeżywa ponowne generowanie), pędzle z erozją, niedestrukcyjne Terrain Volumes (plateau i rampy z chodliwymi nasypami, drogi i rzeki po splajnach, góry, kratery...), kolizja height field (Jolt), `Terrain.Sample` po obu stronach | `MultiEngine.Terrain` |
+| `me.water` | wszędzie | powierzchnie wody (ocean, jezioro, rzeka) jako komponenty: deterministyczna symulacja fal wspólna dla serwera i klientów (`Water.Sample`, wyporność ciał), rysowane przez rozszerzenie renderera (fale FFT na GPU, refrakcja, odbicia, widok spod wody) | `MultiEngine.Water` |
+| `me.vfx` | wszędzie | efekty wizualne (VFX Graph): komponent `VisualEffect`, efekty jednorazowe z C#, okno VFX Graph kompilujące grafy do shaderów; cząsteczki liczone i rysowane na GPU przez renderer (światła cząsteczek w klastrach) | `MultiEngine.Vfx` |
 | `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
 | `me.audio` | wszędzie | dźwięk jak projekt FMOD w silniku: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
 | `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze, okluzja i transmisja przez `AcousticGeometry`, pogłos pomieszczenia | |
@@ -740,6 +742,16 @@ build.bat / build.sh budowanie na Windows / Linux (+ instalacja SDK)
 
 Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silnika): gracze sterowani akcjami wejścia (WASD / pad), kamera za postacią jako encja sceny, goblin spawnery, walka.
 
+## Zmiany po przeglądzie silnika
+
+- **Kąty i obroty w sieci.** `Transform.Rotation` to kwaternion (wysyłany razem z pozycją, 32 bity „smallest three”, interpolowany slerpem z tej samej chwili co pozycja); `Yaw` / `Pitch` / `Roll` / `Forward` / `LookAt` działają jak wcześniej. Pola `[Angle]` są zawijane do zakresu zamiast obcinane. Stare sceny i prefaby (wersja 1–2) są konwertowane przy wczytaniu. Postać patrzy tam, dokąd idzie.
+- **Tłumaczenia w domenach.** Każdy pakiet tłumaczy swoje teksty swoim plikiem, więc nie zmienia tekstów edytora (np. „Edit” w grafie i menu Edycja).
+- **Renderer bez twardych zależności.** Teren, woda i efekty są rozszerzeniami renderera (`RendererExtension`), każdy z tych pakietów można wyłączyć.
+- **Przyczepianie encji i prefaby z kilku encji** (`Attachment`, opis w „Prefaby” i w podręczniku edytora).
+- **API C#.** `World.Query<A>` / `<A, B>` / `<A, B, C>` bez alokacji (pętla może zmieniać świat), `World.GetSingleton<T>()`, `ClientNet.OwnCharacter`, `ServerNet.CharacterOf`, `Color32` dla kolorów, prawdziwe enumy (`Collider.Shape`, `RigidBody.Motion`, `AreaLight.Shape`), typowane nazwy `InputActions.Player.Jump` i `MapNames.<mapa>`.
+- **Edytor.** Menu Okno w kategoriach (także okna pakietów i C#), wspólny dokument assetu w Animatorze i Projektancie dźwięku, Obiekt 3D: sfera, płaszczyzna, walec, kapsuła. Zaznaczanie wielu encji działa (Ctrl / Shift + klik w Hierarchii).
+- **Tutoriale sprawdzane przy budowaniu.** `build.bat test` kompiluje kod z tutoriali jako projekt gry z generatorem i analizatorem (`tests/TutorialSnippets`).
+
 ## Co dalej
 
 1. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
@@ -747,7 +759,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 3. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
 4. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
 5. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
-6. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie), wiele zaznaczonych encji, rodzic/dziecko w hierarchii.
+6. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie). Wspólny dokument assetu (`AssetDocument`: cofanie, Ctrl+S, pytanie przy zamykaniu) mają Animator i Projektant dźwięku; Shader Graph, Terrain Graph, VFX Graph i Kreator UI mają jeszcze własne. Animator na wspólnym płótnie `NodeCanvas` i te same skróty w VFX Graph, jedna paleta narzędzi widoku sceny (rzeźbienie terenu, modeler, splajny). Cząsteczki VFX jako pełne rozszerzenie renderera (dziś liczy je renderer).
 7. **Bezpieczeństwo.** Szyfrowanie połączeń (uwierzytelnianie graczy już jest: pakiet `me.auth`), rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
 8. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
 9. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).

@@ -64,7 +64,7 @@ World.Add(hero, new Score());
 2. **+** next to the actions adds one: name `Interact`, type **Button**.
 3. Right-click the action → **Add binding**, then **Listen** and press **E**. You can add a second binding, e.g. a gamepad button.
 
-The changes save themselves to `ProjectSettings/Input.json` and apply at once, even in a running game.
+The changes save themselves to `ProjectSettings/Input.json` and apply at once, even in a running game. After the next script build the code also has its name: `InputActions.Player.Interact`.
 
 ## Server: check and collect
 
@@ -153,8 +153,8 @@ public sealed class CoinClient : ClientSystem
 {
     public override void OnTick(float dt)
     {
-        if (!Input.Action("Interact").Triggered) return;
-        var hero = LocalPlayer.Find(World, Net);
+        if (!Input.Action(InputActions.Player.Interact).Triggered) return;
+        var hero = Net.OwnCharacter;
         if (!hero.IsValid || !Net.TryGetInterpolated(hero, out var heroPosition, out _)) return;
 
         // the nearest coin in range

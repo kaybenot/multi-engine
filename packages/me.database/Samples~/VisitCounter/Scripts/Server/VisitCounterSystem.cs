@@ -22,8 +22,9 @@ public sealed class VisitCounterSystem : ServerSystem
 {
     public override async void OnPlayerConnected(Player player)
     {
-        // the engine has no accounts yet: the player's slot number stands in for an account name
-        string key = "player" + player.Id;
+        // the account the server verified (package me.auth; in play mode a dev account per client) is
+        // the key of everything saved about a player; without me.auth the slot number stands in for it
+        string key = player.Account?.AccountId ?? "player" + player.Id;
         var record = await Db.LoadOrCreateAsync<VisitRecord>(key);
         record.Visits++;
         record.LastVisit = DateTime.UtcNow;

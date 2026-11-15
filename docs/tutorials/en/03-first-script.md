@@ -53,8 +53,7 @@ public sealed class SpinnerSystem : ServerSystem
         {
             float speed = World.Get<Spinner>(e).Speed;
             ref var t = ref World.Get<Transform>(e);
-            // Yaw reaches the clients in the range -π..π, so keep the angle in that range
-            t.Yaw = MathF.IEEERemainder(t.Yaw + speed * dt, MathF.Tau);
+            t.Yaw += speed * dt;   // turn around the vertical axis
         }
     }
 }
@@ -65,7 +64,8 @@ public sealed class SpinnerSystem : ServerSystem
 What happens here:
 
 - The engine creates one instance of every class derived from `ServerSystem` and calls `OnTick` every server tick (20 times a second by default). Nothing has to be registered.
-- `World.Query<Spinner>()` gives every entity with that component.
+- `World.Query<Spinner>()` gives every entity with that component (without allocating anything, and the loop may create or destroy entities).
+- `Yaw` is the rotation around the vertical axis in radians. The rotation itself is stored as a quaternion (`Transform.Rotation`), so the angle may keep growing: clients see the right rotation.
 - `World.Get<T>` returns a **reference** (`ref`) to the data in the engine's memory. Writing through it changes the real state, and on the server that is all it takes for the change to reach the clients.
 
 ## What the clients see

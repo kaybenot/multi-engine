@@ -34,7 +34,7 @@ Wartością może być wszystko, co da się zapisać jako JSON: liczby, teksty, 
 | Kto | Gdzie |
 |---|---|
 | klient z buildu | folder użytkownika: `%APPDATA%\Firma\Gra\prefs.json` (Windows), `~/.config/Firma/Gra/prefs.json` (Linux). Firma i nazwa gry pochodzą z Ustawień projektu → Player. |
-| klient „przenośny” | Ustawienia projektu → Player → **Prefs in the game folder**: `Saved/prefs.json` obok gry |
+| klient „przenośny” | Ustawienia projektu → Player → **Prefs w folderze gry**: `Saved/prefs.json` obok gry |
 | dowolny | `--user-data <folder>` w linii poleceń, np. kilku klientów na jednym komputerze |
 | serwer dedykowany | `Saved/prefs.json` obok serwera |
 | tryb gry w edytorze | `Saved/Prefs/Server.json`, `Client0.json`, `Client1.json`, ... w projekcie: każdy klient ma własne |

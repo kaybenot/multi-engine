@@ -58,7 +58,7 @@ public sealed class AssetTypeAttribute : Attribute
     public AssetKind[] Kinds { get; }
 }
 
-/// <summary>A number field with a slider between <paramref name="min"/> and <paramref name="max"/> in the inspector (values stay in the range).</summary>
+/// <summary>A number field with a slider between <c>min</c> and <c>max</c> in the inspector (values stay in the range).</summary>
 [AttributeUsage(AttributeTargets.Field)]
 public sealed class RangeAttribute : Attribute
 {

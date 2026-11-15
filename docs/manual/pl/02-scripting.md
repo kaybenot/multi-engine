@@ -59,7 +59,9 @@ public sealed class RegenSystem : ServerSystem
 
 Najważniejsze punkty wejścia: [OnStart](api:GameSystem.OnStart), [OnTick](api:GameSystem.OnTick), [OnPlayerConnected](api:ServerSystem.OnPlayerConnected) (serwer), [OnEntitySpawned](api:ClientSystem.OnEntitySpawned) i [OnComponentChanged](api:ClientSystem.OnComponentChanged) (klient). Kolejność systemów ustawia [UpdateOrder](api:UpdateOrderAttribute).
 
-Stan gry trzymaj w komponentach, nie w polach systemu: przy hot reloadzie systemy są tworzone od nowa i zostają tylko dane komponentów (analizator przypomina o tym regułą [ME107](rules.md#ME107)). `World`, `Net` i reszta są ustawiane po utworzeniu systemu, więc używaj ich od `OnStart`, nie w konstruktorze ([ME106](rules.md#ME106)).
+[World.Query](api:World.Query) (z jednym, dwoma albo trzema komponentami) niczego nie alokuje, a pętla może tworzyć i niszczyć encje: przechodzi po encjach, które pasowały na jej początku, i pomija te, które po drodze straciły komponent.
+
+Stan gry trzymaj w komponentach, nie w polach systemu: przy hot reloadzie systemy są tworzone od nowa i zostają tylko dane komponentów (analizator przypomina o tym regułą [ME107](rules.md#ME107)). Stan całej gry (licznik rundy, ustawienia spawnera) to komponent jednej encji: zwraca go [World.GetSingleton](api:World.GetSingleton). `World`, `Net` i reszta są ustawiane po utworzeniu systemu, więc używaj ich od `OnStart`, nie w konstruktorze ([ME106](rules.md#ME106)).
 
 Systemy mogą używać `async` / `await` (np. przy wczytywaniu z [bazy danych](data.md)). Kod po `await` wraca na wątek świata na początku następnego ticka (serwer) albo klatki (klient), więc może normalnie używać `World` i `Net`. Jeśli świat się w międzyczasie zatrzyma albo kod zostanie przeładowany, ten kod się już nie wykona. Jedyny wyjątek to `ConfigureAwait(false)`: po nim kod biegnie na innym wątku ([ME109](rules.md#ME109)).
 
@@ -129,7 +131,7 @@ public sealed class TrapSystem : ServerSystem { /* ... */ }
 
 **Systemy globalne** ([GlobalSystem](api:GlobalSystem)) należą do całego procesu serwera, a nie do mapy: czat między mapami, drużyny, matchmaking. Każdy istnieje raz, niezależnie od liczby instancji; słyszy o każdym graczu i każdej wiadomości i wysyła do graczy, gdziekolwiek są ([GlobalNet](api:GlobalNet)). Jego `World` należy do procesu i nigdy nie jest replikowany.
 
-**Instancje tickują równolegle** na kilku wątkach (Project Settings → Network → Map instances), każda naraz tylko na jednym, a systemy globalne działają przed nimi na wątku serwera. Dlatego system serwerowy powinien trzymać się swojego świata: pola `static` wspólne dla instancji wymagają blokady albo należą do systemu globalnego. To, o co system serwerowy prosi proces — [Maps.Transfer](api:Maps.Transfer), [Maps.Open](api:Maps.Open), [Maps.Close](api:Maps.Close), [Maps.SetLocked](api:Maps.SetLocked), wyrzucenie gracza, wiadomości do graczy gdzie indziej — dzieje się po ticku jego instancji, w tej samej kolejności niezależnie od liczby wątków; do tego czasu gracz jest jeszcze tutaj. Instancja bez graczy tickuje rzadziej (co N-ty tick, to samo ustawienie): jej czas płynie wolniej, aż ktoś przyjdzie.
+**Instancje tickują równolegle** na kilku wątkach (Ustawienia projektu → Sieć → Instancje map), każda naraz tylko na jednym, a systemy globalne działają przed nimi na wątku serwera. Dlatego system serwerowy powinien trzymać się swojego świata: pola `static` wspólne dla instancji wymagają blokady albo należą do systemu globalnego. To, o co system serwerowy prosi proces — [Maps.Transfer](api:Maps.Transfer), [Maps.Open](api:Maps.Open), [Maps.Close](api:Maps.Close), [Maps.SetLocked](api:Maps.SetLocked), wyrzucenie gracza, wiadomości do graczy gdzie indziej — dzieje się po ticku jego instancji, w tej samej kolejności niezależnie od liczby wątków; do tego czasu gracz jest jeszcze tutaj. Instancja bez graczy tickuje rzadziej (co N-ty tick, to samo ustawienie): jej czas płynie wolniej, aż ktoś przyjdzie.
 
 ## Hot reload
 

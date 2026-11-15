@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Keeps the tutorials (docs/tutorials/<language>/*.md) in step with the API: every complete C#
+       file in them (a ```csharp block with a namespace) goes into a copy of the project template, as a
+       game project's Scripts/Shared, Server or Client file, and the project is compiled with the
+       engine's generator and analyzer (Engine.Tools lint). Run by `build.bat test`, or:
+
+         dotnet bin/tests/TutorialSnippets/TutorialSnippets.dll <engine folder> -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\bin\tests\TutorialSnippets\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>
