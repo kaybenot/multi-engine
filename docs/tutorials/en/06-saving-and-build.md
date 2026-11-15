@@ -119,6 +119,7 @@ The built server has its own database (`Saved/game.db` next to the server), so i
 
 You have a small, complete multiplayer game. From here you can:
 
+- make it a single-player game with a menu, pause and save slots: [6. A single-player game](singleplayer.md),
 - show the score on screen: the [UI](package:me.ui) package (a HUD bound to `Score.Coins`, no code),
 - give the character a model and animations: [Animation](package:me.animation) and model import from Mixamo,
 - add pick-up sounds: [Audio](package:me.audio),

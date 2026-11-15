@@ -8,9 +8,10 @@ namespace Samples.MainMenu;
 //   N    new game: a local game in the slot "game" (an old one there is deleted first)
 //   C    continue: the newest saved game
 //   J    join the server at 127.0.0.1 (multiplayer / both; in play mode the play server stands in)
-//   F5   save now (the server saves; only in a local game)
+//   K    save now (the server saves; only in a local game)
 //   P    pause / resume (a local game pauses at once; a dedicated server asks the game's code)
-//   Esc  leave the game and go back to this menu: a local game is saved into its slot first
+//   Q    leave the game and go back to this menu: a local game is saved into its slot first
+// (In the editor F5 stops play mode and Esc gives the mouse back to the editor, so neither is used here.)
 // This package has no UI, so the menu is written to the console; with package me.ui the same calls go
 // behind buttons (its "Main Menu and HUD" sample).
 public sealed class MainMenuSystem : ClientSystem
@@ -29,7 +30,7 @@ public sealed class MainMenuSystem : ClientSystem
         if (Net.ServerPaused != _paused)
         {
             _paused = Net.ServerPaused;
-            Log.Info(_paused ? "[menu] paused (P: resume, Esc: back to the menu)" : "[menu] resumed");
+            Log.Info(_paused ? "[menu] paused (P: resume, Q: back to the menu)" : "[menu] resumed");
         }
         if (!Input.HasFocus) return;
         if (Session.Mode == SessionMode.None)
@@ -49,16 +50,16 @@ public sealed class MainMenuSystem : ClientSystem
             }
             return;
         }
-        if (Input.WasPressed(Key.Escape)) Session.Leave();  // a new client comes, offline: its OnStart shows the menu again
+        if (Input.WasPressed(Key.Q)) Session.Leave();  // a new client comes, offline: its OnStart shows the menu again
         else if (Input.WasPressed(Key.P)) Session.RequestPause(!Net.ServerPaused);
-        else if (Input.WasPressed(Key.F5) && Session.IsLocal) Net.Send(new SaveGameRequest(Slot));
+        else if (Input.WasPressed(Key.K) && Session.IsLocal) Net.Send(new SaveGameRequest(Slot));
     }
 
     [Handler]
     void OnSession(in SessionChanged e)
     {
-        if (e.Mode == SessionMode.Local) Log.Info("[menu] local game: the server runs in this client. F5: save, Esc: save and back to the menu");
-        else if (e.Mode == SessionMode.Remote) Log.Info("[menu] connecting to the server... Esc: back to the menu");
+        if (e.Mode == SessionMode.Local) Log.Info("[menu] local game: the server runs in this client. K: save, Q: save and back to the menu");
+        else if (e.Mode == SessionMode.Remote) Log.Info("[menu] connecting to the server... Q: back to the menu");
     }
 
     [Handler]

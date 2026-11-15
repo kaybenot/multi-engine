@@ -1,6 +1,6 @@
 # Gry jednoosobowe na silniku sieciowym: ocena i plan
 
-Status: propozycja (do akceptacji). Dotyczy: `me.netcode`, `runtime/client`, `me.scripting.dotnet`, edytora (tryb gry, build, nowy projekt), szablonów i dokumentacji.
+Status: **wdrożone** (etapy 1–6 z sekcji 5; etap 7, kooperacja z hostem, czeka). Dotyczy: `me.netcode`, `runtime/client`, `me.scripting.dotnet`, edytora (tryb gry, build, nowy projekt), szablonów i dokumentacji. Odstępstwa od tego projektu: sekcja 7.
 
 ## 1. Werdykt
 
@@ -154,3 +154,15 @@ Typowe błędy, które psują grę dopiero w trybie sieciowym (warto ich unikać
 - stan potrzebny logice trzymany w systemie klienta zamiast w komponencie na serwerze;
 - klient zakłada, że widzi każdą encję (w sieci widzi tylko te w zasięgu AOI);
 - decyzje (trafienie, zebranie przedmiotu) podejmowane na kliencie zamiast na serwerze.
+
+## 7. Wdrożenie: odstępstwa i dopowiedzenia
+
+Opis dla użytkownika: podręcznik [Gry jedno- i wieloosobowe](../manual/pl/09-single-and-multiplayer.md) i tutorial [6. Gra jednoosobowa](../tutorials/pl/07-singleplayer.md).
+
+- **`GameSession` (me.netcode).** Sesja klienta gry (jeden `ClientHost` i, w grze lokalnej, `LocalServer`) jest klasą silnika, a nie kodem `runtime/client/main.cpp`. Dzięki temu ta sama ścieżka (start lokalny, menu, wyjście, zapis przy wyjściu) jest testowana w `engine_tests` bez okna. Prośby z C# przechodzą przez interfejs `ISessionControl`, który implementują `GameSession` (klient gry) i `PlaySession` (tryb gry).
+- **Menu bez nowej fazy klienta.** Klient offline czeka na cel dzięki bramce na źródle poświadczeń (`gatedCredentials`), więc menu działa z `me.auth` i bez niego. `Leave` daje nowego klienta (świat i systemy od nowa), bo `ClientHost` nie wraca z fazy `Closed`. Wejście z menu do gry zachowuje klienta.
+- **Tryb gry edytora odgrywa build** (4.3): `Session.Mode` jest `Local` tylko przy grze jednoosobowej, przy wieloosobowej `Remote`, a `Net.IsLocal` serwera trybu gry wynika z typu gry. Gdyby tryb gry zawsze był „lokalny”, gra wieloosobowa testowana w edytorze szłaby inną ścieżką kodu niż po zbudowaniu.
+- **Pauza.** Prośba gracza to wiadomość protokołu (`PauseRequest`, odpowiedź `SimulationState`), a nie `ServerRpc` gry. Działa więc bez kodu gry i także wtedy, gdy serwer stoi. Decyzję w grze wieloosobowej podejmuje `GlobalSystem.OnPauseRequested`. `TimeScale` nie zmienia ruchu postaci graczy (ich ruch jest przewidywany w kliencie w czasie rzeczywistym). Wstrzymany serwer daje światom klatkę „idle”, więc kod po `await` (np. zapis gry) działa w pauzie.
+- **Zapis gry** (4.5): `LocalGame.Save` to slot gry (kontynuacja albo nowa gra zapisywana tam przy wyjściu i zamknięciu), wczytany gracz dostaje swoją encję przez `OnPlayerArrived`, a `SaveGames.Loaded` mówi instancji, że świat pochodzi z zapisu. Folder: `Saves/` obok Prefs (folder użytkownika, `Saved/` gry przenośnej i serwera), `Saved/SaveGames` w edytorze. Plik `.mesave` to dwie linie JSON (nagłówek, stan), więc lista slotów czyta tylko nagłówki. `[Transient]` jest czytany przy rejestracji komponentów (refleksja), bez zmian w generatorze. Miniatura to PNG podany przez kod gry (`SaveOptions.Thumbnail`), a silnik sam nie robi zrzutu ekranu.
+- **Ustawienia gry lokalnej** (4.6) są w sekcji `Network` (`"local": {...}`), a nie w osobnej sekcji. `snapshotBudgetBytes = 0` oznacza brak limitu.
+- **`play_run`** nie dostał osobnej informacji o typie gry: `project_info` zwraca `gameType` i `startMode`, a tryb gry sam dobiera ustawienia (4.8).

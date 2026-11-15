@@ -1,9 +1,10 @@
 # Multi Engine
 
-Silnik pod grę sieciową (docelowo MMO). Serwer jest autorytatywny, rdzeń jest w C++, a gameplay piszesz w C# po obu stronach. To repozytorium to tylko silnik i edytor. Każda gra jest osobnym projektem we własnym folderze i własnym repozytorium Git.
+Silnik z architekturą klient–serwer do gier wieloosobowych (aż po MMO) i jednoosobowych. Serwer jest autorytatywny, rdzeń jest w C++, a gameplay piszesz w C# po obu stronach. Gra jednoosobowa to klient, który uruchamia serwer we własnym procesie, więc kod gry jest ten sam. To repozytorium to tylko silnik i edytor. Każda gra jest osobnym projektem we własnym folderze i własnym repozytorium Git.
 
 - **Tryb gry w edytorze (F5)**: serwer i N klientów w jednym procesie, sieć w pamięci z symulowanym lagiem i utratą pakietów.
-- **Build gry**: osobny serwer dedykowany (bez okna) i osobny klient z oknem, łączące się przez UDP (ENet).
+- **Build gry wieloosobowej**: osobny serwer dedykowany (bez okna) i osobny klient z oknem, łączące się przez UDP (ENet).
+- **Build gry jednoosobowej**: sam klient z serwerem lokalnym (sieć w pamięci), menu startowym, pauzą i zapisem gry w slotach (opis w „Gry jednoosobowe”).
 
 ```
 ┌────────────────────────────────────────────────────────────┐
@@ -440,9 +441,24 @@ Kod bazy jest w C# (`managed/Engine.Managed/Database`, przez ADO.NET). Sterownik
 | **RPC** | Typowane wiadomości. ID to hash FNV-1a nazwy, liczony tak samo w C++ i C#. Serwer odrzuca nieznane ID i wiadomości w złym kierunku. |
 | **Zgodność wersji** | Przy połączeniu klient i serwer porównują hash schematu (komponenty i wiadomości). Niezgodny klient jest odrzucany. |
 
-Komponenty bez pól `[Sync]` nigdy nie opuszczają serwera. Mogą istnieć tylko w `Game.Server.dll`, której nie dajesz graczom.
+Komponenty bez pól `[Sync]` nigdy nie opuszczają serwera. Mogą istnieć tylko w `Game.Server.dll`, której w grze wieloosobowej nie dajesz graczom (gra jednoosobowa ma ją w kliencie, bo uruchamia serwer lokalny).
 
 `tests/engine_tests.cpp` sprawdza najważniejszą gwarancję: przy 15% utracie pakietów, jitterze, małym budżecie pasma, dodawaniu i usuwaniu komponentów oraz późnym dołączeniu klienta każdy klient dochodzi dokładnie do stanu serwera, który wolno mu widzieć. Sprawdza też, że pola `OwnerOnly` nie wyciekają do innych graczy.
+
+## Gry jednoosobowe
+
+Gra jednoosobowa to klient, który uruchamia serwer we własnym procesie (**serwer lokalny**, `LocalServer` w `me.netcode`) i łączy się z nim przez sieć w pamięci. To ten sam `ServerHost` co na serwerze dedykowanym, więc mapy, pakiety, replikacja i kod gry (`Scripts/Shared | Server | Client`) się nie zmieniają. Klient tickuje serwer na swoim wątku przed własną klatką. Tryb gry w edytorze działa tak od zawsze.
+
+| | |
+|---|---|
+| **Typ gry** | Ustawienia projektu → Player → Typ gry: `multiplayer` (domyślnie: serwer dedykowany + klient), `singleplayer` (sam klient z serwerem lokalnym), `both` (oba). Tryb startu: `auto` (gra lokalna albo połączenie od razu) albo `menu` (decyduje kod gry). |
+| **Sesja** | `Session.StartLocal(new LocalGame { Map, Save })`, `Session.Connect(address)`, `Session.Leave()`, `Session.Mode` (None / Local / Remote), zdarzenie `SessionChanged`. Na serwerze `Net.IsLocal`. |
+| **Pauza** | `Simulation.Paused` i `Simulation.TimeScale` (serwer), `Session.RequestPause(bool)` i `Net.ServerPaused` (klient). W pauzie serwer nie tickuje, a interpolacja klienta stoi razem z nim. |
+| **Zapis gry** | `SaveGames.SaveAsync(slot)` / `LoadAsync` / `List` / `Latest` / `Delete`: wszystkie instancje map, świat globalny, postacie i właściciele graczy, czas symulacji. `[Transient]` pomija stan chwilowy. Pliki `Saves/<slot>.mesave` obok Prefs, zapis atomowy z `.bak`. |
+| **Sieć lokalna** | Network → Gra lokalna: 60 Hz, interpolacja 1,5 ticka, bez budżetu snapshotu. Predykcja zostaje. Gracz bez `me.auth` ma konto `local`. |
+| **Build** | `singleplayer`: sam folder klienta z `Game.Server.dll` i serwerowymi częściami pakietów. `both`: taki klient + serwer dedykowany. Okno buildu ostrzega, że kod serwera trafia do graczy. |
+
+Opis: podręcznik [Gry jedno- i wieloosobowe](docs/manual/pl/09-single-and-multiplayer.md), tutorial [6. Gra jednoosobowa](docs/tutorials/pl/07-singleplayer.md), projekt: [docs/design/singleplayer.md](docs/design/singleplayer.md).
 
 ## Fizyka (Jolt Physics)
 
@@ -754,14 +770,15 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 
 ## Co dalej
 
-1. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
-2. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
-3. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
-4. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
-5. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
-6. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie). Wspólny dokument assetu (`AssetDocument`: cofanie, Ctrl+S, pytanie przy zamykaniu) mają Animator i Projektant dźwięku; Shader Graph, Terrain Graph, VFX Graph i Kreator UI mają jeszcze własne. Animator na wspólnym płótnie `NodeCanvas` i te same skróty w VFX Graph, jedna paleta narzędzi widoku sceny (rzeźbienie terenu, modeler, splajny). Cząsteczki VFX jako pełne rozszerzenie renderera (dziś liczy je renderer).
-7. **Bezpieczeństwo.** Szyfrowanie połączeń (uwierzytelnianie graczy już jest: pakiet `me.auth`), rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
-8. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
-9. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
-10. **Dźwięk, etap 3.** Geometria akustyczna z siatek modeli, bake'owane sondy i pathing Steam Audio, pogłos splotowy, efekty na ścieżkach eventów (filtry, pogłos), instrumenty zagnieżdżone, banki w buildzie gry.
-11. **UI, etap 2.** Animacje (klatki kluczowe właściwości, przejścia pokazywania i ukrywania), wirtualizowane długie listy, tekst wieloliniowy i zaznaczanie w polach tekstowych, schowek, lokalizacja tekstów kluczami (PL / EN), rich text (kolory i ikony w tekście), UI rysowane do tekstur w świecie (ekrany w grze), maski o dowolnym kształcie.
+1. **Kooperacja z hostem.** Gracz otwiera swoją grę lokalną dla znajomych: serwer lokalny (`LocalServer`) dostaje drugi transport (ENet) obok sieci w pamięci, kod gry się nie zmienia. Opcjonalnie serwer lokalny na osobnym wątku i tick serwera zaraz po komendach gracza w grach akcji.
+2. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
+3. **Więcej fizyki.** Kolizje z siatki modelu (teren, budynki), wyzwalacze (strefy wejścia), warstwy kolizji, połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
+4. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent), kolizja kamery z otoczeniem.
+5. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
+6. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
+7. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie). Wspólny dokument assetu (`AssetDocument`: cofanie, Ctrl+S, pytanie przy zamykaniu) mają Animator i Projektant dźwięku; Shader Graph, Terrain Graph, VFX Graph i Kreator UI mają jeszcze własne. Animator na wspólnym płótnie `NodeCanvas` i te same skróty w VFX Graph, jedna paleta narzędzi widoku sceny (rzeźbienie terenu, modeler, splajny). Cząsteczki VFX jako pełne rozszerzenie renderera (dziś liczy je renderer).
+8. **Bezpieczeństwo.** Szyfrowanie połączeń (uwierzytelnianie graczy już jest: pakiet `me.auth`), rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.
+9. **Optymalizacje pod tłum.** Delta wartości liczbowych względem potwierdzonych, priorytety per typ komponentu, częstotliwość wysyłki zależna od odległości.
+10. **Pakiety.** Publiczny rejestr pakietów (jedna strona z listą), podpisywanie bibliotek pakietów, kolejne pipeline'y renderowania jako osobne pakiety (np. deferred).
+11. **Dźwięk, etap 3.** Geometria akustyczna z siatek modeli, bake'owane sondy i pathing Steam Audio, pogłos splotowy, efekty na ścieżkach eventów (filtry, pogłos), instrumenty zagnieżdżone, banki w buildzie gry.
+12. **UI, etap 2.** Animacje (klatki kluczowe właściwości, przejścia pokazywania i ukrywania), wirtualizowane długie listy, tekst wieloliniowy i zaznaczanie w polach tekstowych, schowek, lokalizacja tekstów kluczami (PL / EN), rich text (kolory i ikony w tekście), UI rysowane do tekstur w świecie (ekrany w grze), maski o dowolnym kształcie.

@@ -119,6 +119,7 @@ Serwer z builda ma własną bazę (`Saved/game.db` obok serwera), więc jego lic
 
 Masz małą, kompletną grę sieciową. Dalej możesz:
 
+- zrobić z niej grę jednoosobową z menu, pauzą i zapisem w slotach: [6. Gra jednoosobowa](singleplayer.md),
 - pokazać wynik na ekranie: pakiet [UI](package:me.ui) (HUD z bindingiem do `Score.Coins`, bez kodu),
 - dać postaci model i animacje: [Animation](package:me.animation) i import modeli z Mixamo,
 - dodać dźwięki zbierania: [Audio](package:me.audio),

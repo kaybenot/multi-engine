@@ -138,7 +138,7 @@ public static unsafe class Session
     /// </summary>
     /// <example>
     /// <code>
-    /// if (Input.WasPressed(Key.Escape) &amp;&amp; Session.Mode != SessionMode.None) Session.Leave();
+    /// if (Input.WasPressed(Key.Q) &amp;&amp; Session.Mode != SessionMode.None) Session.Leave();
     /// </code>
     /// </example>
     public static void Leave() => Native.Api->SessionLeave(Client());

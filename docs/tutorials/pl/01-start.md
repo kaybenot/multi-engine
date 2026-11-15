@@ -9,6 +9,7 @@ Te tutoriale prowadzą od pustego projektu do małej gry sieciowej: kilku graczy
 | [3. Postać gracza](player.md) | prefab, pojawianie się gracza, sterowanie z predykcją, kamera za postacią, dwóch klientów naraz |
 | [4. Monety](coins.md) | wiadomości RPC w obie strony, sprawdzanie na serwerze, zdarzenia, pola widoczne tylko dla właściciela |
 | [5. Zapis i build](saving-and-build.md) | baza danych bez SQL, okno Baza danych, gotowy serwer i klient poza edytorem |
+| [6. Gra jednoosobowa](singleplayer.md) | serwer lokalny, menu główne (`Session`), pauza, zapis w slotach, powrót do gry wieloosobowej |
 
 ## Zanim zaczniesz
 
@@ -20,7 +21,7 @@ Te tutoriale prowadzą od pustego projektu do małej gry sieciowej: kilku graczy
 
 **1. Encje, komponenty, systemy (ECS).** Nie ma klas obiektów gry z własną metodą aktualizacji. **Encja** to sam numer. **Komponent** to paczka danych przypięta do encji (pozycja, model, HP). **System** to kod, który co klatkę przechodzi po encjach z danymi komponentami i coś z nimi robi. Przeciwnik to więc encja z komponentami `Transform`, `Model` i np. `Health`, a jego zachowanie to system, który czyta `Health`.
 
-**2. Serwer decyduje, klient pokazuje.** Każda gra jest sieciowa, nawet gdy gra jedna osoba. Serwer liczy całą logikę i wysyła klientom to, co widzą. Klient zbiera wejście gracza, rysuje i odtwarza efekty. Tryb gry w edytorze (F5) uruchamia serwer i klientów w jednym procesie, więc od pierwszej minuty widzisz grę tak, jak zobaczą ją gracze.
+**2. Serwer decyduje, klient pokazuje.** Każda gra jest sieciowa, nawet gdy gra jedna osoba: klient gry jednoosobowej uruchamia serwer we własnym procesie (serwer lokalny) i rozmawia z nim przez pamięć. Serwer liczy całą logikę i wysyła klientom to, co widzą. Klient zbiera wejście gracza, rysuje i odtwarza efekty. Tryb gry w edytorze (F5) uruchamia serwer i klientów w jednym procesie, więc od pierwszej minuty widzisz grę tak, jak zobaczą ją gracze.
 
 **3. Trzy foldery skryptów.** To, gdzie leży plik, decyduje, kto go dostaje:
 

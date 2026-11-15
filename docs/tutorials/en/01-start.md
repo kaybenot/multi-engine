@@ -9,6 +9,7 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 | [3. The player character](player.md) | prefabs, spawning players, movement with prediction, a follow camera, two clients at once |
 | [4. Coins](coins.md) | RPC messages both ways, validation on the server, events, fields only the owner sees |
 | [5. Saving and building](saving-and-build.md) | a database without SQL, the Database window, a server and a client that run without the editor |
+| [6. A single-player game](singleplayer.md) | the local server, a main menu (`Session`), pause, saving into slots, back to multiplayer |
 
 ## Before you start
 
@@ -20,7 +21,7 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 
 **1. Entities, components, systems (ECS).** There are no game object classes with their own update methods. An **entity** is just a number. A **component** is a piece of data attached to an entity (position, model, health). A **system** is code that goes over the entities with given components every tick and does something with them. An enemy is an entity with `Transform`, `Model` and, say, `Health`; its behavior is a system that reads `Health`.
 
-**2. The server decides, the client shows.** Every game is networked, even with one player. The server runs all the game logic and sends each client what it can see. The client reads the player's input, draws and plays effects. Play mode in the editor (F5) runs the server and the clients in one process, so from the first minute you see the game the way players will.
+**2. The server decides, the client shows.** Every game is networked, even with one player: a single-player game's client runs the server in its own process (a local server) and talks to it through memory. The server runs all the game logic and sends each client what it can see. The client reads the player's input, draws and plays effects. Play mode in the editor (F5) runs the server and the clients in one process, so from the first minute you see the game the way players will.
 
 **3. Three script folders.** Where a file lives decides who gets it:
 
