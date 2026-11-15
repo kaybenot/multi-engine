@@ -623,7 +623,10 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
     importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);  // no $AssimpFbx$ helper nodes in skeletons
     const unsigned flags = aiProcess_Triangulate | aiProcess_JoinIdenticalVertices | aiProcess_GenNormals | aiProcess_SortByPType |
                            aiProcess_ImproveCacheLocality | aiProcess_RemoveRedundantMaterials | aiProcess_FindInvalidData |
-                           aiProcess_LimitBoneWeights | aiProcess_ValidateDataStructure;
+                           aiProcess_LimitBoneWeights | aiProcess_ValidateDataStructure |
+                           // assimp gives every format UVs with the origin at the bottom left (OpenGL); the engine samples
+                           // images from the top row down (Vulkan, PNG rows as stored), so V is flipped once here
+                           aiProcess_FlipUVs;
     const std::u8string utf8 = source.u8string();
     const aiScene* scene = importer.ReadFile(reinterpret_cast<const char*>(utf8.c_str()), flags);
     // animation-only files (Mixamo "without skin") come back flagged incomplete: no meshes
