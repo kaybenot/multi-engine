@@ -137,14 +137,18 @@ bool setFieldValue(const FieldDesc& field, const json& value, uint8_t* fieldData
     return true;
 }
 
-json saveEntity(const World& world, EntityId entity, bool withId) {
+json saveEntity(const World& world, EntityId entity, bool withId, bool skipTransient) {
     json components = json::object();
     if (const auto* list = world.componentsOf(entity)) {
         for (ComponentId c : *list) {
             const ComponentDesc& desc = world.registry().get(c);
+            if (skipTransient && desc.transient) continue;
             const auto* data = static_cast<const uint8_t*>(world.get(c, entity));
             json fields = json::object();
-            for (const FieldDesc& f : desc.fields) fields[f.name] = fieldToJson(f, data + f.offset);
+            for (const FieldDesc& f : desc.fields) {
+                if (skipTransient && (f.flags & kFieldTransient)) continue;
+                fields[f.name] = fieldToJson(f, data + f.offset);
+            }
             components[desc.name] = std::move(fields);
         }
     }
@@ -154,12 +158,12 @@ json saveEntity(const World& world, EntityId entity, bool withId) {
     return out;
 }
 
-json saveWorld(const World& world, bool withIds) {
+json saveWorld(const World& world, bool withIds, bool skipTransient) {
     std::vector<EntityId> ids;
     world.forEachEntity([&](EntityId e) { ids.push_back(e); });
     std::sort(ids.begin(), ids.end());
     json entities = json::array();
-    for (EntityId e : ids) entities.push_back(saveEntity(world, e, withIds));
+    for (EntityId e : ids) entities.push_back(saveEntity(world, e, withIds, skipTransient));
     return json{{"version", kVersion}, {"entities", std::move(entities)}};
 }
 

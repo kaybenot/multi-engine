@@ -9,6 +9,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
 #include "me/physics/PhysicsWorld.h"
@@ -61,6 +63,8 @@ public:
     virtual void onPlayerLeft(ClientId) {}
     virtual void onRpc(ClientId /*from*/, RpcId, std::span<const uint8_t> /*payload*/) {}
     virtual void onTick(float /*dt*/) {}
+    // The server is paused: no tick, but code waiting after an await may go on (C#: continuations).
+    virtual void onIdle() {}
 };
 
 struct MapDefinition;
@@ -108,6 +112,11 @@ public:
     virtual void setPaused(bool /*paused*/) {}
     virtual float timeScale() const { return 1.0f; }
     virtual void setTimeScale(float /*scale*/) {}
+    // Saved games (me/runtime/SaveGames.h, C# SaveGames.SaveAsync / LoadAsync): a request carried out between
+    // ticks; 0 = refused. requestStatus: 0 pending, 1 done, -1 failed (error set).
+    virtual uint64_t requestSave(std::string /*slot*/, nlohmann::json /*header*/) { return 0; }
+    virtual uint64_t requestLoad(std::string /*slot*/) { return 0; }
+    virtual int requestStatus(uint64_t /*token*/, std::string* /*error*/) { return -1; }
 
     // ---- the process (see ServerHost for what they do)
     virtual bool transfer(ClientId client, std::string_view map, uint64_t group = 0, std::string spawn = {}) = 0;
@@ -150,6 +159,15 @@ public:
 
     void setListener(std::unique_ptr<IServerListener> listener);
     void start();  // calls listener->onStart()
+    void idle();   // a paused server: calls listener->onIdle()
+    // The instance was loaded from a saved game (C# SaveGames.Loaded): its world came from the save, not
+    // from its map's scenes. restoredWorld(): that world, only while the instance is being set up.
+    bool restored() const { return restored_; }
+    const nlohmann::json* restoredWorld() const { return restoredWorld_; }
+    void setRestoredWorld(const nlohmann::json* world) {
+        restoredWorld_ = world;
+        if (world) restored_ = true;
+    }
     void tick();   // one fixed step (1 / tickRate); the network is received and flushed by the ServerHost
     // A paused server: sends what RPC handlers queued for players (no state, no tick).
     void flushMessages();
@@ -263,6 +281,8 @@ private:
     void applyAck(Member& m, Tick tick);
     void replicate();
     double simulationTime_ = 0.0;
+    bool restored_ = false;
+    const nlohmann::json* restoredWorld_ = nullptr;
     void writeSpawn(BitWriter& w, Member& m, EntityId e);
     void writeComponentFull(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, bool isOwner);
     void queueRpc(Member& m, RpcId id, std::span<const uint8_t> payload, bool reliable);

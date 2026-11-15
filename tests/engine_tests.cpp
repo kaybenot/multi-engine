@@ -51,6 +51,7 @@
 #include "me/replication/SimulationCells.h"
 #include "me/runtime/GameSession.h"
 #include "me/runtime/PlaySession.h"
+#include "me/runtime/SaveGames.h"
 #include "me/world/Builtins.h"
 #include "me/world/EventBus.h"
 
@@ -1234,6 +1235,247 @@ static void testPauseAndTimeScale() {
     play.server().setPaused(true);
     for (int i = 0; i < 10; ++i) play.update(dt);
     CHECK(play.client(0).serverPaused());
+}
+
+// ---------------------------------------------------------------- saved games
+
+namespace {
+struct Counter {
+    int32_t value = 0;
+    int32_t cache = 0;  // [Transient]: not in saved games
+};
+struct Scratch {  // [Transient] component: not in saved games at all
+    int32_t x = 0;
+};
+// A tiny game: every player gets a character with a Counter, a new map gets five NPCs (not a loaded one:
+// they are in the save), every tick counts up.
+class SaveModule final : public IGameModule {
+public:
+    const char* name() const override { return "save-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        FieldDesc cache = ME_FIELD(Counter, cache, Int, None);
+        cache.flags = kFieldTransient;
+        c.add<Counter>("T.Counter", {ME_FIELD(Counter, value, Int, Reliable), cache});
+        c.add<Scratch>("T.Scratch", {ME_FIELD(Scratch, x, Int, None)});
+        c.setTransient("T.Scratch");
+        return true;
+    }
+    class Server final : public IServerListener {
+    public:
+        Server(MapInstance& s, SaveModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            if (s_.restored()) return;  // SaveGames.Loaded: the NPCs are in the save
+            for (int i = 0; i < 5; ++i) {
+                const EntityId e = s_.world().create();
+                s_.world().add<Transform>(e)->position = Vec3{static_cast<float>(i), 0, 0};
+                s_.world().add<Counter>(e)->value = 100 * i;
+            }
+        }
+        void onClientConnected(ClientId c) override {
+            ++m_.connected;
+            const EntityId e = s_.world().create();
+            s_.world().add<Transform>(e);
+            s_.world().add<Counter>(e);
+            s_.world().add<Scratch>(e)->x = 7;
+            s_.world().setOwner(e, c);
+            s_.setViewer(c, e);
+        }
+        void onPlayerEntered(ClientId, EntityId e) override {
+            ++m_.arrived;
+            m_.arrivedWith = e;
+        }
+        void onTick(float) override {
+            s_.world().forEachEntity([&](EntityId e) {
+                if (auto* counter = s_.world().get<Counter>(e)) {
+                    ++counter->value;
+                    counter->cache = 42;
+                }
+            });
+        }
+
+    private:
+        MapInstance& s_;
+        SaveModule& m_;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    int connected = 0, arrived = 0;
+    EntityId arrivedWith = kInvalidEntity;
+};
+
+// entity -> Counter.value of a world
+std::map<EntityId, int32_t> counters(World& w) {
+    std::map<EntityId, int32_t> out;
+    w.forEachEntity([&](EntityId e) {
+        if (auto* c = w.get<Counter>(e)) out[e] = c->value;
+    });
+    return out;
+}
+}  // namespace
+
+// Saved games: a local game in a slot is saved when the player leaves and continued from it (ids, owners,
+// fields, the player's character back), [Transient] is left out, requests of game code (SaveAsync /
+// LoadAsync) work while the game runs, a damaged file loads its .bak, another version loads by field names.
+static void testSaveGames() {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "me_engine_tests_saves";
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
+    setSaveGameFolder(folder);
+    CHECK(isValidSlotName("slot 1") && isValidSlotName("auto-save_2") && !isValidSlotName("../x") && !isValidSlotName("") &&
+          !isValidSlotName(" a"));
+
+    SaveModule module;
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    CHECK(module.registerTypes(components, rpcs));
+    components.finalize();
+    ProjectSettings project;
+    auto makeSession = [&] {
+        GameSession::Setup setup;
+        setup.module = &module;
+        setup.components = &components;
+        setup.rpcs = &rpcs;
+        setup.gameType = GameType::Singleplayer;
+        setup.localServer = serverSettings(project, true);
+        setup.localClient = clientSettings(project, true);
+        return std::make_unique<GameSession>(std::move(setup));
+    };
+    const float dt = 1.0f / 60.0f;
+
+    // a new game in slot1 (nothing saved there yet)
+    auto session = makeSession();
+    session->begin(StartMode::Menu, {});
+    CHECK(session->startLocal(LocalGame{.save = "slot1"}));
+    for (int i = 0; i < 90; ++i) session->update(dt);
+    CHECK(session->client() && session->client()->connected());
+    CHECK(module.connected == 1 && module.arrived == 0);
+    MapInstance* instance = session->localServer()->server().defaultInstance();
+    CHECK(instance && !instance->restored());
+    if (!instance || !session->client()->connected()) return;
+    const ClientId firstId = session->client()->id();
+    const EntityId hero = instance->viewerOf(firstId);
+    CHECK(hero != kInvalidEntity && instance->world().owner(hero) == firstId);
+
+    // Leave: saved into slot1 first (the player is still there), then the server stops
+    session->leave();
+    session->update(dt);  // (applied at the start of the frame: nothing ticked after the save)
+    CHECK(saveGameExists("slot1"));
+    nlohmann::json header, state;
+    CHECK(readSaveGame("slot1", &header, &state, nullptr));
+    CHECK(header.value("format", std::string()) == "mesave" && header.value("slot", std::string()) == "slot1");
+    CHECK(header.value("map", std::string()) == "Main" && header.value("date", std::string()).size() == 20);
+    std::map<EntityId, int32_t> saved;
+    for (const auto& e : state["instances"][0]["world"]["entities"]) {
+        const auto& comps = e["components"];
+        CHECK(!comps.contains("T.Scratch"));  // [Transient] component: not saved
+        if (comps.contains("T.Counter")) {
+            CHECK(!comps["T.Counter"].contains("cache"));  // [Transient] field: not saved
+            saved[e["id"].get<EntityId>()] = comps["T.Counter"]["value"].get<int32_t>();
+        }
+    }
+    CHECK(saved.size() == 6);  // five NPCs and the player's character
+    CHECK(saved.count(hero) == 1);
+
+    // Continue: the same slot is loaded (NPCs not spawned again, ids and values as saved)
+    CHECK(session->startLocal(LocalGame{.save = "slot1"}));
+    session->update(0.0f);  // applied, no tick yet
+    instance = session->localServer() ? session->localServer()->server().defaultInstance() : nullptr;
+    CHECK(instance && instance->restored());
+    if (!instance) return;
+    CHECK(counters(instance->world()) == saved);
+    bool cacheReset = true, scratchGone = true;
+    instance->world().forEachEntity([&](EntityId e) {
+        if (auto* c = instance->world().get<Counter>(e)) cacheReset &= c->cache == 0;
+        scratchGone &= instance->world().get<Scratch>(e) == nullptr;
+    });
+    CHECK(cacheReset && scratchGone);
+    for (int i = 0; i < 60; ++i) session->update(dt);
+    ClientHost* client = session->client();
+    CHECK(client && client->connected());
+    if (!client || !client->connected()) return;
+    // the player got their character back (OnPlayerArrived, not OnPlayerConnected), owned by the new id
+    CHECK(module.connected == 1 && module.arrived == 1 && module.arrivedWith == hero);
+    CHECK(instance->viewerOf(client->id()) == hero && instance->world().owner(hero) == client->id());
+    CHECK(client->world().alive(hero) && client->owns(hero));
+
+    // Requests of game code while the game runs: save into slot2, change the world, load slot2 back.
+    ServerHost& server = session->localServer()->server();
+    const uint64_t saving = server.requestSave("slot2", nlohmann::json{{"title", "Chapter 2"}});
+    CHECK(saving != 0 && server.requestSave("../bad", {}) == 0);
+    std::string error;
+    int status = 0;
+    for (int i = 0; i < 600 && status == 0; ++i) {
+        session->update(dt);
+        status = server.requestStatus(saving, &error);
+        if (status == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(status == 1);
+    const std::map<EntityId, int32_t> atSave = [&] {
+        nlohmann::json h, s;
+        readSaveGame("slot2", &h, &s, nullptr);
+        std::map<EntityId, int32_t> out;
+        for (const auto& e : s["instances"][0]["world"]["entities"])
+            if (e["components"].contains("T.Counter")) out[e["id"].get<EntityId>()] = e["components"]["T.Counter"]["value"].get<int32_t>();
+        return out;
+    }();
+    const EntityId extra = instance->world().create();  // something the save does not have
+    instance->world().add<Counter>(extra)->value = -1;
+    const uint64_t loading = server.requestLoad("slot2");
+    status = 0;
+    for (int i = 0; i < 600 && status == 0; ++i) {
+        // (no ticks: the comparison below is with the saved values)
+        server.tick();  // between ticks the read file is applied
+        status = server.requestStatus(loading, &error);
+        if (status == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(status == 1);
+    instance = server.defaultInstance();
+    CHECK(instance && instance->restored());
+    if (!instance) return;
+    // the load replaced the instance; the ticks above (before it was applied) do not count: compare what was loaded
+    std::map<EntityId, int32_t> loaded = counters(instance->world());
+    CHECK(loaded.count(extra) == 0 || extra == hero);
+    CHECK(loaded.size() == atSave.size());
+    for (int i = 0; i < 60; ++i) session->update(dt);
+    CHECK(session->client() && session->client()->connected());
+    CHECK(instance->viewerOf(session->client()->id()) == hero);  // moved back to their saved place
+
+    // the list: newest first, with titles; both of this version
+    const auto list = listSaveGames();
+    CHECK(list.size() == 2);
+    bool titled = false;
+    for (const auto& info : list) {
+        CHECK(info.sameVersion);
+        titled |= info.slot == "slot2" && info.title == "Chapter 2";
+    }
+    CHECK(titled);
+    session->end();  // saves slot1 again (the session's slot)
+
+    // a damaged file: its previous version (.bak) is loaded
+    {
+        std::ofstream broken(saveGamePath("slot1"), std::ios::binary | std::ios::trunc);
+        broken << "{\"format\":\"mesave\"}\nnot json";
+    }
+    CHECK(readSaveGame("slot1", &header, &state, &error));
+
+    // another version of the game: unknown components and fields are skipped with warnings
+    nlohmann::json other = state;
+    other["instances"][0]["world"]["entities"][0]["components"]["T.Gone"] = nlohmann::json{{"a", 1}};
+    other["instances"][0]["world"]["entities"][0]["components"]["T.Counter"]["renamed"] = 5;
+    auto session2 = makeSession();
+    session2->begin(StartMode::Menu, {});
+    CHECK(session2->startLocal(LocalGame{}));
+    session2->update(0.0f);
+    std::vector<std::string> warnings;
+    CHECK(session2->localServer()->server().restoreState(other, &warnings));
+    CHECK(!warnings.empty());
+    CHECK(session2->localServer()->server().defaultInstance() && session2->localServer()->server().defaultInstance()->restored());
+    session2->end();
+
+    CHECK(deleteSaveGame("slot1") && !saveGameExists("slot1"));
+    std::filesystem::remove_all(folder, ec);
+    setSaveGameFolder({});
 }
 
 static void testNativeDemoGameplay() {
@@ -3289,6 +3531,7 @@ int main(int argc, char** argv) {
         {"local game: client with a local server (GameSession)", testLocalServerGame},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
         {"pause and time scale", testPauseAndTimeScale},
+        {"saved games (slots, Transient, load, .bak, other versions)", testSaveGames},
         {"native demo gameplay", testNativeDemoGameplay},
         {"gameplay over UDP (ENet)", testEnetGameplay},
         {"scenes, prefabs and assets", testScenesAndAssets},

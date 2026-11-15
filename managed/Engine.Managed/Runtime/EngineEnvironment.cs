@@ -80,6 +80,32 @@ internal static class EngineEnvironment
             (root["settings"] as JsonObject)?.DeepClone() as JsonObject ?? new JsonObject(),
             modules,
             (root["args"] as JsonObject)?.DeepClone() as JsonObject ?? new JsonObject());
+        unsafe
+        {
+            if (MultiEngine.Interop.Native.Api != null)
+            {
+                using var folder = new MultiEngine.Interop.Utf8String(SaveGamesFolder());
+                MultiEngine.Interop.Native.Api->SaveGamesSetFolder(folder.Ptr);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Where saved games are (<see cref="SaveGames"/>): next to the player's Prefs (Saves/ in their user folder, or
+    /// in Saved/ of a portable game, or of --user-data), Saved/Saves of a dedicated server, Saved/SaveGames of the
+    /// project in the editor.
+    /// </summary>
+    public static string SaveGamesFolder()
+    {
+        string? userData = Arg("userData");
+        return Role switch
+        {
+            EngineRole.Editor => Path.Combine(SavedDir, "SaveGames"),
+            EngineRole.Server => Path.Combine(userData ?? SavedDir, "Saves"),
+            _ => userData != null ? Path.Combine(userData, "Saves")
+                 : Bool(Section("Player")?["prefsInGameFolder"]) == true ? Path.Combine(SavedDir, "Saves")
+                 : Path.Combine(PrefsLocation.UserFolder(), "Saves"),
+        };
     }
 
     /// <summary>A number from settings JSON, whatever .NET type the node holds (int, long, double), or null.</summary>

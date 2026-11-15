@@ -4,6 +4,7 @@
 
 #include "me/core/Log.h"
 #include "me/netcode/NetcodeHooks.h"
+#include "me/runtime/SaveGames.h"
 
 namespace me {
 
@@ -48,6 +49,7 @@ void setSessionControl(ISessionControl* control) { g_sessionControl = control; }
 ISessionControl* sessionControl() { return g_sessionControl; }
 
 GameSession::GameSession(Setup setup) : setup_(std::move(setup)) {
+    if (setup_.gameType != GameType::Multiplayer && setup_.components) setSaveGameSchema(setup_.components->schemaHash());
     if (const MapDefinition* start = setup_.maps.defaultMap()) defaultMap_ = start->name;
 }
 
@@ -100,6 +102,7 @@ void GameSession::apply() {
     // A client that has started connecting cannot go elsewhere: a new one (fresh game code). An
     // offline one (the menu) just goes, its game code keeps running.
     const bool reuse = client_ && client_->phase() == ClientHost::Phase::Offline && mode_ == SessionMode::None;
+    saveLocalGame();  // leaving a local game: into its slot first, while the player is still in it
     if (!reuse) destroyClient();
     stopLocal();
     retryAt_ = -1.0;
@@ -133,6 +136,9 @@ bool GameSession::startLocalServer(std::string* error) {
     LocalServer::Settings settings;
     settings.server = setup_.localServer;
     settings.localAccount = true;
+    // LocalGame::save: the game's slot. Saved before: continued; otherwise a new game saved there later.
+    const bool load = !game_.save.empty() && saveGameExists(game_.save);
+    settings.openDefaultMap = !load;
     local_ = std::make_unique<LocalServer>(*setup_.module, *setup_.components, *setup_.rpcs, &setup_.maps, setup_.serverScenes, settings,
                                            setup_.packages);
     if (!local_->start()) {
@@ -140,7 +146,28 @@ bool GameSession::startLocalServer(std::string* error) {
         if (error) *error = "the server did not start";
         return false;
     }
+    if (load) {
+        nlohmann::json header, state;
+        std::string why;
+        std::vector<std::string> warnings;
+        if (!readSaveGame(game_.save, &header, &state, &why) || !local_->server().restoreState(state, &warnings)) {
+            logError("saved game {}: {} - a new game instead", game_.save, why.empty() && !warnings.empty() ? warnings.front() : why);
+            ServerHost& server = local_->server();
+            const MapDefinition* start = setup_.maps.defaultMap();
+            if (server.instances().empty()) server.createInstance(start ? start->name : std::string("Main"));
+        }
+    }
     return true;
+}
+
+void GameSession::saveLocalGame() {
+    if (mode_ != SessionMode::Local || !local_ || !local_->running() || game_.save.empty()) return;
+    ServerHost& server = local_->server();
+    std::string error;
+    if (writeSaveGame(game_.save, server.saveHeader(game_.save, nlohmann::json::object()), server.captureState(), &error))
+        logInfo("local game saved: {}", game_.save);
+    else
+        logError("local game: cannot save {}: {}", game_.save, error);
 }
 
 void GameSession::stopLocal() {
@@ -198,6 +225,7 @@ void GameSession::update(float dt) {
 }
 
 void GameSession::end() {
+    saveLocalGame();  // quitting a local game keeps it, like leaving it
     destroyClient();
     stopLocal();
     mode_ = SessionMode::None;

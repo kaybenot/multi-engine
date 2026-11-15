@@ -28,6 +28,7 @@ public:
     virtual ~IProcessListener() = default;
     virtual void onStart() {}
     virtual void onTick(float /*dt*/) {}           // every server tick, before the instances
+    virtual void onIdle() {}                       // a paused server: no tick (code after an await may go on)
     virtual void onClientConnected(ClientId) {}    // handshake done, before it enters a map
     virtual void onClientDisconnected(ClientId) {}
     // Every RPC from a player (the player's instance gets it too).
@@ -138,6 +139,23 @@ public:
     void setTimeScale(float scale) override;
     float timeScale() const override { return timeScale_; }
 
+    // ---- saved games (me/runtime/SaveGames.h)
+    // The whole game, between ticks: every map instance (its world with entity ids, without what is
+    // transient), the global world, where each player is and what they own (by account), the simulated
+    // time. Players without an account (a server without an authenticator) are not in it.
+    nlohmann::json captureState() const;
+    // Replaces the game with a captured one, between ticks: every instance closes (game code stops), the
+    // saved ones start with their saved worlds instead of their maps' scenes (MapInstance::restored), the
+    // global world is replaced. Connected players move to their saved places and get their entity back
+    // (C#: OnPlayerArrived); players who connect later find theirs (by account).
+    bool restoreState(const nlohmann::json& state, std::vector<std::string>* warnings = nullptr);
+    // The header of a saved game of this server (see SaveGames.h); `extra` adds fields (title, thumbnail).
+    nlohmann::json saveHeader(std::string_view slot, const nlohmann::json& extra) const;
+    // Game code's requests (IInstanceHost): captured / applied between ticks, files on a worker thread.
+    uint64_t requestSave(std::string slot, nlohmann::json header) override;
+    uint64_t requestLoad(std::string slot) override;
+    int requestStatus(uint64_t token, std::string* error) override;
+
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }  // ticks since the process started
@@ -178,12 +196,13 @@ private:
         bool joined = false;     // has been in an instance (the next arrival is a transfer)
         nlohmann::json carried;  // the player's entity on its way (saveEntity), null if none
         std::string spawn;       // where it appears
+        bool restoring = false;  // going to its place in a loaded saved game (restores_)
     };
 
     void arrive(Connection& c);  // Ready: the player enters its instance
     // While instances tick: the queue of the instance this thread ticks (null otherwise: act now).
     std::vector<std::function<void()>>* deferred();
-    MapInstance& createInstance(MapInstanceId id, std::string map, uint64_t group);
+    MapInstance& createInstance(MapInstanceId id, std::string map, uint64_t group, const nlohmann::json* restored = nullptr);
     bool transferNow(ClientId client, std::string_view map, uint64_t group, std::string spawn);
     bool transferToNow(ClientId client, MapInstanceId instance, std::string spawn);
     void tickInstances();
@@ -231,6 +250,21 @@ private:
     void sendSimulationState(ConnectionId connection);  // paused, time scale, tick
     void broadcastSimulationState();
     void handlePauseRequest(Connection& c, bool pause);
+    // ---- saved games (src/SaveGames.cpp)
+    struct Restore {
+        MapInstanceId instance = kNoMapInstance;
+        EntityId entity = kInvalidEntity;                           // the player's entity (viewer) there
+        std::vector<std::pair<MapInstanceId, EntityId>> owned;     // what the player owned, anywhere
+    };
+    std::unordered_map<std::string, Restore> restores_;  // account -> where a loaded game left the player
+    void restorePlayer(Connection& c, MapInstance& to);   // arriving: owner of their entities, their entity back
+    void sendChangeMap(Connection& c, MapInstance& to);
+    struct Job;
+    mutable std::mutex jobsMutex_;
+    std::unordered_map<uint64_t, std::shared_ptr<Job>> jobs_;
+    uint64_t nextJob_ = 1;
+    void runJobs();  // between ticks: loads whose file has been read are applied
+    void startSave(std::shared_ptr<Job> job);
     ClientId nextClientId_ = 1;
     std::unordered_map<ConnectionId, Connection> connections_;
     std::unordered_map<ClientId, ConnectionId> clientConnections_;

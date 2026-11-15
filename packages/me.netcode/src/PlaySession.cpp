@@ -11,6 +11,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
+#include "me/runtime/SaveGames.h"
 #include "me/world/Builtins.h"
 
 namespace me {
@@ -211,6 +212,8 @@ bool PlaySession::startLocal(ClientHost& client, const LocalGame& game, std::str
         settings_.clientStartMaps[index] = game.map;
     }
     states_[at].mode = SessionMode::Local;
+    states_[at].save = game.save;
+    if (!game.save.empty() && saveGameExists(game.save)) pendingLoad_ = game.save;  // between frames
     local_->server().setLocal(true);
     logInfo("play: client {} starts a local game{} (the play server stands in for its local server)", states_[at].index,
             game.map.empty() ? std::string() : " on " + game.map);
@@ -243,6 +246,15 @@ void PlaySession::restartLeaving() {
     for (const int index : std::exchange(leaving_, {})) {
         for (size_t at = 0; at < clients_.size(); ++at) {
             if (states_[at].index != index) continue;
+            if (states_[at].mode == SessionMode::Local && !states_[at].save.empty()) {  // like a local game: saved first
+                std::string error;
+                ServerHost& server = local_->server();
+                if (writeSaveGame(states_[at].save, server.saveHeader(states_[at].save, nlohmann::json::object()), server.captureState(), &error))
+                    logInfo("play: saved game {} written", states_[at].save);
+                else
+                    logError("play: cannot save {}: {}", states_[at].save, error);
+            }
+            states_[at].save.clear();
             notifyClientDestroyed(modules_, *clients_[at]);
             clients_[at].reset();  // disconnects; the server hears the player left
             states_[at].mode = SessionMode::None;
@@ -269,6 +281,14 @@ void PlaySession::stop() {
 void PlaySession::update(float dt) {
     if (!running_) return;
     restartLeaving();
+    if (!pendingLoad_.empty()) {  // StartLocal with a saved game: into the play server, between frames
+        const std::string slot = std::exchange(pendingLoad_, {});
+        nlohmann::json header, state;
+        std::string error;
+        std::vector<std::string> warnings;
+        if (!readSaveGame(slot, &header, &state, &error) || !local_->server().restoreState(state, &warnings))
+            logError("play: cannot load saved game {}: {}", slot, error.empty() && !warnings.empty() ? warnings.front() : error);
+    }
     local_->update(dt);  // the server first: clients see this frame's ticks
     for (auto& c : clients_) {
         ME_PROFILE_SCOPE("Client update");

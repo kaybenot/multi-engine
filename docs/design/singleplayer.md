@@ -90,6 +90,7 @@ public sealed class MainMenuSystem : ClientSystem
 - Pliki w folderze użytkownika, obok Prefs: `%APPDATA%\Firma\Gra\Saves\<slot>.mesave`, zapis atomowy z kopią `.bak` (jak Prefs).
 - Wersjonowanie: hash schematu komponentów w nagłówku; przy różnicy wczytuje po nazwach pól (jak sceny), nieznane pola pomija z ostrzeżeniem.
 - `me.database` nadal działa (np. SQLite w folderze użytkownika); dokumentacja wyjaśnia, kiedy zapis slotów, a kiedy baza (postęp konta, rankingi).
+- Dopisane przy wdrożeniu: `LocalGame.Save` to slot tej gry: jeśli jest w nim zapis, gra go kontynuuje, jeśli nie, zaczyna nową i zapisuje ją tam przy wyjściu (`Session.Leave`, inna gra, zamknięcie klienta). Wczytany gracz wraca do swojej encji przez `OnPlayerArrived` (zamiast `OnPlayerConnected`), a `SaveGames.Loaded` mówi instancji, że jej świat pochodzi z zapisu (nie spawnuj startowych obiektów drugi raz). Plik: pierwsza linia nagłówek JSON (lista slotów czyta tylko ją), druga stan. `[Transient]` jest odczytywany przy rejestracji komponentów (refleksja), generator nie musiał się zmieniać. Pauza nie blokuje `await`: wstrzymany serwer daje światom klatkę „idle” na kontynuacje.
 
 ### 4.6 Opóźnienia w trybie lokalnym
 

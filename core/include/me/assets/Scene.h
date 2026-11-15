@@ -42,8 +42,10 @@ void upgradeScene(nlohmann::json& data);
 
 // withIds: also store the entity id ("id"), so a reload can keep the same ids (editor undo,
 // stable references between entities). Games loading a scene normally ignore stored ids.
-nlohmann::json saveEntity(const World& world, EntityId entity, bool withId = false);
-nlohmann::json saveWorld(const World& world, bool withIds = false);  // all entities, sorted by id
+// skipTransient: leave out what saved games do not keep (ComponentDesc::transient, kFieldTransient);
+// scene files keep everything.
+nlohmann::json saveEntity(const World& world, EntityId entity, bool withId = false, bool skipTransient = false);
+nlohmann::json saveWorld(const World& world, bool withIds = false, bool skipTransient = false);  // all entities, sorted by id
 
 // Creates a new entity from saved data. Returns kInvalidEntity on malformed input.
 // keepId: use the stored "id" if it is free (otherwise a new id is assigned).

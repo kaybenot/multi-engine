@@ -52,11 +52,28 @@ internal static unsafe class Registration
     {
         // Components a package registered in C++ (Transform, Model, Collider, ...) are only checked by
         // the engine: their C# struct is a mirror of the C++ one.
-        using var fields = new NativeFields(T.GetFieldLayout());
+        using var fields = new NativeFields(TransientFields<T>(T.GetFieldLayout()));
         using var name = new Utf8String(T.ComponentName);
         T defaults = new T();  // runs the struct's parameterless constructor, if it has one
+        bool ok;
         fixed (NativeFieldDesc* p = fields.Descs)
-            return Native.Api->RegisterComponent((void*)registry, name.Ptr, (uint)Unsafe.SizeOf<T>(), p, (uint)fields.Descs.Length, &defaults) == 1;
+            ok = Native.Api->RegisterComponent((void*)registry, name.Ptr, (uint)Unsafe.SizeOf<T>(), p, (uint)fields.Descs.Length, &defaults) == 1;
+        // [Transient] on the struct: saved games leave the whole component out
+        if (ok && typeof(T).IsDefined(typeof(TransientAttribute), false)) Native.Api->ComponentSetTransient((void*)registry, name.Ptr);
+        return ok;
+    }
+
+    /// <summary>Fields with [Transient] get the engine's flag (kFieldTransient): saved games skip them.</summary>
+    private static FieldLayout[] TransientFields<T>(FieldLayout[] layout)
+    {
+        const byte Transient = 2;  // me::kFieldTransient
+        for (int i = 0; i < layout.Length; i++)
+        {
+            var field = typeof(T).GetField(layout[i].Name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field != null && field.IsDefined(typeof(TransientAttribute), false))
+                layout[i] = layout[i] with { Flags = (byte)(layout[i].Flags | Transient) };
+        }
+        return layout;
     }
 
     private static bool RegisterMessage<T>(IntPtr registry) where T : IRpcMessage<T>

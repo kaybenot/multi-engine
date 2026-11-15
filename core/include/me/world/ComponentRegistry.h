@@ -37,6 +37,9 @@ enum class SyncMode : uint8_t {
 // quantized, so an angle that keeps growing on the server (yaw += x) arrives as the same angle
 // modulo the range instead of being clamped at its end.
 inline constexpr uint8_t kFieldAngle = 1;
+// Not part of a saved game (C# [Transient]: momentary state, caches): saved games skip it and a loaded
+// one leaves its default value. Scene files keep it (they are authoring data).
+inline constexpr uint8_t kFieldTransient = 2;
 
 struct FieldDesc {
     std::string name;
@@ -70,6 +73,8 @@ struct ComponentDesc {
     // terrain): set with ComponentRegistry::setServerStatic(). Without one they are decoration
     // that only clients load.
     bool serverStatic = false;
+    // Not part of a saved game (C# [Transient] on the struct): set with ComponentRegistry::setTransient().
+    bool transient = false;
 
     uint64_t unreliableMask = 0;
     uint64_t reliableMask = 0;  // Reliable fields
@@ -108,6 +113,8 @@ public:
     bool setAlwaysRelevant(std::string_view name);
     // Marks a registered component as one the server needs on static entities (see ComponentDesc).
     bool setServerStatic(std::string_view name);
+    // Marks a registered component as one saved games leave out (see ComponentDesc). Before finalize().
+    bool setTransient(std::string_view name);
 
     void finalize();
     bool finalized() const { return finalized_; }

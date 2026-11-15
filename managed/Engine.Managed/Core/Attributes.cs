@@ -180,6 +180,33 @@ public sealed class AngleAttribute : Attribute
 {
 }
 
+/// <summary>
+/// Not part of a saved game (<see cref="SaveGames"/>): on a [Component] struct the whole component, on a field
+/// that field. A loaded game leaves it out: the component is missing, the field has its default value.
+/// </summary>
+/// <remarks>
+/// For momentary state and caches the game rebuilds by itself (a path the AI found, a target it aims at, a
+/// timer of an effect that is playing). Scene and prefab files keep everything: they are what you made in
+/// the editor, not the state of a game.
+/// </remarks>
+/// <example>
+/// <code>
+/// [Component]
+/// public partial struct Enemy
+/// {
+///     [Sync] public int Health;
+///     [Transient] public EntityId Target;     // chosen again after loading
+/// }
+///
+/// [Component, Transient]
+/// public partial struct PathCache { public int Next; }   // not saved at all
+/// </code>
+/// </example>
+[AttributeUsage(AttributeTargets.Field | AttributeTargets.Struct)]
+public sealed class TransientAttribute : Attribute
+{
+}
+
 /// <summary>A message the client sends to the server. Declare as <c>partial record Name(params...)</c>.</summary>
 /// <remarks>
 /// Send it from a client system with <see cref="ClientNet.Send{T}"/>; handle it in a server

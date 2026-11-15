@@ -1,4 +1,5 @@
 #include "me/replication/ServerHost.h"
+#include "me/runtime/SaveGames.h"
 
 #include <algorithm>
 #include <cmath>
@@ -98,6 +99,7 @@ uint64_t combinedSchemaHash(const ComponentRegistry& components, const RpcRegist
 ServerHost::ServerHost(ITransport& transport, const ComponentRegistry& components, const RpcRegistry& rpcs, ServerSettings settings)
     : transport_(transport), components_(components), rpcs_(rpcs), settings_(settings), processWorld_(components) {
     schemaHash_ = combinedSchemaHash(components, rpcs);
+    setSaveGameSchema(components.schemaHash());  // what saved games of this game look like
     if (settings_.tickRate == 0) settings_.tickRate = 20;
 }
 
@@ -121,11 +123,13 @@ void ServerHost::setInstanceCallbacks(InstanceCallback setup, InstanceCallback t
 
 MapInstance& ServerHost::createInstance(std::string map, uint64_t group) { return createInstance(nextInstanceId_++, std::move(map), group); }
 
-MapInstance& ServerHost::createInstance(MapInstanceId id, std::string map, uint64_t group) {
+MapInstance& ServerHost::createInstance(MapInstanceId id, std::string map, uint64_t group, const nlohmann::json* restored) {
     instances_.push_back(std::make_unique<MapInstance>(*this, id, std::move(map), components_, settings_));
     MapInstance& instance = *instances_.back();
     slots_[instance.id()].group = group;
+    instance.setRestoredWorld(restored);  // a loaded saved game: the setup loads this instead of the map's scenes
     if (setup_) setup_(instance);
+    instance.setRestoredWorld(nullptr);
     return instance;
 }
 
@@ -319,21 +323,25 @@ bool ServerHost::transferToNow(ClientId client, MapInstanceId target, std::strin
             w.destroy(entity);
         }
     }
-    c->instance = target;
     c->spawn = std::move(spawn);
-    c->inTransit = true;
-    ++c->epoch;
-    const MapDefinition* def = maps_ ? maps_->find(to->map()) : nullptr;
+    sendChangeMap(*c, *to);
+    return true;
+}
+
+void ServerHost::sendChangeMap(Connection& c, MapInstance& to) {
+    c.instance = to.id();
+    c.inTransit = true;
+    ++c.epoch;
+    const MapDefinition* def = maps_ ? maps_->find(to.map()) : nullptr;
     BitWriter w;
     proto::writeMsg(w, Msg::ChangeMap);
-    w.writeVarUInt(c->epoch);
-    w.writeString(to->map());
+    w.writeVarUInt(c.epoch);
+    w.writeString(to.map());
     w.writeBits(def ? def->id : 0, 64);
-    w.writeVarUInt(to->id());
-    w.writeU32(to->currentTick());
+    w.writeVarUInt(to.id());
+    w.writeU32(to.currentTick());
     proto::writeMsg(w, Msg::End);
-    transport_.send(c->connection, Channel::Reliable, w.bytes());
-    return true;
+    transport_.send(c.connection, Channel::Reliable, w.bytes());
 }
 
 void ServerHost::arrive(Connection& c) {
@@ -345,6 +353,12 @@ void ServerHost::arrive(Connection& c) {
     }
     const bool first = !c.joined;
     c.joined = true;
+    if (c.restoring) {  // into a loaded saved game: their entity is already there
+        c.restoring = false;
+        c.carried = nullptr;
+        restorePlayer(c, *to);
+        return;
+    }
     if (first) {
         to->addMember(c.id);  // game code spawns the player's entity
         return;
@@ -389,8 +403,12 @@ void ServerHost::tick() {
         applyAuthDecisions();
         expireHandshakes();
     }
+    runJobs();  // saved games read meanwhile are loaded here, between ticks
     if (paused_) {
-        // Paused: the world stands still. What handlers did meanwhile (events, messages) still goes out.
+        // Paused: the world stands still. What handlers did meanwhile (events, messages) still goes out,
+        // and code waiting after an await may go on.
+        if (process_) process_->onIdle();
+        for (const auto& i : instances_) i->idle();
         processWorld_.events().dispatch();
         processWorld_.events().endFrame();
         for (const auto& i : instances_) i->flushMessages();
@@ -621,7 +639,15 @@ void ServerHost::expireHandshakes() {
 void ServerHost::welcome(Connection& c, AuthDecision decision) {
     // New players go to the default map (by its policy), or the first instance without maps.
     const MapDefinition* start = maps_ ? maps_->defaultMap() : nullptr;
-    MapInstance* target = joinPlacement_ ? joinPlacement_(c.id, c.connection) : nullptr;
+    MapInstance* target = nullptr;
+    // A loaded saved game: the player goes back where the save left them (by account).
+    if (authenticator_ && decision.accepted) {
+        if (auto it = restores_.find(decision.account.accountId); it != restores_.end() && instance(it->second.instance)) {
+            target = instance(it->second.instance);
+            c.restoring = true;
+        }
+    }
+    if (!target && joinPlacement_) target = joinPlacement_(c.id, c.connection);
     if (!target) target = start ? placeFor(start->name, c.id) : maps_ ? nullptr : defaultInstance();
     if (!target) {
         reject(c.id, reject::kNoMap, "the server has no map running");

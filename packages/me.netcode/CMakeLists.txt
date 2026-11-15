@@ -17,6 +17,7 @@ me_add_package(
         src/ClientPrediction.cpp
         src/LocalServer.cpp
         src/GameSession.cpp
+        src/SaveGames.cpp
         src/PlaySession.cpp
         src/NetworkSettings.cpp
         src/NetComponents.cpp

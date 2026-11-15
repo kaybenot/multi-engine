@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 16;
+inline constexpr uint32_t kApiVersion = 17;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -162,6 +162,20 @@ struct NativeApi {
     void (*clientRequestPause)(void* client, int32_t pause);
     int32_t (*clientServerPaused)(void* client);
     float (*clientServerTimeScale)(void* client);
+    // v17: saved games (me/runtime/SaveGames.h). Texts out: the return value is the length in bytes,
+    // the buffer gets as much as fits. process requests: a token (0 = refused), then the status
+    // (0 pending, 1 done, -1 failed with the error).
+    void (*saveGamesSetFolder)(const char* folder);
+    uint32_t (*saveGamesFolder)(char* buffer, uint32_t capacity);
+    uint32_t (*saveGamesList)(char* buffer, uint32_t capacity);  // JSON array of SaveGameInfo, newest first
+    uint32_t (*saveGamesHeader)(const char* slot, char* buffer, uint32_t capacity);  // JSON; 0: no such slot
+    int32_t (*saveGamesDelete)(const char* slot);
+    uint64_t (*processSaveGame)(void* process, const char* slot, const char* headerJson);
+    uint64_t (*processLoadGame)(void* process, const char* slot);
+    int32_t (*processGameStatus)(void* process, uint64_t token, char* error, uint32_t capacity);
+    int32_t (*serverRestored)(void* server);  // the map instance came from a saved game
+    // v17: C# [Transient] on a component (registration only)
+    int32_t (*componentSetTransient)(void* components, const char* name);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
@@ -197,6 +211,8 @@ struct ManagedExports {
     void (*playerMoved)(int64_t handle, uint32_t client, uint32_t entity, int32_t arrived);
     // v16: a player asks to pause / resume the server (global world handle): 1 yes, 0 no, -1 no opinion.
     int32_t (*pauseRequested)(int64_t handle, uint32_t client, int32_t pause);
+    // v17: a paused server: code waiting after an await may go on (no tick).
+    void (*idle)(int64_t handle);
 };
 
 // int Init(NativeApi* api, const char* gameAssemblyDirUtf8, ManagedExports* exports) — returns 0 on success.

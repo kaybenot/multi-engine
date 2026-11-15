@@ -2,17 +2,22 @@ using MultiEngine;
 
 namespace Samples.MainMenu;
 
-// The Main Menu sample: the game's own code decides where the game is played (Session).
-// Set Project Settings > Player > Start mode to "menu" (and Game type to singleplayer or both), press
-// Play, then in the Game view:
-//   N    new game: a local game, the server runs inside this client (singleplayer / both)
+// The Main Menu sample: the game's own code decides where the game is played (Session) and keeps it
+// in a slot (SaveGames). Set Project Settings > Player > Start mode to "menu" (and Game type to
+// singleplayer or both), press Play, then in the Game view:
+//   N    new game: a local game in the slot "game" (an old one there is deleted first)
+//   C    continue: the newest saved game
 //   J    join the server at 127.0.0.1 (multiplayer / both; in play mode the play server stands in)
+//   F5   save now (the server saves; only in a local game)
 //   P    pause / resume (a local game pauses at once; a dedicated server asks the game's code)
-//   Esc  leave the game and go back to this menu (the client starts again offline)
+//   Esc  leave the game and go back to this menu: a local game is saved into its slot first
 // This package has no UI, so the menu is written to the console; with package me.ui the same calls go
 // behind buttons (its "Main Menu and HUD" sample).
 public sealed class MainMenuSystem : ClientSystem
 {
+    const string Slot = "game";
+    bool _paused;
+
     public override void OnStart()
     {
         // A new client: offline after Leave or with Start mode "menu", already in a game with "auto".
@@ -21,40 +26,53 @@ public sealed class MainMenuSystem : ClientSystem
 
     public override void OnTick(float dt)
     {
-        if (!Input.HasFocus) return;
-        if (Session.Mode == SessionMode.None)
-        {
-            if (Input.WasPressed(Key.N) && Session.CanStartLocal) Session.StartLocal(new LocalGame());
-            else if (Input.WasPressed(Key.J) && Session.CanConnect) Session.Connect("127.0.0.1");
-        }
-        else if (Input.WasPressed(Key.Escape))
-        {
-            Session.Leave();  // a new client comes, offline: its OnStart shows the menu again
-        }
-        else if (Input.WasPressed(Key.P))
-        {
-            Session.RequestPause(!Net.ServerPaused);
-        }
         if (Net.ServerPaused != _paused)
         {
             _paused = Net.ServerPaused;
             Log.Info(_paused ? "[menu] paused (P: resume, Esc: back to the menu)" : "[menu] resumed");
         }
+        if (!Input.HasFocus) return;
+        if (Session.Mode == SessionMode.None)
+        {
+            if (Input.WasPressed(Key.N) && Session.CanStartLocal)
+            {
+                SaveGames.Delete(Slot);  // a new game replaces the old one in the slot
+                Session.StartLocal(new LocalGame { Save = Slot });
+            }
+            else if (Input.WasPressed(Key.C) && Session.CanStartLocal && SaveGames.Latest is { } latest)
+            {
+                Session.StartLocal(new LocalGame { Save = latest });
+            }
+            else if (Input.WasPressed(Key.J) && Session.CanConnect)
+            {
+                Session.Connect("127.0.0.1");
+            }
+            return;
+        }
+        if (Input.WasPressed(Key.Escape)) Session.Leave();  // a new client comes, offline: its OnStart shows the menu again
+        else if (Input.WasPressed(Key.P)) Session.RequestPause(!Net.ServerPaused);
+        else if (Input.WasPressed(Key.F5) && Session.IsLocal) Net.Send(new SaveGameRequest(Slot));
     }
-
-    bool _paused;
 
     [Handler]
     void OnSession(in SessionChanged e)
     {
-        if (e.Mode == SessionMode.Local) Log.Info("[menu] local game: the server runs in this client. Esc: back to the menu");
+        if (e.Mode == SessionMode.Local) Log.Info("[menu] local game: the server runs in this client. F5: save, Esc: save and back to the menu");
         else if (e.Mode == SessionMode.Remote) Log.Info("[menu] connecting to the server... Esc: back to the menu");
     }
+
+    [Handler]
+    void OnSaved(SaveGameResult result) =>
+        Log.Info(result.Ok ? $"[menu] saved into {result.Slot}" : $"[menu] could not save into {result.Slot}");
 
     void ShowMenu()
     {
         Log.Info("[menu] Main menu");
-        if (Session.CanStartLocal) Log.Info("[menu]   N  new game (local)");
+        if (Session.CanStartLocal)
+        {
+            Log.Info("[menu]   N  new game");
+            if (SaveGames.Latest is { } latest) Log.Info($"[menu]   C  continue ({latest})");
+        }
         if (Session.CanConnect) Log.Info("[menu]   J  join the server at 127.0.0.1");
     }
 }

@@ -47,7 +47,7 @@ bool validateField(const ComponentDesc& c, const FieldDesc& f) {
     if (f.quantBits > 32) return bad("quantBits must be <= 32");
     if (f.quantBits && f.kind != FieldKind::Quat && !(f.quantMax > f.quantMin)) return bad("quantMax must be > quantMin");
     if ((f.flags & kFieldAngle) && !f.quantBits) return bad("an angle field must be quantized");
-    if (f.flags & ~kFieldAngle) return bad("unknown field flags");
+    if (f.flags & ~(kFieldAngle | kFieldTransient)) return bad("unknown field flags");
     if (static_cast<int>(f.mode) > static_cast<int>(SyncMode::OwnerOnly)) return bad("unknown sync mode");
     return true;
 }
@@ -108,6 +108,16 @@ bool ComponentRegistry::setServerStatic(std::string_view name) {
     for (ComponentDesc& c : components_)
         if (c.name == name) {
             c.serverStatic = true;
+            return true;
+        }
+    return false;
+}
+
+bool ComponentRegistry::setTransient(std::string_view name) {
+    if (finalized_) return false;
+    for (ComponentDesc& c : components_)
+        if (c.name == name) {
+            c.transient = true;
             return true;
         }
     return false;

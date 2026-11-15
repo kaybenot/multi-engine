@@ -154,7 +154,11 @@ int main(int argc, char** argv) {
     server.setInstanceCallbacks(
         [&](MapInstance& instance) {
             notifyInstanceCreated(&game.packages(), instance);
-            if (const MapDefinition* map = maps.find(instance.map())) {
+            if (const nlohmann::json* saved = instance.restoredWorld()) {  // a loaded saved game (SaveGames.LoadAsync)
+                std::vector<EntityId> created;  // (another version's differences: ServerHost::restoreState reports them)
+                scene::loadWorld(instance.world(), *saved, &created, nullptr, true);
+                logInfo("{}: loaded from a saved game ({} entities)", instance.name(), created.size());
+            } else if (const MapDefinition* map = maps.find(instance.map())) {
                 std::vector<std::string> warnings;
                 size_t entities = 0;
                 for (const nlohmann::json& scene : loadMapScenes(*map, content, &warnings)) {

@@ -24,6 +24,9 @@ namespace me {
 //   begin(Auto):  singleplayer: a local game on the default map; multiplayer / both: connect
 //   begin(Menu):  an offline client: the game's code runs (its menu) until it asks for something
 //
+// A local game with a slot (LocalGame::save) continues the saved game in it when there is one, and is
+// saved there when it ends (leaving, another game, quitting).
+//
 // The client stays offline until it has somewhere to go (its credential source is gated), so a
 // menu works with and without package me.auth. A closed connection (kicked, the server went away)
 // is tried again after reconnectDelay, as a new client (fresh game code, offline first).
@@ -88,6 +91,7 @@ private:
     void createClient();
     void destroyClient();
     void stopLocal();
+    void saveLocalGame();  // a local game with a slot (LocalGame::save): written there
     bool startLocalServer(std::string* error);
     std::unique_ptr<ITransport> openTransport(std::string* error);
 

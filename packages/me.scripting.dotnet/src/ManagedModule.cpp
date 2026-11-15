@@ -10,6 +10,7 @@
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/runtime/SaveGames.h"
 #include "me/runtime/Session.h"
 #include "me/scripting/DotNetHost.h"
 #include "me/world/Builtins.h"
@@ -55,6 +56,12 @@ ComponentDesc describe(const char* name, uint32_t size, const abi::NativeFieldDe
 }
 
 EventBus& eventsOf(void* world) { return static_cast<World*>(world)->events(); }
+
+// A text for C#: as much as fits into the buffer (no terminator needed: the length is returned).
+uint32_t copyText(const std::string& text, char* buffer, uint32_t capacity) {
+    if (buffer && capacity) std::memcpy(buffer, text.data(), std::min<size_t>(capacity, text.size()));
+    return static_cast<uint32_t>(text.size());
+}
 
 // ---------------------------------------------------------------- C ABI exposed to C#
 
@@ -291,6 +298,41 @@ const abi::NativeApi& nativeApi() {
         a.clientRequestPause = [](void* c, int32_t pause) { static_cast<ClientHost*>(c)->requestPause(pause != 0); };
         a.clientServerPaused = [](void* c) -> int32_t { return static_cast<ClientHost*>(c)->serverPaused() ? 1 : 0; };
         a.clientServerTimeScale = [](void* c) -> float { return static_cast<ClientHost*>(c)->serverTimeScale(); };
+        a.saveGamesSetFolder = [](const char* folder) {
+            const std::string text = folder ? folder : "";
+            setSaveGameFolder(std::filesystem::path(std::u8string(text.begin(), text.end())));
+        };
+        a.saveGamesFolder = [](char* buffer, uint32_t capacity) -> uint32_t {
+            const std::u8string folder = saveGameFolder().u8string();
+            return copyText(std::string(folder.begin(), folder.end()), buffer, capacity);
+        };
+        a.saveGamesList = [](char* buffer, uint32_t capacity) -> uint32_t {
+            nlohmann::json list = nlohmann::json::array();
+            for (const SaveGameInfo& info : listSaveGames()) list.push_back(info.toJson());
+            return copyText(list.dump(), buffer, capacity);
+        };
+        a.saveGamesHeader = [](const char* slot, char* buffer, uint32_t capacity) -> uint32_t {
+            nlohmann::json header;
+            if (!readSaveGame(slot ? slot : "", &header, nullptr, nullptr)) return 0;
+            return copyText(header.dump(), buffer, capacity);
+        };
+        a.saveGamesDelete = [](const char* slot) -> int32_t { return deleteSaveGame(slot ? slot : "") ? 1 : 0; };
+        a.processSaveGame = [](void* p, const char* slot, const char* header) -> uint64_t {
+            nlohmann::json extra = nlohmann::json::parse(header ? header : "{}", nullptr, false);
+            if (!extra.is_object()) extra = nlohmann::json::object();
+            return static_cast<IInstanceHost*>(p)->requestSave(slot ? slot : "", std::move(extra));
+        };
+        a.processLoadGame = [](void* p, const char* slot) -> uint64_t { return static_cast<IInstanceHost*>(p)->requestLoad(slot ? slot : ""); };
+        a.processGameStatus = [](void* p, uint64_t token, char* error, uint32_t capacity) -> int32_t {
+            std::string why;
+            const int status = static_cast<IInstanceHost*>(p)->requestStatus(token, &why);
+            if (error && capacity) std::snprintf(error, capacity, "%s", why.c_str());
+            return status;
+        };
+        a.serverRestored = [](void* s) -> int32_t { return static_cast<MapInstance*>(s)->restored() ? 1 : 0; };
+        a.componentSetTransient = [](void* reg, const char* name) -> int32_t {
+            return static_cast<ComponentRegistry*>(reg)->setTransient(name ? name : "") ? 1 : 0;
+        };
         a.clientMap = [](void* c, const char** map, uint32_t* instance) -> uint32_t {
             const ClientHost* client = static_cast<ClientHost*>(c);
             if (map) *map = client->map().c_str();
@@ -322,6 +364,7 @@ public:
         x_.rpc(h_, from, id, p.data(), static_cast<int32_t>(p.size()));
     }
     void onTick(float dt) override { x_.tick(h_, dt); }
+    void onIdle() override { x_.idle(h_); }
 
 private:
     const abi::ManagedExports& x_;
@@ -341,6 +384,7 @@ public:
         x_.rpc(h_, from, id, p.data(), static_cast<int32_t>(p.size()));
     }
     int onPauseRequest(ClientId from, bool pause) override { return x_.pauseRequested(h_, from, pause ? 1 : 0); }
+    void onIdle() override { x_.idle(h_); }
 
 private:
     const abi::ManagedExports& x_;

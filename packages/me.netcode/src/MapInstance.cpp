@@ -186,6 +186,11 @@ void MapInstance::start() {
     if (listener_) listener_->onStart();
 }
 
+void MapInstance::idle() {
+    const LogContext log(logName_.c_str());
+    if (listener_) listener_->onIdle();
+}
+
 // ---------------------------------------------------------------- characters
 
 void MapInstance::handleInput(ClientId client, BitReader& r) {

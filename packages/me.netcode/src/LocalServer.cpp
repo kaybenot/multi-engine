@@ -58,7 +58,11 @@ bool LocalServer::start() {
     server_->setInstanceCallbacks(
         [this](MapInstance& instance) {
             notifyInstanceCreated(packages_, instance);
-            if (scenes_) {
+            if (const nlohmann::json* saved = instance.restoredWorld()) {  // a loaded saved game: its world, its ids
+                std::vector<EntityId> created;  // (another version's differences: ServerHost::restoreState reports them)
+                scene::loadWorld(instance.world(), *saved, &created, nullptr, true);
+                logInfo("{}: loaded from a saved game ({} entities)", instance.name(), created.size());
+            } else if (scenes_) {
                 size_t entities = 0;
                 std::vector<std::string> warnings;
                 scenes_(instance.map(), [&](const nlohmann::json& scene) {

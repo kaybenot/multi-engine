@@ -71,6 +71,8 @@ struct PlaySettings {
 //  - Net.IsLocal of the play server: singleplayer true, multiplayer false, both: as the last request.
 //  - Leave: that test client starts again offline (fresh game code, Mode None), like a game client
 //    going back to its menu; the play server keeps running (Stop ends play mode).
+//  - StartLocal with a saved game (LocalGame::save) loads it into the play server (every test client
+//    goes to its saved place); Leave saves the game there first, like a local game.
 class PlaySession final : public ISessionControl {
 public:
     PlaySession(IGameModule& module, PlaySettings settings, const PackageSet* modules = nullptr);
@@ -110,6 +112,7 @@ private:
     struct TestClient {
         int index = 0;  // the test client's number (its listener, start map, link)
         SessionMode mode = SessionMode::None;
+        std::string save;  // StartLocal's slot: loaded into the play server, saved there on Leave
     };
     SessionMode initialMode() const;
     std::unique_ptr<ClientHost> makeClient(int index);
@@ -118,6 +121,7 @@ private:
     void restartLeaving();
     std::vector<TestClient> states_;  // parallel to clients_
     std::vector<int> leaving_;        // test client numbers to start again offline (Leave)
+    std::string pendingLoad_;         // a saved game StartLocal asked for, loaded before the next tick
     IGameModule& module_;
     const PackageSet* modules_;
     PlaySettings settings_;
