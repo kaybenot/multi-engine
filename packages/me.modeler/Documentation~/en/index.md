@@ -49,6 +49,7 @@ Over the scene view the modeler shows its panels:
 - A single click instead of a drag makes the shape at the size set in the Modeler window (the *Tool* section).
 - Shapes stand on the floor (y = 0) or on top of other shapes. The grid step and height step are in the *Grid and snapping* section. Ctrl does the opposite of the snap setting, and *Snap to corners* catches the corners of other shapes.
 - A new object gets the palette's color and a `Mesh` collider, so characters walk on it as it looks: up stairs, ramps and arches. The collider can be switched off in the *New objects* section.
+- A new object also gets the `Static` component: level geometry the server does not replicate (every process loads it from the scene). Leave it off a shape that has to move (a door, a platform with a Kinematic `RigidBody`): Inspector → remove `Static`.
 - Until its geometry is edited by hand, an object stays a shape. Its size, steps, sides, opening or thickness change in the *Selected object* section, and the faces keep their colors.
 
 **Cut opening.** Drag a rectangle on a face of a shape to make a hole through it (a door, a window, a tunnel).

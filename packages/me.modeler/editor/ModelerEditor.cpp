@@ -426,6 +426,9 @@ EntityId ModelerEditor::createGraybox(const PolyMesh& mesh, const std::string& n
             model->mesh = id;
         }
     if (settings_.collider) addMeshCollider(e);
+    // level geometry: never replicated, every process loads it from the scene (Static); a shape that
+    // has to move (a door, a platform) gets it removed in the inspector
+    if (const ComponentId staticId = world.registry().idOf("MultiEngine.Static"); staticId != kInvalidComponent) world.add(staticId, e);
     context_->markSceneChanged();
     context_->selectEntity(e);
     return e;

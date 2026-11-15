@@ -49,6 +49,7 @@ Nad widokiem sceny modeler pokazuje swoje panele:
 - Pojedyncze kliknięcie zamiast przeciągania tworzy kształt o rozmiarze z okna Modeler (sekcja *Narzędzie*).
 - Kształty stawia się na podłodze (y = 0) albo na górze innych brył. Krok siatki i krok wysokości ustawia się w sekcji *Siatka i przyciąganie*. Ctrl odwraca przyciąganie, a *Przyciągaj do narożników* zaczepia punkty o rogi innych brył.
 - Nowy obiekt dostaje kolor z palety i kolizję `Mesh`, więc postać chodzi po nim tak, jak wygląda: po schodach, rampach i łukach. Kolizję można wyłączyć w sekcji *Nowe obiekty*.
+- Nowy obiekt dostaje też komponent `Static`: to geometria poziomu, której serwer nie replikuje (każdy proces wczytuje ją ze sceny). Bryłę, która ma się ruszać (drzwi, platforma z `RigidBody` Kinematic), zostaw bez niego (Inspektor → usuń `Static`).
 - Dopóki geometria nie jest edytowana ręcznie, obiekt pozostaje kształtem. Jego wymiary, stopnie, boki, otwór czy grubość zmienia się w sekcji *Zaznaczony obiekt*, a ściany zachowują swoje kolory.
 
 **Cięcie otworu.** Przeciągnij prostokąt na ścianie bryły, a powstanie przelotowy otwór (drzwi, okno, tunel).
