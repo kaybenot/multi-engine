@@ -21,6 +21,7 @@
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Platform.h"
 #include "me/editor/I18n.h"
 
 using namespace me;
@@ -564,6 +565,73 @@ static void testNewProjectGameTypes() {
     fs::remove_all(parent, ec);
 }
 
+// The API and documentation tools for AI assistants without the editor (Engine.Tools api, api-overview, docs),
+// run the way the editor's MCP tools run them (engineToolsCommand): only the packages a project uses, the others
+// on request and marked, the overview file, the documentation pages.
+static void testEngineToolsForAi() {
+    namespace fs = std::filesystem;
+    const fs::path engine = ME_SOURCE_DIR;
+    std::error_code ec;
+    if (!fs::exists(engine / "bin" / "tools" / "Engine.Tools.dll", ec)) {
+        std::printf("  skipped: bin/tools/Engine.Tools.dll is not built (build.bat)\n");
+        return;
+    }
+    const fs::path parent = fs::temp_directory_path() / "me_editor_tests_ai";
+    fs::remove_all(parent, ec);
+    Project project;
+    std::string error;
+    CHECK(createProject(engine, parent, "AiGame", GameType::Singleplayer, project, &error));
+    project.settings.packages.enabled["me.ui"] = false;  // a package the project does not use
+    CHECK(project.saveSettings(&error));
+    auto run = [&](std::vector<std::string> args, int* code = nullptr) {
+        args.insert(args.end(), {"--engine", engine.string(), "--project", project.root.string()});
+        std::string out;
+        const int exit = runCaptured(engineToolsCommand(engine, args), [&](std::string_view line) {
+            out.append(line);
+            out.push_back('\n');
+        });
+        if (code) *code = exit;
+        return out;
+    };
+    int code = -1;
+    std::string out = run({"api", "World"}, &code);
+    CHECK(code == 0 && out.find("type MultiEngine.World  [core") != std::string::npos);
+    out = run({"api", "Ui"});
+    CHECK(out.find("more in packages this project does not use") != std::string::npos);
+    CHECK(out.find("[me.ui]") == std::string::npos);
+    out = run({"api", "Ui", "--all"});
+    CHECK(out.find("(package me.ui is disabled)") != std::string::npos);
+    out = run({"api", "save games slot"});
+    CHECK(out.find("[core]") != std::string::npos);  // results name their package
+
+    const fs::path overview = project.root / "Library" / "AI" / "api-overview.md";
+    run({"api-overview", "--out", overview.string()}, &code);
+    std::ifstream in(overview, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(code == 0 && text.find("## Core (Engine.Managed)") != std::string::npos);
+    CHECK(text.find("(me.ui)") == std::string::npos && text.find("(me.physics)") != std::string::npos);
+    CHECK(text.find("`Session`") != std::string::npos);
+    CHECK(text.size() / 4 < 12000);  // a few thousand tokens
+    out = run({"api-overview", "me.ui"});
+    CHECK(out.find("UI (me.ui) (not used by this project)") != std::string::npos);
+
+    out = run({"docs", "list", "--json"}, &code);
+    const json pages = json::parse(out, nullptr, false);
+    CHECK(code == 0 && pages.is_object() && pages.contains("pages"));
+    bool manual = false, disabledMarked = false;
+    if (pages.is_object() && pages.contains("pages"))
+        for (const json& p : pages["pages"]) {
+            manual |= p.value("id", std::string()) == "manual/09-single-and-multiplayer";
+            disabledMarked |= p.value("id", std::string()).rfind("packages/me.ui/", 0) == 0 && p.value("packageDisabled", false);
+        }
+    CHECK(manual && disabledMarked);
+    out = run({"docs", "read", "manual/02-scripting"}, &code);
+    CHECK(code == 0 && out.rfind("# ", 0) == 0);
+    run({"docs", "read", "manual/no-such-page"}, &code);
+    CHECK(code == 1);
+    fs::remove_all(parent, ec);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -577,7 +645,8 @@ int main() {
                           {"cells of a streaming map", testSceneCells},
                           {"themes", testThemes},
                           {"translation domains", testTranslationDomains},
-                          {"new projects by game type", testNewProjectGameTypes}};
+                          {"new projects by game type", testNewProjectGameTypes},
+                          {"engine tools for AI assistants (no editor)", testEngineToolsForAi}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

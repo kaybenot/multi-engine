@@ -24,12 +24,27 @@ internal static class Program
               Prints compiler and analyzer diagnostics of the game's scripts. Exit code 1 when
               there are errors (or warnings with --warnaserror).
 
+          Engine.Tools api <name or words> [--project <dir>] [--all] [--limit N]
+              The engine's C# API from its documentation files, without the editor: a type by name with
+              its members and examples, or every member matching the words. Only the packages the project
+              uses (--all: every package, the others marked "(package X is disabled)").
+
+          Engine.Tools api-overview [package | namespace] [--project <dir>] [--out <file>]
+              One line per public type of the packages the project uses, by package and namespace. The
+              editor writes it to Library/AI/api-overview.md.
+
+          Engine.Tools docs list [--language en|pl] [--json]
+          Engine.Tools docs read <id> [--language en|pl]
+              The documentation as Markdown: tutorials, manual, packages' manuals, README.
+
           Engine.Tools mcp [--url <http://127.0.0.1:port/mcp>]
               MCP server on stdin/stdout for AI assistants that start servers as programs (Claude
               Desktop, ...): forwards everything to the running editor (Window > AI Assistants (MCP)),
               which it finds through <user data>/MultiEngine/Editor/mcp.json.
 
-        <dir> of the engine defaults to the folder this tool was built into (bin/tools -> engine root).
+        <dir> of the engine defaults to the folder this tool was built into (bin/tools -> engine root); api, api-overview
+        and docs take it from the project (Library/Engine.props, written by the editor) when there is one. The project is
+        --project or the current folder when it is a game project.
         """;
 
     private static async Task<int> Main(string[] args)
@@ -65,6 +80,12 @@ internal static class Program
                     Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
                     return await new StdioBridge(protocolOut, Option("--url")).RunAsync(Console.OpenStandardInput());
                 }
+                case "api":
+                    return AiCommands.Api(args, Option);
+                case "api-overview":
+                    return AiCommands.ApiOverview(args, Option);
+                case "docs" when args.Length > 1 && args[1] is "list" or "read":
+                    return AiCommands.Docs(args, Option);
                 case "docs":
                 {
                     string output = Path.GetFullPath(Option("--out") ?? Path.Combine(engineDir, "bin", "docs"));

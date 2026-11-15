@@ -22,6 +22,10 @@ bool createProject(const std::filesystem::path& engineDir, const std::filesystem
 // only the files that are missing are written. Returns the files written.
 std::vector<std::filesystem::path> writeAiGuide(const std::filesystem::path& engineDir, const std::filesystem::path& projectRoot,
                                                 const std::string& projectName, GameType gameType, std::string* error);
+// The command line of Engine.Tools (bin/tools of the engine: Engine.Tools.exe, else dotnet Engine.Tools.dll) with
+// these arguments, quoted. The editor's AI tools run its api / api-overview / docs commands (BuiltinToolsProject.cpp).
+std::string engineToolsCommand(const std::filesystem::path& engineDir, const std::vector<std::string>& args);
+
 // Fills the placeholders of an AGENTS.md / CLAUDE.md template ({{NAME}}, {{NAMESPACE}}, {{GAME_INTRO}},
 // {{GAME_START}}): the first sentence and how the game starts and saves depend on the game type.
 void fillAiGuide(std::string& text, const std::string& projectName, GameType gameType);

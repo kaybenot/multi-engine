@@ -299,6 +299,12 @@ private:
     void drawPlaySettings();
     // Play settings that fit Player > Game type (singleplayer: one client, no simulated network).
     void playDefaultsForGameType();
+    // Runs Engine.Tools (api, api-overview, docs) for a tool call on a worker thread, with the engine folder and the
+    // open project; format turns its exit code and output into the answer.
+    ToolResult runEngineTools(ToolCall& call, std::vector<std::string> args, std::function<ToolResult(int exitCode, const std::string& output)> format);
+    // The files AI assistants read that the editor keeps up to date: Library/AI/api-overview.md (and AGENTS.md's
+    // generated part). Project open, packages changed, game type changed.
+    void refreshAiFiles();
     void drawHierarchy();
     void drawEditHierarchy();
     void drawPlayHierarchy();

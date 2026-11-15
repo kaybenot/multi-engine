@@ -332,6 +332,7 @@ bool EditorApp::openProject(const fs::path& folder) {
     swapInRebuiltPackages();  // libraries rebuilt while a previous editor had them loaded
     loadPackages();           // before the first refresh: importers are packages
     writeEngineProps();       // after the packages: their C# assemblies are referenced there
+    refreshAiFiles();         // Library/AI/api-overview.md for AI assistants (also after an engine update)
     {
         // editor extensions in Scripts/Editor or a package's Scripts/Editor: Game.Editor builds them
         // (projects made before it existed get the project file now)

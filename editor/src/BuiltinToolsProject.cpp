@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <regex>
+#include <thread>
 
 #include <SDL3/SDL_video.h>
 
@@ -103,198 +104,79 @@ const char* levelName(LogLevel level) {
     }
 }
 
-// ---- documentation sources: the manual, package manuals, the README
+// ---- Engine.Tools: the C# API and the documentation for AI tools (api, api-overview, docs list / read). The
+// editor runs the same commands an assistant can run without the editor (managed/Engine.Tools/AiCommands.cs),
+// so both give the same answers from one implementation.
 
-struct DocPage {
-    std::string id;     // "manual/02-scripting", "packages/me.physics/index", "readme"
-    std::string title;  // first "# " line
-    fs::path file;
-};
-
-std::string firstHeading(const fs::path& file) {
-    std::ifstream in(file);
-    for (std::string line; std::getline(in, line);)
-        if (line.rfind("# ", 0) == 0) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            return line.substr(2);
+// One argument on a command line (Windows rules: quotes, backslashes before a quote doubled).
+std::string commandArg(const std::string& arg) {
+    if (!arg.empty() && arg.find_first_of(" \t\"") == std::string::npos) return arg;
+    std::string out = "\"";
+    size_t backslashes = 0;
+    for (char c : arg) {
+        if (c == '\\') {
+            ++backslashes;
+            continue;
         }
-    return pathToUtf8(file.stem());
-}
-
-std::vector<DocPage> docPages(const fs::path& engineDir, const std::string& language) {
-    std::vector<DocPage> pages;
-    std::error_code ec;
-    auto addFolder = [&](const fs::path& base, const std::string& prefix) {
-        fs::path folder = base / language;
-        if (!fs::is_directory(folder, ec)) folder = base / "en";
-        if (!fs::is_directory(folder, ec)) return;
-        std::vector<fs::path> files;
-        for (const auto& e : fs::directory_iterator(folder, ec))
-            if (e.path().extension() == ".md") files.push_back(e.path());
-        std::sort(files.begin(), files.end());
-        for (const fs::path& f : files) pages.push_back({prefix + pathToUtf8(f.stem()), firstHeading(f), f});
-    };
-    addFolder(engineDir / "docs" / "tutorials", "tutorials/");
-    addFolder(engineDir / "docs" / "manual", "manual/");
-    for (const PackageManifest& m : PackageCatalog::instance().packages())
-        if (!m.folder.empty()) addFolder(m.folder / "Documentation~", "packages/" + m.id + "/");
-    if (fs::exists(engineDir / "README.md", ec)) pages.push_back({"readme", "Engine overview (README)", engineDir / "README.md"});
-    return pages;
-}
-
-// ---- C# API reference from the XML documentation files next to the assemblies
-
-struct ApiMember {
-    std::string id;       // "T:MultiEngine.World", "M:MultiEngine.World.Get``1(MultiEngine.EntityId)"
-    std::string name;     // "MultiEngine.World.Get<T>(EntityId)" (readable)
-    std::string text;     // summary, parameters, returns, remarks
-    std::string example;  // <example> code
-    std::string assembly;
-};
-
-std::string decodeEntities(std::string s) {
-    static const std::pair<const char*, const char*> kEntities[] = {{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&amp;", "&"}};
-    for (const auto& [from, to] : kEntities) {
-        size_t pos = 0;
-        while ((pos = s.find(from, pos)) != std::string::npos) {
-            s.replace(pos, std::strlen(from), to);
-            pos += std::strlen(to);
-        }
+        if (c == '"') out.append(backslashes * 2 + 1, '\\');
+        else out.append(backslashes, '\\');
+        backslashes = 0;
+        out += c;
     }
-    return s;
-}
-
-std::string shortCref(std::string cref) {
-    if (cref.size() > 2 && cref[1] == ':') cref = cref.substr(2);
-    const size_t paren = cref.find('(');
-    std::string head = paren == std::string::npos ? cref : cref.substr(0, paren);
-    const size_t dot = head.rfind('.');
-    return dot == std::string::npos ? head : head.substr(dot + 1);
-}
-
-// XML doc fragment -> plain text (see/paramref/c become text, other tags disappear).
-std::string xmlToText(const std::string& xml) {
-    static const std::regex see(R"re(<(?:see|seealso)\s+cref="([^"]+)"\s*/>)re");
-    static const std::regex seeLang(R"re(<see\s+langword="([^"]+)"\s*/>)re");
-    static const std::regex paramref(R"re(<(?:paramref|typeparamref)\s+name="([^"]+)"\s*/>)re");
-    static const std::regex tag(R"re(<[^>]+>)re");
-    static const std::regex spaces(R"re([ \t\r\n]+)re");
-    std::string out;
-    std::string rest = xml;
-    std::smatch m;
-    while (std::regex_search(rest, m, see)) {
-        out += m.prefix().str() + shortCref(m[1].str());
-        rest = m.suffix().str();
-    }
-    out += rest;
-    out = std::regex_replace(out, seeLang, "$1");
-    out = std::regex_replace(out, paramref, "$1");
-    out = std::regex_replace(out, std::regex("<c>|</c>"), "`");
-    out = std::regex_replace(out, tag, "");
-    out = std::regex_replace(out, spaces, " ");
-    out = decodeEntities(out);
-    while (!out.empty() && out.front() == ' ') out.erase(out.begin());
-    while (!out.empty() && out.back() == ' ') out.pop_back();
-    return out;
-}
-
-std::string between(const std::string& s, const std::string& open, const std::string& close, size_t from = 0, size_t* end = nullptr) {
-    const size_t a = s.find(open, from);
-    if (a == std::string::npos) return {};
-    const size_t b = s.find(close, a + open.size());
-    if (b == std::string::npos) return {};
-    if (end) *end = b + close.size();
-    return s.substr(a + open.size(), b - a - open.size());
-}
-
-std::string readableName(std::string id) {
-    if (id.size() > 2 && id[1] == ':') id = id.substr(2);
-    // generic arity markers: Get``1 -> Get<T>, List`1 -> List<T>
-    id = std::regex_replace(id, std::regex("``\\d"), "<T>");
-    id = std::regex_replace(id, std::regex("`\\d"), "<T>");
-    id = std::regex_replace(id, std::regex("\\{[^}]*\\}"), "<T>");
-    // parameter types without their namespaces
-    const size_t paren = id.find('(');
-    if (paren != std::string::npos) {
-        std::string params = id.substr(paren);
-        params = std::regex_replace(params, std::regex("[A-Za-z_][A-Za-z0-9_]*\\."), "");
-        id = id.substr(0, paren) + params;
-    }
-    return id;
-}
-
-// Example code as written in the /// comment: without \r, the comment's indentation and empty edges.
-std::string dedent(const std::string& code) {
-    std::vector<std::string> lines;
-    size_t pos = 0;
-    while (pos <= code.size()) {
-        size_t end = code.find('\n', pos);
-        if (end == std::string::npos) end = code.size();
-        std::string line = code.substr(pos, end - pos);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        lines.push_back(line);
-        pos = end + 1;
-    }
-    while (!lines.empty() && lines.front().find_first_not_of(" \t") == std::string::npos) lines.erase(lines.begin());
-    while (!lines.empty() && lines.back().find_first_not_of(" \t") == std::string::npos) lines.pop_back();
-    size_t indent = std::string::npos;
-    for (const std::string& l : lines)
-        if (const size_t first = l.find_first_not_of(" \t"); first != std::string::npos) indent = std::min(indent, first);
-    std::string out;
-    for (const std::string& l : lines) out += (l.size() > indent && indent != std::string::npos ? l.substr(indent) : std::string()) + "\n";
-    return out;
-}
-
-std::vector<ApiMember> parseXmlDocs(const fs::path& file) {
-    std::vector<ApiMember> out;
-    const std::string xml = readText(file);
-    const std::string assembly = pathToUtf8(file.stem());
-    size_t pos = 0;
-    while ((pos = xml.find("<member name=\"", pos)) != std::string::npos) {
-        const size_t nameStart = pos + 14;
-        const size_t nameEnd = xml.find('"', nameStart);
-        const size_t bodyStart = xml.find('>', nameEnd);
-        const size_t close = xml.find("</member>", bodyStart);
-        if (nameEnd == std::string::npos || bodyStart == std::string::npos || close == std::string::npos) break;
-        ApiMember m;
-        m.id = decodeEntities(xml.substr(nameStart, nameEnd - nameStart));
-        m.name = readableName(m.id);
-        m.assembly = assembly;
-        const std::string body = xml.substr(bodyStart + 1, close - bodyStart - 1);
-        std::string text = xmlToText(between(body, "<summary>", "</summary>"));
-        size_t at = 0, end = 0;
-        for (;;) {
-            const size_t p = body.find("<param name=\"", at);
-            if (p == std::string::npos) break;
-            const size_t q = body.find('"', p + 13);
-            const std::string param = body.substr(p + 13, q - p - 13);
-            const std::string desc = xmlToText(between(body, ">", "</param>", q, &end));
-            text += "\n  " + param + ": " + desc;
-            at = end ? end : q;
-        }
-        if (std::string r = xmlToText(between(body, "<returns>", "</returns>")); !r.empty()) text += "\n  returns: " + r;
-        if (std::string r = xmlToText(between(body, "<remarks>", "</remarks>")); !r.empty()) text += "\n  " + r;
-        m.text = text;
-        m.example = dedent(decodeEntities(between(body, "<code>", "</code>")));
-        out.push_back(std::move(m));
-        pos = close;
-    }
-    return out;
-}
-
-const char* kindName(const std::string& id) {
-    if (id.size() < 2) return "";
-    switch (id[0]) {
-        case 'T': return "type";
-        case 'M': return "method";
-        case 'P': return "property";
-        case 'F': return "field";
-        case 'E': return "event";
-        default: return "";
-    }
+    out.append(backslashes * 2, '\\');
+    return out + "\"";
 }
 
 }  // namespace
+
+std::string engineToolsCommand(const fs::path& engineDir, const std::vector<std::string>& args) {
+    const fs::path tools = engineDir / "bin" / "tools";
+    std::error_code ec;
+    std::string command = fs::exists(tools / "Engine.Tools.exe", ec) ? quoted(tools / "Engine.Tools.exe") : "dotnet " + quoted(tools / "Engine.Tools.dll");
+    for (const std::string& a : args) command += " " + commandArg(a);
+    return command;
+}
+
+ToolResult EditorApp::runEngineTools(ToolCall& call, std::vector<std::string> args, std::function<ToolResult(int exitCode, const std::string& output)> format) {
+    args.push_back("--engine");
+    args.push_back(pathToUtf8(options_.engineDir));
+    if (projectOpen_) {  // the project's packages: what it uses
+        args.push_back("--project");
+        args.push_back(pathToUtf8(project_.root));
+    }
+    const std::string command = engineToolsCommand(options_.engineDir, args);
+    ToolReply reply = call.defer();
+    std::thread([command, reply, format = std::move(format)] {  // (a second or so: the editor keeps drawing)
+        std::string output;
+        const int code = runCaptured(command, [&](std::string_view line) {
+            output.append(line);
+            output.push_back('\n');
+        });
+        try {
+            reply.finish(format(code, output));
+        } catch (const std::exception& e) {
+            reply.finish(ToolResult::error(e.what()));
+        }
+    }).detach();
+    return ToolResult{};
+}
+
+void EditorApp::refreshAiFiles() {
+    if (!projectOpen_) return;
+    // Library/AI/api-overview.md: the API of the packages the project uses, for assistants that read files
+    // (also without the editor running). Written only when it changed.
+    const fs::path overview = project_.libraryDir() / "AI" / "api-overview.md";
+    const std::string command = engineToolsCommand(options_.engineDir, {"api-overview", "--out", pathToUtf8(overview), "--project",
+                                                                        pathToUtf8(project_.root), "--engine", pathToUtf8(options_.engineDir)});
+    std::thread([command] {
+        std::string output;
+        const int code = runCaptured(command, [&](std::string_view line) {
+            output.append(line);
+            output.push_back('\n');
+        });
+        if (code != 0) logWarn("Library/AI/api-overview.md was not written: {}", output);
+    }).detach();
+}
 
 // ============================================================================ play_run
 
@@ -1153,18 +1035,30 @@ void EditorApp::registerPlayTools() {
             },
     });
 
+    // The C# API and the documentation: Engine.Tools answers (the same commands work without the editor).
+    auto failed = [](int code, const std::string& output) {
+        return ToolResult::error("Engine.Tools failed (exit code " + std::to_string(code) + "): " + output +
+                                 (output.empty() ? "is the engine built? (build.bat writes bin/tools/Engine.Tools.dll)" : ""));
+    };
+
     tools_.add({
         .name = "docs_list",
         .title = "List documentation",
-        .description = "Pages of the engine's manual and of every package's manual (how scripting works, components, systems, "
-                       "networking, physics, rendering, database, ...). Read one with docs_read.",
+        .description = "Pages of the engine's manual, tutorials and every package's manual (how scripting works, components, systems, "
+                       "networking, single-player games, physics, rendering, database, ...). Read one with docs_read. Pages of packages "
+                       "the project does not use are marked packageDisabled. Without the editor: Engine.Tools docs list.",
         .input = ToolSchema().choice("language", "Language of the pages (default 'en')", {"en", "pl"}),
         .readOnly = true,
+        .timeoutSeconds = 60,
         .handler =
-            [this](const ToolArgs& args, ToolCall&) {
-                json list = json::array();
-                for (const DocPage& p : docPages(options_.engineDir, args.string("language", "en"))) list.push_back({{"id", p.id}, {"title", p.title}});
-                return ToolResult::json({{"pages", std::move(list)}});
+            [this, failed](const ToolArgs& args, ToolCall& call) {
+                return runEngineTools(call, {"docs", "list", "--json", "--language", args.string("language", "en")},
+                                      [failed](int code, const std::string& output) {
+                                          if (code != 0) return failed(code, output);
+                                          const json pages = json::parse(output, nullptr, false);
+                                          if (!pages.is_object()) return ToolResult::error("Engine.Tools: not JSON: " + output);
+                                          return ToolResult::json(pages);
+                                      });
             },
     });
 
@@ -1172,15 +1066,18 @@ void EditorApp::registerPlayTools() {
         .name = "docs_read",
         .title = "Read documentation",
         .description = "One page of the documentation (Markdown), by id from docs_list, e.g. 'manual/02-scripting' or "
-                       "'packages/me.physics/index'.",
+                       "'packages/me.physics/index'. Without the editor: Engine.Tools docs read <id>.",
         .input = ToolSchema().string("id", "Page id", true).choice("language", "Language (default 'en')", {"en", "pl"}),
         .readOnly = true,
+        .timeoutSeconds = 60,
         .handler =
-            [this](const ToolArgs& args, ToolCall&) {
-                const std::string id = args.string("id");
-                for (const DocPage& p : docPages(options_.engineDir, args.string("language", "en")))
-                    if (p.id == id || p.id == id + "/index" || lowerCase(p.id) == lowerCase(id)) return ToolResult::text(readText(p.file));
-                throw ToolError("No page '" + id + "' (docs_list shows the ids).");
+            [this, failed](const ToolArgs& args, ToolCall& call) {
+                return runEngineTools(call, {"docs", "read", args.string("id"), "--language", args.string("language", "en")},
+                                      [failed](int code, const std::string& output) {
+                                          if (code == 1) return ToolResult::error(output);  // no such page
+                                          if (code != 0) return failed(code, output);
+                                          return ToolResult::text(output);
+                                      });
             },
     });
 
@@ -1188,90 +1085,47 @@ void EditorApp::registerPlayTools() {
         .name = "csharp_api_search",
         .title = "Search the C# API",
         .description =
-            "Searches the engine's C# API reference (Engine.Managed and the packages' assemblies: World, EntityId, systems, "
-            "Net, events, physics, database, ...) by name or words of the description. With an exact type name "
-            "(e.g. 'MultiEngine.World') it returns that type with all its members and examples.",
-        .input = ToolSchema().string("query", "Words or a name, e.g. 'raycast', 'Instantiate', 'MultiEngine.ServerSystem'", true)
-                     .integer("limit", "At most this many results (default 25)"),
+            "Searches the engine's C# API reference (Engine.Managed and the assemblies of the packages this project uses: World, "
+            "EntityId, systems, Net, Session, SaveGames, events, physics, database, ...) by name or words of the description. With an "
+            "exact type name (e.g. 'MultiEngine.World' or 'World') it returns that type with all its members and examples. Every result "
+            "names its package; includeDisabled also searches packages the project does not use (marked '(package X is disabled)'). "
+            "Check an API here before using a type or method the project does not use yet. Without the editor: Engine.Tools api <query>.",
+        .input = ToolSchema()
+                     .string("query", "Words or a name, e.g. 'raycast', 'Instantiate', 'MultiEngine.ServerSystem'", true)
+                     .integer("limit", "At most this many results (default 25)")
+                     .boolean("includeDisabled", "Also packages the project does not use (default false)"),
         .readOnly = true,
+        .timeoutSeconds = 60,
         .handler =
-            [this](const ToolArgs& args, ToolCall&) {
-                static std::mutex cacheMutex;
-                static std::vector<ApiMember> cache;
-                static fs::file_time_type cacheStamp{};
-                std::lock_guard lock(cacheMutex);
-                std::error_code ec;
-                std::vector<fs::path> files;
-                fs::file_time_type stamp{};
-                for (const auto& e : fs::directory_iterator(options_.managedDir, ec)) {
-                    const std::string name = pathToUtf8(e.path().filename());
-                    if (e.path().extension() == ".xml" && (name.rfind("Engine.Managed", 0) == 0 || name.rfind("MultiEngine.", 0) == 0)) {
-                        files.push_back(e.path());
-                        stamp = std::max(stamp, fs::last_write_time(e.path(), ec));
-                    }
-                }
-                if (files.empty()) throw ToolError("No C# documentation files next to Engine.Managed.dll: build the engine with build.bat.");
-                if (cache.empty() || stamp != cacheStamp) {
-                    cache.clear();
-                    for (const fs::path& f : files) {
-                        auto members = parseXmlDocs(f);
-                        cache.insert(cache.end(), std::make_move_iterator(members.begin()), std::make_move_iterator(members.end()));
-                    }
-                    cacheStamp = stamp;
-                }
-                const std::string query = args.string("query");
-                const std::string q = lowerCase(query);
-                // an exact type: the type and its members
-                for (const ApiMember& t : cache) {
-                    if (t.id.rfind("T:", 0) != 0) continue;
-                    const std::string typeName = t.id.substr(2);
-                    const size_t dot = typeName.rfind('.');
-                    if (lowerCase(typeName) != q && lowerCase(typeName.substr(dot == std::string::npos ? 0 : dot + 1)) != q) continue;
-                    std::string out = "type " + t.name + " (" + t.assembly + ")\n" + t.text + "\n";
-                    if (!t.example.empty()) out += "\nExample:\n" + t.example + "\n";
-                    out += "\nMembers:\n";
-                    for (const ApiMember& m : cache) {
-                        if (m.id.size() < 3 || m.id[0] == 'T') continue;
-                        const std::string rest = m.id.substr(2);
-                        if (rest.rfind(typeName + ".", 0) != 0 || rest.find('.', typeName.size() + 1) < rest.find('(')) continue;
-                        out += "- " + std::string(kindName(m.id)) + " " + readableName(rest.substr(typeName.size() + 1)) + ": " + m.text + "\n";
-                        if (!m.example.empty()) out += "  Example:\n" + m.example + "\n";
-                    }
-                    return ToolResult::text(out);
-                }
-                // words: every word in the name or the text, names first
-                std::vector<std::string> words;
-                for (size_t i = 0; i < q.size();) {
-                    const size_t j = q.find(' ', i);
-                    std::string w = q.substr(i, j == std::string::npos ? std::string::npos : j - i);
-                    if (!w.empty()) words.push_back(w);
-                    if (j == std::string::npos) break;
-                    i = j + 1;
-                }
-                std::vector<std::pair<int, const ApiMember*>> hits;
-                for (const ApiMember& m : cache) {
-                    const std::string name = lowerCase(m.name);
-                    const std::string text = lowerCase(m.text);
-                    int score = 0;
-                    bool all = true;
-                    for (const std::string& w : words) {
-                        if (name.find(w) != std::string::npos) score += 3;
-                        else if (text.find(w) != std::string::npos) score += 1;
-                        else all = false;
-                    }
-                    if (all && score > 0) hits.push_back({score + (m.id[0] == 'T' ? 1 : 0), &m});
-                }
-                std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-                const size_t limit = static_cast<size_t>(std::clamp<int64_t>(args.integer("limit", 25), 1, 200));
-                std::string out;
-                for (size_t i = 0; i < hits.size() && i < limit; ++i) {
-                    const ApiMember& m = *hits[i].second;
-                    std::string text = m.text;
-                    if (text.size() > 300) text = text.substr(0, 300) + "...";
-                    out += std::string(kindName(m.id)) + " " + m.name + "\n  " + text + "\n";
-                }
-                if (out.empty()) return ToolResult::text("Nothing found for '" + query + "'.");
-                return ToolResult::text(std::to_string(hits.size()) + " found" + (hits.size() > limit ? " (showing " + std::to_string(limit) + ")" : "") + ":\n" + out);
+            [this, failed](const ToolArgs& args, ToolCall& call) {
+                std::vector<std::string> command = {"api", args.string("query"), "--limit",
+                                                    std::to_string(std::clamp<int64_t>(args.integer("limit", 25), 1, 200))};
+                if (args.boolean("includeDisabled", false)) command.push_back("--all");
+                return runEngineTools(call, std::move(command), [failed](int code, const std::string& output) {
+                    return code == 0 ? ToolResult::text(output) : failed(code, output);
+                });
+            },
+    });
+
+    tools_.add({
+        .name = "api_overview",
+        .title = "Overview of the C# API",
+        .description =
+            "A map of the engine's C# API for this project: one line per public type (what it is for), grouped by package (only the "
+            "packages the project uses) and namespace, a few thousand tokens. Read it once to know what exists; then csharp_api_search "
+            "for a type's members and examples. 'filter' narrows it to a package ('me.physics', 'core') or a namespace "
+            "('MultiEngine.Editor'). The same text is in Library/AI/api-overview.md of the project (kept up to date by the editor) and "
+            "comes from Engine.Tools api-overview without the editor.",
+        .input = ToolSchema().string("filter", "A package id or a namespace (default: everything the project uses)"),
+        .readOnly = true,
+        .timeoutSeconds = 60,
+        .handler =
+            [this, failed](const ToolArgs& args, ToolCall& call) {
+                std::vector<std::string> command = {"api-overview"};
+                if (args.has("filter") && !args.string("filter").empty()) command.push_back(args.string("filter"));
+                return runEngineTools(call, std::move(command), [failed](int code, const std::string& output) {
+                    return code == 0 ? ToolResult::text(output) : failed(code, output);
+                });
             },
     });
 }

@@ -114,6 +114,7 @@ void EditorApp::reloadPackages() {
     savePrefabIfChanged();
     loadPackages();
     writeEngineProps();  // the game's C# projects reference the C# assemblies of the enabled packages
+    refreshAiFiles();    // the API overview for AI assistants: only the packages the project uses
 #ifdef ME_WITH_DOTNET
     // C# assemblies of packages come and go with them: C# starts over for this project
     if (managedModule_) {
