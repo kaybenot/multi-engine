@@ -473,6 +473,46 @@ void EditorApp::registerProjectTools() {
     });
 
     tools_.add({
+        .name = "project_create",
+        .title = "Create project",
+        .description = "Creates a new game project from the engine's template exactly like File > New Project (folder <parent>/<name>, "
+                       "C# namespace from the name, AGENTS.md / CLAUDE.md for the game type) and opens it, closing the current one. "
+                       "With git = true (default) it also makes a git repository with a first commit, like the dialog's checkbox. The "
+                       "engine's path is never written into the project (the editor keeps it in Library/Engine.props).",
+        .input = ToolSchema()
+                     .string("name", "Project name, e.g. 'MyGame' (the folder's name too)", true)
+                     .string("parent", "Folder the project folder goes into (absolute path)", true)
+                     .choice("gameType", "multiplayer (default), singleplayer or both", {"multiplayer", "singleplayer", "both"})
+                     .boolean("git", "Create a git repository with a first commit (default true)")
+                     .choice("unsaved", "If the open scene has unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
+        .destructive = true,
+        .timeoutSeconds = 300,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                if (projectOpen_ && edit_.dirty()) {
+                    const std::string unsaved = args.string("unsaved", "fail");
+                    if (unsaved == "save") {
+                        if (edit_.file().empty() || !saveScene()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
+                    } else if (unsaved != "discard") {
+                        throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
+                    }
+                }
+                const std::string type = args.string("gameType", "multiplayer");
+                const GameType gameType = type == "singleplayer" ? GameType::Singleplayer : type == "both" ? GameType::Both : GameType::Multiplayer;
+                Project created;
+                std::string error;
+                if (!createProject(options_.engineDir, pathFromUtf8(args.string("parent")), args.string("name"), gameType, created, &error))
+                    throw ToolError("Cannot create the project: " + error);
+                logInfo("{}", trf("Project created: {}", pathToUtf8(created.root)));
+                if (session_) stopPlay();
+                if (!openProject(created.root)) throw ToolError("Created, but it could not be opened (see console_read).");
+                const bool git = args.boolean("git", true);
+                if (git) initRepository(git_, created.root, options_.engineDir, true);
+                return ToolResult::json({{"project", project_.name}, {"folder", pathToUtf8(project_.root)}, {"gameType", type}, {"git", git}});
+            },
+    });
+
+    tools_.add({
         .name = "editor_quit",
         .title = "Close the editor",
         .description = "Closes the editor normally (like File > Exit): play mode stops, settings are saved and the next start shows "
