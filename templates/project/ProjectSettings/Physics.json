@@ -1,8 +1,17 @@
 {
-  "gravity": [0.0, -9.81, 0.0],
-  "simulationRate": 60.0,
-  "maxBodies": 65536,
   "characterPushStrength": 200.0,
-  "layers": ["Default", "Player", "Enemy", "Item"],
-  "ignoredLayerPairs": []
+  "gravity": [
+    0.0,
+    -9.81,
+    0.0
+  ],
+  "ignoredLayerPairs": [],
+  "layers": [
+    "Default",
+    "Player",
+    "Enemy",
+    "Item"
+  ],
+  "maxBodies": 65536,
+  "simulationRate": 60.0
 }
