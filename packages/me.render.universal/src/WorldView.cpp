@@ -87,7 +87,6 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
     const ComponentRegistry& reg = world.registry();
     const ComponentId transformId = reg.idOf(kTransformName);
     const ComponentId modelId = reg.idOf(kModelName);
-    const ComponentId colliderId = reg.idOf(kColliderName);
     const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
     const ComponentId foliageId = reg.idOf(kFoliageName);
     if (transformId == kInvalidComponent) return;
@@ -109,14 +108,15 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
             appendFoliageItems(renderer, t, *foliage, camera, out);
             continue;
         }
+        // Only models are drawn. Everything else with a Transform (sounds, effects, lights, cameras, colliders, spawners,
+        // game data) has nothing to show in the game; the editor's Scene view marks those itself.
         const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
-        if (!model && colliderId != kInvalidComponent && world.has(colliderId, e)) continue;  // collision only: invisible
-        if (!model && (isLightOnly(world, e, modelId) || isCameraOnly(world, e, modelId))) continue;  // lights and cameras are not drawn
+        if (!model) continue;
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (client) client->sampleTransform(e, t);
         DrawItem item = makeDrawItem(renderer, t, model);
         item.entity = e;  // motion vectors: its transform last frame
-        if (model) applySkinPose(world, e, item);
+        applySkinPose(world, e, item);
         appendModelItems(renderer, item, model, out);
     }
 }

@@ -73,8 +73,9 @@ inline void appendModelItems(SceneRenderer& renderer, const DrawItem& item, cons
     }
 }
 
-// Every entity with a Transform. With a client, positions are interpolated (what the player sees).
-// Entities that are only a light or a camera (no Model) and ServerOnly entities are not drawn.
+// Every entity with a Transform and a Model (a Model without a mesh: the placeholder cube), and Foliage. With a
+// client, positions are interpolated (what the player sees). Entities without a Model (sounds, effects, lights,
+// cameras, colliders, markers) and ServerOnly entities are not drawn.
 void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientHost* client, std::vector<DrawItem>& out);
 
 // True for entities that are only a light (any light component, no Model).
