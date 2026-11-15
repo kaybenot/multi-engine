@@ -210,15 +210,33 @@ public sealed class InputAction
         _taps = 0;
     }
 
-    internal unsafe void Update(NativeInput* s, float dt, in InputControls.Shaping shaping)
+    // "Map/Action" and "Action" in UTF-8: what simulated input (NativeInput.Simulated) names
+    private byte[]? _keyUtf8, _nameUtf8;
+
+    // devices = false: the view has no focus, only simulated input counts
+    internal unsafe void Update(NativeInput* s, float dt, in InputControls.Shaping shaping, bool devices = true)
     {
         Vector2 best = default;
         bool pressedFlag = false;
-        foreach (var b in BindingList)
+        if (devices)
+            foreach (var b in BindingList)
+            {
+                var v = ReadBinding(b, s, shaping, out bool p);
+                pressedFlag |= p;
+                if (v.LengthSquared() > best.LengthSquared()) best = v;
+            }
+        if (s->SimulatedCount > 0)
         {
-            var v = ReadBinding(b, s, shaping, out bool p);
-            pressedFlag |= p;
-            if (v.LengthSquared() > best.LengthSquared()) best = v;
+            _keyUtf8 ??= System.Text.Encoding.UTF8.GetBytes(Key);
+            _nameUtf8 ??= System.Text.Encoding.UTF8.GetBytes(Name);
+            uint count = Math.Min(s->SimulatedCount, NativeInput.SimulatedSlots);
+            for (int i = 0; i < count; i++)
+            {
+                var slot = NativeInput.Slot(s, i);
+                if (!slot.Name.SequenceEqual(_keyUtf8) && !slot.Name.SequenceEqual(_nameUtf8)) continue;
+                var v = new Vector2(slot.X, slot.Y);
+                if (v.LengthSquared() > best.LengthSquared()) best = v;
+            }
         }
         Vector = Type == InputActionType.Vector2 ? best : new Vector2(best.X, 0);
         Value = Type == InputActionType.Vector2 ? best.Length() : best.X;

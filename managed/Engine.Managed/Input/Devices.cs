@@ -172,7 +172,10 @@ public enum GamepadButton
 internal unsafe struct NativeInput
 {
     public const int KeyCount = 512;
-    public const int Size = 1720;  // sizeof(me::InputState)
+    public const int Size = 2236;  // sizeof(me::InputState)
+    public const int SimulatedSlots = 8;
+    public const int SimulatedNameSize = 56;
+    public const int SimulatedSlotSize = SimulatedNameSize + 8;  // name, x, y
     public fixed byte Keys[KeyCount];
     public fixed byte Pressed[KeyCount];
     public fixed byte Released[KeyCount];
@@ -199,4 +202,29 @@ internal unsafe struct NativeInput
     public fixed ushort Repeated[8];    // scancodes that auto-repeated this frame
     public uint RepeatedCount;
     public int TextInput;               // 1 while a text field wants typed text
+    // Actions held by a tool instead of a device (the editor's play_input over MCP): SimulatedSlots
+    // slots of { name[56] "Map/Action" or "Action", zero terminated; float x; float y }.
+    public fixed byte Simulated[SimulatedSlots * SimulatedSlotSize];
+    public uint SimulatedCount;
+
+    /// <summary>One slot of <see cref="Simulated"/>: the name (without the terminator) and the value.</summary>
+    public readonly ref struct SimulatedSlot
+    {
+        public readonly ReadOnlySpan<byte> Name;
+        public readonly float X, Y;
+        public SimulatedSlot(ReadOnlySpan<byte> name, float x, float y)
+        {
+            Name = name;
+            X = x;
+            Y = y;
+        }
+    }
+
+    public static SimulatedSlot Slot(NativeInput* s, int index)
+    {
+        byte* p = s->Simulated + index * SimulatedSlotSize;
+        var name = new ReadOnlySpan<byte>(p, SimulatedNameSize);
+        int end = name.IndexOf((byte)0);
+        return new SimulatedSlot(end < 0 ? name : name[..end], *(float*)(p + SimulatedNameSize), *(float*)(p + SimulatedNameSize + 4));
+    }
 }

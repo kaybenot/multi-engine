@@ -94,6 +94,10 @@ Do rzeczy, które nie są akcjami: `Input.MousePosition` (piksele od lewego gór
 
 `Input.CursorLocked = true` ukrywa kursor i trzyma go w oknie, więc mysz tylko obraca kamerę. W edytorze Esc oddaje mysz, a kliknięcie w okno Gra zabiera ją z powrotem.
 
+### Wejście symulowane (testy, asystenci AI)
+
+Akcję można też „nacisnąć” bez urządzenia: narzędzie MCP `play_input` (i lista `inputs` w `play_run`) wciska, przytrzymuje i puszcza akcje albo ustawia wartość osi wybranemu klientowi trybu gry. W C++ to `ClientHost::simulateAction("Player/Jump", 1, 0, sekundy)`. Wartość jest łączona z urządzeniami (wygrywa silniejsza), działa bez fokusu okna, a interakcje (przytrzymanie, stuknięcie) liczą się jak dla klawisza. Kod gry nie musi nic o tym wiedzieć.
+
 ## Kamery
 
 Kamera to encja z komponentem [Camera](api:Camera) i [Transform](api:Transform). Klient rysuje to, co widzi kamera o najwyższym `Priority`, patrząc wzdłuż osi „do przodu” encji (-Z). Bez kamery widać czarny ekran z napisem *No camera*.

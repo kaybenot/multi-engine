@@ -83,6 +83,18 @@ struct InputState {
     // Set by whoever edits text (package me.ui while a text field has focus): 1 = the window turns
     // on text input (and the IME), so `text` gets filled.
     int32_t textInput;
+    // Input actions held by a tool instead of a device (tests, the editor's play_input for AI
+    // assistants): "Map/Action" or "Action" with a value (buttons x = 1, axes x, Vector2 x / y).
+    // Merged with the devices, and counted even when the view has no focus. Filled by ClientHost
+    // (ClientHost::simulateAction), read by C# like everything else here.
+    struct SimulatedAction {
+        char name[56];  // zero terminated
+        float x;
+        float y;
+    };
+    static constexpr int kSimulatedCount = 8;
+    SimulatedAction simulated[kSimulatedCount];
+    uint32_t simulatedCount;
 
     void clear() { std::memset(this, 0, sizeof(*this)); }
     // Call after every frame: per-frame values back to zero, held keys stay.
@@ -125,6 +137,6 @@ struct InputState {
         for (float& a : gamepadAxes) a = 0.0f;
     }
 };
-static_assert(sizeof(InputState) == 1720, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
+static_assert(sizeof(InputState) == 2236, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
 
 }  // namespace me

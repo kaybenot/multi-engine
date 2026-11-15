@@ -216,6 +216,51 @@ void EditorApp::refreshAiFiles() {
 
 // ============================================================================ play_run
 
+std::string EditorApp::applyPlayInput(const json& step) {
+    if (!session_) throw ToolError("Play mode is not running (play_start).");
+    if (!step.is_object()) throw ToolError("An input step is an object: {\"action\": \"Player/Jump\", \"mode\": \"press\"}.");
+    const std::string mode = step.value("mode", std::string("press"));
+    const int client = static_cast<int>(step.value("client", static_cast<int64_t>(gameClient_)));
+    if (client < 0 || client >= session_->clientCount()) throw ToolError("client must be 0.." + std::to_string(session_->clientCount() - 1));
+    ClientHost& host = session_->client(client);
+    if (mode == "releaseAll") {
+        host.releaseSimulated();
+        return "client" + std::to_string(client) + ": released everything";
+    }
+    const std::string action = step.value("action", std::string());
+    if (action.empty()) throw ToolError("Name the input action, e.g. 'Player/Jump' or 'Jump' (Project Settings > Input).");
+    // the action must exist: a typo would otherwise silently do nothing
+    bool known = false;
+    if (const auto& maps = project_.settings.section("Input"); maps.is_object() && maps.contains("maps") && maps["maps"].is_array())
+        for (const json& map : maps["maps"])
+            if (map.is_object() && map.contains("actions") && map["actions"].is_array())
+                for (const json& a : map["actions"]) {
+                    const std::string name = a.value("name", std::string());
+                    if (name == action || map.value("name", std::string()) + "/" + name == action) known = true;
+                }
+    if (!known) throw ToolError("No input action '" + action + "' (Project Settings > Input; use 'Map/Action' or 'Action').");
+    const double seconds = step.value("seconds", mode == "press" ? 0.1 : 0.0);
+    const float x = static_cast<float>(step.value("x", 1.0)), y = static_cast<float>(step.value("y", 0.0));
+    const std::string who = "client" + std::to_string(client) + " " + action;
+    if (mode == "press") {
+        host.simulateAction(action, 1.0f, 0.0f, std::max(seconds, 0.05));
+        return who + ": pressed";
+    }
+    if (mode == "hold") {
+        host.simulateAction(action, 1.0f, 0.0f, seconds);
+        return who + (seconds > 0 ? ": held for " + std::to_string(seconds) + " s" : ": held until released");
+    }
+    if (mode == "value") {
+        host.simulateAction(action, x, y, seconds);
+        return who + ": value (" + std::to_string(x) + ", " + std::to_string(y) + ")";
+    }
+    if (mode == "release") {
+        host.releaseSimulated(action);
+        return who + ": released";
+    }
+    throw ToolError("mode must be press, hold, release, value or releaseAll.");
+}
+
 void EditorApp::updatePlayWatches() {
     if (playWatches_.empty()) return;
     for (size_t i = 0; i < playWatches_.size();) {
@@ -224,6 +269,15 @@ void EditorApp::updatePlayWatches() {
         if (!session_) {
             reason = "play mode stopped";
         } else {
+            // the input sequence: every step whose time has come
+            while (w.nextInput < w.inputs.size() && session_->time() - w.startTime >= w.inputs[w.nextInput].at) {
+                try {
+                    applyPlayInput(w.inputs[w.nextInput].step);
+                } catch (const ToolError& e) {
+                    w.inputErrors.push_back("inputs[" + std::to_string(w.nextInput) + "]: " + e.what());
+                }
+                ++w.nextInput;
+            }
             // new console lines: errors and the log condition
             LogBuffer::instance().forEach([&](const LogBuffer::Line& line) {
                 if (line.seq <= w.checkedSeq || !reason.empty()) return;
@@ -273,6 +327,12 @@ void EditorApp::finishPlayWatch(PlayWatch& w, const std::string& reason) {
     if (warnings.size() > 20) warnings.resize(20);
     if (info.size() > static_cast<size_t>(w.maxLogLines)) info.erase(info.begin(), info.end() - w.maxLogLines);
     out["errors"] = errors;
+    if (!w.inputs.empty()) {
+        out["inputsApplied"] = std::to_string(w.nextInput) + " / " + std::to_string(w.inputs.size());
+        if (!w.inputErrors.empty()) out["inputErrors"] = w.inputErrors;
+        if (session_)  // nothing stays held after the scenario
+            for (int i = 0; i < session_->clientCount(); ++i) session_->client(i).releaseSimulated();
+    }
     if (!warnings.empty()) out["warnings"] = warnings;
     if (!info.empty()) out["log"] = info;
     out["lastConsoleSeq"] = LogBuffer::instance().lastSeq();
@@ -866,6 +926,36 @@ void EditorApp::registerPlayTools() {
     });
 
     tools_.add({
+        .name = "play_input",
+        .title = "Simulate player input",
+        .description =
+            "Plays the player for one client of running play mode: presses, holds or releases an input action (Project Settings > "
+            "Input: 'Player/Jump' or just 'Jump') or holds an axis / Vector2 value, as if the player did it with a key or a stick "
+            "(the Game view does not need focus, any client works). mode 'press': a short press (0.1 s); 'hold': held for "
+            "'seconds' (0 = until released; longer than an action's hold time completes a Hold interaction, e.g. Interact); "
+            "'value': x (and y for Vector2) for 'seconds', e.g. Move x=0 y=1 for 2 s walks forward; 'release'; 'releaseAll'. "
+            "To test a whole scenario in one call give play_run a list of timed 'inputs' instead.",
+        .input = ToolSchema()
+                     .string("action", "Input action, 'Map/Action' or 'Action' (not needed for releaseAll)")
+                     .choice("mode", "What to do (default press)", {"press", "hold", "value", "release", "releaseAll"})
+                     .integer("client", "Client index 0, 1, ... (default: the client in the Game view)")
+                     .number("seconds", "press / hold / value: how long (press default 0.1, hold / value default 0 = until released)")
+                     .number("x", "value: X (axis value, stick right; default 1)")
+                     .number("y", "value: Y (stick up; default 0)"),
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireProject();
+                const std::string done = applyPlayInput(args.all());
+                json held = json::array();
+                const int client = static_cast<int>(args.integer("client", gameClient_));
+                const ClientHost& host = session_->client(client);
+                for (const auto& h : host.simulatedActions())
+                    held.push_back({{"action", h.action}, {"x", h.x}, {"y", h.y}, {"secondsLeft", h.until > 0 ? json(std::max(0.0, h.until - host.clientTime())) : json("until released")}});
+                return ToolResult::json({{"done", done}, {"held", held}});
+            },
+    });
+
+    tools_.add({
         .name = "play_run",
         .title = "Run play mode and report",
         .description =
@@ -873,7 +963,9 @@ void EditorApp::registerPlayTools() {
             "last log lines, entity counts of every world and which components appeared or disappeared on the server. Starts "
             "play mode first if needed (building the scripts) and resumes it when paused. Stops early when an error is "
             "logged (stopOnError), when a log line contains 'untilLog', or when 'untilComponent' exists on at least "
-            "'untilCount' entities. Use it instead of polling play_status / console_read.",
+            "'untilCount' entities. 'inputs' plays the player meanwhile: timed play_input steps, e.g. [{\"at\": 0.5, \"action\": \"Move\", \"mode\": \"value\", \"y\": 1, \"seconds\": 2}, {\"at\": 3, \"action\": \"Interact\", \"mode\": \"hold\", \"seconds\": 0.6}] "
+            "(walk forward for 2 s, then hold Interact); every held action is released when the run ends. Use it instead of "
+            "polling play_status / console_read.",
         .input = ToolSchema()
                      .number("seconds", "Game time to run (default 5, at most 300)")
                      .string("untilLog", "Stop as soon as a log line contains this text (case-insensitive)")
@@ -883,7 +975,21 @@ void EditorApp::registerPlayTools() {
                      .boolean("stopOnError", "Stop at the first error in the console (default true)")
                      .boolean("stop", "Stop play mode afterwards (default false: it keeps running for scene_list_entities etc.)")
                      .integer("clients", "Number of clients when play mode has to start")
-                     .integer("logLines", "How many of the last log lines to return (default 30)"),
+                     .integer("logLines", "How many of the last log lines to return (default 30)")
+                     .property("inputs",
+                               {{"type", "array"},
+                                {"description", "Timed player input during the run: play_input's arguments plus 'at' (seconds after the start)"},
+                                {"items",
+                                 {{"type", "object"},
+                                  {"properties",
+                                   {{"at", {{"type", "number"}}},
+                                    {"action", {{"type", "string"}}},
+                                    {"mode", {{"type", "string"}, {"enum", {"press", "hold", "value", "release", "releaseAll"}}}},
+                                    {"client", {{"type", "integer"}}},
+                                    {"seconds", {{"type", "number"}}},
+                                    {"x", {{"type", "number"}}},
+                                    {"y", {{"type", "number"}}}}},
+                                  {"required", {"at"}}}}}),
         .timeoutSeconds = 900,
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
@@ -898,6 +1004,15 @@ void EditorApp::registerPlayTools() {
                 watch.stopPlayAfter = args.boolean("stop", false);
                 watch.maxLogLines = static_cast<int>(std::clamp<int64_t>(args.integer("logLines", 30), 0, 500));
                 watch.logAfter = watch.checkedSeq = LogBuffer::instance().lastSeq();
+                if (args.has("inputs")) {
+                    const json& inputs = args.get("inputs");
+                    if (!inputs.is_array()) throw ToolError("inputs is a list of {at, action, mode, ...}.");
+                    for (const json& step : inputs) {
+                        if (!step.is_object() || !step.contains("at") || !step["at"].is_number()) throw ToolError("Every input needs 'at' (seconds).");
+                        watch.inputs.push_back({std::max(0.0, step["at"].get<double>()), step});
+                    }
+                    std::stable_sort(watch.inputs.begin(), watch.inputs.end(), [](const auto& a, const auto& b) { return a.at < b.at; });
+                }
                 watch.reply = call.defer();
 
                 // starts watching once play mode runs (now, or after the script build)

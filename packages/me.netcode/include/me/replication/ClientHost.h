@@ -186,7 +186,26 @@ public:
     void setInput(InputState* input) { input_ = input; }
     InputState& input();
 
+    // ---- simulated input (tests, the editor's play_input tool for AI assistants)
+    // Holds an input action ("Player/Jump" or just "Jump") at a value - buttons x = 1, axes x,
+    // Vector2 (x, y) - for `seconds` of this client's time (<= 0: until released), merged with the
+    // devices and counted without focus. Every hold is seen by game code for at least one frame. At
+    // most InputState::kSimulatedCount actions at once (the oldest is dropped). The same action
+    // again replaces its value and time.
+    void simulateAction(const std::string& action, float x, float y, double seconds);
+    void releaseSimulated(const std::string& action = {});  // "" = every action
+    struct SimulatedHold {
+        std::string action;
+        float x = 0, y = 0;
+        double until = 0;   // client time; 0 = until released
+        bool seen = false;  // game code read it at least once
+    };
+    const std::vector<SimulatedHold>& simulatedActions() const { return simulated_; }
+    double clientTime() const { return time_; }  // seconds since the client started (SimulatedHold::until)
+
 private:
+    std::vector<SimulatedHold> simulated_;
+    void writeSimulated(InputState& state);
     InputState* input_ = nullptr;
     InputState noInput_{};  // what input() gives without input (cleared every frame)
     struct PendingComp {

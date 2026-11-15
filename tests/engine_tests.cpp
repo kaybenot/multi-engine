@@ -3684,7 +3684,7 @@ static void testFoliageFiles() {
 
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
-    CHECK(sizeof(InputState) == 1720);  // = InputState.Size in C# (Devices.cs)
+    CHECK(sizeof(InputState) == 2236);  // = NativeInput.Size in C# (Devices.cs)
     const InputControlInfo* space = findInputControl("Keyboard/Space");
     CHECK(space && space->code == 44 && space->kind == InputControlKind::Button);
     CHECK(keyboardControl(26) && std::string_view(keyboardControl(26)->path) == "Keyboard/W");
@@ -3707,6 +3707,36 @@ static void testInputControls() {
     CHECK(s.keys[26] == 0 && s.released[26] == 1 && s.mouseButtons == 0 && (s.mouseReleased & 1u) != 0);
     s.endFrame();
     CHECK(s.released[26] == 0 && s.mouseReleased == 0);
+    // simulated input (play_input): written into whatever InputState the client reads, held for
+    // its time but always seen at least once, replaced by the same action, released
+    {
+        ComponentRegistry reg2;
+        registerBuiltins(reg2);
+        reg2.finalize();
+        LoopbackNetwork net;
+        RpcRegistry rpcs;
+        ClientHost client(net.connect(), reg2, rpcs);
+        client.simulateAction("Player/Jump", 1.0f, 0.0f, 0.1);
+        client.update(0.5f);  // a slow frame: the press has not been read yet, so it stays
+        InputState& in = client.input();  // no device: the client's own (cleared) state, plus the simulated actions
+        CHECK(in.simulatedCount == 1 && std::string_view(in.simulated[0].name) == "Player/Jump" && in.simulated[0].x == 1.0f);
+        client.update(0.5f);  // seen and expired
+        CHECK(client.input().simulatedCount == 0);
+        client.simulateAction("Move", 0.0f, 1.0f, 0.0);  // until released
+        client.simulateAction("Move", 0.5f, 0.5f, 0.0);  // the same action: replaced
+        InputState device;
+        device.clear();
+        client.setInput(&device);
+        for (int i = 0; i < 5; ++i) client.update(1.0f);
+        CHECK(client.input().simulatedCount == 1 && device.simulated[0].x == 0.5f && client.simulatedActions().size() == 1);
+        for (int i = 0; i < 12; ++i) client.simulateAction("A" + std::to_string(i), 1.0f, 0.0f, 0.0);
+        CHECK(client.simulatedActions().size() == static_cast<size_t>(InputState::kSimulatedCount));  // the oldest dropped
+        client.releaseSimulated("A11");
+        CHECK(client.simulatedActions().size() == static_cast<size_t>(InputState::kSimulatedCount) - 1);
+        client.releaseSimulated();
+        CHECK(client.input().simulatedCount == 0);
+        client.setInput(nullptr);
+    }
 }
 
 static void testSdkPackage(const std::filesystem::path& project) {

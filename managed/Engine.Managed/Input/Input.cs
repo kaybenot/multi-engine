@@ -199,8 +199,10 @@ public sealed unsafe class Input
         foreach (var map in _maps)
             foreach (var action in map.ActionList)
             {
-                if (!map.Enabled || !focused) action.Reset();
-                else action.Update(s, dt, _shaping);
+                if (!map.Enabled) action.Reset();
+                // without focus the devices read as nothing, but simulated input (MCP play_input) still counts,
+                // and whatever was down goes up with a proper release
+                else action.Update(s, dt, _shaping, devices: focused);
             }
     }
 

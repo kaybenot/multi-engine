@@ -83,6 +83,7 @@ internal static partial class Program
         Test("input: buttons, a press and release inside one frame", InputButtons);
         Test("input: hold, tap, multi tap", InputInteractions);
         Test("input: composites, dead zone, strongest binding, modifier", InputValues);
+        Test("input: simulated actions (MCP play_input)", InputSimulated);
         Test("input: disabled maps, focus, unknown actions, rebinding", InputMapsAndRebinding);
         Test("maps: [OnMaps] patterns, instance names", MapPatterns);
         Test("transform: rotation, yaw / pitch / roll, forward, LookAt", TransformRotation);

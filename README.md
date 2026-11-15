@@ -617,7 +617,7 @@ Przy ładowaniu silnik sprawdza wersję ABI pakietu (`kPackageAbiVersion`), wię
 
 ## Asystenci AI (MCP)
 
-Edytor ma wbudowany serwer **MCP** (Model Context Protocol) na `http://127.0.0.1:47100/mcp`, tylko dla tego komputera. Asystent AI (Claude Code, Claude Desktop, Cursor, VS Code) podłączony do edytora korzysta z jego narzędzi. Może przeglądać i zmieniać scenę i komponenty (każda zmiana to krok cofania), pisać skrypty C# i kompilować je z listą błędów, uruchamiać tryb gry i podglądać świat serwera, robić zrzuty okien Scena i Gra, budować grę i czytać dokumentację oraz API C#. Serwer działa od startu edytora, także w hubie.
+Edytor ma wbudowany serwer **MCP** (Model Context Protocol) na `http://127.0.0.1:47100/mcp`, tylko dla tego komputera. Asystent AI (Claude Code, Claude Desktop, Cursor, VS Code) podłączony do edytora korzysta z jego narzędzi. Może przeglądać i zmieniać scenę i komponenty (każda zmiana to krok cofania), pisać skrypty C# i kompilować je z listą błędów, uruchamiać tryb gry, grać za gracza (`play_input`, sekwencja `inputs` w `play_run`) i podglądać świat serwera, robić zrzuty okien Scena i Gra, budować grę i czytać dokumentację oraz API C#. Serwer działa od startu edytora, także w hubie.
 
 ```text
 claude mcp add --transport http multi-engine http://127.0.0.1:47100/mcp     (Claude Code)
@@ -777,7 +777,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 2. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
 3. **Więcej fizyki.** Połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
 4. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent).
-5. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), symulowanie akcji wejścia przez narzędzie MCP (testy gry przez AI), wejście dotykowe i kilka padów na jednym kliencie.
+5. **Kamery i wejście, etap 2.** Kamery rysujące do tekstur (lustra, monitory, minimapy) i obszary ekranu (split screen), wejście dotykowe i kilka padów na jednym kliencie.
 6. **Animacja, etap 3.** Warstwy z maskami kości, pakiet IK, humanoid i retargeting, kapsuły trafień na kościach (opis w „Animacja szkieletowa”).
 7. **Edytor, etap 3.** Zagnieżdżone prefaby (zmiana prefabu aktualizuje encje na scenie). Wspólny dokument assetu (`AssetDocument`: cofanie, Ctrl+S, pytanie przy zamykaniu) mają Animator i Projektant dźwięku; Shader Graph, Terrain Graph, VFX Graph i Kreator UI mają jeszcze własne. Animator na wspólnym płótnie `NodeCanvas` i te same skróty w VFX Graph, jedna paleta narzędzi widoku sceny (rzeźbienie terenu, modeler, splajny). Cząsteczki VFX jako pełne rozszerzenie renderera (dziś liczy je renderer).
 8. **Bezpieczeństwo.** Szyfrowanie połączeń (uwierzytelnianie graczy już jest: pakiet `me.auth`), rate limiting RPC per gracz, limity rozmiaru i licznik błędnych wiadomości z kickiem.

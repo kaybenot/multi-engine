@@ -126,13 +126,50 @@ void ClientHost::sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliab
 }
 
 InputState& ClientHost::input() {
-    if (input_) return *input_;
-    noInput_.clear();  // game code may have written into it
-    return noInput_;
+    InputState* state = input_;
+    if (!state) {
+        noInput_.clear();  // game code may have written into it
+        state = &noInput_;
+    }
+    writeSimulated(*state);
+    return *state;
+}
+
+void ClientHost::writeSimulated(InputState& state) {
+    state.simulatedCount = 0;
+    for (SimulatedHold& hold : simulated_) {
+        if (state.simulatedCount >= static_cast<uint32_t>(InputState::kSimulatedCount)) break;
+        InputState::SimulatedAction& slot = state.simulated[state.simulatedCount++];
+        std::memset(slot.name, 0, sizeof(slot.name));
+        std::memcpy(slot.name, hold.action.data(), std::min(hold.action.size(), sizeof(slot.name) - 1));
+        slot.x = hold.x;
+        slot.y = hold.y;
+        hold.seen = true;
+    }
+}
+
+void ClientHost::simulateAction(const std::string& action, float x, float y, double seconds) {
+    if (action.empty()) return;
+    auto it = std::find_if(simulated_.begin(), simulated_.end(), [&](const SimulatedHold& h) { return h.action == action; });
+    if (it == simulated_.end()) {
+        if (simulated_.size() >= static_cast<size_t>(InputState::kSimulatedCount)) simulated_.erase(simulated_.begin());
+        simulated_.push_back({action});
+        it = simulated_.end() - 1;
+    }
+    it->x = std::isfinite(x) ? x : 0.0f;
+    it->y = std::isfinite(y) ? y : 0.0f;
+    it->until = seconds > 0.0 ? time_ + seconds : 0.0;
+    it->seen = false;
+}
+
+void ClientHost::releaseSimulated(const std::string& action) {
+    std::erase_if(simulated_, [&](const SimulatedHold& h) { return action.empty() || h.action == action; });
 }
 
 void ClientHost::update(float dt) {
     time_ += dt;
+    // timed holds end once game code has seen them (a short press is never lost on a slow frame)
+    std::erase_if(simulated_, [&](const SimulatedHold& h) { return h.until > 0.0 && h.seen && time_ >= h.until; });
     // Local events: whatever is still queued is delivered and the frame ends, on every path out.
     struct EventFrame {
         EventBus& events;

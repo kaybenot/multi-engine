@@ -62,6 +62,8 @@ refuse such places.
    editor only, e.g. `Enemies/Goblins`). `scene_save` when the change should be kept.
 5. Testing: `play_run` starts play mode, runs it for a few seconds and reports errors, log lines and what
    changed; `view_screenshot` shows the Scene view, `view_screenshot(view='game')` what the player sees.
+   Play the player with `play_input` (press / hold / release an input action, set a stick value) or give
+   `play_run` timed `inputs` (walk with Move, hold Interact, Attack) to test a whole scenario in one call.
 6. Engine API: `api_overview` (or `Library/AI/api-overview.md`) once, then `csharp_api_search` for a type's members and
    examples; the manual: `docs_list` / `docs_read`. Do not guess the engine's API: check what the project does not use yet.
 

@@ -450,7 +450,17 @@ private:
         bool stopPlayAfter = false;
         int maxLogLines = 30;
         std::map<std::string, int64_t> countsBefore;  // server world: component -> entities
+        struct ScheduledInput {
+            double at = 0;          // seconds after the start of the run
+            nlohmann::json step;    // like play_input's arguments
+        };
+        std::vector<ScheduledInput> inputs;  // sorted by `at`
+        size_t nextInput = 0;
+        std::vector<std::string> inputErrors;
     };
+    // play_input / play_run inputs: one step ({action, mode, client, seconds, x, y}) for running play mode.
+    // Returns a short description; throws ToolError on bad arguments.
+    std::string applyPlayInput(const nlohmann::json& step);
     void updatePlayWatches();
     void finishPlayWatch(PlayWatch& watch, const std::string& reason);
     std::vector<PlayWatch> playWatches_;
