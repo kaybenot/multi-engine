@@ -43,6 +43,90 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBits
     return VK_FALSE;
 }
 
+constexpr const char* kRequirement =
+    "The game needs a graphics card and driver with Vulkan 1.3, or Vulkan 1.2 with the extensions VK_KHR_dynamic_rendering and "
+    "VK_KHR_synchronization2 and buffer device addresses.";
+
+std::string versionText(uint32_t v) {
+    return std::to_string(VK_API_VERSION_MAJOR(v)) + "." + std::to_string(VK_API_VERSION_MINOR(v)) + "." + std::to_string(VK_API_VERSION_PATCH(v));
+}
+
+// What a graphics chip has of what the renderer needs (empty `missing`: it can be used).
+struct DeviceSupport {
+    std::string name;
+    uint32_t apiVersion = 0;
+    bool discrete = false;
+    uint32_t queueFamily = 0;
+    std::vector<std::string> missing;
+};
+
+DeviceSupport probeDevice(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t maxApi) {
+    DeviceSupport s;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(gpu, &props);
+    props.apiVersion = std::min(props.apiVersion, maxApi);
+    s.name = props.deviceName;
+    s.apiVersion = props.apiVersion;
+    s.discrete = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    if (props.apiVersion < VK_API_VERSION_1_2) {
+        s.missing.push_back("Vulkan 1.2");
+        return s;
+    }
+    // a queue that draws and shows the window
+    uint32_t qCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &qCount, nullptr);
+    std::vector<VkQueueFamilyProperties> qprops(qCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &qCount, qprops.data());
+    bool queue = false;
+    for (uint32_t q = 0; q < qCount && !queue; ++q) {
+        VkBool32 present = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(gpu, q, surface, &present);
+        if ((qprops[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present) {
+            queue = true;
+            s.queueFamily = q;
+        }
+    }
+    if (!queue) s.missing.push_back("a graphics queue that can show the window");
+
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(gpu, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> exts(extCount);
+    vkEnumerateDeviceExtensionProperties(gpu, nullptr, &extCount, exts.data());
+    auto hasExtension = [&](const char* name) {
+        for (const VkExtensionProperties& e : exts)
+            if (std::strcmp(e.extensionName, name) == 0) return true;
+        return false;
+    };
+    if (!hasExtension(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) s.missing.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+
+    const bool core13 = props.apiVersion >= VK_API_VERSION_1_3;
+    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRendering{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+    VkPhysicalDeviceSynchronization2FeaturesKHR sync2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    const bool extDynamicRendering = hasExtension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+    const bool extSync2 = hasExtension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+    void** next = &f12.pNext;
+    if (core13) {
+        *next = &f13;
+    } else {
+        if (extDynamicRendering) {
+            *next = &dynamicRendering;
+            next = &dynamicRendering.pNext;
+        }
+        if (extSync2) *next = &sync2;
+    }
+    VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features.pNext = &f12;
+    vkGetPhysicalDeviceFeatures2(gpu, &features);
+    const bool hasDynamicRendering = core13 ? f13.dynamicRendering == VK_TRUE : extDynamicRendering && dynamicRendering.dynamicRendering == VK_TRUE;
+    const bool hasSync2 = core13 ? f13.synchronization2 == VK_TRUE : extSync2 && sync2.synchronization2 == VK_TRUE;
+    if (!hasDynamicRendering) s.missing.push_back(core13 ? "dynamic rendering" : VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+    if (!hasSync2) s.missing.push_back(core13 ? "synchronization2" : VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+    if (!f12.bufferDeviceAddress) s.missing.push_back("buffer device addresses");
+    return s;
+}
+
 bool hasLayer(const char* name) {
     uint32_t count = 0;
     vkEnumerateInstanceLayerProperties(&count, nullptr);
@@ -60,14 +144,13 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     settings_ = settings;
 
     if (volkInitialize() != VK_SUCCESS) {
-        if (error) *error = "Vulkan is not installed on this computer (no Vulkan driver). The game needs a graphics card and driver with Vulkan 1.3.";
+        if (error) *error = "Vulkan is not installed on this computer (no Vulkan driver). " + std::string(kRequirement);
         return false;
     }
-    if (const uint32_t v = volkGetInstanceVersion(); v < VK_API_VERSION_1_3) {
+    if (const uint32_t v = volkGetInstanceVersion(); v < VK_API_VERSION_1_2) {
         if (error)
-            *error = "Vulkan 1.3 is required, this computer has Vulkan " + std::to_string(VK_API_VERSION_MAJOR(v)) + "." +
-                     std::to_string(VK_API_VERSION_MINOR(v)) +
-                     ". Updating the graphics driver may help; older graphics chips do not support Vulkan 1.3.";
+            *error = "Vulkan 1.2 or newer is required, this computer has Vulkan " + versionText(v) + ". " + kRequirement +
+                     " Updating the graphics driver may help.";
         return false;
     }
 
@@ -89,7 +172,14 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "Multi Engine";
     app.pEngineName = "Multi Engine";
-    app.apiVersion = VK_API_VERSION_1_3;
+    // The highest version the engine uses (a device may have less). ME_VULKAN_MAX_API=1.2 caps it, to
+    // test the Vulkan 1.2 path (dynamic rendering and synchronization2 from KHR extensions) on a newer driver.
+    uint32_t maxApi = VK_API_VERSION_1_3;
+    if (const char* cap = SDL_getenv("ME_VULKAN_MAX_API"); cap && std::strcmp(cap, "1.2") == 0) {
+        maxApi = VK_API_VERSION_1_2;
+        logInfo("Vulkan: ME_VULKAN_MAX_API=1.2, the device is used as Vulkan 1.2");
+    }
+    app.apiVersion = maxApi;
 
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
@@ -100,8 +190,8 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     if (const VkResult r = vkCreateInstance(&ici, nullptr, &instance_); r != VK_SUCCESS) {
         if (error)
             *error = r == VK_ERROR_INCOMPATIBLE_DRIVER
-                         ? "no Vulkan 1.3 driver for this computer's graphics card (vkCreateInstance: VK_ERROR_INCOMPATIBLE_DRIVER). "
-                           "Updating the graphics driver may help; older graphics chips do not support Vulkan 1.3."
+                         ? "no suitable Vulkan driver for this computer's graphics card (vkCreateInstance: VK_ERROR_INCOMPATIBLE_DRIVER). " +
+                               std::string(kRequirement) + " Updating the graphics driver may help."
                          : "vkCreateInstance failed (" + std::to_string(static_cast<int>(r)) + ")";
         return false;
     }
@@ -121,66 +211,67 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         return false;
     }
 
-    // --- physical device: prefer a discrete GPU with Vulkan 1.3 and a graphics+present queue
+    // --- physical device: prefer a discrete GPU that has everything the renderer needs
     uint32_t gpuCount = 0;
     vkEnumeratePhysicalDevices(instance_, &gpuCount, nullptr);
     std::vector<VkPhysicalDevice> gpus(gpuCount);
     vkEnumeratePhysicalDevices(instance_, &gpuCount, gpus.data());
     int bestScore = -1;
+    DeviceSupport chosen;
+    std::string found;  // what every graphics chip has and lacks: tells a player (or support) why at once
     for (VkPhysicalDevice candidate : gpus) {
-        VkPhysicalDeviceProperties props;
-        vkGetPhysicalDeviceProperties(candidate, &props);
-        if (props.apiVersion < VK_API_VERSION_1_3) continue;
-        uint32_t qCount = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(candidate, &qCount, nullptr);
-        std::vector<VkQueueFamilyProperties> qprops(qCount);
-        vkGetPhysicalDeviceQueueFamilyProperties(candidate, &qCount, qprops.data());
-        for (uint32_t q = 0; q < qCount; ++q) {
-            VkBool32 present = VK_FALSE;
-            vkGetPhysicalDeviceSurfaceSupportKHR(candidate, q, surface_, &present);
-            if (!(qprops[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !present) continue;
-            int score = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1;
-            if (score > bestScore) {
-                bestScore = score;
-                gpu_ = candidate;
-                queueFamily_ = q;
-                gpuName_ = props.deviceName;
-            }
-            break;
+        DeviceSupport s = probeDevice(candidate, surface_, maxApi);
+        found += "\n  " + s.name + " (Vulkan " + versionText(s.apiVersion) + ")";
+        if (!s.missing.empty()) {
+            found += ": missing ";
+            for (size_t i = 0; i < s.missing.size(); ++i) found += (i ? ", " : "") + s.missing[i];
+            continue;
+        }
+        const int score = s.discrete ? 2 : 1;
+        if (score > bestScore) {
+            bestScore = score;
+            gpu_ = candidate;
+            chosen = std::move(s);
         }
     }
     if (!gpu_) {
-        if (error) {
-            // which graphics chips there are and what they support: tells a player (or support) why at once
-            std::string found;
-            for (VkPhysicalDevice candidate : gpus) {
-                VkPhysicalDeviceProperties props;
-                vkGetPhysicalDeviceProperties(candidate, &props);
-                found += std::string("\n  ") + props.deviceName + " (Vulkan " + std::to_string(VK_API_VERSION_MAJOR(props.apiVersion)) + "." +
-                         std::to_string(VK_API_VERSION_MINOR(props.apiVersion)) + "." + std::to_string(VK_API_VERSION_PATCH(props.apiVersion)) + ")";
-            }
-            *error = "no graphics card with Vulkan 1.3 that can show the window was found." +
-                     (found.empty() ? std::string(" Vulkan reports no graphics card at all.") : "\nFound:" + found) +
-                     "\n\nUpdating the graphics driver may help; older graphics chips do not support Vulkan 1.3.";
-        }
+        if (error)
+            *error = "no graphics card that can run the game was found. " + std::string(kRequirement) +
+                     (found.empty() ? std::string("\nVulkan reports no graphics card at all.") : "\nFound:" + found) +
+                     "\n\nUpdating the graphics driver may help.";
         return false;
     }
+    queueFamily_ = chosen.queueFamily;
+    gpuName_ = chosen.name;
+    apiVersion_ = chosen.apiVersion >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
 
-    // --- logical device with the Vulkan 1.2/1.3 features the renderer is built on
+    // --- logical device with the features the renderer is built on
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = queueFamily_;
     qci.queueCount = 1;
     qci.pQueuePriorities = &priority;
 
+    std::vector<const char*> deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRendering{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+    dynamicRendering.dynamicRendering = VK_TRUE;
+    VkPhysicalDeviceSynchronization2FeaturesKHR sync2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+    sync2.synchronization2 = VK_TRUE;
+    sync2.pNext = &dynamicRendering;
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    f12.pNext = &f13;
-    f12.timelineSemaphore = VK_TRUE;
+    if (apiVersion_ >= VK_API_VERSION_1_3) {
+        f12.pNext = &f13;
+    } else {  // Vulkan 1.2: the same features from extensions
+        f12.pNext = &sync2;
+        deviceExtensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+        deviceExtensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+    }
+    // Buffer device addresses: VFX Graph's Position: Mesh reads a mesh's vertices through a pointer.
+    // Descriptor indexing and timeline semaphores are not used by the renderer (docs/design/rhi.md).
     f12.bufferDeviceAddress = VK_TRUE;
-    f12.descriptorIndexing = VK_TRUE;
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     features.pNext = &f12;
     // Optional core features: depth clamp keeps shadow casters behind a cascade's near plane.
@@ -191,15 +282,15 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     // 64-bit integers in shaders: buffer device addresses (VFX Graph: sampling meshes' vertices)
     features.features.shaderInt64 = supported.shaderInt64;
 
-    const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &features;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = 1;
-    dci.ppEnabledExtensionNames = deviceExtensions;
+    dci.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
+    dci.ppEnabledExtensionNames = deviceExtensions.data();
     if (!check(vkCreateDevice(gpu_, &dci, nullptr, &device_), "vkCreateDevice", error)) return false;
     volkLoadDevice(device_);
+    aliasVulkanFunctions();
     vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
 
     // --- memory allocator
@@ -208,7 +299,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     vmaFns.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
     VmaAllocatorCreateInfo aci{};
     aci.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
-    aci.vulkanApiVersion = VK_API_VERSION_1_3;
+    aci.vulkanApiVersion = apiVersion_;
     aci.physicalDevice = gpu_;
     aci.device = device_;
     aci.instance = instance_;
@@ -242,7 +333,9 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     vkCreateFence(device_, &fci, nullptr, &immediateFence_);
 
     if (!createSwapchain(error)) return false;
-    logInfo("Vulkan: {} (validation {})", gpuName_, settings_.validation ? "on" : "off");
+    logInfo("Vulkan: {} (Vulkan {}{}, validation {})", gpuName_, versionText(chosen.apiVersion),
+            apiVersion_ < VK_API_VERSION_1_3 ? ", dynamic rendering and synchronization2 from KHR extensions" : "",
+            settings_.validation ? "on" : "off");
     return true;
 }
 

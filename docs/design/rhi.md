@@ -1,6 +1,6 @@
 # Wieloplatformowy renderer: warstwa RHI, poziomy Full i Compat, backend WebGPU
 
-Status: **etap 0 (rozpoznanie i projekt)**. Dotyczy: `me.graphics`, `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.shadergraph`, `me.ui`, edytora i `runtime/client`. Pomiary: [rhi-benchmark.md](rhi-benchmark.md).
+Status: **etap 1 zrobiony** (etap 0: rozpoznanie i projekt; etap 1: Vulkan 1.2 z rozszerzeniami). Dotyczy: `me.graphics`, `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.shadergraph`, `me.ui`, edytora i `runtime/client`. Pomiary: [rhi-benchmark.md](rhi-benchmark.md).
 
 ## 1. Cel i dwie osie
 
@@ -206,3 +206,5 @@ Program `render_bench` (`packages/me.render.universal/tests/RenderBench.cpp`): c
 
 - **Stabilny pomiar GPU na tej maszynie.** Karta zmienia taktowanie z obciążeniem (P0 1725 MHz ↔ P3 855 MHz przy lekkich scenach), więc czasy GPU tej samej sceny różnią się między przebiegami nawet 2×. Bez zablokowania taktowania (`nvidia-smi -lgc`, wymaga uprawnień administratora; ustawienie systemowe, którego nie zmieniam) cel ±2% GPU jest sprawdzalny tylko porównaniem A/B naprzemiennie w jednej sesji, z wieloma przebiegami. Propozycja: przed etapem 7 zablokować taktowanie na czas pomiaru.
 - **Bindless / GPU-driven rendering jako funkcja Full.** Nie istnieje dziś (§2.2). Jeśli kiedyś będzie potrzebny (bardzo duże sceny), wejdzie jako osobny model danych tylko dla Full, z własnym wariantem shaderów.
+- **Brak warstw walidacji na maszynie deweloperskiej.** Vulkan SDK nie jest zainstalowany (`VK_SDK_PATH` wskazuje nieistniejący folder), więc `--validation` nie ma warstwy `VK_LAYER_KHRONOS_validation`, a warstwy Khronos Profiles (symulacja Vulkana 1.1 bez descriptor indexing / BDA / timeline) też nie ma. Etap 1 sprawdzony bez walidacji: obrazy identyczne z punktem odniesienia na 1.3 i na 1.2 (`ME_VULKAN_MAX_API=1.2`), `render_tests --gpu` bez nowych błędów. Propozycja: zainstalować aktualny Vulkan SDK (zawiera obie warstwy) przed etapem 3.
+- **Istniejąca porażka `render_tests --gpu`:** `RenderTests.cpp:1182` (GTAO przy krawędzi bryły: kontakt 0.176 przy 0.175 bez AO) nie przechodzi także na niezmienionym punkcie odniesienia (commit bc946cb), więc nie jest skutkiem tych prac. `build.bat test` nie uruchamia testów GPU.

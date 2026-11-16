@@ -2,7 +2,7 @@
 
 The GPU layer that render pipelines are built on. It contains:
 
-- **VulkanContext** (`me/render/VulkanContext.h`): a Vulkan 1.3 device, swapchain and frames in flight. Vulkan is loaded at run time (volk), so building needs no Vulkan SDK and running needs only a driver. Only 1.3 core features are used - dynamic rendering and synchronization2 - which map directly to D3D12 and Metal.
+- **VulkanContext** (`me/render/VulkanContext.h`): a Vulkan device, swapchain and frames in flight. Vulkan is loaded at run time (volk), so building needs no Vulkan SDK and running needs only a driver. It needs Vulkan 1.3, or Vulkan 1.2 with the extensions `VK_KHR_dynamic_rendering` and `VK_KHR_synchronization2` and buffer device addresses (VFX). The engine uses dynamic rendering and synchronization2, which map directly to D3D12 and Metal; on a 1.2 device the same functions come from the extensions under their KHR names (`aliasVulkanFunctions()` in `bindVulkan()` puts them under the core names). When no graphics card fits, the message (and the log) lists what each card lacks. The environment variable `ME_VULKAN_MAX_API=1.2` tests the 1.2 path on a newer driver.
 - **RenderGraph** (`me/render/RenderGraph.h`): a frame described as passes and the textures and buffers they use. The graph culls passes whose results nobody reads, allocates temporary textures from a pool (two textures whose lifetimes don't overlap share memory), inserts every barrier and layout transition, begins and ends rendering for raster passes, and times each pass on the GPU.
 - **AppWindow** (`me/render/AppWindow.h`): the window, keyboard, mouse and gamepad (SDL3) and the Dear ImGui interface, shared by the editor and the game client.
 

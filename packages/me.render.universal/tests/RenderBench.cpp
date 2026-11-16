@@ -1,7 +1,10 @@
 // Renderer benchmark: fixed scenes and a fixed camera at 1920x1080, measured over many frames.
 //
 //   render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
-//                [--out <folder>] [--validation] [--runs N] [--shaders <dir>]
+//                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
+//
+// --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
+// images of an earlier build, backend or tier) with a tolerance; exit code 1 when one differs.
 //
 // --shaders: compiled shaders of another build (an A/B comparison with a kept copy of an older
 // build: copy bin\ and shaders\ of it, run both alternately in one session).
@@ -10,7 +13,7 @@
 // (SceneRenderer::render: building the render graph + recording every pass, median and mean over the
 // measured frames) and the GPU time of each render graph pass (timestamps, mean), with the GPU and
 // driver. The last frame of every scene is written to <out>/<scene>.ppm: the reference images of the
-// image comparison tests (render_tests --compare).
+// image comparison tests (--compare).
 //
 // Frames are real frames (frames in flight, vsync off), so the CPU time is what a game pays per
 // frame; nothing waits for the GPU between frames except the frame ring itself.
@@ -246,6 +249,13 @@ struct Result {
     uint64_t triangles = 0;
 };
 
+// The 10th percentile: what a frame costs when nothing else (other programs, a lower GPU clock)
+// gets in the way; steadier between runs than the median on a desktop.
+double p10(std::vector<double> v) {
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 10];
+}
 double median(std::vector<double> v) {
     if (v.empty()) return 0;
     std::sort(v.begin(), v.end());
@@ -290,6 +300,44 @@ void writePpm(VulkanContext& ctx, SceneRenderer& scene, const fs::path& path) {
     vmaDestroyBuffer(ctx.allocator(), buffer, allocation);
 }
 
+bool readPpm(const fs::path& path, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgb) {
+    std::ifstream in(path, std::ios::binary);
+    std::string magic;
+    int maxValue = 0;
+    if (!(in >> magic >> w >> h >> maxValue) || magic != "P6" || maxValue != 255) return false;
+    in.get();
+    rgb.resize(size_t{w} * h * 3);
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(rgb.data()), static_cast<std::streamsize>(rgb.size())));
+}
+
+// Image comparison with a tolerance: the same scene through another backend, tier or build.
+// mean: mean absolute difference per channel (0..255); bad: share of pixels with a channel off by
+// more than `threshold`.
+struct ImageDiff {
+    bool ok = false;
+    double mean = 0, bad = 0;
+};
+ImageDiff compareImages(const fs::path& a, const fs::path& b, int threshold = 24) {
+    ImageDiff d;
+    uint32_t wa = 0, ha = 0, wb = 0, hb = 0;
+    std::vector<uint8_t> pa, pb;
+    if (!readPpm(a, wa, ha, pa) || !readPpm(b, wb, hb, pb) || wa != wb || ha != hb) return d;
+    uint64_t sum = 0, badPixels = 0;
+    for (size_t i = 0; i < pa.size(); i += 3) {
+        int worst = 0;
+        for (size_t c = 0; c < 3; ++c) {
+            const int diff = std::abs(int(pa[i + c]) - int(pb[i + c]));
+            sum += static_cast<uint64_t>(diff);
+            worst = std::max(worst, diff);
+        }
+        if (worst > threshold) ++badPixels;
+    }
+    d.ok = true;
+    d.mean = static_cast<double>(sum) / static_cast<double>(pa.size());
+    d.bad = static_cast<double>(badPixels) / static_cast<double>(pa.size() / 3);
+    return d;
+}
+
 Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int frames, const fs::path& outDir) {
     Result r;
     r.scene = s.name;
@@ -331,7 +379,21 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
     r.instances = st.instances;
     r.triangles = st.triangles;
     r.passes = renderer.graph().stats().passes - renderer.graph().stats().culled;
-    if (!outDir.empty()) writePpm(app.context(), renderer, outDir / (s.name + ".ppm"));
+    if (!outDir.empty()) {
+        // The image: the same 90 frames from the same moment whatever was measured before (frame
+        // counts, runs), effects started again, temporal history cut.
+        for (SceneEffect& fx : s.view.lighting.effects) ++fx.restart;
+        s.view.cut = true;
+        for (int f = 0; f < 90; ++f) {
+            s.view.time = 10.0f + static_cast<float>(f) * dt;
+            s.view.deltaTime = dt;
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+            s.view.cut = false;
+        }
+        writePpm(app.context(), renderer, outDir / (s.name + ".ppm"));
+    }
     return r;
 }
 
@@ -351,7 +413,7 @@ int main(int argc, char** argv) {
     std::string which = "all", vfxDir, shaderDir = ME_SHADER_DIR;
     int frames = 300, warmup = 120, runs = 1;
     bool validation = false;
-    fs::path outDir;
+    fs::path outDir, compareDir;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) which = argv[++i];
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames = std::max(1, std::atoi(argv[++i]));
@@ -360,6 +422,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) outDir = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
+        else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) compareDir = argv[++i];
         else if (std::strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shaderDir = argv[++i];
         else {
             std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation]\n");
@@ -426,7 +489,7 @@ int main(int argc, char** argv) {
     // half the clock of the one before), so a scene's figure is the best run (the least disturbed
     // one) and the spread over the runs is printed next to it.
     struct Summary {
-        std::vector<double> cpu, gpu;
+        std::vector<double> cpu, gpu, cpuP10, gpuP10;
         std::string bestPasses;
         double bestGpu = 1e30;
         uint32_t passes = 0, drawCalls = 0, instances = 0;
@@ -449,6 +512,8 @@ int main(int argc, char** argv) {
             Summary& sum = summary[si];
             sum.cpu.push_back(cpu);
             sum.gpu.push_back(gpuMs);
+            sum.cpuP10.push_back(p10(r.cpuMs));
+            sum.gpuP10.push_back(p10(r.gpuFrame));
             if (gpuMs < sum.bestGpu) {
                 sum.bestGpu = gpuMs;
                 sum.bestPasses = passes;
@@ -458,8 +523,8 @@ int main(int argc, char** argv) {
             sum.instances = r.instances;
             sum.triangles = r.triangles;
         }
-    md << "\n| scene | CPU record (ms) | GPU frame (ms) | CPU runs | GPU runs | passes | draw calls | instances | triangles |\n"
-          "|---|---|---|---|---|---|---|---|---|\n";
+    md << "\n| scene | CPU record (ms) | GPU frame (ms) | CPU runs | GPU runs | passes | draw calls | instances | triangles | CPU p10 (ms) | GPU p10 (ms) |\n"
+          "|---|---|---|---|---|---|---|---|---|---|---|\n";
     for (size_t si = 0; si < scenes.size(); ++si) {
         const Summary& sum = summary[si];
         auto list = [](const std::vector<double>& v) {
@@ -474,17 +539,33 @@ int main(int argc, char** argv) {
         const double cpu = *std::min_element(sum.cpu.begin(), sum.cpu.end());
         const double gpuMs = *std::min_element(sum.gpu.begin(), sum.gpu.end());
         char row[1024];
-        std::snprintf(row, sizeof row, "| %s | %.3f | %.3f | %s | %s | %u | %u | %u | %llu |\n", scenes[si].name.c_str(), cpu, gpuMs, list(sum.cpu).c_str(),
-                      list(sum.gpu).c_str(), sum.passes, sum.drawCalls, sum.instances, static_cast<unsigned long long>(sum.triangles));
+        std::snprintf(row, sizeof row, "| %s | %.3f | %.3f | %s | %s | %u | %u | %u | %llu | %.3f | %.3f |\n", scenes[si].name.c_str(), cpu, gpuMs, list(sum.cpu).c_str(),
+                      list(sum.gpu).c_str(), sum.passes, sum.drawCalls, sum.instances, static_cast<unsigned long long>(sum.triangles),
+                      *std::min_element(sum.cpuP10.begin(), sum.cpuP10.end()), *std::min_element(sum.gpuP10.begin(), sum.gpuP10.end()));
         md << row;
         std::printf("%s", row);
     }
     for (size_t si = 0; si < scenes.size(); ++si)
         md << "\n<details><summary>" << scenes[si].name << ": GPU per pass (median, best run)</summary>\n\n```\n" << summary[si].bestPasses
            << "```\n</details>\n";
+    int differing = 0;
+    if (!compareDir.empty()) {
+        md << "\nImage comparison with " << compareDir.string() << ":\n\n";
+        for (const Scene& s : scenes) {
+            const ImageDiff d = compareImages(outDir / (s.name + ".ppm"), compareDir / (s.name + ".ppm"));
+            // temporal effects and GPU-ordered particles differ a little between runs; a broken pass does not
+            const bool same = d.ok && d.mean <= 1.5 && d.bad <= 0.01;
+            if (!same) ++differing;
+            char line[256];
+            std::snprintf(line, sizeof line, "  %-8s %s (mean difference %.3f, pixels off by more than 24: %.3f%%)\n", s.name.c_str(),
+                          !d.ok ? "NO REFERENCE" : same ? "same" : "DIFFERENT", d.mean, d.bad * 100.0);
+            std::printf("%s", line);
+            md << line;
+        }
+    }
     app.context().waitIdle();
     renderer.shutdown();
     app.shutdown();
     std::printf("vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");
-    return g_vulkanErrors == 0 ? 0 : 1;
+    return g_vulkanErrors == 0 && differing == 0 ? 0 : 1;
 }

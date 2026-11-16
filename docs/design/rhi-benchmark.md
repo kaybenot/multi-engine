@@ -12,6 +12,8 @@ Punkt odniesienia i pomiary po każdym etapie prac nad RHI ([rhi.md](rhi.md)).
   - **vfx**: 11 skompilowanych efektów projektu MultiShowcase (`Library/Imported/*.vfxc`) na podłożu, zmierzch.
 - CPU: czas `SceneRenderer::render()` (budowanie grafu + nagranie wszystkich passów), mediana z klatek pomiarowych.
 - GPU: znaczniki czasu passów grafu; „GPU frame” to mediana sumy passów klatki.
+- Obok median: **percentyl 10** (p10) czasu CPU i GPU klatek przebiegu. To koszt klatki, gdy nic nie przeszkadza (inne programy, niższe taktowanie karty); między przebiegami jest kilka razy stabilniejszy niż mediana (np. scena simple: GPU p10 0,835 ± 0,001 ms w 8 przebiegach, mediana 0,78–3,4 ms). Porównania A/B używają p10.
+- Obraz: po pomiarze każda scena renderuje stałą sekwencję 90 klatek od tej samej chwili (efekty od początku, bez historii TAA) i zapisuje ostatnią klatkę (`<scena>.ppm`). `--compare <folder>` porównuje je z obrazami wzorcowymi: średnia różnica na kanał ≤ 1,5 (0..255) i ≤ 1% pikseli z różnicą > 24. Dwa przebiegi tej samej wersji: różnica 0 (VFX: 0,04% pikseli, kolejność cząstek z GPU).
 - 120 klatek rozgrzewki, 400 klatek pomiaru, 5 przebiegów na przemian (simple, many, outdoor, vfx, simple, ...). Wynik sceny to najlepszy przebieg; obok podane są wszystkie przebiegi (rozrzut).
 - Polecenie:
 
@@ -161,3 +163,27 @@ Czasy GPU passów (mediana, najlepszy przebieg):
 </details>
 
 Obrazy ostatniej klatki każdej sceny (`simple.ppm`, `many.ppm`, `outdoor.ppm`, `vfx.ppm`) są w `build\bench-baseline\` i służą jako obrazy wzorcowe testów obrazem w etapie 2.
+
+## Etap 1: Vulkan 1.2 z rozszerzeniami (A = punkt odniesienia, B = etap 1)
+
+`scripts\render-bench-ab.ps1 -Rounds 4`, A i B na przemian w jednej sesji, p10 (najlepszy z 4 przebiegów). Etap 1 nie zmienia kodu wykonywanego w klatce (tylko wybór urządzenia i włączane funkcje), więc różnice to szum.
+
+Vulkan 1.3 (B na tym samym urządzeniu co A):
+
+| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.132 | 0.128 | -3.0% | 0.835 | 0.835 | +0.0% |
+| many | 2.654 | 2.578 | -2.9% | 5.843 | 5.843 | +0.0% |
+| outdoor | 0.486 | 0.479 | -1.4% | 4.072 | 4.123 | +1.3% |
+| vfx | 0.512 | 0.503 | -1.8% | 1.508 | 1.970 | (szum VFX, przebiegi A: 1.51–2.34) |
+
+Ścieżka 1.2 (B z `ME_VULKAN_MAX_API=1.2`: dynamic rendering i synchronization2 z rozszerzeń KHR):
+
+| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.132 | 0.133 | +0.8% | 0.837 | 0.836 | -0.1% |
+| many | 2.666 | 2.660 | -0.2% | 5.814 | 5.938 | +2.1% (przebiegi A: 5.81–5.97) |
+| outdoor | 0.487 | 0.488 | +0.2% | 4.420 | 4.400 | -0.5% |
+| vfx | 0.498 | 0.505 | +1.4% | 2.128 | 2.156 | +1.3% |
+
+Obrazy (`--compare` z obrazami punktu odniesienia): na 1.3 i na 1.2 wszystkie sceny „same”, średnia różnica 0.000 (VFX 0.04–0.08, 0.03–0.10% pikseli: kolejność cząstek).

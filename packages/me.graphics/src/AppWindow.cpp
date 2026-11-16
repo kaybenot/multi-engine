@@ -76,8 +76,8 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         const std::string sdl = SDL_GetError();
         if (error) *error = "SDL_CreateWindow: " + sdl;
         const std::string text = "The game cannot open its window: " + sdl +
-                                 "\n\nIt needs a graphics card and driver with Vulkan 1.3. Updating the graphics driver may help; "
-                                 "older graphics chips do not support Vulkan 1.3.";
+                                 "\n\nIt needs a graphics card and driver with Vulkan 1.3 (or Vulkan 1.2 with the extensions "
+                                 "VK_KHR_dynamic_rendering and VK_KHR_synchronization2). Updating the graphics driver may help.";
         logError("{}", text);  // in the log before the box waits for the player
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), text.c_str(), nullptr);
         return false;
@@ -106,7 +106,7 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     ImGui_ImplSDL3_InitForVulkan(window_);
     swapchainFormat_ = context_.swapchainFormat();
     ImGui_ImplVulkan_InitInfo init{};
-    init.ApiVersion = VK_API_VERSION_1_3;
+    init.ApiVersion = context_.apiVersion();  // 1.2: ImGui takes the KHR names of dynamic rendering
     init.Instance = context_.instance();
     init.PhysicalDevice = context_.physicalDevice();
     init.Device = context_.device();

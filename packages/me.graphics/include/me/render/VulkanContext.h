@@ -1,10 +1,12 @@
 #pragma once
-// Vulkan 1.3 device + swapchain + frames in flight.
+// Vulkan device + swapchain + frames in flight.
 //
 // Design notes (the foundation the real renderer grows on):
 //  - Vulkan is loaded at run time through volk: building needs no SDK, running needs only a driver.
-//  - Vulkan 1.3 core features only: dynamic rendering (no render passes/framebuffers) and
-//    synchronization2. Both map 1:1 to D3D12/Metal concepts, which keeps future backends simple.
+//  - Vulkan 1.3, or Vulkan 1.2 with VK_KHR_dynamic_rendering and VK_KHR_synchronization2 (the same
+//    functions under their KHR names: aliasVulkanFunctions() makes the core names work), plus buffer
+//    device addresses (VFX). Dynamic rendering (no render passes/framebuffers) and synchronization2
+//    map 1:1 to D3D12/Metal concepts, which keeps future backends simple.
 //  - kFramesInFlight frames are recorded while the GPU works on previous ones. Resources that a
 //    frame may still use are destroyed through defer(), never immediately.
 #include <functional>
@@ -68,6 +70,8 @@ public:
     VkFormat swapchainFormat() const { return swapchainFormat_; }
     uint32_t swapchainImageCount() const { return static_cast<uint32_t>(swapchainImages_.size()); }
     const std::string& gpuName() const { return gpuName_; }
+    // The Vulkan version the device is used at (VK_API_VERSION_1_2 or VK_API_VERSION_1_3).
+    uint32_t apiVersion() const { return apiVersion_; }
     bool depthClampSupported() const { return depthClamp_; }
     uint64_t frameNumber() const { return frameNumber_; }
 
@@ -95,6 +99,7 @@ private:
     uint32_t queueFamily_ = 0;
     VmaAllocator allocator_ = VK_NULL_HANDLE;
     std::string gpuName_;
+    uint32_t apiVersion_ = 0;
     bool depthClamp_ = false;
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
@@ -114,6 +119,20 @@ private:
     VkFence immediateFence_ = VK_NULL_HANDLE;
 };
 
+// On a Vulkan 1.2 device the 1.3 functions the engine uses come from extensions under their KHR
+// names, and volk leaves the core names empty: points the core names at the KHR functions (the
+// same functions, the same signatures). Per library, like bindVulkan().
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("hidden")))
+#endif
+inline void aliasVulkanFunctions() {
+    if (!vkCmdBeginRendering) vkCmdBeginRendering = vkCmdBeginRenderingKHR;
+    if (!vkCmdEndRendering) vkCmdEndRendering = vkCmdEndRenderingKHR;
+    if (!vkCmdPipelineBarrier2) vkCmdPipelineBarrier2 = vkCmdPipelineBarrier2KHR;
+    if (!vkQueueSubmit2) vkQueueSubmit2 = vkQueueSubmit2KHR;
+    if (!vkCmdWriteTimestamp2) vkCmdWriteTimestamp2 = vkCmdWriteTimestamp2KHR;
+}
+
 // Loads the Vulkan functions of the calling library. Vulkan is reached through volk, whose
 // function pointers are per library (each .dll / .so that calls Vulkan has its own copy), so
 // every library that calls vk* functions itself does this once before its first call, e.g. in
@@ -129,6 +148,7 @@ inline void bindVulkan(const VulkanContext& context) {
     if (volkInitialize() != VK_SUCCESS) return;
     volkLoadInstanceOnly(context.instance());
     volkLoadDevice(context.device());
+    aliasVulkanFunctions();
 }
 
 }  // namespace me::render

@@ -70,7 +70,7 @@ deploy.bat nozip           :: sam folder, bez .zip
 
 Paczka to zainstalowany silnik (`cmake --install`, opis w `cmake/Sdk.cmake`): edytor, GameServer i GameClient, biblioteki pakietów, C#, shadery, kompilator shaderów (Slang), szablony, dokumentacja, SDK do pakietów C++ i biblioteki uruchomieniowe MSVC. Źródeł w niej nie ma. Edytor sam rozpoznaje taką kopię (obok `bin\editor.exe` jest `cmake\MultiEngineConfig.cmake`) i bierze wszystko z niej, więc folder można rozpakować gdziekolwiek. Wtedy w menu nie ma „Przebuduj edytor ze źródeł”, a build gry pod Linuksa nie działa (potrzebuje źródeł).
 
-Odbiorca rozpakowuje .zip i uruchamia `MultiEngine.bat`, który sprawdza .NET SDK i startuje edytor. Potrzebuje tylko .NET 8+ SDK i karty z Vulkanem 1.3. Wymagania i pierwsze kroki dla niego są w `PIERWSZE-KROKI.txt` w paczce (źródło: `scripts/deploy/`).
+Odbiorca rozpakowuje .zip i uruchamia `MultiEngine.bat`, który sprawdza .NET SDK i startuje edytor. Potrzebuje tylko .NET 8+ SDK i karty z Vulkanem 1.3 (albo 1.2 z rozszerzeniami KHR). Wymagania i pierwsze kroki dla niego są w `PIERWSZE-KROKI.txt` w paczce (źródło: `scripts/deploy/`).
 
 ## Projekty gier
 
@@ -200,7 +200,7 @@ W plikach `.md` link `[World.Get](api:World.Get)` prowadzi do strony API, `[Fizy
 
 ### Renderer (`packages/me.graphics`, `packages/me.render.universal`)
 
-- **Vulkan 1.3 bez SDK.** volk ładuje sterownik w czasie działania. Używane są tylko nowoczesne mechanizmy: dynamic rendering (bez render passów i framebufferów) oraz synchronization2. Oba odpowiadają 1:1 pojęciom z D3D12 i Metal, więc kolejne backendy będą proste.
+- **Vulkan 1.3 (albo 1.2 z rozszerzeniami KHR) bez SDK.** volk ładuje sterownik w czasie działania. Używane są tylko nowoczesne mechanizmy: dynamic rendering (bez render passów i framebufferów) oraz synchronization2. Oba odpowiadają 1:1 pojęciom z D3D12 i Metal, więc kolejne backendy będą proste.
 - **Klatki w locie.** Kilka klatek jest nagrywanych równolegle z pracą GPU. Zasoby usuwane są przez `defer()` dopiero wtedy, gdy GPU na pewno z nich nie korzysta.
 - **Shadery w Slangu** (`packages/me.render.universal/shaders`). Kompilują się do SPIR-V podczas budowania, a później z tego samego źródła można generować kod dla Metal i D3D12.
 - **Materiały.** Każdy obiekt rysuje skompilowany shader (shader graph albo domyślny materiał silnika) + blok wartości właściwości + do 16 tekstur. Wszystkie shadery dzielą te same bindingi: dane klatki (kamera, macierze, czas, ekran, słońce, ambient), blok materiału i tekstury. Nieprzezroczyste obiekty są grupowane po materiale i siatce (instancing), przezroczyste rysowane od tyłu do przodu.
@@ -547,7 +547,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.scripting.dotnet` | wszędzie | hosting .NET, ABI z C# (`NativeApi.h`), assembly pakietów | |
 | `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, strefy (`TriggerEntered` / `TriggerExited`), warstwy kolizji, zapytania (raycast, sphere cast, overlap), predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
 | `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
-| `me.graphics` | klient, edytor | Vulkan 1.3, okno i wejście (SDL3), ImGui, **render graph** | |
+| `me.graphics` | klient, edytor | Vulkan 1.3 (albo 1.2 z `VK_KHR_dynamic_rendering` i `VK_KHR_synchronization2`), okno i wejście (SDL3), ImGui, **render graph** | |
 | `me.render.universal` | klient, edytor | pipeline renderowania: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
 | `me.terrain` | wszędzie | tereny z mapy wysokości: LOD CDLOD z geomorphingiem, materiał z warstw (reguły wysokości / nachylenia / krzywizny / szumu / masek generatora pod malowaniem, height blend, triplanar), wysokości warstwami (wygenerowane z generatora albo importu RAW / PNG, rzeźbienie na nich, które przeżywa ponowne generowanie), pędzle z erozją, niedestrukcyjne Terrain Volumes (plateau i rampy z chodliwymi nasypami, drogi i rzeki po splajnach, góry, kratery...), kolizja height field (Jolt), `Terrain.Sample` po obu stronach | `MultiEngine.Terrain` |
 | `me.water` | wszędzie | powierzchnie wody (ocean, jezioro, rzeka) jako komponenty: deterministyczna symulacja fal wspólna dla serwera i klientów (`Water.Sample`, wyporność ciał), rysowane przez rozszerzenie renderera (fale FFT na GPU, refrakcja, odbicia, widok spod wody) | `MultiEngine.Water` |
