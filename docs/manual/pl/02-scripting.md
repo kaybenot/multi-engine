@@ -63,7 +63,7 @@ Najważniejsze punkty wejścia: [OnStart](api:GameSystem.OnStart), [OnTick](api:
 
 Stan gry trzymaj w komponentach, nie w polach systemu: przy hot reloadzie systemy są tworzone od nowa i zostają tylko dane komponentów (analizator przypomina o tym regułą [ME107](rules.md#ME107)). Stan całej gry (licznik rundy, ustawienia spawnera) to komponent jednej encji: zwraca go [World.GetSingleton](api:World.GetSingleton). `World`, `Net` i reszta są ustawiane po utworzeniu systemu, więc używaj ich od `OnStart`, nie w konstruktorze ([ME106](rules.md#ME106)).
 
-Systemy mogą używać `async` / `await` (np. przy wczytywaniu z [bazy danych](data.md)). Kod po `await` wraca na wątek świata na początku następnego ticka (serwer) albo klatki (klient), więc może normalnie używać `World` i `Net`. Jeśli świat się w międzyczasie zatrzyma albo kod zostanie przeładowany, ten kod się już nie wykona. Jedyny wyjątek to `ConfigureAwait(false)`: po nim kod biegnie na innym wątku ([ME109](rules.md#ME109)).
+Systemy mogą używać `async` / `await` (np. przy wczytywaniu z [bazy danych](data.md)), w każdej metodzie, także w metodach `[Handler]` wiadomości i zdarzeń. Kod po `await` wraca na wątek świata na początku następnego ticka (serwer) albo klatki (klient), więc może normalnie używać `World` i `Net`. Jeśli świat się w międzyczasie zatrzyma albo kod zostanie przeładowany, ten kod się już nie wykona. Jedyny wyjątek to `ConfigureAwait(false)`: po nim kod biegnie na innym wątku ([ME109](rules.md#ME109)).
 
 ## Wiadomości (RPC)
 
