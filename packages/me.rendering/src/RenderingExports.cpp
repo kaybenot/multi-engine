@@ -25,3 +25,12 @@ extern "C" ME_EXPORT void meVolumeProfileClear(uint64_t profile) { VolumeProfile
 
 extern "C" ME_EXPORT int32_t meRenderingGetQuality() { return activeQualityLevel(); }
 extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualityLevel(level < 0 ? -1 : level); }
+
+// out: GPU ms (-1: not measured), draw calls, triangles (as float)
+extern "C" ME_EXPORT void meRenderingLastFrame(float* out3) {
+    if (!out3) return;
+    const FrameStats& s = lastFrameStats();
+    out3[0] = s.gpuMs;
+    out3[1] = static_cast<float>(s.drawCalls);
+    out3[2] = static_cast<float>(s.triangles);
+}

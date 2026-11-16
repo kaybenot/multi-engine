@@ -54,6 +54,8 @@ public sealed class MainMenuSystem : ClientSystem
 - `StartLocal(new LocalGame { Map, Save })`: starts the local server. `Map` is the start map (empty: the default one), `Save` is this game's slot (below).
 - `Connect("host:port")`: connects to a server (multiplayer or both).
 - `Leave()`: ends the game. A local game first saves itself into its slot, then the server stops. The client starts again offline: its systems start again (`OnStart`) and `Mode` is `None`, so the game's code shows its menu.
+- `Quit()`: closes the game client (the menu's Quit) after this frame. The editor's play mode keeps running and only notes it in the console.
+- For a debug overlay: `Net.RoundTripMs` (the round trip to the server, measured on the own character's commands), `Simulation.AwakeCells` and `Simulation.TickMs` (server: the map instance), `GraphicsSettings.LastFrame` (GPU time, draw calls, triangles of the last frame).
 - Requests are carried out between frames, never while game code runs. Going from the menu into a game keeps the client and its systems, and [SessionChanged](api:SessionChanged) tells them about the change.
 
 On the server, [Net.IsLocal](api:ServerNet.IsLocal) says the server runs inside the client (a local game), e.g. to allow pausing, cheats or saving only there.

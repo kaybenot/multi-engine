@@ -130,6 +130,12 @@ public static unsafe class Simulation
         return (tick + entity.Value) % Math.Max(interval, 1u) == 0;
     }
 
+    /// <summary>Server: how many simulation cells of this map instance are awake now (a debug overlay; 0 on clients).</summary>
+    public static int AwakeCells => CurrentWorld.IsServer ? (int)Native.Api->ServerAwakeCells((void*)CurrentWorld.NativeHost) : 0;
+
+    /// <summary>Server: how long this map instance's tick takes, in milliseconds, smoothed over about a second (0 on clients).</summary>
+    public static float TickMs => CurrentWorld.IsServer ? Native.Api->ServerTickMs((void*)CurrentWorld.NativeHost) : 0f;
+
     private static SimulationLod Query(Vector3 position, out uint farTickInterval)
     {
         farTickInterval = 1;

@@ -106,6 +106,7 @@ public:
     bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) override;
     bool connect(ClientHost& client, const std::string& address, std::string* error) override;
     void leave(ClientHost& client) override;
+    void quit() override;  // play mode keeps running (a built game closes): only noted in the log
     SessionMode clientMode(int index) const { return index >= 0 && index < clientCount() ? states_[index].mode : SessionMode::None; }
 
 private:

@@ -156,6 +156,12 @@ public static unsafe class Session
     /// </example>
     public static void RequestPause(bool paused) => Native.Api->ClientRequestPause(Client(), paused ? 1 : 0);
 
+    /// <summary>
+    /// Closes the game (a main menu's Quit): the game client ends after this frame (save a local game first if
+    /// it should be kept). In the editor's play mode it is only noted in the console.
+    /// </summary>
+    public static void Quit() => Native.Api->SessionQuit();
+
     private static void* Client()
     {
         if (WorldContext.Current is not ClientContext client)

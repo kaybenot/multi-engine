@@ -765,6 +765,7 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
         scene_->setTarget(0);
     }
     const render::RenderStats& stats = scene_->stats();
+    setLastFrameStats({stats.gpuMs, stats.drawCalls, static_cast<uint64_t>(stats.triangles)});  // C#: GraphicsSettings.LastFrame (both views)
     ME_PROFILE_COUNTER("Draw calls", stats.drawCalls);
     ME_PROFILE_COUNTER("Triangles", stats.triangles);
     ME_PROFILE_COUNTER("Instances", stats.instances);

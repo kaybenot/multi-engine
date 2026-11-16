@@ -95,6 +95,12 @@ int g_activeQuality = -1;
 }  // namespace
 
 int activeQualityLevel() { return g_activeQuality; }
+
+namespace {
+FrameStats g_lastFrame;
+}
+void setLastFrameStats(const FrameStats& stats) { g_lastFrame = stats; }
+const FrameStats& lastFrameStats() { return g_lastFrame; }
 void setActiveQualityLevel(int index) { g_activeQuality = index; }
 
 json QualityLevel::write() const {

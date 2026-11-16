@@ -71,6 +71,8 @@ public:
     bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) override;
     bool connect(ClientHost& client, const std::string& address, std::string* error) override;
     void leave(ClientHost& client) override;
+    void quit() override { quitRequested_ = true; }
+    bool quitRequested() const { return quitRequested_; }  // the game's code asked to close (Session.Quit)
 
     // The same requests without a client (the game client's command line, tests).
     bool startLocal(const LocalGame& game, std::string* error = nullptr);
@@ -86,6 +88,7 @@ public:
     std::string status() const;
 
 private:
+    bool quitRequested_ = false;
     enum class Request : uint8_t { None, Local, Remote, Leave };
     void apply();
     void createClient();

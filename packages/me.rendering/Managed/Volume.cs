@@ -171,6 +171,12 @@ public static unsafe class VolumeProfiles
     public static void Reset(AssetRef profile) => NativeClear(profile.Id);
 }
 
+/// <summary>What drawing a frame cost (<see cref="GraphicsSettings.LastFrame"/>).</summary>
+/// <param name="GpuMs">GPU milliseconds of the scene, -1 when not measured.</param>
+/// <param name="DrawCalls">Draw calls.</param>
+/// <param name="Triangles">Triangles drawn.</param>
+public readonly record struct FrameStats(float GpuMs, int DrawCalls, long Triangles);
+
 /// <summary>Graphics options a game offers its players.</summary>
 public static class GraphicsSettings
 {
@@ -179,6 +185,9 @@ public static class GraphicsSettings
 
     [DllImport("me.rendering", EntryPoint = "meRenderingSetQuality")]
     private static extern void NativeSetQuality(int level);
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingLastFrame")]
+    private static extern unsafe void NativeLastFrame(float* out3);
 
     /// <summary>
     /// The quality level the client renders with: an index into Project Settings &gt; Quality
@@ -189,5 +198,17 @@ public static class GraphicsSettings
     {
         get => NativeGetQuality();
         set => NativeSetQuality(value);
+    }
+
+    /// <summary>What drawing the last frame cost on this client (a debug overlay, e.g. F3): GPU time of the scene
+    /// (shadows included; a few frames old, -1 when the GPU cannot measure it), draw calls and triangles.</summary>
+    public static unsafe FrameStats LastFrame
+    {
+        get
+        {
+            float* v = stackalloc float[3];
+            NativeLastFrame(v);
+            return new FrameStats(v[0], (int)v[1], (long)v[2]);
+        }
     }
 }

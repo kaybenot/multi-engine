@@ -177,6 +177,7 @@ public:
         uint64_t corrections = 0;   // times the server disagreed and we replayed
         float lastError = 0.0f;     // m, size of the last correction
         uint32_t unacknowledged = 0;  // commands the server has not confirmed yet (~ RTT * 60)
+        float roundTripMs = 0.0f;     // command sent -> the server confirmed it (smoothed; 0 = not measured yet)
     };
     const PredictionStats& predictionStats() const { return predictionStats_; }
 
@@ -298,6 +299,7 @@ private:
     struct PredictedStep {
         proto::MoveCommand command;
         CharacterState after;  // predicted state after this command
+        double sentAt = 0.0;   // client time it was made (round trip)
     };
     struct CharacterAck {
         EntityId entity = kInvalidEntity;

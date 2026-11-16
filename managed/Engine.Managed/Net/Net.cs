@@ -208,6 +208,12 @@ public sealed unsafe class ClientNet
     /// </example>
     public bool ServerPaused => Native.Api->ClientServerPaused(_client) != 0;
 
+    /// <summary>
+    /// Round trip to the server in milliseconds (a ping for a debug overlay): from sending a movement command to
+    /// the server confirming it, smoothed. 0 until measured (it needs this client's own character).
+    /// </summary>
+    public float RoundTripMs => Native.Api->ClientRoundTripMs(_client);
+
     /// <summary>True if the server gave this client ownership of the entity (e.g. its own character).</summary>
     public bool IsMine(EntityId entity) => Self.IsValid && _world.OwnerOf(entity) == Self;
 

@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 17;
+inline constexpr uint32_t kApiVersion = 18;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -176,6 +176,11 @@ struct NativeApi {
     int32_t (*serverRestored)(void* server);  // the map instance came from a saved game
     // v17: C# [Transient] on a component (registration only)
     int32_t (*componentSetTransient)(void* components, const char* name);
+    // v18: diagnostics (a game's debug overlay) and quitting the game client
+    float (*clientRoundTripMs)(void* client);   // 0 = not measured yet (no own character)
+    uint32_t (*serverAwakeCells)(void* server);  // simulation cells awake in this map instance
+    float (*serverTickMs)(void* server);         // its tick time, smoothed
+    void (*sessionQuit)();
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

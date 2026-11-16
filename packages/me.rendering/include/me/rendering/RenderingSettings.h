@@ -123,6 +123,16 @@ struct RenderingSettings {
 int activeQualityLevel();
 void setActiveQualityLevel(int index);
 
+// What the last frame of the game's view cost (C#: GraphicsSettings.LastFrame, a debug overlay). Set by
+// whoever renders it (the game client, the editor's Game view). gpuMs < 0: not measured.
+struct FrameStats {
+    float gpuMs = -1.0f;
+    uint32_t drawCalls = 0;
+    uint64_t triangles = 0;
+};
+void setLastFrameStats(const FrameStats& stats);
+const FrameStats& lastFrameStats();
+
 const char* renderPathName(RenderPath path);        // "clusteredForward" (as saved)
 const char* shadowFilterName(ShadowFilter filter);  // "hardwarePCF" / "pcss" (as saved)
 

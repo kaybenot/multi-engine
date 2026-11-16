@@ -2088,6 +2088,10 @@ static void testCharacterPrediction() {
                 static_cast<unsigned long long>(client.predictionStats().corrections),
                 static_cast<unsigned long long>(client.predictionStats().commandsSent));
     CHECK(client.predictionStats().corrections <= 2);  // nothing disagreed (same physics on both sides)
+    // the round trip (Net.RoundTripMs): 80 ms each way, plus a tick or two until the confirmation goes out
+    const float rtt = client.predictionStats().roundTripMs;
+    std::printf("  round trip %.0f ms\n", rtt);
+    CHECK(rtt > 150.0f && rtt < 320.0f);
 
     // Walking into a wall: blocked the same way on both sides, never through it.
     client.setMoveIntent(0, 1, false);

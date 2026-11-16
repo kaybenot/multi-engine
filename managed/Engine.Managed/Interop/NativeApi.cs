@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 17;
+    public const uint CurrentVersion = 18;
 
     public uint StructSize;
     public uint Version;
@@ -125,6 +125,11 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, ulong, byte*, uint, int> ProcessGameStatus;
     public delegate* unmanaged<void*, int> ServerRestored;
     public delegate* unmanaged<void*, byte*, int> ComponentSetTransient;
+    // v18
+    public delegate* unmanaged<void*, float> ClientRoundTripMs;
+    public delegate* unmanaged<void*, uint> ServerAwakeCells;
+    public delegate* unmanaged<void*, float> ServerTickMs;
+    public delegate* unmanaged<void> SessionQuit;
 }
 
 /// <summary>Mirrors me::EventChannelView: the still readable events of one type, oldest first.</summary>

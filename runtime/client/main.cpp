@@ -208,6 +208,7 @@ int main(int argc, char** argv) {
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) streamingOverlay = !streamingOverlay;
     })) {
+        if (session.quitRequested()) app.requestQuit();  // the game's menu: Session.Quit (ends after this frame)
         ME_PROFILE_FRAME("Client");
         auto now = std::chrono::steady_clock::now();
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
@@ -333,6 +334,7 @@ int main(int argc, char** argv) {
         ME_PROFILE_COUNTER("Draw calls", rs.drawCalls);
         ME_PROFILE_COUNTER("Triangles", rs.triangles);
         if (rs.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", rs.gpuMs);
+        setLastFrameStats({rs.gpuMs, rs.drawCalls, rs.triangles});  // C#: GraphicsSettings.LastFrame
     }
 
     setSessionControl(nullptr);

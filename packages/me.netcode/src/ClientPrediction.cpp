@@ -110,7 +110,7 @@ void ClientHost::predict(float dt) {
         jumpRequested_ = false;
         previous_ = current_;
         current_ = physics_->moveCharacter(predicted_, *params, intentOf(cmd), kCommandDt);
-        steps_.push_back({cmd, current_});
+        steps_.push_back({cmd, current_, time_});
         commandAccumulator_ -= kCommandDt;
         ++stepsNow;
     }
@@ -170,6 +170,11 @@ void ClientHost::reconcile() {
             mine = &s;
             break;
         }
+    if (mine) {  // the round trip of this command (its confirmation rides on the next snapshot)
+        const float rtt = static_cast<float>((time_ - mine->sentAt) * 1000.0);
+        float& smoothed = predictionStats_.roundTripMs;
+        smoothed = smoothed <= 0.0f ? rtt : smoothed + (rtt - smoothed) * 0.1f;
+    }
     float error = mine ? std::sqrt(distanceSq(mine->after.position, ack_.state.position)) : 1e9f;
     float velocityError = mine ? std::sqrt(distanceSq(mine->after.velocity, ack_.state.velocity)) : 1e9f;
     while (!steps_.empty() && steps_.front().command.sequence <= ack_.command) steps_.pop_front();

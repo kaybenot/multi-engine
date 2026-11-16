@@ -39,6 +39,9 @@ public:
     virtual bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) = 0;
     virtual bool connect(ClientHost& client, const std::string& address, std::string* error) = 0;
     virtual void leave(ClientHost& client) = 0;
+    // The player closes the game (a menu's Quit). The game client ends after this frame; the editor's
+    // play mode only notes it.
+    virtual void quit() {}
 };
 
 // The session control of this process (the game client's or the editor's play mode); null when

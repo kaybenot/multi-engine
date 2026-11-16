@@ -54,6 +54,8 @@ public sealed class MainMenuSystem : ClientSystem
 - `StartLocal(new LocalGame { Map, Save })`: uruchamia serwer lokalny. `Map` to mapa startowa (puste: domyślna), `Save` to slot tej gry (niżej).
 - `Connect("host:port")`: łączy z serwerem (gra wieloosobowa albo obie).
 - `Leave()`: kończy grę. Gra lokalna najpierw zapisuje się w swoim slocie, potem serwer się zatrzymuje. Klient zaczyna od nowa offline: jego systemy startują ponownie (`OnStart`), a `Mode` jest `None`, czyli kod gry pokazuje menu.
+- `Quit()`: zamyka klienta gry (pozycja „Wyjdź” w menu) po tej klatce. Tryb gry w edytorze działa dalej i tylko odnotowuje to w konsoli.
+- Do nakładki diagnostycznej: `Net.RoundTripMs` (czas w obie strony do serwera, mierzony na komendach własnej postaci), `Simulation.AwakeCells` i `Simulation.TickMs` (serwer: instancja mapy), `GraphicsSettings.LastFrame` (czas GPU, liczba wywołań rysowania i trójkątów ostatniej klatki).
 - Prośby wykonują się między klatkami, nigdy w trakcie kodu gry. Wejście z menu do gry zachowuje klienta i jego systemy, a [SessionChanged](api:SessionChanged) mówi im o zmianie.
 
 Po stronie serwera [Net.IsLocal](api:ServerNet.IsLocal) mówi, że serwer działa w kliencie (gra lokalna), np. żeby pozwolić tylko tam na pauzę, kody albo zapis gry.

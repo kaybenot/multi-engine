@@ -237,6 +237,8 @@ bool PlaySession::connect(ClientHost& client, const std::string& address, std::s
     return true;
 }
 
+void PlaySession::quit() { logInfo("Session.Quit: a built game closes here; play mode keeps running (stop it with Stop)"); }
+
 void PlaySession::leave(ClientHost& client) {
     const int at = positionOf(client);
     if (at >= 0) leaving_.push_back(states_[at].index);  // between frames: its code is running now
