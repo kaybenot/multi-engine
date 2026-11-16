@@ -35,8 +35,12 @@ float4x4 fxColumns(float4 c[4])
     return float4x4(c[0].x, c[1].x, c[2].x, c[3].x, c[0].y, c[1].y, c[2].y, c[3].y, c[0].z, c[1].z, c[2].z, c[3].z, c[0].w, c[1].w, c[2].w, c[3].w);
 }
 
+// The world position of a depth read with fxDepth(uv): at the center of the texel fxDepth reads, not at uv
+// itself (AO runs at half resolution: on a floor seen at a grazing angle the depth changes a lot from one
+// texel to the next, and the mismatch put points off the floor: the floor occluded itself, a grainy pattern).
 float3 fxWorld(float2 uv, float depth)
 {
+    uv = (floor(clamp(uv, 0.0, 0.9999) * fx.source.xy) + 0.5) * fx.source.zw;
     float4 p = mul(fxColumns(fx.invViewProj), float4(uv * 2.0 - 1.0, depth, 1.0));
     return p.xyz / p.w;
 }
@@ -110,6 +114,10 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
                 float3 S = mul(view, float4(fxWorld(suv, sd), 1.0)).xyz;
                 float3 delta = S - P;
                 float len = length(delta);
+                // a point that barely rises above this surface's plane is the surface itself (depth precision,
+                // a floor at a grazing angle): it does not occlude
+                if (dot(delta, N) < 0.03 * len + 0.01)
+                    continue;
                 float c = dot(delta / max(len, 1e-4), V);
                 // farther than the radius: fades out (thin objects occlude less with thickness)
                 float falloff = saturate((radius - len) / (radius * max(1.0 - fx.params0.z, 0.05)));
