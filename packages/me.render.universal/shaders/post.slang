@@ -55,6 +55,8 @@ struct PostParams
 [[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> histogramBuffer;
 [[vk::binding(7, 0)]] RWStructuredBuffer<float4> exposureBuffer;  // [0]: x = exposure, y = EV100, w = valid
+// The same buffer, read-only: what fragment shaders read (writes there would need fragmentStoresAndAtomics).
+[[vk::binding(7, 0)]] StructuredBuffer<float4> exposureRead;
 
 struct PostPush
 {
@@ -68,7 +70,7 @@ float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 // The exposure of this frame relative to the pre-exposure the scene was drawn with.
 float exposureRatio()
 {
-    float4 e = exposureBuffer[0];
+    float4 e = exposureRead[0];
     float p = max(post.exposureA.z, 1e-30);
     return e.w > 0.5 ? e.x / p : 1.0;
 }
