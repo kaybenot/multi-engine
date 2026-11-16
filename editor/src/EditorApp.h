@@ -15,7 +15,7 @@
 
 #include <imgui.h>
 #include <nlohmann/json.hpp>
-#include <volk.h>
+#include "me/rhi/CommandList.h"
 
 #include "EditScene.h"
 #include "EditorCamera.h"
@@ -88,7 +88,7 @@ public:
     void update(float dt);
     void beginUiFrame();
     void drawUi();
-    void renderScene(VkCommandBuffer cmd, uint32_t frameIndex);
+    void renderScene(rhi::CommandList& cmd, uint32_t frameIndex);
 
     // Every SDL event of the editor window (keys, mouse, gamepads): the Game view's input and
     // "Listen" when assigning input bindings.
@@ -557,7 +557,7 @@ private:
     // ---- state
     render::AppWindow* app_ = nullptr;
     SDL_Window* window_ = nullptr;
-    render::VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     std::unique_ptr<render::SceneRenderer> sceneRenderer_;  // the scene view's renderer
     render::SceneRenderer* scene_ = nullptr;
     std::unique_ptr<Thumbnails> thumbnails_;  // content browser pictures (null if they failed to start)
@@ -680,8 +680,8 @@ private:
     // Game view
     int gameClient_ = 0;  // which client it shows (0-based)
     render::SceneRenderer::TargetHandle gameTarget_ = 0;
-    VkDescriptorSet gameTexture_ = VK_NULL_HANDLE;
-    VkImageView gameTextureView_ = VK_NULL_HANDLE;
+    uint64_t gameTexture_ = 0;  // ImGui texture (uiAddTexture)
+    rhi::TextureView gameTextureView_ = {};
     ImVec2 gameOrigin_{0, 0};
     ImVec2 gameSize_{0, 0};
     ImVec2 requestedGameSize_{640, 360};
@@ -765,7 +765,7 @@ private:
 
     // viewport
     EditorCamera camera_;
-    VkDescriptorSet viewportTexture_ = VK_NULL_HANDLE;
+    uint64_t viewportTexture_ = 0;  // ImGui texture (uiAddTexture)
     bool viewportActive_ = false;  // hovered or focused (keyboard goes to the controlled player)
     ImVec2 viewportSize_{0, 0};
     ImVec2 requestedViewportSize_{640, 360};

@@ -52,7 +52,7 @@ public:
     ~Vfx();
     bool init(SceneRenderer& renderer, const std::string& shaderDirectory, std::string* error);
     void shutdown();
-    VkPipelineLayout pipelineLayout() const { return layout_; }
+    rhi::PipelineLayout pipelineLayout() const { return layout_; }
 
     // ---- per render()
     // Instances of this view's effects, the spawn plan of those not simulated yet this frame,
@@ -73,7 +73,7 @@ public:
 
     void drawOpaque(RGContext& c);
     // Opaque mesh outputs with Cast Shadows into one shadow view (its FrameData at frameOffset of frameSet).
-    void drawShadows(VkCommandBuffer cmd, VkDescriptorSet frameSet, size_t frameOffset);
+    void drawShadows(rhi::CommandList& cmd, rhi::ResourceSet frameSet, size_t frameOffset);
     struct TransparentDraw {
         float distance2 = 0.0f;
         int32_t queue = 0;
@@ -84,8 +84,8 @@ public:
     void drawTransparent(RGContext& c, const TransparentDraw& draw, RGTexture depthCopy, RGTexture colorCopy);
 
     // The frame set's particle lights (bindings 18, 19).
-    VkBuffer lightBuffer() const { return lights_.buffer; }
-    VkBuffer binBuffer() const { return bins_.buffer; }
+    rhi::Buffer lightBuffer() const { return lights_.buffer; }
+    rhi::Buffer binBuffer() const { return bins_.buffer; }
 
     void invalidate(uint64_t asset);  // a compiled effect changed on disk
     void invalidateAll();
@@ -96,10 +96,9 @@ public:
 
 private:
     struct Buffer {
-        VkBuffer buffer = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Buffer buffer = {};
         void* mapped = nullptr;
-        VkDeviceSize size = 0;
+        uint64_t size = 0;
     };
     struct Image {
         SceneRenderer::Image image;
@@ -112,7 +111,7 @@ private:
         std::shared_ptr<vfx::CompiledEffect> data;
         ShaderHandle propertyShader = 0;
         std::vector<std::vector<ShaderHandle>> outputShaders;  // [system][output]
-        std::vector<VkPipeline> init, update;                  // per system
+        std::vector<rhi::Pipeline> init, update;                  // per system
         uint64_t version = 0;
         bool ok = false;
         std::string error;
@@ -130,17 +129,18 @@ private:
         uint32_t readList = 0;           // the list Update reads next; the drawn list after a simulation
         uint32_t simRead = 0;            // this frame's read list (recorded)
         bool reset = true;
-        VkDeviceSize particles = 0, alive0 = 0, alive1 = 0, dead = 0, events = 0, sort = 0;  // offsets into the instance's buffer
-        VkDeviceSize particlesSize = 0, listSize = 0, eventsSize = 0, sortSize = 0;
+        uint64_t particles = 0, alive0 = 0, alive1 = 0, dead = 0, events = 0, sort = 0;  // offsets into the instance's buffer
+        uint64_t particlesSize = 0, listSize = 0, eventsSize = 0, sortSize = 0;
         uint32_t sortCount = 0;          // power of two (0: no sorted output)
-        VkDescriptorSet set = VK_NULL_HANDLE;
+        rhi::ResourceSet set = {};
+        rhi::ResourceSetPool setPool = {};  // the pool it came from
         std::vector<MaterialHandle> materials;  // per output
         std::vector<Batch> batches;      // this frame's spawns
         uint32_t spawnIndex = 0;         // particles spawned so far (spawn index of the next one)
         uint32_t alive = 0;              // last readback
         // trails (Output Particle Strip): the points, the slot written last, time since the last point
-        VkDeviceSize trail = 0, trailSize = 0;
-        VkDeviceSize meshInfo = 0;       // Position: Mesh: MeshInfo, written every frame
+        uint64_t trail = 0, trailSize = 0;
+        uint64_t meshInfo = 0;       // Position: Mesh: MeshInfo, written every frame
         uint32_t trailSlot = 0;
         float trailClock = 0.0f;
         float spawnCarry = 0.0f;         // fraction of a particle (spawn scaling)
@@ -176,7 +176,7 @@ private:
         uint64_t frame = UINT64_MAX;
         struct Entry {
             uint64_t id;
-            VkDeviceSize offset;
+            uint64_t offset;
             uint32_t systems;
             bool finishedSpawning;
         };
@@ -189,16 +189,16 @@ private:
     bool createInstance(Instance& inst, const SceneEffect& se);
     void destroyInstance(Instance& inst);
     void applyOverrides(Instance& inst, const vfx::PropertyOverrides& overrides);
-    bool createBuffer(Buffer& out, VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible);
+    bool createBuffer(Buffer& out, uint64_t size, rhi::BufferUsage usage, bool hostVisible);
     void destroyBuffer(Buffer& b);
-    VkPipeline computePipeline(const std::vector<uint32_t>& spirv, const char* entry);
-    VkDescriptorSet allocateSet();
+    rhi::Pipeline computePipeline(const std::vector<uint32_t>& spirv, const char* entry);
+    rhi::ResourceSet allocateSet(rhi::ResourceSetPool* pool = nullptr);  // pool: where it came from (to free it)
     void writeSystemSet(Instance& inst, size_t system);
-    void bindCommon(VkCommandBuffer cmd, VkPipelineBindPoint point, MaterialHandle material, VkDescriptorSet inputs, VkDescriptorSet systemSet,
-                    VkDescriptorSet frameSet = VK_NULL_HANDLE, size_t frameOffset = 0);
-    void pushOutput(VkCommandBuffer cmd, const Instance& inst, uint32_t system, uint32_t output);
-    void drawOutputArgs(VkCommandBuffer cmd, const Instance& inst, uint32_t system, uint32_t output);
-    void push(VkCommandBuffer cmd, const Instance& inst, uint32_t system, uint32_t list);
+    void bindCommon(rhi::CommandList& cmd, rhi::BindPoint point, MaterialHandle material, rhi::ResourceSet inputs, rhi::ResourceSet systemSet,
+                    rhi::ResourceSet frameSet = {}, size_t frameOffset = 0);
+    void pushOutput(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t output);
+    void drawOutputArgs(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t output);
+    void push(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t list);
     void startInstance(Instance& inst, const SceneEffect& se);
     // Position: Mesh (vfxMeshInfo in me_vfx.slang): model -> world rows, triangles, device addresses.
     struct MeshInfo {
@@ -206,25 +206,26 @@ private:
         uint32_t triangles = 0, pad[3] = {};
         uint32_t vertices[2] = {}, indices[2] = {};
     };
-    uint64_t deviceAddress(VkBuffer buffer) const;
+    uint64_t deviceAddress(rhi::Buffer buffer) const;
     MeshInfo meshInfo(const Instance& inst, const vfx::EffectSystem& s) const;
-    void dispatchBuiltin(VkCommandBuffer cmd, VkPipeline pipeline, const Instance& inst, uint32_t system, uint32_t groups);
-    VkDescriptorSet inputSet(uint32_t frameIndex, VkImageView color, VkImageView depth);
-    void drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, VkDescriptorSet inputs);
+    void dispatchBuiltin(rhi::CommandList& cmd, rhi::Pipeline pipeline, const Instance& inst, uint32_t system, uint32_t groups);
+    rhi::ResourceSet inputSet(uint32_t frameIndex, rhi::TextureView color, rhi::TextureView depth);
+    void drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, rhi::ResourceSet inputs);
     void readStats(uint32_t frameIndex);
-    void simulate(VkCommandBuffer cmd);
-    void viewCompute(VkCommandBuffer cmd);
+    void simulate(rhi::CommandList& cmd);
+    void viewCompute(rhi::CommandList& cmd);
 
     SceneRenderer* renderer_ = nullptr;
-    VulkanContext* ctx_ = nullptr;
-    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    std::vector<VkDescriptorPool> pools_;
-    std::shared_ptr<std::vector<VkDescriptorPool>> poolsRef_;
-    VkPipeline reset_ = VK_NULL_HANDLE, begin_ = VK_NULL_HANDLE, eventArgs_ = VK_NULL_HANDLE, finalize_ = VK_NULL_HANDLE;
-    VkPipeline sortKeys_ = VK_NULL_HANDLE, bitonic_ = VK_NULL_HANDLE, lightBin_ = VK_NULL_HANDLE;
+    rhi::Device* ctx_ = nullptr;
+    rhi::ResourceSetLayout setLayout_ = {};
+    rhi::PipelineLayout layout_ = {};
+    std::vector<rhi::ResourceSetPool> pools_;
+    std::shared_ptr<std::vector<rhi::ResourceSetPool>> poolsRef_;
+    rhi::Pipeline reset_ = {}, begin_ = {}, eventArgs_ = {}, finalize_ = {};
+    rhi::Pipeline sortKeys_ = {}, bitonic_ = {}, lightBin_ = {};
     Buffer lights_, globals_, bins_, dummy_;
-    VkDescriptorSet globalSet_ = VK_NULL_HANDLE;
+    rhi::ResourceSet globalSet_ = {};
+    rhi::ResourceSetPool globalSetPool_ = {};
     Image dummyColor_, dummyDepth_;
     std::unordered_map<uint32_t, Image> depthHistory_;  // per render target
     std::vector<std::unique_ptr<Effect>> effects_;
@@ -233,7 +234,7 @@ private:
     std::vector<std::unique_ptr<Instance>> parked_;  // unused, kept for the next instance of their effect
     float budgetScale_ = 1.0f;                        // spawn share over the particle budget
     uint64_t budgetFrame_ = UINT64_MAX;
-    Readback readbacks_[VulkanContext::kFramesInFlight];
+    Readback readbacks_[rhi::Device::kFramesInFlight];
     size_t alignment_ = 256;
     // this render()
     const SceneView* view_ = nullptr;
@@ -247,7 +248,7 @@ private:
     bool binLights_ = false;
     uint64_t lightsFrame_ = UINT64_MAX;  // the last frame whose simulation wrote particle lights
     bool depthCopy_ = false, colorCopy_ = false;
-    VkDescriptorSet viewInputs_ = VK_NULL_HANDLE;  // set 2 of this view's transparent draws
+    rhi::ResourceSet viewInputs_ = {};  // set 2 of this view's transparent draws
     Stats stats_;
 };
 

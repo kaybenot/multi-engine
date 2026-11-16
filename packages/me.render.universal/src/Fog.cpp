@@ -10,7 +10,7 @@
 namespace me::render {
 namespace {
 
-constexpr VkFormat kHdr = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 constexpr uint32_t kSetsPerPool = 16;
 
 // Must match FogParams in shaders/lib/me_fog_params.slang.
@@ -48,72 +48,60 @@ float halton(uint32_t i, uint32_t base) {
 
 }  // namespace
 
-bool Fog::init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error) {
+bool Fog::init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout frameSetLayout, std::string* error) {
     ctx_ = &context;
     post_ = post;
-    bindVulkan(context);
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     // the placeholder: no fog (in-scattering 0, transmittance 1)
-    if (!createVolume(dummy_, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+    if (!createVolume(dummy_, 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst)) {
         if (error) *error = "fog placeholder";
         return false;
     }
-    const VkImage dummy = dummy_.image;
-    ctx_->immediate([&](VkCommandBuffer cmd) {
-        VulkanContext::imageBarrier(cmd, dummy, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        VkClearColorValue value{};
-        value.float32[3] = 1.0f;
-        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cmd, dummy, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &range);
-        VulkanContext::imageBarrier(cmd, dummy, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    const rhi::Texture dummy = dummy_.image;
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        rhi::imageBarrier(cmd, dummy, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst,
+                                    rhi::stage::None, 0, rhi::stage::Clear, rhi::access::TransferWrite);
+        const float value[4] = {0, 0, 0, 1};
+        cmd.clearColor(dummy, rhi::Layout::TransferDst, value, 0, 1, 0, 1);
+        rhi::imageBarrier(cmd, dummy, rhi::aspect::Color, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly,
+                                    rhi::stage::Clear, rhi::access::TransferWrite, rhi::stage::AllCommands,
+                                    rhi::access::ShaderSampledRead);
     });
     if (!post_ || !frameSetLayout) {
         if (error) *error = "no post-processing";
         return false;
     }
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(device, &si, nullptr, &sampler_) != VK_SUCCESS) {
+    rhi::SamplerDesc si;
+    si.magFilter = si.minFilter = rhi::Filter::Linear;
+    si.mipmapMode = rhi::MipmapMode::Nearest;
+    si.addressU = si.addressV = si.addressW = rhi::AddressMode::ClampToEdge;
+    if (!(sampler_ = device.createSampler(si))) {
         if (error) *error = "fog sampler";
         return false;
     }
-    const VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorSetLayoutBinding b[4]{};
-    b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr};
-    b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stages, nullptr};
-    b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &sampler_};
-    b[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
-    VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    lci.bindingCount = 4;
-    lci.pBindings = b;
-    if (vkCreateDescriptorSetLayout(device, &lci, nullptr, &setLayout_) != VK_SUCCESS) {
+    const rhi::ShaderStages stages = rhi::shader_stage::Compute | rhi::shader_stage::Fragment | rhi::shader_stage::Vertex;
+    rhi::ResourceBinding b[4]{};
+    b[0] = {0, rhi::ResourceType::UniformBuffer, 1, stages, {}};
+    b[1] = {1, rhi::ResourceType::StorageTexture, 1, stages, {}};
+    b[2] = {2, rhi::ResourceType::CombinedTextureSampler, 1, stages, sampler_};
+    b[3] = {3, rhi::ResourceType::StorageBuffer, 1, stages, {}};
+    setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 4));
+    if (!setLayout_) {
         if (error) *error = "fog descriptor set layout";
         return false;
     }
-    VkDescriptorSetLayout sets[2] = {frameSetLayout, setLayout_};
-    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 2;
-    pli.pSetLayouts = sets;
-    if (vkCreatePipelineLayout(device, &pli, nullptr, &layout_) != VK_SUCCESS) {
+    rhi::ResourceSetLayout sets[2] = {frameSetLayout, setLayout_};
+    layout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 2)});
+    if (!layout_) {
         if (error) *error = "fog pipeline layout";
         return false;
     }
     auto compute = [&](const char* entry, const char* name) {
-        VkShaderModule module = post_->module(entry);
-        if (!module) return VkPipeline{VK_NULL_HANDLE};
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        ci.stage.module = module;
-        ci.stage.pName = name;
-        ci.layout = layout_;
-        VkPipeline p = VK_NULL_HANDLE;
-        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &p) != VK_SUCCESS) return VkPipeline{VK_NULL_HANDLE};
+        rhi::ShaderModule module = post_->module(entry);
+        if (!module) return rhi::Pipeline{{}};
+        const rhi::ComputePipelineDesc ci{module, name, layout_};
+        rhi::Pipeline p = {};
+        if (!(p = device.createComputePipeline(ci))) return rhi::Pipeline{{}};
         return p;
     };
     inject_ = compute("fog.csInject", "csInject");
@@ -126,36 +114,36 @@ bool Fog::init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayout 
     return true;
 }
 
-bool Fog::createVolume(Volume3D& v, uint32_t x, uint32_t y, uint32_t z, VkImageUsageFlags usage) {
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.imageType = VK_IMAGE_TYPE_3D;
+bool Fog::createVolume(Volume3D& v, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage) {
+    rhi::TextureDesc ici;
+    ici.type = rhi::TextureType::Tex3D;
     ici.format = kHdr;
-    ici.extent = {x, y, z};
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.width = x;
+    ici.height = y;
+    ici.depth = z;
+    ici.mips = 1;
+    ici.layers = 1;
     ici.usage = usage;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &v.image, &v.allocation, nullptr) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = v.image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_3D;
+    v.image = ctx_->createTexture(ici);
+    if (!v.image) return false;
+    const rhi::Texture vciTexture = v.image;
+    rhi::ViewDesc vci;
+    vci.type = rhi::ViewType::Tex3D;
     vci.format = kHdr;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    return vkCreateImageView(ctx_->device(), &vci, nullptr, &v.view) == VK_SUCCESS;
+    vci.aspect = rhi::aspect::Color;
+    vci.baseMip = 0;
+    vci.mipCount = 1;
+    vci.baseLayer = 0;
+    vci.layerCount = 1;
+    return static_cast<bool>(v.view = ctx_->createView(vciTexture, vci));
 }
 
 void Fog::destroyVolume(Volume3D& v) {
     if (!v.image) return;
     Volume3D old = v;
     v = Volume3D{};
-    VkDevice device = ctx_->device();
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([device, allocator, old] {
-        if (old.view) vkDestroyImageView(device, old.view, nullptr);
-        vmaDestroyImage(allocator, old.image, old.allocation);
-    });
+    ctx_->destroyView(old.view);
+    ctx_->destroyTexture(old.image);
 }
 
 void Fog::destroyTarget(TargetState& t) {
@@ -174,29 +162,29 @@ void Fog::dropTarget(uint32_t target) {
 
 void Fog::shutdown() {
     if (!ctx_) return;
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
     for (FrameResources& f : frames_) {
-        for (VkDescriptorPool p : f.pools) vkDestroyDescriptorPool(device, p, nullptr);
+        for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
         f.pools.clear();
-        if (f.volumes.buffer) vmaDestroyBuffer(ctx_->allocator(), f.volumes.buffer, f.volumes.allocation);
+        if (f.volumes.buffer) device.destroyBuffer(f.volumes.buffer);
         f = FrameResources{};
     }
     for (auto& [k, p] : apply_)
-        if (p) vkDestroyPipeline(device, p, nullptr);
+        if (p) device.destroyPipeline(p);
     apply_.clear();
-    if (inject_) vkDestroyPipeline(device, inject_, nullptr);
-    if (integrate_) vkDestroyPipeline(device, integrate_, nullptr);
-    inject_ = integrate_ = VK_NULL_HANDLE;
-    if (layout_) vkDestroyPipelineLayout(device, layout_, nullptr);
-    if (setLayout_) vkDestroyDescriptorSetLayout(device, setLayout_, nullptr);
-    if (sampler_) vkDestroySampler(device, sampler_, nullptr);
-    layout_ = VK_NULL_HANDLE;
-    setLayout_ = VK_NULL_HANDLE;
-    sampler_ = VK_NULL_HANDLE;
-    if (dummy_.view) vkDestroyImageView(device, dummy_.view, nullptr);
-    if (dummy_.image) vmaDestroyImage(ctx_->allocator(), dummy_.image, dummy_.allocation);
+    if (inject_) device.destroyPipeline(inject_);
+    if (integrate_) device.destroyPipeline(integrate_);
+    inject_ = integrate_ = {};
+    if (layout_) device.destroyPipelineLayout(layout_);
+    if (setLayout_) device.destroySetLayout(setLayout_);
+    if (sampler_) device.destroySampler(sampler_);
+    layout_ = {};
+    setLayout_ = {};
+    sampler_ = {};
+    if (dummy_.view) device.destroyView(dummy_.view);
+    if (dummy_.image) device.destroyTexture(dummy_.image);
     dummy_ = Volume3D{};
     ready_ = false;
     post_ = nullptr;
@@ -208,63 +196,43 @@ void Fog::beginFrame(uint32_t frameIndex) {
     const uint64_t frame = ctx_->frameNumber();
     if (f.frame == frame) return;
     f.frame = frame;
-    for (VkDescriptorPool p : f.pools) vkResetDescriptorPool(ctx_->device(), p, 0);
+    for (rhi::ResourceSetPool p : f.pools) ctx_->resetSetPool(p);
     f.pool = 0;
 }
 
-VkDescriptorSet Fog::allocateSet(uint32_t frameIndex) {
+rhi::ResourceSet Fog::allocateSet(uint32_t frameIndex) {
     FrameResources& f = frames_[frameIndex];
     for (;;) {
+        bool fresh = false;
         if (f.pool == f.pools.size()) {
-            VkDescriptorPoolSize sizes[4] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool}};
-            VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            ci.maxSets = kSetsPerPool;
-            ci.poolSizeCount = 4;
-            ci.pPoolSizes = sizes;
-            VkDescriptorPool pool = VK_NULL_HANDLE;
-            if (vkCreateDescriptorPool(ctx_->device(), &ci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+            const rhi::PoolSize sizes[4] = {{rhi::ResourceType::UniformBuffer, kSetsPerPool},
+                                            {rhi::ResourceType::StorageTexture, kSetsPerPool},
+                                            {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool},
+                                            {rhi::ResourceType::StorageBuffer, kSetsPerPool}};
+            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
+            if (!pool) return {};
             f.pools.push_back(pool);
+            fresh = true;
         }
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = f.pools[f.pool];
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &setLayout_;
-        VkDescriptorSet set = VK_NULL_HANDLE;
-        const VkResult r = vkAllocateDescriptorSets(ctx_->device(), &ai, &set);
-        if (r == VK_SUCCESS) return set;
-        if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) return VK_NULL_HANDLE;
+        if (const rhi::ResourceSet set = ctx_->allocateSet(f.pools[f.pool], setLayout_)) return set;
+        if (fresh) return {};
         ++f.pool;
     }
 }
 
-void Fog::writeSet(VkDescriptorSet set, VkBuffer uniform, VkDeviceSize offset, VkImageView storage, VkImageView sampled,
-                   VkImageLayout sampledLayout, VkBuffer volumes) {
-    VkDescriptorBufferInfo ub{uniform, offset, sizeof(FogParams)};
-    VkDescriptorImageInfo st{VK_NULL_HANDLE, storage ? storage : post_->dummyStorage_.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo sa{VK_NULL_HANDLE, sampled ? sampled : dummy_.view, sampled ? sampledLayout : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorBufferInfo vb{volumes ? volumes : post_->dummyBuffer_.buffer, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet w[4]{};
-    for (uint32_t i = 0; i < 4; ++i) {
-        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[i].dstSet = set;
-        w[i].dstBinding = i;
-        w[i].descriptorCount = 1;
-    }
-    w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    w[0].pBufferInfo = &ub;
-    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    w[1].pImageInfo = &st;
-    w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w[2].pImageInfo = &sa;
-    w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    w[3].pBufferInfo = &vb;
-    vkUpdateDescriptorSets(ctx_->device(), 4, w, 0, nullptr);
+void Fog::writeSet(rhi::ResourceSet set, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::TextureView sampled,
+                   rhi::Layout sampledLayout, rhi::Buffer volumes) {
+    const rhi::ResourceWrite w[4] = {
+        rhi::bufferWrite(0, rhi::ResourceType::UniformBuffer, uniform, offset, sizeof(FogParams)),
+        rhi::textureWrite(1, rhi::ResourceType::StorageTexture, storage ? storage : post_->dummyStorage_.view, rhi::Layout::General),
+        rhi::textureWrite(2, rhi::ResourceType::CombinedTextureSampler, sampled ? sampled : dummy_.view,
+                          sampled ? sampledLayout : rhi::Layout::ShaderReadOnly),
+        rhi::bufferWrite(3, rhi::ResourceType::StorageBuffer, volumes ? volumes : post_->dummyBuffer_.buffer),
+    };
+    ctx_->updateSet(set, w);
 }
 
-VkImageView Fog::volumeView(uint32_t target) const {
+rhi::TextureView Fog::volumeView(uint32_t target) const {
     auto it = targets_.find(target);
     if (it == targets_.end() || !it->second.active) return dummy_.view;
     return it->second.integrated.view;
@@ -320,7 +288,7 @@ bool Fog::record(const Inputs& in) {
         destroyVolume(t.scatter[0]);
         destroyVolume(t.scatter[1]);
         destroyVolume(t.integrated);
-        const VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        const rhi::TextureUsage usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
         if (!createVolume(t.scatter[0], gx, gy, slices, usage) || !createVolume(t.scatter[1], gx, gy, slices, usage) ||
             !createVolume(t.integrated, gx, gy, slices, usage)) {
             logError("fog: cannot create the froxel volume ({} x {} x {})", gx, gy, slices);
@@ -349,7 +317,7 @@ bool Fog::record(const Inputs& in) {
     uint32_t volumeCount = 0;
     if (in.volumes && !in.volumes->empty()) {
         if (!fr.volumes.buffer &&
-            !post_->createBuffer(fr.volumes, kMaxVolumes * sizeof(FogVolumeGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true))
+            !post_->createBuffer(fr.volumes, kMaxVolumes * sizeof(FogVolumeGpu), rhi::buffer_usage::Storage, true))
             return true;
         auto* out = static_cast<FogVolumeGpu*>(fr.volumes.mapped);
         for (const SceneFogVolume& v : *in.volumes) {
@@ -375,7 +343,7 @@ bool Fog::record(const Inputs& in) {
             gv.scroll[2] = v.noiseScroll.z;
             out[volumeCount++] = gv;
         }
-        vmaFlushAllocation(ctx_->allocator(), fr.volumes.allocation, 0, volumeCount * sizeof(FogVolumeGpu));
+        ctx_->flush(fr.volumes.buffer, 0, volumeCount * sizeof(FogVolumeGpu));
     }
 
     // ---- parameters
@@ -409,8 +377,8 @@ bool Fog::record(const Inputs& in) {
     p.wind[1] = f.wind[1];
     p.wind[2] = f.wind[2];
     p.wind[3] = history ? in.preExposure / t.prevPreExposure : 1.0f;
-    VkBuffer ub = VK_NULL_HANDLE;
-    VkDeviceSize uo = 0;
+    rhi::Buffer ub = {};
+    uint64_t uo = 0;
     if (!post_->uploadParams(in.frameIndex, &p, sizeof(p), ub, uo)) return true;
 
     // ---- the passes
@@ -420,29 +388,29 @@ bool Fog::record(const Inputs& in) {
         RGImportedTexture s;
         s.image = v.image;
         s.view = v.view;
-        s.layout = valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-        s.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        s.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        s.finalStages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        s.layout = valid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+        s.stages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+        s.finalLayout = rhi::Layout::ShaderReadOnly;
+        s.finalStages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
         return g.importTexture(name, {gx, gy, kHdr}, s);
     };
     const RGTexture froxels = import("Fog Froxels", t.scatter[cur], false);
     const RGTexture historyTex = history ? import("Fog History", t.scatter[prv], true) : RGTexture{};
     const RGTexture integrated = import("Fog Volume", t.integrated, t.integratedValid);
-    const VkBuffer volumesBuffer = volumeCount ? fr.volumes.buffer : VK_NULL_HANDLE;
-    const VkDescriptorSet* frameSet = in.frameSet;
+    const rhi::Buffer volumesBuffer = volumeCount ? fr.volumes.buffer : rhi::Buffer{};
+    const rhi::ResourceSet* frameSet = in.frameSet;
     const size_t* frameOffset = in.frameOffset;
     const uint32_t frameIndex = in.frameIndex;
-    const VkPipelineLayout layout = layout_;
-    const VkPipeline inject = inject_, integratePipe = integrate_;
-    auto bindSets = [this, frameSet, frameOffset, frameIndex, layout](VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkImageView storage,
-                                                                        VkImageView sampled, VkImageLayout sampledLayout, VkBuffer volumes) {
-        VkDescriptorSet set = allocateSet(frameIndex);
+    const rhi::PipelineLayout layout = layout_;
+    const rhi::Pipeline inject = inject_, integratePipe = integrate_;
+    auto bindSets = [this, frameSet, frameOffset, frameIndex, layout](rhi::CommandList& cmd, rhi::Buffer buffer, uint64_t offset, rhi::TextureView storage,
+                                                                        rhi::TextureView sampled, rhi::Layout sampledLayout, rhi::Buffer volumes) {
+        rhi::ResourceSet set = allocateSet(frameIndex);
         if (!set || !*frameSet) return false;
         writeSet(set, buffer, offset, storage, sampled, sampledLayout, volumes);
         const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
-        VkDescriptorSet sets[2] = {*frameSet, set};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 2, sets, 2, dynamicOffsets);
+        rhi::ResourceSet sets[2] = {*frameSet, set};
+        cmd.bindSets(rhi::BindPoint::Compute, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
         return true;
     };
     const auto reads = in.reads;
@@ -451,20 +419,20 @@ bool Fog::record(const Inputs& in) {
         if (historyTex) b.read(historyTex);
         b.write(froxels, RGUsage::StorageWrite);
         return [=](RGContext& c) {
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, inject);
-            if (!bindSets(c.cmd, ub, uo, c.view(froxels), historyTex ? c.view(historyTex) : VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            c.cmd.bindPipeline( rhi::BindPoint::Compute, inject);
+            if (!bindSets(c.cmd, ub, uo, c.view(froxels), historyTex ? c.view(historyTex) : rhi::TextureView{}, rhi::Layout::ShaderReadOnly,
                           volumesBuffer))
                 return;
-            vkCmdDispatch(c.cmd, (gx + 7) / 8, (gy + 7) / 8, slices);
+            c.cmd.dispatch((gx + 7) / 8, (gy + 7) / 8, slices);
         };
     });
     g.addPass("Fog Integrate", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.read(froxels);
         b.write(integrated, RGUsage::StorageWrite);
         return [=](RGContext& c) {
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, integratePipe);
-            if (!bindSets(c.cmd, ub, uo, c.view(integrated), c.view(froxels), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_NULL_HANDLE)) return;
-            vkCmdDispatch(c.cmd, (gx + 7) / 8, (gy + 7) / 8, 1);
+            c.cmd.bindPipeline( rhi::BindPoint::Compute, integratePipe);
+            if (!bindSets(c.cmd, ub, uo, c.view(integrated), c.view(froxels), rhi::Layout::ShaderReadOnly, {})) return;
+            c.cmd.dispatch((gx + 7) / 8, (gy + 7) / 8, 1);
         };
     });
     g.setTexture("FogVolume", integrated);
@@ -482,94 +450,61 @@ bool Fog::record(const Inputs& in) {
 
 // ================================================================================== applying it
 
-VkPipeline Fog::applyPipeline(VkFormat color) {
+rhi::Pipeline Fog::applyPipeline(rhi::Format color) {
     if (auto it = apply_.find(static_cast<uint32_t>(color)); it != apply_.end()) return it->second;
-    VkShaderModule vs = post_->module("fogapply.vsFog"), ps = post_->module("fogapply.psFog");
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    rhi::ShaderModule vs = post_->module("fogapply.vsFog"), ps = post_->module("fogapply.psFog");
+    rhi::Pipeline pipeline = {};
     if (vs && ps) {
-        VkPipelineShaderStageCreateInfo stages[2]{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = vs;
-        stages[0].pName = "vsFog";
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps;
-        stages[1].pName = "psFog";
-        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewport.viewportCount = viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.blendEnable = VK_TRUE;
-        blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blend.colorBlendOp = VK_BLEND_OP_ADD;
-        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.alphaBlendOp = VK_BLEND_OP_ADD;
-        blend.colorWriteMask = 0xF;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &blend;
-        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = 2;
-        dynamic.pDynamicStates = dyn;
-        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats = &color;
-        VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pci.pNext = &rendering;
-        pci.stageCount = 2;
-        pci.pStages = stages;
-        pci.pVertexInputState = &vertexInput;
-        pci.pInputAssemblyState = &assembly;
-        pci.pViewportState = &viewport;
-        pci.pRasterizationState = &raster;
-        pci.pMultisampleState = &msaa;
-        pci.pDepthStencilState = &ds;
-        pci.pColorBlendState = &cb;
-        pci.pDynamicState = &dynamic;
+        rhi::GraphicsPipelineDesc pci;
+        pci.vertex = vs;
+        pci.vertexEntry = "vsFog";
+        pci.fragment = ps;
+        pci.fragmentEntry = "psFog";
+        pci.topology = rhi::Topology::TriangleList;
+        pci.cull = rhi::CullMode::None;
+        pci.samples = 1;
+        rhi::BlendState blend;
+        blend.enable = true;
+        blend.srcColor = rhi::BlendFactor::One;
+        blend.dstColor = rhi::BlendFactor::SrcAlpha;
+        blend.colorOp = rhi::BlendOp::Add;
+        blend.srcAlpha = rhi::BlendFactor::Zero;
+        blend.dstAlpha = rhi::BlendFactor::One;
+        blend.alphaOp = rhi::BlendOp::Add;
+        blend.writeMask = 0xF;
+        pci.blend = std::span<const rhi::BlendState>(&blend, 1);
+        pci.colorFormats = std::span<const rhi::Format>(&color, 1);
         pci.layout = layout_;
-        if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+        if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
     }
     apply_[static_cast<uint32_t>(color)] = pipeline;
     return pipeline;
 }
 
-void Fog::recordApply(RenderGraph& g, uint32_t frameIndex, RGTexture color, RGTexture depth, const VkDescriptorSet* frameSet,
+void Fog::recordApply(RenderGraph& g, uint32_t frameIndex, RGTexture color, RGTexture depth, const rhi::ResourceSet* frameSet,
                       const size_t* frameOffset) {
     if (!ready_ || frameData_[0] < 0.5f || !color || !depth || !frameSet || !frameOffset) return;
-    const VkPipeline pipeline = applyPipeline(g.desc(color).format);
+    const rhi::Pipeline pipeline = applyPipeline(g.desc(color).format);
     if (!pipeline) return;
-    VkBuffer ub = VK_NULL_HANDLE;
-    VkDeviceSize uo = 0;
+    rhi::Buffer ub = {};
+    uint64_t uo = 0;
     const FogParams p{};
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
     const RGTexture volume = frameVolume_;
-    const VkPipelineLayout layout = layout_;
+    const rhi::PipelineLayout layout = layout_;
     g.addPass("Fog", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         if (volume) b.read(volume);
         b.read(depth);
         b.setColor(0, color, RGLoad::Load);
         return [=, this](RGContext& c) {
-            VkDescriptorSet set = allocateSet(frameIndex);
+            rhi::ResourceSet set = allocateSet(frameIndex);
             if (!set || !*frameSet) return;
-            writeSet(set, ub, uo, VK_NULL_HANDLE, c.view(depth), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_NULL_HANDLE);
+            writeSet(set, ub, uo, {}, c.view(depth), rhi::Layout::ShaderReadOnly, {});
             const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
-            VkDescriptorSet sets[2] = {*frameSet, set};
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 2, dynamicOffsets);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            rhi::ResourceSet sets[2] = {*frameSet, set};
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
 }

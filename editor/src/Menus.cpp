@@ -472,7 +472,7 @@ void EditorApp::drawStatus() {
         build = tr("building game...");
         buildColor = ImVec4(1.0f, 0.8f, 0.35f, 1);
     }
-    std::string right = std::format("{} | {:.0f} FPS | {}", session_ ? (paused_ ? tr("paused") : tr("playing")) : tr("editing"), fps_, ctx_->gpuName());
+    std::string right = std::format("{} | {:.0f} FPS | {}", session_ ? (paused_ ? tr("paused") : tr("playing")) : tr("editing"), fps_, ctx_->caps().adapterName);
     for (const ActivePackage& m : editorPackages_) {
         if (m.faulted || !m.module) continue;
         std::string text;
@@ -708,7 +708,7 @@ void EditorApp::drawAbout() {
     ui::hint(tr("Server-authoritative multiplayer engine: C++ core, Vulkan, C# gameplay."));
     ImGui::Separator();
     ImGui::TextUnformatted(trf("Engine: {}", pathToUtf8(options_.engineDir)).c_str());
-    ImGui::TextUnformatted(trf("GPU: {}", ctx_->gpuName()).c_str());
+    ImGui::TextUnformatted(trf("GPU: {}", ctx_->caps().adapterName).c_str());
     ImGui::TextUnformatted(trf("Language: {}", language()).c_str());
     ImGui::SeparatorText(tr("Packages"));
     for (const PackageManifest& m : PackageCatalog::instance().packages()) {

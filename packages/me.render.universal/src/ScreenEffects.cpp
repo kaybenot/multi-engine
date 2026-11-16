@@ -10,7 +10,7 @@
 namespace me::render {
 namespace {
 
-constexpr VkFormat kHdr = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 
 // Must match FxParams in shaders/screenfx.slang.
 struct FxParams {
@@ -42,42 +42,41 @@ FxParams paramsFor(const ScreenEffects::Camera& cam, uint32_t w, uint32_t h, uin
 }  // namespace
 
 bool ScreenEffects::createPlaceholder(Image& image, float value) {
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.imageType = VK_IMAGE_TYPE_2D;
+    rhi::TextureDesc ici;
     ici.format = kHdr;
-    ici.extent = {1, 1, 1};
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &image.image, &image.allocation, nullptr) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = image.image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    ici.width = 1;
+    ici.height = 1;
+    ici.mips = 1;
+    ici.layers = 1;
+    ici.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
+    image.image = ctx_->createTexture(ici);
+    if (!image.image) return false;
+    const rhi::Texture vciTexture = image.image;
+    rhi::ViewDesc vci;
+    vci.type = rhi::ViewType::Tex2D;
     vci.format = kHdr;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &image.view) != VK_SUCCESS) return false;
-    const VkImage handle = image.image;
-    ctx_->immediate([&](VkCommandBuffer cmd) {
-        VulkanContext::imageBarrier(cmd, handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        VkClearColorValue c{};
-        c.float32[0] = c.float32[1] = c.float32[2] = c.float32[3] = value;
-        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cmd, handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &c, 1, &range);
-        VulkanContext::imageBarrier(cmd, handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    vci.aspect = rhi::aspect::Color;
+    vci.baseMip = 0;
+    vci.mipCount = 1;
+    vci.baseLayer = 0;
+    vci.layerCount = 1;
+    if (!(image.view = ctx_->createView(vciTexture, vci))) return false;
+    const rhi::Texture handle = image.image;
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        rhi::imageBarrier(cmd, handle, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst,
+                                    rhi::stage::None, 0, rhi::stage::Clear, rhi::access::TransferWrite);
+        const float c[4] = {value, value, value, value};
+        cmd.clearColor(handle, rhi::Layout::TransferDst, c, 0, 1, 0, 1);
+        rhi::imageBarrier(cmd, handle, rhi::aspect::Color, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly,
+                                    rhi::stage::Clear, rhi::access::TransferWrite, rhi::stage::AllCommands,
+                                    rhi::access::ShaderSampledRead);
     });
     return true;
 }
 
-bool ScreenEffects::init(VulkanContext& context, PostProcess* post, std::string* error) {
+bool ScreenEffects::init(rhi::Device& context, PostProcess* post, std::string* error) {
     ctx_ = &context;
     post_ = post;
-    bindVulkan(context);
     if (!createPlaceholder(white_, 1.0f) || !createPlaceholder(black_, 0.0f)) {
         if (error) *error = "screen effect placeholders";
         return false;
@@ -98,12 +97,8 @@ void ScreenEffects::destroy(Image& image) {
     if (!image.image) return;
     const Image old = image;
     image = Image{};
-    VkDevice device = ctx_->device();
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([device, allocator, old] {
-        if (old.view) vkDestroyImageView(device, old.view, nullptr);
-        vmaDestroyImage(allocator, old.image, old.allocation);
-    });
+    ctx_->destroyView(old.view);
+    ctx_->destroyTexture(old.image);
 }
 
 void ScreenEffects::dropTarget(uint32_t target) {
@@ -123,10 +118,10 @@ void ScreenEffects::shutdown() {
         destroy(t.history);
     }
     targets_.clear();
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     for (Image* i : {&white_, &black_}) {
-        if (i->view) vkDestroyImageView(device, i->view, nullptr);
-        if (i->image) vmaDestroyImage(ctx_->allocator(), i->image, i->allocation);
+        if (i->view) device.destroyView(i->view);
+        if (i->image) device.destroyTexture(i->image);
         *i = Image{};
     }
     ready_ = false;
@@ -134,26 +129,28 @@ void ScreenEffects::shutdown() {
     ctx_ = nullptr;
 }
 
-bool ScreenEffects::ensure(Image& image, uint32_t width, uint32_t height, VkImageUsageFlags usage) {
+bool ScreenEffects::ensure(Image& image, uint32_t width, uint32_t height, rhi::TextureUsage usage) {
     if (image.image && image.width == width && image.height == height) return true;
     destroy(image);
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.imageType = VK_IMAGE_TYPE_2D;
+    rhi::TextureDesc ici;
     ici.format = kHdr;
-    ici.extent = {width, height, 1};
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.width = width;
+    ici.height = height;
+    ici.mips = 1;
+    ici.layers = 1;
     ici.usage = usage;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &image.image, &image.allocation, nullptr) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = image.image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    image.image = ctx_->createTexture(ici);
+    if (!image.image) return false;
+    const rhi::Texture vciTexture = image.image;
+    rhi::ViewDesc vci;
+    vci.type = rhi::ViewType::Tex2D;
     vci.format = kHdr;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &image.view) != VK_SUCCESS) return false;
+    vci.aspect = rhi::aspect::Color;
+    vci.baseMip = 0;
+    vci.mipCount = 1;
+    vci.baseLayer = 0;
+    vci.layerCount = 1;
+    if (!(image.view = ctx_->createView(vciTexture, vci))) return false;
     image.width = width;
     image.height = height;
     image.valid = false;
@@ -164,10 +161,10 @@ RGTexture ScreenEffects::import(RenderGraph& g, const char* name, Image& image, 
     RGImportedTexture s;
     s.image = image.image;
     s.view = image.view;
-    s.layout = keep && image.valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-    s.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    s.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    s.finalStages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    s.layout = keep && image.valid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+    s.stages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+    s.finalLayout = rhi::Layout::ShaderReadOnly;
+    s.finalStages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
     image.valid = true;
     return g.importTexture(name, {image.width, image.height, kHdr}, s);
 }
@@ -180,12 +177,12 @@ bool ScreenEffects::wantsSSR(const EnvironmentSettings& env, const QualityLevel&
     return ready_ && q.screenSpaceReflections && env.ssr.enabled && env.ssr.intensity > 0.0f;
 }
 
-VkImageView ScreenEffects::occlusionView(uint32_t target) const {
+rhi::TextureView ScreenEffects::occlusionView(uint32_t target) const {
     auto it = targets_.find(target);
     return it != targets_.end() && it->second.aoActive ? it->second.ao.view : white_.view;
 }
 
-VkImageView ScreenEffects::reflectionsView(uint32_t target) const {
+rhi::TextureView ScreenEffects::reflectionsView(uint32_t target) const {
     auto it = targets_.find(target);
     return it != targets_.end() && it->second.ssrActive ? it->second.ssr.view : black_.view;
 }
@@ -201,30 +198,30 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
     ME_PROFILE_SCOPE("Render: ambient occlusion");
     const RGTextureDesc full = g.desc(depth);
     const uint32_t w = std::max(1u, full.width / 2), h = std::max(1u, full.height / 2);
-    if (!ensure(t.ao, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return;
+    if (!ensure(t.ao, w, h, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) return;
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const AmbientOcclusionSettings& ao = env.ambientOcclusion;
     // w: the frame (noise turns, TAA averages it), or -1 without TAA (a fixed 4 x 4 noise tile for the blur)
     set4(p.params0, std::max(ao.radius, 0.05f), std::max(ao.intensity, 0.0f), std::clamp(ao.thickness, 0.0f, 1.0f),
          temporal ? static_cast<float>(t.frame++ % 64) : -1.0f);
-    VkBuffer ub;
-    VkDeviceSize uo;
+    rhi::Buffer ub;
+    uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
     const RGTexture raw = g.createTexture("AO (raw)", {w, h, kHdr});
     const RGTexture out = import(g, "Ambient Occlusion", t.ao, false);
     PostProcess* kit = post_;
-    const VkPipeline gtao = post_->computePipeline("screenfx.csGTAO"), blur = post_->computePipeline("screenfx.csAOBlur");
-    auto dispatch = [kit, frameIndex, ub, uo, w, h](RGContext& c, VkPipeline pipeline, PostProcess::SetBindings sb) {
-        VkDescriptorSet set = kit->allocateSet(frameIndex);
+    const rhi::Pipeline gtao = post_->computePipeline("screenfx.csGTAO"), blur = post_->computePipeline("screenfx.csAOBlur");
+    auto dispatch = [kit, frameIndex, ub, uo, w, h](RGContext& c, rhi::Pipeline pipeline, PostProcess::SetBindings sb) {
+        rhi::ResourceSet set = kit->allocateSet(frameIndex);
         if (!set || !pipeline) return;
         sb.uniform = ub;
         sb.uniformOffset = uo;
         sb.uniformSize = sizeof(FxParams);
         kit->writeSet(set, sb);
-        vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-        vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kit->layout_, 0, 1, &set, 0, nullptr);
-        vkCmdDispatch(c.cmd, (w + 7) / 8, (h + 7) / 8, 1);
+        c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+        c.cmd.bindSets(rhi::BindPoint::Compute, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+        c.cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
     };
     g.addPass("GTAO", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.read(depth);
@@ -265,26 +262,26 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
     ME_PROFILE_SCOPE("Render: screen-space reflections");
     const RGTextureDesc full = g.desc(depth);
     const uint32_t w = std::max(1u, full.width / 2), h = std::max(1u, full.height / 2);
-    if (!ensure(t.ssr, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return;
+    if (!ensure(t.ssr, w, h, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) return;
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const ScreenSpaceReflectionsSettings& s = env.ssr;
     set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), preExposure / t.historyExposure);
-    VkBuffer ub;
-    VkDeviceSize uo;
+    rhi::Buffer ub;
+    uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
     const RGTexture history = import(g, "SSR History", t.history, true);
     frameHistory_ = history;  // imported once per frame: recordHistory() writes the same texture
     const RGTexture out = import(g, "Screen-Space Reflections", t.ssr, false);
     PostProcess* kit = post_;
-    const VkPipeline pipeline = post_->computePipeline("screenfx.csSSR");
+    const rhi::Pipeline pipeline = post_->computePipeline("screenfx.csSSR");
     g.addPass("SSR", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.read(depth);
         b.read(normals);
         b.read(history);
         b.write(out, RGUsage::StorageWrite);
         return [=](RGContext& c) {
-            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set || !pipeline) return;
             PostProcess::SetBindings sb;
             sb.uniform = ub;
@@ -295,9 +292,9 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
             sb.textures[2] = c.view(history);
             sb.storage = c.view(out);
             kit->writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kit->layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDispatch(c.cmd, (w + 7) / 8, (h + 7) / 8, 1);
+            c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Compute, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
         };
     });
     frameSSR_ = out;
@@ -309,17 +306,18 @@ void ScreenEffects::recordHistory(RenderGraph& g, uint32_t target, RGTexture col
     TargetState& t = targets_[target];
     const RGTextureDesc d = g.desc(color);
     if (t.history.image && (t.history.width != d.width || t.history.height != d.height)) frameHistory_ = {};
-    if (!ensure(t.history, d.width, d.height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return;
+    if (!ensure(t.history, d.width, d.height, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst)) return;
     const RGTexture history = frameHistory_ ? frameHistory_ : import(g, "SSR History", t.history, false);
     frameHistory_ = {};
     g.addPass("SSR History", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
         b.read(color, RGUsage::TransferSrc);
         b.write(history, RGUsage::TransferDst);
         return [=](RGContext& c) {
-            VkImageCopy copy{};
-            copy.extent = {d.width, d.height, 1};
-            copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            vkCmdCopyImage(c.cmd, c.image(color), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.image(history), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            rhi::TextureCopy copy;
+            copy.src.width = copy.dst.width = d.width;
+            copy.src.height = copy.dst.height = d.height;
+            c.cmd.copyTexture(c.image(color), rhi::Layout::TransferSrc, c.image(history), rhi::Layout::TransferDst,
+                              std::span<const rhi::TextureCopy>(&copy, 1));
         };
     });
     t.historyExposure = preExposure;
@@ -332,15 +330,15 @@ RGTexture ScreenEffects::recordDepthOfField(RenderGraph& g, uint32_t frameIndex,
     const DepthOfFieldSettings& dof = env.depthOfField;
     if (!ready_ || !q.depthOfField || dof.mode == static_cast<int32_t>(DepthOfFieldMode::Off) || !color || !depth) return color;
     const RGTextureDesc d = g.desc(color), dd = g.desc(depth);
-    const VkPipeline pipeline = post_->graphicsPipeline("screenfx.psDepthOfField", d.format);
+    const rhi::Pipeline pipeline = post_->graphicsPipeline("screenfx.psDepthOfField", d.format);
     if (!pipeline) return color;
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, d.width, d.height, dd.width, dd.height);
     set4(p.params0, static_cast<float>(dof.mode), std::max(dof.focusDistance, 0.1f), std::max(dof.aperture, 0.5f), std::max(dof.focalLength, 1.0f));
     set4(p.params1, dof.nearStart, std::max(dof.nearEnd, dof.nearStart + 0.01f), dof.farStart, std::max(dof.farEnd, dof.farStart + 0.01f));
     set4(p.params2, std::clamp(dof.maxRadius, 1.0f, 64.0f) * static_cast<float>(dd.height) / 1080.0f, cam.nearPlane, cam.farPlane);
-    VkBuffer ub;
-    VkDeviceSize uo;
+    rhi::Buffer ub;
+    uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return color;
     const RGTexture out = g.createTexture("Depth Of Field", d);
     PostProcess* kit = post_;
@@ -349,7 +347,7 @@ RGTexture ScreenEffects::recordDepthOfField(RenderGraph& g, uint32_t frameIndex,
         b.read(depth);
         b.setColor(0, out, RGLoad::DontCare);
         return [=](RGContext& c) {
-            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
             PostProcess::SetBindings sb;
             sb.uniform = ub;
@@ -358,9 +356,9 @@ RGTexture ScreenEffects::recordDepthOfField(RenderGraph& g, uint32_t frameIndex,
             sb.textures[0] = c.view(depth);
             sb.textures[2] = c.view(color);
             kit->writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
     return out;
@@ -371,13 +369,13 @@ RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, c
     const MotionBlurSettings& mb = env.motionBlur;
     if (!ready_ || !q.motionBlur || mb.intensity <= 0.0f || !color || !motion) return color;
     const RGTextureDesc d = g.desc(color);
-    const VkPipeline pipeline = post_->graphicsPipeline("screenfx.psMotionBlur", d.format);
+    const rhi::Pipeline pipeline = post_->graphicsPipeline("screenfx.psMotionBlur", d.format);
     if (!pipeline) return color;
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, d.width, d.height, d.width, d.height);
     set4(p.params0, std::clamp(mb.intensity, 0.0f, 1.0f), std::max(mb.maxVelocity, 1.0f) * static_cast<float>(d.height) / 1080.0f);
-    VkBuffer ub;
-    VkDeviceSize uo;
+    rhi::Buffer ub;
+    uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return color;
     const RGTexture out = g.createTexture("Motion Blur", d);
     PostProcess* kit = post_;
@@ -386,7 +384,7 @@ RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, c
         b.read(motion);
         b.setColor(0, out, RGLoad::DontCare);
         return [=](RGContext& c) {
-            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
             PostProcess::SetBindings sb;
             sb.uniform = ub;
@@ -395,9 +393,9 @@ RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, c
             sb.textures[2] = c.view(color);
             sb.textures[3] = c.view(motion);
             kit->writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
     return out;
@@ -424,12 +422,12 @@ struct MsaaParams {
 void ScreenEffects::recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture msNormals, RGTexture depth,
                                              RGTexture normals) {
     if (!msaaReady()) return;
-    const VkPipeline pipeline = post_->graphicsPipeline("msaa.psResolvePrepass", g.desc(normals).format, g.desc(depth).format);
+    const rhi::Pipeline pipeline = post_->graphicsPipeline("msaa.psResolvePrepass", g.desc(normals).format, g.desc(depth).format);
     if (!pipeline) return;
     post_->beginFrame(frameIndex);
     const MsaaParams p;
-    VkBuffer ub;
-    VkDeviceSize uo;
+    rhi::Buffer ub;
+    uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
     PostProcess* kit = post_;
     g.addPass("MSAA Resolve (prepass)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -438,7 +436,7 @@ void ScreenEffects::recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex
         b.setColor(0, normals, RGLoad::DontCare);
         b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
         return [=](RGContext& c) {
-            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
             PostProcess::SetBindings sb;
             sb.uniform = ub;
@@ -447,9 +445,9 @@ void ScreenEffects::recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex
             sb.textures[0] = c.view(msNormals);
             sb.textures[1] = c.view(msDepth);
             kit->writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
 }
@@ -457,12 +455,12 @@ void ScreenEffects::recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex
 void ScreenEffects::recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture background, RGTexture depth,
                                        const std::array<float, 4>& clear) {
     if (!msaaReady()) return;
-    const VkPipeline pipeline = post_->graphicsPipeline("msaa.psFarDepth", g.desc(background).format, g.desc(depth).format, false);
+    const rhi::Pipeline pipeline = post_->graphicsPipeline("msaa.psFarDepth", g.desc(background).format, g.desc(depth).format, false);
     if (!pipeline) return;
     post_->beginFrame(frameIndex);
     const MsaaParams p;
-    VkBuffer ub;
-    VkDeviceSize uo;
+    rhi::Buffer ub;
+    uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
     PostProcess* kit = post_;
     g.addPass("MSAA Far Depth", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -470,7 +468,7 @@ void ScreenEffects::recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTe
         b.setColor(0, background, RGLoad::Clear, clear);
         b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
         return [=](RGContext& c) {
-            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
             PostProcess::SetBindings sb;
             sb.uniform = ub;
@@ -478,9 +476,9 @@ void ScreenEffects::recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTe
             sb.uniformSize = sizeof(MsaaParams);
             sb.textures[1] = c.view(msDepth);
             kit->writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
 }
@@ -488,12 +486,12 @@ void ScreenEffects::recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTe
 void ScreenEffects::recordMsaaResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msColor, RGTexture msDepth, RGTexture background,
                                       RGTexture color, RGTexture depth) {
     if (!msaaReady()) return;
-    const VkPipeline pipeline = post_->graphicsPipeline("msaa.psResolve", g.desc(color).format, g.desc(depth).format);
+    const rhi::Pipeline pipeline = post_->graphicsPipeline("msaa.psResolve", g.desc(color).format, g.desc(depth).format);
     if (!pipeline) return;
     post_->beginFrame(frameIndex);
     const MsaaParams p;
-    VkBuffer ub;
-    VkDeviceSize uo;
+    rhi::Buffer ub;
+    uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
     PostProcess* kit = post_;
     g.addPass("MSAA Resolve", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -503,7 +501,7 @@ void ScreenEffects::recordMsaaResolve(RenderGraph& g, uint32_t frameIndex, RGTex
         b.setColor(0, color, RGLoad::DontCare);
         b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
         return [=](RGContext& c) {
-            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
             PostProcess::SetBindings sb;
             sb.uniform = ub;
@@ -513,9 +511,9 @@ void ScreenEffects::recordMsaaResolve(RenderGraph& g, uint32_t frameIndex, RGTex
             sb.textures[1] = c.view(msDepth);
             sb.textures[2] = c.view(background);
             kit->writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
 }

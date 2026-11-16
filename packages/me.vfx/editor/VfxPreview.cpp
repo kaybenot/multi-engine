@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include <imgui_impl_vulkan.h>
+#include "me/render/AppWindow.h"
 
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
@@ -13,7 +13,7 @@ namespace me::vfxgraph {
 
 VfxPreview::~VfxPreview() { shutdown(); }
 
-bool VfxPreview::init(render::VulkanContext& context, render::AssetLoader loader) {
+bool VfxPreview::init(rhi::Device& context, render::AssetLoader loader) {
     shutdown();
     context_ = &context;
     renderer_ = std::make_unique<render::SceneRenderer>();
@@ -48,9 +48,9 @@ bool VfxPreview::init(render::VulkanContext& context, render::AssetLoader loader
 void VfxPreview::shutdown() {
     if (!renderer_) return;
     if (texture_) {
-        VkDescriptorSet old = texture_;
-        context_->defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
-        texture_ = VK_NULL_HANDLE;
+        const uint64_t old = texture_;
+        me::render::uiRemoveTexture(old);
+        texture_ = {};
     }
     renderer_->shutdown();
     renderer_.reset();
@@ -99,14 +99,14 @@ void VfxPreview::draw(ImVec2 size) {
     const uint32_t w = static_cast<uint32_t>(std::max(16.0f, size.x)), h = static_cast<uint32_t>(std::max(16.0f, size.y));
     if (renderer_->ensureTarget(w, h) || !texture_) {
         if (texture_) {
-            VkDescriptorSet old = texture_;
-            context_->defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
+            const uint64_t old = texture_;
+            me::render::uiRemoveTexture(old);
         }
-        texture_ = ImGui_ImplVulkan_AddTexture(renderer_->colorView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        texture_ = me::render::uiAddTexture(renderer_->colorView());
     }
     width_ = w;
     height_ = h;
-    ImGui::Image(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(texture_))), ImVec2(static_cast<float>(w), static_cast<float>(h)));
+    ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(texture_))), ImVec2(static_cast<float>(w), static_cast<float>(h)));
     if (ImGui::IsItemHovered()) {
         const ImGuiIO& io = ImGui::GetIO();
         if (io.MouseWheel != 0) distance_ = std::clamp(distance_ * (io.MouseWheel > 0 ? 0.9f : 1.0f / 0.9f), 0.5f, 200.0f);
@@ -120,7 +120,7 @@ void VfxPreview::draw(ImVec2 size) {
     wanted_ = true;
 }
 
-void VfxPreview::renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float time) {
+void VfxPreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time) {
     if (!renderer_ || !wanted_) return;
     wanted_ = false;
     const float dt = lastTime_ < 0.0f ? 0.0f : std::clamp(time - lastTime_, 0.0f, 0.1f);

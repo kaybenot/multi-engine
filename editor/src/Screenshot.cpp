@@ -14,7 +14,8 @@
 #include "EditorApp.h"
 #include "me/core/Log.h"
 #include "me/render/SceneRenderer.h"
-#include "me/render/VulkanContext.h"
+#include "me/rhi/CommandList.h"
+#include "me/rhi/Rhi.h"
 
 namespace me::editor {
 
@@ -54,43 +55,41 @@ std::string EditorApp::captureView(render::SceneRenderer::TargetHandle target, u
                                    std::string* error) {
     scene_->setTarget(target);
     const uint32_t width = scene_->width(), height = scene_->height();
-    const VkImage image = scene_->colorImage();
+    const rhi::Texture image = scene_->colorImage();
     scene_->setTarget(0);
     if (!image || width == 0 || height == 0) {
         if (error) *error = "the scene view has not been rendered yet";
         return {};
     }
     // GPU -> CPU copy (the image is SHADER_READ_ONLY after the scene was rendered)
-    const VkDeviceSize bytes = VkDeviceSize{width} * height * 4;
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bci.size = bytes;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO;
-    aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    VmaAllocationInfo info{};
-    if (vmaCreateBuffer(ctx_->allocator(), &bci, &aci, &buffer, &allocation, &info) != VK_SUCCESS) {
+    const uint64_t bytes = uint64_t{width} * height * 4;
+    const rhi::Buffer buffer = ctx_->createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback});
+    if (!buffer) {
         if (error) *error = "out of memory";
         return {};
     }
-    ctx_->immediate([&](VkCommandBuffer cmd) {
-        render::VulkanContext::imageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
-                                            VK_ACCESS_2_TRANSFER_READ_BIT);
-        VkBufferImageCopy copy{};
-        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.imageExtent = {width, height, 1};
-        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
-        render::VulkanContext::imageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, 0,
-                                            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::ShaderReadOnly,
+                                            rhi::Layout::TransferSrc, rhi::stage::AllCommands,
+                                            rhi::access::ColorAttachmentWrite | rhi::access::ShaderWrite, rhi::stage::Copy,
+                                            rhi::access::TransferRead);
+        rhi::BufferTextureCopy copy{};
+        copy.texture.aspect = rhi::aspect::Color;
+        copy.texture.mip = 0;
+        copy.texture.baseLayer = 0;
+        copy.texture.layerCount = 1;
+        copy.texture.width = width;
+        copy.texture.height = height;
+        copy.texture.depth = 1;
+        cmd.copyTextureToBuffer(image, rhi::Layout::TransferSrc, buffer, std::span<const rhi::BufferTextureCopy>(&copy, 1));
+        rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::TransferSrc,
+                                            rhi::Layout::ShaderReadOnly, rhi::stage::Copy, 0,
+                                            rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
     });
-    vmaInvalidateAllocation(ctx_->allocator(), allocation, 0, bytes);
-    std::vector<uint8_t> rgba(static_cast<const uint8_t*>(info.pMappedData), static_cast<const uint8_t*>(info.pMappedData) + bytes);
-    vmaDestroyBuffer(ctx_->allocator(), buffer, allocation);
+    ctx_->invalidate(buffer, 0, bytes);
+    const auto* mapped = static_cast<const uint8_t*>(ctx_->mapped(buffer));
+    std::vector<uint8_t> rgba(mapped, mapped + bytes);
+    ctx_->destroyBuffer(buffer);
     for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;  // opaque picture
 
     // RGBA8 -> SDL surface -> scaled -> PNG in memory

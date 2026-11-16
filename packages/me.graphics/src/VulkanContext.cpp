@@ -1,6 +1,7 @@
-#include "me/render/VulkanContext.h"
+﻿#include "me/render/VulkanContext.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 #include <SDL3/SDL.h>
@@ -278,7 +279,6 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     VkPhysicalDeviceFeatures supported{};
     vkGetPhysicalDeviceFeatures(gpu_, &supported);
     features.features.depthClamp = supported.depthClamp;
-    depthClamp_ = supported.depthClamp == VK_TRUE;
     // 64-bit integers in shaders: buffer device addresses (VFX Graph: sampling meshes' vertices)
     features.features.shaderInt64 = supported.shaderInt64;
 
@@ -332,6 +332,9 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     vkCreateFence(device_, &fci, nullptr, &immediateFence_);
 
+    caps_.depthClamp = supported.depthClamp == VK_TRUE;
+    caps_.apiVersion = "Vulkan " + versionText(chosen.apiVersion);
+    fillCaps(supported.shaderInt64 == VK_TRUE);
     if (!createSwapchain(error)) return false;
     logInfo("Vulkan: {} (Vulkan {}{}, validation {})", gpuName_, versionText(chosen.apiVersion),
             apiVersion_ < VK_API_VERSION_1_3 ? ", dynamic rendering and synchronization2 from KHR extensions" : "",
@@ -443,7 +446,7 @@ bool VulkanContext::beginFrame(Frame& out) {
 
     const uint32_t slot = (frameIndex_ + 1) % kFramesInFlight;
     FrameData& f = frames_[slot];
-    vkWaitForFences(device_, 1, &f.inFlight, VK_TRUE, UINT64_MAX);
+    if (const VkResult w = vkWaitForFences(device_, 1, &f.inFlight, VK_TRUE, UINT64_MAX); w != VK_SUCCESS) logError("Vulkan: waiting for a frame failed: {}", resultName(w));
     frameIndex_ = slot;
     // Everything deferred while this slot was last used is now safe to destroy.
     auto deletions = std::move(f.deletions);
@@ -458,16 +461,8 @@ bool VulkanContext::beginFrame(Frame& out) {
     if (r == VK_SUBOPTIMAL_KHR) swapchainDirty_ = true;  // still usable this frame
 
     vkResetFences(device_, 1, &f.inFlight);
-    vkResetCommandBuffer(f.cmd, 0);
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(f.cmd, &bi);
-
-    imageBarrier(f.cmd, swapchainImages_[imageIndex_], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-
-    out.cmd = f.cmd;
+    f.commands.reset();
+    out.commands = &f.commands;
     out.frameIndex = slot;
     out.swapchainImage = swapchainImages_[imageIndex_];
     out.swapchainView = swapchainViews_[imageIndex_];
@@ -475,11 +470,41 @@ bool VulkanContext::beginFrame(Frame& out) {
     return true;
 }
 
+namespace {
+void swapchainBarrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage,
+                      VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = srcStage;
+    b.srcAccessMask = srcAccess;
+    b.dstStageMask = dstStage;
+    b.dstAccessMask = dstAccess;
+    b.oldLayout = from;
+    b.newLayout = to;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+}  // namespace
+
 void VulkanContext::endFrame(const Frame& frame) {
     FrameData& f = frames_[frame.frameIndex];
-    imageBarrier(f.cmd, frame.swapchainImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
+    vkResetCommandBuffer(f.cmd, 0);
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(f.cmd, &bi);
+    swapchainBarrier(f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                     VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    const auto translateStart = std::chrono::steady_clock::now();
+    record(f.cmd, f.commands);
+    lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
+    swapchainBarrier(f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
     vkEndCommandBuffer(f.cmd);
 
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -497,7 +522,7 @@ void VulkanContext::endFrame(const Frame& frame) {
     submit.pCommandBufferInfos = &cmdInfo;
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos = &signal;
-    vkQueueSubmit2(queue_, 1, &submit, f.inFlight);
+    if (const VkResult s = vkQueueSubmit2(queue_, 1, &submit, f.inFlight); s != VK_SUCCESS) logError("Vulkan: frame submit failed: {}", resultName(s));
 
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
@@ -512,7 +537,16 @@ void VulkanContext::endFrame(const Frame& frame) {
 
 void VulkanContext::defer(std::function<void()> fn) { frames_[frameIndex_].deletions.push_back(std::move(fn)); }
 
-void VulkanContext::immediate(const std::function<void(VkCommandBuffer)>& record) {
+void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& recordFn) {
+    // a one-off list (a nested immediate() gets its own)
+    rhi::CommandList nested;
+    rhi::CommandList& list = inImmediate_ ? nested : immediateCommands_;
+    const bool outer = !inImmediate_;
+    inImmediate_ = true;
+    list.reset();
+    recordFn(list);
+    if (outer) inImmediate_ = false;
+
     VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cai.commandPool = immediatePool_;
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -522,40 +556,20 @@ void VulkanContext::immediate(const std::function<void(VkCommandBuffer)>& record
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
-    record(cmd);
+    record(cmd, list);
     vkEndCommandBuffer(cmd);
     VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cmdInfo.commandBuffer = cmd;
     VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     submit.commandBufferInfoCount = 1;
     submit.pCommandBufferInfos = &cmdInfo;
-    vkQueueSubmit2(queue_, 1, &submit, immediateFence_);
+    if (const VkResult s = vkQueueSubmit2(queue_, 1, &submit, immediateFence_); s != VK_SUCCESS) logError("Vulkan: one-off submit failed: {}", resultName(s));
     vkWaitForFences(device_, 1, &immediateFence_, VK_TRUE, UINT64_MAX);
     vkResetFences(device_, 1, &immediateFence_);
     vkFreeCommandBuffers(device_, immediatePool_, 1, &cmd);
 }
 
-void VulkanContext::imageBarrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect, VkImageLayout from,
-                                 VkImageLayout to, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
-                                 VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
-    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    b.srcStageMask = srcStage;
-    b.srcAccessMask = srcAccess;
-    b.dstStageMask = dstStage;
-    b.dstAccessMask = dstAccess;
-    b.oldLayout = from;
-    b.newLayout = to;
-    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = image;
-    b.subresourceRange = {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    dep.imageMemoryBarrierCount = 1;
-    dep.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cmd, &dep);
-}
-
-void VulkanContext::waitIdle() const {
+void VulkanContext::waitIdle() {
     if (device_) vkDeviceWaitIdle(device_);
 }
 
@@ -569,13 +583,19 @@ void VulkanContext::flushDeferred() {
     }
 }
 
+VulkanContext::~VulkanContext() { shutdown(); }
+
 void VulkanContext::shutdown() {
     if (!instance_) return;
     if (device_) {
         vkDeviceWaitIdle(device_);
+        for (int pass = 0; pass < 2; ++pass)  // a deletion may defer more work
+            for (FrameData& f : frames_) {
+                auto deletions = std::move(f.deletions);
+                f.deletions.clear();
+                for (auto& fn : deletions) fn();
+            }
         for (FrameData& f : frames_) {
-            for (auto& fn : f.deletions) fn();
-            f.deletions.clear();
             vkDestroyCommandPool(device_, f.pool, nullptr);
             vkDestroyFence(device_, f.inFlight, nullptr);
             vkDestroySemaphore(device_, f.imageAcquired, nullptr);

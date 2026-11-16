@@ -301,36 +301,11 @@ struct Image {
     }
 };
 
-Image readback(VulkanContext& ctx, VkImage image, uint32_t width, uint32_t height) {
+Image readback(rhi::Device& device, rhi::Texture image, uint32_t width, uint32_t height) {
     Image out;
     out.width = width;
     out.height = height;
-    const VkDeviceSize bytes = VkDeviceSize{width} * height * 4;
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bci.size = bytes;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO;
-    aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    VmaAllocationInfo info{};
-    if (vmaCreateBuffer(ctx.allocator(), &bci, &aci, &buffer, &allocation, &info) != VK_SUCCESS) return out;
-    ctx.immediate([&](VkCommandBuffer cmd) {
-        VulkanContext::imageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        VkBufferImageCopy copy{};
-        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.imageExtent = {width, height, 1};
-        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
-        VulkanContext::imageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, 0,
-                                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    });
-    vmaInvalidateAllocation(ctx.allocator(), allocation, 0, bytes);
-    out.rgba.assign(static_cast<const uint8_t*>(info.pMappedData), static_cast<const uint8_t*>(info.pMappedData) + bytes);
-    vmaDestroyBuffer(ctx.allocator(), buffer, allocation);
+    out.rgba = rhi::readTexture(device, image, width, height);
     return out;
 }
 
@@ -366,9 +341,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         std::printf("  no GPU test: %s\n", error.c_str());
         return 0;
     }
-    bindVulkan(app.context());  // this executable's Vulkan functions (readback)
     SceneRenderer scene;
-    if (!scene.init(app.context(), ws.shaderDirectory, &error)) {
+    if (!scene.init(app.device(), ws.shaderDirectory, &error)) {
         std::printf("  renderer: %s\n", error.c_str());
         app.shutdown();
         return 1;
@@ -433,8 +407,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
     auto frame = [&](const std::vector<SceneLight>& lights, float sun) {
         view.lighting.lights = lights;
         view.lighting.sunIntensity = sun * kSun;
-        app.context().immediate([&](VkCommandBuffer cmd) { scene.render(cmd, 0, view, items); });
-        return readback(app.context(), scene.colorImage(), W, H);
+        app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        return readback(app.device(), scene.colorImage(), W, H);
     };
     ShadowSettings shadows;
     // the sun: a point behind the tall box (away from the sun) vs open ground
@@ -567,7 +541,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         struct Unused final : RendererFeature {
             void record(RenderContext& ctx) override {
                 ctx.graph().addPass("Unused", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-                    b.setColor(0, b.create("Scratch", {64, 64, VK_FORMAT_R8G8B8A8_UNORM}), RGLoad::Clear);
+                    b.setColor(0, b.create("Scratch", {64, 64, rhi::Format::RGBA8Unorm}), RGLoad::Clear);
                     return {};
                 });
             }
@@ -642,11 +616,11 @@ int testGpu(const std::string& outPrefix, bool validation) {
         CHECK(redness(sheared, bindSpot) < 0.1f && redness(sheared, shearedSpot) > 0.3f);
         CHECK(redness(sheared, stillSpot) > 0.3f && redness(bind, stillSpot) > 0.3f);
         // twice in one frame slot (editor: scene + thumbnails): both calls get their own vertices
-        app.context().immediate([&](VkCommandBuffer cmd) {
+        app.device().immediate([&](rhi::CommandList& cmd) {
             scene.render(cmd, 0, view, items);
             scene.render(cmd, 0, view, items);
         });
-        const Image twice = readback(app.context(), scene.colorImage(), W, H);
+        const Image twice = readback(app.device(), scene.colorImage(), W, H);
         CHECK(redness(twice, shearedSpot) > 0.3f && redness(twice, bindSpot) < 0.1f);
         items = saved;
     }
@@ -749,8 +723,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         scene.ensureTarget(W * 2, H * 2);
         view.lighting.lights = {};
         view.lighting.sunIntensity = kSun;
-        app.context().immediate([&](VkCommandBuffer cmd) { scene.render(cmd, 0, view, items); });
-        const Image big2 = readback(app.context(), scene.colorImage(), W * 2, H * 2);
+        app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        const Image big2 = readback(app.device(), scene.colorImage(), W * 2, H * 2);
         scene.setTarget(0);
         scene.destroyTarget(big);
         Image reference;
@@ -1309,7 +1283,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         view.environment = EnvironmentSettings{};
     }
 
-    app.context().waitIdle();
+    app.device().waitIdle();
     scene.shutdown();
     app.shutdown();
     std::printf("  vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");
@@ -1344,9 +1318,8 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
         std::printf("  no GPU test: %s\n", error.c_str());
         return 0;
     }
-    bindVulkan(app.context());
     SceneRenderer scene;
-    if (!scene.init(app.context(), ws.shaderDirectory, &error)) {
+    if (!scene.init(app.device(), ws.shaderDirectory, &error)) {
         std::printf("  renderer: %s\n", error.c_str());
         app.shutdown();
         return 1;
@@ -1390,7 +1363,7 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
             // real frames (the frame ring, frame numbers): effects simulate once per frame
             app.pollEvents({});
             app.beginUi();
-            app.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, items); });
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, items); });
             // statistics come back a few frames late (the readback of the frame ring)
             const SceneRenderer::EffectStats st = scene.effectStats();
             if (frame >= 6) {
@@ -1406,12 +1379,12 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
         for (const char* lit : {"Fire", "Fireflies", "Magic_Orb", "Portal", "Sparks"})
             if (name == lit) CHECK(lights > 0);  // templates with Output Particle Light
         CHECK(g_vulkanErrors == errorsBefore);
-        app.context().waitIdle();
-        readback(app.context(), scene.colorImage(), W, H).writePpm(outPrefix + "_vfx_" + name + ".ppm");
+        app.device().waitIdle();
+        readback(app.device(), scene.colorImage(), W, H).writePpm(outPrefix + "_vfx_" + name + ".ppm");
     }
     view.lighting.effects.clear();
-    app.context().immediate([&](VkCommandBuffer cmd) { scene.render(cmd, 0, view, items); });
-    app.context().waitIdle();
+    app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+    app.device().waitIdle();
     scene.shutdown();
     app.shutdown();
     std::printf("  vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");

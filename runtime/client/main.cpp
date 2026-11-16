@@ -282,8 +282,8 @@ int main(int argc, char** argv) {
         uint32_t width = static_cast<uint32_t>(vp->Size.x * vp->FramebufferScale.x);
         uint32_t height = static_cast<uint32_t>(vp->Size.y * vp->FramebufferScale.y);
         renderer.ensureTarget(std::max(width, 1u), std::max(height, 1u));
-        VkDescriptorSet texture = app.sceneTexture(renderer.colorView());
-        ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(texture))), vp->Pos,
+        const uint64_t texture = app.sceneTexture(renderer.colorView());
+        ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(static_cast<ImTextureID>(texture)), vp->Pos,
                                                  ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y));
         ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 10, vp->Pos.y + 10));
         ImGui::SetNextWindowBgAlpha(0.45f);
@@ -352,7 +352,7 @@ int main(int argc, char** argv) {
         }
         // graphics options: the game picks a quality level (C#: GraphicsSettings.QualityLevel)
         renderer.setQuality(rendering.quality(activeQualityLevel() >= 0 ? static_cast<uint32_t>(activeQualityLevel()) : rendering.defaultQuality));
-        app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
         const render::RenderStats& rs = renderer.stats();
         ME_PROFILE_COUNTER("Draw calls", rs.drawCalls);
         ME_PROFILE_COUNTER("Triangles", rs.triangles);

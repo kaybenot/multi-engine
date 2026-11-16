@@ -420,7 +420,7 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
     ImGui::SetItemTooltip("%s", tr("Like VisualEffects.SendEvent in C#: starts Spawn contexts listening to it or spawns into Initialize."));
 }
 
-void VfxGraphEditor::renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float time) {
+void VfxGraphEditor::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time) {
     if (previewReady_) preview_.renderOffscreen(cmd, frameIndex, time);
 }
 

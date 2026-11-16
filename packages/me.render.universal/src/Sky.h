@@ -29,7 +29,7 @@ public:
 
     // Placeholders are made even without post-processing (bindings() always has something to
     // bind); the sky itself needs it (false: no sky).
-    bool init(VulkanContext& context, PostProcess* post, std::string* error);
+    bool init(rhi::Device& context, PostProcess* post, std::string* error);
     void shutdown();
     void dropTarget(uint32_t target);
 
@@ -45,7 +45,7 @@ public:
         float sunIlluminance = 0.0f;    // lux (DirectionalLight, above the atmosphere)
         float sunColor[3] = {1, 1, 1};  // linear
         float preExposure = 1.0f;
-        VkImageView panorama = VK_NULL_HANDLE;  // cubemap sky texture (SHADER_READ_ONLY)
+        rhi::TextureView panorama = {};  // cubemap sky texture (SHADER_READ_ONLY)
     };
     // This frame's sky resources (LUTs, cube faces, harmonics, aerial perspective): passes added to
     // the graph before the opaque pass. Returns false when there is no sky (type None).
@@ -54,9 +54,9 @@ public:
     // What materials read (frame data / frame set): valid after record() for this target, else
     // placeholders. The images are left SHADER_READ_ONLY every frame.
     struct Bindings {
-        VkImageView cube = VK_NULL_HANDLE;        // prefiltered sky (cube, all mips)
-        VkImageView aerial = VK_NULL_HANDLE;      // aerial perspective (2D array: slices)
-        VkBuffer harmonics = VK_NULL_HANDLE;      // 9 x float4
+        rhi::TextureView cube = {};        // prefiltered sky (cube, all mips)
+        rhi::TextureView aerial = {};      // aerial perspective (2D array: slices)
+        rhi::Buffer harmonics = {};      // 9 x float4
         bool skyLighting = false;                 // ambient + reflections come from the sky
         bool aerialPerspective = false;
     };
@@ -81,14 +81,13 @@ private:
         PostProcess::Image transmittance, multiScattering;
         uint64_t atmosphereHash = 0;
         bool lutsValid = false;
-        VkImage cube = VK_NULL_HANDLE;
-        VmaAllocation cubeAllocation = VK_NULL_HANDLE;
-        VkImageView cubeView = VK_NULL_HANDLE;              // cube, all mips
-        VkImageView cubeMipViews[kCubeMips] = {};           // 2D array (6 layers) per mip
+        rhi::Texture cube = {};
+        rhi::TextureView cubeView = {};              // cube, all mips
+        rhi::TextureView cubeMipViews[kCubeMips] = {};           // 2D array (6 layers) per mip
         bool cubeValid = false;
         uint32_t nextFace = 0;
         PostProcess::Image aerial;                          // 2D array, kAerialSize layers
-        VkImageView aerialStorage = VK_NULL_HANDLE;
+        rhi::TextureView aerialStorage = {};
         PostProcess::Buffer harmonics;
         bool harmonicsWritten = false;
         bool aerialWritten = false;
@@ -97,23 +96,22 @@ private:
     };
     bool createCube(TargetState& t);
     void destroyTarget(TargetState& t);
-    VkPipeline backgroundPipeline(VkFormat color, VkFormat depth);
-    VkPipeline compositePipeline(VkFormat color);
+    rhi::Pipeline backgroundPipeline(rhi::Format color, rhi::Format depth);
+    rhi::Pipeline compositePipeline(rhi::Format color);
 
-    VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     PostProcess* post_ = nullptr;
     std::unordered_map<uint32_t, TargetState> targets_;
-    std::unordered_map<uint64_t, VkPipeline> pipelines_;
-    VkImage dummyCube_ = VK_NULL_HANDLE, dummyArray_ = VK_NULL_HANDLE;
-    VmaAllocation dummyCubeAllocation_ = VK_NULL_HANDLE, dummyArrayAllocation_ = VK_NULL_HANDLE;
-    VkImageView dummyCubeView_ = VK_NULL_HANDLE, dummyArrayView_ = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, rhi::Pipeline> pipelines_;
+    rhi::Texture dummyCube_ = {}, dummyArray_ = {};
+    rhi::TextureView dummyCubeView_ = {}, dummyArrayView_ = {};
     PostProcess::Buffer dummyHarmonics_;
     // this frame's
     RGTexture frameCube_, frameAerial_;
     RGBuffer frameHarmonics_;
-    VkImageView framePanorama_ = VK_NULL_HANDLE;
-    VkBuffer frameUniform_ = VK_NULL_HANDLE;
-    VkDeviceSize frameUniformOffset_ = 0;
+    rhi::TextureView framePanorama_ = {};
+    rhi::Buffer frameUniform_ = {};
+    uint64_t frameUniformOffset_ = 0;
     uint32_t frameTarget_ = 0;
     bool frameActive_ = false;
     bool frameAerialActive_ = false;

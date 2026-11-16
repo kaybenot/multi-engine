@@ -117,7 +117,7 @@ public:
     RGLoad cameraDepthLoad();
 
     // A temporary texture for this frame (alive from its first to its last use).
-    RGTexture createTexture(std::string_view name, uint32_t width, uint32_t height, VkFormat format);
+    RGTexture createTexture(std::string_view name, uint32_t width, uint32_t height, rhi::Format format);
     RGTexture createTexture(std::string_view name, const RGTextureDesc& desc) { return graph_->createTexture(name, desc); }
 
     // Draws objects of the scene again (filtered by queue and rendering layers), optionally with

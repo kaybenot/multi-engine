@@ -41,7 +41,7 @@ public:
 
     bool load(std::string* error);
     bool draw();  // false once closed
-    void renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float time);
+    void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time);
     void focus() { focusRequested_ = true; }
     bool save();
     void onAssetsChanged();

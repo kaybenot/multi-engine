@@ -13,7 +13,7 @@
 #include <memory>
 #include <set>
 
-#include <imgui_impl_vulkan.h>
+#include "me/render/AppWindow.h"
 
 #include "Compiler.h"
 #include "me/editor/EditorUi.h"
@@ -71,8 +71,8 @@ float ToonSteps(float NdotL, float Steps /*= 3*/)
 // A texture shown in the inspector (ImGui descriptor for the renderer's image).
 struct TexturePreview {
     AssetId asset = 0;
-    VkImageView view = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    rhi::TextureView view = {};
+    uint64_t set = 0;  // ImGui texture
     uint32_t width = 0, height = 0;
 };
 
@@ -81,7 +81,7 @@ public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
         rescanNodes();
-        materialPreview_.init(context.renderer().context(), render::defaultAssetLoader(context.assets()));
+        materialPreview_.init(context.renderer().device(), render::defaultAssetLoader(context.assets()));
     }
 
     void detach() override {
@@ -176,7 +176,7 @@ public:
         return std::any_of(graphs_.begin(), graphs_.end(), [](const auto& g) { return g->focused(); });
     }
 
-    void renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex) override {
+    void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override {
         for (auto& g : graphs_) g->renderOffscreen(cmd, frameIndex, time_);
         materialPreview_.renderOffscreen(cmd, frameIndex, time_);
     }
@@ -430,8 +430,8 @@ private:
     // ------------------------------------------------------------------ texture inspector
     void releaseTexturePreview() {
         if (texturePreview_.set && context_) {
-            VkDescriptorSet old = texturePreview_.set;
-            context_->renderer().context().defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
+            const uint64_t old = texturePreview_.set;
+            me::render::uiRemoveTexture(old);
         }
         texturePreview_ = TexturePreview{};
     }
@@ -461,13 +461,13 @@ private:
             releaseTexturePreview();
             texturePreview_.asset = asset.id;
             texturePreview_.view = context_->renderer().textureView(asset.id, &texturePreview_.width, &texturePreview_.height);
-            if (texturePreview_.view) texturePreview_.set = ImGui_ImplVulkan_AddTexture(texturePreview_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (texturePreview_.view) texturePreview_.set = me::render::uiAddTexture(texturePreview_.view);
         }
         if (texturePreview_.set) {
             ImGui::TextDisabled("%s", trf("{} x {}", texturePreview_.width, texturePreview_.height).c_str());
             const float w = std::min(ImGui::GetContentRegionAvail().x, 320.0f);
             const float h = w * static_cast<float>(texturePreview_.height) / static_cast<float>(std::max(texturePreview_.width, 1u));
-            ImGui::Image(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(texturePreview_.set))), ImVec2(w, h));
+            ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(texturePreview_.set))), ImVec2(w, h));
         } else {
             ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not imported (see the console)."));
         }

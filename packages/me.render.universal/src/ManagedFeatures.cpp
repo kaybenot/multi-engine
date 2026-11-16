@@ -129,7 +129,7 @@ extern "C" ME_EXPORT void meRenderSize(void* c, uint32_t t, uint32_t* width, uin
 }
 
 extern "C" ME_EXPORT uint32_t meRenderCreateTexture(void* c, const char* name, uint32_t width, uint32_t height, int32_t format) {
-    return ctxOf(c).createTexture(name ? name : "Texture", width, height, static_cast<VkFormat>(format)).id;
+    return ctxOf(c).createTexture(name ? name : "Texture", width, height, static_cast<rhi::Format>(format)).id;
 }
 
 // The camera this frame: view and projection (column-major, 16 floats each), position, time.

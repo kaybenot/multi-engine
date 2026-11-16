@@ -17,7 +17,7 @@
 #include <vector>
 
 #include <imgui.h>
-#include <volk.h>
+#include "me/rhi/CommandList.h"
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Export.h"
@@ -200,7 +200,7 @@ public:
     virtual void sceneTool(SceneToolInput& /*view*/) {}
     // Rendering into the package's own offscreen targets (previews), once per frame before the
     // scene view is rendered. Inside the frame's command buffer.
-    virtual void renderOffscreen(VkCommandBuffer /*cmd*/, uint32_t /*frameIndex*/) {}
+    virtual void renderOffscreen(rhi::CommandList& /*cmd*/, uint32_t /*frameIndex*/) {}
     // Geometry the package draws itself (terrains, ...) for clicks and placing: the nearest hit of
     // a world ray in `world` (distance along the normalized direction) and the entity it belongs
     // to. Click-to-select and dropping models onto the scene use the nearest of every package's

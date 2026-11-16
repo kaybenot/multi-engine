@@ -27,7 +27,7 @@ public:
     static constexpr uint32_t kAtlas = kTile * kTilesPerRow;  // 2048 x 2048, 256 tiles
 
     ~Thumbnails();
-    bool init(render::VulkanContext& context, const std::string& shaderDirectory, std::string* error);
+    bool init(rhi::Device& context, const std::string& shaderDirectory, std::string* error);
     void shutdown();
     // The project changed (opened / closed): forget everything.
     void setAssets(const AssetDatabase* assets);
@@ -41,7 +41,7 @@ public:
     void invalidateAll();
 
     // Makes queued thumbnails (call inside the frame's command recording).
-    void render(VkCommandBuffer cmd, uint32_t frameIndex);
+    void render(rhi::CommandList& cmd, uint32_t frameIndex);
 
 private:
     struct Entry {
@@ -58,18 +58,17 @@ private:
     uint64_t stampOf(const AssetInfo& asset) const;
     bool sourceOf(const AssetInfo& asset, Source& out) const;
     int allocateTile(AssetId forAsset);
-    bool renderModel(VkCommandBuffer cmd, uint32_t frameIndex, const Source& source, int tile);
-    bool renderTexture(VkCommandBuffer cmd, AssetId texture, int tile);
-    void copyTargetToTile(VkCommandBuffer cmd, int tile);
-    void prepareAtlas(VkCommandBuffer cmd);
+    bool renderModel(rhi::CommandList& cmd, uint32_t frameIndex, const Source& source, int tile);
+    bool renderTexture(rhi::CommandList& cmd, AssetId texture, int tile);
+    void copyTargetToTile(rhi::CommandList& cmd, int tile);
+    void prepareAtlas(rhi::CommandList& cmd);
 
-    render::VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     std::unique_ptr<render::SceneRenderer> renderer_;
     const AssetDatabase* assets_ = nullptr;
-    VkImage atlas_ = VK_NULL_HANDLE;
-    VkImageView atlasView_ = VK_NULL_HANDLE;
-    VmaAllocation atlasMemory_ = VK_NULL_HANDLE;
-    VkDescriptorSet atlasSet_ = VK_NULL_HANDLE;  // ImGui texture
+    rhi::Texture atlas_ = {};
+    rhi::TextureView atlasView_ = {};
+    uint64_t atlasSet_ = 0;  // ImGui texture (uiAddTexture)
     bool atlasReady_ = false;                    // cleared and in SHADER_READ_ONLY layout
     std::unordered_map<AssetId, Entry> entries_;
     std::vector<AssetId> tiles_;                 // which asset owns each tile (0 = free)

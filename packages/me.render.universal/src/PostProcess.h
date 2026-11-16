@@ -14,7 +14,8 @@
 
 #include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
-#include "me/render/VulkanContext.h"
+#include "me/rhi/CommandList.h"
+#include "me/rhi/Rhi.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/RenderingSettings.h"
 
@@ -27,7 +28,7 @@ public:
     PostProcess(const PostProcess&) = delete;
     PostProcess& operator=(const PostProcess&) = delete;
 
-    bool init(VulkanContext& context, const std::string& shaderDirectory, std::string* error);
+    bool init(rhi::Device& context, const std::string& shaderDirectory, std::string* error);
     void shutdown();
 
     // The exposure to draw this frame of a target with (lights are multiplied by it): exact for
@@ -46,7 +47,7 @@ public:
         float preExposure = 1.0f;
         float deltaTime = 0.0f;
         float time = 0.0f;
-        VkImageView dirtTexture = VK_NULL_HANDLE;  // lens dirt (an asset texture, SHADER_READ_ONLY)
+        rhi::TextureView dirtTexture = {};  // lens dirt (an asset texture, SHADER_READ_ONLY)
         bool resetExposure = false;  // the picture jumped: automatic exposure takes this frame's target as is
     };
     // Adds the passes. Returns false (and adds nothing) when post-processing is unavailable.
@@ -82,15 +83,13 @@ public:
 
     // ---- for the other passes built on the same descriptor layout (Sky.cpp, Fog.cpp, ...)
     struct Buffer {
-        VkBuffer buffer = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Buffer buffer = {};
         void* mapped = nullptr;
         size_t size = 0;
     };
     struct Image {
-        VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
     };
 private:
     friend class Sky;
@@ -101,8 +100,8 @@ private:
     friend class ScreenEffects;
     struct TargetState {
         Buffer exposure;                                   // GPU: float4 (exposure, EV100, -, valid)
-        Buffer readback[VulkanContext::kFramesInFlight];   // host copies of it
-        bool readbackWritten[VulkanContext::kFramesInFlight] = {};
+        Buffer readback[rhi::Device::kFramesInFlight];   // host copies of it
+        bool readbackWritten[rhi::Device::kFramesInFlight] = {};
         float lastExposure = 0.0f;                         // 0 = not known yet
         bool reset = true;                                 // the GPU buffer must be cleared first
         Image lut;
@@ -118,54 +117,54 @@ private:
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;
-        std::vector<VkDescriptorPool> pools;
+        std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
         std::vector<Buffer> uniforms;  // chunks of PostParams
         size_t chunk = 0, used = 0;
     };
 
-    bool createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible, bool readback = false);
+    bool createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible, bool readback = false);
     void destroyBuffer(Buffer& b);
-    bool createImage(Image& out, VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height);
+    bool createImage(Image& out, rhi::Format format, rhi::TextureUsage usage, uint32_t width, uint32_t height);
     void destroyImage(Image& image);
     void beginFrame(uint32_t frameIndex);
-    VkDescriptorSet allocateSet(uint32_t frameIndex);
+    rhi::ResourceSet allocateSet(uint32_t frameIndex);
     // a copy of `data` in this frame's uniform memory: buffer + offset
-    bool uploadParams(uint32_t frameIndex, const void* data, size_t bytes, VkBuffer& buffer, VkDeviceSize& offset);
+    bool uploadParams(uint32_t frameIndex, const void* data, size_t bytes, rhi::Buffer& buffer, uint64_t& offset);
     // depthFormat: a depth target written from SV_Depth (test ALWAYS); writeColor false: the color
     // target is only cleared / kept (a depth-only shader)
-    VkPipeline graphicsPipeline(const std::string& entry, VkFormat format, VkFormat depthFormat = VK_FORMAT_UNDEFINED, bool writeColor = true);
-    VkPipeline computePipeline(const std::string& entry);
-    VkShaderModule module(const std::string& entry);  // "post.psUber", "taa.csTaa"
+    rhi::Pipeline graphicsPipeline(const std::string& entry, rhi::Format format, rhi::Format depthFormat = rhi::Format::Undefined, bool writeColor = true);
+    rhi::Pipeline computePipeline(const std::string& entry);
+    rhi::ShaderModule module(const std::string& entry);  // "post.psUber", "taa.csTaa"
     // FXAA / SMAA from an sRGB-encoded image into the destination.
     void recordPostAA(RenderGraph& g, uint32_t frameIndex, AntiAliasing aa, RGTexture source, RGTexture destination);
 
     struct SetBindings {
-        VkBuffer uniform = VK_NULL_HANDLE;
-        VkDeviceSize uniformOffset = 0;
-        VkDeviceSize uniformSize = 0;    // 0 = sizeof(PostParams)
-        VkImageView textures[4] = {};    // VK_NULL_HANDLE: a 1x1 placeholder
-        VkImageLayout layouts[4] = {};   // 0 = SHADER_READ_ONLY_OPTIMAL (GENERAL for images also written in the pass)
-        VkImageView storage = VK_NULL_HANDLE;
-        VkBuffer histogram = VK_NULL_HANDLE;
-        VkBuffer exposure = VK_NULL_HANDLE;
+        rhi::Buffer uniform = {};
+        uint64_t uniformOffset = 0;
+        uint64_t uniformSize = 0;    // 0 = sizeof(PostParams)
+        rhi::TextureView textures[4] = {};    // {}: a 1x1 placeholder
+        rhi::Layout layouts[4] = {};   // 0 = SHADER_READ_ONLY_OPTIMAL (GENERAL for images also written in the pass)
+        rhi::TextureView storage = {};
+        rhi::Buffer histogram = {};
+        rhi::Buffer exposure = {};
     };
-    void writeSet(VkDescriptorSet set, const SetBindings& b);
+    void writeSet(rhi::ResourceSet set, const SetBindings& b);
 
-    VulkanContext* ctx_ = nullptr;
-    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkSampler linear_ = VK_NULL_HANDLE;
+    rhi::Device* ctx_ = nullptr;
+    rhi::ResourceSetLayout setLayout_ = {};
+    rhi::PipelineLayout layout_ = {};
+    rhi::Sampler linear_ = {};
     std::string shaderDirectory_;
-    std::unordered_map<std::string, VkShaderModule> modules_;
-    std::unordered_map<std::string, VkPipeline> compute_;
-    VkPipeline histogram_ = VK_NULL_HANDLE, exposure_ = VK_NULL_HANDLE, bloomDown_ = VK_NULL_HANDLE, bloomUp_ = VK_NULL_HANDLE,
-               lut_ = VK_NULL_HANDLE;
-    std::unordered_map<std::string, VkPipeline> graphics_;  // entry + format -> pipeline
+    std::unordered_map<std::string, rhi::ShaderModule> modules_;
+    std::unordered_map<std::string, rhi::Pipeline> compute_;
+    rhi::Pipeline histogram_ = {}, exposure_ = {}, bloomDown_ = {}, bloomUp_ = {},
+               lut_ = {};
+    std::unordered_map<std::string, rhi::Pipeline> graphics_;  // entry + format -> pipeline
     Image dummySampled_, dummyStorage_;
     Buffer dummyBuffer_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    FrameResources frames_[VulkanContext::kFramesInFlight];
+    FrameResources frames_[rhi::Device::kFramesInFlight];
     size_t uniformAlignment_ = 256;
     bool ready_ = false;
 };

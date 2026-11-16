@@ -10,7 +10,7 @@
 namespace me::render {
 namespace {
 
-constexpr VkFormat kHdr = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 constexpr uint32_t kN = WaterSimulation::kSize;
 constexpr uint32_t kBands = WaterSimulation::kBands;
 constexpr uint32_t kSetsPerPool = 16;
@@ -36,57 +36,47 @@ float srgbChannel(uint32_t rgba, int i) {
 
 }  // namespace
 
-bool Water::createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible) {
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bci.size = bytes;
-    bci.usage = usage;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO;
-    if (hostVisible) aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VmaAllocationInfo info{};
-    if (vmaCreateBuffer(ctx_->allocator(), &bci, &aci, &out.buffer, &out.allocation, &info) != VK_SUCCESS) return false;
-    out.mapped = info.pMappedData;
+bool Water::createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible) {
+    out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly});
+    if (!out.buffer) return false;
+    out.mapped = ctx_->mapped(out.buffer);
     return true;
 }
 
 void Water::destroyBuffer(Buffer& b) {
     if (!b.buffer) return;
-    const Buffer old = b;
+    ctx_->destroyBuffer(b.buffer);
     b = Buffer{};
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([allocator, old] { vmaDestroyBuffer(allocator, old.buffer, old.allocation); });
 }
 
 bool Water::createArray(ImageArray& out, uint32_t layers) {
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.imageType = VK_IMAGE_TYPE_2D;
+    rhi::TextureDesc ici;
     ici.format = kHdr;
-    ici.extent = {kN, kN, 1};
-    ici.mipLevels = 1;
-    ici.arrayLayers = layers;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &out.image, &out.allocation, nullptr) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = out.image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    ici.width = kN;
+    ici.height = kN;
+    ici.mips = 1;
+    ici.layers = layers;
+    ici.usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
+    out.image = ctx_->createTexture(ici);
+    if (!out.image) return false;
+    const rhi::Texture vciTexture = out.image;
+    rhi::ViewDesc vci;
+    vci.type = rhi::ViewType::Tex2DArray;
     vci.format = kHdr;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
-    return vkCreateImageView(ctx_->device(), &vci, nullptr, &out.view) == VK_SUCCESS;
+    vci.aspect = rhi::aspect::Color;
+    vci.baseMip = 0;
+    vci.mipCount = 1;
+    vci.baseLayer = 0;
+    vci.layerCount = layers;
+    return static_cast<bool>(out.view = ctx_->createView(vciTexture, vci));
 }
 
 void Water::destroyArray(ImageArray& a) {
     if (!a.image) return;
     const ImageArray old = a;
     a = ImageArray{};
-    VkDevice device = ctx_->device();
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([device, allocator, old] {
-        if (old.view) vkDestroyImageView(device, old.view, nullptr);
-        vmaDestroyImage(allocator, old.image, old.allocation);
-    });
+    ctx_->destroyView(old.view);
+    ctx_->destroyTexture(old.image);
 }
 
 bool Water::createGrid(Grid& grid, uint32_t resolution) {
@@ -105,74 +95,64 @@ bool Water::createGrid(Grid& grid, uint32_t resolution) {
             const uint32_t i = z * side + x;
             indices.insert(indices.end(), {i, i + side, i + 1, i + 1, i + side, i + side + 1});
         }
-    if (!createBuffer(grid.vertices, vertices.size() * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true) ||
-        !createBuffer(grid.indices, indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true))
+    if (!createBuffer(grid.vertices, vertices.size() * sizeof(float), rhi::buffer_usage::Vertex, true) ||
+        !createBuffer(grid.indices, indices.size() * sizeof(uint32_t), rhi::buffer_usage::Index, true))
         return false;
     std::memcpy(grid.vertices.mapped, vertices.data(), vertices.size() * sizeof(float));
     std::memcpy(grid.indices.mapped, indices.data(), indices.size() * sizeof(uint32_t));
-    vmaFlushAllocation(ctx_->allocator(), grid.vertices.allocation, 0, VK_WHOLE_SIZE);
-    vmaFlushAllocation(ctx_->allocator(), grid.indices.allocation, 0, VK_WHOLE_SIZE);
+    ctx_->flush(grid.vertices.buffer, 0, UINT64_MAX);
+    ctx_->flush(grid.indices.buffer, 0, UINT64_MAX);
     grid.indexCount = static_cast<uint32_t>(indices.size());
     grid.resolution = resolution;
     return true;
 }
 
-bool Water::init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error) {
+bool Water::init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout frameSetLayout, std::string* error) {
     ctx_ = &context;
     post_ = post;
-    bindVulkan(context);
     if (!post_ || !frameSetLayout) {
         if (error) *error = "no post-processing";
         return false;
     }
-    VkDevice device = ctx_->device();
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    VkSamplerCreateInfo ci = si;
-    ci.addressModeU = ci.addressModeV = ci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(device, &si, nullptr, &repeat_) != VK_SUCCESS || vkCreateSampler(device, &ci, nullptr, &clamp_) != VK_SUCCESS) {
+    rhi::Device& device = *ctx_;
+    rhi::SamplerDesc si;
+    si.magFilter = si.minFilter = rhi::Filter::Linear;
+    si.mipmapMode = rhi::MipmapMode::Nearest;
+    si.addressU = si.addressV = si.addressW = rhi::AddressMode::Repeat;
+    rhi::SamplerDesc ci = si;
+    ci.addressU = ci.addressV = ci.addressW = rhi::AddressMode::ClampToEdge;
+    if (!(repeat_ = device.createSampler(si)) || !(clamp_ = device.createSampler(ci))) {
         if (error) *error = "water samplers";
         return false;
     }
-    const VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorSetLayoutBinding b[9]{};
-    b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr};
-    b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stages, nullptr};
-    b[2] = {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
-    b[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
-    b[4] = {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &repeat_};
-    b[5] = {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &repeat_};
-    b[6] = {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &clamp_};
-    b[7] = {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &clamp_};
-    b[8] = {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
-    VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    lci.bindingCount = 9;
-    lci.pBindings = b;
-    if (vkCreateDescriptorSetLayout(device, &lci, nullptr, &setLayout_) != VK_SUCCESS) {
+    const rhi::ShaderStages stages = rhi::shader_stage::Compute | rhi::shader_stage::Fragment | rhi::shader_stage::Vertex;
+    rhi::ResourceBinding b[9]{};
+    b[0] = {0, rhi::ResourceType::UniformBuffer, 1, stages, {}};
+    b[1] = {1, rhi::ResourceType::StorageTexture, 1, stages, {}};
+    b[2] = {2, rhi::ResourceType::StorageBuffer, 1, stages, {}};
+    b[3] = {3, rhi::ResourceType::StorageBuffer, 1, stages, {}};
+    b[4] = {4, rhi::ResourceType::CombinedTextureSampler, 1, stages, repeat_};
+    b[5] = {5, rhi::ResourceType::CombinedTextureSampler, 1, stages, repeat_};
+    b[6] = {6, rhi::ResourceType::CombinedTextureSampler, 1, stages, clamp_};
+    b[7] = {7, rhi::ResourceType::CombinedTextureSampler, 1, stages, clamp_};
+    b[8] = {8, rhi::ResourceType::StorageBuffer, 1, stages, {}};
+    setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 9));
+    if (!setLayout_) {
         if (error) *error = "water descriptor set layout";
         return false;
     }
-    VkDescriptorSetLayout sets[2] = {frameSetLayout, setLayout_};
-    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 2;
-    pli.pSetLayouts = sets;
-    if (vkCreatePipelineLayout(device, &pli, nullptr, &layout_) != VK_SUCCESS) {
+    rhi::ResourceSetLayout sets[2] = {frameSetLayout, setLayout_};
+    layout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 2)});
+    if (!layout_) {
         if (error) *error = "water pipeline layout";
         return false;
     }
     auto compute = [&](const char* entry, const char* name) {
-        VkShaderModule module = post_->module(entry);
-        if (!module) return VkPipeline{VK_NULL_HANDLE};
-        VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        cpi.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        cpi.stage.module = module;
-        cpi.stage.pName = name;
-        cpi.layout = layout_;
-        VkPipeline p = VK_NULL_HANDLE;
-        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpi, nullptr, &p) != VK_SUCCESS) return VkPipeline{VK_NULL_HANDLE};
+        rhi::ShaderModule module = post_->module(entry);
+        if (!module) return rhi::Pipeline{{}};
+        const rhi::ComputePipelineDesc cpi{module, name, layout_};
+        rhi::Pipeline p = {};
+        if (!(p = device.createComputePipeline(cpi))) return rhi::Pipeline{{}};
         return p;
     };
     rows_ = compute("waterfft.csWaterRows", "csWaterRows");
@@ -192,7 +172,7 @@ bool Water::init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayou
 
 void Water::shutdown() {
     if (!ctx_) return;
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     for (auto& s : spectra_) {
         destroyBuffer(s->amplitudes);
         destroyBuffer(s->rows);
@@ -201,7 +181,7 @@ void Water::shutdown() {
     }
     spectra_.clear();
     for (FramePools& f : frames_) {
-        for (VkDescriptorPool p : f.pools) vkDestroyDescriptorPool(device, p, nullptr);
+        for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
         for (Buffer& b : f.phases) destroyBuffer(b);
         f = FramePools{};
     }
@@ -211,19 +191,19 @@ void Water::shutdown() {
         *g = Grid{};
     }
     for (auto& [k, p] : graphics_)
-        if (p) vkDestroyPipeline(device, p, nullptr);
+        if (p) device.destroyPipeline(p);
     graphics_.clear();
-    for (VkPipeline* p : {&rows_, &columns_, &derivatives_}) {
-        if (*p) vkDestroyPipeline(device, *p, nullptr);
-        *p = VK_NULL_HANDLE;
+    for (rhi::Pipeline* p : {&rows_, &columns_, &derivatives_}) {
+        if (*p) device.destroyPipeline(*p);
+        *p = {};
     }
-    if (layout_) vkDestroyPipelineLayout(device, layout_, nullptr);
-    if (setLayout_) vkDestroyDescriptorSetLayout(device, setLayout_, nullptr);
-    if (repeat_) vkDestroySampler(device, repeat_, nullptr);
-    if (clamp_) vkDestroySampler(device, clamp_, nullptr);
-    layout_ = VK_NULL_HANDLE;
-    setLayout_ = VK_NULL_HANDLE;
-    repeat_ = clamp_ = VK_NULL_HANDLE;
+    if (layout_) device.destroyPipelineLayout(layout_);
+    if (setLayout_) device.destroySetLayout(setLayout_);
+    if (repeat_) device.destroySampler(repeat_);
+    if (clamp_) device.destroySampler(clamp_);
+    layout_ = {};
+    setLayout_ = {};
+    repeat_ = clamp_ = {};
     ready_ = false;
     post_ = nullptr;
     ctx_ = nullptr;
@@ -234,74 +214,46 @@ void Water::beginFrame(uint32_t frameIndex) {
     const uint64_t frame = ctx_->frameNumber();
     if (f.frame == frame) return;
     f.frame = frame;
-    for (VkDescriptorPool p : f.pools) vkResetDescriptorPool(ctx_->device(), p, 0);
+    for (rhi::ResourceSetPool p : f.pools) ctx_->resetSetPool(p);
     f.pool = 0;
     f.phase = 0;
 }
 
-VkDescriptorSet Water::writeSet(uint32_t frameIndex, VkBuffer uniform, VkDeviceSize offset, VkImageView storage, VkBuffer amplitudes, VkBuffer rows,
-                                VkImageView displacement, VkImageView derivatives, VkImageView color, VkImageView depth, VkBuffer phases) {
+rhi::ResourceSet Water::writeSet(uint32_t frameIndex, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::Buffer amplitudes, rhi::Buffer rows,
+                                rhi::TextureView displacement, rhi::TextureView derivatives, rhi::TextureView color, rhi::TextureView depth, rhi::Buffer phases) {
     FramePools& f = frames_[frameIndex];
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    rhi::ResourceSet set = {};
     for (;;) {
+        bool fresh = false;
         if (f.pool == f.pools.size()) {
-            VkDescriptorPoolSize sizes[4] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 3},
-                                             {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSetsPerPool * 4}};
-            VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            ci.maxSets = kSetsPerPool;
-            ci.poolSizeCount = 4;
-            ci.pPoolSizes = sizes;
-            VkDescriptorPool pool = VK_NULL_HANDLE;
-            if (vkCreateDescriptorPool(ctx_->device(), &ci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+            const rhi::PoolSize sizes[4] = {{rhi::ResourceType::UniformBuffer, kSetsPerPool},
+                                            {rhi::ResourceType::StorageTexture, kSetsPerPool},
+                                            {rhi::ResourceType::StorageBuffer, kSetsPerPool * 3},
+                                            {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool * 4}};
+            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
+            if (!pool) return {};
             f.pools.push_back(pool);
+            fresh = true;
         }
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = f.pools[f.pool];
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &setLayout_;
-        const VkResult r = vkAllocateDescriptorSets(ctx_->device(), &ai, &set);
-        if (r == VK_SUCCESS) break;
-        if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) return VK_NULL_HANDLE;
+        if ((set = ctx_->allocateSet(f.pools[f.pool], setLayout_))) break;
+        if (fresh) return {};
         ++f.pool;
     }
-    const VkBuffer dummyBuffer = post_->dummyBuffer_.buffer;
-    const VkImageView dummyImage = post_->dummySampled_.view;
-    VkDescriptorBufferInfo ub{uniform, offset, VK_WHOLE_SIZE};
-    ub.range = sizeof(WaterParams);
-    VkDescriptorImageInfo st{VK_NULL_HANDLE, storage ? storage : post_->dummyStorage_.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorBufferInfo b2{amplitudes ? amplitudes : dummyBuffer, 0, VK_WHOLE_SIZE};
-    VkDescriptorBufferInfo b3{rows ? rows : dummyBuffer, 0, VK_WHOLE_SIZE};
-    VkDescriptorBufferInfo b8{phases ? phases : dummyBuffer, 0, VK_WHOLE_SIZE};
-    VkDescriptorImageInfo images[4] = {
-        {VK_NULL_HANDLE, displacement ? displacement : dummyImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, derivatives ? derivatives : dummyImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, color ? color : dummyImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, depth ? depth : dummyImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+    const rhi::Buffer dummyBuffer = post_->dummyBuffer_.buffer;
+    const rhi::TextureView dummyImage = post_->dummySampled_.view;
+    using rhi::ResourceType;
+    const rhi::ResourceWrite w[9] = {
+        rhi::bufferWrite(0, ResourceType::UniformBuffer, uniform, offset, sizeof(WaterParams)),
+        rhi::textureWrite(1, ResourceType::StorageTexture, storage ? storage : post_->dummyStorage_.view, rhi::Layout::General),
+        rhi::bufferWrite(2, ResourceType::StorageBuffer, amplitudes ? amplitudes : dummyBuffer),
+        rhi::bufferWrite(3, ResourceType::StorageBuffer, rows ? rows : dummyBuffer),
+        rhi::textureWrite(4, ResourceType::CombinedTextureSampler, displacement ? displacement : dummyImage),
+        rhi::textureWrite(5, ResourceType::CombinedTextureSampler, derivatives ? derivatives : dummyImage),
+        rhi::textureWrite(6, ResourceType::CombinedTextureSampler, color ? color : dummyImage),
+        rhi::textureWrite(7, ResourceType::CombinedTextureSampler, depth ? depth : dummyImage),
+        rhi::bufferWrite(8, ResourceType::StorageBuffer, phases ? phases : dummyBuffer),
     };
-    VkWriteDescriptorSet w[9]{};
-    for (uint32_t i = 0; i < 9; ++i) {
-        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[i].dstSet = set;
-        w[i].dstBinding = i;
-        w[i].descriptorCount = 1;
-    }
-    w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    w[0].pBufferInfo = &ub;
-    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    w[1].pImageInfo = &st;
-    w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    w[2].pBufferInfo = &b2;
-    w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    w[3].pBufferInfo = &b3;
-    for (uint32_t i = 4; i < 8; ++i) {
-        w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[i].pImageInfo = &images[i - 4];
-    }
-    w[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    w[8].pBufferInfo = &b8;
-    vkUpdateDescriptorSets(ctx_->device(), 9, w, 0, nullptr);
+    ctx_->updateSet(set, w);
     return set;
 }
 
@@ -321,8 +273,8 @@ Water::Spectrum* Water::spectrumFor(const WaterSpectrum& key) {
     auto s = std::make_unique<Spectrum>();
     s->key = key;
     s->simulation = WaterSimulation::get(key);
-    if (!createBuffer(s->amplitudes, kModes * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true) ||
-        !createBuffer(s->rows, kModes * 3 * 8, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false) || !createArray(s->displacement, kBands) ||
+    if (!createBuffer(s->amplitudes, kModes * 16, rhi::buffer_usage::Storage, true) ||
+        !createBuffer(s->rows, kModes * 3 * 8, rhi::buffer_usage::Storage, false) || !createArray(s->displacement, kBands) ||
         !createArray(s->derivatives, kBands)) {
         logError("water: cannot create the wave maps");
         destroyBuffer(s->amplitudes);
@@ -345,7 +297,7 @@ Water::Spectrum* Water::spectrumFor(const WaterSpectrum& key) {
                 v[3] = minus.imag();
             }
     }
-    vmaFlushAllocation(ctx_->allocator(), s->amplitudes.allocation, 0, VK_WHOLE_SIZE);
+    ctx_->flush(s->amplitudes.buffer, 0, UINT64_MAX);
     spectra_.push_back(std::move(s));
     return spectra_.back().get();
 }
@@ -383,7 +335,7 @@ bool Water::record(const Inputs& in) {
         if (!spectrum->frameDisplacement) {
             if (fp.phase == fp.phases.size()) {
                 fp.phases.emplace_back();
-                if (!createBuffer(fp.phases.back(), kModes * 8, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true)) {
+                if (!createBuffer(fp.phases.back(), kModes * 8, rhi::buffer_usage::Storage, true)) {
                     fp.phases.pop_back();
                     continue;
                 }
@@ -399,19 +351,19 @@ bool Water::record(const Inputs& in) {
                     v[2 * i + 1] = static_cast<float>(std::sin(phase));
                 }
             }
-            vmaFlushAllocation(ctx_->allocator(), phases.allocation, 0, VK_WHOLE_SIZE);
+            ctx_->flush(phases.buffer, 0, UINT64_MAX);
             const float fftParams[4] = {static_cast<float>(kBands), spectrum->simulation->patchSize(0), spectrum->simulation->patchSize(1),
                                         spectrum->simulation->patchSize(2)};
-            VkBuffer fb;
-            VkDeviceSize fo;
+            rhi::Buffer fb;
+            uint64_t fo;
             if (!post_->uploadParams(in.frameIndex, fftParams, sizeof(fftParams), fb, fo)) continue;
             auto import = [&](const char* name, const ImageArray& a) {
                 RGImportedTexture t;
                 t.image = a.image;
                 t.view = a.view;
-                t.layout = VK_IMAGE_LAYOUT_UNDEFINED;  // rewritten
-                t.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                t.finalStages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                t.layout = rhi::Layout::Undefined;  // rewritten
+                t.finalLayout = rhi::Layout::ShaderReadOnly;
+                t.finalStages = rhi::stage::VertexShader | rhi::stage::FragmentShader | rhi::stage::ComputeShader;
                 return g.importTexture(name, {kN, kN, kHdr, kBands}, t);
             };
             const RGTexture displacement = import("Water Displacement", spectrum->displacement);
@@ -420,47 +372,47 @@ bool Water::record(const Inputs& in) {
             rb.buffer = spectrum->rows.buffer;
             rb.size = kModes * 3 * 8;
             const RGBuffer rowsBuffer = g.importBuffer("Water Rows", rb);
-            const VkBuffer amplitudes = spectrum->amplitudes.buffer, phaseBuffer = phases.buffer;
-            const VkPipelineLayout layout = layout_;
-            const VkPipeline rowsPipe = rows_, columnsPipe = columns_, derivativesPipe = derivatives_;
+            const rhi::Buffer amplitudes = spectrum->amplitudes.buffer, phaseBuffer = phases.buffer;
+            const rhi::PipelineLayout layout = layout_;
+            const rhi::Pipeline rowsPipe = rows_, columnsPipe = columns_, derivativesPipe = derivatives_;
             const uint32_t frameIndex = in.frameIndex;
             Water* self = this;
-            auto bindCompute = [layout](VkCommandBuffer cmd, VkDescriptorSet set) {
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, &set, 0, nullptr);
+            auto bindCompute = [layout](rhi::CommandList& cmd, rhi::ResourceSet set) {
+                cmd.bindSets(rhi::BindPoint::Compute, layout, 1, std::span<const rhi::ResourceSet>(&set, 1));
             };
             g.addPass("Water Spectrum", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.write(rowsBuffer, RGUsage::StorageWrite);
                 return [=](RGContext& c) {
-                    VkDescriptorSet set = self->writeSet(frameIndex, fb, fo, VK_NULL_HANDLE, amplitudes, c.buffer(rowsBuffer), VK_NULL_HANDLE,
-                                                         VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, phaseBuffer);
+                    rhi::ResourceSet set = self->writeSet(frameIndex, fb, fo, {}, amplitudes, c.buffer(rowsBuffer), {},
+                                                         {}, {}, {}, phaseBuffer);
                     if (!set) return;
-                    vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rowsPipe);
+                    c.cmd.bindPipeline( rhi::BindPoint::Compute, rowsPipe);
                     bindCompute(c.cmd, set);
-                    vkCmdDispatch(c.cmd, kN / 8, kN / 8, kBands);
+                    c.cmd.dispatch(kN / 8, kN / 8, kBands);
                 };
             });
             g.addPass("Water Waves", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.read(rowsBuffer, RGUsage::StorageRead);
                 b.write(displacement, RGUsage::StorageWrite);
                 return [=](RGContext& c) {
-                    VkDescriptorSet set = self->writeSet(frameIndex, fb, fo, c.view(displacement), amplitudes, c.buffer(rowsBuffer), VK_NULL_HANDLE,
-                                                         VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, phaseBuffer);
+                    rhi::ResourceSet set = self->writeSet(frameIndex, fb, fo, c.view(displacement), amplitudes, c.buffer(rowsBuffer), {},
+                                                         {}, {}, {}, phaseBuffer);
                     if (!set) return;
-                    vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, columnsPipe);
+                    c.cmd.bindPipeline( rhi::BindPoint::Compute, columnsPipe);
                     bindCompute(c.cmd, set);
-                    vkCmdDispatch(c.cmd, kN / 8, kN / 8, kBands);
+                    c.cmd.dispatch(kN / 8, kN / 8, kBands);
                 };
             });
             g.addPass("Water Slopes", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.read(displacement);
                 b.write(derivatives, RGUsage::StorageWrite);
                 return [=](RGContext& c) {
-                    VkDescriptorSet set = self->writeSet(frameIndex, fb, fo, c.view(derivatives), amplitudes, c.buffer(rowsBuffer), c.view(displacement),
-                                                         VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, phaseBuffer);
+                    rhi::ResourceSet set = self->writeSet(frameIndex, fb, fo, c.view(derivatives), amplitudes, c.buffer(rowsBuffer), c.view(displacement),
+                                                         {}, {}, {}, phaseBuffer);
                     if (!set) return;
-                    vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, derivativesPipe);
+                    c.cmd.bindPipeline( rhi::BindPoint::Compute, derivativesPipe);
                     bindCompute(c.cmd, set);
-                    vkCmdDispatch(c.cmd, kN / 8, kN / 8, kBands);
+                    c.cmd.dispatch(kN / 8, kN / 8, kBands);
                 };
             });
             spectrum->frameDisplacement = displacement;
@@ -520,134 +472,66 @@ bool Water::record(const Inputs& in) {
 
 // ================================================================================== drawing
 
-VkPipeline Water::surfacePipeline(VkFormat color, VkFormat depth) {
+rhi::Pipeline Water::surfacePipeline(rhi::Format color, rhi::Format depth) {
     const uint64_t key = (uint64_t{1} << 48) | (uint64_t{static_cast<uint32_t>(color)} << 16) | static_cast<uint32_t>(depth);
     if (auto it = graphics_.find(key); it != graphics_.end()) return it->second;
-    VkShaderModule vs = post_->module("water.vsWater"), ps = post_->module("water.psWater");
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    rhi::ShaderModule vs = post_->module("water.vsWater"), ps = post_->module("water.psWater");
+    rhi::Pipeline pipeline = {};
     if (vs && ps) {
-        VkPipelineShaderStageCreateInfo stages[2]{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = vs;
-        stages[0].pName = "vsWater";
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps;
-        stages[1].pName = "psWater";
-        VkVertexInputBindingDescription binding{0, 8, VK_VERTEX_INPUT_RATE_VERTEX};
-        VkVertexInputAttributeDescription attribute{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
-        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        vertexInput.vertexBindingDescriptionCount = 1;
-        vertexInput.pVertexBindingDescriptions = &binding;
-        vertexInput.vertexAttributeDescriptionCount = 1;
-        vertexInput.pVertexAttributeDescriptions = &attribute;
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewport.viewportCount = viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;  // seen from below too
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable = VK_TRUE;
-        ds.depthWriteEnable = VK_TRUE;
-        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.colorWriteMask = 0xF;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &blend;
-        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = 2;
-        dynamic.pDynamicStates = dyn;
-        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats = &color;
-        rendering.depthAttachmentFormat = depth;
-        VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pci.pNext = &rendering;
-        pci.stageCount = 2;
-        pci.pStages = stages;
-        pci.pVertexInputState = &vertexInput;
-        pci.pInputAssemblyState = &assembly;
-        pci.pViewportState = &viewport;
-        pci.pRasterizationState = &raster;
-        pci.pMultisampleState = &msaa;
-        pci.pDepthStencilState = &ds;
-        pci.pColorBlendState = &cb;
-        pci.pDynamicState = &dynamic;
+        rhi::GraphicsPipelineDesc pci;
+        pci.vertex = vs;
+        pci.vertexEntry = "vsWater";
+        pci.fragment = ps;
+        pci.fragmentEntry = "psWater";
+        rhi::VertexBufferLayout binding{0, 8, rhi::VertexRate::Vertex};
+        rhi::VertexAttribute attribute{0, 0, rhi::Format::RG32Float, 0};
+        pci.vertexBuffers = std::span<const rhi::VertexBufferLayout>(&binding, 1);
+        pci.vertexAttributes = std::span<const rhi::VertexAttribute>(&attribute, 1);
+        pci.topology = rhi::Topology::TriangleList;
+        pci.cull = rhi::CullMode::None;  // seen from below too
+        pci.samples = 1;
+        pci.depthTest = true;
+        pci.depthWrite = true;
+        pci.depthCompare = rhi::CompareOp::LessOrEqual;
+        rhi::BlendState blend;
+        blend.writeMask = 0xF;
+        pci.blend = std::span<const rhi::BlendState>(&blend, 1);
+        pci.colorFormats = std::span<const rhi::Format>(&color, 1);
+        pci.depthFormat = depth;
         pci.layout = layout_;
-        if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+        if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
     }
     graphics_[key] = pipeline;
     return pipeline;
 }
 
-VkPipeline Water::underwaterPipeline(VkFormat color) {
+rhi::Pipeline Water::underwaterPipeline(rhi::Format color) {
     const uint64_t key = (uint64_t{2} << 48) | static_cast<uint32_t>(color);
     if (auto it = graphics_.find(key); it != graphics_.end()) return it->second;
-    VkShaderModule vs = post_->module("water.vsUnderwater"), ps = post_->module("water.psUnderwater");
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    rhi::ShaderModule vs = post_->module("water.vsUnderwater"), ps = post_->module("water.psUnderwater");
+    rhi::Pipeline pipeline = {};
     if (vs && ps) {
-        VkPipelineShaderStageCreateInfo stages[2]{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = vs;
-        stages[0].pName = "vsUnderwater";
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps;
-        stages[1].pName = "psUnderwater";
-        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewport.viewportCount = viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.blendEnable = VK_TRUE;
-        blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blend.colorBlendOp = VK_BLEND_OP_ADD;
-        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.alphaBlendOp = VK_BLEND_OP_ADD;
-        blend.colorWriteMask = 0xF;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &blend;
-        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = 2;
-        dynamic.pDynamicStates = dyn;
-        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats = &color;
-        VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pci.pNext = &rendering;
-        pci.stageCount = 2;
-        pci.pStages = stages;
-        pci.pVertexInputState = &vertexInput;
-        pci.pInputAssemblyState = &assembly;
-        pci.pViewportState = &viewport;
-        pci.pRasterizationState = &raster;
-        pci.pMultisampleState = &msaa;
-        pci.pDepthStencilState = &ds;
-        pci.pColorBlendState = &cb;
-        pci.pDynamicState = &dynamic;
+        rhi::GraphicsPipelineDesc pci;
+        pci.vertex = vs;
+        pci.vertexEntry = "vsUnderwater";
+        pci.fragment = ps;
+        pci.fragmentEntry = "psUnderwater";
+        pci.topology = rhi::Topology::TriangleList;
+        pci.cull = rhi::CullMode::None;
+        pci.samples = 1;
+        rhi::BlendState blend;
+        blend.enable = true;
+        blend.srcColor = rhi::BlendFactor::One;
+        blend.dstColor = rhi::BlendFactor::SrcAlpha;
+        blend.colorOp = rhi::BlendOp::Add;
+        blend.srcAlpha = rhi::BlendFactor::Zero;
+        blend.dstAlpha = rhi::BlendFactor::One;
+        blend.alphaOp = rhi::BlendOp::Add;
+        blend.writeMask = 0xF;
+        pci.blend = std::span<const rhi::BlendState>(&blend, 1);
+        pci.colorFormats = std::span<const rhi::Format>(&color, 1);
         pci.layout = layout_;
-        if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+        if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
     }
     graphics_[key] = pipeline;
     return pipeline;
@@ -655,7 +539,7 @@ VkPipeline Water::underwaterPipeline(VkFormat color) {
 
 void Water::recordSurfaces(RenderGraph& g, RGTexture color, RGTexture depth) {
     if (draws_.empty() || !color || !depth || !frameSet_ || !frameOffset_) return;
-    const VkPipeline pipeline = surfacePipeline(g.desc(color).format, g.desc(depth).format);
+    const rhi::Pipeline pipeline = surfacePipeline(g.desc(color).format, g.desc(depth).format);
     if (!pipeline) return;
     // what is behind the water: a copy of the camera color and depth
     const RGTextureDesc colorDesc = g.desc(color), depthDesc = g.desc(depth);
@@ -667,20 +551,23 @@ void Water::recordSurfaces(RenderGraph& g, RGTexture color, RGTexture depth) {
         b.write(colorCopy, RGUsage::TransferDst);
         b.write(depthCopy, RGUsage::TransferDst);
         return [=](RGContext& c) {
-            VkImageCopy copy{};
-            copy.extent = {colorDesc.width, colorDesc.height, 1};
-            copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            vkCmdCopyImage(c.cmd, c.image(color), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.image(colorCopy), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-            copy.extent = {depthDesc.width, depthDesc.height, 1};
-            copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
-            vkCmdCopyImage(c.cmd, c.image(depth), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.image(depthCopy), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            rhi::TextureCopy copy;
+            copy.src.width = copy.dst.width = colorDesc.width;
+            copy.src.height = copy.dst.height = colorDesc.height;
+            c.cmd.copyTexture(c.image(color), rhi::Layout::TransferSrc, c.image(colorCopy), rhi::Layout::TransferDst,
+                              std::span<const rhi::TextureCopy>(&copy, 1));
+            copy.src.width = copy.dst.width = depthDesc.width;
+            copy.src.height = copy.dst.height = depthDesc.height;
+            copy.src.aspect = copy.dst.aspect = rhi::aspect::Depth;
+            c.cmd.copyTexture(c.image(depth), rhi::Layout::TransferSrc, c.image(depthCopy), rhi::Layout::TransferDst,
+                              std::span<const rhi::TextureCopy>(&copy, 1));
         };
     });
     const std::vector<Draw> draws = draws_;
     const uint32_t frameIndex = frameIndex_;
-    const VkDescriptorSet* frameSet = frameSet_;
+    const rhi::ResourceSet* frameSet = frameSet_;
     const size_t* frameOffset = frameOffset_;
-    const VkPipelineLayout layout = layout_;
+    const rhi::PipelineLayout layout = layout_;
     const Grid& oceanGrid = oceanGrid_[gridLevel_];
     const Grid& localGrid = localGrid_;
     const auto reads = reads_;
@@ -699,20 +586,20 @@ void Water::recordSurfaces(RenderGraph& g, RGTexture color, RGTexture depth) {
         for (const Draw& d : draws) maps.emplace_back(d.spectrum->frameDisplacement, d.spectrum->frameDerivatives);
         return [=](RGContext& c) {
             if (!*frameSet) return;
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
             for (size_t i = 0; i < draws.size(); ++i) {
                 const Draw& d = draws[i];
-                VkDescriptorSet set = self->writeSet(frameIndex, d.uniform, d.offset, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE,
-                                                     c.view(maps[i].first), c.view(maps[i].second), c.view(colorCopy), c.view(depthCopy), VK_NULL_HANDLE);
+                rhi::ResourceSet set = self->writeSet(frameIndex, d.uniform, d.offset, {}, {}, {},
+                                                     c.view(maps[i].first), c.view(maps[i].second), c.view(colorCopy), c.view(depthCopy), {});
                 if (!set) continue;
                 const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
-                VkDescriptorSet sets[2] = {*frameSet, set};
-                vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 2, dynamicOffsets);
+                rhi::ResourceSet sets[2] = {*frameSet, set};
+                c.cmd.bindSets(rhi::BindPoint::Graphics, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
                 const Grid& grid = d.ocean ? oceanGrid : localGrid;
-                const VkDeviceSize zero = 0;
-                vkCmdBindVertexBuffers(c.cmd, 0, 1, &grid.vertices.buffer, &zero);
-                vkCmdBindIndexBuffer(c.cmd, grid.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(c.cmd, grid.indexCount, 1, 0, 0, 0);
+                const uint64_t zero = 0;
+                c.cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&grid.vertices.buffer, 1), std::span<const uint64_t>(&zero, 1));
+                c.cmd.bindIndexBuffer(grid.indices.buffer, 0, rhi::IndexType::Uint32);
+                c.cmd.drawIndexed(grid.indexCount, 1, 0, 0, 0);
             }
         };
     });
@@ -720,13 +607,13 @@ void Water::recordSurfaces(RenderGraph& g, RGTexture color, RGTexture depth) {
 
 void Water::recordUnderwater(RenderGraph& g, RGTexture color, RGTexture depth) {
     if (underwater_ < 0 || underwater_ >= static_cast<int>(draws_.size()) || !color || !depth || !frameSet_ || !frameOffset_) return;
-    const VkPipeline pipeline = underwaterPipeline(g.desc(color).format);
+    const rhi::Pipeline pipeline = underwaterPipeline(g.desc(color).format);
     if (!pipeline) return;
     const Draw d = draws_[static_cast<size_t>(underwater_)];
     const uint32_t frameIndex = frameIndex_;
-    const VkDescriptorSet* frameSet = frameSet_;
+    const rhi::ResourceSet* frameSet = frameSet_;
     const size_t* frameOffset = frameOffset_;
-    const VkPipelineLayout layout = layout_;
+    const rhi::PipelineLayout layout = layout_;
     const auto reads = reads_;
     Water* self = this;
     g.addPass("Underwater", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -735,14 +622,14 @@ void Water::recordUnderwater(RenderGraph& g, RGTexture color, RGTexture depth) {
         b.setColor(0, color, RGLoad::Load);
         return [=](RGContext& c) {
             if (!*frameSet) return;
-            VkDescriptorSet set = self->writeSet(frameIndex, d.uniform, d.offset, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE,
-                                                 VK_NULL_HANDLE, VK_NULL_HANDLE, c.view(depth), VK_NULL_HANDLE);
+            rhi::ResourceSet set = self->writeSet(frameIndex, d.uniform, d.offset, {}, {}, {}, {},
+                                                 {}, {}, c.view(depth), {});
             if (!set) return;
             const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
-            VkDescriptorSet sets[2] = {*frameSet, set};
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 2, dynamicOffsets);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            rhi::ResourceSet sets[2] = {*frameSet, set};
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
 }

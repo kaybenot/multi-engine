@@ -38,7 +38,7 @@ struct PostPush {
 
 constexpr uint32_t kBins = 128;
 constexpr uint32_t kSetsPerPool = 32;
-constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr rhi::Format kHdrFormat = rhi::Format::RGBA16Float;
 
 void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
     out[0] = x;
@@ -106,104 +106,81 @@ PostProcess::~PostProcess() = default;
 
 // ================================================================================== resources
 
-bool PostProcess::createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible, bool readback) {
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = bytes;
-    bi.usage = usage;
-    VmaAllocationCreateInfo ai{};
-    ai.usage = VMA_MEMORY_USAGE_AUTO;
-    if (hostVisible) {
-        ai.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
-                   (readback ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-    }
-    VmaAllocationInfo info{};
-    if (vmaCreateBuffer(ctx_->allocator(), &bi, &ai, &out.buffer, &out.allocation, &info) != VK_SUCCESS) return false;
-    out.mapped = info.pMappedData;
+bool PostProcess::createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible, bool readback) {
+    out.buffer = ctx_->createBuffer({bytes, usage, !hostVisible ? rhi::Memory::GpuOnly : readback ? rhi::Memory::Readback : rhi::Memory::Upload});
+    if (!out.buffer) return false;
+    out.mapped = ctx_->mapped(out.buffer);
     out.size = bytes;
     return true;
 }
 
 void PostProcess::destroyBuffer(Buffer& b) {
     if (!b.buffer) return;
-    Buffer old = b;
+    ctx_->destroyBuffer(b.buffer);
     b = Buffer{};
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([allocator, old] { vmaDestroyBuffer(allocator, old.buffer, old.allocation); });
 }
 
-bool PostProcess::createImage(Image& out, VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height) {
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.imageType = VK_IMAGE_TYPE_2D;
+bool PostProcess::createImage(Image& out, rhi::Format format, rhi::TextureUsage usage, uint32_t width, uint32_t height) {
+    rhi::TextureDesc ici;
     ici.format = format;
-    ici.extent = {width, height, 1};
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.width = width;
+    ici.height = height;
+    ici.mips = 1;
+    ici.layers = 1;
     ici.usage = usage;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &out.image, &out.allocation, nullptr) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = out.image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    out.image = ctx_->createTexture(ici);
+    if (!out.image) return false;
+    const rhi::Texture vciTexture = out.image;
+    rhi::ViewDesc vci;
+    vci.type = rhi::ViewType::Tex2D;
     vci.format = format;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    return vkCreateImageView(ctx_->device(), &vci, nullptr, &out.view) == VK_SUCCESS;
+    vci.aspect = rhi::aspect::Color;
+    vci.baseMip = 0;
+    vci.mipCount = 1;
+    vci.baseLayer = 0;
+    vci.layerCount = 1;
+    return static_cast<bool>(out.view = ctx_->createView(vciTexture, vci));
 }
 
 void PostProcess::destroyImage(Image& image) {
     if (!image.image) return;
     Image old = image;
     image = Image{};
-    VkDevice device = ctx_->device();
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([device, allocator, old] {
-        if (old.view) vkDestroyImageView(device, old.view, nullptr);
-        vmaDestroyImage(allocator, old.image, old.allocation);
-    });
+    ctx_->destroyView(old.view);
+    ctx_->destroyTexture(old.image);
 }
 
 // ================================================================================== init
 
-bool PostProcess::init(VulkanContext& context, const std::string& shaderDirectory, std::string* error) {
-    bindVulkan(context);
+bool PostProcess::init(rhi::Device& context, const std::string& shaderDirectory, std::string* error) {
     ctx_ = &context;
-    VkDevice device = ctx_->device();
-    VkPhysicalDeviceProperties props{};
-    vkGetPhysicalDeviceProperties(ctx_->physicalDevice(), &props);
-    uniformAlignment_ = std::max<size_t>(16, props.limits.minUniformBufferOffsetAlignment);
+    rhi::Device& device = *ctx_;
+    uniformAlignment_ = std::max<size_t>(16, device.caps().uniformOffsetAlignment);
 
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    rhi::SamplerDesc si;
+    si.magFilter = si.minFilter = rhi::Filter::Linear;
+    si.mipmapMode = rhi::MipmapMode::Nearest;
+    si.addressU = si.addressV = si.addressW = rhi::AddressMode::ClampToEdge;
     si.maxLod = 0.0f;
-    if (vkCreateSampler(device, &si, nullptr, &linear_) != VK_SUCCESS) {
+    if (!(linear_ = device.createSampler(si))) {
         if (error) *error = "vkCreateSampler (post-processing)";
         return false;
     }
-    const VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorSetLayoutBinding b[8]{};
-    b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr};
-    for (uint32_t i = 1; i <= 4; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &linear_};
-    b[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stages, nullptr};
-    b[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
-    b[7] = {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
-    VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    lci.bindingCount = 8;
-    lci.pBindings = b;
-    if (vkCreateDescriptorSetLayout(device, &lci, nullptr, &setLayout_) != VK_SUCCESS) {
+    const rhi::ShaderStages stages = rhi::shader_stage::Compute | rhi::shader_stage::Fragment | rhi::shader_stage::Vertex;
+    rhi::ResourceBinding b[8]{};
+    b[0] = {0, rhi::ResourceType::UniformBuffer, 1, stages, {}};
+    for (uint32_t i = 1; i <= 4; ++i) b[i] = {i, rhi::ResourceType::CombinedTextureSampler, 1, stages, linear_};
+    b[5] = {5, rhi::ResourceType::StorageTexture, 1, stages, {}};
+    b[6] = {6, rhi::ResourceType::StorageBuffer, 1, stages, {}};
+    b[7] = {7, rhi::ResourceType::StorageBuffer, 1, stages, {}};
+    setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 8));
+    if (!setLayout_) {
         if (error) *error = "vkCreateDescriptorSetLayout (post-processing)";
         return false;
     }
-    VkPushConstantRange range{stages, 0, sizeof(PostPush)};
-    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 1;
-    pli.pSetLayouts = &setLayout_;
-    pli.pushConstantRangeCount = 1;
-    pli.pPushConstantRanges = &range;
-    if (vkCreatePipelineLayout(device, &pli, nullptr, &layout_) != VK_SUCCESS) {
+    rhi::PushConstantRange range{stages, 0, sizeof(PostPush)};
+    layout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(&setLayout_, 1), std::span<const rhi::PushConstantRange>(&range, 1)});
+    if (!layout_) {
         if (error) *error = "vkCreatePipelineLayout (post-processing)";
         return false;
     }
@@ -220,25 +197,24 @@ bool PostProcess::init(VulkanContext& context, const std::string& shaderDirector
     }
 
     // placeholders for unused bindings
-    if (!createImage(dummySampled_, kHdrFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 1, 1) ||
-        !createImage(dummyStorage_, kHdrFormat, VK_IMAGE_USAGE_STORAGE_BIT, 1, 1) ||
-        !createBuffer(dummyBuffer_, 1024, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)) {
+    if (!createImage(dummySampled_, kHdrFormat, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, 1, 1) ||
+        !createImage(dummyStorage_, kHdrFormat, rhi::texture_usage::Storage, 1, 1) ||
+        !createBuffer(dummyBuffer_, 1024, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) {
         if (error) *error = "post-processing placeholders";
         return false;
     }
-    ctx_->immediate([&](VkCommandBuffer cmd) {
-        VulkanContext::imageBarrier(cmd, dummySampled_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        VkClearColorValue black{};
-        VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cmd, dummySampled_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &r);
-        VulkanContext::imageBarrier(cmd, dummySampled_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        VulkanContext::imageBarrier(cmd, dummyStorage_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                                    VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-        vkCmdFillBuffer(cmd, dummyBuffer_.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        rhi::imageBarrier(cmd, dummySampled_.image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst,
+                                    rhi::stage::None, 0, rhi::stage::Clear, rhi::access::TransferWrite);
+        const float black[4] = {0, 0, 0, 0};
+        cmd.clearColor(dummySampled_.image, rhi::Layout::TransferDst, black, 0, 1, 0, 1);
+        rhi::imageBarrier(cmd, dummySampled_.image, rhi::aspect::Color, rhi::Layout::TransferDst,
+                                    rhi::Layout::ShaderReadOnly, rhi::stage::Clear, rhi::access::TransferWrite,
+                                    rhi::stage::AllCommands, rhi::access::ShaderSampledRead);
+        rhi::imageBarrier(cmd, dummyStorage_.image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::General,
+                                    rhi::stage::None, 0, rhi::stage::AllCommands,
+                                    rhi::access::ShaderStorageRead | rhi::access::ShaderStorageWrite);
+        cmd.fillBuffer(dummyBuffer_.buffer, 0, UINT64_MAX, 0);
     });
     ready_ = true;
     return true;
@@ -246,7 +222,7 @@ bool PostProcess::init(VulkanContext& context, const std::string& shaderDirector
 
 void PostProcess::shutdown() {
     if (!ctx_) return;
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     for (auto& [id, t] : targets_) {
         destroyBuffer(t.exposure);
         for (Buffer& r : t.readback) destroyBuffer(r);
@@ -255,7 +231,7 @@ void PostProcess::shutdown() {
     }
     targets_.clear();
     for (FrameResources& f : frames_) {
-        for (VkDescriptorPool p : f.pools) vkDestroyDescriptorPool(device, p, nullptr);
+        for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
         f.pools.clear();
         for (Buffer& b : f.uniforms) destroyBuffer(b);
         f.uniforms.clear();
@@ -264,21 +240,21 @@ void PostProcess::shutdown() {
     destroyImage(dummyStorage_);
     destroyBuffer(dummyBuffer_);
     for (auto& [key, p] : graphics_)
-        if (p) vkDestroyPipeline(device, p, nullptr);
+        if (p) device.destroyPipeline(p);
     graphics_.clear();
     for (auto& [key, p] : compute_)
-        if (p) vkDestroyPipeline(device, p, nullptr);
+        if (p) device.destroyPipeline(p);
     compute_.clear();
-    histogram_ = exposure_ = bloomDown_ = bloomUp_ = lut_ = VK_NULL_HANDLE;
+    histogram_ = exposure_ = bloomDown_ = bloomUp_ = lut_ = {};
     for (auto& [key, m] : modules_)
-        if (m) vkDestroyShaderModule(device, m, nullptr);
+        if (m) device.destroyShader(m);
     modules_.clear();
-    if (layout_) vkDestroyPipelineLayout(device, layout_, nullptr);
-    if (setLayout_) vkDestroyDescriptorSetLayout(device, setLayout_, nullptr);
-    if (linear_) vkDestroySampler(device, linear_, nullptr);
-    layout_ = VK_NULL_HANDLE;
-    setLayout_ = VK_NULL_HANDLE;
-    linear_ = VK_NULL_HANDLE;
+    if (layout_) device.destroyPipelineLayout(layout_);
+    if (setLayout_) device.destroySetLayout(setLayout_);
+    if (linear_) device.destroySampler(linear_);
+    layout_ = {};
+    setLayout_ = {};
+    linear_ = {};
     ready_ = false;
 }
 
@@ -292,15 +268,12 @@ void PostProcess::dropTarget(uint32_t target) {
     targets_.erase(it);
 }
 
-VkShaderModule PostProcess::module(const std::string& entry) {
+rhi::ShaderModule PostProcess::module(const std::string& entry) {
     if (auto it = modules_.find(entry); it != modules_.end()) return it->second;
     const std::vector<uint32_t> code = readSpirv(shaderDirectory_ + "/" + entry + ".spv");
-    VkShaderModule m = VK_NULL_HANDLE;
+    rhi::ShaderModule m = {};
     if (!code.empty()) {
-        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        ci.codeSize = code.size() * 4;
-        ci.pCode = code.data();
-        if (vkCreateShaderModule(ctx_->device(), &ci, nullptr, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
+        m = ctx_->createShader({code, {}}, entry.c_str());
     }
     if (!m) logError("post-processing: shader {}.spv is missing or invalid", entry);
     modules_[entry] = m;
@@ -309,92 +282,52 @@ VkShaderModule PostProcess::module(const std::string& entry) {
 
 static std::string entryName(const std::string& entry) { return entry.substr(entry.find('.') + 1); }
 
-VkPipeline PostProcess::computePipeline(const std::string& entry) {
+rhi::Pipeline PostProcess::computePipeline(const std::string& entry) {
     if (auto it = compute_.find(entry); it != compute_.end()) return it->second;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    if (VkShaderModule m = module(entry)) {
+    rhi::Pipeline pipeline = {};
+    if (rhi::ShaderModule m = module(entry)) {
         const std::string name = entryName(entry);
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        ci.stage.module = m;
-        ci.stage.pName = name.c_str();
-        ci.layout = layout_;
-        if (vkCreateComputePipelines(ctx_->device(), VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+        const rhi::ComputePipelineDesc ci{m, name.c_str(), layout_};
+        if (!(pipeline = ctx_->createComputePipeline(ci))) pipeline = {};
     }
     compute_[entry] = pipeline;
     return pipeline;
 }
 
-VkPipeline PostProcess::graphicsPipeline(const std::string& entry, VkFormat format, VkFormat depthFormat, bool writeColor) {
+rhi::Pipeline PostProcess::graphicsPipeline(const std::string& entry, rhi::Format format, rhi::Format depthFormat, bool writeColor) {
     std::string key = entry + "/" + std::to_string(static_cast<int>(format));
-    if (depthFormat != VK_FORMAT_UNDEFINED) key += "/d" + std::to_string(static_cast<int>(depthFormat));
+    if (depthFormat != rhi::Format::Undefined) key += "/d" + std::to_string(static_cast<int>(depthFormat));
     if (!writeColor) key += "/nc";
     if (auto it = graphics_.find(key); it != graphics_.end()) return it->second;
-    VkShaderModule vs = module("post.vsPost"), ps = module(entry);
+    rhi::ShaderModule vs = module("post.vsPost"), ps = module(entry);
     const std::string psName = entryName(entry);
     if (!vs || !ps) {
-        graphics_[key] = VK_NULL_HANDLE;
-        return VK_NULL_HANDLE;
+        graphics_[key] = {};
+        return {};
     }
-    VkPipelineShaderStageCreateInfo stages[2]{};
-    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vs;
-    stages[0].pName = "vsPost";
-    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = ps;
-    stages[1].pName = psName.c_str();
-    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    viewport.viewportCount = 1;
-    viewport.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = VK_CULL_MODE_NONE;
-    raster.lineWidth = 1.0f;
-    VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    if (depthFormat != VK_FORMAT_UNDEFINED) {
-        depth.depthTestEnable = VK_TRUE;
-        depth.depthWriteEnable = VK_TRUE;
-        depth.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    rhi::GraphicsPipelineDesc pci;
+    pci.vertex = vs;
+    pci.vertexEntry = "vsPost";
+    pci.fragment = ps;
+    pci.fragmentEntry = psName.c_str();
+    pci.topology = rhi::Topology::TriangleList;
+    pci.cull = rhi::CullMode::None;
+    pci.samples = 1;
+    if (depthFormat != rhi::Format::Undefined) {
+        pci.depthTest = true;
+        pci.depthWrite = true;
+        pci.depthCompare = rhi::CompareOp::Always;
     }
-    VkPipelineColorBlendAttachmentState blend{};
-    blend.colorWriteMask =
-        writeColor ? VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT : 0;
-    VkPipelineColorBlendStateCreateInfo colorBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    colorBlend.attachmentCount = 1;
-    colorBlend.pAttachments = &blend;
-    VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = 2;
-    dynamic.pDynamicStates = dynamicStates;
-    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &format;
-    rendering.depthAttachmentFormat = depthFormat;
-    VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pci.pNext = &rendering;
-    pci.stageCount = 2;
-    pci.pStages = stages;
-    pci.pVertexInputState = &vertexInput;
-    pci.pInputAssemblyState = &assembly;
-    pci.pViewportState = &viewport;
-    pci.pRasterizationState = &raster;
-    pci.pMultisampleState = &msaa;
-    pci.pDepthStencilState = &depth;
-    pci.pColorBlendState = &colorBlend;
-    pci.pDynamicState = &dynamic;
+    rhi::BlendState blend;
+    blend.writeMask = writeColor ? rhi::kColorAll : 0;
+    pci.blend = std::span<const rhi::BlendState>(&blend, 1);
+    pci.colorFormats = std::span<const rhi::Format>(&format, 1);
+    pci.depthFormat = depthFormat;
     pci.layout = layout_;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS) {
+    rhi::Pipeline pipeline = {};
+    if (!(pipeline = ctx_->createGraphicsPipeline(pci))) {
         logError("post-processing: vkCreateGraphicsPipelines ({}) failed", entry);
-        pipeline = VK_NULL_HANDLE;
+        pipeline = {};
     }
     graphics_[key] = pipeline;
     return pipeline;
@@ -407,54 +340,46 @@ void PostProcess::beginFrame(uint32_t frameIndex) {
     const uint64_t frame = ctx_->frameNumber();
     if (f.frame == frame) return;
     f.frame = frame;
-    for (VkDescriptorPool p : f.pools) vkResetDescriptorPool(ctx_->device(), p, 0);
+    for (rhi::ResourceSetPool p : f.pools) ctx_->resetSetPool(p);
     f.pool = 0;
     f.chunk = 0;
     f.used = 0;
 }
 
-VkDescriptorSet PostProcess::allocateSet(uint32_t frameIndex) {
+rhi::ResourceSet PostProcess::allocateSet(uint32_t frameIndex) {
     FrameResources& f = frames_[frameIndex];
     for (;;) {
+        bool fresh = false;
         if (f.pool == f.pools.size()) {
-            VkDescriptorPoolSize sizes[4] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSetsPerPool * 4},
-                                             {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 2}};
-            VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            ci.maxSets = kSetsPerPool;
-            ci.poolSizeCount = 4;
-            ci.pPoolSizes = sizes;
-            VkDescriptorPool pool = VK_NULL_HANDLE;
-            if (vkCreateDescriptorPool(ctx_->device(), &ci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+            const rhi::PoolSize sizes[4] = {{rhi::ResourceType::UniformBuffer, kSetsPerPool},
+                                            {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool * 4},
+                                            {rhi::ResourceType::StorageTexture, kSetsPerPool},
+                                            {rhi::ResourceType::StorageBuffer, kSetsPerPool * 2}};
+            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
+            if (!pool) return {};
             f.pools.push_back(pool);
+            fresh = true;
         }
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = f.pools[f.pool];
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &setLayout_;
-        VkDescriptorSet set = VK_NULL_HANDLE;
-        const VkResult r = vkAllocateDescriptorSets(ctx_->device(), &ai, &set);
-        if (r == VK_SUCCESS) return set;
-        if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) return VK_NULL_HANDLE;
+        if (const rhi::ResourceSet set = ctx_->allocateSet(f.pools[f.pool], setLayout_)) return set;
+        if (fresh) return {};
         ++f.pool;
     }
 }
 
-bool PostProcess::uploadParams(uint32_t frameIndex, const void* data, size_t bytes, VkBuffer& buffer, VkDeviceSize& offset) {
+bool PostProcess::uploadParams(uint32_t frameIndex, const void* data, size_t bytes, rhi::Buffer& buffer, uint64_t& offset) {
     FrameResources& f = frames_[frameIndex];
     constexpr size_t kChunk = 64 * 1024;
     for (;;) {
         if (f.chunk == f.uniforms.size()) {
             Buffer b;
-            if (!createBuffer(b, kChunk, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true)) return false;
+            if (!createBuffer(b, kChunk, rhi::buffer_usage::Uniform, true)) return false;
             f.uniforms.push_back(b);
         }
         const size_t start = (f.used + uniformAlignment_ - 1) / uniformAlignment_ * uniformAlignment_;
         if (start + bytes <= f.uniforms[f.chunk].size) {
             Buffer& b = f.uniforms[f.chunk];
             std::memcpy(static_cast<uint8_t*>(b.mapped) + start, data, bytes);
-            vmaFlushAllocation(ctx_->allocator(), b.allocation, start, bytes);
+            ctx_->flush(b.buffer, start, bytes);
             f.used = start + bytes;
             buffer = b.buffer;
             offset = start;
@@ -465,35 +390,17 @@ bool PostProcess::uploadParams(uint32_t frameIndex, const void* data, size_t byt
     }
 }
 
-void PostProcess::writeSet(VkDescriptorSet set, const SetBindings& b) {
-    VkDescriptorBufferInfo uniform{b.uniform, b.uniformOffset, b.uniformSize ? b.uniformSize : sizeof(PostParams)};
-    VkDescriptorImageInfo images[4];
-    for (int i = 0; i < 4; ++i)
-        images[i] = {VK_NULL_HANDLE, b.textures[i] ? b.textures[i] : dummySampled_.view,
-                     b.textures[i] && b.layouts[i] ? b.layouts[i] : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo storage{VK_NULL_HANDLE, b.storage ? b.storage : dummyStorage_.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorBufferInfo histogram{b.histogram ? b.histogram : dummyBuffer_.buffer, 0, VK_WHOLE_SIZE};
-    VkDescriptorBufferInfo exposure{b.exposure ? b.exposure : dummyBuffer_.buffer, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet w[8]{};
-    for (uint32_t i = 0; i < 8; ++i) {
-        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[i].dstSet = set;
-        w[i].dstBinding = i;
-        w[i].descriptorCount = 1;
-    }
-    w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    w[0].pBufferInfo = &uniform;
-    for (uint32_t i = 1; i <= 4; ++i) {
-        w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[i].pImageInfo = &images[i - 1];
-    }
-    w[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    w[5].pImageInfo = &storage;
-    w[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    w[6].pBufferInfo = &histogram;
-    w[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    w[7].pBufferInfo = &exposure;
-    vkUpdateDescriptorSets(ctx_->device(), 8, w, 0, nullptr);
+void PostProcess::writeSet(rhi::ResourceSet set, const SetBindings& b) {
+    using rhi::ResourceType;
+    rhi::ResourceWrite w[8];
+    w[0] = rhi::bufferWrite(0, ResourceType::UniformBuffer, b.uniform, b.uniformOffset, b.uniformSize ? b.uniformSize : sizeof(PostParams));
+    for (uint32_t i = 0; i < 4; ++i)
+        w[1 + i] = rhi::textureWrite(1 + i, ResourceType::CombinedTextureSampler, b.textures[i] ? b.textures[i] : dummySampled_.view,
+                                     b.textures[i] && b.layouts[i] != rhi::Layout::Undefined ? b.layouts[i] : rhi::Layout::ShaderReadOnly);
+    w[5] = rhi::textureWrite(5, ResourceType::StorageTexture, b.storage ? b.storage : dummyStorage_.view, rhi::Layout::General);
+    w[6] = rhi::bufferWrite(6, ResourceType::StorageBuffer, b.histogram ? b.histogram : dummyBuffer_.buffer);
+    w[7] = rhi::bufferWrite(7, ResourceType::StorageBuffer, b.exposure ? b.exposure : dummyBuffer_.buffer);
+    ctx_->updateSet(set, w);
 }
 
 // ================================================================================== exposure
@@ -505,8 +412,8 @@ float PostProcess::preExposure(uint32_t target, const EnvironmentSettings& env, 
         t.lastExposure = fixedExposure(e);
         return t.lastExposure;
     }
-    if (frameIndex < VulkanContext::kFramesInFlight && t.readbackWritten[frameIndex] && t.readback[frameIndex].mapped) {
-        vmaInvalidateAllocation(ctx_->allocator(), t.readback[frameIndex].allocation, 0, VK_WHOLE_SIZE);
+    if (frameIndex < rhi::Device::kFramesInFlight && t.readbackWritten[frameIndex] && t.readback[frameIndex].mapped) {
+        ctx_->invalidate(t.readback[frameIndex].buffer, 0, UINT64_MAX);
         float v[4];
         std::memcpy(v, t.readback[frameIndex].mapped, sizeof(v));
         if (v[3] > 0.5f && v[0] > 0.0f && std::isfinite(v[0])) t.lastExposure = v[0];
@@ -529,18 +436,18 @@ bool PostProcess::record(const Inputs& in) {
 
     // ---- persistent per-target resources
     if (!t.exposure.buffer) {
-        if (!createBuffer(t.exposure, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        if (!createBuffer(t.exposure, 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferSrc | rhi::buffer_usage::TransferDst,
                           false))
             return false;
         t.reset = true;
     }
     if (!t.readback[in.frameIndex].buffer &&
-        !createBuffer(t.readback[in.frameIndex], 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, true))
+        !createBuffer(t.readback[in.frameIndex], 16, rhi::buffer_usage::TransferDst, true, true))
         return false;
     const uint32_t lutSize = quality.lutSize <= 16 ? 16 : quality.lutSize <= 32 ? 32 : 64;
     if (t.lutSize != lutSize || !t.lut.image) {
         destroyImage(t.lut);
-        if (!createImage(t.lut, kHdrFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, lutSize * lutSize, lutSize)) return false;
+        if (!createImage(t.lut, kHdrFormat, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, lutSize * lutSize, lutSize)) return false;
         t.lutSize = lutSize;
         t.lutValid = false;
     }
@@ -624,39 +531,38 @@ bool PostProcess::record(const Inputs& in) {
     const uint64_t lutHash = hashBytes(reinterpret_cast<const uint8_t*>(&p) + gradeBegin, gradeEnd - gradeBegin);
     const bool bakeLut = !t.lutValid || t.lutHash != lutHash;
 
-    VkBuffer uniform = VK_NULL_HANDLE;
-    VkDeviceSize uniformOffset = 0;
+    rhi::Buffer uniform = {};
+    uint64_t uniformOffset = 0;
     if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return false;
 
     // ---- graph resources
     RGImportedBuffer exposureState;
     exposureState.buffer = t.exposure.buffer;
     exposureState.size = 16;
-    exposureState.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    exposureState.access = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    exposureState.stages = rhi::stage::AllCommands;
+    exposureState.access = rhi::access::MemoryWrite;
     const RGBuffer exposureBuf = g.importBuffer("Exposure", exposureState);
     RGImportedTexture lutState;
     lutState.image = t.lut.image;
     lutState.view = t.lut.view;
-    lutState.layout = t.lutValid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-    lutState.stages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    lutState.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    lutState.finalStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    lutState.finalAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    lutState.layout = t.lutValid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+    lutState.stages = rhi::stage::FragmentShader | rhi::stage::ComputeShader;
+    lutState.finalLayout = rhi::Layout::ShaderReadOnly;
+    lutState.finalStages = rhi::stage::FragmentShader;
+    lutState.finalAccess = rhi::access::ShaderSampledRead;
     const RGTexture lutTex = g.importTexture("Color Grading LUT", {lutSize * lutSize, lutSize, kHdrFormat}, lutState);
     const RGTexture hdr = in.hdr;
     const uint32_t frameIndex = in.frameIndex;
     PostProcess* self = this;
-    auto bindCompute = [self, frameIndex, uniform, uniformOffset](RGContext& c, VkPipeline pipeline, SetBindings b, const PostPush& push) {
-        VkDescriptorSet set = self->allocateSet(frameIndex);
+    auto bindCompute = [self, frameIndex, uniform, uniformOffset](RGContext& c, rhi::Pipeline pipeline, SetBindings b, const PostPush& push) {
+        rhi::ResourceSet set = self->allocateSet(frameIndex);
         if (!set) return false;
         b.uniform = uniform;
         b.uniformOffset = uniformOffset;
         self->writeSet(set, b);
-        vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-        vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, self->layout_, 0, 1, &set, 0, nullptr);
-        vkCmdPushConstants(c.cmd, self->layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT, 0,
-                           sizeof(push), &push);
+        c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+        c.cmd.bindSets(rhi::BindPoint::Compute, self->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+        c.cmd.pushConstants(self->layout_, rhi::shader_stage::Compute | rhi::shader_stage::Fragment | rhi::shader_stage::Vertex, 0, sizeof(push), &push);
         return true;
     };
 
@@ -664,7 +570,7 @@ bool PostProcess::record(const Inputs& in) {
     if (t.reset || in.resetExposure) {
         g.addPass("Exposure Reset", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
             b.write(exposureBuf, RGUsage::TransferDst);
-            return [exposureBuf](RGContext& c) { vkCmdFillBuffer(c.cmd, c.buffer(exposureBuf), c.bufferOffset(exposureBuf), 16, 0); };
+            return [exposureBuf](RGContext& c) { c.cmd.fillBuffer(c.buffer(exposureBuf), c.bufferOffset(exposureBuf), 16, 0); };
         });
         t.reset = false;
     }
@@ -673,7 +579,7 @@ bool PostProcess::record(const Inputs& in) {
         g.addPass("Exposure Histogram Clear", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
             histogramBuf = b.createBuffer("Exposure Histogram", kBins * 4);
             b.write(histogramBuf, RGUsage::TransferDst);
-            return [histogramBuf](RGContext& c) { vkCmdFillBuffer(c.cmd, c.buffer(histogramBuf), c.bufferOffset(histogramBuf), kBins * 4, 0); };
+            return [histogramBuf](RGContext& c) { c.cmd.fillBuffer(c.buffer(histogramBuf), c.bufferOffset(histogramBuf), kBins * 4, 0); };
         });
         const uint32_t gx = (width / stride + 15) / 16, gy = (height / stride + 15) / 16;
         g.addPass("Exposure Histogram", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
@@ -683,7 +589,7 @@ bool PostProcess::record(const Inputs& in) {
                 SetBindings sb;
                 sb.textures[0] = c.view(hdr);
                 sb.histogram = c.buffer(histogramBuf);
-                if (bindCompute(c, histogram_, sb, PostPush{})) vkCmdDispatch(c.cmd, std::max(gx, 1u), std::max(gy, 1u), 1);
+                if (bindCompute(c, histogram_, sb, PostPush{})) c.cmd.dispatch(std::max(gx, 1u), std::max(gy, 1u), 1);
             };
         });
     }
@@ -694,26 +600,23 @@ bool PostProcess::record(const Inputs& in) {
             SetBindings sb;
             if (histogramBuf) sb.histogram = c.buffer(histogramBuf);
             sb.exposure = c.buffer(exposureBuf);
-            if (bindCompute(c, exposure_, sb, PostPush{})) vkCmdDispatch(c.cmd, 1, 1, 1);
+            if (bindCompute(c, exposure_, sb, PostPush{})) c.cmd.dispatch(1, 1, 1);
         };
     });
     if (automatic) {
-        const VkBuffer readback = t.readback[in.frameIndex].buffer;
+        const rhi::Buffer readback = t.readback[in.frameIndex].buffer;
         g.addPass("Exposure Readback", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
             b.read(exposureBuf, RGUsage::TransferSrc);
             b.sideEffects();
             return [exposureBuf, readback](RGContext& c) {
-                VkBufferCopy region{c.bufferOffset(exposureBuf), 0, 16};
-                vkCmdCopyBuffer(c.cmd, c.buffer(exposureBuf), readback, 1, &region);
-                VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-                mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-                mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-                mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-                VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-                dep.memoryBarrierCount = 1;
-                dep.pMemoryBarriers = &mb;
-                vkCmdPipelineBarrier2(c.cmd, &dep);
+                rhi::BufferCopy region{c.bufferOffset(exposureBuf), 0, 16};
+                c.cmd.copyBuffer(c.buffer(exposureBuf), readback, std::span<const rhi::BufferCopy>(&region, 1));
+                rhi::MemoryBarrier mb;
+                mb.srcStages = rhi::stage::AllTransfer;
+                mb.srcAccess = rhi::access::TransferWrite;
+                mb.dstStages = rhi::stage::Host;
+                mb.dstAccess = rhi::access::HostRead;
+                                c.cmd.barrier({}, {}, std::span<const rhi::MemoryBarrier>(&mb, 1));
             };
         });
         t.readbackWritten[in.frameIndex] = true;
@@ -747,8 +650,8 @@ bool PostProcess::record(const Inputs& in) {
                     SetBindings sb;
                     sb.textures[0] = c.view(src);
                     sb.storage = c.view(dst);
-                    sb.exposure = i == 0 ? c.buffer(exposureBuf) : VK_NULL_HANDLE;
-                    if (bindCompute(c, bloomDown_, sb, push)) vkCmdDispatch(c.cmd, (dd.width + 7) / 8, (dd.height + 7) / 8, 1);
+                    sb.exposure = i == 0 ? c.buffer(exposureBuf) : rhi::Buffer{};
+                    if (bindCompute(c, bloomDown_, sb, push)) c.cmd.dispatch((dd.width + 7) / 8, (dd.height + 7) / 8, 1);
                 };
             });
         }
@@ -769,7 +672,7 @@ bool PostProcess::record(const Inputs& in) {
                     sb.textures[0] = c.view(high);
                     sb.textures[1] = c.view(low);
                     sb.storage = c.view(dst);
-                    if (bindCompute(c, bloomUp_, sb, push)) vkCmdDispatch(c.cmd, (hd.width + 7) / 8, (hd.height + 7) / 8, 1);
+                    if (bindCompute(c, bloomUp_, sb, push)) c.cmd.dispatch((hd.width + 7) / 8, (hd.height + 7) / 8, 1);
                 };
             });
             smaller = dst;
@@ -784,7 +687,7 @@ bool PostProcess::record(const Inputs& in) {
             return [=, this](RGContext& c) {
                 SetBindings sb;
                 sb.storage = c.view(lutTex);
-                if (bindCompute(c, lut_, sb, PostPush{})) vkCmdDispatch(c.cmd, (lutSize * lutSize + 7) / 8, (lutSize + 7) / 8, 1);
+                if (bindCompute(c, lut_, sb, PostPush{})) c.cmd.dispatch((lutSize * lutSize + 7) / 8, (lutSize + 7) / 8, 1);
             };
         });
         t.lutHash = lutHash;
@@ -792,12 +695,12 @@ bool PostProcess::record(const Inputs& in) {
     }
 
     // ---- uber pass into the destination (or, with FXAA / SMAA, into an image they read)
-    const VkPipeline uberPipeline = graphicsPipeline("post.psUber", outDesc.format);
+    const rhi::Pipeline uberPipeline = graphicsPipeline("post.psUber", outDesc.format);
     if (!uberPipeline) return false;
     const AntiAliasing postAA = in.encodeSRGB ? quality.antiAliasing : AntiAliasing::None;
     const bool aaAfter = postAA == AntiAliasing::FXAA || postAA == AntiAliasing::SMAA;
     const RGTexture destination = aaAfter ? g.createTexture("Graded", outDesc) : in.destination;
-    const VkImageView dirtView = dirt ? in.dirtTexture : VK_NULL_HANDLE;
+    const rhi::TextureView dirtView = dirt ? in.dirtTexture : rhi::TextureView{};
     g.addPass("Uber Post", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         b.read(hdr);
         if (bloomResult) b.read(bloomResult);
@@ -805,20 +708,20 @@ bool PostProcess::record(const Inputs& in) {
         b.read(exposureBuf, RGUsage::StorageRead);
         b.setColor(0, destination, RGLoad::DontCare);
         return [=, this](RGContext& c) {
-            VkDescriptorSet set = allocateSet(frameIndex);
+            rhi::ResourceSet set = allocateSet(frameIndex);
             if (!set) return;
             SetBindings sb;
             sb.uniform = uniform;
             sb.uniformOffset = uniformOffset;
             sb.textures[0] = c.view(hdr);
-            sb.textures[1] = bloomResult ? c.view(bloomResult) : VK_NULL_HANDLE;
+            sb.textures[1] = bloomResult ? c.view(bloomResult) : rhi::TextureView{};
             sb.textures[2] = c.view(lutTex);
             sb.textures[3] = dirtView;
             sb.exposure = c.buffer(exposureBuf);
             writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, uberPipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, uberPipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
     if (aaAfter) recordPostAA(g, in.frameIndex, postAA, destination, in.destination);
@@ -830,26 +733,26 @@ void PostProcess::recordEncode(RenderGraph& g, uint32_t frameIndex, RGTexture so
     beginFrame(frameIndex);
     const bool aaAfter = aa == AntiAliasing::FXAA || aa == AntiAliasing::SMAA;
     const RGTexture destination = aaAfter ? g.createTexture("Encoded", g.desc(finalDestination)) : finalDestination;
-    const VkPipeline pipeline = graphicsPipeline("post.psEncode", g.desc(destination).format);
+    const rhi::Pipeline pipeline = graphicsPipeline("post.psEncode", g.desc(destination).format);
     if (!pipeline) return;
     PostParams p{};
-    VkBuffer uniform = VK_NULL_HANDLE;
-    VkDeviceSize uniformOffset = 0;
+    rhi::Buffer uniform = {};
+    uint64_t uniformOffset = 0;
     if (!uploadParams(frameIndex, &p, sizeof(p), uniform, uniformOffset)) return;
     g.addPass("Encode sRGB", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         b.read(source);
         b.setColor(0, destination, RGLoad::DontCare);
         return [=, this](RGContext& c) {
-            VkDescriptorSet set = allocateSet(frameIndex);
+            rhi::ResourceSet set = allocateSet(frameIndex);
             if (!set) return;
             SetBindings sb;
             sb.uniform = uniform;
             sb.uniformOffset = uniformOffset;
             sb.textures[0] = c.view(source);
             writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
     if (aaAfter) recordPostAA(g, frameIndex, aa, destination, finalDestination);
@@ -862,31 +765,30 @@ void PostProcess::recordPostAA(RenderGraph& g, uint32_t frameIndex, AntiAliasing
     PostPush push{};
     set4(push.a, 1.0f / static_cast<float>(d.width), 1.0f / static_cast<float>(d.height));
     PostParams p{};
-    VkBuffer uniform = VK_NULL_HANDLE;
-    VkDeviceSize uniformOffset = 0;
+    rhi::Buffer uniform = {};
+    uint64_t uniformOffset = 0;
     if (!uploadParams(frameIndex, &p, sizeof(p), uniform, uniformOffset)) return;
     // one full-screen draw: entry, inputs (tex0, tex1), target, load
     auto draw = [&](const char* name, const std::string& entry, RGTexture in0, RGTexture in1, RGTexture out, RGLoad load) {
-        const VkPipeline pipeline = graphicsPipeline(entry, g.desc(out).format);
+        const rhi::Pipeline pipeline = graphicsPipeline(entry, g.desc(out).format);
         if (!pipeline) return false;
         g.addPass(name, RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.read(in0);
             if (in1) b.read(in1);
             b.setColor(0, out, load, {0, 0, 0, 0});
             return [=, this](RGContext& c) {
-                VkDescriptorSet set = allocateSet(frameIndex);
+                rhi::ResourceSet set = allocateSet(frameIndex);
                 if (!set) return;
                 SetBindings sb;
                 sb.uniform = uniform;
                 sb.uniformOffset = uniformOffset;
                 sb.textures[0] = c.view(in0);
-                sb.textures[1] = in1 ? c.view(in1) : VK_NULL_HANDLE;
+                sb.textures[1] = in1 ? c.view(in1) : rhi::TextureView{};
                 writeSet(set, sb);
-                vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
-                vkCmdPushConstants(c.cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT, 0,
-                                   sizeof(push), &push);
-                vkCmdDraw(c.cmd, 3, 1, 0, 0);
+                c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+                c.cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+                c.cmd.pushConstants(layout_, rhi::shader_stage::Compute | rhi::shader_stage::Fragment | rhi::shader_stage::Vertex, 0, sizeof(push), &push);
+                c.cmd.draw(3, 1, 0, 0);
             };
         });
         return true;
@@ -895,8 +797,8 @@ void PostProcess::recordPostAA(RenderGraph& g, uint32_t frameIndex, AntiAliasing
         draw("FXAA", "post.psFxaa", source, {}, destination, RGLoad::DontCare);
         return;
     }
-    const RGTexture edges = g.createTexture("SMAA Edges", {d.width, d.height, VK_FORMAT_R8G8_UNORM});
-    const RGTexture weights = g.createTexture("SMAA Weights", {d.width, d.height, VK_FORMAT_R8G8B8A8_UNORM});
+    const RGTexture edges = g.createTexture("SMAA Edges", {d.width, d.height, rhi::Format::RG8Unorm});
+    const RGTexture weights = g.createTexture("SMAA Weights", {d.width, d.height, rhi::Format::RGBA8Unorm});
     if (!draw("SMAA Edges", "post.psSmaaEdges", source, {}, edges, RGLoad::Clear)) return;
     draw("SMAA Weights", "post.psSmaaWeights", edges, edges, weights, RGLoad::Clear);  // tex1 = edges
     draw("SMAA Blend", "post.psSmaaBlend", source, weights, destination, RGLoad::DontCare);
@@ -920,7 +822,7 @@ RGTexture PostProcess::recordCameraMotion(const TemporalInputs& in) {
     if (!ready_ || !in.graph || !in.depth) return {};
     RenderGraph& g = *in.graph;
     beginFrame(in.frameIndex);
-    const VkPipeline pipeline = computePipeline("taa.csCameraMotion");
+    const rhi::Pipeline pipeline = computePipeline("taa.csCameraMotion");
     if (!pipeline) return {};
     const RGTextureDesc dd = g.desc(in.depth);
     TaaParams p{};
@@ -928,17 +830,17 @@ RGTexture PostProcess::recordCameraMotion(const TemporalInputs& in) {
     copyMatrix(in.viewProj, p.viewProj);
     copyMatrix(in.prevViewProj, p.prevViewProj);
     set4(p.input, static_cast<float>(dd.width), static_cast<float>(dd.height), 1.0f / static_cast<float>(dd.width), 1.0f / static_cast<float>(dd.height));
-    VkBuffer uniform = VK_NULL_HANDLE;
-    VkDeviceSize uniformOffset = 0;
+    rhi::Buffer uniform = {};
+    uint64_t uniformOffset = 0;
     if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return {};
-    const RGTexture motion = g.createTexture("Motion Vectors", {dd.width, dd.height, VK_FORMAT_R16G16B16A16_SFLOAT});
+    const RGTexture motion = g.createTexture("Motion Vectors", {dd.width, dd.height, rhi::Format::RGBA16Float});
     const RGTexture depth = in.depth;
     const uint32_t frameIndex = in.frameIndex;
     g.addPass("Camera Motion", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.read(depth);
         b.write(motion, RGUsage::StorageWrite);
         return [=, this](RGContext& c) {
-            VkDescriptorSet set = allocateSet(frameIndex);
+            rhi::ResourceSet set = allocateSet(frameIndex);
             if (!set) return;
             SetBindings sb;
             sb.uniform = uniform;
@@ -947,9 +849,9 @@ RGTexture PostProcess::recordCameraMotion(const TemporalInputs& in) {
             sb.textures[3] = c.view(depth);
             sb.storage = c.view(motion);
             writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDispatch(c.cmd, (dd.width + 7) / 8, (dd.height + 7) / 8, 1);
+            c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.dispatch((dd.width + 7) / 8, (dd.height + 7) / 8, 1);
         };
     });
     return motion;
@@ -959,14 +861,14 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     if (!ready_ || !in.graph || !in.color || !in.depth || !in.motion || !in.outputWidth || !in.outputHeight) return {};
     RenderGraph& g = *in.graph;
     beginFrame(in.frameIndex);
-    const VkPipeline pipeline = computePipeline("taa.csTaa");
+    const rhi::Pipeline pipeline = computePipeline("taa.csTaa");
     if (!pipeline) return {};
     TargetState& t = targets_[in.target];
     if (t.historyWidth != in.outputWidth || t.historyHeight != in.outputHeight || !t.history[0].image) {
         for (Image& h : t.history) destroyImage(h);
         for (Image& h : t.history)
             if (!createImage(h, kHdrFormat,
-                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                             rhi::texture_usage::Storage | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc | rhi::texture_usage::TransferDst,
                              in.outputWidth,
                              in.outputHeight))
                 return {};
@@ -986,32 +888,31 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     // feedback: lower = smoother (more history); upscaling needs a bit more of the new frame
     const float upscale = static_cast<float>(in.outputWidth) / static_cast<float>(std::max(cd.width, 1u));
     set4(p.settings, upscale > 1.01f ? 0.12f : 0.08f, in.sharpness, 1.0f);
-    VkBuffer uniform = VK_NULL_HANDLE;
-    VkDeviceSize uniformOffset = 0;
+    rhi::Buffer uniform = {};
+    uint64_t uniformOffset = 0;
     if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return {};
 
     // the two history images, imported in their states
     RGImportedTexture state;
-    state.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    state.finalStages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    state.finalAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    state.stages = rhi::stage::ComputeShader;
+    state.finalStages = rhi::stage::ComputeShader;
+    state.finalAccess = rhi::access::ShaderSampledRead;
     state.image = t.history[readIndex].image;
     state.view = t.history[readIndex].view;
-    state.layout = valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-    state.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    state.layout = valid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+    state.finalLayout = rhi::Layout::ShaderReadOnly;
     const RGTexture history = g.importTexture("TAA History", {in.outputWidth, in.outputHeight, kHdrFormat}, state);
     state.image = t.history[writeIndex].image;
     state.view = t.history[writeIndex].view;
-    state.layout = VK_IMAGE_LAYOUT_UNDEFINED;  // fully rewritten
+    state.layout = rhi::Layout::Undefined;  // fully rewritten
     const RGTexture resolved = g.importTexture("TAA Output", {in.outputWidth, in.outputHeight, kHdrFormat}, state);
     if (!valid) {
         // the history image must hold something readable: clear it (it is ignored this frame)
         g.addPass("TAA History Clear", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
             b.write(history, RGUsage::TransferDst);
             return [history](RGContext& c) {
-                VkClearColorValue black{};
-                VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                vkCmdClearColorImage(c.cmd, c.image(history), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &r);
+                const float black[4] = {0, 0, 0, 0};
+                c.cmd.clearColor(c.image(history), rhi::Layout::TransferDst, black, 0, 1, 0, 1);
             };
         });
     }
@@ -1025,7 +926,7 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
         b.write(resolved, RGUsage::StorageWrite);
         b.sideEffects();  // next frame reads it even when nothing else does
         return [=, this](RGContext& c) {
-            VkDescriptorSet set = allocateSet(frameIndex);
+            rhi::ResourceSet set = allocateSet(frameIndex);
             if (!set) return;
             SetBindings sb;
             sb.uniform = uniform;
@@ -1037,9 +938,9 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
             sb.textures[3] = c.view(depth);
             sb.storage = c.view(resolved);
             writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDispatch(c.cmd, (w + 7) / 8, (h + 7) / 8, 1);
+            c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
         };
     });
     t.historyIndex = writeIndex;

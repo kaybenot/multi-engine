@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-#include <imgui_impl_vulkan.h>
+#include "me/render/AppWindow.h"
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
@@ -111,14 +111,14 @@ float ImGuiResources::lineHeight(AssetId /*font*/, float size) { return size; }
 ImTextureID ImGuiResources::texture(AssetId id, Vec2* size) {
     if (!id || !renderer_) return ImTextureID{};
     uint32_t w = 0, h = 0;
-    VkImageView view = renderer_->textureView(id, &w, &h);
+    rhi::TextureView view = renderer_->textureView(id, &w, &h);
     if (!view) return ImTextureID{};
     if (size) *size = {static_cast<float>(w), static_cast<float>(h)};
-    const uint64_t key = reinterpret_cast<uint64_t>(view);
+    const uint64_t key = view.value;
     auto it = textures_.find(key);
     if (it == textures_.end()) {
-        VkDescriptorSet set = ImGui_ImplVulkan_AddTexture(view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        it = textures_.emplace(key, reinterpret_cast<uint64_t>(set)).first;
+        const uint64_t set = me::render::uiAddTexture(view);
+        it = textures_.emplace(key, set).first;
     }
     return static_cast<ImTextureID>(it->second);
 }

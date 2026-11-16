@@ -7,7 +7,9 @@ endif()
 me_add_package(
     TARGET me_graphics
     SOURCES
+        src/Rhi.cpp
         src/VulkanContext.cpp
+        src/VulkanDevice.cpp
         src/AppWindow.cpp
         src/InputCollector.cpp
         src/VmaImpl.cpp

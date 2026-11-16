@@ -730,7 +730,7 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
                            geometrii akustycznej) jako spatializer me.audio
   me.ui/                   UI gry: dokumenty .meui i arkusze .meuss, układ, style, wejście, bindingi, zdarzenia,
                            rysowanie ImGui, Kreator UI, MultiEngine.UI (C#: Ui, UiDocument, zdarzenia UI)
-  me.graphics/             VulkanContext, RenderGraph, AppWindow (SDL3 + ImGui)
+  me.graphics/             RHI (me/rhi) + backend Vulkana (VulkanContext), RenderGraph, AppWindow (SDL3 + ImGui)
   me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
                            MultiEngine.Rendering.Universal (C#)
   me.database/             okno Baza danych, MultiEngine.Database (C#: Db, zapytania, sterowniki)

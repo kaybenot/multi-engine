@@ -27,7 +27,7 @@ public:
 
     // The placeholder volume is made even without post-processing (volumeView() always has
     // something to bind); the fog itself needs it (false: no fog).
-    bool init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error);
+    bool init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout frameSetLayout, std::string* error);
     void shutdown();
     void dropTarget(uint32_t target);
 
@@ -46,7 +46,7 @@ public:
         float time = 0.0f;
         const std::vector<SceneFogVolume>* volumes = nullptr;
         // read when the passes execute (the frame set is written after the passes are declared)
-        const VkDescriptorSet* frameSet = nullptr;
+        const rhi::ResourceSet* frameSet = nullptr;
         const size_t* frameOffset = nullptr;
         std::function<void(RGBuilder&)> reads;  // what the inject pass reads through the frame set (shadow maps, sky)
     };
@@ -56,18 +56,17 @@ public:
     const float* frameData() const { return frameData_; }
 
     // The fog on the camera color (after the opaque pass and the sky).
-    void recordApply(RenderGraph& graph, uint32_t frameIndex, RGTexture color, RGTexture depth, const VkDescriptorSet* frameSet,
+    void recordApply(RenderGraph& graph, uint32_t frameIndex, RGTexture color, RGTexture depth, const rhi::ResourceSet* frameSet,
                      const size_t* frameOffset);
 
     // This frame's integrated volume (frame set binding 14): the placeholder when there is none.
-    VkImageView volumeView(uint32_t target) const;
+    rhi::TextureView volumeView(uint32_t target) const;
     RGTexture volumeTexture() const { return frameVolume_; }
 
 private:
     struct Volume3D {
-        VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
     };
     struct TargetState {
         Volume3D scatter[2];   // froxels: this frame's and last frame's (rgb = in-scattering, a = extinction)
@@ -85,30 +84,30 @@ private:
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;
-        std::vector<VkDescriptorPool> pools;
+        std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
         PostProcess::Buffer volumes;  // FogVolumeGpu[kMaxVolumes], host visible
     };
 
-    bool createVolume(Volume3D& v, uint32_t x, uint32_t y, uint32_t z, VkImageUsageFlags usage);
+    bool createVolume(Volume3D& v, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);
     void destroyVolume(Volume3D& v);
     void destroyTarget(TargetState& t);
     void beginFrame(uint32_t frameIndex);
-    VkDescriptorSet allocateSet(uint32_t frameIndex);
-    void writeSet(VkDescriptorSet set, VkBuffer uniform, VkDeviceSize offset, VkImageView storage, VkImageView sampled, VkImageLayout sampledLayout,
-                  VkBuffer volumes);
-    VkPipeline applyPipeline(VkFormat color);
+    rhi::ResourceSet allocateSet(uint32_t frameIndex);
+    void writeSet(rhi::ResourceSet set, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::TextureView sampled, rhi::Layout sampledLayout,
+                  rhi::Buffer volumes);
+    rhi::Pipeline applyPipeline(rhi::Format color);
 
-    VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     PostProcess* post_ = nullptr;
-    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkSampler sampler_ = VK_NULL_HANDLE;
-    VkPipeline inject_ = VK_NULL_HANDLE, integrate_ = VK_NULL_HANDLE;
-    std::unordered_map<uint32_t, VkPipeline> apply_;  // color format -> pipeline
+    rhi::ResourceSetLayout setLayout_ = {};
+    rhi::PipelineLayout layout_ = {};
+    rhi::Sampler sampler_ = {};
+    rhi::Pipeline inject_ = {}, integrate_ = {};
+    std::unordered_map<uint32_t, rhi::Pipeline> apply_;  // color format -> pipeline
     Volume3D dummy_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    FrameResources frames_[VulkanContext::kFramesInFlight];
+    FrameResources frames_[rhi::Device::kFramesInFlight];
     float frameData_[16] = {};
     RGTexture frameVolume_;
     uint32_t frameTarget_ = 0;

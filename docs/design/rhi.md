@@ -1,6 +1,6 @@
 # Wieloplatformowy renderer: warstwa RHI, poziomy Full i Compat, backend WebGPU
 
-Status: **etap 1 zrobiony** (etap 0: rozpoznanie i projekt; etap 1: Vulkan 1.2 z rozszerzeniami). Dotyczy: `me.graphics`, `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.shadergraph`, `me.ui`, edytora i `runtime/client`. Pomiary: [rhi-benchmark.md](rhi-benchmark.md).
+Status: **etap 2 zrobiony** (etap 0: rozpoznanie i projekt; etap 1: Vulkan 1.2 z rozszerzeniami; etap 2: warstwa RHI z backendem Vulkana, cały renderer na RHI). Dotyczy: `me.graphics`, `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.shadergraph`, `me.ui`, edytora i `runtime/client`. Pomiary: [rhi-benchmark.md](rhi-benchmark.md).
 
 ## 1. Cel i dwie osie
 
@@ -183,7 +183,15 @@ Kod z surowym Vulkanem przenosi się mechanicznie (nazwy poleceń są te same). 
 
 ## 9. Miejsca Vulkan-only
 
-Lista uzupełniana w etapie 2 (po przeniesieniu). Na końcu etapu 2 `grep` po `vk[A-Z]` poza backendem zwraca tylko te miejsca.
+Stan po etapie 2: `grep -rE "vk[A-Z]|Vk[A-Z]|VK_[A-Z]"` po `packages`, `editor`, `runtime`, `core`, `tests` zwraca tylko:
+
+| Plik | Dlaczego |
+|---|---|
+| `me.graphics/include/me/render/VulkanContext.h`, `src/VulkanContext.cpp`, `src/VulkanDevice.cpp`, `src/VmaImpl.cpp` | backend Vulkana (urządzenie, swapchain, VMA, tłumaczenie listy poleceń) |
+| `me.graphics/src/AppWindow.cpp`, `include/me/render/AppWindow.h` (prywatne pole formatu swapchaina) | jedyne miejsce integracji Dear ImGui z backendem (`imgui_impl_vulkan`; UI nagrywane przez `CommandList::native`, tekstury UI przez `uiAddTexture` / `uiRemoveTexture`) |
+| `me.graphics/include/me/rhi/CommandList.h` | tylko komentarz przy `native()` |
+
+Renderer (`me.render.universal`), teren, woda, VFX, Shader Graph, UI gry, edytor (podglądy, miniatury, zrzuty ekranu), klient i testy nie wołają Vulkana. Nie ma dziś kodu oznaczonego jako Vulkan-only poza backendem; furtką dla takiego kodu jest `CommandList::native()` + natywne uchwyty `VulkanContext` (strona pakietu `me.graphics`).
 
 ## 10. Plan migracji
 
@@ -208,3 +216,5 @@ Program `render_bench` (`packages/me.render.universal/tests/RenderBench.cpp`): c
 - **Bindless / GPU-driven rendering jako funkcja Full.** Nie istnieje dziś (§2.2). Jeśli kiedyś będzie potrzebny (bardzo duże sceny), wejdzie jako osobny model danych tylko dla Full, z własnym wariantem shaderów.
 - **Brak warstw walidacji na maszynie deweloperskiej.** Vulkan SDK nie jest zainstalowany (`VK_SDK_PATH` wskazuje nieistniejący folder), więc `--validation` nie ma warstwy `VK_LAYER_KHRONOS_validation`, a warstwy Khronos Profiles (symulacja Vulkana 1.1 bez descriptor indexing / BDA / timeline) też nie ma. Etap 1 sprawdzony bez walidacji: obrazy identyczne z punktem odniesienia na 1.3 i na 1.2 (`ME_VULKAN_MAX_API=1.2`), `render_tests --gpu` bez nowych błędów. Propozycja: zainstalować aktualny Vulkan SDK (zawiera obie warstwy) przed etapem 3.
 - **Istniejąca porażka `render_tests --gpu`:** `RenderTests.cpp:1182` (GTAO przy krawędzi bryły: kontakt 0.176 przy 0.175 bez AO) nie przechodzi także na niezmienionym punkcie odniesienia (commit bc946cb), więc nie jest skutkiem tych prac. `build.bat test` nie uruchamia testów GPU.
+- **Zestawy zasobów: brak rozróżnienia „pula pełna” / inny błąd.** `Device::allocateSet` zwraca pusty uchwyt w obu przypadkach. Kod z pulami per klatka tworzy najwyżej jedną nową pulę na próbę przydziału, a gdy przydział z nowej puli też się nie uda, zgłasza błąd (bez pętli). Wystarcza; gdyby był potrzebny powód, `allocateSet` może zwracać kod błędu.
+- **`AppWindow` trzyma backend Vulkana przez wartość.** Etap 4 (WebGPU) zmieni to na wybór backendu przy starcie (`std::unique_ptr<rhi::Device>` + osobna integracja ImGui per backend).

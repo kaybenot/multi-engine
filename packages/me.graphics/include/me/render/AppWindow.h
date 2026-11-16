@@ -1,20 +1,21 @@
 #pragma once
-// A window with Vulkan and Dear ImGui set up — shared by the editor and the game client.
+// A window with the GPU device (RHI) and Dear ImGui set up — shared by the editor and the game client.
+// The one place where Dear ImGui meets the graphics backend (imgui_impl_vulkan today).
 //
 //   AppWindow app;
 //   app.init(settings, &error);
 //   while (app.pollEvents([&](const SDL_Event& e) { ... })) {
 //       app.beginUi();            // ImGui::NewFrame
 //       ... ImGui windows ...
-//       app.endFrame([&](VkCommandBuffer cmd, uint32_t frame) { renderer.render(cmd, frame, ...); });
+//       app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, ...); });
 //   }
 //   app.shutdown();
 #include <functional>
 #include <string>
 
-#include <volk.h>
-
 #include "me/render/VulkanContext.h"
+#include "me/rhi/CommandList.h"
+#include "me/rhi/Rhi.h"
 
 union SDL_Event;
 struct SDL_Window;
@@ -52,13 +53,16 @@ public:
 
     void beginUi();
     // Records the scene (callback), then the UI on top, and presents.
-    void endFrame(const std::function<void(VkCommandBuffer cmd, uint32_t frameIndex)>& renderScene);
+    void endFrame(const std::function<void(rhi::CommandList& cmd, uint32_t frameIndex)>& renderScene);
 
-    // An image the renderer drew into (SHADER_READ_ONLY_OPTIMAL), as an ImGui texture: draw it
-    // with ImGui::Image. Recreated when the view changes (the renderer resized its target).
-    VkDescriptorSet sceneTexture(VkImageView view);
+    // An image the renderer drew into (ShaderReadOnly), as an ImGui texture: draw it with
+    // ImGui::Image. Recreated when the view changes (the renderer resized its target).
+    uint64_t sceneTexture(rhi::TextureView view);
 
     SDL_Window* window() const { return window_; }
+    // The GPU device (renderers create everything through it).
+    rhi::Device& device() { return context_; }
+    // The Vulkan backend itself (Vulkan-only places).
     VulkanContext& context() { return context_; }
     const std::string& shaderDirectory() const { return shaderDirectory_; }
     void show();
@@ -68,12 +72,18 @@ private:
     VulkanContext context_;
     std::string shaderDirectory_;
     VkFormat swapchainFormat_ = VK_FORMAT_UNDEFINED;
-    VkDescriptorSet sceneTexture_ = VK_NULL_HANDLE;
-    VkImageView sceneView_ = VK_NULL_HANDLE;
+    uint64_t sceneTexture_ = 0;
+    rhi::TextureView sceneView_;
     std::string iniFile_;
     bool imgui_ = false;
     bool sdl_ = false;
     bool quit_ = false;
 };
+
+// UI textures (Dear ImGui) for code that draws images in windows (previews, thumbnails, UI
+// documents): an image in ShaderReadOnly as an ImTextureID, and its release once the GPU is done
+// with the frames that may still use it. Valid while an AppWindow exists.
+uint64_t uiAddTexture(rhi::TextureView view);
+void uiRemoveTexture(uint64_t texture);
 
 }  // namespace me::render

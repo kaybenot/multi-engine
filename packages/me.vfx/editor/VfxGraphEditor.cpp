@@ -35,7 +35,7 @@ VfxGraphEditor::VfxGraphEditor(editor::EditorContext& context, AssetId asset) : 
         name_ = editor::pathToUtf8(info->path.stem());
     }
     windowId_ = "###vfx" + AssetDatabase::idToString(asset);
-    previewReady_ = preview_.init(context_.renderer().context(), render::defaultAssetLoader(context_.assets()));
+    previewReady_ = preview_.init(context_.renderer().device(), render::defaultAssetLoader(context_.assets()));
 }
 
 VfxGraphEditor::~VfxGraphEditor() { preview_.shutdown(); }

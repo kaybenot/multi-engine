@@ -10,7 +10,7 @@
 namespace me::render {
 namespace {
 
-constexpr VkFormat kHdr = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 constexpr uint32_t kSetsPerPool = 16;
 constexpr float kPi = 3.14159265358979f;
 
@@ -41,98 +41,89 @@ void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
 
 }  // namespace
 
-bool Clouds::createImage(Image& out, VkImageType type, VkFormat format, uint32_t x, uint32_t y, uint32_t z, VkImageUsageFlags usage) {
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.imageType = type;
+bool Clouds::createImage(Image& out, rhi::TextureType type, rhi::Format format, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage) {
+    rhi::TextureDesc ici;
+    ici.type = type;
     ici.format = format;
-    ici.extent = {x, y, z};
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.width = x;
+    ici.height = y;
+    ici.depth = z;
+    ici.mips = 1;
+    ici.layers = 1;
     ici.usage = usage;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &out.image, &out.allocation, nullptr) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = out.image;
-    vci.viewType = type == VK_IMAGE_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
+    out.image = ctx_->createTexture(ici);
+    if (!out.image) return false;
+    const rhi::Texture vciTexture = out.image;
+    rhi::ViewDesc vci;
+    vci.type = type == rhi::TextureType::Tex3D ? rhi::ViewType::Tex3D : rhi::ViewType::Tex2D;
     vci.format = format;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    return vkCreateImageView(ctx_->device(), &vci, nullptr, &out.view) == VK_SUCCESS;
+    vci.aspect = rhi::aspect::Color;
+    vci.baseMip = 0;
+    vci.mipCount = 1;
+    vci.baseLayer = 0;
+    vci.layerCount = 1;
+    return static_cast<bool>(out.view = ctx_->createView(vciTexture, vci));
 }
 
 void Clouds::destroyImage(Image& image) {
     if (!image.image) return;
     Image old = image;
     image = Image{};
-    VkDevice device = ctx_->device();
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([device, allocator, old] {
-        if (old.view) vkDestroyImageView(device, old.view, nullptr);
-        vmaDestroyImage(allocator, old.image, old.allocation);
-    });
+    ctx_->destroyView(old.view);
+    ctx_->destroyTexture(old.image);
 }
 
-bool Clouds::init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error) {
+bool Clouds::init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout frameSetLayout, std::string* error) {
     ctx_ = &context;
     post_ = post;
-    bindVulkan(context);
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     // the placeholder shadow map: no shadow (and a 1x1 2D texture for unused bindings)
-    if (!createImage(dummyShadow_, VK_IMAGE_TYPE_2D, kHdr, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
-        !createImage(dummy2D_, VK_IMAGE_TYPE_2D, kHdr, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+    if (!createImage(dummyShadow_, rhi::TextureType::Tex2D, kHdr, 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst) ||
+        !createImage(dummy2D_, rhi::TextureType::Tex2D, kHdr, 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst)) {
         if (error) *error = "cloud placeholders";
         return false;
     }
-    ctx_->immediate([&](VkCommandBuffer cmd) {
-        for (VkImage image : {dummyShadow_.image, dummy2D_.image}) {
-            VulkanContext::imageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                        VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-            VkClearColorValue value{};
-            value.float32[0] = value.float32[1] = value.float32[2] = value.float32[3] = 1.0f;
-            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &range);
-            VulkanContext::imageBarrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        for (rhi::Texture image : {dummyShadow_.image, dummy2D_.image}) {
+            rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst,
+                                        rhi::stage::None, 0, rhi::stage::Clear, rhi::access::TransferWrite);
+            const float value[4] = {1, 1, 1, 1};
+            cmd.clearColor(image, rhi::Layout::TransferDst, value, 0, 1, 0, 1);
+            rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::TransferDst,
+                                        rhi::Layout::ShaderReadOnly, rhi::stage::Clear, rhi::access::TransferWrite,
+                                        rhi::stage::AllCommands, rhi::access::ShaderSampledRead);
         }
     });
     if (!post_ || !frameSetLayout) {
         if (error) *error = "no post-processing";
         return false;
     }
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    VkSamplerCreateInfo ci = si;
-    ci.addressModeU = ci.addressModeV = ci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(device, &si, nullptr, &repeat_) != VK_SUCCESS || vkCreateSampler(device, &ci, nullptr, &clamp_) != VK_SUCCESS) {
+    rhi::SamplerDesc si;
+    si.magFilter = si.minFilter = rhi::Filter::Linear;
+    si.mipmapMode = rhi::MipmapMode::Nearest;
+    si.addressU = si.addressV = si.addressW = rhi::AddressMode::Repeat;
+    rhi::SamplerDesc ci = si;
+    ci.addressU = ci.addressV = ci.addressW = rhi::AddressMode::ClampToEdge;
+    if (!(repeat_ = device.createSampler(si)) || !(clamp_ = device.createSampler(ci))) {
         if (error) *error = "cloud samplers";
         return false;
     }
-    const VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorSetLayoutBinding b[8]{};
-    b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr};
-    b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stages, nullptr};
-    for (uint32_t i = 2; i <= 4; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &repeat_};
-    for (uint32_t i = 5; i <= 6; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &clamp_};
-    b[7] = {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr};
-    VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    lci.bindingCount = 8;
-    lci.pBindings = b;
-    if (vkCreateDescriptorSetLayout(device, &lci, nullptr, &setLayout_) != VK_SUCCESS) {
+    const rhi::ShaderStages stages = rhi::shader_stage::Compute | rhi::shader_stage::Fragment | rhi::shader_stage::Vertex;
+    rhi::ResourceBinding b[8]{};
+    b[0] = {0, rhi::ResourceType::UniformBuffer, 1, stages, {}};
+    b[1] = {1, rhi::ResourceType::StorageTexture, 1, stages, {}};
+    for (uint32_t i = 2; i <= 4; ++i) b[i] = {i, rhi::ResourceType::CombinedTextureSampler, 1, stages, repeat_};
+    for (uint32_t i = 5; i <= 6; ++i) b[i] = {i, rhi::ResourceType::CombinedTextureSampler, 1, stages, clamp_};
+    b[7] = {7, rhi::ResourceType::StorageBuffer, 1, stages, {}};
+    setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 8));
+    if (!setLayout_) {
         if (error) *error = "cloud descriptor set layout";
         return false;
     }
-    VkDescriptorSetLayout sets[2] = {frameSetLayout, setLayout_};
-    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
-    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 2;
-    pli.pSetLayouts = sets;
-    pli.pushConstantRangeCount = 1;
-    pli.pPushConstantRanges = &range;
-    if (vkCreatePipelineLayout(device, &pli, nullptr, &layout_) != VK_SUCCESS) {
+    rhi::ResourceSetLayout sets[2] = {frameSetLayout, setLayout_};
+    rhi::PushConstantRange range{rhi::shader_stage::Compute, 0, 16};
+    layout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 2), std::span<const rhi::PushConstantRange>(&range, 1)});
+    if (!layout_) {
         if (error) *error = "cloud pipeline layout";
         return false;
     }
@@ -141,16 +132,11 @@ bool Clouds::init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayo
         return false;
     }
     auto compute = [&](const char* entry, const char* name) {
-        VkShaderModule module = post_->module(entry);
-        if (!module) return VkPipeline{VK_NULL_HANDLE};
-        VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        cpi.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        cpi.stage.module = module;
-        cpi.stage.pName = name;
-        cpi.layout = layout_;
-        VkPipeline p = VK_NULL_HANDLE;
-        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpi, nullptr, &p) != VK_SUCCESS) return VkPipeline{VK_NULL_HANDLE};
+        rhi::ShaderModule module = post_->module(entry);
+        if (!module) return rhi::Pipeline{{}};
+        const rhi::ComputePipelineDesc cpi{module, name, layout_};
+        rhi::Pipeline p = {};
+        if (!(p = device.createComputePipeline(cpi))) return rhi::Pipeline{{}};
         return p;
     };
     march_ = compute("clouds.csClouds", "csClouds");
@@ -166,67 +152,52 @@ bool Clouds::init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayo
 
 // The tileable noise textures, once (they never change).
 bool Clouds::generateNoise() {
-    VkDevice device = ctx_->device();
-    const VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (!createImage(shape_, VK_IMAGE_TYPE_3D, VK_FORMAT_R8G8B8A8_UNORM, kShapeSize, kShapeSize, kShapeSize, usage) ||
-        !createImage(detail_, VK_IMAGE_TYPE_3D, VK_FORMAT_R8G8B8A8_UNORM, kDetailSize, kDetailSize, kDetailSize, usage))
+    rhi::Device& device = *ctx_;
+    const rhi::TextureUsage usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
+    if (!createImage(shape_, rhi::TextureType::Tex3D, rhi::Format::RGBA8Unorm, kShapeSize, kShapeSize, kShapeSize, usage) ||
+        !createImage(detail_, rhi::TextureType::Tex3D, rhi::Format::RGBA8Unorm, kDetailSize, kDetailSize, kDetailSize, usage))
         return false;
-    VkShaderModule shapeModule = post_->module("cloudnoise.csShapeNoise"), detailModule = post_->module("cloudnoise.csDetailNoise");
+    rhi::ShaderModule shapeModule = post_->module("cloudnoise.csShapeNoise"), detailModule = post_->module("cloudnoise.csDetailNoise");
     if (!shapeModule || !detailModule) return false;
-    VkPipeline pipelines[2] = {};
+    rhi::Pipeline pipelines[2] = {};
     const char* names[2] = {"csShapeNoise", "csDetailNoise"};
-    VkShaderModule modules[2] = {shapeModule, detailModule};
+    rhi::ShaderModule modules[2] = {shapeModule, detailModule};
     for (int i = 0; i < 2; ++i) {
-        VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        cpi.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        cpi.stage.module = modules[i];
-        cpi.stage.pName = names[i];
-        cpi.layout = layout_;
-        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpi, nullptr, &pipelines[i]) != VK_SUCCESS) return false;
+        const rhi::ComputePipelineDesc cpi{modules[i], names[i], layout_};
+        if (!(pipelines[i] = device.createComputePipeline(cpi))) return false;
     }
     // the noise shaders use only binding 1 (and no frame set)
-    VkDescriptorPoolSize sizes[4] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2},
-                                     {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
-    VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pci.maxSets = 2;
-    pci.poolSizeCount = 4;
-    pci.pPoolSizes = sizes;
-    VkDescriptorPool pool = VK_NULL_HANDLE;
-    if (vkCreateDescriptorPool(device, &pci, nullptr, &pool) != VK_SUCCESS) return false;
-    VkDescriptorSet sets[2] = {allocateSetFrom(pool), allocateSetFrom(pool)};
+    const rhi::PoolSize sizes[4] = {{rhi::ResourceType::UniformBuffer, 2}, {rhi::ResourceType::StorageTexture, 2},
+                                    {rhi::ResourceType::CombinedTextureSampler, 10}, {rhi::ResourceType::StorageBuffer, 2}};
+    const rhi::ResourceSetPool pool = device.createSetPool(2, sizes);
+    if (!pool) return false;
+    rhi::ResourceSet sets[2] = {allocateSetFrom(pool), allocateSetFrom(pool)};
     const Image* targets[2] = {&shape_, &detail_};
     for (int i = 0; i < 2; ++i) {
-        VkDescriptorImageInfo info{VK_NULL_HANDLE, targets[i]->view, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w.dstSet = sets[i];
-        w.dstBinding = 1;
-        w.descriptorCount = 1;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        w.pImageInfo = &info;
-        vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+        const rhi::ResourceWrite w = rhi::textureWrite(1, rhi::ResourceType::StorageTexture, targets[i]->view, rhi::Layout::General);
+        device.updateSet(sets[i], std::span<const rhi::ResourceWrite>(&w, 1));
     }
     const bool ok = sets[0] && sets[1];
     if (ok)
-        ctx_->immediate([&](VkCommandBuffer cmd) {
+        ctx_->immediate([&](rhi::CommandList& cmd) {
             const uint32_t sizesXyz[2] = {kShapeSize, kDetailSize};
             for (int i = 0; i < 2; ++i) {
-                VulkanContext::imageBarrier(cmd, targets[i]->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                                            VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelines[i]);
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 1, 1, &sets[i], 0, nullptr);
+                rhi::imageBarrier(cmd, targets[i]->image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::General,
+                                            rhi::stage::None, 0, rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite);
+                cmd.bindPipeline(rhi::BindPoint::Compute, pipelines[i]);
+                cmd.bindSets(rhi::BindPoint::Compute, layout_, 1, std::span<const rhi::ResourceSet>(&sets[i], 1));
                 const float push[4] = {static_cast<float>(sizesXyz[i]), 0, 0, 0};
-                vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, push);
+                cmd.pushConstants(layout_, rhi::shader_stage::Compute, 0, 16, push);
                 const uint32_t groups = (sizesXyz[i] + 3) / 4;
-                vkCmdDispatch(cmd, groups, groups, groups);
-                VulkanContext::imageBarrier(cmd, targets[i]->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
-                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                cmd.dispatch(groups, groups, groups);
+                rhi::imageBarrier(cmd, targets[i]->image, rhi::aspect::Color, rhi::Layout::General,
+                                            rhi::Layout::ShaderReadOnly, rhi::stage::ComputeShader,
+                                            rhi::access::ShaderStorageWrite, rhi::stage::AllCommands,
+                                            rhi::access::ShaderSampledRead);
             }
         });
-    vkDestroyDescriptorPool(device, pool, nullptr);
-    for (VkPipeline p : pipelines) vkDestroyPipeline(device, p, nullptr);
+    device.destroySetPool(pool);
+    for (rhi::Pipeline p : pipelines) device.destroyPipeline(p);
     return ok;
 }
 
@@ -246,30 +217,30 @@ void Clouds::dropTarget(uint32_t target) {
 
 void Clouds::shutdown() {
     if (!ctx_) return;
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
     for (FrameResources& f : frames_) {
-        for (VkDescriptorPool p : f.pools) vkDestroyDescriptorPool(device, p, nullptr);
+        for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
         f = FrameResources{};
     }
     for (auto& [k, p] : apply_)
-        if (p) vkDestroyPipeline(device, p, nullptr);
+        if (p) device.destroyPipeline(p);
     apply_.clear();
-    if (march_) vkDestroyPipeline(device, march_, nullptr);
-    if (shadows_) vkDestroyPipeline(device, shadows_, nullptr);
-    if (ambient_) vkDestroyPipeline(device, ambient_, nullptr);
-    march_ = shadows_ = ambient_ = VK_NULL_HANDLE;
-    if (layout_) vkDestroyPipelineLayout(device, layout_, nullptr);
-    if (setLayout_) vkDestroyDescriptorSetLayout(device, setLayout_, nullptr);
-    if (repeat_) vkDestroySampler(device, repeat_, nullptr);
-    if (clamp_) vkDestroySampler(device, clamp_, nullptr);
-    layout_ = VK_NULL_HANDLE;
-    setLayout_ = VK_NULL_HANDLE;
-    repeat_ = clamp_ = VK_NULL_HANDLE;
+    if (march_) device.destroyPipeline(march_);
+    if (shadows_) device.destroyPipeline(shadows_);
+    if (ambient_) device.destroyPipeline(ambient_);
+    march_ = shadows_ = ambient_ = {};
+    if (layout_) device.destroyPipelineLayout(layout_);
+    if (setLayout_) device.destroySetLayout(setLayout_);
+    if (repeat_) device.destroySampler(repeat_);
+    if (clamp_) device.destroySampler(clamp_);
+    layout_ = {};
+    setLayout_ = {};
+    repeat_ = clamp_ = {};
     for (Image* image : {&shape_, &detail_, &dummyShadow_, &dummy2D_}) {
-        if (image->view) vkDestroyImageView(device, image->view, nullptr);
-        if (image->image) vmaDestroyImage(ctx_->allocator(), image->image, image->allocation);
+        if (image->view) device.destroyView(image->view);
+        if (image->image) device.destroyTexture(image->image);
         *image = Image{};
     }
     ready_ = false;
@@ -282,71 +253,49 @@ void Clouds::beginFrame(uint32_t frameIndex) {
     const uint64_t frame = ctx_->frameNumber();
     if (f.frame == frame) return;
     f.frame = frame;
-    for (VkDescriptorPool p : f.pools) vkResetDescriptorPool(ctx_->device(), p, 0);
+    for (rhi::ResourceSetPool p : f.pools) ctx_->resetSetPool(p);
     f.pool = 0;
 }
 
-VkDescriptorSet Clouds::allocateSetFrom(VkDescriptorPool pool) {
-    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool = pool;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &setLayout_;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    return vkAllocateDescriptorSets(ctx_->device(), &ai, &set) == VK_SUCCESS ? set : VK_NULL_HANDLE;
-}
+rhi::ResourceSet Clouds::allocateSetFrom(rhi::ResourceSetPool pool) { return ctx_->allocateSet(pool, setLayout_); }
 
-VkDescriptorSet Clouds::allocateSet(uint32_t frameIndex) {
+rhi::ResourceSet Clouds::allocateSet(uint32_t frameIndex) {
     FrameResources& f = frames_[frameIndex];
     for (;;) {
+        bool fresh = false;
         if (f.pool == f.pools.size()) {
-            VkDescriptorPoolSize sizes[4] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSetsPerPool},
-                                             {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSetsPerPool * 5},
-                                             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool}};
-            VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            ci.maxSets = kSetsPerPool;
-            ci.poolSizeCount = 4;
-            ci.pPoolSizes = sizes;
-            VkDescriptorPool pool = VK_NULL_HANDLE;
-            if (vkCreateDescriptorPool(ctx_->device(), &ci, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+            const rhi::PoolSize sizes[4] = {{rhi::ResourceType::UniformBuffer, kSetsPerPool},
+                                            {rhi::ResourceType::StorageTexture, kSetsPerPool},
+                                            {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool * 5},
+                                            {rhi::ResourceType::StorageBuffer, kSetsPerPool}};
+            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
+            if (!pool) return {};
             f.pools.push_back(pool);
+            fresh = true;
         }
-        VkDescriptorSet set = allocateSetFrom(f.pools[f.pool]);
-        if (set) return set;
+        if (const rhi::ResourceSet set = allocateSetFrom(f.pools[f.pool])) return set;
+        if (fresh) return {};
         ++f.pool;
     }
 }
 
-void Clouds::writeSet(VkDescriptorSet set, VkBuffer uniform, VkDeviceSize offset, VkImageView storage, VkImageView weather, VkImageView history,
-                      VkImageView depth, VkBuffer harmonics) {
-    VkDescriptorBufferInfo hb{harmonics ? harmonics : post_->dummyBuffer_.buffer, 0, VK_WHOLE_SIZE};
-    VkDescriptorBufferInfo ub{uniform, offset, sizeof(CloudParams)};
-    VkDescriptorImageInfo images[6] = {
-        {VK_NULL_HANDLE, storage ? storage : post_->dummyStorage_.view, VK_IMAGE_LAYOUT_GENERAL},
-        {VK_NULL_HANDLE, shape_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, detail_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, weather ? weather : dummy2D_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, history ? history : dummy2D_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, depth ? depth : dummy2D_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+void Clouds::writeSet(rhi::ResourceSet set, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::TextureView weather, rhi::TextureView history,
+                      rhi::TextureView depth, rhi::Buffer harmonics) {
+    using rhi::ResourceType;
+    const rhi::ResourceWrite w[8] = {
+        rhi::bufferWrite(0, ResourceType::UniformBuffer, uniform, offset, sizeof(CloudParams)),
+        rhi::textureWrite(1, ResourceType::StorageTexture, storage ? storage : post_->dummyStorage_.view, rhi::Layout::General),
+        rhi::textureWrite(2, ResourceType::CombinedTextureSampler, shape_.view),
+        rhi::textureWrite(3, ResourceType::CombinedTextureSampler, detail_.view),
+        rhi::textureWrite(4, ResourceType::CombinedTextureSampler, weather ? weather : dummy2D_.view),
+        rhi::textureWrite(5, ResourceType::CombinedTextureSampler, history ? history : dummy2D_.view),
+        rhi::textureWrite(6, ResourceType::CombinedTextureSampler, depth ? depth : dummy2D_.view),
+        rhi::bufferWrite(7, ResourceType::StorageBuffer, harmonics ? harmonics : post_->dummyBuffer_.buffer),
     };
-    VkWriteDescriptorSet w[8]{};
-    for (uint32_t i = 0; i < 8; ++i) {
-        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[i].dstSet = set;
-        w[i].dstBinding = i;
-        w[i].descriptorCount = 1;
-        w[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                              : i == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                                       : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        if (i == 0) w[i].pBufferInfo = &ub;
-        else if (i < 7) w[i].pImageInfo = &images[i - 1];
-    }
-    w[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    w[7].pBufferInfo = &hb;
-    vkUpdateDescriptorSets(ctx_->device(), 8, w, 0, nullptr);
+    ctx_->updateSet(set, w);
 }
 
-VkImageView Clouds::shadowView(uint32_t target) const {
+rhi::TextureView Clouds::shadowView(uint32_t target) const {
     auto it = targets_.find(target);
     if (it == targets_.end() || !it->second.shadowActive) return dummyShadow_.view;
     return it->second.shadow.view;
@@ -402,29 +351,29 @@ bool Clouds::record(const Inputs& in) {
          volumetric ? 1.0f : 0.0f, 0.0f);
     set4(p.misc, 1.0f, in.layerTexture ? 1.0f : 0.0f, in.cubeScale / std::max(in.preExposure, 1e-30f));
 
-    const VkDescriptorSet* frameSet = in.frameSet;
+    const rhi::ResourceSet* frameSet = in.frameSet;
     const size_t* frameOffset = in.frameOffset;
     const uint32_t frameIndex = in.frameIndex;
-    const VkPipelineLayout layout = layout_;
+    const rhi::PipelineLayout layout = layout_;
     const auto reads = in.reads;
-    auto bind = [this, frameSet, frameOffset, frameIndex, layout](VkCommandBuffer cmd, VkBuffer ub, VkDeviceSize uo, VkImageView storage,
-                                                                  VkImageView weather, VkImageView history) {
-        VkDescriptorSet set = allocateSet(frameIndex);
+    auto bind = [this, frameSet, frameOffset, frameIndex, layout](rhi::CommandList& cmd, rhi::Buffer ub, uint64_t uo, rhi::TextureView storage,
+                                                                  rhi::TextureView weather, rhi::TextureView history) {
+        rhi::ResourceSet set = allocateSet(frameIndex);
         if (!set || !*frameSet) return false;
-        writeSet(set, ub, uo, storage, weather, history, VK_NULL_HANDLE);
+        writeSet(set, ub, uo, storage, weather, history, {});
         const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
-        VkDescriptorSet sets[2] = {*frameSet, set};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 2, sets, 2, dynamicOffsets);
+        rhi::ResourceSet sets[2] = {*frameSet, set};
+        cmd.bindSets(rhi::BindPoint::Compute, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
         return true;
     };
     auto importImage = [&](const char* name, const Image& image, uint32_t w, uint32_t h, bool valid) {
         RGImportedTexture s;
         s.image = image.image;
         s.view = image.view;
-        s.layout = valid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-        s.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        s.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        s.finalStages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        s.layout = valid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+        s.stages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+        s.finalLayout = rhi::Layout::ShaderReadOnly;
+        s.finalStages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
         return g.importTexture(name, {w, h, kHdr}, s);
     };
 
@@ -432,26 +381,26 @@ bool Clouds::record(const Inputs& in) {
         // ---- the shadow map on the ground, around the camera (snapped to its texels)
         if (vc.shadows && vc.shadowOpacity > 0.0f) {
             if (!t.shadow.image &&
-                !createImage(t.shadow, VK_IMAGE_TYPE_2D, kHdr, kShadowSize, kShadowSize, 1, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT))
+                !createImage(t.shadow, rhi::TextureType::Tex2D, kHdr, kShadowSize, kShadowSize, 1, rhi::texture_usage::Storage | rhi::texture_usage::Sampled))
                 return false;
             const float texel = kShadowExtent / kShadowSize;
             const float cx = std::round(in.cameraPosition.x / texel) * texel, cz = std::round(in.cameraPosition.z / texel) * texel;
             CloudParams sp = p;
             set4(sp.size, static_cast<float>(kShadowSize), static_cast<float>(kShadowSize), 1.0f / kShadowSize, 1.0f / kShadowSize);
             set4(sp.shadow, cx, cz, kShadowExtent, std::clamp(vc.shadowOpacity, 0.0f, 1.0f));
-            VkBuffer sb;
-            VkDeviceSize so;
+            rhi::Buffer sb;
+            uint64_t so;
             if (!post_->uploadParams(in.frameIndex, &sp, sizeof(sp), sb, so)) return false;
             const RGTexture shadow = importImage("Cloud Shadows", t.shadow, kShadowSize, kShadowSize, t.shadowValid);
-            const VkPipeline pipeline = shadows_;
-            const VkImageView weather = in.weatherMap;
+            const rhi::Pipeline pipeline = shadows_;
+            const rhi::TextureView weather = in.weatherMap;
             g.addPass("Cloud Shadows", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 if (reads) reads(b);
                 b.write(shadow, RGUsage::StorageWrite);
                 return [=](RGContext& c) {
-                    vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-                    if (!bind(c.cmd, sb, so, c.view(shadow), weather, VK_NULL_HANDLE)) return;
-                    vkCmdDispatch(c.cmd, (kShadowSize + 7) / 8, (kShadowSize + 7) / 8, 1);
+                    c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+                    if (!bind(c.cmd, sb, so, c.view(shadow), weather, {})) return;
+                    c.cmd.dispatch((kShadowSize + 7) / 8, (kShadowSize + 7) / 8, 1);
                 };
             });
             t.shadowValid = true;
@@ -466,23 +415,23 @@ bool Clouds::record(const Inputs& in) {
 
         // ---- the sky's ambient light and reflections under the clouds
         if (in.skyHarmonics) {
-            VkBuffer ab;
-            VkDeviceSize ao;
+            rhi::Buffer ab;
+            uint64_t ao;
             if (!post_->uploadParams(in.frameIndex, &p, sizeof(p), ab, ao)) return false;
             const RGBuffer harmonics = in.skyHarmonics;
-            const VkPipeline pipeline = ambient_;
-            const VkImageView weather = in.weatherMap;
+            const rhi::Pipeline pipeline = ambient_;
+            const rhi::TextureView weather = in.weatherMap;
             g.addPass("Cloud Ambient", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.write(harmonics, RGUsage::StorageReadWrite);
                 return [=, this](RGContext& c) {
-                    vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-                    VkDescriptorSet set = allocateSet(frameIndex);
+                    c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+                    rhi::ResourceSet set = allocateSet(frameIndex);
                     if (!set || !*frameSet) return;
-                    writeSet(set, ab, ao, VK_NULL_HANDLE, weather, VK_NULL_HANDLE, VK_NULL_HANDLE, c.buffer(harmonics));
+                    writeSet(set, ab, ao, {}, weather, {}, {}, c.buffer(harmonics));
                     const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
-                    VkDescriptorSet sets[2] = {*frameSet, set};
-                    vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 2, sets, 2, dynamicOffsets);
-                    vkCmdDispatch(c.cmd, 1, 1, 1);
+                    rhi::ResourceSet sets[2] = {*frameSet, set};
+                    c.cmd.bindSets(rhi::BindPoint::Compute, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+                    c.cmd.dispatch(1, 1, 1);
                 };
             });
         }
@@ -493,8 +442,8 @@ bool Clouds::record(const Inputs& in) {
         if (t.width != w || t.height != h || !t.clouds[0].image) {
             destroyImage(t.clouds[0]);
             destroyImage(t.clouds[1]);
-            const VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-            if (!createImage(t.clouds[0], VK_IMAGE_TYPE_2D, kHdr, w, h, 1, usage) || !createImage(t.clouds[1], VK_IMAGE_TYPE_2D, kHdr, w, h, 1, usage)) {
+            const rhi::TextureUsage usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
+            if (!createImage(t.clouds[0], rhi::TextureType::Tex2D, kHdr, w, h, 1, usage) || !createImage(t.clouds[1], rhi::TextureType::Tex2D, kHdr, w, h, 1, usage)) {
                 logError("clouds: cannot create their images ({} x {})", w, h);
                 destroyTarget(t);
                 return false;
@@ -509,23 +458,23 @@ bool Clouds::record(const Inputs& in) {
         std::memcpy(p.prevViewProj, &prev.m[0][0], sizeof(p.prevViewProj));
         p.layerWind[3] = history ? 0.85f : 0.0f;
         p.misc[0] = history ? in.preExposure / t.prevPreExposure : 1.0f;
-        VkBuffer cb;
-        VkDeviceSize co;
+        rhi::Buffer cb;
+        uint64_t co;
         if (!post_->uploadParams(in.frameIndex, &p, sizeof(p), cb, co)) return false;
         const uint32_t cur = t.current;
         t.current = 1 - t.current;
         const RGTexture clouds = importImage("Clouds", t.clouds[cur], w, h, false);
         const RGTexture historyTex = history ? importImage("Clouds History", t.clouds[1 - cur], w, h, true) : RGTexture{};
-        const VkPipeline pipeline = march_;
-        const VkImageView weather = in.weatherMap;
+        const rhi::Pipeline pipeline = march_;
+        const rhi::TextureView weather = in.weatherMap;
         g.addPass("Clouds", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             if (reads) reads(b);
             if (historyTex) b.read(historyTex);
             b.write(clouds, RGUsage::StorageWrite);
             return [=](RGContext& c) {
-                vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-                if (!bind(c.cmd, cb, co, c.view(clouds), weather, historyTex ? c.view(historyTex) : VK_NULL_HANDLE)) return;
-                vkCmdDispatch(c.cmd, (w + 7) / 8, (h + 7) / 8, 1);
+                c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+                if (!bind(c.cmd, cb, co, c.view(clouds), weather, historyTex ? c.view(historyTex) : rhi::TextureView{})) return;
+                c.cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
             };
         });
         frameClouds_ = clouds;
@@ -548,65 +497,32 @@ bool Clouds::record(const Inputs& in) {
 
 // ================================================================================== applying them
 
-VkPipeline Clouds::applyPipeline(VkFormat color) {
+rhi::Pipeline Clouds::applyPipeline(rhi::Format color) {
     if (auto it = apply_.find(static_cast<uint32_t>(color)); it != apply_.end()) return it->second;
-    VkShaderModule vs = post_->module("clouds.vsClouds"), ps = post_->module("clouds.psClouds");
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    rhi::ShaderModule vs = post_->module("clouds.vsClouds"), ps = post_->module("clouds.psClouds");
+    rhi::Pipeline pipeline = {};
     if (vs && ps) {
-        VkPipelineShaderStageCreateInfo stages[2]{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = vs;
-        stages[0].pName = "vsClouds";
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps;
-        stages[1].pName = "psClouds";
-        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewport.viewportCount = viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.blendEnable = VK_TRUE;
-        blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blend.colorBlendOp = VK_BLEND_OP_ADD;
-        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.alphaBlendOp = VK_BLEND_OP_ADD;
-        blend.colorWriteMask = 0xF;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &blend;
-        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = 2;
-        dynamic.pDynamicStates = dyn;
-        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats = &color;
-        VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pci.pNext = &rendering;
-        pci.stageCount = 2;
-        pci.pStages = stages;
-        pci.pVertexInputState = &vertexInput;
-        pci.pInputAssemblyState = &assembly;
-        pci.pViewportState = &viewport;
-        pci.pRasterizationState = &raster;
-        pci.pMultisampleState = &msaa;
-        pci.pDepthStencilState = &ds;
-        pci.pColorBlendState = &cb;
-        pci.pDynamicState = &dynamic;
+        rhi::GraphicsPipelineDesc pci;
+        pci.vertex = vs;
+        pci.vertexEntry = "vsClouds";
+        pci.fragment = ps;
+        pci.fragmentEntry = "psClouds";
+        pci.topology = rhi::Topology::TriangleList;
+        pci.cull = rhi::CullMode::None;
+        pci.samples = 1;
+        rhi::BlendState blend;
+        blend.enable = true;
+        blend.srcColor = rhi::BlendFactor::One;
+        blend.dstColor = rhi::BlendFactor::SrcAlpha;
+        blend.colorOp = rhi::BlendOp::Add;
+        blend.srcAlpha = rhi::BlendFactor::Zero;
+        blend.dstAlpha = rhi::BlendFactor::One;
+        blend.alphaOp = rhi::BlendOp::Add;
+        blend.writeMask = 0xF;
+        pci.blend = std::span<const rhi::BlendState>(&blend, 1);
+        pci.colorFormats = std::span<const rhi::Format>(&color, 1);
         pci.layout = layout_;
-        if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+        if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
     }
     apply_[static_cast<uint32_t>(color)] = pipeline;
     return pipeline;
@@ -614,15 +530,15 @@ VkPipeline Clouds::applyPipeline(VkFormat color) {
 
 void Clouds::recordApply(RenderGraph& g, uint32_t frameIndex, RGTexture color, RGTexture depth) {
     if (!applyActive_ || !color || !depth || !frameSet_ || !frameOffset_) return;
-    const VkPipeline pipeline = applyPipeline(g.desc(color).format);
+    const rhi::Pipeline pipeline = applyPipeline(g.desc(color).format);
     if (!pipeline) return;
     const RGTexture clouds = frameClouds_;
-    const VkBuffer ub = applyUniform_;
-    const VkDeviceSize uo = applyOffset_;
-    const VkImageView layerTexture = applyLayerTexture_;
-    const VkDescriptorSet* frameSet = frameSet_;
+    const rhi::Buffer ub = applyUniform_;
+    const uint64_t uo = applyOffset_;
+    const rhi::TextureView layerTexture = applyLayerTexture_;
+    const rhi::ResourceSet* frameSet = frameSet_;
     const size_t* frameOffset = frameOffset_;
-    const VkPipelineLayout layout = layout_;
+    const rhi::PipelineLayout layout = layout_;
     const auto reads = reads_;
     g.addPass("Clouds (apply)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         if (reads) reads(b);
@@ -630,14 +546,14 @@ void Clouds::recordApply(RenderGraph& g, uint32_t frameIndex, RGTexture color, R
         b.read(depth);
         b.setColor(0, color, RGLoad::Load);
         return [=, this](RGContext& c) {
-            VkDescriptorSet set = allocateSet(frameIndex);
+            rhi::ResourceSet set = allocateSet(frameIndex);
             if (!set || !*frameSet) return;
-            writeSet(set, ub, uo, VK_NULL_HANDLE, layerTexture, clouds ? c.view(clouds) : VK_NULL_HANDLE, c.view(depth));
+            writeSet(set, ub, uo, {}, layerTexture, clouds ? c.view(clouds) : rhi::TextureView{}, c.view(depth));
             const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
-            VkDescriptorSet sets[2] = {*frameSet, set};
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 2, dynamicOffsets);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            rhi::ResourceSet sets[2] = {*frameSet, set};
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
 }

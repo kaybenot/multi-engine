@@ -17,7 +17,7 @@
 
 #include <SDL3/SDL_dialog.h>
 #include <SDL3/SDL_video.h>
-#include <imgui_impl_vulkan.h>
+#include "me/render/AppWindow.h"
 #include <imgui_internal.h>
 // clang-format off
 #include <ImGuizmo.h>
@@ -120,8 +120,7 @@ EditorApp::~EditorApp() = default;
 bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     app_ = &window;
     window_ = window.window();
-    ctx_ = &window.context();
-    render::bindVulkan(*ctx_);  // the editor library's own Vulkan functions (volk is per library)
+    ctx_ = &window.device();
     sceneRenderer_ = std::make_unique<render::SceneRenderer>();
     {
         std::string error;
@@ -227,8 +226,8 @@ void EditorApp::shutdown() {
     thumbnails_.reset();
     if (sceneRenderer_) {
         ctx_->waitIdle();
-        if (gameTexture_) ImGui_ImplVulkan_RemoveTexture(gameTexture_);
-        gameTexture_ = VK_NULL_HANDLE;
+        if (gameTexture_) me::render::uiRemoveTexture(gameTexture_);
+        gameTexture_ = {};
         sceneRenderer_->shutdown();
         sceneRenderer_.reset();
         scene_ = nullptr;
@@ -1335,11 +1334,11 @@ void EditorApp::beginUiFrame() {
     const bool recreated = scene_->ensureTarget(gw, gh);
     if (recreated || scene_->colorView() != gameTextureView_ || !gameTexture_) {
         if (gameTexture_) {
-            VkDescriptorSet old = gameTexture_;
-            ctx_->defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
+            const uint64_t old = gameTexture_;
+            me::render::uiRemoveTexture(old);
         }
         gameTextureView_ = scene_->colorView();
-        gameTexture_ = gameTextureView_ ? ImGui_ImplVulkan_AddTexture(gameTextureView_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) : VK_NULL_HANDLE;
+        gameTexture_ = gameTextureView_ ? me::render::uiAddTexture(gameTextureView_) : 0;
     }
     gameSize_ = {static_cast<float>(gw), static_cast<float>(gh)};
     scene_->setTarget(0);

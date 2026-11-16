@@ -18,10 +18,10 @@ namespace me::render {
 
 class ScreenEffects {
 public:
-    static constexpr VkFormat kNormalFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+    static constexpr rhi::Format kNormalFormat = rhi::Format::RGBA16Float;
 
     // Placeholders (no occlusion, no reflections) are made even without post-processing.
-    bool init(VulkanContext& context, PostProcess* post, std::string* error);
+    bool init(rhi::Device& context, PostProcess* post, std::string* error);
     void shutdown();
     void dropTarget(uint32_t target);
 
@@ -46,8 +46,8 @@ public:
     // Keeps this frame's HDR image for next frame's reflections (when they are on).
     void recordHistory(RenderGraph& g, uint32_t target, RGTexture color, float preExposure);
     // Frame set bindings 16 / 17 and their graph handles (reads of the passes that shade).
-    VkImageView occlusionView(uint32_t target) const;
-    VkImageView reflectionsView(uint32_t target) const;
+    rhi::TextureView occlusionView(uint32_t target) const;
+    rhi::TextureView reflectionsView(uint32_t target) const;
     RGTexture occlusionTexture() const { return frameAO_; }
     RGTexture reflectionsTexture() const { return frameSSR_; }
 
@@ -70,9 +70,8 @@ public:
 
 private:
     struct Image {
-        VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
         uint32_t width = 0, height = 0;
         bool valid = false;  // written by an earlier frame (SHADER_READ_ONLY)
     };
@@ -82,12 +81,12 @@ private:
         float historyExposure = 0.0f;
         uint32_t frame = 0;
     };
-    bool ensure(Image& image, uint32_t width, uint32_t height, VkImageUsageFlags usage);
+    bool ensure(Image& image, uint32_t width, uint32_t height, rhi::TextureUsage usage);
     void destroy(Image& image);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
     bool createPlaceholder(Image& image, float value);
 
-    VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     PostProcess* post_ = nullptr;
     Image white_, black_;
     std::unordered_map<uint32_t, TargetState> targets_;

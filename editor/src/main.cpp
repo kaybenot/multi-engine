@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
             app.drawUi();
         }
         ME_PROFILE_SCOPE("Editor: render + present");
-        window.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) { app.renderScene(cmd, frameIndex); });
+        window.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { app.renderScene(cmd, frameIndex); });
     }
 
     SDL_HideWindow(window.window());  // closed at once for the user; saving and stopping servers follow

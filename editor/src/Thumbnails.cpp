@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-#include <imgui_impl_vulkan.h>
+#include "me/render/AppWindow.h"
 #include <nlohmann/json.hpp>
 
 #include "me/assets/Material.h"
@@ -46,7 +46,7 @@ struct Thumbnails::Source {
 
 Thumbnails::~Thumbnails() { shutdown(); }
 
-bool Thumbnails::init(render::VulkanContext& context, const std::string& shaderDirectory, std::string* error) {
+bool Thumbnails::init(rhi::Device& context, const std::string& shaderDirectory, std::string* error) {
     ctx_ = &context;
     renderer_ = std::make_unique<render::SceneRenderer>();
     if (!renderer_->init(context, shaderDirectory, error, 256)) {
@@ -56,31 +56,32 @@ bool Thumbnails::init(render::VulkanContext& context, const std::string& shaderD
     renderer_->addMesh(makeSphereMesh(0.5f, 48, 24));  // handle 1: materials and shader graphs
     renderer_->ensureTarget(kTile, kTile);
 
-    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ii.imageType = VK_IMAGE_TYPE_2D;
+    rhi::TextureDesc ii;
     ii.format = render::SceneRenderer::kColorFormat;
-    ii.extent = {kAtlas, kAtlas, 1};
-    ii.mipLevels = 1;
-    ii.arrayLayers = 1;
-    ii.samples = VK_SAMPLE_COUNT_1_BIT;
-    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    VmaAllocationCreateInfo ai{};
-    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ii, &ai, &atlas_, &atlasMemory_, nullptr) != VK_SUCCESS) {
+    ii.width = kAtlas;
+    ii.height = kAtlas;
+    ii.mips = 1;
+    ii.layers = 1;
+    ii.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
+    atlas_ = ctx_->createTexture(ii);
+    if (!atlas_) {
         if (error) *error = "thumbnail atlas";
         return false;
     }
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = atlas_;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    const rhi::Texture viTexture = atlas_;
+    rhi::ViewDesc vi;
+    vi.type = rhi::ViewType::Tex2D;
     vi.format = ii.format;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(ctx_->device(), &vi, nullptr, &atlasView_) != VK_SUCCESS) {
+    vi.aspect = rhi::aspect::Color;
+    vi.baseMip = 0;
+    vi.mipCount = 1;
+    vi.baseLayer = 0;
+    vi.layerCount = 1;
+    if (!(atlasView_ = ctx_->createView(viTexture, vi))) {
         if (error) *error = "thumbnail atlas view";
         return false;
     }
-    atlasSet_ = ImGui_ImplVulkan_AddTexture(atlasView_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    atlasSet_ = me::render::uiAddTexture(atlasView_);
     tiles_.assign(kTilesPerRow * kTilesPerRow, 0);
     return true;
 }
@@ -88,12 +89,12 @@ bool Thumbnails::init(render::VulkanContext& context, const std::string& shaderD
 void Thumbnails::shutdown() {
     if (!ctx_) return;
     ctx_->waitIdle();
-    if (atlasSet_) ImGui_ImplVulkan_RemoveTexture(atlasSet_);
-    if (atlasView_) vkDestroyImageView(ctx_->device(), atlasView_, nullptr);
-    if (atlas_) vmaDestroyImage(ctx_->allocator(), atlas_, atlasMemory_);
-    atlasSet_ = VK_NULL_HANDLE;
-    atlasView_ = VK_NULL_HANDLE;
-    atlas_ = VK_NULL_HANDLE;
+    if (atlasSet_) me::render::uiRemoveTexture(atlasSet_);
+    if (atlasView_) ctx_->destroyView(atlasView_);
+    if (atlas_) ctx_->destroyTexture(atlas_);
+    atlasSet_ = {};
+    atlasView_ = {};
+    atlas_ = {};
     if (renderer_) renderer_->shutdown();
     renderer_.reset();
     entries_.clear();
@@ -229,7 +230,7 @@ bool Thumbnails::get(const AssetInfo& asset, ImTextureRef& texture, ImVec2& uv0,
     // (an outdated picture stays visible until the new one is made)
     const float u = static_cast<float>(e.tile % static_cast<int>(kTilesPerRow)) / kTilesPerRow;
     const float v = static_cast<float>(e.tile / static_cast<int>(kTilesPerRow)) / kTilesPerRow;
-    texture = ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(atlasSet_)));
+    texture = ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(atlasSet_)));
     uv0 = ImVec2(u, v);
     uv1 = ImVec2(u + 1.0f / kTilesPerRow, v + 1.0f / kTilesPerRow);
     return true;
@@ -266,20 +267,19 @@ int Thumbnails::allocateTile(AssetId forAsset) {
 
 // ------------------------------------------------------------------------------------ render
 
-void Thumbnails::prepareAtlas(VkCommandBuffer cmd) {
+void Thumbnails::prepareAtlas(rhi::CommandList& cmd) {
     if (atlasReady_) return;
-    render::VulkanContext::imageBarrier(cmd, atlas_, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                        VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    VkClearColorValue clear{};
-    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdClearColorImage(cmd, atlas_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
-    render::VulkanContext::imageBarrier(cmd, atlas_, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    rhi::imageBarrier(cmd, atlas_, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst,
+                                        rhi::stage::None, 0, rhi::stage::AllTransfer, rhi::access::TransferWrite);
+    const float clear[4] = {0, 0, 0, 0};
+    cmd.clearColor(atlas_, rhi::Layout::TransferDst, clear, 0, 1, 0, 1);
+    rhi::imageBarrier(cmd, atlas_, rhi::aspect::Color, rhi::Layout::TransferDst,
+                                        rhi::Layout::ShaderReadOnly, rhi::stage::AllTransfer, rhi::access::TransferWrite,
+                                        rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
     atlasReady_ = true;
 }
 
-void Thumbnails::render(VkCommandBuffer cmd, uint32_t frameIndex) {
+void Thumbnails::render(rhi::CommandList& cmd, uint32_t frameIndex) {
     ++frame_;
     if (!renderer_ || !assets_ || queue_.empty()) return;
     prepareAtlas(cmd);
@@ -318,7 +318,7 @@ void Thumbnails::render(VkCommandBuffer cmd, uint32_t frameIndex) {
     }
 }
 
-bool Thumbnails::renderModel(VkCommandBuffer cmd, uint32_t frameIndex, const Source& source, int tile) {
+bool Thumbnails::renderModel(rhi::CommandList& cmd, uint32_t frameIndex, const Source& source, int tile) {
     render::DrawItem item;
     item.mesh = source.mesh ? renderer_->meshFor(source.mesh) : 1;  // 1: sphere
     if (source.mesh && item.mesh == 0) return false;                  // not imported (yet)
@@ -373,31 +373,31 @@ bool Thumbnails::renderModel(VkCommandBuffer cmd, uint32_t frameIndex, const Sou
     return true;
 }
 
-void Thumbnails::copyTargetToTile(VkCommandBuffer cmd, int tile) {
-    VkImage target = renderer_->colorImage();
-    render::VulkanContext::imageBarrier(cmd, target, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    render::VulkanContext::imageBarrier(cmd, atlas_, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
-                                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    VkImageCopy copy{};
-    copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.dstOffset = {static_cast<int32_t>((tile % kTilesPerRow) * kTile), static_cast<int32_t>((tile / kTilesPerRow) * kTile), 0};
-    copy.extent = {kTile, kTile, 1};
-    vkCmdCopyImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, atlas_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    render::VulkanContext::imageBarrier(cmd, atlas_, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+void Thumbnails::copyTargetToTile(rhi::CommandList& cmd, int tile) {
+    rhi::Texture target = renderer_->colorImage();
+    rhi::imageBarrier(cmd, target, rhi::aspect::Color, rhi::Layout::ShaderReadOnly,
+                                        rhi::Layout::TransferSrc, rhi::stage::ColorAttachmentOutput,
+                                        rhi::access::ColorAttachmentWrite, rhi::stage::AllTransfer, rhi::access::TransferRead);
+    rhi::imageBarrier(cmd, atlas_, rhi::aspect::Color, rhi::Layout::ShaderReadOnly,
+                                        rhi::Layout::TransferDst, rhi::stage::FragmentShader, 0,
+                                        rhi::stage::AllTransfer, rhi::access::TransferWrite);
+    rhi::TextureCopy copy;
+    copy.dst.x = static_cast<int32_t>((tile % kTilesPerRow) * kTile);
+    copy.dst.y = static_cast<int32_t>((tile / kTilesPerRow) * kTile);
+    copy.src.width = copy.dst.width = kTile;
+    copy.src.height = copy.dst.height = kTile;
+    cmd.copyTexture(target, rhi::Layout::TransferSrc, atlas_, rhi::Layout::TransferDst, std::span<const rhi::TextureCopy>(&copy, 1));
+    rhi::imageBarrier(cmd, atlas_, rhi::aspect::Color, rhi::Layout::TransferDst,
+                                        rhi::Layout::ShaderReadOnly, rhi::stage::AllTransfer, rhi::access::TransferWrite,
+                                        rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
     // back to what the renderer expects after render() (its next render() starts from UNDEFINED)
-    render::VulkanContext::imageBarrier(cmd, target, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
-                                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0);
+    rhi::imageBarrier(cmd, target, rhi::aspect::Color, rhi::Layout::TransferSrc,
+                                        rhi::Layout::ShaderReadOnly, rhi::stage::AllTransfer, 0,
+                                        rhi::stage::FragmentShader, 0);
 }
 
 // Textures: the mip closest to the tile size, fitted into the tile on the CPU, then uploaded.
-bool Thumbnails::renderTexture(VkCommandBuffer cmd, AssetId texture, int tile) {
+bool Thumbnails::renderTexture(rhi::CommandList& cmd, AssetId texture, int tile) {
     TextureData data;
     if (!readTexture(assets_->importedPath(texture, ".tex"), data) || data.mips.empty() || !data.width || !data.height) return false;
     size_t level = 0;
@@ -430,31 +430,29 @@ bool Thumbnails::renderTexture(VkCommandBuffer cmd, AssetId texture, int tile) {
             out[3] = 255;
         }
 
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = pixels.size();
-    bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    VmaAllocationCreateInfo ai{};
-    ai.usage = VMA_MEMORY_USAGE_AUTO;
-    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VmaAllocation memory = VK_NULL_HANDLE;
-    VmaAllocationInfo info{};
-    if (vmaCreateBuffer(ctx_->allocator(), &bi, &ai, &buffer, &memory, &info) != VK_SUCCESS) return false;
-    std::memcpy(info.pMappedData, pixels.data(), pixels.size());
-    vmaFlushAllocation(ctx_->allocator(), memory, 0, pixels.size());
-    render::VulkanContext::imageBarrier(cmd, atlas_, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
-                                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageOffset = {static_cast<int32_t>((tile % kTilesPerRow) * kTile), static_cast<int32_t>((tile / kTilesPerRow) * kTile), 0};
-    copy.imageExtent = {kTile, kTile, 1};
-    vkCmdCopyBufferToImage(cmd, buffer, atlas_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    render::VulkanContext::imageBarrier(cmd, atlas_, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([allocator, buffer, memory] { vmaDestroyBuffer(allocator, buffer, memory); });  // after this frame's commands ran
+    const rhi::Buffer buffer = ctx_->createBuffer({pixels.size(), rhi::buffer_usage::TransferSrc, rhi::Memory::Upload});
+    if (!buffer) return false;
+    std::memcpy(ctx_->mapped(buffer), pixels.data(), pixels.size());
+    ctx_->flush(buffer, 0, pixels.size());
+    rhi::imageBarrier(cmd, atlas_, rhi::aspect::Color, rhi::Layout::ShaderReadOnly,
+                                        rhi::Layout::TransferDst, rhi::stage::FragmentShader, 0,
+                                        rhi::stage::AllTransfer, rhi::access::TransferWrite);
+    rhi::BufferTextureCopy copy{};
+    copy.texture.aspect = rhi::aspect::Color;
+    copy.texture.mip = 0;
+    copy.texture.baseLayer = 0;
+    copy.texture.layerCount = 1;
+    copy.texture.x = static_cast<int32_t>((tile % kTilesPerRow) * kTile);
+    copy.texture.y = static_cast<int32_t>((tile / kTilesPerRow) * kTile);
+    copy.texture.z = 0;
+    copy.texture.width = kTile;
+    copy.texture.height = kTile;
+    copy.texture.depth = 1;
+    cmd.copyBufferToTexture(buffer, atlas_, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(&copy, 1));
+    rhi::imageBarrier(cmd, atlas_, rhi::aspect::Color, rhi::Layout::TransferDst,
+                                        rhi::Layout::ShaderReadOnly, rhi::stage::AllTransfer, rhi::access::TransferWrite,
+                                        rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
+    ctx_->destroyBuffer(buffer);  // deferred: after this frame's commands ran
     return true;
 }
 

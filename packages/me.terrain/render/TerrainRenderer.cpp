@@ -15,10 +15,10 @@ namespace {
 
 constexpr uint32_t kSetsPerPool = 32;
 constexpr uint32_t kMaxLevels = 16;
-constexpr VkDeviceSize kRingUploadBytes = 4u << 20;  // bigger uploads go at once (immediate)
-constexpr VkFormat kHeightFormat = VK_FORMAT_R32_SFLOAT;
-constexpr VkFormat kRgba = VK_FORMAT_R8G8B8A8_UNORM;
-constexpr VkFormat kRgbaSrgb = VK_FORMAT_R8G8B8A8_SRGB;
+constexpr uint64_t kRingUploadBytes = 4u << 20;  // bigger uploads go at once (immediate)
+constexpr rhi::Format kHeightFormat = rhi::Format::R32Float;
+constexpr rhi::Format kRgba = rhi::Format::RGBA8Unorm;
+constexpr rhi::Format kRgbaSrgb = rhi::Format::RGBA8Srgb;
 
 // Must match TerrainParams / TerrainLayerGpu in shaders/terrain.slang.
 struct ParamsGpu {
@@ -93,24 +93,27 @@ std::vector<uint8_t> resample(const TextureData& t, uint32_t size) {
     return out;
 }
 
-VkImageMemoryBarrier2 imageBarrier(VkImage image, VkImageLayout from, VkImageLayout to, uint32_t mips, uint32_t layers, bool toTransfer) {
-    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+rhi::TextureBarrier imageBarrier(rhi::Texture image, rhi::Layout from, rhi::Layout to, uint32_t mips, uint32_t layers, bool toTransfer) {
+    rhi::TextureBarrier b;
     if (toTransfer) {
-        b.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        b.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.srcStages = rhi::stage::VertexShader | rhi::stage::FragmentShader;
+        b.srcAccess = rhi::access::ShaderSampledRead;
+        b.dstStages = rhi::stage::AllTransfer;
+        b.dstAccess = rhi::access::TransferWrite;
     } else {
-        b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        b.srcStages = rhi::stage::AllTransfer;
+        b.srcAccess = rhi::access::TransferWrite;
+        b.dstStages = rhi::stage::VertexShader | rhi::stage::FragmentShader;
+        b.dstAccess = rhi::access::ShaderSampledRead;
     }
     b.oldLayout = from;
     b.newLayout = to;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, layers};
+    b.texture = image;
+    b.aspect = rhi::aspect::Color;
+        b.baseMip = 0;
+        b.mipCount = mips;
+        b.baseLayer = 0;
+        b.layerCount = layers;
     return b;
 }
 
@@ -118,27 +121,29 @@ VkImageMemoryBarrier2 imageBarrier(VkImage image, VkImageLayout from, VkImageLay
 
 // ================================================================================ resources
 
-bool TerrainRenderer::createImage(Image& out, VkFormat format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array) {
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.imageType = VK_IMAGE_TYPE_2D;
+bool TerrainRenderer::createImage(Image& out, rhi::Format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array) {
+    rhi::TextureDesc ici;
     ici.format = format;
-    ici.extent = {width, height, 1};
-    ici.mipLevels = mips;
-    ici.arrayLayers = layers;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &out.image, &out.allocation, nullptr) != VK_SUCCESS) {
+    ici.width = width;
+    ici.height = height;
+    ici.mips = mips;
+    ici.layers = layers;
+    ici.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
+    out.image = ctx_->createTexture(ici);
+    if (!out.image) {
         out = Image{};
         return false;
     }
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = out.image;
-    vci.viewType = array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    const rhi::Texture vciTexture = out.image;
+    rhi::ViewDesc vci;
+    vci.type = array ? rhi::ViewType::Tex2DArray : rhi::ViewType::Tex2D;
     vci.format = format;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, layers};
-    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &out.view) != VK_SUCCESS) {
+    vci.aspect = rhi::aspect::Color;
+    vci.baseMip = 0;
+    vci.mipCount = mips;
+    vci.baseLayer = 0;
+    vci.layerCount = layers;
+    if (!(out.view = ctx_->createView(vciTexture, vci))) {
         destroyImage(out);
         return false;
     }
@@ -149,82 +154,66 @@ void TerrainRenderer::destroyImage(Image& image) {
     if (!image.image) return;
     const Image old = image;
     image = Image{};
-    VkDevice device = ctx_->device();
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([device, allocator, old] {
-        if (old.view) vkDestroyImageView(device, old.view, nullptr);
-        vmaDestroyImage(allocator, old.image, old.allocation);
-    });
+    ctx_->destroyView(old.view);
+    ctx_->destroyTexture(old.image);
 }
 
-bool TerrainRenderer::createBuffer(Buffer& out, VkDeviceSize bytes, VkBufferUsageFlags usage, bool hostVisible) {
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bci.size = std::max<VkDeviceSize>(bytes, 16);
-    bci.usage = usage;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO;
-    if (hostVisible) aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VmaAllocationInfo info{};
-    if (vmaCreateBuffer(ctx_->allocator(), &bci, &aci, &out.buffer, &out.allocation, &info) != VK_SUCCESS) {
+bool TerrainRenderer::createBuffer(Buffer& out, uint64_t bytes, rhi::BufferUsage usage, bool hostVisible) {
+    const uint64_t size = std::max<uint64_t>(bytes, 16);
+    out.buffer = ctx_->createBuffer({size, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly});
+    if (!out.buffer) {
         out = Buffer{};
         return false;
     }
-    out.mapped = info.pMappedData;
-    out.size = bci.size;
+    out.mapped = ctx_->mapped(out.buffer);
+    out.size = size;
     return true;
 }
 
 void TerrainRenderer::destroyBuffer(Buffer& b) {
     if (!b.buffer) return;
-    const Buffer old = b;
+    ctx_->destroyBuffer(b.buffer);
     b = Buffer{};
-    VmaAllocator allocator = ctx_->allocator();
-    ctx_->defer([allocator, old] { vmaDestroyBuffer(allocator, old.buffer, old.allocation); });
 }
 
-bool TerrainRenderer::init(SceneRenderer& renderer, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error) {
+bool TerrainRenderer::init(SceneRenderer& renderer, PostProcess* post, rhi::ResourceSetLayout frameSetLayout, std::string* error) {
     renderer_ = &renderer;
-    ctx_ = &renderer.context();
+    ctx_ = &renderer.device();
     post_ = post;
-    bindVulkan(*ctx_);
     if (!post_ || !frameSetLayout) {
         if (error) *error = "no post-processing";
         return false;
     }
-    VkDevice device = ctx_->device();
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    VkSamplerCreateInfo ri = si;
-    ri.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    ri.addressModeU = ri.addressModeV = ri.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    ri.maxLod = VK_LOD_CLAMP_NONE;
-    if (vkCreateSampler(device, &si, nullptr, &clamp_) != VK_SUCCESS || vkCreateSampler(device, &ri, nullptr, &repeat_) != VK_SUCCESS) {
+    rhi::Device& device = *ctx_;
+    rhi::SamplerDesc si;
+    si.magFilter = si.minFilter = rhi::Filter::Linear;
+    si.mipmapMode = rhi::MipmapMode::Nearest;
+    si.addressU = si.addressV = si.addressW = rhi::AddressMode::ClampToEdge;
+    rhi::SamplerDesc ri = si;
+    ri.mipmapMode = rhi::MipmapMode::Linear;
+    ri.addressU = ri.addressV = ri.addressW = rhi::AddressMode::Repeat;
+    ri.maxLod = 1000.0f;
+    if (!(clamp_ = device.createSampler(si)) || !(repeat_ = device.createSampler(ri))) {
         if (error) *error = "terrain samplers";
         return false;
     }
-    const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    VkDescriptorSetLayoutBinding b[7]{};
-    b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr};
-    b[1] = {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stages, nullptr};
-    b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &clamp_};
-    b[3] = {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &clamp_};
-    b[4] = {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &repeat_};
-    b[5] = {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stages, &repeat_};
-    b[6] = {6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr};
-    VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    lci.bindingCount = 7;
-    lci.pBindings = b;
-    if (vkCreateDescriptorSetLayout(device, &lci, nullptr, &setLayout_) != VK_SUCCESS) {
+    const rhi::ShaderStages stages = rhi::shader_stage::Vertex | rhi::shader_stage::Fragment;
+    rhi::ResourceBinding b[7]{};
+    b[0] = {0, rhi::ResourceType::UniformBuffer, 1, stages, {}};
+    b[1] = {1, rhi::ResourceType::SampledTexture, 1, stages, {}};
+    b[2] = {2, rhi::ResourceType::CombinedTextureSampler, 1, stages, clamp_};
+    b[3] = {3, rhi::ResourceType::CombinedTextureSampler, 1, stages, clamp_};
+    b[4] = {4, rhi::ResourceType::CombinedTextureSampler, 1, stages, repeat_};
+    b[5] = {5, rhi::ResourceType::CombinedTextureSampler, 1, stages, repeat_};
+    b[6] = {6, rhi::ResourceType::UniformBuffer, 1, stages, {}};
+    setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 7));
+    if (!setLayout_) {
         if (error) *error = "terrain descriptor set layout";
         return false;
     }
-    VkDescriptorSetLayout sets[2] = {frameSetLayout, setLayout_};
-    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 2;
-    pli.pSetLayouts = sets;
-    if (vkCreatePipelineLayout(device, &pli, nullptr, &layout_) != VK_SUCCESS) {
+    rhi::ResourceSetLayout sets[2] = {frameSetLayout, setLayout_};
+    layout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 2)});
+    if (!layout_) {
         if (error) *error = "terrain pipeline layout";
         return false;
     }
@@ -253,15 +242,15 @@ bool TerrainRenderer::init(SceneRenderer& renderer, PostProcess* post, VkDescrip
             }
     }
     quarterIndices_ = static_cast<uint32_t>(indices.size() / 4);
-    if (!createBuffer(gridVertices_, vertices.size() * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true) ||
-        !createBuffer(gridIndices_, indices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true)) {
+    if (!createBuffer(gridVertices_, vertices.size() * sizeof(float), rhi::buffer_usage::Vertex, true) ||
+        !createBuffer(gridIndices_, indices.size() * sizeof(uint16_t), rhi::buffer_usage::Index, true)) {
         if (error) *error = "terrain grid";
         return false;
     }
     std::memcpy(gridVertices_.mapped, vertices.data(), vertices.size() * sizeof(float));
     std::memcpy(gridIndices_.mapped, indices.data(), indices.size() * sizeof(uint16_t));
-    vmaFlushAllocation(ctx_->allocator(), gridVertices_.allocation, 0, VK_WHOLE_SIZE);
-    vmaFlushAllocation(ctx_->allocator(), gridIndices_.allocation, 0, VK_WHOLE_SIZE);
+    ctx_->flush(gridVertices_.buffer, 0, UINT64_MAX);
+    ctx_->flush(gridIndices_.buffer, 0, UINT64_MAX);
     // 1x1 x 4 layers of zeros: what an array binding gets when there is nothing
     if (!createImage(whiteArray_, kRgba, 1, 1, 4, 1, true)) {
         if (error) *error = "terrain placeholder";
@@ -269,29 +258,31 @@ bool TerrainRenderer::init(SceneRenderer& renderer, PostProcess* post, VkDescrip
     }
     {
         Buffer staging;
-        createBuffer(staging, 16, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+        createBuffer(staging, 16, rhi::buffer_usage::TransferSrc, true);
         std::memset(staging.mapped, 0, 16);
-        vmaFlushAllocation(ctx_->allocator(), staging.allocation, 0, VK_WHOLE_SIZE);
-        const VkImage image = whiteArray_.image;
-        const VkBuffer src = staging.buffer;
-        ctx_->immediate([&](VkCommandBuffer cmd) {
-            VkImageMemoryBarrier2 b = imageBarrier(image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, 4, true);
-            VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            dep.imageMemoryBarrierCount = 1;
-            dep.pImageMemoryBarriers = &b;
-            vkCmdPipelineBarrier2(cmd, &dep);
-            std::vector<VkBufferImageCopy> copies(4);
+        ctx_->flush(staging.buffer, 0, UINT64_MAX);
+        const rhi::Texture image = whiteArray_.image;
+        const rhi::Buffer src = staging.buffer;
+        ctx_->immediate([&](rhi::CommandList& cmd) {
+            rhi::TextureBarrier b = imageBarrier(image, rhi::Layout::Undefined, rhi::Layout::TransferDst, 1, 4, true);
+                        cmd.barrier(std::span<const rhi::TextureBarrier>(&b, 1), {}, {});
+            std::vector<rhi::BufferTextureCopy> copies(4);
             for (uint32_t l = 0; l < 4; ++l) {
-                copies[l] = VkBufferImageCopy{};
+                copies[l] = rhi::BufferTextureCopy{};
                 copies[l].bufferOffset = l * 4;
-                copies[l].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, l, 1};
-                copies[l].imageExtent = {1, 1, 1};
+                copies[l].texture.aspect = rhi::aspect::Color;
+                copies[l].texture.mip = 0;
+                copies[l].texture.baseLayer = l;
+                copies[l].texture.layerCount = 1;
+                copies[l].texture.width = 1;
+                copies[l].texture.height = 1;
+                copies[l].texture.depth = 1;
             }
-            vkCmdCopyBufferToImage(cmd, src, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 4, copies.data());
-            b = imageBarrier(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, 4, false);
-            vkCmdPipelineBarrier2(cmd, &dep);
+            cmd.copyBufferToTexture(src, image, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(copies.data(), 4));
+            b = imageBarrier(image, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, 1, 4, false);
+            cmd.barrier(b);
         });
-        vmaDestroyBuffer(ctx_->allocator(), staging.buffer, staging.allocation);
+        ctx_->destroyBuffer(staging.buffer);
     }
     ready_ = true;
     return true;
@@ -299,7 +290,7 @@ bool TerrainRenderer::init(SceneRenderer& renderer, PostProcess* post, VkDescrip
 
 void TerrainRenderer::shutdown() {
     if (!ctx_) return;
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     for (auto& [id, g] : data_) {
         destroyImage(g->heights);
         destroyImage(g->derived);
@@ -313,7 +304,7 @@ void TerrainRenderer::shutdown() {
     materials_.clear();
     destroyImage(whiteArray_);
     for (Frame& f : frames_) {
-        for (VkDescriptorPool p : f.pools) vkDestroyDescriptorPool(device, p, nullptr);
+        for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
         destroyBuffer(f.instances);
         destroyBuffer(f.staging);
         f = Frame{};
@@ -321,15 +312,15 @@ void TerrainRenderer::shutdown() {
     destroyBuffer(gridVertices_);
     destroyBuffer(gridIndices_);
     for (auto& [k, p] : pipelines_)
-        if (p) vkDestroyPipeline(device, p, nullptr);
+        if (p) device.destroyPipeline(p);
     pipelines_.clear();
-    if (layout_) vkDestroyPipelineLayout(device, layout_, nullptr);
-    if (setLayout_) vkDestroyDescriptorSetLayout(device, setLayout_, nullptr);
-    if (clamp_) vkDestroySampler(device, clamp_, nullptr);
-    if (repeat_) vkDestroySampler(device, repeat_, nullptr);
-    layout_ = VK_NULL_HANDLE;
-    setLayout_ = VK_NULL_HANDLE;
-    clamp_ = repeat_ = VK_NULL_HANDLE;
+    if (layout_) device.destroyPipelineLayout(layout_);
+    if (setLayout_) device.destroySetLayout(setLayout_);
+    if (clamp_) device.destroySampler(clamp_);
+    if (repeat_) device.destroySampler(repeat_);
+    layout_ = {};
+    setLayout_ = {};
+    clamp_ = repeat_ = {};
     ready_ = false;
     post_ = nullptr;
     renderer_ = nullptr;
@@ -389,41 +380,48 @@ bool TerrainRenderer::upload(GpuData& g) {
         g.version = newVersion;
         return true;
     }
-    const VkDeviceSize heightBytes = h.empty() ? 0 : VkDeviceSize(h.width()) * h.height() * 4;
-    const VkDeviceSize paintBytes = p.empty() ? 0 : VkDeviceSize(p.width()) * p.height() * 4;
-    const VkDeviceSize total = heightBytes * 2 + paintBytes * TerrainData::kPlanes + 64;
+    const uint64_t heightBytes = h.empty() ? 0 : uint64_t(h.width()) * h.height() * 4;
+    const uint64_t paintBytes = p.empty() ? 0 : uint64_t(p.width()) * p.height() * 4;
+    const uint64_t total = heightBytes * 2 + paintBytes * TerrainData::kPlanes + 64;
     const bool immediate = full || total > kRingUploadBytes;
     Frame& f = frames_[frameIndex_];
     Buffer temp;
     Buffer* staging = &f.staging;
-    VkDeviceSize base = 0;
+    uint64_t base = 0;
     if (immediate) {
-        if (!createBuffer(temp, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) return false;
+        if (!createBuffer(temp, total, rhi::buffer_usage::TransferSrc, true)) return false;
         staging = &temp;
     } else {
-        base = (f.stagingUsed + 15) & ~VkDeviceSize{15};
+        base = (f.stagingUsed + 15) & ~uint64_t{15};
         if (base + total > f.staging.size) {
             // grow (the old buffer stays alive for what this frame already copied from it)
             if (f.stagingUsed > 0) return true;  // try again next frame: g.version stays stale below
             destroyBuffer(f.staging);
-            if (!createBuffer(f.staging, std::max<VkDeviceSize>(total * 2, 1u << 20), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) return false;
+            if (!createBuffer(f.staging, std::max<uint64_t>(total * 2, 1u << 20), rhi::buffer_usage::TransferSrc, true)) return false;
             base = 0;
         }
         f.stagingUsed = base + total;
     }
     auto* bytes = static_cast<uint8_t*>(staging->mapped) + base;
-    VkDeviceSize offset = 0;
+    uint64_t offset = 0;
     std::vector<Upload> local;
-    auto rows = [&](const void* src, size_t stride, size_t texel, const TerrainRect& r, VkImage image, uint32_t layer) {
-        VkBufferImageCopy c{};
+    auto rows = [&](const void* src, size_t stride, size_t texel, const TerrainRect& r, rhi::Texture image, uint32_t layer) {
+        rhi::BufferTextureCopy c{};
         c.bufferOffset = base + offset;
-        c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
-        c.imageOffset = {r.x0, r.z0, 0};
-        c.imageExtent = {static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height()), 1};
+        c.texture.aspect = rhi::aspect::Color;
+        c.texture.mip = 0;
+        c.texture.baseLayer = layer;
+        c.texture.layerCount = 1;
+        c.texture.x = r.x0;
+        c.texture.y = r.z0;
+        c.texture.z = 0;
+        c.texture.width = static_cast<uint32_t>(r.width());
+        c.texture.height = static_cast<uint32_t>(r.height());
+        c.texture.depth = 1;
         const auto* s = static_cast<const uint8_t*>(src);
         for (int z = r.z0; z < r.z1; ++z) {
             std::memcpy(bytes + offset, s + (static_cast<size_t>(z) * stride + static_cast<size_t>(r.x0)) * texel, static_cast<size_t>(r.width()) * texel);
-            offset += static_cast<VkDeviceSize>(r.width()) * texel;
+            offset += static_cast<uint64_t>(r.width()) * texel;
         }
         for (Upload& u : local)
             if (u.image == image) {
@@ -442,27 +440,23 @@ bool TerrainRenderer::upload(GpuData& g) {
             if (!src) continue;
             rows(src, pn, 4, p, g.paint.image, plane);
         }
-    vmaFlushAllocation(ctx_->allocator(), staging->allocation, 0, VK_WHOLE_SIZE);
+    ctx_->flush(staging->buffer, 0, UINT64_MAX);
     if (immediate) {
-        const VkBuffer src = temp.buffer;
-        ctx_->immediate([&](VkCommandBuffer cmd) {
-            std::vector<VkImageMemoryBarrier2> barriers;
+        const rhi::Buffer src = temp.buffer;
+        ctx_->immediate([&](rhi::CommandList& cmd) {
+            std::vector<rhi::TextureBarrier> barriers;
             for (const Upload& u : local)
-                barriers.push_back(imageBarrier(u.image, initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, u.layers, true));
-            VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            dep.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
-            dep.pImageMemoryBarriers = barriers.data();
-            vkCmdPipelineBarrier2(cmd, &dep);
+                barriers.push_back(imageBarrier(u.image, initialized ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined,
+                                                rhi::Layout::TransferDst, 1, u.layers, true));
+                        cmd.barrier(std::span<const rhi::TextureBarrier>(barriers.data(), static_cast<uint32_t>(barriers.size())), {}, {});
             for (const Upload& u : local)
-                vkCmdCopyBufferToImage(cmd, src, u.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(u.copies.size()), u.copies.data());
+                cmd.copyBufferToTexture(src, u.image, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(u.copies.data(), u.copies.size()));
             barriers.clear();
             for (const Upload& u : local)
-                barriers.push_back(imageBarrier(u.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, u.layers, false));
-            dep.pImageMemoryBarriers = barriers.data();
-            vkCmdPipelineBarrier2(cmd, &dep);
+                barriers.push_back(imageBarrier(u.image, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, 1, u.layers, false));
+            cmd.barrier(barriers);
         });
-        vmaDestroyBuffer(ctx_->allocator(), temp.buffer, temp.allocation);
+        ctx_->destroyBuffer(temp.buffer);
     } else {
         for (Upload& u : local) uploads_.push_back(std::move(u));
     }
@@ -549,13 +543,13 @@ bool TerrainRenderer::buildArrays(GpuMaterial& g, const TerrainMaterial& m) {
         return false;
     }
     g.layers = layers;
-    VkDeviceSize total = 0;
+    uint64_t total = 0;
     for (uint32_t i = 0; i < layers; ++i)
         for (uint32_t mip = 0; mip < mips; ++mip) total += albedo[i].mips[mip].size() + normal[i].mips[mip].size();
     Buffer staging;
-    if (!createBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) return false;
-    std::vector<VkBufferImageCopy> ca, cn;
-    VkDeviceSize offset = 0;
+    if (!createBuffer(staging, total, rhi::buffer_usage::TransferSrc, true)) return false;
+    std::vector<rhi::BufferTextureCopy> ca, cn;
+    uint64_t offset = 0;
     auto* bytes = static_cast<uint8_t*>(staging.mapped);
     for (uint32_t i = 0; i < layers; ++i)
         for (uint32_t mip = 0; mip < mips; ++mip) {
@@ -563,31 +557,33 @@ bool TerrainRenderer::buildArrays(GpuMaterial& g, const TerrainMaterial& m) {
             for (int which = 0; which < 2; ++which) {
                 const std::vector<uint8_t>& src = (which == 0 ? albedo : normal)[i].mips[mip];
                 std::memcpy(bytes + offset, src.data(), src.size());
-                VkBufferImageCopy c{};
+                rhi::BufferTextureCopy c{};
                 c.bufferOffset = offset;
-                c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, i, 1};
-                c.imageExtent = {s, s, 1};
+                c.texture.aspect = rhi::aspect::Color;
+                c.texture.mip = mip;
+                c.texture.baseLayer = i;
+                c.texture.layerCount = 1;
+                c.texture.width = s;
+                c.texture.height = s;
+                c.texture.depth = 1;
                 (which == 0 ? ca : cn).push_back(c);
                 offset += src.size();
             }
         }
-    vmaFlushAllocation(ctx_->allocator(), staging.allocation, 0, VK_WHOLE_SIZE);
-    const VkImage ai = g.albedo.image, ni = g.normal.image;
-    const VkBuffer src = staging.buffer;
-    ctx_->immediate([&](VkCommandBuffer cmd) {
-        VkImageMemoryBarrier2 b[2] = {imageBarrier(ai, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips, layers, true),
-                                      imageBarrier(ni, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips, layers, true)};
-        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dep.imageMemoryBarrierCount = 2;
-        dep.pImageMemoryBarriers = b;
-        vkCmdPipelineBarrier2(cmd, &dep);
-        vkCmdCopyBufferToImage(cmd, src, ai, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(ca.size()), ca.data());
-        vkCmdCopyBufferToImage(cmd, src, ni, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(cn.size()), cn.data());
-        b[0] = imageBarrier(ai, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mips, layers, false);
-        b[1] = imageBarrier(ni, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mips, layers, false);
-        vkCmdPipelineBarrier2(cmd, &dep);
+    ctx_->flush(staging.buffer, 0, UINT64_MAX);
+    const rhi::Texture ai = g.albedo.image, ni = g.normal.image;
+    const rhi::Buffer src = staging.buffer;
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        rhi::TextureBarrier b[2] = {imageBarrier(ai, rhi::Layout::Undefined, rhi::Layout::TransferDst, mips, layers, true),
+                                      imageBarrier(ni, rhi::Layout::Undefined, rhi::Layout::TransferDst, mips, layers, true)};
+                cmd.barrier(std::span<const rhi::TextureBarrier>(b, 2), {}, {});
+        cmd.copyBufferToTexture(src, ai, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(ca.data(), ca.size()));
+        cmd.copyBufferToTexture(src, ni, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(cn.data(), cn.size()));
+        b[0] = imageBarrier(ai, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, mips, layers, false);
+        b[1] = imageBarrier(ni, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, mips, layers, false);
+        cmd.barrier(std::span<const rhi::TextureBarrier>(b, 2));
     });
-    vmaDestroyBuffer(ctx_->allocator(), staging.buffer, staging.allocation);
+    ctx_->destroyBuffer(staging.buffer);
     return true;
 }
 
@@ -669,7 +665,7 @@ bool TerrainRenderer::prepare(const Inputs& in) {
     const uint64_t frameNumber = ctx_->frameNumber();
     if (f.frame != frameNumber) {
         f.frame = frameNumber;
-        for (VkDescriptorPool p : f.pools) vkResetDescriptorPool(ctx_->device(), p, 0);
+        for (rhi::ResourceSetPool p : f.pools) ctx_->resetSetPool(p);
         f.pool = 0;
         f.stagingUsed = 0;
         f.instancesUsed = 0;
@@ -746,62 +742,36 @@ bool TerrainRenderer::prepare(const Inputs& in) {
             set4(o.rule2, r.curvatureMin, r.curvatureMax, r.curvatureFalloff, 1.0f / std::max(r.noiseScale, 0.1f));
             set4(o.rule3, std::clamp(r.noiseAmount, 0.0f, 1.0f), r.noiseThreshold, static_cast<float>(static_cast<uint32_t>(i) * 7919u + 1u));
         }
-        VkBuffer pb, lb;
-        VkDeviceSize po, lo;
+        rhi::Buffer pb, lb;
+        uint64_t po, lo;
         if (!post_->uploadParams(in.frameIndex, &p, sizeof(p), pb, po) || !post_->uploadParams(in.frameIndex, &lg, sizeof(lg), lb, lo)) continue;
 
         // ---- set 1
         if (f.pool == f.pools.size()) {
-            const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetsPerPool * 2},
-                                                  {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool},
-                                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSetsPerPool * 4}};
-            VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            pci.maxSets = kSetsPerPool;
-            pci.poolSizeCount = 3;
-            pci.pPoolSizes = sizes;
-            VkDescriptorPool pool = VK_NULL_HANDLE;
-            if (vkCreateDescriptorPool(ctx_->device(), &pci, nullptr, &pool) != VK_SUCCESS) continue;
+            const rhi::PoolSize sizes[] = {{rhi::ResourceType::UniformBuffer, kSetsPerPool * 2},
+                                           {rhi::ResourceType::SampledTexture, kSetsPerPool},
+                                           {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool * 4}};
+            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
+            if (!pool) continue;
             f.pools.push_back(pool);
         }
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &setLayout_;
-        VkDescriptorSet set = VK_NULL_HANDLE;
+        rhi::ResourceSet set = {};
         while (f.pool < f.pools.size()) {
-            ai.descriptorPool = f.pools[f.pool];
-            if (vkAllocateDescriptorSets(ctx_->device(), &ai, &set) == VK_SUCCESS) break;
-            set = VK_NULL_HANDLE;
+            if ((set = ctx_->allocateSet(f.pools[f.pool], setLayout_))) break;
             ++f.pool;
         }
         if (!set) continue;  // the next terrain makes a new pool
-        const VkDescriptorBufferInfo params{pb, po, sizeof(ParamsGpu)}, layerInfo{lb, lo, sizeof(LayersGpu)};
-        const VkDescriptorImageInfo heights{VK_NULL_HANDLE, g->heights.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        const VkDescriptorImageInfo derived{VK_NULL_HANDLE, g->derived.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        const VkDescriptorImageInfo paint{VK_NULL_HANDLE, g->paint.view ? g->paint.view : whiteArray_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        const VkDescriptorImageInfo albedo{VK_NULL_HANDLE, gm->albedo.view ? gm->albedo.view : whiteArray_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        const VkDescriptorImageInfo normal{VK_NULL_HANDLE, gm->normal.view ? gm->normal.view : whiteArray_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet w[7]{};
-        for (uint32_t i = 0; i < 7; ++i) {
-            w[i] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w[i].dstSet = set;
-            w[i].dstBinding = i;
-            w[i].descriptorCount = 1;
-        }
-        w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w[0].pBufferInfo = &params;
-        w[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        w[1].pImageInfo = &heights;
-        w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[2].pImageInfo = &derived;
-        w[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[3].pImageInfo = &paint;
-        w[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[4].pImageInfo = &albedo;
-        w[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[5].pImageInfo = &normal;
-        w[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w[6].pBufferInfo = &layerInfo;
-        vkUpdateDescriptorSets(ctx_->device(), 7, w, 0, nullptr);
+        using rhi::ResourceType;
+        const rhi::ResourceWrite w[7] = {
+            rhi::bufferWrite(0, ResourceType::UniformBuffer, pb, po, sizeof(ParamsGpu)),
+            rhi::textureWrite(1, ResourceType::SampledTexture, g->heights.view),
+            rhi::textureWrite(2, ResourceType::CombinedTextureSampler, g->derived.view),
+            rhi::textureWrite(3, ResourceType::CombinedTextureSampler, g->paint.view ? g->paint.view : whiteArray_.view),
+            rhi::textureWrite(4, ResourceType::CombinedTextureSampler, gm->albedo.view ? gm->albedo.view : whiteArray_.view),
+            rhi::textureWrite(5, ResourceType::CombinedTextureSampler, gm->normal.view ? gm->normal.view : whiteArray_.view),
+            rhi::bufferWrite(6, ResourceType::UniformBuffer, lb, lo, sizeof(LayersGpu)),
+        };
+        ctx_->updateSet(set, w);
         draw.set = set;
         draws_.push_back(std::move(draw));
         ++stats_.terrains;
@@ -810,45 +780,41 @@ bool TerrainRenderer::prepare(const Inputs& in) {
 
     // ---- instances of every view this frame
     if (!instances_.empty()) {
-        const VkDeviceSize bytes = instances_.size() * sizeof(Patch);
-        VkDeviceSize base = (f.instancesUsed + 15) & ~VkDeviceSize{15};
+        const uint64_t bytes = instances_.size() * sizeof(Patch);
+        uint64_t base = (f.instancesUsed + 15) & ~uint64_t{15};
         if (base + bytes > f.instances.size) {
             // a new buffer: what earlier renders of this frame recorded keeps the old one until the GPU is done
-            const VkDeviceSize size = std::max<VkDeviceSize>((base + bytes) * 2, 64u << 10);
+            const uint64_t size = std::max<uint64_t>((base + bytes) * 2, 64u << 10);
             destroyBuffer(f.instances);
-            if (!createBuffer(f.instances, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true)) {
+            if (!createBuffer(f.instances, size, rhi::buffer_usage::Vertex, true)) {
                 draws_.clear();
                 return false;
             }
             base = 0;
         }
         std::memcpy(static_cast<uint8_t*>(f.instances.mapped) + base, instances_.data(), bytes);
-        vmaFlushAllocation(ctx_->allocator(), f.instances.allocation, base, bytes);
+        ctx_->flush(f.instances.buffer, base, bytes);
         f.instancesUsed = base + bytes;
         instanceBase_ = base;
     }
 
     // ---- what brushes changed this frame, before anything draws terrains
     if (!uploads_.empty()) {
-        const VkBuffer staging = f.staging.buffer;
+        const rhi::Buffer staging = f.staging.buffer;
         in.graph->addPass("Terrain Upload", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes images the graph does not track
             std::vector<Upload> uploads = uploads_;
             return [uploads, staging](RGContext& c) {
-                std::vector<VkImageMemoryBarrier2> barriers;
+                std::vector<rhi::TextureBarrier> barriers;
                 for (const Upload& u : uploads)
-                    barriers.push_back(imageBarrier(u.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, u.layers, true));
-                VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-                dep.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
-                dep.pImageMemoryBarriers = barriers.data();
-                vkCmdPipelineBarrier2(c.cmd, &dep);
+                    barriers.push_back(imageBarrier(u.image, rhi::Layout::ShaderReadOnly, rhi::Layout::TransferDst, 1, u.layers, true));
+                                c.cmd.barrier(std::span<const rhi::TextureBarrier>(barriers.data(), static_cast<uint32_t>(barriers.size())), {}, {});
                 for (const Upload& u : uploads)
-                    vkCmdCopyBufferToImage(c.cmd, staging, u.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(u.copies.size()), u.copies.data());
+                    c.cmd.copyBufferToTexture(staging, u.image, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(u.copies.data(), u.copies.size()));
                 barriers.clear();
                 for (const Upload& u : uploads)
-                    barriers.push_back(imageBarrier(u.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, u.layers, false));
-                dep.pImageMemoryBarriers = barriers.data();
-                vkCmdPipelineBarrier2(c.cmd, &dep);
+                    barriers.push_back(imageBarrier(u.image, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, 1, u.layers, false));
+                c.cmd.barrier(barriers);
             };
         });
     }
@@ -878,92 +844,57 @@ bool TerrainRenderer::prepare(const Inputs& in) {
 
 // ================================================================================ drawing
 
-VkPipeline TerrainRenderer::pipeline(int kind, VkFormat color, VkFormat depth, uint32_t samples, bool depthClamp) {
+rhi::Pipeline TerrainRenderer::pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp) {
     const uint64_t key = (uint64_t(kind) << 60) | (uint64_t(depthClamp) << 59) | (uint64_t(samples & 15) << 52) | (uint64_t(static_cast<uint32_t>(color)) << 24) |
                          static_cast<uint32_t>(depth);
     if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
     const char* psName = kind == 0 ? "psTerrain" : kind == 1 ? "psTerrainPrepass" : "psTerrainShadow";
-    VkShaderModule vs = post_->module("terrain.vsTerrain");
-    VkShaderModule ps = post_->module(std::string("terrain.") + psName);
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    rhi::ShaderModule vs = post_->module("terrain.vsTerrain");
+    rhi::ShaderModule ps = post_->module(std::string("terrain.") + psName);
+    rhi::Pipeline pipeline = {};
     if (vs && ps) {
-        VkPipelineShaderStageCreateInfo stages[2]{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = vs;
-        stages[0].pName = "vsTerrain";
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps;
-        stages[1].pName = psName;
-        const VkVertexInputBindingDescription bindings[2] = {{0, 8, VK_VERTEX_INPUT_RATE_VERTEX}, {1, sizeof(Patch), VK_VERTEX_INPUT_RATE_INSTANCE}};
-        const VkVertexInputAttributeDescription attributes[2] = {{0, 0, VK_FORMAT_R32G32_SFLOAT, 0}, {1, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0}};
-        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        vertexInput.vertexBindingDescriptionCount = 2;
-        vertexInput.pVertexBindingDescriptions = bindings;
-        vertexInput.vertexAttributeDescriptionCount = 2;
-        vertexInput.pVertexAttributeDescriptions = attributes;
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewport.viewportCount = viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;  // seen from below through holes and caves too
-        raster.lineWidth = 1.0f;
-        raster.depthClampEnable = depthClamp ? VK_TRUE : VK_FALSE;
-        VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        msaa.rasterizationSamples = static_cast<VkSampleCountFlagBits>(std::max(1u, samples));
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable = VK_TRUE;
-        ds.depthWriteEnable = VK_TRUE;
-        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.colorWriteMask = 0xF;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = color != VK_FORMAT_UNDEFINED ? 1 : 0;
-        cb.pAttachments = &blend;
-        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = 2;
-        dynamic.pDynamicStates = dyn;
-        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = color != VK_FORMAT_UNDEFINED ? 1 : 0;
-        rendering.pColorAttachmentFormats = color != VK_FORMAT_UNDEFINED ? &color : nullptr;
-        rendering.depthAttachmentFormat = depth;
-        VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pci.pNext = &rendering;
-        pci.stageCount = 2;
-        pci.pStages = stages;
-        pci.pVertexInputState = &vertexInput;
-        pci.pInputAssemblyState = &assembly;
-        pci.pViewportState = &viewport;
-        pci.pRasterizationState = &raster;
-        pci.pMultisampleState = &msaa;
-        pci.pDepthStencilState = &ds;
-        pci.pColorBlendState = &cb;
-        pci.pDynamicState = &dynamic;
+        rhi::GraphicsPipelineDesc pci;
+        pci.vertex = vs;
+        pci.vertexEntry = "vsTerrain";
+        pci.fragment = ps;
+        pci.fragmentEntry = psName;
+        const rhi::VertexBufferLayout bindings[2] = {{0, 8, rhi::VertexRate::Vertex}, {1, sizeof(Patch), rhi::VertexRate::Instance}};
+        const rhi::VertexAttribute attributes[2] = {{0, 0, rhi::Format::RG32Float, 0}, {1, 1, rhi::Format::RGBA32Float, 0}};
+        pci.vertexBuffers = std::span<const rhi::VertexBufferLayout>(bindings, 2);
+        pci.vertexAttributes = std::span<const rhi::VertexAttribute>(attributes, 2);
+        pci.topology = rhi::Topology::TriangleList;
+        pci.cull = rhi::CullMode::None;  // seen from below through holes and caves too
+        pci.depthClamp = depthClamp;
+        pci.samples = std::max(1u, samples);
+        pci.depthTest = true;
+        pci.depthWrite = true;
+        pci.depthCompare = rhi::CompareOp::LessOrEqual;
+        rhi::BlendState blend;
+        blend.writeMask = 0xF;
+        pci.blend = std::span<const rhi::BlendState>(&blend, color != rhi::Format::Undefined ? 1 : 0);
+        pci.colorFormats = std::span<const rhi::Format>(color != rhi::Format::Undefined ? &color : nullptr, color != rhi::Format::Undefined ? 1 : 0);
+        pci.depthFormat = depth;
         pci.layout = layout_;
-        if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+        if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
         if (!pipeline) logError("terrain: pipeline {} could not be created", psName);
     }
     pipelines_[key] = pipeline;
     return pipeline;
 }
 
-void TerrainRenderer::bindCommon(VkCommandBuffer cmd, VkDescriptorSet frameSet, uint32_t frameOffset, uint32_t materialOffset, const Draw& d) {
+void TerrainRenderer::bindCommon(rhi::CommandList& cmd, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, const Draw& d) {
     const uint32_t offsets[2] = {frameOffset, materialOffset};
-    VkDescriptorSet sets[2] = {frameSet, d.set};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 2, offsets);
+    rhi::ResourceSet sets[2] = {frameSet, d.set};
+    cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(offsets, 2));
 }
 
-void TerrainRenderer::drawView(VkCommandBuffer cmd, const Draw& d, const ViewDraw& v, bool shadow) {
+void TerrainRenderer::drawView(rhi::CommandList& cmd, const Draw& d, const ViewDraw& v, bool shadow) {
     (void)d;
     for (uint32_t k = 0; k < 5; ++k) {
         if (!v.count[k]) continue;
         const uint32_t count = k == 0 ? quarterIndices_ * 4 : quarterIndices_;
         const uint32_t first = k == 0 ? 0 : (k - 1) * quarterIndices_;
-        vkCmdDrawIndexed(cmd, count, v.count[k], first, 0, v.first[k]);
+        cmd.drawIndexed(count, v.count[k], first, 0, v.first[k]);
         if (shadow) {
             ++stats_.shadowDrawCalls;
             stats_.shadowTriangles += uint64_t{count / 3} * v.count[k];
@@ -974,53 +905,53 @@ void TerrainRenderer::drawView(VkCommandBuffer cmd, const Draw& d, const ViewDra
     }
 }
 
-void TerrainRenderer::drawOpaque(RGContext& c, VkDescriptorSet frameSet, uint32_t frameOffset, uint32_t materialOffset) {
+void TerrainRenderer::drawOpaque(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset) {
     if (draws_.empty() || !frameSet) return;
-    const VkPipeline p = pipeline(0, c.colorFormats[0], c.depthFormat, c.samples, false);
+    const rhi::Pipeline p = pipeline(0, c.colorFormats[0], c.depthFormat, c.samples, false);
     if (!p) return;
     Frame& f = frames_[frameIndex_];
-    vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    const VkBuffer vb[2] = {gridVertices_.buffer, f.instances.buffer};
-    const VkDeviceSize vo[2] = {0, instanceBase_};
-    vkCmdBindVertexBuffers(c.cmd, 0, 2, vb, vo);
-    vkCmdBindIndexBuffer(c.cmd, gridIndices_.buffer, 0, VK_INDEX_TYPE_UINT16);
+    c.cmd.bindPipeline( rhi::BindPoint::Graphics, p);
+    const rhi::Buffer vb[2] = {gridVertices_.buffer, f.instances.buffer};
+    const uint64_t vo[2] = {0, instanceBase_};
+    c.cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(vb, 2), std::span<const uint64_t>(vo, 2));
+    c.cmd.bindIndexBuffer(gridIndices_.buffer, 0, rhi::IndexType::Uint16);
     for (const Draw& d : draws_) {
         bindCommon(c.cmd, frameSet, frameOffset, materialOffset, d);
         drawView(c.cmd, d, d.camera, false);
     }
 }
 
-void TerrainRenderer::drawPrepass(RGContext& c, VkDescriptorSet frameSet, uint32_t frameOffset, uint32_t materialOffset) {
+void TerrainRenderer::drawPrepass(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset) {
     if (draws_.empty() || !frameSet) return;
-    const VkPipeline p = pipeline(1, c.colorFormats[0], c.depthFormat, c.samples, false);
+    const rhi::Pipeline p = pipeline(1, c.colorFormats[0], c.depthFormat, c.samples, false);
     if (!p) return;
     Frame& f = frames_[frameIndex_];
-    vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    const VkBuffer vb[2] = {gridVertices_.buffer, f.instances.buffer};
-    const VkDeviceSize vo[2] = {0, instanceBase_};
-    vkCmdBindVertexBuffers(c.cmd, 0, 2, vb, vo);
-    vkCmdBindIndexBuffer(c.cmd, gridIndices_.buffer, 0, VK_INDEX_TYPE_UINT16);
+    c.cmd.bindPipeline( rhi::BindPoint::Graphics, p);
+    const rhi::Buffer vb[2] = {gridVertices_.buffer, f.instances.buffer};
+    const uint64_t vo[2] = {0, instanceBase_};
+    c.cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(vb, 2), std::span<const uint64_t>(vo, 2));
+    c.cmd.bindIndexBuffer(gridIndices_.buffer, 0, rhi::IndexType::Uint16);
     for (const Draw& d : draws_) {
         bindCommon(c.cmd, frameSet, frameOffset, materialOffset, d);
         for (uint32_t k = 0; k < 5; ++k) {
             if (!d.camera.count[k]) continue;
-            vkCmdDrawIndexed(c.cmd, k == 0 ? quarterIndices_ * 4 : quarterIndices_, d.camera.count[k], k == 0 ? 0 : (k - 1) * quarterIndices_, 0,
+            c.cmd.drawIndexed(k == 0 ? quarterIndices_ * 4 : quarterIndices_, d.camera.count[k], k == 0 ? 0 : (k - 1) * quarterIndices_, 0,
                              d.camera.first[k]);
         }
     }
 }
 
-void TerrainRenderer::drawShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet, uint32_t frameOffset, uint32_t materialOffset, int cascade,
-                                  VkFormat depth, bool depthClamp) {
+void TerrainRenderer::drawShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, uint32_t frameOffset, uint32_t materialOffset, int cascade,
+                                  rhi::Format depth, bool depthClamp) {
     if (draws_.empty() || !casterSet || cascade < 0) return;
-    const VkPipeline p = pipeline(2, VK_FORMAT_UNDEFINED, depth, 1, depthClamp);
+    const rhi::Pipeline p = pipeline(2, rhi::Format::Undefined, depth, 1, depthClamp);
     if (!p) return;
     Frame& f = frames_[frameIndex_];
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    const VkBuffer vb[2] = {gridVertices_.buffer, f.instances.buffer};
-    const VkDeviceSize vo[2] = {0, instanceBase_};
-    vkCmdBindVertexBuffers(cmd, 0, 2, vb, vo);
-    vkCmdBindIndexBuffer(cmd, gridIndices_.buffer, 0, VK_INDEX_TYPE_UINT16);
+    cmd.bindPipeline(rhi::BindPoint::Graphics, p);
+    const rhi::Buffer vb[2] = {gridVertices_.buffer, f.instances.buffer};
+    const uint64_t vo[2] = {0, instanceBase_};
+    cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(vb, 2), std::span<const uint64_t>(vo, 2));
+    cmd.bindIndexBuffer(gridIndices_.buffer, 0, rhi::IndexType::Uint16);
     for (const Draw& d : draws_) {
         if (!d.castShadows || static_cast<size_t>(cascade) >= d.cascades.size()) continue;
         bindCommon(cmd, casterSet, frameOffset, materialOffset, d);

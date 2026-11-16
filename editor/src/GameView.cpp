@@ -7,7 +7,7 @@
 
 #include <SDL3/SDL_events.h>
 #include <imgui.h>
-#include <imgui_impl_vulkan.h>
+#include "me/render/AppWindow.h"
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
@@ -126,7 +126,7 @@ void EditorApp::drawGameView() {
     gameOrigin_ = ImVec2(start.x + std::floor((avail.x - size.x) * 0.5f), start.y + std::floor((avail.y - size.y) * 0.5f));
     requestedGameSize_ = size;
     ImGui::SetCursorScreenPos(gameOrigin_);
-    if (gameTexture_ && gameSize_.x > 0) ImGui::Image(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(gameTexture_))), size);
+    if (gameTexture_ && gameSize_.x > 0) ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(gameTexture_))), size);
     else ImGui::Dummy(size);
     const bool hovered = ImGui::IsItemHovered();
     if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {

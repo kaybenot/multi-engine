@@ -5,116 +5,84 @@
 
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
-#include "me/render/VulkanContext.h"
 
 namespace me::render {
 
 namespace {
 
-constexpr VkPipelineStageFlags2 kShaderStages =
-    VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-constexpr VkPipelineStageFlags2 kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-constexpr VkAccessFlags2 kWriteAccess = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
-                                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
-                                        VK_ACCESS_2_HOST_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+constexpr rhi::Stages kShaderStages =
+    rhi::stage::VertexShader | rhi::stage::FragmentShader | rhi::stage::ComputeShader;
+constexpr rhi::Stages kDepthStages = rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests;
+constexpr rhi::Access kWriteAccess = rhi::access::ShaderStorageWrite | rhi::access::ColorAttachmentWrite |
+                                        rhi::access::DepthStencilAttachmentWrite | rhi::access::TransferWrite |
+                                        rhi::access::HostWrite | rhi::access::MemoryWrite | rhi::access::ShaderWrite;
 
-bool isDepthFormat(VkFormat f) {
-    switch (f) {
-        case VK_FORMAT_D16_UNORM:
-        case VK_FORMAT_X8_D24_UNORM_PACK32:
-        case VK_FORMAT_D32_SFLOAT:
-        case VK_FORMAT_D16_UNORM_S8_UINT:
-        case VK_FORMAT_D24_UNORM_S8_UINT:
-        case VK_FORMAT_D32_SFLOAT_S8_UINT: return true;
-        default: return false;
-    }
-}
+using rhi::aspectOf;
+using rhi::bytesPerPixel;
+using rhi::hasStencil;
 
-bool hasStencil(VkFormat f) {
-    return f == VK_FORMAT_D16_UNORM_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT;
-}
-
-VkImageAspectFlags aspectOf(VkFormat f) {
-    if (!isDepthFormat(f)) return VK_IMAGE_ASPECT_COLOR_BIT;
-    return hasStencil(f) ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
-}
-
-uint32_t bytesPerPixel(VkFormat f) {
-    switch (f) {
-        case VK_FORMAT_R8_UNORM:
-        case VK_FORMAT_R8_UINT: return 1;
-        case VK_FORMAT_R8G8_UNORM:
-        case VK_FORMAT_R16_SFLOAT:
-        case VK_FORMAT_D16_UNORM: return 2;
-        case VK_FORMAT_R16G16B16A16_SFLOAT:
-        case VK_FORMAT_R32G32_SFLOAT: return 8;
-        case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
-        default: return 4;
-    }
-}
-
-// What a usage means for Vulkan.
+// What a usage means for the GPU (Vulkan semantics: layouts, stages, access).
 struct UsageState {
-    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    VkPipelineStageFlags2 stages = 0;
-    VkAccessFlags2 access = 0;
-    VkImageUsageFlags imageUsage = 0;
-    VkBufferUsageFlags bufferUsage = 0;
+    rhi::Layout layout = rhi::Layout::Undefined;
+    rhi::Stages stages = 0;
+    rhi::Access access = 0;
+    rhi::TextureUsage imageUsage = 0;
+    rhi::BufferUsage bufferUsage = 0;
 };
 
 UsageState usageState(RGUsage usage, bool write) {
     UsageState s;
     switch (usage) {
         case RGUsage::Sampled:
-            s = {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kShaderStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
-                 VK_IMAGE_USAGE_SAMPLED_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+            s = {rhi::Layout::ShaderReadOnly, kShaderStages, rhi::access::ShaderSampledRead | rhi::access::ShaderStorageRead,
+                 rhi::texture_usage::Sampled, rhi::buffer_usage::Storage};
             break;
         case RGUsage::StorageRead:
-            s = {VK_IMAGE_LAYOUT_GENERAL, kShaderStages, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
-                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+            s = {rhi::Layout::General, kShaderStages, rhi::access::ShaderStorageRead, rhi::texture_usage::Storage,
+                 rhi::buffer_usage::Storage};
             break;
         case RGUsage::StorageWrite:
-            s = {VK_IMAGE_LAYOUT_GENERAL, kShaderStages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
-                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+            s = {rhi::Layout::General, kShaderStages, rhi::access::ShaderStorageWrite, rhi::texture_usage::Storage,
+                 rhi::buffer_usage::Storage};
             break;
         case RGUsage::StorageReadWrite:
-            s = {VK_IMAGE_LAYOUT_GENERAL, kShaderStages, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                 VK_IMAGE_USAGE_STORAGE_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+            s = {rhi::Layout::General, kShaderStages, rhi::access::ShaderStorageRead | rhi::access::ShaderStorageWrite,
+                 rhi::texture_usage::Storage, rhi::buffer_usage::Storage};
             break;
         case RGUsage::ColorAttachment:
-            s = {VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0};
+            s = {rhi::Layout::ColorAttachment, rhi::stage::ColorAttachmentOutput,
+                 rhi::access::ColorAttachmentRead | rhi::access::ColorAttachmentWrite, rhi::texture_usage::ColorAttachment, 0};
             break;
         case RGUsage::DepthAttachment:
-            s = {VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, kDepthStages,
-                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | (write ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0),
-                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0};
+            s = {rhi::Layout::DepthStencilAttachment, kDepthStages,
+                 rhi::access::DepthStencilAttachmentRead | (write ? rhi::access::DepthStencilAttachmentWrite : 0),
+                 rhi::texture_usage::DepthStencilAttachment, 0};
             break;
         case RGUsage::DepthRead:
-            s = {VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
-                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0};
+            s = {rhi::Layout::DepthStencilReadOnly, kDepthStages, rhi::access::DepthStencilAttachmentRead,
+                 rhi::texture_usage::DepthStencilAttachment, 0};
             break;
         case RGUsage::TransferSrc:
-            s = {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+            s = {rhi::Layout::TransferSrc, rhi::stage::AllTransfer, rhi::access::TransferRead,
+                 rhi::texture_usage::TransferSrc, rhi::buffer_usage::TransferSrc};
             break;
         case RGUsage::TransferDst:
-            s = {VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                 VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+            s = {rhi::Layout::TransferDst, rhi::stage::AllTransfer, rhi::access::TransferWrite,
+                 rhi::texture_usage::TransferDst, rhi::buffer_usage::TransferDst};
             break;
         case RGUsage::Uniform:
-            s = {VK_IMAGE_LAYOUT_UNDEFINED, kShaderStages, VK_ACCESS_2_UNIFORM_READ_BIT, 0, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT};
+            s = {rhi::Layout::Undefined, kShaderStages, rhi::access::UniformRead, 0, rhi::buffer_usage::Uniform};
             break;
         case RGUsage::Vertex:
-            s = {VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT, 0,
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT};
+            s = {rhi::Layout::Undefined, rhi::stage::VertexAttributeInput, rhi::access::VertexAttributeRead, 0,
+                 rhi::buffer_usage::Vertex};
             break;
         case RGUsage::Index:
-            s = {VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT, 0, VK_BUFFER_USAGE_INDEX_BUFFER_BIT};
+            s = {rhi::Layout::Undefined, rhi::stage::IndexInput, rhi::access::IndexRead, 0, rhi::buffer_usage::Index};
             break;
         case RGUsage::Indirect:
-            s = {VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT, 0,
-                 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT};
+            s = {rhi::Layout::Undefined, rhi::stage::DrawIndirect, rhi::access::IndirectCommandRead, 0,
+                 rhi::buffer_usage::Indirect};
             break;
     }
     return s;
@@ -122,9 +90,9 @@ UsageState usageState(RGUsage usage, bool write) {
 
 // Several usages of one texture in one pass: one layout that allows all of them.
 struct Merged {
-    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    VkPipelineStageFlags2 stages = 0;
-    VkAccessFlags2 access = 0;
+    rhi::Layout layout = rhi::Layout::Undefined;
+    rhi::Stages stages = 0;
+    rhi::Access access = 0;
     bool write = false;
     bool attachmentDepth = false, depthRead = false, color = false, storage = false, sampled = false, transferSrc = false, transferDst = false;
 
@@ -146,15 +114,15 @@ struct Merged {
             default: break;
         }
     }
-    VkImageLayout resolveLayout() const {
-        if (attachmentDepth) return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        if (depthRead) return VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;  // sampling allowed too
-        if (color) return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        if (storage || (transferSrc && transferDst) || (sampled && (transferSrc || transferDst))) return VK_IMAGE_LAYOUT_GENERAL;
-        if (transferSrc) return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        if (transferDst) return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        if (sampled) return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        return VK_IMAGE_LAYOUT_GENERAL;
+    rhi::Layout resolveLayout() const {
+        if (attachmentDepth) return rhi::Layout::DepthStencilAttachment;
+        if (depthRead) return rhi::Layout::DepthStencilReadOnly;  // sampling allowed too
+        if (color) return rhi::Layout::ColorAttachment;
+        if (storage || (transferSrc && transferDst) || (sampled && (transferSrc || transferDst))) return rhi::Layout::General;
+        if (transferSrc) return rhi::Layout::TransferSrc;
+        if (transferDst) return rhi::Layout::TransferDst;
+        if (sampled) return rhi::Layout::ShaderReadOnly;
+        return rhi::Layout::General;
     }
 };
 
@@ -162,39 +130,39 @@ struct Merged {
 
 // ============================================================================ RGContext
 
-VkImage RGContext::image(RGTexture t) const {
+rhi::Texture RGContext::image(RGTexture t) const {
     const auto& tex = graph->textures_[t.id];
     return tex.imported ? tex.import.image : graph->pool_[static_cast<size_t>(tex.pooled)].image;
 }
-VkImageView RGContext::view(RGTexture t) const {
+rhi::TextureView RGContext::view(RGTexture t) const {
     const auto& tex = graph->textures_[t.id];
     return tex.imported ? tex.import.view : graph->pool_[static_cast<size_t>(tex.pooled)].view;
 }
-VkImageView RGContext::layerView(RGTexture t, uint32_t layer) const {
+rhi::TextureView RGContext::layerView(RGTexture t, uint32_t layer) const {
     const auto& tex = graph->textures_[t.id];
-    const std::vector<VkImageView>& views = tex.imported ? tex.import.layerViews : graph->pool_[static_cast<size_t>(tex.pooled)].layerViews;
+    const std::vector<rhi::TextureView>& views = tex.imported ? tex.import.layerViews : graph->pool_[static_cast<size_t>(tex.pooled)].layerViews;
     if (layer < views.size()) return views[layer];
-    return layer == 0 ? view(t) : VK_NULL_HANDLE;
+    return layer == 0 ? view(t) : rhi::TextureView{};
 }
 const RGTextureDesc& RGContext::desc(RGTexture t) const { return graph->textures_[t.id].desc; }
-VkBuffer RGContext::buffer(RGBuffer b) const {
+rhi::Buffer RGContext::buffer(RGBuffer b) const {
     const auto& buf = graph->buffers_[b.id];
     return buf.imported ? buf.import.buffer : graph->bufferPool_[static_cast<size_t>(buf.pooled)].buffer;
 }
-VkDeviceSize RGContext::bufferOffset(RGBuffer b) const {
+uint64_t RGContext::bufferOffset(RGBuffer b) const {
     const auto& buf = graph->buffers_[b.id];
     return buf.imported ? buf.import.offset : 0;
 }
-VkDeviceSize RGContext::bufferSize(RGBuffer b) const { return graph->buffers_[b.id].size; }
+uint64_t RGContext::bufferSize(RGBuffer b) const { return graph->buffers_[b.id].size; }
 
 // ============================================================================ RGBuilder
 
 RGTexture RGBuilder::create(std::string_view name, const RGTextureDesc& desc) { return {graph_.addTexture(name, desc)}; }
 
-RGBuffer RGBuilder::createBuffer(std::string_view name, VkDeviceSize size) {
+RGBuffer RGBuilder::createBuffer(std::string_view name, uint64_t size) {
     RenderGraph::Buffer b;
     b.name = std::string(name);
-    b.size = std::max<VkDeviceSize>(size, 16);
+    b.size = std::max<uint64_t>(size, 16);
     graph_.buffers_.push_back(std::move(b));
     return {static_cast<uint32_t>(graph_.buffers_.size() - 1)};
 }
@@ -245,53 +213,30 @@ const RGTextureDesc& RGBuilder::desc(RGTexture t) const { return graph_.textures
 RenderGraph::RenderGraph() = default;
 RenderGraph::~RenderGraph() { shutdown(); }
 
-void RenderGraph::init(VulkanContext& context) {
-    ctx_ = &context;
-    bindVulkan(context);
-    VkPhysicalDeviceProperties props;
-    vkGetPhysicalDeviceProperties(context.physicalDevice(), &props);
-    timestampPeriodNs_ = props.limits.timestampPeriod;
-    if (props.limits.timestampComputeAndGraphics) {
-        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qi.queryCount = kMaxTimedPasses * 2 * VulkanContext::kFramesInFlight;
-        if (vkCreateQueryPool(context.device(), &qi, nullptr, &timestamps_) != VK_SUCCESS) timestamps_ = VK_NULL_HANDLE;
-    }
+void RenderGraph::init(rhi::Device& device) {
+    device_ = &device;
+    timestampPeriodNs_ = device.caps().timestampPeriodNs;
+    if (device.caps().timestamps) timestamps_ = device.createTimestampPool(kMaxTimedPasses * 2 * rhi::Device::kFramesInFlight);
 }
 
 void RenderGraph::shutdown() {
-    if (!ctx_) return;
+    if (!device_) return;
     for (PooledImage& image : pool_) destroyPooled(image);
     pool_.clear();
-    for (PooledBuffer& b : bufferPool_) {
-        VmaAllocator allocator = ctx_->allocator();
-        VkBuffer buffer = b.buffer;
-        VmaAllocation allocation = b.allocation;
-        ctx_->defer([=] { vmaDestroyBuffer(allocator, buffer, allocation); });
-    }
+    for (PooledBuffer& b : bufferPool_) device_->destroyBuffer(b.buffer);
     bufferPool_.clear();
     if (timestamps_) {
-        VkDevice device = ctx_->device();
-        VkQueryPool pool = timestamps_;
-        ctx_->defer([=] { vkDestroyQueryPool(device, pool, nullptr); });
-        timestamps_ = VK_NULL_HANDLE;
+        device_->destroyQueryPool(timestamps_);
+        timestamps_ = {};
     }
-    ctx_ = nullptr;
+    device_ = nullptr;
 }
 
 void RenderGraph::destroyPooled(PooledImage& image) {
-    if (!ctx_ || !image.image) return;
-    VkDevice device = ctx_->device();
-    VmaAllocator allocator = ctx_->allocator();
-    VkImage img = image.image;
-    VkImageView view = image.view;
-    std::vector<VkImageView> layers = image.layerViews;
-    VmaAllocation allocation = image.allocation;
-    ctx_->defer([=] {
-        for (VkImageView v : layers) vkDestroyImageView(device, v, nullptr);
-        vkDestroyImageView(device, view, nullptr);
-        vmaDestroyImage(allocator, img, allocation);
-    });
+    if (!device_ || !image.image) return;
+    for (rhi::TextureView v : image.layerViews) device_->destroyView(v);
+    device_->destroyView(image.view);
+    device_->destroyTexture(image.image);
     image = {};
 }
 
@@ -305,7 +250,7 @@ void RenderGraph::begin(uint32_t frameIndex) {
     namedTextures_.clear();
     namedBuffers_.clear();
     // Several graphs may run in one frame (scene view + previews): the first one is measured.
-    const uint64_t frameNumber = ctx_ ? ctx_->frameNumber() + 1 : 0;  // +1: 0 means "never"
+    const uint64_t frameNumber = device_ ? device_->frameNumber() + 1 : 0;  // +1: 0 means "never"
     timing_ = timestamps_ && timedFrame_[frameIndex] != frameNumber;
     if (timing_) {
         readTimings();
@@ -414,36 +359,33 @@ int RenderGraph::acquireImage(const Texture& t) {
     PooledImage p;
     p.desc = t.desc;
     p.usage = t.usage;
-    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ci.imageType = VK_IMAGE_TYPE_2D;
-    ci.format = t.desc.format;
-    ci.extent = {t.desc.width, t.desc.height, 1};
-    ci.mipLevels = t.desc.mips;
-    ci.arrayLayers = t.desc.layers;
-    ci.samples = static_cast<VkSampleCountFlagBits>(std::max(1u, t.desc.samples));
-    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = t.usage;
-    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    VmaAllocationCreateInfo ai{};
-    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ci, &ai, &p.image, &p.allocation, nullptr) != VK_SUCCESS) {
+    rhi::TextureDesc td;
+    td.format = t.desc.format;
+    td.width = t.desc.width;
+    td.height = t.desc.height;
+    td.mips = t.desc.mips;
+    td.layers = t.desc.layers;
+    td.samples = std::max(1u, t.desc.samples);
+    td.usage = t.usage;
+    p.image = device_->createTexture(td);
+    if (!p.image) {
         logError("render graph: cannot create texture '{}' ({}x{})", t.name, t.desc.width, t.desc.height);
         return -1;
     }
-    const VkImageAspectFlags aspect = aspectOf(t.desc.format);
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = p.image;
-    vi.viewType = t.desc.layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = t.desc.format;
-    vi.subresourceRange = {aspect & ~VK_IMAGE_ASPECT_STENCIL_BIT, 0, t.desc.mips, 0, t.desc.layers};
-    vkCreateImageView(ctx_->device(), &vi, nullptr, &p.view);
+    const rhi::Aspect aspect = aspectOf(t.desc.format) & ~rhi::aspect::Stencil;
+    rhi::ViewDesc vd;
+    vd.type = t.desc.layers > 1 ? rhi::ViewType::Tex2DArray : rhi::ViewType::Tex2D;
+    vd.aspect = aspect;
+    vd.mipCount = t.desc.mips;
+    vd.layerCount = t.desc.layers;
+    p.view = device_->createView(p.image, vd);
     if (t.desc.layers > 1)
         for (uint32_t l = 0; l < t.desc.layers; ++l) {
-            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            vi.subresourceRange = {aspect & ~VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, l, 1};
-            VkImageView v = VK_NULL_HANDLE;
-            vkCreateImageView(ctx_->device(), &vi, nullptr, &v);
-            p.layerViews.push_back(v);
+            vd.type = rhi::ViewType::Tex2D;
+            vd.mipCount = 1;
+            vd.baseLayer = l;
+            vd.layerCount = 1;
+            p.layerViews.push_back(device_->createView(p.image, vd));
         }
     p.bytes = uint64_t{t.desc.width} * t.desc.height * t.desc.layers * bytesPerPixel(t.desc.format);
     p.busy = true;
@@ -468,14 +410,11 @@ int RenderGraph::acquireBuffer(const Buffer& b) {
     }
     PooledBuffer p;
     p.size = b.size;
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = b.size;
-    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-               VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    VmaAllocationCreateInfo ai{};
-    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateBuffer(ctx_->allocator(), &bi, &ai, &p.buffer, &p.allocation, nullptr) != VK_SUCCESS) {
+    p.buffer = device_->createBuffer({b.size,
+                                      rhi::buffer_usage::Storage | rhi::buffer_usage::Uniform | rhi::buffer_usage::Vertex | rhi::buffer_usage::Index |
+                                          rhi::buffer_usage::Indirect | rhi::buffer_usage::TransferSrc | rhi::buffer_usage::TransferDst,
+                                      rhi::Memory::GpuOnly});
+    if (!p.buffer) {
         logError("render graph: cannot create buffer '{}' ({} bytes)", b.name, b.size);
         return -1;
     }
@@ -489,17 +428,16 @@ int RenderGraph::acquireBuffer(const Buffer& b) {
 
 void RenderGraph::planBuffer(Pass& pass, Buffer& b, RGUsage usage, bool write) {
     const UsageState s = usageState(usage, write);
-    const VkAccessFlags2 access = write ? s.access : (s.access & ~kWriteAccess);
+    const rhi::Access access = write ? s.access : (s.access & ~kWriteAccess);
     if (write || (s.stages & ~b.visibleStages)) {
         if (b.writeStages || (write && b.readStages)) {
-            VkBufferMemoryBarrier2 bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-            bb.srcStageMask = b.writeStages | (write ? b.readStages : 0);
-            bb.srcAccessMask = b.writeAccess;
-            bb.dstStageMask = s.stages;
-            bb.dstAccessMask = access;
-            bb.srcQueueFamilyIndex = bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            rhi::BufferBarrier bb;
+            bb.srcStages = b.writeStages | (write ? b.readStages : 0);
+            bb.srcAccess = b.writeAccess;
+            bb.dstStages = s.stages;
+            bb.dstAccess = access;
             bb.offset = b.imported ? b.import.offset : 0;
-            bb.size = b.imported ? b.import.size : VK_WHOLE_SIZE;
+            bb.size = b.imported ? b.import.size : UINT64_MAX;
             pass.bufferBarriers.push_back(bb);  // the buffer handle is filled in at execute()
         }
         if (write) {
@@ -560,7 +498,7 @@ void RenderGraph::compile() {
             t.writeAccess = t.import.access & kWriteAccess;
             t.readStages = 0;
             t.visibleStages = 0;
-            t.content = t.import.layout != VK_IMAGE_LAYOUT_UNDEFINED;
+            t.content = t.import.layout != rhi::Layout::Undefined;
         }
     }
     for (Buffer& b : buffers_) {
@@ -599,7 +537,7 @@ void RenderGraph::compile() {
                     ++stats_.textures;
                     if (t.pooled >= 0) {
                         const PooledImage& pi = pool_[static_cast<size_t>(t.pooled)];
-                        t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+                        t.layout = rhi::Layout::Undefined;
                         t.writeStages = pi.stages;
                         t.writeAccess = pi.access;
                         t.content = false;
@@ -619,8 +557,8 @@ void RenderGraph::compile() {
             Texture& t = textures_[id];
             if (!t.imported && t.pooled < 0) continue;  // could not be created
             const Merged& m = merged[id];
-            const VkImageLayout layout = m.resolveLayout();
-            const VkAccessFlags2 access = m.write ? m.access : (m.access & ~kWriteAccess);
+            const rhi::Layout layout = m.resolveLayout();
+            const rhi::Access access = m.write ? m.access : (m.access & ~kWriteAccess);
             // Render targets that are cleared or fully overwritten do not need their old content.
             bool discard = !t.content;
             if (m.write) {
@@ -635,16 +573,15 @@ void RenderGraph::compile() {
                 // only for the last write (or transition)
                 const bool needed = layoutChange || (m.write ? (t.writeStages | t.readStages) != 0 : t.writeStages != 0);
                 if (needed) {
-                    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-                    b.srcStageMask = (layoutChange || m.write) ? (t.writeStages | t.readStages) : t.writeStages;
-                    if (!b.srcStageMask) b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-                    b.srcAccessMask = t.writeAccess;
-                    b.dstStageMask = m.stages;
-                    b.dstAccessMask = access;
-                    b.oldLayout = discard ? VK_IMAGE_LAYOUT_UNDEFINED : t.layout;
+                    rhi::TextureBarrier b;
+                    b.srcStages = (layoutChange || m.write) ? (t.writeStages | t.readStages) : t.writeStages;
+                    if (!b.srcStages) b.srcStages = rhi::stage::None;
+                    b.srcAccess = t.writeAccess;
+                    b.dstStages = m.stages;
+                    b.dstAccess = access;
+                    b.oldLayout = discard ? rhi::Layout::Undefined : t.layout;
                     b.newLayout = layout;
-                    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                    b.subresourceRange = {aspectOf(t.desc.format), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+                    b.aspect = aspectOf(t.desc.format);
                     p.imageBarriers.push_back(b);  // the image is filled in at execute()
                     p.imageBarrierTargets.push_back(id);
                     ++stats_.barriers;
@@ -710,10 +647,7 @@ void RenderGraph::compile() {
     for (PooledBuffer& pb : bufferPool_) {
         pb.busy = false;
         if (pb.buffer && frame_ - pb.lastFrame > 30) {
-            VmaAllocator allocator = ctx_->allocator();
-            VkBuffer buffer = pb.buffer;
-            VmaAllocation allocation = pb.allocation;
-            ctx_->defer([=] { vmaDestroyBuffer(allocator, buffer, allocation); });
+            device_->destroyBuffer(pb.buffer);
             pb = {};
         }
     }
@@ -727,14 +661,13 @@ void RenderGraph::compile() {
 // ---------------------------------------------------------------------------- execute
 
 void RenderGraph::readTimings() {
-    if (!timestamps_ || !ctx_) return;
+    if (!timestamps_ || !device_) return;
     std::vector<std::string>& names = timedNames_[frameIndex_];
     lastTimes_.clear();
     if (!names.empty()) {
         const uint32_t base = frameIndex_ * kMaxTimedPasses * 2;
         std::vector<uint64_t> t(names.size() * 2, 0);
-        if (vkGetQueryPoolResults(ctx_->device(), timestamps_, base, static_cast<uint32_t>(t.size()), t.size() * sizeof(uint64_t), t.data(),
-                                  sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        if (device_->timestamps(timestamps_, base, static_cast<uint32_t>(t.size()), t.data())) {
             for (size_t i = 0; i < names.size(); ++i)
                 if (t[i * 2 + 1] >= t[i * 2])
                     lastTimes_.emplace_back(names[i], static_cast<float>(static_cast<double>(t[i * 2 + 1] - t[i * 2]) * timestampPeriodNs_ / 1e6));
@@ -743,7 +676,7 @@ void RenderGraph::readTimings() {
     names.clear();
 }
 
-void RenderGraph::execute(VkCommandBuffer cmd) {
+void RenderGraph::execute(rhi::CommandList& cmd) {
     ME_PROFILE_SCOPE("Render graph: execute");
     if (!compiled_) compile();
     info_.clear();
@@ -752,15 +685,14 @@ void RenderGraph::execute(VkCommandBuffer cmd) {
     const uint32_t queryBase = frameIndex_ * kMaxTimedPasses * 2;
     if (timing_) {
         timed.clear();
-        vkCmdResetQueryPool(cmd, timestamps_, queryBase, kMaxTimedPasses * 2);
+        cmd.resetQueries(timestamps_, queryBase, kMaxTimedPasses * 2);
     }
 
-    RGContext ctx;
-    ctx.cmd = cmd;
+    RGContext ctx(cmd);
     ctx.frameIndex = frameIndex_;
     ctx.graph = this;
-    std::vector<VkImageMemoryBarrier2> images;
-    std::vector<VkBufferMemoryBarrier2> buffers;
+    std::vector<rhi::TextureBarrier>& images = images_;
+    std::vector<rhi::BufferBarrier>& buffers = buffersScratch_;
 
     for (Pass& p : passes_) {
         RGPassInfo info;
@@ -782,99 +714,82 @@ void RenderGraph::execute(VkCommandBuffer cmd) {
         buffers.clear();
         for (size_t i = 0; i < p.imageBarriers.size(); ++i) {
             const Texture& t = textures_[p.imageBarrierTargets[i]];
-            VkImageMemoryBarrier2 b = p.imageBarriers[i];
-            b.image = t.imported ? t.import.image : pool_[static_cast<size_t>(t.pooled)].image;
+            rhi::TextureBarrier b = p.imageBarriers[i];
+            b.texture = t.imported ? t.import.image : pool_[static_cast<size_t>(t.pooled)].image;
             images.push_back(b);
         }
         for (size_t i = 0; i < p.bufferBarriers.size(); ++i) {
             const Buffer& buf = buffers_[p.bufferBarrierTargets[i]];
-            VkBufferMemoryBarrier2 b = p.bufferBarriers[i];
+            rhi::BufferBarrier b = p.bufferBarriers[i];
             b.buffer = buf.imported ? buf.import.buffer : bufferPool_[static_cast<size_t>(buf.pooled)].buffer;
             buffers.push_back(b);
         }
-        if (!images.empty() || !buffers.empty()) {
-            VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            dep.imageMemoryBarrierCount = static_cast<uint32_t>(images.size());
-            dep.pImageMemoryBarriers = images.data();
-            dep.bufferMemoryBarrierCount = static_cast<uint32_t>(buffers.size());
-            dep.pBufferMemoryBarriers = buffers.data();
-            vkCmdPipelineBarrier2(cmd, &dep);
-        }
+        cmd.barrier(images, buffers);
 
         const bool timedPass = timing_ && timed.size() < kMaxTimedPasses;
-        if (timedPass) {
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timestamps_, queryBase + static_cast<uint32_t>(timed.size()) * 2);
-        }
+        if (timedPass) cmd.writeTimestamp(rhi::stage::TopOfPipe, timestamps_, queryBase + static_cast<uint32_t>(timed.size()) * 2);
 
         ctx.extent = {0, 0};
         ctx.colorCount = 0;
-        ctx.depthFormat = VK_FORMAT_UNDEFINED;
+        ctx.depthFormat = rhi::Format::Undefined;
         ctx.samples = 1;
         if (p.type == RGPassType::Raster) {
-            VkRenderingAttachmentInfo colors[8]{};
-            VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            rhi::RenderingInfo ri;
             uint32_t width = UINT32_MAX, height = UINT32_MAX;
-            auto attach = [&](const Attachment& a, VkRenderingAttachmentInfo& out, bool isDepth) {
+            const uint32_t passIndex = static_cast<uint32_t>(&p - passes_.data());
+            auto attach = [&](const Attachment& a, bool isDepth, rhi::TextureView& view, rhi::LoadOp& load, rhi::StoreOp& store) {
                 const Texture& t = textures_[a.texture.id];
-                out = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-                out.imageView = a.layer > 0 ? ctx.layerView(a.texture, a.layer) : ctx.view(a.texture);
-                if (t.desc.layers > 1) out.imageView = ctx.layerView(a.texture, a.layer);
-                out.imageLayout = isDepth ? (a.depthWrite ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)
-                                          : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-                out.loadOp = a.load == RGLoad::Load ? VK_ATTACHMENT_LOAD_OP_LOAD
-                             : a.load == RGLoad::Clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                                       : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-                const bool usedLater = t.imported || t.lastUse > static_cast<uint32_t>(&p - passes_.data());
-                out.storeOp = (usedLater && (!isDepth || a.depthWrite)) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-                if (isDepth) {
-                    out.clearValue.depthStencil = {a.clear[0], 0};
-                    if (!a.depthWrite) out.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
-                } else {
-                    std::memcpy(out.clearValue.color.float32, a.clear.data(), sizeof(float) * 4);
-                }
+                view = a.layer > 0 ? ctx.layerView(a.texture, a.layer) : ctx.view(a.texture);
+                if (t.desc.layers > 1) view = ctx.layerView(a.texture, a.layer);
+                load = a.load == RGLoad::Load ? rhi::LoadOp::Load : a.load == RGLoad::Clear ? rhi::LoadOp::Clear : rhi::LoadOp::DontCare;
+                const bool usedLater = t.imported || t.lastUse > passIndex;
+                store = (usedLater && (!isDepth || a.depthWrite)) ? rhi::StoreOp::Store : rhi::StoreOp::DontCare;
+                if (isDepth && !a.depthWrite) store = rhi::StoreOp::None;
                 width = std::min(width, t.desc.width);
                 height = std::min(height, t.desc.height);
                 ctx.samples = std::max(1u, t.desc.samples);
             };
             for (uint32_t c = 0; c < p.colorCount; ++c) {
+                rhi::ColorTarget& out = ri.colors[c];
                 if (p.colors[c].texture) {
-                    attach(p.colors[c], colors[c], false);
+                    attach(p.colors[c], false, out.view, out.load, out.store);
+                    out.layout = rhi::Layout::ColorAttachment;
+                    std::memcpy(out.clear, p.colors[c].clear.data(), sizeof(float) * 4);
                     ctx.colorFormats[c] = textures_[p.colors[c].texture.id].desc.format;
                 } else {
-                    colors[c] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-                    colors[c].imageView = VK_NULL_HANDLE;
-                    ctx.colorFormats[c] = VK_FORMAT_UNDEFINED;
+                    out = {};
+                    ctx.colorFormats[c] = rhi::Format::Undefined;
                 }
+                ri.colorFormats[c] = ctx.colorFormats[c];
             }
             if (p.hasDepth) {
-                attach(p.depth, depth, true);
+                attach(p.depth, true, ri.depth.view, ri.depth.load, ri.depth.store);
+                ri.depth.layout = p.depth.depthWrite ? rhi::Layout::DepthStencilAttachment : rhi::Layout::DepthStencilReadOnly;
+                ri.depth.clearDepth = p.depth.clear[0];
+                ri.depth.clearStencil = 0;
                 ctx.depthFormat = textures_[p.depth.texture.id].desc.format;
+                ri.depth.stencil = hasStencil(ctx.depthFormat);
+                ri.hasDepth = true;
+                ri.depthFormat = ctx.depthFormat;
             }
             if (width == UINT32_MAX) width = height = 1;
             ctx.extent = {width, height};
             ctx.colorCount = p.colorCount;
-            VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-            ri.renderArea = {{0, 0}, {width, height}};
-            ri.layerCount = 1;
-            ri.colorAttachmentCount = p.colorCount;
-            ri.pColorAttachments = colors;
-            if (p.hasDepth) {
-                ri.pDepthAttachment = &depth;
-                if (hasStencil(ctx.depthFormat)) ri.pStencilAttachment = &depth;
-            }
-            vkCmdBeginRendering(cmd, &ri);
-            VkViewport vp{0, 0, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
-            VkRect2D scissor{{0, 0}, {width, height}};
-            vkCmdSetViewport(cmd, 0, 1, &vp);
-            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            ri.width = width;
+            ri.height = height;
+            ri.colorCount = p.colorCount;
+            ri.samples = ctx.samples;
+            cmd.beginRendering(ri);
+            cmd.setViewport({0, 0, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f});
+            cmd.setScissor({0, 0, width, height});
             if (p.execute) p.execute(ctx);
-            vkCmdEndRendering(cmd);
+            cmd.endRendering();
         } else if (p.execute) {
             p.execute(ctx);
         }
 
         if (timedPass) {
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamps_, queryBase + static_cast<uint32_t>(timed.size()) * 2 + 1);
+            cmd.writeTimestamp(rhi::stage::AllCommands, timestamps_, queryBase + static_cast<uint32_t>(timed.size()) * 2 + 1);
             timed.push_back(p.name);
         }
     }
@@ -882,31 +797,25 @@ void RenderGraph::execute(VkCommandBuffer cmd) {
     // ---- imported textures to the state their owner asked for
     images.clear();
     for (Texture& t : textures_) {
-        if (!t.imported || t.import.finalLayout == VK_IMAGE_LAYOUT_UNDEFINED) continue;
+        if (!t.imported || t.import.finalLayout == rhi::Layout::Undefined) continue;
         if (t.layout == t.import.finalLayout && !t.writeAccess) continue;
-        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        b.srcStageMask = t.writeStages | t.readStages;
-        if (!b.srcStageMask) b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-        b.srcAccessMask = t.writeAccess;
-        b.dstStageMask = t.import.finalStages;
-        b.dstAccessMask = t.import.finalAccess;
-        b.oldLayout = t.content ? t.layout : VK_IMAGE_LAYOUT_UNDEFINED;
+        rhi::TextureBarrier b;
+        b.srcStages = t.writeStages | t.readStages;
+        if (!b.srcStages) b.srcStages = rhi::stage::None;
+        b.srcAccess = t.writeAccess;
+        b.dstStages = t.import.finalStages;
+        b.dstAccess = t.import.finalAccess;
+        b.oldLayout = t.content ? t.layout : rhi::Layout::Undefined;
         b.newLayout = t.import.finalLayout;
-        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = t.import.image;
-        b.subresourceRange = {aspectOf(t.desc.format), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+        b.texture = t.import.image;
+        b.aspect = aspectOf(t.desc.format);
         images.push_back(b);
         t.layout = t.import.finalLayout;
         t.writeStages = t.import.finalStages;
         t.writeAccess = 0;
         t.readStages = 0;
     }
-    if (!images.empty()) {
-        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dep.imageMemoryBarrierCount = static_cast<uint32_t>(images.size());
-        dep.pImageMemoryBarriers = images.data();
-        vkCmdPipelineBarrier2(cmd, &dep);
-    }
+    cmd.barrier(images);
 }
 
 }  // namespace me::render

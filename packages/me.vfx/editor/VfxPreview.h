@@ -14,7 +14,7 @@ namespace me::vfxgraph {
 class VfxPreview {
 public:
     ~VfxPreview();
-    bool init(render::VulkanContext& context, render::AssetLoader loader);
+    bool init(rhi::Device& context, render::AssetLoader loader);
     void shutdown();
     bool ready() const { return renderer_ != nullptr; }
 
@@ -30,7 +30,7 @@ public:
 
     // Draws the image (orbit: drag, zoom: wheel) at the cursor; the next renderOffscreen() fills it.
     void draw(ImVec2 size);
-    void renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float time);
+    void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time);
 
     render::SceneRenderer::EffectStats stats() const;
     std::string error() const;
@@ -46,12 +46,12 @@ public:
 private:
     static constexpr uint64_t kPreviewAsset = 0x7666785072657669ull;  // "vfxPrevi": never a real asset id
 
-    render::VulkanContext* context_ = nullptr;
+    rhi::Device* context_ = nullptr;
     std::unique_ptr<render::SceneRenderer> renderer_;
     std::shared_ptr<vfx::CompiledEffect> effect_;
     render::MeshHandle plane_ = 0, sphere_ = 0;
     static constexpr uint32_t kPreviewEntity = 1;  // the stand-in model of Position: Mesh (This Entity's Model)
-    VkDescriptorSet texture_ = VK_NULL_HANDLE;
+    uint64_t texture_ = 0;  // ImGui texture (uiAddTexture)
     uint32_t width_ = 0, height_ = 0;
     bool wanted_ = false;
     uint32_t restart_ = 0;

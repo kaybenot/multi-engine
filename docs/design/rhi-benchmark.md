@@ -187,3 +187,19 @@ Vulkan 1.3 (B na tym samym urządzeniu co A):
 | vfx | 0.498 | 0.505 | +1.4% | 2.128 | 2.156 | +1.3% |
 
 Obrazy (`--compare` z obrazami punktu odniesienia): na 1.3 i na 1.2 wszystkie sceny „same”, średnia różnica 0.000 (VFX 0.04–0.08, 0.03–0.10% pikseli: kolejność cząstek).
+
+## Etap 2: warstwa RHI, cały renderer na RHI (A = punkt odniesienia, B = etap 2)
+
+`scripts\render-bench-ab.ps1 -Rounds 6`, p10, najlepszy z 6 przebiegów. CPU w B to zapis listy poleceń (`SceneRenderer::render`) **plus** jej tłumaczenie na `vkCmd*` w backendzie (`Device::lastTranslateMs()`, przy wysłaniu klatki) — razem to, co kosztowało samo `render()` w A. Tłumaczenie obejmuje też pusty pass UI (ImGui), którego A nie mierzyło.
+
+| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.128 | 0.130 | +1.6% | 0.784 | 0.784 | +0.0% |
+| many | 2.637 | 2.644 | +0.3% | 5.807 | 5.832 | +0.4% |
+| outdoor | 0.485 | 0.487 | +0.4% | 2.991 | 3.063 | +2.4% (przebiegi A: 2.99–4.84) |
+| vfx | 0.506 | 0.520 | +2.8% | 1.360 | 1.405 | +3.3% (przebiegi A: 1.36–5.48) |
+
+- CPU w granicach ±3%. VFX (+2.8%) jest najbliżej granicy: symulacja cząstek to wiele małych poleceń (dispatch, bariery, push constants), więc koszt zapisu do listy jest tu najbardziej widoczny. Pozostaje pod obserwacją w kolejnych etapach.
+- GPU: polecenia wysyłane do GPU są te same (te same `vkCmd*` w tej samej kolejności, obrazy identyczne), więc różnice to szum; przy scenach „outdoor” i „vfx” przebiegi samego A różnią się 1.6–4×.
+- Obrazy (`--compare`): simple, many, outdoor — różnica 0.000; vfx 0.079 (0.08% pikseli, kolejność cząstek).
+- Pierwszy pomiar etapu 2 mierzył tylko zapis listy i pokazywał −50…−75% CPU — to było porównanie nieuczciwe (tłumaczenie poza pomiarem), dlatego dodane `lastTranslateMs()`.

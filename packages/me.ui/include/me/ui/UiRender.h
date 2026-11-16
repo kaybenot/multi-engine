@@ -38,7 +38,7 @@ public:
 private:
     std::unordered_map<AssetId, ImFont*> fonts_;
     std::unordered_map<AssetId, bool> failedFonts_;
-    std::unordered_map<uint64_t, uint64_t> textures_;  // VkImageView -> VkDescriptorSet
+    std::unordered_map<uint64_t, uint64_t> textures_;  // rhi::TextureView -> ImGui texture (uiAddTexture)
     render::SceneRenderer* renderer_ = nullptr;
 };
 

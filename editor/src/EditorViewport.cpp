@@ -330,7 +330,7 @@ void EditorApp::drawViewport() {
     ImVec2 avail = ImGui::GetContentRegionAvail();
     requestedViewportSize_ = ImVec2(std::max(avail.x, 16.0f), std::max(avail.y, 16.0f));
     viewportOrigin_ = ImGui::GetCursorScreenPos();
-    ImGui::Image(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(viewportTexture_))), viewportSize_);
+    ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(viewportTexture_))), viewportSize_);
     const bool hovered = ImGui::IsItemHovered();
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -663,7 +663,7 @@ render::SceneView EditorApp::currentSceneView() {
     return view;
 }
 
-void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
+void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     ME_PROFILE_SCOPE("Editor: scene view");
     scene_->setRenderPath(project_.settings.get<RenderingSettings>().renderPath);  // Project Settings > Rendering
     scene_->setMaxLights(project_.settings.get<RenderingSettings>().maxLights);

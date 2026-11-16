@@ -1,7 +1,11 @@
 #pragma once
-// Vulkan device + swapchain + frames in flight.
+// The Vulkan backend of the RHI (me/rhi/Rhi.h): device + swapchain + frames in flight.
 //
-// Design notes (the foundation the real renderer grows on):
+// Renderer code talks to rhi::Device and rhi::CommandList only. This header is for the backend
+// itself, for AppWindow and for places marked Vulkan-only (docs/design/rhi.md, "Miejsca
+// Vulkan-only"): they may reach the native handles (instance(), device(), native(...)).
+//
+// Design notes:
 //  - Vulkan is loaded at run time through volk: building needs no SDK, running needs only a driver.
 //  - Vulkan 1.3, or Vulkan 1.2 with VK_KHR_dynamic_rendering and VK_KHR_synchronization2 (the same
 //    functions under their KHR names: aliasVulkanFunctions() makes the core names work), plus buffer
@@ -9,12 +13,16 @@
 //    map 1:1 to D3D12/Metal concepts, which keeps future backends simple.
 //  - kFramesInFlight frames are recorded while the GPU works on previous ones. Resources that a
 //    frame may still use are destroyed through defer(), never immediately.
+//  - Command lists are translated in one call (record()): one vkCmd* per command.
 #include <functional>
 #include <string>
 #include <vector>
 
 #include <volk.h>
 #include <vk_mem_alloc.h>
+
+#include "me/rhi/CommandList.h"
+#include "me/rhi/Rhi.h"
 
 struct SDL_Window;
 
@@ -25,42 +33,79 @@ struct ContextSettings {
     bool vsync = true;
 };
 
-class VulkanContext {
+class VulkanContext final : public rhi::Device {
 public:
-    static constexpr uint32_t kFramesInFlight = 2;
+    static constexpr uint32_t kFramesInFlight = rhi::Device::kFramesInFlight;
 
     struct Frame {
-        VkCommandBuffer cmd = VK_NULL_HANDLE;
-        uint32_t frameIndex = 0;  // 0..kFramesInFlight-1, for per-frame resources
+        rhi::CommandList* commands = nullptr;  // what the frame records (translated in endFrame)
+        uint32_t frameIndex = 0;               // 0..kFramesInFlight-1, for per-frame resources
         VkImage swapchainImage = VK_NULL_HANDLE;
         VkImageView swapchainView = VK_NULL_HANDLE;
         VkExtent2D extent{};
     };
 
+    VulkanContext() = default;
+    ~VulkanContext() override;
+    VulkanContext(const VulkanContext&) = delete;
+    VulkanContext& operator=(const VulkanContext&) = delete;
+
     bool init(SDL_Window* window, const ContextSettings& settings, std::string* error);
     void shutdown();
 
     // Returns false when there is nothing to draw into (minimized, swapchain being recreated).
-    // On success the swapchain image is in COLOR_ATTACHMENT_OPTIMAL and `cmd` is recording.
     bool beginFrame(Frame& out);
-    // Transitions the swapchain image for presentation, submits and presents.
+    // Translates the frame's commands, puts the swapchain image in the layout for presenting,
+    // submits and presents. The swapchain image is a color attachment while the commands run.
     void endFrame(const Frame& frame);
 
     void requestSwapchainRebuild() { swapchainDirty_ = true; }
-    void waitIdle() const;
 
-    // Runs `fn` once the GPU is guaranteed to be done with everything submitted so far.
-    void defer(std::function<void()> fn);
-    // Waits for the GPU and runs every deferred destruction now (before shutting down systems
-    // that deferred work refers to, e.g. the ImGui backend's textures).
-    void flushDeferred();
-    // Records and submits a one-off command buffer and waits for it (uploads, setup).
-    void immediate(const std::function<void(VkCommandBuffer)>& record);
+    // ---- rhi::Device
+    rhi::Buffer createBuffer(const rhi::BufferDesc& desc) override;
+    void destroyBuffer(rhi::Buffer buffer) override;
+    void* mapped(rhi::Buffer buffer) const override;
+    void flush(rhi::Buffer buffer, uint64_t offset, uint64_t size) override;
+    void invalidate(rhi::Buffer buffer, uint64_t offset, uint64_t size) override;
+    uint64_t bufferSize(rhi::Buffer buffer) const override;
+    uint64_t bufferAddress(rhi::Buffer buffer) const override;
+    rhi::Texture createTexture(const rhi::TextureDesc& desc) override;
+    void destroyTexture(rhi::Texture texture) override;
+    const rhi::TextureDesc& textureDesc(rhi::Texture texture) const override;
+    rhi::TextureView createView(rhi::Texture texture, const rhi::ViewDesc& desc) override;
+    void destroyView(rhi::TextureView view) override;
+    rhi::Sampler createSampler(const rhi::SamplerDesc& desc) override;
+    void destroySampler(rhi::Sampler sampler) override;
+    bool linearFilter(rhi::Format format) const override;
+    rhi::ShaderModule createShader(const rhi::ShaderCode& code, const char* name) override;
+    void destroyShader(rhi::ShaderModule module) override;
+    rhi::ResourceSetLayout createSetLayout(std::span<const rhi::ResourceBinding> bindings) override;
+    void destroySetLayout(rhi::ResourceSetLayout layout) override;
+    rhi::PipelineLayout createPipelineLayout(const rhi::PipelineLayoutDesc& desc) override;
+    void destroyPipelineLayout(rhi::PipelineLayout layout) override;
+    rhi::Pipeline createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) override;
+    rhi::Pipeline createComputePipeline(const rhi::ComputePipelineDesc& desc) override;
+    void destroyPipeline(rhi::Pipeline pipeline) override;
+    rhi::ResourceSetPool createSetPool(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) override;
+    void destroySetPool(rhi::ResourceSetPool pool) override;
+    void resetSetPool(rhi::ResourceSetPool pool) override;
+    rhi::ResourceSet allocateSet(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) override;
+    void freeSet(rhi::ResourceSetPool pool, rhi::ResourceSet set) override;
+    void updateSet(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) override;
+    rhi::QueryPool createTimestampPool(uint32_t count) override;
+    void destroyQueryPool(rhi::QueryPool pool) override;
+    bool timestamps(rhi::QueryPool pool, uint32_t first, uint32_t count, uint64_t* out) override;
+    void defer(std::function<void()> fn) override;
+    void flushDeferred() override;
+    void immediate(const std::function<void(rhi::CommandList&)>& record) override;
+    void waitIdle() override;
+    uint64_t frameNumber() const override { return frameNumber_; }
+    double lastTranslateMs() const override { return lastTranslateMs_; }
 
-    static void imageBarrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect, VkImageLayout from,
-                             VkImageLayout to, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
-                             VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess);
+    // Translates a command list into a Vulkan command buffer (recording).
+    void record(VkCommandBuffer cmd, const rhi::CommandList& list);
 
+    // ---- Vulkan-only: native handles (the backend, AppWindow, places marked Vulkan-only)
     VkInstance instance() const { return instance_; }
     VkPhysicalDevice physicalDevice() const { return gpu_; }
     VkDevice device() const { return device_; }
@@ -72,8 +117,8 @@ public:
     const std::string& gpuName() const { return gpuName_; }
     // The Vulkan version the device is used at (VK_API_VERSION_1_2 or VK_API_VERSION_1_3).
     uint32_t apiVersion() const { return apiVersion_; }
-    bool depthClampSupported() const { return depthClamp_; }
-    uint64_t frameNumber() const { return frameNumber_; }
+    VkImage nativeImage(rhi::Texture texture) const;
+    VkBuffer nativeBuffer(rhi::Buffer buffer) const;
 
 private:
     struct FrameData {
@@ -82,11 +127,13 @@ private:
         VkFence inFlight = VK_NULL_HANDLE;
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         std::vector<std::function<void()>> deletions;
+        rhi::CommandList commands;
     };
 
     bool createSwapchain(std::string* error);
     void destroySwapchain();
     bool rebuildSwapchain();
+    void fillCaps(bool shaderInt64);
 
     SDL_Window* window_ = nullptr;
     ContextSettings settings_;
@@ -100,7 +147,6 @@ private:
     VmaAllocator allocator_ = VK_NULL_HANDLE;
     std::string gpuName_;
     uint32_t apiVersion_ = 0;
-    bool depthClamp_ = false;
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swapchainFormat_ = VK_FORMAT_UNDEFINED;
@@ -117,6 +163,20 @@ private:
 
     VkCommandPool immediatePool_ = VK_NULL_HANDLE;
     VkFence immediateFence_ = VK_NULL_HANDLE;
+    rhi::CommandList immediateCommands_;
+    bool inImmediate_ = false;
+    double lastTranslateMs_ = 0.0;
+
+    // record(): scratch arrays reused between lists (no allocation once grown)
+    std::vector<VkImageMemoryBarrier2> imageBarriers_;
+    std::vector<VkBufferMemoryBarrier2> bufferBarriers_;
+    std::vector<VkMemoryBarrier2> memoryBarriers_;
+    std::vector<VkBuffer> vertexBuffers_;
+    std::vector<VkDeviceSize> vertexOffsets_;
+    std::vector<VkDescriptorSet> sets_;
+    std::vector<VkBufferImageCopy> bufferImageCopies_;
+    std::vector<VkImageCopy> imageCopies_;
+    std::vector<VkBufferCopy> bufferCopies_;
 };
 
 // On a Vulkan 1.2 device the 1.3 functions the engine uses come from extensions under their KHR
@@ -133,10 +193,9 @@ inline void aliasVulkanFunctions() {
     if (!vkCmdWriteTimestamp2) vkCmdWriteTimestamp2 = vkCmdWriteTimestamp2KHR;
 }
 
-// Loads the Vulkan functions of the calling library. Vulkan is reached through volk, whose
-// function pointers are per library (each .dll / .so that calls Vulkan has its own copy), so
-// every library that calls vk* functions itself does this once before its first call, e.g. in
-// its renderer's init(). Cheap when already done. Inline on purpose: it must run in the
+// Loads the Vulkan functions of the calling library (Vulkan-only places outside me.graphics).
+// Vulkan is reached through volk, whose function pointers are per library (each .dll / .so that
+// calls Vulkan has its own copy). Cheap when already done. Inline on purpose: it must run in the
 // library that calls Vulkan, not in me.graphics.
 // Hidden on ELF platforms: an inline function is otherwise merged across shared libraries, and
 // every library would end up loading the first library's pointers instead of its own.

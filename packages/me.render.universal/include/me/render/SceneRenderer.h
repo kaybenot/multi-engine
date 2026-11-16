@@ -82,7 +82,8 @@
 #include "me/render/RenderGraph.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/RendererFeature.h"
-#include "me/render/VulkanContext.h"
+#include "me/rhi/CommandList.h"
+#include "me/rhi/Rhi.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/runtime/ProjectSettings.h"
@@ -296,19 +297,19 @@ public:
     SceneRenderer(const SceneRenderer&) = delete;
     SceneRenderer& operator=(const SceneRenderer&) = delete;
 
-    static constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;     // the output (sRGB-encoded values)
-    static constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;  // the camera color while drawing (linear)
-    static constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
+    static constexpr rhi::Format kColorFormat = rhi::Format::RGBA8Unorm;     // the output (sRGB-encoded values)
+    static constexpr rhi::Format kHdrFormat = rhi::Format::RGBA16Float;  // the camera color while drawing (linear)
+    static constexpr rhi::Format kDepthFormat = rhi::Format::D32Float;
 
     // Loads mesh data for an asset id (e.g. from Library/Imported/<id>.mesh). Return false if missing.
     using MeshLoader = std::function<bool(uint64_t assetId, MeshData& out)>;
 
     // maxMaterials: how many materials can exist at once (previews need only a few).
-    bool init(VulkanContext& context, const std::string& shaderDirectory, std::string* error, uint32_t maxMaterials = 4096);
+    bool init(rhi::Device& context, const std::string& shaderDirectory, std::string* error, uint32_t maxMaterials = 4096);
     void shutdown();
     void setMeshLoader(MeshLoader loader) { loader_ = std::move(loader); }
     void setAssetLoader(AssetLoader loader) { assetLoader_ = std::move(loader); }
-    VulkanContext& context() { return *ctx_; }
+    rhi::Device& device() { return *ctx_; }
 
     // How lights are applied (Project Settings > Rendering). Only clustered forward exists today.
     void setRenderPath(RenderPath path) { renderPath_ = path; }
@@ -345,8 +346,8 @@ public:
     // asset (mesh, texture, shader, material) and every material that may depend on it.
     void invalidateAsset(uint64_t assetId);
     void invalidateAllAssets();
-    // A texture asset as loaded for drawing (VK_NULL_HANDLE if missing), e.g. for UI previews.
-    VkImageView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
+    // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews.
+    rhi::TextureView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
     // Why the last attempt to load this material failed ("" if it did not).
     std::string materialError(uint64_t assetId) const;
 
@@ -378,7 +379,7 @@ public:
 
     // Records drawing into `cmd`. Afterwards the color image is in SHADER_READ_ONLY_OPTIMAL. Positions
     // are world positions; the GPU gets them relative to a render origin near the camera (see SceneView::renderOrigin).
-    void render(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
+    void render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
 
     // Renderer features (Project Settings > Rendering > Renderer Features). Cheap to call every
     // frame: features are recreated only when the list (or a registered type) changes.
@@ -390,7 +391,7 @@ public:
     const RenderGraph& graph() const { return graph_; }
 
     // ---- for renderer features and other code that records into this renderer's passes
-    VkPipelineLayout pipelineLayout() const { return layout_; }
+    rhi::PipelineLayout pipelineLayout() const { return layout_; }
     // Makes sure a material's property block is uploaded this frame (materials drawn by a feature
     // that no object uses). Call while the graph is being built (RendererFeature::record).
     void useMaterial(MaterialHandle material);
@@ -402,7 +403,7 @@ public:
     bool isTransparent(MaterialHandle material) const;  // blends with what is behind it
     // Pipeline of a material for the given targets (cached). For full-screen materials `depth` is
     // ignored. depthTest / depthWrite / cull: -1 = the material's. samples: of the targets (MSAA).
-    VkPipeline pipelineFor(MaterialHandle material, VkFormat color, VkFormat depth, int depthTest = -1, int depthWrite = -1, int cull = -1,
+    rhi::Pipeline pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest = -1, int depthWrite = -1, int cull = -1,
                            uint32_t samples = 1);
     // Records the draws of DrawRenderers / a full-screen material into the current raster pass
     // (inside RGExecute of a pass declared like RenderContext does it).
@@ -422,21 +423,19 @@ public:
     EffectStats effectStats() const;
     std::string effectError(uint64_t assetId) const;
 
-    VkImageView colorView() const { return targets_[current_].color.view; }
-    VkImageView depthView() const { return targets_[current_].depth.view; }
-    VkImage colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
+    rhi::TextureView colorView() const { return targets_[current_].color.view; }
+    rhi::TextureView depthView() const { return targets_[current_].depth.view; }
+    rhi::Texture colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
     uint32_t width() const { return targets_[current_].width; }
     uint32_t height() const { return targets_[current_].height; }
 
 private:
     struct Image {
-        VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
     };
     struct Buffer {
-        VkBuffer buffer = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Buffer buffer = {};
         void* mapped = nullptr;
         size_t capacity = 0;  // bytes
     };
@@ -451,7 +450,7 @@ private:
         // skinned meshes
         Buffer skin;                                // SkinVertex per vertex
         uint32_t boneCount = 0;
-        VkDescriptorSet skinSet = VK_NULL_HANDLE;   // the skinning pass's set 1: vertices + skin
+        rhi::ResourceSet skinSet = {};   // the skinning pass's set 1: vertices + skin
     };
     struct GpuTexture {
         Image image;
@@ -460,23 +459,23 @@ private:
     };
     // A pipeline of a shader for other targets / states than the scene's (renderer features).
     struct PipelineVariant {
-        VkFormat color = VK_FORMAT_UNDEFINED;
-        VkFormat depth = VK_FORMAT_UNDEFINED;
+        rhi::Format color = rhi::Format::Undefined;
+        rhi::Format depth = rhi::Format::Undefined;
         int depthTest = -1, depthWrite = -1, cull = -1;
         uint32_t samples = 1;
-        VkPipeline pipeline = VK_NULL_HANDLE;
+        rhi::Pipeline pipeline = {};
         bool failed = false;
     };
     struct GpuShader {
         std::shared_ptr<const CompiledShader> meta;
-        VkPipeline pipeline = VK_NULL_HANDLE;
+        rhi::Pipeline pipeline = {};
         std::vector<PipelineVariant> variants;
         const char* vsEntry = "vsMain";
         const char* psEntry = "psMain";
-        VkPipeline shadowPipeline = VK_NULL_HANDLE;  // depth-only, created on first use
-        VkFormat shadowFormat = VK_FORMAT_UNDEFINED; // the depth format it was made for
+        rhi::Pipeline shadowPipeline = {};  // depth-only, created on first use
+        rhi::Format shadowFormat = rhi::Format::Undefined; // the depth format it was made for
         bool shadowFailed = false;
-        VkPipeline prepassPipeline[4] = {};  // depth + normals prepass (1, 2, 4, 8 samples), created on first use
+        rhi::Pipeline prepassPipeline[4] = {};  // depth + normals prepass (1, 2, 4, 8 samples), created on first use
         bool prepassFailed[4] = {};
         uint64_t asset = 0;  // 0: built-in or transient
         bool alive = false;
@@ -485,7 +484,7 @@ private:
         ShaderHandle shader = 0;
         MaterialFile values;
         std::vector<uint8_t> block;       // property values (texel sizes filled in)
-        VkDescriptorSet textures = VK_NULL_HANDLE;
+        rhi::ResourceSet textures = {};
         uint64_t asset = 0;               // 0: default or transient
         bool alive = false;
         bool dirty = true;                // descriptor set / block to (re)build
@@ -495,25 +494,25 @@ private:
     struct FrameRing {
         Buffer buffer;
         size_t used = 0;
-        uint64_t frame = UINT64_MAX;  // VulkanContext::frameNumber() of the data in it
-        std::vector<VkDescriptorPool> pools;
+        uint64_t frame = UINT64_MAX;  // rhi::Device::frameNumber() of the data in it
+        std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;              // pools[pool] is the one being allocated from
-        std::vector<VkDescriptorPool> inputPools;  // pass input sets (set 2)
+        std::vector<rhi::ResourceSetPool> inputPools;  // pass input sets (set 2)
         size_t inputPool = 0;
         Buffer skinned;                            // GPU skinning output (device local)
         size_t skinnedUsed = 0;
-        std::vector<VkDescriptorPool> skinPools;   // the skinning pass's set 0
+        std::vector<rhi::ResourceSetPool> skinPools;   // the skinning pass's set 0
         size_t skinPool = 0;
         bool timed = false;           // GPU timestamps taken by this frame's first render()
     };
     // Shadow map textures (one set per renderer; the passes of a frame run in order on one queue).
     struct ShadowMaps {
         Image cascades;                         // texture array, one layer per cascade
-        std::vector<VkImageView> cascadeLayers; // a 2D view of each layer (render targets)
+        std::vector<rhi::TextureView> cascadeLayers; // a 2D view of each layer (render targets)
         uint32_t cascadeCount = 0, cascadeResolution = 0;
         Image atlas;
         uint32_t atlasSize = 0;
-        VkFormat format = VK_FORMAT_UNDEFINED;
+        rhi::Format format = rhi::Format::Undefined;
         Image dummyArray, dummy;                // 1x1, depth 1: bound when there are no shadows
     };
     // One shadow view drawn this frame: its frame data and its casters (in shadowCasters_).
@@ -527,13 +526,13 @@ private:
 
     // Pipeline creation: what the pipeline draws into and how.
     struct PipelineDesc {
-        VkShaderModule vs = VK_NULL_HANDLE, ps = VK_NULL_HANDLE;
+        rhi::ShaderModule vs = {}, ps = {};
         const char* vsEntry = "vsMain";
         const char* psEntry = "psMain";
         bool meshes = true;                       // mesh + instance vertex input (false: SV_VertexID only)
         ShaderRenderState state;
-        VkFormat color = kHdrFormat;              // UNDEFINED: no color target
-        VkFormat depth = kDepthFormat;            // UNDEFINED: no depth target
+        rhi::Format color = kHdrFormat;              // UNDEFINED: no color target
+        rhi::Format depth = kDepthFormat;            // UNDEFINED: no depth target
         bool shadow = false;                      // shadow caster: depth clamp, LESS_OR_EQUAL, writes depth
         int depthTest = -1, depthWrite = -1, cull = -1;  // overrides of state
         uint32_t samples = 1;                     // MSAA sample count of the targets
@@ -549,17 +548,17 @@ private:
         uint32_t renderWidth = 0, renderHeight = 0;  // of color and depth until post-processing
         bool colorStarted = false, depthStarted = false;
         RGTexture cascades, atlas;     // shadow maps (invalid when none)
-        VkDescriptorSet frameSet = VK_NULL_HANDLE;
-        VkDescriptorSet casterSet = VK_NULL_HANDLE;
+        rhi::ResourceSet frameSet = {};
+        rhi::ResourceSet casterSet = {};
         size_t frameOffset = 0;
-        VkDeviceSize casterInstanceOffset = 0;
-        VkBuffer ringBuffer = VK_NULL_HANDLE;
-        VkDeviceSize instanceOffset = 0;
+        uint64_t casterInstanceOffset = 0;
+        rhi::Buffer ringBuffer = {};
+        uint64_t instanceOffset = 0;
         size_t opaqueCount = 0;
         bool shadowMapsBound = false;
         std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
-        VkDescriptorSet skinFrameSet = VK_NULL_HANDLE;  // palettes + output
-        VkBuffer skinnedBuffer = VK_NULL_HANDLE;
+        rhi::ResourceSet skinFrameSet = {};  // palettes + output
+        rhi::Buffer skinnedBuffer = {};
     };
     // One skinned item of this render(): its palette rows in the frame ring, its output vertices.
     struct SkinJob {
@@ -580,19 +579,19 @@ private:
     friend class Vfx;
     friend class TerrainRenderer;
 
-    VkPipeline createPipeline(const PipelineDesc& desc);
+    rhi::Pipeline createPipeline(const PipelineDesc& desc);
     void runFeatures(InjectionPoint point);
     void destroyFeatures();
-    VkDescriptorSet allocateInputSet(uint32_t frameIndex);
+    rhi::ResourceSet allocateInputSet(uint32_t frameIndex);
     void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
     void drawPrepass(RGContext& c, size_t begin, size_t end);
     // Two sorted items that one instanced draw can cover (same mesh part and material, not skinned).
     bool sameDraw(size_t a, size_t b) const;
     // GPU skinning: plans this render()'s jobs, records the compute pass, binds a draw's vertices.
     void planSkinning(uint32_t frameIndex);
-    void recordSkinning(VkCommandBuffer cmd);
+    void recordSkinning(rhi::CommandList& cmd);
     bool skinnedItem(size_t item) const { return item < skinnedOffset_.size() && skinnedOffset_[item] != kNotSkinned; }
-    void bindMeshVertices(VkCommandBuffer cmd, size_t item, const GpuMesh& mesh) const;
+    void bindMeshVertices(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh) const;
     bool createSkinning(const std::string& shaderDirectory);
     void drawGrid(RGContext& c);
     // Renderer extensions (RendererExtension.h): created from the registry (again when it changes),
@@ -605,52 +604,52 @@ private:
     // Motion vectors of the items that moved since the last frame (over the camera's motion).
     void drawObjectMotion(RGContext& c);
     bool createMotionPipeline(const std::string& shaderDirectory);
-    VkPipeline motionPipeline_ = VK_NULL_HANDLE;
+    rhi::Pipeline motionPipeline_ = {};
     std::vector<uint32_t> movingItems_;   // indices into sorted_
-    VkDeviceSize prevInstanceOffset_ = 0; // their last transforms in the frame ring (one per moving item)
-    bool createImage(Image& out, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
+    uint64_t prevInstanceOffset_ = 0; // their last transforms in the frame ring (one per moving item)
+    bool createImage(Image& out, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width, uint32_t height,
                      uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
     void destroyImageLater(Image& image);
     void destroyBufferLater(Buffer& buffer);
-    bool createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible);
+    bool createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
     // shadowFormat != UNDEFINED: a depth-only shadow caster pipeline (ps may be null).
     static constexpr ShaderHandle kNoShader = UINT32_MAX;
     // handle: the shader the pipeline is for (its entry point names), kNoShader = vsMain / psMain
-    VkPipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader);
-    VkPipeline shadowPipelineFor(ShaderHandle shader);
-    VkPipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1);
+    rhi::Pipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader);
+    rhi::Pipeline shadowPipelineFor(ShaderHandle shader);
+    rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1);
     // MSAA samples this frame may use (the quality level clamped to what the device supports), 1 = off.
     uint32_t msaaSamples() const;
     void destroyShadowPipelines();
     bool ensureShadowMaps();  // false: no shadows this frame
     void destroyShadowMaps();
     void planShadows(const SceneView& view, size_t opaqueCount);
-    void recordShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet, VkBuffer buffer, VkDeviceSize instanceOffset);
+    void recordShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, rhi::Buffer buffer, uint64_t instanceOffset);
     void beginRingFrame(uint32_t frameIndex);
     uint8_t* reserve(uint32_t frameIndex, size_t bytes, size_t& offset);  // nullptr when out of memory
-    VkDescriptorSet allocateFrameSet(uint32_t frameIndex);
+    rhi::ResourceSet allocateFrameSet(uint32_t frameIndex);
     TextureHandle textureFor(uint64_t assetId);
     TextureHandle uploadTexture(const TextureData& data, uint64_t asset);
     void destroyTexture(GpuTexture& texture);
     ShaderHandle shaderFor(uint64_t assetId, std::string* error);
     MaterialHandle allocMaterial();
     void prepareMaterial(GpuMaterial& material);
-    VkSampler samplerFor(SamplerFilter filter, SamplerWrap wrap) const;
+    rhi::Sampler samplerFor(SamplerFilter filter, SamplerWrap wrap) const;
     void dropAssetMaterials();
-    void freeSetLater(VkDescriptorSet set);
+    void freeSetLater(rhi::ResourceSet set);
 
-    VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     MeshLoader loader_;
     AssetLoader assetLoader_;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout frameSetLayout_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout textureSetLayout_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout inputSetLayout_ = VK_NULL_HANDLE;  // set 2: pass inputs
-    VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
-    std::shared_ptr<VkDescriptorPool> poolRef_;  // shared with deferred frees
-    VkSampler samplers_[3][3] = {};  // [filter][wrap]
-    VkPipeline gridPipeline_ = VK_NULL_HANDLE;
+    rhi::PipelineLayout layout_ = {};
+    rhi::ResourceSetLayout frameSetLayout_ = {};
+    rhi::ResourceSetLayout textureSetLayout_ = {};
+    rhi::ResourceSetLayout inputSetLayout_ = {};  // set 2: pass inputs
+    rhi::ResourceSetPool descriptorPool_ = {};
+    std::shared_ptr<rhi::ResourceSetPool> poolRef_;  // shared with deferred frees
+    rhi::Sampler samplers_[3][3] = {};  // [filter][wrap]
+    rhi::Pipeline gridPipeline_ = {};
     std::vector<uint32_t> defaultVS_, defaultPS_;  // SPIR-V of the default shader
     struct Target {
         Image color;
@@ -671,10 +670,10 @@ private:
     // The render origin moves in steps of this size (m) on the XZ plane (see render()).
     static constexpr float kRenderOriginStep = 1000.0f;
     std::vector<DrawItem> rebased_;  // this frame's items in render space
-    void renderView(VkCommandBuffer cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
+    void renderView(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     std::vector<Target> targets_ = std::vector<Target>(1, Target{.used = true});
     TargetHandle current_ = 0;
-    FrameRing rings_[VulkanContext::kFramesInFlight];
+    FrameRing rings_[rhi::Device::kFramesInFlight];
     size_t alignment_ = 256;  // uniform / storage buffer offsets
     RenderPath renderPath_ = RenderPath::ClusteredForward;
     uint32_t maxLights_ = 4096;
@@ -701,17 +700,17 @@ private:
     std::unique_ptr<ScreenEffects> effects_;
     std::unique_ptr<Vfx> vfx_;
     std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass
-    VkSampler skySampler_ = VK_NULL_HANDLE;  // linear, clamped, mipmapped (frame set binding 13)
+    rhi::Sampler skySampler_ = {};  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;
     bool shadowsConfigured_ = false;  // setShadowSettings() was called
     std::unique_ptr<ShadowPlanner> shadowPlanner_;
     ShadowMaps shadowMaps_;
-    VkSampler shadowCompareSampler_ = VK_NULL_HANDLE;
-    VkSampler shadowPointSampler_ = VK_NULL_HANDLE;
+    rhi::Sampler shadowCompareSampler_ = {};
+    rhi::Sampler shadowPointSampler_ = {};
     bool shadowLinearFilter_ = true;   // D32 supports linear comparison filtering
     bool depthClamp_ = false;
-    VkSampleCountFlags msaaSupported_ = VK_SAMPLE_COUNT_1_BIT;  // color + depth targets, sampled
+    uint32_t msaaSupported_ = 1;  // sample counts (bit n: 2^n samples) of color + depth targets, sampled
     std::vector<uint32_t> shadowCasters_;        // indices into sorted_, per shadow draw
     std::vector<uint32_t> localCasters_;         // scratch: casters of every local view before caching
     std::vector<ShadowDraw> shadowDraws_;
@@ -728,12 +727,12 @@ private:
     std::unordered_map<uint64_t, std::string> materialErrors_;
     std::vector<DrawItem> sorted_;
     // GPU skinning
-    VkDescriptorSetLayout skinFrameLayout_ = VK_NULL_HANDLE;  // set 0: palettes, output
-    VkDescriptorSetLayout skinMeshLayout_ = VK_NULL_HANDLE;   // set 1: a mesh's vertices + skin
-    VkPipelineLayout skinLayout_ = VK_NULL_HANDLE;
-    VkPipeline skinPipeline_ = VK_NULL_HANDLE;                // null: skinning unavailable (bind poses)
-    VkDescriptorPool skinMeshPool_ = VK_NULL_HANDLE;
-    std::shared_ptr<VkDescriptorPool> skinPoolRef_;
+    rhi::ResourceSetLayout skinFrameLayout_ = {};  // set 0: palettes, output
+    rhi::ResourceSetLayout skinMeshLayout_ = {};   // set 1: a mesh's vertices + skin
+    rhi::PipelineLayout skinLayout_ = {};
+    rhi::Pipeline skinPipeline_ = {};                // null: skinning unavailable (bind poses)
+    rhi::ResourceSetPool skinMeshPool_ = {};
+    std::shared_ptr<rhi::ResourceSetPool> skinPoolRef_;
     std::vector<SkinJob> skinJobs_;
     std::vector<uint32_t> skinnedOffset_;  // per sorted_ item: byte offset of its skinned vertices, or kNotSkinned
     size_t skinPaletteBytes_ = 0;
@@ -750,8 +749,8 @@ private:
     ShaderHandle builtinShaders_[5] = {};
     MaterialHandle builtinMaterials_[5] = {};
     // GPU timing: three timestamps per frame in flight (start, shadows done, end)
-    VkQueryPool timestamps_ = VK_NULL_HANDLE;
-    bool timestampsWritten_[VulkanContext::kFramesInFlight] = {};
+    rhi::QueryPool timestamps_ = {};
+    bool timestampsWritten_[rhi::Device::kFramesInFlight] = {};
     float timestampPeriodNs_ = 0.0f;
 };
 

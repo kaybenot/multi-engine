@@ -14,7 +14,7 @@ namespace {
 class WaterExtension final : public RendererExtension {
 public:
     bool init(SceneRenderer&, const ExtensionInit& in, std::string* error) override {
-        return water_.init(*in.context, in.post, in.frameSetLayout, error);
+        return water_.init(*in.device, in.post, in.frameSetLayout, error);
     }
     void shutdown() override { water_.shutdown(); }
 

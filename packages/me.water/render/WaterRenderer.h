@@ -38,7 +38,7 @@ struct SceneWaters {
 
 class Water {
 public:
-    bool init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error);
+    bool init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout frameSetLayout, std::string* error);
     void shutdown();
 
     struct Inputs {
@@ -51,7 +51,7 @@ public:
         bool reflections = false;  // screen-space reflections of what is above the water
         Vec3 cameraPosition;
         uint32_t width = 0, height = 0;  // render resolution
-        const VkDescriptorSet* frameSet = nullptr;
+        const rhi::ResourceSet* frameSet = nullptr;
         const size_t* frameOffset = nullptr;
         std::function<void(RGBuilder&)> reads;  // what the surfaces read through the frame set
     };
@@ -66,14 +66,12 @@ public:
 
 private:
     struct Buffer {
-        VkBuffer buffer = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Buffer buffer = {};
         void* mapped = nullptr;
     };
     struct ImageArray {
-        VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
     };
     struct Spectrum {
         WaterSpectrum key;
@@ -91,45 +89,45 @@ private:
         uint32_t resolution = 0;
     };
 
-    bool createBuffer(Buffer& out, size_t bytes, VkBufferUsageFlags usage, bool hostVisible);
+    bool createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
     void destroyBuffer(Buffer& b);
     bool createArray(ImageArray& out, uint32_t layers);
     void destroyArray(ImageArray& a);
     Spectrum* spectrumFor(const WaterSpectrum& key);
     bool createGrid(Grid& grid, uint32_t resolution);
-    VkDescriptorSet writeSet(uint32_t frameIndex, VkBuffer uniform, VkDeviceSize offset, VkImageView storage, VkBuffer amplitudes, VkBuffer rows,
-                             VkImageView displacement, VkImageView derivatives, VkImageView color, VkImageView depth, VkBuffer phases);
-    VkPipeline surfacePipeline(VkFormat color, VkFormat depth);
-    VkPipeline underwaterPipeline(VkFormat color);
+    rhi::ResourceSet writeSet(uint32_t frameIndex, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::Buffer amplitudes, rhi::Buffer rows,
+                             rhi::TextureView displacement, rhi::TextureView derivatives, rhi::TextureView color, rhi::TextureView depth, rhi::Buffer phases);
+    rhi::Pipeline surfacePipeline(rhi::Format color, rhi::Format depth);
+    rhi::Pipeline underwaterPipeline(rhi::Format color);
     void beginFrame(uint32_t frameIndex);
 
-    VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     PostProcess* post_ = nullptr;
-    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkSampler repeat_ = VK_NULL_HANDLE, clamp_ = VK_NULL_HANDLE;
-    VkPipeline rows_ = VK_NULL_HANDLE, columns_ = VK_NULL_HANDLE, derivatives_ = VK_NULL_HANDLE;
-    std::unordered_map<uint64_t, VkPipeline> graphics_;
+    rhi::ResourceSetLayout setLayout_ = {};
+    rhi::PipelineLayout layout_ = {};
+    rhi::Sampler repeat_ = {}, clamp_ = {};
+    rhi::Pipeline rows_ = {}, columns_ = {}, derivatives_ = {};
+    std::unordered_map<uint64_t, rhi::Pipeline> graphics_;
     std::vector<std::unique_ptr<Spectrum>> spectra_;
     Grid oceanGrid_[2], localGrid_;  // ocean: 128 / 256 cells per side
     struct FramePools {
         uint64_t frame = UINT64_MAX;
-        std::vector<VkDescriptorPool> pools;
+        std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
         std::vector<Buffer> phases;  // e^{i w t} of one spectrum each (several views per frame: one each)
         size_t phase = 0;
-    } frames_[VulkanContext::kFramesInFlight];
+    } frames_[rhi::Device::kFramesInFlight];
     // this frame
     struct Draw {
         Spectrum* spectrum = nullptr;
-        VkBuffer uniform = VK_NULL_HANDLE;
-        VkDeviceSize offset = 0;
+        rhi::Buffer uniform = {};
+        uint64_t offset = 0;
         bool ocean = false;
     };
     std::vector<Draw> draws_;
     int underwater_ = -1;  // index into draws_
     uint32_t frameIndex_ = 0;
-    const VkDescriptorSet* frameSet_ = nullptr;
+    const rhi::ResourceSet* frameSet_ = nullptr;
     const size_t* frameOffset_ = nullptr;
     std::function<void(RGBuilder&)> reads_;
     uint32_t gridLevel_ = 1;

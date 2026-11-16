@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -152,7 +153,7 @@ Scene manyScene(SceneRenderer& renderer) {
         l.color[2] = rng.range(0.3f, 1);
         l.intensity = rng.range(2, 10) * kLumens;
         l.range = rng.range(5, 15);
-        l.castShadows = i < 24;  // a few shadowed local lights (point: 6 tiles each)
+        l.castShadows = i < 24;
         s.view.lighting.lights.push_back(l);
     }
     s.view.lighting.sunIntensity = 20000.0f;  // late afternoon: the local lights show
@@ -267,37 +268,12 @@ double mean(const std::vector<double>& v) {
     return v.empty() ? 0 : s / static_cast<double>(v.size());
 }
 
-void writePpm(VulkanContext& ctx, SceneRenderer& scene, const fs::path& path) {
-    const VkDeviceSize bytes = VkDeviceSize{W} * H * 4;
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bci.size = bytes;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO;
-    aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    VmaAllocationInfo info{};
-    if (vmaCreateBuffer(ctx.allocator(), &bci, &aci, &buffer, &allocation, &info) != VK_SUCCESS) return;
-    ctx.waitIdle();
-    ctx.immediate([&](VkCommandBuffer cmd) {
-        VulkanContext::imageBarrier(cmd, scene.colorImage(), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-                                    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        VkBufferImageCopy copy{};
-        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.imageExtent = {W, H, 1};
-        vkCmdCopyImageToBuffer(cmd, scene.colorImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
-        VulkanContext::imageBarrier(cmd, scene.colorImage(), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, 0,
-                                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    });
-    vmaInvalidateAllocation(ctx.allocator(), allocation, 0, bytes);
+void writePpm(rhi::Device& device, SceneRenderer& scene, const fs::path& path) {
+    const std::vector<uint8_t> px = rhi::readTexture(device, scene.colorImage(), W, H);
+    if (px.empty()) return;
     std::ofstream out(path, std::ios::binary);
     out << "P6\n" << W << " " << H << "\n255\n";
-    const auto* px = static_cast<const uint8_t*>(info.pMappedData);
-    for (size_t i = 0; i < bytes; i += 4) out.write(reinterpret_cast<const char*>(px + i), 3);
-    vmaDestroyBuffer(ctx.allocator(), buffer, allocation);
+    for (size_t i = 0; i < px.size(); i += 4) out.write(reinterpret_cast<const char*>(px.data() + i), 3);
 }
 
 bool readPpm(const fs::path& path, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgb) {
@@ -352,14 +328,16 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
         app.pollEvents({});
         app.beginUi();
         double cpu = 0;
-        app.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) {
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) {
             const auto t0 = std::chrono::steady_clock::now();
             renderer.render(cmd, frameIndex, s.view, s.items);
             cpu = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         });
         s.view.cut = false;
         if (f < warmup) continue;
-        r.cpuMs.push_back(cpu);
+        // what the frame cost the CPU to record: building + recording the list, and its translation
+        // into native commands by the backend (at submit)
+        r.cpuMs.push_back(cpu + app.device().lastTranslateMs());
         // passes of the same name in one frame (bloom levels, shadow tiles) are added up
         std::map<std::string, float> frame;
         for (const RGPassInfo& p : renderer.graph().passInfo()) {
@@ -389,22 +367,17 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
             s.view.deltaTime = dt;
             app.pollEvents({});
             app.beginUi();
-            app.endFrame([&](VkCommandBuffer cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
             s.view.cut = false;
         }
-        writePpm(app.context(), renderer, outDir / (s.name + ".ppm"));
+        writePpm(app.device(), renderer, outDir / (s.name + ".ppm"));
     }
     return r;
 }
 
-std::string gpuDescription(VulkanContext& ctx) {
-    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-    VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-    props.pNext = &driver;
-    vkGetPhysicalDeviceProperties2(ctx.physicalDevice(), &props);
-    const uint32_t v = props.properties.apiVersion;
-    return std::string(props.properties.deviceName) + ", " + driver.driverName + " " + driver.driverInfo + ", Vulkan " +
-           std::to_string(VK_API_VERSION_MAJOR(v)) + "." + std::to_string(VK_API_VERSION_MINOR(v)) + "." + std::to_string(VK_API_VERSION_PATCH(v));
+std::string gpuDescription(rhi::Device& device) {
+    const rhi::Caps& c = device.caps();
+    return c.adapterName + ", " + c.driver + ", " + c.apiVersion + " (" + rhi::backendName(c.backend) + " " + rhi::tierName(c.tier) + ")";
 }
 
 }  // namespace
@@ -412,7 +385,7 @@ std::string gpuDescription(VulkanContext& ctx) {
 int main(int argc, char** argv) {
     std::string which = "all", vfxDir, shaderDir = ME_SHADER_DIR;
     int frames = 300, warmup = 120, runs = 1;
-    bool validation = false;
+    bool validation = false, noImages = false;
     fs::path outDir, compareDir;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) which = argv[++i];
@@ -422,6 +395,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) outDir = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
+        else if (std::strcmp(argv[i], "--no-images") == 0) noImages = true;
         else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) compareDir = argv[++i];
         else if (std::strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shaderDir = argv[++i];
         else {
@@ -451,9 +425,8 @@ int main(int argc, char** argv) {
         std::printf("no GPU: %s\n", error.c_str());
         return 1;
     }
-    bindVulkan(app.context());
     SceneRenderer renderer;
-    if (!renderer.init(app.context(), ws.shaderDirectory, &error)) {
+    if (!renderer.init(app.device(), ws.shaderDirectory, &error)) {
         std::printf("renderer: %s\n", error.c_str());
         return 1;
     }
@@ -481,7 +454,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const std::string gpu = gpuDescription(app.context());
+    const std::string gpu = gpuDescription(app.device());
     std::printf("GPU: %s\n%dx%d, %d warm-up + %d measured frames, %d run(s)\n", gpu.c_str(), W, H, warmup, frames, runs);
     std::ofstream md(outDir / "bench.md", std::ios::app);
     md << "\n## " << gpu << " — " << W << "x" << H << ", " << frames << " frames\n";
@@ -499,7 +472,7 @@ int main(int argc, char** argv) {
     for (int run_ = 0; run_ < runs; ++run_)
         for (size_t si = 0; si < scenes.size(); ++si) {
             Scene& s = scenes[si];
-            const Result r = ::run(app, renderer, s, warmup, frames, outDir);
+            const Result r = ::run(app, renderer, s, warmup, frames, noImages ? fs::path() : outDir);
             std::string passes;
             for (const std::string& name : r.order) {
                 const auto& v = r.gpu.at(name);
@@ -563,7 +536,7 @@ int main(int argc, char** argv) {
             md << line;
         }
     }
-    app.context().waitIdle();
+    app.device().waitIdle();
     renderer.shutdown();
     app.shutdown();
     std::printf("vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");

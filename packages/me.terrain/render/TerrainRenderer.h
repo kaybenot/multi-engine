@@ -46,7 +46,7 @@ class TerrainRenderer {
 public:
     static constexpr uint32_t kGridQuads = 32;  // per patch side (= TerrainData::kLeafCells)
 
-    bool init(SceneRenderer& renderer, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error);
+    bool init(SceneRenderer& renderer, PostProcess* post, rhi::ResourceSetLayout frameSetLayout, std::string* error);
     void shutdown();
 
     struct Inputs {
@@ -63,9 +63,9 @@ public:
     bool visible() const { return !draws_.empty(); }
 
     // Inside the renderer's passes (set 0 bound by these with the given dynamic offsets).
-    void drawOpaque(RGContext& c, VkDescriptorSet frameSet, uint32_t frameOffset, uint32_t materialOffset);
-    void drawPrepass(RGContext& c, VkDescriptorSet frameSet, uint32_t frameOffset, uint32_t materialOffset);
-    void drawShadows(VkCommandBuffer cmd, VkDescriptorSet casterSet, uint32_t frameOffset, uint32_t materialOffset, int cascade, VkFormat depth,
+    void drawOpaque(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset);
+    void drawPrepass(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset);
+    void drawShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, uint32_t frameOffset, uint32_t materialOffset, int cascade, rhi::Format depth,
                      bool depthClamp);
 
     void invalidateTexture(uint64_t asset);  // a texture changed: rebuild the materials using it
@@ -78,15 +78,13 @@ public:
 
 private:
     struct Image {
-        VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
     };
     struct Buffer {
-        VkBuffer buffer = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Buffer buffer = {};
         void* mapped = nullptr;
-        VkDeviceSize size = 0;
+        uint64_t size = 0;
     };
     struct GpuData {
         std::shared_ptr<TerrainData> data;
@@ -113,20 +111,20 @@ private:
     struct Draw {
         GpuData* data = nullptr;
         GpuMaterial* material = nullptr;
-        VkDescriptorSet set = VK_NULL_HANDLE;
+        rhi::ResourceSet set = {};
         bool castShadows = true;
         ViewDraw camera;
         std::vector<ViewDraw> cascades;
     };
     struct Upload {
-        VkImage image;
-        std::vector<VkBufferImageCopy> copies;
+        rhi::Texture image;
+        std::vector<rhi::BufferTextureCopy> copies;
         uint32_t layers = 1;
     };
 
-    bool createImage(Image& out, VkFormat format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array);
+    bool createImage(Image& out, rhi::Format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array);
     void destroyImage(Image& image);
-    bool createBuffer(Buffer& out, VkDeviceSize bytes, VkBufferUsageFlags usage, bool hostVisible);
+    bool createBuffer(Buffer& out, uint64_t bytes, rhi::BufferUsage usage, bool hostVisible);
     void destroyBuffer(Buffer& b);
     GpuData* dataFor(uint64_t asset, const std::shared_ptr<TerrainData>& data);
     bool upload(GpuData& g);
@@ -135,36 +133,36 @@ private:
     void select(const TerrainData& data, Vec3 origin, const float* ranges, uint32_t levels, const float planes[6][4], bool skipNear,
                 std::vector<Patch> (&out)[5]) const;
     ViewDraw emit(std::vector<Patch> (&lists)[5]);
-    VkPipeline pipeline(int kind, VkFormat color, VkFormat depth, uint32_t samples, bool depthClamp);
-    void drawView(VkCommandBuffer cmd, const Draw& d, const ViewDraw& v, bool shadow);
-    void bindCommon(VkCommandBuffer cmd, VkDescriptorSet frameSet, uint32_t frameOffset, uint32_t materialOffset, const Draw& d);
+    rhi::Pipeline pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp);
+    void drawView(rhi::CommandList& cmd, const Draw& d, const ViewDraw& v, bool shadow);
+    void bindCommon(rhi::CommandList& cmd, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, const Draw& d);
 
     SceneRenderer* renderer_ = nullptr;
-    VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     PostProcess* post_ = nullptr;
-    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkSampler clamp_ = VK_NULL_HANDLE, repeat_ = VK_NULL_HANDLE;
+    rhi::ResourceSetLayout setLayout_ = {};
+    rhi::PipelineLayout layout_ = {};
+    rhi::Sampler clamp_ = {}, repeat_ = {};
     Buffer gridVertices_, gridIndices_;
     uint32_t quarterIndices_ = 0;  // indices of one quarter (the whole grid has four times as many)
-    std::unordered_map<uint64_t, VkPipeline> pipelines_;
+    std::unordered_map<uint64_t, rhi::Pipeline> pipelines_;
     std::unordered_map<uint64_t, std::unique_ptr<GpuData>> data_;
     std::unordered_map<uint64_t, std::unique_ptr<GpuMaterial>> materials_;
     Image whiteArray_;  // 1x1, 4 layers: paint planes / layer arrays of nothing
     uint64_t generation_ = 0;
     struct Frame {
         uint64_t frame = UINT64_MAX;
-        std::vector<VkDescriptorPool> pools;
+        std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
         Buffer instances, staging;
-        VkDeviceSize instancesUsed = 0, stagingUsed = 0;  // several renders a frame (thumbnails) append
-    } frames_[VulkanContext::kFramesInFlight];
+        uint64_t instancesUsed = 0, stagingUsed = 0;  // several renders a frame (thumbnails) append
+    } frames_[rhi::Device::kFramesInFlight];
     // this render
     std::vector<Draw> draws_;
     std::vector<Patch> instances_;
     std::vector<Upload> uploads_;
     uint32_t frameIndex_ = 0;
-    VkDeviceSize instanceBase_ = 0;  // where this render's instances start in the frame's buffer
+    uint64_t instanceBase_ = 0;  // where this render's instances start in the frame's buffer
     Vec3 frameCamera_;
     Stats stats_;
     bool ready_ = false;

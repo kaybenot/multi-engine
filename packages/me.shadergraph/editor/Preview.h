@@ -17,7 +17,7 @@ public:
     enum class Shape : int { Sphere, Cube, Plane };
 
     ~Preview();
-    bool init(render::VulkanContext& context, const render::AssetLoader& loader);
+    bool init(rhi::Device& context, const render::AssetLoader& loader);
     void shutdown();
     bool ready() const { return renderer_ != nullptr; }
 
@@ -32,18 +32,18 @@ public:
 
     // Draws the image (and handles orbiting) at the cursor; the next renderOffscreen() fills it.
     void draw(ImVec2 size);
-    void renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float time);
+    void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time);
 
     Shape shape = Shape::Sphere;
 
 private:
-    render::VulkanContext* context_ = nullptr;
+    rhi::Device* context_ = nullptr;
     std::unique_ptr<render::SceneRenderer> renderer_;
     render::MeshHandle meshes_[3] = {};
     render::ShaderHandle shader_ = 0;
     render::MaterialHandle material_ = 0;
     uint64_t asset_ = 0;
-    VkDescriptorSet texture_ = VK_NULL_HANDLE;
+    uint64_t texture_ = 0;  // ImGui texture (uiAddTexture)
     uint32_t width_ = 0, height_ = 0;
     bool wanted_ = false;  // draw() was called this frame
     float yaw_ = 0.6f, pitch_ = -0.35f, distance_ = 2.4f;

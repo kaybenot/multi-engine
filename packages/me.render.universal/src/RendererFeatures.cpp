@@ -249,7 +249,7 @@ RGLoad RenderContext::cameraDepthLoad() {
     return l;
 }
 
-RGTexture RenderContext::createTexture(std::string_view name, uint32_t width, uint32_t height, VkFormat format) {
+RGTexture RenderContext::createTexture(std::string_view name, uint32_t width, uint32_t height, rhi::Format format) {
     return graph_->createTexture(name, {width, height, format});
 }
 

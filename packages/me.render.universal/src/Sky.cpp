@@ -10,7 +10,7 @@
 namespace me::render {
 namespace {
 
-constexpr VkFormat kHdr = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 constexpr float kPi = 3.14159265358979f;
 constexpr uint32_t kTransmittanceW = 256, kTransmittanceH = 64, kMultiSize = 32, kSkyViewW = 192, kSkyViewH = 108;
 
@@ -96,73 +96,60 @@ void Sky::sunTransmittance(const PhysicalSkySettings& a, float altitudeMeters, V
 
 // ================================================================================== resources
 
-bool Sky::init(VulkanContext& context, PostProcess* post, std::string* error) {
+bool Sky::init(rhi::Device& context, PostProcess* post, std::string* error) {
     ctx_ = &context;
     post_ = post;
-    bindVulkan(context);
     // placeholders bound when there is no sky: a black cube and a black array (transmittance 1)
-    auto make = [&](VkImage& image, VmaAllocation& alloc, VkImageView& view, bool cube) {
-        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-        ici.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
-        ici.imageType = VK_IMAGE_TYPE_2D;
+    auto make = [&](rhi::Texture& image, rhi::TextureView& view, bool cube) {
+        rhi::TextureDesc ici;
+        ici.type = cube ? rhi::TextureType::Cube : rhi::TextureType::Tex2D;
         ici.format = kHdr;
-        ici.extent = {1, 1, 1};
-        ici.mipLevels = 1;
-        ici.arrayLayers = cube ? 6 : 1;
-        ici.samples = VK_SAMPLE_COUNT_1_BIT;
-        ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        VmaAllocationCreateInfo aci{};
-        aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-        if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &image, &alloc, nullptr) != VK_SUCCESS) return false;
-        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vci.image = image;
-        vci.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-        vci.format = kHdr;
-        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, cube ? 6u : 1u};
-        return vkCreateImageView(ctx_->device(), &vci, nullptr, &view) == VK_SUCCESS;
+        ici.layers = cube ? 6 : 1;
+        ici.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
+        image = ctx_->createTexture(ici);
+        if (!image) return false;
+        rhi::ViewDesc vci;
+        vci.type = cube ? rhi::ViewType::Cube : rhi::ViewType::Tex2DArray;
+        vci.aspect = rhi::aspect::Color;
+        vci.mipCount = 1;
+        vci.layerCount = cube ? 6u : 1u;
+        return static_cast<bool>(view = ctx_->createView(image, vci));
     };
     auto makeBuffer = [&](PostProcess::Buffer& b) {
-        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bci.size = 9 * 16;
-        bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        VmaAllocationCreateInfo aci{};
-        aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         b.size = 9 * 16;
-        return vmaCreateBuffer(ctx_->allocator(), &bci, &aci, &b.buffer, &b.allocation, nullptr) == VK_SUCCESS;
+        b.buffer = ctx_->createBuffer({9 * 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, rhi::Memory::GpuOnly});
+        return static_cast<bool>(b.buffer);
     };
-    if (!make(dummyCube_, dummyCubeAllocation_, dummyCubeView_, true) || !make(dummyArray_, dummyArrayAllocation_, dummyArrayView_, false) ||
-        !makeBuffer(dummyHarmonics_)) {
+    if (!make(dummyCube_, dummyCubeView_, true) || !make(dummyArray_, dummyArrayView_, false) || !makeBuffer(dummyHarmonics_)) {
         if (error) *error = "sky placeholders";
         return false;
     }
-    ctx_->immediate([&](VkCommandBuffer cmd) {
+    ctx_->immediate([&](rhi::CommandList& cmd) {
         for (int i = 0; i < 2; ++i) {
-            const VkImage image = i == 0 ? dummyCube_ : dummyArray_;
+            const rhi::Texture image = i == 0 ? dummyCube_ : dummyArray_;
             const uint32_t layers = i == 0 ? 6u : 1u;
-            VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-            b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-            b.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
-            b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            b.image = image;
-            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
-            VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            dep.imageMemoryBarrierCount = 1;
-            dep.pImageMemoryBarriers = &b;
-            vkCmdPipelineBarrier2(cmd, &dep);
-            VkClearColorValue value{};
-            value.float32[3] = 1.0f;  // aerial perspective: transmittance 1
-            vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &b.subresourceRange);
-            b.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
-            b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-            b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            vkCmdPipelineBarrier2(cmd, &dep);
+            rhi::TextureBarrier b;
+            b.srcStages = rhi::stage::None;
+            b.dstStages = rhi::stage::Clear;
+            b.dstAccess = rhi::access::TransferWrite;
+            b.oldLayout = rhi::Layout::Undefined;
+            b.newLayout = rhi::Layout::TransferDst;
+            b.texture = image;
+            b.aspect = rhi::aspect::Color;
+            b.mipCount = 1;
+            b.layerCount = layers;
+            cmd.barrier(b);
+            const float value[4] = {0, 0, 0, 1};  // aerial perspective: transmittance 1
+            cmd.clearColor(image, rhi::Layout::TransferDst, value, 0, 1, 0, layers);
+            b.srcStages = rhi::stage::Clear;
+            b.srcAccess = rhi::access::TransferWrite;
+            b.dstStages = rhi::stage::AllCommands;
+            b.dstAccess = rhi::access::ShaderSampledRead;
+            b.oldLayout = rhi::Layout::TransferDst;
+            b.newLayout = rhi::Layout::ShaderReadOnly;
+            cmd.barrier(b);
         }
-        vkCmdFillBuffer(cmd, dummyHarmonics_.buffer, 0, VK_WHOLE_SIZE, 0);
+        cmd.fillBuffer(dummyHarmonics_.buffer, 0, UINT64_MAX, 0);
     });
     // the passes need post-processing's descriptor layout and the shaders
     if (!post_) {
@@ -181,19 +168,10 @@ void Sky::destroyTarget(TargetState& t) {
     post_->destroyImage(t.transmittance);
     post_->destroyImage(t.multiScattering);
     post_->destroyBuffer(t.harmonics);
-    VkDevice device = ctx_->device();
-    VmaAllocator allocator = ctx_->allocator();
-    std::vector<VkImageView> views;
-    if (t.cubeView) views.push_back(t.cubeView);
-    for (VkImageView v : t.cubeMipViews)
-        if (v) views.push_back(v);
-    if (t.aerialStorage) views.push_back(t.aerialStorage);
-    const VkImage cube = t.cube;
-    const VmaAllocation cubeAlloc = t.cubeAllocation;
-    ctx_->defer([device, allocator, views, cube, cubeAlloc] {
-        for (VkImageView v : views) vkDestroyImageView(device, v, nullptr);
-        if (cube) vmaDestroyImage(allocator, cube, cubeAlloc);
-    });
+    ctx_->destroyView(t.cubeView);
+    for (rhi::TextureView v : t.cubeMipViews) ctx_->destroyView(v);
+    ctx_->destroyView(t.aerialStorage);
+    ctx_->destroyTexture(t.cube);
     post_->destroyImage(t.aerial);
     t = TargetState{};
 }
@@ -210,17 +188,17 @@ void Sky::shutdown() {
     if (post_)
         for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
-    VkDevice device = ctx_->device();
+    rhi::Device& device = *ctx_;
     for (auto& [k, p] : pipelines_)
-        if (p) vkDestroyPipeline(device, p, nullptr);
+        if (p) device.destroyPipeline(p);
     pipelines_.clear();
-    if (dummyCubeView_) vkDestroyImageView(device, dummyCubeView_, nullptr);
-    if (dummyArrayView_) vkDestroyImageView(device, dummyArrayView_, nullptr);
-    if (dummyCube_) vmaDestroyImage(ctx_->allocator(), dummyCube_, dummyCubeAllocation_);
-    if (dummyArray_) vmaDestroyImage(ctx_->allocator(), dummyArray_, dummyArrayAllocation_);
-    dummyCube_ = dummyArray_ = VK_NULL_HANDLE;
-    dummyCubeView_ = dummyArrayView_ = VK_NULL_HANDLE;
-    if (dummyHarmonics_.buffer) vmaDestroyBuffer(ctx_->allocator(), dummyHarmonics_.buffer, dummyHarmonics_.allocation);
+    if (dummyCubeView_) device.destroyView(dummyCubeView_);
+    if (dummyArrayView_) device.destroyView(dummyArrayView_);
+    device.destroyTexture(dummyCube_);
+    device.destroyTexture(dummyArray_);
+    dummyCube_ = dummyArray_ = {};
+    dummyCubeView_ = dummyArrayView_ = {};
+    device.destroyBuffer(dummyHarmonics_.buffer);
     dummyHarmonics_ = {};
     ready_ = false;
     post_ = nullptr;
@@ -228,40 +206,42 @@ void Sky::shutdown() {
 }
 
 bool Sky::createCube(TargetState& t) {
-    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    ici.imageType = VK_IMAGE_TYPE_2D;
+    rhi::TextureDesc ici;
+    ici.type = rhi::TextureType::Cube;
     ici.format = kHdr;
-    ici.extent = {kCubeSize, kCubeSize, 1};
-    ici.mipLevels = kCubeMips;
-    ici.arrayLayers = 6;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
-    VmaAllocationCreateInfo aci{};
-    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &t.cube, &t.cubeAllocation, nullptr) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = t.cube;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
-    vci.format = kHdr;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kCubeMips, 0, 6};
-    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &t.cubeView) != VK_SUCCESS) return false;
+    ici.width = kCubeSize;
+    ici.height = kCubeSize;
+    ici.mips = kCubeMips;
+    ici.layers = 6;
+    ici.usage = rhi::texture_usage::Sampled | rhi::texture_usage::Storage;
+    t.cube = ctx_->createTexture(ici);
+    if (!t.cube) return false;
+    rhi::ViewDesc vci;
+    vci.type = rhi::ViewType::Cube;
+    vci.aspect = rhi::aspect::Color;
+    vci.mipCount = kCubeMips;
+    vci.layerCount = 6;
+    if (!(t.cubeView = ctx_->createView(t.cube, vci))) return false;
     for (uint32_t m = 0; m < kCubeMips; ++m) {
-        vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, m, 1, 0, 6};
-        if (vkCreateImageView(ctx_->device(), &vci, nullptr, &t.cubeMipViews[m]) != VK_SUCCESS) return false;
+        vci.type = rhi::ViewType::Tex2DArray;
+        vci.baseMip = m;
+        vci.mipCount = 1;
+        if (!(t.cubeMipViews[m] = ctx_->createView(t.cube, vci))) return false;
     }
     // aerial perspective: kAerialSize slices of kAerialSize^2 cells
-    ici.flags = 0;
-    ici.extent = {kAerialSize, kAerialSize, 1};
-    ici.mipLevels = 1;
-    ici.arrayLayers = kAerialSize;
-    if (vmaCreateImage(ctx_->allocator(), &ici, &aci, &t.aerial.image, &t.aerial.allocation, nullptr) != VK_SUCCESS) return false;
-    vci.image = t.aerial.image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, kAerialSize};
-    if (vkCreateImageView(ctx_->device(), &vci, nullptr, &t.aerial.view) != VK_SUCCESS) return false;
-    return post_->createBuffer(t.harmonics, 9 * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+    ici.type = rhi::TextureType::Tex2D;
+    ici.width = ici.height = kAerialSize;
+    ici.mips = 1;
+    ici.layers = kAerialSize;
+    t.aerial.image = ctx_->createTexture(ici);
+    if (!t.aerial.image) return false;
+    rhi::ViewDesc avd;
+    avd.type = rhi::ViewType::Tex2DArray;
+    avd.aspect = rhi::aspect::Color;
+    avd.mipCount = 1;
+    avd.layerCount = kAerialSize;
+    if (!(t.aerial.view = ctx_->createView(t.aerial.image, avd))) return false;
+    return post_->createBuffer(t.harmonics, 9 * 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false);
 }
 
 Sky::Bindings Sky::bindings(uint32_t target) const {
@@ -335,29 +315,29 @@ bool Sky::record(const Inputs& in) {
     set4(p.night, atm.nightSky[0] * night, atm.nightSky[1] * night, atm.nightSky[2] * night);
     fillAtmosphere(atm, p);
     set4(p.ap, static_cast<float>(kAerialSize), kAerialDistance, std::max(atm.aerialPerspective, 0.0f));
-    auto upload = [&](const SkyParams& params, VkBuffer& buffer, VkDeviceSize& offset) {
+    auto upload = [&](const SkyParams& params, rhi::Buffer& buffer, uint64_t& offset) {
         return post.uploadParams(in.frameIndex, &params, sizeof(params), buffer, offset);
     };
-    VkBuffer baseBuffer = VK_NULL_HANDLE;
-    VkDeviceSize baseOffset = 0;
+    rhi::Buffer baseBuffer = {};
+    uint64_t baseOffset = 0;
     if (!upload(p, baseBuffer, baseOffset)) return false;
     frameUniform_ = baseBuffer;
     frameUniformOffset_ = baseOffset;
     const uint32_t frameIndex = in.frameIndex;
     PostProcess* kit = &post;
     // a compute pass: pipeline, the set's bindings (uniform filled in), dispatch size
-    auto dispatch = [frameIndex, kit](RGContext& c, VkPipeline pipeline, PostProcess::SetBindings sb, VkBuffer buffer, VkDeviceSize offset, uint32_t x,
+    auto dispatch = [frameIndex, kit](RGContext& c, rhi::Pipeline pipeline, PostProcess::SetBindings sb, rhi::Buffer buffer, uint64_t offset, uint32_t x,
                                       uint32_t y, uint32_t z, const float* push = nullptr) {
-        VkDescriptorSet set = kit->allocateSet(frameIndex);
+        rhi::ResourceSet set = kit->allocateSet(frameIndex);
         if (!set || !pipeline) return;
         sb.uniform = buffer;
         sb.uniformOffset = offset;
         sb.uniformSize = sizeof(SkyParams);
         kit->writeSet(set, sb);
-        vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-        vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kit->layout_, 0, 1, &set, 0, nullptr);
-        if (push) vkCmdPushConstants(c.cmd, kit->layout_, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT, 0, 32, push);
-        vkCmdDispatch(c.cmd, x, y, z);
+        c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
+        c.cmd.bindSets(rhi::BindPoint::Compute, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+        if (push) c.cmd.pushConstants(kit->layout_, rhi::shader_stage::Compute | rhi::shader_stage::Fragment | rhi::shader_stage::Vertex, 0, 32, push);
+        c.cmd.dispatch(x, y, z);
     };
 
     // ---- physical: transmittance + multiple scattering (when the atmosphere changed), the sky view
@@ -366,15 +346,15 @@ bool Sky::record(const Inputs& in) {
         const uint64_t hash = hashBytes(p.radii, sizeof(float) * 20);
         const bool bake = !t.lutsValid || t.atmosphereHash != hash;
         if (!t.transmittance.image) {
-            if (!post.createImage(t.transmittance, kHdr, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, kTransmittanceW, kTransmittanceH) ||
-                !post.createImage(t.multiScattering, kHdr, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, kMultiSize, kMultiSize))
+            if (!post.createImage(t.transmittance, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, kTransmittanceW, kTransmittanceH) ||
+                !post.createImage(t.multiScattering, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, kMultiSize, kMultiSize))
                 return false;
         }
         RGImportedTexture state;
-        state.layout = t.lutsValid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-        state.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        state.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        state.finalStages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        state.layout = t.lutsValid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+        state.stages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+        state.finalLayout = rhi::Layout::ShaderReadOnly;
+        state.finalStages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
         state.image = t.transmittance.image;
         state.view = t.transmittance.view;
         transmittance = g.importTexture("Sky Transmittance", {kTransmittanceW, kTransmittanceH, kHdr}, state);
@@ -385,10 +365,10 @@ bool Sky::record(const Inputs& in) {
         if (bake) {
             SkyParams tp = p;
             set4(tp.lut, static_cast<float>(kTransmittanceW), static_cast<float>(kTransmittanceH), 1.0f / kTransmittanceW, 1.0f / kTransmittanceH);
-            VkBuffer tb;
-            VkDeviceSize to;
+            rhi::Buffer tb;
+            uint64_t to;
             if (!upload(tp, tb, to)) return false;
-            const VkPipeline tpipe = post.computePipeline("sky.csTransmittance");
+            const rhi::Pipeline tpipe = post.computePipeline("sky.csTransmittance");
             g.addPass("Sky Transmittance", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.write(transmittance, RGUsage::StorageWrite);
                 return [=](RGContext& c) {
@@ -398,10 +378,10 @@ bool Sky::record(const Inputs& in) {
                 };
             });
             set4(tp.lut, static_cast<float>(kMultiSize), static_cast<float>(kMultiSize), 1.0f / kMultiSize, 1.0f / kMultiSize);
-            VkBuffer mb;
-            VkDeviceSize mo;
+            rhi::Buffer mb;
+            uint64_t mo;
             if (!upload(tp, mb, mo)) return false;
-            const VkPipeline mpipe = post.computePipeline("sky.csMultiScattering");
+            const rhi::Pipeline mpipe = post.computePipeline("sky.csMultiScattering");
             g.addPass("Sky Multiple Scattering", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.read(transmittance);
                 b.write(multi, RGUsage::StorageWrite);
@@ -418,10 +398,10 @@ bool Sky::record(const Inputs& in) {
         skyView = g.createTexture("Sky View", {kSkyViewW, kSkyViewH, kHdr});
         SkyParams vp = p;
         set4(vp.lut, static_cast<float>(kSkyViewW), static_cast<float>(kSkyViewH), 1.0f / kSkyViewW, 1.0f / kSkyViewH);
-        VkBuffer vb;
-        VkDeviceSize vo;
+        rhi::Buffer vb;
+        uint64_t vo;
         if (!upload(vp, vb, vo)) return false;
-        const VkPipeline vpipe = post.computePipeline("sky.csSkyView");
+        const rhi::Pipeline vpipe = post.computePipeline("sky.csSkyView");
         g.addPass("Sky View", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             b.read(transmittance);
             b.read(multi);
@@ -441,10 +421,10 @@ bool Sky::record(const Inputs& in) {
     RGImportedTexture cubeState;
     cubeState.image = t.cube;
     cubeState.view = t.cubeView;
-    cubeState.layout = t.cubeValid ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-    cubeState.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    cubeState.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    cubeState.finalStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    cubeState.layout = t.cubeValid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+    cubeState.stages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+    cubeState.finalLayout = rhi::Layout::ShaderReadOnly;
+    cubeState.finalStages = rhi::stage::FragmentShader | rhi::stage::ComputeShader;
     const RGTexture cube = g.importTexture("Sky Cubemap", {kCubeSize, kCubeSize, kHdr, 6, kCubeMips}, cubeState);
     const uint32_t frames = in.quality ? std::clamp<uint32_t>(in.quality->skyUpdateFrames, 1, 16) : 4;
     uint32_t firstFace = t.nextFace, faceCount = std::max<uint32_t>(1, (6 + frames - 1) / frames);
@@ -453,44 +433,41 @@ bool Sky::record(const Inputs& in) {
     t.nextFace = (firstFace + faceCount) % 6;
     SkyParams fp = p;
     set4(fp.faces, static_cast<float>(firstFace), static_cast<float>(faceCount), static_cast<float>(kCubeSize), 0.0f);  // no sun disk (sub-texel, beyond half floats)
-    VkBuffer fb;
-    VkDeviceSize fo;
+    rhi::Buffer fb;
+    uint64_t fo;
     if (!upload(fp, fb, fo)) return false;
-    const VkPipeline facesPipe = post.computePipeline("skycube.csSkyFaces");
-    const VkPipeline prefilterPipe = post.computePipeline("skycube.csSkyPrefilter");
-    const VkPipeline harmonicsPipe = post.computePipeline("skycube.csSkyHarmonics");
-    VkImageView mipViews[kCubeMips];
+    const rhi::Pipeline facesPipe = post.computePipeline("skycube.csSkyFaces");
+    const rhi::Pipeline prefilterPipe = post.computePipeline("skycube.csSkyPrefilter");
+    const rhi::Pipeline harmonicsPipe = post.computePipeline("skycube.csSkyHarmonics");
+    rhi::TextureView mipViews[kCubeMips];
     std::memcpy(mipViews, t.cubeMipViews, sizeof(mipViews));
-    const VkImageView cubeView = t.cubeView;
-    const VkImageView panorama = in.panorama;
+    const rhi::TextureView cubeView = t.cubeView;
+    const rhi::TextureView panorama = in.panorama;
     g.addPass("Sky Cubemap", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         if (transmittance) b.read(transmittance);
         if (skyView) b.read(skyView);
         b.readWrite(cube, RGUsage::StorageReadWrite);
         return [=](RGContext& c) {
             PostProcess::SetBindings sb;
-            sb.textures[0] = transmittance ? c.view(transmittance) : VK_NULL_HANDLE;
-            sb.textures[1] = skyView ? c.view(skyView) : VK_NULL_HANDLE;
+            sb.textures[0] = transmittance ? c.view(transmittance) : rhi::TextureView{};
+            sb.textures[1] = skyView ? c.view(skyView) : rhi::TextureView{};
             sb.textures[2] = panorama;
             sb.storage = mipViews[0];
             dispatch(c, facesPipe, sb, fb, fo, (kCubeSize + 7) / 8, (kCubeSize + 7) / 8, faceCount);
             // prefilter: mip m from the cube (mip 0 rendered above) at roughness m / (reflection mips - 1)
-            VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-            mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            mb.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-            dep.memoryBarrierCount = 1;
-            dep.pMemoryBarriers = &mb;
-            vkCmdPipelineBarrier2(c.cmd, &dep);
+            rhi::MemoryBarrier mb;
+            mb.srcStages = rhi::stage::ComputeShader;
+            mb.srcAccess = rhi::access::ShaderStorageWrite;
+            mb.dstStages = rhi::stage::ComputeShader;
+            mb.dstAccess = rhi::access::ShaderSampledRead | rhi::access::ShaderStorageRead;
+                        c.cmd.barrier({}, {}, std::span<const rhi::MemoryBarrier>(&mb, 1));
             for (uint32_t m = 1; m < kReflectionMips + 2 && m < kCubeMips; ++m) {
                 const uint32_t size = kCubeSize >> m;
                 const float roughness = std::min(1.0f, static_cast<float>(m) / static_cast<float>(kReflectionMips - 1));
                 const float push[8] = {roughness, static_cast<float>(size), 1.0f, 0, 0, 0, 0, 0};
                 PostProcess::SetBindings ps;
                 ps.textures[3] = cubeView;
-                ps.layouts[3] = VK_IMAGE_LAYOUT_GENERAL;
+                ps.layouts[3] = rhi::Layout::General;
                 ps.storage = mipViews[m];
                 dispatch(c, prefilterPipe, ps, fb, fo, (size + 7) / 8, (size + 7) / 8, faceCount, push);
             }
@@ -501,8 +478,8 @@ bool Sky::record(const Inputs& in) {
     RGImportedBuffer shState;
     shState.buffer = t.harmonics.buffer;
     shState.size = 9 * 16;
-    shState.stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    shState.access = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    shState.stages = rhi::stage::AllCommands;
+    shState.access = rhi::access::MemoryWrite;
     const RGBuffer harmonics = g.importBuffer("Sky Harmonics", shState);
     g.addPass("Sky Harmonics", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.read(cube, RGUsage::Sampled);
@@ -527,16 +504,16 @@ bool Sky::record(const Inputs& in) {
         RGImportedTexture apState;
         apState.image = t.aerial.image;
         apState.view = t.aerial.view;
-        apState.layout = VK_IMAGE_LAYOUT_UNDEFINED;  // rewritten every frame
-        apState.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        apState.finalStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        apState.layout = rhi::Layout::Undefined;  // rewritten every frame
+        apState.finalLayout = rhi::Layout::ShaderReadOnly;
+        apState.finalStages = rhi::stage::FragmentShader;
         const RGTexture aerial = g.importTexture("Aerial Perspective", {kAerialSize, kAerialSize, kHdr, kAerialSize}, apState);
         SkyParams ap = p;
         set4(ap.lut, static_cast<float>(kAerialSize), static_cast<float>(kAerialSize), 1.0f / kAerialSize, 1.0f / kAerialSize);
-        VkBuffer ab;
-        VkDeviceSize ao;
+        rhi::Buffer ab;
+        uint64_t ao;
         if (!upload(ap, ab, ao)) return false;
-        const VkPipeline apPipe = post.computePipeline("skycube.csAerialPerspective");
+        const rhi::Pipeline apPipe = post.computePipeline("skycube.csAerialPerspective");
         g.addPass("Aerial Perspective", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             b.read(transmittance);
             b.read(multi);
@@ -561,129 +538,63 @@ bool Sky::record(const Inputs& in) {
 
 // ================================================================================== background and aerial perspective
 
-VkPipeline Sky::backgroundPipeline(VkFormat color, VkFormat depth) {
+rhi::Pipeline Sky::backgroundPipeline(rhi::Format color, rhi::Format depth) {
     const uint64_t key = (uint64_t{1} << 48) | (uint64_t{static_cast<uint32_t>(color)} << 16) | static_cast<uint32_t>(depth);
     if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
-    VkShaderModule vs = post_->module("sky.vsSky"), ps = post_->module("sky.psSky");
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    rhi::ShaderModule vs = post_->module("sky.vsSky"), ps = post_->module("sky.psSky");
+    rhi::Pipeline pipeline = {};
     if (vs && ps) {
-        VkPipelineShaderStageCreateInfo stages[2]{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = vs;
-        stages[0].pName = "vsSky";
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps;
-        stages[1].pName = "psSky";
-        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewport.viewportCount = viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable = VK_TRUE;
-        ds.depthWriteEnable = VK_FALSE;
-        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;  // only where the depth is still the far plane
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.colorWriteMask = 0xF;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &blend;
-        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = 2;
-        dynamic.pDynamicStates = dyn;
-        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats = &color;
-        rendering.depthAttachmentFormat = depth;
-        VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pci.pNext = &rendering;
-        pci.stageCount = 2;
-        pci.pStages = stages;
-        pci.pVertexInputState = &vertexInput;
-        pci.pInputAssemblyState = &assembly;
-        pci.pViewportState = &viewport;
-        pci.pRasterizationState = &raster;
-        pci.pMultisampleState = &msaa;
-        pci.pDepthStencilState = &ds;
-        pci.pColorBlendState = &cb;
-        pci.pDynamicState = &dynamic;
+        rhi::GraphicsPipelineDesc pci;
+        pci.vertex = vs;
+        pci.vertexEntry = "vsSky";
+        pci.fragment = ps;
+        pci.fragmentEntry = "psSky";
+        pci.topology = rhi::Topology::TriangleList;
+        pci.cull = rhi::CullMode::None;
+        pci.samples = 1;
+        pci.depthTest = true;
+        pci.depthWrite = false;
+        pci.depthCompare = rhi::CompareOp::LessOrEqual;  // only where the depth is still the far plane
+        rhi::BlendState blend;
+        blend.writeMask = 0xF;
+        pci.blend = std::span<const rhi::BlendState>(&blend, 1);
+        pci.colorFormats = std::span<const rhi::Format>(&color, 1);
+        pci.depthFormat = depth;
         pci.layout = post_->layout_;
-        if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+        if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
     }
     pipelines_[key] = pipeline;
     return pipeline;
 }
 
-VkPipeline Sky::compositePipeline(VkFormat color) {
+rhi::Pipeline Sky::compositePipeline(rhi::Format color) {
     const uint64_t key = (uint64_t{2} << 48) | static_cast<uint32_t>(color);
     if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
-    VkShaderModule vs = post_->module("sky.vsSky"), ps = post_->module("sky.psAerialPerspective");
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    rhi::ShaderModule vs = post_->module("sky.vsSky"), ps = post_->module("sky.psAerialPerspective");
+    rhi::Pipeline pipeline = {};
     if (vs && ps) {
-        VkPipelineShaderStageCreateInfo stages[2]{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = vs;
-        stages[0].pName = "vsSky";
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps;
-        stages[1].pName = "psAerialPerspective";
-        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewport.viewportCount = viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo msaa{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        rhi::GraphicsPipelineDesc pci;
+        pci.vertex = vs;
+        pci.vertexEntry = "vsSky";
+        pci.fragment = ps;
+        pci.fragmentEntry = "psAerialPerspective";
+        pci.topology = rhi::Topology::TriangleList;
+        pci.cull = rhi::CullMode::None;
+        pci.samples = 1;
         // color = in-scattering + color x transmittance
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.blendEnable = VK_TRUE;
-        blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blend.colorBlendOp = VK_BLEND_OP_ADD;
-        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.alphaBlendOp = VK_BLEND_OP_ADD;
-        blend.colorWriteMask = 0xF;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &blend;
-        VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = 2;
-        dynamic.pDynamicStates = dyn;
-        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats = &color;
-        VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pci.pNext = &rendering;
-        pci.stageCount = 2;
-        pci.pStages = stages;
-        pci.pVertexInputState = &vertexInput;
-        pci.pInputAssemblyState = &assembly;
-        pci.pViewportState = &viewport;
-        pci.pRasterizationState = &raster;
-        pci.pMultisampleState = &msaa;
-        pci.pDepthStencilState = &ds;
-        pci.pColorBlendState = &cb;
-        pci.pDynamicState = &dynamic;
+        rhi::BlendState blend;
+        blend.enable = true;
+        blend.srcColor = rhi::BlendFactor::One;
+        blend.dstColor = rhi::BlendFactor::SrcAlpha;
+        blend.colorOp = rhi::BlendOp::Add;
+        blend.srcAlpha = rhi::BlendFactor::Zero;
+        blend.dstAlpha = rhi::BlendFactor::One;
+        blend.alphaOp = rhi::BlendOp::Add;
+        blend.writeMask = 0xF;
+        pci.blend = std::span<const rhi::BlendState>(&blend, 1);
+        pci.colorFormats = std::span<const rhi::Format>(&color, 1);
         pci.layout = post_->layout_;
-        if (vkCreateGraphicsPipelines(ctx_->device(), VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline) != VK_SUCCESS) pipeline = VK_NULL_HANDLE;
+        if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
     }
     pipelines_[key] = pipeline;
     return pipeline;
@@ -691,50 +602,50 @@ VkPipeline Sky::compositePipeline(VkFormat color) {
 
 void Sky::recordBackground(RenderGraph& g, uint32_t frameIndex, RGTexture color, RGTexture depth) {
     if (!frameActive_ || !color || !depth) return;
-    const VkPipeline pipeline = backgroundPipeline(g.desc(color).format, g.desc(depth).format);
+    const rhi::Pipeline pipeline = backgroundPipeline(g.desc(color).format, g.desc(depth).format);
     if (!pipeline) return;
     const RGTexture transmittance = g.texture("SkyTransmittance"), skyView = g.texture("SkyView");
-    const VkBuffer uniform = frameUniform_;
-    const VkDeviceSize offset = frameUniformOffset_;
+    const rhi::Buffer uniform = frameUniform_;
+    const uint64_t offset = frameUniformOffset_;
     PostProcess* kit = post_;
-    const VkImageView panorama = framePanorama_;
+    const rhi::TextureView panorama = framePanorama_;
     g.addPass("Sky", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         if (transmittance) b.read(transmittance);
         if (skyView) b.read(skyView);
         b.setColor(0, color, RGLoad::Load);
         b.setDepth(depth, RGLoad::Load, 1.0f, false);
         return [=](RGContext& c) {
-            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
             PostProcess::SetBindings sb;
             sb.uniform = uniform;
             sb.uniformOffset = offset;
             sb.uniformSize = sizeof(SkyParams);
-            sb.textures[0] = transmittance ? c.view(transmittance) : VK_NULL_HANDLE;
-            sb.textures[1] = skyView ? c.view(skyView) : VK_NULL_HANDLE;
+            sb.textures[0] = transmittance ? c.view(transmittance) : rhi::TextureView{};
+            sb.textures[1] = skyView ? c.view(skyView) : rhi::TextureView{};
             sb.textures[2] = panorama;
             kit->writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
 }
 
 void Sky::recordAerialPerspective(RenderGraph& g, uint32_t frameIndex, RGTexture color, RGTexture depth) {
     if (!frameAerialActive_ || !frameAerial_ || !color || !depth) return;
-    const VkPipeline pipeline = compositePipeline(g.desc(color).format);
+    const rhi::Pipeline pipeline = compositePipeline(g.desc(color).format);
     if (!pipeline) return;
     const RGTexture aerial = frameAerial_;
-    const VkBuffer uniform = frameUniform_;
-    const VkDeviceSize offset = frameUniformOffset_;
+    const rhi::Buffer uniform = frameUniform_;
+    const uint64_t offset = frameUniformOffset_;
     PostProcess* kit = post_;
     g.addPass("Aerial Perspective (apply)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         b.read(aerial);
         b.read(depth);
         b.setColor(0, color, RGLoad::Load);
         return [=](RGContext& c) {
-            VkDescriptorSet set = kit->allocateSet(frameIndex);
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
             PostProcess::SetBindings sb;
             sb.uniform = uniform;
@@ -743,9 +654,9 @@ void Sky::recordAerialPerspective(RenderGraph& g, uint32_t frameIndex, RGTexture
             sb.textures[0] = c.view(depth);
             sb.textures[3] = c.view(aerial);
             kit->writeSet(set, sb);
-            vkCmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, kit->layout_, 0, 1, &set, 0, nullptr);
-            vkCmdDraw(c.cmd, 3, 1, 0, 0);
+            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
         };
     });
 }

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include <imgui_impl_vulkan.h>
+#include "me/render/AppWindow.h"
 
 #include "me/core/Log.h"
 #include "me/editor/Platform.h"
@@ -12,7 +12,7 @@ namespace me::shadergraph {
 
 Preview::~Preview() { shutdown(); }
 
-bool Preview::init(render::VulkanContext& context, const render::AssetLoader& loader) {
+bool Preview::init(rhi::Device& context, const render::AssetLoader& loader) {
     shutdown();
     context_ = &context;
     renderer_ = std::make_unique<render::SceneRenderer>();
@@ -38,9 +38,9 @@ bool Preview::init(render::VulkanContext& context, const render::AssetLoader& lo
 void Preview::shutdown() {
     if (!renderer_) return;
     if (texture_) {
-        VkDescriptorSet old = texture_;
-        context_->defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
-        texture_ = VK_NULL_HANDLE;
+        const uint64_t old = texture_;
+        me::render::uiRemoveTexture(old);
+        texture_ = {};
     }
     renderer_->shutdown();
     renderer_.reset();
@@ -92,14 +92,14 @@ void Preview::draw(ImVec2 size) {
     const uint32_t w = static_cast<uint32_t>(std::max(16.0f, size.x)), h = static_cast<uint32_t>(std::max(16.0f, size.y));
     if (renderer_->ensureTarget(w, h) || !texture_) {
         if (texture_) {
-            VkDescriptorSet old = texture_;
-            context_->defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
+            const uint64_t old = texture_;
+            me::render::uiRemoveTexture(old);
         }
-        texture_ = ImGui_ImplVulkan_AddTexture(renderer_->colorView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        texture_ = me::render::uiAddTexture(renderer_->colorView());
     }
     width_ = w;
     height_ = h;
-    ImGui::Image(ImTextureRef(static_cast<ImTextureID>(reinterpret_cast<uint64_t>(texture_))), ImVec2(static_cast<float>(w), static_cast<float>(h)));
+    ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(texture_))), ImVec2(static_cast<float>(w), static_cast<float>(h)));
     // orbit: drag; zoom: wheel
     if (ImGui::IsItemHovered()) {
         const ImGuiIO& io = ImGui::GetIO();
@@ -113,7 +113,7 @@ void Preview::draw(ImVec2 size) {
     wanted_ = true;
 }
 
-void Preview::renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float time) {
+void Preview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time) {
     if (!renderer_ || !wanted_) return;
     wanted_ = false;
     render::SceneView view;

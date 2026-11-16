@@ -190,7 +190,7 @@ EntityId EditorApp::createCamera() {
     return e;
 }
 
-const std::string& EditorApp::gpuName() const { return ctx_->gpuName(); }
+const std::string& EditorApp::gpuName() const { return ctx_->caps().adapterName; }
 
 bool& EditorApp::windowOpen(const std::string& id, bool openByDefault) {
     auto it = settings_.windows.find(id);

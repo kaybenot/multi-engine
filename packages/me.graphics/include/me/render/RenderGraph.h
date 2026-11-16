@@ -1,6 +1,6 @@
 #pragma once
 // Render graph: a frame described as passes and the textures / buffers they use, instead of a
-// hard-coded sequence of Vulkan calls. Every frame a render pipeline (me.render.universal)
+// hard-coded sequence of GPU commands. Every frame a render pipeline (me.render.universal)
 // declares its passes, renderer features (from any package, in C++ or C#) add theirs at
 // injection points, and the graph then
 //
@@ -9,20 +9,21 @@
 //     only alive between its first and last use, after that the next one with the same size and
 //     format gets the same image (and the images are kept between frames),
 //   - puts every barrier and layout transition between passes (nothing to synchronize by hand),
-//   - begins and ends dynamic rendering for raster passes (their render targets declared up
-//     front: load / clear / store decided by the graph),
+//   - begins and ends rendering for raster passes (their render targets declared up front:
+//     load / clear / store decided by the graph),
 //   - measures each pass on the GPU (Profiler, Frame Debugger).
 //
 // Building a graph is cheap (a few microseconds for a few dozen passes): it is rebuilt every
-// frame, so passes can come and go with settings, cameras and features.
+// frame, so passes can come and go with settings, cameras and features. Commands go through the
+// RHI (me/rhi/Rhi.h), so the same passes run on every backend.
 //
 //   RGTexture color = graph.importTexture("CameraColor", desc, state);
 //   graph.addPass("Blur", RGPassType::Raster, [&](RGBuilder& b) {
-//       RGTexture blurred = b.create("Blurred", {w / 2, h / 2, VK_FORMAT_R8G8B8A8_UNORM});
+//       RGTexture blurred = b.create("Blurred", {w / 2, h / 2, rhi::Format::RGBA8Unorm});
 //       b.read(color);                        // sampled in the shader
 //       b.setColor(0, blurred, RGLoad::DontCare);
-//       return [=](RGContext& ctx) {          // records commands, inside vkCmdBeginRendering
-//           vkCmdBindPipeline(ctx.cmd, ...); ... ctx.view(color) ...; vkCmdDraw(ctx.cmd, 3, 1, 0, 0);
+//       return [=](RGContext& ctx) {          // records commands, inside the render pass
+//           ctx.cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline); ... ctx.view(color) ...; ctx.cmd.draw(3, 1, 0, 0);
 //       };
 //   });
 //   graph.compile();
@@ -31,7 +32,7 @@
 // Pass types:
 //   Raster    the graph begins rendering into the declared color / depth targets (viewport and
 //             scissor = their size) and ends it after the pass.
-//   Compute   storage images / buffers, vkCmdDispatch.
+//   Compute   storage images / buffers, dispatch.
 //   Transfer  copies and blits (TransferSrc / TransferDst).
 //   Custom    anything else (e.g. several render passes into layers of an array): the graph only
 //             puts barriers before it, the pass records the rest itself.
@@ -44,10 +45,8 @@
 #include <string_view>
 #include <vector>
 
-#include <volk.h>
-#include <vk_mem_alloc.h>
-
-#include "me/render/VulkanContext.h"
+#include "me/rhi/CommandList.h"
+#include "me/rhi/Rhi.h"
 
 namespace me::render {
 
@@ -72,7 +71,7 @@ struct RGBuffer {
 struct RGTextureDesc {
     uint32_t width = 1;
     uint32_t height = 1;
-    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    rhi::Format format = rhi::Format::RGBA8Unorm;
     uint32_t layers = 1;  // > 1: a 2D array (sampled as an array, layerView() for each layer)
     uint32_t mips = 1;
     uint32_t samples = 1;  // > 1: a multisampled render target (MSAA)
@@ -109,52 +108,54 @@ enum class RGUsage : uint8_t {
 // The state of an imported resource when the graph gets it, and (optionally) the state it must
 // be left in after the frame.
 struct RGImportedTexture {
-    VkImage image = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;           // whole texture (2D, or 2D array when layers > 1)
-    std::vector<VkImageView> layerViews;         // arrays: one 2D view per layer (render targets)
-    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;  // UNDEFINED: content not needed
-    VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;  // last used by
-    VkAccessFlags2 access = 0;                   // last writes
-    // After the frame: transitioned to this layout (UNDEFINED = left as the last pass used it).
-    VkImageLayout finalLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    VkPipelineStageFlags2 finalStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    VkAccessFlags2 finalAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    rhi::Texture image;
+    rhi::TextureView view;                        // whole texture (2D, or 2D array when layers > 1)
+    std::vector<rhi::TextureView> layerViews;     // arrays: one 2D view per layer (render targets)
+    rhi::Layout layout = rhi::Layout::Undefined;  // Undefined: content not needed
+    rhi::Stages stages = rhi::stage::AllCommands;  // last used by
+    rhi::Access access = rhi::access::None;        // last writes
+    // After the frame: transitioned to this layout (Undefined = left as the last pass used it).
+    rhi::Layout finalLayout = rhi::Layout::Undefined;
+    rhi::Stages finalStages = rhi::stage::FragmentShader;
+    rhi::Access finalAccess = rhi::access::ShaderSampledRead;
 };
 
 struct RGImportedBuffer {
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceSize offset = 0;
-    VkDeviceSize size = VK_WHOLE_SIZE;
-    VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_NONE;
-    VkAccessFlags2 access = 0;
+    rhi::Buffer buffer;
+    uint64_t offset = 0;
+    uint64_t size = UINT64_MAX;  // UINT64_MAX: to the end
+    rhi::Stages stages = rhi::stage::None;
+    rhi::Access access = rhi::access::None;
 };
 
 // Where an imported texture ended up (RenderGraph::finalState), for owners that keep textures
 // between frames (shadow maps, history buffers).
 struct RGTextureState {
-    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_NONE;
-    VkAccessFlags2 access = 0;
+    rhi::Layout layout = rhi::Layout::Undefined;
+    rhi::Stages stages = rhi::stage::None;
+    rhi::Access access = rhi::access::None;
 };
 
 // What a pass gets while it records.
 struct RGContext {
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    explicit RGContext(rhi::CommandList& list) : cmd(list) {}
+
+    rhi::CommandList& cmd;
     uint32_t frameIndex = 0;          // 0..kFramesInFlight-1
-    VkExtent2D extent{};              // raster passes: size of the render targets
+    rhi::Extent extent{};             // raster passes: size of the render targets
     uint32_t colorCount = 0;          // raster passes: bound color targets
-    VkFormat colorFormats[8] = {};
-    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    rhi::Format colorFormats[8] = {};
+    rhi::Format depthFormat = rhi::Format::Undefined;
     uint32_t samples = 1;             // raster passes: sample count of the render targets
     RenderGraph* graph = nullptr;
 
-    VkImage image(RGTexture t) const;
-    VkImageView view(RGTexture t) const;
-    VkImageView layerView(RGTexture t, uint32_t layer) const;
+    rhi::Texture image(RGTexture t) const;
+    rhi::TextureView view(RGTexture t) const;
+    rhi::TextureView layerView(RGTexture t, uint32_t layer) const;
     const RGTextureDesc& desc(RGTexture t) const;
-    VkBuffer buffer(RGBuffer b) const;
-    VkDeviceSize bufferOffset(RGBuffer b) const;
-    VkDeviceSize bufferSize(RGBuffer b) const;
+    rhi::Buffer buffer(RGBuffer b) const;
+    uint64_t bufferOffset(RGBuffer b) const;
+    uint64_t bufferSize(RGBuffer b) const;
 };
 
 using RGExecute = std::function<void(RGContext&)>;
@@ -164,7 +165,7 @@ class RGBuilder {
 public:
     // A temporary texture, alive from the first pass that uses it to the last one.
     RGTexture create(std::string_view name, const RGTextureDesc& desc);
-    RGBuffer createBuffer(std::string_view name, VkDeviceSize size);
+    RGBuffer createBuffer(std::string_view name, uint64_t size);
 
     RGTexture read(RGTexture t, RGUsage usage = RGUsage::Sampled);
     RGTexture write(RGTexture t, RGUsage usage = RGUsage::StorageWrite);
@@ -213,7 +214,7 @@ public:
     RenderGraph(const RenderGraph&) = delete;
     RenderGraph& operator=(const RenderGraph&) = delete;
 
-    void init(VulkanContext& context);
+    void init(rhi::Device& device);
     void shutdown();  // destroys pooled images (deferred: the GPU may still use them)
 
     // ---- building (every frame)
@@ -241,14 +242,14 @@ public:
     // Culls, places textures in the pool, plans barriers. After this the graph cannot change.
     void compile();
     // Records every pass that survived culling into `cmd`.
-    void execute(VkCommandBuffer cmd);
+    void execute(rhi::CommandList& cmd);
     // After execute(): the state an imported texture was left in.
     RGTextureState finalState(RGTexture t) const;
 
     // ---- information about the last executed frame
     const std::vector<RGPassInfo>& passInfo() const { return info_; }
     const RGStats& stats() const { return stats_; }
-    VulkanContext& context() const { return *ctx_; }
+    rhi::Device& device() const { return *device_; }
 
 private:
     friend class RGBuilder;
@@ -279,8 +280,8 @@ private:
         bool sideEffects = false;
         bool culled = false;
         // planned by compile()
-        std::vector<VkImageMemoryBarrier2> imageBarriers;
-        std::vector<VkBufferMemoryBarrier2> bufferBarriers;
+        std::vector<rhi::TextureBarrier> imageBarriers;
+        std::vector<rhi::BufferBarrier> bufferBarriers;
         std::vector<uint32_t> imageBarrierTargets, bufferBarrierTargets;  // texture / buffer of each barrier
     };
     struct PooledImage;
@@ -289,47 +290,45 @@ private:
         RGTextureDesc desc;
         bool imported = false;
         RGImportedTexture import;
-        VkImageUsageFlags usage = 0;  // transient: everything the frame does with it
+        rhi::TextureUsage usage = 0;  // transient: everything the frame does with it
         int pooled = -1;              // index into pool_ (transient)
         uint32_t firstUse = UINT32_MAX, lastUse = 0;
         // barrier tracking
-        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        VkPipelineStageFlags2 writeStages = 0, readStages = 0, visibleStages = 0;
-        VkAccessFlags2 writeAccess = 0;
+        rhi::Layout layout = rhi::Layout::Undefined;
+        rhi::Stages writeStages = 0, readStages = 0, visibleStages = 0;
+        rhi::Access writeAccess = 0;
         bool content = false;         // holds data worth keeping (else transitions may discard)
     };
     struct Buffer {
         std::string name;
         bool imported = false;
         RGImportedBuffer import;
-        VkDeviceSize size = 0;
+        uint64_t size = 0;
         int pooled = -1;
         uint32_t firstUse = UINT32_MAX, lastUse = 0;
-        VkPipelineStageFlags2 writeStages = 0, readStages = 0, visibleStages = 0;
-        VkAccessFlags2 writeAccess = 0;
+        rhi::Stages writeStages = 0, readStages = 0, visibleStages = 0;
+        rhi::Access writeAccess = 0;
     };
     struct PooledImage {
         RGTextureDesc desc;
-        VkImageUsageFlags usage = 0;
-        VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        std::vector<VkImageView> layerViews;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::TextureUsage usage = 0;
+        rhi::Texture image;
+        rhi::TextureView view;
+        std::vector<rhi::TextureView> layerViews;
         uint64_t bytes = 0;
         uint64_t lastFrame = 0;
         bool busy = false;
         // state at the end of its last use (the next user's barrier starts here)
-        VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_NONE;
-        VkAccessFlags2 access = 0;
+        rhi::Stages stages = rhi::stage::None;
+        rhi::Access access = 0;
     };
     struct PooledBuffer {
-        VkDeviceSize size = 0;
-        VkBuffer buffer = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        uint64_t size = 0;
+        rhi::Buffer buffer;
         uint64_t lastFrame = 0;
         bool busy = false;
-        VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_NONE;
-        VkAccessFlags2 access = 0;
+        rhi::Stages stages = rhi::stage::None;
+        rhi::Access access = 0;
     };
 
     uint32_t addTexture(std::string_view name, const RGTextureDesc& desc);
@@ -340,7 +339,7 @@ private:
     void planBuffer(Pass& pass, Buffer& b, RGUsage usage, bool write);
     void readTimings();
 
-    VulkanContext* ctx_ = nullptr;
+    rhi::Device* device_ = nullptr;
     uint32_t frameIndex_ = 0;
     uint64_t frame_ = 0;
     bool compiled_ = false;
@@ -354,12 +353,15 @@ private:
     std::vector<RGPassInfo> info_;
     RGStats stats_;
     // GPU timing: two timestamps per measured pass and frame in flight
-    VkQueryPool timestamps_ = VK_NULL_HANDLE;
+    rhi::QueryPool timestamps_;
     float timestampPeriodNs_ = 0.0f;
-    std::vector<std::string> timedNames_[VulkanContext::kFramesInFlight];  // per frame in flight: the measured passes
-    uint64_t timedFrame_[VulkanContext::kFramesInFlight] = {};  // only the first graph of a frame is measured
+    std::vector<std::string> timedNames_[rhi::Device::kFramesInFlight];  // per frame in flight: the measured passes
+    uint64_t timedFrame_[rhi::Device::kFramesInFlight] = {};  // only the first graph of a frame is measured
     bool timing_ = false;
     std::vector<std::pair<std::string, float>> lastTimes_;
+    // execute(): barrier lists reused between passes
+    std::vector<rhi::TextureBarrier> images_;
+    std::vector<rhi::BufferBarrier> buffersScratch_;
 };
 
 }  // namespace me::render

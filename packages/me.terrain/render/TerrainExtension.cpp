@@ -35,7 +35,7 @@ public:
     void drawPrepass(RGContext& c, const ExtensionDraw& d) override { terrain_.drawPrepass(c, d.frameSet, d.frameOffset, d.materialOffset); }
     void drawOpaque(RGContext& c, const ExtensionDraw& d) override { terrain_.drawOpaque(c, d.frameSet, d.frameOffset, d.materialOffset); }
     void drawShadows(const ExtensionShadowDraw& d) override {
-        if (terrain_.visible()) terrain_.drawShadows(d.cmd, d.casterSet, d.frameOffset, d.materialOffset, d.cascade, d.depthFormat, d.depthClamp);
+        if (terrain_.visible()) terrain_.drawShadows(*d.cmd, d.casterSet, d.frameOffset, d.materialOffset, d.cascade, d.depthFormat, d.depthClamp);
     }
     void invalidateTexture(uint64_t asset) override { terrain_.invalidateTexture(asset); }
     void addStats(RenderStats& stats) const override {

@@ -123,7 +123,7 @@ public:
         return std::any_of(editors_.begin(), editors_.end(), [](const auto& e) { return e->focused(); });
     }
 
-    void renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex) override {
+    void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override {
         for (auto& e : editors_) e->renderOffscreen(cmd, frameIndex, time_);
     }
 

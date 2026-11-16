@@ -25,7 +25,7 @@ public:
     static constexpr float kShadowExtent = 8000.0f;  // meters covered by the cloud shadow map
 
     // The placeholder shadow map is made even without post-processing.
-    bool init(VulkanContext& context, PostProcess* post, VkDescriptorSetLayout frameSetLayout, std::string* error);
+    bool init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout frameSetLayout, std::string* error);
     void shutdown();
     void dropTarget(uint32_t target);
 
@@ -41,9 +41,9 @@ public:
         Mat4 viewProj;                   // without jitter
         float preExposure = 1.0f;
         float time = 0.0f;
-        VkImageView weatherMap = VK_NULL_HANDLE;    // volumetric clouds' weather map texture
-        VkImageView layerTexture = VK_NULL_HANDLE;  // the 2D layer's texture
-        const VkDescriptorSet* frameSet = nullptr;  // read when the passes execute
+        rhi::TextureView weatherMap = {};    // volumetric clouds' weather map texture
+        rhi::TextureView layerTexture = {};  // the 2D layer's texture
+        const rhi::ResourceSet* frameSet = nullptr;  // read when the passes execute
         const size_t* frameOffset = nullptr;
         std::function<void(RGBuilder&)> reads;      // what the passes read through the frame set (sky)
         RGBuffer skyHarmonics;                      // the sky's ambient light: the clouds dim it (invalid: no sky lighting)
@@ -56,14 +56,13 @@ public:
     // The clouds on the sky (after the sky's background).
     void recordApply(RenderGraph& graph, uint32_t frameIndex, RGTexture color, RGTexture depth);
 
-    VkImageView shadowView(uint32_t target) const;  // frame set binding 15 (placeholder: no shadow)
+    rhi::TextureView shadowView(uint32_t target) const;  // frame set binding 15 (placeholder: no shadow)
     RGTexture shadowTexture() const { return frameShadow_; }
 
 private:
     struct Image {
-        VkImage image = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
     };
     struct TargetState {
         Image clouds[2];
@@ -79,40 +78,40 @@ private:
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;
-        std::vector<VkDescriptorPool> pools;
+        std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
     };
 
-    bool createImage(Image& out, VkImageType type, VkFormat format, uint32_t x, uint32_t y, uint32_t z, VkImageUsageFlags usage);
+    bool createImage(Image& out, rhi::TextureType type, rhi::Format format, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);
     void destroyImage(Image& image);
     void destroyTarget(TargetState& t);
     bool generateNoise();
     void beginFrame(uint32_t frameIndex);
-    VkDescriptorSet allocateSet(uint32_t frameIndex);
-    VkDescriptorSet allocateSetFrom(VkDescriptorPool pool);
-    void writeSet(VkDescriptorSet set, VkBuffer uniform, VkDeviceSize offset, VkImageView storage, VkImageView weather, VkImageView history,
-                  VkImageView depth, VkBuffer harmonics = VK_NULL_HANDLE);
-    VkPipeline applyPipeline(VkFormat color);
+    rhi::ResourceSet allocateSet(uint32_t frameIndex);
+    rhi::ResourceSet allocateSetFrom(rhi::ResourceSetPool pool);
+    void writeSet(rhi::ResourceSet set, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::TextureView weather, rhi::TextureView history,
+                  rhi::TextureView depth, rhi::Buffer harmonics = {});
+    rhi::Pipeline applyPipeline(rhi::Format color);
 
-    VulkanContext* ctx_ = nullptr;
+    rhi::Device* ctx_ = nullptr;
     PostProcess* post_ = nullptr;
-    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkSampler repeat_ = VK_NULL_HANDLE, clamp_ = VK_NULL_HANDLE;
-    VkPipeline march_ = VK_NULL_HANDLE, shadows_ = VK_NULL_HANDLE, ambient_ = VK_NULL_HANDLE;
-    std::unordered_map<uint32_t, VkPipeline> apply_;
+    rhi::ResourceSetLayout setLayout_ = {};
+    rhi::PipelineLayout layout_ = {};
+    rhi::Sampler repeat_ = {}, clamp_ = {};
+    rhi::Pipeline march_ = {}, shadows_ = {}, ambient_ = {};
+    std::unordered_map<uint32_t, rhi::Pipeline> apply_;
     Image shape_, detail_;
     Image dummyShadow_, dummy2D_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    FrameResources frames_[VulkanContext::kFramesInFlight];
+    FrameResources frames_[rhi::Device::kFramesInFlight];
     float frameData_[8] = {};
     RGTexture frameShadow_, frameClouds_;
     // this frame's apply pass
-    VkBuffer applyUniform_ = VK_NULL_HANDLE;
-    VkDeviceSize applyOffset_ = 0;
-    VkImageView applyLayerTexture_ = VK_NULL_HANDLE;
+    rhi::Buffer applyUniform_ = {};
+    uint64_t applyOffset_ = 0;
+    rhi::TextureView applyLayerTexture_ = {};
     std::function<void(RGBuilder&)> reads_;
-    const VkDescriptorSet* frameSet_ = nullptr;
+    const rhi::ResourceSet* frameSet_ = nullptr;
     const size_t* frameOffset_ = nullptr;
     bool applyActive_ = false;
     bool ready_ = false;

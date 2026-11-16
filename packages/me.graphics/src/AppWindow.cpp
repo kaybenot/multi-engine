@@ -57,6 +57,9 @@ void loadFont() {
         io.Fonts->AddFontDefault();
 }
 
+// The window whose UI backend uiAddTexture() / uiRemoveTexture() use.
+AppWindow* g_window = nullptr;
+
 }  // namespace
 
 AppWindow::~AppWindow() { shutdown(); }
@@ -120,6 +123,7 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     init.PipelineInfoMain.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     init.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
     init.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swapchainFormat_;
+    g_window = this;
     if (!ImGui_ImplVulkan_Init(&init)) {
         if (error) *error = "ImGui_ImplVulkan_Init failed";
         return false;
@@ -134,15 +138,16 @@ void AppWindow::show() {
 void AppWindow::shutdown() {
     if (context_.device()) context_.flushDeferred();  // e.g. ImGui textures released by previews: while ImGui still exists
     if (imgui_) {
-        if (sceneTexture_) ImGui_ImplVulkan_RemoveTexture(sceneTexture_);
-        sceneTexture_ = VK_NULL_HANDLE;
-        sceneView_ = VK_NULL_HANDLE;
+        if (sceneTexture_) ImGui_ImplVulkan_RemoveTexture(reinterpret_cast<VkDescriptorSet>(static_cast<uintptr_t>(sceneTexture_)));
+        sceneTexture_ = 0;
+        sceneView_ = {};
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
         imgui_ = false;
     }
     context_.shutdown();
+    if (g_window == this) g_window = nullptr;
     if (window_) {
         SDL_DestroyWindow(window_);
         window_ = nullptr;
@@ -163,19 +168,29 @@ bool AppWindow::pollEvents(const std::function<void(const SDL_Event&)>& handler)
     return !quit_;
 }
 
-VkDescriptorSet AppWindow::sceneTexture(VkImageView view) {
-    // The old descriptor is released only after the GPU is done with it.
+uint64_t AppWindow::sceneTexture(rhi::TextureView view) {
+    // The old texture is released only after the GPU is done with it.
     if (view != sceneView_ || !sceneTexture_) {
-        if (sceneTexture_) {
-            VkDescriptorSet old = sceneTexture_;
-            context_.defer([old] { ImGui_ImplVulkan_RemoveTexture(old); });
-        }
-        sceneTexture_ = view ? ImGui_ImplVulkan_AddTexture(view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) : VK_NULL_HANDLE;
+        if (sceneTexture_) uiRemoveTexture(sceneTexture_);
+        sceneTexture_ = view ? uiAddTexture(view) : 0;
         sceneView_ = view;
     }
     return sceneTexture_;
 }
 
+
+uint64_t uiAddTexture(rhi::TextureView view) {
+    if (!view) return 0;
+    const VkDescriptorSet set =
+        ImGui_ImplVulkan_AddTexture(reinterpret_cast<VkImageView>(static_cast<uintptr_t>(view.value)), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(set));
+}
+
+void uiRemoveTexture(uint64_t texture) {
+    if (!texture || !g_window) return;
+    const VkDescriptorSet set = reinterpret_cast<VkDescriptorSet>(static_cast<uintptr_t>(texture));
+    g_window->device().defer([set] { ImGui_ImplVulkan_RemoveTexture(set); });
+}
 bool AppWindow::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
 
 void AppWindow::beginUi() {
@@ -184,26 +199,39 @@ void AppWindow::beginUi() {
     ImGui::NewFrame();
 }
 
-void AppWindow::endFrame(const std::function<void(VkCommandBuffer, uint32_t)>& renderScene) {
+void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>& renderScene) {
     ImGui::Render();
     VulkanContext::Frame frame;
     if (!context_.beginFrame(frame)) return;
-    if (renderScene) renderScene(frame.cmd, frame.frameIndex);
-
-    VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    color.imageView = frame.swapchainView;
-    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = {{0.06f, 0.06f, 0.07f, 1.0f}};
-    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    ri.renderArea = {{0, 0}, frame.extent};
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &color;
-    vkCmdBeginRendering(frame.cmd, &ri);
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), frame.cmd);
-    vkCmdEndRendering(frame.cmd);
+    rhi::CommandList& cmd = *frame.commands;
+    if (renderScene) renderScene(cmd, frame.frameIndex);
+    // the UI on the swapchain image (imgui_impl_vulkan records into the native command buffer)
+    struct Ui {
+        VkImageView view;
+        VkExtent2D extent;
+    };
+    static Ui ui;
+    ui = {frame.swapchainView, frame.extent};
+    cmd.native(
+        [](void* native, void* user) {
+            const Ui& u = *static_cast<const Ui*>(user);
+            VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(native);
+            VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            color.imageView = u.view;
+            color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            color.clearValue.color = {{0.06f, 0.06f, 0.07f, 1.0f}};
+            VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+            ri.renderArea = {{0, 0}, u.extent};
+            ri.layerCount = 1;
+            ri.colorAttachmentCount = 1;
+            ri.pColorAttachments = &color;
+            vkCmdBeginRendering(vkCmd, &ri);
+            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkCmd);
+            vkCmdEndRendering(vkCmd);
+        },
+        &ui);
     context_.endFrame(frame);
 }
 

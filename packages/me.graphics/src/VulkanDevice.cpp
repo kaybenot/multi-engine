@@ -1,0 +1,788 @@
+// The Vulkan backend of the RHI: objects (buffers, textures, pipelines, resource sets) and the
+// translation of command lists. rhi:: enum values are Vulkan's, so most translation is a cast.
+#include <algorithm>
+#include <cstring>
+
+#include "me/core/Log.h"
+#include "me/render/VulkanContext.h"
+
+namespace me::render {
+namespace {
+
+// What a buffer / texture handle points to (the handle's value is the record's address).
+struct BufferRec {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+    uint64_t size = 0;
+};
+struct TextureRec {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    rhi::TextureDesc desc;
+};
+
+BufferRec* rec(rhi::Buffer b) { return reinterpret_cast<BufferRec*>(static_cast<uintptr_t>(b.value)); }
+TextureRec* rec(rhi::Texture t) { return reinterpret_cast<TextureRec*>(static_cast<uintptr_t>(t.value)); }
+VkBuffer vk(rhi::Buffer b) { return b ? rec(b)->buffer : VK_NULL_HANDLE; }
+VkImage vk(rhi::Texture t) { return t ? rec(t)->image : VK_NULL_HANDLE; }
+template <class T>
+T vkHandle(uint64_t value) {
+    return reinterpret_cast<T>(static_cast<uintptr_t>(value));
+}
+VkImageView vk(rhi::TextureView v) { return vkHandle<VkImageView>(v.value); }
+VkSampler vk(rhi::Sampler s) { return vkHandle<VkSampler>(s.value); }
+VkShaderModule vk(rhi::ShaderModule m) { return vkHandle<VkShaderModule>(m.value); }
+VkDescriptorSetLayout vk(rhi::ResourceSetLayout l) { return vkHandle<VkDescriptorSetLayout>(l.value); }
+VkPipelineLayout vk(rhi::PipelineLayout l) { return vkHandle<VkPipelineLayout>(l.value); }
+VkPipeline vk(rhi::Pipeline p) { return vkHandle<VkPipeline>(p.value); }
+VkDescriptorSet vk(rhi::ResourceSet s) { return vkHandle<VkDescriptorSet>(s.value); }
+VkDescriptorPool vk(rhi::ResourceSetPool p) { return vkHandle<VkDescriptorPool>(p.value); }
+VkQueryPool vk(rhi::QueryPool q) { return vkHandle<VkQueryPool>(q.value); }
+template <class H, class T>
+H handle(T vkObject) {
+    return H{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(vkObject))};
+}
+
+VkFormat vk(rhi::Format f) { return static_cast<VkFormat>(f); }
+VkImageLayout vk(rhi::Layout l) { return static_cast<VkImageLayout>(l); }
+
+VkImageSubresourceRange range(rhi::Aspect aspect, uint32_t baseMip, uint32_t mips, uint32_t baseLayer, uint32_t layers) {
+    return {aspect, baseMip, mips == UINT32_MAX ? VK_REMAINING_MIP_LEVELS : mips, baseLayer, layers == UINT32_MAX ? VK_REMAINING_ARRAY_LAYERS : layers};
+}
+VkImageSubresourceLayers layers(const rhi::TextureRegion& r) { return {r.aspect, r.mip, r.baseLayer, r.layerCount}; }
+
+}  // namespace
+
+void VulkanContext::fillCaps(bool shaderInt64) {
+    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    props2.pNext = &driver;
+    vkGetPhysicalDeviceProperties2(gpu_, &props2);
+    const VkPhysicalDeviceProperties& props = props2.properties;
+    caps_.driver = std::string(driver.driverName) + " " + driver.driverInfo;
+    caps_.backend = rhi::Backend::Vulkan;
+    caps_.tier = rhi::Tier::Full;
+    caps_.adapterName = gpuName_;
+    caps_.shaderInt64 = shaderInt64;
+    caps_.bufferDeviceAddress = true;
+    caps_.timestamps = props.limits.timestampComputeAndGraphics == VK_TRUE;
+    caps_.timestampPeriodNs = props.limits.timestampPeriod;
+    caps_.uniformOffsetAlignment = static_cast<uint32_t>(props.limits.minUniformBufferOffsetAlignment);
+    caps_.storageOffsetAlignment = static_cast<uint32_t>(props.limits.minStorageBufferOffsetAlignment);
+    caps_.maxAnisotropy = props.limits.maxSamplerAnisotropy;
+    caps_.msaaSampleCounts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts &
+                             props.limits.sampledImageColorSampleCounts & props.limits.sampledImageDepthSampleCounts;
+}
+
+VkImage VulkanContext::nativeImage(rhi::Texture texture) const { return vk(texture); }
+VkBuffer VulkanContext::nativeBuffer(rhi::Buffer buffer) const { return vk(buffer); }
+
+// ================================================================================ buffers
+
+rhi::Buffer VulkanContext::createBuffer(const rhi::BufferDesc& desc) {
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = desc.size;
+    bci.usage = desc.usage;
+    VmaAllocationCreateInfo aci{};
+    switch (desc.memory) {
+        case rhi::Memory::GpuOnly: aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE; break;
+        case rhi::Memory::Upload:
+            aci.usage = VMA_MEMORY_USAGE_AUTO;
+            aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            break;
+        case rhi::Memory::Readback:
+            aci.usage = VMA_MEMORY_USAGE_AUTO;
+            aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            break;
+    }
+    auto* r = new BufferRec;
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(allocator_, &bci, &aci, &r->buffer, &r->allocation, &info) != VK_SUCCESS) {
+        delete r;
+        return {};
+    }
+    r->mapped = info.pMappedData;
+    r->size = desc.size;
+    return rhi::Buffer{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(r))};
+}
+
+void VulkanContext::destroyBuffer(rhi::Buffer buffer) {
+    if (!buffer) return;
+    BufferRec* r = rec(buffer);
+    VmaAllocator allocator = allocator_;
+    defer([allocator, r] {
+        vmaDestroyBuffer(allocator, r->buffer, r->allocation);
+        delete r;
+    });
+}
+
+void* VulkanContext::mapped(rhi::Buffer buffer) const { return buffer ? rec(buffer)->mapped : nullptr; }
+void VulkanContext::flush(rhi::Buffer buffer, uint64_t offset, uint64_t size) {
+    if (buffer) vmaFlushAllocation(allocator_, rec(buffer)->allocation, offset, size == UINT64_MAX ? VK_WHOLE_SIZE : size);
+}
+void VulkanContext::invalidate(rhi::Buffer buffer, uint64_t offset, uint64_t size) {
+    if (buffer) vmaInvalidateAllocation(allocator_, rec(buffer)->allocation, offset, size == UINT64_MAX ? VK_WHOLE_SIZE : size);
+}
+uint64_t VulkanContext::bufferSize(rhi::Buffer buffer) const { return buffer ? rec(buffer)->size : 0; }
+uint64_t VulkanContext::bufferAddress(rhi::Buffer buffer) const {
+    if (!buffer) return 0;
+    VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    info.buffer = rec(buffer)->buffer;
+    return vkGetBufferDeviceAddress(device_, &info);
+}
+
+// ================================================================================ textures
+
+rhi::Texture VulkanContext::createTexture(const rhi::TextureDesc& desc) {
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = desc.type == rhi::TextureType::Tex3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+    if (desc.type == rhi::TextureType::Cube) ici.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    ici.format = vk(desc.format);
+    ici.extent = {desc.width, desc.height, desc.type == rhi::TextureType::Tex3D ? desc.depth : 1u};
+    ici.mipLevels = std::max(desc.mips, 1u);
+    ici.arrayLayers = desc.type == rhi::TextureType::Tex3D ? 1u : std::max(desc.layers, 1u);
+    ici.samples = static_cast<VkSampleCountFlagBits>(std::max(desc.samples, 1u));
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = desc.usage;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VmaAllocationCreateInfo aci{};
+    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (desc.dedicated) aci.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    auto* r = new TextureRec;
+    if (vmaCreateImage(allocator_, &ici, &aci, &r->image, &r->allocation, nullptr) != VK_SUCCESS) {
+        delete r;
+        return {};
+    }
+    r->desc = desc;
+    r->desc.name = nullptr;
+    return rhi::Texture{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(r))};
+}
+
+void VulkanContext::destroyTexture(rhi::Texture texture) {
+    if (!texture) return;
+    TextureRec* r = rec(texture);
+    VmaAllocator allocator = allocator_;
+    defer([allocator, r] {
+        vmaDestroyImage(allocator, r->image, r->allocation);
+        delete r;
+    });
+}
+
+const rhi::TextureDesc& VulkanContext::textureDesc(rhi::Texture texture) const { return rec(texture)->desc; }
+
+rhi::TextureView VulkanContext::createView(rhi::Texture texture, const rhi::ViewDesc& desc) {
+    if (!texture) return {};
+    const TextureRec* r = rec(texture);
+    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vci.image = r->image;
+    vci.viewType = static_cast<VkImageViewType>(desc.type);
+    vci.format = vk(desc.format == rhi::Format::Undefined ? r->desc.format : desc.format);
+    const rhi::Aspect aspect = desc.aspect ? desc.aspect : (rhi::isDepthFormat(r->desc.format) ? rhi::aspect::Depth : rhi::aspect::Color);
+    vci.subresourceRange = range(aspect, desc.baseMip, desc.mipCount, desc.baseLayer, desc.layerCount);
+    VkImageView view = VK_NULL_HANDLE;
+    if (vkCreateImageView(device_, &vci, nullptr, &view) != VK_SUCCESS) return {};
+    return handle<rhi::TextureView>(view);
+}
+
+void VulkanContext::destroyView(rhi::TextureView view) {
+    if (!view) return;
+    VkDevice device = device_;
+    VkImageView v = vk(view);
+    defer([device, v] { vkDestroyImageView(device, v, nullptr); });
+}
+
+rhi::Sampler VulkanContext::createSampler(const rhi::SamplerDesc& d) {
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = static_cast<VkFilter>(d.magFilter);
+    si.minFilter = static_cast<VkFilter>(d.minFilter);
+    si.mipmapMode = static_cast<VkSamplerMipmapMode>(d.mipmapMode);
+    si.addressModeU = static_cast<VkSamplerAddressMode>(d.addressU);
+    si.addressModeV = static_cast<VkSamplerAddressMode>(d.addressV);
+    si.addressModeW = static_cast<VkSamplerAddressMode>(d.addressW);
+    si.mipLodBias = d.mipLodBias;
+    si.anisotropyEnable = d.maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
+    si.maxAnisotropy = std::min(d.maxAnisotropy, caps_.maxAnisotropy);
+    si.compareEnable = d.compare ? VK_TRUE : VK_FALSE;
+    si.compareOp = static_cast<VkCompareOp>(d.compareOp);
+    si.minLod = d.minLod;
+    si.maxLod = d.maxLod;
+    si.borderColor = static_cast<VkBorderColor>(d.border);
+    VkSampler s = VK_NULL_HANDLE;
+    if (vkCreateSampler(device_, &si, nullptr, &s) != VK_SUCCESS) return {};
+    return handle<rhi::Sampler>(s);
+}
+
+void VulkanContext::destroySampler(rhi::Sampler sampler) {
+    if (!sampler) return;
+    VkDevice device = device_;
+    VkSampler s = vk(sampler);
+    defer([device, s] { vkDestroySampler(device, s, nullptr); });
+}
+
+bool VulkanContext::linearFilter(rhi::Format format) const {
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(gpu_, vk(format), &props);
+    return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+}
+
+// ================================================================================ pipelines
+
+rhi::ShaderModule VulkanContext::createShader(const rhi::ShaderCode& code, const char* name) {
+    if (code.spirv.empty()) {
+        logError("shader {}: no SPIR-V", name ? name : "");
+        return {};
+    }
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    ci.codeSize = code.spirv.size_bytes();
+    ci.pCode = code.spirv.data();
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(device_, &ci, nullptr, &m) != VK_SUCCESS) return {};
+    return handle<rhi::ShaderModule>(m);
+}
+
+void VulkanContext::destroyShader(rhi::ShaderModule module) {
+    if (module) vkDestroyShaderModule(device_, vk(module), nullptr);
+}
+
+rhi::ResourceSetLayout VulkanContext::createSetLayout(std::span<const rhi::ResourceBinding> bindings) {
+    std::vector<VkDescriptorSetLayoutBinding> b(bindings.size());
+    std::vector<VkSampler> samplers(bindings.size());
+    for (size_t i = 0; i < bindings.size(); ++i) {
+        const rhi::ResourceBinding& in = bindings[i];
+        b[i].binding = in.binding;
+        b[i].descriptorType = static_cast<VkDescriptorType>(in.type);
+        b[i].descriptorCount = in.count;
+        b[i].stageFlags = in.stages;
+        if (in.immutableSampler) {
+            samplers[i] = vk(in.immutableSampler);
+            b[i].pImmutableSamplers = &samplers[i];
+        }
+    }
+    VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    ci.bindingCount = static_cast<uint32_t>(b.size());
+    ci.pBindings = b.data();
+    VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+    if (vkCreateDescriptorSetLayout(device_, &ci, nullptr, &layout) != VK_SUCCESS) return {};
+    return handle<rhi::ResourceSetLayout>(layout);
+}
+
+void VulkanContext::destroySetLayout(rhi::ResourceSetLayout layout) {
+    if (layout) vkDestroyDescriptorSetLayout(device_, vk(layout), nullptr);
+}
+
+rhi::PipelineLayout VulkanContext::createPipelineLayout(const rhi::PipelineLayoutDesc& desc) {
+    std::vector<VkDescriptorSetLayout> sets(desc.sets.size());
+    for (size_t i = 0; i < sets.size(); ++i) sets[i] = vk(desc.sets[i]);
+    std::vector<VkPushConstantRange> ranges(desc.pushConstants.size());
+    for (size_t i = 0; i < ranges.size(); ++i) ranges[i] = {desc.pushConstants[i].stages, desc.pushConstants[i].offset, desc.pushConstants[i].size};
+    VkPipelineLayoutCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    ci.setLayoutCount = static_cast<uint32_t>(sets.size());
+    ci.pSetLayouts = sets.data();
+    ci.pushConstantRangeCount = static_cast<uint32_t>(ranges.size());
+    ci.pPushConstantRanges = ranges.data();
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    if (vkCreatePipelineLayout(device_, &ci, nullptr, &layout) != VK_SUCCESS) return {};
+    return handle<rhi::PipelineLayout>(layout);
+}
+
+void VulkanContext::destroyPipelineLayout(rhi::PipelineLayout layout) {
+    if (layout) vkDestroyPipelineLayout(device_, vk(layout), nullptr);
+}
+
+rhi::Pipeline VulkanContext::createGraphicsPipeline(const rhi::GraphicsPipelineDesc& d) {
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    uint32_t stageCount = 0;
+    stages[stageCount++] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vk(d.vertex), d.vertexEntry, nullptr};
+    if (d.fragment)
+        stages[stageCount++] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, vk(d.fragment),
+                                d.fragmentEntry, nullptr};
+
+    std::vector<VkVertexInputBindingDescription> vb(d.vertexBuffers.size());
+    for (size_t i = 0; i < vb.size(); ++i)
+        vb[i] = {d.vertexBuffers[i].binding, d.vertexBuffers[i].stride, static_cast<VkVertexInputRate>(d.vertexBuffers[i].rate)};
+    std::vector<VkVertexInputAttributeDescription> va(d.vertexAttributes.size());
+    for (size_t i = 0; i < va.size(); ++i)
+        va[i] = {d.vertexAttributes[i].location, d.vertexAttributes[i].binding, vk(d.vertexAttributes[i].format), d.vertexAttributes[i].offset};
+    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vertexInput.vertexBindingDescriptionCount = static_cast<uint32_t>(vb.size());
+    vertexInput.pVertexBindingDescriptions = vb.data();
+    vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(va.size());
+    vertexInput.pVertexAttributeDescriptions = va.data();
+
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = static_cast<VkPrimitiveTopology>(d.topology);
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = 1;
+    viewport.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.depthClampEnable = d.depthClamp && caps_.depthClamp ? VK_TRUE : VK_FALSE;
+    raster.polygonMode = static_cast<VkPolygonMode>(d.polygonMode);
+    raster.cullMode = static_cast<VkCullModeFlags>(d.cull);
+    raster.frontFace = static_cast<VkFrontFace>(d.frontFace);
+    raster.depthBiasEnable = d.depthBias ? VK_TRUE : VK_FALSE;
+    raster.depthBiasConstantFactor = d.depthBiasConstant;
+    raster.depthBiasSlopeFactor = d.depthBiasSlope;
+    raster.depthBiasClamp = d.depthBiasClamp;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    multisample.rasterizationSamples = static_cast<VkSampleCountFlagBits>(std::max(d.samples, 1u));
+    VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depth.depthTestEnable = d.depthTest ? VK_TRUE : VK_FALSE;
+    depth.depthWriteEnable = d.depthWrite ? VK_TRUE : VK_FALSE;
+    depth.depthCompareOp = static_cast<VkCompareOp>(d.depthCompare);
+
+    std::vector<VkPipelineColorBlendAttachmentState> blend(d.colorFormats.size());
+    for (size_t i = 0; i < blend.size(); ++i) {
+        const rhi::BlendState b = i < d.blend.size() ? d.blend[i] : rhi::BlendState{};
+        blend[i].blendEnable = b.enable ? VK_TRUE : VK_FALSE;
+        blend[i].srcColorBlendFactor = static_cast<VkBlendFactor>(b.srcColor);
+        blend[i].dstColorBlendFactor = static_cast<VkBlendFactor>(b.dstColor);
+        blend[i].colorBlendOp = static_cast<VkBlendOp>(b.colorOp);
+        blend[i].srcAlphaBlendFactor = static_cast<VkBlendFactor>(b.srcAlpha);
+        blend[i].dstAlphaBlendFactor = static_cast<VkBlendFactor>(b.dstAlpha);
+        blend[i].alphaBlendOp = static_cast<VkBlendOp>(b.alphaOp);
+        blend[i].colorWriteMask = b.writeMask;
+    }
+    VkPipelineColorBlendStateCreateInfo colorBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    colorBlend.attachmentCount = static_cast<uint32_t>(blend.size());
+    colorBlend.pAttachments = blend.data();
+    const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = 2;
+    dynamic.pDynamicStates = dynamicStates;
+
+    std::vector<VkFormat> colorFormats(d.colorFormats.size());
+    for (size_t i = 0; i < colorFormats.size(); ++i) colorFormats[i] = vk(d.colorFormats[i]);
+    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.colorAttachmentCount = static_cast<uint32_t>(colorFormats.size());
+    rendering.pColorAttachmentFormats = colorFormats.data();
+    rendering.depthAttachmentFormat = vk(d.depthFormat);
+    if (rhi::hasStencil(d.depthFormat)) rendering.stencilAttachmentFormat = vk(d.depthFormat);
+
+    VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    ci.pNext = &rendering;
+    ci.stageCount = stageCount;
+    ci.pStages = stages;
+    ci.pVertexInputState = &vertexInput;
+    ci.pInputAssemblyState = &assembly;
+    ci.pViewportState = &viewport;
+    ci.pRasterizationState = &raster;
+    ci.pMultisampleState = &multisample;
+    ci.pDepthStencilState = &depth;
+    ci.pColorBlendState = &colorBlend;
+    ci.pDynamicState = &dynamic;
+    ci.layout = vk(d.layout);
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &ci, nullptr, &p) != VK_SUCCESS) {
+        logError("graphics pipeline {} could not be created", d.name ? d.name : "");
+        return {};
+    }
+    return handle<rhi::Pipeline>(p);
+}
+
+rhi::Pipeline VulkanContext::createComputePipeline(const rhi::ComputePipelineDesc& d) {
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = vk(d.shader);
+    ci.stage.pName = d.entry;
+    ci.layout = vk(d.layout);
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &ci, nullptr, &p) != VK_SUCCESS) {
+        logError("compute pipeline {} could not be created", d.name ? d.name : "");
+        return {};
+    }
+    return handle<rhi::Pipeline>(p);
+}
+
+void VulkanContext::destroyPipeline(rhi::Pipeline pipeline) {
+    if (!pipeline) return;
+    VkDevice device = device_;
+    VkPipeline p = vk(pipeline);
+    defer([device, p] { vkDestroyPipeline(device, p, nullptr); });
+}
+
+// ================================================================================ resource sets
+
+rhi::ResourceSetPool VulkanContext::createSetPool(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) {
+    std::vector<VkDescriptorPoolSize> s(sizes.size());
+    for (size_t i = 0; i < s.size(); ++i) s[i] = {static_cast<VkDescriptorType>(sizes[i].type), sizes[i].count};
+    VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    if (freeable) ci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    ci.maxSets = maxSets;
+    ci.poolSizeCount = static_cast<uint32_t>(s.size());
+    ci.pPoolSizes = s.data();
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(device_, &ci, nullptr, &pool) != VK_SUCCESS) return {};
+    return handle<rhi::ResourceSetPool>(pool);
+}
+
+void VulkanContext::destroySetPool(rhi::ResourceSetPool pool) {
+    if (!pool) return;
+    VkDevice device = device_;
+    VkDescriptorPool p = vk(pool);
+    defer([device, p] { vkDestroyDescriptorPool(device, p, nullptr); });
+}
+
+void VulkanContext::resetSetPool(rhi::ResourceSetPool pool) {
+    if (pool) vkResetDescriptorPool(device_, vk(pool), 0);
+}
+
+rhi::ResourceSet VulkanContext::allocateSet(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) {
+    if (!pool) return {};
+    VkDescriptorSetLayout l = vk(layout);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = vk(pool);
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &l;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(device_, &ai, &set) != VK_SUCCESS) return {};
+    return handle<rhi::ResourceSet>(set);
+}
+
+void VulkanContext::freeSet(rhi::ResourceSetPool pool, rhi::ResourceSet set) {
+    if (!pool || !set) return;
+    VkDescriptorSet s = vk(set);
+    vkFreeDescriptorSets(device_, vk(pool), 1, &s);
+}
+
+void VulkanContext::updateSet(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) {
+    if (!set || writes.empty()) return;
+    // small updates: on the stack
+    constexpr size_t kMax = 32;
+    VkWriteDescriptorSet w[kMax];
+    VkDescriptorBufferInfo buffers[kMax];
+    VkDescriptorImageInfo images[kMax];
+    for (size_t first = 0; first < writes.size(); first += kMax) {
+        const size_t n = std::min(kMax, writes.size() - first);
+        for (size_t i = 0; i < n; ++i) {
+            const rhi::ResourceWrite& in = writes[first + i];
+            w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w[i].dstSet = vk(set);
+            w[i].dstBinding = in.binding;
+            w[i].dstArrayElement = in.arrayElement;
+            w[i].descriptorCount = 1;
+            w[i].descriptorType = static_cast<VkDescriptorType>(in.type);
+            switch (in.type) {
+                case rhi::ResourceType::UniformBuffer:
+                case rhi::ResourceType::StorageBuffer:
+                case rhi::ResourceType::UniformBufferDynamic:
+                case rhi::ResourceType::StorageBufferDynamic:
+                    buffers[i] = {vk(in.buffer), in.offset, in.range == UINT64_MAX ? VK_WHOLE_SIZE : in.range};
+                    w[i].pBufferInfo = &buffers[i];
+                    break;
+                default:
+                    images[i] = {vk(in.sampler), vk(in.view), vk(in.layout)};
+                    w[i].pImageInfo = &images[i];
+                    break;
+            }
+        }
+        vkUpdateDescriptorSets(device_, static_cast<uint32_t>(n), w, 0, nullptr);
+    }
+}
+
+// ================================================================================ queries
+
+rhi::QueryPool VulkanContext::createTimestampPool(uint32_t count) {
+    VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qi.queryCount = count;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    if (vkCreateQueryPool(device_, &qi, nullptr, &pool) != VK_SUCCESS) return {};
+    return handle<rhi::QueryPool>(pool);
+}
+
+void VulkanContext::destroyQueryPool(rhi::QueryPool pool) {
+    if (!pool) return;
+    VkDevice device = device_;
+    VkQueryPool p = vk(pool);
+    defer([device, p] { vkDestroyQueryPool(device, p, nullptr); });
+}
+
+bool VulkanContext::timestamps(rhi::QueryPool pool, uint32_t first, uint32_t count, uint64_t* out) {
+    return vkGetQueryPoolResults(device_, vk(pool), first, count, size_t{count} * sizeof(uint64_t), out, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) ==
+           VK_SUCCESS;
+}
+
+// ================================================================================ command lists
+
+void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
+    using namespace rhi::cmd;
+    rhi::CommandList::Reader reader(list);
+    Op op;
+    const uint8_t* d;
+    while (reader.next(op, d)) {
+        switch (op) {
+            case Op::BindPipeline: {
+                const auto c = rhi::readCmd<BindPipeline>(d);
+                vkCmdBindPipeline(cmd, static_cast<VkPipelineBindPoint>(c.point), vk(c.pipeline));
+                break;
+            }
+            case Op::BindSets: {
+                const auto c = rhi::readCmd<BindSets>(d);
+                const uint8_t* p = d + sizeof(BindSets);
+                sets_.resize(c.setCount);
+                for (uint32_t i = 0; i < c.setCount; ++i) sets_[i] = vk(rhi::readCmd<rhi::ResourceSet>(p + i * sizeof(rhi::ResourceSet)));
+                const uint32_t* offsets = reinterpret_cast<const uint32_t*>(p + c.setCount * sizeof(rhi::ResourceSet));
+                vkCmdBindDescriptorSets(cmd, static_cast<VkPipelineBindPoint>(c.point), vk(c.layout), c.firstSet, c.setCount, sets_.data(),
+                                        c.offsetCount, c.offsetCount ? offsets : nullptr);
+                break;
+            }
+            case Op::PushConstants: {
+                const auto c = rhi::readCmd<PushConstants>(d);
+                vkCmdPushConstants(cmd, vk(c.layout), c.stages, c.offset, c.size, d + sizeof(PushConstants));
+                break;
+            }
+            case Op::BindVertexBuffers: {
+                const auto c = rhi::readCmd<BindVertexBuffers>(d);
+                const uint8_t* p = d + sizeof(BindVertexBuffers);
+                vertexBuffers_.resize(c.count);
+                vertexOffsets_.resize(c.count);
+                for (uint32_t i = 0; i < c.count; ++i) vertexBuffers_[i] = vk(rhi::readCmd<rhi::Buffer>(p + i * sizeof(rhi::Buffer)));
+                std::memcpy(vertexOffsets_.data(), p + c.count * sizeof(rhi::Buffer), c.count * sizeof(uint64_t));
+                vkCmdBindVertexBuffers(cmd, c.first, c.count, vertexBuffers_.data(), vertexOffsets_.data());
+                break;
+            }
+            case Op::BindIndexBuffer: {
+                const auto c = rhi::readCmd<BindIndexBuffer>(d);
+                vkCmdBindIndexBuffer(cmd, vk(c.buffer), c.offset, static_cast<VkIndexType>(c.type));
+                break;
+            }
+            case Op::Draw: {
+                const auto c = rhi::readCmd<Draw>(d);
+                vkCmdDraw(cmd, c.vertexCount, c.instanceCount, c.firstVertex, c.firstInstance);
+                break;
+            }
+            case Op::DrawIndexed: {
+                const auto c = rhi::readCmd<DrawIndexed>(d);
+                vkCmdDrawIndexed(cmd, c.indexCount, c.instanceCount, c.firstIndex, c.vertexOffset, c.firstInstance);
+                break;
+            }
+            case Op::DrawIndirect: {
+                const auto c = rhi::readCmd<DrawIndirect>(d);
+                vkCmdDrawIndirect(cmd, vk(c.buffer), c.offset, c.drawCount, c.stride);
+                break;
+            }
+            case Op::DrawIndexedIndirect: {
+                const auto c = rhi::readCmd<DrawIndirect>(d);
+                vkCmdDrawIndexedIndirect(cmd, vk(c.buffer), c.offset, c.drawCount, c.stride);
+                break;
+            }
+            case Op::Dispatch: {
+                const auto c = rhi::readCmd<Dispatch>(d);
+                vkCmdDispatch(cmd, c.x, c.y, c.z);
+                break;
+            }
+            case Op::DispatchIndirect: {
+                const auto c = rhi::readCmd<DispatchIndirect>(d);
+                vkCmdDispatchIndirect(cmd, vk(c.buffer), c.offset);
+                break;
+            }
+            case Op::SetViewport: {
+                const auto v = rhi::readCmd<rhi::Viewport>(d);
+                const VkViewport vp{v.x, v.y, v.width, v.height, v.minDepth, v.maxDepth};
+                vkCmdSetViewport(cmd, 0, 1, &vp);
+                break;
+            }
+            case Op::SetScissor: {
+                const auto r = rhi::readCmd<rhi::Rect>(d);
+                const VkRect2D sc{{r.x, r.y}, {r.width, r.height}};
+                vkCmdSetScissor(cmd, 0, 1, &sc);
+                break;
+            }
+            case Op::BeginRendering: {
+                const auto info = rhi::readCmd<rhi::RenderingInfo>(d);
+                VkRenderingAttachmentInfo colors[8];
+                for (uint32_t i = 0; i < info.colorCount; ++i) {
+                    const rhi::ColorTarget& t = info.colors[i];
+                    colors[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                    colors[i].imageView = vk(t.view);
+                    colors[i].imageLayout = vk(t.layout);
+                    colors[i].loadOp = static_cast<VkAttachmentLoadOp>(t.load);
+                    colors[i].storeOp = static_cast<VkAttachmentStoreOp>(t.store);
+                    std::memcpy(colors[i].clearValue.color.float32, t.clear, sizeof t.clear);
+                }
+                VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+                ri.renderArea = {{0, 0}, {info.width, info.height}};
+                ri.layerCount = 1;
+                ri.colorAttachmentCount = info.colorCount;
+                ri.pColorAttachments = colors;
+                if (info.hasDepth) {
+                    depth.imageView = vk(info.depth.view);
+                    depth.imageLayout = vk(info.depth.layout);
+                    depth.loadOp = static_cast<VkAttachmentLoadOp>(info.depth.load);
+                    depth.storeOp = static_cast<VkAttachmentStoreOp>(info.depth.store);
+                    depth.clearValue.depthStencil = {info.depth.clearDepth, info.depth.clearStencil};
+                    ri.pDepthAttachment = &depth;
+                    if (info.depth.stencil) ri.pStencilAttachment = &depth;
+                }
+                vkCmdBeginRendering(cmd, &ri);
+                break;
+            }
+            case Op::EndRendering: vkCmdEndRendering(cmd); break;
+            case Op::Barrier: {
+                const auto c = rhi::readCmd<BarrierCmd>(d);
+                const uint8_t* p = d + sizeof(BarrierCmd);
+                imageBarriers_.resize(c.textures);
+                for (uint32_t i = 0; i < c.textures; ++i, p += sizeof(rhi::TextureBarrier)) {
+                    const auto b = rhi::readCmd<rhi::TextureBarrier>(p);
+                    VkImageMemoryBarrier2& o = imageBarriers_[i];
+                    o = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                    o.srcStageMask = b.srcStages;
+                    o.srcAccessMask = b.srcAccess;
+                    o.dstStageMask = b.dstStages;
+                    o.dstAccessMask = b.dstAccess;
+                    o.oldLayout = vk(b.oldLayout);
+                    o.newLayout = vk(b.newLayout);
+                    o.srcQueueFamilyIndex = o.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    o.image = vk(b.texture);
+                    o.subresourceRange = range(b.aspect, b.baseMip, b.mipCount, b.baseLayer, b.layerCount);
+                }
+                bufferBarriers_.resize(c.buffers);
+                for (uint32_t i = 0; i < c.buffers; ++i, p += sizeof(rhi::BufferBarrier)) {
+                    const auto b = rhi::readCmd<rhi::BufferBarrier>(p);
+                    VkBufferMemoryBarrier2& o = bufferBarriers_[i];
+                    o = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+                    o.srcStageMask = b.srcStages;
+                    o.srcAccessMask = b.srcAccess;
+                    o.dstStageMask = b.dstStages;
+                    o.dstAccessMask = b.dstAccess;
+                    o.srcQueueFamilyIndex = o.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    o.buffer = vk(b.buffer);
+                    o.offset = b.offset;
+                    o.size = b.size == UINT64_MAX ? VK_WHOLE_SIZE : b.size;
+                }
+                memoryBarriers_.resize(c.memory);
+                for (uint32_t i = 0; i < c.memory; ++i, p += sizeof(rhi::MemoryBarrier)) {
+                    const auto b = rhi::readCmd<rhi::MemoryBarrier>(p);
+                    VkMemoryBarrier2& o = memoryBarriers_[i];
+                    o = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                    o.srcStageMask = b.srcStages;
+                    o.srcAccessMask = b.srcAccess;
+                    o.dstStageMask = b.dstStages;
+                    o.dstAccessMask = b.dstAccess;
+                }
+                VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dep.imageMemoryBarrierCount = c.textures;
+                dep.pImageMemoryBarriers = imageBarriers_.data();
+                dep.bufferMemoryBarrierCount = c.buffers;
+                dep.pBufferMemoryBarriers = bufferBarriers_.data();
+                dep.memoryBarrierCount = c.memory;
+                dep.pMemoryBarriers = memoryBarriers_.data();
+                vkCmdPipelineBarrier2(cmd, &dep);
+                break;
+            }
+            case Op::CopyBuffer: {
+                const auto c = rhi::readCmd<CopyBuffer>(d);
+                bufferCopies_.resize(c.count);
+                for (uint32_t i = 0; i < c.count; ++i) {
+                    const auto r = rhi::readCmd<rhi::BufferCopy>(d + sizeof(CopyBuffer) + i * sizeof(rhi::BufferCopy));
+                    bufferCopies_[i] = {r.srcOffset, r.dstOffset, r.size};
+                }
+                vkCmdCopyBuffer(cmd, vk(c.src), vk(c.dst), c.count, bufferCopies_.data());
+                break;
+            }
+            case Op::CopyBufferToTexture:
+            case Op::CopyTextureToBuffer: {
+                const auto c = rhi::readCmd<CopyBufferTexture>(d);
+                bufferImageCopies_.resize(c.count);
+                for (uint32_t i = 0; i < c.count; ++i) {
+                    const auto r = rhi::readCmd<rhi::BufferTextureCopy>(d + sizeof(CopyBufferTexture) + i * sizeof(rhi::BufferTextureCopy));
+                    VkBufferImageCopy& o = bufferImageCopies_[i];
+                    o.bufferOffset = r.bufferOffset;
+                    o.bufferRowLength = r.bufferRowLength;
+                    o.bufferImageHeight = r.bufferImageHeight;
+                    o.imageSubresource = layers(r.texture);
+                    o.imageOffset = {r.texture.x, r.texture.y, r.texture.z};
+                    o.imageExtent = {r.texture.width, r.texture.height, r.texture.depth};
+                }
+                if (op == Op::CopyBufferToTexture)
+                    vkCmdCopyBufferToImage(cmd, vk(c.buffer), vk(c.texture), vk(c.layout), c.count, bufferImageCopies_.data());
+                else
+                    vkCmdCopyImageToBuffer(cmd, vk(c.texture), vk(c.layout), vk(c.buffer), c.count, bufferImageCopies_.data());
+                break;
+            }
+            case Op::CopyTexture: {
+                const auto c = rhi::readCmd<CopyTexture>(d);
+                imageCopies_.resize(c.count);
+                for (uint32_t i = 0; i < c.count; ++i) {
+                    const auto r = rhi::readCmd<rhi::TextureCopy>(d + sizeof(CopyTexture) + i * sizeof(rhi::TextureCopy));
+                    VkImageCopy& o = imageCopies_[i];
+                    o.srcSubresource = layers(r.src);
+                    o.srcOffset = {r.src.x, r.src.y, r.src.z};
+                    o.dstSubresource = layers(r.dst);
+                    o.dstOffset = {r.dst.x, r.dst.y, r.dst.z};
+                    o.extent = {r.src.width, r.src.height, r.src.depth};
+                }
+                vkCmdCopyImage(cmd, vk(c.src), vk(c.srcLayout), vk(c.dst), vk(c.dstLayout), c.count, imageCopies_.data());
+                break;
+            }
+            case Op::FillBuffer: {
+                const auto c = rhi::readCmd<FillBuffer>(d);
+                vkCmdFillBuffer(cmd, vk(c.buffer), c.offset, c.size == UINT64_MAX ? VK_WHOLE_SIZE : c.size, c.value);
+                break;
+            }
+            case Op::UpdateBuffer: {
+                const auto c = rhi::readCmd<UpdateBuffer>(d);
+                vkCmdUpdateBuffer(cmd, vk(c.buffer), c.offset, c.size, d + sizeof(UpdateBuffer));
+                break;
+            }
+            case Op::ClearColor: {
+                const auto c = rhi::readCmd<ClearColor>(d);
+                VkClearColorValue value;
+                std::memcpy(value.float32, c.color, sizeof c.color);
+                const VkImageSubresourceRange r = range(rhi::aspect::Color, c.baseMip, c.mipCount, c.baseLayer, c.layerCount);
+                vkCmdClearColorImage(cmd, vk(c.texture), vk(c.layout), &value, 1, &r);
+                break;
+            }
+            case Op::ClearDepth: {
+                const auto c = rhi::readCmd<ClearDepth>(d);
+                const VkClearDepthStencilValue value{c.depth, c.stencil};
+                const VkImageSubresourceRange r = range(c.aspect, 0, UINT32_MAX, 0, UINT32_MAX);
+                vkCmdClearDepthStencilImage(cmd, vk(c.texture), vk(c.layout), &value, 1, &r);
+                break;
+            }
+            case Op::ClearAttachments: {
+                const auto c = rhi::readCmd<ClearAttachments>(d);
+                VkClearAttachment a[9];
+                const uint8_t* p = d + sizeof(ClearAttachments);
+                const uint32_t na = std::min(c.attachments, 9u);
+                for (uint32_t i = 0; i < na; ++i) {
+                    const auto in = rhi::readCmd<rhi::ClearAttachment>(p + i * sizeof(rhi::ClearAttachment));
+                    a[i].aspectMask = in.aspect;
+                    a[i].colorAttachment = in.colorIndex;
+                    if (in.aspect & rhi::aspect::Color) std::memcpy(a[i].clearValue.color.float32, in.color, sizeof in.color);
+                    else a[i].clearValue.depthStencil = {in.depth, in.stencil};
+                }
+                p += c.attachments * sizeof(rhi::ClearAttachment);
+                VkClearRect rects[8];
+                const uint32_t nr = std::min(c.rects, 8u);
+                for (uint32_t i = 0; i < nr; ++i) {
+                    const auto in = rhi::readCmd<rhi::ClearRect>(p + i * sizeof(rhi::ClearRect));
+                    rects[i] = {{{in.rect.x, in.rect.y}, {in.rect.width, in.rect.height}}, in.baseLayer, in.layerCount};
+                }
+                vkCmdClearAttachments(cmd, na, a, nr, rects);
+                break;
+            }
+            case Op::ResetQueries: {
+                const auto c = rhi::readCmd<ResetQueries>(d);
+                vkCmdResetQueryPool(cmd, vk(c.pool), c.first, c.count);
+                break;
+            }
+            case Op::WriteTimestamp: {
+                const auto c = rhi::readCmd<WriteTimestamp>(d);
+                vkCmdWriteTimestamp2(cmd, c.stages, vk(c.pool), c.index);
+                break;
+            }
+            case Op::Native: {
+                const auto c = rhi::readCmd<Native>(d);
+                c.fn(cmd, c.user);
+                break;
+            }
+        }
+    }
+}
+
+}  // namespace me::render

@@ -45,9 +45,9 @@ struct ShadowCascade;
 
 // What an extension gets to create its GPU objects.
 struct ExtensionInit {
-    VulkanContext* context = nullptr;
+    rhi::Device* device = nullptr;
     PostProcess* post = nullptr;  // shared GPU helpers (shader modules, dummy resources); nullptr in tests without shaders
-    VkDescriptorSetLayout frameSetLayout = VK_NULL_HANDLE;
+    rhi::ResourceSetLayout frameSetLayout = {};
 };
 
 // One view of render().
@@ -67,23 +67,23 @@ struct ExtensionFrame {
     bool reflections = false;    // screen-space reflections are on in this view
     const std::vector<ShadowCascade>* cascades = nullptr;  // main light cascades drawn this frame (or nullptr)
     // The camera's descriptor set and frame data offset: filled later in render(), read in passes.
-    const VkDescriptorSet* frameSet = nullptr;
+    const rhi::ResourceSet* frameSet = nullptr;
     const size_t* frameOffset = nullptr;
     std::function<void(RGBuilder&)> reads;  // declares the shadow maps and the environment a pass samples
 };
 
 struct ExtensionDraw {
-    VkDescriptorSet frameSet = VK_NULL_HANDLE;
+    rhi::ResourceSet frameSet = {};
     uint32_t frameOffset = 0;
     uint32_t materialOffset = 0;  // the default material's block (set 0 binding of the material)
 };
 
 struct ExtensionShadowDraw {
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkDescriptorSet casterSet = VK_NULL_HANDLE;
+    rhi::CommandList* cmd = nullptr;
+    rhi::ResourceSet casterSet = {};
     uint32_t frameOffset = 0, materialOffset = 0;
     int cascade = 0;
-    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    rhi::Format depthFormat = rhi::Format::Undefined;
     bool depthClamp = false;
 };
 

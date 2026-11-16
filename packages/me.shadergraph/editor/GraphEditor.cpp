@@ -119,7 +119,7 @@ GraphEditor::GraphEditor(editor::EditorContext& context, AssetId asset) : contex
     }
     windowId_ = "###sg" + AssetDatabase::idToString(asset);
     render::AssetLoader loader = render::defaultAssetLoader(context_.assets());
-    previewReady_ = preview_.init(context_.renderer().context(), loader);
+    previewReady_ = preview_.init(context_.renderer().device(), loader);
 }
 
 GraphEditor::~GraphEditor() { preview_.shutdown(); }
@@ -1203,7 +1203,7 @@ void GraphEditor::drawPreviewOverlay(ImVec2 canvasMin, ImVec2 canvasMax) {
     }
 }
 
-void GraphEditor::renderOffscreen(VkCommandBuffer cmd, uint32_t frameIndex, float time) {
+void GraphEditor::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time) {
     if (previewReady_) preview_.renderOffscreen(cmd, frameIndex, time);
 }
 
