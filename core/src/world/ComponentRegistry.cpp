@@ -40,7 +40,7 @@ bool validateField(const ComponentDesc& c, const FieldDesc& f) {
         case FieldKind::Quat:
             if (f.size != 16) return bad("Quat must be 4 x float32");
             if (f.quantBits && (f.quantBits < 6 || f.quantBits > 20)) return bad("Quat takes 6 to 20 bits per component");
-            if (f.flags) return bad("Quat takes no flags");
+            if (f.flags & kFieldAngle) return bad("Quat takes no angle flag");  // [Transient] is fine
             break;
         default: return bad("unknown field kind");
     }

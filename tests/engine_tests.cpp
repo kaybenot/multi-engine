@@ -496,6 +496,21 @@ static void testAnglesWrap() {
 }
 
 // Rotations: Euler conversions, the wire format (smallest three, 32 bits) and old scene files.
+// A rotation a game keeps for itself ([Transient] in C#: left out of saved games) registers like any field.
+static void testTransientQuat() {
+    struct Pose {
+        Quat start;
+        Vec3 where;
+    };
+    ComponentRegistry reg;
+    FieldDesc start = ME_FIELD(Pose, start, Quat, None);
+    start.flags = kFieldTransient;
+    CHECK(reg.add<Pose>("T.Pose", {start, ME_FIELD(Pose, where, Vec3, None)}));
+    FieldDesc angle = ME_FIELD(Pose, start, Quat, None);
+    angle.flags = kFieldAngle;  // an angle is a quantized float, not a rotation
+    CHECK(!reg.add<Pose>("T.PoseAngle", {angle}));
+}
+
 static void testRotations() {
     // yaw / pitch / roll round trip and the engine's axes (forward -Z, yaw turns it towards -X)
     const Quat q = quatFromYawPitchRoll(0.7f, -0.4f, 0.25f);
@@ -3784,6 +3799,7 @@ int main(int argc, char** argv) {
         {"replication converges under loss", testReplicationConverges},
         {"angles wrap when replicated", testAnglesWrap},
         {"rotations (quaternions, wire format, old scenes)", testRotations},
+        {"transient quaternion fields", testTransientQuat},
         {"attachments and prefabs with parts", testAttachments},
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
         {"authentication in the handshake", testAuthenticationHandshake},
