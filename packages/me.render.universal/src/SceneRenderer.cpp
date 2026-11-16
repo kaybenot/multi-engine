@@ -2106,7 +2106,7 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
             });
         }
         graph_.setTexture("CameraNormals", normals);
-        if (wantAO) effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals);
+        if (wantAO) effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals, temporal);
         if (wantSSR) effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals, preExposure_);
     } else if (effects_) {
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});

@@ -760,9 +760,15 @@ void EditorApp::renderScene(VkCommandBuffer cmd, uint32_t frameIndex) {
         } else {
             render::collectDrawItems(*world, *scene_, client, gameItems_);
         }
+        // the game's own choice (C#: GraphicsSettings.QualityLevel, the game's settings menu) while it plays,
+        // as in a build; the Scene view keeps Project Settings > Rendering > Quality (default)
+        const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
+        const bool gameQuality = session_ && activeQualityLevel() >= 0;
+        if (gameQuality) scene_->setQuality(rs.quality(static_cast<uint32_t>(activeQualityLevel())));
         scene_->setTarget(gameTarget_);
         scene_->render(cmd, frameIndex, game, gameItems_);
         scene_->setTarget(0);
+        if (gameQuality) scene_->setQuality(rs.quality(rs.defaultQuality));
     }
     const render::RenderStats& stats = scene_->stats();
     setLastFrameStats({stats.gpuMs, stats.drawCalls, static_cast<uint64_t>(stats.triangles)});  // C#: GraphicsSettings.LastFrame (both views)

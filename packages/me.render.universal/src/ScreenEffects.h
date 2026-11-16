@@ -36,9 +36,11 @@ public:
     bool wantsSSR(const EnvironmentSettings& env, const QualityLevel& q) const;
 
     // After the prepass: the AO and SSR images of this target for materials (persistent: their
-    // views go into the frame set). depth / normals at render resolution.
+    // views go into the frame set). depth / normals at render resolution. temporal: TAA averages frames, so
+    // the AO noise turns every frame; without it the noise is a fixed 4 x 4 tile that the blur averages out
+    // (one noise across frames and the screen would show as diagonal stripes).
     void recordOcclusion(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
-                         RGTexture normals);
+                         RGTexture normals, bool temporal = true);
     void recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
                            RGTexture normals, float preExposure);
     // Keeps this frame's HDR image for next frame's reflections (when they are on).

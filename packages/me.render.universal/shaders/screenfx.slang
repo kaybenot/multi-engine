@@ -79,7 +79,11 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     }
     radiusPx = min(radiusPx, 256.0);
     const int kSlices = 2, kSteps = 6;
-    float noise = fxNoise(float2(id.xy) + fx.params0.w * 7.0);
+    // with TAA: interleaved gradient noise, a new one every frame (TAA averages them); without (w < 0): a
+    // 4 x 4 tile of 16 different directions that the 5 x 5 blur averages (IGN alone leaves diagonal stripes)
+    static const float kTile[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+    float noise = fx.params0.w >= 0.0 ? fxNoise(float2(id.xy) + fx.params0.w * 7.0)
+                                       : (kTile[(id.y & 3) * 4 + (id.x & 3)] + 0.5) / 16.0;
     float visibility = 0.0;
     for (int s = 0; s < kSlices; ++s)
     {

@@ -33,6 +33,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/netcode/NetworkSettings.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingSettings.h"
 #include "me/world/Builtins.h"
 
 #ifdef ME_WITH_DOTNET
@@ -1178,6 +1179,7 @@ void EditorApp::playDefaultsForGameType() {
 void EditorApp::stopPlay() {
     if (!session_) return;
     inputClient_ = nullptr;
+    setActiveQualityLevel(-1);  // the game's quality choice ends with it (a build starts at the default too)
     playInput_.clear();
     gameInput_.applyCursor(window_, playInput_);  // the mouse is the editor's again
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);  // ImGui's own text fields keep theirs
