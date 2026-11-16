@@ -134,7 +134,8 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
         .name = "shadergraph_create",
         .title = "Create shader graph",
         .description = "Creates a .shadergraph with the default nodes of a material model (lit, unlit or a full-screen effect) "
-                       "and returns its JSON, which shows the file format for editing it with file_write.",
+                       "and returns its JSON: 'graph' is the whole file (links, nodes, properties, settings at the top level) for editing "
+                       "it with file_write.",
         .input = ToolSchema()
                      .string("path", "New file under Assets/, e.g. 'Assets/Shaders/Water.shadergraph'", true)
                      .choice("model", "Material model (default lit)", {"lit", "unlit", "fullscreen"}),

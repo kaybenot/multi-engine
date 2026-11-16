@@ -240,6 +240,9 @@ int main(int argc, char** argv) {
         // round trip through JSON
         Graph back;
         check(fromJson(toJson(g), back) && toJson(back) == toJson(g), "JSON round trip");
+        Graph wrapped;  // a file written as shadergraph_create answers: {"path": ..., "graph": {...}}
+        check(fromJson(nlohmann::json{{"path", "Assets/X.shadergraph"}, {"graph", toJson(g)}}, wrapped) && toJson(wrapped) == toJson(g),
+              "a graph inside a tool answer loads");
     }
 
     // --- custom function node (inline)

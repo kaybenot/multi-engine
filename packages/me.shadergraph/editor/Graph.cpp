@@ -321,6 +321,8 @@ bool fromJson(const json& j, Graph& g, std::string* error) {
         if (error) *error = "not a shader graph";
         return false;
     }
+    // a file saved as shadergraph_create answers ({"path": ..., "graph": {...}}): the graph inside
+    if (!j.contains("nodes") && j.contains("graph") && j["graph"].is_object()) return fromJson(j["graph"], g, error);
     g = Graph{};
     const json s = j.value("settings", json::object());
     g.settings.model = enumFrom(s, "model", kModels, MaterialModel::Lit);
