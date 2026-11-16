@@ -68,6 +68,10 @@ bool writeJson(const std::filesystem::path& path, const nlohmann::json& data, st
 // loading gives them new ids and points every Attachment::parent inside the prefab to the new one.
 // Returns the created entities, the root first.
 std::vector<EntityId> loadPrefabEntities(World& world, const nlohmann::json& prefab, std::vector<std::string>* warnings = nullptr);
+// An entity with everything attached to it (Attachment, at any depth) as a prefab: the root first, then its
+// parts, with their ids, so loadPrefabEntities() rebuilds the whole thing in another world (a player's character
+// with its weapon going to another map). `parts` (optional) gets the attached entities, without the root.
+nlohmann::json saveEntityTree(const World& world, EntityId root, std::vector<EntityId>* parts = nullptr);
 // Points Attachment::parent of `created` from stored ids to the entities created for them.
 void remapAttachments(World& world, const std::vector<EntityId>& created, const std::unordered_map<EntityId, EntityId>& fromStored);
 

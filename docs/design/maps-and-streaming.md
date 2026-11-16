@@ -289,7 +289,8 @@ serwer           tworzy / przenosi encję gracza w nowej instancji, zaczyna repl
   (ekran ładowania w kliencie gry: do pierwszego stanu nowej instancji albo 1 s).
 * **Etap 5 — przenosiny**: `ServerHost::transfer(gracz, mapa, grupa, spawn)` / `transferTo(gracz, instancja,
   spawn)`. Encja gracza = jego viewer, jeśli gracz jest jej właścicielem: `onPlayerLeft` (encja jeszcze
-  istnieje) → `saveEntity` + `destroy` → po `Ready`: `loadEntity` (nowe id), właściciel, punkt spawnu
+  istnieje) → `saveEntityTree` (encja i wszystko, co do niej przypięte przez `Attachment`) + `destroy` → po `Ready`:
+  `loadPrefabEntities` (nowe id, `Attachment::parent` przepięte na nowe), właściciel, punkt spawnu
   (pusty = pierwszy; mapa bez punktów = pozycja bez zmian) → `MapInstance::arrive` → `onPlayerEntered(gracz,
   encja)`. Pierwsze wejście → `onClientConnected` jak dotąd. Rozłączenie w trakcie przenosin gubi niesioną
   encję (gra może ją zapisać w `onPlayerLeft`). Test „replication fingerprint” ma nowe liczby (wejście czeka

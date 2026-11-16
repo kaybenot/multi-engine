@@ -103,7 +103,7 @@ Details: [EventBus](api:EventBus).
 
 ## Maps and instances
 
-A server runs **maps** (Project Settings → Maps): each is one or more scenes plus how many copies of it run (one shared world, channels, a copy per party or per player). A running copy is a **map instance** with its own world, and every [ServerSystem](api:ServerSystem) exists once per instance. Players start in the default map; game code moves them with [Maps.Transfer](api:Maps.Transfer). The client loads the new map (a loading screen) and the player's entity — the one they own and see from ([SetViewer](api:ServerNet.SetViewer)) — goes along:
+A server runs **maps** (Project Settings → Maps): each is one or more scenes plus how many copies of it run (one shared world, channels, a copy per party or per player). A running copy is a **map instance** with its own world, and every [ServerSystem](api:ServerSystem) exists once per instance. Players start in the default map; game code moves them with [Maps.Transfer](api:Maps.Transfer). The client loads the new map (a loading screen) and the player's entity — the one they own and see from ([SetViewer](api:ServerNet.SetViewer)) — goes along, with everything attached to it (a weapon in its hand, see [Attachment](api:Attachment)):
 
 ```csharp
 public sealed class PortalSystem : ServerSystem

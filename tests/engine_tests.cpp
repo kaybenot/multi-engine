@@ -3075,8 +3075,15 @@ static void testMapTransfer() {
     CHECK(p != kInvalidEntity && client.world().alive(p));
     CHECK(module.joined["Town"] == 2 && cameraPriority(client.world()) == 3);
 
+    // A sword in its hand (attached): it goes along.
+    World& townWorld = townInstance->world();
+    const EntityId sword = townWorld.create();
+    townWorld.add<Transform>(sword);
+    townWorld.add<Attachment>(sword)->parent = p;
+
     // To the dungeon of party 42, at its gate.
     CHECK(server.transfer(cid, "Dungeon", 42, "Gate"));
+    CHECK(!townWorld.alive(sword));
     CHECK(module.left["Town"] == 1 && module.leftWithEntity);
     CHECK(!townInstance->world().alive(p) && !townInstance->hasMember(cid) && server.instanceOf(cid) == nullptr);
     run(1.5f);
@@ -3086,6 +3093,8 @@ static void testMapTransfer() {
     const EntityId q = dungeonInstance->viewerOf(cid);
     CHECK(q != kInvalidEntity && q == module.lastEntered && module.entered["Dungeon"] == 1);
     CHECK(dungeonInstance->world().owner(q) == cid);
+    const std::vector<EntityId> carriedParts = attachedTo(dungeonInstance->world(), q);
+    CHECK(carriedParts.size() == 1);  // the sword, pointing at the character's new id
     const Transform* qt = dungeonInstance->world().get<Transform>(q);
     CHECK(qt && qt->position.x == 10.0f && std::abs(yawOf(qt->rotation) - 1.0f) < 1e-5f);  // at the spawn point
     CHECK(client.map() == "Dungeon" && client.epoch() == 2 && client.mapReady());

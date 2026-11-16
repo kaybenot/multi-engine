@@ -319,7 +319,9 @@ bool ServerHost::transferToNow(ClientId client, MapInstanceId target, std::strin
         from->depart(client);  // game code sees the entity one last time
         World& w = from->world();
         if (entity != kInvalidEntity && w.alive(entity) && w.owner(entity) == client) {
-            c->carried = scene::saveEntity(w, entity);
+            std::vector<EntityId> parts;  // what hangs on it (a weapon, a shield) goes along
+            c->carried = scene::saveEntityTree(w, entity, &parts);
+            for (EntityId p : parts) w.destroy(p);
             w.destroy(entity);
         }
     }
@@ -366,7 +368,9 @@ void ServerHost::arrive(Connection& c) {
     EntityId entity = kInvalidEntity;
     if (!c.carried.is_null()) {
         World& w = to->world();
-        entity = scene::loadEntity(w, c.carried);  // a new id in this world
+        // new ids in this world; the attached parts are pointed at the new root
+        const std::vector<EntityId> created = scene::loadPrefabEntities(w, c.carried);
+        entity = created.empty() ? kInvalidEntity : created.front();
         c.carried = nullptr;
         if (entity != kInvalidEntity) {
             w.setOwner(entity, c.id);

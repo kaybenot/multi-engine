@@ -325,6 +325,17 @@ void remapAttachments(World& world, const std::vector<EntityId>& created, const 
             if (auto it = fromStored.find(a->parent); it != fromStored.end()) a->parent = it->second;
 }
 
+json saveEntityTree(const World& world, EntityId root, std::vector<EntityId>* parts) {
+    json list = json::array();
+    std::vector<EntityId> order{root};
+    for (size_t i = 0; i < order.size() && order.size() < 4096; ++i)
+        for (EntityId child : attachedTo(world, order[i]))
+            if (std::find(order.begin(), order.end(), child) == order.end()) order.push_back(child);
+    for (EntityId e : order) list.push_back(saveEntity(world, e, true));
+    if (parts) parts->assign(order.begin() + 1, order.end());
+    return json{{"entities", std::move(list)}};
+}
+
 std::vector<EntityId> loadPrefabEntities(World& world, const json& prefab, std::vector<std::string>* warnings) {
     std::vector<EntityId> created;
     std::unordered_map<EntityId, EntityId> fromStored;

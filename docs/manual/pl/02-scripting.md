@@ -103,7 +103,7 @@ Szczegóły: [EventBus](api:EventBus) i rozdział o zdarzeniach w [Przewodniku p
 
 ## Mapy i instancje
 
-Serwer uruchamia **mapy** (Ustawienia projektu → Mapy): każda to jedna lub kilka scen i to, ile jej kopii działa (jeden wspólny świat, kanały, kopia na drużynę albo na gracza). Działająca kopia to **instancja mapy** z własnym światem, a każdy [ServerSystem](api:ServerSystem) istnieje raz na instancję. Gracze zaczynają na mapie domyślnej; kod gry przenosi ich przez [Maps.Transfer](api:Maps.Transfer). Klient wczytuje nową mapę (ekran ładowania), a encja gracza — ta, której jest właścicielem i z której patrzy ([SetViewer](api:ServerNet.SetViewer)) — jedzie razem z nim:
+Serwer uruchamia **mapy** (Ustawienia projektu → Mapy): każda to jedna lub kilka scen i to, ile jej kopii działa (jeden wspólny świat, kanały, kopia na drużynę albo na gracza). Działająca kopia to **instancja mapy** z własnym światem, a każdy [ServerSystem](api:ServerSystem) istnieje raz na instancję. Gracze zaczynają na mapie domyślnej; kod gry przenosi ich przez [Maps.Transfer](api:Maps.Transfer). Klient wczytuje nową mapę (ekran ładowania), a encja gracza — ta, której jest właścicielem i z której patrzy ([SetViewer](api:ServerNet.SetViewer)) — jedzie razem z nim, z tym, co jest do niej przypięte (broń w ręce, zob. [Attachment](api:Attachment)):
 
 ```csharp
 public sealed class PortalSystem : ServerSystem
