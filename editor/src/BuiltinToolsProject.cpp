@@ -1048,13 +1048,14 @@ void EditorApp::registerPlayTools() {
         .name = "play_control",
         .title = "Pause / step / view",
         .description = "Controls running play mode: pause or resume, advance one frame while paused, change the time scale, "
-                       "choose which world the Scene view and the Hierarchy show, and which client the Game view shows "
-                       "(view_screenshot captures either).",
+                       "choose which world the Scene view and the Hierarchy show (and the scene tools' 'server' world: any "
+                       "map instance, see list_instances), and which client the Game view shows (view_screenshot captures either).",
         .input = ToolSchema()
                      .boolean("paused", "Pause (true) or resume (false)")
                      .boolean("step", "Advance one frame (while paused)")
                      .number("timeScale", "Game speed, 1 = normal")
                      .string("view", "World in the Scene view: 'server' or 'client0', 'client1', ...")
+                     .integer("instance", "Which map instance 'server' is (an id from list_instances; also switches the view to it)")
                      .integer("gameClient", "Client in the Game view (0, 1, ...): its camera, and it gets the keyboard / mouse"),
         .handler =
             [this, playStatus](const ToolArgs& args, ToolCall&) {
@@ -1069,6 +1070,12 @@ void EditorApp::registerPlayTools() {
                     else if (view.rfind("client", 0) == 0 && std::atoi(view.c_str() + 6) < session_->clientCount())
                         viewedPlayWorld_ = 1 + std::atoi(view.c_str() + 6);
                     else throw ToolError("view must be 'server' or 'client0'..'client" + std::to_string(session_->clientCount() - 1) + "'");
+                }
+                if (args.has("instance")) {
+                    const auto id = static_cast<MapInstanceId>(args.integer("instance"));
+                    if (!session_->server().instance(id)) throw ToolError("No map instance " + std::to_string(id) + " (list_instances).");
+                    viewedInstanceId_ = id;
+                    viewedPlayWorld_ = 0;
                 }
                 if (args.has("gameClient")) {
                     const int64_t client = args.integer("gameClient");
