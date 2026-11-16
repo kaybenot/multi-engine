@@ -255,6 +255,15 @@ internal static partial class Program
         client.Welcomed(decision.Account!, decision.SessionTicket!);
         Check(client.State == AuthState.SignedIn && client.Account!.AccountId == "dev:1", "welcomed");
 
+        // A connection that ends before the server answers (no server at the address): the player is told.
+        var nobody = new ClientAuth(2, () => config, new SecureStore(Path.Combine(root, "client-auth-2")));
+        nobody.HostStarted();
+        Check((string?)nobody.Poll()["state"] == "ready", "a credential for a server that is not there");
+        nobody.HostStopped();
+        Check(nobody.State == AuthState.Failed && nobody.LastError!.Code == RejectCodes.ServerUnreachable, "no answer: server_unreachable");
+        nobody.HostStarted();
+        Check((string?)nobody.Poll()["state"] == "needsUser", "...and the login screen, no endless signing in");
+
         // Reconnecting: the session ticket first.
         client.HostStopped();
         client.HostStarted();

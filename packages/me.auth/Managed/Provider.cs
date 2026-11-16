@@ -197,10 +197,13 @@ public static class RejectCodes
     public const string Kicked = "kicked";
     /// <summary>The server is stopping.</summary>
     public const string Shutdown = "shutdown";
+    /// <summary>The client's own: the connection ended before the server answered (nothing listens at the address, or
+    /// the network does not reach it).</summary>
+    public const string ServerUnreachable = "server_unreachable";
 
     /// <summary>Refusals another attempt with the same credential cannot fix without the player (sign in again, update the game).</summary>
     public static bool NeedsPlayer(string code) => code is AuthFailed or AuthExpired or ProviderNotAccepted or Banned or NotWhitelisted
-        or Rejected or Version or Schema or AuthNotConfigured;
+        or Rejected or Version or Schema or AuthNotConfigured or ServerUnreachable;
 }
 
 /// <summary>A sign-in that failed on the client, with a code from <see cref="RejectCodes"/> (or a provider's own).</summary>

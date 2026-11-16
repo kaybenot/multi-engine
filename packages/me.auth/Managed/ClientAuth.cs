@@ -18,6 +18,7 @@ internal sealed class ClientAuth
     private bool _needsUser;
     private bool _connected;
     private bool _hostActive;
+    private bool _handedOut;  // a credential went to this connection and the server has not answered yet
     private string _lastProvider = "";
     private byte[]? _sessionTicket;
     private DateTimeOffset _sessionExpires;
@@ -48,6 +49,7 @@ internal sealed class ClientAuth
         {
             _hostActive = true;
             _connected = false;
+            _handedOut = false;
             // A refusal the player has to act on (wrong password, banned, update the game): no silent retry.
             if (LastError is { } error && RejectCodes.NeedsPlayer(error.Code) && _ready is null) _needsUser = true;
         }
@@ -55,11 +57,26 @@ internal sealed class ClientAuth
 
     public void HostStopped()
     {
+        TaskCompletionSource<LoginResult>? login = null;
+        AuthError? error = null;
         lock (_lock)
         {
+            // The connection ended after a credential went out but before the server answered (welcome or
+            // refusal): nothing listens at the address, or the network does not reach it. The player sees why
+            // (the login screen) instead of a client that keeps "signing in" without end.
+            if (_hostActive && _handedOut && !_connected)
+            {
+                error = LastError = new AuthError(RejectCodes.ServerUnreachable, "");
+                _needsUser = true;
+                login = _login;
+                _login = null;
+                SetState(AuthState.Failed);
+            }
             _hostActive = false;
             _connected = false;
+            _handedOut = false;
         }
+        if (login is not null && error is not null) login.TrySetResult(LoginResult.Failure(error));
     }
 
     /// <summary>"ready" (+ provider, credential), "pending", "needsUser" or "none".</summary>
@@ -83,6 +100,7 @@ internal sealed class ClientAuth
             {
                 _ready = null;
                 _lastProvider = ready.Provider;
+                _handedOut = true;
                 SetState(AuthState.SigningIn);
                 return new JsonObject { ["state"] = "ready", ["provider"] = ready.Provider, ["credential"] = Convert.ToBase64String(ready.Credential.Bytes) };
             }
@@ -98,6 +116,7 @@ internal sealed class ClientAuth
         lock (_lock)
         {
             _connected = true;
+            _handedOut = false;
             _needsUser = false;
             Account = account;
             LastError = null;

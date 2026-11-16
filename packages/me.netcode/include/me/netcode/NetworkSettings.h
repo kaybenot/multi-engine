@@ -3,6 +3,8 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <cstdint>
+#include <filesystem>
+#include <string>
 
 namespace me {
 
@@ -59,5 +61,26 @@ struct PredictionSettings {
 // (interest radius, sleeping cells, prediction) is the same as over the network.
 ServerSettings serverSettings(const ProjectSettings& settings, bool local = false);
 ClientSettings clientSettings(const ProjectSettings& settings, bool local = false);
+
+// Files next to a built game for players and server admins to edit by hand (the build writes them):
+//   client.json  {"server": "127.0.0.1:7777"}        the server the client joins (--connect wins)
+//   server.json  {"port": 7777, "bind": "0.0.0.0"}   where the dedicated server listens (--port, --bind win)
+inline constexpr const char* kClientConnectionFile = "client.json";
+inline constexpr const char* kServerListenFile = "server.json";
+struct ClientConnectionFile {
+    std::string host = "127.0.0.1";
+    uint16_t port = 7777;
+};
+struct ServerListenFile {
+    uint16_t port = 7777;
+    std::string bind;  // empty: every network interface
+};
+// "host", "host:port" (port 0 or missing: keeps `port`).
+void parseHostPort(const std::string& text, std::string& host, uint16_t& port);
+// false: no file (nothing changes) or a malformed one (error set, nothing changes).
+bool readClientConnectionFile(const std::filesystem::path& file, ClientConnectionFile& inOut, std::string* error = nullptr);
+bool readServerListenFile(const std::filesystem::path& file, ServerListenFile& inOut, std::string* error = nullptr);
+nlohmann::json clientConnectionJson(const ClientConnectionFile& c);
+nlohmann::json serverListenJson(const ServerListenFile& s);
 
 }  // namespace me

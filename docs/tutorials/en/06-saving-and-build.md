@@ -113,6 +113,8 @@ FirstGameServer.exe --port 7777
 FirstGame.exe --connect 127.0.0.1:7777
 ```
 
+Without the command line, two small files say the same, so players and server admins can change them in a text editor: `server.json` next to the server (`{"port": 7777, "bind": "0.0.0.0"}`: the port, and which network interface; `0.0.0.0` is all of them) and `client.json` next to the client (`{"server": "127.0.0.1:7777"}`: the server it joins). The build writes them with the port of Project Settings → Network and keeps them as they are when you build again. The command line wins over them.
+
 The built server has its own database (`Saved/game.db` next to the server), so its coin counter starts from zero. A Linux server is built from the same window (through WSL).
 
 ## Next

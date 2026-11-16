@@ -113,6 +113,8 @@ PierwszaGraServer.exe --port 7777
 PierwszaGra.exe --connect 127.0.0.1:7777
 ```
 
+Bez linii poleceń to samo mówią dwa małe pliki, które gracze i administratorzy serwera mogą zmienić w edytorze tekstu: `server.json` obok serwera (`{"port": 7777, "bind": "0.0.0.0"}`: port i interfejs sieciowy; `0.0.0.0` to wszystkie) oraz `client.json` obok klienta (`{"server": "127.0.0.1:7777"}`: serwer, do którego dołącza). Build zapisuje je z portem z Ustawień projektu → Sieć i przy kolejnym buildzie zostawia takie, jakie są. Linia poleceń ma pierwszeństwo.
+
 Serwer z builda ma własną bazę (`Saved/game.db` obok serwera), więc jego licznik monet zaczyna od zera. Serwer pod Linuksa zbudujesz z tego samego okna (przez WSL).
 
 ## Co dalej

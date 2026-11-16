@@ -23,6 +23,7 @@ internal static class AuthMessages
         [RejectCodes.DuplicateLogin] = ("This account signed in somewhere else.", "To konto zalogowało się w innym miejscu."),
         [RejectCodes.Kicked] = ("You were removed from the game.", "Usunięto cię z gry."),
         [RejectCodes.Shutdown] = ("The server is shutting down.", "Serwer się wyłącza."),
+        [RejectCodes.ServerUnreachable] = ("The server is not answering. Check its address and that it is running.", "Serwer nie odpowiada. Sprawdź jego adres i czy działa."),
         ["invalid_credentials"] = ("Wrong email or password.", "Nieprawidłowy e-mail lub hasło."),
         ["email_not_confirmed"] = ("Confirm your email address first: we sent you a link.", "Najpierw potwierdź adres e-mail: wysłaliśmy ci link."),
         ["account_locked"] = ("Too many attempts. Wait a few minutes.", "Zbyt wiele prób. Odczekaj kilka minut."),

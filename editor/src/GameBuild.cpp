@@ -1,12 +1,16 @@
 #include "GameBuild.h"
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <sstream>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/Git.h"
 #include "me/editor/Platform.h"
 #include "me/packages/Package.h"
+#include "me/netcode/NetworkSettings.h"
 #include "me/runtime/GameRuntime.h"
 
 namespace me::editor {
@@ -380,6 +384,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     if (dedicated) dirs.push_back(serverDir);
     if (!in.serverOnly) dirs.push_back(clientDir);
     if (!dedicated) fs::remove_all(out.folder / (p.name + "Server"), ec);
+    // client.json / server.json (the server to join, where to listen) may have been edited by hand: kept
+    std::map<fs::path, std::string> kept;
+    for (const fs::path& dir : dirs)
+        for (const char* name : {kClientConnectionFile, kServerListenFile})
+            if (std::ifstream in(dir / name); in) kept[dir / name] = std::string(std::istreambuf_iterator<char>(in), {});
     for (const fs::path& dir : dirs) {
         fs::remove_all(dir, ec);
         if (ec) {
@@ -473,6 +482,22 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             }
         }
         if (!sideConfig.save(side.dir / "game.json", error)) return false;
+        // the server address (client) and the listening port (server), for people to edit: see NetworkSettings.h
+        if (dedicated) {
+            const fs::path file = side.dir / (client ? kClientConnectionFile : kServerListenFile);
+            std::string text;
+            if (auto it = kept.find(file); it != kept.end()) {
+                text = it->second;
+            } else {
+                const uint16_t port = p.settings.get<NetworkSettings>().port;
+                text = (client ? clientConnectionJson({"127.0.0.1", port}) : serverListenJson({port, ""})).dump(2) + "\n";
+            }
+            if (std::ofstream out(file); !(out << text)) {
+                if (error) *error = "cannot write " + pathToUtf8(file);
+                return false;
+            }
+            log(std::string("build:   ") + (client ? kClientConnectionFile : kServerListenFile) + (kept.count(file) ? " (kept)" : ""));
+        }
         log("build:   " + std::to_string(files) + " content files");
     }
 

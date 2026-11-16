@@ -970,6 +970,32 @@ static void testHandshakeWithoutAuthentication() {
 }
 
 // Player > Game type and Start mode, Network > Local: saved, read back, defaults for old projects.
+// client.json / server.json next to a built game: hand-edited, so missing, partial and broken files are fine.
+static void testConnectionFiles() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "me_test_connection_files";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    ClientConnectionFile c;
+    c.port = 7000;
+    CHECK(!readClientConnectionFile(dir / kClientConnectionFile, c) && c.host == "127.0.0.1" && c.port == 7000);  // no file
+    std::ofstream(dir / kClientConnectionFile) << "// my LAN server\n{\"server\": \"192.168.1.20:7800\"}";
+    CHECK(readClientConnectionFile(dir / kClientConnectionFile, c) && c.host == "192.168.1.20" && c.port == 7800);
+    std::ofstream(dir / kClientConnectionFile) << "{\"server\": \"game.example.com\"}";  // no port: keeps it
+    CHECK(readClientConnectionFile(dir / kClientConnectionFile, c) && c.host == "game.example.com" && c.port == 7800);
+    std::string error;
+    std::ofstream(dir / kClientConnectionFile) << "{ broken";
+    CHECK(!readClientConnectionFile(dir / kClientConnectionFile, c, &error) && !error.empty() && c.host == "game.example.com");
+    ServerListenFile s;
+    std::ofstream(dir / kServerListenFile) << serverListenJson({7900, ""}).dump();
+    CHECK(readServerListenFile(dir / kServerListenFile, s) && s.port == 7900 && s.bind.empty());  // 0.0.0.0: every interface
+    std::ofstream(dir / kServerListenFile) << "{\"port\": 99999, \"bind\": \"127.0.0.1\"}";
+    CHECK(readServerListenFile(dir / kServerListenFile, s) && s.port == 7900 && s.bind == "127.0.0.1");  // a bad port is ignored
+    CHECK(clientConnectionJson({"10.0.0.5", 7777})["server"] == "10.0.0.5:7777");
+    fs::remove_all(dir, ec);
+}
+
 static void testGameTypeSettings() {
     ProjectSettings old;
     old.fromJson(nlohmann::json{{"Player", {{"productName", "Old"}}}});
@@ -3809,6 +3835,7 @@ int main(int argc, char** argv) {
         {"authentication in the handshake", testAuthenticationHandshake},
         {"handshake without authentication", testHandshakeWithoutAuthentication},
         {"game type and local network settings", testGameTypeSettings},
+        {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
         {"pause and time scale", testPauseAndTimeScale},

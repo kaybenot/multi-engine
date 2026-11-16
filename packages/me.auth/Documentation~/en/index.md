@@ -67,7 +67,7 @@ The sample **Login Screen** (Package Manager → me.auth → Samples) is a compl
 3. The server checks it **without stopping**: the provider verifies it on a worker thread (a signature, a request to Steam or to a service), then come your `IAccountMapper`, the bans, the whitelist and limits, your `IPlayerAdmission` rules and the duplicate sign-in rule. Until then the server takes nothing else from that connection; after `authTimeout` (Project Settings → Network, 15 s) it gives up.
 4. The client is let in (`Welcome` with the account and a session ticket) or refused (`Reject` with a code). `GlobalSystem.OnPlayerConnected` and then `ServerSystem.OnPlayerConnected` of the start map already see `player.Account`.
 
-A refused client shows why (`Auth.LastError.Text`, in Polish or English: "This account is banned.", "Your sign-in has expired. Sign in again.") and stays on its login screen instead of reconnecting in a loop.
+A refused client shows why (`Auth.LastError.Text`, in Polish or English: "This account is banned.", "Your sign-in has expired. Sign in again.") and stays on its login screen instead of reconnecting in a loop. So does a client whose server never answers (nothing at the address, a firewall): `server_unreachable`, "The server is not answering. Check its address and that it is running."
 
 ## Settings
 

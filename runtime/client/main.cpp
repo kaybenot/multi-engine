@@ -83,8 +83,15 @@ int main(int argc, char** argv) {
     }
 
     const ProjectSettings& project = game.config().settings;
-    std::string serverHost = "127.0.0.1";
-    uint16_t serverPort = project.get<NetworkSettings>().port;
+    // the server to join: client.json next to the game (players may edit it), then --connect
+    ClientConnectionFile connection;
+    connection.port = project.get<NetworkSettings>().port;
+    std::string fileError;
+    if (readClientConnectionFile(game.directory() / kClientConnectionFile, connection, &fileError))
+        logInfo("{}: server {}:{}", kClientConnectionFile, connection.host, connection.port);
+    else if (!fileError.empty()) logWarn("{} (ignored)", fileError);
+    std::string serverHost = connection.host;
+    uint16_t serverPort = connection.port;
     bool connectArg = false;
     render::AppWindowSettings settings;
     settings.title = game.config().productName();

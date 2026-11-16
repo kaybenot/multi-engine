@@ -67,7 +67,7 @@ Sample **Login Screen** (Menedżer pakietów → me.auth → Samples) to komplet
 3. Serwer sprawdza je **bez zatrzymywania się**: dostawca weryfikuje je na wątku roboczym (podpis, zapytanie do Steam albo usługi), potem twój `IAccountMapper`, bany, whitelista i limity, twoje reguły `IPlayerAdmission` i reguła podwójnego logowania. Do tego czasu serwer nie przyjmuje od tego połączenia nic innego; po `authTimeout` (Project Settings → Network, 15 s) rezygnuje.
 4. Klient jest wpuszczany (`Welcome` z kontem i biletem sesji) albo odrzucany (`Reject` z kodem). `GlobalSystem.OnPlayerConnected`, a potem `ServerSystem.OnPlayerConnected` mapy startowej widzą już `player.Account`.
 
-Odrzucony klient pokazuje powód (`Auth.LastError.Text`, po polsku albo angielsku: „To konto jest zablokowane.”, „Logowanie wygasło. Zaloguj się ponownie.”) i zostaje na ekranie logowania zamiast łączyć się w pętli.
+Odrzucony klient pokazuje powód (`Auth.LastError.Text`, po polsku albo angielsku: „To konto jest zablokowane.”, „Logowanie wygasło. Zaloguj się ponownie.”) i zostaje na ekranie logowania zamiast łączyć się w pętli. Tak samo klient, któremu serwer nigdy nie odpowiada (nic nie działa pod adresem, zapora): `server_unreachable`, „Serwer nie odpowiada. Sprawdź jego adres i czy działa.”
 
 ## Ustawienia
 

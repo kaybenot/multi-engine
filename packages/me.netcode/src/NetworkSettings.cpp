@@ -1,6 +1,7 @@
 #include "me/netcode/NetworkSettings.h"
 
 #include <algorithm>
+#include <fstream>
 
 #include "me/core/Json.h"
 #include "me/replication/ClientHost.h"
@@ -116,5 +117,59 @@ ClientSettings clientSettings(const ProjectSettings& settings, bool local) {
     c.snapDistance = prediction.snapDistance;
     return c;
 }
+
+// ---------------------------------------------------------------- client.json / server.json
+
+void parseHostPort(const std::string& text, std::string& host, uint16_t& port) {
+    const auto colon = text.rfind(':');
+    if (colon == std::string::npos || text.find(':') != colon) {  // no port (or an IPv6 address without one)
+        if (!text.empty()) host = text;
+        return;
+    }
+    if (colon > 0) host = text.substr(0, colon);
+    const int p = std::atoi(text.c_str() + colon + 1);
+    if (p > 0 && p < 65536) port = static_cast<uint16_t>(p);
+}
+
+namespace {
+bool readObject(const std::filesystem::path& file, json& out, std::string* error) {
+    std::error_code ec;
+    if (!std::filesystem::exists(file, ec)) return false;
+    std::ifstream in(file);
+    out = json::parse(in, nullptr, false, true);  // comments allowed: people edit these files
+    if (!out.is_object()) {
+        if (error) *error = file.filename().string() + ": not a JSON object";
+        return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool readClientConnectionFile(const std::filesystem::path& file, ClientConnectionFile& inOut, std::string* error) {
+    json j;
+    if (!readObject(file, j, error)) return false;
+    ClientConnectionFile c = inOut;
+    if (j.contains("server") && j["server"].is_string()) parseHostPort(j["server"].get<std::string>(), c.host, c.port);
+    inOut = c;
+    return true;
+}
+
+bool readServerListenFile(const std::filesystem::path& file, ServerListenFile& inOut, std::string* error) {
+    json j;
+    if (!readObject(file, j, error)) return false;
+    ServerListenFile s = inOut;
+    if (j.contains("port") && j["port"].is_number_integer()) {
+        const int p = j["port"].get<int>();
+        if (p > 0 && p < 65536) s.port = static_cast<uint16_t>(p);
+    }
+    if (j.contains("bind") && j["bind"].is_string()) s.bind = j["bind"].get<std::string>();
+    if (s.bind == "0.0.0.0" || s.bind == "*") s.bind.clear();
+    inOut = s;
+    return true;
+}
+
+json clientConnectionJson(const ClientConnectionFile& c) { return {{"server", c.host + ":" + std::to_string(c.port)}}; }
+
+json serverListenJson(const ServerListenFile& s) { return {{"port", s.port}, {"bind", s.bind.empty() ? std::string("0.0.0.0") : s.bind}}; }
 
 }  // namespace me

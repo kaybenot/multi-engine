@@ -162,6 +162,8 @@ SampleGameServer.exe --port 7777 [--bind 0.0.0.0] [--scene Assets/Scenes/X.scene
 SampleGame.exe --connect 192.168.1.10:7777 [--user-data D:\Gracz2]
 ```
 
+To samo bez linii poleceń: `server.json` obok serwera (`{"port": 7777, "bind": "0.0.0.0"}`) i `client.json` obok klienta (`{"server": "192.168.1.10:7777"}`). Build zapisuje je z portem projektu i nie nadpisuje ich przy kolejnym buildzie; linia poleceń ma pierwszeństwo.
+
 Sterowanie i kamera należą do gry (akcje wejścia z Ustawień projektu, kamera jako encja sceny), więc klient nie ma własnych skrótów poza F9 (nagrywanie profilera). Do uruchomienia potrzebny jest .NET 8+ (runtime).
 
 Skróty: Ctrl+P albo F5 graj/stop, Ctrl+Shift+P albo F6 pauza, Ctrl+Alt+P krok, Ctrl+S / Ctrl+Shift+S zapisz / zapisz jako, Ctrl+N nowa scena, Ctrl+O otwórz scenę, Ctrl+Shift+N nowa encja, Ctrl+Alt+F przenieś do widoku, Ctrl+Z / Ctrl+Y cofnij / ponów, Ctrl+D duplikuj, F2 zmień nazwę, F fokus, Ctrl+R zbuduj skrypty, Ctrl+B albo F7 zbuduj i uruchom, Ctrl+Shift+B ustawienia buildu, Ctrl+1/3/4/5/6 Scena/Inspektor/Hierarchia/Projekt/Gra, Ctrl+Shift+C konsola, Ctrl+7 profiler, Ctrl+8 zdarzenia, Ctrl+9 baza danych, Ctrl+0 kontrola wersji. Ustawienia edytora (język, ostatnie projekty) i układ okien są w `%APPDATA%\MultiEngine\Editor`, nie w silniku ani w projekcie.

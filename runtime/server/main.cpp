@@ -94,7 +94,15 @@ int main(int argc, char** argv) {
     }
     GameConfig config = game.config();
     EnetServerSettings net;
-    net.port = config.settings.get<NetworkSettings>().port;
+    // where to listen: server.json next to the server (admins may edit it), then --port / --bind
+    ServerListenFile listen;
+    listen.port = config.settings.get<NetworkSettings>().port;
+    std::string fileError;
+    if (readServerListenFile(game.directory() / kServerListenFile, listen, &fileError))
+        logInfo("{}: port {}, {}", kServerListenFile, listen.port, listen.bind.empty() ? std::string("every network interface") : listen.bind);
+    else if (!fileError.empty()) logWarn("{} (ignored)", fileError);
+    net.port = listen.port;
+    net.bindAddress = listen.bind;
     std::string sceneOverride, mapOverride;
     AdminChannel::Settings admin;
     admin.port = 0;  // 0: no admin channel
