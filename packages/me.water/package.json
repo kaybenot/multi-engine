@@ -24,5 +24,6 @@
   ],
   "managed": [
     "MultiEngine.Water"
-  ]
+  ],
+  "libraries": ["me.render.universal", "me.graphics", "SDL3", "imgui"]
 }

@@ -477,12 +477,18 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     }
 
     if (in.serverOnly) return true;
-    // Client only: converted meshes (+ skeletons), textures, compiled shader graphs, and the engine's shaders.
-    int meshes = 0, textures = 0, materials = 0;
+    // Client only: converted meshes (+ skeletons), textures, compiled shader graphs and visual effects (.vfxc,
+    // package me.vfx), and the engine's shaders.
+    int meshes = 0, textures = 0, materials = 0, effects = 0;
     for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
         const fs::path ext = entry.path().extension();
         if (ext == ".skel") {
             if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
+            continue;
+        }
+        if (ext == ".vfxc") {
+            if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
+            ++effects;
             continue;
         }
         if (ext != ".mesh" && ext != ".tex" && ext != ".shader") continue;
@@ -500,7 +506,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         return false;
     }
     log("build:   " + std::to_string(meshes) + " meshes, " + std::to_string(textures) + " textures, " + std::to_string(materials) +
-        " shader graphs, " + std::to_string(shaders) + " engine shaders");
+        " shader graphs, " + std::to_string(effects) + " visual effects, " + std::to_string(shaders) + " engine shaders");
     return true;
 }
 

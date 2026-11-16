@@ -22,5 +22,6 @@
   ],
   "managed": [
     "MultiEngine.Vfx"
-  ]
+  ],
+  "libraries": ["me.render.universal", "me.graphics", "SDL3", "imgui"]
 }
