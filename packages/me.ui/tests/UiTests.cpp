@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/core/Input.h"
 #include "me/ui/UiExpression.h"
 #include "me/ui/UiInstance.h"
 #include "me/ui/UiModel.h"
@@ -719,6 +720,48 @@ void testTemplatesAndBindings() {
 
 }  // namespace
 
+// A click in a game client: its InputState lives on between frames, and while the UI has the pointer it takes
+// the held button away from the game (UiWorld). The release must still reach the UI, and the UI must keep the
+// press until then: frames as UiWorld runs them (UiPointerHold), with the window's events (InputState::mouseButton).
+static void testClickWithHiddenButton() {
+    TestResources res;
+    auto doc = parse(R"({"scaler": {"mode": "constantSize", "scale": 1}, "root": {"type": "Panel", "name": "Root", "ignorePointer": true,
+      "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]}, "children": [
+        {"type": "Button", "name": "Guest", "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "size": [100, 40]}}]}})");
+    Recorder rec;
+    UiInstance ui;
+    ui.setHost(&rec);
+    ui.load(doc, res);
+    ui.setView(1000, 1000);
+    ui.update(0.0f, nullptr);
+    ui.layout();
+    me::InputState in;
+    in.clear();
+    UiPointerHold hold;
+    auto frame = [&] {  // what UiWorld::processInput does with the left button
+        const bool pressed = in.mousePressed & 1u, released = in.mouseReleased & 1u;
+        UiInputFrame f = at(50, 20);
+        f.pressed = pressed;
+        f.released = released;
+        f.down = hold.down((in.mouseButtons & 1u) != 0, pressed, released);
+        const UiInputResult r = ui.processInput(f);
+        if (r.pointerCaptured && (in.mouseButtons & 1u)) {
+            in.mouseButtons &= ~1u;  // hidden from the game
+            hold.hidden();
+        }
+        in.endFrame();
+    };
+    in.mouseButton(0, true);   // down
+    frame();
+    CHECK(!(in.mouseButtons & 1u) && !rec.has("click Guest"));  // the game does not see it, no click yet
+    frame();                   // held for a few frames
+    frame();
+    in.mouseButton(0, false);  // up: a release edge although the state no longer had the button
+    CHECK(in.mouseReleased & 1u);
+    frame();
+    CHECK(rec.has("click Guest"));
+}
+
 // Every UI document and style sheet in the samples of the engine's packages loads without warnings
 // (samples are copied into projects as they are: a typo there is the first thing a user meets).
 static void testSampleDocuments() {
@@ -757,6 +800,7 @@ int main() {
     testScrollView();
     testStyles();
     testInputAndActions();
+    testClickWithHiddenButton();
     testTextField();
     testNavigationAndDropdown();
     testTemplatesAndBindings();

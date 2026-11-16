@@ -97,6 +97,19 @@ struct InputState {
     uint32_t simulatedCount;
 
     void clear() { std::memset(this, 0, sizeof(*this)); }
+    // A mouse button went down or up (the window's events). Up always gives a release edge, also when the
+    // game's UI hid the held button from the game meanwhile (me.ui clears it in mouseButtons while it has
+    // the pointer): a click on a button ends with that release.
+    void mouseButton(int bit, bool isDown) {
+        const uint32_t mask = 1u << bit;
+        if (isDown) {
+            mouseButtons |= mask;
+            mousePressed |= mask;
+        } else {
+            mouseButtons &= ~mask;
+            mouseReleased |= mask;
+        }
+    }
     // Call after every frame: per-frame values back to zero, held keys stay.
     void endFrame() {
         std::memset(pressed, 0, sizeof(pressed));

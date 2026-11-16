@@ -58,13 +58,7 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
         case SDL_EVENT_MOUSE_BUTTON_UP: {
             const int bit = mouseBit(e.button.button);
             if (bit < 0) break;
-            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-                s.mouseButtons |= 1u << bit;
-                s.mousePressed |= 1u << bit;
-            } else if (s.mouseButtons & (1u << bit)) {
-                s.mouseButtons &= ~(1u << bit);
-                s.mouseReleased |= 1u << bit;
-            }
+            s.mouseButton(bit, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
             break;
         }
         case SDL_EVENT_MOUSE_WHEEL:

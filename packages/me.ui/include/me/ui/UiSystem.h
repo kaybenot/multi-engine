@@ -169,6 +169,7 @@ private:
     float viewWidth_ = 0.0f, viewHeight_ = 0.0f, inputScale_ = 1.0f;
     float stickX_ = 0.0f, stickY_ = 0.0f;  // gamepad stick last frame (navigation repeats on edges)
     float stickRepeat_ = 0.0f;
+    UiPointerHold pointerHold_;  // the left button while the UI keeps it from the game
 };
 
 // The HostSystem a client world gets (package me.ui).

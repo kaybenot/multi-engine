@@ -87,6 +87,22 @@ public:
 };
 
 // One frame of input for a document, in document units.
+// The left button as a game's UI sees it (UiWorld). While the UI has the pointer it hides the held button from the
+// game (InputState::mouseButtons), so a click on a button does not also attack; the UI keeps the press itself until
+// the release, instead of reading back the state it just changed. Without this a button never got its click in a
+// game client, whose InputState lives on between frames.
+struct UiPointerHold {
+    bool held = false;
+    // This frame's button for the UI, from the game's state and its edges.
+    bool down(bool stateDown, bool pressed, bool released) {
+        if (pressed) held = false;  // a new press: the state has it
+        if (released) held = false;
+        return stateDown || held;
+    }
+    // The UI took the pointer and cleared the button in the game's state: it stays down for the UI.
+    void hidden() { held = true; }
+};
+
 struct UiInputFrame {
     bool hasPointer = false;  // the pointer is over this document (and not over one on top of it)
     Vec2 pointer;

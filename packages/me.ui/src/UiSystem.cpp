@@ -667,9 +667,10 @@ void UiWorld::processInput(InputState& in, float dt) {
     const bool focused = in.focused != 0;
     const float px = in.mouseX / inputScale_, py = in.mouseY / inputScale_;
     bool pointerFree = focused && in.cursorLocked == 0 && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
-    const bool down = (in.mouseButtons & (1u << kMouseLeft)) != 0;
     const bool pressed = (in.mousePressed & (1u << kMouseLeft)) != 0;
     const bool released = (in.mouseReleased & (1u << kMouseLeft)) != 0;
+    if (!focused) pointerHold_ = {};
+    const bool down = pointerHold_.down((in.mouseButtons & (1u << kMouseLeft)) != 0, pressed, released);
 
     // navigation from the gamepad: d-pad presses, and the left stick crossing half way
     const float sx = in.gamepadAxes[kGamepadLeftX], sy = in.gamepadAxes[kGamepadLeftY];
@@ -755,7 +756,10 @@ void UiWorld::processInput(InputState& in, float dt) {
         in.mouseReleased = 0;
         in.wheel = in.wheelX = 0.0f;
     }
-    if (captured) in.mouseButtons &= ~(1u << kMouseLeft);
+    if (captured && (in.mouseButtons & (1u << kMouseLeft))) {
+        in.mouseButtons &= ~(1u << kMouseLeft);  // the game does not see a press the UI took...
+        pointerHold_.hidden();                   // ...but the UI keeps it until the release
+    }
     if (keyboard) {
         std::memset(in.keys, 0, sizeof(in.keys));
         std::memset(in.pressed, 0, sizeof(in.pressed));
