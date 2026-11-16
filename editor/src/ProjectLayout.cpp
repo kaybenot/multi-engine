@@ -62,7 +62,16 @@ bool isContent(AssetType t) {
 
 bool skippedFolder(const std::string& name) {
     return name.empty() || name[0] == '.' || name == "Library" || name == "Builds" || name == "obj" || name == "bin" || name == "Saved" ||
-           name == "Logs" || name == "ProjectSettings" || name == "Packages" || name == "node_modules";
+           name == "Logs" || name == "ProjectSettings" || name == "Packages" || name == "node_modules" ||
+           name == "Docs" || name == "Documentation";  // the project's documentation: screenshots are not game content
+}
+
+// A folder of its own .NET project (an account service, a tool): its C# and files are not the game's.
+bool ownDotnetProject(const fs::path& dir) {
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec))
+        if (entry.path().extension() == ".csproj" && entry.is_regular_file(ec)) return true;
+    return false;
 }
 
 }  // namespace
@@ -217,11 +226,15 @@ std::vector<LayoutIssue> checkProjectLayout(const Project& project) {
             continue;
         }
         if (skippedFolder(n)) continue;
+        // outside Assets/ and Scripts/ (whose Game.*.csproj are the game's), a folder with its own .csproj is another program
+        const bool gameFolder = n == "Assets" || n == "Scripts";
+        if (!gameFolder && ownDotnetProject(entry.path())) continue;
         for (fs::recursive_directory_iterator it(entry.path(), ec), end; it != end; it.increment(ec)) {
             if (ec) break;
             const std::string child = pathToUtf8(it->path().filename());
             if (it->is_directory(ec)) {
-                if (child.empty() || child[0] == '.' || child == "obj" || child == "bin") it.disable_recursion_pending();
+                if (child.empty() || child[0] == '.' || child == "obj" || child == "bin" || (!gameFolder && ownDotnetProject(it->path())))
+                    it.disable_recursion_pending();
                 continue;
             }
             if (it->path().extension() == ".meta") continue;

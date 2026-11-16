@@ -347,14 +347,23 @@ void testProjectLayout() {
     { std::ofstream(root / "Scripts" / "Shared" / "Loose.cs") << "class L : ServerSystem {}"; }
     fs::create_directories(root / "Assets", ec);
     { std::ofstream(root / "Assets" / "Rock.obj") << "v 0 0 0"; }
+    // not the game's: a service with its own .csproj (C# and images in wwwroot) and the project's documentation
+    fs::create_directories(root / "Services" / "AccountService" / "wwwroot", ec);
+    { std::ofstream(root / "Services" / "AccountService" / "AccountService.csproj") << "<Project Sdk=\"Microsoft.NET.Sdk.Web\"/>"; }
+    { std::ofstream(root / "Services" / "AccountService" / "Program.cs") << "class P {}"; }
+    { std::ofstream(root / "Services" / "AccountService" / "wwwroot" / "logo.png") << "png"; }
+    fs::create_directories(root / "Docs" / "Screenshots", ec);
+    { std::ofstream(root / "Docs" / "Screenshots" / "hub.png") << "png"; }
     const auto issues = checkProjectLayout(project);
-    bool foundCs = false, foundTip = false;
+    bool foundCs = false, foundTip = false, foundOther = false;
     for (const LayoutIssue& i : issues) {
         if (i.file.filename() == "Loose.cs") foundCs = i.error && i.suggested == root / "Scripts" / "Server" / "Loose.cs";
         if (i.file.filename() == "Rock.obj") foundTip = !i.error && i.suggested == root / "Assets" / "Models" / "Rock.obj";
+        foundOther |= i.file.filename() == "Program.cs" || i.file.filename() == "logo.png" || i.file.filename() == "hub.png";
     }
     CHECK(foundCs);
     CHECK(foundTip);
+    CHECK(!foundOther);
 
     // Game.Editor: the project file and its entry in the solution (once)
     fs::create_directories(root / "engine" / "templates" / "project" / "Scripts" / "Editor", ec);

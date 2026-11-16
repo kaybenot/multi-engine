@@ -15,6 +15,8 @@
 //   Packages/<id>/         a package: package.json, Scripts/<the four areas>, Native/, Samples/
 //   ProjectSettings/       settings (Project Settings window)
 //   Library/, Builds/      generated
+//   Docs/, Services/...    not checked: documentation, and folders of other .NET projects (their own
+//                          .csproj, e.g. the account service of me.auth.ticket) outside Assets/ and Scripts/
 //
 // C# outside the four Scripts areas is not compiled at all, and a server system in Client/ does
 // not compile, so these are errors; content outside Assets/ has no asset id. The editor puts
