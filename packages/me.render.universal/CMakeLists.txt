@@ -59,5 +59,15 @@ if(ME_BUILD_TESTS)
     add_dependencies(render_tests me_shaders)
     me_warnings(render_tests)
     add_test(NAME render_tests COMMAND render_tests)
+
+    # Benchmark of the renderer (docs/design/rhi-benchmark.md): fixed scenes at 1920x1080, CPU and
+    # GPU time per pass. Not a test (needs a GPU and takes a while): run it by hand.
+    add_executable(render_bench tests/RenderBench.cpp)
+    target_include_directories(render_bench PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.terrain/render ${PROJECT_SOURCE_DIR}/packages/me.water/render
+                                                     ${PROJECT_SOURCE_DIR}/packages/me.vfx/render)
+    target_link_libraries(render_bench PRIVATE me_render me_terrain me_water me_vfx)
+    target_compile_definitions(render_bench PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    add_dependencies(render_bench me_shaders)
+    me_warnings(render_bench)
 endif()
 

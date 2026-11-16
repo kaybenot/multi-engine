@@ -1,0 +1,208 @@
+# Wieloplatformowy renderer: warstwa RHI, poziomy Full i Compat, backend WebGPU
+
+Status: **etap 0 (rozpoznanie i projekt)**. Dotyczy: `me.graphics`, `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.shadergraph`, `me.ui`, edytora i `runtime/client`. Pomiary: [rhi-benchmark.md](rhi-benchmark.md).
+
+## 1. Cel i dwie osie
+
+Renderer ma działać na szerokiej gamie sprzętu, a tam, gdzie działa dziś (Vulkan 1.3), nie może zwolnić.
+
+1. **Backend** (kto wykonuje polecenia): `Vulkan` albo `WebGPU` (Dawn: D3D12, D3D11, Metal, Vulkan, OpenGL ES; później przeglądarka).
+2. **Poziom** (jak renderer wiąże zasoby i które efekty są dostępne): `Full` (tylko Vulkan) i `Compat` (Vulkan 1.1+ i WebGPU).
+
+Dozwolone kombinacje: Vulkan + Full, Vulkan + Compat, WebGPU + Compat. Backend i poziom wybiera się raz, przy starcie.
+
+## 2. Stan obecny (sprawdzony w kodzie)
+
+### 2.1. Czego renderer naprawdę używa z Vulkana 1.2 / 1.3
+
+`VulkanContext` wymaga Vulkana 1.3 i włącza: `dynamicRendering`, `synchronization2`, `timelineSemaphore`, `bufferDeviceAddress`, `descriptorIndexing`, opcjonalnie `depthClamp` i `shaderInt64`. Użycie w kodzie (grep po funkcjach, flagach i shaderach):
+
+| Funkcja | Używana? | Gdzie |
+|---|---|---|
+| dynamic rendering (`vkCmdBeginRendering`) | tak | `RenderGraph.cpp` (passy Raster), `SceneRenderer.cpp` (cienie: kafelki atlasu i kaskady), `AppWindow.cpp` (UI na swapchainie), pipeline'y tworzone z `VkPipelineRenderingCreateInfo` |
+| synchronization2 (`vkCmdPipelineBarrier2`, `vkQueueSubmit2`, `vkCmdWriteTimestamp2`) | tak | `RenderGraph.cpp`, `VulkanContext.cpp`, ręczne bariery w `SceneRenderer`, `Sky`, `PostProcess`, `Vfx`, `TerrainRenderer` |
+| buffer device address | **tylko VFX** | `Vfx.cpp`: wskaźnik na wierzchołki siatki dla bloku „Position: Mesh” (`me_vfx.slang`: `float*` z `uint64_t`), wymaga też `shaderInt64` |
+| descriptor indexing (bindless) | **nie** | żaden layout nie ma `UPDATE_AFTER_BIND` / `PARTIALLY_BOUND`, żaden shader nie ma tablic tekstur bez rozmiaru |
+| timeline semaphores | **nie** | włączane, ale nigdzie nie tworzone; synchronizacja klatek to płoty (`VkFence`) i binarne semafory |
+| `depthClamp` | opcjonalnie | cienie kaskad (gdy brak: bez clampu) |
+
+Shadery silnika (75 plików `.spv`, Slang → SPIR-V 1.5) wymagają tylko możliwości `Shader` i `ImageQuery` oraz `SPV_KHR_storage_buffer_storage_class`. SPIR-V 1.5 działa na Vulkanie 1.2; na 1.1 potrzebny jest SPIR-V 1.3 (`-profile spirv_1_3` w Slangu). Shadery VFX Graph z blokiem „Position: Mesh” wymagają `Int64` i `PhysicalStorageBufferAddresses`.
+
+### 2.2. Model wiązania zasobów dzisiaj
+
+To, co zadanie opisuje jako „Compat” (wiązanie per materiał / per pass, obiekty przez offset / instancing), **jest dzisiejszym modelem**:
+
+- set 0: dane klatki (`MEFrame`, dynamiczny UBO z offsetem w pierścieniu klatki), światła i klastry (storage buffers), mapy cieni, niebo, mgła, AO, SSR (stałe sloty 0..19),
+- set 1: materiał (dynamiczny UBO z wartościami + tekstury jako combined image samplers w stałych slotach z Shader Graph),
+- dane obiektu (`SceneInstance`, 64 B): atrybuty wierzchołka z krokiem per instancja (lokacje 4..7), offset przez `firstInstance` w `vkCmdDrawIndexed`; pierścień klatki to jeden trwale zmapowany bufor na ramkę w locie,
+- push constants: VFX, skinning, niebo, post-processing (małe parametry passów),
+- pule deskryptorów per ramka, resetowane na początku ramki (bez zwalniania pojedynczych zestawów).
+
+Ten model mapuje się prawie 1:1 na WebGPU (bind groups z dynamicznymi offsetami, bufory wierzchołków z `stepMode: instance`, `firstInstance` w rysowaniu). Różnice to: combined image samplers (WGSL ma osobno teksturę i sampler), push constants (WebGPU ich nie ma) i BDA w VFX.
+
+**Wniosek dla projektu:** poziom Full nie ma dziś osobnego modelu danych. Full = dzisiejszy model + funkcje, których Compat nie ma (BDA w VFX, depth clamp, pełne efekty). Nie dodaję bindless tylko po to, żeby Full „był inny”: nic go nie wymaga, a byłaby to nowa funkcja z ryzykiem dla wydajności, nie przeniesienie. Bindless / GPU-driven rendering jako przyszła funkcja tylko-Full jest w „Otwartych sprawach” (§12).
+
+### 2.3. Inwentaryzacja Vulkana poza `me.graphics`
+
+Liczby to wiersze z danym rodzajem użycia (grep, stan przed etapem 2):
+
+| Plik | pipeline | deskryptory | bariery | kopie / clear | compute | draw | zasoby (VMA, obrazy, sampler) | zapytania | dynamic rendering | ImGui |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `me.render.universal/src/SceneRenderer.cpp` | 8 | 101 | 9 | 7 | 1 | 7 | 10 | 12 | 4 | |
+| `me.render.universal/src/Vfx.cpp` | 3 | 45 | 5 | 14 | 7 | 2 | 1 | | | |
+| `me.render.universal/src/PostProcess.cpp` | 6 | 30 | 4 | 6 | 7 | 3 | 5 | | | |
+| `me.render.universal/src/Clouds.cpp` | 4 | 41 | 4 | 1 | 4 | 1 | 3 | | | |
+| `me.render.universal/src/Fog.cpp` | 3 | 27 | 2 | 1 | 2 | 1 | 3 | | | |
+| `me.render.universal/src/ScreenEffects.cpp` | | 14 | 2 | 2 | 2 | 5 | 4 | | | |
+| `me.render.universal/src/Sky.cpp` | 2 | 6 | 3 | 2 | 1 | 2 | 8 | | | |
+| `me.terrain/render/TerrainRenderer.cpp` | 2 | 24 | 19 | 5 | | 2 | 4 | | | |
+| `me.water/render/WaterRenderer.cpp` | 4 | 31 | | 2 | 3 | 2 | 4 | | | |
+| `editor/src/Thumbnails.cpp` | | | 8 | 3 | | | 3 | | | 2 |
+| `editor/src/Screenshot.cpp` | | | 2 | 1 | | | 1 | | | |
+| `editor/src/EditorApp.cpp` | | 1 | | | | | | | | 3 |
+| `me.shadergraph/editor/Preview.cpp`, `ShaderGraphModule.cpp` | | 4 | | | | | | | | 5 |
+| `me.vfx/editor/VfxPreview.cpp` | | 2 | | | | | | | | 3 |
+| `me.ui/src/UiRender.cpp` | | 1 | | | | | | | | 1 |
+| `me.render.universal/tests/RenderTests.cpp`, `RenderBench.cpp` | | | 4 | 2 | | | 2 | | | |
+
+Natywne typy Vulkana w publicznym API C++:
+
+- `me/render/VulkanContext.h`, `RenderGraph.h`: `VkFormat` w `RGTextureDesc`, `VkCommandBuffer`, `VkImage`, `VkImageView`, `VkBuffer`, `VkDeviceSize` w `RGContext`, `RGImportedTexture` / `RGImportedBuffer` / `RGTextureState` (layout, stage, access),
+- `me/render/AppWindow.h`: `endFrame(function<void(VkCommandBuffer, uint32_t)>)`, `sceneTexture(VkImageView) -> VkDescriptorSet`,
+- `me/render/SceneRenderer.h`: `render(VkCommandBuffer, ...)`, `kColorFormat` / `kHdrFormat` / `kDepthFormat` (`VkFormat`), `pipelineLayout()`, `pipelineFor() -> VkPipeline`, `colorView()`, `colorImage()`, `textureView() -> VkImageView`,
+- `me/render/RendererExtension.h`: `ExtensionInit::frameSetLayout`, `ExtensionDraw::frameSet`, `ExtensionShadowDraw::cmd / casterSet / depthFormat`,
+- `me/render/RendererFeature.h`: `RenderContext::createTexture(..., VkFormat)`,
+- `me/editor/EditorPackage.h`: `renderOffscreen(VkCommandBuffer, uint32_t)`,
+- `me/ui/UiRender.h` (prywatnie: mapa `VkImageView -> VkDescriptorSet` dla ImGui).
+
+API C# renderer features (`DrawRenderers`, `Blit`, `FullScreen`, ...) nie ma typów Vulkana i zostaje bez zmian.
+
+## 3. Interfejs RHI
+
+Przestrzeń nazw `me::rhi`, nagłówki w `me.graphics/include/me/rhi/`. Semantyka Vulkana: jawne bariery (liczy je RenderGraph), gotowe pipeline'y, zestawy zasobów, jawne load / store. Backend Vulkana mapuje 1:1, backend WebGPU ignoruje albo emuluje to, czego nie ma.
+
+### 3.1. Obiekty
+
+| Typ RHI | Vulkan | WebGPU |
+|---|---|---|
+| `Device` (fabryka, kolejka, `defer`, `immediate`) | `VkDevice` + VMA + kolejka | `WGPUDevice` + `WGPUQueue` |
+| `Swapchain` (w `Device`) | `VkSwapchainKHR` | `WGPUSurface` (configure) |
+| `Buffer` (+ trwałe mapowanie dla `HostVisible`) | `VkBuffer` + `VmaAllocation` | `WGPUBuffer` + kopia CPU zapisywana `wgpuQueueWriteBuffer` przy wysłaniu |
+| `Texture`, `TextureView` | `VkImage`, `VkImageView` | `WGPUTexture`, `WGPUTextureView` |
+| `Sampler` | `VkSampler` | `WGPUSampler` |
+| `ShaderModule` | `VkShaderModule` (SPIR-V) | `WGPUShaderModule` (WGSL) |
+| `ResourceSetLayout`, `PipelineLayout` | `VkDescriptorSetLayout`, `VkPipelineLayout` (+ zakresy push constants) | `WGPUBindGroupLayout` (układ z refleksji Slanga), `WGPUPipelineLayout` |
+| `ResourceSet` (z `ResourceSetPool`: trwała albo per klatka) | `VkDescriptorSet` | `WGPUBindGroup` (tworzony przy pierwszym użyciu po zmianie) |
+| `GraphicsPipeline`, `ComputePipeline` | `VkPipeline` | `WGPURenderPipeline`, `WGPUComputePipeline` |
+| `QueryPool` (znaczniki czasu GPU) | `VkQueryPool` | `WGPUQuerySet` (gdy adapter ma `timestamp-query`) |
+| `CommandList` | strumień poleceń tłumaczony na `VkCommandBuffer` | strumień tłumaczony na `WGPUCommandEncoder` |
+
+Uchwyty (`rhi::Buffer`, `rhi::Texture`, ...) to 32-bitowe indeksy z generacją do tablic backendu: POD, ten sam rozmiar na każdym backendzie, kopiowanie i porównanie bez kosztu. Formaty (`rhi::Format`), użycia (`rhi::TextureUsage`, `rhi::BufferUsage`) i stany (`rhi::ResourceState`: layout + etapy + dostęp, bity równe bitom Vulkana) to własne typy; dla Vulkana tłumaczenie to rzutowanie albo tablica.
+
+### 3.2. Lista poleceń i brak narzutu na draw
+
+**Wybrana metoda: lista poleceń jako strumień POD, tłumaczony przez backend jednym wywołaniem.**
+
+- `rhi::CommandList` to klasa konkretna (bez metod wirtualnych). Każda metoda (`bindPipeline`, `bindSets`, `bindVertexBuffers`, `bindIndexBuffer`, `pushConstants`, `drawIndexed`, `dispatch`, `copy*`, `barriers`, `beginRendering` / `endRendering`, `writeTimestamp`) dopisuje kilkadziesiąt bajtów do bufora wielokrotnego użytku (pamięć zostaje między klatkami: brak alokacji w nagrywaniu klatki po rozgrzaniu).
+- Backend tłumaczy listę jednym wywołaniem wirtualnym na pass (`Device::record(CommandList&, NativeCommands)`), w ciasnej pętli `switch` po typie polecenia. W pętli nie ma wywołań wirtualnych ani `if (backend)`; dla Vulkana każde polecenie to dokładnie jedno wywołanie `vkCmd*` (te same, co dziś).
+- Gorące pętle (opaque, prepass, cienie, VFX) nie zmieniają kształtu: dalej robią to, co dziś (sortowanie, łączenie instancji, pomijanie powtórzonych wiązań), tylko zamiast `vkCmd*` piszą do listy.
+- Koszt na polecenie: zapis i odczyt ~32–64 B w pamięci podręcznej procesora. Dla porównania: dzisiejsze nagranie sceny „many” (6000 obiektów, 49 draw calls) to ~3 ms CPU, z czego wywołania `vkCmd*` to ułamek; reszta to przygotowanie (culling, sortowanie, plan cieni), którego zmiana nie dotyczy.
+- Furtka tylko-Vulkan: `CommandList::native(fn, user)` zapisuje wywołanie funkcji z natywnym `VkCommandBuffer` w kolejności strumienia. Używają jej tylko miejsca jawnie oznaczone jako Vulkan-only (lista w §9).
+
+Odrzucone: (a) metody wirtualne na liście poleceń (narzut na każdy draw, zabronione), (b) szablony gorących pętli per backend (backend WebGPU jest w osobnej, wyłączalnej bibliotece, a szablony wymagałyby jego nagłówków w rendererze), (c) `if (backend)` w metodach (rozgałęzienie na każdy draw).
+
+### 3.3. Upload i odczyt
+
+- Pierścień klatki (`rhi::FrameRing`): rezerwacja `ptr + offset` w buforze per ramka w locie. Vulkan: trwale zmapowana pamięć jak dziś (zero dodatkowych kopii). WebGPU: kopia CPU zapisywana raz na klatkę (`wgpuQueueWriteBuffer` zajętego zakresu) przed wysłaniem.
+- Odczyty (ekspozycja, statystyki VFX): bufory `Readback` czytane z opóźnieniem kilku klatek (tak jak dziś). WebGPU: `wgpuBufferMapAsync` z tym samym opóźnieniem; nic nie czeka synchronicznie.
+- `Device::immediate()` (jednorazowe wgrania przy tworzeniu zasobów) zostaje; WebGPU: `wgpuQueueWriteTexture` / `WriteBuffer` bez czekania.
+
+## 4. RenderGraph na RHI
+
+Graf się nie zmienia logicznie: dalej sam liczy bariery, aliasuje tekstury tymczasowe, rozpoczyna i kończy passy rasterowe z deklarowanymi celami, mierzy czas passów.
+
+- `RGTextureDesc::format` to `rhi::Format`, `RGContext::cmd` to `rhi::CommandList&`, `RGContext::view()` zwraca `rhi::TextureView`.
+- Bariery: graf zapisuje `rhi::Barrier` (stan przed i po: layout, etapy, dostęp). Vulkan z sync2 → `vkCmdPipelineBarrier2` (jak dziś); Vulkan bez sync2 → `vkCmdPipelineBarrier` z etapami zredukowanymi do flag 1.0 (backend, nie graf); WebGPU → pomijane (WebGPU synchronizuje sam).
+- Passy rasterowe: graf zapisuje `beginRendering(opis celów)`. Vulkan z dynamic rendering → `vkCmdBeginRendering`; bez → `VkRenderPass` + `VkFramebuffer` z pamięci podręcznej kluczowanej opisem passa (formaty, liczba próbek, load / store, widoki); WebGPU → `beginRenderPass`.
+- Passy `Custom` z własnym rysowaniem do warstw (cienie) używają tego samego `beginRendering` w liście, zamiast własnego `vkCmdBeginRendering`.
+- Pomiar GPU: `writeTimestamp` w liście; Vulkan jak dziś, WebGPU przez `timestamp-query` (gdy brak: bez czasów passów).
+
+## 5. Poziomy Full i Compat
+
+| | Full | Compat |
+|---|---|---|
+| Backend | Vulkan 1.3 albo 1.2 z `VK_KHR_dynamic_rendering` + `VK_KHR_synchronization2` + `bufferDeviceAddress` | Vulkan 1.1+ albo WebGPU |
+| Model wiązania | dzisiejszy (§2.2) | ten sam układ setów; push constants emulowane w WebGPU dynamicznym UBO; tekstura + sampler osobno w WGSL |
+| Dane obiektów | atrybuty per instancja + `firstInstance` | to samo (WebGPU wspiera `firstInstance` w rysowaniu bezpośrednim) |
+| VFX „Position: Mesh” | wskaźnik BDA na wierzchołki | wierzchołki siatek efektu w zwykłym storage buffer (wariant shadera) |
+| Synchronizacja | sync2, dynamic rendering | Vulkan: klasyczne bariery i `VkRenderPass` w backendzie; WebGPU: brak barier |
+| Efekty | wszystkie | uproszczenia drogich efektów (§5.1) |
+
+Ścieżka Full jest osobnym wariantem tam, gdzie się różni (VFX), i nie jest upraszczana, żeby dzielić kod z Compat.
+
+### 5.1. Co robi każda funkcja na Compat (propozycja do sprawdzenia w etapie 3)
+
+| Funkcja | Full | Compat | Powód |
+|---|---|---|---|
+| Oświetlenie clustered forward, cienie PCF / PCSS | pełne | pełne, maks. 2 kaskady słońca | koszt kaskad liniowy z liczbą obiektów; słabsze GPU |
+| Chmury wolumetryczne | pełne | jakość ≤ 1 (mniej kroków, niższa rozdzielczość) | najdroższy pass sceny „outdoor” |
+| Mgła wolumetryczna | pełna | siatka 16 px, 32 plastry | jw. |
+| GTAO, SSR | jak w ustawieniach | domyślnie wyłączone (można włączyć) | compute w pełnej rozdzielczości |
+| Woda | jak w ustawieniach | jakość ≤ 1 | FFT |
+| VFX | pełne | pełne; „Position: Mesh” przez storage buffer | BDA |
+| TAA, post-processing, UI, teren, Shader Graph | pełne | pełne | tanie albo wymagane do poprawnego obrazu |
+
+Każda funkcja renderera i renderer feature deklaruje poziom (`RendererFeature::tier()`: `Any` / `FullOnly` / własne zachowanie na Compat). C#: `Graphics.Backend`, `Graphics.Tier` (tylko odczyt).
+
+## 6. Warianty shaderów
+
+- Jedno źródło Slang, warianty przez makra: `ME_TIER_FULL` / `ME_TIER_COMPAT` i `ME_BACKEND_WEBGPU`. Bez kopiowania kodu.
+- Wyjścia budowania: `name.entry.spv` (Full, jak dziś), `name.entry.compat.spv` (Compat na Vulkanie: SPIR-V 1.3 dla 1.1, tylko dla shaderów, które mają różnice), `name.entry.wgsl` + `name.entry.layout.json` (refleksja Slanga: grupy, wiązania, tekstury i samplery po rozdzieleniu) dla WebGPU.
+- Shader Graph, VFX Graph, teren i woda kompilują te same warianty (Shader Graph i VFX w edytorze, przy imporcie).
+- Ograniczenia WGSL w Slangu (brak wave intrinsics, geometry, tessellation, mesh shaders) i limity WebGPU / Dawn (storage buffers na etap, formaty storage textures, MSAA) są sprawdzane w etapie 4; Compat dopasowuje się do nich.
+
+## 7. Wybór backendu
+
+Przy starcie klienta: Vulkan Full → Vulkan Compat → WebGPU (D3D12 → D3D11 → inne adaptery Dawn) → czytelny komunikat. Wybór, adapter, poziom i powód trafiają do `client.log` i na nakładkę F3. Nadpisanie: `--rhi=vulkan|webgpu`, `--tier=full|compat`, ustawienie gracza (Ustawienia → Grafika → API) i ustawienie projektu. Edytor wymaga Vulkana (dowolny poziom), ale umie pokazać podgląd Compat.
+
+## 8. Zmiany w publicznym API C++
+
+Dla renderer features i rozszerzeń pisanych w C++ z surowym Vulkanem:
+
+| Było | Jest |
+|---|---|
+| `VkCommandBuffer` w `RGContext::cmd`, `ExtensionShadowDraw::cmd`, `SceneRenderer::render`, `AppWindow::endFrame`, `EditorPackage::renderOffscreen` | `rhi::CommandList&` |
+| `VkFormat` w `RGTextureDesc`, `RenderContext::createTexture`, stałe formatów `SceneRenderer` | `rhi::Format` |
+| `VkImage` / `VkImageView` / `VkBuffer` z `RGContext` | `rhi::Texture` / `rhi::TextureView` / `rhi::Buffer` |
+| `VkDescriptorSetLayout` / `VkDescriptorSet` w `ExtensionInit` / `ExtensionDraw` | `rhi::ResourceSetLayout` / `rhi::ResourceSet` |
+| `VkPipeline` / `VkPipelineLayout` z `SceneRenderer` | `rhi::GraphicsPipeline` / `rhi::PipelineLayout` |
+| `AppWindow::sceneTexture(VkImageView) -> VkDescriptorSet` | `AppWindow::uiTexture(rhi::TextureView) -> ImTextureID` |
+| `VulkanContext` | `rhi::Device` (natywne uchwyty: `rhi::vulkan::native(device)`, tylko w miejscach Vulkan-only) |
+
+Kod z surowym Vulkanem przenosi się mechanicznie (nazwy poleceń są te same). Przykłady w `Samples~/RendererFeatures` i strona pakietu dostają nową wersję.
+
+## 9. Miejsca Vulkan-only
+
+Lista uzupełniana w etapie 2 (po przeniesieniu). Na końcu etapu 2 `grep` po `vk[A-Z]` poza backendem zwraca tylko te miejsca.
+
+## 10. Plan migracji
+
+| Etap | Zakres | Zmiana zachowania |
+|---|---|---|
+| 0 | ten dokument, inwentaryzacja, `render_bench`, punkt odniesienia | brak |
+| 1 | `VulkanContext` przyjmuje 1.2 z rozszerzeniami KHR; aliasy funkcji KHR; dokładny komunikat, czego brakuje; nie włącza nieużywanych funkcji | klient działa na Vulkanie 1.2 |
+| 2 | RHI + backend Vulkan; wszystkie moduły na RHI; testy obrazem | brak (ten sam obraz, te same czasy) |
+| 3 | Compat w backendzie Vulkana (`VkRenderPass`, klasyczne bariery, SPIR-V 1.3) i w rendererze (§5.1); `--tier`; profil Khronos | nowy poziom |
+| 4 | pakiet `me.graphics.webgpu` (Dawn), Slang → WGSL, ImGui przez `imgui_impl_wgpu` | nowy backend |
+| 5 | łańcuch wyboru, ustawienia, build gry z Dawn tylko z pakietem | |
+| 6 | próba Emscripten (scena C++), rozpoznanie mobile | |
+| 7 | pełne pomiary, testy obrazem wszystkich kombinacji, dokumentacja | |
+
+## 11. Pomiar
+
+Program `render_bench` (`packages/me.render.universal/tests/RenderBench.cpp`): cztery stałe sceny w 1920×1080 (prosta; 6000 obiektów 49 siatek + 400 świateł, w tym 24 z cieniami; teren 1025² + ocean + chmury wolumetryczne + mgła wolumetryczna + GTAO + SSR; efekty VFX z projektu MultiShowcase), czas CPU nagrania klatki (`SceneRenderer::render`) i czas GPU każdego passa. Zapisuje też ostatnią klatkę każdej sceny (obrazy wzorcowe do testów obrazem). Metoda i wyniki: [rhi-benchmark.md](rhi-benchmark.md).
+
+## 12. Otwarte sprawy
+
+- **Stabilny pomiar GPU na tej maszynie.** Karta zmienia taktowanie z obciążeniem (P0 1725 MHz ↔ P3 855 MHz przy lekkich scenach), więc czasy GPU tej samej sceny różnią się między przebiegami nawet 2×. Bez zablokowania taktowania (`nvidia-smi -lgc`, wymaga uprawnień administratora; ustawienie systemowe, którego nie zmieniam) cel ±2% GPU jest sprawdzalny tylko porównaniem A/B naprzemiennie w jednej sesji, z wieloma przebiegami. Propozycja: przed etapem 7 zablokować taktowanie na czas pomiaru.
+- **Bindless / GPU-driven rendering jako funkcja Full.** Nie istnieje dziś (§2.2). Jeśli kiedyś będzie potrzebny (bardzo duże sceny), wejdzie jako osobny model danych tylko dla Full, z własnym wariantem shaderów.
