@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <map>
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
@@ -22,6 +23,22 @@ struct HubEntry {
     std::string modified;
 };
 
+// "Modified" walks the project's content, so it is read again only every half minute (the list itself every 3 s).
+std::string lastChangeText(const Project& project) {
+    struct Cached {
+        double at = -1e9;
+        std::string text;
+    };
+    static std::map<std::string, Cached> cache;
+    const double now = ImGui::GetTime();
+    Cached& c = cache[pathToUtf8(project.file())];
+    if (now - c.at > 30.0) {
+        c.text = formatFileTime(projectLastChange(project.file()));
+        c.at = now;
+    }
+    return c.text;
+}
+
 std::vector<HubEntry> scanProjects(const std::vector<std::string>& paths) {
     std::vector<HubEntry> out;
     for (const auto& p : paths) {
@@ -35,7 +52,7 @@ std::vector<HubEntry> scanProjects(const std::vector<std::string>& paths) {
         e.engineVersion = project.engineVersion;
         e.git = fs::exists(folder / ".git", ec);
         if (e.exists) {
-            e.modified = formatFileTime(fs::last_write_time(project.file(), ec));
+            e.modified = lastChangeText(project);
         }
         out.push_back(std::move(e));
     }

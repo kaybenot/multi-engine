@@ -101,6 +101,10 @@ std::filesystem::path installedEngineDir();
 // "2026-11-08 14:05" in local time (file times are not system_clock on every compiler).
 std::string formatFileTime(std::filesystem::file_time_type time);
 
+// When a project last changed (the hub's "Modified"): the newest file of its .meproject, ProjectSettings/, Assets/,
+// Scripts/, Audio/ and Packages/. What the engine or the game makes (Library/, Builds/, Saved/) does not count.
+std::filesystem::file_time_type projectLastChange(const std::filesystem::path& projectFile);
+
 // UTF-8 <-> path (std::filesystem::u8path is deprecated in C++20).
 inline std::filesystem::path pathFromUtf8(std::string_view text) {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));

@@ -684,6 +684,29 @@ static void testAiGuideSection() {
     fs::remove_all(root, ec);
 }
 
+// The hub's "Modified": the newest file of the project's own folders, not the .meproject alone, and never what
+// the engine or the game writes (Library/, Saved/, Builds/).
+static void testProjectLastChange() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_editor_tests_last_change";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    for (const char* dir : {"Assets/Maps", "Scripts/Shared", "Library", "Saved"}) fs::create_directories(root / dir, ec);
+    auto write = [&](const fs::path& file, fs::file_time_type when) {
+        std::ofstream(file) << "x";
+        fs::last_write_time(file, when, ec);
+    };
+    const auto base = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    write(root / "Game.meproject", base);
+    CHECK(projectLastChange(root / "Game.meproject") == base);  // nothing else yet
+    write(root / "Assets" / "Maps" / "Town.map", base + std::chrono::hours(5));
+    write(root / "Scripts" / "Shared" / "Hero.cs", base + std::chrono::hours(9));
+    write(root / "Library" / "Engine.props", base + std::chrono::hours(30));  // the editor's: not a change
+    write(root / "Saved" / "prefs.json", base + std::chrono::hours(31));     // the game's: neither
+    CHECK(projectLastChange(root / "Game.meproject") == base + std::chrono::hours(9));
+    fs::remove_all(root, ec);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -699,7 +722,8 @@ int main() {
                           {"translation domains", testTranslationDomains},
                           {"new projects by game type", testNewProjectGameTypes},
                           {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
-                          {"generated part of AGENTS.md", testAiGuideSection}};
+                          {"generated part of AGENTS.md", testAiGuideSection},
+                          {"project last change (hub)", testProjectLastChange}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

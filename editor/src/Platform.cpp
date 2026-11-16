@@ -514,6 +514,23 @@ std::string formatFileTime(fs::file_time_type time) {
     return text;
 }
 
+fs::file_time_type projectLastChange(const fs::path& projectFile) {
+    std::error_code ec;
+    fs::file_time_type newest = fs::last_write_time(projectFile, ec);
+    if (ec) newest = fs::file_time_type::min();
+    for (const char* folder : {"ProjectSettings", "Assets", "Scripts", "Audio", "Packages"}) {
+        std::error_code walk;
+        fs::recursive_directory_iterator it(projectFile.parent_path() / folder, fs::directory_options::skip_permission_denied, walk);
+        for (; !walk && it != fs::recursive_directory_iterator(); it.increment(walk)) {
+            std::error_code one;
+            if (!it->is_regular_file(one)) continue;
+            const fs::file_time_type t = it->last_write_time(one);
+            if (!one && t > newest) newest = t;
+        }
+    }
+    return newest;
+}
+
 void openInScriptEditor(const std::string& editorCommand, const fs::path& projectRoot, const fs::path& file, int line,
                         int column) {
     if (editorCommand.empty()) {
