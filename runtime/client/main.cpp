@@ -74,6 +74,14 @@ void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
 
 int main(int argc, char** argv) {
     SDL_SetMainReady();
+    // a game client has no console: its log goes into client.log next to the game (or the temp folder when the
+    // game's folder is read-only), so a player can send it when something goes wrong
+    {
+        auto utf8 = [](const std::filesystem::path& p) { const std::u8string s = p.u8string(); return std::string(s.begin(), s.end()); };
+        std::error_code ec;
+        if (!setLogFile(utf8(executableDirectory() / "client.log").c_str()))
+            setLogFile(utf8(std::filesystem::temp_directory_path(ec) / "client.log").c_str());
+    }
     GameRuntime game;
     std::string error;
     if (!game.load(executableDirectory(), kContextClient, &error, GameRuntime::managedArgs(argc, argv))) {

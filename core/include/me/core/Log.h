@@ -10,6 +10,9 @@ enum class LogLevel : int { Debug = 0, Info = 1, Warn = 2, Error = 3 };
 using LogSink = void (*)(LogLevel level, std::string_view message);
 
 void setLogSink(LogSink sink);       // nullptr = default (stdout/stderr)
+// The default sink also writes into this file (truncated; empty = none). A game client has no console:
+// its log goes here (client.log next to the game). Returns false if the file cannot be written.
+bool setLogFile(const char* utf8Path);
 void setLogLevel(LogLevel minLevel);
 LogLevel logLevel();
 void logMessage(LogLevel level, std::string_view message);

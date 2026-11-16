@@ -72,7 +72,14 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     if (settings.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;  // borderless at desktop resolution
     window_ = SDL_CreateWindow(settings.title.c_str(), settings.width, settings.height, flags);
     if (!window_) {
-        if (error) *error = std::string("SDL_CreateWindow: ") + SDL_GetError();
+        // without a Vulkan driver (vulkan-1.dll) SDL cannot make a Vulkan window: say so instead of quitting silently
+        const std::string sdl = SDL_GetError();
+        if (error) *error = "SDL_CreateWindow: " + sdl;
+        const std::string text = "The game cannot open its window: " + sdl +
+                                 "\n\nIt needs a graphics card and driver with Vulkan 1.3. Updating the graphics driver may help; "
+                                 "older graphics chips do not support Vulkan 1.3.";
+        logError("{}", text);  // in the log before the box waits for the player
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), text.c_str(), nullptr);
         return false;
     }
     if (settings.maximized) SDL_MaximizeWindow(window_);
@@ -80,7 +87,8 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     std::string vkError;
     if (!context_.init(window_, settings.context, &vkError)) {
         if (error) *error = "Vulkan: " + vkError;
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), vkError.c_str(), window_);
+        logError("Vulkan: {}", vkError);  // in the log before the box waits for the player
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), vkError.c_str(), nullptr);  // the window is still hidden
         return false;
     }
 

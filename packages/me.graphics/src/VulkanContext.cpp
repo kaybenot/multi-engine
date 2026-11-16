@@ -59,9 +59,15 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     window_ = window;
     settings_ = settings;
 
-    if (!check(volkInitialize(), "volkInitialize (is a Vulkan driver installed?)", error)) return false;
-    if (volkGetInstanceVersion() < VK_API_VERSION_1_3) {
-        if (error) *error = "Vulkan 1.3 is required (update the GPU driver)";
+    if (volkInitialize() != VK_SUCCESS) {
+        if (error) *error = "Vulkan is not installed on this computer (no Vulkan driver). The game needs a graphics card and driver with Vulkan 1.3.";
+        return false;
+    }
+    if (const uint32_t v = volkGetInstanceVersion(); v < VK_API_VERSION_1_3) {
+        if (error)
+            *error = "Vulkan 1.3 is required, this computer has Vulkan " + std::to_string(VK_API_VERSION_MAJOR(v)) + "." +
+                     std::to_string(VK_API_VERSION_MINOR(v)) +
+                     ". Updating the graphics driver may help; older graphics chips do not support Vulkan 1.3.";
         return false;
     }
 
@@ -91,7 +97,14 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     ici.ppEnabledExtensionNames = extensions.data();
     ici.enabledLayerCount = static_cast<uint32_t>(layers.size());
     ici.ppEnabledLayerNames = layers.data();
-    if (!check(vkCreateInstance(&ici, nullptr, &instance_), "vkCreateInstance", error)) return false;
+    if (const VkResult r = vkCreateInstance(&ici, nullptr, &instance_); r != VK_SUCCESS) {
+        if (error)
+            *error = r == VK_ERROR_INCOMPATIBLE_DRIVER
+                         ? "no Vulkan 1.3 driver for this computer's graphics card (vkCreateInstance: VK_ERROR_INCOMPATIBLE_DRIVER). "
+                           "Updating the graphics driver may help; older graphics chips do not support Vulkan 1.3."
+                         : "vkCreateInstance failed (" + std::to_string(static_cast<int>(r)) + ")";
+        return false;
+    }
     volkLoadInstance(instance_);
 
     if (settings_.validation) {
@@ -137,7 +150,19 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         }
     }
     if (!gpu_) {
-        if (error) *error = "no GPU with Vulkan 1.3 and presentation support found";
+        if (error) {
+            // which graphics chips there are and what they support: tells a player (or support) why at once
+            std::string found;
+            for (VkPhysicalDevice candidate : gpus) {
+                VkPhysicalDeviceProperties props;
+                vkGetPhysicalDeviceProperties(candidate, &props);
+                found += std::string("\n  ") + props.deviceName + " (Vulkan " + std::to_string(VK_API_VERSION_MAJOR(props.apiVersion)) + "." +
+                         std::to_string(VK_API_VERSION_MINOR(props.apiVersion)) + "." + std::to_string(VK_API_VERSION_PATCH(props.apiVersion)) + ")";
+            }
+            *error = "no graphics card with Vulkan 1.3 that can show the window was found." +
+                     (found.empty() ? std::string(" Vulkan reports no graphics card at all.") : "\nFound:" + found) +
+                     "\n\nUpdating the graphics driver may help; older graphics chips do not support Vulkan 1.3.";
+        }
         return false;
     }
 
