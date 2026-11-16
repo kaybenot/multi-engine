@@ -33,7 +33,11 @@ private:
     void* loadAssemblyAndGetFunctionPointer_ = nullptr;
 };
 
-// Finds hostfxr (e.g. C:\Program Files\dotnet\host\fxr\8.0.x\hostfxr.dll). Empty on failure.
+// Finds hostfxr: first the runtime a game build carries (<program folder>/dotnet, see
+// bundledDotnetRoot), then DOTNET_ROOT and the installed one (e.g. C:\Program Files\dotnet\host\fxr\8.0.x\hostfxr.dll).
+// The .NET root (the folder with host/ and shared/) is the hostfxr's fourth parent. Empty on failure.
 std::filesystem::path findHostFxr(std::string* error);
+// <the running program's folder>/dotnet: where a game build keeps its own .NET runtime (players install nothing).
+std::filesystem::path bundledDotnetRoot();
 
 }  // namespace me

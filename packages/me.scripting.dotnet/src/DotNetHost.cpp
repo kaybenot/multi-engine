@@ -37,6 +37,11 @@ using hostfxr_initialize_for_runtime_config_fn = int32_t(ME_HOSTFXR_CALLTYPE*)(c
 using hostfxr_get_runtime_delegate_fn = int32_t(ME_HOSTFXR_CALLTYPE*)(void* hostContext, hostfxr_delegate_type type,
                                                                        void** delegate);
 using hostfxr_close_fn = int32_t(ME_HOSTFXR_CALLTYPE*)(void* hostContext);
+struct hostfxr_initialize_parameters {
+    size_t size;
+    const char_t* host_path;
+    const char_t* dotnet_root;
+};
 using load_assembly_and_get_function_pointer_fn = int(ME_CORECLR_CALLTYPE*)(const char_t* assemblyPath,
                                                                             const char_t* typeName,
                                                                             const char_t* methodName,
@@ -93,9 +98,30 @@ bool versionLess(const std::string& a, const std::string& b) {
 }
 }  // namespace
 
+namespace {
+// The folder of the running program (a game build keeps its own .NET runtime in <that>/dotnet).
+std::filesystem::path programDirectory() {
+#ifdef _WIN32
+    wchar_t buffer[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
+    return n ? std::filesystem::path(std::wstring(buffer, n)).parent_path() : std::filesystem::path();
+#else
+    std::error_code ec;
+    return std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
+#endif
+}
+}  // namespace
+
+std::filesystem::path bundledDotnetRoot() {
+    const std::filesystem::path dir = programDirectory();
+    return dir.empty() ? dir : dir / "dotnet";
+}
+
 std::filesystem::path findHostFxr(std::string* error) {
     namespace fs = std::filesystem;
     std::vector<fs::path> roots;
+    // a game build's own runtime first (players need no .NET installed), then the installed ones
+    if (fs::path bundled = bundledDotnetRoot(); !bundled.empty()) roots.push_back(bundled);
     if (const char* env = std::getenv("DOTNET_ROOT"); env && *env) roots.emplace_back(env);
 #ifdef _WIN32
     if (const char* pf = std::getenv("ProgramW6432"); pf && *pf) roots.emplace_back(fs::path(pf) / "dotnet");
@@ -158,12 +184,22 @@ bool DotNetHost::initialize(const std::filesystem::path& runtimeConfig, std::str
 
 #ifdef _WIN32
     string_t config = runtimeConfig.wstring();
+    // <root>/host/fxr/<version>/hostfxr.dll: frameworks come from <root>/shared (the build's own runtime too)
+    string_t root = fxrPath.parent_path().parent_path().parent_path().parent_path().wstring();
 #else
     string_t config = runtimeConfig.string();
+    string_t root = fxrPath.parent_path().parent_path().parent_path().parent_path().string();
 #endif
-    int32_t rc = init(config.c_str(), nullptr, &hostContext_);
+    hostfxr_initialize_parameters parameters{sizeof(hostfxr_initialize_parameters), nullptr, root.c_str()};
+    int32_t rc = init(config.c_str(), &parameters, &hostContext_);
     if (rc < 0 || !hostContext_) {  // 0 = ok, 1/2 = ok (runtime already loaded)
-        if (error) *error = "hostfxr_initialize_for_runtime_config failed with " + hex(rc) + " for " + runtimeConfig.string();
+        if (error) {
+            *error = "hostfxr_initialize_for_runtime_config failed with " + hex(rc) + " for " + runtimeConfig.string();
+            if (static_cast<uint32_t>(rc) == 0x80008096u)  // FrameworkMissingFailure
+                *error += ": no .NET 8 or newer in " + fxrPath.parent_path().parent_path().parent_path().parent_path().string() +
+                          " (install the .NET Desktop Runtime 8 or newer from https://dotnet.microsoft.com/download, "
+                          "or build the game again: builds carry their own runtime in dotnet/)";
+        }
         return false;
     }
     rc = getDelegate(hostContext_, hdt_load_assembly_and_get_function_pointer, &loadAssemblyAndGetFunctionPointer_);

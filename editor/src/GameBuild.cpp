@@ -12,6 +12,9 @@
 #include "me/packages/Package.h"
 #include "me/netcode/NetworkSettings.h"
 #include "me/runtime/GameRuntime.h"
+#if ME_WITH_DOTNET
+#include "me/scripting/DotNetHost.h"
+#endif
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -52,6 +55,48 @@ int copyAssembly(const fs::path& dir, const std::string& name, const fs::path& t
         ++count;
     }
     return count;
+}
+
+// The .NET runtime the editor runs on, into <side>/dotnet (host/fxr/<v> and shared/Microsoft.NETCore.App/<v>,
+// with Microsoft's license files): a player needs no .NET installed (DotNetHost looks there first).
+// Returns the runtime version copied, empty when there is none to copy (the build still works where .NET 8+
+// is installed). Unchanged files are not copied again.
+std::string copyDotnetRuntime(const fs::path& to, std::string* error) {
+#if ME_WITH_DOTNET
+    std::error_code ec;
+    const fs::path fxr = findHostFxr(nullptr);
+    if (fxr.empty()) return {};
+    const fs::path root = fxr.parent_path().parent_path().parent_path().parent_path();
+    if (fs::equivalent(root, to, ec)) return {};
+    // the newest Microsoft.NETCore.App of major 8 or newer (Engine.Managed asks for 8.0, rolling forward)
+    fs::path framework;
+    std::vector<int> best;
+    for (const auto& entry : fs::directory_iterator(root / "shared" / "Microsoft.NETCore.App", ec)) {
+        if (!entry.is_directory()) continue;
+        std::vector<int> v;
+        std::stringstream s(pathToUtf8(entry.path().filename()));
+        for (std::string part; std::getline(s, part, '.');) v.push_back(std::atoi(part.c_str()));  // "10.0.1-rc.2" -> 10, 0, 1
+        if (v.empty() || v[0] < 8 || pathToUtf8(entry.path().filename()).find('-') != std::string::npos) continue;  // no previews
+        if (v > best) best = v, framework = entry.path();
+    }
+    if (framework.empty()) return {};
+    const auto copyTree = [&](const fs::path& from, const fs::path& dest) {
+        fs::create_directories(dest, ec);
+        fs::copy(from, dest, fs::copy_options::recursive | fs::copy_options::update_existing, ec);
+        if (ec && error) *error = "copy " + pathToUtf8(from) + ": " + ec.message();
+        return !ec;
+    };
+    const fs::path out = to / "dotnet";
+    if (!copyTree(fxr.parent_path(), out / "host" / "fxr" / fxr.parent_path().filename())) return {};
+    if (!copyTree(framework, out / "shared" / "Microsoft.NETCore.App" / framework.filename())) return {};
+    for (const char* license : {"LICENSE.txt", "ThirdPartyNotices.txt"})
+        if (fs::is_regular_file(root / license, ec)) fs::copy_file(root / license, out / license, fs::copy_options::update_existing, ec);
+    return pathToUtf8(framework.filename());
+#else
+    (void)to;
+    (void)error;
+    return {};
+#endif
 }
 
 // Assets the game needs at run time: everything except model and texture sources (converted to
@@ -431,6 +476,13 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         log(std::string("build: ") + side.label + " -> " + pathToUtf8(side.dir));
         if (client && localServer) log("build:   with a local server: the server's code (Game.Server.dll) goes to the players");
         if (!copyFile(side.bin, side.exe, error)) return false;
+        if (in.platform == hostPlatform() && in.platform == GamePlatform::Windows) {  // the editor's own runtime fits only its platform
+            std::string runtimeError;
+            const std::string version = copyDotnetRuntime(side.dir, &runtimeError);
+            if (!version.empty()) log("build:   .NET runtime " + version + " (dotnet/): players need no .NET installed");
+            else log("build:   no .NET runtime to carry along" + (runtimeError.empty() ? std::string() : ": " + runtimeError) +
+                     " (players need .NET 8 or newer installed)");
+        }
         const fs::path managed = side.dir / "Managed";
         if (copyMatching(in.engineManagedDir, "Engine.Managed.", managed, error) < 1) {
             if (error && error->empty()) *error = "Engine.Managed not found in " + pathToUtf8(in.engineManagedDir);
