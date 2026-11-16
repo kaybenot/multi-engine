@@ -752,6 +752,16 @@ void EditorApp::registerProjectTools() {
 
 // ============================================================================ scripts, console, play mode, builds, view, docs
 
+// The simulated network of play mode (the Play settings popup): from the tools, applied at once while it runs.
+void EditorApp::applyNetworkArgs(const ToolArgs& args) {
+    if (!args.has("latencyMs") && !args.has("jitterMs") && !args.has("lossPercent")) return;
+    auto& n = playSettings_.network;
+    if (args.has("latencyMs")) n.latencyMs = std::clamp(args.number("latencyMs"), 0.0, 2000.0);
+    if (args.has("jitterMs")) n.jitterMs = std::clamp(args.number("jitterMs"), 0.0, 1000.0);
+    if (args.has("lossPercent")) n.lossPercent = std::clamp(args.number("lossPercent"), 0.0, 100.0);
+    if (session_) session_->setNetworkConditions(n);
+}
+
 void EditorApp::registerPlayTools() {
     tools_.add({
         .name = "scripts_create",
@@ -990,6 +1000,7 @@ void EditorApp::registerPlayTools() {
         out["time"] = session_->time();
         out["worlds"] = std::move(worlds);
         out["serverEntities"] = viewedInstance() ? viewedInstance()->world().entityCount() : 0;
+        out["network"] = {{"latencyMs", playSettings_.network.latencyMs}, {"jitterMs", playSettings_.network.jitterMs}, {"lossPercent", playSettings_.network.lossPercent}};
         out["viewedWorld"] = viewedPlayWorld_ == 0 ? std::string("server") : "client" + std::to_string(viewedPlayWorld_ - 1);
         out["gameClient"] = gameClient_;
         return out;
@@ -1002,13 +1013,18 @@ void EditorApp::registerPlayTools() {
             "Starts play mode: a server and N clients in the editor, connected through a simulated network, running the edited "
             "scene and the game's C# code (scripts are built first if they changed). Inspect the worlds with "
             "scene_list_entities(world='server'|'client0'), watch console_read, look with view_screenshot.",
-        .input = ToolSchema().integer("clients", "Number of clients (default: as set in the editor)"),
+        .input = ToolSchema()
+                     .integer("clients", "Number of clients (default: as set in the editor)")
+                     .number("latencyMs", "Simulated network: one-way delay in ms (default: as set in the editor)")
+                     .number("jitterMs", "Simulated network: random extra delay in ms")
+                     .number("lossPercent", "Simulated network: packets lost, 0 to 100"),
         .timeoutSeconds = 600,
         .handler =
             [this, playStatus](const ToolArgs& args, ToolCall& call) {
                 requireProject();
                 if (session_) return ToolResult::json(playStatus());
                 if (args.has("clients")) playSettings_.clientCount = static_cast<int>(std::clamp<int64_t>(args.integer("clients"), 0, 16));
+                applyNetworkArgs(args);
                 if (buildState_.load() != 1 && scriptsOutdated()) startScriptBuild();
                 startPlay();
                 if (session_) return ToolResult::json(playStatus());
@@ -1056,7 +1072,10 @@ void EditorApp::registerPlayTools() {
                      .number("timeScale", "Game speed, 1 = normal")
                      .string("view", "World in the Scene view: 'server' or 'client0', 'client1', ...")
                      .integer("instance", "Which map instance 'server' is (an id from list_instances; also switches the view to it)")
-                     .integer("gameClient", "Client in the Game view (0, 1, ...): its camera, and it gets the keyboard / mouse"),
+                     .integer("gameClient", "Client in the Game view (0, 1, ...): its camera, and it gets the keyboard / mouse")
+                     .number("latencyMs", "Simulated network: one-way delay in ms")
+                     .number("jitterMs", "Simulated network: random extra delay in ms")
+                     .number("lossPercent", "Simulated network: packets lost, 0 to 100"),
         .handler =
             [this, playStatus](const ToolArgs& args, ToolCall&) {
                 requireProject();
@@ -1071,6 +1090,7 @@ void EditorApp::registerPlayTools() {
                         viewedPlayWorld_ = 1 + std::atoi(view.c_str() + 6);
                     else throw ToolError("view must be 'server' or 'client0'..'client" + std::to_string(session_->clientCount() - 1) + "'");
                 }
+                applyNetworkArgs(args);
                 if (args.has("instance")) {
                     const auto id = static_cast<MapInstanceId>(args.integer("instance"));
                     if (!session_->server().instance(id)) throw ToolError("No map instance " + std::to_string(id) + " (list_instances).");

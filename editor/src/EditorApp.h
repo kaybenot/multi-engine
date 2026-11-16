@@ -53,6 +53,7 @@ class McpServer;
 }
 
 namespace me::editor {
+class ToolArgs;
 
 struct EditorOptions {
     std::filesystem::path engineDir;   // engine source folder: templates/, packages/, build.bat
@@ -413,6 +414,7 @@ private:
     void registerAssetTools();
     void registerProjectTools();
     void registerPlayTools();
+    void applyNetworkArgs(const ToolArgs& args);  // play_start / play_control: latencyMs, jitterMs, lossPercent
     void registerManagedTools();  // [EditorTool] methods of C# (after every script build)
     void requireProject() const;  // throws ToolError when no project is open
     void requireEditMode() const;  // ... and when play mode runs
