@@ -3126,6 +3126,19 @@ static void testMapTransfer() {
     townWorld.add<Transform>(sword);
     townWorld.add<Attachment>(sword)->parent = p;
 
+    // Game code reads the map while the old map's entities go (C#: the map by epoch, [OnMaps]): epoch and
+    // map change together, so it never sees the new epoch with the old map's name.
+    struct MapReader : IClientListener {
+        ClientHost* client = nullptr;
+        std::vector<std::pair<uint32_t, std::string>> seen;
+        void onEntityDespawned(EntityId) override { seen.emplace_back(client->epoch(), client->map()); }
+        void onMapChanged(const std::string&, uint32_t) override { seen.emplace_back(client->epoch(), client->map()); }
+    };
+    auto reader = std::make_unique<MapReader>();
+    reader->client = &client;
+    MapReader* mapReader = reader.get();
+    client.setListener(std::move(reader));
+
     // To the dungeon of party 42, at its gate.
     CHECK(server.transfer(cid, "Dungeon", 42, "Gate"));
     CHECK(!townWorld.alive(sword));
@@ -3143,6 +3156,9 @@ static void testMapTransfer() {
     const Transform* qt = dungeonInstance->world().get<Transform>(q);
     CHECK(qt && qt->position.x == 10.0f && std::abs(yawOf(qt->rotation) - 1.0f) < 1e-5f);  // at the spawn point
     CHECK(client.map() == "Dungeon" && client.epoch() == 2 && client.mapReady());
+    bool consistent = !mapReader->seen.empty();
+    for (const auto& [epoch, map] : mapReader->seen) consistent &= (epoch == 1 && map == "Town") || (epoch == 2 && map == "Dungeon");
+    CHECK(consistent);
     CHECK(cameraPriority(client.world()) == 7);  // the dungeon's own entities replaced the town's
     size_t stale = 0, replicated = 0;
     client.world().forEachEntity([&](EntityId e) {

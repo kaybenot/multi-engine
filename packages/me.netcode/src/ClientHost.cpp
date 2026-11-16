@@ -513,8 +513,8 @@ void ClientHost::changeMap(BitReader& r) {
     const uint32_t instance = static_cast<uint32_t>(r.readVarUInt());
     const Tick tick = r.readU32();
     if (!r.ok() || epoch <= epoch_) return;
-    epoch_ = epoch;
-    // Everything from the old instance goes (its ids mean nothing in the new one).
+    // Everything from the old instance goes (its ids mean nothing in the new one). Game code still sees the
+    // old map (and epoch) meanwhile: C# keeps the map by epoch ([OnMaps]), so both change together below.
     std::vector<EntityId> replicated;
     world_.forEachEntity([&](EntityId e) {
         if (e < kFirstLocalEntity) replicated.push_back(e);
@@ -535,6 +535,7 @@ void ClientHost::changeMap(BitReader& r) {
     serverTickEstimate_ = tick;
     renderTick_ = tick - settings_.interpolationDelay * tickRate_;
     // The new map's own entities (the same map in another instance: they stay).
+    epoch_ = epoch;
     map_ = std::move(map);
     instance_ = instance;
     preloadMap(map_);
