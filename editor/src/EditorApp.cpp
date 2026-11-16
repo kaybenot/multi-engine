@@ -1140,7 +1140,7 @@ void EditorApp::startPlay() {
     playSettings_.localAccount = project_.settings.player.hasLocalServer();
     // Session (C#): test clients start as the built game would (Player > Game type, Start mode)
     playSettings_.gameType = project_.settings.player.gameType;
-    playSettings_.startMode = project_.settings.player.startMode;
+    playSettings_.startMode = project_.settings.player.playModeStart();  // its own when set (builds: the menu, F5: the game)
     packages_.configure(project_.settings);
     session_ = std::make_unique<PlaySession>(*managedModule_, playSettings_, &packages_);
     if (!guard("Play", [this] {

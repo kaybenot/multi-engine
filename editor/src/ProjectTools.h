@@ -37,6 +37,7 @@ struct AiGuideFacts {
     std::string engineVersion;
     GameType gameType = GameType::Multiplayer;
     StartMode startMode = StartMode::Auto;
+    StartMode playStartMode = StartMode::Auto;  // play mode (F5): Player > Start mode in play mode, else startMode
     std::vector<AiGuidePackage> packages;  // the ones the project uses, sorted by id
 };
 // The generated section, markers included. The same facts give the same text (no dates, no paths of this machine).

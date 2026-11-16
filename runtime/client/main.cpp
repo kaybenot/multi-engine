@@ -203,6 +203,7 @@ int main(int argc, char** argv) {
         session.begin(project.player.startMode, address);
     }
 
+    const ClientHost* inputOwner = nullptr;  // the client the cursor lock and text input were asked by
     render::ViewCuts viewCuts;  // a new game / map: exposure and TAA start over (no adapting from the menu's picture)
     auto last = std::chrono::steady_clock::now();
     while (app.pollEvents([&](const SDL_Event& e) {
@@ -250,6 +251,11 @@ int main(int argc, char** argv) {
                 inputCollector.update(input, mx * density, my * density, static_cast<float>(pw), static_cast<float>(ph));
             }
             session.update(dt);  // requests of the game's code, the local server's ticks, then the client
+            if (session.client() != inputOwner) {  // another game (back in the menu, a new one): what the last one asked for ends
+                inputOwner = session.client();
+                input.cursorLocked = 0;
+                input.textInput = 0;
+            }
             inputCollector.applyCursor(app.window(), input);  // the game asked for mouse look (Input.CursorLocked)
             inputCollector.applyTextInput(app.window(), input);  // a text field of the game's UI has focus
             input.endFrame();

@@ -37,10 +37,12 @@ bool startModeFromName(std::string_view name, StartMode& out) {
 namespace {
 
 json playerJson(const PlayerSettings& s) {
-    return {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
-            {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
-            {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder},
-            {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)}};
+    json j = {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
+              {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
+              {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder},
+              {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)}};
+    if (s.playStartModeSet) j["playStartMode"] = startModeName(s.playStartMode);  // absent: as startMode
+    return j;
 }
 void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "productName", s.productName);
@@ -53,6 +55,8 @@ void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "prefsInGameFolder", s.prefsInGameFolder);
     if (auto it = j.find("gameType"); it != j.end() && it->is_string()) gameTypeFromName(it->get<std::string>(), s.gameType);
     if (auto it = j.find("startMode"); it != j.end() && it->is_string()) startModeFromName(it->get<std::string>(), s.startMode);
+    if (auto it = j.find("playStartMode"); it != j.end() && it->is_string())
+        s.playStartModeSet = startModeFromName(it->get<std::string>(), s.playStartMode);
     s.windowWidth = std::clamp(s.windowWidth, 320, 16384);
     s.windowHeight = std::clamp(s.windowHeight, 240, 16384);
 }

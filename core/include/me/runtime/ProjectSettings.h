@@ -62,6 +62,11 @@ struct PlayerSettings {
     bool prefsInGameFolder = false;
     GameType gameType = GameType::Multiplayer;  // existing projects stay networked games
     StartMode startMode = StartMode::Auto;
+    // Play mode in the editor (F5) only: unset = startMode. E.g. builds open the game's main menu (menu) while
+    // F5 puts every test client into the game at once (auto).
+    bool playStartModeSet = false;
+    StartMode playStartMode = StartMode::Auto;
+    StartMode playModeStart() const { return playStartModeSet ? playStartMode : startMode; }
 
     // The game client can run the server itself (a local game).
     bool hasLocalServer() const { return gameType != GameType::Multiplayer; }

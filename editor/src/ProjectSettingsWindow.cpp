@@ -199,6 +199,15 @@ void EditorApp::drawProjectSettings() {
             }
             help(tr("Auto: a singleplayer game starts a local game on the default map, a multiplayer game connects to the server at once. "
                     "Menu: the client stays offline and the game's code calls Session.StartLocal or Session.Connect (a main menu)."));
+            const char* playModes[] = {tr("As the game"), tr("Auto"), tr("Menu (the game's code decides)")};
+            int playMode = s.player.playStartModeSet ? 1 + static_cast<int>(s.player.playStartMode) : 0;
+            if (ImGui::Combo(tr("Start mode in play mode"), &playMode, playModes, 3)) {
+                s.player.playStartModeSet = playMode > 0;
+                s.player.playStartMode = playMode == 2 ? StartMode::Menu : StartMode::Auto;
+                changed = true;
+            }
+            help(tr("Play mode (F5) only. As the game: like Start mode. E.g. the game opens its main menu (Start mode: Menu) while "
+                    "F5 puts every test client into the game at once (Auto)."));
         }
         ImGui::SeparatorText(tr("Window"));
         changed |= ImGui::DragInt(tr("Width"), &s.player.windowWidth, 4.0f, 320, 16384);

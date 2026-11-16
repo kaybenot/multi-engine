@@ -1015,6 +1015,13 @@ static void testGameTypeSettings() {
     ProjectSettings q;
     q.fromJson(saved);
     CHECK(q.player.gameType == GameType::Both && q.player.startMode == StartMode::Menu);
+    // play mode follows the builds' start mode unless it has its own
+    CHECK(!saved["Player"].contains("playStartMode") && q.player.playModeStart() == StartMode::Menu);
+    q.player.playStartModeSet = true;
+    q.player.playStartMode = StartMode::Auto;
+    ProjectSettings r;
+    r.fromJson(q.toJson());
+    CHECK(r.player.startMode == StartMode::Menu && r.player.playModeStart() == StartMode::Auto);
     CHECK(q.player.hasLocalServer() && q.player.hasDedicatedServer());
     CHECK(q.get<NetworkSettings>().local.tickRate == 50 && q.get<NetworkSettings>().local.snapshotBudgetBytes == 5000);
     // an unknown value keeps the default

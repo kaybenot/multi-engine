@@ -148,7 +148,9 @@ std::string aiGuideSection(const AiGuideFacts& facts) {
          "write your notes outside them. -->\n";
     s += "## Engine and packages (generated)\n\n";
     s += "- Multi Engine " + facts.engineVersion + ". Game type **" + gameTypeName(facts.gameType) + "**, start mode **" +
-         startModeName(facts.startMode) + "** (Project Settings > Player).\n";
+         startModeName(facts.startMode) + "**" +
+         (facts.playStartMode != facts.startMode ? std::string(", in play mode (F5) **") + startModeName(facts.playStartMode) + "**" : std::string()) +
+         " (Project Settings > Player).\n";
     s += "- Packages this project uses: only their API exists for it. Others are switched on in Project Settings > Packages "
          "(`packages_set_enabled`).\n\n";
     s += "| Package | What it is for | Docs (`docs_read`) |\n|---|---|---|\n";

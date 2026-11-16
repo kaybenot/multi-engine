@@ -179,6 +179,7 @@ void EditorApp::refreshAiFiles() {
     facts.engineVersion = kEngineVersion;
     facts.gameType = project_.settings.player.gameType;
     facts.startMode = project_.settings.player.startMode;
+    facts.playStartMode = project_.settings.player.playModeStart();
     std::vector<std::string> ids = packages_.enabledIds();
     std::sort(ids.begin(), ids.end());
     for (const std::string& id : ids) {
@@ -393,7 +394,8 @@ void EditorApp::registerProjectTools() {
                                   {"maps", mapNames}, {"defaultMap", defaultMap ? defaultMap->name : std::string()},
                                   // Player > Game type and Start mode: where the server runs, how the client starts
                                   {"gameType", gameTypeName(project_.settings.player.gameType)},
-                                  {"startMode", startModeName(project_.settings.player.startMode)}};
+                                  {"startMode", startModeName(project_.settings.player.startMode)},
+                                  {"playStartMode", startModeName(project_.settings.player.playModeStart())}};
                 json sceneInfo{{"file", edit_.file().empty() ? json(nullptr) : json(relativePath(edit_.file()))},
                                {"unsavedChanges", edit_.dirty()},
                                {"entities", edit_.world().entityCount()},
