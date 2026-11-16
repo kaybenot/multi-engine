@@ -689,6 +689,7 @@ private:
     bool gameFocused_ = false;
     int gameAspect_ = 0;        // 0 free, 1 16:9, 2 16:10, 3 4:3, 4 21:9
     render::SceneView gameView_;
+    render::ViewCuts gameCuts_;  // when the Game view's picture starts over (SceneView::cut)
     bool gameHasCamera_ = false;
     std::vector<render::DrawItem> gameItems_;
     ImGuiID sceneDockId_ = 0;  // the Game view opens as a tab next to the Scene view

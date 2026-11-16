@@ -117,7 +117,10 @@ float meShadowNoise(float3 positionWS)
 }
 
 // PCSS in a main light cascade (orthographic: depth is linear, penumbra = distance x tan(sun size)).
-float meShadowPCSS(float2 uv, float depth, uint cascade, float noise)
+// slope: how much deeper (map depth) the receiver gets per uv unit away from uv (receiver-plane bias):
+// a wide kernel on a surface the light grazes (a floor at sunset) would otherwise compare taps on the
+// same surface against one depth and shade it in bands ("acne").
+float meShadowPCSS(float2 uv, float depth, uint cascade, float noise, float slope)
 {
     float mapSize = meFrame.shadowFade.w;
     float texel = 1.0 / mapSize;
@@ -136,7 +139,7 @@ float meShadowPCSS(float2 uv, float depth, uint cascade, float noise)
     {
         float2 o = mul(rotation, ME_POISSON16[i]) * search;
         float d = meShadowCascades.SampleLevel(meShadowPoint, float3(uv + o, layer), 0);
-        if (d < depth)
+        if (d < depth - length(o) * slope)
         {
             blockers += d;
             count += 1;
@@ -151,7 +154,7 @@ float meShadowPCSS(float2 uv, float depth, uint cascade, float noise)
     for (uint i = 0; i < 16; ++i)
     {
         float2 o = mul(rotation, ME_POISSON16[i]) * radius;
-        sum += meShadowCascades.SampleCmpLevelZero(meShadowCompare, float3(uv + o, layer), depth);
+        sum += meShadowCascades.SampleCmpLevelZero(meShadowCompare, float3(uv + o, layer), depth - length(o) * slope);
     }
     return sum / 16.0;
 }
@@ -186,16 +189,25 @@ float meMainLightShadow(float3 positionWS, float3 normalWS)
     uint c = meCascadeIndex(positionWS);
     if (c >= count)
         return 1.0;
-    float3 p = positionWS + normalize(normalWS) * (meFrame.shadowAtlas.x * meFrame.cascadeTexel[c]);
+    // the lower the light over the surface, the further the lookup moves off it (normal bias x 1..2), and
+    // the more the surface's own depth changes across the filter (slope, for the filters' taps)
+    float3 n = normalize(normalWS);
+    float nl = saturate(dot(n, meFrame.sunDir.xyz));
+    float sinL = sqrt(saturate(1.0 - nl * nl));
+    float tanL = min(sinL / max(nl, 0.05), 20.0);
+    float3 p = positionWS + n * (meFrame.shadowAtlas.x * meFrame.cascadeTexel[c] * (1.0 + sinL));
     float4 clip = mul(meCascadeMatrix(c), float4(p, 1));
     float3 ndc = clip.xyz / clip.w;
     float2 uv = ndc.xy * 0.5 + 0.5;
     float depth = saturate(ndc.z);
+    float mapSize = meFrame.shadowFade.w;
+    float slope = tanL * meFrame.cascadeTexel[c] * mapSize / max(meFrame.cascadeDepth[c], 1e-3);  // map depth per uv unit
     float s;
     if (meFrame.shadowMain.z > 0.5)
-        s = meShadowPCSS(uv, depth, c, meShadowNoise(positionWS));
-    else
-        s = meShadowPCF(false, uv, depth, float(c), meFrame.shadowFade.w, uint(meFrame.shadowMain.w), float4(0, 0, 1, 1));
+        s = meShadowPCSS(uv, depth, c, meShadowNoise(positionWS), slope);
+    else  // the PCF kernel reaches about half its width from the center
+        s = meShadowPCF(false, uv, depth - slope * 0.5 * meFrame.shadowMain.w / mapSize, float(c), mapSize, uint(meFrame.shadowMain.w),
+                        float4(0, 0, 1, 1));
     float fade = saturate((meFrame.shadowFade.x - viewDepth) * meFrame.shadowFade.y);
     return lerp(1.0, s, meFrame.shadowMain.y * fade);
 }

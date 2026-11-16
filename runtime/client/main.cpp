@@ -203,6 +203,7 @@ int main(int argc, char** argv) {
         session.begin(project.player.startMode, address);
     }
 
+    render::ViewCuts viewCuts;  // a new game / map: exposure and TAA start over (no adapting from the menu's picture)
     auto last = std::chrono::steady_clock::now();
     while (app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
@@ -318,6 +319,7 @@ int main(int argc, char** argv) {
         }
         view.time = static_cast<float>(time);
         view.deltaTime = dt;
+        view.cut = viewCuts.update(host, hasCamera);
         // --- the game's UI (package me.ui) and other overlays of packages, over the scene
         if (host) {
             render::ViewOverlay overlay;

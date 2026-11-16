@@ -369,4 +369,18 @@ bool cameraView(const World& world, EntityId camera, float aspect, SceneView& ou
     return true;
 }
 
+bool ViewCuts::update(const ClientHost* client, bool hasCamera) {
+    const uint32_t epoch = client ? client->epoch() : 0;
+    const bool ready = !client || client->mapReady();
+    if (client != client_ || epoch != epoch_ || ready != ready_ || hasCamera != camera_) frames_ = 12;  // ~0.2 s at 60 FPS
+    client_ = client;
+    epoch_ = epoch;
+    ready_ = ready;
+    camera_ = hasCamera;
+    const bool cut = frames_ > 0;
+    if (hasCamera && ready && frames_ > 0) --frames_;
+    return cut;
+}
+
 }  // namespace me::render
+

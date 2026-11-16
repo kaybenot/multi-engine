@@ -249,6 +249,9 @@ struct SceneView {
     bool orthographic = false;
     float time = 0.0f;       // seconds (shader Time node)
     float deltaTime = 0.0f;
+    // The picture jumps (a new map or game, a teleport): no temporal history (TAA, motion), and the
+    // automatic exposure takes the new picture's value at once instead of adapting from the old one.
+    bool cut = false;
     SceneLighting lighting;
     float gridExtent = 400.0f;
     bool drawGrid = true;

@@ -47,6 +47,7 @@ public:
         float deltaTime = 0.0f;
         float time = 0.0f;
         VkImageView dirtTexture = VK_NULL_HANDLE;  // lens dirt (an asset texture, SHADER_READ_ONLY)
+        bool resetExposure = false;  // the picture jumped: automatic exposure takes this frame's target as is
     };
     // Adds the passes. Returns false (and adds nothing) when post-processing is unavailable.
     // FXAA / SMAA (quality->antiAliasing) run at the end when the destination is encoded.

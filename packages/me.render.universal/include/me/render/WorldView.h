@@ -109,4 +109,18 @@ SceneView cameraView(const Transform& transform, const Camera& camera, float asp
 // what the client shows (interpolated when the camera is a replicated entity).
 bool cameraView(const World& world, EntityId camera, float aspect, SceneView& out, const ClientHost* client = nullptr);
 
+// When a game's picture jumps (SceneView::cut): another client or session, a map change, the map's
+// first state arriving, the camera appearing; and for a few frames after, while the new map settles
+// (sky, streaming). Call once per rendered frame of a view.
+class ViewCuts {
+public:
+    bool update(const ClientHost* client, bool hasCamera);
+
+private:
+    const ClientHost* client_ = nullptr;
+    uint32_t epoch_ = ~0u;
+    bool ready_ = false, camera_ = false;
+    int frames_ = 0;
+};
+
 }  // namespace me::render

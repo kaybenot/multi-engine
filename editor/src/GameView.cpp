@@ -150,6 +150,8 @@ void EditorApp::drawGameView() {
             gameView_.time = static_cast<float>(editorTime_);
             gameView_.deltaTime = ImGui::GetIO().DeltaTime;
         }
+        // play mode starting, another map: the picture starts over (exposure at once, no TAA history)
+        gameView_.cut = gameCuts_.update(client, gameHasCamera_);
     }
     // --- the game's UI (package me.ui) and other overlays of packages, over the image
     if (World* world = gameWorld()) {

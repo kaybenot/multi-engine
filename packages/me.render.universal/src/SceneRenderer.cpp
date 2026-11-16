@@ -1727,7 +1727,7 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
     }
     const Mat4 viewProjNoJitter = view.viewProj();
     const Mat4 projection = temporal ? jittered(view.projection, jitterX, jitterY) : view.projection;
-    const bool cameraCut = !target.hasPrev || target.prevAA != quality_.antiAliasing ||
+    const bool cameraCut = view.cut || !target.hasPrev || target.prevAA != quality_.antiAliasing ||
                            lengthSq(view.cameraPosition - target.prevCamera) > 50.0f * 50.0f;
     const Mat4 prevViewProj = target.hasPrev && !cameraCut ? target.prevViewProj : viewProjNoJitter;
 
@@ -2304,6 +2304,7 @@ void SceneRenderer::renderView(VkCommandBuffer cmd, uint32_t frameIndex, const S
         in.preExposure = preExposure_;
         in.deltaTime = view.deltaTime;
         in.time = view.time;
+        in.resetExposure = cameraCut;  // a new map, a jump: the exposure of the new picture at once, not adapting to it
         if (view.environment.bloom.dirtTexture && view.environment.bloom.dirtIntensity > 0.0f)
             in.dirtTexture = textureView(view.environment.bloom.dirtTexture);
         if (post_ && post_->record(in)) {

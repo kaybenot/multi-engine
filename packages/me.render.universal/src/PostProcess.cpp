@@ -661,7 +661,7 @@ bool PostProcess::record(const Inputs& in) {
     };
 
     // ---- exposure: clear the histogram, fill it, average + adapt, copy for the CPU
-    if (t.reset) {
+    if (t.reset || in.resetExposure) {
         g.addPass("Exposure Reset", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
             b.write(exposureBuf, RGUsage::TransferDst);
             return [exposureBuf](RGContext& c) { vkCmdFillBuffer(c.cmd, c.buffer(exposureBuf), c.bufferOffset(exposureBuf), 16, 0); };
