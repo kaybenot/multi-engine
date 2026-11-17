@@ -124,6 +124,24 @@ Chosen per quality level (Project Settings → Quality → Anti-aliasing):
 
 Renderers that are never given a quality level (thumbnails, previews) use no temporal AA.
 
+## The Compat tier
+
+On older graphics cards (Vulkan 1.1, the Compat tier of [Graphics](package:me.graphics)) the pipeline draws the same scenes and materials and simplifies the expensive effects. The limits are in one place, `SceneRenderer::tierLimits`, and apply whatever the quality level:
+
+| Feature | Compat |
+|---|---|
+| Sun shadow cascades | at most 2 |
+| Volumetric clouds | quality at most 1 (low) |
+| Volumetric fog | tiles of at least 16 px, at most 32 slices |
+| GTAO, SSR | off |
+| Water | quality at most 1 (low) |
+| VFX Position: Mesh | works: the mesh's buffers are bound instead of addresses |
+| The rest (TAA, MSAA, post-processing, DOF, motion blur, terrain, Shader Graph, renderer features) | unchanged |
+
+`SceneRenderer::quality()` and `shadowSettings()` return what the renderer really draws. A game checks the tier in C# with `Graphics.Tier` ([rendering data](package:me.rendering)). In the editor: Preferences → Graphics → **Compat tier preview** (after a restart the editor draws like a Compat device).
+
+Extensions (terrain, water, VFX) and renderer feature types say from which tier they work: `ExtensionType::tier` / `FeatureType::tier` (`rhi::Tier::Compat`: everywhere; `rhi::Tier::Full`: skipped on Compat, with a message). All built-in ones work on Compat; so do renderer features written in C#.
+
 ## Renderer features
 
 Project Settings → Rendering → **Renderer Features** is the pipeline's list of extra passes: add a feature, place it at an injection point, set its fields, reorder or switch it off. Two are built in:

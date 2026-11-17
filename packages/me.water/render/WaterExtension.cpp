@@ -86,6 +86,7 @@ void registerWaterRendering() {
     type.order = 10;  // after the terrains (their shadows and depth are under the water)
     type.create = [] { return std::make_unique<WaterExtension>(); };
     type.collect = collect;
+    type.tier = rhi::Tier::Compat;  // limited to low quality there (SceneRenderer::tierLimits)
     RendererExtensionRegistry::instance().add(std::move(type));
 }
 

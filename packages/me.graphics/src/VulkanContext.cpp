@@ -45,22 +45,27 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBits
 }
 
 constexpr const char* kRequirement =
-    "The game needs a graphics card and driver with Vulkan 1.3, or Vulkan 1.2 with the extensions VK_KHR_dynamic_rendering and "
-    "VK_KHR_synchronization2 and buffer device addresses.";
+    "The game needs a graphics card and driver with Vulkan 1.1 or newer (the full renderer: Vulkan 1.3, or Vulkan 1.2 with the "
+    "extensions VK_KHR_dynamic_rendering and VK_KHR_synchronization2 and buffer device addresses).";
 
 std::string versionText(uint32_t v) {
     return std::to_string(VK_API_VERSION_MAJOR(v)) + "." + std::to_string(VK_API_VERSION_MINOR(v)) + "." + std::to_string(VK_API_VERSION_PATCH(v));
 }
 
-// What a graphics chip has of what the renderer needs (empty `missing`: it can be used).
+// What a graphics chip has of what the renderer needs. Compat: missing empty. Full: missingFull empty too.
 struct DeviceSupport {
     std::string name;
     uint32_t apiVersion = 0;
     bool discrete = false;
     uint32_t queueFamily = 0;
-    std::vector<std::string> missing;
+    bool dynamicRendering = false, sync2 = false, bufferDeviceAddress = false;
+    bool extDynamicRendering = false, extSync2 = false;  // from extensions (Vulkan 1.2)
+    std::vector<std::string> missing;      // for the Compat tier (then the device cannot be used at all)
+    std::vector<std::string> missingFull;  // for the Full tier
 };
 
+// maxApi: the highest Vulkan version to use (ME_VULKAN_MAX_API). Below 1.2 the device is used as a
+// plain Vulkan 1.1 device: no dynamic rendering or synchronization2 even when extensions have them.
 DeviceSupport probeDevice(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t maxApi) {
     DeviceSupport s;
     VkPhysicalDeviceProperties props;
@@ -69,8 +74,8 @@ DeviceSupport probeDevice(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t m
     s.name = props.deviceName;
     s.apiVersion = props.apiVersion;
     s.discrete = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    if (props.apiVersion < VK_API_VERSION_1_2) {
-        s.missing.push_back("Vulkan 1.2");
+    if (props.apiVersion < VK_API_VERSION_1_1) {
+        s.missing.push_back("Vulkan 1.1");
         return s;
     }
     // a queue that draws and shows the window
@@ -99,6 +104,10 @@ DeviceSupport probeDevice(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t m
         return false;
     };
     if (!hasExtension(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) s.missing.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (props.apiVersion < VK_API_VERSION_1_2) {
+        s.missingFull.push_back("Vulkan 1.2");
+        return s;
+    }
 
     const bool core13 = props.apiVersion >= VK_API_VERSION_1_3;
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -120,11 +129,14 @@ DeviceSupport probeDevice(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t m
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     features.pNext = &f12;
     vkGetPhysicalDeviceFeatures2(gpu, &features);
-    const bool hasDynamicRendering = core13 ? f13.dynamicRendering == VK_TRUE : extDynamicRendering && dynamicRendering.dynamicRendering == VK_TRUE;
-    const bool hasSync2 = core13 ? f13.synchronization2 == VK_TRUE : extSync2 && sync2.synchronization2 == VK_TRUE;
-    if (!hasDynamicRendering) s.missing.push_back(core13 ? "dynamic rendering" : VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
-    if (!hasSync2) s.missing.push_back(core13 ? "synchronization2" : VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
-    if (!f12.bufferDeviceAddress) s.missing.push_back("buffer device addresses");
+    s.dynamicRendering = core13 ? f13.dynamicRendering == VK_TRUE : extDynamicRendering && dynamicRendering.dynamicRendering == VK_TRUE;
+    s.sync2 = core13 ? f13.synchronization2 == VK_TRUE : extSync2 && sync2.synchronization2 == VK_TRUE;
+    s.extDynamicRendering = !core13 && s.dynamicRendering;
+    s.extSync2 = !core13 && s.sync2;
+    s.bufferDeviceAddress = f12.bufferDeviceAddress == VK_TRUE;
+    if (!s.dynamicRendering) s.missingFull.push_back(core13 ? "dynamic rendering" : VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+    if (!s.sync2) s.missingFull.push_back(core13 ? "synchronization2" : VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+    if (!s.bufferDeviceAddress) s.missingFull.push_back("buffer device addresses");
     return s;
 }
 
@@ -173,12 +185,13 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "Multi Engine";
     app.pEngineName = "Multi Engine";
-    // The highest version the engine uses (a device may have less). ME_VULKAN_MAX_API=1.2 caps it, to
-    // test the Vulkan 1.2 path (dynamic rendering and synchronization2 from KHR extensions) on a newer driver.
+    // The highest version the engine uses (a device may have less). ME_VULKAN_MAX_API=1.2 / 1.1 caps it,
+    // to test the older paths on a newer driver (1.2: dynamic rendering and synchronization2 from KHR
+    // extensions; 1.1: render passes and classic barriers, the Compat tier).
     uint32_t maxApi = VK_API_VERSION_1_3;
-    if (const char* cap = SDL_getenv("ME_VULKAN_MAX_API"); cap && std::strcmp(cap, "1.2") == 0) {
-        maxApi = VK_API_VERSION_1_2;
-        logInfo("Vulkan: ME_VULKAN_MAX_API=1.2, the device is used as Vulkan 1.2");
+    if (const char* cap = SDL_getenv("ME_VULKAN_MAX_API"); cap && (std::strcmp(cap, "1.2") == 0 || std::strcmp(cap, "1.1") == 0)) {
+        maxApi = cap[2] == '2' ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
+        logInfo("Vulkan: ME_VULKAN_MAX_API={}, devices are used as Vulkan {}", cap, cap);
     }
     app.apiVersion = maxApi;
 
@@ -212,11 +225,13 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         return false;
     }
 
-    // --- physical device: prefer a discrete GPU that has everything the renderer needs
+    // --- physical device: the Full tier when a device has everything for it (and it is not refused),
+    // else the Compat tier; a discrete GPU before an integrated one
     uint32_t gpuCount = 0;
     vkEnumeratePhysicalDevices(instance_, &gpuCount, nullptr);
     std::vector<VkPhysicalDevice> gpus(gpuCount);
     vkEnumeratePhysicalDevices(instance_, &gpuCount, gpus.data());
+    const bool allowFull = settings_.tier != rhi::TierChoice::Compat;
     int bestScore = -1;
     DeviceSupport chosen;
     std::string found;  // what every graphics chip has and lacks: tells a player (or support) why at once
@@ -228,7 +243,13 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
             for (size_t i = 0; i < s.missing.size(); ++i) found += (i ? ", " : "") + s.missing[i];
             continue;
         }
-        const int score = s.discrete ? 2 : 1;
+        if (!s.missingFull.empty()) {
+            found += ": Compat only, missing ";
+            for (size_t i = 0; i < s.missingFull.size(); ++i) found += (i ? ", " : "") + s.missingFull[i];
+        }
+        const bool full = allowFull && s.missingFull.empty();
+        if (settings_.tier == rhi::TierChoice::Full && !full) continue;
+        const int score = (full ? 4 : 0) + (s.discrete ? 2 : 1);
         if (score > bestScore) {
             bestScore = score;
             gpu_ = candidate;
@@ -237,14 +258,36 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     }
     if (!gpu_) {
         if (error)
-            *error = "no graphics card that can run the game was found. " + std::string(kRequirement) +
-                     (found.empty() ? std::string("\nVulkan reports no graphics card at all.") : "\nFound:" + found) +
+            *error = std::string(settings_.tier == rhi::TierChoice::Full ? "no graphics card for the Full tier (--tier=full) was found. "
+                                                                         : "no graphics card that can run the game was found. ") +
+                     kRequirement + (found.empty() ? std::string("\nVulkan reports no graphics card at all.") : "\nFound:" + found) +
                      "\n\nUpdating the graphics driver may help.";
         return false;
     }
     queueFamily_ = chosen.queueFamily;
     gpuName_ = chosen.name;
-    apiVersion_ = chosen.apiVersion >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
+    const bool full = allowFull && chosen.missingFull.empty();
+    caps_.tier = full ? rhi::Tier::Full : rhi::Tier::Compat;
+    if (full) caps_.tierReason = "the device has everything the Full tier needs";
+    else if (!allowFull) caps_.tierReason = "Compat requested (--tier=compat)";
+    else {
+        caps_.tierReason = "missing for the Full tier: ";
+        for (size_t i = 0; i < chosen.missingFull.size(); ++i) caps_.tierReason += (i ? ", " : "") + chosen.missingFull[i];
+    }
+    apiVersion_ = chosen.apiVersion >= VK_API_VERSION_1_3   ? VK_API_VERSION_1_3
+                  : chosen.apiVersion >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2
+                                                            : VK_API_VERSION_1_1;
+    // Compat on a device that has them still uses dynamic rendering and synchronization2 (the same
+    // commands as Full); without them the backend makes render passes and classic barriers.
+    useDynamicRendering_ = chosen.dynamicRendering;
+    useSync2_ = chosen.sync2;
+    if (const char* legacy = SDL_getenv("ME_VULKAN_LEGACY"); legacy && legacy[0] == '1') {  // tests: the 1.1 paths on any device
+        useDynamicRendering_ = useSync2_ = false;
+        if (full) {
+            caps_.tier = rhi::Tier::Compat;
+            caps_.tierReason = "ME_VULKAN_LEGACY=1";
+        }
+    }
 
     // --- logical device with the features the renderer is built on
     float priority = 1.0f;
@@ -255,32 +298,40 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
 
     std::vector<const char*> deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    f13.dynamicRendering = VK_TRUE;
-    f13.synchronization2 = VK_TRUE;
+    f13.dynamicRendering = useDynamicRendering_ ? VK_TRUE : VK_FALSE;
+    f13.synchronization2 = useSync2_ ? VK_TRUE : VK_FALSE;
     VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRendering{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
     dynamicRendering.dynamicRendering = VK_TRUE;
     VkPhysicalDeviceSynchronization2FeaturesKHR sync2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
     sync2.synchronization2 = VK_TRUE;
-    sync2.pNext = &dynamicRendering;
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    if (apiVersion_ >= VK_API_VERSION_1_3) {
-        f12.pNext = &f13;
-    } else {  // Vulkan 1.2: the same features from extensions
-        f12.pNext = &sync2;
-        deviceExtensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
-        deviceExtensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
-    }
-    // Buffer device addresses: VFX Graph's Position: Mesh reads a mesh's vertices through a pointer.
-    // Descriptor indexing and timeline semaphores are not used by the renderer (docs/design/rhi.md).
-    f12.bufferDeviceAddress = VK_TRUE;
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    features.pNext = &f12;
+    if (apiVersion_ >= VK_API_VERSION_1_2) {
+        features.pNext = &f12;
+        if (apiVersion_ >= VK_API_VERSION_1_3) {
+            f12.pNext = &f13;
+        } else {  // Vulkan 1.2: the same features from extensions
+            void** next = &f12.pNext;
+            if (useDynamicRendering_ && chosen.extDynamicRendering) {
+                deviceExtensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+                *next = &dynamicRendering;
+                next = &dynamicRendering.pNext;
+            }
+            if (useSync2_ && chosen.extSync2) {
+                deviceExtensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+                *next = &sync2;
+            }
+        }
+        // Buffer device addresses (Full): VFX Graph's Position: Mesh reads a mesh's vertices through a pointer.
+        // Descriptor indexing and timeline semaphores are not used by the renderer (docs/design/rhi.md).
+        f12.bufferDeviceAddress = caps_.tier == rhi::Tier::Full ? VK_TRUE : VK_FALSE;
+    }
     // Optional core features: depth clamp keeps shadow casters behind a cascade's near plane.
     VkPhysicalDeviceFeatures supported{};
     vkGetPhysicalDeviceFeatures(gpu_, &supported);
     features.features.depthClamp = supported.depthClamp;
     // 64-bit integers in shaders: buffer device addresses (VFX Graph: sampling meshes' vertices)
-    features.features.shaderInt64 = supported.shaderInt64;
+    features.features.shaderInt64 = caps_.tier == rhi::Tier::Full ? supported.shaderInt64 : VK_FALSE;
 
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &features;
@@ -298,7 +349,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     vmaFns.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
     vmaFns.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
     VmaAllocatorCreateInfo aci{};
-    aci.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    if (caps_.tier == rhi::Tier::Full) aci.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
     aci.vulkanApiVersion = apiVersion_;
     aci.physicalDevice = gpu_;
     aci.device = device_;
@@ -336,8 +387,8 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     caps_.apiVersion = "Vulkan " + versionText(chosen.apiVersion);
     fillCaps(supported.shaderInt64 == VK_TRUE);
     if (!createSwapchain(error)) return false;
-    logInfo("Vulkan: {} (Vulkan {}{}, validation {})", gpuName_, versionText(chosen.apiVersion),
-            apiVersion_ < VK_API_VERSION_1_3 ? ", dynamic rendering and synchronization2 from KHR extensions" : "",
+    logInfo("Vulkan: {} (Vulkan {}, tier {}: {}; {}, {}; validation {})", gpuName_, versionText(chosen.apiVersion), rhi::tierName(caps_.tier),
+            caps_.tierReason, useDynamicRendering_ ? "dynamic rendering" : "render passes", useSync2_ ? "synchronization2" : "classic barriers",
             settings_.validation ? "on" : "off");
     return true;
 }
@@ -412,11 +463,79 @@ bool VulkanContext::createSwapchain(std::string* error) {
         VkSemaphoreCreateInfo semInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         vkCreateSemaphore(device_, &semInfo, nullptr, &renderFinished_[i]);
     }
+    if (!useDynamicRendering_) {
+        if (!swapchainPass_) {  // the UI pass: clear, draw, store; layouts done by the frame's barriers
+            VkAttachmentDescription att{};
+            att.format = swapchainFormat_;
+            att.samples = VK_SAMPLE_COUNT_1_BIT;
+            att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            att.initialLayout = att.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+            VkSubpassDescription sub{};
+            sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            sub.colorAttachmentCount = 1;
+            sub.pColorAttachments = &ref;
+            VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+            rp.attachmentCount = 1;
+            rp.pAttachments = &att;
+            rp.subpassCount = 1;
+            rp.pSubpasses = &sub;
+            if (!check(vkCreateRenderPass(device_, &rp, nullptr, &swapchainPass_), "vkCreateRenderPass (swapchain)", error)) return false;
+        }
+        swapchainFramebuffers_.resize(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            fb.renderPass = swapchainPass_;
+            fb.attachmentCount = 1;
+            fb.pAttachments = &swapchainViews_[i];
+            fb.width = extent.width;
+            fb.height = extent.height;
+            fb.layers = 1;
+            vkCreateFramebuffer(device_, &fb, nullptr, &swapchainFramebuffers_[i]);
+        }
+    }
     swapchainDirty_ = false;
     return true;
 }
 
+void VulkanContext::beginSwapchainPass(VkCommandBuffer cmd, const float clear[4]) {
+    if (useDynamicRendering_) {
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = swapchainViews_[imageIndex_];
+        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        std::memcpy(color.clearValue.color.float32, clear, sizeof(float) * 4);
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea = {{0, 0}, swapchainExtent_};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &color;
+        vkCmdBeginRendering(cmd, &ri);
+        return;
+    }
+    VkClearValue value{};
+    std::memcpy(value.color.float32, clear, sizeof(float) * 4);
+    VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    bi.renderPass = swapchainPass_;
+    bi.framebuffer = swapchainFramebuffers_[imageIndex_];
+    bi.renderArea = {{0, 0}, swapchainExtent_};
+    bi.clearValueCount = 1;
+    bi.pClearValues = &value;
+    vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+}
+
+void VulkanContext::endSwapchainPass(VkCommandBuffer cmd) {
+    if (useDynamicRendering_) vkCmdEndRendering(cmd);
+    else vkCmdEndRenderPass(cmd);
+}
+
 void VulkanContext::destroySwapchain() {
+    for (VkFramebuffer fb : swapchainFramebuffers_) vkDestroyFramebuffer(device_, fb, nullptr);
+    swapchainFramebuffers_.clear();
     for (VkImageView v : swapchainViews_) vkDestroyImageView(device_, v, nullptr);
     for (VkSemaphore s : renderFinished_) vkDestroySemaphore(device_, s, nullptr);
     swapchainViews_.clear();
@@ -471,8 +590,22 @@ bool VulkanContext::beginFrame(Frame& out) {
 }
 
 namespace {
-void swapchainBarrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage,
+void swapchainBarrier(bool sync2, VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage,
                       VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+    if (!sync2) {  // Vulkan 1.1: the same stage / access bits (low 32 bits), NONE as top / bottom of pipe
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcAccessMask = static_cast<VkAccessFlags>(srcAccess);
+        b.dstAccessMask = static_cast<VkAccessFlags>(dstAccess);
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+        vkCmdPipelineBarrier(cmd, srcStage ? static_cast<VkPipelineStageFlags>(srcStage) : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             dstStage ? static_cast<VkPipelineStageFlags>(dstStage) : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &b);
+        return;
+    }
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = srcStage;
     b.srcAccessMask = srcAccess;
@@ -497,16 +630,28 @@ void VulkanContext::endFrame(const Frame& frame) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(f.cmd, &bi);
-    swapchainBarrier(f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     const auto translateStart = std::chrono::steady_clock::now();
     record(f.cmd, f.commands);
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
-    swapchainBarrier(f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
     vkEndCommandBuffer(f.cmd);
 
+    if (!useSync2_) {  // Vulkan 1.1
+        const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.waitSemaphoreCount = 1;
+        si.pWaitSemaphores = &f.imageAcquired;
+        si.pWaitDstStageMask = &waitStage;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &f.cmd;
+        si.signalSemaphoreCount = 1;
+        si.pSignalSemaphores = &renderFinished_[imageIndex_];
+        if (const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight); s != VK_SUCCESS) logError("Vulkan: frame submit failed: {}", resultName(s));
+    } else {
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     wait.semaphore = f.imageAcquired;
     wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -523,6 +668,7 @@ void VulkanContext::endFrame(const Frame& frame) {
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos = &signal;
     if (const VkResult s = vkQueueSubmit2(queue_, 1, &submit, f.inFlight); s != VK_SUCCESS) logError("Vulkan: frame submit failed: {}", resultName(s));
+    }
 
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
@@ -558,12 +704,21 @@ void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& reco
     vkBeginCommandBuffer(cmd, &bi);
     record(cmd, list);
     vkEndCommandBuffer(cmd);
-    VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    cmdInfo.commandBuffer = cmd;
-    VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    submit.commandBufferInfoCount = 1;
-    submit.pCommandBufferInfos = &cmdInfo;
-    if (const VkResult s = vkQueueSubmit2(queue_, 1, &submit, immediateFence_); s != VK_SUCCESS) logError("Vulkan: one-off submit failed: {}", resultName(s));
+    VkResult submitted;
+    if (useSync2_) {
+        VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        cmdInfo.commandBuffer = cmd;
+        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos = &cmdInfo;
+        submitted = vkQueueSubmit2(queue_, 1, &submit, immediateFence_);
+    } else {
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        submitted = vkQueueSubmit(queue_, 1, &si, immediateFence_);
+    }
+    if (submitted != VK_SUCCESS) logError("Vulkan: one-off submit failed: {}", resultName(submitted));
     vkWaitForFences(device_, 1, &immediateFence_, VK_TRUE, UINT64_MAX);
     vkResetFences(device_, 1, &immediateFence_);
     vkFreeCommandBuffers(device_, immediatePool_, 1, &cmd);
@@ -603,6 +758,12 @@ void VulkanContext::shutdown() {
         vkDestroyCommandPool(device_, immediatePool_, nullptr);
         vkDestroyFence(device_, immediateFence_, nullptr);
         destroySwapchain();
+        for (const FramebufferEntry& e : framebuffers_) vkDestroyFramebuffer(device_, e.framebuffer, nullptr);
+        framebuffers_.clear();
+        for (const auto& [key, pass] : renderPasses_) vkDestroyRenderPass(device_, pass, nullptr);
+        renderPasses_.clear();
+        if (swapchainPass_) vkDestroyRenderPass(device_, swapchainPass_, nullptr);
+        swapchainPass_ = VK_NULL_HANDLE;
         if (allocator_) vmaDestroyAllocator(allocator_);
         vkDestroyDevice(device_, nullptr);
     }

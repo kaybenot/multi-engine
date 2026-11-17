@@ -34,6 +34,11 @@ struct AppWindowSettings {
     bool docking = false;
 };
 
+/// Reads a graphics command-line flag into settings: --rhi=vulkan (the graphics API; vulkan is the
+/// only one so far) and --tier=auto|full|compat (the renderer tier, docs/design/rhi.md). True when
+/// `arg` was one of them; `error` says what was wrong with its value (settings unchanged then).
+bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* error);
+
 // Fonts: ImGui::GetIO().Fonts->Fonts[0] = UI font, [1] = monospace.
 class AppWindow {
 public:

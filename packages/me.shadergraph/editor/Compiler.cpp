@@ -1,6 +1,7 @@
 #include "Compiler.h"
 
 #include <fstream>
+#include <future>
 #include <regex>
 #include <sstream>
 
@@ -109,26 +110,46 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     }
     const fs::path slangc = slangcPath();
     const fs::path lib = shaderLibraryDir();
-    // vsMain + psMain; alpha-clipped graphs also get psShadow (clips the shadow maps the same way)
+    // vsMain + psMain; alpha-clipped graphs also get psShadow (clips the shadow maps the same way).
+    // Every stage twice: for the Full tier and for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1);
+    // the slangc runs go in parallel.
     const bool shadowStage = result.shader.state.alphaClip && !result.shader.state.transparent && options.previewNode == kNoNode;
-    for (int stage = 0; stage < (shadowStage ? 3 : 2); ++stage) {
-        const std::string entry = stage == 0 ? "vsMain" : stage == 1 ? "psMain" : "psShadow";
-        const fs::path spv = workDir / (baseName + "." + entry + ".spv");
-        fs::remove(spv, ec);
-        std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) +
-                              " -target spirv -fvk-use-entrypoint-name -entry " + entry + " -stage " + (stage == 0 ? "vertex" : "fragment") +
-                              " -o " + editor::quoted(spv);
+    struct Run {
+        int code = 0;
         std::string log;
-        const int code = editor::runCaptured(command, [&](std::string_view l) {
-            log += l;
-            log += '\n';
-        });
-        std::vector<uint32_t>& words = stage == 0 ? result.shader.vertexSpirv : stage == 1 ? result.shader.fragmentSpirv : result.shader.shadowSpirv;
-        if (code != 0 || !readWords(spv, words)) {
-            parseDiagnostics(log, source.filename().string(), gen, result.errors);
-            return result;
+    };
+    std::vector<std::future<Run>> jobs;
+    std::vector<std::pair<fs::path, std::vector<uint32_t>*>> outputs;
+    for (int compat = 0; compat < 2; ++compat)
+        for (int stage = 0; stage < (shadowStage ? 3 : 2); ++stage) {
+            const std::string entry = stage == 0 ? "vsMain" : stage == 1 ? "psMain" : "psShadow";
+            const fs::path spv = workDir / (baseName + "." + entry + (compat ? ".compat.spv" : ".spv"));
+            fs::remove(spv, ec);
+            std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) + " -target spirv" +
+                                  (compat ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
+                                  " -stage " + (stage == 0 ? "vertex" : "fragment") + " -o " + editor::quoted(spv);
+            CompiledShader& s = result.shader;
+            outputs.push_back({spv, compat ? (stage == 0 ? &s.compatVertexSpirv : stage == 1 ? &s.compatFragmentSpirv : &s.compatShadowSpirv)
+                                           : (stage == 0 ? &s.vertexSpirv : stage == 1 ? &s.fragmentSpirv : &s.shadowSpirv)});
+            jobs.push_back(std::async(std::launch::async, [command] {
+                Run r;
+                r.code = editor::runCaptured(command, [&](std::string_view l) {
+                    r.log += l;
+                    r.log += '\n';
+                });
+                return r;
+            }));
+        }
+    bool ok = true;
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        const Run r = jobs[i].get();
+        if (!ok) continue;  // one stage's errors are enough (the others say the same)
+        if (r.code != 0 || !readWords(outputs[i].first, *outputs[i].second)) {
+            parseDiagnostics(r.log, source.filename().string(), gen, result.errors);
+            ok = false;
         }
     }
+    if (!ok) return result;
     result.ok = true;
     return result;
 }

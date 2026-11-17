@@ -50,6 +50,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/render/RenderGraph.h"
+#include "me/rhi/Rhi.h"
 
 namespace me::render {
 
@@ -173,6 +174,9 @@ struct FeatureType {
     std::vector<FeatureField> fields;
     std::function<std::unique_ptr<RendererFeature>()> create;
     std::string source;       // who registered it: a package id, or "C#"
+    /// The lowest renderer tier it runs on (docs/design/rhi.md): Compat (every device) or Full
+    /// (skipped on a Compat device, which says so). Declared by every type.
+    rhi::Tier tier = rhi::Tier::Compat;
 };
 
 // Every feature type this process knows (built-in ones, packages', the game's C# classes).

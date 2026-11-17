@@ -15,6 +15,7 @@
 //
 // Set 0 is the scene's frame set, set 1 the terrain's.
 #define ME_TRANSPARENT 0
+#include "me_tier.slang"  // Compat: derivatives as SPIR-V 1.3
 #include "me_lighting.slang"
 
 static const uint TERRAIN_MAX_LAYERS = 16;

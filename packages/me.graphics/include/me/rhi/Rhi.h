@@ -32,6 +32,8 @@ enum class Backend : uint8_t { Vulkan, WebGPU };
 // Full: everything the renderer has (Vulkan only). Compat: per-material / per-pass binding without
 // buffer device addresses, simpler expensive effects (Vulkan 1.1+, WebGPU).
 enum class Tier : uint8_t { Full, Compat };
+// What the application asks for: the best the device can do, or one tier (Full fails without it).
+enum class TierChoice : uint8_t { Auto, Full, Compat };
 
 const char* backendName(Backend b);
 const char* tierName(Tier t);
@@ -514,6 +516,9 @@ struct ClearAttachment {
 struct Caps {
     Backend backend = Backend::Vulkan;
     Tier tier = Tier::Full;
+    std::string tierReason;          // why this tier (e.g. "forced by --tier=compat", "no VK_KHR_dynamic_rendering")
+    bool nativeRenderPasses = false;  // Vulkan without dynamic rendering: render passes made by the backend
+    bool legacyBarriers = false;      // Vulkan without synchronization2: classic pipeline barriers
     std::string adapterName;
     std::string apiVersion;          // e.g. "Vulkan 1.3.0"
     std::string driver;              // e.g. "NVIDIA 616.92"
@@ -528,6 +533,11 @@ struct Caps {
     // MSAA sample counts (bit n: 2^n samples) usable for color and depth targets that are sampled later
     uint32_t msaaSampleCounts = 1;
 };
+
+/// The file suffix of the engine's compiled shaders for a device: ".spv" (Vulkan, Full tier) or
+/// ".compat.spv" (Vulkan, Compat tier: SPIR-V 1.3 compiled with ME_TIER_COMPAT=1). A shader is loaded
+/// as <directory>/<file>.<entry><suffix>.
+inline const char* shaderFileSuffix(const Caps& caps) { return caps.tier == Tier::Compat ? ".compat.spv" : ".spv"; }
 
 class CommandList;
 

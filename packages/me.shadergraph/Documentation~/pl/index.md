@@ -59,3 +59,5 @@ float3 Posterize(float3 Color, float Levels /*= 6*/)
 ```
 
 Parametry to wejścia node'a (`/*= wartość*/` ustawia domyślną), parametry `out` i wartość zwracana to wyjścia. Biblioteka może używać pomocników shaderów silnika (`me_core.slang`: kamera, czas, transformacje; `me_nodes.slang`: szum, mieszanie, funkcje koloru). Przykład **Effect Nodes** zawiera małą bibliotekę efektów retro.
+
+Każdy graf jest kompilowany dwa razy: dla poziomu Full renderera i dla poziomu Compat (starsze karty, SPIR-V 1.3, [Grafika](package:me.graphics)); oba trafiają do skompilowanego shadera. Kod, który musi się między nimi różnić, sprawdza `#if ME_TIER_COMPAT`. Na Compat `ddx`, `ddy` i `fwidth` to własne wersje silnika (`me_tier.slang`), więc biblioteki node'ów używają ich jak zwykle.

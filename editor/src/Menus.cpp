@@ -697,6 +697,18 @@ void EditorApp::drawPreferences() {
     ImGui::SeparatorText(tr("Scene view"));
     changed |= ImGui::Checkbox(tr("Show server-only markers"), &settings_.showServerMarkers);
     ui::hint(tr("More options: the Gizmos menu in the scene view."));
+
+    ImGui::SeparatorText(tr("Graphics"));
+    {
+        const rhi::Caps& caps = ctx_->caps();
+        ImGui::TextUnformatted(trf("Drawing with: {}, tier {}", caps.apiVersion, rhi::tierName(caps.tier)).c_str());
+        ui::hint(caps.tierReason.c_str());
+    }
+    changed |= ImGui::Checkbox(tr("Compat tier preview"), &settings_.compatPreview);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("The editor draws the scene and the game view the way devices of the Compat tier do (Vulkan 1.1, WebGPU):\n"
+                                   "simpler clouds, water and fog, no ambient occlusion or screen-space reflections, at most 2 shadow cascades."));
+    if ((ctx_->caps().tier == rhi::Tier::Compat) != settings_.compatPreview) ui::hint(tr("Takes effect after the editor restarts."));
     if (changed) saveSettings();
     ImGui::End();
 }
@@ -709,6 +721,7 @@ void EditorApp::drawAbout() {
     ImGui::Separator();
     ImGui::TextUnformatted(trf("Engine: {}", pathToUtf8(options_.engineDir)).c_str());
     ImGui::TextUnformatted(trf("GPU: {}", ctx_->caps().adapterName).c_str());
+    ImGui::TextUnformatted(trf("Graphics: {}, tier {}", ctx_->caps().apiVersion, rhi::tierName(ctx_->caps().tier)).c_str());
     ImGui::TextUnformatted(trf("Language: {}", language()).c_str());
     ImGui::SeparatorText(tr("Packages"));
     for (const PackageManifest& m : PackageCatalog::instance().packages()) {

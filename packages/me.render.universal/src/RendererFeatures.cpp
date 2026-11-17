@@ -143,6 +143,7 @@ void registerBuiltins(RendererFeatureRegistry& registry) {
     };
     fs.create = [] { return std::make_unique<FullScreenPassFeature>(); };
     fs.source = "me.render.universal";
+    fs.tier = rhi::Tier::Compat;  // a material over the image: every device
     registry.add(fs);
 
     FeatureType ro;
@@ -161,6 +162,7 @@ void registerBuiltins(RendererFeatureRegistry& registry) {
     };
     ro.create = [] { return std::make_unique<RenderObjectsFeature>(); };
     ro.source = "me.render.universal";
+    ro.tier = rhi::Tier::Compat;  // ordinary draws: every device
     registry.add(ro);
 }
 
@@ -369,6 +371,12 @@ void SceneRenderer::setFeatures(const std::vector<RendererFeatureEntry>& entries
         const FeatureType* type = registry.find(e.type);
         if (!type || !type->create) {
             featureErrors_.push_back(f.entry.name + ": unknown feature type '" + e.type + "' (its package or script is missing)");
+            f.failed = true;
+            features_.push_back(std::move(f));
+            continue;
+        }
+        if (type->tier == rhi::Tier::Full && ctx_ && ctx_->caps().tier == rhi::Tier::Compat) {
+            featureErrors_.push_back(f.entry.name + ": needs the Full renderer tier, this device runs the Compat tier");
             f.failed = true;
             features_.push_back(std::move(f));
             continue;

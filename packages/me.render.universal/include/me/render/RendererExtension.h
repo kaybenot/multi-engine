@@ -27,6 +27,7 @@
 
 #include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
+#include "me/rhi/Rhi.h"
 
 namespace me {
 class World;
@@ -114,6 +115,9 @@ struct ExtensionType {
     std::function<void(const World& world, const ClientHost* client, SceneLighting& lighting, std::shared_ptr<void>& out)> collect;
     // Functions of the package the renderer calls (a type the two agree on, e.g. vfx::RenderServices).
     std::shared_ptr<const void> services;
+    /// The lowest renderer tier it runs on (docs/design/rhi.md): Compat (every device) or Full
+    /// (skipped on a Compat device, which says so). Declared by every type.
+    rhi::Tier tier = rhi::Tier::Compat;
 };
 
 class RendererExtensionRegistry {

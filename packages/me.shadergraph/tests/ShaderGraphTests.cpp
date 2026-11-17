@@ -34,14 +34,18 @@ bool compile(const std::string& name, const std::string& source) {
         out << source;
     }
     // vsMain, psMain and psShadow (the shadow map stage of alpha-clipped graphs; it exists in every
-    // graph, so every node is checked in it too)
+    // graph, so every node is checked in it too), for both tiers: Full and Compat (SPIR-V 1.3 with
+    // ME_TIER_COMPAT=1, whose version is checked: a Vulkan 1.1 device loads nothing newer)
+    for (int compat = 0; compat < 2; ++compat)
     for (const char* entryName : {"vsMain", "psMain", "psShadow"}) {
         const std::string entry = entryName;
         const char* stage = entry == "vsMain" ? "vertex" : "fragment";
-        const fs::path spv = g_work / (name + "." + entry + ".spv");
-        const fs::path log = g_work / (name + "." + entry + ".log");
-        std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + " -target spirv -fvk-use-entrypoint-name -entry " +
-                          entry + " -stage " + stage + " -o " + quote(spv.string()) + " > " + quote(log.string()) + " 2>&1";
+        const std::string suffix = compat ? ".compat" : "";
+        const fs::path spv = g_work / (name + "." + entry + suffix + ".spv");
+        const fs::path log = g_work / (name + "." + entry + suffix + ".log");
+        std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + " -target spirv" +
+                          (compat ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
+                          " -stage " + stage + " -o " + quote(spv.string()) + " > " + quote(log.string()) + " 2>&1";
 #ifdef _WIN32
         cmd = "\"" + cmd + "\"";  // cmd.exe /c strips the outer quotes
 #endif
@@ -49,8 +53,18 @@ bool compile(const std::string& name, const std::string& source) {
             std::ifstream in(log);
             std::stringstream text;
             text << in.rdbuf();
-            std::cerr << "FAIL " << name << " (" << stage << "):\n" << text.str() << "\n";
+            std::cerr << "FAIL " << name << " (" << stage << suffix << "):\n" << text.str() << "\n";
             return false;
+        }
+        if (compat) {
+            std::ifstream in(spv, std::ios::binary);
+            uint32_t header[2] = {};
+            in.read(reinterpret_cast<char*>(header), sizeof header);
+            if (header[1] > 0x00010300u) {
+                std::cerr << "FAIL " << name << " (" << stage << ", Compat): SPIR-V " << (header[1] >> 16) << "." << ((header[1] >> 8) & 0xFF)
+                          << ", the Compat tier needs 1.3\n";
+                return false;
+            }
         }
     }
     return true;

@@ -3,6 +3,7 @@
 // pipeline layout, vertex inputs). Shader graphs are compiled against these files; you can
 // #include them in your own .slang files too (custom function nodes).
 #pragma once
+#include "me_tier.slang"
 
 // ------------------------------------------------------------------------------ frame data
 // set 0, binding 0. Everything is float4, matrices are 4 columns.

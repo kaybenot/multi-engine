@@ -59,3 +59,5 @@ float3 Posterize(float3 Color, float Levels /*= 6*/)
 ```
 
 Parameters are the node's inputs (`/*= value*/` sets the default), `out` parameters and the return value are its outputs. The library may use the engine's shader helpers (`me_core.slang`: camera, time, transforms; `me_nodes.slang`: noise, blending, color functions). The **Effect Nodes** sample has a small library for retro screen effects.
+
+Every graph is compiled twice: for the renderer's Full tier and for its Compat tier (older graphics cards, SPIR-V 1.3, [Graphics](package:me.graphics)); both go into the compiled shader. Code that must differ between them checks `#if ME_TIER_COMPAT`. On Compat `ddx`, `ddy` and `fwidth` are the engine's own versions (`me_tier.slang`), so node libraries use them as usual.

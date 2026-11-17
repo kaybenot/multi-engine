@@ -16,6 +16,7 @@ namespace me::render {
 namespace {
 
 constexpr uint32_t kSetBindings = 16;     // set 3 (me_vfx.slang)
+constexpr uint32_t kMaxSetBindings = 18;  // Compat: + 16 / 17, the vertices and indices Position: Mesh samples
 constexpr uint32_t kSetsPerPool = 64;
 constexpr uint32_t kForgetFrames = 240;   // an instance no view showed for this long is destroyed
 constexpr uint64_t kEmptyFrames = 8;       // ... or this long when it has no particle left (a finished one-shot)
@@ -139,6 +140,8 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
     renderer_ = &renderer;
     ctx_ = renderer.ctx_;
     alignment_ = renderer.alignment_;
+    compat_ = renderer.ctx_->caps().tier == rhi::Tier::Compat;
+    setBindings_ = compat_ ? kMaxSetBindings : kSetBindings;
     rhi::Device& device = *ctx_;
     auto fail = [&](const std::string& why) {
         if (error) *error = why;
@@ -147,10 +150,10 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
 
     // --- set 3: the particle buffers of one system (and the frame's particle lights)
     {
-        rhi::ResourceBinding b[kSetBindings]{};
-        for (uint32_t i = 0; i < kSetBindings; ++i)
+        rhi::ResourceBinding b[kMaxSetBindings]{};
+        for (uint32_t i = 0; i < setBindings_; ++i)
             b[i] = {i, rhi::ResourceType::StorageBuffer, 1, rhi::shader_stage::Compute | rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, {}};
-        setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, kSetBindings));
+        setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, setBindings_));
         if (!setLayout_) return fail("vkCreateDescriptorSetLayout (vfx)");
         rhi::ResourceSetLayout sets[4] = {renderer.frameSetLayout_, renderer.textureSetLayout_, renderer.inputSetLayout_, setLayout_};
         rhi::PushConstantRange range{rhi::shader_stage::Compute | rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, 0, sizeof(Push)};
@@ -200,7 +203,7 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
 
     // --- the renderer's kernels
     const std::string dir = shaderDirectory + "/";
-    auto builtin = [&](const char* entry) { return computePipeline(readSpirv(dir + "vfx." + entry + ".spv"), entry); };
+    auto builtin = [&](const char* entry) { return computePipeline(readSpirv(dir + "vfx." + entry + rhi::shaderFileSuffix(ctx_->caps())), entry); };
     reset_ = builtin("csReset");
     begin_ = builtin("csBegin");
     eventArgs_ = builtin("csEventArgs");
@@ -214,12 +217,12 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
     globalSet_ = allocateSet(&globalSetPool_);
     if (!globalSet_) return fail("vfx descriptor set");
     {
-        rhi::ResourceWrite writes[kSetBindings];
-        for (uint32_t i = 0; i < kSetBindings; ++i) writes[i] = rhi::bufferWrite(i, rhi::ResourceType::StorageBuffer, dummy_.buffer);
+        rhi::ResourceWrite writes[kMaxSetBindings];
+        for (uint32_t i = 0; i < setBindings_; ++i) writes[i] = rhi::bufferWrite(i, rhi::ResourceType::StorageBuffer, dummy_.buffer);
         writes[11].buffer = lights_.buffer;
         writes[12].buffer = globals_.buffer;
         writes[13].buffer = bins_.buffer;
-        device.updateSet(globalSet_, writes);
+        device.updateSet(globalSet_, std::span<const rhi::ResourceWrite>(writes, setBindings_));
     }
     return true;
 }
@@ -270,7 +273,7 @@ rhi::ResourceSet Vfx::allocateSet(rhi::ResourceSetPool* poolOut) {
                 if (poolOut) *poolOut = pool;
                 return set;
             }
-        const rhi::PoolSize size{rhi::ResourceType::StorageBuffer, kSetsPerPool * kSetBindings};
+        const rhi::PoolSize size{rhi::ResourceType::StorageBuffer, kSetsPerPool * setBindings_};
         const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, std::span<const rhi::PoolSize>(&size, 1), true);
         if (!pool) return {};
         pools_.push_back(pool);
@@ -293,6 +296,11 @@ Vfx::Effect* Vfx::effectFor(uint64_t asset) {
     const AssetLoader& loader = renderer_->assetLoader_;
     if (!loader.effect || !loader.effect(asset, *data)) {
         out->error = "the visual effect is not compiled (open it in the VFX Graph and fix its errors, or reimport it)";
+        logWarn("visual effect {}: {}", AssetDatabase::idToString(asset), out->error);
+        return nullptr;
+    }
+    if (compat_ && !data->useCompatStages()) {
+        out->error = "the visual effect was compiled without the Compat tier's shaders (reimport it)";
         logWarn("visual effect {}: {}", AssetDatabase::idToString(asset), out->error);
         return nullptr;
     }
@@ -437,6 +445,14 @@ bool Vfx::createInstance(Instance& inst, const SceneEffect& se) {
         inst.systems[i].set = allocateSet(&inst.systems[i].setPool);
         if (!inst.systems[i].set) return false;
         writeSystemSet(inst, i);
+        const vfx::EffectSystem& s = inst.effect->data->systems[i];
+        if (compat_ && (s.sampleMesh || s.sampleEntity))
+            for (uint32_t f = 0; f < rhi::Device::kFramesInFlight; ++f) {
+                System& sys = inst.systems[i];
+                sys.meshSets[f] = allocateSet(&sys.meshPools[f]);
+                if (!sys.meshSets[f]) return false;
+                writeSystemSet(inst, i, sys.meshSets[f]);
+            }
     }
     // materials: the simulation's (properties) and one per output, with this instance's values
     MaterialFile values;
@@ -476,6 +492,16 @@ void Vfx::destroyInstance(Instance& inst) {
     destroyBuffer(inst.buffer);
     rhi::Device& device = *ctx_;
     for (System& sys : inst.systems) {
+        for (uint32_t f = 0; f < rhi::Device::kFramesInFlight; ++f)
+            if (sys.meshSets[f]) {
+                const rhi::ResourceSet set = sys.meshSets[f];
+                const rhi::ResourceSetPool pool = sys.meshPools[f];
+                std::shared_ptr<std::vector<rhi::ResourceSetPool>> pools = poolsRef_;
+                rhi::Device* dev = &device;
+                ctx_->defer([dev, pools, pool, set] {
+                    if (pools && std::find(pools->begin(), pools->end(), pool) != pools->end()) dev->freeSet(pool, set);
+                });
+            }
         if (sys.set) {
             const rhi::ResourceSet set = sys.set;
             const rhi::ResourceSetPool pool = sys.setPool;
@@ -494,13 +520,13 @@ void Vfx::destroyInstance(Instance& inst) {
     inst.systems.clear();
 }
 
-void Vfx::writeSystemSet(Instance& inst, size_t system) {
+void Vfx::writeSystemSet(Instance& inst, size_t system, rhi::ResourceSet set, rhi::Buffer vertices, rhi::Buffer indices) {
     const vfx::CompiledEffect& fx = *inst.effect->data;
     const System& sys = inst.systems[system];
     const vfx::EffectSystem& s = fx.systems[system];
     const rhi::Buffer b = inst.buffer.buffer;
     using rhi::ResourceType;
-    rhi::ResourceWrite infos[kSetBindings] = {
+    rhi::ResourceWrite infos[kMaxSetBindings] = {
         rhi::bufferWrite(0, ResourceType::StorageBuffer, b, 0, uint64_t{kCounters} * 4 * fx.systems.size()),
         rhi::bufferWrite(1, ResourceType::StorageBuffer, b, sys.particles, sys.particlesSize),
         rhi::bufferWrite(2, ResourceType::StorageBuffer, b, sys.alive0, sys.listSize),
@@ -517,6 +543,8 @@ void Vfx::writeSystemSet(Instance& inst, size_t system) {
         rhi::bufferWrite(13, ResourceType::StorageBuffer, bins_.buffer),
         rhi::bufferWrite(14, ResourceType::StorageBuffer, b, sys.trail, sys.trailSize),
         rhi::bufferWrite(15, ResourceType::StorageBuffer, b, sys.meshInfo, sizeof(MeshInfo)),
+        rhi::bufferWrite(16, ResourceType::StorageBuffer, vertices ? vertices : dummy_.buffer),
+        rhi::bufferWrite(17, ResourceType::StorageBuffer, indices ? indices : dummy_.buffer),
     };
     for (size_t t = 0; t < s.eventTargets.size() && t < vfx::kMaxEventTargets; ++t) {
         const uint32_t target = s.eventTargets[t];
@@ -524,7 +552,7 @@ void Vfx::writeSystemSet(Instance& inst, size_t system) {
             infos[7 + t] = rhi::bufferWrite(static_cast<uint32_t>(7 + t), ResourceType::StorageBuffer, b, inst.systems[target].events,
                                             inst.systems[target].eventsSize);
     }
-    ctx_->updateSet(sys.set, infos);
+    ctx_->updateSet(set ? set : sys.set, std::span<const rhi::ResourceWrite>(infos, setBindings_));
 }
 
 namespace {
@@ -912,15 +940,25 @@ uint64_t Vfx::deviceAddress(rhi::Buffer buffer) const {
 // The mesh a system's Position: Mesh blocks sample this frame: a model asset (in the effect's
 // space), or the model of the entity playing the effect (its biggest drawn part; skinned ones as
 // this frame's skinning posed them). No mesh: 0 triangles (particles start at the effect).
-Vfx::MeshInfo Vfx::meshInfo(const Instance& inst, const vfx::EffectSystem& s) const {
+Vfx::MeshInfo Vfx::meshInfo(const Instance& inst, const vfx::EffectSystem& s, rhi::Buffer* vertexBuffer, rhi::Buffer* indexBuffer) const {
     static_assert(sizeof(MeshInfo) == 80);
     SceneRenderer& r = *renderer_;
     MeshInfo m;
-    auto setAddresses = [&](uint64_t vertices, uint64_t indices) {
+    // Full: device addresses (+ byte offsets); Compat: the buffers are bound, offsets in floats / indices
+    auto setMesh = [&](rhi::Buffer vb, uint64_t vertexOffset, rhi::Buffer ib, uint64_t indexOffset) {
+        *vertexBuffer = vb;
+        *indexBuffer = ib;
+        if (compat_) {
+            m.vertices[0] = static_cast<uint32_t>(vertexOffset / 4);
+            m.indices[0] = static_cast<uint32_t>(indexOffset / 4);
+            return vb && ib;
+        }
+        const uint64_t vertices = vb ? deviceAddress(vb) + vertexOffset : 0, indices = ib ? deviceAddress(ib) + indexOffset : 0;
         m.vertices[0] = static_cast<uint32_t>(vertices);
         m.vertices[1] = static_cast<uint32_t>(vertices >> 32);
         m.indices[0] = static_cast<uint32_t>(indices);
         m.indices[1] = static_cast<uint32_t>(indices >> 32);
+        return vertices != 0;
     };
     if (!s.sampleEntity) {
         const MeshHandle h = r.meshFor(s.sampleMesh);
@@ -928,8 +966,7 @@ Vfx::MeshInfo Vfx::meshInfo(const Instance& inst, const vfx::EffectSystem& s) co
         const auto& mesh = r.meshes_[h];
         std::memcpy(m.rows, inst.transform, sizeof(m.rows));
         m.triangles = mesh.indexCount / 3;
-        setAddresses(deviceAddress(mesh.vertices.buffer), deviceAddress(mesh.indices.buffer));
-        if (!m.vertices[0] && !m.vertices[1]) m.triangles = 0;
+        if (!setMesh(mesh.vertices.buffer, 0, mesh.indices.buffer, 0)) m.triangles = 0;
         return m;
     }
     if (!inst.entity) return m;
@@ -948,13 +985,15 @@ Vfx::MeshInfo Vfx::meshInfo(const Instance& inst, const vfx::EffectSystem& s) co
     const Vec3 az = rotate({0, 0, o.scale[2]}, o.yaw, o.pitch, o.roll);
     const float rows[12] = {ax.x, ay.x, az.x, o.position[0], ax.y, ay.y, az.y, o.position[1], ax.z, ay.z, az.z, o.position[2]};
     std::memcpy(m.rows, rows, sizeof(rows));
-    uint64_t vertices = deviceAddress(mesh.vertices.buffer);
-    if (r.skinnedItem(best) && r.rings_[frameIndex_].skinned.buffer)
-        vertices = deviceAddress(r.rings_[frameIndex_].skinned.buffer) + r.skinnedOffset_[best];
+    rhi::Buffer vertices = mesh.vertices.buffer;
+    uint64_t vertexOffset = 0;
+    if (r.skinnedItem(best) && r.rings_[frameIndex_].skinned.buffer) {
+        vertices = r.rings_[frameIndex_].skinned.buffer;
+        vertexOffset = r.skinnedOffset_[best];
+    }
     const uint32_t first = item.indexCount ? item.firstIndex : 0;
     const uint32_t count = item.indexCount ? item.indexCount : mesh.indexCount;
-    m.triangles = vertices ? count / 3 : 0;
-    setAddresses(vertices, deviceAddress(mesh.indices.buffer) + uint64_t{first} * 4);
+    m.triangles = setMesh(vertices, vertexOffset, mesh.indices.buffer, uint64_t{first} * 4) ? count / 3 : 0;
     return m;
 }
 
@@ -1018,7 +1057,10 @@ void Vfx::recordSimulation(RenderGraph& graph) {
         for (size_t si = 0; si < inst->systems.size(); ++si) {
             const vfx::EffectSystem& s = inst->effect->data->systems[si];
             if (!s.sampleMesh && !s.sampleEntity) continue;
-            meshes.push_back({inst, static_cast<uint32_t>(si), meshInfo(*inst, s)});
+            rhi::Buffer vertices = {}, indices = {};
+            meshes.push_back({inst, static_cast<uint32_t>(si), meshInfo(*inst, s, &vertices, &indices)});
+            // Compat: this frame's copy of the system's set binds the mesh (the GPU is done with that copy)
+            if (System& sys = inst->systems[si]; sys.meshSets[frameIndex_]) writeSystemSet(*inst, si, sys.meshSets[frameIndex_], vertices, indices);
         }
     std::vector<Instance*> list = simulated_;
     const uint32_t frameIndex = frameIndex_;
@@ -1063,7 +1105,7 @@ void Vfx::recordSimulation(RenderGraph& graph) {
             // every instance binds its own material (the property block); set 2 is shared
             const rhi::ResourceSet inputs = inputSet(frameIndex, {}, history);
             auto bind = [&](Instance* inst, size_t si) {
-                bindCommon(cmd, rhi::BindPoint::Compute, inst->propertyMaterial, inputs, inst->systems[si].set);
+                bindCommon(cmd, rhi::BindPoint::Compute, inst->propertyMaterial, inputs, simulationSet(inst->systems[si], frameIndex));
             };
             auto ready = [&](Instance* inst) {
                 return inst->propertyMaterial < renderer_->materials_.size() && renderer_->materials_[inst->propertyMaterial].textures;

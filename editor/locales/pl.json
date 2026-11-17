@@ -1178,6 +1178,12 @@
     "Singleplayer: a local server, {} Hz, view distance {:.0f} m": "Jednoosobowa: serwer lokalny, {} Hz, zasięg widzenia {:.0f} m",
     "Advanced: clients and simulated network": "Zaawansowane: klienci i symulowana sieć",
     "Singleplayer game (Player > Game type): settings of the network between players are hidden; the local server uses Local game below.": "Gra jednoosobowa (Player > Typ gry): ustawienia sieci między graczami są ukryte; serwer lokalny korzysta z sekcji Gra lokalna poniżej.",
-    "AGENTS.md: the generated part was updated (engine, game type, packages).": "AGENTS.md: zaktualizowano część generowaną (silnik, typ gry, pakiety)."
+    "AGENTS.md: the generated part was updated (engine, game type, packages).": "AGENTS.md: zaktualizowano część generowaną (silnik, typ gry, pakiety).",
+    "Graphics": "Grafika",
+    "Drawing with: {}, tier {}": "Rysowanie: {}, poziom {}",
+    "Compat tier preview": "Podgląd poziomu Compat",
+    "The editor draws the scene and the game view the way devices of the Compat tier do (Vulkan 1.1, WebGPU):\nsimpler clouds, water and fog, no ambient occlusion or screen-space reflections, at most 2 shadow cascades.": "Edytor rysuje scenę i widok gry tak jak urządzenia poziomu Compat (Vulkan 1.1, WebGPU):\nprostsze chmury, woda i mgła, bez okluzji otoczenia i odbić w przestrzeni ekranu, najwyżej 2 kaskady cieni.",
+    "Takes effect after the editor restarts.": "Zadziała po ponownym uruchomieniu edytora.",
+    "Graphics: {}, tier {}": "Grafika: {}, poziom {}"
   }
 }

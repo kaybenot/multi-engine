@@ -55,3 +55,12 @@ Colors are packed sRGB `0xAABBGGRR` (red in the lowest byte), the format the GPU
 ## Settings
 
 Project Settings → **Rendering**: background color, field of view, render path, light limits, shadows (cascades, resolution, filtering: hardware PCF or PCSS soft shadows, local light atlas and caching, bias) and the list of **renderer features**. They are stored here, in the data package, so that a dedicated server build carries the same settings file; only clients use them.
+
+## The graphics device (C#)
+
+`Graphics` says what the client draws with: `Graphics.Backend` (`Vulkan`; `None` on the dedicated server), `Graphics.Tier` (`Full`, or `Compat` on older graphics cards), `Graphics.TierReason` (why), `Graphics.Adapter` (the card) and `Graphics.ApiVersion`. On Compat the renderer limits the expensive effects by itself ([Universal Render Pipeline](package:me.render.universal)); a game may also hide options that are not there:
+
+```csharp
+if (Graphics.Tier == GraphicsTier.Compat)
+    Log.Info($"Older graphics card ({Graphics.Adapter}): {Graphics.TierReason}");
+```

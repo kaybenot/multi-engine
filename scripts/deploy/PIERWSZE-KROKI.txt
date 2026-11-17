@@ -9,7 +9,7 @@ Wymagania
 ---------
 
 - Windows 10 lub 11, 64-bit.
-- Karta graficzna z Vulkanem 1.3 (albo 1.2 z rozszerzeniami VK_KHR_dynamic_rendering i VK_KHR_synchronization2) i aktualnymi sterownikami (NVIDIA, AMD, Intel z ostatnich lat).
+- Karta graficzna z Vulkanem 1.1 lub nowszym i aktualnymi sterownikami. Pelny renderer (poziom Full) wymaga Vulkana 1.3 (albo 1.2 z rozszerzeniami VK_KHR_dynamic_rendering i VK_KHR_synchronization2): NVIDIA, AMD, Intel z ostatnich lat. Starsze karty dostaja poziom Compat (te same sceny, prostsze chmury, woda i mgla, bez GTAO i SSR).
 - .NET SDK 8 lub nowszy (SDK, nie sam runtime): https://dotnet.microsoft.com/download/dotnet/8.0
   Edytor kompiluje nim skrypty C# gry. MultiEngine.bat sprawdza to przy starcie.
 

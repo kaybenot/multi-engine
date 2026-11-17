@@ -57,15 +57,16 @@ VkImageSubresourceLayers layers(const rhi::TextureRegion& r) { return {r.aspect,
 void VulkanContext::fillCaps(bool shaderInt64) {
     VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-    props2.pNext = &driver;
+    if (apiVersion_ >= VK_API_VERSION_1_2) props2.pNext = &driver;  // core in 1.2
     vkGetPhysicalDeviceProperties2(gpu_, &props2);
     const VkPhysicalDeviceProperties& props = props2.properties;
     caps_.driver = std::string(driver.driverName) + " " + driver.driverInfo;
     caps_.backend = rhi::Backend::Vulkan;
-    caps_.tier = rhi::Tier::Full;
+    caps_.nativeRenderPasses = !useDynamicRendering_;
+    caps_.legacyBarriers = !useSync2_;
     caps_.adapterName = gpuName_;
-    caps_.shaderInt64 = shaderInt64;
-    caps_.bufferDeviceAddress = true;
+    caps_.shaderInt64 = shaderInt64 && caps_.tier == rhi::Tier::Full;
+    caps_.bufferDeviceAddress = caps_.tier == rhi::Tier::Full;
     caps_.timestamps = props.limits.timestampComputeAndGraphics == VK_TRUE;
     caps_.timestampPeriodNs = props.limits.timestampPeriod;
     caps_.uniformOffsetAlignment = static_cast<uint32_t>(props.limits.minUniformBufferOffsetAlignment);
@@ -84,6 +85,7 @@ rhi::Buffer VulkanContext::createBuffer(const rhi::BufferDesc& desc) {
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = desc.size;
     bci.usage = desc.usage;
+    if (!caps_.bufferDeviceAddress) bci.usage &= ~VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;  // Compat: no device addresses
     VmaAllocationCreateInfo aci{};
     switch (desc.memory) {
         case rhi::Memory::GpuOnly: aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE; break;
@@ -189,7 +191,22 @@ void VulkanContext::destroyView(rhi::TextureView view) {
     if (!view) return;
     VkDevice device = device_;
     VkImageView v = vk(view);
-    defer([device, v] { vkDestroyImageView(device, v, nullptr); });
+    // render passes without dynamic rendering: framebuffers that use the view go with it
+    std::vector<VkFramebuffer> framebuffers;
+    for (size_t i = 0; i < framebuffers_.size();) {
+        const FramebufferEntry& e = framebuffers_[i];
+        if (std::find(e.views, e.views + e.count, v) != e.views + e.count) {
+            framebuffers.push_back(e.framebuffer);
+            framebuffers_[i] = framebuffers_.back();
+            framebuffers_.pop_back();
+        } else {
+            ++i;
+        }
+    }
+    defer([device, v, framebuffers] {
+        for (VkFramebuffer fb : framebuffers) vkDestroyFramebuffer(device, fb, nullptr);
+        vkDestroyImageView(device, v, nullptr);
+    });
 }
 
 rhi::Sampler VulkanContext::createSampler(const rhi::SamplerDesc& d) {
@@ -361,7 +378,8 @@ rhi::Pipeline VulkanContext::createGraphicsPipeline(const rhi::GraphicsPipelineD
     if (rhi::hasStencil(d.depthFormat)) rendering.stencilAttachmentFormat = vk(d.depthFormat);
 
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    ci.pNext = &rendering;
+    if (useDynamicRendering_) ci.pNext = &rendering;
+    else ci.renderPass = compatiblePass(d.colorFormats, d.depthFormat, d.samples);
     ci.stageCount = stageCount;
     ci.pStages = stages;
     ci.pVertexInputState = &vertexInput;
@@ -505,6 +523,193 @@ bool VulkanContext::timestamps(rhi::QueryPool pool, uint32_t first, uint32_t cou
            VK_SUCCESS;
 }
 
+// ================================================================================ without dynamic rendering / synchronization2
+// Vulkan 1.1 devices (the Compat tier): render passes and framebuffers made from what a pass
+// declares, classic pipeline barriers. Decided once at device creation, not per command.
+
+namespace {
+
+// synchronization2 stage / access bits -> Vulkan 1.0 ones (the low bits are the same)
+VkPipelineStageFlags legacyStages(rhi::Stages s, bool src) {
+    VkPipelineStageFlags out = static_cast<VkPipelineStageFlags>(s & 0x1FFFFull);
+    if (s & (rhi::stage::Copy | rhi::stage::Resolve | rhi::stage::Blit | rhi::stage::Clear)) out |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+    if (s & (rhi::stage::IndexInput | rhi::stage::VertexAttributeInput)) out |= VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+    if (!out) out = src ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+    return out;
+}
+VkAccessFlags legacyAccess(rhi::Access a) {
+    VkAccessFlags out = static_cast<VkAccessFlags>(a & 0x1FFFFull);
+    if (a & (rhi::access::ShaderSampledRead | rhi::access::ShaderStorageRead)) out |= VK_ACCESS_SHADER_READ_BIT;
+    if (a & rhi::access::ShaderStorageWrite) out |= VK_ACCESS_SHADER_WRITE_BIT;
+    return out;
+}
+
+}  // namespace
+
+bool VulkanContext::PassKey::operator==(const PassKey& o) const {
+    if (count != o.count || samples != o.samples || hasDepth != o.hasDepth) return false;
+    for (uint32_t i = 0; i < count; ++i)
+        if (formats[i] != o.formats[i] || load[i] != o.load[i] || store[i] != o.store[i] || layouts[i] != o.layouts[i]) return false;
+    return true;
+}
+
+VkRenderPass VulkanContext::renderPassFor(const PassKey& key) {
+    for (const auto& [k, pass] : renderPasses_)
+        if (k == key) return pass;
+    VkAttachmentDescription att[9]{};
+    VkAttachmentReference colors[8]{};
+    VkAttachmentReference depth{};
+    const uint32_t colorCount = key.hasDepth ? key.count - 1 : key.count;
+    for (uint32_t i = 0; i < key.count; ++i) {
+        att[i].format = key.formats[i];
+        att[i].samples = static_cast<VkSampleCountFlagBits>(key.samples);
+        att[i].loadOp = static_cast<VkAttachmentLoadOp>(key.load[i]);
+        // STORE_OP_NONE (read-only depth) needs an extension: storing keeps the content the same way
+        att[i].storeOp = key.store[i] == 1 ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        att[i].stencilLoadOp = rhi::hasStencil(static_cast<rhi::Format>(key.formats[i])) ? att[i].loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        att[i].stencilStoreOp = rhi::hasStencil(static_cast<rhi::Format>(key.formats[i])) ? att[i].storeOp : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        // the render graph puts images in the attachment layout before the pass and expects them there after it
+        att[i].initialLayout = key.layouts[i];
+        att[i].finalLayout = key.layouts[i];
+        if (i < colorCount) colors[i] = {i, key.layouts[i]};
+        else depth = {i, key.layouts[i]};
+    }
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = colorCount;
+    sub.pColorAttachments = colors;
+    sub.pDepthStencilAttachment = key.hasDepth ? &depth : nullptr;
+    VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    ci.attachmentCount = key.count;
+    ci.pAttachments = att;
+    ci.subpassCount = 1;
+    ci.pSubpasses = &sub;
+    VkRenderPass pass = VK_NULL_HANDLE;
+    if (vkCreateRenderPass(device_, &ci, nullptr, &pass) != VK_SUCCESS) logError("Vulkan: render pass could not be created");
+    renderPasses_.emplace_back(key, pass);
+    return pass;
+}
+
+VkRenderPass VulkanContext::compatiblePass(std::span<const rhi::Format> colors, rhi::Format depth, uint32_t samples) {
+    // compatibility only looks at formats and sample counts: load / store / layouts are the usual ones
+    PassKey key;
+    key.samples = std::max(samples, 1u);
+    for (rhi::Format f : colors) {
+        key.formats[key.count] = vk(f);
+        key.load[key.count] = VK_ATTACHMENT_LOAD_OP_LOAD;
+        key.layouts[key.count++] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    }
+    if (depth != rhi::Format::Undefined) {
+        key.hasDepth = true;
+        key.formats[key.count] = vk(depth);
+        key.load[key.count] = VK_ATTACHMENT_LOAD_OP_LOAD;
+        key.layouts[key.count++] = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    }
+    return renderPassFor(key);
+}
+
+VkFramebuffer VulkanContext::framebufferFor(VkRenderPass pass, const VkImageView* views, uint32_t count, uint32_t width, uint32_t height) {
+    for (const FramebufferEntry& e : framebuffers_)
+        if (e.pass == pass && e.count == count && e.width == width && e.height == height &&
+            std::equal(views, views + count, e.views))
+            return e.framebuffer;
+    FramebufferEntry e;
+    e.pass = pass;
+    e.count = count;
+    e.width = width;
+    e.height = height;
+    std::copy(views, views + count, e.views);
+    VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    ci.renderPass = pass;
+    ci.attachmentCount = count;
+    ci.pAttachments = views;
+    ci.width = width;
+    ci.height = height;
+    ci.layers = 1;
+    if (vkCreateFramebuffer(device_, &ci, nullptr, &e.framebuffer) != VK_SUCCESS) logError("Vulkan: framebuffer could not be created");
+    framebuffers_.push_back(e);
+    return e.framebuffer;
+}
+
+void VulkanContext::beginLegacyPass(VkCommandBuffer cmd, const rhi::RenderingInfo& info) {
+    PassKey key;
+    key.samples = std::max(info.samples, 1u);
+    VkImageView views[9];
+    VkClearValue clears[9]{};
+    for (uint32_t i = 0; i < info.colorCount; ++i) {
+        const rhi::ColorTarget& t = info.colors[i];
+        if (!t.view) continue;  // an empty slot: not an attachment of the render pass
+        key.formats[key.count] = vk(info.colorFormats[i]);
+        key.load[key.count] = static_cast<uint8_t>(t.load);
+        key.store[key.count] = t.store == rhi::StoreOp::DontCare ? 1 : 0;
+        key.layouts[key.count] = vk(t.layout);
+        std::memcpy(clears[key.count].color.float32, t.clear, sizeof t.clear);
+        views[key.count++] = vk(t.view);
+    }
+    if (info.hasDepth) {
+        key.hasDepth = true;
+        key.formats[key.count] = vk(info.depthFormat);
+        key.load[key.count] = static_cast<uint8_t>(info.depth.load);
+        key.store[key.count] = info.depth.store == rhi::StoreOp::DontCare ? 1 : 0;
+        key.layouts[key.count] = vk(info.depth.layout);
+        clears[key.count].depthStencil = {info.depth.clearDepth, info.depth.clearStencil};
+        views[key.count++] = vk(info.depth.view);
+    }
+    const VkRenderPass pass = renderPassFor(key);
+    VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    bi.renderPass = pass;
+    bi.framebuffer = framebufferFor(pass, views, key.count, info.width, info.height);
+    bi.renderArea = {{0, 0}, {info.width, info.height}};
+    bi.clearValueCount = key.count;
+    bi.pClearValues = clears;
+    vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+}
+
+void VulkanContext::legacyBarrier(VkCommandBuffer cmd, const uint8_t* d) {
+    const auto c = rhi::readCmd<rhi::cmd::BarrierCmd>(d);
+    const uint8_t* p = d + sizeof(rhi::cmd::BarrierCmd);
+    VkPipelineStageFlags src = 0, dst = 0;
+    imageBarriersV1_.resize(c.textures);
+    for (uint32_t i = 0; i < c.textures; ++i, p += sizeof(rhi::TextureBarrier)) {
+        const auto b = rhi::readCmd<rhi::TextureBarrier>(p);
+        VkImageMemoryBarrier& o = imageBarriersV1_[i];
+        o = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        o.srcAccessMask = legacyAccess(b.srcAccess);
+        o.dstAccessMask = legacyAccess(b.dstAccess);
+        o.oldLayout = vk(b.oldLayout);
+        o.newLayout = vk(b.newLayout);
+        o.srcQueueFamilyIndex = o.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        o.image = vk(b.texture);
+        o.subresourceRange = range(b.aspect, b.baseMip, b.mipCount, b.baseLayer, b.layerCount);
+        src |= legacyStages(b.srcStages, true);
+        dst |= legacyStages(b.dstStages, false);
+    }
+    bufferBarriersV1_.resize(c.buffers);
+    for (uint32_t i = 0; i < c.buffers; ++i, p += sizeof(rhi::BufferBarrier)) {
+        const auto b = rhi::readCmd<rhi::BufferBarrier>(p);
+        VkBufferMemoryBarrier& o = bufferBarriersV1_[i];
+        o = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        o.srcAccessMask = legacyAccess(b.srcAccess);
+        o.dstAccessMask = legacyAccess(b.dstAccess);
+        o.srcQueueFamilyIndex = o.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        o.buffer = vk(b.buffer);
+        o.offset = b.offset;
+        o.size = b.size == UINT64_MAX ? VK_WHOLE_SIZE : b.size;
+        src |= legacyStages(b.srcStages, true);
+        dst |= legacyStages(b.dstStages, false);
+    }
+    VkMemoryBarrier memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    for (uint32_t i = 0; i < c.memory; ++i, p += sizeof(rhi::MemoryBarrier)) {
+        const auto b = rhi::readCmd<rhi::MemoryBarrier>(p);
+        memory.srcAccessMask |= legacyAccess(b.srcAccess);
+        memory.dstAccessMask |= legacyAccess(b.dstAccess);
+        src |= legacyStages(b.srcStages, true);
+        dst |= legacyStages(b.dstStages, false);
+    }
+    vkCmdPipelineBarrier(cmd, src, dst, 0, c.memory ? 1 : 0, c.memory ? &memory : nullptr, c.buffers, bufferBarriersV1_.data(), c.textures,
+                         imageBarriersV1_.data());
+}
+
 // ================================================================================ command lists
 
 void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
@@ -593,6 +798,10 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
             }
             case Op::BeginRendering: {
                 const auto info = rhi::readCmd<rhi::RenderingInfo>(d);
+                if (!useDynamicRendering_) {
+                    beginLegacyPass(cmd, info);
+                    break;
+                }
                 VkRenderingAttachmentInfo colors[8];
                 for (uint32_t i = 0; i < info.colorCount; ++i) {
                     const rhi::ColorTarget& t = info.colors[i];
@@ -621,8 +830,15 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
                 vkCmdBeginRendering(cmd, &ri);
                 break;
             }
-            case Op::EndRendering: vkCmdEndRendering(cmd); break;
+            case Op::EndRendering:
+                if (useDynamicRendering_) vkCmdEndRendering(cmd);
+                else vkCmdEndRenderPass(cmd);
+                break;
             case Op::Barrier: {
+                if (!useSync2_) {
+                    legacyBarrier(cmd, d);
+                    break;
+                }
                 const auto c = rhi::readCmd<BarrierCmd>(d);
                 const uint8_t* p = d + sizeof(BarrierCmd);
                 imageBarriers_.resize(c.textures);
@@ -773,7 +989,8 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
             }
             case Op::WriteTimestamp: {
                 const auto c = rhi::readCmd<WriteTimestamp>(d);
-                vkCmdWriteTimestamp2(cmd, c.stages, vk(c.pool), c.index);
+                if (useSync2_) vkCmdWriteTimestamp2(cmd, c.stages, vk(c.pool), c.index);
+                else vkCmdWriteTimestamp(cmd, static_cast<VkPipelineStageFlagBits>(c.stages == rhi::stage::TopOfPipe ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT), vk(c.pool), c.index);
                 break;
             }
             case Op::Native: {

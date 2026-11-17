@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <string_view>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -10,8 +11,27 @@
 #include <imgui_impl_vulkan.h>
 
 #include "me/core/Log.h"
+#include "me/rendering/RenderingSettings.h"
 
 namespace me::render {
+
+bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* error) {
+    const std::string_view a = arg ? arg : "";
+    if (a.rfind("--rhi=", 0) == 0) {
+        const std::string_view v = a.substr(6);
+        if (v != "vulkan" && v != "auto" && error) *error = "--rhi=" + std::string(v) + ": this build has the Vulkan backend only (--rhi=vulkan)";
+        return true;
+    }
+    if (a.rfind("--tier=", 0) == 0) {
+        const std::string_view v = a.substr(7);
+        if (v == "auto") settings.tier = rhi::TierChoice::Auto;
+        else if (v == "full") settings.tier = rhi::TierChoice::Full;
+        else if (v == "compat") settings.tier = rhi::TierChoice::Compat;
+        else if (error) *error = "--tier=" + std::string(v) + ": expected auto, full or compat";
+        return true;
+    }
+    return false;
+}
 
 namespace {
 
@@ -94,6 +114,16 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), vkError.c_str(), nullptr);  // the window is still hidden
         return false;
     }
+    {  // for C# (Graphics.Backend, Graphics.Tier) and whoever else asks
+        const rhi::Caps& caps = context_.caps();
+        GraphicsInfo info;
+        info.backend = caps.backend == rhi::Backend::WebGPU ? GraphicsInfo::Backend::WebGPU : GraphicsInfo::Backend::Vulkan;
+        info.tier = caps.tier == rhi::Tier::Compat ? GraphicsInfo::Tier::Compat : GraphicsInfo::Tier::Full;
+        info.tierReason = caps.tierReason;
+        info.adapter = caps.adapterName;
+        info.api = caps.apiVersion;
+        setGraphicsInfo(info);
+    }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -118,7 +148,9 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     init.DescriptorPoolSize = 256;
     init.MinImageCount = 2;
     init.ImageCount = context_.swapchainImageCount();
-    init.UseDynamicRendering = true;
+    // without dynamic rendering (Vulkan 1.1): ImGui draws into the swapchain's render pass
+    init.UseDynamicRendering = context_.dynamicRendering();
+    init.PipelineInfoMain.RenderPass = context_.dynamicRendering() ? VK_NULL_HANDLE : context_.swapchainRenderPass();
     init.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     init.PipelineInfoMain.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     init.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
@@ -206,32 +238,16 @@ void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>&
     rhi::CommandList& cmd = *frame.commands;
     if (renderScene) renderScene(cmd, frame.frameIndex);
     // the UI on the swapchain image (imgui_impl_vulkan records into the native command buffer)
-    struct Ui {
-        VkImageView view;
-        VkExtent2D extent;
-    };
-    static Ui ui;
-    ui = {frame.swapchainView, frame.extent};
     cmd.native(
         [](void* native, void* user) {
-            const Ui& u = *static_cast<const Ui*>(user);
+            VulkanContext& ctx = *static_cast<VulkanContext*>(user);
             VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(native);
-            VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-            color.imageView = u.view;
-            color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            color.clearValue.color = {{0.06f, 0.06f, 0.07f, 1.0f}};
-            VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-            ri.renderArea = {{0, 0}, u.extent};
-            ri.layerCount = 1;
-            ri.colorAttachmentCount = 1;
-            ri.pColorAttachments = &color;
-            vkCmdBeginRendering(vkCmd, &ri);
+            const float clear[4] = {0.06f, 0.06f, 0.07f, 1.0f};
+            ctx.beginSwapchainPass(vkCmd, clear);
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkCmd);
-            vkCmdEndRendering(vkCmd);
+            ctx.endSwapchainPass(vkCmd);
         },
-        &ui);
+        &context_);
     context_.endFrame(frame);
 }
 

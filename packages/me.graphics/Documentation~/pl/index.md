@@ -3,7 +3,7 @@
 Warstwa GPU, na której stoją pipeline'y renderowania. Zawiera:
 
 - **RHI** (`me/rhi/Rhi.h`, `me/rhi/CommandList.h`): interfejs renderera do GPU, niezależny od API graficznego. `rhi::Device` tworzy bufory, tekstury, samplery, pipeline'y i zestawy zasobów; `rhi::CommandList` nagrywa to, co robi klatka. Semantyka jest Vulkanowa (jawne bariery, pipeline'y tworzone z góry, zestawy zasobów z dynamicznymi offsetami, jawne load / store celów renderowania), więc backend Vulkana mapuje każde wywołanie 1:1. Lista poleceń to nie zbiór wywołań wirtualnych: zapisuje zwykłe polecenia do pamięci używanej ponownie z klatki na klatkę, a backend tłumaczy całą listę jednym wywołaniem, więc nagranie draw nie kosztuje wywołania wirtualnego ani rozgałęzienia na backend. Projekt, poziomy (Full / Compat) i plan backendu WebGPU są w `docs/design/rhi.md`.
-- **Backend Vulkana** (`me/render/VulkanContext.h`): urządzenie Vulkan, swapchain i klatki w locie; implementacja `rhi::Device`. Vulkan jest ładowany w trakcie działania (volk), więc budowanie nie wymaga Vulkan SDK, a uruchomienie - tylko sterownika. Wymagany jest Vulkan 1.3 albo Vulkan 1.2 z rozszerzeniami `VK_KHR_dynamic_rendering` i `VK_KHR_synchronization2` oraz buffer device address (VFX). Na urządzeniu 1.2 te same funkcje przychodzą z rozszerzeń pod nazwami KHR (`aliasVulkanFunctions()` podstawia je pod nazwy z rdzenia). Gdy żadna karta się nie nadaje, komunikat (i log) wymienia dla każdej karty, czego jej brakuje. Ścieżkę 1.2 na nowszym sterowniku sprawdzisz zmienną środowiskową `ME_VULKAN_MAX_API=1.2`.
+- **Backend Vulkana** (`me/render/VulkanContext.h`): urządzenie Vulkan, swapchain i klatki w locie; implementacja `rhi::Device`. Vulkan jest ładowany w trakcie działania (volk), więc budowanie nie wymaga Vulkan SDK, a uruchomienie - tylko sterownika. Poziom Full wymaga Vulkana 1.3 albo Vulkana 1.2 z rozszerzeniami `VK_KHR_dynamic_rendering` i `VK_KHR_synchronization2` oraz buffer device address (VFX); starsze karty (Vulkan 1.1+) dostają poziom Compat (niżej). Na urządzeniu 1.2 te same funkcje przychodzą z rozszerzeń pod nazwami KHR (`aliasVulkanFunctions()` podstawia je pod nazwy z rdzenia). Gdy żadna karta się nie nadaje, komunikat (i log) wymienia dla każdej karty, czego jej brakuje. Ścieżkę 1.2 na nowszym sterowniku sprawdzisz zmienną środowiskową `ME_VULKAN_MAX_API=1.2`.
 - **RenderGraph** (`me/render/RenderGraph.h`): klatka opisana jako przebiegi (passy) oraz tekstury i bufory, których używają. Graf odrzuca passy, których wyników nikt nie czyta, przydziela tymczasowe tekstury z puli (dwie tekstury, których czasy życia się nie nakładają, dzielą pamięć), wstawia wszystkie bariery i zmiany layoutów, zaczyna i kończy renderowanie dla passów rastrowych i mierzy czas każdego passa na GPU.
 - **AppWindow** (`me/render/AppWindow.h`): okno, klawiatura, mysz i gamepad (SDL3) oraz interfejs Dear ImGui, wspólne dla edytora i klienta gry. To jedyne miejsce, w którym Dear ImGui styka się z backendem grafiki: `uiAddTexture()` / `uiRemoveTexture()` zamieniają widok tekstury na teksturę ImGui.
 
@@ -47,6 +47,22 @@ Jeśli żaden późniejszy pass nie czyta `CameraCopy`, graf pomija ten pass i w
 | `Custom` | tylko bariery; resztę pass nagrywa sam (np. kilka render passów do warstw tablicy) |
 
 Frame Debugger (Okno → Analysis → Frame Debugger) pokazuje graf ostatniej klatki: passy po kolei, odrzucone, tekstury każdego passa i jego czas na GPU.
+
+## Poziomy: Full i Compat
+
+Urządzenie ma jeden z dwóch poziomów (`device.caps().tier`), wybrany przy starcie:
+
+| | Full | Compat |
+|---|---|---|
+| Urządzenie | Vulkan 1.3 albo 1.2 z `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2` i buffer device address | Vulkan 1.1+ |
+| Renderowanie do celów | dynamic rendering | dynamic rendering, gdy urządzenie go ma; inaczej `VkRenderPass` + `VkFramebuffer`, które backend robi sam z opisu passa i trzyma w pamięci podręcznej |
+| Bariery | synchronization2 | synchronization2, gdy jest; inaczej klasyczne `vkCmdPipelineBarrier` |
+| Shadery | `<plik>.<wejście>.spv` | `<plik>.<wejście>.compat.spv` (SPIR-V 1.3, `ME_TIER_COMPAT=1`) |
+| Buffer device address | tak | nie (`caps().bufferDeviceAddress == false`; użycie `DeviceAddress` jest pomijane) |
+
+Kod nad RHI nie widzi różnicy w poleceniach: ta sama lista poleceń działa na obu poziomach. Poziom zmienia to, co renderer rysuje (limity drogich efektów: [Universal Render Pipeline](package:me.render.universal)), i to, który plik shadera ładuje: `rhi::shaderFileSuffix(device.caps())` zwraca `".spv"` albo `".compat.spv"`.
+
+Wybór: `ContextSettings::tier` (`TierChoice::Auto` / `Full` / `Compat`), z wiersza poleceń klienta gry i edytora `--tier=auto|full|compat` (`render::parseGraphicsFlag`). Auto bierze Full, gdy karta go ma. Log mówi, co wybrano i dlaczego: `Vulkan: <karta> (Vulkan 1.1.0, tier Compat: missing for the Full tier: Vulkan 1.2; render passes, classic barriers)`. Do testów: `ME_VULKAN_MAX_API=1.1` albo `1.2` (karta widziana jako starsza) i `ME_VULKAN_LEGACY=1` (render passy i klasyczne bariery na każdej karcie); prawdziwe ograniczenia starszych kart symuluje warstwa Khronos Profiles z Vulkan SDK (np. profil `VP_LUNARG_desktop_baseline_2022`).
 
 ## Tworzenie obiektów GPU
 

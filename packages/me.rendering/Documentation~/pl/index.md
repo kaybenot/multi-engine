@@ -55,3 +55,12 @@ Kolory są w sRGB spakowanym jako `0xAABBGGRR` (czerwony w najniższym bajcie) -
 ## Ustawienia
 
 Ustawienia projektu → **Rendering**: kolor tła, pole widzenia, ścieżka renderowania, limity świateł, cienie (kaskady, rozdzielczość, filtrowanie: sprzętowy PCF albo miękkie cienie PCSS, atlas świateł lokalnych i cache, bias) oraz lista **renderer features**. Są zapisane tutaj, w pakiecie danych, żeby build serwera dedykowanego miał ten sam plik ustawień; używają ich tylko klienci.
+
+## Urządzenie graficzne (C#)
+
+`Graphics` mówi, czym klient rysuje: `Graphics.Backend` (`Vulkan`; `None` na serwerze dedykowanym), `Graphics.Tier` (`Full` albo `Compat` na starszych kartach), `Graphics.TierReason` (dlaczego), `Graphics.Adapter` (karta) i `Graphics.ApiVersion`. Na Compat renderer sam ogranicza drogie efekty ([Universal Render Pipeline](package:me.render.universal)); gra może dodatkowo ukryć opcje, których tam nie ma:
+
+```csharp
+if (Graphics.Tier == GraphicsTier.Compat)
+    Log.Info($"Starsza karta ({Graphics.Adapter}): {Graphics.TierReason}");
+```

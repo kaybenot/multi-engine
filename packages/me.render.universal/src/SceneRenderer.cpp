@@ -335,15 +335,16 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
 
     // --- shaders: the grid and the default material
     const std::string dir = shaderDirectory + "/";
-    const std::vector<uint32_t> gridVS = readSpirv(dir + "scene.gridVS.spv", error);
-    const std::vector<uint32_t> gridPS = readSpirv(dir + "scene.gridPS.spv", error);
-    defaultVS_ = readSpirv(dir + "default.vsMain.spv", error);
+    const std::string spv = rhi::shaderFileSuffix(ctx_->caps());  // the tier's variant
+    const std::vector<uint32_t> gridVS = readSpirv(dir + "scene.gridVS" + spv, error);
+    const std::vector<uint32_t> gridPS = readSpirv(dir + "scene.gridPS" + spv, error);
+    defaultVS_ = readSpirv(dir + "default.vsMain" + spv, error);
     {
         std::string prepassError;
-        prepassSpirv_ = readSpirv(dir + "prepass.psPrepass.spv", &prepassError);
+        prepassSpirv_ = readSpirv(dir + "prepass.psPrepass" + spv, &prepassError);
         if (prepassSpirv_.empty()) logWarn("the depth prepass is unavailable ({}): no ambient occlusion and screen-space reflections", prepassError);
     }
-    defaultPS_ = readSpirv(dir + "default.psMain.spv", error);
+    defaultPS_ = readSpirv(dir + "default.psMain" + spv, error);
     if (gridVS.empty() || gridPS.empty() || defaultVS_.empty() || defaultPS_.empty()) return false;
     {
         rhi::ShaderModule vs = createModule(device, gridVS), ps = createModule(device, gridPS);
@@ -384,7 +385,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
 
     // --- built-in full-screen effects (renderer features): one shader each, one material each
     {
-        const std::vector<uint32_t> fsVS = readSpirv(dir + "fullscreen.vsFullscreen.spv", error);
+        const std::vector<uint32_t> fsVS = readSpirv(dir + "fullscreen.vsFullscreen" + spv, error);
         const char* entries[5] = {"psCopy", "psGrayscale", "psInvert", "psSepia", "psVignette"};
         const char* names[5] = {"Copy", "Grayscale", "Invert", "Sepia", "Vignette"};
         for (int i = 0; i < 5; ++i) {
@@ -394,7 +395,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
             fx.state.depthWrite = false;
             fx.state.cull = CullMode::Off;
             fx.vertexSpirv = fsVS;
-            fx.fragmentSpirv = readSpirv(dir + "fullscreen." + entries[i] + ".spv", error);
+            fx.fragmentSpirv = readSpirv(dir + "fullscreen." + entries[i] + spv, error);
             ShaderProperty intensity;
             intensity.name = "Intensity";
             intensity.reference = "_Intensity";
@@ -833,12 +834,16 @@ MeshHandle SceneRenderer::upload(const MeshData& mesh) {
     const size_t ibytes = mesh.indices.size() * sizeof(uint32_t);
     const size_t sbytes = skinned ? mesh.skin.size() * sizeof(SkinVertex) : 0;
     // skinned meshes: the compute pass reads the vertices as a storage buffer
-    // device addresses: visual effects read vertices / indices directly (Position: Mesh)
+    // device addresses: visual effects read vertices / indices directly (Position: Mesh); the Compat
+    // tier has none, effects bind the buffers as storage buffers instead
+    const bool compat = ctx_->caps().tier == rhi::Tier::Compat;
     const rhi::BufferUsage vertexUsage = rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
-                                           (skinned ? rhi::buffer_usage::Storage : 0u);
+                                           (skinned || compat ? rhi::buffer_usage::Storage : 0u);
+    const rhi::BufferUsage indexUsage = rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+                                          (compat ? rhi::buffer_usage::Storage : 0u);
     Buffer staging;
     if (vbytes == 0 || ibytes == 0 || !createBuffer(gpu.vertices, vbytes, vertexUsage, false) ||
-        !createBuffer(gpu.indices, ibytes, rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress, false) ||
+        !createBuffer(gpu.indices, ibytes, indexUsage, false) ||
         (skinned && !createBuffer(gpu.skin, sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
         !createBuffer(staging, vbytes + ibytes + sbytes, rhi::buffer_usage::TransferSrc, true)) {
         logError("mesh upload failed ({} vertices)", mesh.vertices.size());
@@ -1056,6 +1061,8 @@ ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error) {
     ShaderHandle handle = 0;
     if (!assetLoader_.shader || !assetLoader_.shader(assetId, *meta)) {
         if (error) *error = "the shader graph is not compiled (open it and fix its errors, or reimport it)";
+    } else if (ctx_->caps().tier == rhi::Tier::Compat && !meta->useCompatStages()) {
+        if (error) *error = "the shader graph was compiled without the Compat tier's stages (reimport it)";
     } else if (rhi::Pipeline pipeline = createShaderPipeline(*meta, error)) {
         GpuShader s;
         s.meta = meta;
@@ -1075,11 +1082,14 @@ ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error) {
     return handle;
 }
 
-ShaderHandle SceneRenderer::createShader(const CompiledShader& shader, std::string* error) {
-    rhi::Pipeline pipeline = createShaderPipeline(shader, error);
+ShaderHandle SceneRenderer::createShader(const CompiledShader& source, std::string* error) {
+    // the stages of this device's tier (a visual effect's shaders arrive with them chosen already)
+    auto meta = std::make_shared<CompiledShader>(source);
+    if (ctx_->caps().tier == rhi::Tier::Compat && !meta->compatVertexSpirv.empty()) meta->useCompatStages();
+    rhi::Pipeline pipeline = createShaderPipeline(*meta, error);
     if (!pipeline) return 0;
     GpuShader s;
-    s.meta = std::make_shared<CompiledShader>(shader);
+    s.meta = std::move(meta);
     s.pipeline = pipeline;
     s.alive = true;
     for (ShaderHandle i = 1; i < shaders_.size(); ++i)
@@ -1308,8 +1318,28 @@ bool SceneRenderer::createImage(Image& out, rhi::Format format, rhi::TextureUsag
 // ================================================================================== shadow maps
 
 void SceneRenderer::setShadowSettings(const ShadowSettings& settings) {
-    shadowSettings_ = settings;
+    shadowSettings_ = tierLimits(settings, ctx_ ? ctx_->caps().tier : rhi::Tier::Full);
     shadowsConfigured_ = true;
+}
+
+void SceneRenderer::setQuality(const QualityLevel& quality) { quality_ = tierLimits(quality, ctx_ ? ctx_->caps().tier : rhi::Tier::Full); }
+
+QualityLevel SceneRenderer::tierLimits(const QualityLevel& quality, rhi::Tier tier) {
+    QualityLevel q = quality;
+    if (tier != rhi::Tier::Compat) return q;
+    q.cloudsQuality = std::min(q.cloudsQuality, 1u);
+    q.fogTileSize = std::max(q.fogTileSize, 16u);
+    q.fogSlices = std::min(q.fogSlices, 32u);
+    q.ambientOcclusion = false;
+    q.screenSpaceReflections = false;
+    q.waterQuality = std::min(q.waterQuality, 1u);
+    return q;
+}
+
+ShadowSettings SceneRenderer::tierLimits(const ShadowSettings& shadows, rhi::Tier tier) {
+    ShadowSettings s = shadows;
+    if (tier == rhi::Tier::Compat) s.cascadeCount = std::min(s.cascadeCount, 2u);
+    return s;
 }
 
 void SceneRenderer::destroyShadowMaps() {
@@ -2546,8 +2576,8 @@ std::string SceneRenderer::effectError(uint64_t assetId) const {
 bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
     rhi::Device& device = *ctx_;
     std::string error;
-    const std::vector<uint32_t> vsCode = readSpirv(shaderDirectory + "/motion.vsMotion.spv", &error);
-    const std::vector<uint32_t> psCode = readSpirv(shaderDirectory + "/motion.psMotion.spv", &error);
+    const std::vector<uint32_t> vsCode = readSpirv(shaderDirectory + "/motion.vsMotion" + rhi::shaderFileSuffix(device.caps()), &error);
+    const std::vector<uint32_t> psCode = readSpirv(shaderDirectory + "/motion.psMotion" + rhi::shaderFileSuffix(device.caps()), &error);
     rhi::ShaderModule vs = createModule(device, vsCode), ps = createModule(device, psCode);
     if (!vs || !ps) {
         if (vs) device.destroyShader(vs);
@@ -2623,7 +2653,7 @@ void SceneRenderer::drawObjectMotion(RGContext& c) {
 bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
     rhi::Device& device = *ctx_;
     std::string error;
-    const std::vector<uint32_t> code = readSpirv(shaderDirectory + "/skinning.csSkin.spv", &error);
+    const std::vector<uint32_t> code = readSpirv(shaderDirectory + "/skinning.csSkin" + rhi::shaderFileSuffix(device.caps()), &error);
     if (code.empty()) return false;
     rhi::ResourceBinding b[2]{};
     for (uint32_t i = 0; i < 2; ++i) b[i] = {i, rhi::ResourceType::StorageBuffer, 1, rhi::shader_stage::Compute, {}};
@@ -2798,6 +2828,10 @@ void SceneRenderer::syncExtensions() {
     init.frameSetLayout = frameSetLayout_;
     for (const ExtensionType& type : registry.types()) {
         if (!type.create) continue;
+        if (type.tier == rhi::Tier::Full && ctx_->caps().tier == rhi::Tier::Compat) {
+            logInfo("{} is not drawn: it needs the Full renderer tier, this device runs the Compat tier", type.id);
+            continue;
+        }
         std::unique_ptr<RendererExtension> extension = type.create();
         std::string error;
         if (!extension || !extension->init(*this, init, &error)) {

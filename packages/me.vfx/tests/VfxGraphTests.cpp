@@ -37,8 +37,10 @@ void check(bool ok, const std::string& what) {
     }
 }
 
-bool compileFile(const std::string& name, const GeneratedFile& file, std::vector<uint32_t>* words = nullptr) {
-    std::string stem = name + "_" + file.name;
+// compat: the Compat tier's variant (SPIR-V 1.3 with ME_TIER_COMPAT=1, as the editor compiles it);
+// its SPIR-V version is checked too (a Vulkan 1.1 device loads nothing newer)
+bool compileFile(const std::string& name, const GeneratedFile& file, std::vector<uint32_t>* words = nullptr, bool compat = false) {
+    std::string stem = name + "_" + file.name + (compat ? "_compat" : "");
     for (char& c : stem)
         if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
     const fs::path src = g_work / (stem + ".slang");
@@ -49,6 +51,7 @@ bool compileFile(const std::string& name, const GeneratedFile& file, std::vector
         out << file.source;
     }
     std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + " -target spirv -fvk-use-entrypoint-name";
+    if (compat) cmd += " -profile spirv_1_3 -D ME_TIER_COMPAT=1";
     for (const std::string& e : file.entries) {
         const size_t colon = e.find(':');
         cmd += " -entry " + e.substr(0, colon) + " -stage " + e.substr(colon + 1);
@@ -65,12 +68,19 @@ bool compileFile(const std::string& name, const GeneratedFile& file, std::vector
         std::cerr << "FAIL slangc " << stem << ":\n" << text.str().substr(0, 3000) << "\n";
         return false;
     }
-    if (words) {
+    std::vector<uint32_t> local;
+    std::vector<uint32_t>& out = words ? *words : local;
+    {
         std::ifstream in(spv, std::ios::binary | std::ios::ate);
         const size_t size = static_cast<size_t>(in.tellg());
-        words->resize(size / 4);
+        out.resize(size / 4);
         in.seekg(0);
-        in.read(reinterpret_cast<char*>(words->data()), static_cast<std::streamsize>(size));
+        in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
+    }
+    if (compat) {
+        const bool spirv13 = out.size() > 1 && out[1] <= 0x00010300u;
+        check(spirv13, stem + ": Compat SPIR-V is 1.3 or older");
+        if (!spirv13) return false;
     }
     return true;
 }
@@ -92,18 +102,22 @@ bool build(const std::string& name, const VfxDocument& doc, bool expectGen = tru
     }
     bool ok = true;
     for (const GeneratedFile& f : r.files) {
-        std::vector<uint32_t> words;
-        const bool fileOk = compileFile(name, f, &words);
+        std::vector<uint32_t> words, compatWords;
+        const bool fileOk = compileFile(name, f, &words) && compileFile(name, f, &compatWords, true);
         check(fileOk, name + ": " + f.name);
         ok &= fileOk;
         if (!fileOk || effectOut.empty()) continue;
         if (f.system < 0) {
             r.effect.propertyShader.vertexSpirv = r.effect.propertyShader.fragmentSpirv = words;
+            r.effect.propertyShader.compatVertexSpirv = r.effect.propertyShader.compatFragmentSpirv = compatWords;
         } else if (f.output < 0) {
-            r.effect.systems[static_cast<size_t>(f.system)].initSpirv = r.effect.systems[static_cast<size_t>(f.system)].updateSpirv = words;
+            vfx::EffectSystem& sys = r.effect.systems[static_cast<size_t>(f.system)];
+            sys.initSpirv = sys.updateSpirv = words;
+            sys.initSpirvCompat = sys.updateSpirvCompat = compatWords;
         } else {
             CompiledShader& sh = r.effect.systems[static_cast<size_t>(f.system)].outputs[static_cast<size_t>(f.output)].shader;
             sh.vertexSpirv = sh.fragmentSpirv = words;
+            sh.compatVertexSpirv = sh.compatFragmentSpirv = compatWords;
         }
     }
     if (ok && !effectOut.empty()) {
@@ -205,7 +219,10 @@ int main(int argc, char** argv) {
                 doc.connect(init, 0, update, 0);
                 doc.connect(update, 0, quad, 0);
             }
-            build("block_" + def.id + "_" + contextTitle(kind), doc);
+            // Position: Mesh is also played on the GPU (render_tests --vfx: the entity has a model there),
+            // on the Compat tier through bound buffers instead of device addresses
+            const bool play = def.id == "vfx.pos.mesh" && kind == ContextKind::Initialize;
+            build("block_" + def.id + "_" + contextTitle(kind), doc, true, play ? g_work / "effects" / "Position_Mesh.vfxc" : fs::path{});
         }
     }
     check(blocks > 40, "the block library is there");

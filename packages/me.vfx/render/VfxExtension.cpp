@@ -98,6 +98,7 @@ void registerVfxRendering() {
     type.id = "me.vfx";
     type.order = 20;
     type.collect = collect;
+    type.tier = rhi::Tier::Compat;  // Position: Mesh binds the mesh's buffers there (no device addresses)
     type.services = std::move(services);
     RendererExtensionRegistry::instance().add(std::move(type));
 }

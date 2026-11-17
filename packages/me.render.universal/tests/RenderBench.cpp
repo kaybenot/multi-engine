@@ -387,6 +387,7 @@ int main(int argc, char** argv) {
     int frames = 300, warmup = 120, runs = 1;
     bool validation = false, noImages = false;
     fs::path outDir, compareDir;
+    ContextSettings graphics;  // --tier=compat: the Compat tier (its limits) on this card
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) which = argv[++i];
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames = std::max(1, std::atoi(argv[++i]));
@@ -398,8 +399,10 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--no-images") == 0) noImages = true;
         else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) compareDir = argv[++i];
         else if (std::strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shaderDir = argv[++i];
-        else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation]\n");
+        else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
+            if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
+        } else {
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--tier=auto|full|compat]\n");
             return 2;
         }
     }
@@ -416,6 +419,7 @@ int main(int argc, char** argv) {
     ws.title = "render_bench";
     ws.width = 320;
     ws.height = 200;
+    ws.context = graphics;
     ws.context.validation = validation;
     ws.context.vsync = false;
     ws.shaderDirectory = shaderDir;

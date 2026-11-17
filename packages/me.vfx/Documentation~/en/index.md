@@ -80,3 +80,4 @@ VisualEffects.PlayOneShot(explosion, position);
 - Particle lights have no shadows; at most 4096 per frame.
 - Sorting inside a system: up to 65536 particles; a system holds up to 4 million.
 - Strips: up to 64 points per particle; strips are not sorted inside a system. Position: Mesh samples one mesh per system.
+- Every effect is compiled twice, for the renderer's Full and Compat tiers ([Graphics](package:me.graphics)). On Compat (older graphics cards) Position: Mesh reads the mesh through bound buffers instead of device addresses; effects behave the same. An effect compiled by an engine older than the Compat tier is recompiled when the editor opens the project.

@@ -99,6 +99,9 @@ struct EffectSystem {
     uint32_t stride = 2;             // float4 per particle
     std::vector<uint32_t> initSpirv;    // entry point "csInit"
     std::vector<uint32_t> updateSpirv;  // entry point "csUpdate"
+    /// The same kernels for the renderer's Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1); empty in
+    /// effects compiled before the tier existed (reimport them).
+    std::vector<uint32_t> initSpirvCompat, updateSpirvCompat;
     std::vector<SpawnContext> spawners;
     std::vector<DirectEvent> directEvents;
     int32_t eventParent = -1;           // spawned by GPU events of this system (-1: none)
@@ -126,6 +129,9 @@ struct CompiledEffect {
     std::vector<EffectSystem> systems;
 
     int findProperty(const std::string& nameOrReference) const;
+    /// Makes the Compat tier's kernels and shaders the ones the renderer uses (on a Compat device).
+    /// False when the effect has none (compiled before the tier existed).
+    bool useCompatStages();
 };
 
 bool writeCompiledEffect(const std::filesystem::path& path, const CompiledEffect& effect, std::string* error = nullptr);

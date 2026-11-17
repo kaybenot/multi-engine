@@ -77,6 +77,7 @@ extern "C" ME_EXPORT void meRenderRegisterManagedFeature(const char* id, const c
     t.description = description ? description : "";
     t.defaultInjection = static_cast<InjectionPoint>(std::clamp(injection, 0, kInjectionPointCount - 1));
     t.source = kManagedSource;
+    t.tier = rhi::Tier::Compat;  // C# features draw materials and meshes: every device
     try {
         const nlohmann::json fields = nlohmann::json::parse(fieldsJson ? fieldsJson : "[]");
         for (const auto& f : fields) {

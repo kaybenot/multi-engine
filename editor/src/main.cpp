@@ -15,6 +15,7 @@
 
 #include "CrashHandler.h"
 #include "EditorApp.h"
+#include "EditorSettings.h"
 #include "LogBuffer.h"
 #include "me/core/Profiler.h"
 #include "me/editor/Platform.h"
@@ -37,9 +38,14 @@ int main(int argc, char** argv) {
     options.engineDir = ME_SOURCE_DIR;
     options.managedDir = ME_MANAGED_DIR;
     options.shaderDir = ME_SHADER_DIR;
+    bool graphicsFlag = false;  // --tier / --rhi given (they win over Preferences > Graphics)
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
+        else if (std::string flagError; render::parseGraphicsFlag(argv[i], settings.context, &flagError)) {
+            if (!flagError.empty()) logWarn("{}", flagError);
+            graphicsFlag = true;
+        }
         else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) options.project = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) options.open = editor::pathFromUtf8(argv[++i]);
     }
@@ -61,6 +67,11 @@ int main(int argc, char** argv) {
         settings.shaderDirectory = editor::pathToUtf8(options.shaderDir);
     }
     settings.imguiIniFile = editor::pathToUtf8(options.userDir / "layout.ini");
+    // Preferences > Graphics: preview of the Compat tier (the device is made with it; --tier wins)
+    if (!graphicsFlag) {
+        editor::EditorSettings prefs;
+        if (prefs.load(options.userDir / "settings.json") && prefs.compatPreview) settings.context.tier = rhi::TierChoice::Compat;
+    }
 
     render::AppWindow window;
     std::string error;

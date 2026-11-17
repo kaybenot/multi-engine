@@ -229,7 +229,8 @@ extern \"C\" ME_EXPORT const me::editor::EditorPackageEntry* mePackageEditorEntr
 endfunction()
 
 # Compiles Slang shaders to SPIR-V, one file per entry point, into ME_SHADER_OUTPUT_DIR (where the
-# renderer loads them by name: "terrain.vsTerrain"), with the engine's shader library on the include
+# renderer loads them by name: "terrain.vsTerrain"): <file>.<entry>.spv for the Full tier and
+# <file>.<entry>.compat.spv for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1), with the engine's shader library on the include
 # path. Entries: file:entry:stage (file = <source_dir>/<file>.slang). Creates the target <name>.
 #   me_add_shaders(me_terrain_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders terrain:vsTerrain:vertex ...)
 function(me_add_shaders name source_dir)
@@ -250,6 +251,16 @@ function(me_add_shaders name source_dir)
             COMMENT "slangc ${_file}.slang (${_entry})"
             VERBATIM)
         list(APPEND _spv_outputs ${_out})
+        # the Compat tier (docs/design/rhi.md): SPIR-V 1.3 (Vulkan 1.1) with ME_TIER_COMPAT defined
+        set(_compat ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.compat.spv)
+        add_custom_command(
+            OUTPUT ${_compat}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${ME_SHADER_OUTPUT_DIR}
+            COMMAND ${ME_SLANGC} ${_src} -I ${ME_SHADER_LIB_DIR} -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1 -fvk-use-entrypoint-name -entry ${_entry} -stage ${_stage} -o ${_compat}
+            DEPENDS ${_src} ${_shader_lib}
+            COMMENT "slangc ${_file}.slang (${_entry}, Compat)"
+            VERBATIM)
+        list(APPEND _spv_outputs ${_compat})
     endforeach()
     add_custom_target(${name} DEPENDS ${_spv_outputs})
 endfunction()

@@ -124,6 +124,24 @@ Wybierany dla poziomu jakości (Ustawienia projektu → Quality → Anti-aliasin
 
 Renderery, którym nie podano poziomu jakości (miniatury, podglądy), nie używają TAA.
 
+## Poziom Compat
+
+Na starszych kartach (Vulkan 1.1, poziom Compat z [Grafiki](package:me.graphics)) pipeline rysuje te same sceny i materiały, a drogie efekty upraszcza. Limity są w jednym miejscu, `SceneRenderer::tierLimits`, i obowiązują niezależnie od poziomu jakości:
+
+| Funkcja | Compat |
+|---|---|
+| Kaskady cienia słońca | najwyżej 2 |
+| Chmury wolumetryczne | jakość najwyżej 1 (niska) |
+| Mgła wolumetryczna | kafelki co najmniej 16 px, najwyżej 32 plastry |
+| GTAO, SSR | wyłączone |
+| Woda | jakość najwyżej 1 (niska) |
+| VFX „Position: Mesh” | działa: bufory siatki są podpięte zamiast adresów |
+| Reszta (TAA, MSAA, post-processing, DOF, motion blur, teren, Shader Graph, renderer features) | bez zmian |
+
+`SceneRenderer::quality()` i `shadowSettings()` zwracają to, co renderer naprawdę rysuje. Gra sprawdza poziom w C# przez `Graphics.Tier` ([dane renderowania](package:me.rendering)). W edytorze: Preferences → Graphics → **Compat tier preview** (po ponownym uruchomieniu edytor rysuje jak urządzenie Compat).
+
+Rozszerzenia (teren, woda, VFX) i typy renderer features mówią, od jakiego poziomu działają: `ExtensionType::tier` / `FeatureType::tier` (`rhi::Tier::Compat`: wszędzie; `rhi::Tier::Full`: na Compat pomijany, z komunikatem). Wszystkie wbudowane działają na Compat; renderer features z C# też.
+
 ## Renderer features
 
 Ustawienia projektu → Rendering → **Renderer Features** to lista dodatkowych passów pipeline'u: dodajesz feature, ustawiasz punkt wstrzyknięcia i pola, zmieniasz kolejność albo go wyłączasz. Dwa są wbudowane:

@@ -31,6 +31,7 @@ namespace me::render {
 struct ContextSettings {
     bool validation = false;  // needs a Vulkan SDK with validation layers (1.3+)
     bool vsync = true;
+    rhi::TierChoice tier = rhi::TierChoice::Auto;  // --tier=full / compat
 };
 
 class VulkanContext final : public rhi::Device {
@@ -118,6 +119,12 @@ public:
     // The Vulkan version the device is used at (VK_API_VERSION_1_2 or VK_API_VERSION_1_3).
     uint32_t apiVersion() const { return apiVersion_; }
     VkImage nativeImage(rhi::Texture texture) const;
+    // The UI pass on the swapchain image (AppWindow): dynamic rendering, or a render pass when the
+    // device has none (then ImGui is made for swapchainRenderPass()).
+    void beginSwapchainPass(VkCommandBuffer cmd, const float clear[4]);
+    void endSwapchainPass(VkCommandBuffer cmd);
+    bool dynamicRendering() const { return useDynamicRendering_; }
+    VkRenderPass swapchainRenderPass() const { return swapchainPass_; }
     VkBuffer nativeBuffer(rhi::Buffer buffer) const;
 
 private:
@@ -134,6 +141,21 @@ private:
     void destroySwapchain();
     bool rebuildSwapchain();
     void fillCaps(bool shaderInt64);
+    // Without dynamic rendering: render passes and framebuffers made from a pass's description.
+    struct PassKey {
+        uint32_t count = 0;  // attachments (colors, then depth)
+        uint32_t samples = 1;
+        bool hasDepth = false;
+        VkFormat formats[9] = {};
+        uint8_t load[9] = {}, store[9] = {};
+        VkImageLayout layouts[9] = {};
+        bool operator==(const PassKey& o) const;
+    };
+    VkRenderPass renderPassFor(const PassKey& key);
+    VkRenderPass compatiblePass(std::span<const rhi::Format> colors, rhi::Format depth, uint32_t samples);
+    VkFramebuffer framebufferFor(VkRenderPass pass, const VkImageView* views, uint32_t count, uint32_t width, uint32_t height);
+    void beginLegacyPass(VkCommandBuffer cmd, const rhi::RenderingInfo& info);
+    void legacyBarrier(VkCommandBuffer cmd, const uint8_t* data);
 
     SDL_Window* window_ = nullptr;
     ContextSettings settings_;
@@ -165,6 +187,17 @@ private:
     VkFence immediateFence_ = VK_NULL_HANDLE;
     rhi::CommandList immediateCommands_;
     bool inImmediate_ = false;
+    bool useDynamicRendering_ = true, useSync2_ = true;
+    std::vector<std::pair<PassKey, VkRenderPass>> renderPasses_;
+    struct FramebufferEntry {
+        VkRenderPass pass = VK_NULL_HANDLE;
+        VkImageView views[9] = {};
+        uint32_t count = 0, width = 0, height = 0;
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    };
+    std::vector<FramebufferEntry> framebuffers_;
+    VkRenderPass swapchainPass_ = VK_NULL_HANDLE;
+    std::vector<VkFramebuffer> swapchainFramebuffers_;
     double lastTranslateMs_ = 0.0;
 
     // record(): scratch arrays reused between lists (no allocation once grown)
@@ -177,6 +210,8 @@ private:
     std::vector<VkBufferImageCopy> bufferImageCopies_;
     std::vector<VkImageCopy> imageCopies_;
     std::vector<VkBufferCopy> bufferCopies_;
+    std::vector<VkImageMemoryBarrier> imageBarriersV1_;
+    std::vector<VkBufferMemoryBarrier> bufferBarriersV1_;
 };
 
 // On a Vulkan 1.2 device the 1.3 functions the engine uses come from extensions under their KHR

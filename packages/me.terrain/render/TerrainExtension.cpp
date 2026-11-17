@@ -83,6 +83,7 @@ void registerTerrainRendering() {
     type.order = 0;
     type.create = [] { return std::make_unique<TerrainExtension>(); };
     type.collect = collect;
+    type.tier = rhi::Tier::Compat;  // per-material resources, no device addresses
     RendererExtensionRegistry::instance().add(std::move(type));
 }
 

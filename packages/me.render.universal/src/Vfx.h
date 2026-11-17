@@ -134,6 +134,10 @@ private:
         uint32_t sortCount = 0;          // power of two (0: no sorted output)
         rhi::ResourceSet set = {};
         rhi::ResourceSetPool setPool = {};  // the pool it came from
+        // Compat tier, Position: Mesh: the simulation's copies of set, one per frame in flight, with the
+        // sampled mesh's buffers at bindings 16 / 17 (written every frame: no device addresses there)
+        rhi::ResourceSet meshSets[rhi::Device::kFramesInFlight] = {};
+        rhi::ResourceSetPool meshPools[rhi::Device::kFramesInFlight] = {};
         std::vector<MaterialHandle> materials;  // per output
         std::vector<Batch> batches;      // this frame's spawns
         uint32_t spawnIndex = 0;         // particles spawned so far (spawn index of the next one)
@@ -193,21 +197,27 @@ private:
     void destroyBuffer(Buffer& b);
     rhi::Pipeline computePipeline(const std::vector<uint32_t>& spirv, const char* entry);
     rhi::ResourceSet allocateSet(rhi::ResourceSetPool* pool = nullptr);  // pool: where it came from (to free it)
-    void writeSystemSet(Instance& inst, size_t system);
+    // set: sys.set by default; vertices / indices: the sampled mesh (Compat tier, bindings 16 / 17)
+    void writeSystemSet(Instance& inst, size_t system, rhi::ResourceSet set = {}, rhi::Buffer vertices = {}, rhi::Buffer indices = {});
+    rhi::ResourceSet simulationSet(const System& sys, uint32_t frameIndex) const {
+        return sys.meshSets[frameIndex] ? sys.meshSets[frameIndex] : sys.set;
+    }
     void bindCommon(rhi::CommandList& cmd, rhi::BindPoint point, MaterialHandle material, rhi::ResourceSet inputs, rhi::ResourceSet systemSet,
                     rhi::ResourceSet frameSet = {}, size_t frameOffset = 0);
     void pushOutput(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t output);
     void drawOutputArgs(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t output);
     void push(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t list);
     void startInstance(Instance& inst, const SceneEffect& se);
-    // Position: Mesh (vfxMeshInfo in me_vfx.slang): model -> world rows, triangles, device addresses.
+    // Position: Mesh (vfxMeshInfo in me_vfx.slang): model -> world rows, triangles, device addresses
+    // (Full) or where the mesh starts in its bound buffers: vertices[0] in floats, indices[0] (Compat).
     struct MeshInfo {
         float rows[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         uint32_t triangles = 0, pad[3] = {};
         uint32_t vertices[2] = {}, indices[2] = {};
     };
     uint64_t deviceAddress(rhi::Buffer buffer) const;
-    MeshInfo meshInfo(const Instance& inst, const vfx::EffectSystem& s) const;
+    // vertices / indices: the buffers sampled (bound on the Compat tier)
+    MeshInfo meshInfo(const Instance& inst, const vfx::EffectSystem& s, rhi::Buffer* vertices, rhi::Buffer* indices) const;
     void dispatchBuiltin(rhi::CommandList& cmd, rhi::Pipeline pipeline, const Instance& inst, uint32_t system, uint32_t groups);
     rhi::ResourceSet inputSet(uint32_t frameIndex, rhi::TextureView color, rhi::TextureView depth);
     void drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, rhi::ResourceSet inputs);
@@ -239,6 +249,8 @@ private:
     // this render()
     const SceneView* view_ = nullptr;
     uint32_t frameIndex_ = 0;
+    bool compat_ = false;        // the Compat tier: no device addresses (Position: Mesh binds the buffers)
+    uint32_t setBindings_ = 16;  // set 3: 16 (Full), 18 (Compat: + the sampled mesh)
     uint32_t target_ = 0;
     std::vector<Instance*> simulated_;  // simulated by this render()
     std::vector<Instance*> visible_;

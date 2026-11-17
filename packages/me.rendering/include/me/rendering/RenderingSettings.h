@@ -133,6 +133,21 @@ struct FrameStats {
 void setLastFrameStats(const FrameStats& stats);
 const FrameStats& lastFrameStats();
 
+/// The graphics device this process draws with (C#: Graphics.Backend, Graphics.Tier, ...). Set by
+/// me.graphics when it has created the device; a process without one (the dedicated server) keeps
+/// the defaults (no backend).
+struct GraphicsInfo {
+    enum class Backend : uint8_t { None, Vulkan, WebGPU };
+    enum class Tier : uint8_t { Full, Compat };
+    Backend backend = Backend::None;
+    Tier tier = Tier::Full;
+    std::string tierReason;  ///< why this tier ("Compat requested (--tier=compat)", what the device lacks, ...)
+    std::string adapter;     ///< the graphics card
+    std::string api;         ///< e.g. "Vulkan 1.3.0"
+};
+void setGraphicsInfo(const GraphicsInfo& info);
+const GraphicsInfo& graphicsInfo();
+
 const char* renderPathName(RenderPath path);        // "clusteredForward" (as saved)
 const char* shadowFilterName(ShadowFilter filter);  // "hardwarePCF" / "pcss" (as saved)
 

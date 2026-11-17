@@ -94,9 +94,10 @@ struct FileResult {
     std::vector<CodeGenError> errors;
 };
 
-FileResult compileFile(const GeneratedFile& file, const fs::path& workDir, const std::string& baseName) {
+// compat: the Compat tier's variant (SPIR-V 1.3, ME_TIER_COMPAT=1)
+FileResult compileFile(const GeneratedFile& file, const fs::path& workDir, const std::string& baseName, bool compat) {
     FileResult r;
-    std::string stem = baseName + "." + file.name;
+    std::string stem = baseName + "." + file.name + (compat ? ".compat" : "");
     for (char& c : stem)
         if (c == ' ' || c == '/' || c == '\\' || c == ':') c = '_';
     const fs::path source = workDir / (stem + ".slang");
@@ -113,6 +114,7 @@ FileResult compileFile(const GeneratedFile& file, const fs::path& workDir, const
     fs::remove(spv, ec);
     std::string command = editor::quoted(vfxSlangcPath()) + " " + editor::quoted(source) + " -I " +
                           editor::quoted(vfxShaderLibraryDir()) + " -target spirv -fvk-use-entrypoint-name";
+    if (compat) command += " -profile spirv_1_3 -D ME_TIER_COMPAT=1";
     for (const std::string& entry : file.entries) {
         const size_t colon = entry.find(':');
         command += " -entry " + entry.substr(0, colon) + " -stage " + entry.substr(colon + 1);
@@ -143,32 +145,35 @@ VfxCompileResult compileEffect(const VfxDocument& doc, const shadergraph::CodeGe
 
     std::error_code ec;
     fs::create_directories(workDir, ec);
-    // every file is its own slangc run: in parallel
+    // every file is its own slangc run, once per tier (Full, Compat): in parallel
     std::vector<std::future<FileResult>> jobs;
-    jobs.reserve(gen.files.size());
-    for (const GeneratedFile& file : gen.files)
-        jobs.push_back(std::async(std::launch::async, [&file, &workDir, &baseName] { return compileFile(file, workDir, baseName); }));
+    jobs.reserve(gen.files.size() * 2);
+    for (int compat = 0; compat < 2; ++compat)
+        for (const GeneratedFile& file : gen.files)
+            jobs.push_back(std::async(std::launch::async, [&file, &workDir, &baseName, compat] { return compileFile(file, workDir, baseName, compat != 0); }));
     for (size_t i = 0; i < jobs.size(); ++i) {
         FileResult r = jobs[i].get();
-        const GeneratedFile& file = gen.files[i];
+        const bool compat = i >= gen.files.size();
+        const GeneratedFile& file = gen.files[i % gen.files.size()];
         if (!r.errors.empty()) {
-            result.errors.insert(result.errors.end(), r.errors.begin(), r.errors.end());
+            // the Compat run reports the same errors as the Full one (or only says what Compat lacks)
+            if (!compat || result.errors.empty()) result.errors.insert(result.errors.end(), r.errors.begin(), r.errors.end());
             continue;
         }
         if (file.system < 0) {
-            result.effect.propertyShader.vertexSpirv = r.words;
-            result.effect.propertyShader.fragmentSpirv = std::move(r.words);
+            (compat ? result.effect.propertyShader.compatVertexSpirv : result.effect.propertyShader.vertexSpirv) = r.words;
+            (compat ? result.effect.propertyShader.compatFragmentSpirv : result.effect.propertyShader.fragmentSpirv) = std::move(r.words);
             continue;
         }
         if (file.system >= static_cast<int>(result.effect.systems.size())) continue;
         vfx::EffectSystem& system = result.effect.systems[static_cast<size_t>(file.system)];
         if (file.output < 0) {
-            system.initSpirv = r.words;
-            system.updateSpirv = std::move(r.words);
+            (compat ? system.initSpirvCompat : system.initSpirv) = r.words;
+            (compat ? system.updateSpirvCompat : system.updateSpirv) = std::move(r.words);
         } else if (file.output < static_cast<int>(system.outputs.size())) {
             CompiledShader& shader = system.outputs[static_cast<size_t>(file.output)].shader;
-            shader.vertexSpirv = r.words;
-            shader.fragmentSpirv = std::move(r.words);
+            (compat ? shader.compatVertexSpirv : shader.vertexSpirv) = r.words;
+            (compat ? shader.compatFragmentSpirv : shader.fragmentSpirv) = std::move(r.words);
         }
     }
     result.ok = result.errors.empty();

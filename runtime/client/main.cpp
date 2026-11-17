@@ -1,12 +1,17 @@
 // Game client. Runs from a game build made by the editor:
 //
 //   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--user-data FOLDER]
+//              [--rhi=vulkan] [--tier=auto|full|compat]
 //
 // --connect: play on that server (a game with a dedicated server: Player > Game type multiplayer
 // or both), whatever Player > Start mode says.
 //
 // --user-data: where Prefs (C#) are stored instead of the player's user folder, e.g. to run
 // several clients on one machine with different settings.
+//
+// --tier: the renderer tier (docs/design/rhi.md). auto (default): Full when the graphics card has
+// everything for it, else Compat; compat: the Compat tier on any card (testing how the game looks
+// there); full: only Full (fails on cards without it). --rhi: the graphics API (Vulkan).
 //
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 // F3 shows the cells of a streaming map (an open world) around the camera.
@@ -115,6 +120,8 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
+        else if (std::string flagError; render::parseGraphicsFlag(argv[i], settings.context, &flagError) && !flagError.empty())
+            logWarn("{}", flagError);
     }
 
     render::AppWindow app;

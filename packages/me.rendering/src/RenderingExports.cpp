@@ -1,5 +1,6 @@
 // The C functions the package's C# assembly (MultiEngine.Rendering) calls with
 // [DllImport("me.rendering")]: run-time changes of volume profiles, the quality level.
+#include <algorithm>
 #include <cstring>
 
 #include "me/core/Export.h"
@@ -25,6 +26,21 @@ extern "C" ME_EXPORT void meVolumeProfileClear(uint64_t profile) { VolumeProfile
 
 extern "C" ME_EXPORT int32_t meRenderingGetQuality() { return activeQualityLevel(); }
 extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualityLevel(level < 0 ? -1 : level); }
+
+// The graphics device (GraphicsInfo): backend 0 none / 1 Vulkan / 2 WebGPU, tier 0 Full / 1 Compat.
+extern "C" ME_EXPORT int32_t meRenderingGraphicsBackend() { return static_cast<int32_t>(graphicsInfo().backend); }
+extern "C" ME_EXPORT int32_t meRenderingGraphicsTier() { return static_cast<int32_t>(graphicsInfo().tier); }
+// which: 0 tier reason, 1 adapter, 2 API version. Copies at most size - 1 bytes (UTF-8) + 0; returns the full length.
+extern "C" ME_EXPORT int32_t meRenderingGraphicsText(int32_t which, char* out, int32_t size) {
+    const GraphicsInfo& g = graphicsInfo();
+    const std::string& text = which == 0 ? g.tierReason : which == 1 ? g.adapter : g.api;
+    if (out && size > 0) {
+        const size_t n = std::min(text.size(), static_cast<size_t>(size - 1));
+        std::memcpy(out, text.data(), n);
+        out[n] = '\0';
+    }
+    return static_cast<int32_t>(text.size());
+}
 
 // out: GPU ms (-1: not measured), draw calls, triangles (as float)
 extern "C" ME_EXPORT void meRenderingLastFrame(float* out3) {

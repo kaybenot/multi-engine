@@ -270,12 +270,12 @@ void PostProcess::dropTarget(uint32_t target) {
 
 rhi::ShaderModule PostProcess::module(const std::string& entry) {
     if (auto it = modules_.find(entry); it != modules_.end()) return it->second;
-    const std::vector<uint32_t> code = readSpirv(shaderDirectory_ + "/" + entry + ".spv");
+    const std::vector<uint32_t> code = readSpirv(shaderDirectory_ + "/" + entry + rhi::shaderFileSuffix(ctx_->caps()));
     rhi::ShaderModule m = {};
     if (!code.empty()) {
         m = ctx_->createShader({code, {}}, entry.c_str());
     }
-    if (!m) logError("post-processing: shader {}.spv is missing or invalid", entry);
+    if (!m) logError("post-processing: shader {}{} is missing or invalid", entry, rhi::shaderFileSuffix(ctx_->caps()));
     modules_[entry] = m;
     return m;
 }

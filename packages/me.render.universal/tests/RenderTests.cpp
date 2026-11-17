@@ -342,6 +342,10 @@ int testGpu(const std::string& outPrefix, bool validation) {
         return 0;
     }
     SceneRenderer scene;
+    // the Compat tier (an older device, ME_VULKAN_MAX_API=1.1, the Khronos Profiles layer): the checks
+    // of what it limits expect the limits (SceneRenderer::tierLimits)
+    const bool compat = app.device().caps().tier == rhi::Tier::Compat;
+    std::printf("  tier %s (%s)\n", rhi::tierName(app.device().caps().tier), app.device().caps().tierReason.c_str());
     if (!scene.init(app.device(), ws.shaderDirectory, &error)) {
         std::printf("  renderer: %s\n", error.c_str());
         app.shutdown();
@@ -416,7 +420,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
     scene.setShadowSettings(shadows);
     const Image pcf = frame({}, 1.0f);
     pcf.writePpm(outPrefix + "_sun_pcf.ppm");
-    CHECK(scene.stats().shadowCascades == 4);
+    // the Compat tier: at most 2 cascades (SceneRenderer::tierLimits)
+    CHECK(scene.stats().shadowCascades == (compat ? 2u : 4u));
     std::printf("  sun: shadow %.3f lit %.3f\n", lum(pcf, sunShadow), lum(pcf, sunLit));
     CHECK(lum(pcf, sunShadow) < 0.6f * lum(pcf, sunLit));
 
@@ -791,9 +796,11 @@ int testGpu(const std::string& outPrefix, bool validation) {
         CHECK(variation(msaa) < 0.6 * variation(aliased));
         CHECK(std::abs(lum(msaa, lit) - lum(aliased, lit)) < 0.02f);
         // with the prepass (GTAO): multisampled depth + normals, sample 0 resolved for the effect
+        // (the Compat tier has no GTAO: no prepass then)
         view.environment.ambientOcclusion.intensity = 1.0f;
         const Image msaaAO = frame({}, 1.0f);
-        CHECK(ran("Depth Prepass") && ran("MSAA Resolve (prepass)") && ran("GTAO") && ran("MSAA Resolve"));
+        if (compat) CHECK(!ran("GTAO") && ran("MSAA Resolve"));
+        else CHECK(ran("Depth Prepass") && ran("MSAA Resolve (prepass)") && ran("GTAO") && ran("MSAA Resolve"));
         CHECK(std::abs(lum(msaaAO, lit) - lum(msaa, lit)) < 0.05f);
         view.environment.ambientOcclusion.intensity = 0.0f;
         // against the sky: an edge pixel lies between the sky and the object (no dark halo from the
@@ -1149,11 +1156,16 @@ int testGpu(const std::string& outPrefix, bool validation) {
         view.environment.ambientOcclusion.radius = 1.0f;
         const Image ao = frame({}, 1.0f);
         ao.writePpm(outPrefix + "_ao.ppm");
-        CHECK(passRan("Depth Prepass") && passRan("GTAO") && passRan("GTAO Blur"));
         const Vec3 contact{-0.62f, 0, -0.3f}, open{2, 0, 2.5f};
         std::printf("  ambient occlusion: contact %.3f (without %.3f), open ground %.3f (without %.3f)\n", lum(ao, contact), lum(plain, contact),
                     lum(ao, open), lum(plain, open));
-        CHECK(lum(ao, contact) < lum(plain, contact) - 0.01f);
+        if (compat) {  // no GTAO on the Compat tier: the same image
+            CHECK(!passRan("GTAO"));
+            CHECK(std::abs(lum(ao, contact) - lum(plain, contact)) < 0.01f);
+        } else {
+            CHECK(passRan("Depth Prepass") && passRan("GTAO") && passRan("GTAO Blur"));
+            CHECK(lum(ao, contact) < lum(plain, contact) - 0.01f);
+        }
         CHECK(std::abs(lum(ao, open) - lum(plain, open)) < 0.02f);
         view.environment.ambientOcclusion = AmbientOcclusionSettings{};
         // SSR: the first frame keeps the image, the next reflects it
@@ -1162,11 +1174,15 @@ int testGpu(const std::string& outPrefix, bool validation) {
         frame({}, 1.0f);
         const Image ssr = frame({}, 1.0f);
         ssr.writePpm(outPrefix + "_ssr.ppm");
-        CHECK(passRan("SSR") && passRan("SSR History"));
         double changed = 0;
         for (size_t i = 0; i < ssr.rgba.size(); i += 4) changed += std::abs(int(ssr.rgba[i + 1]) - int(plain.rgba[i + 1]));
         std::printf("  screen-space reflections: mean change %.3f\n", changed / (ssr.rgba.size() / 4));
-        CHECK(changed / (ssr.rgba.size() / 4) > 0.05);
+        if (compat) {  // no SSR on the Compat tier
+            CHECK(!passRan("SSR"));
+        } else {
+            CHECK(passRan("SSR") && passRan("SSR History"));
+            CHECK(changed / (ssr.rgba.size() / 4) > 0.05);
+        }
         view.environment.ssr = ScreenSpaceReflectionsSettings{};
         // depth of field: everything far away is blurred
         view.environment.depthOfField.mode = static_cast<int32_t>(DepthOfFieldMode::Gaussian);
@@ -1545,6 +1561,35 @@ static std::string outputPrefix(const char* argv0, const std::string& prefix) {
     return (dir / p).string();
 }
 
+// The engine's shaders exist for both tiers, and the Compat ones are SPIR-V 1.3 (a Vulkan 1.1
+// device loads nothing newer; Slang raises the version for some intrinsics, see me_tier.slang).
+void testShaderVariants() {
+    namespace fs = std::filesystem;
+    std::printf("shader variants\n");
+    int full = 0, compat = 0;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(ME_SHADER_DIR, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (entry.path().extension() != ".spv") continue;
+        const bool isCompat = name.size() > 11 && name.compare(name.size() - 11, 11, ".compat.spv") == 0;
+        if (!isCompat) {
+            ++full;
+            const fs::path variant = entry.path().parent_path() / (name.substr(0, name.size() - 4) + ".compat.spv");
+            if (!fs::exists(variant)) std::printf("  %s: no Compat variant\n", name.c_str());
+            CHECK(fs::exists(variant));
+            continue;
+        }
+        ++compat;
+        std::ifstream in(entry.path(), std::ios::binary);
+        uint32_t header[2] = {};
+        in.read(reinterpret_cast<char*>(header), sizeof header);
+        if (header[1] > 0x00010300u) std::printf("  %s: SPIR-V %u.%u\n", name.c_str(), header[1] >> 16, (header[1] >> 8) & 0xFF);
+        CHECK(header[0] == 0x07230203u && header[1] <= 0x00010300u);
+    }
+    std::printf("  %d shaders, %d Compat variants\n", full, compat);
+    CHECK(full > 0 && full == compat);
+}
+
 int main(int argc, char** argv) {
     std::string gpuOut, vfxDir;
     bool validation = false;
@@ -1560,6 +1605,7 @@ int main(int argc, char** argv) {
     testCameras();
     testVolumes();
     testSunTransmittance();
+    testShaderVariants();
     // what the packages register when they are loaded: terrains, water, effects
     registerTerrainRendering();
     registerWaterRendering();

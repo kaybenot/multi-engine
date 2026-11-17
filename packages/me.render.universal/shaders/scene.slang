@@ -2,6 +2,8 @@
 // Compiled by CMake with slangc into build/<Config>/shaders/scene.<entry>.spv.
 // Meshes are drawn by material shaders: default.slang and compiled shader graphs (lib/).
 
+#include "me_tier.slang"  // Compat: derivatives as SPIR-V 1.3
+
 struct PushData
 {
     float4 c0;         // view-projection matrix, column 0

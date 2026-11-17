@@ -318,12 +318,19 @@ public:
     void setMaxLights(uint32_t count) { maxLights_ = count; }
     // Shadows (Project Settings > Rendering > Shadows). Cheap to call every frame: shadow maps
     // are only recreated when a size or the precision changes. Until called: no shadows.
+    // On the Compat tier the expensive parts are limited (tierLimits).
     void setShadowSettings(const ShadowSettings& settings);
     const ShadowSettings& shadowSettings() const { return shadowSettings_; }
     // What the GPU may spend (Project Settings > Rendering > Quality): post-processing, AA,
-    // volumetrics. Cheap to call every frame.
-    void setQuality(const QualityLevel& quality) { quality_ = quality; }
+    // volumetrics. Cheap to call every frame. On the Compat tier limited by tierLimits.
+    void setQuality(const QualityLevel& quality);
     const QualityLevel& quality() const { return quality_; }
+    /// What the Compat tier renders of a quality level and of the shadow settings (docs/design/rhi.md):
+    /// clouds at most low (1), volumetric fog on 16-pixel tiles with at most 32 slices, no ambient
+    /// occlusion (GTAO) and no screen-space reflections, water at most low (1), at most 2 shadow
+    /// cascades. The Full tier renders them as set.
+    static QualityLevel tierLimits(const QualityLevel& quality, rhi::Tier tier);
+    static ShadowSettings tierLimits(const ShadowSettings& shadows, rhi::Tier tier);
     // The pre-exposure of the last render() (lights were multiplied by it).
     float lastPreExposure() const { return preExposure_; }
 

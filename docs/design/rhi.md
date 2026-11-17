@@ -134,36 +134,46 @@ Graf się nie zmienia logicznie: dalej sam liczy bariery, aliasuje tekstury tymc
 | Backend | Vulkan 1.3 albo 1.2 z `VK_KHR_dynamic_rendering` + `VK_KHR_synchronization2` + `bufferDeviceAddress` | Vulkan 1.1+ albo WebGPU |
 | Model wiązania | dzisiejszy (§2.2) | ten sam układ setów; push constants emulowane w WebGPU dynamicznym UBO; tekstura + sampler osobno w WGSL |
 | Dane obiektów | atrybuty per instancja + `firstInstance` | to samo (WebGPU wspiera `firstInstance` w rysowaniu bezpośrednim) |
-| VFX „Position: Mesh” | wskaźnik BDA na wierzchołki | wierzchołki siatek efektu w zwykłym storage buffer (wariant shadera) |
+| VFX „Position: Mesh” | wskaźnik BDA na wierzchołki | bufory siatki podpięte jako storage buffer (set 3, wiązania 16 / 17), wariant shadera |
 | Synchronizacja | sync2, dynamic rendering | Vulkan: klasyczne bariery i `VkRenderPass` w backendzie; WebGPU: brak barier |
 | Efekty | wszystkie | uproszczenia drogich efektów (§5.1) |
 
 Ścieżka Full jest osobnym wariantem tam, gdzie się różni (VFX), i nie jest upraszczana, żeby dzielić kod z Compat.
 
-### 5.1. Co robi każda funkcja na Compat (propozycja do sprawdzenia w etapie 3)
+**Wybór poziomu** (`VulkanContext::init`): Full, gdy urządzenie ma Vulkana 1.3 albo 1.2 z `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2` i `bufferDeviceAddress`; inaczej Compat (Vulkan 1.1+). `--tier=compat` (albo `ContextSettings::tier`) wymusza Compat na każdym urządzeniu, `--tier=full` odrzuca urządzenia bez Full. Compat na urządzeniu, które ma dynamic rendering i synchronization2, używa ich (te same polecenia co Full); bez nich backend robi `VkRenderPass` + `VkFramebuffer` z pamięci podręcznej i klasyczne bariery. Do testów: `ME_VULKAN_MAX_API=1.1|1.2` (urządzenie widziane jako starsze) i `ME_VULKAN_LEGACY=1` (ścieżki 1.1 na każdym urządzeniu). Poziom, powód i ścieżki trafiają do logu (`client.log`): `Vulkan: <karta> (Vulkan 1.1.0, tier Compat: missing for the Full tier: Vulkan 1.2; render passes, classic barriers)`.
+
+### 5.1. Co robi każda funkcja na Compat
+
+Limity są w jednym miejscu, `SceneRenderer::tierLimits` (dla `QualityLevel` i `ShadowSettings`), stosowane w `setQuality` / `setShadowSettings`; `quality()` zwraca to, co renderer naprawdę rysuje.
 
 | Funkcja | Full | Compat | Powód |
 |---|---|---|---|
-| Oświetlenie clustered forward, cienie PCF / PCSS | pełne | pełne, maks. 2 kaskady słońca | koszt kaskad liniowy z liczbą obiektów; słabsze GPU |
-| Chmury wolumetryczne | pełne | jakość ≤ 1 (mniej kroków, niższa rozdzielczość) | najdroższy pass sceny „outdoor” |
-| Mgła wolumetryczna | pełna | siatka 16 px, 32 plastry | jw. |
-| GTAO, SSR | jak w ustawieniach | domyślnie wyłączone (można włączyć) | compute w pełnej rozdzielczości |
+| Oświetlenie clustered forward, cienie PCF / PCSS | pełne | pełne, maks. 2 kaskady słońca | koszt kaskad rośnie z liczbą obiektów; słabsze GPU |
+| Chmury wolumetryczne | jak w ustawieniach | jakość ≤ 1 (mniej kroków, niższa rozdzielczość) | najdroższy pass sceny „outdoor” |
+| Mgła wolumetryczna | jak w ustawieniach | kafelki ≥ 16 px, ≤ 32 plastry | jw. |
+| GTAO, SSR | jak w ustawieniach | wyłączone (bez prepassu głębi i normalnych, gdy nic go nie potrzebuje) | compute w pełnej rozdzielczości |
 | Woda | jak w ustawieniach | jakość ≤ 1 | FFT |
-| VFX | pełne | pełne; „Position: Mesh” przez storage buffer | BDA |
-| TAA, post-processing, UI, teren, Shader Graph | pełne | pełne | tanie albo wymagane do poprawnego obrazu |
+| VFX | pełne | pełne; „Position: Mesh” przez podpięte bufory siatki | BDA |
+| TAA, MSAA, post-processing, DOF, motion blur, UI, teren, Shader Graph, renderer features | pełne | pełne | tanie albo wymagane do poprawnego obrazu |
 
-Każda funkcja renderera i renderer feature deklaruje poziom (`RendererFeature::tier()`: `Any` / `FullOnly` / własne zachowanie na Compat). C#: `Graphics.Backend`, `Graphics.Tier` (tylko odczyt).
+**Deklaracja poziomu.** Każdy typ rozszerzenia renderera (`ExtensionType::tier`: teren, woda, VFX) i każdy typ renderer feature (`FeatureType::tier`: Full Screen Pass, Render Objects, cechy z C#) mówi, od jakiego poziomu działa: `rhi::Tier::Compat` (każde urządzenie) albo `rhi::Tier::Full` (na Compat pomijany: rozszerzenie z wpisem w logu, feature z błędem w Project Settings > Rendering). Wszystkie dzisiejsze typy działają na Compat.
+
+**C#**: `Graphics.Backend` (`None` / `Vulkan` / `WebGPU`), `Graphics.Tier` (`Full` / `Compat`), `Graphics.TierReason`, `Graphics.Adapter`, `Graphics.ApiVersion` (tylko odczyt; `me.rendering`, ustawiane przez `me.graphics` po utworzeniu urządzenia, `GraphicsInfo` w C++).
+
+**Edytor**: Preferences > Graphics > „Compat tier preview” (`EditorSettings::compatPreview`, po ponownym uruchomieniu) tworzy urządzenie edytora jako Compat: widok sceny, widok gry i podglądy rysują z limitami Compat. `--tier=…` w wierszu poleceń edytora ma pierwszeństwo.
 
 ## 6. Warianty shaderów
 
-- Jedno źródło Slang, warianty przez makra: `ME_TIER_FULL` / `ME_TIER_COMPAT` i `ME_BACKEND_WEBGPU`. Bez kopiowania kodu.
-- Wyjścia budowania: `name.entry.spv` (Full, jak dziś), `name.entry.compat.spv` (Compat na Vulkanie: SPIR-V 1.3 dla 1.1, tylko dla shaderów, które mają różnice), `name.entry.wgsl` + `name.entry.layout.json` (refleksja Slanga: grupy, wiązania, tekstury i samplery po rozdzieleniu) dla WebGPU.
-- Shader Graph, VFX Graph, teren i woda kompilują te same warianty (Shader Graph i VFX w edytorze, przy imporcie).
+- Jedno źródło Slang, warianty przez makro `ME_TIER_COMPAT` (0 / 1, `shaders/lib/me_tier.slang`, dołączane przez `me_core.slang`); później `ME_BACKEND_WEBGPU`. Bez kopiowania kodu.
+- Wyjścia budowania (`me_add_shaders` w `cmake/Packages.cmake`): `<plik>.<wejście>.spv` (Full, jak dotąd) i `<plik>.<wejście>.compat.spv` (Compat na Vulkanie: `-profile spirv_1_3 -D ME_TIER_COMPAT=1`) dla **każdego** shadera (75 + 75). Renderer ładuje plik przez `rhi::shaderFileSuffix(caps)`. Później `<plik>.<wejście>.wgsl` + refleksja dla WebGPU.
+- Shader Graph i VFX Graph kompilują w edytorze oba warianty (równolegle) i zapisują je w jednym pliku: `CompiledShader::compatVertexSpirv / compatFragmentSpirv / compatShadowSpirv` (oznaczona sekcja `CMPT` na końcu `.shader`, stare pliki nadal się wczytują) i `EffectSystem::initSpirvCompat / updateSpirvCompat` (klucze `initCompat` / `updateCompat` w `.vfxc`). Na urządzeniu Compat renderer bierze warianty Compat (`useCompatStages`); asset bez nich nie jest rysowany i log mówi, żeby go zaimportować ponownie. Teren i woda to shadery silnika (`me_add_shaders`).
+- **Pochodne w Slangu.** Slang 2026.21 podnosi wersję SPIR-V shadera fragmentów, który używa `ddx` / `ddy` / `fwidth` (i nie ma `discard`), do 1.4, czego Vulkan 1.1 nie wczyta, mimo `-profile spirv_1_3`. Na Compat `me_tier.slang` zastępuje je makrami na `OpDPdx` / `OpDPdy` / `OpFwidth` (SPIR-V 1.0, `spirv_asm`). Wersję pilnują testy: `render_tests` (każdy `.compat.spv` silnika ≤ 1.3 i każdy shader ma wariant), `shadergraph_tests` (każdy node w obu wariantach), `vfx_graph_tests` (każdy blok i szablon w obu wariantach).
+- **VFX „Position: Mesh” bez BDA.** Na Compat `vfxSampleMesh` czyta `StructuredBuffer<float> vfxMeshVertices` (set 3, wiązanie 16) i `StructuredBuffer<uint> vfxMeshIndices` (17); `vfxMeshInfo[4].x / .z` to początek siatki w tych buforach (w floatach / w indeksach) zamiast adresów. System z „Position: Mesh” ma po jednej kopii swojego setu na klatkę w locie, z buforami siatki tej klatki (siatka encji, w tym zeskinowana w tej klatce, może się zmieniać). Bufory wierzchołków i indeksów siatek dostają na Compat użycie `Storage`.
 - Ograniczenia WGSL w Slangu (brak wave intrinsics, geometry, tessellation, mesh shaders) i limity WebGPU / Dawn (storage buffers na etap, formaty storage textures, MSAA) są sprawdzane w etapie 4; Compat dopasowuje się do nich.
 
 ## 7. Wybór backendu
 
-Przy starcie klienta: Vulkan Full → Vulkan Compat → WebGPU (D3D12 → D3D11 → inne adaptery Dawn) → czytelny komunikat. Wybór, adapter, poziom i powód trafiają do `client.log` i na nakładkę F3. Nadpisanie: `--rhi=vulkan|webgpu`, `--tier=full|compat`, ustawienie gracza (Ustawienia → Grafika → API) i ustawienie projektu. Edytor wymaga Vulkana (dowolny poziom), ale umie pokazać podgląd Compat.
+Przy starcie klienta: Vulkan Full → Vulkan Compat → WebGPU (D3D12 → D3D11 → inne adaptery Dawn) → czytelny komunikat. Wybór, adapter, poziom i powód trafiają do `client.log` i na nakładkę F3. Nadpisanie: `--rhi=vulkan|webgpu`, `--tier=auto|full|compat` (klient i edytor, `render::parseGraphicsFlag`), ustawienie gracza (Ustawienia → Grafika → API) i ustawienie projektu. Edytor wymaga Vulkana (dowolny poziom), ale umie pokazać podgląd Compat (§5). Stan po etapie 3: `--tier` działa; `--rhi` przyjmuje tylko `vulkan` (inne wartości: ostrzeżenie w logu), łańcuch z WebGPU to etap 5.
 
 ## 8. Zmiany w publicznym API C++
 
@@ -208,13 +218,18 @@ Renderer (`me.render.universal`), teren, woda, VFX, Shader Graph, UI gry, edytor
 
 ## 11. Pomiar
 
-Program `render_bench` (`packages/me.render.universal/tests/RenderBench.cpp`): cztery stałe sceny w 1920×1080 (prosta; 6000 obiektów 49 siatek + 400 świateł, w tym 24 z cieniami; teren 1025² + ocean + chmury wolumetryczne + mgła wolumetryczna + GTAO + SSR; efekty VFX z projektu MultiShowcase), czas CPU nagrania klatki (`SceneRenderer::render`) i czas GPU każdego passa. Zapisuje też ostatnią klatkę każdej sceny (obrazy wzorcowe do testów obrazem). Metoda i wyniki: [rhi-benchmark.md](rhi-benchmark.md).
+Program `render_bench` (`packages/me.render.universal/tests/RenderBench.cpp`): cztery stałe sceny w 1920×1080 (prosta; 6000 obiektów 49 siatek + 400 świateł, w tym 24 z cieniami; teren 1025² + ocean + chmury wolumetryczne + mgła wolumetryczna + GTAO + SSR; efekty VFX z projektu MultiShowcase), czas CPU nagrania klatki (`SceneRenderer::render`) i czas GPU każdego passa. Zapisuje też ostatnią klatkę każdej sceny (obrazy wzorcowe do testów obrazem). `--tier=compat` mierzy poziom Compat na tej samej karcie (ścieżkę 1.1: `ME_VULKAN_MAX_API=1.1`). Metoda i wyniki: [rhi-benchmark.md](rhi-benchmark.md).
 
 ## 12. Otwarte sprawy
 
 - **Stabilny pomiar GPU na tej maszynie.** Karta zmienia taktowanie z obciążeniem (P0 1725 MHz ↔ P3 855 MHz przy lekkich scenach), więc czasy GPU tej samej sceny różnią się między przebiegami nawet 2×. Bez zablokowania taktowania (`nvidia-smi -lgc`, wymaga uprawnień administratora; ustawienie systemowe, którego nie zmieniam) cel ±2% GPU jest sprawdzalny tylko porównaniem A/B naprzemiennie w jednej sesji, z wieloma przebiegami. Propozycja: przed etapem 7 zablokować taktowanie na czas pomiaru.
 - **Bindless / GPU-driven rendering jako funkcja Full.** Nie istnieje dziś (§2.2). Jeśli kiedyś będzie potrzebny (bardzo duże sceny), wejdzie jako osobny model danych tylko dla Full, z własnym wariantem shaderów.
-- **Brak warstw walidacji na maszynie deweloperskiej.** Vulkan SDK nie jest zainstalowany (`VK_SDK_PATH` wskazuje nieistniejący folder), więc `--validation` nie ma warstwy `VK_LAYER_KHRONOS_validation`, a warstwy Khronos Profiles (symulacja Vulkana 1.1 bez descriptor indexing / BDA / timeline) też nie ma. Etap 1 sprawdzony bez walidacji: obrazy identyczne z punktem odniesienia na 1.3 i na 1.2 (`ME_VULKAN_MAX_API=1.2`), `render_tests --gpu` bez nowych błędów. Propozycja: zainstalować aktualny Vulkan SDK (zawiera obie warstwy) przed etapem 3.
-- **Istniejąca porażka `render_tests --gpu`:** `RenderTests.cpp:1182` (GTAO przy krawędzi bryły: kontakt 0.176 przy 0.175 bez AO) nie przechodzi także na niezmienionym punkcie odniesienia (commit bc946cb), więc nie jest skutkiem tych prac. `build.bat test` nie uruchamia testów GPU.
+- **Warstwy walidacji i Profiles** (rozwiązane w etapie 3): Vulkan SDK jest zainstalowany (`D:\Apps\VulkanSDK`, `VK_LAYER_PATH` na `Bin`). Etap 3 sprawdzony z walidacją na: Vulkanie 1.3 (Full), `ME_VULKAN_MAX_API=1.1` i warstwie Khronos Profiles z profilem `VP_LUNARG_desktop_baseline_2022` (Vulkan 1.1.139, bez dynamic rendering, synchronization2 i BDA). Polecenia w [rhi-benchmark.md](rhi-benchmark.md).
+- **Istniejąca porażka `render_tests --gpu` (Full):** test GTAO przy krawędzi bryły (dziś `RenderTests.cpp:1167`; kontakt 0.176 przy 0.175 bez AO) nie przechodzi także na niezmienionym punkcie odniesienia (commit bc946cb), więc nie jest skutkiem tych prac. Na Compat ten test sprawdza, że GTAO nie działa. `build.bat test` nie uruchamia testów GPU.
 - **Zestawy zasobów: brak rozróżnienia „pula pełna” / inny błąd.** `Device::allocateSet` zwraca pusty uchwyt w obu przypadkach. Kod z pulami per klatka tworzy najwyżej jedną nową pulę na próbę przydziału, a gdy przydział z nowej puli też się nie uda, zgłasza błąd (bez pętli). Wystarcza; gdyby był potrzebny powód, `allocateSet` może zwracać kod błędu.
 - **`AppWindow` trzyma backend Vulkana przez wartość.** Etap 4 (WebGPU) zmieni to na wybór backendu przy starcie (`std::unique_ptr<rhi::Device>` + osobna integracja ImGui per backend).
+- **Compat sprawdzony bez prawdziwej karty Vulkan 1.1.** Testy idą na RTX 3070 widzianej jako 1.1 (`ME_VULKAN_MAX_API`, warstwa Profiles). Sterowniki starych kart mogą mieć własne błędy (np. w `VkRenderPass` z `initialLayout == finalLayout`). Propozycja: uruchomić `render_tests --gpu --validation` na komputerze ze starszą kartą (Intel HD 4000–5000, GeForce 600–700) przed wydaniem.
+- **Gry zbudowane przed etapem 3** mają w `shaders/` tylko warianty Full i skompilowane grafy bez sekcji Compat: na urządzeniu Compat nie wystartują (brak `.compat.spv`) albo nie narysują materiałów. Wystarczy zbudować grę ponownie. Projekty w edytorze odświeżają się same (biblioteka shaderów jest nowsza od skompilowanych grafów i efektów, więc edytor kompiluje je ponownie).
+- **Renderer features z C# nie deklarują poziomu.** Zawsze `Compat` (rysują materiałami i siatkami, więc działają wszędzie). Jeśli kiedyś feature z C# będzie potrzebował czegoś tylko z Full, dojdzie atrybut na klasie.
+- **Ostrzeżenia walidacji o nieużytych wyjściach** (`Output ... Location 12 / 7 / 8 ... no corresponding Input`) dotyczą par vertex/fragment, w których fragment nie czyta wszystkich wyjść (materiały, efekty). Są na Full i na Compat od początku; to ostrzeżenia wydajności, nie błędy.
+- **Nazwa sterownika na Vulkanie 1.1.** `Caps::driver` pochodzi z `VkPhysicalDeviceDriverProperties` (rdzeń 1.2), więc na urządzeniu 1.1 jest pusta (log i `render_bench` pokazują sam numer API). Można ją czytać z `VK_KHR_driver_properties`, gdy urządzenie ma to rozszerzenie; tylko informacyjne.

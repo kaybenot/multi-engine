@@ -15,6 +15,7 @@ bool EditorSettings::load(const std::filesystem::path& file) {
     builtinCodeEditor = j.value("builtinCodeEditor", builtinCodeEditor);
     autoBuildScripts = j.value("autoBuildScripts", autoBuildScripts);
     showServerMarkers = j.value("showServerMarkers", showServerMarkers);
+    compatPreview = j.value("compatPreview", compatPreview);
     openLastProject = j.value("openLastProject", openLastProject);
     runClients = j.value("runClients", runClients);
     autosaveSeconds = j.value("autosaveSeconds", autosaveSeconds);
@@ -39,6 +40,7 @@ void EditorSettings::save(const std::filesystem::path& file) const {
     j["builtinCodeEditor"] = builtinCodeEditor;
     j["autoBuildScripts"] = autoBuildScripts;
     j["showServerMarkers"] = showServerMarkers;
+    j["compatPreview"] = compatPreview;
     j["openLastProject"] = openLastProject;
     j["runClients"] = runClients;
     j["autosaveSeconds"] = autosaveSeconds;

@@ -203,3 +203,45 @@ Obrazy (`--compare` z obrazami punktu odniesienia): na 1.3 i na 1.2 wszystkie sc
 - GPU: polecenia wysyłane do GPU są te same (te same `vkCmd*` w tej samej kolejności, obrazy identyczne), więc różnice to szum; przy scenach „outdoor” i „vfx” przebiegi samego A różnią się 1.6–4×.
 - Obrazy (`--compare`): simple, many, outdoor — różnica 0.000; vfx 0.079 (0.08% pikseli, kolejność cząstek).
 - Pierwszy pomiar etapu 2 mierzył tylko zapis listy i pokazywał −50…−75% CPU — to było porównanie nieuczciwe (tłumaczenie poza pomiarem), dlatego dodane `lastTranslateMs()`.
+
+## Etap 3: poziom Compat (A = punkt odniesienia, B = etap 3)
+
+### Full
+
+`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx D:\important\MultiShowcase\Library\Imported`, p10, najlepszy z 6 przebiegów.
+
+| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.126 | 0.128 | +1.6% | 0.805 | 0.799 | -0.7% |
+| many | 2.561 | 2.614 | +2.1% | 5.905 | 5.947 | +0.7% |
+| outdoor | 0.387 | 0.388 | +0.3% | 2.852 | 2.873 | +0.7% |
+| vfx | 0.404 | 0.415 | +2.7% | 1.373 | 1.373 | +0.0% |
+
+- Wszystko w granicach ±3% CPU i ±2% GPU. Ścieżka Full nie zmieniła się w etapie 3 (te same shadery: `ME_TIER_COMPAT=0`; limity i wiązania 16 / 17 VFX tylko na Compat), więc różnice CPU to rozrzut przebiegów (many B: 2.61–2.79).
+- Obrazy: etap 3 i punkt odniesienia z tą samą liczbą klatek pomiaru — simple 0.000, many 0.000, outdoor 0.006, vfx 0.010 (0.01% pikseli, kolejność cząstek). Uwaga: obraz końcowy `render_bench` zależy od `--frames` (stan sceny po pomiarze, np. adaptacja ekspozycji, wpływa na sekwencję obrazu), więc obrazy porównuje się tylko między przebiegami z tym samym `--frames`. Efekty MultiShowcase zostały w tym etapie przekompilowane przez edytor (nowa biblioteka shaderów), stąd inne obrazy niż zapisane w `build\img-stage2`.
+
+### Compat na tej samej karcie
+
+`render_bench --runs 3 --frames 400 --vfx ...`, p10 (ms), najlepszy z 3 przebiegów. „Compat” = `--tier=compat` (karta 1.3: dynamic rendering, synchronization2, limity Compat); „Compat 1.1” = `ME_VULKAN_MAX_API=1.1` (render passy z pamięci podręcznej, klasyczne bariery, SPIR-V 1.3).
+
+| scena | Full CPU | Full GPU | Compat CPU | Compat GPU | Compat 1.1 CPU | Compat 1.1 GPU | passy Full / Compat |
+|---|---|---|---|---|---|---|---|
+| simple | 0.131 | 0.791 | 0.126 | 0.760 | 0.126 | 0.768 | 28 / 28 |
+| many | 2.650 | 5.971 | 2.441 | 4.380 | 2.491 | 4.382 | 31 / 28 |
+| outdoor | 0.392 | 2.940 | 0.357 | 2.096 | 0.360 | 2.110 | 45 / 40 |
+| vfx | 0.420 | 1.379 | 0.416 | 1.342 | 0.424 | 1.345 | 32 / 32 |
+
+- Compat oszczędza GPU tam, gdzie są drogie efekty: many −27% (bez GTAO i prepassu, 2 kaskady zamiast 4), outdoor −29% (chmury jakość 1, mgła 16 px / 32 plastry, bez GTAO / SSR, woda jakość 1).
+- Ścieżka 1.1 kosztuje tyle samo co Compat z dynamic rendering: GPU w granicach 1%, CPU (z tłumaczeniem listy) +0–2% (wyszukanie render passa i framebuffera w pamięci podręcznej przy każdym passie).
+- Poprawność: `render_tests --gpu --validation` na `ME_VULKAN_MAX_API=1.1` i na warstwie Khronos Profiles (`VP_LUNARG_desktop_baseline_2022`): 0 błędów walidacji, obrazy ścieżki 1.1 bez limitów identyczne z Full co do piksela (sprawdzone przed dodaniem limitów); z limitami testy sprawdzają, że GTAO / SSR nie działają i są 2 kaskady. `render_tests --vfx` (15 efektów, w tym Position: Mesh) na 1.1: 0 błędów walidacji, obrazy różnią się od Full o ≤ 0.62% pikseli (kolejność cząstek).
+
+Polecenia testów na warstwie Profiles:
+
+```bat
+set VK_LAYER_PATH=D:\Apps\VulkanSDK\Bin
+set VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_profiles
+set VK_KHRONOS_PROFILES_PROFILE_FILE=D:\Apps\VulkanSDK\Config\VK_LAYER_KHRONOS_profiles\VP_LUNARG_desktop_baseline.json
+set VK_KHRONOS_PROFILES_PROFILE_NAME=VP_LUNARG_desktop_baseline_2022
+set VK_KHRONOS_PROFILES_SIMULATE_CAPABILITIES=SIMULATE_API_VERSION_BIT,SIMULATE_FEATURES_BIT,SIMULATE_PROPERTIES_BIT,SIMULATE_EXTENSIONS_BIT,SIMULATE_FORMATS_BIT
+render_tests.exe --gpu out\p11 --validation
+```

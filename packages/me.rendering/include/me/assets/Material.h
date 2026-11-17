@@ -89,6 +89,22 @@ struct CompiledShader {
     std::vector<uint32_t> vertexSpirv;    // entry point "vsMain"
     std::vector<uint32_t> fragmentSpirv;  // entry point "psMain"
     std::vector<uint32_t> shadowSpirv;    // entry point "psShadow": alpha clip in shadow maps (alpha-clipped graphs only)
+    /// The same stages for the renderer's Compat tier (SPIR-V 1.3, compiled with ME_TIER_COMPAT=1,
+    /// docs/design/rhi.md). Empty in files compiled before the tier existed: reimport them.
+    std::vector<uint32_t> compatVertexSpirv, compatFragmentSpirv, compatShadowSpirv;
+
+    /// Makes the Compat stages the ones the renderer uses (on a Compat device). False when there are
+    /// none (the shader then cannot be drawn there).
+    bool useCompatStages() {
+        if (compatVertexSpirv.empty() || compatFragmentSpirv.empty()) return false;
+        vertexSpirv = std::move(compatVertexSpirv);
+        fragmentSpirv = std::move(compatFragmentSpirv);
+        shadowSpirv = std::move(compatShadowSpirv);
+        compatVertexSpirv.clear();
+        compatFragmentSpirv.clear();
+        compatShadowSpirv.clear();
+        return true;
+    }
 
     const ShaderProperty* find(const std::string& reference) const {
         for (const ShaderProperty& p : properties)

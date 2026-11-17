@@ -15,6 +15,7 @@ namespace {
 
 constexpr uint32_t kShaderMagic = 0x4453454D;  // "MESD"
 constexpr uint32_t kShaderVersion = 1;
+constexpr uint32_t kCompatTag = 0x54504D43;   // "CMPT": the Compat tier's stages follow
 constexpr uint32_t kTextureMagic = 0x5845544D;  // "MTEX"
 constexpr uint32_t kTextureVersion = 1;
 
@@ -139,6 +140,15 @@ std::vector<uint8_t> serializeCompiledShader(const CompiledShader& shader) {
         const auto* p = reinterpret_cast<const uint8_t*>(code->data());
         out.insert(out.end(), p, p + code->size() * 4);
     }
+    // the Compat tier's stages: a tagged section after them (files without it still load)
+    if (!shader.compatVertexSpirv.empty()) {
+        appendU32(out, kCompatTag);
+        for (const auto* code : {&shader.compatVertexSpirv, &shader.compatFragmentSpirv, &shader.compatShadowSpirv}) {
+            appendU32(out, static_cast<uint32_t>(code->size()));
+            const auto* p = reinterpret_cast<const uint8_t*>(code->data());
+            out.insert(out.end(), p, p + code->size() * 4);
+        }
+    }
     return out;
 }
 
@@ -174,6 +184,14 @@ bool deserializeCompiledShader(const uint8_t* data, size_t size, CompiledShader&
         shader.shadowSpirv.resize(r.u32());
         r.read(shader.shadowSpirv.data(), shader.shadowSpirv.size() * 4);
     }
+    shader.compatVertexSpirv.clear();
+    shader.compatFragmentSpirv.clear();
+    shader.compatShadowSpirv.clear();
+    if (r.ok && r.at + 4 <= bytes.size() && r.u32() == kCompatTag)
+        for (auto* code : {&shader.compatVertexSpirv, &shader.compatFragmentSpirv, &shader.compatShadowSpirv}) {
+            code->resize(r.u32());
+            r.read(code->data(), code->size() * 4);
+        }
     if (!r.ok) {
         if (error) *error = "truncated compiled shader";
         return false;

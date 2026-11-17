@@ -21,6 +21,7 @@ struct EditorSettings {
     int runClients = 2;                       // Build & Run: clients started with the server
     int autosaveSeconds = 60;                 // recovery copy of an unsaved scene (0 = off)
     std::string theme = "Multi Dark";
+    bool compatPreview = false;               // Preferences > Graphics: the editor draws with the Compat tier (after a restart)
     bool sortImportedFiles = true;            // files dropped on Assets/ go into Assets/Models, Textures, ... by kind         // Preferences > Appearance (built-in or <settings>/Themes/<name>.json)
     std::map<std::string, bool> windows;      // window id -> open (Window menu)
     nlohmann::json modules = nlohmann::json::object();  // module id -> that module's editor preferences

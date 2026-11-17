@@ -79,6 +79,20 @@ int CompiledEffect::findProperty(const std::string& key) const {
     return -1;
 }
 
+bool CompiledEffect::useCompatStages() {
+    if (!propertyShader.useCompatStages()) return false;
+    for (EffectSystem& s : systems) {
+        if (s.initSpirvCompat.empty() || s.updateSpirvCompat.empty()) return false;
+        s.initSpirv = std::move(s.initSpirvCompat);
+        s.updateSpirv = std::move(s.updateSpirvCompat);
+        s.initSpirvCompat.clear();
+        s.updateSpirvCompat.clear();
+        for (EffectOutput& o : s.outputs)
+            if (!o.shader.vertexSpirv.empty() && !o.shader.useCompatStages()) return false;
+    }
+    return true;
+}
+
 // ------------------------------------------------------------------------------------ files
 
 bool writeCompiledEffect(const fs::path& path, const CompiledEffect& effect, std::string* error) {
@@ -98,6 +112,10 @@ bool writeCompiledEffect(const fs::path& path, const CompiledEffect& effect, std
         js["stride"] = s.stride;
         js["init"] = blobs.spirv(s.initSpirv);
         js["update"] = blobs.spirv(s.updateSpirv);
+        if (!s.initSpirvCompat.empty()) {  // the Compat tier (optional: older files have none)
+            js["initCompat"] = blobs.spirv(s.initSpirvCompat);
+            js["updateCompat"] = blobs.spirv(s.updateSpirvCompat);
+        }
         js["eventParent"] = s.eventParent;
         js["eventTargets"] = s.eventTargets;
         js["lights"] = s.lights;
@@ -230,6 +248,8 @@ bool readCompiledEffect(const fs::path& path, CompiledEffect& effect, std::strin
         s.stride = std::max(2u, js.value("stride", 2u));
         spirv(js.value("init", -1), s.initSpirv);
         spirv(js.value("update", -1), s.updateSpirv);
+        spirv(js.value("initCompat", -1), s.initSpirvCompat);
+        spirv(js.value("updateCompat", -1), s.updateSpirvCompat);
         s.eventParent = js.value("eventParent", -1);
         s.eventTargets = js.value("eventTargets", std::vector<uint32_t>{});
         if (s.eventTargets.size() > kMaxEventTargets) s.eventTargets.resize(kMaxEventTargets);

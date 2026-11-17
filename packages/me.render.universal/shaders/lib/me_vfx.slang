@@ -383,8 +383,14 @@ void vfxEmitLight(float3 positionWS, float3 color, float lumens, float range)
 // ------------------------------------------------------------------------------ meshes
 // Position: Mesh. vfxMeshInfo (this frame, written by the renderer): 0..2 the mesh's model ->
 // world rows (float bits), 3.x triangles, 4 = device addresses of the vertices (MeshVertex,
-// 36 bytes: position, normal, ...) and of the indices (uint32).
+// 36 bytes: position, normal, ...) and of the indices (uint32). The Compat tier has no device
+// addresses: the buffers are bound (set 3, bindings 16 / 17) and 4.x / 4.z say where the mesh
+// starts in them (in floats / in indices).
 #if defined(VFX_SIMULATION) && defined(VFX_MESH_SAMPLING) && VFX_MESH_SAMPLING
+#if ME_TIER_COMPAT
+[[vk::binding(16, 3)]] StructuredBuffer<float> vfxMeshVertices;
+[[vk::binding(17, 3)]] StructuredBuffer<uint> vfxMeshIndices;
+#endif
 float3 vfxSampleMesh(uint seed, uint salt, out float3 normalWS)
 {
     normalWS = float3(0, 1, 0);
@@ -392,17 +398,24 @@ float3 vfxSampleMesh(uint seed, uint salt, out float3 normalWS)
     if (triangles == 0)
         return vfxEffectPosition();
     uint4 a = vfxMeshInfo[4];
-    float* vertices = (float*)((uint64_t(a.y) << 32) | uint64_t(a.x));
-    uint* indices = (uint*)((uint64_t(a.w) << 32) | uint64_t(a.z));
     uint t = min(uint(vfxRandom(seed, salt) * float(triangles)), triangles - 1);
+#if ME_TIER_COMPAT
+#define vertices(i) vfxMeshVertices[i]
+    uint i0 = vfxMeshIndices[a.z + t * 3] * 9 + a.x, i1 = vfxMeshIndices[a.z + t * 3 + 1] * 9 + a.x, i2 = vfxMeshIndices[a.z + t * 3 + 2] * 9 + a.x;
+#else
+    float* vertexData = (float*)((uint64_t(a.y) << 32) | uint64_t(a.x));
+    uint* indices = (uint*)((uint64_t(a.w) << 32) | uint64_t(a.z));
+#define vertices(i) vertexData[i]
     uint i0 = indices[t * 3] * 9, i1 = indices[t * 3 + 1] * 9, i2 = indices[t * 3 + 2] * 9;
+#endif
     // a uniform point in the triangle
     float r1 = sqrt(vfxRandom(seed, salt + 1u)), r2 = vfxRandom(seed, salt + 2u);
     float3 w = float3(1.0 - r1, r1 * (1.0 - r2), r1 * r2);
-    float3 p = float3(vertices[i0], vertices[i0 + 1], vertices[i0 + 2]) * w.x + float3(vertices[i1], vertices[i1 + 1], vertices[i1 + 2]) * w.y +
-               float3(vertices[i2], vertices[i2 + 1], vertices[i2 + 2]) * w.z;
-    float3 n = float3(vertices[i0 + 3], vertices[i0 + 4], vertices[i0 + 5]) * w.x + float3(vertices[i1 + 3], vertices[i1 + 4], vertices[i1 + 5]) * w.y +
-               float3(vertices[i2 + 3], vertices[i2 + 4], vertices[i2 + 5]) * w.z;
+    float3 p = float3(vertices(i0), vertices(i0 + 1), vertices(i0 + 2)) * w.x + float3(vertices(i1), vertices(i1 + 1), vertices(i1 + 2)) * w.y +
+               float3(vertices(i2), vertices(i2 + 1), vertices(i2 + 2)) * w.z;
+    float3 n = float3(vertices(i0 + 3), vertices(i0 + 4), vertices(i0 + 5)) * w.x + float3(vertices(i1 + 3), vertices(i1 + 4), vertices(i1 + 5)) * w.y +
+               float3(vertices(i2 + 3), vertices(i2 + 4), vertices(i2 + 5)) * w.z;
+#undef vertices
     float4 r0 = asfloat(vfxMeshInfo[0]), rr1 = asfloat(vfxMeshInfo[1]), rr2 = asfloat(vfxMeshInfo[2]);
     float3 world = float3(dot(r0.xyz, p) + r0.w, dot(rr1.xyz, p) + rr1.w, dot(rr2.xyz, p) + rr2.w);
     float3 nw = float3(dot(r0.xyz, n), dot(rr1.xyz, n), dot(rr2.xyz, n));
