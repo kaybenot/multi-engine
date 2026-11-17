@@ -144,7 +144,7 @@ Graf się nie zmienia logicznie: dalej sam liczy bariery, aliasuje tekstury tymc
 
 ### 5.1. Co robi każda funkcja na Compat
 
-Limity są w jednym miejscu, `SceneRenderer::tierLimits` (dla `QualityLevel` i `ShadowSettings`), stosowane w `setQuality` / `setShadowSettings`; `quality()` zwraca to, co renderer naprawdę rysuje.
+Limity są w jednym miejscu, `SceneRenderer::tierLimits` (dla `QualityLevel` i `ShadowSettings`), stosowane w `setQuality` / `setShadowSettings` i do wartości domyślnych w `init` (od etapu 6); `quality()` zwraca to, co renderer naprawdę rysuje.
 
 | Funkcja | Full | Compat | Powód |
 |---|---|---|---|
@@ -158,7 +158,7 @@ Limity są w jednym miejscu, `SceneRenderer::tierLimits` (dla `QualityLevel` i `
 
 **Deklaracja poziomu.** Każdy typ rozszerzenia renderera (`ExtensionType::tier`: teren, woda, VFX) i każdy typ renderer feature (`FeatureType::tier`: Full Screen Pass, Render Objects, cechy z C#) mówi, od jakiego poziomu działa: `rhi::Tier::Compat` (każde urządzenie) albo `rhi::Tier::Full` (na Compat pomijany: rozszerzenie z wpisem w logu, feature z błędem w Project Settings > Rendering). Wszystkie dzisiejsze typy działają na Compat.
 
-**C#**: `Graphics.Backend` (`None` / `Vulkan` / `WebGPU`), `Graphics.Tier` (`Full` / `Compat`), `Graphics.TierReason`, `Graphics.Adapter`, `Graphics.ApiVersion` (tylko odczyt; `me.rendering`, ustawiane przez `me.graphics` po utworzeniu urządzenia, `GraphicsInfo` w C++).
+**C#**: `Graphics.Backend` (`None` / `Vulkan` / `WebGPU`), `Graphics.Tier` (`Full` / `Compat`), `Graphics.TierReason`, `Graphics.BackendReason` (etap 5), `Graphics.Adapter`, `Graphics.ApiVersion` (tylko odczyt; `me.rendering`, ustawiane przez `me.graphics` po utworzeniu urządzenia, `GraphicsInfo` w C++).
 
 **Edytor**: Preferences > Graphics > „Compat tier preview” (`EditorSettings::compatPreview`, po ponownym uruchomieniu) tworzy urządzenie edytora jako Compat: widok sceny, widok gry i podglądy rysują z limitami Compat. `--tier=…` w wierszu poleceń edytora ma pierwszeństwo.
 
@@ -242,7 +242,7 @@ Renderer (`me.render.universal`), teren, woda, VFX, Shader Graph, UI gry, edytor
 | 4 | pakiet `me.graphics.webgpu` (Dawn), Slang → WGSL, ImGui przez `imgui_impl_wgpu`; testy na D3D12 / D3D11 / Vulkan / WARP | nowy backend |
 | 5 | łańcuch wyboru (§7), ustawienie projektu i gracza, nakładka F3, klienci Build And Run z wybranym API, build gry z Dawn tylko z pakietem | klient przechodzi na WebGPU, gdy Vulkan nie działa |
 | 6 | próba Emscripten: renderer C++ w przeglądarce (§13.1), rozpoznanie web i mobile (§13.2, §13.3) | renderer stosuje limity Compat także do wartości domyślnych |
-| 7 | pełne pomiary, testy obrazem wszystkich kombinacji, dokumentacja | |
+| 7 | pełne pomiary, testy obrazem wszystkich kombinacji, dwóch klientów na różnych API na jednym serwerze, podręcznik „Obsługiwany sprzęt i poziomy grafiki” | brak |
 
 ## 11. Pomiar
 
@@ -266,7 +266,8 @@ Program `render_bench` (`packages/me.render.universal/tests/RenderBench.cpp`): c
 - **WebGPU: Upload bez `MEM_WRITE_WATCH`** (poza Windows, np. Emscripten) wysyła przed każdym submitem cały bufor. Na innych platformach trzeba śledzić zapisy jawnie (`Device::flush` wszędzie, gdzie renderer pisze do mapowanej pamięci).
 - **WebGPU: edytor** (rozstrzygnięte w etapie 5): edytor rysuje Vulkanem, a podgląd Compat i klienci Build And Run z wybranym API wystarczają do sprawdzania gry na WebGPU (§7). WebGPU jako zapas samego edytora (komputer twórcy bez Vulkana) wymagałby rejestracji backendu przed oknem, czyli ładowania pakietu przed otwarciem projektu, oraz WGSL dla podglądów edytora (miniatury, Shader Graph, VFX). Propozycja, jeśli będzie potrzebne: wbudować rejestrację backendu WebGPU w edytor (edytor zawsze ma Dawn), nie w pakiet projektu.
 - **Wybór gracza czytany z `prefs.json` w C++.** Klient liczy położenie pliku tak samo jak `PrefsLocation` w C# (`runtime/client/main.cpp`, `playerPrefsFile`), bo okno powstaje przed skryptami. Zmiana miejsca Prefs w C# wymaga tej samej zmiany w kliencie. Propozycja na później: jedno miejsce (C++ podaje ścieżkę do C# przy starcie).
-- **Ekran logowania a test dwóch klientów.** MultiShowcase wymaga logowania (me.auth), więc klienci uruchomieni z `--connect` czekają na ekranie logowania. Test „dwóch klientów na różnych API na jednym serwerze” wymaga kliknięcia „Graj jako gość” w każdym oknie (etap 7).
+- **Ekran logowania a test dwóch klientów** (rozwiązane w etapie 7): test przeszedł na kopii MultiShowcase bez me.auth (rhi-benchmark.md, etap 7). Automatyczny test tego scenariusza na projekcie z logowaniem wymagałby trybu `dev` w buildzie testowym (`--allow-dev` na serwerze i cichego logowania `dev` po stronie klienta, którego dziś nie ma).
+- **Full: CPU sceny vfx na granicy tolerancji.** Nagrywanie sceny z setkami małych dispatchy symulacji cząstek kosztuje +2,5% do +4,2% CPU wobec punktu odniesienia (0,40 → 0,41–0,42 ms; pozostałe sceny i GPU w tolerancji). Źródło: zapis poleceń do listy RHI i jej tłumaczenie (etap 2) zamiast bezpośrednich wywołań Vulkana. Propozycja: polecenie wsadowe RHI dla serii dispatchy symulacji jednego efektu (jedno polecenie z tablicą argumentów zamiast osobnych Bind + Push + Dispatch), sprawdzone pomiarem przy zablokowanym taktowaniu karty.
 - **Przeglądarka: czekanie na GPU przez Asyncify.** Backend WebGPU czeka synchronicznie na przyszłości WebGPU (§13.1); w przeglądarce działa to tylko z `-sASYNCIFY`. Propozycja: `beginFrame` bez czekania i odczyty kończone callbackami (opis w §13.1), albo JSPI.
 - **Przeglądarka: obejście emdawnwebgpu dla `timestampWrites`.** Pula zapytań ma jedno zapytanie więcej, a brakujący indeks passa trafia do niego (`completeTimestamps` w `WebGpuCommands.cpp`), bo emdawnwebgpu przekazuje „undefined” jako liczbę. Do usunięcia, gdy emdawnwebgpu będzie pomijać takie pole.
 - **GTAO a WebGPU w przeglądarce.** `csGTAO` próbkuje teksturę, którą układ grupy oznacza jako bez filtrowania, samplerem z filtrowaniem z innej pary; desktopowy Dawn ma `float32-filterable`, a przeglądarka w próbie odrzuciła potok. Na Compat GTAO jest wyłączone, więc nie ma to dziś skutku. Gdyby GTAO miało działać na WebGPU, shader powinien czytać głębię przez `ME_LOAD` (bez samplera).

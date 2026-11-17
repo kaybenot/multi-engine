@@ -70,7 +70,7 @@ deploy.bat nozip           :: sam folder, bez .zip
 
 Paczka to zainstalowany silnik (`cmake --install`, opis w `cmake/Sdk.cmake`): edytor, GameServer i GameClient, biblioteki pakietów, C#, shadery, kompilator shaderów (Slang), szablony, dokumentacja, SDK do pakietów C++ i biblioteki uruchomieniowe MSVC. Źródeł w niej nie ma. Edytor sam rozpoznaje taką kopię (obok `bin\editor.exe` jest `cmake\MultiEngineConfig.cmake`) i bierze wszystko z niej, więc folder można rozpakować gdziekolwiek. Wtedy w menu nie ma „Przebuduj edytor ze źródeł”, a build gry pod Linuksa nie działa (potrzebuje źródeł).
 
-Odbiorca rozpakowuje .zip i uruchamia `MultiEngine.bat`, który sprawdza .NET SDK i startuje edytor. Potrzebuje tylko .NET 8+ SDK i karty z Vulkanem 1.3 (albo 1.2 z rozszerzeniami KHR). Wymagania i pierwsze kroki dla niego są w `PIERWSZE-KROKI.txt` w paczce (źródło: `scripts/deploy/`).
+Odbiorca rozpakowuje .zip i uruchamia `MultiEngine.bat`, który sprawdza .NET SDK i startuje edytor. Potrzebuje tylko .NET 8+ SDK i karty z Vulkanem 1.1 lub nowszym (edytor rysuje Vulkanem; poziom Full: Vulkan 1.3 albo 1.2 z rozszerzeniami KHR). Wymagania i pierwsze kroki dla niego są w `PIERWSZE-KROKI.txt` w paczce (źródło: `scripts/deploy/`).
 
 ## Projekty gier
 
@@ -201,6 +201,7 @@ W plikach `.md` link `[World.Get](api:World.Get)` prowadzi do strony API, `[Fizy
 ### Renderer (`packages/me.graphics`, `packages/me.render.universal`)
 
 - **Vulkan bez SDK, dwa poziomy.** volk ładuje sterownik w czasie działania. Poziom Full (Vulkan 1.3 albo 1.2 z rozszerzeniami KHR) używa dynamic rendering i synchronization2; poziom Compat (Vulkan 1.1+) rysuje te same sceny przez render passy i klasyczne bariery robione w backendzie, z uproszczonymi drogimi efektami (`docs/design/rhi.md`). Renderer pisze do warstwy RHI, nie do Vulkana.
+- **Wymagania gier.** Klient gry: karta z Vulkanem 1.1+ (Full: 1.3 albo 1.2 z rozszerzeniami KHR). Z pakietem `me.graphics.webgpu` także Windows bez Vulkana: WebGPU przez Dawn na Direct3D 12 albo Direct3D 11 (poziom funkcji 11), poziom Compat; klient przechodzi na nie sam, gdy Vulkan nie działa, i mówi dlaczego (`client.log`, F3). Wybór, ustawienia i testowanie: podręcznik „Obsługiwany sprzęt i poziomy grafiki” (`docs/manual/pl/10-graphics-hardware.md`). Przeglądarka i mobile: próba renderera w przeglądarce i plan w `docs/design/rhi.md` §13.
 - **Klatki w locie.** Kilka klatek jest nagrywanych równolegle z pracą GPU. Zasoby usuwane są przez `defer()` dopiero wtedy, gdy GPU na pewno z nich nie korzysta.
 - **Shadery w Slangu** (`packages/me.render.universal/shaders`). Kompilują się do SPIR-V podczas budowania, a później z tego samego źródła można generować kod dla Metal i D3D12.
 - **Materiały.** Każdy obiekt rysuje skompilowany shader (shader graph albo domyślny materiał silnika) + blok wartości właściwości + do 16 tekstur. Wszystkie shadery dzielą te same bindingi: dane klatki (kamera, macierze, czas, ekran, słońce, ambient), blok materiału i tekstury. Nieprzezroczyste obiekty są grupowane po materiale i siatce (instancing), przezroczyste rysowane od tyłu do przodu.
@@ -548,7 +549,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, strefy (`TriggerEntered` / `TriggerExited`), warstwy kolizji, zapytania (raycast, sphere cast, overlap), predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
 | `me.rendering` | wszędzie | dane wyglądu: `Model`, światła, formaty siatek i materiałów, Ustawienia → Rendering (serwer też, bez GPU) | `MultiEngine.Rendering` |
 | `me.graphics` | klient, edytor | RHI z backendem Vulkana (Full: 1.3 albo 1.2 z `VK_KHR_dynamic_rendering` i `VK_KHR_synchronization2`; Compat: 1.1+), okno i wejście (SDL3), ImGui, **render graph** | |
-| `me.graphics.webgpu` | klient, edytor | opcjonalny drugi backend: WebGPU przez Dawn (D3D12, D3D11, Vulkan, WARP), poziom Compat | |
+| `me.graphics.webgpu` | klient, edytor | opcjonalny drugi backend: WebGPU przez Dawn (D3D12, D3D11, Vulkan, WARP), poziom Compat; zapas klienta, gdy Vulkan nie działa; build gry ma Dawn (ok. 11 MB) tylko z tym pakietem | |
 | `me.render.universal` | klient, edytor | pipeline renderowania: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
 | `me.terrain` | wszędzie | tereny z mapy wysokości: LOD CDLOD z geomorphingiem, materiał z warstw (reguły wysokości / nachylenia / krzywizny / szumu / masek generatora pod malowaniem, height blend, triplanar), wysokości warstwami (wygenerowane z generatora albo importu RAW / PNG, rzeźbienie na nich, które przeżywa ponowne generowanie), pędzle z erozją, niedestrukcyjne Terrain Volumes (plateau i rampy z chodliwymi nasypami, drogi i rzeki po splajnach, góry, kratery...), kolizja height field (Jolt), `Terrain.Sample` po obu stronach | `MultiEngine.Terrain` |
 | `me.water` | wszędzie | powierzchnie wody (ocean, jezioro, rzeka) jako komponenty: deterministyczna symulacja fal wspólna dla serwera i klientów (`Water.Sample`, wyporność ciał), rysowane przez rozszerzenie renderera (fale FFT na GPU, refrakcja, odbicia, widok spod wody) | `MultiEngine.Water` |
@@ -731,7 +732,9 @@ packages/            pakiety silnika (każdy: package.json, CMakeLists.txt, incl
                            geometrii akustycznej) jako spatializer me.audio
   me.ui/                   UI gry: dokumenty .meui i arkusze .meuss, układ, style, wejście, bindingi, zdarzenia,
                            rysowanie ImGui, Kreator UI, MultiEngine.UI (C#: Ui, UiDocument, zdarzenia UI)
-  me.graphics/             RHI (me/rhi) + backend Vulkana (VulkanContext), RenderGraph, AppWindow (SDL3 + ImGui)
+  me.graphics/             RHI (me/rhi) + backend Vulkana (VulkanContext), RenderGraph, AppWindow (SDL3 + ImGui),
+                           wybór API przy starcie (WindowBackend)
+  me.graphics.webgpu/      backend WebGPU (Dawn: D3D12, D3D11, Vulkan, WARP), web/: renderer w przeglądarce (build.bat web)
   me.render.universal/     SceneRenderer, clustered forward, cienie, renderer features, shadery Slang,
                            MultiEngine.Rendering.Universal (C#)
   me.database/             okno Baza danych, MultiEngine.Database (C#: Db, zapytania, sterowniki)

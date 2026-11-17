@@ -316,3 +316,47 @@ Próba `packages/me.graphics.webgpu/web` (`build.bat web`, Emscripten 7.0.0, emd
 - Nie porównuje się wprost z tabelami desktopowymi (inna rozdzielczość, średnia zamiast p10, inny kompilator i środowisko). Rząd wielkości: nagrywanie sceny many w wasm ok. 1,5× dłużej niż natywnie na WebGPU D3D12 (2.73 ms p10 w 1920×1080, etap 4).
 - 0 błędów WebGPU w obu scenach. Rozmiar: wasm 3.0 MB (1.05 MB gzip), js 232 KB, shadery 0.5 MB.
 - Desktop po zmianach etapu 6 (`init()` z limitami poziomu, zapasowe zapytanie znaczników czasu): `render_tests --gpu` na Vulkanie Compat i WebGPU D3D12: 706 sprawdzeń, 0 niezaliczonych; Vulkan Full: 707, tylko znany test GTAO (`rhi.md`, otwarte sprawy). Ścieżka Full bez zmian (limity działają tylko na Compat).
+
+## Etap 7: pełny zestaw
+
+
+### Full (Vulkan): główne kryterium (A = punkt odniesienia, B = etap 7)
+
+`scriptsender-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx D:importantMultiShowcaseLibraryImported`, p10, najlepszy z 6 przebiegów (przebieg powtórzony: w pierwszym w tle działała próba w przeglądarce, a taktowanie karty skakało, np. vfx GPU 1.8–5.2 ms w jednej wersji).
+
+| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.132 | 0.129 | -2.3% | 0.835 | 0.829 | -0.7% |
+| many | 2.634 | 2.598 | -1.4% | 5.853 | 5.838 | -0.3% |
+| outdoor | 0.400 | 0.399 | -0.3% | 2.878 | 2.881 | +0.1% |
+| vfx | 0.401 | 0.418 | +4.2% | 1.374 | 1.381 | +0.5% |
+
+- GPU we wszystkich scenach w ±2%. CPU w ±3% poza sceną vfx: +4.2% tutaj, +2.5% w etapie 5, +4.2% w etapie 4 (wartości B 0.414–0.424 ms od etapu 3, A 0.400–0.409 ms). To narzut zapisu listy poleceń RHI przy setkach małych poleceń symulacji cząstek (etap 2), nie zmiana z etapów 4–7; przypadek graniczny opisany w otwartych sprawach `rhi.md`.
+
+### Wszystkie kombinacje
+
+`render_bench --runs 3 --frames 400 --vfx <efekty MultiShowcase skompilowane ponownie z wariantem WGSL>` z `--tier=compat`, `ME_VULKAN_MAX_API=1.1`, `--rhi=webgpu`, `--rhi=webgpu-d3d11`; p10 (ms), najlepszy z 3 przebiegów, 1920×1080, RTX 3070. Scena vfx ma tu te same 11 efektów co tabela Full. D3D11 w Dawnie nie ma zapytań czasu (GPU: brak).
+
+| scena | Vulkan Compat CPU | GPU | Vulkan Compat 1.1 CPU | GPU | WebGPU D3D12 CPU | GPU | WebGPU D3D11 CPU |
+|---|---|---|---|---|---|---|---|
+| simple | 0.128 | 0.812 | 0.136 | 0.812 | 0.347 | 1.114 | 0.248 |
+| many | 2.444 | 4.426 | 2.528 | 4.450 | 2.708 | 6.029 | 2.559 |
+| outdoor | 0.455 | 2.331 | 0.457 | 2.300 | 0.713 | 3.408 | 0.556 |
+| vfx | 0.509 | 1.791 | 0.525 | 1.804 | 1.307 | 2.228 | 0.986 |
+
+### Testy obrazem
+
+`render_bench --compare`: średnia różnica na kanał (0..255) i odsetek pikseli różniących się o więcej niż 24; próg: ≤ 1.5 i ≤ 1%.
+
+| porównanie | simple | many | outdoor | vfx |
+|---|---|---|---|---|
+| Vulkan Full (etap 7) wobec punktu odniesienia | 0.000 / 0% | 0.020 / 0% | 0.027 / 0% | 0.251 / 0.345% |
+| Vulkan Compat 1.1 wobec Vulkan Compat | 0.000 / 0% | 0.002 / 0% | 0.005 / 0% | 0.058 / 0.053% |
+| WebGPU D3D12 wobec Vulkan Compat | 0.034 / 0.004% | 0.175 / 0.002% | 0.049 / 0.002% | 0.951 / 0.912% |
+| WebGPU D3D11 wobec Vulkan Compat | 0.034 / 0.004% | 0.175 / 0.002% | 0.049 / 0.002% | 0.282 / 0.290% |
+
+Wszystkie w tolerancji (VFX: kolejność cząstek z GPU). Poza tym `render_tests --gpu` (z obrazami i sprawdzeniami pikseli): Vulkan Full 707 sprawdzeń (1 niezaliczone: znany test GTAO z punktu odniesienia), Vulkan Compat 706 / 0, WebGPU D3D12 706 / 0, WebGPU D3D11 706 / 0; `--vfx` na wszystkich adapterach WebGPU w etapie 4.
+
+### Tryb gry: dwóch klientów na różnych API
+
+Build kopii MultiShowcase (z pakietem WebGPU, bez logowania me.auth, żeby klienci weszli bez klikania), serwer dedykowany i dwóch klientów z `--connect 127.0.0.1:7777`: jeden `--rhi=vulkan` (Vulkan 1.3, Full), drugi `--rhi=webgpu-d3d11` (WebGPU D3D11, Compat). Oba weszły do gry na tej samej mapie i widzą się nawzajem (nazwa drugiego gracza nad postacią); obraz obu zgodny. Klientów uruchomił też edytor (Build Settings → Grafika klientów: każdy z własną flagą `--rhi`).

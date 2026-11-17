@@ -1,0 +1,63 @@
+# Supported hardware and graphics tiers
+
+The game client draws through one of two graphics APIs and at one of two renderer tiers. It picks them itself at start; the game and its scripts look and behave the same, only the most expensive effects differ.
+
+| | **Full** tier | **Compat** tier |
+|---|---|---|
+| Vulkan | Vulkan 1.3, or 1.2 with `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2` and buffer device address | Vulkan 1.1 or newer |
+| WebGPU (package [Graphics (WebGPU)](package:me.graphics.webgpu)) | — | Direct3D 12, Direct3D 11 (feature level 11) or Vulkan, through Dawn |
+
+## What a game needs
+
+- **Without the WebGPU package**: a graphics card with a Vulkan 1.1 (or newer) driver. Current cards with an up-to-date driver get the Full tier.
+- **With the WebGPU package** (Package Manager → Graphics (WebGPU)): also any Windows computer with a Direct3D 12 or Direct3D 11 (feature level 11) card, even without a Vulkan driver, at the Compat tier. The game build is about 11 MB larger then (`webgpu_dawn.dll`).
+- The editor needs Vulkan (any tier).
+
+## How the client chooses
+
+1. Vulkan: the Full tier when the card has everything Full needs, otherwise Compat.
+2. When Vulkan cannot run (no driver, a card that is too old) and the game has the WebGPU package: WebGPU through Direct3D 12, then Direct3D 11, then Vulkan through Dawn. Graphics cards only; drawing on the CPU (WARP) has to be forced.
+3. When nothing runs: one message with the reason for each API and what the game needs.
+
+What was chosen and why is in `client.log` (`graphics: ...` lines) and on the **F3** overlay of the client: the API, the card, the tier, why this tier, why this API. In C#: `Graphics.Backend`, `Graphics.Tier`, `Graphics.TierReason`, `Graphics.BackendReason`, `Graphics.Adapter`.
+
+## Changing the choice
+
+In this order, the last one wins:
+
+| Where | What |
+|---|---|
+| Project Settings → Rendering → **Graphics API** | the API game clients try first (Auto, Vulkan first, WebGPU first) |
+| Project Settings → Rendering → **Full tier** | off: Compat on every computer (to test how the game looks on older cards) |
+| The game's own settings menu | the player's choice, stored in their Prefs: `GraphicsSettings.SetApi(Prefs, GraphicsApi.WebGPU)`, then `Session.Restart()`. Show the WebGPU option only when `GraphicsSettings.IsApiAvailable(GraphicsApi.WebGPU)` |
+| The command line | `--rhi=vulkan`, `--rhi=webgpu`, `--rhi=webgpu-d3d11`, `--rhi=webgpu-vulkan`, `--rhi=webgpu-warp`, `--tier=compat`, `--tier=full` |
+
+The project's and the player's settings are preferences: when that API cannot run on the computer, the game uses the other one. An API given with `--rhi` runs or the game ends with a message (for testing).
+
+## What works at which tier
+
+| | Full | Compat |
+|---|---|---|
+| Lighting (clustered forward), PCF / PCSS shadows | full | full, at most 2 sun shadow cascades |
+| Volumetric clouds | as in the quality settings | low quality (≤ 1) |
+| Volumetric fog | as in the quality settings | coarser grid (tiles ≥ 16 px, ≤ 32 slices) |
+| GTAO (ambient occlusion), SSR (screen-space reflections) | as in the volume | off |
+| Water | as in the quality settings | low quality (≤ 1) |
+| Materials and Shader Graph, VFX Graph, terrain, TAA, MSAA, post-processing, depth of field, motion blur, UI, renderer features | full | full |
+
+The renderer applies these limits itself; `SceneRenderer::quality()` returns what it really draws. A game may hide options that are not there on Compat (`Graphics.Tier == GraphicsTier.Compat`).
+
+## Testing without other hardware
+
+| To check | Do |
+|---|---|
+| how the game looks at Compat, in the editor | Preferences → Graphics → **Compat tier preview** (after restarting the editor) |
+| a client at Compat | `--tier=compat`, or Project Settings → Rendering → Full tier off |
+| an older Vulkan card | the variable `ME_VULKAN_MAX_API=1.1` (the card is seen as Vulkan 1.1: render passes and classic barriers); the real limits of old cards are simulated by the Khronos Profiles layer of the Vulkan SDK, e.g. the profile `VP_LUNARG_desktop_baseline_2022` |
+| a client on WebGPU | `--rhi=webgpu` (Direct3D 12) or `--rhi=webgpu-d3d11`; `--rhi=webgpu-warp` draws on the CPU, no card needed |
+| a computer without Vulkan | the variable `SDL_VULKAN_LIBRARY=none.dll` (SDL finds no Vulkan): the client goes over to WebGPU if the game has the package |
+| several clients on different APIs at once | Build Settings → **Graphics of the clients**: each Build And Run client with its own API and tier, all on the same server |
+
+## Browsers and mobile devices
+
+Not yet. The C++ renderer already runs in a browser on WebGPU (a probe in `packages/me.graphics.webgpu/web`, `build.bat web`), but a game also needs C# in WebAssembly, networking through WebTransport or WebSocket and assets loaded over HTTP. The details and an estimate of the work, also for Android and iOS: `docs/design/rhi.md`, chapter "Platformy".
