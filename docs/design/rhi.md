@@ -241,7 +241,7 @@ Renderer (`me.render.universal`), teren, woda, VFX, Shader Graph, UI gry, edytor
 | 3 | Compat w backendzie Vulkana (`VkRenderPass`, klasyczne bariery, SPIR-V 1.3) i w rendererze (§5.1); `--tier`; profil Khronos | nowy poziom |
 | 4 | pakiet `me.graphics.webgpu` (Dawn), Slang → WGSL, ImGui przez `imgui_impl_wgpu`; testy na D3D12 / D3D11 / Vulkan / WARP | nowy backend |
 | 5 | łańcuch wyboru (§7), ustawienie projektu i gracza, nakładka F3, klienci Build And Run z wybranym API, build gry z Dawn tylko z pakietem | klient przechodzi na WebGPU, gdy Vulkan nie działa |
-| 6 | próba Emscripten (scena C++), rozpoznanie mobile | |
+| 6 | próba Emscripten: renderer C++ w przeglądarce (§13.1), rozpoznanie web i mobile (§13.2, §13.3) | renderer stosuje limity Compat także do wartości domyślnych |
 | 7 | pełne pomiary, testy obrazem wszystkich kombinacji, dokumentacja | |
 
 ## 11. Pomiar
@@ -267,3 +267,54 @@ Program `render_bench` (`packages/me.render.universal/tests/RenderBench.cpp`): c
 - **WebGPU: edytor** (rozstrzygnięte w etapie 5): edytor rysuje Vulkanem, a podgląd Compat i klienci Build And Run z wybranym API wystarczają do sprawdzania gry na WebGPU (§7). WebGPU jako zapas samego edytora (komputer twórcy bez Vulkana) wymagałby rejestracji backendu przed oknem, czyli ładowania pakietu przed otwarciem projektu, oraz WGSL dla podglądów edytora (miniatury, Shader Graph, VFX). Propozycja, jeśli będzie potrzebne: wbudować rejestrację backendu WebGPU w edytor (edytor zawsze ma Dawn), nie w pakiet projektu.
 - **Wybór gracza czytany z `prefs.json` w C++.** Klient liczy położenie pliku tak samo jak `PrefsLocation` w C# (`runtime/client/main.cpp`, `playerPrefsFile`), bo okno powstaje przed skryptami. Zmiana miejsca Prefs w C# wymaga tej samej zmiany w kliencie. Propozycja na później: jedno miejsce (C++ podaje ścieżkę do C# przy starcie).
 - **Ekran logowania a test dwóch klientów.** MultiShowcase wymaga logowania (me.auth), więc klienci uruchomieni z `--connect` czekają na ekranie logowania. Test „dwóch klientów na różnych API na jednym serwerze” wymaga kliknięcia „Graj jako gość” w każdym oknie (etap 7).
+- **Przeglądarka: czekanie na GPU przez Asyncify.** Backend WebGPU czeka synchronicznie na przyszłości WebGPU (§13.1); w przeglądarce działa to tylko z `-sASYNCIFY`. Propozycja: `beginFrame` bez czekania i odczyty kończone callbackami (opis w §13.1), albo JSPI.
+- **Przeglądarka: obejście emdawnwebgpu dla `timestampWrites`.** Pula zapytań ma jedno zapytanie więcej, a brakujący indeks passa trafia do niego (`completeTimestamps` w `WebGpuCommands.cpp`), bo emdawnwebgpu przekazuje „undefined” jako liczbę. Do usunięcia, gdy emdawnwebgpu będzie pomijać takie pole.
+- **GTAO a WebGPU w przeglądarce.** `csGTAO` próbkuje teksturę, którą układ grupy oznacza jako bez filtrowania, samplerem z filtrowaniem z innej pary; desktopowy Dawn ma `float32-filterable`, a przeglądarka w próbie odrzuciła potok. Na Compat GTAO jest wyłączone, więc nie ma to dziś skutku. Gdyby GTAO miało działać na WebGPU, shader powinien czytać głębię przez `ME_LOAD` (bez samplera).
+
+## 13. Platformy
+
+### 13.1. Próba w przeglądarce (etap 6)
+
+`packages/me.graphics.webgpu/web` (budowanie: `build.bat web`, wymaga emsdk i shaderów `.wgsl` z wcześniejszego builda). Renderer C++ zbudowany Emscriptenem 7.0.0 z emdawnwebgpu z tego samego wydania Dawna co backend desktopowy (`cmake/DependenciesWeb.cmake`). W próbie są: core (12 plików), `me.rendering`, format efektów VFX, RHI i graf renderowania, cały `SceneRenderer` na poziomie Compat i backend WebGPU bez zmian w architekturze. Nie ma C#, sieci, systemu pakietów, `WorldView` ani okna `AppWindow`. Okno i wejście daje port SDL3 Emscriptena, a obraz sceny idzie przez ImGui (`ImGui::Image`), jak w kliencie gry. Sceny `simple` i `many` z `render_bench`; `?bench` w adresie rysuje klatki bez czekania na odświeżenie ekranu, `?scene=many` wybiera scenę, a `window.meProbe` podaje czasy stronie.
+
+Wyniki (Chromium 156, RTX 3070, canvas 1280×720, `?bench`, średnia z 30 klatek, 0 błędów WebGPU):
+
+| scena | klatka | CPU: `SceneRenderer::render` | CPU: tłumaczenie na WebGPU | GPU (znaczniki czasu) |
+|---|---|---|---|---|
+| simple | 1.93 ms | 0.09 ms | 0.26 ms | 0.67 ms |
+| many (6000 obiektów, 400 świateł) | 6.98 ms | 3.95 ms | 0.38 ms | 4.50 ms |
+
+Rozmiar: `me_web_probe.wasm` 3.0 MB (1.05 MB po gzip), `.js` 232 KB, `.data` z 75 shaderami WGSL 0.5 MB (bez `--closure`).
+
+Co trzeba było zmienić (zrobione, desktop bez zmian zachowania):
+
+- powierzchnia z elementu `#canvas`, jeden adapter przeglądarki zamiast łańcucha D3D12 / D3D11 / Vulkan, bez przełączników Dawna (`DawnTogglesDescriptor`), bez `wgpuSurfacePresent` (przeglądarka pokazuje canvas po zakończeniu zadania klatki);
+- `depthClearValue` zawsze skończone: przeglądarka odrzuca NaN, którym `webgpu.h` oznacza „bez wartości” (natywny Dawn go ignoruje, gdy głębia nie jest czyszczona);
+- `timestampWrites` z obydwoma indeksami: emdawnwebgpu przekazuje „undefined” (`0xFFFFFFFF`) jako liczbę, więc brakująca strona trafia do zapasowego zapytania puli, którego nikt nie czyta;
+- nazwa karty: przeglądarka jej nie podaje (prywatność), więc `Caps::adapterName` to producent i architektura (np. `nvidia ampere`);
+- błąd ogólny znaleziony przez próbę: `SceneRenderer` stosował ograniczenia poziomu Compat dopiero w `setQuality()` / `setShadowSettings()`, więc kod, który ich nie wołał, dostawał na Compat domyślną jakość z GTAO. Teraz `init()` ogranicza też wartości domyślne. Przeglądarka to wykryła, bo odrzuciła potok `csGTAO` (otwarta sprawa niżej).
+
+Założenia RHI i Compat sprawdzone pod kątem przeglądarki:
+
+- **Wątki.** Renderer i backend nie tworzą wątków; próba działa bez `-pthread` (bez `SharedArrayBuffer` i nagłówków COOP / COEP). Nic nie blokuje.
+- **Czekanie na GPU.** Backend czeka synchronicznie (`wgpuInstanceWaitAny`): na adapter i urządzenie, w `beginFrame` na klatkę sprzed dwóch, na odczyty (bufory Readback, znaczniki czasu), w `immediate()` i `waitIdle()`. W przeglądarce to działa tylko z `-sASYNCIFY` (próba go używa), co kosztuje rozmiar i narzut każdego czekania. To jedyne założenie, które trzeba zmienić przed grą w przeglądarce: `beginFrame` sprawdza zakończenie klatki bez czekania (przyszłości WebGPU z callbackiem `AllowProcessEvents`, a gdy klatka nie jest gotowa, pętla oddaje sterowanie przeglądarce), odczyty i znaczniki czasu są gotowe, gdy przyjdzie ich callback (renderer już dziś bierze je z opóźnieniem 2 klatek), a `immediate()` zostaje na czas ładowania. Alternatywa bez przebudowy: JSPI zamiast Asyncify, gdy będzie w przeglądarkach, na które gra celuje. Szacunek: kilka dni w backendzie, bez zmian w rendererze.
+- **Mapowanie buforów.** RHI daje stale zmapowane bufory Upload; backend trzyma ich kopię w pamięci wasm. Bez `MEM_WRITE_WATCH` (tylko Windows) wysyła przed submitem cały bufor, co przy dużych buforach Upload jest drogie. Wymaga to jawnego `Device::flush` po zapisie w rendererze (otwarta sprawa z etapu 4); działa już teraz, tylko wolniej.
+- **Ładowanie plików.** Renderer czyta shadery przez `std::ifstream`; w próbie leżą w systemie plików Emscriptena (`--preload-file`). Gra potrzebuje asynchronicznego pobierania assetów: `AssetDatabase` czyta dziś synchronicznie z dysku, więc w przeglądarce assety mapy muszą być pobrane (fetch, pamięć podręczna w OPFS albo IndexedDB), zanim mapa się załaduje.
+- **Rozmiar.** 1 MB wasm po kompresji za cały renderer; nie blokuje.
+
+### 13.2. Co jeszcze do gry w przeglądarce
+
+| Część | Co | Szacunek |
+|---|---|---|
+| Backend: czekanie | jak wyżej, bez Asyncify | dni |
+| Klient C# | Gameplay C# jest dziś hostowany przez `me.scripting.dotnet` (hostfxr, CoreCLR). W przeglądarce .NET działa jako WebAssembly (Mono, `browser-wasm`); silnik C++ trzeba zlinkować w ten sam moduł (natywne biblioteki .NET dla wasm), a interfejs `NativeApi` przenieść z wskaźników funkcji CoreCLR na wywołania w obrębie modułu. Bez JIT, więc kod gry kompilowany AOT. | tygodnie do miesięcy, największa część |
+| Sieć | ENet / UDP nie istnieje w przeglądarce. Transport klienta przez WebTransport (datagramy, najbliżej obecnego modelu kanałów niezawodnych i zawodnych; serwer potrzebuje HTTP/3) albo WebSocket (TCP, prostszy, opóźnienia przy stratach). `me.net` ma transport za interfejsem (`EnetTransport`), więc to nowa implementacja po obu stronach. | tygodnie |
+| Assety | pobieranie po HTTP, pamięć podręczna, kompresja tekstur zależna od urządzenia (BC na desktopie; ASTC / ETC2 na mobilnych przeglądarkach) | tygodnie |
+| Okno, wejście | port SDL3 działa (próba) | dni (pełny ekran, blokada kursora, gamepad) |
+| Dźwięk | `me.audio` przez Web Audio (zależnie od biblioteki dźwięku) | do sprawdzenia |
+
+### 13.3. Mobile
+
+- **Android, Vulkan.** Większość urządzeń ma Vulkan 1.1, więc poziom Compat jest ścieżką główną. Full na urządzeniach z Vulkanem 1.3 i buffer device address (nowsze, wyższej klasy). Backend Vulkana obsługuje oba poziomy bez zmian. Brakuje: buildu (NDK, Gradle, SDL3 na Androidzie), obrotu ekranu (`preTransform` swapchainu), cyklu życia aplikacji (utrata powierzchni w tle) i hosta C# (.NET na Androidzie przez Mono z AOT). Szacunek: tygodnie na sam renderer, więcej z C# i siecią.
+- **GPU kafelkowe** (praktycznie wszystkie mobilne). RenderGraph ma już jawne `load` / `store` każdego załącznika, a to jest najważniejsze: pass, który nie potrzebuje poprzedniej zawartości, ma `Clear` / `DontCare`, a głębia, której nikt potem nie czyta, `store = None`. Do zrobienia: przegląd passów pod tym kątem (dziś część zapisuje głębię „na wszelki wypadek”), załączniki tymczasowe (`VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT`, w RHI flaga tekstury „transient”), łączenie sąsiednich passów o tym samym rozmiarze w jeden render pass z subpassami albo `VK_KHR_dynamic_rendering_local_read` (np. nieprzezroczyste + przezroczyste + rozwiązanie MSAA). Na Compat mniej efektów pełnoekranowych (już jest) to też mniej przepustowości.
+- **iOS.** Nie ma natywnego Vulkana; drogi: WebGPU przez Dawn z backendem Metal (ten sam backend WebGPU silnika, poziom Compat; Dawn buduje się na iOS) albo MoltenVK (Vulkan na Metalu; Full wymagałby funkcji, których MoltenVK nie ma w całości). Rekomendacja: Dawn, bo ten sam kod co przeglądarka i Windows bez Vulkana. C# na iOS tylko AOT (bez JIT i bez hostfxr), czyli ten sam problem co w przeglądarce.

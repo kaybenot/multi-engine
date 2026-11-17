@@ -82,6 +82,7 @@ const char* backendName(WGPUBackendType t) {
         case WGPUBackendType_D3D11: return "D3D11";
         case WGPUBackendType_Vulkan: return "Vulkan";
         case WGPUBackendType_Metal: return "Metal";
+        case WGPUBackendType_WebGPU: return "browser";
         default: return "other";
     }
 }
@@ -286,6 +287,14 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
     sd.nextInChain = &source.chain;
     surface_ = wgpuInstanceCreateSurface(instance_, &sd);
+#elif defined(__EMSCRIPTEN__)
+    // the browser: the page's canvas (#canvas, as SDL3 and the Emscripten shell use it)
+    (void)window;
+    WGPUEmscriptenSurfaceSourceCanvasHTMLSelector source = WGPU_EMSCRIPTEN_SURFACE_SOURCE_CANVAS_HTML_SELECTOR_INIT;
+    source.selector = sv("#canvas");
+    WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
+    sd.nextInChain = &source.chain;
+    surface_ = wgpuInstanceCreateSurface(instance_, &sd);
 #endif
     if (!surface_) return fail("wgpuInstanceCreateSurface failed (this platform needs its surface source)");
 
@@ -300,7 +309,9 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
         ao.powerPreference = WGPUPowerPreference_HighPerformance;
         ao.compatibleSurface = surface_;
+#ifndef __EMSCRIPTEN__
         ao.backendType = name == "d3d11" ? WGPUBackendType_D3D11 : name == "vulkan" ? WGPUBackendType_Vulkan : WGPUBackendType_D3D12;
+#endif
 #ifdef _WIN32
         AdapterLuidC luid{};
         if (name == "warp") {
@@ -354,13 +365,15 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         optional(WGPUFeatureName_TextureCompressionBC);
         optional(WGPUFeatureName_Depth32FloatStencil8);
         adapterLimits.maxImmediateSize = WGPU_LIMIT_U32_UNDEFINED;  // push constants are uniform blocks (WgslFixup.h)
+        WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+#ifndef __EMSCRIPTEN__  // (in a browser the browser compiles shaders itself)
         // D3D: shaders through FXC (d3dcompiler_47.dll, part of Windows), not DXC (not installed on players' computers)
         static const char* disabledToggles[] = {"use_dxc"};
         WGPUDawnTogglesDescriptor toggles = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
         toggles.disabledToggleCount = 1;
         toggles.disabledToggles = disabledToggles;
-        WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
         dd.nextInChain = &toggles.chain;
+#endif
         dd.label = sv("Multi Engine");
         dd.requiredFeatureCount = features.size();
         dd.requiredFeatures = features.data();
@@ -402,7 +415,11 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         return true;
     };
     std::string skipped;  // the native APIs tried before the one that worked
+#ifdef __EMSCRIPTEN__
+    const std::vector<std::string> candidates = {"browser"};  // one adapter: what the browser gives
+#else
     const std::vector<std::string> candidates = automatic ? std::vector<std::string>{"d3d12", "d3d11", "vulkan"} : std::vector<std::string>{want};
+#endif
     for (const std::string& name : candidates) {
         std::string why;
         if (open(name, &why)) break;
@@ -422,6 +439,11 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     caps_.nativeRenderPasses = false;
     caps_.legacyBarriers = false;
     caps_.adapterName = text(info.device);
+    if (caps_.adapterName.empty()) {  // browsers hide the device name: the vendor and architecture they give
+        caps_.adapterName = text(info.vendor);
+        if (const std::string arch = text(info.architecture); !arch.empty()) caps_.adapterName += (caps_.adapterName.empty() ? "" : " ") + arch;
+        if (caps_.adapterName.empty()) caps_.adapterName = "unknown adapter";
+    }
     caps_.apiVersion = std::string("WebGPU (") + backendName(info.backendType) + (want == "warp" ? ", WARP" : "") + ")";
     caps_.driver = text(info.description);
     caps_.depthClamp = depthClip_;
@@ -1486,7 +1508,7 @@ rhi::QueryPool WebGpuDevice::createTimestampPool(uint32_t count) {
     q->count = count;
     WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
     qd.type = WGPUQueryType_Timestamp;
-    qd.count = count;
+    qd.count = count + 1;  // + a spare one for the missing side of a pass's timestampWrites in a browser (never read)
     q->set = wgpuDeviceCreateQuerySet(device_, &qd);
     WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
     bd.size = alignUp(uint64_t{count} * 8, 256);
@@ -1751,7 +1773,9 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
     cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
     f.done = wgpuQueueOnSubmittedWorkDone(queue_, cb);
     f.submitted = true;
-    wgpuSurfacePresent(surface_);
+#ifndef __EMSCRIPTEN__
+    wgpuSurfacePresent(surface_);  // the browser presents the canvas when the frame's callback returns
+#endif
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(frameTexture_);
     frameTexture_ = nullptr;

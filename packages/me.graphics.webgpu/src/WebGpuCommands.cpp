@@ -289,6 +289,7 @@ private:
                 tw.querySet = q->set;
                 tw.beginningOfPassWriteIndex = c.index;
                 tw.endOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+                completeTimestamps(tw, q);
                 WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
                 cd.timestampWrites = &tw;
                 WGPUComputePassEncoder p = wgpuCommandEncoderBeginComputePass(enc_, &cd);
@@ -371,7 +372,21 @@ private:
         }
         if (!pool) return nullptr;
         tw.querySet = pool->set;
+        completeTimestamps(tw, pool);
         return &tw;
+    }
+
+    // A browser takes both indices of timestampWrites or neither (emdawnwebgpu passes webgpu.h's
+    // "undefined" on as a number, which the browser refuses): the missing one goes to the pool's spare
+    // query, which is never resolved or read.
+    static void completeTimestamps(WGPUPassTimestampWrites& tw, const QueryPoolRec* pool) {
+#ifdef __EMSCRIPTEN__
+        if (tw.beginningOfPassWriteIndex == WGPU_QUERY_SET_INDEX_UNDEFINED) tw.beginningOfPassWriteIndex = pool->count;
+        if (tw.endOfPassWriteIndex == WGPU_QUERY_SET_INDEX_UNDEFINED) tw.endOfPassWriteIndex = pool->count;
+#else
+        (void)tw;
+        (void)pool;
+#endif
     }
 
     // ---- draws and dispatches
@@ -553,6 +568,7 @@ private:
             const ViewRec* v = rec<ViewRec>(info.depth.view.value);
             if (v) {
                 depth.view = v->view;
+                depth.depthClearValue = 0.0f;  // finite even when unused: a browser rejects the NaN of webgpu.h's "undefined"
                 const bool readOnly = info.depth.layout == rhi::Layout::DepthStencilReadOnly;
                 const bool stencil = rhi::hasStencil(v->texture->desc.format);
                 if (readOnly) {

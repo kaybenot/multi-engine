@@ -59,3 +59,7 @@ Szczegóły i ograniczenia: `docs/design/rhi.md`.
 ## Testy
 
 `webgpu_tests` sprawdza adaptery (D3D12, D3D11, Vulkan, WARP), poprawki WGSL, łańcuch wyboru API (Vulkan ukryty przed SDL: wybór automatyczny daje WebGPU, `--rhi=vulkan` kończy się komunikatem) i kompiluje w Dawnie każdy shader silnika; `--wgsl <folder>` dorzuca pliki z testów Shader Graph / VFX Graph. Renderowanie sprawdza `render_tests --gpu <prefiks> --rhi=webgpu` (oraz `webgpu-d3d11`, `webgpu-vulkan`, `webgpu-warp`).
+
+## W przeglądarce (próba)
+
+`packages/me.graphics.webgpu/web` buduje renderer C++ z tym backendem dla przeglądarki (Emscripten, WebGPU przeglądarki przez emdawnwebgpu): sceny testowe silnika, bez C# i sieci. To sprawdzenie, czy renderer i RHI nadają się do przeglądarki, a nie eksport gry. Budowanie: `build.bat web` (wymaga emsdk: `set EMSDK=<folder emsdk>`), potem serwer http w `build\web` (np. `py -m http.server -d build\web`) i `me_web_probe.html` w przeglądarce z WebGPU. `?scene=many` wybiera drugą scenę, `?bench` rysuje bez czekania na odświeżenie ekranu. Wyniki i to, czego jeszcze brakuje do gry w przeglądarce: `docs/design/rhi.md` §13.

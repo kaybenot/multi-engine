@@ -303,3 +303,16 @@ Kopia projektu MultiShowcase, build przez edytor (Debug):
 - `dumpbin /dependents` na wszystkich 236 plikach .exe / .dll builda z pakietem: żaden nie importuje `vulkan-1.dll`.
 - Klient z `SDL_VULKAN_LIBRARY=me-no-vulkan-here.dll` (SDL nie znajduje Vulkana, jak bez Vulkan Runtime): `graphics: WebGPU (D3D12) on NVIDIA GeForce RTX 3070, tier Compat (...); chosen by: fallback: Vulkan: cannot open a window for it (...): no Vulkan driver on this computer`; menu gry i scena rysują się (234 FPS w Debug).
 - `graphics.api = webgpu` w `prefs.json` gracza: WebGPU D3D12, „chosen by: the player's setting”; drugi klient z `--rhi=vulkan` w tym samym czasie: Vulkan 1.3 Full. `fullTier: false` w ustawieniach Rendering: Vulkan, poziom Compat („Project Settings > Rendering > Full tier off”).
+
+## Etap 6: renderer w przeglądarce
+
+Próba `packages/me.graphics.webgpu/web` (`build.bat web`, Emscripten 7.0.0, emdawnwebgpu v20261113.214538, `-O3`, `-sASYNCIFY`) w Chromium 156 na tej samej karcie (RTX 3070), canvas 1280×720, `?bench` (klatki bez czekania na odświeżenie), średnia z 30 klatek po rozgrzaniu. Poziom Compat.
+
+| scena | klatka | CPU `SceneRenderer::render` | CPU tłumaczenie | GPU |
+|---|---|---|---|---|
+| simple | 1.93 ms | 0.09 ms | 0.26 ms | 0.67 ms |
+| many | 6.98 ms | 3.95 ms | 0.38 ms | 4.50 ms |
+
+- Nie porównuje się wprost z tabelami desktopowymi (inna rozdzielczość, średnia zamiast p10, inny kompilator i środowisko). Rząd wielkości: nagrywanie sceny many w wasm ok. 1,5× dłużej niż natywnie na WebGPU D3D12 (2.73 ms p10 w 1920×1080, etap 4).
+- 0 błędów WebGPU w obu scenach. Rozmiar: wasm 3.0 MB (1.05 MB gzip), js 232 KB, shadery 0.5 MB.
+- Desktop po zmianach etapu 6 (`init()` z limitami poziomu, zapasowe zapytanie znaczników czasu): `render_tests --gpu` na Vulkanie Compat i WebGPU D3D12: 706 sprawdzeń, 0 niezaliczonych; Vulkan Full: 707, tylko znany test GTAO (`rhi.md`, otwarte sprawy). Ścieżka Full bez zmian (limity działają tylko na Compat).

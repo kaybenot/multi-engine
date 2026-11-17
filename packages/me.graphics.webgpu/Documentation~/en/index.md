@@ -59,3 +59,7 @@ Details and limits: `docs/design/rhi.md`.
 ## Tests
 
 `webgpu_tests` checks the adapters (D3D12, D3D11, Vulkan, WARP), the WGSL fixes and the choice of API (Vulkan hidden from SDL: Auto ends on WebGPU, `--rhi=vulkan` ends with a message), and compiles every engine shader in Dawn; `--wgsl <folder>` adds the files of the Shader Graph / VFX Graph tests. Rendering is tested by `render_tests --gpu <prefix> --rhi=webgpu` (and `webgpu-d3d11`, `webgpu-vulkan`, `webgpu-warp`).
+
+## In a browser (probe)
+
+`packages/me.graphics.webgpu/web` builds the C++ renderer with this backend for a browser (Emscripten, the browser's WebGPU through emdawnwebgpu): the engine's test scenes, without C# or networking. It checks whether the renderer and the RHI suit a browser; it is not a game export. Build: `build.bat web` (needs emsdk: `set EMSDK=<emsdk folder>`), then an http server in `build\web` (e.g. `py -m http.server -d build\web`) and `me_web_probe.html` in a browser with WebGPU. `?scene=many` picks the second scene, `?bench` draws without waiting for the display refresh. Results and what a game in a browser still needs: `docs/design/rhi.md` §13.

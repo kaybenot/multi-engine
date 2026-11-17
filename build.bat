@@ -8,6 +8,9 @@ rem    build.bat test             buduje i uruchamia testy silnika (C++ i C#, ko
 rem                               ida tez na PostgreSQL / MySQL, gdy ustawione sa ME_TEST_POSTGRES / ME_TEST_MYSQL)
 rem    build.bat editor [args]    buduje i uruchamia edytor (np. --project D:\Gry\MojaGra)
 rem    build.bat clean            usuwa build\ i bin\
+rem    build.bat web              proba renderera w przegladarce (Emscripten, WebGPU przegladarki): build\web\me_web_probe.html;
+rem                               wymaga emsdk (zmienna EMSDK albo emcc w PATH) i shaderow .wgsl z wczesniejszego builda
+rem                               (packages\me.graphics.webgpu\web\CMakeLists.txt)
 rem
 rem  Po kazdym budowaniu w build\<Config>\sdk powstaje SDK silnika (cmake --install): naglowki,
 rem  biblioteki i find_package(MultiEngine) - z niego edytor buduje package C++ projektow, a autorzy
@@ -33,6 +36,7 @@ if /i "%~1"=="release" ( set "CONFIG=Release" & shift & goto args )
 if /i "%~1"=="debug"   ( set "CONFIG=Debug"   & shift & goto args )
 if /i "%~1"=="test"    ( set "ACTION=test"    & shift & goto args )
 if /i "%~1"=="clean"   ( set "ACTION=clean"   & shift & goto args )
+if /i "%~1"=="web"     ( set "ACTION=web"     & shift & goto args )
 if /i "%~1"=="editor"  ( set "ACTION=editor"  & shift & goto collect_editor )
 echo Nieznany argument: %~1
 exit /b 2
@@ -50,6 +54,9 @@ if /i "%ACTION%"=="clean" (
     exit /b 0
 )
 
+rem The web probe needs no C# and no MSVC compiler, only CMake and Ninja (found below with MSVC).
+if /i "%ACTION%"=="web" goto msvc
+
 rem ---------------------------------------------------------------- C#
 echo.
 echo === [1/3] C# silnika (dotnet build, %CONFIG%) ===
@@ -59,6 +66,7 @@ rem Documentation site (bin\docs) from the /// comments of Engine.Managed + docs
 dotnet bin\tools\Engine.Tools.dll docs || echo UWAGA: nie udalo sie wygenerowac dokumentacji ^(bin\docs^).
 
 rem ---------------------------------------------------------------- MSVC
+:msvc
 echo.
 echo === [2/3] Srodowisko MSVC ===
 where cl >nul 2>nul && goto have_msvc
@@ -81,6 +89,7 @@ if defined VSINSTALLDIR if exist "%VSINSTALLDIR%Common7\IDE\CommonExtensions\Mic
 
 rem ---------------------------------------------------------------- C++
 echo.
+if /i "%ACTION%"=="web" goto web
 echo === [3/3] C++ (CMake, %CONFIG%) ===
 where cmake >nul 2>nul || ( echo BLAD: nie znaleziono cmake. & exit /b 1 )
 set "BUILDDIR=build\%CONFIG%"
@@ -147,4 +156,17 @@ if /i "%ACTION%"=="editor" (
     echo === Edytor ===
     start "Multi Engine Editor" "%BIN%\editor.exe" !EDITORARGS!
 )
+exit /b 0
+
+rem ---------------------------------------------------------------- web probe (Emscripten)
+:web
+echo.
+echo === Proba w przegladarce (Emscripten) ===
+if defined EMSDK if exist "%EMSDK%\emsdk_env.bat" call "%EMSDK%\emsdk_env.bat" >nul 2>nul
+where emcc >nul 2>nul || ( echo BLAD: nie znaleziono Emscriptena: ustaw EMSDK na folder emsdk ^(np. set EMSDK=D:\Apps\emsdk^) albo dodaj emcc do PATH. & exit /b 1 )
+if not exist "build\%CONFIG%\shaders\*.wgsl" ( echo BLAD: brak shaderow .wgsl w build\%CONFIG%\shaders: najpierw build.bat %CONFIG%. & exit /b 1 )
+call emcmake cmake -S packages\me.graphics.webgpu\web -B build\web -G Ninja -DCMAKE_BUILD_TYPE=Release "-DME_SHADER_DIR=%CD%\build\%CONFIG%\shaders" || exit /b 1
+cmake --build build\web || exit /b 1
+echo.
+echo Gotowe: build\web\me_web_probe.html  (serwer http w tym folderze, np. py -m http.server -d build\web, i przegladarka z WebGPU)
 exit /b 0

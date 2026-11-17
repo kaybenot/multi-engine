@@ -205,6 +205,9 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     ctx_ = &context;
     rhi::Device& device = *ctx_;
     const rhi::Caps& caps = device.caps();
+    // the defaults within the tier too (setQuality / setShadowSettings limit what is set later)
+    quality_ = tierLimits(quality_, caps.tier);
+    shadowSettings_ = tierLimits(shadowSettings_, caps.tier);
     alignment_ = std::max({size_t{16}, static_cast<size_t>(caps.uniformOffsetAlignment), static_cast<size_t>(caps.storageOffsetAlignment)});
     depthClamp_ = caps.depthClamp;
     // MSAA: the counts usable for the HDR color, the depth and the normals (rendered, then sampled by the resolve)
