@@ -396,6 +396,22 @@ void EditorApp::drawProjectSettings() {
         changed |= drawShadowSettings(r.shadows);
         ImGui::Spacing();
         changed |= drawRendererFeatures(r.features);
+
+        ImGui::SeparatorText(tr("Graphics API (game builds)"));
+        const char* apis[] = {tr("Auto (Vulkan, else WebGPU)"), tr("Vulkan first"), tr("WebGPU first")};
+        int api = static_cast<int>(r.graphicsApi);
+        if (ImGui::Combo(tr("Graphics API"), &api, apis, 3)) {
+            r.graphicsApi = static_cast<GraphicsApi>(api);
+            changed = true;
+        }
+        help(tr("What a game client tries first. When it cannot run on the player's computer the client uses the other API "
+                "(WebGPU needs the package Graphics (WebGPU)). A player's choice in the game's settings (C#: GraphicsSettings.SetApi) "
+                "and --rhi on the command line come before this. The editor always draws with Vulkan."));
+        if (r.graphicsApi == GraphicsApi::WebGPU && !packages_.enabled("me.graphics.webgpu"))
+            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("The package Graphics (WebGPU) is off: game builds use Vulkan."));
+        changed |= ImGui::Checkbox(tr("Full tier"), &r.fullTier);
+        help(tr("Off: game clients use the Compat tier on every computer (simpler clouds, water and fog, no GTAO or SSR, at most 2 shadow "
+                "cascades), to test how the game looks on older graphics cards. The editor: Preferences > Graphics > Compat tier preview."));
         if (changed) s.set(r);
     } else if (settingsPage_ == "Packages") {
         ImGui::TextWrapped("%s", tr("Packages used by this project are managed in the Package Manager."));

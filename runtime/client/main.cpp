@@ -14,8 +14,15 @@
 // there); full: only Full (fails on cards without it). --rhi: the graphics API: Vulkan, or WebGPU through
 // Dawn when the game has the package me.graphics.webgpu (always the Compat tier).
 //
+// The graphics API (docs/design/rhi.md §7): Vulkan (Full, else Compat), and when it cannot run, WebGPU
+// (D3D12, else D3D11, else Vulkan through Dawn) if the game has the package; else a message saying
+// what the game needs. The first API to try comes from, last one wins: Project Settings > Rendering
+// (graphicsApi, fullTier), the player's choice (C#: GraphicsSettings.SetApi, "graphics.api" in
+// prefs.json), --rhi / --tier. An API named by --rhi runs or fails, without the other one.
+//
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
-// F3 shows the cells of a streaming map (an open world) around the camera.
+// F3 shows the debug overlay: the graphics API, adapter and tier and why they were chosen, and the cells
+// of a streaming map (an open world) around the camera.
 //
 // Where it plays (GameSession, docs/design/singleplayer.md): a game with a local server
 // (singleplayer / both) runs the server in this process and plays through an in-memory network;
@@ -66,6 +73,48 @@ using namespace me;
 
 namespace {
 
+// The player's prefs file: the same place as C# Prefs uses for the client (PrefsLocation in
+// managed/Engine.Managed/Data/Prefs.cs; keep the two the same): --user-data, Saved/ next to the game
+// (Player > Prefs in the game folder) or the user folder (%APPDATA%\Company\Game).
+std::filesystem::path playerPrefsFile(const GameRuntime& game, const std::string& userData) {
+    namespace fs = std::filesystem;
+    auto u8 = [](const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); };
+    if (!userData.empty()) return u8(userData) / "prefs.json";
+    const ProjectSettings& settings = game.config().settings;
+    if (settings.player.prefsInGameFolder) return game.directory() / "Saved" / "prefs.json";
+    auto safeName = [](const std::string& name) {  // as SafeName in Prefs.cs: invalid file name characters become _, then trimmed
+        std::string out;
+        for (unsigned char c : name) {
+            const bool invalid = c < 32 || std::strchr("<>:\"/\\|?*", c) != nullptr;
+            out += invalid ? '_' : static_cast<char>(c);
+        }
+        while (!out.empty() && (out.front() == '.' || out.front() == ' ')) out.erase(out.begin());
+        while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+        return out;
+    };
+    fs::path base;
+#ifdef _WIN32
+    if (const wchar_t* appData = _wgetenv(L"APPDATA")) base = appData;
+#else
+    if (const char* config = std::getenv("XDG_CONFIG_HOME"); config && *config) base = config;
+    else if (const char* home = std::getenv("HOME")) base = fs::path(home) / ".config";
+#endif
+    if (base.empty()) return {};
+    const std::string company = safeName(settings.player.company);
+    std::string product = safeName(game.config().productName());
+    if (product.empty()) product = "Game";
+    return (company.empty() ? base / u8(product) : base / u8(company) / u8(product)) / "prefs.json";
+}
+
+// The graphics API the player chose in the game's settings ("graphics.api" in prefs.json: auto, vulkan
+// or webgpu; C# GraphicsSettings.SetApi). False when there is none.
+bool playerGraphicsApi(const std::filesystem::path& prefs, GraphicsApi& out) {
+    nlohmann::json values;
+    if (prefs.empty() || !scene::readJson(prefs, values) || !values.is_object()) return false;
+    auto it = values.find("graphics.api");
+    return it != values.end() && it->is_string() && graphicsApiFromName(it->get<std::string>(), out);
+}
+
 void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
     auto colon = text.rfind(':');
     if (colon == std::string::npos) {
@@ -114,6 +163,27 @@ int main(int argc, char** argv) {
     settings.fullscreen = project.player.fullscreen;
     settings.context.vsync = project.player.vsync;
     settings.shaderDirectory = (game.directory() / "shaders").string();
+    // the graphics API and tier: the project's settings, then the player's choice, then the command line
+    {
+        const RenderingSettings& rendering = project.get<RenderingSettings>();
+        auto apply = [&](GraphicsApi api, const std::string& source) {
+            settings.context.backend = api == GraphicsApi::WebGPU   ? rhi::BackendChoice::WebGPU
+                                       : api == GraphicsApi::Vulkan ? rhi::BackendChoice::Vulkan
+                                                                    : rhi::BackendChoice::Auto;
+            settings.context.backendFallback = true;  // a setting is a preference: the other API still runs when it cannot
+            settings.context.choiceSource = source;
+        };
+        if (rendering.graphicsApi != GraphicsApi::Auto) apply(rendering.graphicsApi, "Project Settings > Rendering > Graphics API");
+        if (!rendering.fullTier) {
+            settings.context.tier = rhi::TierChoice::Compat;
+            settings.context.tierSource = "Project Settings > Rendering > Full tier off";
+        }
+        std::string userData;
+        for (int i = 1; i + 1 < argc; ++i)
+            if (std::strcmp(argv[i], "--user-data") == 0) userData = argv[i + 1];
+        if (GraphicsApi api; playerGraphicsApi(playerPrefsFile(game, userData), api))
+            apply(api, std::string("the player's setting (graphics.api = ") + graphicsApiName(api) + ")");
+    }
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) {
             parseAddress(argv[++i], serverHost, serverPort);
@@ -126,10 +196,7 @@ int main(int argc, char** argv) {
     }
 
     render::AppWindow app;
-    if (!app.init(settings, &error)) {
-        logError("{}", error);
-        return 1;
-    }
+    if (!app.init(settings, &error)) return 1;  // logged and shown to the player
     render::SceneRenderer renderer;
     if (!renderer.init(app.device(), settings.shaderDirectory, &error)) {
         logError("renderer: {}", error);
@@ -174,7 +241,7 @@ int main(int argc, char** argv) {
     std::vector<render::DrawItem> items;
     double time = 0;
     bool toggleProfile = false;
-    bool streamingOverlay = false;  // F3: the cells of a streaming map
+    bool debugOverlay = false;  // F3: graphics, the cells of a streaming map
 
     // The session: one client (offline first: it connects once it has somewhere to go and its
     // credential, package me.auth: the player may have to sign in first, in the game's own UI) and,
@@ -231,7 +298,7 @@ int main(int argc, char** argv) {
             input.focused = 0;
         }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) streamingOverlay = !streamingOverlay;
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = !debugOverlay;
     })) {
         if (session.quitRequested()) app.requestQuit();  // the game's menu: Session.Quit (ends after this frame)
         ME_PROFILE_FRAME("Client");
@@ -302,8 +369,21 @@ int main(int argc, char** argv) {
             ImGui::TextDisabled("%s #%u", host->map().c_str(), host->instanceId());
         if (profiling::Controller* control = profiling::controller(); control && control->recording())
             ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
+        if (debugOverlay) {  // F3: what draws the game and why (support asks for this first)
+            const GraphicsInfo& g = graphicsInfo();
+            ImGui::Separator();
+            ImGui::Text("%s, tier %s", g.api.c_str(), g.tier == GraphicsInfo::Tier::Full ? "Full" : "Compat");
+            ImGui::Text("%s", g.adapter.c_str());
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
+            ImGui::TextDisabled("tier: %s", g.tierReason.c_str());
+            ImGui::TextDisabled("API: %s", g.backendReason.c_str());
+            ImGui::PopTextWrapPos();
+            const FrameStats& frame = lastFrameStats();
+            if (frame.gpuMs >= 0)
+                ImGui::TextDisabled("GPU %.2f ms, %u draws, %llu triangles", frame.gpuMs, frame.drawCalls, static_cast<unsigned long long>(frame.triangles));
+        }
         ImGui::End();
-        if (streamingOverlay && host && host->cellStreamer())
+        if (debugOverlay && host && host->cellStreamer())
             render::drawStreamingOverlay(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y), *host->cellStreamer(),
                                          host->streamingCenter());
         // Loading screen: between a map change and the first state of the new map instance.

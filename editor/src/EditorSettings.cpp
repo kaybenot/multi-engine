@@ -18,6 +18,9 @@ bool EditorSettings::load(const std::filesystem::path& file) {
     compatPreview = j.value("compatPreview", compatPreview);
     openLastProject = j.value("openLastProject", openLastProject);
     runClients = j.value("runClients", runClients);
+    runClientGraphics.clear();
+    if (auto it = j.find("runClientGraphics"); it != j.end() && it->is_array())
+        for (const auto& g : *it) runClientGraphics.push_back(g.is_string() ? g.get<std::string>() : std::string());
     autosaveSeconds = j.value("autosaveSeconds", autosaveSeconds);
     theme = j.value("theme", theme);
     sortImportedFiles = j.value("sortImportedFiles", sortImportedFiles);
@@ -43,6 +46,7 @@ void EditorSettings::save(const std::filesystem::path& file) const {
     j["compatPreview"] = compatPreview;
     j["openLastProject"] = openLastProject;
     j["runClients"] = runClients;
+    j["runClientGraphics"] = runClientGraphics;
     j["autosaveSeconds"] = autosaveSeconds;
     j["theme"] = theme;
     j["sortImportedFiles"] = sortImportedFiles;

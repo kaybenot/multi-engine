@@ -275,3 +275,31 @@ render_tests.exe --gpu out\p11 --validation
 
 - WebGPU kosztuje więcej CPU (tłumaczenie na WebGPU + walidacja w Dawnie przy każdym poleceniu) i GPU (D3D12: shadery przez FXC, kopie argumentów pośrednich, blok push jako uniform). Najwięcej przy VFX: setki małych dispatchy, z których każdy pośredni kończy pass compute (otwarta sprawa w `rhi.md`).
 - Poprawność: `render_tests --gpu --vfx` na D3D12, D3D11, Vulkanie przez Dawna i WARP: 755–757 sprawdzeń, 0 niezaliczonych, 0 błędów WebGPU; obrazy D3D12 wobec Vulkana Compat: średnia różnica ≤ 0.31 (0..255), najwyżej 0.23% pikseli z różnicą > 8 (woda).
+
+## Etap 5: wybór backendu (A = punkt odniesienia, B = etap 5)
+
+Etap 5 zmienia tylko start (`AppWindow::init`, wybór adaptera WebGPU), nie pętlę klatki. Pomiar sprawdza, że Full się nie zmienił.
+
+`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx D:\important\MultiShowcase\Library\Imported`, p10, najlepszy z 6 przebiegów.
+
+| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.128 | 0.129 | +0.8% | 0.799 | 0.798 | -0.1% |
+| many | 2.631 | 2.623 | -0.3% | 5.926 | 5.974 | +0.8% |
+| outdoor | 0.392 | 0.392 | +0.0% | 2.877 | 2.877 | +0.0% |
+| vfx | 0.404 | 0.414 | +2.5% | 1.373 | 1.380 | +0.5% |
+
+- Wszystkie sceny w granicach ±2% GPU / ±3% CPU (vfx: B 0.414–0.424 ms, jak w etapach 3 i 4).
+
+### Paczka gry
+
+Kopia projektu MultiShowcase, build przez edytor (Debug):
+
+| | pliki | Dawn | `.wgsl` |
+|---|---|---|---|
+| bez pakietu `me.graphics.webgpu` | bez zmian | brak | 0 |
+| z pakietem | + `webgpu_dawn.dll` (10 838 016 B), `me.graphics.webgpu.dll` | jest | 75 |
+
+- `dumpbin /dependents` na wszystkich 236 plikach .exe / .dll builda z pakietem: żaden nie importuje `vulkan-1.dll`.
+- Klient z `SDL_VULKAN_LIBRARY=me-no-vulkan-here.dll` (SDL nie znajduje Vulkana, jak bez Vulkan Runtime): `graphics: WebGPU (D3D12) on NVIDIA GeForce RTX 3070, tier Compat (...); chosen by: fallback: Vulkan: cannot open a window for it (...): no Vulkan driver on this computer`; menu gry i scena rysują się (234 FPS w Debug).
+- `graphics.api = webgpu` w `prefs.json` gracza: WebGPU D3D12, „chosen by: the player's setting”; drugi klient z `--rhi=vulkan` w tym samym czasie: Vulkan 1.3 Full. `fullTier: false` w ustawieniach Rendering: Vulkan, poziom Compat („Project Settings > Rendering > Full tier off”).

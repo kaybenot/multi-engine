@@ -160,9 +160,9 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         if (error) *error = "Vulkan is not installed on this computer (no Vulkan driver). " + std::string(kRequirement);
         return false;
     }
-    if (const uint32_t v = volkGetInstanceVersion(); v < VK_API_VERSION_1_2) {
+    if (const uint32_t v = volkGetInstanceVersion(); v < VK_API_VERSION_1_1) {
         if (error)
-            *error = "Vulkan 1.2 or newer is required, this computer has Vulkan " + versionText(v) + ". " + kRequirement +
+            *error = "Vulkan 1.1 or newer is required, this computer has Vulkan " + versionText(v) + ". " + kRequirement +
                      " Updating the graphics driver may help.";
         return false;
     }
@@ -269,7 +269,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     const bool full = allowFull && chosen.missingFull.empty();
     caps_.tier = full ? rhi::Tier::Full : rhi::Tier::Compat;
     if (full) caps_.tierReason = "the device has everything the Full tier needs";
-    else if (!allowFull) caps_.tierReason = "Compat requested (--tier=compat)";
+    else if (!allowFull) caps_.tierReason = "Compat requested (" + (settings_.tierSource.empty() ? std::string("TierChoice::Compat") : settings_.tierSource) + ")";
     else {
         caps_.tierReason = "missing for the Full tier: ";
         for (size_t i = 0; i < chosen.missingFull.size(); ++i) caps_.tierReason += (i ? ", " : "") + chosen.missingFull[i];

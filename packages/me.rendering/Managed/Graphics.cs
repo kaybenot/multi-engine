@@ -51,6 +51,12 @@ public static class Graphics
     /// <summary>Why this tier: e.g. "Compat requested (--tier=compat)" or what the device lacks for Full.</summary>
     public static string TierReason => Text(0);
 
+    /// <summary>
+    /// Why this API and adapter: what asked for it (the project, the player's setting, <c>--rhi</c>) and what
+    /// was tried before it, e.g. "fallback: Vulkan: no Vulkan driver on this computer".
+    /// </summary>
+    public static string BackendReason => Text(3);
+
     /// <summary>The graphics card (e.g. "NVIDIA GeForce RTX 3070").</summary>
     public static string Adapter => Text(1);
 

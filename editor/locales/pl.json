@@ -1184,6 +1184,26 @@
     "Compat tier preview": "Podgląd poziomu Compat",
     "The editor draws the scene and the game view the way devices of the Compat tier do (Vulkan 1.1, WebGPU):\nsimpler clouds, water and fog, no ambient occlusion or screen-space reflections, at most 2 shadow cascades.": "Edytor rysuje scenę i widok gry tak jak urządzenia poziomu Compat (Vulkan 1.1, WebGPU):\nprostsze chmury, woda i mgła, bez okluzji otoczenia i odbić w przestrzeni ekranu, najwyżej 2 kaskady cieni.",
     "Takes effect after the editor restarts.": "Zadziała po ponownym uruchomieniu edytora.",
-    "Graphics: {}, tier {}": "Grafika: {}, poziom {}"
+    "Graphics: {}, tier {}": "Grafika: {}, poziom {}",
+    "Graphics API (game builds)": "API grafiki (buildy gry)",
+    "Auto (Vulkan, else WebGPU)": "Auto (Vulkan, inaczej WebGPU)",
+    "Vulkan first": "Najpierw Vulkan",
+    "WebGPU first": "Najpierw WebGPU",
+    "Graphics API": "API grafiki",
+    "What a game client tries first. When it cannot run on the player's computer the client uses the other API (WebGPU needs the package Graphics (WebGPU)). A player's choice in the game's settings (C#: GraphicsSettings.SetApi) and --rhi on the command line come before this. The editor always draws with Vulkan.": "Co klient gry próbuje najpierw. Gdy to API nie działa na komputerze gracza, klient używa drugiego (WebGPU wymaga pakietu Grafika (WebGPU)). Wybór gracza w ustawieniach gry (C#: GraphicsSettings.SetApi) i --rhi w wierszu poleceń mają pierwszeństwo. Edytor zawsze rysuje Vulkanem.",
+    "The package Graphics (WebGPU) is off: game builds use Vulkan.": "Pakiet Grafika (WebGPU) jest wyłączony: buildy gry używają Vulkana.",
+    "Full tier": "Poziom Full",
+    "Off: game clients use the Compat tier on every computer (simpler clouds, water and fog, no GTAO or SSR, at most 2 shadow cascades), to test how the game looks on older graphics cards. The editor: Preferences > Graphics > Compat tier preview.": "Wyłączony: klienci gry używają poziomu Compat na każdym komputerze (prostsze chmury, woda i mgła, bez GTAO i SSR, najwyżej 2 kaskady cieni), żeby sprawdzić, jak gra wygląda na starszych kartach. Edytor: Preferencje > Grafika > Podgląd poziomu Compat.",
+    "As the game (Auto)": "Jak gra (Auto)",
+    "Vulkan": "Vulkan",
+    "Vulkan, Compat tier": "Vulkan, poziom Compat",
+    "WebGPU (Direct3D 12)": "WebGPU (Direct3D 12)",
+    "WebGPU (Direct3D 11)": "WebGPU (Direct3D 11)",
+    "WebGPU (Vulkan)": "WebGPU (Vulkan)",
+    "WebGPU (WARP, on the CPU)": "WebGPU (WARP, na procesorze)",
+    "Client {} ({})": "Klient {} ({})",
+    "Graphics of the clients": "Grafika klientów",
+    "The flags are --rhi / --tier of the game client; F3 in a client shows what it draws with and why.": "To flagi --rhi / --tier klienta gry; F3 w kliencie pokazuje, czym rysuje i dlaczego.",
+    "WebGPU needs the package Graphics (WebGPU) (Package Manager) and a new build.": "WebGPU wymaga pakietu Grafika (WebGPU) (Menedżer pakietów) i nowego builda."
   }
 }

@@ -5,6 +5,7 @@
 #include <map>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -49,17 +50,25 @@ bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* 
     const std::string_view a = arg ? arg : "";
     if (a.rfind("--rhi=", 0) == 0) {
         const std::string_view v = a.substr(6);
-        if (v == "auto") settings.backend = rhi::BackendChoice::Auto;
-        else if (v == "vulkan") settings.backend = rhi::BackendChoice::Vulkan;
-        else if (v == "webgpu") {
+        if (v == "auto") {
+            settings.backend = rhi::BackendChoice::Auto;
+            settings.backendFallback = true;
+        } else if (v == "vulkan") {
+            settings.backend = rhi::BackendChoice::Vulkan;
+            settings.backendFallback = false;
+        } else if (v == "webgpu") {
             settings.backend = rhi::BackendChoice::WebGPU;
             settings.webgpuAdapter.clear();
+            settings.backendFallback = false;
         } else if (v == "webgpu-d3d12" || v == "webgpu-d3d11" || v == "webgpu-vulkan" || v == "webgpu-warp") {
             settings.backend = rhi::BackendChoice::WebGPU;
             settings.webgpuAdapter = std::string(v.substr(7));
-        } else if (error) {
-            *error = "--rhi=" + std::string(v) + ": expected auto, vulkan, webgpu, webgpu-d3d12, webgpu-d3d11, webgpu-vulkan or webgpu-warp";
+            settings.backendFallback = false;
+        } else {
+            if (error) *error = "--rhi=" + std::string(v) + ": expected auto, vulkan, webgpu, webgpu-d3d12, webgpu-d3d11, webgpu-vulkan or webgpu-warp";
+            return true;
         }
+        settings.choiceSource = std::string(a);
         return true;
     }
     if (a.rfind("--tier=", 0) == 0) {
@@ -67,7 +76,11 @@ bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* 
         if (v == "auto") settings.tier = rhi::TierChoice::Auto;
         else if (v == "full") settings.tier = rhi::TierChoice::Full;
         else if (v == "compat") settings.tier = rhi::TierChoice::Compat;
-        else if (error) *error = "--tier=" + std::string(v) + ": expected auto, full or compat";
+        else {
+            if (error) *error = "--tier=" + std::string(v) + ": expected auto, full or compat";
+            return true;
+        }
+        settings.tierSource = std::string(a);
         return true;
     }
     return false;
@@ -133,53 +146,96 @@ VulkanContext* AppWindow::vulkan() { return vulkanContextOf(backend_.get()); }
 
 bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     shaderDirectory_ = settings.shaderDirectory;
-    // --- the API: Vulkan, or one a package provides (Auto: Vulkan; the fallback chain is docs/design/rhi.md §7)
-    const rhi::Backend api = settings.context.backend == rhi::BackendChoice::WebGPU ? rhi::Backend::WebGPU : rhi::Backend::Vulkan;
-    const WindowBackendFactory factory = findWindowBackend(api);
-    if (!factory) {
-        const std::string why = std::string(apiName(api)) + " is not available: its package (me.graphics.webgpu) is not part of this build";
-        if (error) *error = why;
-        logError("{}", why);
-        return false;
-    }
-    backend_ = factory();
-
+    const ContextSettings& context = settings.context;
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         if (error) *error = std::string("SDL_Init: ") + SDL_GetError();
         return false;
     }
     sdl_ = true;
-    SDL_WindowFlags flags = static_cast<SDL_WindowFlags>(backend_->windowFlags()) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
-    if (settings.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;  // borderless at desktop resolution
-    window_ = SDL_CreateWindow(settings.title.c_str(), settings.width, settings.height, flags);
-    if (!window_) {
-        // without a Vulkan driver (vulkan-1.dll) SDL cannot make a Vulkan window: say so instead of quitting silently
-        const std::string sdl = SDL_GetError();
-        if (error) *error = "SDL_CreateWindow: " + sdl;
-        const std::string text = "The game cannot open its window: " + sdl +
-                                 "\n\nIt needs a graphics card and driver with Vulkan 1.1 or newer. Updating the graphics driver may help.";
+
+    // --- the API (docs/design/rhi.md §7): the one asked for first, then (backendFallback) the other.
+    // Each attempt gets a new hidden window: Vulkan needs SDL_WINDOW_VULKAN, which cannot be created
+    // without a Vulkan driver at all, and a failed attempt may leave its surface on the window.
+    const rhi::Backend first = context.backend == rhi::BackendChoice::WebGPU ? rhi::Backend::WebGPU : rhi::Backend::Vulkan;
+    std::vector<rhi::Backend> order{first};
+    if (context.backendFallback) order.push_back(first == rhi::Backend::Vulkan ? rhi::Backend::WebGPU : rhi::Backend::Vulkan);
+    const bool webgpuAvailable = static_cast<bool>(findWindowBackend(rhi::Backend::WebGPU));
+    std::string tried;  // one line "<API>: <why>" for every API that did not run
+    auto failed = [&](rhi::Backend api, const std::string& why) {
+        tried += std::string(apiName(api)) + ": " + why + "\n";
+        logWarn("graphics: {} cannot run here: {}", apiName(api), why);
+    };
+    rhi::Backend api = first;
+    for (const rhi::Backend candidate : order) {
+        const WindowBackendFactory factory = findWindowBackend(candidate);
+        if (!factory) {
+            // the fallback skips a missing package quietly; an API asked for by name says why it is not there
+            if (candidate == first) failed(candidate, "its package (me.graphics.webgpu) is not part of this build");
+            continue;
+        }
+        if (candidate == rhi::Backend::WebGPU && context.tier == rhi::TierChoice::Full) {
+            failed(candidate, "the Full tier was asked for (--tier=full) and WebGPU has only the Compat tier");
+            continue;
+        }
+        std::unique_ptr<WindowBackend> backend = factory();
+        SDL_WindowFlags flags = static_cast<SDL_WindowFlags>(backend->windowFlags()) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                SDL_WINDOW_HIDDEN;
+        if (settings.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;  // borderless at desktop resolution
+        window_ = SDL_CreateWindow(settings.title.c_str(), settings.width, settings.height, flags);
+        if (!window_) {
+            // without a Vulkan driver (vulkan-1.dll) SDL cannot make a Vulkan window
+            failed(candidate, std::string("cannot open a window for it (") + SDL_GetError() + ")" +
+                                  (candidate == rhi::Backend::Vulkan ? ": no Vulkan driver on this computer" : ""));
+            continue;
+        }
+        std::string why;
+        if (backend->init(window_, context, &why)) {
+            backend_ = std::move(backend);
+            api = candidate;
+            break;
+        }
+        backend->shutdown();
+        backend.reset();
+        SDL_DestroyWindow(window_);
+        window_ = nullptr;
+        failed(candidate, why);
+    }
+    if (!backend_) {
+        std::string text = settings.title + " cannot start its graphics.\n\n" + tried + "\nIt needs a graphics card with Vulkan 1.1 or newer";
+        text += webgpuAvailable ? ", or one with Direct3D 12 or Direct3D 11 (feature level 11) for WebGPU." : ".";
+        text += " Updating the graphics driver may help.";
+        if (error) *error = text;
         logError("{}", text);  // in the log before the box waits for the player
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), text.c_str(), nullptr);
+        if (settings.errorDialogs) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), text.c_str(), nullptr);
         return false;
     }
     if (settings.maximized) SDL_MaximizeWindow(window_);
 
-    std::string apiError;
-    if (!backend_->init(window_, settings.context, &apiError)) {
-        const std::string why = std::string(apiName(api)) + ": " + apiError;
-        if (error) *error = why;
-        logError("{}", why);  // in the log before the box waits for the player
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), apiError.c_str(), nullptr);  // the window is still hidden
-        return false;
+    // why this API: what asked for it, what failed before it, which native API WebGPU took
+    std::string reason;
+    if (!tried.empty()) {
+        reason = tried;
+        while (!reason.empty() && reason.back() == '\n') reason.pop_back();
+        for (char& c : reason)
+            if (c == '\n') c = ';';
+        reason = "fallback: " + reason;
+    } else if (!context.choiceSource.empty()) {
+        reason = context.choiceSource;
+    } else {
+        reason = api == rhi::Backend::Vulkan ? "the first choice (Vulkan)" : "WebGPU asked for";
     }
+    const rhi::Caps& caps = backend_->device().caps();
+    if (!caps.adapterReason.empty()) reason += "; " + caps.adapterReason;
+    logInfo("graphics: {} on {}, tier {} ({}); chosen by: {}", caps.apiVersion, caps.adapterName, rhi::tierName(caps.tier), caps.tierReason, reason);
     {  // for C# (Graphics.Backend, Graphics.Tier) and whoever else asks
-        const rhi::Caps& caps = backend_->device().caps();
         GraphicsInfo info;
         info.backend = caps.backend == rhi::Backend::WebGPU ? GraphicsInfo::Backend::WebGPU : GraphicsInfo::Backend::Vulkan;
         info.tier = caps.tier == rhi::Tier::Compat ? GraphicsInfo::Tier::Compat : GraphicsInfo::Tier::Full;
         info.tierReason = caps.tierReason;
+        info.backendReason = reason;
         info.adapter = caps.adapterName;
         info.api = caps.apiVersion;
+        info.webgpuAvailable = webgpuAvailable;
         setGraphicsInfo(info);
     }
 

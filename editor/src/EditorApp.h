@@ -527,8 +527,10 @@ private:
     void drawBuildSettings();
     void startGameBuild(bool runAfter, bool scriptsJustBuilt = false);
     void onGameBuildFinished(bool ok);
+    std::string addClientGraphics_;  // Build Settings: the graphics of the next "+ client"
     void runServer();
-    void runClient();
+    // flags: the client's graphics as command-line flags (EditorSettings::runClientGraphics); empty = the game's choice
+    void runClient(const std::string& graphics = {});
     void stopGame();
     void rebuildEditorFromSource();
 

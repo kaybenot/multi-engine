@@ -525,6 +525,7 @@ struct Caps {
     std::string adapterName;
     std::string apiVersion;          // e.g. "Vulkan 1.3.0"
     std::string driver;              // e.g. "NVIDIA 616.92"
+    std::string adapterReason;       // WebGPU: why this native API (the ones tried before it); empty when the first one worked
     bool depthClamp = false;
     bool shaderInt64 = false;
     bool bufferDeviceAddress = false;  // Full only

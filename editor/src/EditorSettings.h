@@ -19,6 +19,9 @@ struct EditorSettings {
     bool showServerMarkers = true;            // draw ServerOnly entities (spawners, ...) in edit mode
     bool openLastProject = false;             // skip the hub at start
     int runClients = 2;                       // Build & Run: clients started with the server
+    // Build & Run: the graphics of each client (index = client), as command-line flags: "" (the game's
+    // own choice), "--rhi=vulkan", "--rhi=vulkan --tier=compat", "--rhi=webgpu", "--rhi=webgpu-d3d11", ...
+    std::vector<std::string> runClientGraphics;
     int autosaveSeconds = 60;                 // recovery copy of an unsaved scene (0 = off)
     std::string theme = "Multi Dark";
     bool compatPreview = false;               // Preferences > Graphics: the editor draws with the Compat tier (after a restart)

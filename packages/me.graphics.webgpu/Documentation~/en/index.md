@@ -2,11 +2,11 @@
 
 A second graphics API for the renderer: WebGPU through Dawn, with Direct3D 12, Direct3D 11, Vulkan or WARP (Direct3D 12 on the CPU) underneath. A game with this package also runs on computers without a usable Vulkan driver, at the Compat tier of the renderer ([Graphics](package:me.graphics), [Universal Render Pipeline](package:me.render.universal)): the same scenes, materials, terrain, water and VFX, with the most expensive effects simplified.
 
-The package is optional: a game build carries Dawn (`webgpu_dawn.dll`, about 11 MB) only when the project enables the package.
+The package is optional: a game build carries Dawn (`webgpu_dawn.dll`, about 11 MB), `me.graphics.webgpu.dll` and the `.wgsl` shaders only when the project enables the package. No file of the build imports `vulkan-1.dll`, so a game with the package starts on Windows without Vulkan.
 
 ## How to use it
 
-Once loaded, the package registers an `AppWindow` backend. The game client picks it with a flag:
+Once loaded, the package registers an `AppWindow` backend. The game client goes over to WebGPU by itself when Vulkan cannot run (no Vulkan driver, a card without Vulkan 1.1): it tries Direct3D 12, then Direct3D 11, then Vulkan through Dawn, graphics cards only. `client.log` and the F3 overlay say why it chose WebGPU. A game can also start with WebGPU: Project Settings → Rendering → Graphics API → WebGPU first, or the player's choice (C# `GraphicsSettings.SetApi`, [rendering data](package:me.rendering)). A flag forces one API (without going back to Vulkan, for testing):
 
 ```
 Game.exe --rhi=webgpu            Direct3D 12 (the default)
@@ -14,6 +14,8 @@ Game.exe --rhi=webgpu-d3d11      Direct3D 11
 Game.exe --rhi=webgpu-vulkan     Vulkan through Dawn
 Game.exe --rhi=webgpu-warp       Direct3D 12 on the CPU (WARP, no graphics card needed)
 ```
+
+In the editor: Build Settings → Graphics of the clients: each Build And Run client with its own API (e.g. one on Vulkan and one on WebGPU D3D11 on the same server). The editor itself draws with Vulkan.
 
 The log (`client.log`) says what the game draws with, e.g. `WebGPU: NVIDIA GeForce RTX 3070 (WebGPU (D3D12), ...)`. In C#, `Graphics.Backend` is then `GraphicsBackend.WebGPU` and `Graphics.Tier` is `GraphicsTier.Compat`.
 
@@ -56,4 +58,4 @@ Details and limits: `docs/design/rhi.md`.
 
 ## Tests
 
-`webgpu_tests` checks the adapters (D3D12, D3D11, Vulkan, WARP) and the WGSL fixes, and compiles every engine shader in Dawn; `--wgsl <folder>` adds the files of the Shader Graph / VFX Graph tests. Rendering is tested by `render_tests --gpu <prefix> --rhi=webgpu` (and `webgpu-d3d11`, `webgpu-vulkan`, `webgpu-warp`).
+`webgpu_tests` checks the adapters (D3D12, D3D11, Vulkan, WARP), the WGSL fixes and the choice of API (Vulkan hidden from SDL: Auto ends on WebGPU, `--rhi=vulkan` ends with a message), and compiles every engine shader in Dawn; `--wgsl <folder>` adds the files of the Shader Graph / VFX Graph tests. Rendering is tested by `render_tests --gpu <prefix> --rhi=webgpu` (and `webgpu-d3d11`, `webgpu-vulkan`, `webgpu-warp`).

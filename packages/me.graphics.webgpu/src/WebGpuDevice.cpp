@@ -289,95 +289,128 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
 #endif
     if (!surface_) return fail("wgpuInstanceCreateSurface failed (this platform needs its surface source)");
 
-    // ---- adapter: d3d12 (default), d3d11, vulkan, warp
+    // ---- adapter and device: the native API asked for (--rhi=webgpu-d3d11, ...), else the first of
+    // D3D12, D3D11, Vulkan with a graphics card that gives a device. WARP (Direct3D on the CPU) only
+    // when asked for: a game drawn by the processor is not playable, a clear message is better.
     const std::string& want = settings.webgpuAdapter;
-    WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-    ao.powerPreference = WGPUPowerPreference_HighPerformance;
-    ao.compatibleSurface = surface_;
-    ao.backendType = want == "d3d11" ? WGPUBackendType_D3D11 : want == "vulkan" ? WGPUBackendType_Vulkan : WGPUBackendType_D3D12;
-#ifdef _WIN32
-    AdapterLuidC luid{};
-    if (want == "warp") {
-        if (!warpLuid(luid.luid)) return fail("WARP (Direct3D on the CPU) is not available on this computer");
-        luid.chain.sType = WGPUSType_RequestAdapterOptionsLUID;
-        ao.nextInChain = &luid.chain;
-    }
-#endif
-    struct AdapterResult {
-        WGPUAdapter adapter = nullptr;
-        std::string message;
-    } ar;
-    WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-    acb.mode = WGPUCallbackMode_WaitAnyOnly;
-    acb.callback = [](WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message, void* u, void*) {
-        auto* r = static_cast<AdapterResult*>(u);
-        if (status == WGPURequestAdapterStatus_Success) r->adapter = adapter;
-        else r->message = text(message);
-    };
-    acb.userdata1 = &ar;
-    waitFor(instance_, wgpuInstanceRequestAdapter(instance_, &ao, acb));
-    adapter_ = ar.adapter;
-    if (!adapter_) return fail("no WebGPU adapter for " + (want.empty() ? std::string("d3d12") : want) + (ar.message.empty() ? "" : ": " + ar.message));
+    const bool automatic = want.empty();
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
-    wgpuAdapterGetInfo(adapter_, &info);
-    WGPULimits adapterLimits = WGPU_LIMITS_INIT;
-    wgpuAdapterGetLimits(adapter_, &adapterLimits);
-
-    // ---- device: the optional features the renderer uses when they exist, the adapter's limits
     std::vector<WGPUFeatureName> features;
-    auto optional = [&](WGPUFeatureName f) {
-        if (!wgpuAdapterHasFeature(adapter_, f)) return false;
-        features.push_back(f);
+    auto open = [&](const std::string& name, std::string* why) {
+        WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+        ao.powerPreference = WGPUPowerPreference_HighPerformance;
+        ao.compatibleSurface = surface_;
+        ao.backendType = name == "d3d11" ? WGPUBackendType_D3D11 : name == "vulkan" ? WGPUBackendType_Vulkan : WGPUBackendType_D3D12;
+#ifdef _WIN32
+        AdapterLuidC luid{};
+        if (name == "warp") {
+            if (!warpLuid(luid.luid)) {
+                *why = "WARP (Direct3D on the CPU) is not available on this computer";
+                return false;
+            }
+            luid.chain.sType = WGPUSType_RequestAdapterOptionsLUID;
+            ao.nextInChain = &luid.chain;
+        }
+#endif
+        struct AdapterResult {
+            WGPUAdapter adapter = nullptr;
+            std::string message;
+        } ar;
+        WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+        acb.mode = WGPUCallbackMode_WaitAnyOnly;
+        acb.callback = [](WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message, void* u, void*) {
+            auto* r = static_cast<AdapterResult*>(u);
+            if (status == WGPURequestAdapterStatus_Success) r->adapter = adapter;
+            else r->message = text(message);
+        };
+        acb.userdata1 = &ar;
+        waitFor(instance_, wgpuInstanceRequestAdapter(instance_, &ao, acb));
+        if (!ar.adapter) {
+            *why = "no adapter" + (ar.message.empty() ? std::string() : " (" + ar.message + ")");
+            return false;
+        }
+        WGPUAdapterInfo found = WGPU_ADAPTER_INFO_INIT;
+        wgpuAdapterGetInfo(ar.adapter, &found);
+        if (automatic && found.adapterType == WGPUAdapterType_CPU) {
+            *why = "only a CPU adapter (" + text(found.device) + ")";
+            wgpuAdapterInfoFreeMembers(found);
+            wgpuAdapterRelease(ar.adapter);
+            return false;
+        }
+        WGPULimits adapterLimits = WGPU_LIMITS_INIT;
+        wgpuAdapterGetLimits(ar.adapter, &adapterLimits);
+
+        // the device: the optional features the renderer uses when they exist, the adapter's limits
+        features.clear();
+        auto optional = [&](WGPUFeatureName f) {
+            if (!wgpuAdapterHasFeature(ar.adapter, f)) return false;
+            features.push_back(f);
+            return true;
+        };
+        timestampQueries_ = optional(WGPUFeatureName_TimestampQuery);
+        float32Filterable_ = optional(WGPUFeatureName_Float32Filterable);
+        depthClip_ = optional(WGPUFeatureName_DepthClipControl);
+        rg11b10Renderable_ = optional(WGPUFeatureName_RG11B10UfloatRenderable);
+        optional(WGPUFeatureName_TextureCompressionBC);
+        optional(WGPUFeatureName_Depth32FloatStencil8);
+        adapterLimits.maxImmediateSize = WGPU_LIMIT_U32_UNDEFINED;  // push constants are uniform blocks (WgslFixup.h)
+        // D3D: shaders through FXC (d3dcompiler_47.dll, part of Windows), not DXC (not installed on players' computers)
+        static const char* disabledToggles[] = {"use_dxc"};
+        WGPUDawnTogglesDescriptor toggles = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
+        toggles.disabledToggleCount = 1;
+        toggles.disabledToggles = disabledToggles;
+        WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+        dd.nextInChain = &toggles.chain;
+        dd.label = sv("Multi Engine");
+        dd.requiredFeatureCount = features.size();
+        dd.requiredFeatures = features.data();
+        dd.requiredLimits = &adapterLimits;
+        dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType type, WGPUStringView message, void* u, void*) {
+            auto* self = static_cast<WebGpuDevice*>(u);
+            ++self->errors_;
+            logError("[webgpu] {} error: {}",
+                     type == WGPUErrorType_Validation ? "validation" : type == WGPUErrorType_OutOfMemory ? "out-of-memory" : "internal", text(message));
+        };
+        dd.uncapturedErrorCallbackInfo.userdata1 = this;
+        dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
+        dd.deviceLostCallbackInfo.callback = [](WGPUDevice const*, WGPUDeviceLostReason reason, WGPUStringView message, void*, void*) {
+            if (reason != WGPUDeviceLostReason_Destroyed && reason != WGPUDeviceLostReason_CallbackCancelled)
+                logError("[webgpu] device lost: {}", text(message));
+        };
+        struct DeviceResult {
+            WGPUDevice device = nullptr;
+            std::string message;
+        } dr;
+        WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
+        dcb.mode = WGPUCallbackMode_WaitAnyOnly;
+        dcb.callback = [](WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message, void* u, void*) {
+            auto* r = static_cast<DeviceResult*>(u);
+            if (status == WGPURequestDeviceStatus_Success) r->device = device;
+            else r->message = text(message);
+        };
+        dcb.userdata1 = &dr;
+        waitFor(instance_, wgpuAdapterRequestDevice(ar.adapter, &dd, dcb));
+        if (!dr.device) {
+            *why = text(found.device) + ": no device (" + dr.message + ")";
+            wgpuAdapterInfoFreeMembers(found);
+            wgpuAdapterRelease(ar.adapter);
+            return false;
+        }
+        adapter_ = ar.adapter;
+        device_ = dr.device;
+        info = found;
         return true;
     };
-    timestampQueries_ = optional(WGPUFeatureName_TimestampQuery);
-    float32Filterable_ = optional(WGPUFeatureName_Float32Filterable);
-    depthClip_ = optional(WGPUFeatureName_DepthClipControl);
-    rg11b10Renderable_ = optional(WGPUFeatureName_RG11B10UfloatRenderable);
-    optional(WGPUFeatureName_TextureCompressionBC);
-    optional(WGPUFeatureName_Depth32FloatStencil8);
-    adapterLimits.maxImmediateSize = WGPU_LIMIT_U32_UNDEFINED;  // push constants are uniform blocks (WgslFixup.h)
-    // D3D: shaders through FXC (d3dcompiler_47.dll, part of Windows), not DXC (not installed on players' computers)
-    static const char* disabledToggles[] = {"use_dxc"};
-    WGPUDawnTogglesDescriptor toggles = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
-    toggles.disabledToggleCount = 1;
-    toggles.disabledToggles = disabledToggles;
-    WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
-    dd.nextInChain = &toggles.chain;
-    dd.label = sv("Multi Engine");
-    dd.requiredFeatureCount = features.size();
-    dd.requiredFeatures = features.data();
-    dd.requiredLimits = &adapterLimits;
-    dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType type, WGPUStringView message, void* u, void*) {
-        auto* self = static_cast<WebGpuDevice*>(u);
-        ++self->errors_;
-        logError("[webgpu] {} error: {}", type == WGPUErrorType_Validation ? "validation" : type == WGPUErrorType_OutOfMemory ? "out-of-memory" : "internal",
-                 text(message));
-    };
-    dd.uncapturedErrorCallbackInfo.userdata1 = this;
-    dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
-    dd.deviceLostCallbackInfo.callback = [](WGPUDevice const*, WGPUDeviceLostReason reason, WGPUStringView message, void*, void*) {
-        if (reason != WGPUDeviceLostReason_Destroyed && reason != WGPUDeviceLostReason_CallbackCancelled)
-            logError("[webgpu] device lost: {}", text(message));
-    };
-    struct DeviceResult {
-        WGPUDevice device = nullptr;
-        std::string message;
-    } dr;
-    WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
-    dcb.mode = WGPUCallbackMode_WaitAnyOnly;
-    dcb.callback = [](WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message, void* u, void*) {
-        auto* r = static_cast<DeviceResult*>(u);
-        if (status == WGPURequestDeviceStatus_Success) r->device = device;
-        else r->message = text(message);
-    };
-    dcb.userdata1 = &dr;
-    waitFor(instance_, wgpuAdapterRequestDevice(adapter_, &dd, dcb));
-    device_ = dr.device;
-    if (!device_) {
-        wgpuAdapterInfoFreeMembers(info);
-        return fail("wgpuAdapterRequestDevice failed: " + dr.message);
+    std::string skipped;  // the native APIs tried before the one that worked
+    const std::vector<std::string> candidates = automatic ? std::vector<std::string>{"d3d12", "d3d11", "vulkan"} : std::vector<std::string>{want};
+    for (const std::string& name : candidates) {
+        std::string why;
+        if (open(name, &why)) break;
+        logInfo("WebGPU: {} cannot be used: {}", name, why);
+        skipped += (skipped.empty() ? "" : "; ") + name + ": " + why;
     }
+    if (!device_) return fail("no WebGPU device (" + skipped + ")");
+    if (!skipped.empty()) caps_.adapterReason = "WebGPU skipped " + skipped;
     queue_ = wgpuDeviceGetQueue(device_);
     limits_ = WGPU_LIMITS_INIT;
     wgpuDeviceGetLimits(device_, &limits_);

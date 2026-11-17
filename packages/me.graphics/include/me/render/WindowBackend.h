@@ -24,10 +24,20 @@ struct ContextSettings {
     bool validation = false;  ///< API validation (Vulkan: needs the validation layers of a Vulkan SDK)
     bool vsync = true;
     rhi::TierChoice tier = rhi::TierChoice::Auto;           ///< --tier=auto|full|compat
-    rhi::BackendChoice backend = rhi::BackendChoice::Auto;  ///< --rhi=auto|vulkan|webgpu
+    /// What asked for the tier when it is not Auto (shown in the tier reason), e.g. "--tier=compat".
+    std::string tierSource;
+    /// The API tried first: Auto and Vulkan = Vulkan, WebGPU = WebGPU (--rhi=auto|vulkan|webgpu).
+    rhi::BackendChoice backend = rhi::BackendChoice::Auto;
+    /// When the first API cannot run, AppWindow tries the other one (Vulkan -> WebGPU, WebGPU ->
+    /// Vulkan; docs/design/rhi.md §7). Off for an API named on the command line: it runs or fails.
+    bool backendFallback = true;
     /// WebGPU: the native API Dawn uses ("d3d12", "d3d11", "vulkan", "warp": D3D12 on the CPU);
-    /// empty: Dawn's choice (D3D12 on Windows). --rhi=webgpu-d3d11 and so on.
+    /// empty: the first one that works of D3D12, D3D11, Vulkan (graphics cards only, not WARP).
+    /// --rhi=webgpu-d3d11 and so on.
     std::string webgpuAdapter;
+    /// What chose backend and tier, for the log and the F3 overlay (e.g. "--rhi=webgpu",
+    /// "the player's setting"); empty = the defaults.
+    std::string choiceSource;
 };
 
 /// One graphics API behind an AppWindow (see the top of this file).
@@ -70,7 +80,8 @@ WindowBackendFactory findWindowBackend(rhi::Backend backend);
 /// Reads a graphics command-line flag into settings:
 ///   --rhi=auto|vulkan|webgpu|webgpu-d3d12|webgpu-d3d11|webgpu-vulkan|webgpu-warp
 ///   --tier=auto|full|compat
-/// True when `arg` was one of them; `error` says what was wrong with its value (settings unchanged then).
+/// An API named here is strict (backendFallback off); --rhi=auto keeps the fallback. True when
+/// `arg` was one of them; `error` says what was wrong with its value (settings unchanged then).
 bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* error);
 
 }  // namespace me::render

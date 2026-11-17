@@ -162,6 +162,42 @@ public static unsafe class Session
     /// </summary>
     public static void Quit() => Native.Api->SessionQuit();
 
+    /// <summary>
+    /// Closes the game and starts it again with the same command line, for settings that apply only at start
+    /// (e.g. the graphics API: <c>GraphicsSettings.SetApi</c>). Save first what should be kept. In the editor's
+    /// play mode and on a dedicated server it is only noted in the console. Returns false when the new
+    /// process could not be started (the game keeps running then).
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// GraphicsSettings.SetApi(Prefs, GraphicsApi.WebGPU);
+    /// Session.Restart();
+    /// </code>
+    /// </example>
+    public static bool Restart()
+    {
+        if (EngineEnvironment.Role != EngineRole.Client)
+        {
+            Log.Info("Session.Restart: only a game client restarts (play mode and servers keep running)");
+            return false;
+        }
+        string? exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe)) return false;
+        try
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Environment.CurrentDirectory };
+            foreach (string arg in Environment.GetCommandLineArgs().Skip(1)) start.ArgumentList.Add(arg);
+            if (System.Diagnostics.Process.Start(start) is null) return false;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            Log.Warn($"Session.Restart: cannot start {exe}: {ex.Message}");
+            return false;
+        }
+        Quit();
+        return true;
+    }
+
     private static void* Client()
     {
         if (WorldContext.Current is not ClientContext client)

@@ -177,9 +177,59 @@ public static unsafe class VolumeProfiles
 /// <param name="Triangles">Triangles drawn.</param>
 public readonly record struct FrameStats(float GpuMs, int DrawCalls, long Triangles);
 
+/// <summary>The graphics API a player can choose (<see cref="GraphicsSettings.SetApi"/>).</summary>
+public enum GraphicsApi
+{
+    /// <summary>Vulkan, and WebGPU when Vulkan cannot run (the default).</summary>
+    Auto = 0,
+    /// <summary>Vulkan first (WebGPU still runs when Vulkan cannot).</summary>
+    Vulkan = 1,
+    /// <summary>WebGPU first (package me.graphics.webgpu; Vulkan still runs when WebGPU cannot).</summary>
+    WebGPU = 2,
+}
+
 /// <summary>Graphics options a game offers its players.</summary>
 public static class GraphicsSettings
 {
+    /// <summary>The prefs key the game client reads at start, before any script runs: "auto", "vulkan" or "webgpu".</summary>
+    public const string ApiPrefsKey = "graphics.api";
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingGraphicsApiAvailable")]
+    private static extern int NativeApiAvailable(int api);
+
+    /// <summary>
+    /// The graphics API the player chose (Settings → Graphics → API in the game's menu), read from the client's
+    /// prefs. It applies at the next start: <see cref="Graphics.Backend"/> says what draws now.
+    /// </summary>
+    /// <param name="prefs">The client's prefs (<c>Prefs</c> in a client system).</param>
+    public static GraphicsApi GetApi(Prefs prefs) => prefs.Get(ApiPrefsKey, "auto") switch
+    {
+        "vulkan" => GraphicsApi.Vulkan,
+        "webgpu" => GraphicsApi.WebGPU,
+        _ => GraphicsApi.Auto,
+    };
+
+    /// <summary>
+    /// Stores the player's graphics API (saved at once) for the next start of the game; <c>Session.Restart()</c>
+    /// starts it again now. It is a preference: when that API cannot run on the computer the game uses the other
+    /// one, and <c>--rhi</c> on the command line comes before it. Project Settings → Rendering → Graphics API is the
+    /// default.
+    /// </summary>
+    /// <param name="prefs">The client's prefs (<c>Prefs</c> in a client system).</param>
+    /// <param name="api">Auto, Vulkan or WebGPU.</param>
+    public static void SetApi(Prefs prefs, GraphicsApi api)
+    {
+        prefs.Set(ApiPrefsKey, api switch { GraphicsApi.Vulkan => "vulkan", GraphicsApi.WebGPU => "webgpu", _ => "auto" });
+        prefs.Save();
+    }
+
+    /// <summary>
+    /// True when this game build can draw with the API: Vulkan always, WebGPU when the game has the package
+    /// me.graphics.webgpu (offer it in a menu only then). False on the dedicated server.
+    /// </summary>
+    /// <param name="api">Vulkan or WebGPU (Auto: always true on a client).</param>
+    public static bool IsApiAvailable(GraphicsApi api) => api == GraphicsApi.Auto ? Graphics.Backend != GraphicsBackend.None : NativeApiAvailable((int)api) != 0;
+
     [DllImport("me.rendering", EntryPoint = "meRenderingGetQuality")]
     private static extern int NativeGetQuality();
 

@@ -23,7 +23,7 @@ endif()
 if(ME_BUILD_TESTS)
     # adapters (D3D12, D3D11, Vulkan, WARP) and every engine shader through the WGSL fixes into Dawn
     add_executable(webgpu_tests tests/WebGpuTests.cpp)
-    target_link_libraries(webgpu_tests PRIVATE me_graphics_webgpu me_dawn)
+    target_link_libraries(webgpu_tests PRIVATE me_graphics_webgpu me_graphics me_rendering me_dawn SDL3::SDL3)
     if(WIN32)
         target_link_libraries(webgpu_tests PRIVATE dxgi)
     endif()

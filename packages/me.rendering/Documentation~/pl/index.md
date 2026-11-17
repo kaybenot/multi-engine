@@ -54,13 +54,29 @@ Kolory są w sRGB spakowanym jako `0xAABBGGRR` (czerwony w najniższym bajcie) -
 
 ## Ustawienia
 
-Ustawienia projektu → **Rendering**: kolor tła, pole widzenia, ścieżka renderowania, limity świateł, cienie (kaskady, rozdzielczość, filtrowanie: sprzętowy PCF albo miękkie cienie PCSS, atlas świateł lokalnych i cache, bias) oraz lista **renderer features**. Są zapisane tutaj, w pakiecie danych, żeby build serwera dedykowanego miał ten sam plik ustawień; używają ich tylko klienci.
+Ustawienia projektu → **Rendering**: kolor tła, pole widzenia, ścieżka renderowania, limity świateł, cienie (kaskady, rozdzielczość, filtrowanie: sprzętowy PCF albo miękkie cienie PCSS, atlas świateł lokalnych i cache, bias), lista **renderer features** oraz **Graphics API** (co klient gry próbuje najpierw: Auto = Vulkan, a gdy nie działa, WebGPU z pakietem [Grafika (WebGPU)](package:me.graphics.webgpu)) i **Full tier** (wyłączony: klienci gry używają poziomu Compat na każdym komputerze, do sprawdzenia, jak gra wygląda na starszych kartach). Są zapisane tutaj, w pakiecie danych, żeby build serwera dedykowanego miał ten sam plik ustawień; używają ich tylko klienci.
 
 ## Urządzenie graficzne (C#)
 
-`Graphics` mówi, czym klient rysuje: `Graphics.Backend` (`Vulkan`; `None` na serwerze dedykowanym), `Graphics.Tier` (`Full` albo `Compat` na starszych kartach), `Graphics.TierReason` (dlaczego), `Graphics.Adapter` (karta) i `Graphics.ApiVersion`. Na Compat renderer sam ogranicza drogie efekty ([Universal Render Pipeline](package:me.render.universal)); gra może dodatkowo ukryć opcje, których tam nie ma:
+`Graphics` mówi, czym klient rysuje: `Graphics.Backend` (`Vulkan` albo `WebGPU`; `None` na serwerze dedykowanym), `Graphics.Tier` (`Full` albo `Compat` na starszych kartach i na WebGPU), `Graphics.TierReason` (dlaczego ten poziom), `Graphics.BackendReason` (dlaczego to API: kto o nie poprosił i co nie ruszyło wcześniej), `Graphics.Adapter` (karta) i `Graphics.ApiVersion`. To samo pokazuje F3 w kliencie gry. Na Compat renderer sam ogranicza drogie efekty ([Universal Render Pipeline](package:me.render.universal)); gra może dodatkowo ukryć opcje, których tam nie ma:
 
 ```csharp
 if (Graphics.Tier == GraphicsTier.Compat)
     Log.Info($"Starsza karta ({Graphics.Adapter}): {Graphics.TierReason}");
 ```
+
+### Wybór API przez gracza
+
+Silnik nie ma własnego menu ustawień; gra daje graczowi wybór API w swoim (np. Ustawienia → Grafika → API: Auto / Vulkan / WebGPU). Wybór jest zapisywany w Prefs klienta (klucz `graphics.api`) i działa od następnego startu gry. Klient czyta go, zanim powstanie okno. To preferencja: gdy wybrane API nie działa na komputerze, gra używa drugiego. `--rhi` w wierszu poleceń ma pierwszeństwo.
+
+```csharp
+// w systemie klienta (Prefs to prefs klienta)
+if (GraphicsSettings.IsApiAvailable(GraphicsApi.WebGPU))   // build ma pakiet me.graphics.webgpu
+{
+    GraphicsSettings.SetApi(Prefs, GraphicsApi.WebGPU);     // zapisane od razu
+    Session.Restart();                                      // gra startuje od nowa z tym samym wierszem poleceń
+}
+GraphicsApi chosen = GraphicsSettings.GetApi(Prefs);        // Auto, Vulkan albo WebGPU
+```
+
+`Session.Restart()` w trybie gry edytora i na serwerze tylko zapisuje informację w konsoli.

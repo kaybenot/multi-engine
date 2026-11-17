@@ -70,9 +70,17 @@ int main(int argc, char** argv) {
     // Preferences > Graphics: preview of the Compat tier (the device is made with it; --tier wins)
     if (!graphicsFlag) {
         editor::EditorSettings prefs;
-        if (prefs.load(options.userDir / "settings.json") && prefs.compatPreview) settings.context.tier = rhi::TierChoice::Compat;
+        if (prefs.load(options.userDir / "settings.json") && prefs.compatPreview) {
+            settings.context.tier = rhi::TierChoice::Compat;
+            settings.context.tierSource = "Preferences > Graphics > Compat tier preview";
+        }
     }
 
+    // The editor draws with Vulkan (any tier): its window exists before the packages are loaded, so
+    // WebGPU is not there yet. Game clients with WebGPU: Build Settings > Graphics of the clients.
+    if (settings.context.backend == rhi::BackendChoice::WebGPU) logWarn("the editor draws with Vulkan (--rhi=webgpu is for game clients)");
+    settings.context.backend = rhi::BackendChoice::Vulkan;
+    settings.context.backendFallback = false;
     render::AppWindow window;
     std::string error;
     if (!window.init(settings, &error)) {

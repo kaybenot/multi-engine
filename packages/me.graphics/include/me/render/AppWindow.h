@@ -36,6 +36,7 @@ struct AppWindowSettings {
     std::string shaderDirectory;  // compiled shaders of the engine (for the render pipeline)
     std::string imguiIniFile;     // empty = do not save the UI layout
     bool docking = false;
+    bool errorDialogs = true;     // a message box when no graphics API can run (off in tests)
 };
 
 // Fonts: ImGui::GetIO().Fonts->Fonts[0] = UI font, [1] = monospace.

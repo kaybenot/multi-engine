@@ -54,13 +54,29 @@ Colors are packed sRGB `0xAABBGGRR` (red in the lowest byte), the format the GPU
 
 ## Settings
 
-Project Settings → **Rendering**: background color, field of view, render path, light limits, shadows (cascades, resolution, filtering: hardware PCF or PCSS soft shadows, local light atlas and caching, bias) and the list of **renderer features**. They are stored here, in the data package, so that a dedicated server build carries the same settings file; only clients use them.
+Project Settings → **Rendering**: background color, field of view, render path, light limits, shadows (cascades, resolution, filtering: hardware PCF or PCSS soft shadows, local light atlas and caching, bias), the list of **renderer features**, the **Graphics API** (what a game client tries first: Auto = Vulkan, and WebGPU with the package [Graphics (WebGPU)](package:me.graphics.webgpu) when Vulkan cannot run) and **Full tier** (off: game clients use the Compat tier on every computer, to see how the game looks on older graphics cards). They are stored here, in the data package, so that a dedicated server build carries the same settings file; only clients use them.
 
 ## The graphics device (C#)
 
-`Graphics` says what the client draws with: `Graphics.Backend` (`Vulkan`; `None` on the dedicated server), `Graphics.Tier` (`Full`, or `Compat` on older graphics cards), `Graphics.TierReason` (why), `Graphics.Adapter` (the card) and `Graphics.ApiVersion`. On Compat the renderer limits the expensive effects by itself ([Universal Render Pipeline](package:me.render.universal)); a game may also hide options that are not there:
+`Graphics` says what the client draws with: `Graphics.Backend` (`Vulkan` or `WebGPU`; `None` on the dedicated server), `Graphics.Tier` (`Full`, or `Compat` on older graphics cards and on WebGPU), `Graphics.TierReason` (why this tier), `Graphics.BackendReason` (why this API: what asked for it and what did not start before it), `Graphics.Adapter` (the card) and `Graphics.ApiVersion`. F3 in the game client shows the same. On Compat the renderer limits the expensive effects by itself ([Universal Render Pipeline](package:me.render.universal)); a game may also hide options that are not there:
 
 ```csharp
 if (Graphics.Tier == GraphicsTier.Compat)
     Log.Info($"Older graphics card ({Graphics.Adapter}): {Graphics.TierReason}");
 ```
+
+### The player's choice of API
+
+The engine has no settings menu of its own; a game offers the choice of API in its own (e.g. Settings → Graphics → API: Auto / Vulkan / WebGPU). The choice is stored in the client's Prefs (key `graphics.api`) and applies from the next start of the game: the client reads it before it opens its window. It is a preference: when that API cannot run on the computer, the game uses the other one. `--rhi` on the command line comes first.
+
+```csharp
+// in a client system (Prefs is the client's prefs)
+if (GraphicsSettings.IsApiAvailable(GraphicsApi.WebGPU))   // the build has the package me.graphics.webgpu
+{
+    GraphicsSettings.SetApi(Prefs, GraphicsApi.WebGPU);     // saved at once
+    Session.Restart();                                      // the game starts again with the same command line
+}
+GraphicsApi chosen = GraphicsSettings.GetApi(Prefs);        // Auto, Vulkan or WebGPU
+```
+
+`Session.Restart()` only notes it in the console in the editor's play mode and on a server.

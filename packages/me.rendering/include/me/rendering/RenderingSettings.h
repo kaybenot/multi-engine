@@ -2,6 +2,7 @@
 // Project Settings > Rendering (ProjectSettings/Rendering.json).
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -11,6 +12,12 @@ namespace me {
 // How the renderer lights the scene. Only clustered forward exists today; the setting is there
 // so other paths (plain forward, deferred) can be added without changing projects.
 enum class RenderPath : uint8_t { ClusteredForward };
+
+/// The graphics API a game client tries first (docs/design/rhi.md §7): Auto = Vulkan, then WebGPU
+/// (package me.graphics.webgpu) when Vulkan cannot run. Saved as "auto" / "vulkan" / "webgpu".
+enum class GraphicsApi : uint8_t { Auto, Vulkan, WebGPU };
+const char* graphicsApiName(GraphicsApi api);
+bool graphicsApiFromName(std::string_view name, GraphicsApi& out);
 
 // How shadow maps are filtered. Every mode samples depth maps with a comparison sampler, so the
 // shadow pass stays depth-only (moment-based filters like VSM/EVSM would be a new value here).
@@ -109,6 +116,11 @@ struct RenderingSettings {
     uint64_t defaultVolumeProfile = 0;
     std::vector<QualityLevel> qualityLevels;  // Low, Medium, High, Ultra unless the project changed them
     uint32_t defaultQuality = 2;         // index into qualityLevels: the editor and a game's first start
+    // Game clients (not the editor): the API tried first (a player's choice, C# GraphicsSettings.SetApi,
+    // and --rhi come before it) and whether the Full tier may be used (off: Compat on every device, to
+    // test how the game looks there).
+    GraphicsApi graphicsApi = GraphicsApi::Auto;
+    bool fullTier = true;
 
     RenderingSettings() : qualityLevels(defaultQualityLevels()) {}
     static std::vector<QualityLevel> defaultQualityLevels();  // Low, Medium, High, Ultra
@@ -142,6 +154,8 @@ struct GraphicsInfo {
     Backend backend = Backend::None;
     Tier tier = Tier::Full;
     std::string tierReason;  ///< why this tier ("Compat requested (--tier=compat)", what the device lacks, ...)
+    std::string backendReason;  ///< why this API and adapter (what was tried before it, what was asked for)
+    bool webgpuAvailable = false;  ///< the WebGPU backend (package me.graphics.webgpu) is in this build
     std::string adapter;     ///< the graphics card
     std::string api;         ///< e.g. "Vulkan 1.3.0"
 };

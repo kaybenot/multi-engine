@@ -1,6 +1,6 @@
-// webgpu_tests: the WebGPU backend (package me.graphics.webgpu) without a window.
+// webgpu_tests: the WebGPU backend (package me.graphics.webgpu) and the choice of the graphics API.
 //
-//   webgpu_tests [--adapters] [--wgsl <dir>]
+//   webgpu_tests [--adapters] [--wgsl <dir>] [--no-window]
 //
 // 1. Adapters: every native API Dawn has on this computer (D3D12, D3D11, Vulkan, WARP), with the
 //    features and limits the renderer needs.
@@ -8,6 +8,8 @@
 // 3. Every engine shader (<shader dir>/*.wgsl) through the fixes into Dawn's compiler, on D3D12; with
 //    --wgsl <dir> the .wgsl files there too (what shadergraph_tests / vfx_graph_tests compiled).
 //    Rendering itself is tested by render_tests --rhi=webgpu (with a window).
+// 4. The fallback chain of AppWindow (Vulkan -> WebGPU D3D12 -> D3D11 -> Vulkan through Dawn) with Vulkan
+//    hidden from SDL, --rhi strict, --tier=full without Vulkan (small windows open; --no-window skips it).
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -25,7 +27,12 @@
 #include <dxgi1_4.h>
 #endif
 
+#include <SDL3/SDL.h>
+
 #include "WgslFixup.h"
+#include "me/render/AppWindow.h"
+#include "me/render/WebGpuBackend.h"
+#include "me/rendering/RenderingSettings.h"
 
 namespace {
 
@@ -317,13 +324,128 @@ void testShaderDirectory(WGPUInstance instance, const std::string& dir) {
     wgpuAdapterRelease(adapter);
 }
 
+// The fallback chain of AppWindow (docs/design/rhi.md §7) on a computer without Vulkan, simulated by
+// pointing SDL at a Vulkan library that does not exist (SDL_HINT_VULKAN_LIBRARY): SDL then cannot make a
+// Vulkan window, which is what happens without vulkan-1.dll. A real window opens for a moment.
+bool openWindow(me::render::AppWindow& app, me::render::ContextSettings context, std::string* error) {
+    me::render::AppWindowSettings settings;
+    settings.title = "webgpu_tests";
+    settings.width = 320;
+    settings.height = 200;
+    settings.context = context;
+    settings.errorDialogs = false;
+    settings.shaderDirectory = ME_SHADER_DIR;
+    return app.init(settings, error);
+}
+
+// SDL_Quit (each AppWindow shutdown) clears hints, so every window that should find no Vulkan sets it again.
+void noVulkan() { SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "me-no-vulkan-here.dll"); }
+
+void testFallback() {
+    std::printf("fallback chain\n");
+    me::render::registerWebGpuBackend();
+    using me::rhi::Backend;
+    using me::rhi::BackendChoice;
+    {  // with Vulkan: Auto draws with Vulkan, without a fallback reason
+        me::render::AppWindow app;
+        std::string error;
+        const bool ok = openWindow(app, {}, &error);
+        CHECK(ok);
+        if (ok) {
+            CHECK(app.device().caps().backend == Backend::Vulkan);
+            CHECK(me::graphicsInfo().backendReason.find("fallback") == std::string::npos);
+            CHECK(me::graphicsInfo().webgpuAvailable);
+            std::printf("  auto: %s, %s\n", app.device().caps().apiVersion.c_str(), me::graphicsInfo().backendReason.c_str());
+        } else {
+            std::printf("  auto: %s\n", error.c_str());
+        }
+    }
+    {  // without Vulkan: Auto goes on to WebGPU (D3D12 first) and says why
+        noVulkan();
+        me::render::AppWindow app;
+        std::string error;
+        const bool ok = openWindow(app, {}, &error);
+        CHECK(ok);
+        if (ok) {
+            const me::rhi::Caps& caps = app.device().caps();
+            CHECK(caps.backend == Backend::WebGPU);
+            CHECK(caps.tier == me::rhi::Tier::Compat);
+            CHECK(caps.apiVersion.find("D3D12") != std::string::npos);
+            const std::string& reason = me::graphicsInfo().backendReason;
+            CHECK(reason.find("fallback") != std::string::npos && reason.find("Vulkan") != std::string::npos);
+            std::printf("  no Vulkan, auto: %s on %s (%s)\n", caps.apiVersion.c_str(), caps.adapterName.c_str(), reason.c_str());
+            // one frame through the chosen backend
+            app.beginUi();
+            app.endFrame({});
+        } else {
+            std::printf("  no Vulkan, auto: %s\n", error.c_str());
+        }
+    }
+    {  // --rhi=vulkan is strict: it fails and says why, WebGPU is not tried
+        noVulkan();
+        me::render::AppWindow app;
+        me::render::ContextSettings context;
+        std::string flagError;
+        CHECK(me::render::parseGraphicsFlag("--rhi=vulkan", context, &flagError) && flagError.empty());
+        CHECK(!context.backendFallback);
+        std::string error;
+        CHECK(!openWindow(app, context, &error));
+        CHECK(error.find("Vulkan:") != std::string::npos);
+        CHECK(error.find("WebGPU:") == std::string::npos);
+        CHECK(error.find("Vulkan 1.1") != std::string::npos);  // what the game needs
+    }
+    {  // --tier=full without Vulkan: WebGPU cannot give Full, so nothing runs, and the message says both
+        noVulkan();
+        me::render::AppWindow app;
+        me::render::ContextSettings context;
+        context.tier = me::rhi::TierChoice::Full;
+        std::string error;
+        CHECK(!openWindow(app, context, &error));
+        CHECK(error.find("Vulkan:") != std::string::npos && error.find("WebGPU:") != std::string::npos);
+    }
+    {  // WebGPU first (a setting, so with the fallback): WebGPU, nothing failed before it
+        noVulkan();
+        me::render::AppWindow app;
+        me::render::ContextSettings context;
+        context.backend = BackendChoice::WebGPU;
+        context.choiceSource = "test";
+        std::string error;
+        const bool ok = openWindow(app, context, &error);
+        CHECK(ok);
+        if (ok) {
+            CHECK(app.device().caps().backend == Backend::WebGPU);
+            CHECK(me::graphicsInfo().backendReason == "test");
+        }
+    }
+    {  // a WebGPU adapter by name: D3D11
+        me::render::AppWindow app;
+        me::render::ContextSettings context;
+        std::string flagError;
+        CHECK(me::render::parseGraphicsFlag("--rhi=webgpu-d3d11", context, &flagError) && flagError.empty());
+        CHECK(context.webgpuAdapter == "d3d11" && !context.backendFallback);
+        std::string error;
+        const bool ok = openWindow(app, context, &error);
+        CHECK(ok);
+        if (ok) CHECK(app.device().caps().apiVersion.find("D3D11") != std::string::npos);
+    }
+    {  // flags
+        me::render::ContextSettings context;
+        std::string flagError;
+        CHECK(me::render::parseGraphicsFlag("--rhi=metal", context, &flagError) && !flagError.empty());
+        CHECK(context.backend == BackendChoice::Auto && context.backendFallback);
+        CHECK(!me::render::parseGraphicsFlag("--connect", context, &flagError));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     bool adaptersOnly = false;
+    bool noWindow = false;  // --no-window: skip the tests that open a window (the fallback chain)
     std::vector<std::string> dirs = {ME_SHADER_DIR};
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--adapters") == 0) adaptersOnly = true;
+        else if (std::strcmp(argv[i], "--no-window") == 0) noWindow = true;
         else if (std::strcmp(argv[i], "--wgsl") == 0 && i + 1 < argc) dirs.push_back(argv[++i]);
     }
     WGPUInstance instance = createInstance();
@@ -332,6 +454,7 @@ int main(int argc, char** argv) {
         testAdapters(instance);
         if (!adaptersOnly) {
             testFixups();
+            if (!noWindow) testFallback();
             for (const std::string& dir : dirs) testShaderDirectory(instance, dir);
         }
         wgpuInstanceRelease(instance);

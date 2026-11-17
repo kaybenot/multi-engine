@@ -19,6 +19,28 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// The graphics a client of Build And Run can be started with (docs/design/rhi.md §7): command-line flags.
+struct ClientGraphics {
+    const char* flags;
+    const char* label;
+    bool webgpu;
+};
+constexpr ClientGraphics kClientGraphics[] = {
+    {"", "As the game (Auto)", false},
+    {"--rhi=vulkan", "Vulkan", false},
+    {"--rhi=vulkan --tier=compat", "Vulkan, Compat tier", false},
+    {"--rhi=webgpu", "WebGPU (Direct3D 12)", true},
+    {"--rhi=webgpu-d3d11", "WebGPU (Direct3D 11)", true},
+    {"--rhi=webgpu-vulkan", "WebGPU (Vulkan)", true},
+    {"--rhi=webgpu-warp", "WebGPU (WARP, on the CPU)", true},
+};
+
+const ClientGraphics& clientGraphics(const std::string& flags) {
+    for (const ClientGraphics& g : kClientGraphics)
+        if (flags == g.flags) return g;
+    return kClientGraphics[0];
+}
+
 // Toolchain checks run once per platform on a worker (WSL can take seconds to start).
 struct ToolchainCache {
     std::mutex mutex;
@@ -132,7 +154,8 @@ void EditorApp::onGameBuildFinished(bool ok) {
         // A singleplayer game has no server to start: its client runs one (at least one client then).
         const bool dedicated = project_.settings.player.hasDedicatedServer();
         if (dedicated) runServer();
-        for (int i = 0; i < std::max(settings_.runClients, dedicated ? 0 : 1); ++i) runClient();
+        for (int i = 0; i < std::max(settings_.runClients, dedicated ? 0 : 1); ++i)
+            runClient(static_cast<size_t>(i) < settings_.runClientGraphics.size() ? settings_.runClientGraphics[static_cast<size_t>(i)] : std::string());
     }
 }
 
@@ -165,7 +188,7 @@ void EditorApp::runServer() {
     running_.push_back(std::move(game));
 }
 
-void EditorApp::runClient() {
+void EditorApp::runClient(const std::string& graphics) {
     GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), hostPlatform());
     std::error_code ec;
     if (!fs::exists(out.clientExe, ec)) {
@@ -175,7 +198,7 @@ void EditorApp::runClient() {
     int clients = 0;
     for (const RunningGame& g : running_) clients += g.server ? 0 : 1;
     RunningGame game;
-    game.label = trf("Client {}", clients + 1);
+    game.label = graphics.empty() ? trf("Client {}", clients + 1) : trf("Client {} ({})", clients + 1, tr(clientGraphics(graphics).label));
     game.process = std::make_unique<ChildProcess>();
     std::string error;
     // Multiplayer: to the server started here. Singleplayer / both: as a player starts it (Player >
@@ -183,6 +206,13 @@ void EditorApp::runClient() {
     std::vector<std::string> args;
     if (project_.settings.player.gameType == GameType::Multiplayer)
         args = {"--connect", std::format("127.0.0.1:{}", project_.settings.get<NetworkSettings>().port)};
+    for (size_t from = 0; from < graphics.size();) {  // "--rhi=vulkan --tier=compat" -> two arguments
+        const size_t space = graphics.find(' ', from);
+        const std::string arg = graphics.substr(from, space == std::string::npos ? std::string::npos : space - from);
+        if (!arg.empty()) args.push_back(arg);
+        if (space == std::string::npos) break;
+        from = space + 1;
+    }
     if (!game.process->start(out.clientExe, args, out.clientExe.parent_path(), false, &error)) {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.clientExe.filename()), error));
         return;
@@ -316,12 +346,44 @@ void EditorApp::drawBuildSettings() {
                                   .c_str());
     ImGui::SetNextItemWidth(120);
     if (ui::sliderInt(tr("Clients with Build And Run"), &settings_.runClients, 0, 8, "%d", 0, 64)) saveSettings();
+    // the graphics API of each client: e.g. one on Vulkan and one on WebGPU (Direct3D 11) on the same server
+    const bool webgpuPackage = packages_.enabled("me.graphics.webgpu");
+    auto graphicsCombo = [&](const char* id, std::string& flags) {
+        bool changed = false;
+        ImGui::SetNextItemWidth(220);
+        if (ImGui::BeginCombo(id, tr(clientGraphics(flags).label))) {
+            for (const ClientGraphics& g : kClientGraphics) {
+                ImGui::BeginDisabled(g.webgpu && !webgpuPackage);
+                if (ImGui::Selectable(tr(g.label), flags == g.flags)) {
+                    flags = g.flags;
+                    changed = true;
+                }
+                ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
+        }
+        return changed;
+    };
+    if (ImGui::TreeNode(tr("Graphics of the clients"))) {
+        const int shown = std::max(settings_.runClients, 1);
+        if (settings_.runClientGraphics.size() < static_cast<size_t>(shown)) settings_.runClientGraphics.resize(static_cast<size_t>(shown));
+        for (int i = 0; i < shown; ++i) {
+            ImGui::PushID(i);
+            if (graphicsCombo(trf("Client {}", i + 1).c_str(), settings_.runClientGraphics[static_cast<size_t>(i)])) saveSettings();
+            ImGui::PopID();
+        }
+        ui::hint(webgpuPackage ? tr("The flags are --rhi / --tier of the game client; F3 in a client shows what it draws with and why.")
+                               : tr("WebGPU needs the package Graphics (WebGPU) (Package Manager) and a new build."));
+        ImGui::TreePop();
+    }
     ImGui::BeginDisabled(!localBuilt || building);
     ImGui::BeginDisabled(!dedicated);
     if (ImGui::Button(tr("Run server"))) runServer();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("+ client"))) runClient();
+    if (ImGui::Button(tr("+ client"))) runClient(addClientGraphics_);
+    ImGui::SameLine();
+    graphicsCombo("##addClientGraphics", addClientGraphics_);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(running_.empty());

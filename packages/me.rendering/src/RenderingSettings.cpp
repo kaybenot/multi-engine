@@ -15,6 +15,23 @@ const char* renderPathName(RenderPath path) {
     return "clusteredForward";
 }
 
+const char* graphicsApiName(GraphicsApi api) {
+    switch (api) {
+        case GraphicsApi::Vulkan: return "vulkan";
+        case GraphicsApi::WebGPU: return "webgpu";
+        case GraphicsApi::Auto: break;
+    }
+    return "auto";
+}
+
+bool graphicsApiFromName(std::string_view name, GraphicsApi& out) {
+    if (name == "auto") out = GraphicsApi::Auto;
+    else if (name == "vulkan") out = GraphicsApi::Vulkan;
+    else if (name == "webgpu") out = GraphicsApi::WebGPU;
+    else return false;
+    return true;
+}
+
 const char* shadowFilterName(ShadowFilter filter) {
     switch (filter) {
         case ShadowFilter::HardwarePCF: return "hardwarePCF";
@@ -242,7 +259,9 @@ json RenderingSettings::write() const {
                  for (const QualityLevel& q : s.qualityLevels) list.push_back(q.write());
                  return list;
              }()},
-            {"defaultQuality", s.defaultQuality}};
+            {"defaultQuality", s.defaultQuality},
+            {"graphicsApi", graphicsApiName(s.graphicsApi)},
+            {"fullTier", s.fullTier}};
 }
 void RenderingSettings::read(const json& j) {
     RenderingSettings& s = *this;
@@ -272,6 +291,10 @@ void RenderingSettings::read(const json& j) {
         }
     }
     jsonRead(j, "defaultQuality", s.defaultQuality);
+    std::string api;
+    jsonRead(j, "graphicsApi", api);
+    if (!graphicsApiFromName(api, s.graphicsApi)) s.graphicsApi = GraphicsApi::Auto;
+    jsonRead(j, "fullTier", s.fullTier);
     if (s.qualityLevels.empty()) s.qualityLevels = defaultQualityLevels();
     s.defaultQuality = std::min<uint32_t>(s.defaultQuality, static_cast<uint32_t>(s.qualityLevels.size() - 1));
     s.maxLights = std::clamp<uint32_t>(s.maxLights, 1, 65536);

@@ -30,16 +30,24 @@ extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualit
 // The graphics device (GraphicsInfo): backend 0 none / 1 Vulkan / 2 WebGPU, tier 0 Full / 1 Compat.
 extern "C" ME_EXPORT int32_t meRenderingGraphicsBackend() { return static_cast<int32_t>(graphicsInfo().backend); }
 extern "C" ME_EXPORT int32_t meRenderingGraphicsTier() { return static_cast<int32_t>(graphicsInfo().tier); }
-// which: 0 tier reason, 1 adapter, 2 API version. Copies at most size - 1 bytes (UTF-8) + 0; returns the full length.
+// which: 0 tier reason, 1 adapter, 2 API version, 3 backend reason. Copies at most size - 1 bytes (UTF-8) + 0;
+// returns the full length.
 extern "C" ME_EXPORT int32_t meRenderingGraphicsText(int32_t which, char* out, int32_t size) {
     const GraphicsInfo& g = graphicsInfo();
-    const std::string& text = which == 0 ? g.tierReason : which == 1 ? g.adapter : g.api;
+    const std::string& text = which == 0 ? g.tierReason : which == 1 ? g.adapter : which == 2 ? g.api : g.backendReason;
     if (out && size > 0) {
         const size_t n = std::min(text.size(), static_cast<size_t>(size - 1));
         std::memcpy(out, text.data(), n);
         out[n] = '\0';
     }
     return static_cast<int32_t>(text.size());
+}
+
+// 1 when this build can draw with the API (1 Vulkan: always in a client, 2 WebGPU: package me.graphics.webgpu).
+extern "C" ME_EXPORT int32_t meRenderingGraphicsApiAvailable(int32_t api) {
+    const GraphicsInfo& g = graphicsInfo();
+    if (g.backend == GraphicsInfo::Backend::None) return 0;  // no window (the dedicated server)
+    return api == 1 ? 1 : api == 2 ? (g.webgpuAvailable ? 1 : 0) : 0;
 }
 
 // out: GPU ms (-1: not measured), draw calls, triangles (as float)
