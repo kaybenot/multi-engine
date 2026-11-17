@@ -2,10 +2,11 @@
 // noise, local fog volumes) and the light it scatters towards the camera (sun with its shadow
 // map, ambient light, clustered lights), blended with last frame's (reprojected); then every
 // column is integrated from the camera. Set 0 is the scene's frame set, set 1 the fog's.
+#include "me_tier.slang"
 #include "me_fog.slang"
 #include "me_fog_params.slang"
 
-[[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> outVolume;
+[[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture3D)<float4> outVolume;
 [[vk::binding(2, 1)]] Sampler3D inVolume;  // inject: history; integrate: this frame's froxels
 [[vk::binding(3, 1)]] StructuredBuffer<FogVolume> fogVolumes;
 
@@ -181,7 +182,7 @@ void csInject(uint3 id : SV_DispatchThreadID)
             }
         }
     }
-    outVolume[id] = result;
+    outVolume.Store(id, result);
 }
 
 [shader("compute")]
@@ -199,11 +200,11 @@ void csIntegrate(uint3 id : SV_DispatchThreadID)
         float end = meFogDistanceOf(float(z + 1));
         float ds = end - start;
         start = end;
-        float4 s = inVolume.Load(int4(id.xy, z, 0));
+        float4 s = ME_LOAD(inVolume, int4(id.xy, z, 0));
         float e = max(s.a, 1e-7);
         float t = exp(-e * ds);
         sum += transmittance * (s.rgb - s.rgb * t) / e;  // energy-conserving (Hillaire 2015)
         transmittance *= t;
-        outVolume[uint3(id.xy, z)] = float4(sum, transmittance);
+        outVolume.Store(uint3(id.xy, z), float4(sum, transmittance));
     }
 }

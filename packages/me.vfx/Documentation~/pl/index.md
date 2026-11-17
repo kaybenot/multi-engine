@@ -80,4 +80,4 @@ VisualEffects.PlayOneShot(explosion, position);
 - Światła cząstek nie mają cieni; najwyżej 4096 na klatkę.
 - Sortowanie wewnątrz systemu: do 65536 cząstek; pojemność systemu do 4 mln.
 - Smugi: do 64 punktów na cząstkę, bez sortowania wewnątrz systemu. Position: Mesh - jeden mesh na system.
-- Każdy efekt jest kompilowany dwa razy, dla poziomów Full i Compat renderera ([Grafika](package:me.graphics)). Na Compat (starsze karty) Position: Mesh czyta siatkę przez podpięte bufory zamiast adresów; efekty działają tak samo. Efekt skompilowany przez silnik starszy niż poziom Compat jest kompilowany ponownie, gdy edytor otwiera projekt.
+- Każdy efekt jest kompilowany trzy razy: dla poziomów Full i Compat renderera ([Grafika](package:me.graphics)) i dla WebGPU ([Grafika (WebGPU)](package:me.graphics.webgpu)). Na Compat (starsze karty) Position: Mesh czyta siatkę przez podpięte bufory zamiast adresów; efekty działają tak samo. Efekt skompilowany przez silnik starszy niż poziom Compat jest kompilowany ponownie, gdy edytor otwiera projekt.

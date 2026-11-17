@@ -36,8 +36,7 @@ uint vfxListRead() { return vfxPush.counts.z; }
 void vfxAppendAlive(uint index)
 {
     uint list = 1 - vfxListRead();
-    uint slot;
-    InterlockedAdd(vfxCounters[vfxCounterBase() + list], 1u, slot);
+    uint slot = VFX_COUNTER_ADD(vfxCounterBase() + list, 1u);
     if (list == 0)
         vfxAlive0[slot] = index;
     else
@@ -52,7 +51,7 @@ void vfxSendEvent(uint target, uint targetSystem, uint targetCapacity, float3 po
     for (uint k = 0; k < count; ++k)
     {
         uint slot;
-        InterlockedAdd(vfxCounters[targetSystem * kVfxCounters + kVfxEventCount], 1u, slot);
+        slot = VFX_COUNTER_ADD(targetSystem * kVfxCounters + kVfxEventCount, 1u);
         if (slot >= targetCapacity)
             return;
         uint b = slot * VFX_EVENT_STRIDE;
@@ -73,19 +72,18 @@ void csInit(uint3 id : SV_DispatchThreadID)
 {
     uint base = vfxCounterBase();
     bool gpuEvents = (vfxPush.seeds.z & VFX_BATCH_GPU_EVENTS) != 0;
-    uint total = gpuEvents ? min(vfxCounters[base + kVfxEventCount], vfxPush.counts.y) : vfxPush.counts.x;
+    uint total = gpuEvents ? min(VFX_COUNTER(base + kVfxEventCount), vfxPush.counts.y) : vfxPush.counts.x;
     if (id.x >= total)
         return;
     // a free slot (none left: the system is full, the particle is not spawned)
-    uint before;
-    InterlockedAdd(vfxCounters[base + kVfxDeadCount], 0xFFFFFFFFu, before);
+    uint before = VFX_COUNTER_ADD(base + kVfxDeadCount, 0xFFFFFFFFu);
     if (int(before) <= 0)
     {
-        InterlockedAdd(vfxCounters[base + kVfxDeadCount], 1u);
+        VFX_COUNTER_ADD(base + kVfxDeadCount, 1u);
         return;
     }
     uint index = vfxDead[before - 1];
-    InterlockedAdd(vfxCounters[base + kVfxSpawned], 1u);
+    VFX_COUNTER_ADD(base + kVfxSpawned, 1u);
 
     VfxSource s;
     s.fromEvent = false;
@@ -136,7 +134,7 @@ void csUpdate(uint3 id : SV_DispatchThreadID)
 {
     uint base = vfxCounterBase();
     uint list = vfxListRead();
-    if (id.x >= vfxCounters[base + list])
+    if (id.x >= VFX_COUNTER(base + list))
         return;
     uint index = list == 0 ? vfxAlive0[id.x] : vfxAlive1[id.x];
     VfxParticle P = vfxLoad(index);
@@ -144,15 +142,14 @@ void csUpdate(uint3 id : SV_DispatchThreadID)
     {
         vfxStore(index, P);
 #if VFX_TRAIL > 0
-        if (vfxCounters[base + kVfxTrailSample] != 0)
-            vfxTrail[index * VFX_TRAIL + vfxCounters[base + kVfxTrailSlot]] = float4(vfxSimToWorld(P.position), vfxTotalTime());
+        if (VFX_COUNTER(base + kVfxTrailSample) != 0)
+            vfxTrail[index * VFX_TRAIL + VFX_COUNTER(base + kVfxTrailSlot)] = float4(vfxSimToWorld(P.position), vfxTotalTime());
 #endif
         vfxAppendAlive(index);
     }
     else
     {
-        uint slot;
-        InterlockedAdd(vfxCounters[base + kVfxDeadCount], 1u, slot);
+        uint slot = VFX_COUNTER_ADD(base + kVfxDeadCount, 1u);
         vfxDead[slot] = index;
     }
 }

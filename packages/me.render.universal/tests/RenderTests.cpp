@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--validation] [--vfx <dir of .vfxc files>]
+//   render_tests [--gpu <out-prefix>] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include <imgui.h>
 #include <nlohmann/json.hpp>
 
 #include "Shadows.h"
@@ -30,6 +31,9 @@
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
+#ifdef ME_WEBGPU_BACKEND
+#include "me/render/WebGpuBackend.h"
+#endif
 #include "me/render/WorldView.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/vfx/VfxEffect.h"
@@ -257,10 +261,12 @@ void testCulling() {
 
 // ================================================================================== GPU
 
-int g_vulkanErrors = 0;
+int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
+ContextSettings g_graphics;  // --rhi=..., --tier=...
 
 void countingSink(LogLevel level, std::string_view message) {
-    if (level == LogLevel::Error && message.find("[vulkan]") != std::string_view::npos) ++g_vulkanErrors;
+    if (level == LogLevel::Error && (message.find("[vulkan]") != std::string_view::npos || message.find("[webgpu]") != std::string_view::npos))
+        ++g_vulkanErrors;
     std::fprintf(level == LogLevel::Error ? stderr : stdout, "%.*s\n", static_cast<int>(message.size()), message.data());
 }
 
@@ -332,6 +338,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     ws.title = "render_tests";
     ws.width = 320;
     ws.height = 200;
+    ws.context = g_graphics;
     ws.context.validation = validation;
     ws.context.vsync = false;
     ws.shaderDirectory = ME_SHADER_DIR;
@@ -1299,6 +1306,29 @@ int testGpu(const std::string& outPrefix, bool validation) {
         view.environment = EnvironmentSettings{};
     }
 
+    // ---- whole frames with the UI: the window's swapchain, Dear ImGui's renderer of the API and an
+    // image of the scene drawn in an ImGui window (AppWindow::sceneTexture)
+    {
+        const int errorsBefore = g_vulkanErrors;
+        int presented = 0;
+        for (int f = 0; f < 4; ++f) {
+            app.pollEvents({});
+            app.beginUi();
+            ImGui::Begin("UI test");
+            ImGui::TextUnformatted("Multi Engine");
+            if (const uint64_t image = app.sceneTexture(scene.colorView()))
+                ImGui::Image(ImTextureRef(static_cast<ImTextureID>(image)), ImVec2(160, 90));
+            ImGui::End();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) {
+                scene.render(cmd, frameIndex, view, items);
+                ++presented;
+            });
+        }
+        std::printf("  frames with the UI: %d presented\n", presented);
+        CHECK(presented > 0);
+        CHECK(g_vulkanErrors == errorsBefore);
+    }
+
     app.device().waitIdle();
     scene.shutdown();
     app.shutdown();
@@ -1325,6 +1355,7 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
     ws.title = "render_tests";
     ws.width = 320;
     ws.height = 200;
+    ws.context = g_graphics;
     ws.context.validation = validation;
     ws.context.vsync = false;
     ws.shaderDirectory = ME_SHADER_DIR;
@@ -1597,7 +1628,12 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpuOut = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
+        else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
+            std::printf("%s\n", flagError.c_str());
     }
+#ifdef ME_WEBGPU_BACKEND
+    registerWebGpuBackend();
+#endif
     testCascades();
     testAtlas();
     testCache();

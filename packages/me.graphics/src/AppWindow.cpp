@@ -2,24 +2,64 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
+#include <mutex>
 #include <string_view>
 
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
-#include <imgui_impl_vulkan.h>
 
+#include "VulkanWindow.h"
 #include "me/core/Log.h"
 #include "me/rendering/RenderingSettings.h"
 
 namespace me::render {
 
+// ================================================================================ backends
+
+namespace {
+
+std::mutex g_backendsMutex;
+std::map<rhi::Backend, WindowBackendFactory>& backends() {
+    static std::map<rhi::Backend, WindowBackendFactory> map;
+    return map;
+}
+
+}  // namespace
+
+void registerWindowBackend(rhi::Backend backend, WindowBackendFactory create) {
+    std::lock_guard lock(g_backendsMutex);
+    backends()[backend] = std::move(create);
+}
+
+void unregisterWindowBackend(rhi::Backend backend) {
+    std::lock_guard lock(g_backendsMutex);
+    backends().erase(backend);
+}
+
+WindowBackendFactory findWindowBackend(rhi::Backend backend) {
+    if (backend == rhi::Backend::Vulkan) return [] { return createVulkanWindow(); };
+    std::lock_guard lock(g_backendsMutex);
+    auto it = backends().find(backend);
+    return it == backends().end() ? WindowBackendFactory{} : it->second;
+}
+
 bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* error) {
     const std::string_view a = arg ? arg : "";
     if (a.rfind("--rhi=", 0) == 0) {
         const std::string_view v = a.substr(6);
-        if (v != "vulkan" && v != "auto" && error) *error = "--rhi=" + std::string(v) + ": this build has the Vulkan backend only (--rhi=vulkan)";
+        if (v == "auto") settings.backend = rhi::BackendChoice::Auto;
+        else if (v == "vulkan") settings.backend = rhi::BackendChoice::Vulkan;
+        else if (v == "webgpu") {
+            settings.backend = rhi::BackendChoice::WebGPU;
+            settings.webgpuAdapter.clear();
+        } else if (v == "webgpu-d3d12" || v == "webgpu-d3d11" || v == "webgpu-vulkan" || v == "webgpu-warp") {
+            settings.backend = rhi::BackendChoice::WebGPU;
+            settings.webgpuAdapter = std::string(v.substr(7));
+        } else if (error) {
+            *error = "--rhi=" + std::string(v) + ": expected auto, vulkan, webgpu, webgpu-d3d12, webgpu-d3d11, webgpu-vulkan or webgpu-warp";
+        }
         return true;
     }
     if (a.rfind("--tier=", 0) == 0) {
@@ -32,6 +72,8 @@ bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* 
     }
     return false;
 }
+
+// ================================================================================ the window
 
 namespace {
 
@@ -80,18 +122,34 @@ void loadFont() {
 // The window whose UI backend uiAddTexture() / uiRemoveTexture() use.
 AppWindow* g_window = nullptr;
 
+const char* apiName(rhi::Backend backend) { return backend == rhi::Backend::WebGPU ? "WebGPU" : "Vulkan"; }
+
 }  // namespace
 
+AppWindow::AppWindow() = default;
 AppWindow::~AppWindow() { shutdown(); }
+
+VulkanContext* AppWindow::vulkan() { return vulkanContextOf(backend_.get()); }
 
 bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     shaderDirectory_ = settings.shaderDirectory;
+    // --- the API: Vulkan, or one a package provides (Auto: Vulkan; the fallback chain is docs/design/rhi.md §7)
+    const rhi::Backend api = settings.context.backend == rhi::BackendChoice::WebGPU ? rhi::Backend::WebGPU : rhi::Backend::Vulkan;
+    const WindowBackendFactory factory = findWindowBackend(api);
+    if (!factory) {
+        const std::string why = std::string(apiName(api)) + " is not available: its package (me.graphics.webgpu) is not part of this build";
+        if (error) *error = why;
+        logError("{}", why);
+        return false;
+    }
+    backend_ = factory();
+
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         if (error) *error = std::string("SDL_Init: ") + SDL_GetError();
         return false;
     }
     sdl_ = true;
-    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+    SDL_WindowFlags flags = static_cast<SDL_WindowFlags>(backend_->windowFlags()) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (settings.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;  // borderless at desktop resolution
     window_ = SDL_CreateWindow(settings.title.c_str(), settings.width, settings.height, flags);
     if (!window_) {
@@ -99,23 +157,23 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         const std::string sdl = SDL_GetError();
         if (error) *error = "SDL_CreateWindow: " + sdl;
         const std::string text = "The game cannot open its window: " + sdl +
-                                 "\n\nIt needs a graphics card and driver with Vulkan 1.3 (or Vulkan 1.2 with the extensions "
-                                 "VK_KHR_dynamic_rendering and VK_KHR_synchronization2). Updating the graphics driver may help.";
+                                 "\n\nIt needs a graphics card and driver with Vulkan 1.1 or newer. Updating the graphics driver may help.";
         logError("{}", text);  // in the log before the box waits for the player
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), text.c_str(), nullptr);
         return false;
     }
     if (settings.maximized) SDL_MaximizeWindow(window_);
 
-    std::string vkError;
-    if (!context_.init(window_, settings.context, &vkError)) {
-        if (error) *error = "Vulkan: " + vkError;
-        logError("Vulkan: {}", vkError);  // in the log before the box waits for the player
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), vkError.c_str(), nullptr);  // the window is still hidden
+    std::string apiError;
+    if (!backend_->init(window_, settings.context, &apiError)) {
+        const std::string why = std::string(apiName(api)) + ": " + apiError;
+        if (error) *error = why;
+        logError("{}", why);  // in the log before the box waits for the player
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), apiError.c_str(), nullptr);  // the window is still hidden
         return false;
     }
     {  // for C# (Graphics.Backend, Graphics.Tier) and whoever else asks
-        const rhi::Caps& caps = context_.caps();
+        const rhi::Caps& caps = backend_->device().caps();
         GraphicsInfo info;
         info.backend = caps.backend == rhi::Backend::WebGPU ? GraphicsInfo::Backend::WebGPU : GraphicsInfo::Backend::Vulkan;
         info.tier = caps.tier == rhi::Tier::Compat ? GraphicsInfo::Tier::Compat : GraphicsInfo::Tier::Full;
@@ -136,30 +194,11 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     applyStyle(SDL_GetWindowDisplayScale(window_));
     loadFont();
 
-    ImGui_ImplSDL3_InitForVulkan(window_);
-    swapchainFormat_ = context_.swapchainFormat();
-    ImGui_ImplVulkan_InitInfo init{};
-    init.ApiVersion = context_.apiVersion();  // 1.2: ImGui takes the KHR names of dynamic rendering
-    init.Instance = context_.instance();
-    init.PhysicalDevice = context_.physicalDevice();
-    init.Device = context_.device();
-    init.QueueFamily = context_.queueFamily();
-    init.Queue = context_.queue();
-    init.DescriptorPoolSize = 256;
-    init.MinImageCount = 2;
-    init.ImageCount = context_.swapchainImageCount();
-    // without dynamic rendering (Vulkan 1.1): ImGui draws into the swapchain's render pass
-    init.UseDynamicRendering = context_.dynamicRendering();
-    init.PipelineInfoMain.RenderPass = context_.dynamicRendering() ? VK_NULL_HANDLE : context_.swapchainRenderPass();
-    init.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-    init.PipelineInfoMain.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    init.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
-    init.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swapchainFormat_;
+    if (api == rhi::Backend::Vulkan) ImGui_ImplSDL3_InitForVulkan(window_);
+    else ImGui_ImplSDL3_InitForOther(window_);
     g_window = this;
-    if (!ImGui_ImplVulkan_Init(&init)) {
-        if (error) *error = "ImGui_ImplVulkan_Init failed";
-        return false;
-    }
+    if (!backend_->initUi(error)) return false;
+    uiBackend_ = true;
     return true;
 }
 
@@ -168,17 +207,19 @@ void AppWindow::show() {
 }
 
 void AppWindow::shutdown() {
-    if (context_.device()) context_.flushDeferred();  // e.g. ImGui textures released by previews: while ImGui still exists
+    if (backend_) backend_->device().flushDeferred();  // e.g. ImGui textures released by previews: while ImGui still exists
     if (imgui_) {
-        if (sceneTexture_) ImGui_ImplVulkan_RemoveTexture(reinterpret_cast<VkDescriptorSet>(static_cast<uintptr_t>(sceneTexture_)));
+        if (sceneTexture_ && backend_) backend_->removeUiTexture(sceneTexture_);
         sceneTexture_ = 0;
         sceneView_ = {};
-        ImGui_ImplVulkan_Shutdown();
+        if (uiBackend_) backend_->shutdownUi();
+        uiBackend_ = false;
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
         imgui_ = false;
     }
-    context_.shutdown();
+    if (backend_) backend_->shutdown();
+    backend_.reset();
     if (g_window == this) g_window = nullptr;
     if (window_) {
         SDL_DestroyWindow(window_);
@@ -194,7 +235,7 @@ bool AppWindow::pollEvents(const std::function<void(const SDL_Event&)>& handler)
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         ImGui_ImplSDL3_ProcessEvent(&event);
-        if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) context_.requestSwapchainRebuild();
+        if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && backend_) backend_->resized();
         if (handler) handler(event);
     }
     return !quit_;
@@ -210,45 +251,32 @@ uint64_t AppWindow::sceneTexture(rhi::TextureView view) {
     return sceneTexture_;
 }
 
-
 uint64_t uiAddTexture(rhi::TextureView view) {
-    if (!view) return 0;
-    const VkDescriptorSet set =
-        ImGui_ImplVulkan_AddTexture(reinterpret_cast<VkImageView>(static_cast<uintptr_t>(view.value)), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(set));
+    if (!view || !g_window || !g_window->backend()) return 0;
+    return g_window->backend()->addUiTexture(view);
 }
 
 void uiRemoveTexture(uint64_t texture) {
-    if (!texture || !g_window) return;
-    const VkDescriptorSet set = reinterpret_cast<VkDescriptorSet>(static_cast<uintptr_t>(texture));
-    g_window->device().defer([set] { ImGui_ImplVulkan_RemoveTexture(set); });
+    if (!texture || !g_window || !g_window->backend()) return;
+    WindowBackend* backend = g_window->backend();
+    backend->device().defer([backend, texture] { backend->removeUiTexture(texture); });
 }
+
 bool AppWindow::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
 
 void AppWindow::beginUi() {
-    ImGui_ImplVulkan_NewFrame();
+    backend_->newUiFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
 }
 
 void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>& renderScene) {
     ImGui::Render();
-    VulkanContext::Frame frame;
-    if (!context_.beginFrame(frame)) return;
-    rhi::CommandList& cmd = *frame.commands;
-    if (renderScene) renderScene(cmd, frame.frameIndex);
-    // the UI on the swapchain image (imgui_impl_vulkan records into the native command buffer)
-    cmd.native(
-        [](void* native, void* user) {
-            VulkanContext& ctx = *static_cast<VulkanContext*>(user);
-            VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(native);
-            const float clear[4] = {0.06f, 0.06f, 0.07f, 1.0f};
-            ctx.beginSwapchainPass(vkCmd, clear);
-            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vkCmd);
-            ctx.endSwapchainPass(vkCmd);
-        },
-        &context_);
-    context_.endFrame(frame);
+    rhi::CommandList* commands = nullptr;
+    uint32_t frameIndex = 0;
+    if (!backend_->beginFrame(commands, frameIndex)) return;
+    if (renderScene) renderScene(*commands, frameIndex);
+    backend_->endFrame(ImGui::GetDrawData());
 }
 
 }  // namespace me::render

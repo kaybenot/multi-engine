@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
     }
 
     SDL_HideWindow(window.window());  // closed at once for the user; saving and stopping servers follow
-    window.context().waitIdle();
+    window.device().waitIdle();
     app.shutdown();
     window.shutdown();
     editor::LogBuffer::instance().uninstall();

@@ -38,6 +38,9 @@
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
 #include "me/render/AppWindow.h"
+#ifdef ME_WEBGPU_BACKEND
+#include "me/render/WebGpuBackend.h"
+#endif
 #include "me/render/SceneRenderer.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/vfx/VfxEffect.h"
@@ -402,7 +405,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--tier=auto|full|compat]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -414,6 +417,9 @@ int main(int argc, char** argv) {
     registerTerrainRendering();
     registerWaterRendering();
     registerVfxRendering();
+#ifdef ME_WEBGPU_BACKEND
+    registerWebGpuBackend();
+#endif
 
     AppWindowSettings ws;
     ws.title = "render_bench";

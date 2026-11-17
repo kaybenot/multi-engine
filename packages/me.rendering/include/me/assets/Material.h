@@ -92,9 +92,24 @@ struct CompiledShader {
     /// The same stages for the renderer's Compat tier (SPIR-V 1.3, compiled with ME_TIER_COMPAT=1,
     /// docs/design/rhi.md). Empty in files compiled before the tier existed: reimport them.
     std::vector<uint32_t> compatVertexSpirv, compatFragmentSpirv, compatShadowSpirv;
+    /// The same stages for WebGPU: WGSL text in 32-bit words, zero-padded (compiled with
+    /// ME_TIER_COMPAT=1 and ME_BACKEND_WEBGPU=1). Empty in files compiled before WebGPU existed.
+    std::vector<uint32_t> wgslVertex, wgslFragment, wgslShadow;
 
     /// Makes the Compat stages the ones the renderer uses (on a Compat device). False when there are
     /// none (the shader then cannot be drawn there).
+    /// Makes the WebGPU stages the ones the renderer uses (on a WebGPU device). False when there are none.
+    bool useWebGpuStages() {
+        if (wgslVertex.empty() || wgslFragment.empty()) return false;
+        vertexSpirv = std::move(wgslVertex);
+        fragmentSpirv = std::move(wgslFragment);
+        shadowSpirv = std::move(wgslShadow);
+        wgslVertex.clear();
+        wgslFragment.clear();
+        wgslShadow.clear();
+        return true;
+    }
+
     bool useCompatStages() {
         if (compatVertexSpirv.empty() || compatFragmentSpirv.empty()) return false;
         vertexSpirv = std::move(compatVertexSpirv);

@@ -36,15 +36,15 @@ bool compile(const std::string& name, const std::string& source) {
     // vsMain, psMain and psShadow (the shadow map stage of alpha-clipped graphs; it exists in every
     // graph, so every node is checked in it too), for both tiers: Full and Compat (SPIR-V 1.3 with
     // ME_TIER_COMPAT=1, whose version is checked: a Vulkan 1.1 device loads nothing newer)
-    for (int compat = 0; compat < 2; ++compat)
+    for (int compat = 0; compat < 3; ++compat)  // 2: WebGPU (WGSL)
     for (const char* entryName : {"vsMain", "psMain", "psShadow"}) {
         const std::string entry = entryName;
         const char* stage = entry == "vsMain" ? "vertex" : "fragment";
-        const std::string suffix = compat ? ".compat" : "";
-        const fs::path spv = g_work / (name + "." + entry + suffix + ".spv");
+        const std::string suffix = compat == 2 ? ".webgpu" : compat ? ".compat" : "";
+        const fs::path spv = g_work / (name + "." + entry + suffix + (compat == 2 ? ".wgsl" : ".spv"));
         const fs::path log = g_work / (name + "." + entry + suffix + ".log");
-        std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + " -target spirv" +
-                          (compat ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
+        std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + (compat == 2 ? " -target wgsl" : " -target spirv") +
+                          (compat == 2 ? " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1" : compat ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
                           " -stage " + stage + " -o " + quote(spv.string()) + " > " + quote(log.string()) + " 2>&1";
 #ifdef _WIN32
         cmd = "\"" + cmd + "\"";  // cmd.exe /c strips the outer quotes
@@ -56,7 +56,7 @@ bool compile(const std::string& name, const std::string& source) {
             std::cerr << "FAIL " << name << " (" << stage << suffix << "):\n" << text.str() << "\n";
             return false;
         }
-        if (compat) {
+        if (compat == 1) {
             std::ifstream in(spv, std::ios::binary);
             uint32_t header[2] = {};
             in.read(reinterpret_cast<char*>(header), sizeof header);

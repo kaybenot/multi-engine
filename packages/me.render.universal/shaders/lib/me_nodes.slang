@@ -11,6 +11,26 @@ float3x3 meMat2To3(float2x2 m) { return float3x3(m[0].x, m[0].y, 0, m[1].x, m[1]
 float4x4 meMat3To4(float3x3 m) { return float4x4(float4(m[0], 0), float4(m[1], 0), float4(m[2], 0), float4(0, 0, 0, 1)); }
 
 // ------------------------------------------------------------------------------ math
+// Vector functions on scalars (the float forms of node functions): WGSL has them only for vectors
+#if ME_BACKEND_WEBGPU
+float dot(float a, float b) { return a * b; }
+float normalize(float v) { return v / abs(v); }
+float reflect(float i, float n) { return i - 2.0 * n * i * n; }
+float refract(float i, float n, float eta)
+{
+    float c = n * i;
+    float k = 1.0 - eta * eta * (1.0 - c * c);
+    return k < 0.0 ? 0.0 : eta * i - (eta * c + sqrt(k)) * n;
+}
+float faceforward(float n, float i, float ng) { return i * ng < 0.0 ? n : -n; }
+#endif
+// normalize() of a node input, which may be a constant zero vector (an unconnected input): WGSL refuses
+// to compile normalize of a constant zero, SPIR-V gives NaN at run time as before
+#if ME_BACKEND_WEBGPU
+float3 meNormalizeInput(float3 v) { return v * rsqrt(max(dot(v, v), 1e-30)); }
+#else
+float3 meNormalizeInput(float3 v) { return normalize(v); }
+#endif
 #define ME_MATH(T) \
     T meInverseLerp(T a, T b, T t) { return (t - a) / (b - a); } \
     T meRemap(T v, float2 inMinMax, float2 outMinMax) { return outMinMax.x + (v - inMinMax.x) * (outMinMax.y - outMinMax.x) / (inMinMax.y - inMinMax.x); } \

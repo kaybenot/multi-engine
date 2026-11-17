@@ -9,9 +9,10 @@
 //                     a bright highlight doesn't eat the edge), samples that saw nothing take the
 //                     background; depth: the nearest sample (what fog, water and transparents
 //                     are tested against)
+#include "me_tier.slang"
 
-[[vk::binding(1, 0)]] Sampler2DMS<float4> msColor;   // tex0
-[[vk::binding(2, 0)]] Sampler2DMS<float> msDepth;    // tex1
+[[vk::binding(1, 0)]] ME_MS_TEXTURE(float4) msColor;   // tex0
+[[vk::binding(2, 0)]] ME_MS_TEXTURE(float) msDepth;    // tex1
 [[vk::binding(3, 0)]] Sampler2D background;          // tex2 (psResolve)
 
 uint msaaSampleCount()
@@ -59,7 +60,7 @@ ColorDepth psResolve(float4 position : SV_Position)
 {
     const int2 p = int2(position.xy);
     const uint n = msaaSampleCount();
-    const float4 sky = background.Load(int3(p, 0));
+    const float4 sky = ME_LOAD(background, int3(p, 0));
     float4 sum = 0.0;
     float weights = 0.0;
     float nearest = 1.0;

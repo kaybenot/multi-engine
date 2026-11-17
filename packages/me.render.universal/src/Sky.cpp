@@ -169,6 +169,7 @@ void Sky::destroyTarget(TargetState& t) {
     post_->destroyImage(t.multiScattering);
     post_->destroyBuffer(t.harmonics);
     ctx_->destroyView(t.cubeView);
+    ctx_->destroyView(t.cubeSourceView);
     for (rhi::TextureView v : t.cubeMipViews) ctx_->destroyView(v);
     ctx_->destroyView(t.aerialStorage);
     ctx_->destroyTexture(t.cube);
@@ -222,6 +223,8 @@ bool Sky::createCube(TargetState& t) {
     vci.mipCount = kCubeMips;
     vci.layerCount = 6;
     if (!(t.cubeView = ctx_->createView(t.cube, vci))) return false;
+    vci.mipCount = 1;
+    if (!(t.cubeSourceView = ctx_->createView(t.cube, vci))) return false;
     for (uint32_t m = 0; m < kCubeMips; ++m) {
         vci.type = rhi::ViewType::Tex2DArray;
         vci.baseMip = m;
@@ -442,6 +445,7 @@ bool Sky::record(const Inputs& in) {
     rhi::TextureView mipViews[kCubeMips];
     std::memcpy(mipViews, t.cubeMipViews, sizeof(mipViews));
     const rhi::TextureView cubeView = t.cubeView;
+    const rhi::TextureView cubeSource = t.cubeSourceView;  // mip 0 (WebGPU: no sampled view over the mips written)
     const rhi::TextureView panorama = in.panorama;
     g.addPass("Sky Cubemap", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         if (transmittance) b.read(transmittance);
@@ -466,7 +470,7 @@ bool Sky::record(const Inputs& in) {
                 const float roughness = std::min(1.0f, static_cast<float>(m) / static_cast<float>(kReflectionMips - 1));
                 const float push[8] = {roughness, static_cast<float>(size), 1.0f, 0, 0, 0, 0, 0};
                 PostProcess::SetBindings ps;
-                ps.textures[3] = cubeView;
+                ps.textures[3] = cubeSource;
                 ps.layouts[3] = rhi::Layout::General;
                 ps.storage = mipViews[m];
                 dispatch(c, prefilterPipe, ps, fb, fo, (size + 7) / 8, (size + 7) / 8, faceCount, push);

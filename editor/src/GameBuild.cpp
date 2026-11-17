@@ -572,9 +572,12 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
         ++(ext == ".mesh" ? meshes : ext == ".tex" ? textures : materials);
     }
+    // engine shaders: SPIR-V (Vulkan, both tiers), and WGSL when the game has the WebGPU backend (me.graphics.webgpu)
+    const bool webgpu = std::find(modules.begin(), modules.end(), "me.graphics.webgpu") != modules.end();
     int shaders = 0;
     for (const auto& entry : fs::directory_iterator(in.shaderDir, ec)) {
-        if (entry.path().extension() != ".spv") continue;
+        const fs::path ext = entry.path().extension();
+        if (ext != ".spv" && !(webgpu && ext == ".wgsl")) continue;
         if (!copyFile(entry.path(), clientDir / "shaders" / entry.path().filename(), error)) return false;
         ++shaders;
     }

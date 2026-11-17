@@ -34,6 +34,8 @@ enum class Backend : uint8_t { Vulkan, WebGPU };
 enum class Tier : uint8_t { Full, Compat };
 // What the application asks for: the best the device can do, or one tier (Full fails without it).
 enum class TierChoice : uint8_t { Auto, Full, Compat };
+// Which API a window uses (ContextSettings::backend). Auto: Vulkan.
+enum class BackendChoice : uint8_t { Auto, Vulkan, WebGPU };
 
 const char* backendName(Backend b);
 const char* tierName(Tier t);
@@ -292,7 +294,8 @@ struct SamplerDesc {
     BorderColor border = BorderColor::TransparentBlack;
 };
 
-// Compiled shader code: SPIR-V words (Vulkan) or WGSL text (WebGPU).
+// Compiled shader code: SPIR-V words (Vulkan) or WGSL text (WebGPU). WGSL may also come in spirv:
+// the UTF-8 text in 32-bit words, padded with zeros (how engine files and compiled assets keep it).
 struct ShaderCode {
     std::span<const uint32_t> spirv;
     std::string_view wgsl;
@@ -534,10 +537,14 @@ struct Caps {
     uint32_t msaaSampleCounts = 1;
 };
 
-/// The file suffix of the engine's compiled shaders for a device: ".spv" (Vulkan, Full tier) or
-/// ".compat.spv" (Vulkan, Compat tier: SPIR-V 1.3 compiled with ME_TIER_COMPAT=1). A shader is loaded
-/// as <directory>/<file>.<entry><suffix>.
-inline const char* shaderFileSuffix(const Caps& caps) { return caps.tier == Tier::Compat ? ".compat.spv" : ".spv"; }
+/// The file suffix of the engine's compiled shaders for a device: ".spv" (Vulkan, Full tier),
+/// ".compat.spv" (Vulkan, Compat tier: SPIR-V 1.3 compiled with ME_TIER_COMPAT=1) or ".wgsl" (WebGPU:
+/// WGSL compiled with ME_TIER_COMPAT=1 and ME_BACKEND_WEBGPU=1). A shader is loaded as
+/// <directory>/<file>.<entry><suffix>.
+inline const char* shaderFileSuffix(const Caps& caps) {
+    if (caps.backend == Backend::WebGPU) return ".wgsl";
+    return caps.tier == Tier::Compat ? ".compat.spv" : ".spv";
+}
 
 class CommandList;
 

@@ -102,6 +102,8 @@ struct EffectSystem {
     /// The same kernels for the renderer's Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1); empty in
     /// effects compiled before the tier existed (reimport them).
     std::vector<uint32_t> initSpirvCompat, updateSpirvCompat;
+    /// The same kernels for WebGPU (WGSL text in zero-padded words); empty in older effects.
+    std::vector<uint32_t> initWgsl, updateWgsl;
     std::vector<SpawnContext> spawners;
     std::vector<DirectEvent> directEvents;
     int32_t eventParent = -1;           // spawned by GPU events of this system (-1: none)
@@ -132,6 +134,8 @@ struct CompiledEffect {
     /// Makes the Compat tier's kernels and shaders the ones the renderer uses (on a Compat device).
     /// False when the effect has none (compiled before the tier existed).
     bool useCompatStages();
+    /// The same with the WebGPU kernels and shaders (on a WebGPU device).
+    bool useWebGpuStages();
 };
 
 bool writeCompiledEffect(const std::filesystem::path& path, const CompiledEffect& effect, std::string* error = nullptr);

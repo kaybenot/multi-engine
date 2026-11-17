@@ -1,7 +1,8 @@
 // Tileable 3D noise for the volumetric clouds (src/Clouds.cpp), generated once:
 //   shape (64^3): r = Perlin-Worley, g, b, a = Worley fBm at increasing frequencies
 //   detail (32^3): r, g, b = Worley fBm at increasing frequencies
-[[vk::binding(1, 1)]] [[vk::image_format("rgba8")]] RWTexture3D<float4> outNoise;
+#include "me_tier.slang"
+[[vk::binding(1, 1)]] [[vk::image_format("rgba8")]] ME_WRITE_TEXTURE(Texture3D)<float4> outNoise;
 
 struct NoisePush
 {
@@ -89,7 +90,7 @@ void csShapeNoise(uint3 id : SV_DispatchThreadID)
     float w = worleyFbm(uvw * 4.0, 4.0);
     float p = perlinFbm(uvw * 4.0, 4.0);
     float perlinWorley = saturate(remap(p, 0.0, 1.0, w, 1.0));  // billowy Perlin-Worley
-    outNoise[id] = float4(perlinWorley, worleyFbm(uvw * 4.0, 4.0), worleyFbm(uvw * 8.0, 8.0), worleyFbm(uvw * 16.0, 16.0));
+    outNoise.Store(id, float4(perlinWorley, worleyFbm(uvw * 4.0, 4.0), worleyFbm(uvw * 8.0, 8.0), worleyFbm(uvw * 16.0, 16.0)));
 }
 
 [shader("compute")]
@@ -100,5 +101,5 @@ void csDetailNoise(uint3 id : SV_DispatchThreadID)
     if (any(id >= uint3(size)))
         return;
     float3 uvw = (float3(id) + 0.5) / size;
-    outNoise[id] = float4(worleyFbm(uvw * 2.0, 2.0), worleyFbm(uvw * 4.0, 4.0), worleyFbm(uvw * 8.0, 8.0), 1.0);
+    outNoise.Store(id, float4(worleyFbm(uvw * 2.0, 2.0), worleyFbm(uvw * 4.0, 4.0), worleyFbm(uvw * 8.0, 8.0), 1.0));
 }

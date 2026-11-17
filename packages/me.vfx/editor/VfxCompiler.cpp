@@ -45,8 +45,8 @@ bool readWords(const fs::path& path, std::vector<uint32_t>& out) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const size_t size = static_cast<size_t>(in.tellg());
-    if (size == 0 || size % 4) return false;
-    out.resize(size / 4);
+    if (size == 0) return false;
+    out.assign((size + 3) / 4, 0u);  // SPIR-V words, or WGSL text padded with zeros
     in.seekg(0);
     in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
     return static_cast<bool>(in);
@@ -94,14 +94,14 @@ struct FileResult {
     std::vector<CodeGenError> errors;
 };
 
-// compat: the Compat tier's variant (SPIR-V 1.3, ME_TIER_COMPAT=1)
-FileResult compileFile(const GeneratedFile& file, const fs::path& workDir, const std::string& baseName, bool compat) {
+// variant: 0 Full (SPIR-V), 1 the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1), 2 WebGPU (WGSL)
+FileResult compileFile(const GeneratedFile& file, const fs::path& workDir, const std::string& baseName, int variant) {
     FileResult r;
-    std::string stem = baseName + "." + file.name + (compat ? ".compat" : "");
+    std::string stem = baseName + "." + file.name + (variant == 2 ? ".webgpu" : variant == 1 ? ".compat" : "");
     for (char& c : stem)
         if (c == ' ' || c == '/' || c == '\\' || c == ':') c = '_';
     const fs::path source = workDir / (stem + ".slang");
-    const fs::path spv = workDir / (stem + ".spv");
+    const fs::path spv = workDir / (stem + (variant == 2 ? ".wgsl" : ".spv"));
     {
         std::ofstream out(source, std::ios::trunc);
         out << file.source;
@@ -113,8 +113,9 @@ FileResult compileFile(const GeneratedFile& file, const fs::path& workDir, const
     std::error_code ec;
     fs::remove(spv, ec);
     std::string command = editor::quoted(vfxSlangcPath()) + " " + editor::quoted(source) + " -I " +
-                          editor::quoted(vfxShaderLibraryDir()) + " -target spirv -fvk-use-entrypoint-name";
-    if (compat) command += " -profile spirv_1_3 -D ME_TIER_COMPAT=1";
+                          editor::quoted(vfxShaderLibraryDir()) + (variant == 2 ? " -target wgsl" : " -target spirv") + " -fvk-use-entrypoint-name";
+    if (variant == 1) command += " -profile spirv_1_3 -D ME_TIER_COMPAT=1";
+    if (variant == 2) command += " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1";
     for (const std::string& entry : file.entries) {
         const size_t colon = entry.find(':');
         command += " -entry " + entry.substr(0, colon) + " -stage " + entry.substr(colon + 1);
@@ -145,35 +146,37 @@ VfxCompileResult compileEffect(const VfxDocument& doc, const shadergraph::CodeGe
 
     std::error_code ec;
     fs::create_directories(workDir, ec);
-    // every file is its own slangc run, once per tier (Full, Compat): in parallel
+    // every file is its own slangc run, once per variant (Full, Compat, WebGPU): in parallel
     std::vector<std::future<FileResult>> jobs;
-    jobs.reserve(gen.files.size() * 2);
-    for (int compat = 0; compat < 2; ++compat)
+    jobs.reserve(gen.files.size() * 3);
+    for (int variant = 0; variant < 3; ++variant)
         for (const GeneratedFile& file : gen.files)
-            jobs.push_back(std::async(std::launch::async, [&file, &workDir, &baseName, compat] { return compileFile(file, workDir, baseName, compat != 0); }));
+            jobs.push_back(std::async(std::launch::async, [&file, &workDir, &baseName, variant] { return compileFile(file, workDir, baseName, variant); }));
     for (size_t i = 0; i < jobs.size(); ++i) {
         FileResult r = jobs[i].get();
-        const bool compat = i >= gen.files.size();
+        const int variant = static_cast<int>(i / gen.files.size());
+        const bool compat = variant != 0;
         const GeneratedFile& file = gen.files[i % gen.files.size()];
         if (!r.errors.empty()) {
             // the Compat run reports the same errors as the Full one (or only says what Compat lacks)
             if (!compat || result.errors.empty()) result.errors.insert(result.errors.end(), r.errors.begin(), r.errors.end());
             continue;
         }
+        CompiledShader& ps = result.effect.propertyShader;
         if (file.system < 0) {
-            (compat ? result.effect.propertyShader.compatVertexSpirv : result.effect.propertyShader.vertexSpirv) = r.words;
-            (compat ? result.effect.propertyShader.compatFragmentSpirv : result.effect.propertyShader.fragmentSpirv) = std::move(r.words);
+            (variant == 2 ? ps.wgslVertex : compat ? ps.compatVertexSpirv : ps.vertexSpirv) = r.words;
+            (variant == 2 ? ps.wgslFragment : compat ? ps.compatFragmentSpirv : ps.fragmentSpirv) = std::move(r.words);
             continue;
         }
         if (file.system >= static_cast<int>(result.effect.systems.size())) continue;
         vfx::EffectSystem& system = result.effect.systems[static_cast<size_t>(file.system)];
         if (file.output < 0) {
-            (compat ? system.initSpirvCompat : system.initSpirv) = r.words;
-            (compat ? system.updateSpirvCompat : system.updateSpirv) = std::move(r.words);
+            (variant == 2 ? system.initWgsl : compat ? system.initSpirvCompat : system.initSpirv) = r.words;
+            (variant == 2 ? system.updateWgsl : compat ? system.updateSpirvCompat : system.updateSpirv) = std::move(r.words);
         } else if (file.output < static_cast<int>(system.outputs.size())) {
             CompiledShader& shader = system.outputs[static_cast<size_t>(file.output)].shader;
-            (compat ? shader.compatVertexSpirv : shader.vertexSpirv) = r.words;
-            (compat ? shader.compatFragmentSpirv : shader.fragmentSpirv) = std::move(r.words);
+            (variant == 2 ? shader.wgslVertex : compat ? shader.compatVertexSpirv : shader.vertexSpirv) = r.words;
+            (variant == 2 ? shader.wgslFragment : compat ? shader.compatFragmentSpirv : shader.fragmentSpirv) = std::move(r.words);
         }
     }
     result.ok = result.errors.empty();

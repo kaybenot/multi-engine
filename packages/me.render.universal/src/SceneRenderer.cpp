@@ -107,11 +107,12 @@ std::vector<uint32_t> readSpirv(const std::string& path, std::string* error) {
         return {};
     }
     const size_t size = static_cast<size_t>(file.tellg());
-    if (size == 0 || size % 4 != 0) {
-        if (error) *error = "invalid SPIR-V: " + path;
+    if (size == 0) {
+        if (error) *error = "empty shader file: " + path;
         return {};
     }
-    std::vector<uint32_t> words(size / 4);
+    // SPIR-V words, or WGSL text padded with zeros to whole words (rhi::ShaderCode)
+    std::vector<uint32_t> words((size + 3) / 4, 0u);
     file.seekg(0);
     file.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(size));
     return words;
@@ -1061,7 +1062,9 @@ ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error) {
     ShaderHandle handle = 0;
     if (!assetLoader_.shader || !assetLoader_.shader(assetId, *meta)) {
         if (error) *error = "the shader graph is not compiled (open it and fix its errors, or reimport it)";
-    } else if (ctx_->caps().tier == rhi::Tier::Compat && !meta->useCompatStages()) {
+    } else if (ctx_->caps().backend == rhi::Backend::WebGPU && !meta->useWebGpuStages()) {
+        if (error) *error = "the shader graph was compiled without its WebGPU stages (reimport it)";
+    } else if (ctx_->caps().backend != rhi::Backend::WebGPU && ctx_->caps().tier == rhi::Tier::Compat && !meta->useCompatStages()) {
         if (error) *error = "the shader graph was compiled without the Compat tier's stages (reimport it)";
     } else if (rhi::Pipeline pipeline = createShaderPipeline(*meta, error)) {
         GpuShader s;
@@ -1085,7 +1088,11 @@ ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error) {
 ShaderHandle SceneRenderer::createShader(const CompiledShader& source, std::string* error) {
     // the stages of this device's tier (a visual effect's shaders arrive with them chosen already)
     auto meta = std::make_shared<CompiledShader>(source);
-    if (ctx_->caps().tier == rhi::Tier::Compat && !meta->compatVertexSpirv.empty()) meta->useCompatStages();
+    if (ctx_->caps().backend == rhi::Backend::WebGPU) {
+        if (!meta->wgslVertex.empty()) meta->useWebGpuStages();
+    } else if (ctx_->caps().tier == rhi::Tier::Compat && !meta->compatVertexSpirv.empty()) {
+        meta->useCompatStages();
+    }
     rhi::Pipeline pipeline = createShaderPipeline(*meta, error);
     if (!pipeline) return 0;
     GpuShader s;

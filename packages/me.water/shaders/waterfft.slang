@@ -3,6 +3,7 @@
 // precision on the CPU every frame), evolved and transformed into displacement maps (one layer
 // per band: x, height, z) and their derivatives (dh/dx, dh/dz, dDx/dx, dDz/dz per meter).
 // The transform is two separable direct sums (64 terms each): exact, and fast at 64 x 64.
+#include "me_tier.slang"
 static const uint N = 64;
 static const float WATER_TWO_PI = 6.283185307179586;
 
@@ -11,7 +12,7 @@ struct FftParams
     float4 bands;  // x = band count, yzw = patch size of bands 0, 1, 2 (m)
 };
 [[vk::binding(0, 1)]] ConstantBuffer<FftParams> fft;
-[[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] RWTexture2DArray<float4> outMaps;
+[[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2DArray)<float4> outMaps;
 [[vk::binding(2, 1)]] StructuredBuffer<float4> amplitudes;  // per band, row-major (kz, kx): h0(k).re, .im, h0(-k).re, .im
 [[vk::binding(3, 1)]] RWStructuredBuffer<float2> rows;      // per band and field: (z, kx) after the first sum
 [[vk::binding(8, 1)]] StructuredBuffer<float2> phases;      // per band, (kz, kx): e^{i w t}
@@ -77,7 +78,7 @@ void csWaterColumns(uint3 id : SV_DispatchThreadID)
         dx += cmul(rows[base + N * N], w).x;
         dz += cmul(rows[base + 2 * N * N], w).x;
     }
-    outMaps[uint3(x, z, band)] = float4(dx, h, dz, 0);
+    outMaps.Store(uint3(x, z, band), float4(dx, h, dz, 0));
 }
 
 // Derivatives per meter (central differences, the maps repeat).
@@ -92,8 +93,8 @@ void csWaterNormals(uint3 id : SV_DispatchThreadID)
         return;
     float L = band == 0 ? fft.bands.y : band == 1 ? fft.bands.z : fft.bands.w;
     float texel = L / float(N);
-    float4 xp = displacement.Load(int4((x + 1) % N, z, band, 0)), xm = displacement.Load(int4((x + N - 1) % N, z, band, 0));
-    float4 zp = displacement.Load(int4(x, (z + 1) % N, band, 0)), zm = displacement.Load(int4(x, (z + N - 1) % N, band, 0));
+    float4 xp = ME_LOAD(displacement, int4((x + 1) % N, z, band, 0)), xm = ME_LOAD(displacement, int4((x + N - 1) % N, z, band, 0));
+    float4 zp = ME_LOAD(displacement, int4(x, (z + 1) % N, band, 0)), zm = ME_LOAD(displacement, int4(x, (z + N - 1) % N, band, 0));
     float inv = 0.5 / texel;
-    outMaps[uint3(x, z, band)] = float4((xp.y - xm.y) * inv, (zp.y - zm.y) * inv, (xp.x - xm.x) * inv, (zp.z - zm.z) * inv);
+    outMaps.Store(uint3(x, z, band), float4((xp.y - xm.y) * inv, (zp.y - zm.y) * inv, (xp.x - xm.x) * inv, (zp.z - zm.z) * inv));
 }

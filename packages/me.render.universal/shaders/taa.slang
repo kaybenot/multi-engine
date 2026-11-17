@@ -3,6 +3,7 @@
 // frame) with the reprojected history: 3x3 neighborhood variance clipping in YCoCg, Catmull-Rom
 // history fetch, depth-dilated motion, luminance weighting against flicker, optional sharpening.
 // The output may be larger than the input (render scale < 1): temporal upscaling.
+#include "me_tier.slang"
 struct TaaParams
 {
     float4 invViewProj[4];  // this frame, jittered (what drew the depth)
@@ -18,7 +19,7 @@ struct TaaParams
 [[vk::binding(2, 0)]] Sampler2D tex1;  // history
 [[vk::binding(3, 0)]] Sampler2D tex2;  // motion vectors (RG16F)
 [[vk::binding(4, 0)]] Sampler2D tex3;  // depth
-[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage;
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outImage;
 
 float4x4 columns(float4 c0, float4 c1, float4 c2, float4 c3)
 {
@@ -34,14 +35,14 @@ void csCameraMotion(uint3 id : SV_DispatchThreadID)
     if (any(id.xy >= uint2(taa.input.xy)))
         return;
     float2 uv = (float2(id.xy) + 0.5) * taa.input.zw;
-    float depth = tex3.Load(int3(id.xy, 0)).r;
+    float depth = ME_LOAD(tex3, int3(id.xy, 0)).r;
     float4 clip = float4(uv * 2.0 - 1.0, depth, 1.0);
     float4 world = mul(columns(taa.invViewProj[0], taa.invViewProj[1], taa.invViewProj[2], taa.invViewProj[3]), clip);
     world /= world.w;
     float4 cur = mul(columns(taa.viewProj[0], taa.viewProj[1], taa.viewProj[2], taa.viewProj[3]), world);
     float4 prev = mul(columns(taa.prevViewProj[0], taa.prevViewProj[1], taa.prevViewProj[2], taa.prevViewProj[3]), world);
     float2 v = (cur.xy / cur.w - prev.xy / max(prev.w, 1e-6)) * 0.5;
-    outImage[id.xy] = float4(v, 0, 0);
+    outImage.Store(id.xy, float4(v, 0, 0));
 }
 
 // ------------------------------------------------------------------------------ resolve
@@ -152,5 +153,5 @@ void csTaa(uint3 id : SV_DispatchThreadID)
         float wh = (1.0 - alpha) / (1.0 + luma(history));
         result = (current * wc + history * wh) / (wc + wh);
     }
-    outImage[id.xy] = float4(uncompress(min(result, 0.999)), 1);
+    outImage.Store(id.xy, float4(uncompress(min(result, 0.999)), 1));
 }

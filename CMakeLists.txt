@@ -11,6 +11,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(ME_BUILD_TESTS "Build engine tests" ON)
 option(ME_BUILD_GRAPHICS "Build the Vulkan renderer, the editor and the game client (downloads SDL3, Vulkan headers, volk, VMA, Dear ImGui, assimp, Slang)" ON)
 option(ME_WITH_DOTNET "Build the C# scripting package (needs the .NET 8+ runtime at run time, nothing at build time)" ON)
+option(ME_WITH_WEBGPU "Build package me.graphics.webgpu: the WebGPU backend through Dawn (downloads the prebuilt Dawn release, Windows)" ON)
 
 # Everything runnable (executables and every shared library) lands in build/<Config>/bin,
 # import libraries in build/<Config>/lib.

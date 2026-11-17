@@ -56,7 +56,27 @@ static const uint VFX_BATCH_GPU_EVENTS = 1;   // this Initialize batch spawns fr
 static const uint VFX_BATCH_EVENT = 2;        // spawned by an event sent from game code (eventPos / eventData)
 
 #ifdef VFX_SIMULATION
+// The counters and globals are updated with atomics. WGSL needs an atomic element type for that,
+// so the simulation reads and writes them through these macros (SPIR-V: plain accesses).
+#if ME_BACKEND_WEBGPU
+[[vk::binding(0, 3)]] RWStructuredBuffer<Atomic<uint>> vfxCounters;
+[[vk::binding(12, 3)]] RWStructuredBuffer<Atomic<uint>> vfxGlobals;  // 0 = lights this frame, 1 = light capacity
+#define VFX_COUNTER(i) vfxCounters[i].load()
+#define VFX_COUNTER_SET(i, v) vfxCounters[i].store(v)
+#define VFX_COUNTER_ADD(i, v) vfxCounters[i].add(v)
+#define VFX_GLOBAL(i) vfxGlobals[i].load()
+#define VFX_GLOBAL_ADD(i, v) vfxGlobals[i].add(v)
+#else
 [[vk::binding(0, 3)]] RWStructuredBuffer<uint> vfxCounters;
+[[vk::binding(12, 3)]] RWStructuredBuffer<uint> vfxGlobals;  // 0 = lights this frame, 1 = light capacity
+#define VFX_COUNTER(i) vfxCounters[i]
+#define VFX_COUNTER_SET(i, v) vfxCounters[i] = (v)
+uint vfxCounterAdd(uint i, uint v) { uint before; InterlockedAdd(vfxCounters[i], v, before); return before; }
+#define VFX_COUNTER_ADD(i, v) vfxCounterAdd(i, v)
+#define VFX_GLOBAL(i) vfxGlobals[i]
+uint vfxGlobalAdd(uint i, uint v) { uint before; InterlockedAdd(vfxGlobals[i], v, before); return before; }
+#define VFX_GLOBAL_ADD(i, v) vfxGlobalAdd(i, v)
+#endif
 [[vk::binding(1, 3)]] RWStructuredBuffer<float4> vfxParticles;
 [[vk::binding(2, 3)]] RWStructuredBuffer<uint> vfxAlive0;
 [[vk::binding(3, 3)]] RWStructuredBuffer<uint> vfxAlive1;
@@ -68,7 +88,6 @@ static const uint VFX_BATCH_EVENT = 2;        // spawned by an event sent from g
 [[vk::binding(9, 3)]] RWStructuredBuffer<float4> vfxEventsOut2;
 [[vk::binding(10, 3)]] RWStructuredBuffer<float4> vfxEventsOut3;
 [[vk::binding(11, 3)]] RWStructuredBuffer<float4> vfxLightsOut;   // 6 float4 per light (MELight)
-[[vk::binding(12, 3)]] RWStructuredBuffer<uint> vfxGlobals;       // 0 = lights this frame, 1 = light capacity
 [[vk::binding(14, 3)]] RWStructuredBuffer<float4> vfxTrail;       // VFX_TRAIL points per particle
 [[vk::binding(15, 3)]] StructuredBuffer<uint4> vfxMeshInfo;       // Position: Mesh (Vfx::MeshInfo)
 #else
@@ -365,9 +384,8 @@ float3 vfxSceneNormalAt(float2 uv)
 // material through the clusters (me_lighting.slang). No shadows.
 void vfxEmitLight(float3 positionWS, float3 color, float lumens, float range)
 {
-    uint index;
-    InterlockedAdd(vfxGlobals[0], 1u, index);
-    if (index >= vfxGlobals[1])
+    uint index = VFX_GLOBAL_ADD(0, 1u);
+    if (index >= VFX_GLOBAL(1))
         return;
     const float toShader = 1.0 / (4.0 * ME_PI * ME_PI);  // lumens -> candela / pi (like point lights, before pre-exposure)
     uint b = index * 6;

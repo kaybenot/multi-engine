@@ -163,7 +163,7 @@ void registerMathNodes(NodeLibrary& lib) {
         d.description = "Incident direction bent by the change of index of refraction.";
         d.inputs = {in("Incident", V3), inBound("Normal", V3, Binding::NormalWS), in("IOR Source", F, {1, 0, 0, 0}), in("IOR Medium", F, {1.5f, 0, 0, 0})};
         d.outputs = {out("Refracted", V3), out("Intensity", F)};
-        d.code = "$o0 = refract(normalize($i0), normalize($i1), $i2 / $i3);\n$o1 = length($o0) > 0.0 ? 1.0 : 0.0;";
+        d.code = "$o0 = refract(meNormalizeInput($i0), meNormalizeInput($i1), $i2 / $i3);\n$o1 = length($o0) > 0.0 ? 1.0 : 0.0;";
         d.keywords = {"ior", "glass", "water"};
         lib.add(d);
     }

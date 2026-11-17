@@ -11,6 +11,7 @@ me_add_package(
         src/VulkanContext.cpp
         src/VulkanDevice.cpp
         src/AppWindow.cpp
+        src/VulkanWindow.cpp
         src/InputCollector.cpp
         src/VmaImpl.cpp
         src/RenderGraph.cpp

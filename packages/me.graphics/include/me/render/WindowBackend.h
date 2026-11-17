@@ -1,0 +1,76 @@
+#pragma once
+// The graphics backend behind an AppWindow: the GPU device, the swapchain of the window and the
+// UI renderer (Dear ImGui) for one graphics API. Vulkan is built into me.graphics; other APIs
+// come from packages (me.graphics.webgpu) that register their backend when they are loaded.
+//
+// AppWindow picks one at start (ContextSettings::backend) and talks to it through this interface:
+// a few calls per frame, never per draw (draws go into the rhi::CommandList).
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "me/rhi/CommandList.h"
+#include "me/rhi/Rhi.h"
+
+struct SDL_Window;
+struct ImDrawData;
+
+namespace me::render {
+
+/// What the device is created with (AppWindowSettings::context; command-line flags --rhi, --tier,
+/// --validation, --no-vsync).
+struct ContextSettings {
+    bool validation = false;  ///< API validation (Vulkan: needs the validation layers of a Vulkan SDK)
+    bool vsync = true;
+    rhi::TierChoice tier = rhi::TierChoice::Auto;           ///< --tier=auto|full|compat
+    rhi::BackendChoice backend = rhi::BackendChoice::Auto;  ///< --rhi=auto|vulkan|webgpu
+    /// WebGPU: the native API Dawn uses ("d3d12", "d3d11", "vulkan", "warp": D3D12 on the CPU);
+    /// empty: Dawn's choice (D3D12 on Windows). --rhi=webgpu-d3d11 and so on.
+    std::string webgpuAdapter;
+};
+
+/// One graphics API behind an AppWindow (see the top of this file).
+class WindowBackend {
+public:
+    virtual ~WindowBackend() = default;
+
+    /// SDL window flags the API needs on the window (Vulkan: SDL_WINDOW_VULKAN).
+    virtual uint64_t windowFlags() const { return 0; }
+    /// Creates the device and the window's swapchain. `error` says why not (shown to players).
+    virtual bool init(SDL_Window* window, const ContextSettings& settings, std::string* error) = 0;
+    virtual void shutdown() = 0;
+    virtual rhi::Device& device() = 0;
+
+    /// The UI renderer (after ImGui::CreateContext and the SDL3 platform backend).
+    virtual bool initUi(std::string* error) = 0;
+    virtual void shutdownUi() = 0;
+    virtual void newUiFrame() = 0;
+    /// An image in ShaderReadOnly as an ImTextureID, and its release (now: callers defer it).
+    virtual uint64_t addUiTexture(rhi::TextureView view) = 0;
+    virtual void removeUiTexture(uint64_t texture) = 0;
+
+    /// The window changed size: the swapchain is made again before the next frame.
+    virtual void resized() = 0;
+    /// Starts a frame: the list the scene records into and the frame slot (0..kFramesInFlight-1).
+    /// False when nothing can be drawn now (minimized, swapchain being made again).
+    virtual bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) = 0;
+    /// Draws the UI over the frame on the swapchain image, submits and presents.
+    virtual void endFrame(ImDrawData* ui) = 0;
+};
+
+using WindowBackendFactory = std::function<std::unique_ptr<WindowBackend>()>;
+
+/// Backends from packages: registered when the package is loaded, removed when it is unloaded.
+void registerWindowBackend(rhi::Backend backend, WindowBackendFactory create);
+void unregisterWindowBackend(rhi::Backend backend);
+/// The factory of a backend (Vulkan always exists); empty when no package provides it.
+WindowBackendFactory findWindowBackend(rhi::Backend backend);
+
+/// Reads a graphics command-line flag into settings:
+///   --rhi=auto|vulkan|webgpu|webgpu-d3d12|webgpu-d3d11|webgpu-vulkan|webgpu-warp
+///   --tier=auto|full|compat
+/// True when `arg` was one of them; `error` says what was wrong with its value (settings unchanged then).
+bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* error);
+
+}  // namespace me::render

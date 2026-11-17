@@ -6,6 +6,7 @@
 //                      frame's image (reprojected); materials blend them in (binding 17)
 //   psDepthOfField     gather depth of field (Gaussian ranges or a physical lens)
 //   psMotionBlur       blur along the motion vectors
+#include "me_tier.slang"
 struct FxParams
 {
     float4 invViewProj[4];   // this frame (jittered: what drew the depth)
@@ -26,7 +27,7 @@ struct FxParams
 [[vk::binding(2, 0)]] Sampler2D tex1;
 [[vk::binding(3, 0)]] Sampler2D tex2;
 [[vk::binding(4, 0)]] Sampler2D tex3;
-[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage;
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outImage;
 
 static const float FX_PI = 3.14159265358979;
 
@@ -46,8 +47,8 @@ float3 fxWorld(float2 uv, float depth)
 }
 
 // depth (tex0) at a uv of the full-resolution image
-float fxDepth(float2 uv) { return tex0.Load(int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).r; }
-float3 fxNormal(float2 uv) { return tex1.Load(int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).xyz * 2.0 - 1.0; }
+float fxDepth(float2 uv) { return ME_LOAD(tex0, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).r; }
+float3 fxNormal(float2 uv) { return ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).xyz * 2.0 - 1.0; }
 
 // ------------------------------------------------------------------------------ GTAO
 float fxNoise(float2 p)  // interleaved gradient noise
@@ -65,7 +66,7 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     float depth = fxDepth(uv);
     if (depth >= 1.0)
     {
-        outImage[id.xy] = float4(1, 1, 1, 1);
+        outImage.Store(id.xy, float4(1, 1, 1, 1));
         return;
     }
     float4x4 view = fxColumns(fx.view);
@@ -78,7 +79,7 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     float radiusPx = radius * fx.camera.w / max(-P.z, 0.1);
     if (radiusPx < 1.0)
     {
-        outImage[id.xy] = float4(1, 1, 1, 1);
+        outImage.Store(id.xy, float4(1, 1, 1, 1));
         return;
     }
     radiusPx = min(radiusPx, 256.0);
@@ -135,7 +136,7 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     }
     float ao = saturate(visibility / float(kSlices));
     ao = pow(ao, fx.params0.y);
-    outImage[id.xy] = float4(ao, ao, ao, 1);
+    outImage.Store(id.xy, float4(ao, ao, ao, 1));
 }
 
 // depth-aware 5 x 5 blur of the AO (tex2 = raw AO, tex0 = depth)
@@ -161,7 +162,7 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
             weights += w;
         }
     float ao = sum / max(weights, 1e-4);
-    outImage[id.xy] = float4(ao, ao, ao, 1);
+    outImage.Store(id.xy, float4(ao, ao, ao, 1));
 }
 
 // ------------------------------------------------------------------------------ SSR
@@ -177,7 +178,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float3 nw = fxNormal(uv);
     if (depth >= 1.0 || length(nw) < 0.5)
     {
-        outImage[id.xy] = 0;
+        outImage.Store(id.xy, 0);
         return;
     }
     float3 p = fxWorld(uv, depth);
@@ -235,7 +236,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     }
     if (hitT < 0.0)
     {
-        outImage[id.xy] = 0;
+        outImage.Store(id.xy, 0);
         return;
     }
     float3 hs = lerp(s0, s1, hitT);
@@ -244,14 +245,14 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float2 puv = prev.xy / max(prev.w, 1e-5) * 0.5 + 0.5;
     if (any(puv < 0.0) || any(puv > 1.0))
     {
-        outImage[id.xy] = 0;
+        outImage.Store(id.xy, 0);
         return;
     }
     float3 color = tex2.SampleLevel(puv, 0).rgb * fx.params0.w;
     float2 edge = min(puv, 1.0 - puv);
     float confidence = saturate(min(edge.x, edge.y) * 10.0) * (1.0 - hitT * hitT) * saturate(-dot(v, r) * 4.0 + 1.0);
     confidence *= saturate(dot(n, normalize(fx.camera.xyz - hit)) * 0.0 + 1.0) * fx.params0.z;
-    outImage[id.xy] = float4(min(color, 60000.0), saturate(confidence));
+    outImage.Store(id.xy, float4(min(color, 60000.0), saturate(confidence)));
 }
 
 // ------------------------------------------------------------------------------ full-screen lens effects

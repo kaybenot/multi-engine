@@ -22,8 +22,8 @@ struct MEShadowView
 };
 
 [[vk::binding(5, 0)]] StructuredBuffer<MEShadowView> meShadowViews;
-[[vk::binding(6, 0)]] Texture2DArray<float> meShadowCascades;
-[[vk::binding(7, 0)]] Texture2D<float> meShadowAtlas;
+[[vk::binding(6, 0)]] ME_DEPTH_TEXTURE(Texture2DArray) meShadowCascades;
+[[vk::binding(7, 0)]] ME_DEPTH_TEXTURE(Texture2D) meShadowAtlas;
 [[vk::binding(8, 0)]] SamplerComparisonState meShadowCompare;
 [[vk::binding(9, 0)]] SamplerState meShadowPoint;
 
@@ -138,7 +138,13 @@ float meShadowPCSS(float2 uv, float depth, uint cascade, float noise, float slop
     for (uint i = 0; i < 16; ++i)
     {
         float2 o = mul(rotation, ME_POISSON16[i]) * search;
+#if ME_BACKEND_WEBGPU
+        uint sw, sh, sl, sm;
+        meShadowCascades.GetDimensions(0, sw, sh, sl, sm);
+        float d = meShadowCascades.Load(int4(int2(min(uint2(saturate(uv + o) * float2(sw, sh)), uint2(sw - 1, sh - 1))), int(layer), 0));
+#else
         float d = meShadowCascades.SampleLevel(meShadowPoint, float3(uv + o, layer), 0);
+#endif
         if (d < depth - length(o) * slope)
         {
             blockers += d;

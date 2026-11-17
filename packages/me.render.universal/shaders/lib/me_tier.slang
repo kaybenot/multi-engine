@@ -13,8 +13,64 @@
 #ifndef ME_TIER_COMPAT
 #define ME_TIER_COMPAT 0
 #endif
+// WebGPU (WGSL, always the Compat tier): ME_BACKEND_WEBGPU=1.
+#ifndef ME_BACKEND_WEBGPU
+#define ME_BACKEND_WEBGPU 0
+#endif
 
-#if ME_TIER_COMPAT
+// A storage texture the shader only writes (with .Store(coord, value), never tex[coord] = value):
+// WGSL has read_write storage textures only for a few 32-bit formats, write-only ones for all.
+//   [[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outImage;
+#if ME_BACKEND_WEBGPU
+#define ME_WRITE_TEXTURE(T) W##T
+#else
+#define ME_WRITE_TEXTURE(T) RW##T
+#endif
+
+// A texel fetch (Load) on a combined texture + sampler (Sampler2D, Sampler2DArray, Sampler3D):
+//   ME_LOAD(tex, int3(x, y, mip))       ME_LOAD(tex, int4(x, y, layer or z, mip))
+// Slang's WGSL output of Load on a combined sampler is wrong, so WebGPU samples the texel's
+// center at that mip instead (the same value: no filtering happens exactly at a texel center).
+#if ME_BACKEND_WEBGPU
+float4 meLoad(Sampler2D<float4> t, int3 c)
+{
+    uint w, h, levels;
+    t.GetDimensions(uint(c.z), w, h, levels);
+    return t.SampleLevel((float2(c.xy) + 0.5) / float2(w, h), float(c.z));
+}
+float4 meLoad(Sampler2DArray<float4> t, int4 c)
+{
+    uint w, h, layers, levels;
+    t.GetDimensions(uint(c.w), w, h, layers, levels);
+    return t.SampleLevel(float3((float2(c.xy) + 0.5) / float2(w, h), float(c.z)), float(c.w));
+}
+float4 meLoad(Sampler3D<float4> t, int4 c)
+{
+    uint w, h, d, levels;
+    t.GetDimensions(uint(c.w), w, h, d, levels);
+    return t.SampleLevel((float3(c.xyz) + 0.5) / float3(w, h, d), float(c.w));
+}
+#define ME_LOAD(t, c) meLoad(t, c)
+#else
+#define ME_LOAD(t, c) t.Load(c)
+#endif
+
+// A multisampled texture read with Load(pixel, sample): WGSL has no combined multisampled sampler.
+#if ME_BACKEND_WEBGPU
+#define ME_MS_TEXTURE(T) Texture2DMS<T>
+#else
+#define ME_MS_TEXTURE(T) Sampler2DMS<T>
+#endif
+
+// A depth texture sampled with a comparison sampler (shadow maps): WGSL needs a depth texture type
+// there (texture_depth_*), SPIR-V keeps the plain one.
+#if ME_BACKEND_WEBGPU
+#define ME_DEPTH_TEXTURE(T) Depth##T
+#else
+#define ME_DEPTH_TEXTURE(T) T<float>
+#endif
+
+#if ME_TIER_COMPAT && !ME_BACKEND_WEBGPU
 // Screen-space derivatives as the SPIR-V 1.0 instructions: Slang's own ddx / ddy / fwidth raise a
 // fragment shader's SPIR-V version to 1.4, which a Vulkan 1.1 device cannot load.
 T meDdx<T : __BuiltinFloatingPointType>(T v) { return spirv_asm { result:$$T = OpDPdx $v }; }

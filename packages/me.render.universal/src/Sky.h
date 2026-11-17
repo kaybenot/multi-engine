@@ -84,6 +84,7 @@ private:
         rhi::Texture cube = {};
         rhi::TextureView cubeView = {};              // cube, all mips
         rhi::TextureView cubeMipViews[kCubeMips] = {};           // 2D array (6 layers) per mip
+        rhi::TextureView cubeSourceView;                          // cube, mip 0 only: what the prefilter reads while it writes the other mips
         bool cubeValid = false;
         uint32_t nextFace = 0;
         PostProcess::Image aerial;                          // 2D array, kAerialSize layers

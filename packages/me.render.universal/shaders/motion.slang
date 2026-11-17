@@ -48,10 +48,18 @@ MotionVaryings vsMotion(MotionInput input)
     return o;
 }
 
+// the target is RGBA16F with xy used (WGSL wants as many components as the format has)
+#if ME_BACKEND_WEBGPU
+#define ME_MOTION_OUT float4
+#define ME_MOTION(v) float4(v, 0, 0)
+#else
+#define ME_MOTION_OUT float2
+#define ME_MOTION(v) (v)
+#endif
 [shader("fragment")]
-float2 psMotion(MotionVaryings v) : SV_Target
+ME_MOTION_OUT psMotion(MotionVaryings v) : SV_Target
 {
     float2 a = v.current.xy / v.current.w;
     float2 b = v.previous.xy / v.previous.w;
-    return (a - b) * 0.5;
+    return ME_MOTION((a - b) * 0.5);
 }

@@ -7,6 +7,7 @@
 // pre-exposure P (meFrame.exposure.x), the exposure it expected. The exposure buffer holds the
 // real exposure E of this frame; the uber pass scales by E / P.
 // (no me_core.slang: its frame data would take binding 0 of set 0)
+#include "me_tier.slang"
 
 float3 meLinearToSRGB(float3 c)
 {
@@ -52,8 +53,16 @@ struct PostParams
 [[vk::binding(2, 0)]] Sampler2D tex1;
 [[vk::binding(3, 0)]] Sampler2D tex2;
 [[vk::binding(4, 0)]] Sampler2D tex3;
-[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage;
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outImage;
+#if ME_BACKEND_WEBGPU  // WGSL: atomics need an atomic element type
+[[vk::binding(6, 0)]] RWStructuredBuffer<Atomic<uint>> histogramBuffer;
+#define ME_HISTOGRAM_ADD(i, v) histogramBuffer[i].add(v)
+#define ME_HISTOGRAM_GET(i) histogramBuffer[i].load()
+#else
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> histogramBuffer;
+#define ME_HISTOGRAM_ADD(i, v) InterlockedAdd(histogramBuffer[i], v)
+#define ME_HISTOGRAM_GET(i) histogramBuffer[i]
+#endif
 [[vk::binding(7, 0)]] RWStructuredBuffer<float4> exposureBuffer;  // [0]: x = exposure, y = EV100, w = valid
 // The same buffer, read-only: what fragment shaders read (writes there would need fragmentStoresAndAtomics).
 [[vk::binding(7, 0)]] StructuredBuffer<float4> exposureRead;
@@ -77,7 +86,11 @@ float exposureRatio()
 
 // ------------------------------------------------------------------------------ automatic exposure
 static const uint kBins = 128;
+// WebGPU adds straight into the histogram: FXC (Direct3D) refuses atomics on a groupshared array
+// coming from WGSL ("used without having been completely initialized"). SPIR-V: a group histogram first.
+#if !ME_BACKEND_WEBGPU
 groupshared uint sBins[kBins];
+#endif
 
 // One sample every `stride` pixels; luminance -> EV100 -> bin; center-weighted metering weighs
 // pixels near the middle of the screen more.
@@ -85,14 +98,16 @@ groupshared uint sBins[kBins];
 [numthreads(16, 16, 1)]
 void csHistogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
 {
+#if !ME_BACKEND_WEBGPU
     if (index < kBins)
         sBins[index] = 0;
     GroupMemoryBarrierWithGroupSync();
+#endif
     uint stride = uint(post.histogram.w);
     uint2 pixel = id.xy * stride;
     if (all(pixel < uint2(post.screen.xy)))
     {
-        float3 c = tex0.Load(int3(pixel, 0)).rgb;
+        float3 c = ME_LOAD(tex0, int3(pixel, 0)).rgb;
         float lum = luminance(c) / max(post.exposureA.z, 1e-30);  // nits
         float ev = log2(max(lum, 1e-6) * 100.0 / 12.5);
         float bin = clamp((ev - post.histogram.x) * post.histogram.y, 0.0, post.histogram.z - 1.0);
@@ -103,11 +118,17 @@ void csHistogram(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
             uv.x *= post.screen.x * post.screen.w;
             weight = uint(256.0 * exp(-dot(uv, uv) * 5.0)) + 1;
         }
+#if ME_BACKEND_WEBGPU
+        ME_HISTOGRAM_ADD(uint(bin), weight);
+#else
         InterlockedAdd(sBins[uint(bin)], weight);
+#endif
     }
+#if !ME_BACKEND_WEBGPU
     GroupMemoryBarrierWithGroupSync();
     if (index < kBins && sBins[index] > 0)
-        InterlockedAdd(histogramBuffer[index], sBins[index]);
+        ME_HISTOGRAM_ADD(index, sBins[index]);
+#endif
 }
 
 groupshared float sCount[kBins];
@@ -118,7 +139,7 @@ groupshared float sCount[kBins];
 [numthreads(kBins, 1, 1)]
 void csExposure(uint index : SV_GroupIndex)
 {
-    sCount[index] = float(histogramBuffer[index]);
+    sCount[index] = float(ME_HISTOGRAM_GET(index));
     GroupMemoryBarrierWithGroupSync();
     if (index != 0)
         return;
@@ -217,7 +238,7 @@ void csBloomDown(uint3 id : SV_DispatchThreadID)
     float3 c = pass.a.z > 0.5 ? downsample13(tex0, uv, texel) : downsample4(tex0, uv, texel);
     if (pass.a.w > 0.5)
         c = prefilter(c * exposureRatio());
-    outImage[id.xy] = float4(c, 1);
+    outImage.Store(id.xy, float4(c, 1));
 }
 
 // tex0 = this level of the down chain, tex1 = the smaller level already upsampled.
@@ -240,7 +261,7 @@ void csBloomUp(uint3 id : SV_DispatchThreadID)
            tex1.SampleLevel(uv + float2(-t.x, t.y), 0).rgb + tex1.SampleLevel(uv + float2(t.x, t.y), 0).rgb;
     low /= 16.0;
     float3 high = tex0.SampleLevel(uv, 0).rgb;
-    outImage[id.xy] = float4(lerp(high, low, post.bloomA.w), 1);
+    outImage.Store(id.xy, float4(lerp(high, low, post.bloomA.w), 1));
 }
 
 // ------------------------------------------------------------------------------ color grading
@@ -403,7 +424,7 @@ void csLut(uint3 id : SV_DispatchThreadID)
         return;
     float3 lc = float3(id.x % n, id.y, id.x / n) * post.tonemap.w;
     float3 c = grade(logCToLinear(lc));
-    outImage[id.xy] = float4(c, 1);
+    outImage.Store(id.xy, float4(c, 1));
 }
 
 float3 applyLut(float3 c)

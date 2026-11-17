@@ -43,8 +43,8 @@ bool readWords(const fs::path& path, std::vector<uint32_t>& out) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const size_t size = static_cast<size_t>(in.tellg());
-    if (size == 0 || size % 4) return false;
-    out.resize(size / 4);
+    if (size == 0) return false;
+    out.assign((size + 3) / 4, 0u);  // SPIR-V words, or WGSL text padded with zeros
     in.seekg(0);
     in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
     return static_cast<bool>(in);
@@ -111,8 +111,8 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     const fs::path slangc = slangcPath();
     const fs::path lib = shaderLibraryDir();
     // vsMain + psMain; alpha-clipped graphs also get psShadow (clips the shadow maps the same way).
-    // Every stage twice: for the Full tier and for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1);
-    // the slangc runs go in parallel.
+    // Every stage three times: for the Full tier, for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1)
+    // and for WebGPU (WGSL, ME_TIER_COMPAT=1 ME_BACKEND_WEBGPU=1); the slangc runs go in parallel.
     const bool shadowStage = result.shader.state.alphaClip && !result.shader.state.transparent && options.previewNode == kNoNode;
     struct Run {
         int code = 0;
@@ -120,17 +120,22 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     };
     std::vector<std::future<Run>> jobs;
     std::vector<std::pair<fs::path, std::vector<uint32_t>*>> outputs;
-    for (int compat = 0; compat < 2; ++compat)
+    for (int variant = 0; variant < 3; ++variant)
         for (int stage = 0; stage < (shadowStage ? 3 : 2); ++stage) {
             const std::string entry = stage == 0 ? "vsMain" : stage == 1 ? "psMain" : "psShadow";
-            const fs::path spv = workDir / (baseName + "." + entry + (compat ? ".compat.spv" : ".spv"));
+            const char* suffix = variant == 2 ? ".wgsl" : variant == 1 ? ".compat.spv" : ".spv";
+            const fs::path spv = workDir / (baseName + "." + entry + suffix);
             fs::remove(spv, ec);
-            std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) + " -target spirv" +
-                                  (compat ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
+            const char* target = variant == 2   ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
+                                 : variant == 1 ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
+                                                : " -target spirv";
+            std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) + target +
+                                  " -fvk-use-entrypoint-name -entry " + entry +
                                   " -stage " + (stage == 0 ? "vertex" : "fragment") + " -o " + editor::quoted(spv);
             CompiledShader& s = result.shader;
-            outputs.push_back({spv, compat ? (stage == 0 ? &s.compatVertexSpirv : stage == 1 ? &s.compatFragmentSpirv : &s.compatShadowSpirv)
-                                           : (stage == 0 ? &s.vertexSpirv : stage == 1 ? &s.fragmentSpirv : &s.shadowSpirv)});
+            outputs.push_back({spv, variant == 2   ? (stage == 0 ? &s.wgslVertex : stage == 1 ? &s.wgslFragment : &s.wgslShadow)
+                                    : variant == 1 ? (stage == 0 ? &s.compatVertexSpirv : stage == 1 ? &s.compatFragmentSpirv : &s.compatShadowSpirv)
+                                                   : (stage == 0 ? &s.vertexSpirv : stage == 1 ? &s.fragmentSpirv : &s.shadowSpirv)});
             jobs.push_back(std::async(std::launch::async, [command] {
                 Run r;
                 r.code = editor::runCaptured(command, [&](std::string_view l) {

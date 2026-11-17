@@ -1,0 +1,16 @@
+{
+  "id": "me.graphics.webgpu",
+  "displayName": "Graphics (WebGPU)",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "A second graphics API for the renderer: WebGPU through Dawn (Direct3D 12, Direct3D 11, Vulkan, or the CPU through WARP). The game then also runs on computers without a usable Vulkan driver, at the Compat tier of the renderer. Optional: a game build carries Dawn only when this package is enabled.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.graphics": "^0.4.0"
+  },
+  "contexts": ["client", "editor"],
+  "enabledByDefault": false,
+  "native": ["runtime"],
+  "libraries": ["webgpu_dawn", "me.graphics", "SDL3", "imgui"]
+}

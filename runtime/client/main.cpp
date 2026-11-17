@@ -1,7 +1,7 @@
 // Game client. Runs from a game build made by the editor:
 //
 //   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--user-data FOLDER]
-//              [--rhi=vulkan] [--tier=auto|full|compat]
+//              [--rhi=vulkan|webgpu|webgpu-d3d11|webgpu-vulkan|webgpu-warp] [--tier=auto|full|compat]
 //
 // --connect: play on that server (a game with a dedicated server: Player > Game type multiplayer
 // or both), whatever Player > Start mode says.
@@ -11,7 +11,8 @@
 //
 // --tier: the renderer tier (docs/design/rhi.md). auto (default): Full when the graphics card has
 // everything for it, else Compat; compat: the Compat tier on any card (testing how the game looks
-// there); full: only Full (fails on cards without it). --rhi: the graphics API (Vulkan).
+// there); full: only Full (fails on cards without it). --rhi: the graphics API: Vulkan, or WebGPU through
+// Dawn when the game has the package me.graphics.webgpu (always the Compat tier).
 //
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 // F3 shows the cells of a streaming map (an open world) around the camera.
@@ -130,7 +131,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     render::SceneRenderer renderer;
-    if (!renderer.init(app.context(), settings.shaderDirectory, &error)) {
+    if (!renderer.init(app.device(), settings.shaderDirectory, &error)) {
         logError("renderer: {}", error);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), error.c_str(), nullptr);
         return 1;
@@ -369,7 +370,7 @@ int main(int argc, char** argv) {
 
     setSessionControl(nullptr);
     session.end();  // the client, then the local server: before the C# runtime and the window go away
-    app.context().waitIdle();
+    app.device().waitIdle();
     renderer.shutdown();
     app.shutdown();
     return 0;

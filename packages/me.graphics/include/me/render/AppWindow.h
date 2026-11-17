@@ -1,6 +1,7 @@
 #pragma once
 // A window with the GPU device (RHI) and Dear ImGui set up — shared by the editor and the game client.
-// The one place where Dear ImGui meets the graphics backend (imgui_impl_vulkan today).
+// The graphics API behind it is a WindowBackend (WindowBackend.h): Vulkan (built in) or one a
+// package registers (me.graphics.webgpu), chosen by AppWindowSettings::context.backend.
 //
 //   AppWindow app;
 //   app.init(settings, &error);
@@ -11,9 +12,10 @@
 //   }
 //   app.shutdown();
 #include <functional>
+#include <memory>
 #include <string>
 
-#include "me/render/VulkanContext.h"
+#include "me/render/WindowBackend.h"
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
 
@@ -22,6 +24,8 @@ struct SDL_Window;
 
 namespace me::render {
 
+class VulkanContext;
+
 struct AppWindowSettings {
     std::string title = "Multi Engine";
     int width = 1600;
@@ -29,20 +33,15 @@ struct AppWindowSettings {
     bool maximized = false;
     bool fullscreen = false;
     ContextSettings context;
-    std::string shaderDirectory;  // compiled *.spv of the engine (for the render pipeline)
+    std::string shaderDirectory;  // compiled shaders of the engine (for the render pipeline)
     std::string imguiIniFile;     // empty = do not save the UI layout
     bool docking = false;
 };
 
-/// Reads a graphics command-line flag into settings: --rhi=vulkan (the graphics API; vulkan is the
-/// only one so far) and --tier=auto|full|compat (the renderer tier, docs/design/rhi.md). True when
-/// `arg` was one of them; `error` says what was wrong with its value (settings unchanged then).
-bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* error);
-
 // Fonts: ImGui::GetIO().Fonts->Fonts[0] = UI font, [1] = monospace.
 class AppWindow {
 public:
-    AppWindow() = default;
+    AppWindow();
     ~AppWindow();
     AppWindow(const AppWindow&) = delete;
     AppWindow& operator=(const AppWindow&) = delete;
@@ -66,21 +65,24 @@ public:
 
     SDL_Window* window() const { return window_; }
     // The GPU device (renderers create everything through it).
-    rhi::Device& device() { return context_; }
-    // The Vulkan backend itself (Vulkan-only places).
-    VulkanContext& context() { return context_; }
+    rhi::Device& device() { return backend_->device(); }
+    // The Vulkan backend itself (places marked Vulkan-only); nullptr on another API.
+    VulkanContext* vulkan();
     const std::string& shaderDirectory() const { return shaderDirectory_; }
     void show();
 
+    // The backend (UI textures of the free functions below).
+    WindowBackend* backend() { return backend_.get(); }
+
 private:
     SDL_Window* window_ = nullptr;
-    VulkanContext context_;
+    std::unique_ptr<WindowBackend> backend_;
     std::string shaderDirectory_;
-    VkFormat swapchainFormat_ = VK_FORMAT_UNDEFINED;
     uint64_t sceneTexture_ = 0;
     rhi::TextureView sceneView_;
     std::string iniFile_;
     bool imgui_ = false;
+    bool uiBackend_ = false;
     bool sdl_ = false;
     bool quit_ = false;
 };

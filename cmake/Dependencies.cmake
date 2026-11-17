@@ -86,3 +86,42 @@ else()
 endif()
 me_fetch_sources(slang https://github.com/shader-slang/slang/releases/download/v${ME_SLANG_VERSION}/${_slang_pkg})
 set(ME_SLANGC ${slang_SOURCE_DIR}/bin/${_slangc_name} CACHE FILEPATH "Slang compiler" FORCE)
+
+# --- Dawn: WebGPU (D3D12 / D3D11 / Vulkan) for package me.graphics.webgpu (prebuilt, Release) -----
+# The official release of google/dawn: webgpu_dawn.dll with the C API (webgpu.h), so one Release
+# DLL serves Debug and Release builds of the engine. Only downloaded with ME_WITH_WEBGPU.
+if(ME_WITH_WEBGPU)
+    set(ME_DAWN_RELEASE v20261113.214538)
+    set(ME_DAWN_COMMIT 7daf3b0bee2c73621001ab15b256b5a84fb0b45f)
+    if(WIN32)
+        FetchContent_Declare(dawn
+            URL https://github.com/google/dawn/releases/download/${ME_DAWN_RELEASE}/Dawn-${ME_DAWN_COMMIT}-windows-latest-Release.tar.gz
+            URL_HASH SHA256=94a43a12086a510af44cfbbad9c3530c3a2249246ac5cff1241ee7ee47407811
+            SOURCE_SUBDIR __no_cmake__)
+        FetchContent_MakeAvailable(dawn)
+        # webgpu_dawn.dll: the C API of the static Release library, always with the release CRT (/MD),
+        # so Debug builds of the engine use it too (only C functions cross the DLL boundary). The
+        # exports are every wgpu* function the header declares.
+        file(READ ${dawn_SOURCE_DIR}/include/dawn/webgpu.h _wgpu_header)
+        string(REGEX MATCHALL "WGPU_EXPORT [^\n(]*[ *]wgpu[A-Z][A-Za-z0-9]*\\(" _wgpu_decls "${_wgpu_header}")
+        set(_wgpu_def "EXPORTS\n")
+        foreach(_decl IN LISTS _wgpu_decls)
+            string(REGEX MATCH "wgpu[A-Z][A-Za-z0-9]*" _fn "${_decl}")
+            string(APPEND _wgpu_def "    ${_fn}\n")
+        endforeach()
+        set(_dawn_dir ${CMAKE_BINARY_DIR}/webgpu_dawn)
+        file(WRITE ${_dawn_dir}/webgpu_dawn.def "${_wgpu_def}")
+        file(WRITE ${_dawn_dir}/webgpu_dawn.c "/* exports only: webgpu_dawn.def */\n")
+        add_library(me_dawn SHARED ${_dawn_dir}/webgpu_dawn.c ${_dawn_dir}/webgpu_dawn.def)
+        me_shared_library(me_dawn)
+        set_target_properties(me_dawn PROPERTIES OUTPUT_NAME webgpu_dawn WINDOWS_EXPORT_ALL_SYMBOLS OFF MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+        target_link_libraries(me_dawn PRIVATE ${dawn_SOURCE_DIR}/lib/webgpu_dawn.lib user32.lib onecore_apiset.lib dxguid.lib advapi32.lib dbghelp.lib)
+        target_link_options(me_dawn PRIVATE /OPT:REF /IGNORE:4221)
+        target_include_directories(me_dawn INTERFACE ${dawn_SOURCE_DIR}/include)
+        target_compile_definitions(me_dawn INTERFACE WGPU_SHARED_LIBRARY)
+        add_library(MultiEngine::dawn ALIAS me_dawn)
+    else()
+        message(STATUS "WebGPU (Dawn): no prebuilt package wired up for this platform yet, me.graphics.webgpu is skipped")
+        set(ME_WITH_WEBGPU OFF CACHE BOOL "" FORCE)
+    endif()
+endif()

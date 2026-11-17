@@ -39,19 +39,20 @@ void check(bool ok, const std::string& what) {
 
 // compat: the Compat tier's variant (SPIR-V 1.3 with ME_TIER_COMPAT=1, as the editor compiles it);
 // its SPIR-V version is checked too (a Vulkan 1.1 device loads nothing newer)
-bool compileFile(const std::string& name, const GeneratedFile& file, std::vector<uint32_t>* words = nullptr, bool compat = false) {
-    std::string stem = name + "_" + file.name + (compat ? "_compat" : "");
+// webgpu: the WebGPU variant (WGSL, ME_TIER_COMPAT=1 ME_BACKEND_WEBGPU=1) instead
+bool compileFile(const std::string& name, const GeneratedFile& file, std::vector<uint32_t>* words = nullptr, bool compat = false, bool webgpu = false) {
+    std::string stem = name + "_" + file.name + (webgpu ? "_webgpu" : compat ? "_compat" : "");
     for (char& c : stem)
         if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
     const fs::path src = g_work / (stem + ".slang");
-    const fs::path spv = g_work / (stem + ".spv");
+    const fs::path spv = g_work / (stem + (webgpu ? ".wgsl" : ".spv"));
     const fs::path log = g_work / (stem + ".log");
     {
         std::ofstream out(src);
         out << file.source;
     }
-    std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + " -target spirv -fvk-use-entrypoint-name";
-    if (compat) cmd += " -profile spirv_1_3 -D ME_TIER_COMPAT=1";
+    std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + (webgpu ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1" : " -target spirv") + " -fvk-use-entrypoint-name";
+    if (compat && !webgpu) cmd += " -profile spirv_1_3 -D ME_TIER_COMPAT=1";
     for (const std::string& e : file.entries) {
         const size_t colon = e.find(':');
         cmd += " -entry " + e.substr(0, colon) + " -stage " + e.substr(colon + 1);
@@ -73,11 +74,11 @@ bool compileFile(const std::string& name, const GeneratedFile& file, std::vector
     {
         std::ifstream in(spv, std::ios::binary | std::ios::ate);
         const size_t size = static_cast<size_t>(in.tellg());
-        out.resize(size / 4);
+        out.assign((size + 3) / 4, 0u);
         in.seekg(0);
         in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
     }
-    if (compat) {
+    if (compat && !webgpu) {
         const bool spirv13 = out.size() > 1 && out[1] <= 0x00010300u;
         check(spirv13, stem + ": Compat SPIR-V is 1.3 or older");
         if (!spirv13) return false;
@@ -102,22 +103,25 @@ bool build(const std::string& name, const VfxDocument& doc, bool expectGen = tru
     }
     bool ok = true;
     for (const GeneratedFile& f : r.files) {
-        std::vector<uint32_t> words, compatWords;
-        const bool fileOk = compileFile(name, f, &words) && compileFile(name, f, &compatWords, true);
+        std::vector<uint32_t> words, compatWords, wgslWords;
+        const bool fileOk = compileFile(name, f, &words) && compileFile(name, f, &compatWords, true) && compileFile(name, f, &wgslWords, true, true);
         check(fileOk, name + ": " + f.name);
         ok &= fileOk;
         if (!fileOk || effectOut.empty()) continue;
         if (f.system < 0) {
             r.effect.propertyShader.vertexSpirv = r.effect.propertyShader.fragmentSpirv = words;
             r.effect.propertyShader.compatVertexSpirv = r.effect.propertyShader.compatFragmentSpirv = compatWords;
+            r.effect.propertyShader.wgslVertex = r.effect.propertyShader.wgslFragment = wgslWords;
         } else if (f.output < 0) {
             vfx::EffectSystem& sys = r.effect.systems[static_cast<size_t>(f.system)];
             sys.initSpirv = sys.updateSpirv = words;
             sys.initSpirvCompat = sys.updateSpirvCompat = compatWords;
+            sys.initWgsl = sys.updateWgsl = wgslWords;
         } else {
             CompiledShader& sh = r.effect.systems[static_cast<size_t>(f.system)].outputs[static_cast<size_t>(f.output)].shader;
             sh.vertexSpirv = sh.fragmentSpirv = words;
             sh.compatVertexSpirv = sh.compatFragmentSpirv = compatWords;
+            sh.wgslVertex = sh.wgslFragment = wgslWords;
         }
     }
     if (ok && !effectOut.empty()) {

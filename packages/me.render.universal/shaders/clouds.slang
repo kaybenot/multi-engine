@@ -5,6 +5,7 @@
 // sky's ambient light; hazed by the aerial perspective. A 2D cloud layer can be drawn above them,
 // and a map of the clouds' transmittance towards the sun shadows the ground (meCloudShadow).
 // Set 0 is the scene's frame set, set 1 the clouds'.
+#include "me_tier.slang"
 #include "me_fog.slang"
 
 struct CloudParams
@@ -24,7 +25,7 @@ struct CloudParams
 };
 
 [[vk::binding(0, 1)]] ConstantBuffer<CloudParams> cloud;
-[[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage;
+[[vk::binding(1, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outImage;
 [[vk::binding(2, 1)]] Sampler3D shapeNoise;   // repeat
 [[vk::binding(3, 1)]] Sampler3D detailNoise;  // repeat
 [[vk::binding(4, 1)]] Sampler2D weatherMap;   // repeat: the weather map (march) / the 2D layer's texture (apply)
@@ -240,7 +241,7 @@ void csClouds(uint3 id : SV_DispatchThreadID)
             }
         }
     }
-    outImage[id.xy] = c;
+    outImage.Store(id.xy, c);
 }
 
 // ---- the clouds' effect on the sky's ambient light and reflections: 64 directions over the
@@ -270,7 +271,15 @@ void csCloudAmbient(uint index : SV_GroupIndex)
         float3 l = meMainLightDirection();
         float3 sun = meMainLightColor() * CLOUD_PI * cloud.wind.w;
         float phase = cloudPhase(dot(d, l));
+#if ME_BACKEND_WEBGPU
+        // meAmbientAverage() reads the frame set's meSkyHarmonics, the buffer this pass writes: WGSL allows one
+        // usage of a buffer per dispatch, so the same value comes through skyHarmonics here
+        float3 ambient = (meSkyLighting() ? skyHarmonics[0].rgb * (0.282095 * meFrame.sky.w)
+                                          : (meFrame.ambientSky.rgb + 2.0 * meFrame.ambientEquator.rgb + meFrame.ambientGround.rgb) * 0.25) *
+                         cloud.wind.z;
+#else
         float3 ambient = meAmbientAverage() * cloud.wind.z;
+#endif
         for (int i = 0; i < kSteps && transmittance > 0.01; ++i)
         {
             float3 p = o + d * (range.x + dt * (i + 0.5));
@@ -339,7 +348,7 @@ void csCloudShadows(uint3 id : SV_DispatchThreadID)
             depth += cloudDensity(p + l * (dt * (i + 0.5)), false) * dt;
         result = lerp(1.0, exp(-depth * cloud.shell.w), cloud.shadow.w);
     }
-    outImage[id.xy] = float4(result, result, result, 1);
+    outImage.Store(id.xy, float4(result, result, result, 1));
 }
 
 // ---- applied to the sky: the 2D layer, then the volumetric clouds in front of it
@@ -386,7 +395,7 @@ float4 cloudLayer(float3 o, float3 d)
 [shader("fragment")]
 float4 psClouds(CloudVaryings v) : SV_Target
 {
-    float depth = depthTexture.Load(int3(int2(v.position.xy), 0)).r;
+    float depth = ME_LOAD(depthTexture, int3(int2(v.position.xy), 0)).r;
     if (depth < 1.0)
         return float4(0, 0, 0, 1);  // something is in front of the sky
     float3 o;

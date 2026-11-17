@@ -245,3 +245,33 @@ set VK_KHRONOS_PROFILES_PROFILE_NAME=VP_LUNARG_desktop_baseline_2022
 set VK_KHRONOS_PROFILES_SIMULATE_CAPABILITIES=SIMULATE_API_VERSION_BIT,SIMULATE_FEATURES_BIT,SIMULATE_PROPERTIES_BIT,SIMULATE_EXTENSIONS_BIT,SIMULATE_FORMATS_BIT
 render_tests.exe --gpu out\p11 --validation
 ```
+
+## Etap 4: backend WebGPU (A = punkt odniesienia, B = etap 4)
+
+### Full (Vulkan)
+
+`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx D:\important\MultiShowcase\Library\Imported`, p10, najlepszy z 6 przebiegów.
+
+| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.128 | 0.129 | +0.8% | 0.800 | 0.799 | -0.1% |
+| many | 2.614 | 2.631 | +0.7% | 5.880 | 5.918 | +0.6% |
+| outdoor | 0.389 | 0.387 | -0.5% | 2.853 | 2.872 | +0.7% |
+| vfx | 0.400 | 0.417 | +4.2% | 1.366 | 1.376 | +0.7% |
+
+- GPU w granicach ±2%, CPU w granicach ±3% poza sceną vfx. Dodatkowo 6 par A/B samej sceny vfx: A 0.400–0.409 ms, B 0.413–0.430 ms (najlepsze +3.2%). Wartości B są takie same jak w pomiarze etapu 3 (0.415–0.422 ms), a ścieżka Full nie zmieniła się w tym etapie (`AppWindow` woła backend dwa razy na klatkę, shadery Full są te same). Odchylenie od punktu odniesienia to narzut zapisu listy poleceń z etapu 2 przy setkach małych poleceń symulacji (tam +2.8%), dziś wyższy, bo A wypadło szybciej. Przypadek graniczny: do ponownego sprawdzenia przy zablokowanym taktowaniu (otwarta sprawa w `rhi.md`).
+- Obrazy etapu 4 wobec etapu 3 (ta sama liczba klatek): simple 0.000, many 0.000, outdoor 0.006, vfx 0.005 (kolejność cząstek).
+
+### WebGPU wobec Vulkana Compat
+
+`render_bench --runs 3 --frames 400 --vfx <15 efektów vfx_graph_tests>`, p10 (ms), najlepszy z 3 przebiegów. Scena vfx używa tu efektów z testów (mają warianty WGSL), więc nie porównuje się z tabelą Full. D3D11 w Dawnie nie ma zapytań czasu (GPU: brak).
+
+| scena | Vulkan Compat CPU | GPU | WebGPU D3D12 CPU | GPU | WebGPU D3D11 CPU | WebGPU Vulkan CPU | GPU |
+|---|---|---|---|---|---|---|---|
+| simple | 0.127 | 0.810 | 0.342 | 1.114 | 0.221 | 0.272 | 0.786 |
+| many | 2.433 | 4.532 | 2.727 | 6.029 | 2.543 | 2.642 | 4.850 |
+| outdoor | 0.360 | 2.093 | 0.681 | 3.604 | 0.520 | 0.598 | 2.753 |
+| vfx | 0.438 | 1.296 | 1.471 | 2.359 | 1.027 | 2.589 | 1.966 |
+
+- WebGPU kosztuje więcej CPU (tłumaczenie na WebGPU + walidacja w Dawnie przy każdym poleceniu) i GPU (D3D12: shadery przez FXC, kopie argumentów pośrednich, blok push jako uniform). Najwięcej przy VFX: setki małych dispatchy, z których każdy pośredni kończy pass compute (otwarta sprawa w `rhi.md`).
+- Poprawność: `render_tests --gpu --vfx` na D3D12, D3D11, Vulkanie przez Dawna i WARP: 755–757 sprawdzeń, 0 niezaliczonych, 0 błędów WebGPU; obrazy D3D12 wobec Vulkana Compat: średnia różnica ≤ 0.31 (0..255), najwyżej 0.23% pikseli z różnicą > 8 (woda).

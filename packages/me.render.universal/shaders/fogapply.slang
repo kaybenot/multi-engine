@@ -23,7 +23,7 @@ FogVaryings vsFog(uint vertexId : SV_VulkanVertexID)
 [shader("fragment")]
 float4 psFog(FogVaryings v) : SV_Target
 {
-    float depth = depthTexture.Load(int3(int2(v.position.xy), 0)).r;
+    float depth = ME_LOAD(depthTexture, int3(int2(v.position.xy), 0)).r;
     float2 ndc = v.uv * 2.0 - 1.0;
     float4 near = mul(meInvViewProjMatrix(), float4(ndc, 0.0, 1.0));
     float4 far = mul(meInvViewProjMatrix(), float4(ndc, min(depth, 1.0), 1.0));

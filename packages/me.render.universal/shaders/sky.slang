@@ -2,12 +2,13 @@
 //   transmittance (256 x 64): how much sunlight survives from a point to space, by altitude and sun angle
 //   multiple scattering (32 x 32): light scattered more than once (Hillaire's isotropic approximation)
 //   sky view (192 x 108): the sky's luminance per unit of sun illuminance around the camera, every frame
+#include "me_tier.slang"
 #include "me_sky_params.slang"
 
 [[vk::binding(1, 0)]] Sampler2D tex0;  // transmittance
 [[vk::binding(2, 0)]] Sampler2D tex1;  // multiple scattering / sky view
 [[vk::binding(3, 0)]] Sampler2D tex2;  // panorama (cubemap sky)
-[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage;
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outImage;
 
 float3 transmittanceTo(float3 p, float3 sunDir) { return tex0.SampleLevel(atmTransmittanceUv(sky.atmosphere, p, sunDir), 0).rgb; }
 float3 multiScattering(float3 p, float3 sunDir) { return tex1.SampleLevel(atmTransmittanceUv(sky.atmosphere, p, sunDir), 0).rgb; }
@@ -42,7 +43,7 @@ void csTransmittance(uint3 id : SV_DispatchThreadID)
         }
         result = exp(-depth);
     }
-    outImage[id.xy] = float4(result, 1);
+    outImage.Store(id.xy, float4(result, 1));
 }
 
 // ------------------------------------------------------------------------------ multiple scattering
@@ -97,7 +98,7 @@ void csMultiScattering(uint3 id : SV_DispatchThreadID)
             fms += lumFactor / (kDirs * kDirs);
         }
     }
-    outImage[id.xy] = float4(lumTotal / max(1.0 - fms, 1e-3) * sky.atmosphere.mie.w, 1);
+    outImage.Store(id.xy, float4(lumTotal / max(1.0 - fms, 1e-3) * sky.atmosphere.mie.w, 1));
 }
 
 // ------------------------------------------------------------------------------ in-scattering along a ray
@@ -157,7 +158,7 @@ void csSkyView(uint3 id : SV_DispatchThreadID)
             lum += T * a.ground.rgb / ATM_PI * saturate(dot(n, sky.sunDir.xyz)) * transmittanceTo(n * (a.radii.x + 0.001), sky.sunDir.xyz);
         }
     }
-    outImage[id.xy] = float4(lum, 1);
+    outImage.Store(id.xy, float4(lum, 1));
 }
 
 // ------------------------------------------------------------------------------ the sky pass
@@ -244,7 +245,7 @@ float4 aerialSample(float distanceKm, float2 uv)
 [shader("fragment")]
 float4 psAerialPerspective(SkyVaryings v) : SV_Target
 {
-    float depth = tex0.Load(int3(int2(v.position.xy), 0)).r;
+    float depth = ME_LOAD(tex0, int3(int2(v.position.xy), 0)).r;
     if (depth >= 1.0)
         return float4(0, 0, 0, 1);  // the sky: already has it
     float4 world = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(v.uv * 2.0 - 1.0, depth, 1.0));

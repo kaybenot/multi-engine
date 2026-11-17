@@ -21,6 +21,7 @@
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
+#include "me/render/WindowBackend.h"
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
 
@@ -28,11 +29,6 @@ struct SDL_Window;
 
 namespace me::render {
 
-struct ContextSettings {
-    bool validation = false;  // needs a Vulkan SDK with validation layers (1.3+)
-    bool vsync = true;
-    rhi::TierChoice tier = rhi::TierChoice::Auto;  // --tier=full / compat
-};
 
 class VulkanContext final : public rhi::Device {
 public:

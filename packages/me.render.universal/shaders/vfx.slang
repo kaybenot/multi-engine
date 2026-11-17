@@ -13,7 +13,12 @@
 #define VFX_SIMULATION
 #include "me_vfx.slang"
 
-[[vk::binding(13, 3)]] RWStructuredBuffer<uint> vfxLightBins;  // per cluster: count + VFX_BIN_LIGHTS light indices
+// per cluster: count + VFX_BIN_LIGHTS light indices (WGSL: atomics need an atomic element type)
+#if ME_BACKEND_WEBGPU
+[[vk::binding(13, 3)]] RWStructuredBuffer<Atomic<uint>> vfxLightBins;
+#else
+[[vk::binding(13, 3)]] RWStructuredBuffer<uint> vfxLightBins;
+#endif
 
 static const uint VFX_BIN_STRIDE = 32;  // uints per cluster (Vfx::kBinStride)
 
@@ -25,14 +30,14 @@ void csReset(uint3 id : SV_DispatchThreadID)
     uint capacity = vfxPush.counts.y;
     if (id.x == 0)
     {
-        vfxCounters[base + kVfxAlive0] = 0;
-        vfxCounters[base + kVfxAlive1] = 0;
-        vfxCounters[base + kVfxDeadCount] = capacity;
-        vfxCounters[base + kVfxEventCount] = 0;
-        vfxCounters[base + kVfxSpawned] = 0;
-        vfxCounters[base + kVfxSorted] = 0;
+        VFX_COUNTER_SET(base + kVfxAlive0, 0);
+        VFX_COUNTER_SET(base + kVfxAlive1, 0);
+        VFX_COUNTER_SET(base + kVfxDeadCount, capacity);
+        VFX_COUNTER_SET(base + kVfxEventCount, 0);
+        VFX_COUNTER_SET(base + kVfxSpawned, 0);
+        VFX_COUNTER_SET(base + kVfxSorted, 0);
         for (uint o = 0; o < 8; ++o)
-            vfxCounters[base + kVfxDrawArgs + o * 5 + 1] = 0;
+            VFX_COUNTER_SET(base + kVfxDrawArgs + o * 5 + 1, 0);
     }
     if (id.x < capacity)
         vfxDead[id.x] = capacity - 1 - id.x;  // slot 0 is taken first
@@ -44,13 +49,13 @@ void csBegin(uint3 id : SV_DispatchThreadID)
 {
     uint base = vfxCounterBase();
     uint read = vfxPush.counts.z;
-    uint n = vfxCounters[base + read];
-    vfxCounters[base + (1 - read)] = 0;
-    vfxCounters[base + kVfxEventCount] = 0;
-    vfxCounters[base + kVfxSpawned] = 0;
-    vfxCounters[base + kVfxUpdateArgs] = (n + 63) / 64;
-    vfxCounters[base + kVfxUpdateArgs + 1] = 1;
-    vfxCounters[base + kVfxUpdateArgs + 2] = 1;
+    uint n = VFX_COUNTER(base + read);
+    VFX_COUNTER_SET(base + (1 - read), 0);
+    VFX_COUNTER_SET(base + kVfxEventCount, 0);
+    VFX_COUNTER_SET(base + kVfxSpawned, 0);
+    VFX_COUNTER_SET(base + kVfxUpdateArgs, (n + 63) / 64);
+    VFX_COUNTER_SET(base + kVfxUpdateArgs + 1, 1);
+    VFX_COUNTER_SET(base + kVfxUpdateArgs + 2, 1);
 }
 
 [shader("compute")]
@@ -58,10 +63,10 @@ void csBegin(uint3 id : SV_DispatchThreadID)
 void csEventArgs(uint3 id : SV_DispatchThreadID)
 {
     uint base = vfxCounterBase();
-    uint n = min(vfxCounters[base + kVfxEventCount], vfxPush.counts.y);
-    vfxCounters[base + kVfxEventArgs] = (n + 63) / 64;
-    vfxCounters[base + kVfxEventArgs + 1] = 1;
-    vfxCounters[base + kVfxEventArgs + 2] = 1;
+    uint n = min(VFX_COUNTER(base + kVfxEventCount), vfxPush.counts.y);
+    VFX_COUNTER_SET(base + kVfxEventArgs, (n + 63) / 64);
+    VFX_COUNTER_SET(base + kVfxEventArgs + 1, 1);
+    VFX_COUNTER_SET(base + kVfxEventArgs + 2, 1);
 }
 
 [shader("compute")]
@@ -69,10 +74,10 @@ void csEventArgs(uint3 id : SV_DispatchThreadID)
 void csFinalize(uint3 id : SV_DispatchThreadID)
 {
     uint base = vfxCounterBase();
-    uint alive = vfxCounters[base + (1 - vfxPush.counts.z)];
+    uint alive = VFX_COUNTER(base + (1 - vfxPush.counts.z));
     for (uint o = 0; o < 8; ++o)
-        vfxCounters[base + kVfxDrawArgs + o * 5 + 1] = alive;
-    vfxCounters[base + kVfxSorted] = alive;
+        VFX_COUNTER_SET(base + kVfxDrawArgs + o * 5 + 1, alive);
+    VFX_COUNTER_SET(base + kVfxSorted, alive);
 }
 
 // counts.x = sort size (a power of two >= capacity), counts.z = the list drawn,
@@ -86,7 +91,7 @@ void csSortKeys(uint3 id : SV_DispatchThreadID)
         return;
     uint base = vfxCounterBase();
     uint list = vfxPush.counts.z;
-    uint alive = vfxCounters[base + list];
+    uint alive = VFX_COUNTER(base + list);
     uint2 entry = uint2(0, 0);  // empty entries: distance 0, sorted to the end
     if (id.x < alive)
     {
@@ -128,7 +133,7 @@ void csBitonicStep(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void csLightBin(uint3 id : SV_DispatchThreadID)
 {
-    uint count = min(vfxGlobals[0], vfxGlobals[1]);
+    uint count = min(VFX_GLOBAL(0), VFX_GLOBAL(1));
     if (id.x >= count)
         return;
     float4 pr = vfxLightsOut[id.x * 6];
@@ -171,9 +176,15 @@ void csLightBin(uint3 id : SV_DispatchThreadID)
             for (int x = t0.x; x <= t1.x; ++x)
             {
                 uint cluster = (uint(z) * grid.y + uint(y)) * grid.x + uint(x);
+#if ME_BACKEND_WEBGPU
+                uint slot = vfxLightBins[cluster * VFX_BIN_STRIDE].add(1u);
+                if (slot < VFX_BIN_STRIDE - 1)
+                    vfxLightBins[cluster * VFX_BIN_STRIDE + 1 + slot].store(id.x);
+#else
                 uint slot;
                 InterlockedAdd(vfxLightBins[cluster * VFX_BIN_STRIDE], 1u, slot);
                 if (slot < VFX_BIN_STRIDE - 1)
                     vfxLightBins[cluster * VFX_BIN_STRIDE + 1 + slot] = id.x;
+#endif
             }
 }

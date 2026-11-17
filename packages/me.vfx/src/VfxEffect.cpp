@@ -79,6 +79,20 @@ int CompiledEffect::findProperty(const std::string& key) const {
     return -1;
 }
 
+bool CompiledEffect::useWebGpuStages() {
+    if (!propertyShader.useWebGpuStages()) return false;
+    for (EffectSystem& s : systems) {
+        if (s.initWgsl.empty() || s.updateWgsl.empty()) return false;
+        s.initSpirv = std::move(s.initWgsl);
+        s.updateSpirv = std::move(s.updateWgsl);
+        s.initWgsl.clear();
+        s.updateWgsl.clear();
+        for (EffectOutput& o : s.outputs)
+            if (!o.shader.vertexSpirv.empty() && !o.shader.useWebGpuStages()) return false;
+    }
+    return true;
+}
+
 bool CompiledEffect::useCompatStages() {
     if (!propertyShader.useCompatStages()) return false;
     for (EffectSystem& s : systems) {
@@ -115,6 +129,10 @@ bool writeCompiledEffect(const fs::path& path, const CompiledEffect& effect, std
         if (!s.initSpirvCompat.empty()) {  // the Compat tier (optional: older files have none)
             js["initCompat"] = blobs.spirv(s.initSpirvCompat);
             js["updateCompat"] = blobs.spirv(s.updateSpirvCompat);
+        }
+        if (!s.initWgsl.empty()) {  // WebGPU (optional)
+            js["initWgsl"] = blobs.spirv(s.initWgsl);
+            js["updateWgsl"] = blobs.spirv(s.updateWgsl);
         }
         js["eventParent"] = s.eventParent;
         js["eventTargets"] = s.eventTargets;
@@ -250,6 +268,8 @@ bool readCompiledEffect(const fs::path& path, CompiledEffect& effect, std::strin
         spirv(js.value("update", -1), s.updateSpirv);
         spirv(js.value("initCompat", -1), s.initSpirvCompat);
         spirv(js.value("updateCompat", -1), s.updateSpirvCompat);
+        spirv(js.value("initWgsl", -1), s.initWgsl);
+        spirv(js.value("updateWgsl", -1), s.updateWgsl);
         s.eventParent = js.value("eventParent", -1);
         s.eventTargets = js.value("eventTargets", std::vector<uint32_t>{});
         if (s.eventTargets.size() > kMaxEventTargets) s.eventTargets.resize(kMaxEventTargets);

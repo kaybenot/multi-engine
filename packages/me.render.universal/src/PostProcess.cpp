@@ -51,8 +51,9 @@ std::vector<uint32_t> readSpirv(const std::string& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) return {};
     const size_t size = static_cast<size_t>(file.tellg());
-    if (size == 0 || size % 4 != 0) return {};
-    std::vector<uint32_t> words(size / 4);
+    if (size == 0) return {};
+    // SPIR-V words, or WGSL text padded with zeros to whole words (rhi::ShaderCode)
+    std::vector<uint32_t> words((size + 3) / 4, 0u);
     file.seekg(0);
     file.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(size));
     return words;

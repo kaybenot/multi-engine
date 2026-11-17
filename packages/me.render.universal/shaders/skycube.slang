@@ -3,13 +3,14 @@
 // ambient light. Values are nits x sky.sky0.z (a fixed scale: independent of the exposure).
 // Also the aerial perspective volume: in-scattering and transmittance from the camera to 32
 // distances (slices) per screen cell, applied to everything drawn (sky.slang has the LUTs).
+#include "me_tier.slang"
 #include "me_sky_params.slang"
 
 [[vk::binding(1, 0)]] Sampler2D tex0;    // transmittance
 [[vk::binding(2, 0)]] Sampler2D tex1;    // sky view / multiple scattering
 [[vk::binding(3, 0)]] Sampler2D tex2;    // panorama (cubemap sky)
 [[vk::binding(4, 0)]] SamplerCube cube;  // the sky cubemap (prefilter, harmonics)
-[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2DArray<float4> outArray;
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2DArray)<float4> outArray;
 [[vk::binding(6, 0)]] RWStructuredBuffer<float4> harmonics;  // 9 x rgb
 
 struct SkyPush
@@ -75,7 +76,7 @@ void csSkyFaces(uint3 id : SV_DispatchThreadID)
         if (c > edge && atmRaySphere(sky.camera.xyz, dir, sky.atmosphere.radii.x) <= 0.0)
             l += transmittanceTo(sky.camera.xyz, dir) * sky.sunDir.w * sky.sunColor.rgb / (2.0 * ATM_PI * (1.0 - edge)) * 0.25;
     }
-    outArray[uint3(id.xy, face)] = float4(min(l * sky.sky0.z, 60000.0), 1);
+    outArray.Store(uint3(id.xy, face), float4(min(l * sky.sky0.z, 60000.0), 1));
 }
 
 // ---- prefiltered mips (GGX, split sum): roughness push.a.x, the mip being written is outArray
@@ -127,12 +128,26 @@ void csSkyPrefilter(uint3 id : SV_DispatchThreadID)
         sum += cube.SampleLevel(l, mip).rgb * ndl;
         weight += ndl;
     }
-    outArray[uint3(id.xy, face)] = float4(sum / max(weight, 1e-4), 1);
+    outArray.Store(uint3(id.xy, face), float4(sum / max(weight, 1e-4), 1));
 }
 
 // ---- spherical harmonics (L2) of the cubemap, convolved with the cosine lobe and divided by pi
 // (what shaders multiply albedo by: meAmbient). One group of 256 threads.
-groupshared float3 sSH[256][10];  // [9].x = total solid angle
+// [9].x = total solid angle. WGSL pads a float3 in an array to 16 bytes, which would pass its 32 KB of
+// workgroup memory: there the coefficients are 28 floats per thread.
+#if ME_BACKEND_WEBGPU
+groupshared float sSHf[256][28];
+float3 shGet(uint i, int k) { return k == 9 ? float3(sSHf[i][27], 0, 0) : float3(sSHf[i][k * 3], sSHf[i][k * 3 + 1], sSHf[i][k * 3 + 2]); }
+void shSet(uint i, int k, float3 v)
+{
+    if (k == 9) { sSHf[i][27] = v.x; return; }
+    sSHf[i][k * 3] = v.x; sSHf[i][k * 3 + 1] = v.y; sSHf[i][k * 3 + 2] = v.z;
+}
+#else
+groupshared float3 sSH[256][10];
+float3 shGet(uint i, int k) { return sSH[i][k]; }
+void shSet(uint i, int k, float3 v) { sSH[i][k] = v; }
+#endif
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -164,25 +179,25 @@ void csSkyHarmonics(uint index : SV_GroupIndex)
         total += w;
     }
     for (int k = 0; k < 9; ++k)
-        sSH[index][k] = c[k];
-    sSH[index][9] = float3(total, 0, 0);
+        shSet(index, k, c[k]);
+    shSet(index, 9, float3(total, 0, 0));
     GroupMemoryBarrierWithGroupSync();
     for (uint s = 128; s > 0; s >>= 1)
     {
         if (index < s)
             for (int k = 0; k < 10; ++k)
-                sSH[index][k] += sSH[index + s][k];
+                shSet(index, k, shGet(index, k) + shGet(index + s, k));
         GroupMemoryBarrierWithGroupSync();
     }
     if (index == 0)
     {
         // the texels' solid angles sum to 4 pi; convolved with the cosine lobe (pi, 2pi/3, pi/4) and / pi
-        float norm = 4.0 * ATM_PI / max(sSH[0][9].x, 1e-4);
-        harmonics[0] = float4(sSH[0][0] * norm, 1);  // w: the clouds' transmittance (clouds.slang: csCloudAmbient)
+        float norm = 4.0 * ATM_PI / max(shGet(0, 9).x, 1e-4);
+        harmonics[0] = float4(shGet(0, 0) * norm, 1);  // w: the clouds' transmittance (clouds.slang: csCloudAmbient)
         for (int k = 1; k < 4; ++k)
-            harmonics[k] = float4(sSH[0][k] * norm * (2.0 / 3.0), 0);
+            harmonics[k] = float4(shGet(0, k) * norm * (2.0 / 3.0), 0);
         for (int k = 4; k < 9; ++k)
-            harmonics[k] = float4(sSH[0][k] * norm * 0.25, 0);
+            harmonics[k] = float4(shGet(0, k) * norm * 0.25, 0);
     }
 }
 
@@ -224,6 +239,6 @@ void csAerialPerspective(uint3 id : SV_DispatchThreadID)
             lum += T * (inScattering - inScattering * sampleT) / max(ext, 1e-6);
             T *= sampleT;
         }
-        outArray[uint3(id.xy, s)] = float4(lum * sky.sunColor.rgb, dot(T, float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)));
+        outArray.Store(uint3(id.xy, s), float4(lum * sky.sunColor.rgb, dot(T, float3(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0))));
     }
 }

@@ -270,7 +270,7 @@ UnderwaterVaryings vsUnderwater(uint vertexId : SV_VulkanVertexID)
 [shader("fragment")]
 float4 psUnderwater(UnderwaterVaryings v) : SV_Target
 {
-    float depth = sceneDepth.Load(int3(int2(v.position.xy), 0)).r;
+    float depth = ME_LOAD(sceneDepth, int3(int2(v.position.xy), 0)).r;
     float distance = depth >= 1.0 ? 1000.0 : length(waterWorldFromDepth(v.uv, depth) - meFrame.cameraPos.xyz);
     float3 t = exp(-distance * waterExtinction());
     // darker with depth below the surface

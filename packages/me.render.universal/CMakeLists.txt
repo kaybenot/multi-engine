@@ -69,5 +69,12 @@ if(ME_BUILD_TESTS)
     target_compile_definitions(render_bench PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
     add_dependencies(render_bench me_shaders)
     me_warnings(render_bench)
+    # --rhi=webgpu: the WebGPU backend (package me.graphics.webgpu) when it is built
+    if(TARGET me_graphics_webgpu)
+        foreach(t render_tests render_bench)
+            target_link_libraries(${t} PRIVATE me_graphics_webgpu)
+            target_compile_definitions(${t} PRIVATE ME_WEBGPU_BACKEND)
+        endforeach()
+    endif()
 endif()
 
