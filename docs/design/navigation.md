@@ -1,0 +1,324 @@
+# Nawigacja: navmesh i agenci (pakiet me.navigation)
+
+Dokument projektowy pakietu `me.navigation`: navmesh (Recast/Detour) i agenci, którzy po nim chodzą, w
+architekturze ECS silnika i przy otwartym świecie z tysiącami NPC w jednej instancji mapy. Opisuje stan
+wyjściowy sprawdzony w kodzie, docelową architekturę, formaty plików, kolejność systemów, wątki,
+determinizm, pamięć, API i etapy. Każdy etap to osobny commit („Nawigacja, etap N: …”), po którym
+`build.bat test` przechodzi, a edytor i tryb gry działają.
+
+Status etapów: sekcja [Postęp](#postęp). Pomiary: [navigation-benchmark.md](navigation-benchmark.md).
+
+---
+
+## 1. Stan wyjściowy (sprawdzony w kodzie)
+
+| Obszar | Co jest | Gdzie |
+|---|---|---|
+| ECS | `World`: pule komponentów jako gęste tablice bajtów (`Pool::dense` + `data` + `index` jako `unordered_map`). `get/add` to wyszukanie w haszu; wskaźnik ważny do następnego `add/remove/destroy` tego typu. `forEachWith(c, f)` iteruje gęstą pulę, ale tylko w wersji `const`. `entitiesWith(c)` zwraca gęstą listę encji. | `core/include/me/world/World.h` |
+| Dziennik zmian | `trackStructuralChanges/takeStructuralChanges` — jeden konsument: AOI w `MapInstance::syncInterest`. `take` czyści listę, więc drugi konsument „zjadłby” zmiany AOI. | `World.h`, `MapInstance.cpp` |
+| Komponenty | Opis bajtów (`ComponentDesc`, pola z trybem replikacji). C# ma lustra (`[Component("MultiEngine.X")] partial struct`); `ManagedModule` sprawdza tylko zgodność rozmiaru z opisem z C++. `serverStatic` decyduje, czy serwer wczytuje encję `Static`. | `ComponentRegistry.h`, `ManagedModule.cpp` |
+| Zdarzenia | `EventBus` świata: typy opisane jak komponenty, emisja odroczona, C# `[Handler]`; nazwy pól typów zdarzeń jak w C# (`"Trigger"`, `"Entity"`). | `EventBus.h`, `JoltPhysicsWorld.cpp` (TriggerEntered) |
+| Pakiety | `Package` + `NetcodeHooks::onInstanceCreated/onInstanceDestroyed(MapInstance&)`, `onClientCreated`. Systemy natywne: `HostSystem::update(World&, dt)` dodawane przez `MapInstance::addSystem`, szukane `findSystem<T>()`. | `Package.h`, `NetcodeHooks.h`, `HostSystem.h` |
+| Tick instancji | `physics.sync` → `SimulationCells` → `moveCharacters` (gracze z komend; NPC z `CharacterController.move`, tylko w obudzonych komórkach) → gameplay C# → **systemy pakietów** → zdarzenia → `physics.sync + step` → `endFrame` → replikacja. | `MapInstance::tick` |
+| Równoległość | `ServerHost` tickuje instancje w prywatnej puli `Workers` (`instanceThreads`, 0 = rdzenie). Gdy tickuje jedna instancja, pula w ogóle nie powstaje (`threads = min(most, due.size())`). Jolt ma własny `JobSystemThreadPool` (proces, ukryty w `JoltPhysicsWorld.cpp`). Ogólnego „parallel for” w silniku nie ma. | `ServerHost.cpp`, `JoltPhysicsWorld.cpp` |
+| Komórki symulacji | `SimulationCells`: `lod(p)` (Near/Far/Asleep), `shouldTick(p, e, tick)`, `woke()` + zdarzenie `CellWoke { cellX, cellZ, center, sleptSeconds }`. Uśpione NPC z `CharacterController` nie są przesuwane. | `SimulationCells.h` |
+| Fizyka | `Collider` (Box/Sphere/Capsule/Mesh; Mesh = plik `Library/Imported/<id>.col`, 0 = `Model` encji), warstwy 0..31, teren jako `.hcol` (wysokości, wiersze z, krok `cellSize`, pozycja = `Transform.position`, bez obrotu i skali). Czytniki `.col`/`.hcol` są tylko w nagłówkach (`CollisionMesh.h`, `HeightFieldCollision.h`) — można ich użyć bez linkowania fizyki. `CharacterController`: `radius 0.4, height 1.8, maxSlope 0.87 rad, stepHeight 0.35`. `Physics.Raycast` w C#. | `me.physics` |
+| Woda | `WaterSurface` (ocean = nieskończona płaszczyzna na wysokości `Transform`; jezioro/rzeka = prostopadłościan `size`, obrócony `Transform`), `sampleWater` w C++. | `me.water` |
+| Mapy | `MapDefinition` (`id` assetu `.map` albo 0 dla map z samej sceny), `cells` = folder `<mapa>.cells` dla map streamingowych. `IInstanceHost::mapDefinition(map)` działa od chwili `onInstanceCreated`. `AssetDatabase` pomija foldery `*.cells`. Build gry (`copyContent`) kopiuje wszystkie pliki `Assets/` (poza modelami, teksturami, `.cs`, ...) na serwer i klienta; `.col`/`.hcol` z `Library/Imported`. | `Maps.h`, `MapCells.h`, `GameBuild.cpp`, `AssetDatabase.cpp` |
+| Klient | `ClientHost::map()` (zmiana mapy = nowa nazwa), `CellStreamer` (pierścień Full z kolizjami), `onClientCreated`. | `ClientHost.h`, `CellStreamer.h` |
+| Ekran → świat | `Input.MousePosition` / `Input.ViewSize` (C#, z `InputState`); edytor: pozycja myszy względem lewego górnego rogu obrazu Game view (z letterboxem proporcji), rozmiar = rozmiar celu renderowania (1 piksel na jednostkę UI). Klient gry: piksele okna × gęstość pikseli SDL, rozmiar w pikselach. `Camera.ScreenPointToRay(transform, point, viewSize, ...)` — pionowy FOV, `orthographicSize` = połowa wysokości, jak `cameraView()` renderera; renderer obcina FOV do [1°, 179°] i near do ≥ 0,001, metoda C# nie. | `Input.cs`, `GameView.cpp`, `runtime/client/main.cpp`, `Camera.cs`, `WorldView.cpp` |
+| Narzędzia | Edytor: `EditorPackage` (okna, strony Project Settings, nakładka Scene view, `sceneTool`, inspektor, narzędzia MCP `registerTools`). Generator C# (`ProjectNamesGenerator`) robi `PhysicsLayers` z `ProjectSettings/Physics.json` (pliki dodawane w `Library/Engine.props`). | `EditorPackage.h`, `ProjectNamesGenerator.cs`, `EditorApp.cpp` |
+
+### Założenia z opisu zadania, które kod zmienia
+
+1. **Recast/Detour nie w `cmake/Dependencies.cmake`**: ten plik jest tylko dla buildów z grafiką
+   (`ME_BUILD_GRAPHICS`). Serwer dedykowany (`build.sh release server`) potrzebuje Detoura, więc zależność
+   jest w `cmake/DependenciesCore.cmake` (jak Jolt i ENet), jako statyczna biblioteka `me_recast`
+   linkowana prywatnie do `me.navigation` (nie do core). Recast (bake) też jest w niej — kilkaset kB,
+   a dzięki temu serwer może kiedyś przebudowywać kafle (TileCache potrzebuje części Recasta).
+2. **Dane kafla Detoura nie mogą być współdzielone między obiektami `dtNavMesh`**: `dtNavMesh::addTile`
+   zapisuje połączenia (`dtLink`, `dtPoly::firstLink`) i flagi w buforze kafla. Współdzielenie navmesha
+   między instancjami mapy to więc **jeden `dtNavMesh` na (mapę, typ agenta) w procesie**, używany przez
+   instancje tylko do odczytu, a zmiany per instancja idą dwiema drogami bez kopiowania wspólnych danych:
+   * włączanie / wyłączanie obszarów (drzwi, most: `SetAreaEnabled`) — filtr zapytań instancji
+     (`dtQueryFilter` z `DT_VIRTUAL_QUERYFILTER`) ze zbiorem wyłączonych polygonów; wspólny navmesh
+     zostaje nietknięty;
+   * przeszkody wycinające (`NavObstacle.carve`) — kopia przy zapisie: przy pierwszej takiej przeszkodzie
+     instancja dostaje własny `dtNavMesh` zbudowany ze wspólnych, niezmiennych danych kafli z pliku (memcpy
+     bloków + `addTile`) i własny `dtTileCache` nad wspólnymi skompresowanymi warstwami. Koszt pamięci:
+     jeden navmesh na instancję z wycięciami. Drobniejsze współdzielenie wymagałoby zmian w Detourze
+     (połączenia poza danymi kafla) — „Otwarte sprawy”.
+3. **`dtPathCorridor` nie jest używany jako klasa**: alokuje własną tablicę ścieżki per agent. Korytarz
+   jest własny (pozycja, cel, wskaźnik do bloku w puli ścieżek), a operacje korzystają z funkcji Detoura
+   `dtMergeCorridorStartMoved / StartShortcut / dtMergeCorridorEndMoved` (plik `DetourPathCorridor.cpp`
+   z katalogu DetourCrowd jest kompilowany; `dtCrowd` nie).
+4. **Kolejność względem fizyki nie wymaga nowego API**: `HostSystem::update` działa po gameplayu, przed
+   `physics.step`. NPC z `CharacterController` są przesuwane w `moveCharacters` na początku *następnego*
+   ticku (z `move` zapisanego teraz). „Korekta po fizyce” jest więc pierwszą fazą `update` w kolejnym ticku:
+   `Transform` jest wtedy już po kroku fizyki i po ruchu postaci. Agenci `Direct` w ogóle nie są w fizyce.
+   Skutek: agent `CharacterController` reaguje na nowy cel o jeden tick później niż `Direct` (50 ms przy
+   20 Hz) — taki sam jak dla każdego NPC sterowanego z C#.
+5. **Równoległość wewnątrz instancji wymaga małego rozszerzenia me.netcode**: pula `ServerHost::Workers`
+   staje się publiczną klasą `WorkerPool` (`me/replication/WorkerPool.h`) z zagnieżdżonym
+   `parallelFor`: w trakcie ticku instancji wątki puli, które nie mają już instancji do ticku, pomagają w
+   pracy `parallelFor` tickujących instancji. Wątek wywołujący też pracuje. Nowych wątków per instancja
+   nie ma, a gdy wszystkie wątki tickują inne instancje, `parallelFor` robi się po prostu na wątku
+   wywołującym (bez nadsubskrypcji). Pula powstaje też przy jednej instancji, gdy `instanceThreads ≠ 1`.
+6. **Gather bez `World::get` w pętli**: `World` dostaje dwie małe funkcje: niestałe `forEachWith` (zapis do
+   komponentów jednym przejściem po puli) i `denseData(c)` (wskaźnik na dane gęstej puli; element i = `data
+   + i × stride`). System zapamiętuje per agent indeks encji w gęstej puli `Transform` / `NavDestination` /
+   `NavAgentState` i sprawdza go w O(1) (`entitiesWith(c)[i] == e`); wyszukanie w haszu tylko gdy element
+   się przesunął (usunięcie innej encji z puli zamienia z ostatnim).
+7. **Navmesh nie trafia do `<mapa>.cells/nav/`**: mapy bez streamingu i mapy z samej sceny nie mają
+   folderu komórek. Wszystkie mapy mają folder `<mapa>.navmesh/` obok pliku `.map` (mapa bez pliku: obok
+   pierwszej sceny), a mapy streamingowe dzielą w nim kafle na pliki per komórka mapy. `AssetDatabase`
+   pomija `*.navmesh` jak `*.cells` (jedna linia w core); build gry kopiuje folder sam (`copyContent`).
+
+---
+
+## 2. Docelowa architektura
+
+```
+ proces (serwer / klient / edytor)
+ ├── NavMeshLibrary: wczytane navmeshe (mapa × typ agenta), shared_ptr, tylko do odczytu
+ │     dtNavMesh + surowe dane kafli + (leniwie) skompresowane warstwy TileCache + graf HPA*
+ └── MapInstance × N
+       └── NavigationSystem (HostSystem)
+             ├── NavMeshView per typ agenta: wspólny dtNavMesh albo prywatna kopia (wycięcia)
+             ├── filtr instancji: maski i koszty obszarów, wyłączone polygony (SetAreaEnabled)
+             ├── agenci (SoA, sloty posortowane po id encji) + pula ścieżek (bloki 256 polygonów)
+             ├── kolejka żądań + sloty zapytań (dtNavMeshQuery każdy) z budżetem węzłów na tick
+             ├── hasz przestrzenny (4 m) + podwójny bufor pozycji / prędkości (unikanie)
+             └── zapytanie gameplayu (C#: SamplePosition, FindPath, ...) — wątek instancji
+```
+
+### 2.1 Pakiet
+
+* `packages/me.navigation`: `package.json` (konteksty server, client, editor), biblioteka runtime
+  `me.navigation` (C++), edytor `me.navigation.editor`, C# `MultiEngine.Navigation`, `Documentation~/pl|en`,
+  `Samples~`, `locales/pl.json`, `tests/`.
+* Zależności: `me.netcode` (wymagana: `MapInstance`, hooki, komórki), opcjonalne `me.physics`
+  (komponent `Collider` i warstwy), `me.terrain` (`Terrain` → `.hcol`), `me.water` (obszar Water). Komponenty
+  innych pakietów są znajdowane po nazwie w rejestrze (jak fizyka znajduje `Terrain` i `Model`), pliki
+  `.col`/`.hcol` czytane nagłówkami me.physics — bez linkowania tych pakietów.
+* Hooki: `onInstanceCreated` → `NavigationSystem` w instancji; `onClientCreated` → navmesh klienta (gdy
+  włączony w ustawieniach).
+
+### 2.2 Ustawienia projektu (Project Settings > Navigation, `ProjectSettings/Navigation.json`)
+
+| Grupa | Ustawienia |
+|---|---|
+| Typy agentów | nazwa, promień, wysokość, `maxClimb`, `maxSlope`, pływanie (gdy me.water). Domyślny „Humanoid” = domyślny `CharacterController` (0,4 / 1,8 / 0,35 / 0,87 rad). Każdy typ ma osobny navmesh. Do 16 typów. |
+| Obszary | do 32: nazwa, koszt (mnożnik długości), kolor (edytor). Wbudowane: 0 Walkable, 1 NotWalkable (nigdy w navmeshu), 2 Water, 3 Jump. |
+| Bake | rozmiar woksela (XZ, Y), rozmiar kafla w wokselach (domyślnie 32 m: komórka 256 m = 8 × 8 kafli), minimalny region, błąd uproszczenia, detail mesh (odstęp próbek / błąd), filtr warstw fizyki (maska), auto-bake. |
+| Runtime | węzły A* na tick (budżet), liczba slotów zapytań, przebudowy kafli na tick, próg wspólnego celu (K) i promień pola przepływu, „Navmesh na kliencie” (wył.). |
+
+C#: generowane stałe `NavAgentTypes.Humanoid`, `NavAreas.Walkable` (jak `PhysicsLayers`).
+
+Mapowanie obszarów na Detour: pole obszaru polygonu (6 bitów) = indeks obszaru + 1; 0 = `RC_NULL_AREA`
+(NotWalkable — nie wchodzi do navmesha). Maska obszarów agenta i zapytań: bit i = obszar i.
+
+### 2.3 Dane i formaty plików
+
+```
+Assets/Maps/Overworld.map
+Assets/Maps/Overworld.navmesh/          (mapa bez .map: Assets/Scenes/Level.navmesh/ obok pierwszej sceny)
+  navmesh.json                          wersja, ustawienia bake'u (hash), typy agentów, granice, kafle + hash wejścia
+  Humanoid.navtiles                     mapa bez streamingu: wszystkie kafle typu agenta w jednym pliku
+  Humanoid.navlayers                    skompresowane warstwy TileCache (przeszkody wycinające)
+  Humanoid.hpa                          graf HPA* (kafle, portale, koszty)
+  Humanoid/3_-1.navtiles                mapa streamingowa: kafle jednej komórki mapy (np. 8 × 8 kafli)
+  Humanoid/3_-1.navlayers
+```
+
+* `.navtiles`: `"MENAVT"` + wersja, liczba kafli, potem per kafel `(tx, tz, hash wejścia u64, rozmiar)` i
+  bajty `dtCreateNavMeshData` (gotowe do `addTile`). Little endian. `.navlayers` analogicznie, bloki
+  `dtTileCacheLayer` (kompresja: własny prosty kompresor, bez dodatkowych bibliotek).
+* `navmesh.json`: `{"version":1, "settingsHash":..., "tileSize":32, "cellSize":0.2, "origin":[x,z],
+  "agents":[{"name":"Humanoid","radius":0.4,...,"tiles":[[tx,tz,"hash"],...]}], "cellSize":256}`.
+* Hash wejścia kafla: geometria w granicach kafla + margines (trójkąty po transformacji, obszary
+  modyfikatorów, linki, woda) i ustawienia bake'u typu agenta. Bake przyrostowy przelicza tylko kafle,
+  których hash się zmienił.
+* Build gry: folder `.navmesh` jest w `Assets/`, więc `copyContent` kopiuje go na serwer i klienta. Klient
+  bez „Navmesh na kliencie” go nie potrzebuje — build pomija go wtedy po stronie klienta (etap 8).
+
+### 2.4 Bake (edytor, w tle)
+
+1. Zbieranie wejścia na wątku głównym (szybkie, tylko kopia danych): encje z `Collider` (nie trigger, warstwa
+   w masce bake'u, bez ruchomego `RigidBody`, bez `CharacterController`), bryły `Box/Sphere/Capsule` jako
+   siatki trójkątów, `Mesh` z `.col`; tereny z `.hcol`; `NavModifier` (bryła: obszar albo wycięcie);
+   `NavLink`; `WaterSurface`. Edytowany świat = cała mapa (komórki wczytane jako jedna scena).
+2. Wątek roboczy: siatka kafli z granic, hash wejścia per kafel, dla zmienionych kafli: rasteryzacja
+   (`rcRasterizeTriangles`, obszar wg nachylenia), filtry, woda (spany pod powierzchnią → null, powierzchnia
+   → Water), compact heightfield, erozja promieniem agenta, `NavModifier` (`rcMarkBoxArea` /
+   `rcMarkCylinderArea` / wypukła bryła), regiony (watershed), kontury, polymesh, detail mesh,
+   `dtCreateNavMeshData` (+ off-mesh z `NavLink`), warstwy TileCache (`rcBuildHeightfieldLayers` +
+   `dtBuildTileCacheLayer`). Kafle liczone równolegle (`std::async` w edytorze — edytor nie ma puli
+   serwera), postęp w oknie i pasku.
+3. Graf HPA*: per kafel grupy polygonów na krawędziach połączonych z sąsiadem (portale), koszty przejść
+   wewnątrz kafla (Dijkstra po polygonach kafla), zapis `.hpa`.
+4. Zapis plików, `navmesh.json` na końcu (atomowo: plik tymczasowy + rename).
+
+Auto-bake: po zmianie sceny (debounce 1 s) przeliczane są kafle, których hash się zmienił.
+
+### 2.5 Komponenty (POD, lustra w C#)
+
+```cpp
+struct NavAgent {              // konfiguracja (gameplay), tylko serwer (ServerOnly w replikacji: pola None)
+    uint32_t agentType;        // NavAgentTypes.*
+    float speed, acceleration, angularSpeed, stoppingDistance;
+    uint32_t areaMask;         // bit i = obszar i
+    uint32_t motion;           // Direct | CharacterController
+    uint8_t avoidancePriority; // 0 = najważniejszy (inni ustępują), 255 = ustępuje wszystkim
+    uint8_t quality;           // None | Separation | Avoidance
+    uint8_t autoTraverseLinks; // 1: link przechodzony liniowo bez czekania na gameplay
+    uint8_t reserved;
+};
+struct NavDestination { Vec3 target; uint32_t version; uint32_t mode; };  // gameplay; mode: Move | Stop
+struct NavAgentState {         // pisze system
+    uint32_t status;           // Idle, Pending, Moving, Arrived, Failed, OnLink
+    uint32_t failReason;
+    uint64_t poly;
+    Vec3 desiredVelocity, velocity;
+    float remainingDistance;
+    uint32_t path;             // uchwyt do puli ścieżek (indeks 20 bitów + generacja 12 bitów)
+    uint32_t link;             // OnLink: encja NavLink
+};
+struct NavObstacle { uint32_t shape; Vec3 size; uint32_t carve; float moveThreshold; };
+struct NavModifier { uint32_t shape; Vec3 size; uint32_t area; uint32_t mode; uint32_t agentTypes; };  // mode: area | cut; runtime
+struct NavLink { Vec3 start, end; float width; uint32_t bidirectional, area, agentTypes, autoTraverse; };
+```
+
+* Wszystkie pola `SyncMode::None` (nic nie jest replikowane: klienci widzą `Transform`). `NavModifier` i
+  `NavLink` mają `serverStatic` (serwer potrzebuje ich na encjach `Static`: `SetAreaEnabled` i linki).
+* Lustra C#: te same nazwy (`MultiEngine.NavAgent`, ...), ten sam układ; enumy `NavStatus`, `NavMotion`,
+  `NavQuality`, `NavFailReason`.
+
+### 2.6 Pipeline ticku (per instancja, `NavigationSystem::update`)
+
+| Faza | Co robi | Równolegle |
+|---|---|---|
+| 0. Polecenia | `Warp`, `CompleteLink`, `SetAreaEnabled` z C# (kolejka, wątek instancji). | — |
+| 1. Gather | jedno przejście po gęstej puli `NavAgent` → sloty agentów (nowe, usunięte → zwolnienie ścieżki); pozycja z `Transform` przez zapamiętany indeks gęstej puli; `NavDestination.version`; LOD z `SimulationCells`. | — |
+| 2. Korekta | agent zepchnięty z polygonu (fizyka, gameplay) → `findNearestPoly`; odejście od korytarza dalej niż próg → nowe żądanie. | tak |
+| 3. Żądania | nowy cel / unieważniona ścieżka → kolejka (priorytet: LOD, odległość od graczy, czas oczekiwania). | — |
+| 4. Pathfinding | sloty zapytań (`dtNavMeshQuery` każdy) dostają przydział węzłów z budżetu ticku w kolejności kolejki; sliced A* w slotach równolegle; wynik → blok w puli. Długie trasy: HPA* po kaflach + dokładny A* tylko do 2–3 kafli przodu. Wspólny cel (≥ K agentów): pole przepływu. | tak (sloty) |
+| 5. Sterowanie | `findCorners` z korytarza → następny róg → żądana prędkość (przyspieszenie, obrót, hamowanie); co N ticków `optimizePathVisibility` / `Topology`. | tak |
+| 6. Unikanie | hasz przestrzenny 4 m z pozycji i prędkości poprzedniego ticku (podwójny bufor), ORCA (sąsiedzi wg id encji), `NavObstacle` bez `carve` jako okręgi/odcinki. LOD 1: sama separacja. | tak |
+| 7. Ruch | `Direct`: `moveAlongSurface` + wysokość z detail mesha (`getPolyHeight`), korytarz (`dtMergeCorridorStartMoved`). `CharacterController`: `move = v / moveSpeed`. | tak |
+| 8. Scatter | `Transform` (Direct), `CharacterController.move`, `NavAgentState`; zdarzenia `NavArrived`, `NavFailed { reason }`, `NavLinkReached { link }` (po kolei wg id encji). | — |
+
+Usunięta encja: przy gather slot bez encji w puli `NavAgent` zwalnia blok ścieżki i slot zapytania.
+System nie korzysta z `takeStructuralChanges`.
+
+### 2.7 SimulationCells
+
+* LOD 0 (Near): pełne sterowanie i unikanie (ORCA).
+* LOD 1 (Far): tick co `farTickInterval` (`SimulationCells::shouldTick`, rozłożony po id), sama separacja,
+  krok czasu = przespane ticki.
+* Uśpiona komórka: agent zamrożony (nie przesuwa się, ścieżka czeka). Dla `CharacterController` robi to
+  już `moveCharacters`; dla `Direct` — system.
+* `CellWoke`: agenci w obudzonej komórce są przesuwani wzdłuż korytarza o `speed × sleptSeconds` (albo do
+  celu: `Arrived`), bez symulowania przespanego czasu.
+
+### 2.8 Wątki i determinizm
+
+* `dtNavMesh` wspólny tylko do odczytu; każdy slot zapytań i każdy wątek `parallelFor` ma własny
+  `dtNavMeshQuery` (bufor węzłów), tworzony raz.
+* Praca dzielona na stałe porcje agentów (nie na wątki); każdy agent czyta tylko stan poprzedniego ticku
+  (pozycje i prędkości sąsiadów z bufora poprzedniego ticku) i pisze tylko swój slot. Kolejność slotów =
+  id encji. Wynik nie zależy od liczby wątków. Test: 1 i N wątków → identyczne pozycje (bitowo).
+* Budżet pathfindingu przydzielany sekwencyjnie przed fazą równoległą (liczba slotów = ustawienie, nie
+  liczba wątków), więc wyniki zapytań też nie zależą od wątków.
+* Zdarzenia i zapis do `World` tylko na wątku instancji (scatter).
+
+### 2.9 Pamięć
+
+* Navmesh: wspólny per mapa i typ agenta (raporty w oknie Navigation / `navmesh_status`).
+* Pula ścieżek: bloki 256 × `dtPolyRef` (64 bity: `DT_POLYREF64`, bo mapy 4 × 4 km mają > 2^14 kafli) = 2 kB;
+  rośnie stronami po 256 bloków, nie maleje (ponowne użycie).
+* SoA agentów: ~200 B na agenta + korytarz w puli.
+
+### 2.10 C# API (`MultiEngine.Navigation`)
+
+```csharp
+World.Add(e, new NavAgent { AgentType = NavAgentTypes.Humanoid, Speed = 3.5f });
+Navigation.SetDestination(e, target);  Navigation.Stop(e);  Navigation.Warp(e, pos);  Navigation.CompleteLink(e);
+World.Get<NavAgentState>(e).Status        // NavStatus.Arrived ...
+[Handler] void OnArrived(in NavArrived ev) { }
+Navigation.SamplePosition(pos, maxDistance, out NavPoint onMesh, agentType, areaMask);
+Navigation.RandomPointInRadius(center, radius, out NavPoint p, agentType, areaMask);
+Navigation.Raycast(origin, direction, maxDistance, out NavHit hit, agentType, areaMask);  // promień 3D w powierzchnię navmesha
+Navigation.Linecast(a, b, out NavHit hit, agentType, areaMask);                          // raycast Detoura po powierzchni
+int n = Navigation.FindPath(a, b, Span<Vector3> corners, agentType, areaMask);
+Navigation.IsReachable(a, b, agentType);
+Navigation.SetAreaEnabled(volumeEntity, bool);
+```
+
+* Natywnie: eksporty `meNav*` z `me.navigation` (`[DllImport("me.navigation")]`), host = `MapInstance*`
+  albo `ClientHost*` (jak me.physics i me.water). Na kliencie bez navmesha klienta: wyjątek
+  `InvalidOperationException` z opisem ustawienia.
+* `Navigation.Raycast` (3D): przecięcie promienia z trójkątami detail mesha polygonów kafli, które promień
+  przecina (AABB kafli → BVH kafla `queryPolygons` po odcinkach promienia → trójkąty detail). Ta sama
+  konwencja co `Physics.Raycast` (kierunek normalizowany, `maxDistance` w metrach).
+
+### 2.11 Edytor
+
+* Okno **Navigation** (Window > Tools): typy agentów, obszary, bake / auto-bake / postęp, statystyki
+  (kafle, polygony, pamięć, czas bake'u), nieaktualne kafle.
+* Nakładka Scene view: polygony w kolorach obszarów, granice kafli, linki, wycięcia, kafle nieaktualne.
+* Inspektory komponentów (enumy, maski), uchwyty `NavLink` (początek/koniec) i `NavModifier`.
+* Play: dla zaznaczonego agenta w wybranej instancji: ścieżka, rogi, prędkości, status. Okno Instances:
+  agenci, żądania, ms nawigacji na tick (`MapInstance` → statystyki systemu przez `findSystem`).
+* MCP: `bake_navmesh`, `navmesh_status`, `find_path`.
+
+---
+
+## 3. Etapy
+
+| # | Etap | Zakres |
+|---|---|---|
+| 0 | Rozpoznanie, projekt, benchmark | ten dokument, scenariusz benchmarku |
+| 1 | Pakiet, Recast/Detour, bake | pakiet, zależność, ustawienia, zbieranie geometrii, bake w tle (przyrostowy), pliki, wczytywanie w instancji (wspólne), okno Navigation, nakładka, testy |
+| 2 | Zapytania | C# API zapytań, eksporty, testy, łańcuch ekran → świat |
+| 3 | Agenci | komponenty, pula ścieżek, kolejka z budżetem, korytarz, sterowanie, Direct / CharacterController, korekta, zdarzenia, pomiary |
+| 4 | Unikanie, LOD, wątki | ORCA, hasz, podwójny bufor, `WorkerPool.parallelFor`, SimulationCells, test determinizmu, pomiary |
+| 5 | Obszary i linki | koszty, maski, `NavLink`, `CompleteLink`, `SetAreaEnabled`, gizmo |
+| 6 | Przeszkody dynamiczne | TileCache, `NavObstacle`, przebudowa w budżecie, unieważnianie ścieżek, kopia per instancja, pomiary |
+| 7 | Otwarty świat | HPA*, pola przepływu, kafle w komórkach, streaming kafli klienta, pomiary 4 × 4 km |
+| 8 | Klient, edytor, dokumentacja, sample | navmesh klienta, debug Play, Instances, MCP, sample, dokumentacja, tutorial |
+
+---
+
+## 4. Decyzje i zmiany planu w trakcie
+
+* **Etap 0**: założenia sprawdzone w kodzie, odstępstwa w sekcji 1 („Założenia z opisu zadania, które kod
+  zmienia”): Recast w `DependenciesCore.cmake`; wspólny `dtNavMesh` per mapa + filtr instancji + kopia przy
+  zapisie dla wycięć; własny korytarz zamiast `dtPathCorridor`; korekta po fizyce jako pierwsza faza
+  następnego ticku; `WorkerPool` z zagnieżdżonym `parallelFor` w me.netcode; `World::denseData` i niestałe
+  `forEachWith`; folder `<mapa>.navmesh/`.
+
+---
+
+## 5. Otwarte sprawy
+
+* Agenci latający (nawigacja 3D wokselowa) — poza zakresem. Propozycja: osobny typ agenta z rzadką siatką
+  wokseli (SVO) budowaną z tych samych danych wejściowych co bake, A* po węzłach SVO, sterowanie jak dla
+  `Direct` bez rzutowania na powierzchnię.
+* Współdzielenie kafli między instancjami z wycięciami: Detour trzyma połączenia w danych kafla. Propozycja:
+  fork Detoura z tablicą połączeń poza danymi kafla (per `dtNavMesh`), wtedy instancja kopiowałaby tylko
+  przebudowane kafle.
+
+---
+
+## Postęp
+
+- [x] 0. Rozpoznanie, projekt, benchmark
+- [ ] 1. Pakiet, Recast/Detour, bake
+- [ ] 2. Zapytania
+- [ ] 3. Agenci
+- [ ] 4. Unikanie, LOD, wątki
+- [ ] 5. Obszary i linki
+- [ ] 6. Przeszkody dynamiczne
+- [ ] 7. Otwarty świat
+- [ ] 8. Klient, edytor, dokumentacja, sample
