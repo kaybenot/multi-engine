@@ -94,6 +94,8 @@
     "Voxel height (m)": "Wysokość woksela (m)",
     "Voxel size (m)": "Rozmiar woksela (m)",
     "Walks on the surface of deep water (area Water) instead of around it.": "Chodzi po powierzchni głębokiej wody (obszar Water) zamiast ją obchodzić.",
+    "start": "początek",
+    "end": "koniec",
     "{} layers": "warstwy: {}",
     "{} tiles out of date": "nieaktualne kafle: {}"
   }

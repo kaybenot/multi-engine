@@ -426,6 +426,32 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 * **Determinizm**: tłum 24 agentów (unikanie, priorytety) w `navigation_tests` i 2000 agentów w benchmarku: 1 i 8 /
   16 wątków → pozycje identyczne bit w bit.
 
+* **Etap 5 — obszary i linki**: koszty obszarów i maski agentów działały już przez filtr (`AreaFilter`:
+  `passFilter` = maska + wyłączone polygony, `getCost` = długość × koszt obszaru polygonu, do którego się wchodzi).
+  Filtry agentów są teraz per (typ agenta, maska): referencje polygonów różnych navmeshy (typów agentów) mogą być
+  równe, więc zbiór wyłączonych polygonów też jest per typ.
+* **`NavLink` w czasie gry**: róg off-mesh (zawsze ostatni z `findCorners`) bliżej niż 1,5 promienia →
+  `corridorMoveOverLink` (jak `dtPathCorridor::moveOverOffmeshConnection`), status `OnLink`, zdarzenie
+  `NavLinkReached { Entity, Link, Start, End }` (`Link` = `userId` połączenia = id encji `NavLink` ze sceny;
+  serwer wczytuje sceny z zachowaniem id, a `NavLink` jest `serverStatic`, więc encja jest na serwerze także jako
+  `Static` — sprawdzone w edytorze). Przejście: liniowo z prędkością agenta (`Transform`; dla `CharacterController`
+  jako teleport w każdym ticku), albo czekanie, gdy `NavAgent.autoTraverseLinks = 0` lub `NavLink.autoTraverse = 0`,
+  aż C# wywoła `Navigation.CompleteLink(e)` (agent ląduje na końcu linku).
+* **`SetAreaEnabled(volume, enabled)`**: polygony bryły `NavModifier` (zapytanie AABB w każdym navmeshu typu
+  agenta z maski bryły; środek polygonu w bryle i obszar polygonu = obszar bryły; dla wycięć bez sprawdzania
+  obszaru) trafiają do zbioru wyłączonych polygonów instancji — wspólny navmesh się nie zmienia, inne instancje
+  mapy nic nie widzą. Zapytania C# tej instancji też je pomijają. Po każdej zmianie agenci w ruchu planują
+  ścieżkę od nowa (w budżecie). `IsAreaEnabled` odpowiada od razu (zmiana działa od następnego ticku). Wskazówka w
+  dokumentacji: drzwi jako własny obszar, wtedy bryła wyłącza dokładnie przejście.
+* **C#**: `Navigation.CompleteLink`, `SetAreaEnabled`, `IsAreaEnabled` (eksporty `meNavCompleteLink`,
+  `meNavSetAreaEnabled`, `meNavIsAreaEnabled`).
+* **Edytor**: uchwyty początku i końca zaznaczonego `NavLink` w widoku sceny (przeciąganie po płaszczyźnie
+  poziomej, Shift: w górę i w dół; jeden krok cofania), łuk linku i bryły modyfikatorów jak w etapie 1.
+* **Testy**: koszt błota (10) → ścieżka dookoła; koszt 1 → na wprost; maska bez obszaru → dookoła; link nad 3 m
+  przerwą (agent sam przechodzi; drugi czeka `OnLink` do `CompleteLink`; dwa zdarzenia z encją linku); drzwi w
+  przejściu muru wyłączone → agent kończy `Partial` przed murem, zapytanie instancji nie widzi drzwi, wspólny
+  navmesh tak; włączone → agent przechodzi.
+
 ---
 
 ## 5. Otwarte sprawy
@@ -450,7 +476,7 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 - [x] 2. Zapytania
 - [x] 3. Agenci
 - [x] 4. Unikanie, LOD, wątki
-- [ ] 5. Obszary i linki
+- [x] 5. Obszary i linki
 - [ ] 6. Przeszkody dynamiczne
 - [ ] 7. Otwarty świat
 - [ ] 8. Klient, edytor, dokumentacja, sample

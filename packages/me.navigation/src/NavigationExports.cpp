@@ -146,3 +146,28 @@ extern "C" ME_EXPORT int32_t meNavWarp(void* host, uint32_t entity, const float*
     system->warp(entity, read3(position3));
     return 1;
 }
+
+// Server: an agent waiting on a NavLink gets off at its end.
+extern "C" ME_EXPORT int32_t meNavCompleteLink(void* host, uint32_t entity) {
+    if (!host) return -1;
+    auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();
+    if (!system) return -1;
+    system->completeLink(entity);
+    return 1;
+}
+
+// Server: switches the polygons of a NavModifier volume off (0) or on (1) in this map instance.
+extern "C" ME_EXPORT int32_t meNavSetAreaEnabled(void* host, uint32_t volume, int32_t enabled) {
+    if (!host) return -1;
+    auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();
+    if (!system) return -1;
+    system->setAreaEnabled(volume, enabled != 0);
+    return 1;
+}
+
+extern "C" ME_EXPORT int32_t meNavIsAreaEnabled(void* host, uint32_t volume) {
+    if (!host) return -1;
+    auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();
+    if (!system) return -1;
+    return system->areaEnabled(volume) ? 1 : 0;
+}

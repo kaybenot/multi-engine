@@ -35,7 +35,7 @@ public enum NavStatus : uint
     Arrived = 3,
     /// <summary>It cannot go there: see <see cref="NavAgentState.FailReason"/>.</summary>
     Failed = 4,
-    /// <summary>On a <see cref="NavLink"/>: crossing it, or waiting for <c>Navigation.CompleteLink</c>.</summary>
+    /// <summary>On a <see cref="NavLink"/>: crossing it, or waiting for <see cref="Navigation.CompleteLink"/>.</summary>
     OnLink = 5,
 }
 
@@ -119,7 +119,7 @@ public partial struct NavAgent : IComponent
     public byte AvoidancePriority;
     /// <summary>How much it cares about other agents.</summary>
     public NavQuality Quality;
-    /// <summary>1: crosses <see cref="NavLink"/>s by itself (a straight line); 0: waits on them until game code calls <c>Navigation.CompleteLink</c>.</summary>
+    /// <summary>1: crosses <see cref="NavLink"/>s by itself (a straight line); 0: waits on them until game code calls <see cref="Navigation.CompleteLink"/>.</summary>
     public byte AutoTraverseLinks;
     /// <summary>Not used.</summary>
     public byte Reserved;
@@ -216,7 +216,7 @@ public partial struct NavObstacle : IComponent
 /// <summary>
 /// A volume that changes the navigation mesh inside it (C++: me::NavModifier): another area (a road
 /// that is cheap, a swamp that is expensive, a door that can be closed with
-/// <c>Navigation.SetAreaEnabled</c>) or a hole. Baked into the mesh.
+/// <see cref="Navigation.SetAreaEnabled"/>) or a hole. Baked into the mesh.
 /// </summary>
 [Component("MultiEngine.NavModifier")]
 public partial struct NavModifier : IComponent
@@ -247,7 +247,7 @@ public partial struct NavModifier : IComponent
 /// A connection the navigation mesh does not have by itself (C++: me::NavLink): a jump down a ledge, a gap,
 /// a ladder, a teleport. Agents that reach its start get <see cref="NavLinkReached"/>; they cross it in a
 /// straight line by themselves, or wait until game code (an animation, a ladder) calls
-/// <c>Navigation.CompleteLink</c>. Baked into the mesh.
+/// <see cref="Navigation.CompleteLink"/>. Baked into the mesh.
 /// </summary>
 [Component("MultiEngine.NavLink")]
 public partial struct NavLink : IComponent
@@ -306,7 +306,7 @@ public partial struct NavFailed : IEvent
 
 /// <summary>
 /// A <see cref="NavAgent"/> got on a <see cref="NavLink"/> (server). If it waits (its or the link's auto
-/// traverse is off), play the jump / climb and call <c>Navigation.CompleteLink</c> when done.
+/// traverse is off), play the jump / climb and call <see cref="Navigation.CompleteLink"/> when done.
 /// </summary>
 [Event("MultiEngine.NavLinkReached")]
 public partial struct NavLinkReached : IEvent

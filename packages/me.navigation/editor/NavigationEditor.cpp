@@ -230,6 +230,67 @@ public:
     }
 
     // ---------------------------------------------------------------- scene view
+    // Handles of the selected NavLink: drag its start or end (on a horizontal plane; Shift: up and down).
+    void sceneTool(SceneToolInput& view) override {
+        if (view.playing || !view.world || view.selected == kInvalidEntity || !view.world->alive(view.selected)) {
+            endDrag();
+            return;
+        }
+        NavLink* link = view.world->get<NavLink>(view.selected);
+        Transform* t = view.world->get<Transform>(view.selected);
+        if (!link || !t) {
+            endDrag();
+            return;
+        }
+        const Quat rot = normalize(t->rotation);
+        const Vec3 ends[2] = {t->position + rotate(rot, link->start), t->position + rotate(rot, link->end)};
+        int hover = -1;
+        ImVec2 screen[2];
+        bool visible[2];
+        for (int k = 0; k < 2; ++k) {
+            visible[k] = view.project(ends[k], screen[k]);
+            const float dx = screen[k].x - view.mouse.x, dy = screen[k].y - view.mouse.y;
+            if (visible[k] && view.hovered && dx * dx + dy * dy < 81.0f) hover = k;
+        }
+        if (hover >= 0 || dragging_ >= 0) {
+            view.captureMouse = true;
+            view.hideGizmo = true;
+        }
+        if (dragging_ < 0 && hover >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            dragging_ = hover;
+            dragY_ = ends[hover].y;
+            context_->holdUndoStep(true);
+        }
+        if (dragging_ >= 0) {
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                endDrag();
+            } else {
+                Vec3 p = ends[dragging_];
+                if (ImGui::GetIO().KeyShift) {
+                    p.y -= ImGui::GetIO().MouseDelta.y * 0.02f;  // up and down
+                    dragY_ = p.y;
+                } else if (std::abs(view.rayDirection.y) > 1e-4f) {
+                    const float along = (dragY_ - view.rayOrigin.y) / view.rayDirection.y;
+                    if (along > 0.0f) p = view.rayOrigin + view.rayDirection * along;
+                }
+                (dragging_ == 0 ? link->start : link->end) = rotate(conjugate(rot), p - t->position);
+                context_->markSceneChanged();
+            }
+        }
+        for (int k = 0; k < 2; ++k) {
+            if (!visible[k]) continue;
+            const bool hot = k == hover || k == dragging_;
+            const ImU32 c = hot ? IM_COL32(255, 230, 120, 255) : IM_COL32(80, 220, 255, 255);
+            view.draw->AddCircleFilled(screen[k], hot ? 7.0f : 5.5f, c);
+            view.draw->AddText(ImVec2(screen[k].x + 8.0f, screen[k].y - 7.0f), c, k == 0 ? tr("start") : tr("end"));
+        }
+    }
+    void endDrag() {
+        if (dragging_ < 0) return;
+        dragging_ = -1;
+        context_->holdUndoStep(false);
+    }
+
     void drawSceneOverlay(const SceneOverlay& view) override;
 
     // ---------------------------------------------------------------- tools
@@ -502,6 +563,8 @@ private:
     std::chrono::steady_clock::time_point nextDiskCheck_{}, nextHashCheck_{};
     bool windowVisible_ = false;
     int overlayAgent_ = 0;
+    int dragging_ = -1;  // the NavLink end being dragged (0 start, 1 end)
+    float dragY_ = 0.0f;
     std::vector<std::string> names_, areaNames_;  // what enum options point into
 };
 

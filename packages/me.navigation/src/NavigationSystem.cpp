@@ -234,7 +234,10 @@ void NavigationSystem::warp(EntityId agent, Vec3 position) {
 
 void NavigationSystem::completeLink(EntityId agent) { linkCompletions_.push_back(agent); }
 
-void NavigationSystem::setAreaEnabled(EntityId volume, bool enabled) { areaCommands_.push_back({volume, enabled}); }
+void NavigationSystem::setAreaEnabled(EntityId volume, bool enabled) {
+    areaCommands_.push_back({volume, enabled});
+    areaState_[volume] = enabled;
+}
 
 // ---------------------------------------------------------------- tick
 
@@ -499,6 +502,12 @@ void NavigationSystem::gather(World& world) {
         }
     }
     stats_.agents = static_cast<uint32_t>(order_.size());
+    // links agents wait on (game code finishes them: Navigation.CompleteLink)
+    waitingLinks_.clear();
+    if (const ComponentId linkId = world.registry().idOf(kNavLinkName); linkId != kInvalidComponent)
+        world.forEachWith(linkId, [&](EntityId e, const void* d) {
+            if (!static_cast<const NavLink*>(d)->autoTraverse) waitingLinks_.insert(e);
+        });
     // cells that woke up: their agents are where they would be by now (no simulation of the time asleep)
     // (each agent once, by the cell it slept in: catching up may carry it into another cell that woke too)
     if (cells_ && !cells_->woke().empty()) {

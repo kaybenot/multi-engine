@@ -73,7 +73,10 @@ public:
     // every agent type, in this instance only (the shared mesh is not changed: the instance's filters skip
     // them). Agents walking through them plan again.
     void setAreaEnabled(EntityId volume, bool enabled);
-    bool areaEnabled(EntityId volume) const { return !disabledVolumes_.count(volume); }
+    bool areaEnabled(EntityId volume) const {
+        auto it = areaState_.find(volume);
+        return it == areaState_.end() || it->second;
+    }
 
     // ---- statistics (the editor's Instances window, the benchmark)
     struct Stats {
@@ -139,6 +142,7 @@ private:
     // and what each switched-off volume contributed
     std::vector<std::unordered_set<uint64_t>> disabledPolys_;
     std::unordered_map<EntityId, std::vector<std::pair<uint32_t, uint64_t>>> disabledVolumes_;
+    std::unordered_map<EntityId, bool> areaState_;  // what game code asked for (at once; applied next update)
     bool areasChanged_ = false;
     std::vector<nav::AreaFilter> filters_;        // per agent type and area mask (index in Agent::filter)
     std::unordered_map<uint64_t, uint32_t> filterOfMask_;

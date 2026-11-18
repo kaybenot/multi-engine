@@ -349,6 +349,139 @@ void testSleepingCells(std::shared_ptr<nav::NavMeshSet> meshes) {
     CHECK(std::abs(before.x - walking.x) < 0.5f && after.x - before.x > 10.0f);
 }
 
+// Areas and links: a scene of its own (the basic scene + a mud field, a door in the wall's gap, a gap with a link).
+void testAreasAndLinks() {
+    navtest::BasicScene scene = navtest::basicScene();
+    nav::BakeInput& in = scene.input;
+    in.settings.areas.push_back({"Mud", 10.0f, 0});   // 4
+    in.settings.areas.push_back({"Door", 1.0f, 0});   // 5
+    auto volume = [&](Vec3 center, Vec3 half, uint32_t area) {
+        nav::VolumeSource v;
+        v.shape = static_cast<uint32_t>(NavShape::Box);
+        v.center = center;
+        v.halfSize = half;
+        v.area = area;
+        v.bounds.add(center - half);
+        v.bounds.add(center + half);
+        v.hash = static_cast<uint64_t>(area) * 977;
+        in.volumes.push_back(v);
+    };
+    volume({0.0f, 0.0f, -5.0f}, {3.0f, 1.0f, 5.0f}, 4);    // mud: x -3..3, z -10..0
+    volume({21.0f, 0.0f, -13.0f}, {3.0f, 1.0f, 1.0f}, 5);  // the door: the wall's gap (x 18..24)
+    // a separate floor across a 3 m gap, reachable only over a link (a jump)
+    nav::MeshSource far;
+    nav::appendBox(far, {0.0f, -0.5f, 33.0f}, {10.0f, 0.5f, 5.0f}, Quat{});  // z 28..38 (the main floor ends at z = 24)
+    nav::finishSource(far);
+    in.meshes.push_back(far);
+    in.bounds.add(far.bounds);
+    nav::LinkSource link;
+    link.entity = 4242;
+    link.start = {0.0f, 0.0f, 23.0f};
+    link.end = {0.0f, 0.0f, 29.0f};
+    link.width = 1.0f;
+    link.bidirectional = true;
+    link.bounds.add(link.start);
+    link.bounds.add(link.end);
+    link.hash = 4242;
+    in.links.push_back(link);
+    nav::NavMeshBake bake;
+    nav::bakeNavMesh(in, nullptr, bake);
+    auto meshes = nav::createNavMeshSet(bake);
+    CHECK(meshes && meshes->agents.size() == 1);
+    if (!meshes) return;
+    nav::NavQuery q;
+    q.init(meshes->agents[0].mesh.get());
+
+    std::printf("  area costs\n");
+    nav::AreaFilter costs;
+    costs.setAreas(in.settings, ~0u);
+    Vec3 corners[64];
+    nav::PathResult result;
+    auto crossesMud = [&](int n) {
+        for (int i = 1; i < n; ++i)
+            for (int k = 1; k < 20; ++k) {
+                const Vec3 p = corners[i - 1] + (corners[i] - corners[i - 1]) * (static_cast<float>(k) / 20.0f);
+                if (p.x > -2.5f && p.x < 2.5f && p.z > -9.5f && p.z < -0.5f) return true;
+            }
+        return false;
+    };
+    int n = q.findPath({-10.0f, 0.0f, -5.0f}, {10.0f, 0.0f, -5.0f}, costs, corners, 64, &result);
+    CHECK(n >= 3 && result == nav::PathResult::Complete && !crossesMud(n));  // around the expensive mud
+    nav::AreaFilter cheap;  // the same areas at cost 1: straight through
+    n = q.findPath({-10.0f, 0.0f, -5.0f}, {10.0f, 0.0f, -5.0f}, cheap, corners, 64, &result);
+    CHECK(n >= 2 && crossesMud(n));
+    nav::AreaFilter noMud;  // an agent that may not walk on mud at all
+    noMud.setMask(~(1u << 4));
+    n = q.findPath({-10.0f, 0.0f, -5.0f}, {10.0f, 0.0f, -5.0f}, noMud, corners, 64, &result);
+    CHECK(n >= 3 && !crossesMud(n));
+
+    std::printf("  links\n");
+    AgentWorld w;
+    World& world = *w.world;
+    NavigationSettings settings = in.settings;
+    NavigationSystem system(world, settings, meshes);
+    // the link's entity (as the bake saw it: id 4242 = what the server finds by the scene's id)
+    EntityId linkEntity = kInvalidEntity;
+    while ((linkEntity = world.create()) < 4242) world.destroy(linkEntity);
+    world.add<Transform>(linkEntity)->scale = {1, 1, 1};
+    world.add<NavLink>(linkEntity)->autoTraverse = 1;
+    std::vector<NavLinkReached> reached;
+    world.events().subscribe<NavLinkReached>([&](const NavLinkReached& e) { reached.push_back(e); }, "test");
+    const EntityId jumper = w.agent({0.0f, 0.0f, 15.0f});
+    NavAgent waits;
+    waits.autoTraverseLinks = 0;
+    const EntityId waiter = w.agent({2.0f, 0.0f, 15.0f}, waits);
+    w.go(jumper, {0.0f, 0.0f, 34.0f});
+    w.go(waiter, {2.0f, 0.0f, 34.0f});
+    bool sawOnLink = false;
+    for (int t = 0; t < 400; ++t) {
+        system.update(world, 0.05f);
+        world.events().endFrame();
+        sawOnLink |= world.get<NavAgentState>(waiter)->status == static_cast<uint32_t>(NavStatus::OnLink);
+    }
+    const auto& sj = *world.get<NavAgentState>(jumper);
+    const auto& sw = *world.get<NavAgentState>(waiter);
+    std::printf("    jumper %s at z %.1f; waiter status %u at z %.1f; %zu link events\n", sj.status == 3 ? "arrived" : "not arrived",
+                world.get<Transform>(jumper)->position.z, sw.status, world.get<Transform>(waiter)->position.z, reached.size());
+    CHECK(sj.status == static_cast<uint32_t>(NavStatus::Arrived) && world.get<Transform>(jumper)->position.z > 33.0f);
+    CHECK(sawOnLink && sw.status == static_cast<uint32_t>(NavStatus::OnLink) && sw.link == linkEntity && world.get<Transform>(waiter)->position.z < 24.0f);
+    CHECK(reached.size() == 2 && reached[0].link == linkEntity && std::abs(reached[0].end.z - 29.0f) < 0.5f);
+    system.completeLink(waiter);
+    for (int t = 0; t < 200; ++t) system.update(world, 0.05f);
+    CHECK(world.get<NavAgentState>(waiter)->status == static_cast<uint32_t>(NavStatus::Arrived) && world.get<Transform>(waiter)->position.z > 33.0f);
+
+    std::printf("  a door switched off and on (SetAreaEnabled)\n");
+    const EntityId door = world.create();
+    Transform* dt = world.add<Transform>(door);
+    dt->position = {21.0f, 0.0f, -13.0f};
+    dt->scale = {1, 1, 1};
+    NavModifier* dm = world.add<NavModifier>(door);
+    dm->shape = static_cast<uint32_t>(NavShape::Box);
+    dm->size = {6.0f, 2.0f, 2.0f};
+    dm->area = 5;
+    const EntityId walker = w.agent({0.0f, 0.0f, -8.0f});
+    system.setAreaEnabled(door, false);
+    CHECK(!system.areaEnabled(door));
+    w.go(walker, {0.0f, 0.0f, -18.0f});  // behind the wall: only through the door
+    for (int t = 0; t < 300; ++t) system.update(world, 0.05f);
+    const auto& closed = *world.get<NavAgentState>(walker);
+    std::printf("    door closed: status %u reason %u at z %.1f\n", closed.status, closed.failReason, world.get<Transform>(walker)->position.z);
+    CHECK(closed.status == static_cast<uint32_t>(NavStatus::Arrived) && closed.failReason == static_cast<uint32_t>(NavFailReason::Partial) &&
+          world.get<Transform>(walker)->position.z > -13.0f);
+    // the gameplay query of this instance skips the door too; the shared mesh does not
+    nav::NavPoint onDoor;
+    CHECK(!system.gameplayQuery(0)->samplePosition({21.0f, 0.0f, -13.0f}, 0.4f, system.filter(0, ~0u), onDoor));
+    CHECK(q.samplePosition({21.0f, 0.0f, -13.0f}, 0.4f, cheap, onDoor) && onDoor.area == 5);
+    system.setAreaEnabled(door, true);
+    w.go(walker, {0.0f, 0.0f, -18.0f});
+    system.update(world, 0.05f);
+    CHECK(system.gameplayQuery(0)->samplePosition({21.0f, 0.0f, -13.0f}, 0.4f, system.filter(0, ~0u), onDoor) && world.get<NavAgentState>(walker)->status != 3);  // the new destination is on its way
+    for (int t = 0; t < 600 && world.get<NavAgentState>(walker)->status != static_cast<uint32_t>(NavStatus::Arrived); ++t) system.update(world, 0.05f);
+    const auto& open = *world.get<NavAgentState>(walker);
+    std::printf("    door open: status %u reason %u at z %.1f\n", open.status, open.failReason, world.get<Transform>(walker)->position.z);
+    CHECK(open.status == static_cast<uint32_t>(NavStatus::Arrived) && open.failReason == 0 && world.get<Transform>(walker)->position.z < -17.0f);
+}
+
 void testCharacterAgents() {
     // a world of colliders (the same scene), baked from the world, with Jolt physics moving characters
     ComponentRegistry reg;
@@ -694,6 +827,8 @@ int main() {
     testAvoidance(basic.set);
     std::printf("sleeping cells\n");
     testSleepingCells(basic.set);
+    std::printf("areas and links\n");
+    testAreasAndLinks();
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

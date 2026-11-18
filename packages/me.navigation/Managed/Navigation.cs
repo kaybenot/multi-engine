@@ -110,6 +110,61 @@ public static unsafe class Navigation
         if (NativeWarp(Host, agent.Value, p) < 0) throw new InvalidOperationException("Navigation.Warp: the navigation package is not running in this map instance");
     }
 
+    [DllImport("me.navigation", EntryPoint = "meNavCompleteLink")]
+    private static extern int NativeCompleteLink(void* host, uint entity);
+
+    [DllImport("me.navigation", EntryPoint = "meNavSetAreaEnabled")]
+    private static extern int NativeSetAreaEnabled(void* host, uint volume, int enabled);
+
+    [DllImport("me.navigation", EntryPoint = "meNavIsAreaEnabled")]
+    private static extern int NativeIsAreaEnabled(void* host, uint volume);
+
+    /// <summary>
+    /// Lets an agent waiting on a <see cref="NavLink"/> go on (server): it is put at the link's end and walks on.
+    /// Agents wait when their <see cref="NavAgent.AutoTraverseLinks"/> or the link's <see cref="NavLink.AutoTraverse"/>
+    /// is 0 (a jump or a climb played by game code, see <see cref="NavLinkReached"/>).
+    /// </summary>
+    /// <param name="agent">An agent whose status is <see cref="NavStatus.OnLink"/>.</param>
+    /// <example>
+    /// <code>
+    /// readonly Dictionary&lt;EntityId, double&gt; _landing = new();
+    ///
+    /// [Handler]
+    /// void OnLinkReached(in NavLinkReached e) => _landing[e.Entity] = Net.Time + 0.8;  // the jump animation takes 0.8 s
+    ///
+    /// public override void OnTick(float dt)
+    /// {
+    ///     foreach (var (agent, at) in _landing.ToArray())
+    ///         if (Net.Time &gt;= at) { Navigation.CompleteLink(agent); _landing.Remove(agent); }
+    /// }
+    /// </code>
+    /// </example>
+    public static void CompleteLink(EntityId agent)
+    {
+        if (!CurrentWorld.IsServer) throw new InvalidOperationException("Navigation.CompleteLink: agents run on the server");
+        if (NativeCompleteLink(Host, agent.Value) < 0) throw new InvalidOperationException("Navigation.CompleteLink: the navigation package is not running in this map instance");
+    }
+
+    /// <summary>
+    /// Switches the navigation mesh inside a <see cref="NavModifier"/> volume off (a closed door, a raised bridge, a
+    /// collapsed floor) or on again, for every agent type, in this map instance only (server). Agents walking
+    /// through it plan their paths again; queries skip it too. The mesh baked inside the volume is what is
+    /// switched: give doors their own area (Project Settings &gt; Navigation &gt; Areas) so the volume's polygons are
+    /// exactly the doorway.
+    /// </summary>
+    /// <param name="volume">An entity with a <see cref="NavModifier"/> (it may be <c>Static</c>).</param>
+    /// <param name="enabled">False: nobody walks there; true: open again.</param>
+    public static void SetAreaEnabled(EntityId volume, bool enabled)
+    {
+        if (!CurrentWorld.IsServer) throw new InvalidOperationException("Navigation.SetAreaEnabled: areas are switched on the server");
+        if (NativeSetAreaEnabled(Host, volume.Value, enabled ? 1 : 0) < 0) throw new InvalidOperationException("Navigation.SetAreaEnabled: the navigation package is not running in this map instance");
+    }
+
+    /// <summary>Whether a <see cref="NavModifier"/> volume is switched on (<see cref="SetAreaEnabled"/>; server).</summary>
+    /// <param name="volume">An entity with a <see cref="NavModifier"/>.</param>
+    /// <returns>True unless it was switched off.</returns>
+    public static bool IsAreaEnabled(EntityId volume) => CurrentWorld.IsServer && NativeIsAreaEnabled(Host, volume.Value) != 0;
+
     // ---------------------------------------------------------------- queries
 
     [DllImport("me.navigation", EntryPoint = "meNavSamplePosition")]
