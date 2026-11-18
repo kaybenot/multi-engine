@@ -111,7 +111,7 @@ Status etapów: sekcja [Postęp](#postęp). Pomiary: [navigation-benchmark.md](n
 | Typy agentów | nazwa, promień, wysokość, `maxClimb`, `maxSlope`, pływanie (gdy me.water). Domyślny „Humanoid” = domyślny `CharacterController` (0,4 / 1,8 / 0,35 / 0,87 rad). Każdy typ ma osobny navmesh. Do 16 typów. |
 | Obszary | do 32: nazwa, koszt (mnożnik długości), kolor (edytor). Wbudowane: 0 Walkable, 1 NotWalkable (nigdy w navmeshu), 2 Water, 3 Jump. |
 | Bake | rozmiar woksela (XZ, Y), rozmiar kafla w wokselach (domyślnie 32 m: komórka 256 m = 8 × 8 kafli), minimalny region, błąd uproszczenia, detail mesh (odstęp próbek / błąd), filtr warstw fizyki (maska), auto-bake. |
-| Runtime | węzły A* na tick (budżet), liczba slotów zapytań, przebudowy kafli na tick, próg wspólnego celu (K) i promień pola przepływu, „Navmesh na kliencie” (wył.). |
+| Runtime | węzły A* na tick (budżet), liczba slotów zapytań, przebudowy kafli na tick, próg wspólnego celu (K) i promień pola przepływu, odległość długiej ścieżki (graf HPA*, 200 m), „Navmesh na kliencie” (wył.). |
 
 C#: generowane stałe `NavAgentTypes.Humanoid`, `NavAreas.Walkable` (jak `PhysicsLayers`).
 
@@ -126,7 +126,7 @@ Assets/Maps/Overworld.navmesh/          (mapa bez .map: Assets/Scenes/Level.navm
   navmesh.json                          wersja, ustawienia bake'u (hash), typy agentów, granice, kafle + hash wejścia
   Humanoid.navtiles                     mapa bez streamingu: wszystkie kafle typu agenta w jednym pliku
   Humanoid.navlayers                    skompresowane warstwy TileCache (przeszkody wycinające)
-  Humanoid.hpa                          graf HPA* (kafle, portale, koszty)
+  Humanoid.navgraph                     graf HPA* (portale między kaflami, krawędzie z kosztami; "MEGP")
   Humanoid/3_-1.navtiles                mapa streamingowa: kafle jednej komórki mapy (np. 8 × 8 kafli)
   Humanoid/3_-1.navlayers
 ```
@@ -149,14 +149,16 @@ Assets/Maps/Overworld.navmesh/          (mapa bez .map: Assets/Scenes/Level.navm
    siatki trójkątów, `Mesh` z `.col`; tereny z `.hcol`; `NavModifier` (bryła: obszar albo wycięcie);
    `NavLink`; `WaterSurface`. Edytowany świat = cała mapa (komórki wczytane jako jedna scena).
 2. Wątek roboczy: siatka kafli z granic, hash wejścia per kafel, dla zmienionych kafli: rasteryzacja
-   (`rcRasterizeTriangles`, obszar wg nachylenia), filtry, woda (spany pod powierzchnią → null, powierzchnia
+   (`rcRasterizeTriangles`, obszar wg nachylenia), wypełnienie brył `Box/Sphere/Capsule` od spodu do wierzchu
+   (`rcAddSpan`: grunt w środku budynku nie jest chodliwy), filtry, woda (spany pod powierzchnią → null, powierzchnia
    → Water), compact heightfield, erozja promieniem agenta, `NavModifier` (`rcMarkBoxArea` /
    `rcMarkCylinderArea` / wypukła bryła), regiony (watershed), kontury, polymesh, detail mesh,
    `dtCreateNavMeshData` (+ off-mesh z `NavLink`), warstwy TileCache (`rcBuildHeightfieldLayers` +
    `dtBuildTileCacheLayer`). Kafle liczone równolegle (`std::async` w edytorze — edytor nie ma puli
    serwera), postęp w oknie i pasku.
-3. Graf HPA*: per kafel grupy polygonów na krawędziach połączonych z sąsiadem (portale), koszty przejść
-   wewnątrz kafla (Dijkstra po polygonach kafla), zapis `.hpa`.
+3. Graf HPA*: per kafel i spójna część kafla polygony na krawędziach połączonych z sąsiadem (portal = część ×
+   bok), koszty przejść wewnątrz kafla (Dijkstra po polygonach kafla), krawędzie do portali sąsiadów; zapis
+   `.navgraph`. Budowany z całego navmesha po kaflach (jeden wątek, 0,1–0,2 s dla 4 × 4 km).
 4. Zapis plików, `navmesh.json` na końcu (atomowo: plik tymczasowy + rename).
 
 Auto-bake: po zmianie sceny (debounce 1 s) przeliczane są kafle, których hash się zmienił.
@@ -202,7 +204,7 @@ struct NavLink { Vec3 start, end; float width; uint32_t bidirectional, area, age
 | 1. Gather | jedno przejście po gęstej puli `NavAgent` → sloty agentów (nowe, usunięte → zwolnienie ścieżki); pozycja z `Transform` przez zapamiętany indeks gęstej puli; `NavDestination.version`; LOD z `SimulationCells`. | — |
 | 2. Korekta | agent zepchnięty z polygonu (fizyka, gameplay) → `findNearestPoly`; odejście od korytarza dalej niż próg → nowe żądanie. | tak |
 | 3. Żądania | nowy cel / unieważniona ścieżka → kolejka (priorytet: LOD, odległość od graczy, czas oczekiwania). | — |
-| 4. Pathfinding | sloty zapytań (`dtNavMeshQuery` każdy) dostają przydział węzłów z budżetu ticku w kolejności kolejki; sliced A* w slotach równolegle; wynik → blok w puli. Długie trasy: HPA* po kaflach + dokładny A* tylko do 2–3 kafli przodu. Wspólny cel (≥ K agentów): pole przepływu. | tak (sloty) |
+| 4. Pathfinding | sloty zapytań (`dtNavMeshQuery` każdy) dostają przydział węzłów z budżetu ticku w kolejności kolejki; sliced A* w slotach równolegle; wynik → blok w puli. Długie trasy (> 200 m): najpierw plan po grafie HPA* w tym samym slocie i budżecie (porcjami), zapamiętany przy agencie; dokładny A* tylko do portalu 2,5 kafla dalej. Wspólny cel (≥ K agentów): pole przepływu. | tak (sloty) |
 | 5. Sterowanie | `findCorners` z korytarza → następny róg → żądana prędkość (przyspieszenie, obrót, hamowanie); co N ticków `optimizePathVisibility` / `Topology`. | tak |
 | 6. Unikanie | hasz przestrzenny 4 m z pozycji i prędkości poprzedniego ticku (podwójny bufor), ORCA (sąsiedzi wg id encji), `NavObstacle` bez `carve` jako okręgi/odcinki. LOD 1: sama separacja. | tak |
 | 7. Ruch | `Direct`: `moveAlongSurface` + wysokość z detail mesha (`getPolyHeight`), korytarz (`dtMergeCorridorStartMoved`). `CharacterController`: `move = v / moveSpeed`. | tak |
@@ -238,6 +240,9 @@ System nie korzysta z `takeStructuralChanges`.
 * Pula ścieżek: bloki 256 × `dtPolyRef` (64 bity: `DT_POLYREF64`, bo mapy 4 × 4 km mają > 2^14 kafli) = 2 kB;
   rośnie stronami po 256 bloków, nie maleje (ponowne użycie).
 * SoA agentów: ~200 B na agenta + korytarz w puli.
+* Plan HPA* agenta: blok puli ścieżek (do 256 portali). Planer grafu: tablice wielkości grafu w slocie zapytań,
+  który kiedykolwiek planował (mapa 4 × 4 km: 82 tys. portali → ~1,3 MB na slot, najwyżej `querySlots`).
+* Graf HPA*: ~75 B na portal (4 × 4 km: 6,1 MB), wspólny jak navmesh.
 
 ### 2.10 C# API (`MultiEngine.Navigation`)
 
@@ -480,6 +485,51 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
   agent obchodzi przeszkodę 4,3 m od prostej, po jej usunięciu idzie prosto. Testy dostały też raport awarii ze
   stosem (DbgHelp) i niebuforowane wyjście.
 
+* **Etap 7 — otwarty świat**. Graf HPA* (`NavHierarchy`): węzeł = spójna część kafla × bok kafla (polygony części
+  z połączeniem do sąsiada po tym boku), pozycja = średnia środków ich krawędzi; krawędzie: do portalu sąsiada
+  (po drugiej stronie granicy, w części, do której prowadzi połączenie) i między portalami jednej części kafla
+  (Dijkstra po polygonach kafla z kosztami obszarów). Budowany przy każdym bake'u z całego navmesha (0,1–0,2 s dla
+  4 × 4 km), zapisywany jako `<agent>.navgraph`, czytany przy tworzeniu systemu instancji (nie w ticku).
+* **Długa ścieżka** (dalej niż `longPathDistance`, domyślnie 200 m, i dalej niż 3,5 kafla): slot zapytań najpierw
+  planuje po grafie (`HierarchyPlanner`: A* porcjami w budżecie węzłów ticku, tablice ze znacznikiem generacji —
+  bez alokacji po pierwszym planie), plan (do 256 portali) zostaje przy agencie w bloku puli ścieżek. Dokładny
+  sliced A* idzie tylko do portalu planu ~2,5 kafla dalej; korytarz jest częściowy, więc przed jego końcem
+  (≤ 6 polygonów) agent prosi o następny odcinek — bez ponownego planu po grafie. Nowy plan: nowy cel, plan dłuższy
+  niż blok (dokończenie), portal nieosiągalny (wycięcie, wyłączony obszar — graf jest z bake'u). Trzy odcinki bez
+  zbliżenia do celu → agent szuka bez grafu. Start lub cel w części kafla bez portali (dach, zamknięte podwórze) →
+  plan od razu odpada (zwykłe wyszukiwanie ustali, że celu nie ma).
+* **Pierwsza wersja planowała po grafie przy każdym odcinku** (pełny plan 1–2 km co ~80 m): na 4 × 4 km 12,7 tys.
+  węzłów na tick przy budżecie 4096, faza żądań 2,3 ms (p95 5,6). Plan przy agencie + planowanie w budżecie: 511
+  węzłów na tick, faza żądań 0,06 ms (p95 0,21). Druga poprawka: progiem był 3,5 kafla (112 m), więc zwykłe trasy
+  benchmarku open1k (do 150 m) też szły przez graf (2× więcej węzłów); stąd ustawienie `longPathDistance`.
+* **Błąd znaleziony testem długiej trasy**: start wypadł wewnątrz bryły budynku — Recast rasteryzuje tylko
+  powierzchnie, więc grunt pod dachem (prześwit > wysokości agenta) był chodliwą wyspą, a planer brał portale
+  całego kafla zamiast części startu i agent „dochodził” po 16 m z 707 m. Poprawki: planer bierze tylko portale
+  części startu i celu (dla kafla przebudowanego przez wycięcie, gdzie numeracja części inna: portale boków, do
+  których ta część sięga); bryły `Box/Sphere/Capsule` są wypełniane od spodu do wierzchu (`rcAddSpan` z obszarem
+  null, scalany z górną ścianą, więc dach zostaje chodliwy). Navmesh open1k: 9021 → 7321 polygonów (zniknęły
+  wnętrza budynków). Test sprawdza teraz odległość od celu, nie tylko status.
+* **Bake dużych map**: wypiek 4 × 4 km trwał 66 s i nie przyspieszał od wątków (1 wątek: 67 s; 2 km: 3,8 s, 3 km:
+  18,8 s — ponad liniowo). Przyczyna: sterta procesu — każdy kafel alokuje i zwalnia megabajty (heightfield,
+  regiony, kontury), a gotowe kafle w pamięci ją fragmentują. Recast dostał alokator z pamięcią podręczną bloków
+  per wątek (klasy potęg dwójki, do 64 MB na wątek; `rcAllocSetCustom` — rcAlloc używa tylko bake), bufory trójkątów
+  kafla są per wątek. 4 × 4 km: 8,8 s na 16 wątkach.
+* **Pola przepływu**: gdy w kolejce jest ≥ `sharedTargetAgents` żądań z tym samym typem, filtrem i celem (±0,5 m),
+  system liczy raz Dijkstrę od celu po polygonach w promieniu `flowFieldRadius` (drzewo „następny polygon w stronę
+  celu”) i każdemu z nich składa korytarz z łańcucha rodziców — bez własnego A*. Pole żyje 10 s od ostatniego
+  użycia albo do zmiany navmesha (wycięcie). Agent spoza pola dostaje zwykłe wyszukiwanie. 1000 agentów 40–180 m od
+  jednego punktu: wszystkie ścieżki w 1 ticku, 752 węzły (osobno: 11 ticków, 45,8 tys. węzłów).
+* **Kafle w komórkach**: mapa streamingowa (`mapCellSize` = rozmiar komórki mapy) ma kafle w plikach per komórka
+  (`<agent>/<x>_<z>.navtiles`, od etapu 1). Klient z „Navmesh na kliencie” na takiej mapie (`NavMeshStreamer`) nie
+  wczytuje całości: ma własny `dtNavMesh` per typ agenta (miejsce na wszystkie kafle mapy, liczba z
+  `navmesh.json`) i trzyma w nim kafle komórek, które `CellStreamer` ma na poziomie Full; nowe komórki czyta wątek
+  w tle, komórki spoza pierścienia są zdejmowane (`removeTile`). Zapytania C# klienta poza pierścieniem nic nie
+  znajdują (komunikat błędu mówi dlaczego). Serwer wczytuje całą mapę (Otwarte sprawy).
+* **Testy**: pole przepływu (12 agentów, wszyscy z pola, 12/12 przy celu); długa trasa 709 m na mapie 600 m z
+  budżetem 512 węzłów na wyszukiwanie (750 m przejścia, 0,1 m od celu); wnętrze bryły nie jest chodliwe;
+  streamer: komórka wczytana → zapytanie w niej działa, poza nią nie; zamiana komórek; pusta lista → zero kafli;
+  folder bez streamingu odrzucony.
+
 ---
 
 ## 5. Otwarte sprawy
@@ -494,6 +544,27 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 * Współdzielenie kafli między instancjami z wycięciami: Detour trzyma połączenia w danych kafla. Propozycja:
   fork Detoura z tablicą połączeń poza danymi kafla (per `dtNavMesh`), wtedy instancja kopiowałaby tylko
   przebudowane kafle.
+* Streaming kafli na serwerze — nie zrobione: serwer wczytuje navmesh całej mapy (4 × 4 km: 26,7 MB kafli + 6,1 MB
+  grafu, wspólne dla instancji mapy, więc koszt jest raz na proces). Propozycja: `NavMeshStreamer` w
+  `NavigationSystem` z komórkami obudzonymi w `SimulationCells` (i sąsiednimi), graf HPA* zawsze w całości (jest
+  mały) — plan po grafie działa bez kafli, dokładny A* potrzebuje kafli tylko kilku komórek przed agentem. Do
+  rozwiązania: agenci w komórkach śpiących nie potrzebują kafli, ale `CellWoke` przesuwa ich po korytarzu
+  (korytarz musiałby zostać ważny albo zostać przeliczony po wczytaniu), oraz wspólny navmesh mapy przestałby być
+  jeden na proces (instancje mają różne obudzone komórki).
+* Drugi poziom grafu HPA*: na 4 × 4 km plan po grafie 1–2 km rozwija ~17 tys. portali (1,6–2,3 ms, tyle co A*
+  Detoura po całym navmeshu, bo kafle tej sceny mają po ~7 polygonów). Teraz to koszt raz na cel agenta i w
+  budżecie ticku, ale agent czeka na plan kilka ticków. Propozycja: klastry 8 × 8 kafli (komórka mapy) z portalami
+  na granicach klastrów i kosztami z grafu kafli; plan najpierw po klastrach, potem po kaflach tylko w pierwszym
+  klastrze.
+* Zamknięte siatki z `.col` (budynki modelowane jako bryła z plików) są rasteryzowane jako powierzchnie: grunt w
+  środku zostaje chodliwą wyspą, jak przed poprawką dla prymitywów. Na razie: `NavModifier` NotWalkable we
+  wnętrzu. Propozycja: przy imporcie `.col` sprawdzać, czy siatka jest zamknięta (każda krawędź w dwóch
+  trójkątach) i zapisywać to w pliku; bake wypełniałby takie siatki jak prymitywy (dla niewypukłych: parzystość
+  przecięć pionowej linii).
+* Graf HPA* nie wie o wycięciach i wyłączonych obszarach instancji (jest z bake'u): plan może prowadzić przez
+  zamknięte przejście; dokładne wyszukiwanie to wykrywa (portal nieosiągalny → nowy plan, po trzech odcinkach bez
+  postępu — bez grafu). Propozycja: koszt krawędzi grafu × nieskończoność dla portali w kaflach z wyłączonymi
+  polygonami (per instancja: mała tablica nadpisań).
 
 ---
 
@@ -506,5 +577,5 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 - [x] 4. Unikanie, LOD, wątki
 - [x] 5. Obszary i linki
 - [x] 6. Przeszkody dynamiczne
-- [ ] 7. Otwarty świat
+- [x] 7. Otwarty świat
 - [ ] 8. Klient, edytor, dokumentacja, sample

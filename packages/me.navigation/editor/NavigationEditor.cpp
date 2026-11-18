@@ -805,6 +805,9 @@ bool NavigationEditor::drawSettings(NavigationSettings& s) {
     dragU32(tr("Tile rebuilds per tick"), r.tileRebuildsPerTick, 1, 64, tr("Around carving obstacles."));
     dragU32(tr("Shared target (agents)"), r.sharedTargetAgents, 0, 100000, tr("This many agents going to one place share a flow field (0: never)."));
     changed |= ui::dragFloat(tr("Flow field radius (m)"), &r.flowFieldRadius, 1.0f, 10.0f, 5000.0f, "%.0f");
+    changed |= ui::dragFloat(tr("Long path distance (m)"), &r.longPathDistance, 1.0f, 0.0f, 100000.0f, "%.0f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Longer paths (straight line) are planned over the graph of tiles first, then searched exactly a few tiles at a time (0: never)."));
     changed |= ImGui::Checkbox(tr("Navigation mesh on clients"), &r.clientNavMesh);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Clients load the mesh too: Navigation queries in client code (a path preview), debugging. Agents always run on the server."));

@@ -3,6 +3,7 @@
 #include "me/navigation/NavMeshBuild.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -14,11 +15,13 @@
 #include <DetourNavMeshBuilder.h>
 #include <DetourTileCacheBuilder.h>
 #include <Recast.h>
+#include <RecastAlloc.h>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
+#include "me/navigation/NavMesh.h"
 #include "me/navigation/NavigationComponents.h"
 #include "me/physics/CollisionMesh.h"
 #include "me/physics/PhysicsComponents.h"
@@ -61,6 +64,7 @@ void addTriangle(MeshSource& m, Vec3 a, Vec3 b, Vec3 c) {
 
 // Sphere / capsule as a coarse mesh (they are obstacles; nobody walks on top of a ball).
 void appendCapsule(MeshSource& m, Vec3 center, float radius, float halfCylinder, const Quat& rotation) {
+    m.solid = m.triangles.empty();  // one closed convex shape
     const int rings = 6, segments = 12;
     auto point = [&](int ring, int seg) {
         // ring 0 = top pole, rings = bottom pole; the upper half is lifted, the lower lowered
@@ -125,6 +129,7 @@ struct MeshFileCache {
 }  // namespace
 
 void appendBox(MeshSource& m, Vec3 center, Vec3 h, const Quat& rotation) {
+    m.solid = m.triangles.empty();  // one closed convex shape
     Vec3 p[8];
     for (int i = 0; i < 8; ++i) p[i] = center + rotate(rotation, Vec3{(i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z});
     // faces as quads; both windings are walkable (rasterization below), so the order only has to be a quad
@@ -141,6 +146,7 @@ void finishSource(MeshSource& m) {
     uint64_t h = 14695981039346656037ull;
     h = hashBytes(m.vertices.data(), m.vertices.size() * sizeof(float), h);
     h = hashBytes(m.triangles.data(), m.triangles.size() * sizeof(int32_t), h);
+    h = hashValue(static_cast<uint32_t>(m.solid), h);
     m.hash = h;
 }
 
@@ -531,6 +537,66 @@ bool tileHasGeometry(const TileIndex& ix, int32_t tx, int32_t tz) {
     return !sourcesOf(ix.meshes, key).empty() || !sourcesOf(ix.fields, key).empty();
 }
 
+// Recast's memory during a bake. Every tile allocates and frees its heightfields, regions and contours (up to
+// megabytes); with many threads and the finished tiles kept in memory, the process heap became the bottleneck
+// (a 4 x 4 km map baked no faster on 16 threads than on one). Freed blocks wait in a cache of their thread, by
+// size class, for the next tile. Only the bake uses rcAlloc (the run time uses Detour's and TileCache's own).
+class RecastBlocks {
+public:
+    static constexpr uint32_t kClasses = 31;         // powers of two up to 1 GB
+    static constexpr size_t kHeader = 16;            // the size class, before the block (keeps 16-byte alignment)
+    static constexpr size_t kMaxCached = 64u << 20;  // per thread
+    ~RecastBlocks() { trim(); }
+    void* allocate(size_t size) {
+        uint32_t cls = 6;
+        while (cls < kClasses && (size_t{1} << cls) < size + kHeader) ++cls;
+        void* block = nullptr;
+        if (cls < kClasses && !free_[cls].empty()) {
+            block = free_[cls].back();
+            free_[cls].pop_back();
+            cached_ -= size_t{1} << cls;
+        } else {
+            block = std::malloc(cls < kClasses ? size_t{1} << cls : size + kHeader);
+            if (!block) return nullptr;
+        }
+        *static_cast<uint32_t*>(block) = cls;
+        return static_cast<uint8_t*>(block) + kHeader;
+    }
+    void release(void* p) {
+        if (!p) return;
+        void* block = static_cast<uint8_t*>(p) - kHeader;
+        const uint32_t cls = *static_cast<uint32_t*>(block);
+        if (cls >= kClasses || cached_ + (size_t{1} << cls) > kMaxCached) {
+            std::free(block);
+            return;
+        }
+        free_[cls].push_back(block);
+        cached_ += size_t{1} << cls;
+    }
+    void trim() {
+        for (auto& list : free_) {
+            for (void* b : list) std::free(b);
+            list.clear();
+            list.shrink_to_fit();
+        }
+        cached_ = 0;
+    }
+    static RecastBlocks& local() {
+        thread_local RecastBlocks blocks;
+        return blocks;
+    }
+
+private:
+    std::vector<void*> free_[kClasses];
+    size_t cached_ = 0;
+};
+void* recastAllocate(size_t size, rcAllocHint) { return RecastBlocks::local().allocate(size); }
+void recastFree(void* p) { RecastBlocks::local().release(p); }
+void useRecastBlocks() {
+    static std::once_flag once;
+    std::call_once(once, [] { rcAllocSetCustom(recastAllocate, recastFree); });
+}
+
 class SilentContext final : public rcContext {
 public:
     SilentContext() : rcContext(false) {}
@@ -584,6 +650,40 @@ void applyWater(const BakeInput& in, const TileIndex& ix, uint64_t key, const Ag
         }
 }
 
+// A closed convex shape (MeshSource::solid) fills the columns it covers from its bottom to its top: rasterizing
+// only its faces would leave the ground inside it walkable (under the roof of a building, an unreachable island).
+// The added span merges with the faces' spans; its top is not above the top face's, so that face keeps its area.
+void fillSolid(const MeshSource& m, rcContext& ctx, rcHeightfield& hf) {
+    const int x0 = std::max(0, static_cast<int>(std::floor((m.bounds.min[0] - hf.bmin[0]) / hf.cs)));
+    const int x1 = std::min(hf.width - 1, static_cast<int>(std::floor((m.bounds.max[0] - hf.bmin[0]) / hf.cs)));
+    const int z0 = std::max(0, static_cast<int>(std::floor((m.bounds.min[2] - hf.bmin[2]) / hf.cs)));
+    const int z1 = std::min(hf.height - 1, static_cast<int>(std::floor((m.bounds.max[2] - hf.bmin[2]) / hf.cs)));
+    for (int z = z0; z <= z1; ++z)
+        for (int x = x0; x <= x1; ++x) {
+            // the vertical line through the cell's middle: where it enters and leaves the shape
+            const float px = hf.bmin[0] + (static_cast<float>(x) + 0.5f) * hf.cs, pz = hf.bmin[2] + (static_cast<float>(z) + 0.5f) * hf.cs;
+            float lo = 1e30f, hi = -1e30f;
+            for (size_t t = 0; t + 2 < m.triangles.size(); t += 3) {
+                const float* a = &m.vertices[3 * static_cast<size_t>(m.triangles[t])];
+                const float* b = &m.vertices[3 * static_cast<size_t>(m.triangles[t + 1])];
+                const float* c = &m.vertices[3 * static_cast<size_t>(m.triangles[t + 2])];
+                const float det = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+                if (std::abs(det) < 1e-9f) continue;  // a vertical face: the line does not cross it
+                const float u = ((px - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (pz - a[2])) / det;
+                const float v = ((b[0] - a[0]) * (pz - a[2]) - (px - a[0]) * (b[2] - a[2])) / det;
+                if (u < 0.0f || v < 0.0f || u + v > 1.0f) continue;
+                const float y = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]);
+                lo = std::min(lo, y);
+                hi = std::max(hi, y);
+            }
+            if (hi <= lo) continue;
+            const float smin = std::max(0.0f, std::floor((lo - hf.bmin[1]) / hf.ch));
+            const float smax = std::min(static_cast<float>(RC_SPAN_MAX_HEIGHT), std::floor((hi - hf.bmin[1]) / hf.ch));
+            if (smax <= smin) continue;
+            rcAddSpan(&ctx, hf, x, z, static_cast<unsigned short>(smin), static_cast<unsigned short>(smax), RC_NULL_AREA, 1);
+        }
+}
+
 // A trivial "compressor" for TileCache layers: the bytes as they are (layers are small).
 class CopyCompressor final : public dtTileCacheCompressor {
 public:
@@ -620,9 +720,13 @@ bool buildTile(const BakeInput& in, const TileIndex& ix, const AgentConfig& a, i
     rcVcopy(cfg.bmax, box.emax);
 
     // the triangles around the tile, with walkable / not by slope (both windings: imported meshes differ)
-    std::vector<float> verts;
-    std::vector<int> tris;
-    std::vector<unsigned char> areas;
+    // (kept by the thread: the next tile reuses them)
+    thread_local std::vector<float> verts;
+    thread_local std::vector<int> tris;
+    thread_local std::vector<unsigned char> areas;
+    verts.clear();
+    tris.clear();
+    areas.clear();
     const float cosSlope = std::cos(cfg.walkableSlopeAngle * 3.14159265f / 180.0f);
     const uint8_t walkable = detourArea(kNavAreaWalkable);
     auto addTri = [&](const float* p0, const float* p1, const float* p2) {
@@ -692,6 +796,8 @@ bool buildTile(const BakeInput& in, const TileIndex& ix, const AgentConfig& a, i
         if (error) *error = "rasterization failed";
         return false;
     }
+    for (uint32_t i : sourcesOf(ix.meshes, key))
+        if (in.meshes[i].solid) fillSolid(in.meshes[i], ctx, *solid.p);
     rcFilterLowHangingWalkableObstacles(&ctx, cfg.walkableClimb, *solid.p);
     rcFilterLedgeSpans(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid.p);
     rcFilterWalkableLowHeightSpans(&ctx, cfg.walkableHeight, *solid.p);
@@ -874,6 +980,7 @@ std::vector<TileHash> tileHashes(const BakeInput& in, uint32_t agentType) {
 
 bool bakeNavMesh(const BakeInput& in, const NavMeshBake* previous, NavMeshBake& out, BakeProgress* progress, const BakeOptions& options,
                  std::vector<std::string>* warnings) {
+    useRecastBlocks();
     out = NavMeshBake{};
     out.cellSize = in.settings.bake.cellSize;
     out.cellHeight = in.settings.bake.cellHeight;
@@ -958,11 +1065,17 @@ bool bakeNavMesh(const BakeInput& in, const NavMeshBake* previous, NavMeshBake& 
     for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
     worker();
     for (std::thread& t : pool) t.join();
+    RecastBlocks::local().trim();  // (the worker threads freed theirs when they ended)
     if (progress && progress->cancel) return false;
     for (size_t i = 0; i < jobs.size(); ++i)
         if (present[i]) out.agents[jobs[i].agent].tiles.push_back(std::move(results[i]));
     for (AgentMesh& m : out.agents)
         std::sort(m.tiles.begin(), m.tiles.end(), [](const TileData& a, const TileData& b) { return a.z != b.z ? a.z < b.z : a.x < b.x; });
+    // the hierarchical graph of every agent type (long paths): from the whole mesh, so it is made again every bake
+    for (AgentMesh& m : out.agents) {
+        if (progress && progress->cancel) return false;
+        if (NavMeshPtr mesh = createNavMesh(m, out.tileSize, 0)) m.graph = std::make_shared<NavHierarchy>(buildHierarchy(*mesh, in.settings));
+    }
     if (warnings) warnings->insert(warnings->end(), errors.begin(), errors.end());
     return true;
 }

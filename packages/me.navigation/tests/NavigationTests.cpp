@@ -9,13 +9,16 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 #include "CrashReport.h"
 #include "TestHost.h"
 #include "TestScenes.h"
+#include "me/navigation/NavHierarchy.h"
 #include "me/core/Math.h"
 #include "me/navigation/NavMesh.h"
 #include "me/navigation/NavMeshFiles.h"
+#include "me/navigation/NavMeshStreamer.h"
 #include "me/navigation/NavQuery.h"
 #include "me/navigation/NavigationComponents.h"
 #include "me/navigation/NavigationSystem.h"
@@ -552,6 +555,85 @@ void testCarving(std::shared_ptr<nav::NavMeshSet> meshes) {
     CHECK(walk({-12.0f, 0.0f, 5.0f}, {12.0f, 0.0f, 5.0f}, straight) && straight < 1.0f);
 }
 
+// Open worlds: a shared destination (a flow field), and a long way over the hierarchical graph.
+void testOpenWorld(std::shared_ptr<nav::NavMeshSet> basicMeshes) {
+    std::printf("  flow field\n");
+    {
+        AgentWorld w;
+        World& world = *w.world;
+        NavigationSettings settings;
+        settings.runtime.sharedTargetAgents = 8;
+        NavigationSystem system(world, settings, basicMeshes);
+        std::vector<EntityId> crowd;
+        for (int i = 0; i < 12; ++i) crowd.push_back(w.agent({-20.0f + static_cast<float>(i % 6) * 2.0f, 0.0f, 10.0f + static_cast<float>(i / 6) * 2.0f}));
+        system.update(world, 0.05f);  // on the mesh
+        for (EntityId e : crowd) w.go(e, {15.0f, 0.0f, -8.0f});
+        system.update(world, 0.05f);
+        std::printf("    12 agents to one place: %u paths, %u of them from the flow field, %u A* nodes\n", system.stats().completed,
+                    system.stats().fromFields, system.stats().nodes);
+        CHECK(system.stats().fromFields == 12 && system.stats().queued == 0);
+        int near = 0;
+        for (int t = 0; t < 600; ++t) system.update(world, 0.05f);
+        for (EntityId e : crowd) {
+            const Vec3 d = world.get<Transform>(e)->position - Vec3{15.0f, 0.0f, -8.0f};
+            near += std::sqrt(d.x * d.x + d.z * d.z) < 4.0f;
+        }
+        std::printf("    after 30 s: %d of 12 within 4 m of it\n", near);
+        CHECK(near >= 10);
+    }
+    std::printf("  a long way over the hierarchical graph\n");
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        nav::BakeInput in = navtest::openWorld(600.0f, 150, 3);
+        nav::NavMeshBake bake;
+        nav::bakeNavMesh(in, nullptr, bake);
+        auto meshes = nav::createNavMeshSet(bake);
+        CHECK(meshes && bake.agents[0].graph && !bake.agents[0].graph->empty());
+        if (!meshes || !bake.agents[0].graph) return;
+        const nav::NavHierarchy& graph = *bake.agents[0].graph;
+        std::printf("    600 m world: %zu tiles, graph %zu portals / %zu edges, baked in %.1f s\n", bake.agents[0].tiles.size(), graph.nodes.size(),
+                    graph.to.size(), msSince(t0) / 1000.0);
+        // the graph's plan between two far corners
+        nav::NavQuery q;
+        q.init(meshes->agents[0].mesh.get(), 4096);
+        nav::AreaFilter all;
+        nav::NavPoint a, b;
+        const bool placed = q.samplePosition({-250.0f, -14.0f, -250.0f}, 20.0f, all, a) && q.samplePosition({250.0f, -14.0f, 250.0f}, 20.0f, all, b);
+        CHECK(placed);
+        if (!placed) return;
+        std::vector<Vec3> waypoints;
+        uint32_t expanded = 0;
+        CHECK(nav::planOverHierarchy(graph, *meshes->agents[0].mesh, *q.detour(), all.detour(), a.position, a.poly, b.position, b.poly, waypoints, &expanded));
+        std::printf("    plan over the graph: %zu waypoints, %u graph nodes\n", waypoints.size(), expanded);
+        // an agent walks it: searched exactly a few tiles at a time
+        AgentWorld w;
+        World& world = *w.world;
+        NavigationSettings settings;
+        settings.runtime.maxSearchNodes = 512;  // small searches: without the graph a 700 m path would wander
+        NavigationSystem system(world, settings, meshes);
+        NavAgent fast;
+        fast.speed = 12.0f;
+        fast.acceleration = 20.0f;
+        const EntityId e = w.agent(a.position, fast);
+        w.go(e, b.position);
+        float walked = 0.0f;
+        Vec3 last = a.position;
+        int ticks = 0;
+        system.update(world, 0.05f);
+        for (; ticks < 4000 && world.get<NavAgentState>(e)->status != static_cast<uint32_t>(NavStatus::Arrived); ++ticks) {
+            system.update(world, 0.05f);
+            const Vec3 p = world.get<Transform>(e)->position;
+            walked += std::sqrt(dot(p - last, p - last));
+            last = p;
+        }
+        const float straight = std::sqrt(dot(b.position - a.position, b.position - a.position));
+        const Vec3 off = world.get<Transform>(e)->position - b.position;
+        const float miss = std::sqrt(off.x * off.x + off.z * off.z);
+        std::printf("    walked %.0f m (straight %.0f m) in %.0f s, %.1f m from the goal\n", walked, straight, ticks * 0.05f, miss);
+        CHECK(world.get<NavAgentState>(e)->status == static_cast<uint32_t>(NavStatus::Arrived) && miss < 2.0f && walked < straight * 1.5f);
+    }
+}
+
 void testCharacterAgents() {
     // a world of colliders (the same scene), baked from the world, with Jolt physics moving characters
     ComponentRegistry reg;
@@ -642,6 +724,8 @@ int main() {
         CHECK(q.samplePosition(scene.rampTop, 1.0f, all, p) && std::abs(p.position.y - 3.0f) < 0.3f);
         CHECK(q.samplePosition(scene.stairsTop, 1.0f, all, p) && std::abs(p.position.y - 2.0f) < 0.3f);
         CHECK(q.samplePosition(scene.island, 1.0f, all, p) && std::abs(p.position.y - 10.0f) < 0.3f);
+        // inside the 3 m platform (x 15..23): solid, not a floor under its roof (the roof is 2.5 m above)
+        CHECK(!q.samplePosition({19.0f, 0.5f, 0.0f}, 1.0f, all, p) || p.position.y > 2.7f);
         // reachable: up the ramp, up the stairs, around the wall; not: the island
         CHECK(q.isReachable(scene.floor, scene.rampTop, all));
         CHECK(q.isReachable(scene.floor, scene.stairsTop, all));
@@ -743,6 +827,36 @@ int main() {
         nav::NavMeshBake back;
         CHECK(nav::readNavMeshFolder(cellFolder, back, false, &error) && back.agents.size() == 1 &&
               back.agents[0].tiles.size() == basic.bake.agents[0].tiles.size());
+        // a client of a streaming map: only the cells it is given, read on a thread, removed when not given any more
+        {
+            nav::NavMeshStreamer streamer;
+            CHECK(streamer.open(cellFolder, NavigationSettings{}.agentTypes, &error) && streamer.cellSize() == 32.0f);
+            auto settle = [&](const std::vector<nav::NavMeshStreamer::Cell>& cells) {
+                for (int i = 0; i < 2000; ++i) {
+                    streamer.update(cells);
+                    if (streamer.stats().pending == 0) return;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            };
+            uint32_t inCell = 0;
+            for (const nav::TileData& t : cell) inCell += t.mesh.empty() ? 0 : 1;
+            settle({{0, 0}});
+            const nav::LoadedAgentMesh* m = streamer.agentMesh(0);
+            CHECK(m && streamer.stats().cells == 1 && m->tiles == inCell);
+            if (m) {
+                nav::NavQuery sq;
+                sq.init(m->mesh.get());
+                nav::AreaFilter all;
+                nav::NavPoint p;
+                CHECK(sq.samplePosition({10.0f, 0.0f, 10.0f}, 1.0f, all, p) && !sq.samplePosition({-10.0f, 0.0f, -10.0f}, 1.0f, all, p));
+                settle({{-1, -1}, {-1, -1}});
+                CHECK(streamer.stats().cells == 1 && !sq.samplePosition({10.0f, 0.0f, 10.0f}, 1.0f, all, p) &&
+                      sq.samplePosition({-10.0f, 0.0f, -10.0f}, 1.0f, all, p));
+                settle({});
+                CHECK(m->tiles == 0 && streamer.stats().cells == 0 && streamer.stats().bytes == 0);
+            }
+            CHECK(!nav::NavMeshStreamer{}.open(folder, NavigationSettings{}.agentTypes, &error));  // not baked for streaming
+        }
         std::error_code ec;
         fs::remove_all(folder, ec);
         fs::remove_all(cellFolder, ec);
@@ -884,10 +998,10 @@ int main() {
             uint32_t rng = 12345;
             int inside = 0;
             for (int i = 0; i < 50; ++i) {
-                nav::NavPoint p;
-                if (!q.randomPointInRadius({0.0f, 0.0f, 0.0f}, 6.0f, all, rng, p)) continue;
-                const float d = std::sqrt(p.position.x * p.position.x + p.position.z * p.position.z);
-                inside += d <= 6.01f && std::abs(p.position.y) < 0.5f;
+                nav::NavPoint r;
+                if (!q.randomPointInRadius({0.0f, 0.0f, 0.0f}, 6.0f, all, rng, r)) continue;
+                const float d = std::sqrt(r.position.x * r.position.x + r.position.z * r.position.z);
+                inside += d <= 6.01f && std::abs(r.position.y) < 0.5f;
             }
             CHECK(inside >= 45);
         } else {
@@ -910,6 +1024,8 @@ int main() {
     testAreasAndLinks();
     std::printf("carving obstacles\n");
     testCarving(basic.set);
+    std::printf("open worlds\n");
+    testOpenWorld(basic.set);
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

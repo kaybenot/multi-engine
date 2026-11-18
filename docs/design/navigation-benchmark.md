@@ -10,7 +10,8 @@ Pomiary pakietu nawigacji po każdym etapie od 3 wzwyż ([navigation.md](navigat
 - Scena **open1k**: mapa 1 × 1 km generowana w programie: teren (height field 1025², łagodne wzgórza do ±12 m,
   krok 1 m) + 600 brył (budynki 6–24 m, mury, rampy) w losowych miejscach (stałe ziarno). Bake w programie
   (te same funkcje co edytor), kafle 32 m, woksel 0,25 m.
-- Scena **open4k** (etap 7): 4 × 4 km z tymi samymi elementami, długie trasy (cele 0,5–3 km).
+- Scena **openNk** (etap 7): N × N km z tymi samymi elementami (600 brył na km²); **open4k** do długich tras
+  (cele 1–2 km, `--long`). Tłum do jednego celu: `--crowd`.
 - Agenci: N ∈ {100, 1000, 2000, 5000}, `Direct`, unikanie pełne (ORCA), typ Humanoid, prędkość 3–5 m/s,
   losowe cele w promieniu 150 m co 3–8 s (stałe ziarno). Wszystkie komórki obudzone (LOD 0) — wariant z
   graczami i uśpionymi komórkami osobno.
@@ -21,6 +22,8 @@ Pomiary pakietu nawigacji po każdym etapie od 3 wzwyż ([navigation.md](navigat
 
 ```bat
 navigation_bench.exe --scene open1k --agents 100,1000,2000,5000 --threads 1,8 --ticks 600
+navigation_bench.exe --scene open4k --long 200 --threads 16
+navigation_bench.exe --scene open1k --crowd 1000 --threads 16
 ```
 
 ## Cele (do weryfikacji)
@@ -110,3 +113,69 @@ przesuwana o 2 m co 2 s (zawsze dalej niż `moveThreshold`), agenci jak wyżej, 
   pierwszej przeszkodzie wycinającej w instancji, inne instancje mapy dalej dzielą wspólny navmesh.
 * p95 ticku rośnie (1,06 → 1,56 ms przy 2000 agentów), bo agenci, których korytarz przechodził przez przebudowany
   kafel, planują ścieżki od nowa (w budżecie A*).
+
+### Etap 7 — otwarty świat
+
+**Navmesh po zmianie bake'u.** Bryły `Box/Sphere/Capsule` są od tego etapu wypełniane (grunt w środku budynku nie
+jest chodliwy): open1k ma 7321 polygonów zamiast 9021, navmesh 1,7 MB zamiast 2,1 MB. Losowe punkty startu nie
+trafiają już do wnętrz budynków, więc w tabeli etapu 4 porównywalnej sceny jest więcej agentów w ruchu (1943 zamiast
+1863 przy 2000). Ponowny pomiar (`--agents 1000,2000,5000 --threads 1,8,16`):
+
+| agents | threads | tick avg (ms) | p95 | requests | A* nodes/tick | paths/tick | moving |
+|---|---|---|---|---|---|---|---|
+| 1000 | 8 | 0.483 | 0.596 | 0.075 | 224 | 9.1 | 974 |
+| **2000** | **8** | **0.947** | 1.047 | 0.155 | 465 | 18.2 | 1943 |
+| 2000 | 16 | 0.896 | 1.139 | 0.226 | 465 | 18.2 | 1943 |
+| 5000 | 16 | 1.842 | 2.092 | 0.540 | 1134 | 45.6 | 4876 |
+
+Determinizm (`--agents 2000 --threads 1,16 --ticks 400 --determinism`): identyczne.
+
+**Bake dużych map** (16 wątków, wszystkie kafle; 1 wątek w nawiasie):
+
+| scena | kafle | polygony | navmesh | przed (sterta procesu) | po (bloki Recasta per wątek) |
+|---|---|---|---|---|---|
+| open1k | 1024 | 7321 | 1,7 MB | 0,6 s | 0,5 s (4,3 s) |
+| open2k | 4096 | 29195 | 6,8 MB | 3,8 s | — |
+| open3k | 8836 | 64488 | 15,0 MB | 18,8 s | 5,1 s |
+| open4k | 15876 | 114821 | 26,7 MB | 66,7 s (1 wątek: 67 s) | **8,8 s** (67 s) |
+
+Graf HPA* open4k: 82 280 portali, 283 850 krawędzi, 6,1 MB, budowa 0,12–0,22 s.
+
+**Plany na open4k** (100 par punktów na gruncie ≥ 1 km od siebie, `--long`):
+
+| | znalezione | czas avg / max | węzły |
+|---|---|---|---|
+| plan po grafie HPA* | 100 | 1,6–2,3 ms / 5,9 ms | 16 980 portali avg; plan / linia prosta 1,12 |
+| A* Detoura po całym navmeshu (65 535 węzłów) | 100 | 2,0 ms / 8,0 ms | — |
+
+Na tej scenie (gładki teren, ~7 polygonów na kafel) graf nie jest tańszy od A* po navmeshu: zysk grafu to stały
+koszt wyszukiwań dokładnych (pula 4096 węzłów na slot zamiast 65 535, ~2,6 MB na zapytanie mniej), plan raz na
+cel i porcjami w budżecie. Drugi poziom grafu — „Otwarte sprawy”.
+
+**Agenci na długich trasach** (open4k, 200 agentów, cele 1–2 km, 15 m/s, unikanie pełne):
+
+| wersja | wątki | doszło | w 2 m od celu | droga / linia prosta | tick avg (p95) | żądania avg (p95) | węzły/tick |
+|---|---|---|---|---|---|---|---|
+| plan po grafie przy każdym odcinku | 16 | 200 w 144 s | 200 | 1,04 | 2,573 (6,020) ms | 2,279 (5,603) ms | 12 737 |
+| **plan przy agencie, w budżecie** | 16 | 200 w 154 s | 200 | 1,04 | **0,371 (0,636) ms** | 0,062 (0,229) ms | 511 |
+| plan przy agencie, w budżecie | 1 | 200 w 154 s | 200 | 1,04 | 0,432 (0,693) ms | 0,063 (0,390) ms | 511 |
+
+* Pierwsza wersja przekraczała budżet (plan grafu 1–2 km liczony w całości przy każdym odcinku ~80 m). Teraz
+  agent czeka na plan kilka ticków (stąd 154 s zamiast 144 s), ale tick jest 7× tańszy i budżet trzymany.
+
+**Pola przepływu** (open1k, 1000 agentów 40–180 m od jednego punktu, `--crowd 1000 --threads 16`):
+
+| | ticki do ostatniej ścieżki | ścieżki | węzły | faza żądań (suma) |
+|---|---|---|---|---|
+| wyszukiwanie każdemu | 11 | 1085 | 45 756 | 9,55 ms |
+| **pole przepływu** | **1** | 1000 (1000 z pola) | 752 | 0,53 ms |
+
+**Streaming kafli klienta** (`--scene open4k --stream`: bake open4k zapisany w plikach per komórka 256 m, kamera
+jedzie 3 km z prędkością 20 m/s, 60 klatek/s, w navmeshu klienta kafle 3 × 3 komórek wokół niej):
+
+| pliki | na komórkę | `update` na klatkę avg / p95 / max | klatki z komórkami w drodze | kafli naraz | pamięć kafli |
+|---|---|---|---|---|---|
+| 256 | 109 kB (64 kafle) | 0,006 / 0,009 / 1,155 ms | 14 z 9000 | ≤ 576 | ~1 MB (cała mapa: 26,7 MB) |
+
+* Maksimum to klatka, w której dochodzi kilka komórek naraz (`addTile` z kopią danych na wątku klienta); pliki
+  czyta wątek w tle, więc klatka nie czeka na dysk.

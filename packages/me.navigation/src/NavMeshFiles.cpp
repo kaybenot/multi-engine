@@ -209,6 +209,11 @@ bool writeNavMeshFolder(const fs::path& folder, const NavMeshBake& bake, std::st
             written.insert(tilesFile);
             written.insert(layersFile);
         }
+        if (a.graph) {
+            const fs::path graphFile = folder / (name + ".navgraph");
+            if (!a.graph->write(graphFile, error)) return false;
+            written.insert(graphFile);
+        }
         agents.push_back({{"name", a.type.name},
                           {"file", name},
                           {"radius", a.type.radius},
@@ -225,7 +230,7 @@ bool writeNavMeshFolder(const fs::path& folder, const NavMeshBake& bake, std::st
     for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (!it->is_regular_file()) continue;
         const fs::path ext = it->path().extension();
-        if ((ext == ".navtiles" || ext == ".navlayers") && !written.count(it->path())) fs::remove(it->path(), ec);
+        if ((ext == ".navtiles" || ext == ".navlayers" || ext == ".navgraph") && !written.count(it->path())) fs::remove(it->path(), ec);
     }
     const json index{{"version", NavMeshBake::kVersion},
                      {"tileSize", bake.tileSize},
@@ -306,6 +311,17 @@ bool readNavMeshFolder(const fs::path& folder, NavMeshBake& out, bool layers, st
         }
         std::sort(mesh.tiles.begin(), mesh.tiles.end(), [](const TileData& a, const TileData& b) { return a.z != b.z ? a.z < b.z : a.x < b.x; });
         out.agents.push_back(std::move(mesh));
+    }
+    return true;
+}
+
+bool readNavMeshIndex(const fs::path& folder, NavMeshBake& out, std::vector<uint32_t>* tileCounts, std::string* error) {
+    json index;
+    if (!readIndex(folder, index, out, error)) return false;
+    if (tileCounts) tileCounts->clear();
+    for (const json& a : index.value("agents", json::array())) {
+        out.agents.push_back(agentFromJson(a));
+        if (tileCounts) tileCounts->push_back(a.value("tiles", 0u));
     }
     return true;
 }

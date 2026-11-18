@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "me/core/Types.h"
+#include "me/navigation/NavHierarchy.h"
 #include "me/navigation/NavigationSettings.h"
 #include "me/physics/HeightFieldCollision.h"
 
@@ -56,6 +57,10 @@ struct MeshSource {
     std::vector<int32_t> triangles;  // three indices each
     Bounds bounds;
     uint64_t hash = 0;              // what it is and where (the tile hashes are made from it)
+    // One closed convex shape (a box, sphere or capsule collider): rasterized as a solid, so the ground inside it is
+    // not walkable (only its surface would be, under a roof high enough). Set by appendBox / appendCapsule on an
+    // empty source; meshes (.col files) are surfaces.
+    bool solid = false;
 };
 
 // A terrain: heights above `origin`, samples x right, z down the rows (me/physics/HeightFieldCollision.h).
@@ -139,6 +144,7 @@ struct AgentMesh {
     NavAgentType type;
     uint64_t settingsHash = 0;   // NavigationSettings::bakeHash
     std::vector<TileData> tiles;  // sorted by (z, x)
+    std::shared_ptr<NavHierarchy> graph;  // portals between tiles (long paths), made from the tiles
     const TileData* find(int32_t x, int32_t z) const;
 };
 

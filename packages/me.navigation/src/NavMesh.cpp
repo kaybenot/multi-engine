@@ -100,6 +100,7 @@ std::shared_ptr<NavMeshSet> createNavMeshSet(const NavMeshBake& bake, std::strin
             }
             set->setLayers(a.type.name, std::move(layers));
         }
+        if (a.graph) set->setHierarchy(a.type.name, a.graph);
         set->agents.push_back(std::move(loaded));
     }
     return set;
@@ -224,6 +225,33 @@ std::shared_ptr<const std::vector<TileData>> NavMeshSet::layersOf(const std::str
 void NavMeshSet::setLayers(const std::string& agentName, std::shared_ptr<const std::vector<TileData>> layers) const {
     std::lock_guard lock(layersMutex_);
     layers_[agentName] = std::move(layers);
+}
+
+}  // namespace me::nav
+
+namespace me::nav {
+
+std::shared_ptr<const NavHierarchy> NavMeshSet::hierarchyOf(const std::string& agentName) const {
+    std::lock_guard lock(layersMutex_);
+    if (auto it = graphs_.find(agentName); it != graphs_.end()) return it->second;
+    std::shared_ptr<const NavHierarchy> result;
+    if (!folder.empty()) {
+        auto graph = std::make_shared<NavHierarchy>();
+        std::string error;
+        const std::filesystem::path file = folder / (agentFileName(agentName) + ".navgraph");
+        std::error_code ec;
+        if (std::filesystem::exists(file, ec)) {
+            if (graph->read(file, &error)) result = std::move(graph);
+            else logWarn("navigation: {}", error);
+        }
+    }
+    graphs_[agentName] = result;
+    return result;
+}
+
+void NavMeshSet::setHierarchy(const std::string& agentName, std::shared_ptr<const NavHierarchy> graph) const {
+    std::lock_guard lock(layersMutex_);
+    graphs_[agentName] = std::move(graph);
 }
 
 }  // namespace me::nav

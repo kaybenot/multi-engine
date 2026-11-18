@@ -48,10 +48,14 @@ public:
     // needs them, then shared (null: none).
     std::shared_ptr<const std::vector<TileData>> layersOf(const std::string& agentName) const;
     void setLayers(const std::string& agentName, std::shared_ptr<const std::vector<TileData>> layers) const;
+    // The hierarchical graph of an agent type (long paths): read from the folder the first time it is needed.
+    std::shared_ptr<const NavHierarchy> hierarchyOf(const std::string& agentName) const;
+    void setHierarchy(const std::string& agentName, std::shared_ptr<const NavHierarchy> graph) const;
 
 private:
     mutable std::mutex layersMutex_;
     mutable std::unordered_map<std::string, std::shared_ptr<const std::vector<TileData>>> layers_;
+    mutable std::unordered_map<std::string, std::shared_ptr<const NavHierarchy>> graphs_;
 };
 
 // Makes a dtNavMesh from baked tiles (copies of their data; empty tiles are skipped). maxTiles: room

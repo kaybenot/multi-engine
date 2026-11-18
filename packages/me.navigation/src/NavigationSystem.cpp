@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <queue>
 
 #include <DetourCommon.h>
 #include <DetourNavMesh.h>
@@ -51,6 +52,7 @@ constexpr float kOptimizeRangeRadii = 30.0f;  // visibility shortcuts look this 
 constexpr uint32_t kVisibilityEvery = 4;       // ticks between visibility optimizations of an agent
 constexpr uint32_t kTopologyEvery = 40;         // ticks between topology optimizations
 constexpr int kContinueAtPolys = 6;             // an unfinished corridor is planned further when this few polygons are left
+constexpr float kLookaheadTiles = 2.5f;         // long ways: the exact search goes this many tiles along the graph's plan
 
 }  // namespace
 
@@ -83,6 +85,13 @@ struct NavigationSystem::Agent {
     Corridor corridor;
     bool partial = false;     // the corridor stops before the goal: planned further on the way (long paths)
     bool unreachable = false; // the goal cannot be reached: walks as close as it can
+    // long ways over the hierarchical graph: how far the goal was at the last plan, and plans that got no closer
+    float planDistance = 0.0f;
+    uint8_t stalls = 0;
+    // the plan over the graph (PathPool block of node indices; the first kMaxPathPolys portals of it) and the next one
+    uint32_t plan = 0;
+    uint16_t planCount = 0, planNext = 0;
+    bool planComplete = false;  // the goal follows its last portal (not cut at the block size)
     uint8_t request = kNoRequest;
     bool wantRequest = false;
     uint64_t queuedAt = 0;
@@ -112,7 +121,25 @@ struct NavigationSystem::Search {
     uint32_t budget = 0;
     uint32_t used = 0;
     int done = 0;  // iterations of the last round
+    bool segment = false;  // a long way: this search goes only to a waypoint of the hierarchical plan
+    // the request: where it starts, where it ends (the exact search may go only to a waypoint)
+    dtPolyRef startRef = 0, finalRef = 0;
+    float startPos[3] = {0, 0, 0}, finalPos[3] = {0, 0, 0};
+    // first a plan over the hierarchical graph (long ways), then the exact search
+    std::unique_ptr<nav::HierarchyPlanner> planner;
+    bool planning = false;
+    nav::HierarchyPlanner::Result planResult = nav::HierarchyPlanner::Result::NoWay;
 };
+
+namespace {
+// Forgets an agent's plan over the graph (a new destination, no progress, a waypoint it could not reach).
+void dropPlan(nav::PathPool& paths, NavigationSystem::Agent& a) {
+    if (a.plan) paths.release(a.plan);
+    a.plan = 0;
+    a.planCount = a.planNext = 0;
+    a.planComplete = false;
+}
+}  // namespace
 
 struct NavigationSystem::Carving {
     std::vector<std::unique_ptr<nav::CarvedMesh>> meshes;  // per agent type
@@ -171,6 +198,11 @@ void NavigationSystem::bindMeshes() {
             if (!mesh && loadError_.empty())
                 loadError_ = "agent type " + settings_.agentTypes[i].name + " has no navigation mesh in this map (bake it again)";
         }
+    // the hierarchical graphs (read from the map's folder now, not in a tick)
+    graphs_.assign(settings_.agentTypes.size(), nullptr);
+    if (meshes_)
+        for (size_t i = 0; i < settings_.agentTypes.size(); ++i)
+            if (byAgentType_[i]) graphs_[i] = meshes_->hierarchyOf(settings_.agentTypes[i].name);
     const ComponentRegistry& reg = world_.registry();
     agentId_ = reg.idOf(kNavAgentName);
     transformId_ = reg.idOf(kTransformName);
@@ -262,7 +294,7 @@ void NavigationSystem::update(World& world, float dt) {
     const auto t0 = Clock::now();
     ++tick_;
     tickDt_ = dt;
-    stats_.completed = stats_.nodes = 0;
+    stats_.completed = stats_.nodes = stats_.fromFields = 0;
     if (agentId_ == kInvalidComponent || transformId_ == kInvalidComponent) return;
     for (Agent& a : agents_) a.arrivedNow = a.failedNow = a.teleport = a.linkReachedNow = false;
     // scratch of every thread that may run a chunk (made here, not inside the parallel phases)
@@ -512,6 +544,7 @@ void NavigationSystem::addAgent(EntityId e, int64_t index) {
 void NavigationSystem::removeAgent(uint32_t slot) {
     Agent& a = agents_[slot];
     if (a.corridor.handle) paths_->release(a.corridor.handle);
+    if (a.plan) paths_->release(a.plan);
     for (auto& s : searches_)
         if (s->active && s->slot == slot) s->active = false;  // its search is dropped
     slotOf_.erase(a.entity);
@@ -775,12 +808,16 @@ void NavigationSystem::queueRequests() {
                     a.hasDestination = false;
                     a.wantRequest = false;
                     a.partial = a.unreachable = false;
+                    dropPlan(*paths_, a);
                     if (a.corridor.count > 1) a.corridor.count = 1;
                     a.corridor.target = a.corridor.pos;
                     a.desired = a.planned = Vec3{};
                     if (a.request == kQueued) a.request = kNoRequest;
                 } else if (fresh) {
                     a.target = d.target;
+                    a.stalls = 0;
+                    a.planDistance = 0.0f;
+                    dropPlan(*paths_, a);
                     a.hasDestination = true;
                     a.wantRequest = true;
                     a.status = static_cast<uint32_t>(NavStatus::Pending);
@@ -823,6 +860,8 @@ void NavigationSystem::runSearches() {
     // free query slots take the first requests of the queue; a slot that finishes takes the next one while
     // the tick's budget of A* nodes lasts (the budget, not the number of requests, decides the cost)
     size_t taken = 0;
+    uint32_t budget = settings_.runtime.nodesPerTick;  // A* nodes of this tick (graph nodes of long plans count too)
+    serveSharedTargets(budget);  // many agents to one place: one flow field instead of a search each
     auto assign = [&] {
         for (auto& sp : searches_) {
             Search& s = *sp;
@@ -859,20 +898,33 @@ void NavigationSystem::runSearches() {
                     a.request = kNoRequest;
                     continue;
                 }
-                s.query->initSlicedFindPath(startRef, goalRef, start, goal, &f);
                 s.active = true;
                 s.slot = slot;
                 s.entity = a.entity;
                 s.agentType = a.cfg.agentType;
-                s.goalRef = goalRef;
-                s.start = fromDt(start);
-                s.goal = fromDt(goal);
                 s.used = 0;
+                s.startRef = startRef;
+                s.finalRef = goalRef;
+                dtVcopy(s.startPos, start);
+                dtVcopy(s.finalPos, goal);
                 a.request = kSearching;
+                // a long way without a plan: planned over the hierarchical graph first (in this slot, within the budget)
+                s.planning = false;
+                const nav::NavHierarchy* graph = a.cfg.agentType < graphs_.size() ? graphs_[a.cfg.agentType].get() : nullptr;
+                const float tileSize = meshes_ ? meshes_->tileSize : 32.0f;
+                if (graph && !a.plan && a.stalls < 3 && settings_.runtime.longPathDistance > 0.0f &&
+                    distance2D(fromDt(start), fromDt(goal)) > std::max(settings_.runtime.longPathDistance, (kLookaheadTiles + 1.0f) * tileSize)) {
+                    if (!s.planner) s.planner = std::make_unique<nav::HierarchyPlanner>();
+                    if (s.planner->begin(*graph, *s.query->getAttachedNavMesh(), fromDt(start), startRef, fromDt(goal), goalRef)) {
+                        s.planning = true;
+                        continue;
+                    }
+                    a.stalls = 3;  // the graph cannot help (no portals in the start's or the goal's part): searched without it
+                }
+                beginExact(s, a);
             }
         }
     };
-    uint32_t budget = settings_.runtime.nodesPerTick;
     for (int round = 0; round < 64; ++round) {
         assign();
         uint32_t running = 0;
@@ -888,6 +940,12 @@ void NavigationSystem::runSearches() {
         WorkerPool::parallelFor(running_.size(), each >= 256 ? 1 : running_.size(), [&](size_t b, size_t e, unsigned) {
             for (size_t k = b; k < e; ++k) {
                 Search& s = *running_[k];
+                if (s.planning) {
+                    uint32_t used = 0;
+                    s.planResult = s.planner->update(each, used);
+                    s.done = static_cast<int>(used);
+                    continue;
+                }
                 int done = 0;
                 s.status = s.query->updateSlicedFindPath(static_cast<int>(each), &done);
                 s.done = done;
@@ -897,7 +955,11 @@ void NavigationSystem::runSearches() {
             s->used += static_cast<uint32_t>(s->done);
             stats_.nodes += static_cast<uint32_t>(s->done);
             budget -= std::min<uint32_t>(budget, static_cast<uint32_t>(std::max(s->done, 1)));
-            if (!dtStatusInProgress(s->status)) finishSearch(*s);
+            if (s->planning) {
+                if (s->planResult != nav::HierarchyPlanner::Result::Running) finishPlan(*s);
+            } else if (!dtStatusInProgress(s->status)) {
+                finishSearch(*s);
+            }
         }
     }
     queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(taken));
@@ -905,6 +967,218 @@ void NavigationSystem::runSearches() {
     for (auto& s : searches_) searching += s->active ? 1 : 0;
     stats_.searching = searching;
     stats_.queued = static_cast<uint32_t>(queue_.size());
+}
+
+// ---------------------------------------------------------------- flow fields
+
+struct NavigationSystem::Fields {
+    struct Field {
+        uint32_t agentType = 0, filter = 0;
+        const dtNavMesh* mesh = nullptr;
+        dtPolyRef goal = 0;
+        Vec3 goalPos;
+        uint64_t built = 0;  // tick
+        std::unordered_map<dtPolyRef, dtPolyRef> next;  // polygon -> the next one towards the goal
+    };
+    std::unordered_map<uint64_t, Field> byKey;
+    std::unordered_map<uint64_t, uint32_t> counts;  // (scratch) queued requests per key
+    std::vector<uint32_t> keep;                      // (scratch)
+};
+
+namespace {
+uint64_t sharedKey(uint32_t agentType, uint32_t filter, Vec3 target) {
+    // the same destination: the same agent type and areas, within half a meter
+    uint64_t h = 1469598103934665603ull;
+    const int32_t parts[5] = {static_cast<int32_t>(agentType), static_cast<int32_t>(filter), static_cast<int32_t>(std::lround(target.x * 2.0f)),
+                              static_cast<int32_t>(std::lround(target.y)), static_cast<int32_t>(std::lround(target.z * 2.0f))};
+    for (int32_t p : parts) h = (h ^ static_cast<uint32_t>(p)) * 1099511628211ull;
+    return h;
+}
+
+Vec3 polyCenter(const dtMeshTile* tile, const dtPoly* poly) {
+    float c[3] = {0, 0, 0};
+    for (int v = 0; v < poly->vertCount; ++v) dtVadd(c, c, &tile->verts[poly->verts[v] * 3]);
+    dtVscale(c, c, 1.0f / static_cast<float>(std::max<int>(poly->vertCount, 1)));
+    return {c[0], c[1], c[2]};
+}
+}  // namespace
+
+void NavigationSystem::serveSharedTargets(uint32_t& budget) {
+    const uint32_t threshold = settings_.runtime.sharedTargetAgents;
+    if (threshold == 0 || queue_.size() < threshold) return;
+    if (!fields_) fields_ = std::make_unique<Fields>();
+    Fields& fs = *fields_;
+    fs.counts.clear();
+    for (uint32_t s : queue_) {
+        const Agent& a = agents_[s];
+        if (a.alive && a.request == kQueued) ++fs.counts[sharedKey(a.cfg.agentType, a.filter, a.target)];
+    }
+    // fields nobody asked for in a while (10 s), or made on a mesh that changed since, are dropped
+    for (auto it = fs.byKey.begin(); it != fs.byKey.end();)
+        it = tick_ - it->second.built > 200 || it->second.mesh != activeMesh(it->second.agentType) ? fs.byKey.erase(it) : std::next(it);
+    ThreadContext& ctx = context(0);
+    const float radius = std::max(settings_.runtime.flowFieldRadius, 1.0f);
+    fs.keep.clear();
+    for (uint32_t s : queue_) {
+        Agent& a = agents_[s];
+        if (!a.alive || a.request != kQueued) continue;
+        const uint64_t key = sharedKey(a.cfg.agentType, a.filter, a.target);
+        nav::NavQuery* q = fs.counts[key] >= threshold ? agentQuery(ctx, a.cfg.agentType) : nullptr;
+        if (!q) {
+            fs.keep.push_back(s);
+            continue;
+        }
+        const dtQueryFilter& f = filters_[a.filter].detour();
+        const dtNavMesh* mesh = activeMesh(a.cfg.agentType);
+        Fields::Field& field = fs.byKey[key];
+        if (field.mesh != mesh || !field.goal) {
+            // Dijkstra from the destination over the polygons around it: the tree of the shortest ways there
+            field = Fields::Field{};
+            field.agentType = a.cfg.agentType;
+            field.filter = a.filter;
+            field.mesh = mesh;
+            field.built = tick_;
+            const float t[3] = {a.target.x, a.target.y, a.target.z}, ext[3] = {2.0f, 4.0f, 2.0f};
+            float g[3] = {a.target.x, a.target.y, a.target.z};
+            q->detour()->findNearestPoly(t, ext, &f, &field.goal, g);
+            field.goalPos = fromDt(g);
+            if (field.goal) {
+                std::unordered_map<dtPolyRef, float> cost;
+                using Item = std::pair<float, dtPolyRef>;
+                std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
+                cost[field.goal] = 0.0f;
+                field.next[field.goal] = 0;
+                open.push({0.0f, field.goal});
+                uint32_t expanded = 0;
+                while (!open.empty()) {
+                    const auto [c, ref] = open.top();
+                    open.pop();
+                    if (c > cost[ref]) continue;
+                    ++expanded;
+                    const dtMeshTile* tile = nullptr;
+                    const dtPoly* poly = nullptr;
+                    mesh->getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+                    const Vec3 center = polyCenter(tile, poly);
+                    for (unsigned int k = poly->firstLink; k != DT_NULL_LINK; k = tile->links[k].next) {
+                        const dtPolyRef other = tile->links[k].ref;
+                        if (!other) continue;
+                        const dtMeshTile* ot = nullptr;
+                        const dtPoly* op = nullptr;
+                        mesh->getTileAndPolyByRefUnsafe(other, &ot, &op);
+                        if (!f.passFilter(other, ot, op)) continue;
+                        const Vec3 oc = polyCenter(ot, op);
+                        if (distance2D(oc, field.goalPos) > radius) continue;
+                        const Vec3 d = oc - center;
+                        const float step = std::sqrt(dot(d, d)) * settings_.areaCost(nav::areaOfDetour(op->getArea()));
+                        auto found = cost.find(other);
+                        if (found != cost.end() && found->second <= c + step) continue;
+                        cost[other] = c + step;
+                        field.next[other] = ref;  // from `other`, the way goes on to `ref`
+                        open.push({c + step, other});
+                    }
+                }
+                budget -= std::min(budget, expanded);
+                stats_.nodes += expanded;
+            }
+        }
+        // this agent's corridor: its polygon, then the next ones of the field up to the destination
+        const dtPolyRef start = a.corridor.count ? paths_->polys(a.corridor.handle)[0] : 0;
+        if (!field.goal || !field.next.count(start)) {
+            fs.keep.push_back(s);  // outside the field: a search of its own
+            continue;
+        }
+        dtPolyRef path[nav::kMaxPathPolys];
+        int n = 0;
+        for (dtPolyRef ref = start; ref && n < nav::kMaxPathPolys; ref = field.next[ref]) {
+            path[n++] = ref;
+            if (ref == field.goal) break;
+        }
+        const Vec3 now = a.corridor.pos;
+        nav::corridorSet(*paths_, a.corridor, field.goalPos, path, n);
+        a.corridor.pos = now;
+        a.partial = path[n - 1] != field.goal;  // a very long way through the field: planned further on the way
+        a.unreachable = false;
+        a.status = static_cast<uint32_t>(NavStatus::Moving);
+        a.failReason = 0;
+        a.request = kNoRequest;
+        ++stats_.completed;
+        ++stats_.fromFields;
+    }
+    queue_.swap(fs.keep);
+}
+
+void NavigationSystem::beginExact(Search& s, Agent& a) {
+    const dtQueryFilter& f = s.filter.detour();
+    dtPolyRef goalRef = s.finalRef;
+    float goal[3];
+    dtVcopy(goal, s.finalPos);
+    s.segment = false;
+    const nav::NavHierarchy* graph = a.cfg.agentType < graphs_.size() ? graphs_[a.cfg.agentType].get() : nullptr;
+    const float tileSize = meshes_ ? meshes_->tileSize : 32.0f, lookahead = kLookaheadTiles * tileSize;
+    if (graph && a.plan && a.stalls < 3 && distance2D(fromDt(s.startPos), fromDt(s.finalPos)) > lookahead + tileSize) {
+        // the exact search goes to the first portal of the plan a few tiles along it
+        const dtPolyRef* nodes = paths_->polys(a.plan);
+        float along = 0.0f;
+        Vec3 previous = fromDt(s.startPos);
+        uint32_t k = a.planNext;
+        for (; k < a.planCount; ++k) {
+            const Vec3 p = graph->nodes[static_cast<size_t>(nodes[k])].position;
+            along += distance2D(previous, p);
+            previous = p;
+            if (along >= lookahead) break;
+        }
+        if (k < a.planCount) {
+            const Vec3 w = graph->nodes[static_cast<size_t>(nodes[k])].position;
+            const float wp[3] = {w.x, w.y, w.z};
+            const float ext[3] = {std::max(a.radius * 2.0f, 2.0f), std::max(a.height, 4.0f), std::max(a.radius * 2.0f, 2.0f)};
+            dtPolyRef wpRef = 0;
+            float wpPos[3];
+            s.query->findNearestPoly(wp, ext, &f, &wpRef, wpPos);
+            if (wpRef) {
+                goalRef = wpRef;
+                dtVcopy(goal, wpPos);
+                s.segment = true;
+            }
+            a.planNext = static_cast<uint16_t>(k + 1);
+        } else if (!a.planComplete) {
+            // the plan was longer than its block: planned again from here
+            dropPlan(*paths_, a);
+            if (!s.planner) s.planner = std::make_unique<nav::HierarchyPlanner>();
+            if (s.planner->begin(*graph, *s.query->getAttachedNavMesh(), fromDt(s.startPos), s.startRef, fromDt(s.finalPos), s.finalRef)) {
+                s.planning = true;
+                return;
+            }
+            a.stalls = 3;
+        }
+    }
+    s.query->initSlicedFindPath(s.startRef, goalRef, s.startPos, goal, &f);
+    s.goalRef = goalRef;
+    s.start = fromDt(s.startPos);
+    s.goal = fromDt(goal);
+}
+
+void NavigationSystem::finishPlan(Search& s) {
+    s.planning = false;
+    auto it = slotOf_.find(s.entity);
+    if (it == slotOf_.end() || it->second != s.slot || agents_[s.slot].request != kSearching) {
+        s.active = false;  // the agent went away or asked for something else
+        return;
+    }
+    Agent& a = agents_[s.slot];
+    dropPlan(*paths_, a);
+    const std::vector<uint32_t>& nodes = s.planner->nodes();
+    if (s.planResult == nav::HierarchyPlanner::Result::Found && !nodes.empty()) {
+        a.plan = paths_->allocate();
+        const size_t n = std::min<size_t>(nodes.size(), nav::kMaxPathPolys);
+        dtPolyRef* out = paths_->polys(a.plan);
+        for (size_t i = 0; i < n; ++i) out[i] = nodes[i];
+        a.planCount = static_cast<uint16_t>(n);
+        a.planNext = 0;
+        a.planComplete = n == nodes.size();
+    } else {
+        a.stalls = 3;  // no way over the graph: the exact search alone finds out whether there is one
+    }
+    beginExact(s, a);
 }
 
 void NavigationSystem::finishSearch(Search& s) {
@@ -930,8 +1204,23 @@ void NavigationSystem::finishSearch(Search& s) {
         float g[3] = {s.goal.x, s.goal.y, s.goal.z}, closest[3];
         if (dtStatusSucceed(s.query->closestPointOnPoly(path[n - 1], g, closest, nullptr))) end = fromDt(closest);
     }
-    a.partial = !reached && limited;
-    a.unreachable = !reached && !limited;
+    if (s.segment) {
+        // to a waypoint of a long way: planned further on the way; a plan that brings the goal no closer counts
+        // (after three, the agent searches without the graph: its areas may differ from the graph's)
+        const float left = distance2D(s.start, a.target);
+        a.stalls = a.planDistance > 0.0f && left > a.planDistance - 1.0f ? static_cast<uint8_t>(a.stalls + 1) : uint8_t{0};
+        a.planDistance = left;
+        if (!reached && !limited) {
+            // the waypoint cannot be reached (carved, an area switched off): planned again from where the corridor ends
+            dropPlan(*paths_, a);
+            a.stalls = static_cast<uint8_t>(a.stalls + 1);
+        }
+        a.partial = true;
+        a.unreachable = false;
+    } else {
+        a.partial = !reached && limited;
+        a.unreachable = !reached && !limited;
+    }
     // the search started where the agent was; it may have walked on since
     Corridor& c = a.corridor;
     const Vec3 now = c.count ? c.pos : a.pos;

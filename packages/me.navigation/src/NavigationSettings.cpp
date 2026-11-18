@@ -73,6 +73,7 @@ json NavigationSettings::write() const {
               {"tileRebuildsPerTick", r.tileRebuildsPerTick},
               {"sharedTargetAgents", r.sharedTargetAgents},
               {"flowFieldRadius", r.flowFieldRadius},
+              {"longPathDistance", r.longPathDistance},
               {"clientNavMesh", r.clientNavMesh}}}};
 }
 
@@ -134,6 +135,7 @@ void NavigationSettings::read(const json& j) {
         jsonRead(*it, "tileRebuildsPerTick", r.tileRebuildsPerTick);
         jsonRead(*it, "sharedTargetAgents", r.sharedTargetAgents);
         jsonRead(*it, "flowFieldRadius", r.flowFieldRadius);
+        jsonRead(*it, "longPathDistance", r.longPathDistance);
         jsonRead(*it, "clientNavMesh", r.clientNavMesh);
         r.nodesPerTick = std::clamp<uint32_t>(r.nodesPerTick, 64, 1u << 22);
         r.querySlots = std::clamp<uint32_t>(r.querySlots, 1, 256);

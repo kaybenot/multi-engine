@@ -43,6 +43,9 @@ bool readNavMeshFolder(const std::filesystem::path& folder, NavMeshBake& out, bo
 // The time navmesh.json was written (0: none); a different value = baked again.
 int64_t navMeshStamp(const std::filesystem::path& folder);
 
+// Only navmesh.json: the agent types (without tiles) and how many tiles each has in the files (streaming clients
+// size their meshes by it before any cell is read).
+bool readNavMeshIndex(const std::filesystem::path& folder, NavMeshBake& out, std::vector<uint32_t>* tileCounts = nullptr, std::string* error = nullptr);
 // The tiles of one map cell of one agent type (streaming clients). Missing file: empty, true.
 bool readNavMeshCell(const std::filesystem::path& folder, const std::string& agentName, int32_t cellX, int32_t cellZ, std::vector<TileData>& out,
                      std::string* error = nullptr);

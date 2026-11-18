@@ -9,6 +9,8 @@ me_add_package(
         src/NavMeshBuild.cpp
         src/NavMeshFiles.cpp
         src/NavMesh.cpp
+        src/NavMeshStreamer.cpp
+        src/NavHierarchy.cpp
         src/NavQuery.cpp
         src/NavCorridor.cpp
         src/NavCarving.cpp
@@ -33,6 +35,6 @@ endif()
 # The benchmark (docs/design/navigation-benchmark.md): not part of build.bat test (minutes in Release).
 if(ME_BUILD_TESTS)
     add_executable(navigation_bench tests/NavigationBench.cpp tests/TestScenes.cpp)
-    target_link_libraries(navigation_bench PRIVATE me_navigation)
+    target_link_libraries(navigation_bench PRIVATE me_navigation me_recast)
     me_warnings(navigation_bench)
 endif()

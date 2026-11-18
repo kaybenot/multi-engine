@@ -39,6 +39,7 @@ struct Corridor;
 struct Neighbor;
 class SpatialHash;
 class CarvedMesh;
+struct NavHierarchy;
 }
 
 class NavigationSystem final : public HostSystem {
@@ -86,6 +87,7 @@ public:
         uint32_t queued = 0;        // requests waiting for a query slot
         uint32_t searching = 0;     // requests being searched
         uint32_t completed = 0;     // paths found this tick
+        uint32_t fromFields = 0;    // of them: taken from a shared flow field (no search of their own)
         uint32_t nodes = 0;         // A* iterations used this tick
         // gather, correction, requests, scatter: wall time; steering, avoidance, movement: CPU time of all threads
         float msGather = 0, msCorrect = 0, msRequests = 0, msSteer = 0, msAvoid = 0, msMove = 0, msScatter = 0;
@@ -123,6 +125,8 @@ private:
     void queueRequests();
     void runSearches();
     void finishSearch(Search& s);
+    void beginExact(Search& s, Agent& a);  // the exact search of a request (to the next waypoint of a long way)
+    void finishPlan(Search& s);             // a plan over the hierarchical graph is ready
     void steer(size_t begin, size_t end, ThreadContext& ctx, float dt);
     void avoid(size_t begin, size_t end, ThreadContext& ctx);
     void catchUp(Agent& a, float seconds, ThreadContext& ctx);
@@ -144,6 +148,7 @@ private:
     const SimulationCells* cells_ = nullptr;
     NavigationSettings settings_;
     std::shared_ptr<const nav::NavMeshSet> meshes_;
+    std::vector<std::shared_ptr<const nav::NavHierarchy>> graphs_;  // per agent type (long ways); null: none
     std::vector<const nav::LoadedAgentMesh*> byAgentType_;
     std::vector<std::unique_ptr<nav::NavQuery>> gameplayQueries_;
     // SetAreaEnabled(false) in this instance: polygons per agent type (references of different meshes may be equal),
@@ -177,6 +182,10 @@ private:
     // carving obstacles: per agent type, the instance's private copy of the mesh (made at the first one)
     struct Carving;
     std::unique_ptr<Carving> carving_;
+    // flow fields: one search from a destination many agents share serves them all
+    struct Fields;
+    std::unique_ptr<Fields> fields_;
+    void serveSharedTargets(uint32_t& budget);
     bool tilesChanged_ = false;
     std::vector<uint8_t> typeChanged_;  // per agent type: its tiles changed this tick
     ComponentId obstacleId_ = kInvalidComponent;

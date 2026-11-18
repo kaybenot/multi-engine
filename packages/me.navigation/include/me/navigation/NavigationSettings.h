@@ -55,6 +55,7 @@ struct NavRuntimeSettings {
     uint32_t tileRebuildsPerTick = 2;  // tiles rebuilt around carving obstacles per tick and instance
     uint32_t sharedTargetAgents = 8;   // this many agents going to one place share a flow field (0: never)
     float flowFieldRadius = 200.0f;    // m around the shared target the flow field covers
+    float longPathDistance = 200.0f;   // m (straight line): longer paths are planned over the hierarchical graph first (0: never)
     bool clientNavMesh = false;        // clients load the mesh too (queries in client code, debugging)
 };
 
