@@ -23,6 +23,13 @@ struct BasicScene {
 };
 BasicScene basicScene();
 
+// The same scene as boxes (center, full size, rotation): for worlds with Collider entities.
+struct Box {
+    Vec3 center, size;
+    Quat rotation;
+};
+std::vector<Box> basicBoxes();
+
 // The benchmark's open world: a height field size x size m (1 m samples, gentle hills) with `blocks`
 // boxes (buildings, walls) placed by a fixed seed.
 nav::BakeInput openWorld(float size, uint32_t blocks, uint32_t seed);

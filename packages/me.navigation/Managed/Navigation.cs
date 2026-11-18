@@ -94,6 +94,22 @@ public static unsafe class Navigation
         d.Version++;
     }
 
+    [DllImport("me.navigation", EntryPoint = "meNavWarp")]
+    private static extern int NativeWarp(void* host, uint entity, float* position);
+
+    /// <summary>
+    /// Puts an agent somewhere else at once (server): a teleport, a respawn. Its Transform moves now; its path (if it
+    /// was walking) is planned again from there.
+    /// </summary>
+    /// <param name="agent">An entity with a <see cref="NavAgent"/>.</param>
+    /// <param name="position">Where (put on the mesh: the nearest point).</param>
+    public static void Warp(EntityId agent, Vector3 position)
+    {
+        if (!CurrentWorld.IsServer) throw new InvalidOperationException("Navigation.Warp: agents run on the server");
+        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        if (NativeWarp(Host, agent.Value, p) < 0) throw new InvalidOperationException("Navigation.Warp: the navigation package is not running in this map instance");
+    }
+
     // ---------------------------------------------------------------- queries
 
     [DllImport("me.navigation", EntryPoint = "meNavSamplePosition")]

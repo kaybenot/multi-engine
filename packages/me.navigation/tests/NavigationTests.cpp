@@ -16,6 +16,7 @@
 #include "me/navigation/NavQuery.h"
 #include "me/navigation/NavigationComponents.h"
 #include "me/navigation/NavigationSystem.h"
+#include "me/physics/JoltPhysics.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/world/Builtins.h"
 #include "me/world/ComponentRegistry.h"
@@ -34,6 +35,8 @@ int g_failures = 0, g_checks = 0;
             std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
         }                                                                           \
     } while (0)
+
+float length(Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
 
 double msSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -108,6 +111,181 @@ void testExports(std::shared_ptr<nav::NavMeshSet> meshes) {
     CHECK(len > 10 && std::string(message, static_cast<size_t>(len)).find("agent type") != std::string::npos);
     // a client without the mesh (no NavigationClient): -1 too
     CHECK(meNavSamplePosition(nullptr, 0, onRamp, 1.0f, 0, ~0u, point, &poly, &area) == -1);
+}
+
+// A world with the navigation components (and Transform), for agents without physics.
+struct AgentWorld {
+    ComponentRegistry reg;
+    std::unique_ptr<World> world;
+    AgentWorld() {
+        registerBuiltins(reg);
+        registerNavigationComponents(reg);
+        reg.finalize();
+        world = std::make_unique<World>(reg);
+    }
+    EntityId agent(Vec3 position, NavAgent a = NavAgent{}) {
+        const EntityId e = world->create();
+        Transform* t = world->add<Transform>(e);
+        t->position = position;
+        t->scale = {1, 1, 1};
+        *world->add<NavAgent>(e) = a;
+        return e;
+    }
+    void go(EntityId e, Vec3 target) {
+        NavDestination* d = world->add<NavDestination>(e);
+        d->target = target;
+        d->mode = 0;
+        ++d->version;
+    }
+};
+
+void testDirectAgents(std::shared_ptr<nav::NavMeshSet> meshes) {
+    const navtest::BasicScene scene = navtest::basicScene();
+    AgentWorld w;
+    World& world = *w.world;
+    NavigationSettings settings;
+    NavigationSystem system(world, settings, meshes);
+    std::vector<EntityId> arrived, failed;
+    world.events().subscribe<NavArrived>([&](const NavArrived& e) { arrived.push_back(e.entity); }, "test");
+    world.events().subscribe<NavFailed>([&](const NavFailed& e) { failed.push_back(e.entity); }, "test");
+    const EntityId up = w.agent({-20.0f, 0.0f, -5.0f}), stairs = w.agent({8.0f, 0.0f, 8.0f}), around = w.agent(scene.wallA);
+    const EntityId island = w.agent({3.0f, 0.0f, 3.0f}), unknown = w.agent({0.0f, 0.0f, 0.0f}, [] {
+        NavAgent a;
+        a.agentType = 5;  // no such agent type
+        return a;
+    }());
+    const EntityId idle = w.agent({6.0f, 0.0f, -6.0f});
+    w.go(up, scene.rampTop);
+    w.go(stairs, scene.stairsTop);
+    w.go(around, scene.behindWall);
+    w.go(island, scene.island);
+    w.go(unknown, scene.floor);
+    const float dt = 0.05f;
+    int ticks = 0;
+    for (; ticks < 1200; ++ticks) {
+        system.update(world, dt);
+        world.events().endFrame();
+        if (arrived.size() >= 4) break;
+    }
+    std::printf("  %zu arrived after %.1f s, %zu failed; %zu paths in use\n", arrived.size(), ticks * dt, failed.size(), system.stats().pathsInUse);
+    auto state = [&](EntityId e) { return *world.get<NavAgentState>(e); };
+    auto pos = [&](EntityId e) { return world.get<Transform>(e)->position; };
+    auto near = [&](EntityId e, Vec3 target, float tolerance) {
+        const Vec3 d = pos(e) - target;
+        return std::sqrt(d.x * d.x + d.z * d.z) < tolerance && std::abs(d.y) < 0.5f;
+    };
+    CHECK(state(up).status == static_cast<uint32_t>(NavStatus::Arrived) && near(up, scene.rampTop, 0.3f));
+    CHECK(state(stairs).status == static_cast<uint32_t>(NavStatus::Arrived) && near(stairs, scene.stairsTop, 0.3f));
+    CHECK(state(around).status == static_cast<uint32_t>(NavStatus::Arrived) && near(around, scene.behindWall, 0.3f));
+    // the island: as close as it gets (under it, on the floor), "arrived" with the reason Partial
+    CHECK(state(island).status == static_cast<uint32_t>(NavStatus::Arrived) && state(island).failReason == static_cast<uint32_t>(NavFailReason::Partial));
+    CHECK(std::abs(pos(island).y) < 0.3f && std::abs(pos(island).z - 17.0f) < 5.0f);
+    CHECK(state(unknown).status == static_cast<uint32_t>(NavStatus::Failed) && state(unknown).failReason == static_cast<uint32_t>(NavFailReason::NoNavMesh));
+    CHECK(std::count(failed.begin(), failed.end(), unknown) == 1 && std::count(arrived.begin(), arrived.end(), up) == 1);
+    CHECK(state(idle).status == static_cast<uint32_t>(NavStatus::Idle) && near(idle, {6.0f, 0.0f, -6.0f}, 0.01f));
+    // the agents face where they walked (yaw towards the ramp: +X)
+    CHECK(forwardOf(world.get<Transform>(up)->rotation).x > 0.5f);
+
+    // a new destination while walking, then Stop
+    w.go(up, scene.floor);
+    for (int i = 0; i < 20; ++i) system.update(world, dt);
+    CHECK(state(up).status == static_cast<uint32_t>(NavStatus::Moving) && length(state(up).velocity) > 1.0f);
+    {
+        NavDestination* d = world.get<NavDestination>(up);
+        d->mode = static_cast<uint32_t>(NavDestinationMode::Stop);
+        ++d->version;
+    }
+    for (int i = 0; i < 30; ++i) system.update(world, dt);
+    CHECK(state(up).status == static_cast<uint32_t>(NavStatus::Idle) && length(state(up).velocity) < 0.01f);
+
+    // a warp: somewhere else at once, the path goes on from there
+    w.go(around, scene.rampTop);
+    system.update(world, dt);
+    system.warp(around, {20.0f, 0.0f, -20.0f});
+    for (int i = 0; i < 600 && state(around).status != static_cast<uint32_t>(NavStatus::Arrived); ++i) system.update(world, dt);
+    CHECK(state(around).status == static_cast<uint32_t>(NavStatus::Arrived) && near(around, scene.rampTop, 0.3f));
+
+    // removing an entity frees its path
+    const size_t before = system.stats().pathsInUse;
+    world.destroy(stairs);
+    world.remove(world.registry().idOf(kNavAgentName), island);  // no longer an agent (the entity stays)
+    system.update(world, dt);
+    std::printf("  paths in use: %zu -> %zu\n", before, system.stats().pathsInUse);
+    CHECK(system.stats().pathsInUse == before - 2 && system.stats().agents == 4);
+
+    // many agents to random points: every request is served within the per-tick budget
+    for (int i = 0; i < 60; ++i) {
+        const EntityId e = w.agent({-20.0f + static_cast<float>(i % 10) * 4.0f, 0.0f, -8.0f + static_cast<float>(i / 10) * 2.5f});
+        w.go(e, {static_cast<float>((i * 7) % 40) - 20.0f, 0.0f, static_cast<float>((i * 13) % 20) - 4.0f});
+    }
+    uint32_t mostNodes = 0;
+    for (int i = 0; i < 40; ++i) {
+        system.update(world, dt);
+        mostNodes = std::max(mostNodes, system.stats().nodes);
+    }
+    std::printf("  60 requests: most A* nodes in a tick %u (budget %u), %u still waiting\n", mostNodes, settings.runtime.nodesPerTick,
+                system.stats().queued + system.stats().searching);
+    CHECK(mostNodes <= settings.runtime.nodesPerTick + 16 * settings.runtime.querySlots && system.stats().queued == 0);
+}
+
+void testCharacterAgents() {
+    // a world of colliders (the same scene), baked from the world, with Jolt physics moving characters
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    registerNavigationComponents(reg);
+    reg.finalize();
+    navtest::NullHost host;
+    ServerSettings server;
+    server.simulation.sleep = false;  // nobody is watching: still simulate
+    MapInstance instance(host, 1, "Test", reg, server);
+    World& world = instance.world();
+    for (const navtest::Box& b : navtest::basicBoxes()) {
+        const EntityId e = world.create();
+        Transform* t = world.add<Transform>(e);
+        t->position = b.center;
+        t->rotation = b.rotation;
+        t->scale = {1, 1, 1};
+        Collider* c = world.add<Collider>(e);
+        c->shape = static_cast<uint32_t>(ColliderShape::Box);
+        c->size = b.size;
+        c->center = {0, 0, 0};
+    }
+    NavigationSettings settings;
+    nav::BakeInput in = nav::gatherBakeInput(world, settings, nullptr);
+    CHECK(in.meshes.size() == navtest::basicBoxes().size());
+    nav::NavMeshBake bake;
+    nav::bakeNavMesh(in, nullptr, bake);
+    auto meshes = nav::createNavMeshSet(bake);
+    instance.setPhysics(std::make_unique<JoltPhysicsWorld>(PhysicsWorld::Role::Server));
+    instance.addSystem(std::make_unique<NavigationSystem>(world, settings, meshes, &instance.simulation()));
+    const navtest::BasicScene scene = navtest::basicScene();
+    const EntityId npc = world.create();
+    Transform* t = world.add<Transform>(npc);
+    t->position = {0.0f, 0.0f, 3.0f};
+    t->scale = {1, 1, 1};
+    world.add<CharacterController>(npc);
+    *world.get<CharacterController>(npc) = CharacterController{};
+    NavAgent a;
+    a.motion = static_cast<uint32_t>(NavMotion::CharacterController);
+    a.speed = 4.0f;
+    *world.add<NavAgent>(npc) = a;
+    NavDestination* d = world.add<NavDestination>(npc);
+    d->target = scene.stairsTop;
+    d->version = 1;
+    instance.start();
+    int ticks = 0;
+    float highest = 0.0f;
+    for (; ticks < 600; ++ticks) {
+        instance.tick();
+        highest = std::max(highest, world.get<Transform>(npc)->position.y);
+        if (world.get<NavAgentState>(npc)->status == static_cast<uint32_t>(NavStatus::Arrived)) break;
+    }
+    const Vec3 p = world.get<Transform>(npc)->position;
+    std::printf("  up the stairs: %s after %.1f s at %.2f %.2f %.2f\n", world.get<NavAgentState>(npc)->status == 3 ? "arrived" : "not arrived",
+                ticks * instance.tickInterval(), p.x, p.y, p.z);
+    CHECK(world.get<NavAgentState>(npc)->status == static_cast<uint32_t>(NavStatus::Arrived));
+    CHECK(std::abs(p.y - 2.0f) < 0.2f && std::abs(p.x - scene.stairsTop.x) < 0.6f && std::abs(p.z - scene.stairsTop.z) < 0.6f);
 }
 
 }  // namespace
@@ -386,6 +564,11 @@ int main() {
 
     std::printf("queries through a map instance (C# exports)\n");
     testExports(basic.set);
+
+    std::printf("agents (Direct)\n");
+    testDirectAgents(basic.set);
+    std::printf("agents (CharacterController, physics)\n");
+    testCharacterAgents();
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

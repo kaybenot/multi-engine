@@ -361,6 +361,38 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
   (skrypty testowe przez MCP): promień ze środka ekranu w `Navigation.Raycast` trafia w navmesh 0,1 m nad
   punktem `Physics.Raycast` (navmesh leży jeden woksel wysokości nad podłogą).
 
+* **Etap 3 — agenci**: `NavigationSystem` z tabelami agentów (sloty stałe na czas życia agenta, kolejność wg id
+  encji), `PathPool` (bloki 256 × `dtPolyRef`, uchwyt = indeks 20 bitów + generacja 12 bitów, strony po 256 bloków,
+  które się nie przesuwają) i korytarzem (`NavCorridor`: operacje `dtPathCorridor` na bloku z puli, funkcje
+  `dtMergeCorridor*` Detoura). Gather: jedno przejście po slotach z indeksami gęstych pul `NavAgent`, `Transform`,
+  `NavDestination`, `NavAgentState`, `CharacterController` (sprawdzenie O(1), wyszukanie tylko po przesunięciu);
+  nowi agenci są szukani tylko wtedy, gdy pula `NavAgent` ma więcej encji, niż system zna. `NavAgentState`
+  system dodaje sam.
+* **Żądania i budżet**: kolejka (LOD, potem najstarsze, potem id), `querySlots` slotów wyszukiwania (każdy z
+  własnym `dtNavMeshQuery` per typ agenta i własnym filtrem — Detour trzyma wskaźnik do filtra przez całe
+  wyszukiwanie), budżet `nodesPerTick` dzielony po równo między działające sloty, a slot, który skończy, w tym
+  samym ticku bierze następne żądanie (pomiar: pierwotnie jedna ścieżka na slot na tick zapychała kolejkę).
+  Odległość od graczy w priorytecie: przez LOD (`SimulationCells`: Near = w zasięgu wzroku gracza);
+  dokładniejsza odległość wymagałaby pozycji widzów z `MapInstance` (prywatne) — nie było potrzeby.
+* **Ścieżki niepełne**: wyszukiwanie, które skończyło węzły (`DT_OUT_OF_NODES`) albo miejsce w korytarzu (256),
+  daje korytarz „częściowy”; gdy zostaje ≤ 6 polygonów, agent dostaje kolejne żądanie (od miejsca, w którym jest).
+  Cel nieosiągalny (inna wyspa): agent idzie najbliżej, jak się da, i kończy `Arrived` z `FailReason = Partial`
+  (C# `NavFailReason.Partial`) — gameplay wie, że to nie cel.
+* **Sterowanie i ruch**: rogi (`findStraightPath`, do 4), skrót widoczności co 4 ticki, topologii co 40
+  (rozłożone po id encji), hamowanie przed celem (prędkość ≤ √(2·a·d)), przyspieszenie, obrót z
+  `angularSpeed`. `Direct`: `moveAlongSurface` + wysokość z detail mesha, zapis `Transform` (pozycja, obrót wg
+  kierunku ruchu). `CharacterController`: `move = v / moveSpeed`. Korekta (pierwsza faza ticku): agent przesunięty
+  przez fizykę albo gameplay (inny `Transform` niż zapisany) → `moveAlongSurface` korytarza do tej pozycji; dalej
+  niż 2 promienie (min. 1 m) → nowy polygon i nowe żądanie.
+* **C#**: `Navigation.Warp` (eksport `meNavWarp`: `Transform` od razu, ścieżka od nowa w następnym ticku).
+* **Uśpione komórki** (już w etapie 3, bo to tani warunek w gather): agent w uśpionej komórce jest zamrożony;
+  w komórce Far tickuje co `farTickInterval` z odpowiednio dłuższym krokiem.
+* **Sprawdzone**: testy (Direct: rampa, schody, za ścianą, wyspa → `Partial`, nieznany typ → `NoNavMesh` +
+  `NavFailed`, Stop, Warp, nowy cel w trakcie, usunięcie encji / `NavAgent` zwalnia blok ścieżki, 60 żądań w
+  budżecie; `CharacterController` z fizyką Jolt w `MapInstance` wchodzi po schodach 0,2 m). W edytorze (C#): 12
+  NPC (9 Direct, 3 CharacterController) dochodzi do celów, `[Handler] OnArrived` dostaje zdarzenia. Uwaga z
+  testu: bez gracza (widza) wszystkie komórki śpią i agenci stoją — to zgodne z projektem (`sleepCells`).
+
 ---
 
 ## 5. Otwarte sprawy
@@ -383,7 +415,7 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 - [x] 0. Rozpoznanie, projekt, benchmark
 - [x] 1. Pakiet, Recast/Detour, bake
 - [x] 2. Zapytania
-- [ ] 3. Agenci
+- [x] 3. Agenci
 - [ ] 4. Unikanie, LOD, wątki
 - [ ] 5. Obszary i linki
 - [ ] 6. Przeszkody dynamiczne

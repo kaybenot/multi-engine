@@ -18,27 +18,33 @@ void box(nav::BakeInput& in, Vec3 center, Vec3 size, Quat rotation = Quat{}) {
 }
 }  // namespace
 
-BasicScene basicScene() {
-    BasicScene s;
-    nav::BakeInput& in = s.input;
+std::vector<Box> basicBoxes() {
+    std::vector<Box> out;
+    auto add = [&](Vec3 center, Vec3 size, Quat rotation = Quat{}) { out.push_back({center, size, rotation}); };
     // the floor
-    box(in, {0.0f, -0.5f, 0.0f}, {48.0f, 1.0f, 48.0f});
+    add({0.0f, -0.5f, 0.0f}, {48.0f, 1.0f, 48.0f});
     // ramp to a platform 3 m high: 10 m long (~17°), from x = 5 to x = 15
     const float rampAngle = std::atan2(3.0f, 10.0f);
     const float rampLength = std::sqrt(100.0f + 9.0f);
-    box(in, {10.0f, 1.5f - 0.15f, 0.0f}, {rampLength, 0.3f, 4.0f}, axisAngle({0.0f, 0.0f, 1.0f}, rampAngle));
-    box(in, {19.0f, 1.5f, 0.0f}, {8.0f, 3.0f, 8.0f});  // top at y = 3, x 15..23
+    add({10.0f, 1.5f - 0.15f, 0.0f}, {rampLength, 0.3f, 4.0f}, axisAngle({0.0f, 0.0f, 1.0f}, rampAngle));
+    add({19.0f, 1.5f, 0.0f}, {8.0f, 3.0f, 8.0f});  // top at y = 3, x 15..23
     // stairs to a platform 2 m high: 10 steps of 0.2 m, 0.5 m deep, from x = -5 going -X
     for (int i = 0; i < 10; ++i) {
         const float h = 0.2f * static_cast<float>(i + 1);
-        box(in, {-5.25f - 0.5f * static_cast<float>(i), 0.5f * h, 0.0f}, {0.5f, h, 3.0f});
+        add({-5.25f - 0.5f * static_cast<float>(i), 0.5f * h, 0.0f}, {0.5f, h, 3.0f});
     }
-    box(in, {-14.0f, 1.0f, 0.0f}, {8.0f, 2.0f, 8.0f});  // top at y = 2, x -18..-10
+    add({-14.0f, 1.0f, 0.0f}, {8.0f, 2.0f, 8.0f});  // top at y = 2, x -18..-10
     // a wall across -Z (z = -13) from x = -24 to x = 18, leaving a gap on +X
-    box(in, {-3.0f, 1.5f, -13.0f}, {42.0f, 3.0f, 0.5f});
+    add({-3.0f, 1.5f, -13.0f}, {42.0f, 3.0f, 0.5f});
     // the island: a platform 10 m high on pillars nobody can climb
-    box(in, {0.0f, 9.5f, 17.0f}, {8.0f, 1.0f, 8.0f});
-    box(in, {0.0f, 4.5f, 17.0f}, {1.0f, 9.0f, 1.0f});
+    add({0.0f, 9.5f, 17.0f}, {8.0f, 1.0f, 8.0f});
+    add({0.0f, 4.5f, 17.0f}, {1.0f, 9.0f, 1.0f});
+    return out;
+}
+
+BasicScene basicScene() {
+    BasicScene s;
+    for (const Box& b : basicBoxes()) box(s.input, b.center, b.size, b.rotation);
     return s;
 }
 

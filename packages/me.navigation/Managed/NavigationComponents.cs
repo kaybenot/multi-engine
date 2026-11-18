@@ -52,6 +52,9 @@ public enum NavFailReason : uint
     TargetOffMesh = 3,
     /// <summary>The destination cannot be reached (another island, a closed area).</summary>
     NoPath = 4,
+    /// <summary>Not a failure: the destination cannot be reached, so the agent walks as close as it can and arrives there
+    /// (<see cref="NavStatus.Arrived"/> with this reason).</summary>
+    Partial = 5,
 }
 
 /// <summary>What a <see cref="NavDestination"/> asks for.</summary>

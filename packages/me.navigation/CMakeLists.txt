@@ -10,6 +10,7 @@ me_add_package(
         src/NavMeshFiles.cpp
         src/NavMesh.cpp
         src/NavQuery.cpp
+        src/NavCorridor.cpp
         src/NavigationSystem.cpp
         src/NavigationClient.cpp
         src/NavigationExports.cpp
@@ -22,7 +23,14 @@ me_add_package(
 
 if(ME_BUILD_TESTS)
     add_executable(navigation_tests tests/NavigationTests.cpp tests/TestScenes.cpp)
-    target_link_libraries(navigation_tests PRIVATE me_navigation me_recast)
+    target_link_libraries(navigation_tests PRIVATE me_navigation me_recast me_physics)
     me_warnings(navigation_tests)
     add_test(NAME navigation_tests COMMAND navigation_tests)
+endif()
+
+# The benchmark (docs/design/navigation-benchmark.md): not part of build.bat test (minutes in Release).
+if(ME_BUILD_TESTS)
+    add_executable(navigation_bench tests/NavigationBench.cpp tests/TestScenes.cpp)
+    target_link_libraries(navigation_bench PRIVATE me_navigation)
+    me_warnings(navigation_bench)
 endif()

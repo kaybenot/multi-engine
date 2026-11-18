@@ -137,3 +137,12 @@ extern "C" ME_EXPORT int32_t meNavFindPath(void* host, int32_t isServer, const f
     *outComplete = result == nav::PathResult::Complete ? 1 : 0;
     return n;
 }
+
+// Server: puts an agent somewhere else at once (its path continues from there).
+extern "C" ME_EXPORT int32_t meNavWarp(void* host, uint32_t entity, const float* position3) {
+    if (!host) return -1;
+    auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();
+    if (!system) return -1;
+    system->warp(entity, read3(position3));
+    return 1;
+}
