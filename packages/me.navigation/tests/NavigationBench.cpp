@@ -61,13 +61,17 @@ struct Series {
 
 struct Result {
     Series total, requests, steer, avoid, move, correct, gather, scatter;
+    double carveMs = 0, firstCarveMs = 0;
+    uint64_t tilesRebuilt = 0;
+    double rebuildTickMs = 0;  // carve time of the ticks that rebuilt tiles
+    size_t privateBytes = 0;
     double nodes = 0, completed = 0;
     size_t pathBytes = 0;
     uint32_t moving = 0;
 };
 
 Result run(std::shared_ptr<nav::NavMeshSet> meshes, float size, int agents, int threads, int warmup, int ticks, int quality, uint32_t seed,
-           std::vector<Vec3>* finalPositions = nullptr) {
+           std::vector<Vec3>* finalPositions = nullptr, int obstacles = 0) {
     ComponentRegistry reg;
     registerBuiltins(reg);
     registerNavigationComponents(reg);
@@ -99,6 +103,21 @@ Result run(std::shared_ptr<nav::NavMeshSet> meshes, float size, int agents, int 
         *world.add<NavAgent>(e) = a;
         walkers.push_back({e, rng.next() * 3.0f});
     }
+    // carving obstacles (carts, barricades) that move every 2 s
+    std::vector<EntityId> carts;
+    for (int i = 0; i < obstacles; ++i) {
+        nav::NavPoint p;
+        q.samplePosition({(rng.next() - 0.5f) * (size - 100.0f), 0.0f, (rng.next() - 0.5f) * (size - 100.0f)}, 8.0f, all, p);
+        const EntityId e = world.create();
+        Transform* t = world.add<Transform>(e);
+        t->position = p.position + Vec3{0.0f, 1.0f, 0.0f};
+        t->scale = {1, 1, 1};
+        NavObstacle* o = world.add<NavObstacle>(e);
+        o->shape = static_cast<uint32_t>(NavShape::Box);
+        o->size = {3.0f, 2.0f, 3.0f};
+        o->carve = 1;
+        carts.push_back(e);
+    }
     WorkerPool pool(threads > 1 ? static_cast<unsigned>(threads - 1) : 0u);
     WorkerPool::Scope scope(threads > 1 ? &pool : nullptr);
     const float dt = 0.05f;
@@ -116,9 +135,16 @@ Result run(std::shared_ptr<nav::NavMeshSet> meshes, float size, int agents, int 
             d->target = p.position;
             ++d->version;
         }
+        if (tick % 40 == 39)
+            for (EntityId c : carts) world.get<Transform>(c)->position.x += 2.0f;
         system.update(world, dt);
         world.events().endFrame();
+        if (tick == 0) r.firstCarveMs = system.stats().msCarve;
         if (tick < warmup) continue;
+        r.carveMs += system.stats().msCarve;
+        r.tilesRebuilt += system.stats().tilesRebuilt;
+        if (system.stats().tilesRebuilt) r.rebuildTickMs += system.stats().msCarve;
+        r.privateBytes = system.stats().privateMeshBytes;
         const NavigationSystem::Stats& s = system.stats();
         r.total.v.push_back(s.msTotal);
         r.requests.v.push_back(s.msRequests);
@@ -145,6 +171,7 @@ int main(int argc, char** argv) {
     std::vector<int> agentCounts{100, 1000, 2000, 5000}, threadCounts{1, 8, 16};
     int ticks = 600, warmup = 100, quality = 2;
     bool determinism = false;
+    int obstacles = 0;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--scene") && i + 1 < argc) scene = argv[++i];
         else if (!std::strcmp(argv[i], "--agents") && i + 1 < argc) agentCounts = parseList(argv[++i]);
@@ -153,6 +180,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--warmup") && i + 1 < argc) warmup = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--quality") && i + 1 < argc) quality = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--determinism")) determinism = true;
+        else if (!std::strcmp(argv[i], "--obstacles") && i + 1 < argc) obstacles = std::atoi(argv[++i]);
     }
     const float size = scene == "open4k" ? 4000.0f : 1000.0f;
     const uint32_t blocks = scene == "open4k" ? 9600u : 600u;
@@ -170,6 +198,18 @@ int main(int argc, char** argv) {
     }
     std::printf("bake: %u tiles in %.1f s, %llu polygons, navmesh %.1f MB\n", progress.tilesTotal.load(), bakeSeconds,
                 static_cast<unsigned long long>(meshes->agents[0].polygons), static_cast<double>(meshes->bytes()) / (1024.0 * 1024.0));
+    if (obstacles > 0) {
+        // carving obstacles: the instance's copy of the mesh and the cost of rebuilding a tile
+        for (int n : agentCounts) {
+            const Result r = run(meshes, size, n, threadCounts.back(), warmup, ticks, quality, 1234, nullptr, obstacles);
+            std::printf("carving: %d obstacles moving every 2 s, %d agents, %d threads: private copy %.1f ms, %.1f MB; %.2f tile rebuilds/tick, "
+                        "%.3f ms per rebuilt tile, carve phase %.3f ms/tick avg, tick %.3f ms avg (p95 %.3f)\n",
+                        obstacles, n, threadCounts.back(), r.firstCarveMs, static_cast<double>(r.privateBytes) / (1024.0 * 1024.0),
+                        static_cast<double>(r.tilesRebuilt) / ticks, r.tilesRebuilt ? r.rebuildTickMs / static_cast<double>(r.tilesRebuilt) : 0.0,
+                        r.carveMs / ticks, r.total.avg(), r.total.p95());
+        }
+        return 0;
+    }
     if (determinism) {
         std::vector<Vec3> a, b;
         run(meshes, size, agentCounts.front(), 1, 0, ticks, quality, 99, &a);

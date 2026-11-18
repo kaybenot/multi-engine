@@ -85,6 +85,21 @@ std::shared_ptr<NavMeshSet> createNavMeshSet(const NavMeshBake& bake, std::strin
         if (!loaded.mesh) return nullptr;
         loaded.polygons = polygons;
         for (const TileData& t : a.tiles) loaded.tiles += t.mesh.empty() ? 0 : 1;
+        // a bake in memory with its layers: they are here already (a set read without them reads them from its
+        // folder when an instance needs them: NavMeshSet::layersOf)
+        size_t layerCount = 0;
+        for (const TileData& t : a.tiles) layerCount += t.layers.size();
+        if (layerCount) {
+            auto layers = std::make_shared<std::vector<TileData>>();
+            for (const TileData& t : a.tiles) {
+                TileData copy;
+                copy.x = t.x;
+                copy.z = t.z;
+                copy.layers = t.layers;
+                layers->push_back(std::move(copy));
+            }
+            set->setLayers(a.type.name, std::move(layers));
+        }
         set->agents.push_back(std::move(loaded));
     }
     return set;
@@ -173,6 +188,42 @@ DebugMesh debugMesh(const dtNavMesh& mesh) {
         }
     }
     return out;
+}
+
+}  // namespace me::nav
+
+namespace me::nav {
+
+std::shared_ptr<const std::vector<TileData>> NavMeshSet::layersOf(const std::string& agentName) const {
+    std::lock_guard lock(layersMutex_);
+    if (auto it = layers_.find(agentName); it != layers_.end()) return it->second;
+    std::shared_ptr<const std::vector<TileData>> result;
+    if (!folder.empty()) {
+        // the agent type's tiles with their layers (only the layers are kept)
+        NavMeshBake bake;
+        std::string error;
+        if (readNavMeshFolder(folder, bake, true, &error))
+            if (const AgentMesh* a = bake.find(agentName)) {
+                auto tiles = std::make_shared<std::vector<TileData>>();
+                for (const TileData& t : a->tiles) {
+                    TileData copy;
+                    copy.x = t.x;
+                    copy.z = t.z;
+                    copy.hash = t.hash;
+                    copy.layers = t.layers;
+                    tiles->push_back(std::move(copy));
+                }
+                result = std::move(tiles);
+            }
+        if (!error.empty()) logWarn("navigation: {}", error);
+    }
+    layers_[agentName] = result;
+    return result;
+}
+
+void NavMeshSet::setLayers(const std::string& agentName, std::shared_ptr<const std::vector<TileData>> layers) const {
+    std::lock_guard lock(layersMutex_);
+    layers_[agentName] = std::move(layers);
 }
 
 }  // namespace me::nav

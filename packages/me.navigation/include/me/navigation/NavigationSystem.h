@@ -38,6 +38,7 @@ class PathPool;
 struct Corridor;
 struct Neighbor;
 class SpatialHash;
+class CarvedMesh;
 }
 
 class NavigationSystem final : public HostSystem {
@@ -91,6 +92,10 @@ public:
         float msTotal = 0;
         size_t pathBytes = 0;       // the pool of paths
         size_t pathsInUse = 0;
+        uint32_t obstacles = 0;     // carving obstacles in the instance's private meshes
+        uint32_t tilesRebuilt = 0;  // this tick
+        float msCarve = 0;
+        size_t privateMeshBytes = 0;  // copies of meshes this instance carves into (0: it shares the map's)
     };
     const Stats& stats() const { return stats_; }
 
@@ -122,6 +127,9 @@ private:
     void avoid(size_t begin, size_t end, ThreadContext& ctx);
     void catchUp(Agent& a, float seconds, ThreadContext& ctx);
     void buildNeighbors(World& world);
+    void carve(World& world);
+    // The mesh an agent type walks on in this instance: the map's shared one, or the instance's carved copy.
+    const dtNavMesh* activeMesh(uint32_t agentType) const;
     // fn(begin, end, context) over the agents (order_), on the threads of the instance's pool
     template <class F>
     void forAgents(size_t grain, F&& fn);
@@ -166,6 +174,11 @@ private:
     // avoidance: the previous tick's positions and velocities (agents, then obstacles) and their grid
     std::vector<nav::Neighbor> neighbors_;
     std::unique_ptr<nav::SpatialHash> hash_;
+    // carving obstacles: per agent type, the instance's private copy of the mesh (made at the first one)
+    struct Carving;
+    std::unique_ptr<Carving> carving_;
+    bool tilesChanged_ = false;
+    std::vector<uint8_t> typeChanged_;  // per agent type: its tiles changed this tick
     ComponentId obstacleId_ = kInvalidComponent;
 
     struct WarpCommand {

@@ -44,6 +44,14 @@ public:
 
     const LoadedAgentMesh* find(const std::string& agentName) const;
     uint64_t bytes() const;
+    // The TileCache layers of an agent type (carving obstacles): read from the folder the first time an instance
+    // needs them, then shared (null: none).
+    std::shared_ptr<const std::vector<TileData>> layersOf(const std::string& agentName) const;
+    void setLayers(const std::string& agentName, std::shared_ptr<const std::vector<TileData>> layers) const;
+
+private:
+    mutable std::mutex layersMutex_;
+    mutable std::unordered_map<std::string, std::shared_ptr<const std::vector<TileData>>> layers_;
 };
 
 // Makes a dtNavMesh from baked tiles (copies of their data; empty tiles are skipped). maxTiles: room

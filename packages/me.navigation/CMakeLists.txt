@@ -11,6 +11,7 @@ me_add_package(
         src/NavMesh.cpp
         src/NavQuery.cpp
         src/NavCorridor.cpp
+        src/NavCarving.cpp
         src/NavAvoidance.cpp
         src/NavigationSystem.cpp
         src/NavigationClient.cpp
@@ -24,7 +25,7 @@ me_add_package(
 
 if(ME_BUILD_TESTS)
     add_executable(navigation_tests tests/NavigationTests.cpp tests/TestScenes.cpp)
-    target_link_libraries(navigation_tests PRIVATE me_navigation me_recast me_physics)
+    target_link_libraries(navigation_tests PRIVATE me_navigation me_recast me_physics $<$<PLATFORM_ID:Windows>:dbghelp>)
     me_warnings(navigation_tests)
     add_test(NAME navigation_tests COMMAND navigation_tests)
 endif()

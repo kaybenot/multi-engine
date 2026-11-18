@@ -93,3 +93,20 @@ rzeczywisty.
   spada 3–4×.
 * **Determinizm**: `navigation_bench --agents 2000 --threads 1,16 --ticks 400 --determinism` — pozycje po 400
   tickach identyczne (porównanie bajtów). Test `navigation_tests` robi to samo dla tłumu 24 agentów (1 i 8 wątków).
+
+### Etap 6 — przeszkody wycinające
+
+`navigation_bench --agents 1000,2000 --threads 8 --obstacles 20`: 20 przeszkód 3 × 2 × 3 m z `carve = 1`, każda
+przesuwana o 2 m co 2 s (zawsze dalej niż `moveThreshold`), agenci jak wyżej, budżet 2 przebudowy kafla na tick.
+
+| agents | prywatna kopia navmesha (raz) | pamięć kopii | przebudowy / tick | ms na przebudowany kafel | faza przeszkód (ms/tick) | tick avg / p95 (ms) |
+|---|---|---|---|---|---|---|
+| 1000 | 3,4 ms | 2,0 MB | 0,79 | 0,162 | 0,138 | 0,583 / 0,922 |
+| 2000 | 2,7 ms | 2,0 MB | 0,63 | 0,169 | 0,118 | 1,061 / 1,562 |
+
+* Przebudowa kafla z warstw TileCache (32 × 32 m, woksel 0,25 m) kosztuje ~0,16 ms; z budżetem 2 na tick faza
+  przeszkód mieści się w ~0,35 ms w najgorszym ticku.
+* Kopia navmesha dla instancji to jednorazowo ~3 ms i tyle pamięci, ile navmesh mapy (tu 2 MB); robi się przy
+  pierwszej przeszkodzie wycinającej w instancji, inne instancje mapy dalej dzielą wspólny navmesh.
+* p95 ticku rośnie (1,06 → 1,56 ms przy 2000 agentów), bo agenci, których korytarz przechodził przez przebudowany
+  kafel, planują ścieżki od nowa (w budżecie A*).

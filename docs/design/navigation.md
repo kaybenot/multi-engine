@@ -452,6 +452,34 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
   przejściu muru wyłączone → agent kończy `Partial` przed murem, zapytanie instancji nie widzi drzwi, wspólny
   navmesh tak; włączone → agent przechodzi.
 
+* **Etap 6 — przeszkody dynamiczne**: `NavCarving` (`CarvedMesh` per typ agenta w instancji). Pierwsza
+  przeszkoda wycinająca w instancji robi prywatną kopię navmesha: kafle wspólnego navmesha kopiowane w kolejności
+  ich indeksów, więc nowe kafle dostają te same indeksy i sole — referencje polygonów w korytarzach agentów zostają
+  ważne. Nad kopią `dtTileCache` z warstwami mapy (`.navlayers`, czytane leniwie do `NavMeshSet` i dzielone przez
+  instancje; tile cache czyta je w miejscu, bez kopii). Przeszkody: walec (`addObstacle`) albo prostopadłościan
+  obrócony wokół Y (`addBoxObstacle`), dodawane / przesuwane (dalej niż `moveThreshold`) / usuwane wg encji; kafle
+  przebudowywane po `tileRebuildsPerTick` na tick (`dtTileCache::update` buduje jeden kafel na wywołanie). Kafel,
+  którego żadna przeszkoda już nie dotyka, dostaje z powrotem dane z bake'u (z detail meshem), a nie przebudowane
+  warstwy. Przebudowany kafel zachowuje `NavLink` zbake'owanego (`dtTileCacheMeshProcess` dokłada połączenia
+  off-mesh tego kafla).
+* **Po przebudowie**: wyszukiwania tego typu agenta zaczynają od nowa (ich węzły mogły wskazywać usunięte
+  polygony); korytarz z nieważnym polygonem (inna sól po przebudowie) → agent stawiany na navmeshu i nowe
+  żądanie. To samo działa po usunięciu przeszkody (przywrócony kafel też ma nowe referencje), więc agent idący
+  dookoła wraca na krótszą trasę. Wszystkie zapytania (sloty, wątki, gameplay) przepinają się na aktywny navmesh
+  (`activeMesh`: wspólny albo kopia) przy pierwszym użyciu po zmianie.
+* **Przeszkody bez `carve`** — tylko w unikaniu (od etapu 4).
+* **Testy**: przeszkoda na prostej drodze → kafle przebudowane w budżecie (≤ 2 na tick), zapytanie tej instancji
+  nie widzi navmeshu pod przeszkodą, druga instancja tej samej mapy widzi (wspólny navmesh nietknięty, zero
+  pamięci prywatnej); agent obchodzi przeszkodę (3,3 m od prostej); usunięcie przeszkody w trakcie marszu → agent
+  przechodzi przez miejsce po niej (0,8 m od prostej), kafel z bake'u wraca. Z testu: dwóch agentów nie może
+  stanąć w tym samym punkcie (drugi dochodzi pod pierwszego i czeka) — tak ma być, test usuwa stojącego.
+* **Błąd znaleziony w trybie gry** (skrypt C# z przeszkodą w projekcie testowym): navmesh wczytany z plików
+  zapamiętywał pustą listę warstw TileCache (`createNavMeshSet` dla bake'u bez warstw), więc kopia instancji nie
+  miała z czego przebudowywać kafli i przeszkoda nic nie wycinała; testy C++ tego nie widziały, bo brały warstwy
+  z bake'u w pamięci. Poprawione (warstwy z plików czytane przy pierwszej potrzebie) + test regresyjny; w grze
+  agent obchodzi przeszkodę 4,3 m od prostej, po jej usunięciu idzie prosto. Testy dostały też raport awarii ze
+  stosem (DbgHelp) i niebuforowane wyjście.
+
 ---
 
 ## 5. Otwarte sprawy
@@ -477,6 +505,6 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 - [x] 3. Agenci
 - [x] 4. Unikanie, LOD, wątki
 - [x] 5. Obszary i linki
-- [ ] 6. Przeszkody dynamiczne
+- [x] 6. Przeszkody dynamiczne
 - [ ] 7. Otwarty świat
 - [ ] 8. Klient, edytor, dokumentacja, sample

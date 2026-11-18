@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <string>
 
+#include "CrashReport.h"
 #include "TestHost.h"
 #include "TestScenes.h"
 #include "me/core/Math.h"
@@ -482,6 +483,75 @@ void testAreasAndLinks() {
     CHECK(open.status == static_cast<uint32_t>(NavStatus::Arrived) && open.failReason == 0 && world.get<Transform>(walker)->position.z < -17.0f);
 }
 
+// Carving obstacles: the instance's own copy of the mesh, tiles rebuilt around the obstacle, others untouched.
+void testCarving(std::shared_ptr<nav::NavMeshSet> meshes) {
+    AgentWorld w, other;
+    World& world = *w.world;
+    NavigationSettings settings;
+    settings.runtime.tileRebuildsPerTick = 2;
+    NavigationSystem system(world, settings, meshes);
+    NavigationSystem otherInstance(*other.world, settings, meshes);  // another instance of the same map
+    // a cart across the straight way along z = 5
+    const EntityId cart = world.create();
+    Transform* ct = world.add<Transform>(cart);
+    ct->position = {0.0f, 1.0f, 5.0f};
+    ct->scale = {1, 1, 1};
+    NavObstacle* co = world.add<NavObstacle>(cart);
+    co->shape = static_cast<uint32_t>(NavShape::Box);
+    co->size = {2.0f, 2.0f, 6.0f};
+    co->carve = 1;
+    uint32_t rebuilt = 0, mostPerTick = 0;
+    double carveMs = 0.0;
+    for (int t = 0; t < 30; ++t) {
+        system.update(world, 0.05f);
+        rebuilt += system.stats().tilesRebuilt;
+        mostPerTick = std::max(mostPerTick, system.stats().tilesRebuilt);
+        carveMs += system.stats().msCarve;
+    }
+    std::printf("  obstacle: %u tile rebuilds (at most %u per tick), %.2f ms in all, private mesh %.1f kB\n", rebuilt, mostPerTick, carveMs,
+                static_cast<double>(system.stats().privateMeshBytes) / 1024.0);
+    CHECK(system.stats().obstacles == 1 && rebuilt >= 1 && mostPerTick <= 2);
+    nav::NavPoint p;
+    CHECK(!system.gameplayQuery(0)->samplePosition({0.0f, 0.0f, 5.0f}, 0.3f, system.filter(0, ~0u), p));         // cut out here
+    CHECK(otherInstance.gameplayQuery(0)->samplePosition({0.0f, 0.0f, 5.0f}, 0.3f, otherInstance.filter(0, ~0u), p));  // not in the other instance
+    CHECK(otherInstance.stats().privateMeshBytes == 0);
+    // an agent along z = 5 goes around it
+    auto walk = [&](Vec3 from, Vec3 to, float& widest) {
+        const EntityId a = w.agent(from);
+        w.go(a, to);
+        widest = 0.0f;
+        system.update(world, 0.05f);  // (the system adds NavAgentState)
+        for (int t = 0; t < 600 && world.get<NavAgentState>(a)->status != static_cast<uint32_t>(NavStatus::Arrived); ++t) {
+            system.update(world, 0.05f);
+            widest = std::max(widest, std::abs(world.get<Transform>(a)->position.z - 5.0f));
+        }
+        const bool arrived = world.get<NavAgentState>(a)->status == static_cast<uint32_t>(NavStatus::Arrived);
+        world.destroy(a);  // (it would stand in the next one's destination)
+        return arrived;
+    };
+    float widest = 0.0f;
+    CHECK(walk({-12.0f, 0.0f, 5.0f}, {12.0f, 0.0f, 5.0f}, widest) && widest > 2.5f);
+    std::printf("  around the obstacle: %.1f m off the straight line\n", widest);
+    // an agent already walking around it when it goes away: the restored tiles change its corridor, it plans again
+    const EntityId walker = w.agent({-12.0f, 0.0f, 5.0f});
+    w.go(walker, {12.0f, 0.0f, 5.0f});
+    for (int t = 0; t < 30; ++t) system.update(world, 0.05f);
+    world.destroy(cart);
+    float after = 0.0f;
+    for (int t = 0; t < 600 && world.get<NavAgentState>(walker)->status != static_cast<uint32_t>(NavStatus::Arrived); ++t) {
+        system.update(world, 0.05f);
+        if (std::abs(world.get<Transform>(walker)->position.x) < 1.0f) after = std::abs(world.get<Transform>(walker)->position.z - 5.0f);
+    }
+    std::printf("  obstacle removed while walking: passes x = 0 at %.1f m off the line (status %u, reason %u, at %.1f %.1f)\n", after,
+                world.get<NavAgentState>(walker)->status, world.get<NavAgentState>(walker)->failReason, world.get<Transform>(walker)->position.x,
+                world.get<Transform>(walker)->position.z);
+    CHECK(world.get<NavAgentState>(walker)->status == static_cast<uint32_t>(NavStatus::Arrived) && after < 1.5f);
+    world.destroy(walker);
+    CHECK(system.gameplayQuery(0)->samplePosition({0.0f, 0.0f, 5.0f}, 0.3f, system.filter(0, ~0u), p));  // back (the baked tile)
+    float straight = 0.0f;
+    CHECK(walk({-12.0f, 0.0f, 5.0f}, {12.0f, 0.0f, 5.0f}, straight) && straight < 1.0f);
+}
+
 void testCharacterAgents() {
     // a world of colliders (the same scene), baked from the world, with Jolt physics moving characters
     ComponentRegistry reg;
@@ -545,6 +615,8 @@ void testCharacterAgents() {
 }  // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // everything printed so far stays visible if a test crashes
+    navtest::installCrashReport();
     std::printf("bake: floor, ramp, stairs, wall, island\n");
     navtest::BasicScene scene = navtest::basicScene();
     Baked basic;
@@ -649,6 +721,13 @@ int main() {
         auto first = nav::NavMeshLibrary::instance().acquire(folder, &error);
         auto second = nav::NavMeshLibrary::instance().acquire(folder, &error);
         CHECK(first && first == second);  // one copy per process, shared by every instance of the map
+        // the TileCache layers (carving obstacles) are read from the folder when an instance first needs them
+        if (first) {
+            auto layers = first->layersOf("Humanoid");
+            size_t count = 0;
+            for (const nav::TileData& t : layers ? *layers : std::vector<nav::TileData>{}) count += t.layers.size();
+            CHECK(layers && layers->size() == basic.bake.agents[0].tiles.size() && count > 0);
+        }
         // baked again: new users get the new meshes, old ones keep theirs
         std::filesystem::last_write_time(folder / nav::kNavMeshIndexFile,
                                          std::filesystem::last_write_time(folder / nav::kNavMeshIndexFile) + std::chrono::seconds(2));
@@ -829,6 +908,8 @@ int main() {
     testSleepingCells(basic.set);
     std::printf("areas and links\n");
     testAreasAndLinks();
+    std::printf("carving obstacles\n");
+    testCarving(basic.set);
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

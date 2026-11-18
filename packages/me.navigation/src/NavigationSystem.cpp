@@ -14,6 +14,7 @@
 #include <DetourNavMeshQuery.h>
 
 #include "NavAvoidance.h"
+#include "NavCarving.h"
 #include "NavCorridor.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
@@ -113,6 +114,14 @@ struct NavigationSystem::Search {
     int done = 0;  // iterations of the last round
 };
 
+struct NavigationSystem::Carving {
+    std::vector<std::unique_ptr<nav::CarvedMesh>> meshes;  // per agent type
+    std::vector<uint8_t> failed;                            // per agent type: could not carve (reported once)
+    std::unordered_map<EntityId, nav::CarveObstacle> obstacles;
+    std::unordered_map<EntityId, float> thresholds;
+    std::vector<uint64_t> changed;
+};
+
 struct NavigationSystem::ThreadContext {
     std::vector<std::unique_ptr<nav::NavQuery>> queries;  // per agent type
     uint32_t moving = 0;
@@ -191,14 +200,12 @@ const nav::LoadedAgentMesh* NavigationSystem::agentMesh(uint32_t agentType) cons
 }
 
 nav::NavQuery* NavigationSystem::gameplayQuery(uint32_t agentType) {
-    const nav::LoadedAgentMesh* mesh = agentMesh(agentType);
+    const dtNavMesh* mesh = activeMesh(agentType);
     if (!mesh) return nullptr;
     if (gameplayQueries_.size() < byAgentType_.size()) gameplayQueries_.resize(byAgentType_.size());
     auto& q = gameplayQueries_[agentType];
-    if (!q) {
-        q = std::make_unique<nav::NavQuery>();
-        q->init(mesh->mesh.get(), settings_.runtime.maxSearchNodes);
-    }
+    if (!q) q = std::make_unique<nav::NavQuery>();
+    if (q->mesh() != mesh) q->init(mesh, settings_.runtime.maxSearchNodes);  // (the instance started carving)
     return q.get();
 }
 
@@ -209,20 +216,24 @@ nav::AreaFilter NavigationSystem::filter(uint32_t agentType, uint32_t areaMask) 
     return f;
 }
 
+const dtNavMesh* NavigationSystem::activeMesh(uint32_t agentType) const {
+    if (carving_ && agentType < carving_->meshes.size() && carving_->meshes[agentType]) return carving_->meshes[agentType]->mesh();
+    const nav::LoadedAgentMesh* mesh = agentMesh(agentType);
+    return mesh ? mesh->mesh.get() : nullptr;
+}
+
 NavigationSystem::ThreadContext& NavigationSystem::context(size_t worker) {
     while (contexts_.size() <= worker) contexts_.push_back(std::make_unique<ThreadContext>());
     return *contexts_[worker];
 }
 
 nav::NavQuery* NavigationSystem::agentQuery(ThreadContext& ctx, uint32_t agentType) {
-    const nav::LoadedAgentMesh* mesh = agentMesh(agentType);
+    const dtNavMesh* mesh = activeMesh(agentType);
     if (!mesh) return nullptr;
     if (ctx.queries.size() < byAgentType_.size()) ctx.queries.resize(byAgentType_.size());
     auto& q = ctx.queries[agentType];
-    if (!q) {
-        q = std::make_unique<nav::NavQuery>();
-        q->init(mesh->mesh.get(), 256);  // corridor work only needs small searches (topology: 32 nodes)
-    }
+    if (!q) q = std::make_unique<nav::NavQuery>();
+    if (q->mesh() != mesh) q->init(mesh, 256);  // corridor work only needs small searches (topology: 32 nodes)
     return q.get();
 }
 
@@ -265,6 +276,7 @@ void NavigationSystem::update(World& world, float dt) {
     for (Agent& a : agents_)
         if (a.alive) a.stepDt = a.active ? dt * (a.lod == static_cast<uint8_t>(SimulationLod::Far) && cells_ ? static_cast<float>(cells_->settings().farTickInterval) : 1.0f) : 0.0f;
     processCommands(world);
+    carve(world);  // obstacles that cut the mesh: tile rebuilds within the budget
     if (!hash_) hash_ = std::make_unique<nav::SpatialHash>();
     hash_->build(neighbors_, 4.0f);  // last tick's agents and obstacles
     const auto t1 = Clock::now();
@@ -307,6 +319,83 @@ void NavigationSystem::update(World& world, float dt) {
     stats_.msTotal = msBetween(t0, t7);
     stats_.pathBytes = paths_->bytes();
     stats_.pathsInUse = paths_->blocksInUse();
+}
+
+// ---------------------------------------------------------------- carving obstacles
+
+void NavigationSystem::carve(World& world) {
+    const auto c0 = Clock::now();
+    tilesChanged_ = false;
+    typeChanged_.assign(byAgentType_.size(), 0);
+    stats_.tilesRebuilt = stats_.obstacles = 0;
+    stats_.privateMeshBytes = 0;
+    if (obstacleId_ == kInvalidComponent) obstacleId_ = world.registry().idOf(kNavObstacleName);
+    if (!carving_) {
+        carving_ = std::make_unique<Carving>();
+        carving_->meshes.resize(byAgentType_.size());
+        carving_->failed.assign(byAgentType_.size(), 0);
+    }
+    Carving& c = *carving_;
+    c.obstacles.clear();
+    c.thresholds.clear();
+    if (obstacleId_ != kInvalidComponent)
+        world.forEachWith(obstacleId_, [&](EntityId e, const void* data) {
+            const auto* o = static_cast<const NavObstacle*>(data);
+            if (!o->carve) return;
+            const auto* t = static_cast<const Transform*>(world.get(transformId_, e));
+            if (!t) return;
+            nav::CarveObstacle shape;
+            shape.shape = o->shape;
+            shape.position = t->position;
+            const Vec3 s = t->scale;
+            shape.halfSize = o->shape == static_cast<uint32_t>(NavShape::Cylinder)
+                                 ? Vec3{0.5f * std::abs(o->size.x * std::max(s.x, s.z)), 0.5f * std::abs(o->size.y * s.y), 0.0f}
+                                 : Vec3{0.5f * std::abs(o->size.x * s.x), 0.5f * std::abs(o->size.y * s.y), 0.5f * std::abs(o->size.z * s.z)};
+            shape.yaw = yawOf(t->rotation);
+            c.obstacles[e] = shape;
+            c.thresholds[e] = o->moveThreshold;
+        });
+    for (uint32_t type = 0; type < byAgentType_.size(); ++type) {
+        const nav::LoadedAgentMesh* shared = byAgentType_[type];
+        auto& mesh = c.meshes[type];
+        if (!shared || (!mesh && c.obstacles.empty())) continue;
+        if (!mesh) {
+            if (c.failed[type]) continue;
+            // the first carving obstacle: a private copy of the mesh for this instance (the map's stays shared)
+            mesh = std::make_unique<nav::CarvedMesh>();
+            std::string error;
+            if (!mesh->init(*meshes_, *shared, meshes_->layersOf(shared->type.name), settings_.agentTypes[type], 1024, &error)) {
+                logWarn("navigation: carving obstacles for {}: {}", shared->type.name, error);
+                c.failed[type] = 1;
+                mesh.reset();
+                continue;
+            }
+            typeChanged_[type] = 1;  // the same polygons, but searches run on the copy from now on
+            logInfo("navigation: carving obstacles: this instance walks {} on its own copy of the mesh from now on ({:.1f} MB)", shared->type.name,
+                    static_cast<double>(mesh->bytes()) / (1024.0 * 1024.0));
+        }
+        mesh->sync(c.obstacles, c.thresholds);
+        c.changed.clear();
+        stats_.tilesRebuilt += static_cast<uint32_t>(mesh->update(static_cast<int>(settings_.runtime.tileRebuildsPerTick), c.changed));
+        if (!c.changed.empty()) {
+            typeChanged_[type] = 1;
+            tilesChanged_ = true;
+        }
+        stats_.obstacles += static_cast<uint32_t>(mesh->obstacleCount());
+        stats_.privateMeshBytes += mesh->bytes();
+    }
+    // searches on a mesh whose tiles changed start again (their nodes may point at polygons that are gone)
+    for (auto& s : searches_) {
+        if (!s->active || s->agentType >= typeChanged_.size() || !typeChanged_[s->agentType]) continue;
+        s->active = false;
+        auto it = slotOf_.find(s->entity);
+        if (it == slotOf_.end()) continue;
+        Agent& a = agents_[it->second];
+        a.request = kQueued;
+        a.queuedAt = tick_;
+        queue_.push_back(it->second);
+    }
+    stats_.msCarve = msBetween(c0, Clock::now());
 }
 
 // ---------------------------------------------------------------- 6. avoidance
@@ -617,6 +706,15 @@ void NavigationSystem::correct(size_t begin, size_t end, ThreadContext& ctx) {
         Agent& a = agents_[order_[i]];
         if (!a.hasTransform) continue;
         if (a.status == static_cast<uint32_t>(NavStatus::OnLink)) continue;  // the system carries it over the link
+        // tiles rebuilt around carving obstacles: a corridor through them is gone (its polygons were replaced)
+        if (tilesChanged_ && a.cfg.agentType < typeChanged_.size() && typeChanged_[a.cfg.agentType] && !a.corridor.empty()) {
+            nav::NavQuery* tq = agentQuery(ctx, a.cfg.agentType);
+            if (tq && !nav::corridorValid(*paths_, a.corridor, a.corridor.count, *tq->detour(), filters_[a.filter].detour())) {
+                a.corridor.count = 0;  // placed on the mesh again below
+                if (a.hasDestination && (a.status == static_cast<uint32_t>(NavStatus::Moving) || a.status == static_cast<uint32_t>(NavStatus::Pending)))
+                    a.wantRequest = true;
+            }
+        }
         // polygons switched on or off in this instance (SetAreaEnabled): walking agents plan again
         if (areasChanged_ && (a.status == static_cast<uint32_t>(NavStatus::Moving) || a.status == static_cast<uint32_t>(NavStatus::Pending)) && a.hasDestination)
             a.wantRequest = true;
@@ -732,13 +830,11 @@ void NavigationSystem::runSearches() {
                 const uint32_t slot = queue_[taken++];
                 Agent& a = agents_[slot];
                 if (!a.alive || a.request != kQueued) continue;
-                const nav::LoadedAgentMesh* mesh = agentMesh(a.cfg.agentType);
+                const dtNavMesh* mesh = activeMesh(a.cfg.agentType);
                 if (s.queries.size() < byAgentType_.size()) s.queries.resize(byAgentType_.size());
                 auto& q = s.queries[a.cfg.agentType];
-                if (!q) {
-                    q = std::make_unique<nav::NavQuery>();
-                    q->init(mesh->mesh.get(), settings_.runtime.maxSearchNodes);
-                }
+                if (!q) q = std::make_unique<nav::NavQuery>();
+                if (q->mesh() != mesh) q->init(mesh, settings_.runtime.maxSearchNodes);
                 s.query = q->detour();
                 s.filter = filters_[a.filter];
                 const dtQueryFilter& f = s.filter.detour();
