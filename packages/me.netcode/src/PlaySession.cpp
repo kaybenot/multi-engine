@@ -143,6 +143,7 @@ std::unique_ptr<ClientHost> PlaySession::makeClient(int index) {
         module_.createCredentialSource(*client, index)));
     // The client part of a map (ClientOnly and Static entities): the start map now, before game
     // code starts (cameras are there for OnStart), others when the server moves the client.
+    client->setMaps(&maps_);  // packages find a map's files through it (its navigation mesh)
     client->setMapLoader([this](ClientHost& host, const std::string& map) {
         std::vector<EntityId> created;
         auto cells = cells_.find(map);

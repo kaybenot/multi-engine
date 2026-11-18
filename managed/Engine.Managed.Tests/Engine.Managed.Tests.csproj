@@ -12,6 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Engine.Managed\Engine.Managed.csproj" />
+    <ProjectReference Include="..\..\packages\me.rendering\Managed\MultiEngine.Rendering.csproj" />
     <ProjectReference Include="..\..\packages\me.database\Managed\MultiEngine.Database.csproj" />
     <ProjectReference Include="..\..\packages\me.auth\Managed\MultiEngine.Auth.csproj" />
     <ProjectReference Include="..\..\packages\me.auth.ticket\Managed\MultiEngine.Auth.Ticket.csproj" />

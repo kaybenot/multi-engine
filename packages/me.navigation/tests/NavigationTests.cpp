@@ -8,12 +8,14 @@
 #include <filesystem>
 #include <string>
 
+#include "TestHost.h"
 #include "TestScenes.h"
 #include "me/core/Math.h"
 #include "me/navigation/NavMesh.h"
 #include "me/navigation/NavMeshFiles.h"
 #include "me/navigation/NavQuery.h"
 #include "me/navigation/NavigationComponents.h"
+#include "me/navigation/NavigationSystem.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/world/Builtins.h"
 #include "me/world/ComponentRegistry.h"
@@ -58,6 +60,54 @@ Baked bake(const nav::BakeInput& in, const nav::NavMeshBake* previous = nullptr,
     b.set = nav::createNavMeshSet(b.bake, &error);
     if (!b.set) std::printf("  createNavMeshSet: %s\n", error.c_str());
     return b;
+}
+
+}  // namespace
+
+// The C functions C# calls (NavigationExports.cpp).
+extern "C" {
+int32_t meNavSamplePosition(void*, int32_t, const float*, float, uint32_t, uint32_t, float*, uint64_t*, uint32_t*);
+int32_t meNavRaycast(void*, int32_t, const float*, const float*, float, uint32_t, uint32_t, float*, uint64_t*, uint32_t*);
+int32_t meNavLinecast(void*, int32_t, const float*, const float*, uint32_t, uint32_t, float*, uint64_t*, uint32_t*);
+int32_t meNavFindPath(void*, int32_t, const float*, const float*, uint32_t, uint32_t, float*, int32_t, int32_t*);
+int32_t meNavRandomPoint(void*, int32_t, const float*, float, uint32_t, uint32_t, uint32_t, float*, uint64_t*, uint32_t*);
+int32_t meNavError(void*, int32_t, uint32_t, char*, int32_t);
+}
+
+namespace {
+
+void testExports(std::shared_ptr<nav::NavMeshSet> meshes) {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNavigationComponents(reg);
+    reg.finalize();
+    navtest::NullHost host;
+    MapInstance instance(host, 1, "Test", reg, ServerSettings{});
+    NavigationSettings settings;
+    instance.addSystem(std::make_unique<NavigationSystem>(instance.world(), settings, meshes));
+    void* h = &instance;
+    const float onRamp[3] = {12.0f, 3.0f, 0.0f};
+    float point[3], hit[7];
+    uint64_t poly = 0;
+    uint32_t area = 0;
+    CHECK(meNavSamplePosition(h, 1, onRamp, 1.0f, 0, ~0u, point, &poly, &area) == 1 && poly != 0 && std::abs(point[1] - 2.1f) < 0.3f);
+    const float up[3] = {12.0f, 30.0f, 0.0f}, down[3] = {0.0f, -1.0f, 0.0f};
+    CHECK(meNavRaycast(h, 1, up, down, 100.0f, 0, ~0u, hit, &poly, &area) == 1 && std::abs(hit[1] - 2.1f) < 0.35f && std::abs(hit[6] - (30.0f - hit[1])) < 1e-3f);
+    const float a[3] = {-6.0f, 0.0f, -10.0f}, b[3] = {-6.0f, 0.0f, -16.0f};
+    CHECK(meNavLinecast(h, 1, a, b, 0, ~0u, hit, &poly, &area) == 1);
+    const float from[3] = {-20.0f, 0.0f, -20.0f}, to[3] = {17.0f, 3.0f, 0.0f};
+    float corners[3 * 32];
+    int32_t complete = 0;
+    const int32_t n = meNavFindPath(h, 1, from, to, 0, ~0u, corners, 32, &complete);
+    CHECK(n >= 2 && complete == 1 && std::abs(corners[3 * (n - 1) + 1] - 3.0f) < 0.4f);
+    CHECK(meNavRandomPoint(h, 1, from, 5.0f, 0, ~0u, 77, point, &poly, &area) == 1);
+    // an agent type the map has no mesh for: -1, and a reason C# turns into an exception
+    char message[256];
+    CHECK(meNavSamplePosition(h, 1, onRamp, 1.0f, 3, ~0u, point, &poly, &area) == -1);
+    const int32_t len = meNavError(h, 1, 3, message, 256);
+    CHECK(len > 10 && std::string(message, static_cast<size_t>(len)).find("agent type") != std::string::npos);
+    // a client without the mesh (no NavigationClient): -1 too
+    CHECK(meNavSamplePosition(nullptr, 0, onRamp, 1.0f, 0, ~0u, point, &poly, &area) == -1);
 }
 
 }  // namespace
@@ -300,10 +350,42 @@ int main() {
             noRoad.setMask(~(1u << 4));
             nav::NavHit hit;
             CHECK(q.linecast({0.0f, 0.0f, 9.0f}, {0.0f, 0.0f, 3.0f}, noRoad, hit) && hit.position.z > 7.0f);
+
+            std::printf("3D rays into the mesh\n");
+            // straight down and at an angle onto the ramp (y = 0.3 x - 1.5 between x = 5 and 15) and the stairs
+            CHECK(q.raycast({10.0f, 20.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 100.0f, all, hit) && std::abs(hit.position.y - 1.5f) < 0.35f && hit.normal.y > 0.9f);
+            const Vec3 eye{0.0f, 12.0f, 14.0f}, onRamp{12.0f, 2.1f, 0.0f};
+            CHECK(q.raycast(eye, onRamp - eye, 100.0f, all, hit) && std::sqrt(dot(hit.position - onRamp, hit.position - onRamp)) < 0.4f);
+            CHECK(std::abs(hit.distance - std::sqrt(dot(hit.position - eye, hit.position - eye))) < 1e-3f);
+            CHECK(q.raycast({-7.0f, 10.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 100.0f, all, hit) && hit.position.y > 0.6f && hit.position.y < 1.2f);
+            // the nearest hit wins: the island's top, not the floor under it
+            CHECK(q.raycast({0.0f, 30.0f, 17.0f}, {0.0f, -1.0f, 0.0f}, 100.0f, all, hit) && std::abs(hit.position.y - 10.0f) < 0.3f);
+            // over the hole there is nothing; too short a ray hits nothing either
+            CHECK(!q.raycast({-8.0f, 5.0f, -6.0f}, {0.0f, -1.0f, 0.0f}, 100.0f, all, hit));
+            CHECK(!q.raycast({10.0f, 20.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 5.0f, all, hit));
+            // the area mask: the road is not hit without area 4 (the ray goes on to... nothing under it)
+            CHECK(q.raycast({0.0f, 5.0f, 6.0f}, {0.0f, -1.0f, 0.0f}, 100.0f, all, hit) && hit.area == 4);
+            CHECK(!q.raycast({0.0f, 5.0f, 6.0f}, {0.0f, -1.0f, 0.0f}, 100.0f, noRoad, hit));
+            // a long camera ray across the whole scene (many steps) still finds the floor far away
+            CHECK(q.raycast({-23.0f, 3.0f, 23.0f}, Vec3{40.0f, -3.1f, -40.0f}, 200.0f, all, hit) && std::abs(hit.position.y) < 0.3f);
+
+            std::printf("random points\n");
+            uint32_t rng = 12345;
+            int inside = 0;
+            for (int i = 0; i < 50; ++i) {
+                nav::NavPoint p;
+                if (!q.randomPointInRadius({0.0f, 0.0f, 0.0f}, 6.0f, all, rng, p)) continue;
+                const float d = std::sqrt(p.position.x * p.position.x + p.position.z * p.position.z);
+                inside += d <= 6.01f && std::abs(p.position.y) < 0.5f;
+            }
+            CHECK(inside >= 45);
         } else {
             CHECK(false);
         }
     }
+
+    std::printf("queries through a map instance (C# exports)\n");
+    testExports(basic.set);
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

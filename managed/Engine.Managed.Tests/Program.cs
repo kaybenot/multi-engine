@@ -88,6 +88,7 @@ internal static partial class Program
         Test("maps: [OnMaps] patterns, instance names", MapPatterns);
         Test("transform: rotation, yaw / pitch / roll, forward, LookAt", TransformRotation);
         Test("attachment: keeping place, following the parent", AttachmentPlacement);
+        Test("camera: ScreenPointToRay matches the projection (perspective, orthographic, limits)", CameraScreenRay);
         Test("world: queries without allocations, singletons, characters", QueryWithoutAllocations);
         Test("Color32: packing, hex, lerp", ColorValues);
         Test("auth: settings, profiles, ${NAME}", AuthSettings);

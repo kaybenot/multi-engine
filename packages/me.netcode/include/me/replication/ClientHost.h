@@ -21,6 +21,8 @@
 
 namespace me {
 
+class MapRegistry;
+
 // The client went to another map instance (the event of the client's world; C#: MultiEngine.MapChanged).
 struct MapChanged {
     char map[64] = {};      // the map's name
@@ -115,6 +117,10 @@ public:
     // puts the client in that map, nothing is loaded again.
     void preloadMap(const std::string& map);
     const std::string& map() const { return map_; }  // the map the server put this client in ("" before)
+    // The maps this client knows (a game build's, the editor's play session): what packages need to find
+    // a map's own files (its navigation mesh, ...). Set by the process; null when it knows none.
+    void setMaps(const MapRegistry* maps) { maps_ = maps; }
+    const MapRegistry* maps() const { return maps_; }
     uint32_t instanceId() const { return instance_; }
     uint32_t epoch() const { return epoch_; }  // map changes so far
     // Streaming maps (me/maps/CellStreamer.h): the cells around the camera, updated every frame before
@@ -248,6 +254,7 @@ private:
     World world_;
     std::unique_ptr<IClientListener> listener_;
     MapLoader mapLoader_;
+    const MapRegistry* maps_ = nullptr;
     std::unique_ptr<CellStreamer> streamer_;
     Vec3 lastCenter_;
     int32_t mapChangedEvent_ = -1;

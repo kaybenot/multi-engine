@@ -11,6 +11,8 @@ me_add_package(
         src/NavMesh.cpp
         src/NavQuery.cpp
         src/NavigationSystem.cpp
+        src/NavigationClient.cpp
+        src/NavigationExports.cpp
         src/NavigationPackage.cpp
     PRIVATE_LINK me_recast
     RUNTIME_FACTORY createNavigationPackage

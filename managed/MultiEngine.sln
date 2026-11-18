@@ -45,6 +45,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Auth.Webhook", 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Auth.Steam", "..\packages\me.auth.steam\Managed\MultiEngine.Auth.Steam.csproj", "{E5B1F7A0-3C9D-4D2E-A846-9F3B1C5D7E94}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Navigation", "..\packages\me.navigation\Managed\MultiEngine.Navigation.csproj", "{9CF86A3E-0929-45F2-AA1D-37779ECA862C}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -131,6 +133,10 @@ Global
 		{E5B1F7A0-3C9D-4D2E-A846-9F3B1C5D7E94}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E5B1F7A0-3C9D-4D2E-A846-9F3B1C5D7E94}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{E5B1F7A0-3C9D-4D2E-A846-9F3B1C5D7E94}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9CF86A3E-0929-45F2-AA1D-37779ECA862C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9CF86A3E-0929-45F2-AA1D-37779ECA862C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9CF86A3E-0929-45F2-AA1D-37779ECA862C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9CF86A3E-0929-45F2-AA1D-37779ECA862C}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{F85A838B-C781-4F6C-AFFC-603B81AF0B60} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
@@ -144,5 +150,6 @@ Global
 		{8B3D5F12-6A4C-4E9B-B2D7-5F1A9C0E3D72} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
 		{C27E9A44-1B5D-4F3C-8D60-7E2B4A9F1C83} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
 		{E5B1F7A0-3C9D-4D2E-A846-9F3B1C5D7E94} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
+		{9CF86A3E-0929-45F2-AA1D-37779ECA862C} = {264DF447-5D2A-42CB-BAD0-1C24655A45C2}
 	EndGlobalSection
 EndGlobal

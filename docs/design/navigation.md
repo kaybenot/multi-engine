@@ -332,6 +332,35 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
   `Assets/Maps/Main.navmesh`, `find_path` omija blok; tryb gry (serwer + 2 klientów): instancja `Main#1`
   wczytuje navmesh mapy.
 
+* **Etap 2 — zapytania**: `NavQuery` (C++): `samplePosition`, `randomPointInRadius` (Detour losuje punkt w
+  całym wielokącie, więc duże wielokąty dawały punkty poza promieniem: do 8 prób, pierwszy w okręgu, inaczej
+  najbliższy), `raycast` 3D (odcinki promienia co pół kafla → `queryPolygons` → trójkąty detail mesha,
+  najbliższe trafienie, normalna do góry), `linecast` (`dtNavMeshQuery::raycast` po powierzchni), `findPath`
+  (+ wynik pełny / częściowy), `isReachable`. Eksporty `meNav*` + `meNavError` (powód, który C# zamienia na
+  `InvalidOperationException`). C#: `Navigation.SamplePosition / RandomPointInRadius / Raycast / Linecast /
+  FindPath / IsReachable`, `NavAreaMask`, `NavPoint`, `NavHit`, lustra komponentów i zdarzeń.
+* **Stałe `NavAgentTypes` / `NavAreas`**: `ProjectNamesGenerator` (jak `PhysicsLayers`) z
+  `ProjectSettings/Navigation.json`; projekt, który jeszcze nie zapisał ustawień nawigacji, dostaje w
+  Game.Shared wartości domyślne (Humanoid; Walkable, NotWalkable, Water, Jump). `Library/Engine.props`
+  dodaje plik tylko, gdy istnieje (`Condition="Exists(...)"`) — bez tego brak pliku psuł kompilację skryptów
+  (błąd CS2001, znaleziony w teście w edytorze).
+* **Navmesh na kliencie**: `NavigationClient` (HostSystem klienta, tylko przy włączonym ustawieniu) wczytuje
+  navmesh mapy klienta przy każdej zmianie mapy (`preUpdate`, przed kodem klienta) przez tę samą
+  `NavMeshLibrary` (w trybie gry edytora serwer i klienci dzielą jedną kopię). Klient musiał znać pliki map:
+  `ClientHost::setMaps(const MapRegistry*)` (me.netcode), ustawiane przez `PlaySession` i klienta gry. Mapy
+  streamingowe na kliencie: w etapie 7 kafle z komórek.
+* **Łańcuch ekran → świat sprawdzony w kodzie i w edytorze**: `Input.MousePosition` w Game view to pozycja
+  względem lewego górnego rogu obrazu (po letterboxie proporcji), `Input.ViewSize` = rozmiar celu
+  renderowania (1 piksel na jednostkę UI, także przy innym DPI); w kliencie gry oba w pikselach okna (kursor ×
+  gęstość pikseli SDL). Przy kilku klientach wejście (i rozmiar widoku) ma tylko klient w Game view — pozostali
+  mają `ViewSize` = 0. Kamera „o najwyższym priorytecie” ma tę samą regułę w C# i C++ (remis: starsza encja).
+  Jedyna rozbieżność była w `Camera.ScreenPointToRay`: renderer obcina FOV do [1°, 179°], near do ≥ 0,001 m i
+  `orthographicSize` do ≥ 0,001; metoda C# robi teraz to samo (test C#: środek ekranu = kierunek kamery,
+  rogi zgodne z FOV i proporcjami, punkt promienia rzutuje się z powrotem na piksel, kamera ortograficzna,
+  ograniczenia). Kamer z prostokątem widoku ani renderowania do tekstury silnik nie ma. Sprawdzone w trybie gry
+  (skrypty testowe przez MCP): promień ze środka ekranu w `Navigation.Raycast` trafia w navmesh 0,1 m nad
+  punktem `Physics.Raycast` (navmesh leży jeden woksel wysokości nad podłogą).
+
 ---
 
 ## 5. Otwarte sprawy
@@ -339,6 +368,10 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 * Agenci latający (nawigacja 3D wokselowa) — poza zakresem. Propozycja: osobny typ agenta z rzadką siatką
   wokseli (SVO) budowaną z tych samych danych wejściowych co bake, A* po węzłach SVO, sterowanie jak dla
   `Direct` bez rzutowania na powierzchnię.
+* Kamera zreplikowana z serwera (nie `ClientOnly`) jest rysowana z interpolowanej pozycji
+  (`ClientHost::sampleTransform`), a C# czyta w `World.Get<Transform>` ostatnią otrzymaną: promień z
+  `ScreenPointToRay` może być wtedy o ułamek ticku obok. Kamery są w praktyce `ClientOnly`. Propozycja: C#
+  `Net.InterpolatedTransform(e)` (już istniejące próbkowanie klienta) i użycie go w przykładach.
 * Współdzielenie kafli między instancjami z wycięciami: Detour trzyma połączenia w danych kafla. Propozycja:
   fork Detoura z tablicą połączeń poza danymi kafla (per `dtNavMesh`), wtedy instancja kopiowałaby tylko
   przebudowane kafle.
@@ -349,7 +382,7 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 
 - [x] 0. Rozpoznanie, projekt, benchmark
 - [x] 1. Pakiet, Recast/Detour, bake
-- [ ] 2. Zapytania
+- [x] 2. Zapytania
 - [ ] 3. Agenci
 - [ ] 4. Unikanie, LOD, wątki
 - [ ] 5. Obszary i linki

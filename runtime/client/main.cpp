@@ -271,7 +271,8 @@ int main(int argc, char** argv) {
         parseAddress(address, host, port);
         return connectEnet(host, port, err);
     };
-    setup.prepareClient = [&loadMap, &input](ClientHost& client) {
+    setup.prepareClient = [&loadMap, &input, &game](ClientHost& client) {
+        client.setMaps(&game.maps());  // packages find a map's files through it (its navigation mesh)
         client.setMapLoader(loadMap);
         client.setInput(&input);
     };

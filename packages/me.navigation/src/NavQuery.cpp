@@ -117,15 +117,29 @@ bool NavQuery::randomPointInRadius(Vec3 center, float radius, const AreaFilter& 
     if (!samplePosition(center, std::max(radius, 1.0f), filter, start)) return false;
     if (rngState == 0) rngState = 0x9E3779B9u;
     t_rng = &rngState;
-    dtPolyRef ref = 0;
-    float pt[3];
+    // Detour picks a polygon reachable within the radius and a point anywhere in it: big polygons put
+    // points outside. A few tries keep the first inside the circle, else the closest one.
     const float c[3] = {start.position.x, start.position.y, start.position.z};
-    const dtStatus status = query_->findRandomPointAroundCircle(start.poly, c, std::max(radius, 0.01f), &filter.detour(), randomFloat, &ref, pt);
+    const float r = std::max(radius, 0.01f);
+    dtPolyRef best = 0;
+    float bestPoint[3] = {0, 0, 0}, bestDistance = 1e30f;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        dtPolyRef ref = 0;
+        float pt[3];
+        if (dtStatusFailed(query_->findRandomPointAroundCircle(start.poly, c, r, &filter.detour(), randomFloat, &ref, pt)) || !ref) break;
+        const float dx = pt[0] - c[0], dz = pt[2] - c[2], d = dx * dx + dz * dz;
+        if (d < bestDistance) {
+            bestDistance = d;
+            best = ref;
+            dtVcopy(bestPoint, pt);
+        }
+        if (d <= r * r) break;
+    }
     t_rng = nullptr;
-    if (dtStatusFailed(status) || !ref) return false;
-    out.position = {pt[0], pt[1], pt[2]};
-    out.poly = ref;
-    out.area = areaOf(ref);
+    if (!best) return false;
+    out.position = {bestPoint[0], bestPoint[1], bestPoint[2]};
+    out.poly = best;
+    out.area = areaOf(best);
     return true;
 }
 

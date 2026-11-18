@@ -105,14 +105,17 @@ public partial struct Camera : IComponent
         float u = viewSize.X > 0 ? screenPoint.X / viewSize.X * 2 - 1 : 0;   // -1 left .. 1 right
         float v = viewSize.Y > 0 ? 1 - screenPoint.Y / viewSize.Y * 2 : 0;   // -1 bottom .. 1 top
         Vector3 forward = transform.Forward, right = transform.Right, up = transform.Up;
+        // the renderer's limits (cameraView in me.render.universal): what is drawn is what the ray goes through
+        float near = MathF.Max(NearClip, 0.001f);
         if (Projection == CameraProjection.Orthographic)
         {
-            origin = transform.Position + right * (u * OrthographicSize * aspect) + up * (v * OrthographicSize) + forward * NearClip;
+            float half = MathF.Max(OrthographicSize, 0.001f);
+            origin = transform.Position + right * (u * half * aspect) + up * (v * half) + forward * near;
             direction = forward;
             return;
         }
-        float tan = MathF.Tan(FieldOfView * MathF.PI / 360f);
+        float tan = MathF.Tan(Math.Clamp(FieldOfView, 1f, 179f) * MathF.PI / 360f);
         direction = Vector3.Normalize(forward + right * (u * tan * aspect) + up * (v * tan));
-        origin = transform.Position + direction * NearClip;
+        origin = transform.Position + direction * near;
     }
 }

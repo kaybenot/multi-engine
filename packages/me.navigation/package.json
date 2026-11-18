@@ -24,5 +24,8 @@
   "native": [
     "runtime",
     "editor"
+  ],
+  "managed": [
+    "MultiEngine.Navigation"
   ]
 }
