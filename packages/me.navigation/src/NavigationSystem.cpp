@@ -10,6 +10,8 @@
 #include <cstring>
 #include <queue>
 
+#include <nlohmann/json.hpp>
+
 #include <DetourCommon.h>
 #include <DetourNavMesh.h>
 #include <DetourNavMeshQuery.h>
@@ -349,8 +351,21 @@ void NavigationSystem::update(World& world, float dt) {
     stats_.msRequests = msBetween(t2, t3);
     stats_.msScatter = msBetween(t6, t7);
     stats_.msTotal = msBetween(t0, t7);
+    stats_.msAverage = stats_.msAverage > 0.0f ? stats_.msAverage * 0.95f + stats_.msTotal * 0.05f : stats_.msTotal;
     stats_.pathBytes = paths_->bytes();
     stats_.pathsInUse = paths_->blocksInUse();
+}
+
+void NavigationSystem::describe(nlohmann::json& out) const {
+    nlohmann::json values = nlohmann::json::array();
+    values.push_back({"agents", stats_.agents});
+    values.push_back({"moving", stats_.moving});
+    values.push_back({"waiting for a path", stats_.queued + stats_.searching});
+    values.push_back({"ms per tick", std::round(stats_.msAverage * 1000.0f) / 1000.0f});
+    if (stats_.obstacles) values.push_back({"carving obstacles", stats_.obstacles});
+    if (stats_.privateMeshBytes) values.push_back({"own mesh (MB)", std::round(static_cast<double>(stats_.privateMeshBytes) / 10485.76) / 100.0});
+    if (!loadError_.empty() && !meshes_) values.push_back({"no navigation mesh", 1});
+    out["navigation"] = {{"title", "Navigation"}, {"values", std::move(values)}};
 }
 
 // ---------------------------------------------------------------- carving obstacles

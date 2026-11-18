@@ -19,7 +19,8 @@ Silnik z architekturą klient–serwer do gier wieloosobowych (aż po MMO) i jed
 │ me.physics (Jolt) · me.rendering (dane) · me.graphics      │
 │ (Vulkan, render graph) · me.render.universal (forward+,    │
 │ renderer features) · me.audio (+ Steam Audio) ·            │
-│ me.ui (UI gry) · me.database · me.profiler ·               │
+│ me.ui (UI gry) · me.navigation (navmesh, agenci) ·         │
+│ me.database · me.profiler ·                                │
 │ edytor: me.shadergraph · me.modelimport.assimp · git       │
 ├────────────── rdzeń (core/, me.core.dll) ──────────────────┤
 │ World + ComponentRegistry: komponenty jako surowe bajty    │
@@ -479,6 +480,14 @@ Z kodu gry (statyczna klasa `Physics` z assembly `MultiEngine.Physics`, działa 
 
 W edytorze kolizje dodajesz jak każdy komponent. Zaznaczona encja pokazuje kształt w widoku sceny: zielony statyczny, niebieski dynamiczny, pomarańczowy kinematyczny, różowa strefa, turkusowa postać. Gizmo (pasek widoku sceny) → „Pokazuj wszystkie kształty kolizji” pokazuje wszystkie, a przycisk „Dopasuj do modelu” ustawia rozmiar według modelu.
 
+## Nawigacja (navmesh i agenci)
+
+Pakiet `me.navigation` (`packages/me.navigation`): navmesh wypiekany w edytorze z geometrii poziomu (encje **Static** z `Collider`, tereny, wody, bryły `NavModifier`, połączenia `NavLink`) przez [Recast](https://github.com/recastnavigation/recastnavigation), kaflami, w tle i przyrostowo; pliki leżą obok mapy (`Assets/Maps/<Mapa>.navmesh/`). Serwer wczytuje navmesh mapy raz na proces i dzieli go między jej instancje. Agenci to komponenty: `NavAgent` (prędkość, typ agenta, obszary, ruch `Direct` albo przez `CharacterController`), `NavDestination` (cel) i `NavAgentState` (status, prędkość, ile zostało). Kod gry tylko ustawia cele (`Navigation.SetDestination`), a system nawigacji serwera — dane w tablicach, praca rozłożona na wątki instancji, deterministycznie — szuka ścieżek w stałym budżecie węzłów A* na tick, prowadzi agentów korytarzami, omija innych (ORCA) i usypia agentów w uśpionych komórkach. Długie trasy idą po grafie kafli, a tłum do jednego miejsca dzieli jedno pole przepływu; przeszkody `NavObstacle` z wycinaniem przebudowują kafle navmesha tylko w swojej instancji.
+
+Zapytania C# (`Navigation.SamplePosition`, `Raycast`, `Linecast`, `FindPath`, `RandomPointInRadius`, `IsReachable`) działają na serwerze, a na kliencie po włączeniu „Navmesh na klientach” (Ustawienia projektu → Navigation; na mapach streamingowych klient trzyma tylko kafle komórek wokół kamery). W edytorze: okno **Nawigacja** (bake, statystyki, nakładka), w trybie gry agenci w widoku sceny (zaznaczony: ścieżka, rogi, prędkości, status) i ich koszt w oknie Instancje; narzędzia MCP `bake_navmesh`, `navmesh_status`, `find_path`. Przykłady w Menedżerze pakietów: „Patrol and Chase” i „Crowd”.
+
+Opis: dokumentacja pakietu (Pomoc → pakiet Navigation), tutorial [7. Pierwszy NPC chodzący po navmeshu](docs/tutorials/pl/08-first-npc.md), podręcznik [Od kliknięcia do punktu w świecie](docs/manual/pl/11-click-to-world.md), projekt i pomiary: [docs/design/navigation.md](docs/design/navigation.md), [navigation-benchmark.md](docs/design/navigation-benchmark.md).
+
 ## Animacja szkieletowa
 
 Pakiet `me.animation` ([dokumentacja](packages/me.animation/Documentation~/pl/index.md)). ECS i animacja się nie gryzą, jeśli rozdzieli się trzy rodzaje danych:
@@ -553,6 +562,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.render.universal` | klient, edytor | pipeline renderowania: clustered forward, cienie, materiały, **renderer features** | `MultiEngine.Rendering.Universal` |
 | `me.terrain` | wszędzie | tereny z mapy wysokości: LOD CDLOD z geomorphingiem, materiał z warstw (reguły wysokości / nachylenia / krzywizny / szumu / masek generatora pod malowaniem, height blend, triplanar), wysokości warstwami (wygenerowane z generatora albo importu RAW / PNG, rzeźbienie na nich, które przeżywa ponowne generowanie), pędzle z erozją, niedestrukcyjne Terrain Volumes (plateau i rampy z chodliwymi nasypami, drogi i rzeki po splajnach, góry, kratery...), kolizja height field (Jolt), `Terrain.Sample` po obu stronach | `MultiEngine.Terrain` |
 | `me.water` | wszędzie | powierzchnie wody (ocean, jezioro, rzeka) jako komponenty: deterministyczna symulacja fal wspólna dla serwera i klientów (`Water.Sample`, wyporność ciał), rysowane przez rozszerzenie renderera (fale FFT na GPU, refrakcja, odbicia, widok spod wody) | `MultiEngine.Water` |
+| `me.navigation` | wszędzie | navmesh (Recast) wypiekany w tle, kaflami i przyrostowo, oraz agenci (Detour) liczeni przez serwer w systemie danych: tysiące NPC na instancję mapy, ścieżki w stałym budżecie na tick, unikanie (ORCA), ruch `Direct` (tłumy) albo przez `CharacterController`, obszary z kosztami, linki (skoki, drabiny), przeszkody wycinające, uśpione komórki, długie trasy po grafie kafli, pola przepływu, streaming kafli na kliencie; zapytania C# (`SamplePosition`, `Raycast`, `Linecast`, `FindPath`); okno Nawigacja, nakładka i debug agentów w trybie gry | `MultiEngine.Navigation` |
 | `me.vfx` | wszędzie | efekty wizualne (VFX Graph): komponent `VisualEffect`, efekty jednorazowe z C#, okno VFX Graph kompilujące grafy do shaderów; cząsteczki liczone i rysowane na GPU przez renderer (światła cząsteczek w klastrach) | `MultiEngine.Vfx` |
 | `me.animation` | wszędzie | animacja szkieletowa: szkielety i klipy, `AnimationPlayer`, blend trees, kontroler animacji (maszyna stanów liczona na serwerze, eventy), pozy liczone na klientach (skinning robi `me.render.universal`) | `MultiEngine.Animation` |
 | `me.audio` | wszędzie | dźwięk jako projekt dźwiękowy w projekcie gry: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |

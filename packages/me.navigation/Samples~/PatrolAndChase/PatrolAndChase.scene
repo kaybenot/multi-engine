@@ -1,0 +1,590 @@
+{
+  "entities": [
+    {
+      "components": {
+        "MultiEngine.Camera": {
+          "clearColor": 4280557340,
+          "farClip": 2000,
+          "fieldOfView": 60,
+          "nearClip": 0.1,
+          "orthographicSize": 5,
+          "priority": 0,
+          "projection": 0
+        },
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Main Camera"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            24,
+            26
+          ],
+          "rotation": [
+            -0.35836794954530027,
+            0,
+            0,
+            0.9335804264972017
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "id": 1
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Floor"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            -1,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            32,
+            1,
+            32
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4286741624
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 2
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wall"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -4,
+            0,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            10,
+            2.5,
+            0.6
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4287406250
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 3
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wall"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            5,
+            0,
+            4.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.6,
+            2.5,
+            9
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4287406250
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 4
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wall"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -8,
+            0,
+            7
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            6,
+            2.5,
+            0.6
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4287406250
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 5
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Crate"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -9,
+            0,
+            -9
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2,
+            1.5,
+            2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4282805910
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 6
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Crate"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            9,
+            0,
+            -8
+          ],
+          "rotation": [
+            0,
+            0.21643961393810288,
+            0,
+            0.9762960071199334
+          ],
+          "scale": [
+            3,
+            1.2,
+            2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4282805910
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 7
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Pillar"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            1,
+            0,
+            11
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            3,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4291676360
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 8
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Patrol point 1"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -12,
+            0,
+            -12
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.PatrolAndChase.PatrolPoint": {
+          "Order": 0
+        }
+      },
+      "id": 9
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Patrol point 2"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            12,
+            0,
+            -12
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.PatrolAndChase.PatrolPoint": {
+          "Order": 1
+        }
+      },
+      "id": 10
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Patrol point 3"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            12,
+            0,
+            12
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.PatrolAndChase.PatrolPoint": {
+          "Order": 2
+        }
+      },
+      "id": 11
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Patrol point 4"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -12,
+            0,
+            12
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.PatrolAndChase.PatrolPoint": {
+          "Order": 3
+        }
+      },
+      "id": 12
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Guard"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -12,
+            0,
+            -12
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.8,
+            1.8,
+            0.8
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4281482460
+        },
+        "Samples.PatrolAndChase.Guard": {}
+      },
+      "id": 13
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Runner"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            6,
+            0,
+            -6
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.6,
+            1.4,
+            0.6
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4293294140
+        },
+        "Samples.PatrolAndChase.Runner": {},
+        "Samples.PatrolAndChase.Chaseable": {}
+      },
+      "id": 14
+    }
+  ],
+  "version": 3
+}

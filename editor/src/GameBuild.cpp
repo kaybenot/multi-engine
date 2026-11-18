@@ -103,7 +103,9 @@ std::string copyDotnetRuntime(const fs::path& to, std::string* error) {
 // .mesh / .tex), scripts (compiled), Slang node libraries (compiled into shaders) and terrain edit
 // data (.terrainmasks: generator masks, baked into the terrain; .terraingraph: terrain graphs of
 // package me.terrain.graph). .meta files come along: they hold the asset ids.
-bool copyContent(const fs::path& project, const fs::path& to, int& files, std::string* error) {
+// navMeshes: also the navigation meshes (<map>.navmesh/ folders of package me.navigation); clients that run no
+// server and do not ask for them (Project Settings > Navigation > Navigation mesh on clients) do not need them.
+bool copyContent(const fs::path& project, const fs::path& to, int& files, std::string* error, bool navMeshes = true) {
     const fs::path assets = project / "Assets";
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(assets, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -114,6 +116,11 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
         AssetType type = fs::is_directory(source, ec) ? AssetType::Folder : AssetDatabase::typeFromExtension(source);
         const fs::path ext = source.extension();
         if (type == AssetType::Model || type == AssetType::Texture || ext == ".cs" || ext == ".slang" || ext == ".terrainmasks" || ext == ".terraingraph") continue;
+        if (!navMeshes) {
+            bool inNavMesh = false;
+            for (const fs::path& part : file.lexically_relative(assets)) inNavMesh |= part.extension() == ".navmesh";
+            if (inNavMesh) continue;
+        }
         if (!copyFile(file, to / "Assets" / file.lexically_relative(assets), error)) return false;
         ++files;
     }
@@ -506,7 +513,10 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             log("build:   database drivers (" + std::to_string(drivers) + " files)");
         }
         int files = 0;
-        if (!copyContent(p.root, side.dir / "Content", files, error)) return false;
+        // navigation meshes: the server; a client only with "Navigation mesh on clients" (package me.navigation)
+        const nlohmann::json* navigation = p.settings.findSection("Navigation");
+        const bool clientNavMesh = navigation && navigation->contains("runtime") && (*navigation)["runtime"].value("clientNavMesh", false);
+        if (!copyContent(p.root, side.dir / "Content", files, error, runsServer || clientNavMesh)) return false;
         if (client && !copyAudio(p.root, side.dir / "Content", files, error)) return false;
         // animation clips: the server reads their metadata (lengths) too, clients the keys;
         // collision meshes (Mesh colliders) and terrain height fields (.hcol): both simulate them

@@ -179,3 +179,4 @@ Play mode in the editor stands in for the built game: for a multiplayer game the
 - [Single- and multiplayer games](single-and-multiplayer.md): everything about the local server, the session, pausing, saving and the build.
 - Package [Netcode](package:me.netcode) has a **Main Menu** sample to import.
 - A menu with buttons: package [UI](package:me.ui) and its **Main Menu and HUD** sample.
+- Next part: [7. A first NPC walking on a navigation mesh](first-npc.md).

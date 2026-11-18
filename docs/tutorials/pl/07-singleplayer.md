@@ -179,3 +179,4 @@ Tryb gry w edytorze odgrywa zbudowaną grę: przy wieloosobowej serwer trybu gry
 - [Gry jedno- i wieloosobowe](single-and-multiplayer.md): wszystko o serwerze lokalnym, sesji, pauzie, zapisie i buildzie.
 - Pakiet [Netcode](package:me.netcode) ma przykład **Main Menu** do zaimportowania.
 - Menu z przyciskami: pakiet [UI](package:me.ui) i jego przykład **Main Menu and HUD**.
+- Następna część: [7. Pierwszy NPC chodzący po navmeshu](first-npc.md).

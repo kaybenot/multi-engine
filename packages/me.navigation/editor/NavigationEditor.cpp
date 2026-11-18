@@ -30,8 +30,14 @@
 #include "me/navigation/NavMeshBuild.h"
 #include "me/navigation/NavMeshFiles.h"
 #include "me/navigation/NavQuery.h"
+#include "me/navigation/NavigationClient.h"
 #include "me/navigation/NavigationComponents.h"
 #include "me/navigation/NavigationSettings.h"
+#include "me/navigation/NavigationSystem.h"
+#include "me/replication/ClientHost.h"
+#include "me/replication/MapInstance.h"
+#include "me/replication/ServerHost.h"
+#include "me/runtime/PlaySession.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -292,6 +298,7 @@ public:
     }
 
     void drawSceneOverlay(const SceneOverlay& view) override;
+    void onPlayStopped() override { clientMesh_ = ClientMesh{}; }
 
     // ---------------------------------------------------------------- tools
     void registerTools(ToolRegistry& tools) override;
@@ -364,6 +371,7 @@ private:
             loadError_ = error;
             return;
         }
+        display_->folder = target_.folder;  // (what the bake does not hold, like the graph of long paths, is read from there)
         for (const nav::LoadedAgentMesh& a : display_->agents) debug_.push_back(nav::debugMesh(*a.mesh));
     }
 
@@ -530,8 +538,26 @@ private:
     nlohmann::json status() const {
         nlohmann::json agents = nlohmann::json::array();
         if (display_)
-            for (const nav::LoadedAgentMesh& a : display_->agents)
-                agents.push_back({{"agentType", a.type.name}, {"tiles", a.tiles}, {"polygons", a.polygons}, {"bytes", a.bytes}});
+            for (const nav::LoadedAgentMesh& a : display_->agents) {
+                const auto graph = display_->hierarchyOf(a.type.name);
+                agents.push_back({{"agentType", a.type.name},
+                                  {"tiles", a.tiles},
+                                  {"polygons", a.polygons},
+                                  {"bytes", a.bytes},
+                                  {"graphPortals", graph ? graph->nodes.size() : 0},
+                                  {"graphBytes", graph ? graph->bytes() : 0}});
+            }
+        // play mode: what the navigation systems of the server's instances say (agents, paths, ms per tick)
+        nlohmann::json play = nlohmann::json::array();
+        if (PlaySession* session = context_->playSession())
+            for (const auto& instance : session->server().instances())
+                if (const NavigationSystem* system = instance->findSystem<NavigationSystem>()) {
+                    nlohmann::json described = nlohmann::json::object();
+                    system->describe(described);
+                    nlohmann::json entry{{"instance", instance->name()}};
+                    for (const auto& v : described["navigation"]["values"]) entry[v[0].get<std::string>()] = v[1];
+                    play.push_back(std::move(entry));
+                }
         return {{"map", target_.map},
                 {"folder", target_.folder.empty() ? std::string() : fs::relative(target_.folder, context_->project().root).generic_string()},
                 {"baked", display_ != nullptr},
@@ -539,6 +565,7 @@ private:
                 {"progress", job_ ? nlohmann::json{{"done", job_->progress.tilesDone.load()}, {"total", job_->progress.tilesTotal.load()}} : nlohmann::json()},
                 {"outOfDateTiles", stale_.size()},
                 {"agentTypes", agents},
+                {"playInstances", play},
                 {"notes", notes_}};
     }
 
@@ -563,6 +590,18 @@ private:
     std::chrono::steady_clock::time_point nextDiskCheck_{}, nextHashCheck_{};
     bool windowVisible_ = false;
     int overlayAgent_ = 0;
+    // play mode: the scene view's overlay of agents and of a streaming client's tiles
+    static Vec3 viewEye(const SceneOverlay& view);
+    void drawMesh(const SceneOverlay& view, const nav::DebugMesh& mesh, Vec3 eye, const std::vector<std::pair<int32_t, int32_t>>* stale);
+    const nav::DebugMesh* drawPlayMode(const SceneOverlay& view, Vec3 eye);
+    void drawAgents(const SceneOverlay& view, const NavigationSystem& system, Vec3 eye);
+    struct ClientMesh {
+        const nav::LoadedAgentMesh* source = nullptr;  // (compared, never read: reset when play mode stops)
+        uint32_t tiles = 0;
+        uint64_t bytes = 0;
+        nav::DebugMesh debug;
+    };
+    ClientMesh clientMesh_;
     int dragging_ = -1;  // the NavLink end being dragged (0 start, 1 end)
     float dragY_ = 0.0f;
     std::vector<std::string> names_, areaNames_;  // what enum options point into
@@ -646,6 +685,10 @@ void NavigationEditor::drawWindow() {
     if (ImGui::Checkbox(tr("Show navigation mesh"), &on)) setPref("showMesh", on);
     bool tiles = pref("showTiles", false);
     if (ImGui::Checkbox(tr("Tile borders"), &tiles)) setPref("showTiles", tiles);
+    bool agentsOn = pref("showAgents", true);
+    if (ImGui::Checkbox(tr("Agents in play mode"), &agentsOn)) setPref("showAgents", agentsOn);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("The server's world: agents in the colors of their status; the selected one's path, corners and velocities (yellow: wanted, green: after avoiding others). A client's world of a streaming map: the tiles that client has."));
     if (display_ && display_->agents.size() > 1) {
         std::vector<const char*> agents;
         for (const nav::LoadedAgentMesh& a : display_->agents) agents.push_back(a.type.name.c_str());
@@ -873,21 +916,36 @@ void NavigationEditor::drawSceneOverlay(const SceneOverlay& view) {
             if (const NavObstacle* o = view.world->get<NavObstacle>(view.selected)) volume(o->shape, o->size, IM_COL32(255, 160, 60, 255));
         }
     }
-    if (!showMesh() || debug_.empty()) return;
+    const Vec3 eye = viewEye(view);
+    // play mode: the server's agents, or what a client has of the mesh
+    const nav::DebugMesh* clientMesh = drawPlayMode(view, eye);
+    if (!showMesh()) return;
+    if (clientMesh) {
+        drawMesh(view, *clientMesh, eye, nullptr);  // a client of a streaming map: only the tiles it has
+        return;
+    }
+    if (debug_.empty()) return;
     const int agent = std::clamp(overlayAgent_, 0, static_cast<int>(debug_.size()) - 1);
-    const nav::DebugMesh& mesh = debug_[static_cast<size_t>(agent)];
+    drawMesh(view, debug_[static_cast<size_t>(agent)], eye, &stale_);
+}
+
+Vec3 NavigationEditor::viewEye(const SceneOverlay& view) {
     // the camera, to draw only what is near (big worlds): unproject the view's center
     const Mat4 inv = inverse(view.viewProj);
     auto unproject = [&](float z) {
-        const float x = inv.m[0][0] * 0 + inv.m[1][0] * 0 + inv.m[2][0] * z + inv.m[3][0];
-        const float y = inv.m[0][1] * 0 + inv.m[1][1] * 0 + inv.m[2][1] * z + inv.m[3][1];
-        const float zz = inv.m[0][2] * 0 + inv.m[1][2] * 0 + inv.m[2][2] * z + inv.m[3][2];
-        const float w = inv.m[0][3] * 0 + inv.m[1][3] * 0 + inv.m[2][3] * z + inv.m[3][3];
+        const float x = inv.m[2][0] * z + inv.m[3][0];
+        const float y = inv.m[2][1] * z + inv.m[3][1];
+        const float zz = inv.m[2][2] * z + inv.m[3][2];
+        const float w = inv.m[2][3] * z + inv.m[3][3];
         return Vec3{x / w, y / w, zz / w};
     };
     // the eye is the point clip space has at w = 0 (perspective); orthographic: the view's middle
     const float ew = inv.m[2][3];
-    const Vec3 eye = std::abs(ew) > 1e-9f ? Vec3{inv.m[2][0] / ew, inv.m[2][1] / ew, inv.m[2][2] / ew} : unproject(0.5f);
+    return std::abs(ew) > 1e-9f ? Vec3{inv.m[2][0] / ew, inv.m[2][1] / ew, inv.m[2][2] / ew} : unproject(0.5f);
+}
+
+void NavigationEditor::drawMesh(const SceneOverlay& view, const nav::DebugMesh& mesh, Vec3 eye, const std::vector<std::pair<int32_t, int32_t>>* stale) {
+    const NavigationSettings& settings = context_->projectSettings().get<NavigationSettings>();
     const float range = 220.0f, range2 = range * range;
     ImDrawList* draw = view.draw;
     ImVec2 pts[6];
@@ -932,9 +990,105 @@ void NavigationEditor::drawSceneOverlay(const SceneOverlay& view) {
         const Vec3 d = c - eye;
         if (tiles && d.x * d.x + d.z * d.z < range2 * 2.0f) rect(t.x, t.z, t.bmin[1], IM_COL32(255, 255, 255, 60), 1.0f);
     }
-    for (const auto& [x, z] : stale_) {
-        auto it = tileY.find(nav::tileKey(x, z));
-        rect(x, z, it == tileY.end() ? eye.y - 10.0f : it->second, IM_COL32(255, 150, 40, 200), 2.0f);
+    if (stale)
+        for (const auto& [x, z] : *stale) {
+            auto it = tileY.find(nav::tileKey(x, z));
+            rect(x, z, it == tileY.end() ? eye.y - 10.0f : it->second, IM_COL32(255, 150, 40, 200), 2.0f);
+        }
+}
+
+// Play mode in the scene view. The server's world: every agent near the camera (a ring in the color of its status, its
+// velocity), and the selected one's path (the next corners of its corridor), velocities and status. A client's world
+// of a streaming map: the tiles the client has (returned, drawn instead of the baked mesh), and how many.
+const nav::DebugMesh* NavigationEditor::drawPlayMode(const SceneOverlay& view, Vec3 eye) {
+    PlaySession* play = view.playing ? context_->playSession() : nullptr;
+    if (!play || !view.world || !pref("showAgents", true)) return nullptr;
+    for (const auto& instance : play->server().instances()) {
+        if (&instance->world() != view.world) continue;
+        if (const NavigationSystem* system = instance->findSystem<NavigationSystem>()) drawAgents(view, *system, eye);
+        return nullptr;
+    }
+    for (int i = 0; i < play->clientCount(); ++i) {
+        ClientHost& client = play->client(i);
+        if (&client.world() != view.world) continue;
+        const NavigationClient* nc = client.findSystem<NavigationClient>();
+        if (!nc || !nc->streamer()) return nullptr;
+        const nav::LoadedAgentMesh* mesh = nc->agentMesh(static_cast<uint32_t>(std::max(overlayAgent_, 0)));
+        if (!mesh || !mesh->mesh) return nullptr;
+        const nav::NavMeshStreamer::Stats st = nc->streamer()->stats();
+        if (clientMesh_.source != mesh || clientMesh_.tiles != mesh->tiles || clientMesh_.bytes != mesh->bytes) {
+            clientMesh_.source = mesh;
+            clientMesh_.tiles = mesh->tiles;
+            clientMesh_.bytes = mesh->bytes;
+            clientMesh_.debug = nav::debugMesh(*mesh->mesh);
+        }
+        const std::string text = trf("Client navigation mesh: {} cells, {} tiles ({} being read)", st.cells, st.tiles, st.pending);
+        view.draw->AddText(ImVec2(view.origin.x + 10.0f, view.origin.y + view.size.y - 26.0f), IM_COL32(150, 230, 255, 255), text.c_str());
+        return &clientMesh_.debug;
+    }
+    return nullptr;
+}
+
+void NavigationEditor::drawAgents(const SceneOverlay& view, const NavigationSystem& system, Vec3 eye) {
+    const World& world = *view.world;
+    const NavigationSettings& settings = context_->projectSettings().get<NavigationSettings>();
+    const ComponentId agentId = world.registry().idOf(kNavAgentName);
+    if (agentId == kInvalidComponent) return;
+    auto statusColor = [](uint32_t status) -> ImU32 {
+        switch (static_cast<NavStatus>(status)) {
+            case NavStatus::Pending: return IM_COL32(240, 220, 80, 255);
+            case NavStatus::Moving: return IM_COL32(90, 230, 120, 255);
+            case NavStatus::Arrived: return IM_COL32(90, 160, 255, 255);
+            case NavStatus::Failed: return IM_COL32(240, 80, 80, 255);
+            case NavStatus::OnLink: return IM_COL32(200, 120, 255, 255);
+            default: return IM_COL32(170, 170, 170, 255);
+        }
+    };
+    const float range2 = 120.0f * 120.0f;
+    uint32_t drawn = 0;
+    for (EntityId e : world.entitiesWith(agentId)) {
+        const Transform* t = world.get<Transform>(e);
+        const NavAgent* a = world.get<NavAgent>(e);
+        if (!t || !a) continue;
+        const Vec3 d = t->position - eye;
+        if (d.x * d.x + d.z * d.z > range2 || ++drawn > 4000) continue;
+        const NavAgentState* s = world.get<NavAgentState>(e);
+        const ImU32 color = statusColor(s ? s->status : 0);
+        const float r = a->agentType < settings.agentTypes.size() ? settings.agentTypes[a->agentType].radius : 0.4f;
+        Vec3 prev = t->position + Vec3{r, 0.05f, 0.0f};
+        for (int k = 1; k <= 12; ++k) {
+            const float ang = 6.2831853f * static_cast<float>(k) / 12.0f;
+            const Vec3 p = t->position + Vec3{std::cos(ang) * r, 0.05f, std::sin(ang) * r};
+            view.line(prev, p, color, e == view.selected ? 2.5f : 1.5f);
+            prev = p;
+        }
+        if (s) view.line(t->position + Vec3{0.0f, 0.1f, 0.0f}, t->position + Vec3{0.0f, 0.1f, 0.0f} + s->velocity * 0.5f, color, 1.5f);
+    }
+    // the selected agent
+    NavigationSystem::AgentDebug dbg;
+    if (view.selected == kInvalidEntity || !system.debugAgent(view.selected, dbg)) return;
+    const Vec3 up{0.0f, 0.15f, 0.0f};
+    Vec3 prev = dbg.position + up;
+    for (const Vec3& c : dbg.corners) {
+        view.line(prev, c + up, IM_COL32(255, 255, 255, 230), 2.0f);
+        ImVec2 sc;
+        if (view.project(c + up, sc)) view.draw->AddCircleFilled(sc, 3.5f, IM_COL32(255, 255, 255, 230));
+        prev = c + up;
+    }
+    ImVec2 st;
+    if (view.project(dbg.target + up, st)) view.draw->AddCircle(st, 7.0f, dbg.partial ? IM_COL32(255, 200, 60, 255) : IM_COL32(255, 255, 255, 255), 0, 2.0f);
+    const Vec3 at = dbg.position + Vec3{0.0f, 0.3f, 0.0f};
+    view.line(at, at + dbg.desiredVelocity * 0.5f, IM_COL32(255, 220, 60, 255), 2.5f);   // where steering wants to go
+    view.line(at, at + dbg.velocity * 0.5f, IM_COL32(90, 230, 120, 255), 2.5f);          // after avoidance
+    static const char* const kStatus[] = {"Idle", "Pending", "Moving", "Arrived", "Failed", "OnLink"};
+    const NavAgentState* s = world.get<NavAgentState>(view.selected);
+    std::string text = dbg.status < 6 ? kStatus[dbg.status] : "?";
+    if (s) text += trf("  {:.1f} m left  {:.1f} m/s", s->remainingDistance, std::sqrt(dbg.velocity.x * dbg.velocity.x + dbg.velocity.z * dbg.velocity.z));
+    if (dbg.partial) text += std::string("  ") + tr("(path planned further on the way)");
+    ImVec2 sp;
+    if (view.project(dbg.position + Vec3{0.0f, 2.2f, 0.0f}, sp)) {
+        view.draw->AddText(ImVec2(sp.x + 1.0f, sp.y + 1.0f), IM_COL32(0, 0, 0, 200), text.c_str());
+        view.draw->AddText(sp, statusColor(dbg.status), text.c_str());
     }
 }
 
@@ -964,7 +1118,8 @@ void NavigationEditor::registerTools(ToolRegistry& tools) {
         .title = "Navigation mesh status",
         .description = "The navigation mesh of the edited scene's map: where it is kept, whether it is baked, tiles / polygons / bytes per "
                        "agent type, how many tiles are out of date (the scene changed since the bake), a running bake's progress, and "
-                       "notes (colliders not marked Static, missing collision files).",
+                       "notes (colliders not marked Static, missing collision files). Also the graph of long paths per agent type (portals, "
+                       "bytes) and, in play mode, every server instance's navigation: agents, moving, waiting for a path, ms per tick.",
         .input = ToolSchema(),
         .readOnly = true,
         .handler = [this](const ToolArgs&, ToolCall&) {

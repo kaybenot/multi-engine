@@ -64,6 +64,9 @@ json status(ServerHost& server) {
                              {"awakeCells", i->simulation().awakeCount()},
                              {"tickMs", i->stats().tickMsAverage},
                              {"bytes", i->world().approximateBytes()}});
+        json systems = json::object();
+        i->describeSystems(systems);  // packages' systems (navigation: agents, ms per tick, ...)
+        if (!systems.empty()) instances.back()["systems"] = std::move(systems);
     }
     return {{"ok", true},
             {"tick", server.currentTick()},

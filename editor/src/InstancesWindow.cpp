@@ -2,6 +2,7 @@
 // in play mode, Window > Server > Maps and > Instances (play mode, or a dedicated server through its
 // admin channel), where each test client starts, and the MCP tools for instances.
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <format>
 #include <cstring>
@@ -276,6 +277,20 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                             ImGui::PopID();
                         }
                         if (players.empty()) ImGui::TextDisabled("%s", tr("No players."));
+                        // what the packages' systems say about the instance (HostSystem::describe): one line each
+                        if (const auto systems = instance->find("systems"); systems != instance->end() && systems->is_object())
+                            for (const auto& [name, entry] : systems->items()) {
+                                const std::string title = entry.value("title", name);
+                                std::string line = tr(title.c_str());
+                                for (const json& v : entry.value("values", json::array())) {
+                                    if (!v.is_array() || v.size() != 2 || !v[0].is_string() || !v[1].is_number()) continue;
+                                    const std::string what = v[0].get<std::string>();
+                                    const double x = v[1].get<double>();
+                                    line += "  |  " + std::string(tr(what.c_str())) + " " +
+                                            (x == std::floor(x) && std::abs(x) < 1e15 ? std::to_string(static_cast<long long>(x)) : std::format("{:.2f}", x));
+                                }
+                                ImGui::TextDisabled("%s", line.c_str());
+                            }
                         ImGui::TreePop();
                     }
                     ImGui::PopID();

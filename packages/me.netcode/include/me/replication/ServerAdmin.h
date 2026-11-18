@@ -37,7 +37,8 @@ const std::vector<AdminCommandInfo>& adminCommands();
 
 // Runs a command on the server (on the server's thread, between ticks).
 //   status | list_instances            -> {tick, players, maps: [{name, policy}], instances: [{id, map, name,
-//                                          players: [{id, entity}], locked, entities, awakeCells, tickMs, bytes}]}
+//                                          players: [{id, entity}], locked, entities, awakeCells, tickMs, bytes,
+//                                          systems?: {name: {title, values: [[label, number]]}} (HostSystem::describe)}]}
 //   transfer_player {player, map | instance, spawn?}
 //   create_instance {map}              -> {instance}
 //   close_instance {instance}

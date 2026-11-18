@@ -52,6 +52,7 @@ public:
     ~NavigationSystem() override;
 
     void update(World& world, float dt) override;
+    void describe(nlohmann::json& out) const override;  // agents, paths, ms per tick (the Instances window)
 
     const NavigationSettings& settings() const { return settings_; }
     const nav::NavMeshSet* meshes() const { return meshes_.get(); }
@@ -92,6 +93,7 @@ public:
         // gather, correction, requests, scatter: wall time; steering, avoidance, movement: CPU time of all threads
         float msGather = 0, msCorrect = 0, msRequests = 0, msSteer = 0, msAvoid = 0, msMove = 0, msScatter = 0;
         float msTotal = 0;
+        float msAverage = 0;        // msTotal over the last second or so (the editor's Instances window)
         size_t pathBytes = 0;       // the pool of paths
         size_t pathsInUse = 0;
         uint32_t obstacles = 0;     // carving obstacles in the instance's private meshes

@@ -153,7 +153,7 @@ public sealed class CameraSystem : ClientSystem
 }
 ```
 
-Moving relative to the camera: the camera's `Transform.Forward` / `Transform.Right`, or its `Yaw`. The cursor as a ray into the world: `camera.ScreenPointToRay(transform, Input.MousePosition, Input.ViewSize, out origin, out direction)`.
+Moving relative to the camera: the camera's `Transform.Forward` / `Transform.Right`, or its `Yaw`. The cursor as a ray into the world: `camera.ScreenPointToRay(transform, Input.MousePosition, Input.ViewSize, out origin, out direction)`; the whole chain up to a unit's destination on the navigation mesh: [From a click to a point in the world](click-to-world.md).
 
 ## Editor: the Scene and Game views
 

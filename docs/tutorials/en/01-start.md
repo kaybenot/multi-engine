@@ -10,6 +10,7 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 | [4. Coins](coins.md) | RPC messages both ways, validation on the server, events, fields only the owner sees |
 | [5. Saving and building](saving-and-build.md) | a database without SQL, the Database window, a server and a client that run without the editor |
 | [6. A single-player game](singleplayer.md) | the local server, a main menu (`Session`), pause, saving into slots, back to multiplayer |
+| [7. A first NPC walking on a navigation mesh](first-npc.md) | the navigation mesh (bake), a `NavAgent`, `Navigation.SetDestination`, agents in play mode |
 
 ## Before you start
 

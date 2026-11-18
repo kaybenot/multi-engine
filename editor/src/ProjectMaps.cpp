@@ -152,7 +152,11 @@ std::vector<PlayMap> EditorApp::playMaps(std::string& startMap) {
     if (startMap.empty()) {  // the open scene is in no map: it runs as a map of its own
         std::string name = edit_.file().empty() ? std::string("Untitled") : pathToUtf8(edit_.file().stem());
         while (std::any_of(out.begin(), out.end(), [&](const PlayMap& p) { return p.map.name == name; })) name += "*";
-        out.push_back(PlayMap::fromScene(name, openJson));
+        PlayMap pm = PlayMap::fromScene(name, openJson);
+        // where its file is (it still runs from the JSON above, unsaved changes included): files kept next to the
+        // scene, like its navigation mesh, are found from it
+        if (!edit_.file().empty()) pm.map.scenes.push_back(relativePath(edit_.file()));
+        out.push_back(std::move(pm));
         startMap = name;
     }
     return out;

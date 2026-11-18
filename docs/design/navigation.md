@@ -140,7 +140,7 @@ Assets/Maps/Overworld.navmesh/          (mapa bez .map: Assets/Scenes/Level.navm
   modyfikatorów, linki, woda) i ustawienia bake'u typu agenta. Bake przyrostowy przelicza tylko kafle,
   których hash się zmienił.
 * Build gry: folder `.navmesh` jest w `Assets/`, więc `copyContent` kopiuje go na serwer i klienta. Klient
-  bez „Navmesh na kliencie” go nie potrzebuje — build pomija go wtedy po stronie klienta (etap 8).
+  bez „Navmesh na kliencie” go nie potrzebuje — build pomija go wtedy po stronie klienta (klient, który nie uruchamia serwera lokalnego).
 
 ### 2.4 Bake (edytor, w tle)
 
@@ -530,6 +530,42 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
   streamer: komórka wczytana → zapytanie w niej działa, poza nią nie; zamiana komórek; pusta lista → zero kafli;
   folder bez streamingu odrzucony.
 
+* **Etap 8 — klient, edytor, dokumentacja, sample**. Statystyki systemów w statusie serwera: `HostSystem` dostał
+  `describe(json&)` (domyślnie nic), `MapInstance::describeSystems`, a `ServerAdmin::status` dokłada do każdej
+  instancji `systems: {nazwa: {title, values: [[etykieta, liczba]]}}`. Okno Instancje rysuje to generycznie (tytuł i
+  etykiety przez `tr()`, tłumaczenia w `locales/pl.json` pakietu) — rdzeń edytora nie zna nawigacji, a to samo
+  widzi serwer dedykowany przez protokół administracyjny. Nawigacja podaje: agenci, w ruchu, czeka na ścieżkę, ms na
+  tick (średnia wykładnicza ~1 s), przeszkody wycinające, własny navmesh instancji.
+* **Debug w trybie gry** (nakładka widoku sceny pakietu): świat serwera — instancja szukana po `&instance->world() ==
+  view.world` (serwer trybu gry tickuje synchronicznie w `update` edytora, więc rysowanie czyta stan bez blokad);
+  agenci w promieniu 120 m od kamery (do 4000): okrąg w kolorze statusu, linia prędkości; zaznaczony:
+  `NavigationSystem::debugAgent` (rogi korytarza, cel, prędkość zamierzona / po ORCA, status, ile zostało, czy
+  ścieżka jest częściowa). Świat klienta mapy streamingowej: navmesh klienta (`NavMeshStreamer`, przeliczany do
+  rysowania, gdy zmieni się liczba kafli) zamiast zbake'owanego i licznik komórek. `navmesh_status` (MCP) dostał
+  graf (portale, bajty) i stan instancji w trybie gry.
+  Navmesh klienta jest rysowany w widoku Sceny, gdy ten pokazuje świat klienta, a nie w oknie Gra: Gra to obraz
+  gracza bez nakładek edytora (zasada edytora, podręcznik „Wejście i kamery”).
+* **Błąd znaleziony samplem**: tryb gry dla sceny spoza mapy robił `MapDefinition` bez `scenes` (scena idzie jako JSON z
+  niezapisanymi zmianami), więc `navMeshFolder` nie wiedział, gdzie leży navmesh (bake w edytorze kładzie go obok
+  sceny): „map … has no file to keep a navigation mesh next to”. Edytor wpisuje teraz ścieżkę sceny do definicji
+  mapy (serwer dalej ładuje scenę z JSON-a). Testy C++ tego nie widziały, bo dają system z navmeshem w pamięci.
+* **Sample** (`Samples~`): scena z geometrią (encje Static z `Collider` i `Model`), markery C# (`Guard`,
+  `PatrolPoint`, `Chaseable`, `Runner`; `CrowdSpawner`, `CrowdGate`) ze stanem w komponentach (reguła ME107), system
+  serwera dodaje `NavAgent` przy pierwszym ticku (plik sceny nie ma domyślnych wartości konstruktora C#). Gracz bez
+  postaci (nowy projekt) dostaje encję-widza w środku sceny — klient widzi tylko encje w zasięgu swojego widza.
+  Sprawdzone w edytorze (MCP): strażnik patroluje, goni, szuka i łapie; 300 przechodniów (1,3–1,8 ms na tick w
+  buildzie Debug) zbiera się przy bramie przez pole przepływu. Kod sampli kompiluje `TutorialSnippets` (jak
+  sample innych pakietów).
+* **Build gry**: klient, który nie uruchamia serwera lokalnego i nie ma „Navmesh na klientach”, nie dostaje folderów
+  `*.navmesh` (`copyContent` z flagą; ustawienie czytane z sekcji JSON `Navigation`, bez zależności od pakietu).
+* **Edytor**: zestaw navmesha do wyświetlania (`createNavMeshSet` z bake'u) ma teraz `folder`, więc graf długich
+  tras czyta się z pliku także po ponownym uruchomieniu edytora.
+* **Dokumentacja**: strony pakietu PL/EN (agenci, zapytania, obszary i linki, przeszkody, otwarte światy, edytor,
+  wydajność), tutorial 7 „Pierwszy NPC chodzący po navmeshu” (kod kompilowany przez `TutorialSnippets`), strona
+  podręcznika „Od kliknięcia do punktu w świecie” (łańcuch `Input.MousePosition` → `ScreenPointToRay` →
+  `Physics.Raycast` / `Navigation.Raycast` → RPC → `SamplePosition` → `SetDestination` / `FindPath`; przykłady
+  skompilowane w projekcie testowym), sekcja i wiersz tabeli pakietów w README.
+
 ---
 
 ## 5. Otwarte sprawy
@@ -565,6 +601,9 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
   zamknięte przejście; dokładne wyszukiwanie to wykrywa (portal nieosiągalny → nowy plan, po trzech odcinkach bez
   postępu — bez grafu). Propozycja: koszt krawędzi grafu × nieskończoność dla portali w kaflach z wyłączonymi
   polygonami (per instancja: mała tablica nadpisań).
+* Debug agentów na serwerze dedykowanym: okno Instancje pokazuje statystyki (protokół administracyjny), ale rysowanie
+  ścieżek i prędkości działa tylko dla serwera trybu gry w procesie edytora. Propozycja: komenda administracyjna
+  z agentami w prostokącie (pozycje, status, rogi zaznaczonego) i ta sama nakładka zasilana z niej.
 
 ---
 
@@ -578,4 +617,4 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 - [x] 5. Obszary i linki
 - [x] 6. Przeszkody dynamiczne
 - [x] 7. Otwarty świat
-- [ ] 8. Klient, edytor, dokumentacja, sample
+- [x] 8. Klient, edytor, dokumentacja, sample

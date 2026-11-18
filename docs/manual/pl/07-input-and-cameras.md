@@ -153,7 +153,7 @@ public sealed class CameraSystem : ClientSystem
 }
 ```
 
-Ruch względem kamery: `Transform.Forward` / `Transform.Right` kamery albo jej `Yaw`. Kursor → promień w świecie: `camera.ScreenPointToRay(transform, Input.MousePosition, Input.ViewSize, out origin, out direction)`.
+Ruch względem kamery: `Transform.Forward` / `Transform.Right` kamery albo jej `Yaw`. Kursor → promień w świecie: `camera.ScreenPointToRay(transform, Input.MousePosition, Input.ViewSize, out origin, out direction)`; cały łańcuch aż do celu jednostki na navmeshu: [Od kliknięcia do punktu w świecie](click-to-world.md).
 
 ## Edytor: widoki Scena i Gra
 

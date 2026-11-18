@@ -27,5 +27,17 @@
   ],
   "managed": [
     "MultiEngine.Navigation"
+  ],
+  "samples": [
+    {
+      "displayName": "Patrol and Chase",
+      "description": "A guard walks its patrol points; when it sees the runner (Navigation.Linecast on the mesh) it chases it, then searches where it saw it last and returns to the patrol. Game code only sets destinations and reads NavAgentState. Open PatrolAndChase.scene, bake its navigation mesh (Window > Tools > Navigation > Bake) and press Play.",
+      "path": "Samples~/PatrolAndChase"
+    },
+    {
+      "displayName": "Crowd",
+      "description": "300 walkers on a plaza wander and avoid each other; every 20 seconds the whole crowd goes to one gate, sharing one flow field. Open Crowd.scene, bake its navigation mesh (Window > Tools > Navigation > Bake) and press Play; the Instances window shows the cost per tick.",
+      "path": "Samples~/Crowd"
+    }
   ]
 }

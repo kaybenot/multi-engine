@@ -186,6 +186,10 @@ public:
             if (T* t = dynamic_cast<T*>(s.get())) return t;
         return nullptr;
     }
+    // The statistics of every system (HostSystem::describe) into `out`, a JSON object.
+    void describeSystems(nlohmann::json& out) const {
+        for (const auto& s : systems_) s->describe(out);
+    }
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }

@@ -1,0 +1,810 @@
+{
+  "entities": [
+    {
+      "components": {
+        "MultiEngine.Camera": {
+          "clearColor": 4280557340,
+          "farClip": 2000,
+          "fieldOfView": 60,
+          "nearClip": 0.1,
+          "orthographicSize": 5,
+          "priority": 0,
+          "projection": 0
+        },
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Main Camera"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            42,
+            46
+          ],
+          "rotation": [
+            -0.3826834323650898,
+            0,
+            0,
+            0.9238795325112867
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "id": 1
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Floor"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            -1,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            64,
+            1,
+            64
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4286416780
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 2
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Fountain"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            6,
+            1.2,
+            6
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4290680430
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 3
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Pillar"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            14,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            4,
+            1.2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4291022290
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 4
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Pillar"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            7.000000000000002,
+            0,
+            12.12435565298214
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            4,
+            1.2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4291022290
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 5
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Pillar"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -6.9999999999999964,
+            0,
+            12.124355652982143
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            4,
+            1.2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4291022290
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 6
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Pillar"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -14,
+            0,
+            1.7145055188062944e-15
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            4,
+            1.2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4291022290
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 7
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Pillar"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -7.000000000000006,
+            0,
+            -12.124355652982139
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            4,
+            1.2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4291022290
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 8
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Pillar"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            7.000000000000002,
+            0,
+            -12.12435565298214
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            4,
+            1.2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4291022290
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 9
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Bench"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -20,
+            0,
+            12
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            6,
+            0.8,
+            1.2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4282145400
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 10
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Bench"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            20,
+            0,
+            -12
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            6,
+            0.8,
+            1.2
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4282145400
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 11
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Bench"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -12,
+            0,
+            -22
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            0.8,
+            6
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4282145400
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 12
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Bench"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            12,
+            0,
+            22
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            0.8,
+            6
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4282145400
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 13
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "North gate"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            -29
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.Crowd.CrowdGate": {
+          "Order": 0
+        }
+      },
+      "id": 14
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "East gate"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            29,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.Crowd.CrowdGate": {
+          "Order": 1
+        }
+      },
+      "id": 15
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "South gate"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            29
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.Crowd.CrowdGate": {
+          "Order": 2
+        }
+      },
+      "id": 16
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "West gate"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            -29,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.Crowd.CrowdGate": {
+          "Order": 3
+        }
+      },
+      "id": 17
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Crowd spawner"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            9
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Samples.Crowd.CrowdSpawner": {
+          "Count": 300
+        }
+      },
+      "id": 18
+    }
+  ],
+  "version": 3
+}

@@ -10,6 +10,7 @@ Te tutoriale prowadzą od pustego projektu do małej gry sieciowej: kilku graczy
 | [4. Monety](coins.md) | wiadomości RPC w obie strony, sprawdzanie na serwerze, zdarzenia, pola widoczne tylko dla właściciela |
 | [5. Zapis i build](saving-and-build.md) | baza danych bez SQL, okno Baza danych, gotowy serwer i klient poza edytorem |
 | [6. Gra jednoosobowa](singleplayer.md) | serwer lokalny, menu główne (`Session`), pauza, zapis w slotach, powrót do gry wieloosobowej |
+| [7. Pierwszy NPC chodzący po navmeshu](first-npc.md) | navmesh (bake), agent `NavAgent`, `Navigation.SetDestination`, debug agentów w trybie gry |
 
 ## Zanim zaczniesz
 
