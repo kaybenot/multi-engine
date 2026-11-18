@@ -1,0 +1,28 @@
+{
+  "id": "me.navigation",
+  "displayName": "Navigation",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Simulation",
+  "description": "Navigation meshes (Recast) baked in the background, tile by tile and incrementally, and agents that walk on them (Detour): thousands of NPCs per map instance in a data-oriented system of the server - path requests within a fixed budget per tick, steering along corridors, reciprocal avoidance, Direct movement for crowds or the CharacterController, areas with costs, links (jumps, ladders), carving obstacles, sleeping cells. Queries for game code on the server (and on clients when switched on): SamplePosition, Raycast, Linecast, FindPath.",
+  "author": "Multi Engine",
+  "url": "https://github.com/recastnavigation/recastnavigation",
+  "dependencies": {
+    "me.netcode": "^0.4.0"
+  },
+  "optionalDependencies": {
+    "me.physics": "^0.4.0",
+    "me.terrain": "^0.4.0",
+    "me.water": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ]
+}

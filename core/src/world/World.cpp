@@ -112,6 +112,13 @@ const std::vector<ComponentId>* World::componentsOf(EntityId e) const {
     return it == entities_.end() ? nullptr : &it->second.components;
 }
 
+int64_t World::denseIndex(ComponentId c, EntityId e) const {
+    if (c >= pools_.size()) return -1;
+    const Pool& pool = pools_[c];
+    auto found = pool.index.find(e);
+    return found == pool.index.end() ? -1 : static_cast<int64_t>(found->second);
+}
+
 const std::vector<EntityId>& World::entitiesWith(ComponentId c) const {
     return c < pools_.size() ? pools_[c].dense : kEmpty;
 }

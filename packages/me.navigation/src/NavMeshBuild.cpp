@@ -1,0 +1,970 @@
+// Baking navigation meshes with Recast: what a world is made of (gatherBakeInput) and the tiles of
+// every agent type (bakeNavMesh), in parallel and incrementally (input hash per tile).
+#include "me/navigation/NavMeshBuild.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+#include <DetourCommon.h>
+#include <DetourNavMesh.h>
+#include <DetourNavMeshBuilder.h>
+#include <DetourTileCacheBuilder.h>
+#include <Recast.h>
+
+#include "me/assets/AssetDatabase.h"
+#include "me/core/Hash.h"
+#include "me/core/Log.h"
+#include "me/core/Math.h"
+#include "me/navigation/NavigationComponents.h"
+#include "me/physics/CollisionMesh.h"
+#include "me/physics/PhysicsComponents.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+namespace me::nav {
+
+namespace {
+
+constexpr uint64_t kAlgorithmVersion = 3;  // bump when the tile building changes: every tile is built again
+
+uint64_t hashBytes(const void* data, size_t size, uint64_t h) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+template <class T>
+uint64_t hashValue(const T& v, uint64_t h) {
+    return hashBytes(&v, sizeof(T), h);
+}
+
+
+// ---------------------------------------------------------------- primitives
+
+void addTriangle(MeshSource& m, Vec3 a, Vec3 b, Vec3 c) {
+    const auto base = static_cast<int32_t>(m.vertices.size() / 3);
+    for (Vec3 v : {a, b, c}) {
+        m.vertices.push_back(v.x);
+        m.vertices.push_back(v.y);
+        m.vertices.push_back(v.z);
+    }
+    m.triangles.push_back(base);
+    m.triangles.push_back(base + 1);
+    m.triangles.push_back(base + 2);
+}
+
+// Sphere / capsule as a coarse mesh (they are obstacles; nobody walks on top of a ball).
+void appendCapsule(MeshSource& m, Vec3 center, float radius, float halfCylinder, const Quat& rotation) {
+    const int rings = 6, segments = 12;
+    auto point = [&](int ring, int seg) {
+        // ring 0 = top pole, rings = bottom pole; the upper half is lifted, the lower lowered
+        const float phi = 3.14159265f * static_cast<float>(ring) / rings;
+        const float theta = 6.2831853f * static_cast<float>(seg) / segments;
+        Vec3 p{radius * std::sin(phi) * std::cos(theta), radius * std::cos(phi), radius * std::sin(phi) * std::sin(theta)};
+        p.y += ring <= rings / 2 ? halfCylinder : -halfCylinder;
+        return center + rotate(rotation, p);
+    };
+    for (int r = 0; r < rings; ++r)
+        for (int s = 0; s < segments; ++s) {
+            const Vec3 a = point(r, s), b = point(r, s + 1), c = point(r + 1, s + 1), d = point(r + 1, s);
+            addTriangle(m, a, b, c);
+            addTriangle(m, a, c, d);
+        }
+    // the cylinder between the halves is covered by the two rings at the equator (same angle, shifted)
+    for (int s = 0; s < segments; ++s) {
+        const float t0 = 6.2831853f * static_cast<float>(s) / segments, t1 = 6.2831853f * static_cast<float>(s + 1) / segments;
+        const Vec3 a = center + rotate(rotation, {radius * std::cos(t0), halfCylinder, radius * std::sin(t0)});
+        const Vec3 b = center + rotate(rotation, {radius * std::cos(t1), halfCylinder, radius * std::sin(t1)});
+        const Vec3 c = center + rotate(rotation, {radius * std::cos(t1), -halfCylinder, radius * std::sin(t1)});
+        const Vec3 d = center + rotate(rotation, {radius * std::cos(t0), -halfCylinder, radius * std::sin(t0)});
+        addTriangle(m, a, b, c);
+        addTriangle(m, a, c, d);
+    }
+}
+
+// ---------------------------------------------------------------- reading the world
+
+uint32_t fieldOffset(const ComponentRegistry& reg, ComponentId c, const char* name, uint32_t size) {
+    if (c == kInvalidComponent) return UINT32_MAX;
+    for (const FieldDesc& f : reg.get(c).fields)
+        if (f.name == name && f.size == size) return f.offset;
+    return UINT32_MAX;
+}
+template <class T>
+T readField(const void* component, uint32_t offset, T fallback) {
+    if (!component || offset == UINT32_MAX) return fallback;
+    T v;
+    std::memcpy(&v, static_cast<const uint8_t*>(component) + offset, sizeof(T));
+    return v;
+}
+
+// A Mesh collider's triangles, read once per asset during one gather.
+struct MeshFileCache {
+    const AssetDatabase* assets = nullptr;
+    std::unordered_map<uint64_t, std::shared_ptr<CollisionMesh>> meshes;
+    std::shared_ptr<CollisionMesh> get(uint64_t asset, std::vector<std::string>& notes) {
+        if (auto it = meshes.find(asset); it != meshes.end()) return it->second;
+        std::shared_ptr<CollisionMesh> mesh;
+        if (assets && asset) {
+            auto m = std::make_shared<CollisionMesh>();
+            std::string error;
+            if (readCollisionMesh(assets->importedPath(asset, ".col"), *m, &error)) mesh = std::move(m);
+            else notes.push_back("collision mesh of asset " + AssetDatabase::idToString(asset) + ": " + error);
+        }
+        meshes[asset] = mesh;
+        return mesh;
+    }
+};
+
+}  // namespace
+
+void appendBox(MeshSource& m, Vec3 center, Vec3 h, const Quat& rotation) {
+    Vec3 p[8];
+    for (int i = 0; i < 8; ++i) p[i] = center + rotate(rotation, Vec3{(i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z});
+    // faces as quads; both windings are walkable (rasterization below), so the order only has to be a quad
+    const int faces[6][4] = {{2, 6, 7, 3}, {0, 1, 5, 4}, {0, 2, 3, 1}, {4, 5, 7, 6}, {0, 4, 6, 2}, {1, 3, 7, 5}};
+    for (const auto& f : faces) {
+        addTriangle(m, p[f[0]], p[f[1]], p[f[2]]);
+        addTriangle(m, p[f[0]], p[f[2]], p[f[3]]);
+    }
+}
+
+void finishSource(MeshSource& m) {
+    m.bounds = Bounds{};
+    for (size_t i = 0; i + 2 < m.vertices.size(); i += 3) m.bounds.add(Vec3{m.vertices[i], m.vertices[i + 1], m.vertices[i + 2]});
+    uint64_t h = 14695981039346656037ull;
+    h = hashBytes(m.vertices.data(), m.vertices.size() * sizeof(float), h);
+    h = hashBytes(m.triangles.data(), m.triangles.size() * sizeof(int32_t), h);
+    m.hash = h;
+}
+
+BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings, const AssetDatabase* assets) {
+    BakeInput in;
+    in.settings = settings;
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId transformId = reg.idOf(kTransformName);
+    if (transformId == kInvalidComponent) return in;
+    const ComponentId colliderId = reg.idOf(kColliderName), bodyId = reg.idOf(kRigidBodyName), characterId = reg.idOf(kCharacterControllerName);
+    const ComponentId staticId = reg.idOf("MultiEngine.Static"), modelId = reg.idOf("MultiEngine.Model");
+    const ComponentId terrainId = reg.idOf("MultiEngine.Terrain"), waterId = reg.idOf("MultiEngine.WaterSurface");
+    const ComponentId modifierId = reg.idOf(kNavModifierName), linkId = reg.idOf(kNavLinkName), obstacleId = reg.idOf(kNavObstacleName);
+    const uint32_t modelMesh = fieldOffset(reg, modelId, "mesh", 8);
+    MeshFileCache files{assets, {}};
+
+    // colliders of Static entities: what the level is made of
+    if (colliderId != kInvalidComponent) {
+        std::vector<EntityId> entities(world.entitiesWith(colliderId).begin(), world.entitiesWith(colliderId).end());
+        std::sort(entities.begin(), entities.end());  // the same order every time (hashes, notes)
+        for (EntityId e : entities) {
+            const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!c || !t || c->trigger) continue;
+            if (characterId != kInvalidComponent && world.has(characterId, e)) continue;
+            if (obstacleId != kInvalidComponent && world.has(obstacleId, e)) continue;  // dynamic obstacles are not baked
+            if (const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world.get(bodyId, e)) : nullptr;
+                rb && rb->motion != static_cast<uint32_t>(BodyMotion::Static))
+                continue;
+            if (c->layer < 32 && !(settings.bake.physicsLayers >> c->layer & 1u)) continue;
+            if (staticId != kInvalidComponent && !world.has(staticId, e)) {
+                ++in.skippedNotStatic;
+                continue;
+            }
+            const Quat rot = normalize(t->rotation);
+            const Vec3 s = t->scale;
+            MeshSource m;
+            switch (static_cast<ColliderShape>(c->shape)) {
+                case ColliderShape::Mesh: {
+                    uint64_t asset = c->mesh;
+                    if (!asset) asset = readField<uint64_t>(world.get(modelId, e), modelMesh, 0);
+                    std::shared_ptr<CollisionMesh> mesh = asset ? files.get(asset, in.notes) : nullptr;
+                    if (!mesh) {  // like physics: a 1 m box until the model has a collision file
+                        appendBox(m, t->position + rotate(rot, Vec3{0.0f, 0.5f * s.y, 0.0f}), Vec3{0.5f * std::abs(s.x), 0.5f * std::abs(s.y), 0.5f * std::abs(s.z)}, rot);
+                        break;
+                    }
+                    m.vertices.reserve(mesh->vertices.size() * 3);
+                    for (const Vec3& v : mesh->vertices) {
+                        const Vec3 w = t->position + rotate(rot, Vec3{v.x * s.x, v.y * s.y, v.z * s.z});
+                        m.vertices.push_back(w.x);
+                        m.vertices.push_back(w.y);
+                        m.vertices.push_back(w.z);
+                    }
+                    m.triangles.reserve(mesh->indices.size());
+                    for (uint32_t i : mesh->indices) m.triangles.push_back(static_cast<int32_t>(i));
+                    break;
+                }
+                case ColliderShape::Sphere: {
+                    const float r = std::max(0.01f, c->radius * std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)}));
+                    appendCapsule(m, t->position + rotate(rot, Vec3{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z}), r, 0.0f, rot);
+                    break;
+                }
+                case ColliderShape::Capsule: {
+                    const float r = std::max(0.01f, c->radius * std::max(std::abs(s.x), std::abs(s.z)));
+                    const float h = std::max(2.0f * r, c->height * std::abs(s.y));
+                    appendCapsule(m, t->position + rotate(rot, Vec3{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z}), r, 0.5f * h - r, rot);
+                    break;
+                }
+                default: {
+                    const Vec3 half{std::max(0.005f, 0.5f * std::abs(c->size.x * s.x)), std::max(0.005f, 0.5f * std::abs(c->size.y * s.y)),
+                                    std::max(0.005f, 0.5f * std::abs(c->size.z * s.z))};
+                    appendBox(m, t->position + rotate(rot, Vec3{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z}), half, rot);
+                    break;
+                }
+            }
+            if (m.triangles.empty()) continue;
+            finishSource(m);
+            in.bounds.add(m.bounds);
+            in.meshes.push_back(std::move(m));
+        }
+    }
+
+    // terrains (package me.terrain): their collision height fields
+    if (terrainId != kInvalidComponent) {
+        const uint32_t dataOffset = fieldOffset(reg, terrainId, "data", 8), collisionOffset = fieldOffset(reg, terrainId, "collision", 4);
+        std::vector<EntityId> entities(world.entitiesWith(terrainId).begin(), world.entitiesWith(terrainId).end());
+        std::sort(entities.begin(), entities.end());
+        for (EntityId e : entities) {
+            if (colliderId != kInvalidComponent && world.has(colliderId, e)) continue;  // its own collider counts instead (as in physics)
+            const void* terrain = world.get(terrainId, e);
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            const uint64_t asset = readField<uint64_t>(terrain, dataOffset, 0);
+            if (!t || !asset || !readField<uint32_t>(terrain, collisionOffset, 1)) continue;
+            if (!assets) continue;
+            auto field = std::make_shared<HeightFieldCollision>();
+            std::string error;
+            if (!readHeightFieldCollision(assets->importedPath(asset, ".hcol"), *field, &error)) {
+                in.notes.push_back("terrain " + std::to_string(e) + ": " + error + " (save the terrain to write its collision)");
+                continue;
+            }
+            HeightFieldSource hf;
+            hf.origin = t->position;
+            hf.bounds.add(t->position);
+            float lo = 1e30f, hi = -1e30f;
+            for (float h : field->heights)
+                if (h != kHeightFieldHole) {
+                    lo = std::min(lo, h);
+                    hi = std::max(hi, h);
+                }
+            if (lo > hi) continue;
+            const float extent = field->cellSize * static_cast<float>(field->samples - 1);
+            hf.bounds = Bounds{};
+            hf.bounds.add(Vec3{t->position.x, t->position.y + lo, t->position.z});
+            hf.bounds.add(Vec3{t->position.x + extent, t->position.y + hi, t->position.z + extent});
+            hf.hash = hashValue(t->position, hashValue(field->cellSize, hashValue(field->samples, 0x1234567ull)));
+            hf.field = std::move(field);
+            in.bounds.add(hf.bounds);
+            in.heightFields.push_back(std::move(hf));
+        }
+    }
+
+    // area volumes
+    if (modifierId != kInvalidComponent) {
+        std::vector<EntityId> entities(world.entitiesWith(modifierId).begin(), world.entitiesWith(modifierId).end());
+        std::sort(entities.begin(), entities.end());
+        for (EntityId e : entities) {
+            const auto* mod = static_cast<const NavModifier*>(world.get(modifierId, e));
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!mod || !t) continue;
+            VolumeSource v;
+            v.shape = mod->shape;
+            v.center = t->position;
+            const Vec3 s = t->scale;
+            if (mod->shape == static_cast<uint32_t>(NavShape::Cylinder))
+                v.halfSize = {0.5f * std::abs(mod->size.x * std::max(s.x, s.z)), 0.5f * std::abs(mod->size.y * s.y), 0.0f};
+            else
+                v.halfSize = {0.5f * std::abs(mod->size.x * s.x), 0.5f * std::abs(mod->size.y * s.y), 0.5f * std::abs(mod->size.z * s.z)};
+            v.yaw = yawOf(t->rotation);
+            v.area = mod->mode == static_cast<uint32_t>(NavModifierMode::Cut) ? kNavAreaNotWalkable : std::min<uint32_t>(mod->area, 31);
+            v.agentTypes = mod->agentTypes;
+            const float r = mod->shape == static_cast<uint32_t>(NavShape::Cylinder) ? v.halfSize.x : std::sqrt(v.halfSize.x * v.halfSize.x + v.halfSize.z * v.halfSize.z);
+            v.bounds.add(Vec3{v.center.x - r, v.center.y - v.halfSize.y, v.center.z - r});
+            v.bounds.add(Vec3{v.center.x + r, v.center.y + v.halfSize.y, v.center.z + r});
+            uint64_t h = hashValue(v.shape, 0x51ull);
+            h = hashValue(v.center, h);
+            h = hashValue(v.halfSize, h);
+            h = hashValue(v.yaw, h);
+            h = hashValue(v.area, h);
+            v.hash = hashValue(v.agentTypes, h);
+            in.volumes.push_back(v);
+        }
+    }
+
+    // links
+    if (linkId != kInvalidComponent) {
+        std::vector<EntityId> entities(world.entitiesWith(linkId).begin(), world.entitiesWith(linkId).end());
+        std::sort(entities.begin(), entities.end());
+        for (EntityId e : entities) {
+            const auto* link = static_cast<const NavLink*>(world.get(linkId, e));
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!link || !t) continue;
+            LinkSource l;
+            l.entity = e;
+            const Quat rot = normalize(t->rotation);
+            l.start = t->position + rotate(rot, link->start);
+            l.end = t->position + rotate(rot, link->end);
+            l.width = std::max(0.0f, link->width);
+            l.bidirectional = link->bidirectional != 0;
+            l.area = std::min<uint32_t>(link->area, 31);
+            l.agentTypes = link->agentTypes;
+            l.bounds.add(l.start);
+            l.bounds.add(l.end);
+            uint64_t h = hashValue(l.entity, 0x77ull);
+            h = hashValue(l.start, h);
+            h = hashValue(l.end, h);
+            h = hashValue(l.width, h);
+            h = hashValue(l.bidirectional, h);
+            h = hashValue(l.area, h);
+            l.hash = hashValue(l.agentTypes, h);
+            in.links.push_back(l);
+        }
+    }
+
+    // water (package me.water): read by field names, like physics reads terrains
+    if (waterId != kInvalidComponent) {
+        const uint32_t typeOffset = fieldOffset(reg, waterId, "type", 4), sizeOffset = fieldOffset(reg, waterId, "size", 12);
+        std::vector<EntityId> entities(world.entitiesWith(waterId).begin(), world.entitiesWith(waterId).end());
+        std::sort(entities.begin(), entities.end());
+        for (EntityId e : entities) {
+            const void* water = world.get(waterId, e);
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!water || !t) continue;
+            WaterSource w;
+            w.ocean = readField<uint32_t>(water, typeOffset, 0) == 0;
+            w.height = t->position.y;
+            w.center = t->position;
+            if (!w.ocean) {
+                const Vec3 size = readField<Vec3>(water, sizeOffset, Vec3{50.0f, 10.0f, 50.0f});
+                w.halfX = 0.5f * std::abs(size.x * t->scale.x);
+                w.halfZ = 0.5f * std::abs(size.z * t->scale.z);
+                w.depth = std::abs(size.y * t->scale.y);
+                w.yaw = yawOf(t->rotation);
+                const float r = std::sqrt(w.halfX * w.halfX + w.halfZ * w.halfZ);
+                w.bounds.add(Vec3{w.center.x - r, w.height - w.depth, w.center.z - r});
+                w.bounds.add(Vec3{w.center.x + r, w.height, w.center.z + r});
+            }
+            uint64_t h = hashValue(w.ocean, 0x99ull);
+            h = hashValue(w.center, h);
+            h = hashValue(w.halfX, h);
+            h = hashValue(w.halfZ, h);
+            h = hashValue(w.depth, h);
+            w.hash = hashValue(w.yaw, h);
+            in.waters.push_back(w);
+        }
+    }
+    if (in.skippedNotStatic)
+        in.notes.push_back(std::to_string(in.skippedNotStatic) + " colliders are not marked Static and are not part of the navigation mesh");
+    return in;
+}
+
+// ---------------------------------------------------------------- tiles
+
+const TileData* AgentMesh::find(int32_t x, int32_t z) const {
+    auto it = std::lower_bound(tiles.begin(), tiles.end(), std::pair{z, x}, [](const TileData& t, const std::pair<int32_t, int32_t>& k) {
+        return t.z != k.first ? t.z < k.first : t.x < k.second;
+    });
+    return it != tiles.end() && it->x == x && it->z == z ? &*it : nullptr;
+}
+
+const AgentMesh* NavMeshBake::find(const std::string& agentName) const {
+    for (const AgentMesh& a : agents)
+        if (a.type.name == agentName) return &a;
+    return nullptr;
+}
+
+namespace {
+
+// Recast's view of one agent type.
+struct AgentConfig {
+    rcConfig cfg{};
+    float tileSize = 32.0f;
+    uint64_t settingsHash = 0;
+    const NavAgentType* type = nullptr;
+    uint32_t index = 0;
+};
+
+AgentConfig agentConfig(const NavigationSettings& s, uint32_t agentIndex) {
+    AgentConfig a;
+    a.type = &s.agentTypes[agentIndex];
+    a.index = agentIndex;
+    const NavBakeSettings& b = s.bake;
+    rcConfig& c = a.cfg;
+    c.cs = std::clamp(b.cellSize, 0.05f, 2.0f);
+    c.ch = std::clamp(b.cellHeight, 0.02f, 1.0f);
+    c.walkableSlopeAngle = std::clamp(a.type->maxSlope, 0.0f, 1.55f) * 180.0f / 3.14159265f;
+    c.walkableHeight = static_cast<int>(std::ceil(a.type->height / c.ch));
+    c.walkableClimb = static_cast<int>(std::floor(a.type->maxClimb / c.ch));
+    c.walkableRadius = static_cast<int>(std::ceil(a.type->radius / c.cs));
+    c.maxEdgeLen = static_cast<int>(b.maxEdgeLength / c.cs);
+    c.maxSimplificationError = b.maxSimplificationError;
+    c.minRegionArea = static_cast<int>(b.minRegionArea / (c.cs * c.cs));
+    c.mergeRegionArea = static_cast<int>(b.mergeRegionArea / (c.cs * c.cs));
+    c.maxVertsPerPoly = DT_VERTS_PER_POLYGON;
+    c.borderSize = c.walkableRadius + 3;
+    // a tile with its border fits a TileCache layer (at most 255 cells a side)
+    int tileCells = std::max(16, static_cast<int>(std::round(b.tileSize / c.cs)));
+    tileCells = std::min(tileCells, 255 - 2 * c.borderSize);
+    c.tileSize = tileCells;
+    c.width = c.height = tileCells + 2 * c.borderSize;
+    c.detailSampleDist = b.detailSampleDistance < 0.9f ? 0.0f : c.cs * b.detailSampleDistance;
+    c.detailSampleMaxError = c.ch * b.detailSampleMaxError;
+    a.tileSize = static_cast<float>(tileCells) * c.cs;
+    a.settingsHash = hashCombine(s.bakeHash(agentIndex), kAlgorithmVersion);
+    return a;
+}
+
+// Which sources touch which tiles (an index, so a tile looks at its own sources only).
+struct TileIndex {
+    std::unordered_map<uint64_t, std::vector<uint32_t>> meshes, fields, volumes, links, waters;
+    std::vector<uint32_t> oceans;
+};
+
+template <class List>
+void indexSources(const List& list, std::unordered_map<uint64_t, std::vector<uint32_t>>& out, float tileSize, float margin, const Bounds* clamp) {
+    for (uint32_t i = 0; i < list.size(); ++i) {
+        const Bounds& b = list[i].bounds;
+        if (b.empty()) continue;
+        float x0 = b.min[0] - margin, x1 = b.max[0] + margin, z0 = b.min[2] - margin, z1 = b.max[2] + margin;
+        if (clamp) {  // a link far outside every walkable thing touches no tile worth building
+            x0 = std::max(x0, clamp->min[0] - tileSize);
+            z0 = std::max(z0, clamp->min[2] - tileSize);
+            x1 = std::min(x1, clamp->max[0] + tileSize);
+            z1 = std::min(z1, clamp->max[2] + tileSize);
+            if (x0 > x1 || z0 > z1) continue;
+        }
+        const auto tx0 = static_cast<int32_t>(std::floor(x0 / tileSize)), tx1 = static_cast<int32_t>(std::floor(x1 / tileSize));
+        const auto tz0 = static_cast<int32_t>(std::floor(z0 / tileSize)), tz1 = static_cast<int32_t>(std::floor(z1 / tileSize));
+        for (int32_t z = tz0; z <= tz1; ++z)
+            for (int32_t x = tx0; x <= tx1; ++x) out[tileKey(x, z)].push_back(i);
+    }
+}
+
+TileIndex buildIndex(const BakeInput& in, float tileSize, float margin) {
+    TileIndex ix;
+    indexSources(in.meshes, ix.meshes, tileSize, margin, nullptr);
+    indexSources(in.heightFields, ix.fields, tileSize, margin, nullptr);
+    indexSources(in.volumes, ix.volumes, tileSize, margin, &in.bounds);
+    indexSources(in.links, ix.links, tileSize, margin, &in.bounds);
+    for (uint32_t i = 0; i < in.waters.size(); ++i)
+        if (in.waters[i].ocean) ix.oceans.push_back(i);
+    // (box waters through the same index: their bounds)
+    for (uint32_t i = 0; i < in.waters.size(); ++i) {
+        if (in.waters[i].ocean) continue;
+        const Bounds& b = in.waters[i].bounds;
+        const auto tx0 = static_cast<int32_t>(std::floor((b.min[0] - margin) / tileSize)), tx1 = static_cast<int32_t>(std::floor((b.max[0] + margin) / tileSize));
+        const auto tz0 = static_cast<int32_t>(std::floor((b.min[2] - margin) / tileSize)), tz1 = static_cast<int32_t>(std::floor((b.max[2] + margin) / tileSize));
+        for (int32_t z = tz0; z <= tz1; ++z)
+            for (int32_t x = tx0; x <= tx1; ++x) ix.waters[tileKey(x, z)].push_back(i);
+    }
+    return ix;
+}
+
+const std::vector<uint32_t>& sourcesOf(const std::unordered_map<uint64_t, std::vector<uint32_t>>& map, uint64_t key) {
+    static const std::vector<uint32_t> none;
+    auto it = map.find(key);
+    return it == map.end() ? none : it->second;
+}
+
+// The samples of a height field inside [x0, x1] x [z0, z1] (world): their index range, clamped.
+bool sampleRange(const HeightFieldSource& hf, float x0, float x1, float z0, float z1, int& sx0, int& sx1, int& sz0, int& sz1) {
+    const HeightFieldCollision& f = *hf.field;
+    const int n = static_cast<int>(f.samples);
+    sx0 = std::max(0, static_cast<int>(std::floor((x0 - hf.origin.x) / f.cellSize)));
+    sz0 = std::max(0, static_cast<int>(std::floor((z0 - hf.origin.z) / f.cellSize)));
+    sx1 = std::min(n - 1, static_cast<int>(std::ceil((x1 - hf.origin.x) / f.cellSize)));
+    sz1 = std::min(n - 1, static_cast<int>(std::ceil((z1 - hf.origin.z) / f.cellSize)));
+    return sx0 < sx1 && sz0 < sz1;
+}
+
+struct TileBox {
+    float bmin[3], bmax[3];    // the tile itself
+    float emin[3], emax[3];    // with the border (what is rasterized)
+};
+TileBox tileBox(const AgentConfig& a, int32_t tx, int32_t tz, const Bounds& all) {
+    TileBox b{};
+    b.bmin[0] = static_cast<float>(tx) * a.tileSize;
+    b.bmin[2] = static_cast<float>(tz) * a.tileSize;
+    b.bmax[0] = b.bmin[0] + a.tileSize;
+    b.bmax[2] = b.bmin[2] + a.tileSize;
+    b.bmin[1] = all.min[1] - 1.0f;
+    b.bmax[1] = all.max[1] + 1.0f;
+    const float border = static_cast<float>(a.cfg.borderSize) * a.cfg.cs;
+    std::memcpy(b.emin, b.bmin, sizeof(b.emin));
+    std::memcpy(b.emax, b.bmax, sizeof(b.emax));
+    b.emin[0] -= border;
+    b.emin[2] -= border;
+    b.emax[0] += border;
+    b.emax[2] += border;
+    return b;
+}
+
+uint64_t tileInputHash(const BakeInput& in, const TileIndex& ix, const AgentConfig& a, int32_t tx, int32_t tz, const TileBox& box) {
+    const uint64_t key = tileKey(tx, tz);
+    uint64_t h = a.settingsHash;
+    h = hashValue(tx, h);
+    h = hashValue(tz, h);
+    for (uint32_t i : sourcesOf(ix.meshes, key)) h = hashValue(in.meshes[i].hash, h);
+    for (uint32_t i : sourcesOf(ix.fields, key)) {
+        const HeightFieldSource& hf = in.heightFields[i];
+        h = hashValue(hf.hash, h);
+        int sx0, sx1, sz0, sz1;
+        if (!sampleRange(hf, box.emin[0], box.emax[0], box.emin[2], box.emax[2], sx0, sx1, sz0, sz1)) continue;
+        for (int z = sz0; z <= sz1; ++z)
+            h = hashBytes(hf.field->heights.data() + static_cast<size_t>(z) * hf.field->samples + sx0, static_cast<size_t>(sx1 - sx0 + 1) * sizeof(float), h);
+    }
+    for (uint32_t i : sourcesOf(ix.volumes, key))
+        if (in.volumes[i].agentTypes >> a.index & 1u) h = hashValue(in.volumes[i].hash, h);
+    for (uint32_t i : sourcesOf(ix.links, key))
+        if (in.links[i].agentTypes >> a.index & 1u) h = hashValue(in.links[i].hash, h);
+    for (uint32_t i : sourcesOf(ix.waters, key)) h = hashValue(in.waters[i].hash, h);
+    for (uint32_t i : ix.oceans) h = hashValue(in.waters[i].hash, h);
+    return h;
+}
+
+// Does the tile have anything to walk on? (height fields and meshes only)
+bool tileHasGeometry(const TileIndex& ix, int32_t tx, int32_t tz) {
+    const uint64_t key = tileKey(tx, tz);
+    return !sourcesOf(ix.meshes, key).empty() || !sourcesOf(ix.fields, key).empty();
+}
+
+class SilentContext final : public rcContext {
+public:
+    SilentContext() : rcContext(false) {}
+};
+
+bool insideWaterBox(const WaterSource& w, float x, float z) {
+    const float dx = x - w.center.x, dz = z - w.center.z;
+    const float c = std::cos(w.yaw), s = std::sin(w.yaw);
+    // local axes of the box (yaw around Y): rotate the offset back
+    const float lx = c * dx - s * dz, lz = s * dx + c * dz;
+    return std::abs(lx) <= w.halfX && std::abs(lz) <= w.halfZ;
+}
+
+// Water in a rasterized tile: the ground under deep water is not walkable; agent types that swim get
+// a walkable span at the surface (area Water); shallow water is walked through (area Water).
+void applyWater(const BakeInput& in, const TileIndex& ix, uint64_t key, const AgentConfig& a, rcContext& ctx, rcHeightfield& hf) {
+    std::vector<const WaterSource*> waters;
+    for (uint32_t i : sourcesOf(ix.waters, key)) waters.push_back(&in.waters[i]);
+    for (uint32_t i : ix.oceans) waters.push_back(&in.waters[i]);
+    if (waters.empty()) return;
+    const float wade = std::max(a.type->height * 0.5f, a.type->maxClimb);
+    const uint8_t water = detourArea(kNavAreaWater);
+    for (int z = 0; z < hf.height; ++z)
+        for (int x = 0; x < hf.width; ++x) {
+            const float wx = hf.bmin[0] + (static_cast<float>(x) + 0.5f) * hf.cs, wz = hf.bmin[2] + (static_cast<float>(z) + 0.5f) * hf.cs;
+            const WaterSource* w = nullptr;
+            for (const WaterSource* candidate : waters)
+                if (candidate->ocean || insideWaterBox(*candidate, wx, wz)) {
+                    w = candidate;
+                    break;
+                }
+            if (!w) continue;
+            bool deep = false;
+            for (rcSpan* s = hf.spans[x + z * hf.width]; s; s = s->next) {
+                const float top = hf.bmin[1] + static_cast<float>(s->smax) * hf.ch;
+                if (top >= w->height) continue;  // above the water
+                if (!w->ocean && top < w->height - w->depth) continue;  // below a lake's / river's bed box
+                if (w->height - top > wade) {
+                    s->area = RC_NULL_AREA;
+                    deep = true;
+                } else if (s->area != RC_NULL_AREA) {
+                    s->area = water;
+                }
+            }
+            if (deep && a.type->swim) {
+                const float level = (w->height - hf.bmin[1]) / hf.ch;
+                if (level <= 1.0f || level >= static_cast<float>(RC_SPAN_MAX_HEIGHT)) continue;
+                const auto top = static_cast<unsigned short>(level);
+                rcAddSpan(&ctx, hf, x, z, static_cast<unsigned short>(top - 1), top, water, 1);
+            }
+        }
+}
+
+// A trivial "compressor" for TileCache layers: the bytes as they are (layers are small).
+class CopyCompressor final : public dtTileCacheCompressor {
+public:
+    int maxCompressedSize(const int bufferSize) override { return bufferSize; }
+    dtStatus compress(const unsigned char* buffer, const int bufferSize, unsigned char* compressed, const int maxCompressedSize, int* compressedSize) override {
+        if (bufferSize > maxCompressedSize) return DT_FAILURE | DT_BUFFER_TOO_SMALL;
+        std::memcpy(compressed, buffer, static_cast<size_t>(bufferSize));
+        *compressedSize = bufferSize;
+        return DT_SUCCESS;
+    }
+    dtStatus decompress(const unsigned char* compressed, const int compressedSize, unsigned char* buffer, const int maxBufferSize, int* bufferSize) override {
+        if (compressedSize > maxBufferSize) return DT_FAILURE | DT_BUFFER_TOO_SMALL;
+        std::memcpy(buffer, compressed, static_cast<size_t>(compressedSize));
+        *bufferSize = compressedSize;
+        return DT_SUCCESS;
+    }
+};
+
+template <class T, void (*Free)(T*)>
+struct RcPtr {
+    T* p = nullptr;
+    ~RcPtr() {
+        if (p) Free(p);
+    }
+};
+
+// One tile of one agent type. False: nothing walkable in it (out stays empty).
+bool buildTile(const BakeInput& in, const TileIndex& ix, const AgentConfig& a, int32_t tx, int32_t tz, TileData& out, std::string* error) {
+    SilentContext ctx;
+    const uint64_t key = tileKey(tx, tz);
+    const TileBox box = tileBox(a, tx, tz, in.bounds);
+    rcConfig cfg = a.cfg;
+    rcVcopy(cfg.bmin, box.emin);
+    rcVcopy(cfg.bmax, box.emax);
+
+    // the triangles around the tile, with walkable / not by slope (both windings: imported meshes differ)
+    std::vector<float> verts;
+    std::vector<int> tris;
+    std::vector<unsigned char> areas;
+    const float cosSlope = std::cos(cfg.walkableSlopeAngle * 3.14159265f / 180.0f);
+    const uint8_t walkable = detourArea(kNavAreaWalkable);
+    auto addTri = [&](const float* p0, const float* p1, const float* p2) {
+        const float tminx = std::min({p0[0], p1[0], p2[0]}), tmaxx = std::max({p0[0], p1[0], p2[0]});
+        const float tminz = std::min({p0[2], p1[2], p2[2]}), tmaxz = std::max({p0[2], p1[2], p2[2]});
+        if (tminx > box.emax[0] || tmaxx < box.emin[0] || tminz > box.emax[2] || tmaxz < box.emin[2]) return;
+        float e0[3], e1[3], n[3];
+        rcVsub(e0, p1, p0);
+        rcVsub(e1, p2, p0);
+        rcVcross(n, e0, e1);
+        const float len = std::sqrt(rcVdot(n, n));
+        const int base = static_cast<int>(verts.size() / 3);
+        verts.insert(verts.end(), p0, p0 + 3);
+        verts.insert(verts.end(), p1, p1 + 3);
+        verts.insert(verts.end(), p2, p2 + 3);
+        tris.push_back(base);
+        tris.push_back(base + 1);
+        tris.push_back(base + 2);
+        areas.push_back(len > 0.0f && std::abs(n[1]) / len > cosSlope ? walkable : RC_NULL_AREA);
+    };
+    for (uint32_t i : sourcesOf(ix.meshes, key)) {
+        const MeshSource& m = in.meshes[i];
+        for (size_t t = 0; t + 2 < m.triangles.size(); t += 3)
+            addTri(&m.vertices[3 * static_cast<size_t>(m.triangles[t])], &m.vertices[3 * static_cast<size_t>(m.triangles[t + 1])],
+                   &m.vertices[3 * static_cast<size_t>(m.triangles[t + 2])]);
+    }
+    for (uint32_t i : sourcesOf(ix.fields, key)) {
+        const HeightFieldSource& hf = in.heightFields[i];
+        const HeightFieldCollision& f = *hf.field;
+        int sx0, sx1, sz0, sz1;
+        if (!sampleRange(hf, box.emin[0], box.emax[0], box.emin[2], box.emax[2], sx0, sx1, sz0, sz1)) continue;
+        auto sample = [&](int x, int z, float* p) {
+            const float h = f.heights[static_cast<size_t>(z) * f.samples + static_cast<size_t>(x)];
+            p[0] = hf.origin.x + static_cast<float>(x) * f.cellSize;
+            p[1] = hf.origin.y + h;
+            p[2] = hf.origin.z + static_cast<float>(z) * f.cellSize;
+            return h != kHeightFieldHole;
+        };
+        for (int z = sz0; z < sz1; ++z)
+            for (int x = sx0; x < sx1; ++x) {
+                float p00[3], p10[3], p01[3], p11[3];
+                if (!sample(x, z, p00) | !sample(x + 1, z, p10) | !sample(x, z + 1, p01) | !sample(x + 1, z + 1, p11)) continue;
+                addTri(p00, p01, p10);
+                addTri(p10, p01, p11);
+            }
+    }
+    if (tris.empty()) return false;
+    // the tile's height range from what is in it
+    float ymin = 1e30f, ymax = -1e30f;
+    for (size_t i = 1; i < verts.size(); i += 3) {
+        ymin = std::min(ymin, verts[i]);
+        ymax = std::max(ymax, verts[i]);
+    }
+    for (uint32_t i : sourcesOf(ix.waters, key)) ymax = std::max(ymax, in.waters[i].height);
+    for (uint32_t i : ix.oceans) ymax = std::max(ymax, in.waters[i].height);
+    cfg.bmin[1] = ymin - 1.0f;
+    cfg.bmax[1] = ymax + 1.0f + a.type->height;
+    if ((cfg.bmax[1] - cfg.bmin[1]) / cfg.ch >= static_cast<float>(RC_SPAN_MAX_HEIGHT)) cfg.bmax[1] = cfg.bmin[1] + cfg.ch * (RC_SPAN_MAX_HEIGHT - 1);
+
+    RcPtr<rcHeightfield, rcFreeHeightField> solid{rcAllocHeightfield()};
+    if (!solid.p || !rcCreateHeightfield(&ctx, *solid.p, cfg.width, cfg.height, cfg.bmin, cfg.bmax, cfg.cs, cfg.ch)) {
+        if (error) *error = "out of memory (heightfield)";
+        return false;
+    }
+    if (!rcRasterizeTriangles(&ctx, verts.data(), static_cast<int>(verts.size() / 3), tris.data(), areas.data(), static_cast<int>(areas.size()), *solid.p,
+                              cfg.walkableClimb)) {
+        if (error) *error = "rasterization failed";
+        return false;
+    }
+    rcFilterLowHangingWalkableObstacles(&ctx, cfg.walkableClimb, *solid.p);
+    rcFilterLedgeSpans(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid.p);
+    rcFilterWalkableLowHeightSpans(&ctx, cfg.walkableHeight, *solid.p);
+    applyWater(in, ix, key, a, ctx, *solid.p);
+
+    RcPtr<rcCompactHeightfield, rcFreeCompactHeightfield> chf{rcAllocCompactHeightfield()};
+    if (!chf.p || !rcBuildCompactHeightfield(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid.p, *chf.p)) {
+        if (error) *error = "compact heightfield failed";
+        return false;
+    }
+    if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf.p)) {
+        if (error) *error = "erosion failed";
+        return false;
+    }
+    // NavModifier volumes, in entity order (a later one wins where they overlap)
+    for (uint32_t i : sourcesOf(ix.volumes, key)) {
+        const VolumeSource& v = in.volumes[i];
+        if (!(v.agentTypes >> a.index & 1u)) continue;
+        const uint8_t area = detourArea(v.area);
+        if (v.shape == static_cast<uint32_t>(NavShape::Cylinder)) {
+            const float pos[3] = {v.center.x, v.center.y - v.halfSize.y, v.center.z};
+            rcMarkCylinderArea(&ctx, pos, v.halfSize.x, 2.0f * v.halfSize.y, area, *chf.p);
+        } else {
+            const float c = std::cos(v.yaw), s = std::sin(v.yaw);
+            float poly[12];
+            const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+            for (int k = 0; k < 4; ++k) {
+                const float lx = corners[k][0] * v.halfSize.x, lz = corners[k][1] * v.halfSize.z;
+                // local -> world around Y (the inverse of insideWaterBox's rotation)
+                poly[3 * k] = v.center.x + c * lx + s * lz;
+                poly[3 * k + 1] = v.center.y;
+                poly[3 * k + 2] = v.center.z - s * lx + c * lz;
+            }
+            rcMarkConvexPolyArea(&ctx, poly, 4, v.center.y - v.halfSize.y, v.center.y + v.halfSize.y, area, *chf.p);
+        }
+    }
+
+    // TileCache layers (rebuilding the tile around carving obstacles at run time) from the same heightfield
+    {
+        RcPtr<rcHeightfieldLayerSet, rcFreeHeightfieldLayerSet> lset{rcAllocHeightfieldLayerSet()};
+        if (lset.p && rcBuildHeightfieldLayers(&ctx, *chf.p, cfg.borderSize, cfg.walkableHeight, *lset.p)) {
+            CopyCompressor comp;
+            for (int i = 0; i < lset.p->nlayers; ++i) {
+                const rcHeightfieldLayer& layer = lset.p->layers[i];
+                dtTileCacheLayerHeader header{};
+                header.magic = DT_TILECACHE_MAGIC;
+                header.version = DT_TILECACHE_VERSION;
+                header.tx = tx;
+                header.ty = tz;
+                header.tlayer = i;
+                dtVcopy(header.bmin, layer.bmin);
+                dtVcopy(header.bmax, layer.bmax);
+                header.width = static_cast<unsigned char>(layer.width);
+                header.height = static_cast<unsigned char>(layer.height);
+                header.minx = static_cast<unsigned char>(layer.minx);
+                header.maxx = static_cast<unsigned char>(layer.maxx);
+                header.miny = static_cast<unsigned char>(layer.miny);
+                header.maxy = static_cast<unsigned char>(layer.maxy);
+                header.hmin = static_cast<unsigned short>(layer.hmin);
+                header.hmax = static_cast<unsigned short>(layer.hmax);
+                unsigned char* data = nullptr;
+                int size = 0;
+                if (dtStatusFailed(dtBuildTileCacheLayer(&comp, &header, layer.heights, layer.areas, layer.cons, &data, &size))) continue;
+                out.layers.emplace_back(data, data + size);
+                dtFree(data);
+            }
+        }
+    }
+
+    if (!rcBuildDistanceField(&ctx, *chf.p) || !rcBuildRegions(&ctx, *chf.p, cfg.borderSize, cfg.minRegionArea, cfg.mergeRegionArea)) {
+        if (error) *error = "regions failed";
+        return false;
+    }
+    RcPtr<rcContourSet, rcFreeContourSet> cset{rcAllocContourSet()};
+    if (!cset.p || !rcBuildContours(&ctx, *chf.p, cfg.maxSimplificationError, cfg.maxEdgeLen, *cset.p)) {
+        if (error) *error = "contours failed";
+        return false;
+    }
+    if (cset.p->nconts == 0) return false;
+    RcPtr<rcPolyMesh, rcFreePolyMesh> pmesh{rcAllocPolyMesh()};
+    if (!pmesh.p || !rcBuildPolyMesh(&ctx, *cset.p, cfg.maxVertsPerPoly, *pmesh.p)) {
+        if (error) *error = "polygon mesh failed";
+        return false;
+    }
+    if (pmesh.p->npolys == 0) return false;
+    RcPtr<rcPolyMeshDetail, rcFreePolyMeshDetail> dmesh{rcAllocPolyMeshDetail()};
+    if (!dmesh.p || !rcBuildPolyMeshDetail(&ctx, *pmesh.p, *chf.p, cfg.detailSampleDist, cfg.detailSampleMaxError, *dmesh.p)) {
+        if (error) *error = "detail mesh failed";
+        return false;
+    }
+    if (pmesh.p->nverts >= 0xffff) {
+        if (error) *error = "too many vertices in one tile (smaller tiles or bigger voxels)";
+        return false;
+    }
+    for (int i = 0; i < pmesh.p->npolys; ++i) pmesh.p->flags[i] = kPolyFlagWalk;
+
+    // NavLinks starting in this tile (Detour keeps the ones whose start is inside)
+    std::vector<float> conVerts, conRad;
+    std::vector<unsigned short> conFlags;
+    std::vector<unsigned char> conAreas, conDir;
+    std::vector<unsigned int> conIds;
+    for (uint32_t i : sourcesOf(ix.links, key)) {
+        const LinkSource& l = in.links[i];
+        if (!(l.agentTypes >> a.index & 1u)) continue;
+        conVerts.insert(conVerts.end(), {l.start.x, l.start.y, l.start.z, l.end.x, l.end.y, l.end.z});
+        conRad.push_back(std::max(0.5f * l.width, a.type->radius));
+        conFlags.push_back(kPolyFlagWalk);
+        conAreas.push_back(detourArea(l.area));
+        conDir.push_back(l.bidirectional ? DT_OFFMESH_CON_BIDIR : 0);
+        conIds.push_back(static_cast<unsigned int>(l.entity));
+    }
+
+    dtNavMeshCreateParams params{};
+    params.verts = pmesh.p->verts;
+    params.vertCount = pmesh.p->nverts;
+    params.polys = pmesh.p->polys;
+    params.polyAreas = pmesh.p->areas;
+    params.polyFlags = pmesh.p->flags;
+    params.polyCount = pmesh.p->npolys;
+    params.nvp = pmesh.p->nvp;
+    params.detailMeshes = dmesh.p->meshes;
+    params.detailVerts = dmesh.p->verts;
+    params.detailVertsCount = dmesh.p->nverts;
+    params.detailTris = dmesh.p->tris;
+    params.detailTriCount = dmesh.p->ntris;
+    params.offMeshConVerts = conVerts.empty() ? nullptr : conVerts.data();
+    params.offMeshConRad = conRad.empty() ? nullptr : conRad.data();
+    params.offMeshConFlags = conFlags.empty() ? nullptr : conFlags.data();
+    params.offMeshConAreas = conAreas.empty() ? nullptr : conAreas.data();
+    params.offMeshConDir = conDir.empty() ? nullptr : conDir.data();
+    params.offMeshConUserID = conIds.empty() ? nullptr : conIds.data();
+    params.offMeshConCount = static_cast<int>(conRad.size());
+    params.walkableHeight = a.type->height;
+    params.walkableRadius = a.type->radius;
+    params.walkableClimb = a.type->maxClimb;
+    params.tileX = tx;
+    params.tileY = tz;
+    params.tileLayer = 0;
+    rcVcopy(params.bmin, pmesh.p->bmin);
+    rcVcopy(params.bmax, pmesh.p->bmax);
+    params.cs = cfg.cs;
+    params.ch = cfg.ch;
+    params.buildBvTree = true;
+    unsigned char* navData = nullptr;
+    int navSize = 0;
+    if (!dtCreateNavMeshData(&params, &navData, &navSize)) {
+        if (error) *error = "dtCreateNavMeshData failed";
+        return false;
+    }
+    out.mesh.assign(navData, navData + navSize);
+    dtFree(navData);
+    out.polygons = static_cast<uint32_t>(pmesh.p->npolys);
+    return true;
+}
+
+struct TileJob {
+    uint32_t agent = 0;
+    int32_t x = 0, z = 0;
+    uint64_t hash = 0;
+    const TileData* keep = nullptr;
+};
+
+}  // namespace
+
+std::vector<TileHash> tileHashes(const BakeInput& in, uint32_t agentType) {
+    std::vector<TileHash> out;
+    if (agentType >= in.settings.agentTypes.size() || in.bounds.empty()) return out;
+    const AgentConfig a = agentConfig(in.settings, agentType);
+    const float margin = static_cast<float>(a.cfg.borderSize) * a.cfg.cs;
+    const TileIndex ix = buildIndex(in, a.tileSize, margin);
+    const auto tx0 = static_cast<int32_t>(std::floor(in.bounds.min[0] / a.tileSize)), tx1 = static_cast<int32_t>(std::floor(in.bounds.max[0] / a.tileSize));
+    const auto tz0 = static_cast<int32_t>(std::floor(in.bounds.min[2] / a.tileSize)), tz1 = static_cast<int32_t>(std::floor(in.bounds.max[2] / a.tileSize));
+    for (int32_t z = tz0; z <= tz1; ++z)
+        for (int32_t x = tx0; x <= tx1; ++x) {
+            if (!tileHasGeometry(ix, x, z)) continue;
+            out.push_back({x, z, tileInputHash(in, ix, a, x, z, tileBox(a, x, z, in.bounds))});
+        }
+    return out;
+}
+
+bool bakeNavMesh(const BakeInput& in, const NavMeshBake* previous, NavMeshBake& out, BakeProgress* progress, const BakeOptions& options,
+                 std::vector<std::string>* warnings) {
+    out = NavMeshBake{};
+    out.cellSize = in.settings.bake.cellSize;
+    out.cellHeight = in.settings.bake.cellHeight;
+    out.mapCellSize = in.mapCellSize;
+    if (in.settings.agentTypes.empty()) return true;
+    out.tileSize = agentConfig(in.settings, 0).tileSize;
+
+    std::vector<AgentConfig> configs;
+    std::vector<TileIndex> indexes;
+    std::vector<TileJob> jobs;
+    for (uint32_t ai = 0; ai < in.settings.agentTypes.size(); ++ai) {
+        configs.push_back(agentConfig(in.settings, ai));
+        AgentMesh mesh;
+        mesh.type = in.settings.agentTypes[ai];
+        mesh.settingsHash = configs.back().settingsHash;
+        out.agents.push_back(std::move(mesh));
+    }
+    for (uint32_t ai = 0; ai < configs.size(); ++ai) {
+        const AgentConfig& a = configs[ai];
+        indexes.push_back(buildIndex(in, a.tileSize, static_cast<float>(a.cfg.borderSize) * a.cfg.cs));
+    }
+    if (!in.bounds.empty())
+        for (uint32_t ai = 0; ai < configs.size(); ++ai) {
+            const AgentConfig& a = configs[ai];
+            const AgentMesh* before = previous ? previous->find(a.type->name) : nullptr;
+            const auto tx0 = static_cast<int32_t>(std::floor(in.bounds.min[0] / a.tileSize)), tx1 = static_cast<int32_t>(std::floor(in.bounds.max[0] / a.tileSize));
+            const auto tz0 = static_cast<int32_t>(std::floor(in.bounds.min[2] / a.tileSize)), tz1 = static_cast<int32_t>(std::floor(in.bounds.max[2] / a.tileSize));
+            for (int32_t z = tz0; z <= tz1; ++z)
+                for (int32_t x = tx0; x <= tx1; ++x) {
+                    if (!tileHasGeometry(indexes[ai], x, z)) continue;
+                    TileJob job{ai, x, z, tileInputHash(in, indexes[ai], a, x, z, tileBox(a, x, z, in.bounds)), nullptr};
+                    if (before && before->settingsHash == a.settingsHash)
+                        if (const TileData* old = before->find(x, z); old && old->hash == job.hash) job.keep = old;
+                    jobs.push_back(job);
+                }
+        }
+    if (progress) {
+        progress->tilesTotal = static_cast<uint32_t>(jobs.size());
+        progress->tilesDone = 0;
+        progress->tilesBuilt = 0;
+        progress->tilesKept = 0;
+    }
+
+    std::vector<TileData> results(jobs.size());
+    std::vector<uint8_t> present(jobs.size(), 0);
+    std::vector<std::string> errors;
+    std::mutex errorsMutex;
+    std::atomic<size_t> next{0};
+    auto worker = [&] {
+        for (size_t i = next.fetch_add(1); i < jobs.size(); i = next.fetch_add(1)) {
+            if (progress && progress->cancel) return;
+            const TileJob& job = jobs[i];
+            if (job.keep) {
+                results[i] = *job.keep;
+                present[i] = 1;
+                if (progress) ++progress->tilesKept;
+            } else {
+                TileData tile;
+                tile.x = job.x;
+                tile.z = job.z;
+                tile.hash = job.hash;
+                std::string error;
+                if (buildTile(in, indexes[job.agent], configs[job.agent], job.x, job.z, tile, &error)) {
+                    results[i] = std::move(tile);
+                    present[i] = 1;
+                } else if (!error.empty()) {
+                    std::lock_guard lock(errorsMutex);
+                    errors.push_back(configs[job.agent].type->name + " tile " + std::to_string(job.x) + "," + std::to_string(job.z) + ": " + error);
+                } else {
+                    // nothing walkable: remembered by its hash (an empty tile is not built again)
+                    results[i] = std::move(tile);
+                    present[i] = 1;
+                }
+                if (progress) ++progress->tilesBuilt;
+            }
+            if (progress) ++progress->tilesDone;
+        }
+    };
+    unsigned threads = options.threads ? options.threads : std::max(1u, std::thread::hardware_concurrency());
+    threads = static_cast<unsigned>(std::min<size_t>(threads, std::max<size_t>(1, jobs.size())));
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
+    worker();
+    for (std::thread& t : pool) t.join();
+    if (progress && progress->cancel) return false;
+    for (size_t i = 0; i < jobs.size(); ++i)
+        if (present[i]) out.agents[jobs[i].agent].tiles.push_back(std::move(results[i]));
+    for (AgentMesh& m : out.agents)
+        std::sort(m.tiles.begin(), m.tiles.end(), [](const TileData& a, const TileData& b) { return a.z != b.z ? a.z < b.z : a.x < b.x; });
+    if (warnings) warnings->insert(warnings->end(), errors.begin(), errors.end());
+    return true;
+}
+
+}  // namespace me::nav

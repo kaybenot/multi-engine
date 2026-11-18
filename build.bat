@@ -139,6 +139,8 @@ if /i "%ACTION%"=="test" (
     "%BIN%\terrain_graph_tests.exe" || exit /b 1
     rem modeler: shapes, editing operations, booleans, .polymesh files, imported triangles to polygons
     "%BIN%\modeler_tests.exe" || exit /b 1
+    rem navigation: baking (floor, ramp, stairs, wall, water), incremental bakes, files, queries, agents, determinism
+    "%BIN%\navigation_tests.exe" || exit /b 1
     echo.
     echo === Testy C# ^(baza danych, prefs, konta^) ===
     dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1

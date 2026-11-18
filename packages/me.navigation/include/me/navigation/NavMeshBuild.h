@@ -1,0 +1,188 @@
+#pragma once
+// Baking navigation meshes (package me.navigation): what the editor does with Bake, the tests and
+// the benchmark too. Two steps:
+//
+//   1. gatherBakeInput(world): a copy of what the mesh is made from: Static entities with a
+//      Collider (primitives as triangles, Mesh colliders from their .col files) on the layers of
+//      the bake settings, terrains (.hcol height fields), NavModifier volumes, NavLinks and water
+//      surfaces. Fast (main thread); nothing of the world is used afterwards.
+//   2. bakeNavMesh(input, previous): tiles of every agent type (Recast), in parallel. A tile whose
+//      input hash (the geometry around it and the settings) is the same as in `previous` is kept
+//      as it was: moving one object rebuilds only the tiles it touches.
+//
+// The result is written with writeNavMeshFolder (NavMeshFiles.h).
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "me/core/Types.h"
+#include "me/navigation/NavigationSettings.h"
+#include "me/physics/HeightFieldCollision.h"
+
+namespace me {
+
+class World;
+class AssetDatabase;
+
+namespace nav {
+
+struct Bounds {
+    float min[3] = {1e30f, 1e30f, 1e30f};
+    float max[3] = {-1e30f, -1e30f, -1e30f};
+    bool empty() const { return min[0] > max[0]; }
+    void add(Vec3 p) {
+        min[0] = p.x < min[0] ? p.x : min[0];
+        min[1] = p.y < min[1] ? p.y : min[1];
+        min[2] = p.z < min[2] ? p.z : min[2];
+        max[0] = p.x > max[0] ? p.x : max[0];
+        max[1] = p.y > max[1] ? p.y : max[1];
+        max[2] = p.z > max[2] ? p.z : max[2];
+    }
+    void add(const Bounds& b) {
+        if (b.empty()) return;
+        add(Vec3{b.min[0], b.min[1], b.min[2]});
+        add(Vec3{b.max[0], b.max[1], b.max[2]});
+    }
+    bool overlapsXZ(const float bmin[3], const float bmax[3]) const {
+        return !(min[0] > bmax[0] || max[0] < bmin[0] || min[2] > bmax[2] || max[2] < bmin[2]);
+    }
+};
+
+// Triangles in world space (one collider).
+struct MeshSource {
+    std::vector<float> vertices;    // x, y, z
+    std::vector<int32_t> triangles;  // three indices each
+    Bounds bounds;
+    uint64_t hash = 0;              // what it is and where (the tile hashes are made from it)
+};
+
+// A terrain: heights above `origin`, samples x right, z down the rows (me/physics/HeightFieldCollision.h).
+struct HeightFieldSource {
+    std::shared_ptr<const HeightFieldCollision> field;
+    Vec3 origin;
+    Bounds bounds;
+    uint64_t hash = 0;  // the asset and the position (the samples are hashed per tile)
+};
+
+// A NavModifier volume (also NavObstacle with carve, at run time).
+struct VolumeSource {
+    uint32_t shape = 0;    // NavShape
+    Vec3 center;           // world
+    Vec3 halfSize;         // box: half extents (local axes); cylinder: x = radius, y = half height
+    float yaw = 0.0f;      // box: radians around Y (other rotations are ignored)
+    uint32_t area = 0;     // area index; kNavAreaNotWalkable = cut
+    uint32_t agentTypes = ~0u;
+    Bounds bounds;
+    uint64_t hash = 0;
+};
+
+struct LinkSource {
+    EntityId entity = kInvalidEntity;  // the NavLink entity (its scene id: the server finds it by that id)
+    Vec3 start, end;                   // world
+    float width = 0.0f;
+    bool bidirectional = true;
+    uint32_t area = kNavAreaJump;
+    uint32_t agentTypes = ~0u;
+    Bounds bounds;
+    uint64_t hash = 0;
+};
+
+// A water surface (package me.water): an ocean (everywhere at `height`) or a box of water.
+struct WaterSource {
+    bool ocean = true;
+    float height = 0.0f;   // world Y of the surface
+    Vec3 center;           // box: the surface's center
+    float halfX = 0.0f, halfZ = 0.0f, depth = 0.0f;
+    float yaw = 0.0f;
+    Bounds bounds;         // ocean: unbounded on XZ
+    uint64_t hash = 0;
+};
+
+struct BakeInput {
+    NavigationSettings settings;
+    std::vector<MeshSource> meshes;
+    std::vector<HeightFieldSource> heightFields;
+    std::vector<VolumeSource> volumes;
+    std::vector<LinkSource> links;
+    std::vector<WaterSource> waters;
+    Bounds bounds;  // of the walkable geometry (meshes and terrains)
+    // Streaming maps: tiles are grouped into files per map cell of this size (0: one file).
+    float mapCellSize = 0.0f;
+    // What gatherBakeInput skipped (not Static, missing collision files, ...): shown by the editor.
+    std::vector<std::string> notes;
+    uint32_t skippedNotStatic = 0;
+};
+
+// Everything bakeNavMesh needs from a world. `assets` resolves Mesh colliders (.col) and terrains
+// (.hcol); without it they are skipped.
+BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings, const AssetDatabase* assets);
+
+// The world-space triangles of a box / sphere / capsule (tests, the benchmark, gatherBakeInput).
+void appendBox(MeshSource& out, Vec3 center, Vec3 halfSize, const Quat& rotation);
+void finishSource(MeshSource& m);  // bounds and hash from the triangles
+
+// ---- results
+
+// One tile of one agent type: what dtCreateNavMeshData made (ready for dtNavMesh::addTile), and the
+// compressed heightfield layers TileCache rebuilds it from around carving obstacles.
+struct TileData {
+    int32_t x = 0, z = 0;
+    uint64_t hash = 0;  // of its input
+    std::vector<uint8_t> mesh;
+    std::vector<std::vector<uint8_t>> layers;
+    uint32_t polygons = 0;
+};
+
+struct AgentMesh {
+    NavAgentType type;
+    uint64_t settingsHash = 0;   // NavigationSettings::bakeHash
+    std::vector<TileData> tiles;  // sorted by (z, x)
+    const TileData* find(int32_t x, int32_t z) const;
+};
+
+// A baked map: every agent type's tiles.
+struct NavMeshBake {
+    static constexpr uint32_t kVersion = 1;
+    float tileSize = 32.0f;
+    float cellSize = 0.25f, cellHeight = 0.1f;
+    float mapCellSize = 0.0f;  // streaming maps: tiles grouped per map cell in files
+    std::vector<AgentMesh> agents;
+    const AgentMesh* find(const std::string& agentName) const;
+};
+
+struct BakeProgress {
+    std::atomic<uint32_t> tilesTotal{0};
+    std::atomic<uint32_t> tilesDone{0};     // built or kept
+    std::atomic<uint32_t> tilesBuilt{0};    // built again (input changed)
+    std::atomic<uint32_t> tilesKept{0};
+    std::atomic<bool> cancel{false};
+};
+
+struct BakeOptions {
+    uint32_t threads = 0;  // 0: one per CPU core
+};
+
+// Bakes every agent type of input.settings. `previous` (may be null): tiles with the same input
+// hash are copied from it instead of being built. Returns false when cancelled (out is incomplete).
+bool bakeNavMesh(const BakeInput& input, const NavMeshBake* previous, NavMeshBake& out, BakeProgress* progress = nullptr,
+                 const BakeOptions& options = {}, std::vector<std::string>* warnings = nullptr);
+
+// Input hash of every tile of one agent type, without building anything (the editor's "out of date"
+// tiles). Tile keys: (x, z) packed by tileKey().
+struct TileHash {
+    int32_t x = 0, z = 0;
+    uint64_t hash = 0;
+};
+std::vector<TileHash> tileHashes(const BakeInput& input, uint32_t agentType);
+
+inline uint64_t tileKey(int32_t x, int32_t z) { return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(z); }
+
+// Recast's area ids: area index + 1 (0 = RC_NULL_AREA: not walkable).
+inline uint8_t detourArea(uint32_t area) { return area == kNavAreaNotWalkable || area >= 32 ? 0 : static_cast<uint8_t>(area + 1); }
+inline uint32_t areaOfDetour(uint8_t detour) { return detour == 0 ? kNavAreaNotWalkable : static_cast<uint32_t>(detour - 1); }
+inline constexpr uint16_t kPolyFlagWalk = 1;
+
+}  // namespace nav
+}  // namespace me

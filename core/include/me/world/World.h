@@ -60,6 +60,22 @@ public:
         const Pool& pool = pools_[c];
         for (size_t i = 0; i < pool.dense.size(); ++i) f(pool.dense[i], static_cast<const void*>(pool.data.data() + i * pool.stride));
     }
+    // The same with write access: f(EntityId, void*) (systems that write a component of every
+    // entity that has it in one pass). Do not add / remove c while iterating.
+    template <class F>
+    void forEachWith(ComponentId c, F&& f) {
+        if (c >= pools_.size()) return;
+        Pool& pool = pools_[c];
+        for (size_t i = 0; i < pool.dense.size(); ++i) f(pool.dense[i], static_cast<void*>(pool.data.data() + i * pool.stride));
+    }
+    // The data of the dense pool of c: element i (the component of entitiesWith(c)[i]) is at
+    // denseData(c) + i * registry().get(c).stride. Valid like get(): until the next add / remove of c.
+    // For systems that remember where an entity's component is (check entitiesWith(c)[i] == e,
+    // which is O(1), and look it up again only when it moved) instead of a lookup every tick.
+    void* denseData(ComponentId c) { return c < pools_.size() ? pools_[c].data.data() : nullptr; }
+    const void* denseData(ComponentId c) const { return c < pools_.size() ? pools_[c].data.data() : nullptr; }
+    // Where an entity's component is in the dense pool of c (an index into entitiesWith(c)), or -1.
+    int64_t denseIndex(ComponentId c, EntityId e) const;
 
     // Structural changes, for hosts that keep indexes over the world (the server's interest
     // management): entities created or destroyed, components added or removed, owner changed.

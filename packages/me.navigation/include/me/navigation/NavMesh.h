@@ -1,0 +1,101 @@
+#pragma once
+// Loaded navigation meshes (package me.navigation). A map's meshes are loaded once per process and
+// shared by every instance of the map (NavMeshLibrary): Detour's dtNavMesh is only read by queries,
+// so many threads may use it at once, each with its own dtNavMeshQuery.
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "me/navigation/NavMeshBuild.h"
+
+class dtNavMesh;
+
+namespace me::nav {
+
+struct DtNavMeshDeleter {
+    void operator()(dtNavMesh* mesh) const;
+};
+using NavMeshPtr = std::unique_ptr<dtNavMesh, DtNavMeshDeleter>;
+
+// One agent type's mesh of a map.
+struct LoadedAgentMesh {
+    NavAgentType type;
+    uint64_t settingsHash = 0;
+    NavMeshPtr mesh;
+    uint32_t tiles = 0;
+    uint64_t polygons = 0;
+    uint64_t bytes = 0;      // tile data
+    uint32_t maxPolys = 0;   // per tile
+};
+
+// The meshes of one map (every agent type it was baked for). Immutable once loaded.
+class NavMeshSet {
+public:
+    std::filesystem::path folder;
+    int64_t stamp = 0;  // navMeshStamp() when it was loaded
+    float tileSize = 32.0f;
+    float cellSize = 0.25f, cellHeight = 0.1f;
+    float mapCellSize = 0.0f;
+    std::vector<LoadedAgentMesh> agents;
+
+    const LoadedAgentMesh* find(const std::string& agentName) const;
+    uint64_t bytes() const;
+};
+
+// Makes a dtNavMesh from baked tiles (copies of their data; empty tiles are skipped). maxTiles: room
+// for at least this many tiles (streaming clients add more later), 0 = as many as there are.
+NavMeshPtr createNavMesh(const AgentMesh& agent, float tileSize, uint32_t maxTiles, uint32_t* polygons = nullptr, uint64_t* bytes = nullptr,
+                         uint32_t* maxPolys = nullptr, std::string* error = nullptr);
+// Builds a set from a bake in memory (tests, the benchmark, the editor's preview).
+std::shared_ptr<NavMeshSet> createNavMeshSet(const NavMeshBake& bake, std::string* error = nullptr);
+
+// The navigation meshes loaded in this process, by folder. A map's meshes are loaded on the first
+// acquire and freed when the last user lets go; baking again (a new navmesh.json) gives new users the
+// new meshes while old users keep theirs.
+class NavMeshLibrary {
+public:
+    static NavMeshLibrary& instance();
+    // Null when the folder has no meshes (error says why).
+    std::shared_ptr<const NavMeshSet> acquire(const std::filesystem::path& folder, std::string* error = nullptr);
+    size_t loadedCount();
+
+private:
+    std::mutex mutex_;
+    std::unordered_map<std::string, std::weak_ptr<const NavMeshSet>> sets_;
+};
+
+}  // namespace me::nav
+
+namespace me::nav {
+
+// What the editor's overlay draws of a mesh (polygons, tiles, links), read once after loading.
+struct DebugPolygon {
+    uint32_t area = 0;
+    uint32_t count = 0;
+    Vec3 verts[6];
+    uint8_t boundary = 0;  // bit j: edge j (verts[j] -> verts[j + 1]) has no neighbor
+};
+struct DebugTile {
+    int32_t x = 0, z = 0;
+    float bmin[3] = {}, bmax[3] = {};
+    uint32_t polygons = 0;
+};
+struct DebugLink {
+    Vec3 start, end;
+    float radius = 0.0f;
+    bool bidirectional = true;
+    uint32_t area = 0;
+    uint32_t entity = 0;
+};
+struct DebugMesh {
+    std::vector<DebugPolygon> polygons;
+    std::vector<DebugTile> tiles;
+    std::vector<DebugLink> links;
+};
+DebugMesh debugMesh(const dtNavMesh& mesh);
+
+}  // namespace me::nav

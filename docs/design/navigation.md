@@ -298,6 +298,40 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
   następnego ticku; `WorkerPool` z zagnieżdżonym `parallelFor` w me.netcode; `World::denseData` i niestałe
   `forEachWith`; folder `<mapa>.navmesh/`.
 
+* **Etap 1 — pakiet i bake**: `packages/me.navigation` (runtime + edytor), Recast/Detour v1.6.0 (zlib,
+  sumą SHA256 przypiętą) jako `me_recast` z `DT_POLYREF64` i `DT_VIRTUAL_QUERYFILTER`. Pliki:
+  `NavMeshBuild` (zbieranie wejścia, kafle Recastem, hash wejścia), `NavMeshFiles` (folder `.navmesh`),
+  `NavMesh` (`dtNavMesh` z kafli, `NavMeshLibrary` procesu: `weak_ptr` po folderze i znaczniku czasu
+  `navmesh.json`), `NavQuery` (zapytania, filtr obszarów), `NavigationSystem` (instancja: navmeshe po nazwie
+  typu agenta).
+* **Wejście bake'a**: tylko encje z `Static` (zgodnie z opisem zadania); pozostałe kolidery statyczne są
+  liczone i pokazywane w oknie Navigation jako uwaga („N koliderów nie ma Static”). Kolidery w świecie
+  (prymitywy jako siatki trójkątów, `Mesh` z `.col`, skala jak w fizyce), tereny jako height fieldy (trójkąty
+  generowane per kafel, nie dla całego terenu naraz). Mapa z kilkoma scenami: otwarta scena z edytora +
+  pozostałe sceny mapy wczytane z dysku do tymczasowego `World`.
+* **Walkability obu stron trójkąta**: pliki `.col` z różnych importerów mają różne nawinięcie; trójkąt jest
+  „do chodzenia”, gdy |n.y| > cos(maxSlope). Jedyny skutek uboczny (płaska pojedyncza powierzchnia
+  odwrócona do dołu nad pustką staje się chodliwa od góry) jest akceptowalny dla geometrii poziomów.
+* **Woda**: po rasteryzacji spany pod powierzchnią głębiej niż `max(0,5 × wysokość agenta, maxClimb)` są
+  wyłączane; typy agentów z `swim` dostają span na powierzchni (`rcAddSpan`, obszar Water); płytka woda to
+  obszar Water na dnie.
+* **TileCache**: warstwy (`rcBuildHeightfieldLayers` + `dtBuildTileCacheLayer`) są liczone przy bake'u razem z
+  kaflem i zapisywane w `.navlayers` (kompresor = kopia bajtów; mała różnica rozmiaru wobec LZ, bez
+  zależności). Serwer czyta je dopiero, gdy instancja dostanie pierwszą przeszkodę wycinającą (etap 6).
+* **Kafle bez niczego do chodzenia** zostają w pliku z samym hashem (bez danych), więc bake przyrostowy ich
+  nie liczy drugi raz.
+* **Edytor**: okno Window > Tools > Navigation, strona Project Settings > Navigation, nakładka (polygony w
+  kolorach obszarów, krawędzie brzegowe, linki, granice kafli, nieaktualne kafle na pomarańczowo), gizmo
+  zaznaczonego `NavLink` / `NavModifier` / `NavObstacle`, inspektory. Bake w tle na `std::thread` + pula
+  wątków `bakeNavMesh` (edytor nie ma puli serwera). Nieaktualne kafle: co 2 s (gdy okno albo nakładka są
+  widoczne lub auto-bake włączony) zebranie wejścia na wątku głównym i hashe kafli w tle; auto-bake rusza,
+  gdy dwa kolejne sprawdzenia dały ten sam odcisk (scena przestała się zmieniać). Narzędzia MCP
+  `bake_navmesh` (czeka na koniec bake'u: `ToolCall::defer`), `navmesh_status`, `find_path` są już teraz
+  (plan: etap 8), bo ułatwiają sprawdzanie kolejnych etapów w edytorze.
+* **Sprawdzone w edytorze** (projekt z szablonu, przez MCP): bake sceny (podłoga, bloki) → 4 kafle w
+  `Assets/Maps/Main.navmesh`, `find_path` omija blok; tryb gry (serwer + 2 klientów): instancja `Main#1`
+  wczytuje navmesh mapy.
+
 ---
 
 ## 5. Otwarte sprawy
@@ -314,7 +348,7 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 ## Postęp
 
 - [x] 0. Rozpoznanie, projekt, benchmark
-- [ ] 1. Pakiet, Recast/Detour, bake
+- [x] 1. Pakiet, Recast/Detour, bake
 - [ ] 2. Zapytania
 - [ ] 3. Agenci
 - [ ] 4. Unikanie, LOD, wątki

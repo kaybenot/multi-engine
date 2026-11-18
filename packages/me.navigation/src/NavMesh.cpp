@@ -1,0 +1,178 @@
+// Loaded navigation meshes: dtNavMesh from baked tiles, and the process's library of them.
+#include "me/navigation/NavMesh.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include <DetourAlloc.h>
+#include <DetourNavMesh.h>
+
+#include "me/core/Log.h"
+#include "me/navigation/NavMeshFiles.h"
+
+namespace me::nav {
+
+void DtNavMeshDeleter::operator()(dtNavMesh* mesh) const { dtFreeNavMesh(mesh); }
+
+const LoadedAgentMesh* NavMeshSet::find(const std::string& agentName) const {
+    for (const LoadedAgentMesh& a : agents)
+        if (a.type.name == agentName) return &a;
+    return nullptr;
+}
+
+uint64_t NavMeshSet::bytes() const {
+    uint64_t total = 0;
+    for (const LoadedAgentMesh& a : agents) total += a.bytes;
+    return total;
+}
+
+NavMeshPtr createNavMesh(const AgentMesh& agent, float tileSize, uint32_t maxTiles, uint32_t* polygons, uint64_t* bytes, uint32_t* maxPolys,
+                         std::string* error) {
+    uint32_t count = 0, most = 1;
+    for (const TileData& t : agent.tiles) {
+        if (t.mesh.empty()) continue;
+        ++count;
+        const auto* header = reinterpret_cast<const dtMeshHeader*>(t.mesh.data());
+        most = std::max<uint32_t>(most, static_cast<uint32_t>(header->polyCount));
+    }
+    NavMeshPtr mesh(dtAllocNavMesh());
+    if (!mesh) {
+        if (error) *error = "out of memory";
+        return nullptr;
+    }
+    dtNavMeshParams params{};
+    params.orig[0] = params.orig[1] = params.orig[2] = 0.0f;
+    params.tileWidth = tileSize;
+    params.tileHeight = tileSize;
+    params.maxTiles = static_cast<int>(std::max<uint32_t>({count, maxTiles, 1u}));
+    params.maxPolys = static_cast<int>(std::max<uint32_t>(most, 256u));
+    if (dtStatusFailed(mesh->init(&params))) {
+        if (error) *error = "dtNavMesh::init failed";
+        return nullptr;
+    }
+    uint32_t polys = 0;
+    uint64_t size = 0;
+    for (const TileData& t : agent.tiles) {
+        if (t.mesh.empty()) continue;
+        auto* data = static_cast<unsigned char*>(dtAlloc(static_cast<int>(t.mesh.size()), DT_ALLOC_PERM));
+        std::memcpy(data, t.mesh.data(), t.mesh.size());
+        if (dtStatusFailed(mesh->addTile(data, static_cast<int>(t.mesh.size()), DT_TILE_FREE_DATA, 0, nullptr))) {
+            dtFree(data);
+            logWarn("navigation: tile {},{} of {} could not be added", t.x, t.z, agent.type.name);
+            continue;
+        }
+        polys += t.polygons;
+        size += t.mesh.size();
+    }
+    if (polygons) *polygons = polys;
+    if (bytes) *bytes = size;
+    if (maxPolys) *maxPolys = most;
+    return mesh;
+}
+
+std::shared_ptr<NavMeshSet> createNavMeshSet(const NavMeshBake& bake, std::string* error) {
+    auto set = std::make_shared<NavMeshSet>();
+    set->tileSize = bake.tileSize;
+    set->cellSize = bake.cellSize;
+    set->cellHeight = bake.cellHeight;
+    set->mapCellSize = bake.mapCellSize;
+    for (const AgentMesh& a : bake.agents) {
+        LoadedAgentMesh loaded;
+        loaded.type = a.type;
+        loaded.settingsHash = a.settingsHash;
+        uint32_t polygons = 0;
+        loaded.mesh = createNavMesh(a, bake.tileSize, 0, &polygons, &loaded.bytes, &loaded.maxPolys, error);
+        if (!loaded.mesh) return nullptr;
+        loaded.polygons = polygons;
+        for (const TileData& t : a.tiles) loaded.tiles += t.mesh.empty() ? 0 : 1;
+        set->agents.push_back(std::move(loaded));
+    }
+    return set;
+}
+
+NavMeshLibrary& NavMeshLibrary::instance() {
+    static NavMeshLibrary* library = new NavMeshLibrary();  // lives until exit (instances may outlive statics)
+    return *library;
+}
+
+std::shared_ptr<const NavMeshSet> NavMeshLibrary::acquire(const std::filesystem::path& folder, std::string* error) {
+    const std::string key = folder.lexically_normal().generic_string();
+    const int64_t stamp = navMeshStamp(folder);
+    if (stamp == 0) {
+        if (error) *error = "no navigation mesh in " + folder.string() + " (bake it: Window > Navigation)";
+        return nullptr;
+    }
+    std::lock_guard lock(mutex_);
+    if (auto it = sets_.find(key); it != sets_.end())
+        if (auto set = it->second.lock(); set && set->stamp == stamp) return set;
+    NavMeshBake bake;
+    if (!readNavMeshFolder(folder, bake, false, error)) return nullptr;
+    std::shared_ptr<NavMeshSet> set = createNavMeshSet(bake, error);
+    if (!set) return nullptr;
+    set->folder = folder;
+    set->stamp = stamp;
+    sets_[key] = set;
+    for (auto it = sets_.begin(); it != sets_.end();) it = it->second.expired() ? sets_.erase(it) : std::next(it);
+    return set;
+}
+
+size_t NavMeshLibrary::loadedCount() {
+    std::lock_guard lock(mutex_);
+    size_t n = 0;
+    for (const auto& [key, set] : sets_) n += set.expired() ? 0 : 1;
+    return n;
+}
+
+}  // namespace me::nav
+
+namespace me::nav {
+
+DebugMesh debugMesh(const dtNavMesh& mesh) {
+    DebugMesh out;
+    for (int i = 0; i < mesh.getMaxTiles(); ++i) {
+        const dtMeshTile* tile = mesh.getTile(i);
+        if (!tile || !tile->header) continue;
+        const dtMeshHeader& h = *tile->header;
+        DebugTile dt;
+        dt.x = h.x;
+        dt.z = h.y;
+        std::memcpy(dt.bmin, h.bmin, sizeof(dt.bmin));
+        std::memcpy(dt.bmax, h.bmax, sizeof(dt.bmax));
+        dt.polygons = static_cast<uint32_t>(h.polyCount);
+        out.tiles.push_back(dt);
+        for (int p = 0; p < h.polyCount; ++p) {
+            const dtPoly& poly = tile->polys[p];
+            if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION) {
+                const dtOffMeshConnection* con = nullptr;
+                for (int c = 0; c < h.offMeshConCount; ++c)
+                    if (tile->offMeshCons[c].poly == p) con = &tile->offMeshCons[c];
+                if (!con) continue;
+                DebugLink l;
+                l.start = {con->pos[0], con->pos[1], con->pos[2]};
+                l.end = {con->pos[3], con->pos[4], con->pos[5]};
+                l.radius = con->rad;
+                l.bidirectional = (con->flags & DT_OFFMESH_CON_BIDIR) != 0;
+                l.area = areaOfDetour(poly.getArea());
+                l.entity = con->userId;
+                out.links.push_back(l);
+                continue;
+            }
+            DebugPolygon dp;
+            dp.area = areaOfDetour(poly.getArea());
+            dp.count = std::min<uint32_t>(poly.vertCount, 6);
+            for (uint32_t v = 0; v < dp.count; ++v) {
+                const float* f = &tile->verts[poly.verts[v] * 3];
+                dp.verts[v] = {f[0], f[1], f[2]};
+            }
+            uint8_t linked = 0;
+            for (unsigned int k = poly.firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
+                if (tile->links[k].edge < 8) linked |= static_cast<uint8_t>(1u << tile->links[k].edge);
+            for (uint32_t j = 0; j < dp.count; ++j)
+                if (!(linked >> j & 1u)) dp.boundary |= static_cast<uint8_t>(1u << j);
+            out.polygons.push_back(dp);
+        }
+    }
+    return out;
+}
+
+}  // namespace me::nav

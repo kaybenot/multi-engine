@@ -1,0 +1,26 @@
+# Package me.navigation: navigation meshes (Recast / Detour, cmake/DependenciesCore.cmake, compiled
+# into this library only), their bake, the navigation system of map instances (agents), C# exports;
+# the editor's Navigation window, scene overlay and tools.
+me_add_package(
+    TARGET me_navigation
+    SOURCES
+        src/NavigationComponents.cpp
+        src/NavigationSettings.cpp
+        src/NavMeshBuild.cpp
+        src/NavMeshFiles.cpp
+        src/NavMesh.cpp
+        src/NavQuery.cpp
+        src/NavigationSystem.cpp
+        src/NavigationPackage.cpp
+    PRIVATE_LINK me_recast
+    RUNTIME_FACTORY createNavigationPackage
+    EDITOR_TARGET me_navigation_editor
+    EDITOR_SOURCES editor/NavigationEditor.cpp
+    EDITOR_FACTORY createNavigationEditor)
+
+if(ME_BUILD_TESTS)
+    add_executable(navigation_tests tests/NavigationTests.cpp tests/TestScenes.cpp)
+    target_link_libraries(navigation_tests PRIVATE me_navigation me_recast)
+    me_warnings(navigation_tests)
+    add_test(NAME navigation_tests COMMAND navigation_tests)
+endif()
