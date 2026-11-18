@@ -3,6 +3,8 @@
 // queries.
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -16,6 +18,8 @@
 #include "me/navigation/NavQuery.h"
 #include "me/navigation/NavigationComponents.h"
 #include "me/navigation/NavigationSystem.h"
+#include "me/replication/SimulationCells.h"
+#include "me/replication/WorkerPool.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/world/Builtins.h"
@@ -226,6 +230,123 @@ void testDirectAgents(std::shared_ptr<nav::NavMeshSet> meshes) {
     std::printf("  60 requests: most A* nodes in a tick %u (budget %u), %u still waiting\n", mostNodes, settings.runtime.nodesPerTick,
                 system.stats().queued + system.stats().searching);
     CHECK(mostNodes <= settings.runtime.nodesPerTick + 16 * settings.runtime.querySlots && system.stats().queued == 0);
+}
+
+// A crowd swapping places across a circle; returns the final positions and the closest two agents came.
+std::vector<Vec3> crowdSwap(std::shared_ptr<nav::NavMeshSet> meshes, int count, float radius, float& closest, int& arrived, int ticks = 900) {
+    AgentWorld w;
+    World& world = *w.world;
+    NavigationSettings settings;
+    NavigationSystem system(world, settings, meshes);
+    std::vector<EntityId> agents;
+    const Vec3 center{0.0f, 0.0f, 3.0f};
+    for (int i = 0; i < count; ++i) {
+        const float a = 6.2831853f * static_cast<float>(i) / static_cast<float>(count);
+        const Vec3 p = center + Vec3{std::cos(a) * radius, 0.0f, std::sin(a) * radius};
+        NavAgent cfg;
+        cfg.avoidancePriority = static_cast<uint8_t>(i % 3 * 30);
+        agents.push_back(w.agent(p, cfg));
+        w.go(agents.back(), center + Vec3{-std::cos(a) * radius, 0.0f, -std::sin(a) * radius});
+    }
+    closest = 1e9f;
+    for (int t = 0; t < ticks; ++t) {
+        system.update(world, 0.05f);
+        world.events().endFrame();
+        for (size_t i = 0; i < agents.size(); ++i)
+            for (size_t j = i + 1; j < agents.size(); ++j) {
+                const Vec3 d = world.get<Transform>(agents[i])->position - world.get<Transform>(agents[j])->position;
+                closest = std::min(closest, std::sqrt(d.x * d.x + d.z * d.z));
+            }
+    }
+    arrived = 0;
+    std::vector<Vec3> out;
+    for (EntityId e : agents) {
+        out.push_back(world.get<Transform>(e)->position);
+        arrived += world.get<NavAgentState>(e)->status == static_cast<uint32_t>(NavStatus::Arrived);
+    }
+    return out;
+}
+
+void testAvoidance(std::shared_ptr<nav::NavMeshSet> meshes) {
+    // two agents head-on along one line: they pass each other without touching
+    {
+        AgentWorld w;
+        World& world = *w.world;
+        NavigationSettings settings;
+        NavigationSystem system(world, settings, meshes);
+        const EntityId a = w.agent({-10.0f, 0.0f, 5.0f}), b = w.agent({10.0f, 0.0f, 5.0f});
+        w.go(a, {10.0f, 0.0f, 5.0f});
+        w.go(b, {-10.0f, 0.0f, 5.0f});
+        float closest = 1e9f;
+        for (int t = 0; t < 400; ++t) {
+            system.update(world, 0.05f);
+            const Vec3 d = world.get<Transform>(a)->position - world.get<Transform>(b)->position;
+            closest = std::min(closest, std::sqrt(d.x * d.x + d.z * d.z));
+        }
+        std::printf("  head-on: closest %.2f m (radii 0.8 m), %s\n", closest,
+                    world.get<NavAgentState>(a)->status == 3 && world.get<NavAgentState>(b)->status == 3 ? "both arrived" : "not arrived");
+        CHECK(closest > 0.7f && world.get<NavAgentState>(a)->status == 3 && world.get<NavAgentState>(b)->status == 3);
+    }
+    // a crowd of 24 swapping places across a circle
+    float closest = 0.0f;
+    int arrived = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<Vec3> one = crowdSwap(meshes, 24, 9.0f, closest, arrived);
+    std::printf("  crowd of 24: closest %.2f m, %d arrived (%.0f ms)\n", closest, arrived, msSince(t0));
+    CHECK(closest > 0.6f && arrived >= 22);
+
+    std::printf("determinism: 1 and 8 threads\n");
+    std::vector<Vec3> many;
+    {
+        WorkerPool pool(7);
+        WorkerPool::Scope scope(&pool);
+        float c2 = 0.0f;
+        int a2 = 0;
+        many = crowdSwap(meshes, 24, 9.0f, c2, a2);
+    }
+    const bool same = one.size() == many.size() && std::memcmp(one.data(), many.data(), one.size() * sizeof(Vec3)) == 0;
+    std::printf("  final positions %s\n", same ? "identical (bit for bit)" : "DIFFERENT");
+    CHECK(same);
+}
+
+void testSleepingCells(std::shared_ptr<nav::NavMeshSet> meshes) {
+    AgentWorld w;
+    World& world = *w.world;
+    SimulationSettings simulation;
+    simulation.cellSize = 64.0f;
+    simulation.sleepDelay = 0.0f;
+    SimulationCells cells(simulation, 50.0f);
+    NavigationSettings settings;
+    NavigationSystem system(world, settings, meshes, &cells);
+    const EntityId e = w.agent({-20.0f, 0.0f, 20.0f});
+    w.go(e, {20.0f, 0.0f, 20.0f});
+    double time = 0.0;
+    // nobody near (a viewer 5 km away): the cell sleeps, the agent stands
+    for (int t = 0; t < 40; ++t, time += 0.05) {
+        cells.update({Vec3{5000.0f, 0.0f, 5000.0f}}, time);
+        system.update(world, 0.05f);
+    }
+    const Vec3 slept = world.get<Transform>(e)->position;
+    CHECK(std::abs(slept.x + 20.0f) < 0.01f && world.get<NavAgentState>(e)->status != static_cast<uint32_t>(NavStatus::Arrived));
+    // its path is found while it sleeps? no: it is not simulated; a player comes: the cell wakes and the agent
+    // is where it would be by now (it slept 2 s, before its path even existed: so it starts walking now)
+    for (int t = 0; t < 40; ++t, time += 0.05) {
+        cells.update({Vec3{-20.0f, 0.0f, 20.0f}}, time);
+        system.update(world, 0.05f);
+    }
+    const Vec3 walking = world.get<Transform>(e)->position;
+    CHECK(walking.x > -18.0f);
+    // asleep again for 4 s while walking, then woken: it catches up ~speed x 4 s along its path at once
+    for (int t = 0; t < 80; ++t, time += 0.05) {
+        cells.update({Vec3{5000.0f, 0.0f, 5000.0f}}, time);
+        system.update(world, 0.05f);
+    }
+    const Vec3 before = world.get<Transform>(e)->position;
+    cells.update({Vec3{-20.0f, 0.0f, 20.0f}}, time);
+    system.update(world, 0.05f);
+    const Vec3 after = world.get<Transform>(e)->position;
+    std::printf("  slept 4 s: %.1f m caught up at once (speed 3.5 m/s)\n", after.x - before.x);
+    CHECK(std::abs(before.x - walking.x) < 0.5f && after.x - before.x > 10.0f);
 }
 
 void testCharacterAgents() {
@@ -569,6 +690,10 @@ int main() {
     testDirectAgents(basic.set);
     std::printf("agents (CharacterController, physics)\n");
     testCharacterAgents();
+    std::printf("avoidance\n");
+    testAvoidance(basic.set);
+    std::printf("sleeping cells\n");
+    testSleepingCells(basic.set);
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

@@ -11,7 +11,7 @@
 //   3. queues path requests (new destinations, invalid or unfinished paths),
 //   4. finds paths within a fixed budget of A* nodes per tick (sliced searches in a few query slots),
 //   5. steers along the corridors (corners, acceleration, turning, slowing down to stop),
-//   6. avoids other agents (reciprocal velocity obstacles; stage 4),
+//   6. avoids other agents (reciprocal velocity obstacles, the previous tick's neighbors: any thread, any order),
 //   7. moves Direct agents along the mesh's surface; CharacterController agents get `move`,
 //   8. scatters: Transform, CharacterController.move, NavAgentState, events (NavArrived, NavFailed,
 //      NavLinkReached), in entity order.
@@ -36,6 +36,8 @@ class SimulationCells;
 namespace nav {
 class PathPool;
 struct Corridor;
+struct Neighbor;
+class SpatialHash;
 }
 
 class NavigationSystem final : public HostSystem {
@@ -60,11 +62,18 @@ public:
     // Queries of game code (C# Navigation.*) on the instance's thread: one per agent type, null without a mesh.
     nav::NavQuery* gameplayQuery(uint32_t agentType);
     // A filter with the project's area costs, the mask and the polygons switched off in this instance.
-    nav::AreaFilter filter(uint32_t areaMask) const;
+    nav::AreaFilter filter(uint32_t agentType, uint32_t areaMask) const;
 
     // ---- commands of game code (C#), carried out at the start of the next update
     // Puts an agent somewhere else at once (its Transform now; its path from there next tick).
     void warp(EntityId agent, Vec3 position);
+    // An agent waiting on a NavLink (its own or the link's auto traverse is off) gets off at the link's end.
+    void completeLink(EntityId agent);
+    // Switches the polygons inside a NavModifier volume off (closed doors, a raised bridge) or on again, for
+    // every agent type, in this instance only (the shared mesh is not changed: the instance's filters skip
+    // them). Agents walking through them plan again.
+    void setAreaEnabled(EntityId volume, bool enabled);
+    bool areaEnabled(EntityId volume) const { return !disabledVolumes_.count(volume); }
 
     // ---- statistics (the editor's Instances window, the benchmark)
     struct Stats {
@@ -74,6 +83,7 @@ public:
         uint32_t searching = 0;     // requests being searched
         uint32_t completed = 0;     // paths found this tick
         uint32_t nodes = 0;         // A* iterations used this tick
+        // gather, correction, requests, scatter: wall time; steering, avoidance, movement: CPU time of all threads
         float msGather = 0, msCorrect = 0, msRequests = 0, msSteer = 0, msAvoid = 0, msMove = 0, msScatter = 0;
         float msTotal = 0;
         size_t pathBytes = 0;       // the pool of paths
@@ -106,6 +116,12 @@ private:
     void runSearches();
     void finishSearch(Search& s);
     void steer(size_t begin, size_t end, ThreadContext& ctx, float dt);
+    void avoid(size_t begin, size_t end, ThreadContext& ctx);
+    void catchUp(Agent& a, float seconds, ThreadContext& ctx);
+    void buildNeighbors(World& world);
+    // fn(begin, end, context) over the agents (order_), on the threads of the instance's pool
+    template <class F>
+    void forAgents(size_t grain, F&& fn);
     void move(size_t begin, size_t end, ThreadContext& ctx, float dt);
     void scatter(World& world);
     void fail(Agent& a, uint32_t reason);
@@ -119,9 +135,14 @@ private:
     std::shared_ptr<const nav::NavMeshSet> meshes_;
     std::vector<const nav::LoadedAgentMesh*> byAgentType_;
     std::vector<std::unique_ptr<nav::NavQuery>> gameplayQueries_;
-    std::unordered_set<uint64_t> disabledPolys_;  // SetAreaEnabled(false) in this instance
-    std::vector<nav::AreaFilter> filters_;        // per distinct area mask (index in Agent::filter)
-    std::unordered_map<uint32_t, uint32_t> filterOfMask_;
+    // SetAreaEnabled(false) in this instance: polygons per agent type (references of different meshes may be equal),
+    // and what each switched-off volume contributed
+    std::vector<std::unordered_set<uint64_t>> disabledPolys_;
+    std::unordered_map<EntityId, std::vector<std::pair<uint32_t, uint64_t>>> disabledVolumes_;
+    bool areasChanged_ = false;
+    std::vector<nav::AreaFilter> filters_;        // per agent type and area mask (index in Agent::filter)
+    std::unordered_map<uint64_t, uint32_t> filterOfMask_;
+    std::unordered_set<EntityId> waitingLinks_;   // NavLinks with autoTraverse = 0 (agents wait on them)
     std::string loadError_;
 
     // agents: slots (stable while the agent lives), and their order by entity id
@@ -136,13 +157,25 @@ private:
     // path requests
     std::vector<uint32_t> queue_;          // slots waiting for a search
     std::vector<std::unique_ptr<Search>> searches_;
+    std::vector<Search*> running_;
     std::vector<std::unique_ptr<ThreadContext>> contexts_;
+    // avoidance: the previous tick's positions and velocities (agents, then obstacles) and their grid
+    std::vector<nav::Neighbor> neighbors_;
+    std::unique_ptr<nav::SpatialHash> hash_;
+    ComponentId obstacleId_ = kInvalidComponent;
 
     struct WarpCommand {
         EntityId entity;
         Vec3 position;
     };
     std::vector<WarpCommand> warps_;
+    std::vector<EntityId> linkCompletions_;
+    struct AreaCommand {
+        EntityId volume;
+        bool enabled;
+    };
+    std::vector<AreaCommand> areaCommands_;
+    void applyAreaCommand(World& world, const AreaCommand& c);
 
     // component ids
     ComponentId agentId_ = kInvalidComponent, transformId_ = kInvalidComponent, destinationId_ = kInvalidComponent;
@@ -151,6 +184,7 @@ private:
     int32_t arrivedEvent_ = -1, failedEvent_ = -1, linkEvent_ = -1;
 
     uint64_t tick_ = 0;
+    float tickDt_ = 0.05f;
     Stats stats_;
 };
 

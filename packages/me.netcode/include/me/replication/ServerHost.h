@@ -17,6 +17,7 @@
 #include "me/replication/MapInstance.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/RpcRegistry.h"
+#include "me/replication/WorkerPool.h"
 
 namespace me {
 
@@ -206,8 +207,8 @@ private:
     bool transferNow(ClientId client, std::string_view map, uint64_t group, std::string spawn);
     bool transferToNow(ClientId client, MapInstanceId instance, std::string spawn);
     void tickInstances();
-    class Workers;
-    std::unique_ptr<Workers> workers_;
+    // Threads that tick map instances (and help with their systems' parallelFor, me/replication/WorkerPool.h).
+    std::unique_ptr<WorkerPool> workers_;
     std::vector<std::vector<std::function<void()>>> deferred_;  // per ticking instance
     uint32_t tickThreads_ = 1;
     void handleEvent(NetEvent& ev);

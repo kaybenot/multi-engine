@@ -12,6 +12,7 @@ me_add_package(
         src/CellStreamer.cpp
         src/MapInstance.cpp
         src/ServerHost.cpp
+        src/WorkerPool.cpp
         src/SimulationCells.cpp
         src/ClientHost.cpp
         src/ClientPrediction.cpp

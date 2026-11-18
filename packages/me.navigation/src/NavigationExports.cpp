@@ -27,7 +27,7 @@ bool target(void* host, int32_t isServer, uint32_t agentType, uint32_t areaMask,
         auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();
         if (!system) return false;
         out.query = system->gameplayQuery(agentType);
-        out.filter = system->filter(areaMask);
+        out.filter = system->filter(agentType, areaMask);
     } else {
         auto* client = static_cast<ClientHost*>(host)->findSystem<NavigationClient>();
         if (!client) return false;

@@ -28,68 +28,6 @@ struct Ticking {
 thread_local Ticking t_ticking;
 }  // namespace
 
-// Threads that tick map instances: run(count, job) does job(0..count-1) on them and on the calling
-// thread, and returns when every job is done. Every worker takes part in every batch.
-class ServerHost::Workers {
-public:
-    explicit Workers(unsigned count) {
-        for (unsigned i = 0; i < count; ++i) threads_.emplace_back([this] { loop(); });
-    }
-    ~Workers() {
-        {
-            std::lock_guard lock(mutex_);
-            quit_ = true;
-        }
-        wake_.notify_all();
-        for (std::thread& t : threads_) t.join();
-    }
-    unsigned size() const { return static_cast<unsigned>(threads_.size()); }
-    void run(size_t count, const std::function<void(size_t)>& job) {
-        {
-            std::lock_guard lock(mutex_);
-            job_ = &job;
-            count_ = count;
-            next_.store(0);
-            busy_ = threads_.size();
-            ++batch_;
-        }
-        wake_.notify_all();
-        work();
-        std::unique_lock lock(mutex_);
-        done_.wait(lock, [&] { return busy_ == 0; });
-        job_ = nullptr;
-    }
-
-private:
-    void work() {
-        for (size_t i = next_.fetch_add(1); i < count_; i = next_.fetch_add(1)) (*job_)(i);
-    }
-    void loop() {
-        uint64_t seen = 0;
-        for (;;) {
-            {
-                std::unique_lock lock(mutex_);
-                wake_.wait(lock, [&] { return quit_ || batch_ != seen; });
-                if (quit_) return;
-                seen = batch_;
-            }
-            work();
-            std::lock_guard lock(mutex_);
-            if (--busy_ == 0) done_.notify_one();
-        }
-    }
-
-    std::vector<std::thread> threads_;
-    std::mutex mutex_;
-    std::condition_variable wake_, done_;
-    const std::function<void(size_t)>* job_ = nullptr;
-    size_t count_ = 0;
-    std::atomic<size_t> next_{0};
-    size_t busy_ = 0;
-    uint64_t batch_ = 0;
-    bool quit_ = false;
-};
-
 std::vector<std::function<void()>>* ServerHost::deferred() { return t_ticking.host == this ? t_ticking.queue : nullptr; }
 
 uint64_t combinedSchemaHash(const ComponentRegistry& components, const RpcRegistry& rpcs) {
@@ -455,15 +393,15 @@ void ServerHost::tickInstances() {
         t_ticking = {};
     };
     const unsigned most = settings_.instanceThreads ? settings_.instanceThreads : std::max(1u, std::thread::hardware_concurrency());
-    const unsigned threads = static_cast<unsigned>(std::min<size_t>(most, due.size()));
-    if (threads <= 1) {
+    if (most <= 1) {
         for (size_t k = 0; k < due.size(); ++k) job(k);
         tickThreads_ = 1;
     } else {
-        // as many workers as the settings allow (some sit a batch out while there are fewer instances)
-        if (!workers_) workers_ = std::make_unique<Workers>(most - 1);
+        // as many workers as the settings allow: threads without an instance to tick help the ones that are
+        // ticking with their parallelFor (so even a single instance uses them: navigation agents, ...)
+        if (!workers_ || workers_->workers() != most - 1) workers_ = std::make_unique<WorkerPool>(most - 1);
         workers_->run(due.size(), job);
-        tickThreads_ = threads;
+        tickThreads_ = static_cast<unsigned>(std::min<size_t>(most, std::max<size_t>(due.size(), 1)));
     }
     // What the instances asked of the process, instance by instance.
     ME_PROFILE_SCOPE("Map instances: requests");

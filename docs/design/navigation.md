@@ -393,6 +393,39 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
   NPC (9 Direct, 3 CharacterController) dochodzi do celów, `[Handler] OnArrived` dostaje zdarzenia. Uwaga z
   testu: bez gracza (widza) wszystkie komórki śpią i agenci stoją — to zgodne z projektem (`sleepCells`).
 
+* **Etap 4 — wątki**: `me/replication/WorkerPool.h` (me.netcode) zastąpił prywatną pulę `ServerHost::Workers`:
+  `run(count, job)` (instancje) i statyczne `parallelFor(count, grain, fn(begin, end, worker))`. W trakcie
+  `run` wątki bez instancji do ticku biorą kawałki `parallelFor` tickujących instancji; wątek, który wywołał
+  `parallelFor`, pracuje tylko nad swoją grupą; zagnieżdżone `parallelFor` i wywołanie bez puli idą na tym samym
+  wątku. Pula powstaje teraz także przy jednej instancji, gdy `instanceThreads ≠ 1` (inaczej jedna duża instancja
+  otwartego świata nie miałaby z czego korzystać). `worker` (0 = wątek wywołujący, 1..N = wątki puli) indeksuje
+  scratch per wątek. Testy benchmarku i `navigation_tests` używają `WorkerPool::Scope`.
+* **Fazy równoległe**: korekta (ziarno 512) i jedno przejście sterowanie + unikanie + ruch (ziarno 128 agentów);
+  wyszukiwania ścieżek — sloty obok siebie w każdej rundzie budżetu, gdy slot dostaje ≥ 256 węzłów. Wszystko,
+  co dzielone, jest przygotowane sekwencyjnie: bloki ścieżek przydzielane przy dodaniu agenta (pula nie jest
+  bezpieczna wątkowo), filtry obszarów w gather, scratch wątków przed fazami, zdarzenia i zapis do `World` w
+  scatter. Liczniki (np. „moving”) per wątek, sumowane po fazie.
+* **Unikanie** (`NavAvoidance`): ORCA na płaszczyźnie (własna implementacja algorytmu van den Berga i in.: linie
+  ORCA, programowanie liniowe 2D z fallbackiem 3D, stałe bufory na stosie), 10 najbliższych sąsiadów w zasięgu
+  max(6 r, v·1,5 s + 2 r) z haszu przestrzennego 4 m (adresowanie otwarte, sortowanie zliczające w kolejności
+  agentów → ten sam układ w każdym uruchomieniu; remisy odległości wg id encji), sąsiedzi o innej wysokości (piętro)
+  pominięci. Tabela sąsiadów (pozycje, prędkości) powstaje na końcu ticku, unikanie w następnym czyta tylko ją —
+  podwójny bufor, więc wynik nie zależy od kolejności ani liczby wątków. Udział w uniku z priorytetów (waga
+  (p + 1) / 100: 0 = prawie nie ustępuje); agent, który w tym ticku nie unika (stoi, śpi, `NavQuality::None`), i
+  `NavObstacle` bez `carve` mają wagę 0 — dla innych to przeszkoda, którą omija się w całości. Ograniczenie
+  przyspieszenia wchodzi do prędkości preferowanej przed ORCA, a prędkość z ORCA jest stosowana bez dalszego
+  ograniczenia (inaczej agent nie nadążał za swoim udziałem i tłum się zderzał). Daleko od graczy (LOD Far) i dla
+  `NavQuality::Separation`: samo odpychanie nachodzących sąsiadów.
+* **Błąd znaleziony w teście tłumu**: klucz komórki (−1, −1) haszu był równy znacznikowi pustego kubełka (`~0`),
+  więc agenci w tej komórce byli dla innych niewidzialni (najbliższe zbliżenie w tłumie 0,26 m przy sumie
+  promieni 0,8 m). Klucz jest teraz przesunięty o 2^30 — po poprawce 0,67 m.
+* **Uśpione komórki i `CellWoke`**: agent w obudzonej komórce idzie wzdłuż korytarza (róg po rogu) o
+  `speed × sleptSeconds` albo do celu (`Arrived` + zdarzenie), bez symulacji przespanego czasu; `CharacterController`
+  dostaje nową pozycję w `Transform` (fizyka widzi teleport). Każdy agent raz, wg komórki, w której spał (pierwsza
+  wersja nadrabiała drugi raz, gdy agent przeszedł do sąsiedniej, też obudzonej komórki — 26,7 m zamiast 14 m).
+* **Determinizm**: tłum 24 agentów (unikanie, priorytety) w `navigation_tests` i 2000 agentów w benchmarku: 1 i 8 /
+  16 wątków → pozycje identyczne bit w bit.
+
 ---
 
 ## 5. Otwarte sprawy
@@ -416,7 +449,7 @@ Navigation.SetAreaEnabled(volumeEntity, bool);
 - [x] 1. Pakiet, Recast/Detour, bake
 - [x] 2. Zapytania
 - [x] 3. Agenci
-- [ ] 4. Unikanie, LOD, wątki
+- [x] 4. Unikanie, LOD, wątki
 - [ ] 5. Obszary i linki
 - [ ] 6. Przeszkody dynamiczne
 - [ ] 7. Otwarty świat

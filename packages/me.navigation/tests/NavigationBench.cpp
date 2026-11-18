@@ -15,6 +15,7 @@
 #include "me/navigation/NavQuery.h"
 #include "me/navigation/NavigationComponents.h"
 #include "me/navigation/NavigationSystem.h"
+#include "me/replication/WorkerPool.h"
 #include "me/world/Builtins.h"
 #include "me/world/ComponentRegistry.h"
 #include "me/world/World.h"
@@ -98,6 +99,8 @@ Result run(std::shared_ptr<nav::NavMeshSet> meshes, float size, int agents, int 
         *world.add<NavAgent>(e) = a;
         walkers.push_back({e, rng.next() * 3.0f});
     }
+    WorkerPool pool(threads > 1 ? static_cast<unsigned>(threads - 1) : 0u);
+    WorkerPool::Scope scope(threads > 1 ? &pool : nullptr);
     const float dt = 0.05f;
     Result r;
     uint32_t pick = seed ^ 0x55u;
@@ -139,7 +142,7 @@ Result run(std::shared_ptr<nav::NavMeshSet> meshes, float size, int agents, int 
 
 int main(int argc, char** argv) {
     std::string scene = "open1k";
-    std::vector<int> agentCounts{100, 1000, 2000, 5000}, threadCounts{1};
+    std::vector<int> agentCounts{100, 1000, 2000, 5000}, threadCounts{1, 8, 16};
     int ticks = 600, warmup = 100, quality = 2;
     bool determinism = false;
     for (int i = 1; i < argc; ++i) {

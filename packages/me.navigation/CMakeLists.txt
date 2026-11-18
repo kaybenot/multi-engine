@@ -11,6 +11,7 @@ me_add_package(
         src/NavMesh.cpp
         src/NavQuery.cpp
         src/NavCorridor.cpp
+        src/NavAvoidance.cpp
         src/NavigationSystem.cpp
         src/NavigationClient.cpp
         src/NavigationExports.cpp
