@@ -14,6 +14,7 @@
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
 #include "me/physics/PhysicsComponents.h"
@@ -353,7 +354,10 @@ void ModelerEditor::drawWindows() {
             ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(360, 640), ImGuiCond_FirstUseEver);
         if (focusWindow_) ImGui::SetNextWindowFocus(), focusWindow_ = false;
-        if (ImGui::Begin(windowTitle("Modeler", "Modeler").c_str(), &open)) drawModelerWindow();
+        if (ImGui::Begin(windowTitle("Modeler", "Modeler").c_str(), &open)) {
+        context_->undo().bindShared("scene");  // the meshes being modeled follow the scene's undo (addUndoParticipant)
+        drawModelerWindow();
+    }
         ImGui::End();
     }
     drawConvertDialog();
@@ -550,6 +554,7 @@ void ModelerEditor::drawObjectPanel() {
     }
     // ---- grid
     if (ui::sectionHeader(tr("Grid and snapping"), ui::Icon::Grid, nullptr, true, 0, false).open) {
+        UndoService::Ignore toolOptions;  // how the tools snap: the modeler's preferences, not the mesh
         bool changed = false;
         if (ui::beginProperties("##grid")) {
             ui::propertyRow(tr("Snap"), tr("Hold Ctrl to do the opposite."));
@@ -624,6 +629,7 @@ void ModelerEditor::drawConvertDialog() {
     }
     ui::hint(tr("The modeler makes an editable copy (.polymesh) next to the model file. The model file stays as it is; the object in the scene switches to the copy."));
     bool changed = false;
+    UndoService::Ignore conversionOptions;  // options of the conversion below (the conversion itself is an undo step)
     ImGui::SeparatorText(tr("Preparing the mesh"));
     if (ui::beginProperties("##conv")) {
         ui::propertyRow(tr("Weld points closer than (m)"), tr("Importers split points at UV and normal seams; the modeler joins them again."));

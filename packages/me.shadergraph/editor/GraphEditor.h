@@ -24,6 +24,7 @@
 #include "Preview.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/NodeCanvas.h"
+#include "me/editor/Undo.h"
 
 namespace me::editor {
 class EditorContext;
@@ -128,7 +129,8 @@ private:
     bool focusRequested_ = true;
     bool focused_ = false;
     bool closePrompt_ = false;
-    editor::JsonUndo undo_;
+    // the graph's history: Ctrl+Z / Ctrl+Y while the window has the focus (the editor's undo service)
+    editor::SnapshotUndo undo_{"Shader Graph", [this] { return toJson(graph_); }, [this](const nlohmann::json& j) { restore(j); }};
 
     // canvas
     editor::NodeCanvas canvas_;

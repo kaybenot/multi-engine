@@ -22,6 +22,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
 #include "me/maps/MapCells.h"
@@ -100,6 +101,7 @@ public:
         windowVisible_ = false;
         if (!open) return;
         if (ImGui::Begin((std::string(tr("Navigation")) + "###" + kWindowId).c_str(), &open)) {
+            context_->undo().bindShared("projectSettings");  // agent types, areas, auto-bake: ProjectSettings/Navigation.json
             windowVisible_ = true;
             drawWindow();
         }
@@ -681,6 +683,7 @@ void NavigationEditor::drawWindow() {
 
     // the overlay
     ImGui::SeparatorText(tr("Scene view"));
+    ::me::editor::UndoService::Ignore viewOptions;  // how the Scene view shows navigation: not undone
     bool on = showMesh();
     if (ImGui::Checkbox(tr("Show navigation mesh"), &on)) setPref("showMesh", on);
     bool tiles = pref("showTiles", false);

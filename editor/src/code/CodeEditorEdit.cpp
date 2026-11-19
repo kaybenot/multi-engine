@@ -501,6 +501,47 @@ void CodeEditor::paste(OpenDoc& d) {
     doc.endEdit(selection(d));
 }
 
+size_t CodeEditor::DocumentUndo::undoCount() const {
+    const OpenDoc* d = editor_.active();
+    return d ? d->doc->undoCount() : 0;
+}
+
+size_t CodeEditor::DocumentUndo::redoCount() const {
+    const OpenDoc* d = editor_.active();
+    return d ? d->doc->redoCount() : 0;
+}
+
+std::string CodeEditor::DocumentUndo::undoName(size_t i) const {
+    const OpenDoc* d = editor_.active();
+    if (!d || i >= d->doc->undoCount()) return {};
+    return d->doc->undoIsTyping(i) ? tr("Typing") : tr("Edit Text");
+}
+
+std::string CodeEditor::DocumentUndo::redoName(size_t i) const {
+    const OpenDoc* d = editor_.active();
+    if (!d || i >= d->doc->redoCount()) return {};
+    return d->doc->redoIsTyping(i) ? tr("Typing") : tr("Edit Text");
+}
+
+bool CodeEditor::DocumentUndo::undo() {
+    OpenDoc* d = editor_.active();
+    if (!d || !d->doc->canUndo()) return false;
+    editor_.undo(*d, false);
+    return true;
+}
+
+bool CodeEditor::DocumentUndo::redo() {
+    OpenDoc* d = editor_.active();
+    if (!d || !d->doc->canRedo()) return false;
+    editor_.undo(*d, true);
+    return true;
+}
+
+std::string CodeEditor::DocumentUndo::fingerprint() const {
+    const OpenDoc* d = editor_.active();
+    return d ? d->doc->text() : std::string();
+}
+
 void CodeEditor::undo(OpenDoc& d, bool redo) {
     CodeDocument::Selection s;
     if (redo ? d.doc->redo(s) : d.doc->undo(s)) {

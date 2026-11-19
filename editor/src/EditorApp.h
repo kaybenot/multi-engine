@@ -35,6 +35,7 @@
 #include "me/editor/Git.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/Undo.h"
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
@@ -55,6 +56,56 @@ class McpServer;
 
 namespace me::editor {
 class ToolArgs;
+class EditorApp;
+
+// The scene's undo history as the undo service sees it (EditScene keeps the steps). Nothing to undo in play mode.
+class SceneUndo final : public UndoStack {
+public:
+    explicit SceneUndo(EditorApp& app);
+    size_t undoCount() const override;
+    size_t redoCount() const override;
+    std::string undoName(size_t i = 0) const override;
+    std::string redoName(size_t i = 0) const override;
+    bool undo() override;
+    bool redo() override;
+    void edited(const std::string& what) override;
+    std::string fingerprint() const override;
+
+private:
+    EditorApp& app_;
+};
+
+// The project's files as changed in the Project window (and by tools): renames, moves, new files, deletions. A
+// deleted file (or an undone new one) waits in the project's trash, Library/Trash, so it can come back; when the
+// project closes, the trash goes to the system's recycle bin.
+class FilesUndo final : public UndoStack {
+public:
+    explicit FilesUndo(EditorApp& app);
+    struct Op {
+        enum class Kind { Move, Create, Delete, Write } kind = Kind::Move;
+        std::string name;
+        // Move: the old path -> the new one. Create: the new file -> where it waits in the trash while undone.
+        // Delete: the file -> where it waits in the trash.
+        std::filesystem::path path, other;
+        std::string before, after;  // Write: the file's text
+    };
+    void record(Op op);
+    void clear();
+    bool replaying() const { return replaying_; }
+    size_t undoCount() const override { return undo_.size(); }
+    size_t redoCount() const override { return redo_.size(); }
+    std::string undoName(size_t i = 0) const override { return i < undo_.size() ? undo_[undo_.size() - 1 - i].name : std::string(); }
+    std::string redoName(size_t i = 0) const override { return i < redo_.size() ? redo_[redo_.size() - 1 - i].name : std::string(); }
+    bool undo() override;
+    bool redo() override;
+    std::string fingerprint() const override;
+
+private:
+    bool apply(Op& op, bool forward);
+    EditorApp& app_;
+    std::vector<Op> undo_, redo_;
+    bool replaying_ = false;
+};
 
 struct EditorOptions {
     std::filesystem::path engineDir;   // engine source folder: templates/, packages/, build.bat
@@ -64,6 +115,11 @@ struct EditorOptions {
     std::filesystem::path userDir;     // per-user settings (AppData)
     std::filesystem::path project;     // project to open at start (optional; else the hub)
     std::filesystem::path open;        // then a file of it to open (optional)
+    // --self-test undo: opens every window, edits a value in each and checks Ctrl+Z / Ctrl+Y (UndoSelfTest.cpp); without
+    // --project in a new project in the temp folder. The report (JSON) goes to selfTestReport; the editor then quits
+    // with exit code 0 (passed) or 1.
+    std::string selfTest;
+    std::filesystem::path selfTestReport;
 };
 
 // The editor. ECS workflow: entities are ids with components (pure data, defined in C# as
@@ -96,6 +152,7 @@ public:
     void onSdlEvent(const SDL_Event& event);
     void requestQuit();  // asks to save first (scripts, then the scene)
     bool wantsQuit() const { return quit_; }
+    int exitCode() const { return exitCode_; }
     void onFocusGained();
     void onFileDropped(const char* path);
     std::string title() const;
@@ -131,6 +188,7 @@ public:
     std::string managedSelectedAsset() const;
     std::string managedProjectFolder() const;
     std::vector<AssetId> managedListAssets(uint32_t kinds) const;
+    SnapshotUndo& managedUndo(const std::string& window);  // the own undo of a C# window (EditorWindow.CaptureUndoState)
     EntityId createEntity(const char* name) override;
     void destroyEntity(EntityId entity) override {
         if (session_ || !edit_.world().alive(entity)) return;
@@ -139,7 +197,9 @@ public:
         if (selected_ == entity) selected_ = kInvalidEntity;
     }
     EntityId createCamera();  // Entity > Camera: Camera + ClientOnly, looking at the view's center
-    void markSceneChanged() override { edit_.markChanged(); }
+    void markSceneChanged() override {  // a package's change (in a tool call: the step is named after the tool)
+        edit_.markChanged(tools_.running().empty() ? std::string() : trf("Tool {}", tools_.running()));
+    }
     bool sceneDirty() const override { return edit_.dirty(); }
     std::filesystem::path sceneFile() const override { return edit_.file(); }
     bool saveScene() override;
@@ -163,8 +223,47 @@ public:
     std::string databaseRequest(const std::string& json) override;
     std::string packageRequest(const std::string& package, const std::string& json) override;
     ToolRegistry& tools() override { return tools_; }
+    UndoService& undo() override { return undoService(); }
 
 private:
+    friend class SceneUndo;
+    friend class FilesUndo;
+    // ---- --self-test undo (UndoSelfTest.cpp)
+    struct UndoSelfTest;
+    std::shared_ptr<UndoSelfTest> selfTest_;  // (shared_ptr: the type is complete only in UndoSelfTest.cpp)
+    int exitCode_ = 0;
+    bool prepareUndoSelfTest();  // in init(): the project to test
+    void undoSelfTestFrame();    // at the end of every frame
+    // ---- undo (EditorUndo.cpp)
+    void setupUndo();
+    bool undoScene();
+    bool redoScene();
+    void drawUndoMenuItems();  // Edit > Undo <step> / Redo <step> / History
+    void drawUndoHistory();    // Window > General > History: the steps of the focused window's stack
+    nlohmann::json preferencesState();
+    void restorePreferences(const nlohmann::json& state);
+    nlohmann::json projectSettingsState();
+    void restoreProjectSettings(const nlohmann::json& state);
+    nlohmann::json playSettingsState() const;
+    void restorePlaySettings(const nlohmann::json& state);
+    nlohmann::json buildSettingsState() const;
+    void restoreBuildSettings(const nlohmann::json& state);
+    void restorePrefsValues(const nlohmann::json& state);  // PrefsWindow.cpp
+    SnapshotUndo& assetUndo(const std::filesystem::path& file);  // the Inspector of a file
+    // the project's trash (Library/Trash): a file (with its .meta) waits there while its deletion can be undone
+    bool trashPath(const std::filesystem::path& path, std::filesystem::path* where);
+    bool untrashPath(const std::filesystem::path& where, const std::filesystem::path& path);
+    void emptyProjectTrash();  // to the system's recycle bin
+    void afterPathRemoved(const std::filesystem::path& path);
+    void recordFileCreated(const std::filesystem::path& file);
+    void recordFileWritten(const std::filesystem::path& file, std::string before, std::string after);  // a tool rewrote it
+    void recordFilesCreatedIn(const std::filesystem::path& folder, const std::vector<std::filesystem::path>& before);
+    std::unique_ptr<SceneUndo> sceneUndo_;
+    std::unique_ptr<FilesUndo> filesUndo_;
+    std::unique_ptr<SnapshotUndo> settingsUndo_, preferencesUndo_, playUndo_, buildUndo_, prefsUndo_;
+    std::map<std::filesystem::path, std::unique_ptr<SnapshotUndo>> assetUndo_;
+    std::map<std::string, std::unique_ptr<SnapshotUndo>> managedUndo_;  // C# windows by type name
+
     enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery };
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };

@@ -11,47 +11,21 @@
 namespace me::editor {
 
 void AssetDocument::opened() {
-    undo_.reset(binding_.snapshot ? binding_.snapshot() : nlohmann::json());
+    undo_.reset();
+    savedRevision_ = undo_.revision();
     dirty_ = false;
-}
-
-void AssetDocument::endFrame() {
-    if (!undo_.pending() || !binding_.snapshot) return;
-    const ImGuiIO& io = ImGui::GetIO();
-    for (bool down : io.MouseDown)
-        if (down) return;  // a drag is still going: one step when it ends
-    if (ImGui::GetActiveID() != 0 && ImGui::IsAnyItemActive()) return;  // typing into a field
-    undo_.commit(binding_.snapshot());
-    dirty_ = true;
 }
 
 bool AssetDocument::save() {
     if (!binding_.save) return false;
-    if (undo_.pending() && binding_.snapshot) undo_.commit(binding_.snapshot());
+    undo_.commit();
     std::string error;
     if (!binding_.save(&error)) {
         logError("{}", error.empty() ? std::string(tr("Cannot save the file.")) : error);
         return false;
     }
+    savedRevision_ = undo_.revision();
     dirty_ = false;
-    return true;
-}
-
-bool AssetDocument::undo() {
-    if (!binding_.snapshot || !binding_.restore) return false;
-    nlohmann::json doc = binding_.snapshot();
-    if (!undo_.undo(doc)) return false;
-    binding_.restore(doc);
-    dirty_ = true;
-    return true;
-}
-
-bool AssetDocument::redo() {
-    if (!binding_.snapshot || !binding_.restore) return false;
-    nlohmann::json doc = binding_.snapshot();
-    if (!undo_.redo(doc)) return false;
-    binding_.restore(doc);
-    dirty_ = true;
     return true;
 }
 
@@ -60,10 +34,15 @@ std::string AssetDocument::title(const char* translatedTitle, const char* id) co
 }
 
 void AssetDocument::handleShortcuts() {
+    if (const ImGuiWindow* w = ImGui::GetCurrentWindowRead()) {  // the history's name: the window's visible title
+        std::string name = w->Name;
+        if (const size_t hash = name.find("###"); hash != std::string::npos) name.resize(hash);
+        if (name.size() > 2 && name.compare(name.size() - 2, 2, " *") == 0) name.resize(name.size() - 2);
+        undo_.setTitle(name);
+    }
+    undoService().bind(undo_);  // Ctrl+Z / Ctrl+Y: the editor's undo service, here
     if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || ImGui::GetIO().WantTextInput) return;
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) save();
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) undo();
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) redo();
 }
 
 void AssetDocument::guard(std::function<void()> then) {
@@ -98,7 +77,8 @@ void AssetDocument::drawGuard() {
     ImGui::SameLine();
     if (ImGui::Button(tr("Don't save"))) {
         dirty_ = false;
-        undo_.reset(binding_.snapshot ? binding_.snapshot() : nlohmann::json());
+        undo_.reset();
+        savedRevision_ = undo_.revision();
         finish(true);
     }
     ImGui::SameLine();

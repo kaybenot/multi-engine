@@ -76,6 +76,7 @@ void EditorApp::drawHub() {
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGui::Begin("###Hub", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                         ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoDocking);
+    undoService().bindNone();  // picking, creating and cloning projects
     const float margin = std::max(24.0f, vp->WorkSize.x * 0.08f);
     ImGui::SetCursorPos(ImVec2(margin, 28));
     ImGui::BeginGroup();

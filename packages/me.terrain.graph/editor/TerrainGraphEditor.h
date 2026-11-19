@@ -26,6 +26,7 @@
 #include "TerrainGraph.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/NodeCanvas.h"
+#include "me/editor/Undo.h"
 
 namespace me::editor {
 class EditorContext;
@@ -105,7 +106,8 @@ private:
     Graph graph_;
     uint64_t revision_ = 0, savedRevision_ = 0;
     bool open_ = true, focusRequested_ = true, focused_ = false, closePrompt_ = false;
-    editor::JsonUndo undo_;
+    // the graph's history: Ctrl+Z / Ctrl+Y while the window has the focus (the editor's undo service)
+    editor::SnapshotUndo undo_{"Terrain Graph", [this] { return toJson(graph_); }, [this](const nlohmann::json& j) { restore(j); }};
     editor::NodeCanvas canvas_;
     editor::NodeSearch search_;
 

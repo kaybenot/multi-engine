@@ -232,6 +232,7 @@ void EditorApp::drawPackageManager() {
         ImGui::End();
         return;
     }
+    undoService().bindNone();  // installing / removing packages: actions with a confirmation
     // toolbar
     if (ImGui::Button(tr("+ Add"))) ImGui::OpenPopup("add");
     if (ImGui::BeginPopup("add")) {

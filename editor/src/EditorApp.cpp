@@ -134,6 +134,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     options_ = options;
     // Tools for AI assistants (served by the MCP package): the editor's own, packages add theirs.
     tools_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
+    setupUndo();
     registerBuiltinTools();
     settingsFile_ = options_.userDir / "settings.json";
     settings_.load(settingsFile_);
@@ -192,6 +193,11 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     startMcpServer();
 
     // A project from the command line, the last one (if set in preferences), or the hub.
+    if (!options_.selfTest.empty() && !prepareUndoSelfTest()) {
+        exitCode_ = 1;
+        quit_ = true;
+        return true;
+    }
     if (!options_.project.empty()) {
         openProject(options_.project, [this](bool ok) {
             if (!ok || options_.open.empty()) return;
@@ -328,6 +334,12 @@ void EditorApp::closeProject() {
     prefabWorld_.reset();
     prefabFile_.clear();
     edit_.clear();
+    // the next project's undo starts empty; what waits in this one's trash goes to the recycle bin
+    if (projectOpen_) emptyProjectTrash();
+    if (filesUndo_) filesUndo_->clear();
+    for (SnapshotUndo* s : {settingsUndo_.get(), playUndo_.get(), buildUndo_.get(), prefsUndo_.get()})
+        if (s) s->forget();
+    assetUndo_.clear();
     selected_ = kInvalidEntity;
     selectedAsset_.clear();
     inspectAsset_ = false;
@@ -792,17 +804,67 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
     return e;
 }
 
+// Deleting is an undo step: the file (with its .meta) waits in the project's trash, Library/Trash, and goes to the
+// system's recycle bin when the project closes.
 void EditorApp::deletePath(const fs::path& path) {
+    fs::path where;
+    if (!trashPath(path, &where)) return;
+    if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Delete, trf("Delete {}", pathToUtf8(path.filename())), path, where});
+    logInfo("{}", trf("Deleted {} (Ctrl+Z in the Project window brings it back)", pathToUtf8(path.filename())));
+}
+
+bool EditorApp::trashPath(const fs::path& path, fs::path* where) {
     std::error_code ec;
-    std::string error;
-    if (!moveToTrash(path, &error)) {
-        logError("{}", trf("Cannot delete {}: {}", pathToUtf8(path.filename()), error));
-        return;
+    const fs::path trash = project_.root / "Library" / "Trash";
+    fs::create_directories(trash, ec);
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path target = trash / pathFromUtf8(std::to_string(stamp) + "_" + pathToUtf8(path.filename()));
+    fs::rename(path, target, ec);
+    if (ec) {
+        logError("{}", trf("Cannot delete {}: {}", pathToUtf8(path.filename()), ec.message()));
+        return false;
     }
-    fs::path meta = path;
+    fs::path meta = path, targetMeta = target;
     meta += ".meta";
-    if (fs::exists(meta, ec)) moveToTrash(meta);
-    logInfo("{}", trf("Moved to the recycle bin: {}", pathToUtf8(path.filename())));
+    targetMeta += ".meta";
+    if (fs::exists(meta, ec)) fs::rename(meta, targetMeta, ec);
+    afterPathRemoved(path);
+    if (where) *where = target;
+    return true;
+}
+
+bool EditorApp::untrashPath(const fs::path& where, const fs::path& path) {
+    std::error_code ec;
+    if (fs::exists(path, ec)) {
+        logError("{}", trf("{} already exists there", pathToUtf8(path.filename())));
+        return false;
+    }
+    fs::create_directories(path.parent_path(), ec);
+    fs::rename(where, path, ec);
+    if (ec) {
+        logError("{}", trf("Cannot restore {}: {}", pathToUtf8(path.filename()), ec.message()));
+        return false;
+    }
+    fs::path meta = where, targetMeta = path;
+    meta += ".meta";
+    targetMeta += ".meta";
+    if (fs::exists(meta, ec)) fs::rename(meta, targetMeta, ec);  // the same id: references to it work again
+    refreshAssets();
+    return true;
+}
+
+void EditorApp::emptyProjectTrash() {
+    std::error_code ec;
+    const fs::path trash = project_.root / "Library" / "Trash";
+    if (!fs::is_directory(trash, ec)) return;
+    for (const auto& entry : fs::directory_iterator(trash, ec)) {
+        std::string error;
+        if (!moveToTrash(entry.path(), &error)) logWarn("{}", trf("Cannot move {} to the recycle bin: {}", pathToUtf8(entry.path().filename()), error));
+    }
+    fs::remove(trash, ec);  // when empty
+}
+
+void EditorApp::afterPathRemoved(const fs::path& path) {
     if (!edit_.file().empty() && (edit_.file() == path || isUnder(edit_.file(), path))) edit_.setFile({});
     if (selectedAsset_ == path || isUnder(selectedAsset_, path)) selectAsset({});
     if (contentFolder_ == path || isUnder(contentFolder_, path)) contentFolder_ = path.parent_path();
@@ -855,6 +917,7 @@ bool EditorApp::movePath(const fs::path& from, const fs::path& toFolder) {
     if (edit_.file() == from) edit_.setFile(target);
     if (selectedAsset_ == from) selectedAsset_ = target;
     if (prefabFile_ == from) prefabFile_ = target;
+    if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Move, trf("Move {}", pathToUtf8(from.filename())), from, target});
     refreshAssets();
     return true;
 }
@@ -890,6 +953,7 @@ bool EditorApp::renamePath(const fs::path& from, const std::string& newName) {
     if (selectedAsset_ == from) selectedAsset_ = target;
     if (prefabFile_ == from) prefabFile_ = target;
     if (contentFolder_ == from) contentFolder_ = target;
+    if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Move, trf("Rename {}", pathToUtf8(from.filename())), from, target});
     refreshAssets();
     return true;
 }
@@ -906,6 +970,7 @@ void EditorApp::duplicatePath(const fs::path& path) {
         return;
     }
     if (target.extension() == ".cs") renameCSharpType(target, pathToUtf8(path.stem()), pathToUtf8(target.stem()));
+    recordFileCreated(target);
     refreshAssets();
     selectAsset(target);
 }
@@ -1302,6 +1367,7 @@ void EditorApp::beginUiFrame() {
 }
 
 void EditorApp::drawUi() {
+    undoService().beginFrame();
     // A project is opening: the progress screen alone, and in the task's last step over the editor.
     if (loadTask_ && !loadEditorLive_) {
         guard("Loading screen", [this] { drawLoadingScreen(); });
@@ -1344,6 +1410,7 @@ void EditorApp::drawUi() {
     }
     if (windowOpen("Preferences", false)) guard("Preferences", [this] { drawPreferences(); });
     if (windowOpen("AiAssistants", false)) guard("AI assistants", [this] { drawMcpWindow(); });
+    if (windowOpen("UndoHistory", false)) guard("History", [this] { drawUndoHistory(); });
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     guard("Dialogs", [this] { drawModals(); });
     guard("Code editor", [this] { codeEditor_.drawModals(); });
@@ -1355,6 +1422,11 @@ void EditorApp::drawUi() {
 
     // One undo step per finished interaction (not per frame of a drag).
     if (!session_ && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !undoHeld_) edit_.commit();
+    // ...and of the other stacks (a node dragged on a canvas: when the mouse button is up)
+    bool mouseDown = false;
+    for (bool down : ImGui::GetIO().MouseDown) mouseDown = mouseDown || down;
+    undoService().endFrame(!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !mouseDown);
+    if (selfTest_) undoSelfTestFrame();
     if (!ImGui::IsAnyItemActive()) savePrefabIfChanged();
 }
 
@@ -1529,6 +1601,7 @@ void EditorApp::drawModals() {
             if (!error.empty()) {
                 logError("{}", error);
             } else {
+                recordFileCreated(created);
                 refreshAssets();
                 if (createKind_ == CreateKind::Folder) contentFolder_ = created;
                 else selectAsset(created);
@@ -1546,7 +1619,7 @@ void EditorApp::drawModals() {
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("Delete")) + " " + ids[3]).c_str(), nullptr, flags)) {
         ImGui::TextUnformatted(trf("Delete \"{}\"?", pathToUtf8(deleteTarget_.filename())).c_str());
-        ImGui::TextDisabled("%s", tr("It will be moved to the recycle bin."));
+        ImGui::TextDisabled("%s", tr("Ctrl+Z in the Project window brings it back; when the project closes it goes to the recycle bin."));
         if (deleteTarget_.extension() == ".cs")
             ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Components of this script stay in scenes as missing data until you remove them."));
         if (ImGui::Button(tr("Delete"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {

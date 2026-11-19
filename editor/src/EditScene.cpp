@@ -5,6 +5,7 @@
 
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/editor/I18n.h"
 #include "me/replication/RpcRegistry.h"
 #include "me/world/Builtins.h"
 
@@ -205,6 +206,7 @@ void EditScene::normalizeFolders() {
 }
 
 void EditScene::addFolder(const std::string& path) {
+    nameStep(tr("Create Folder"));
     const std::string clean = cleanFolder(path);  // (a copy before folders_ changes)
     if (clean.empty()) return;
     if (std::find(folders_.begin(), folders_.end(), clean) != folders_.end()) return;
@@ -214,6 +216,7 @@ void EditScene::addFolder(const std::string& path) {
 }
 
 void EditScene::renameFolder(const std::string& fromPath, const std::string& toPath) {
+    nameStep(tr("Rename Folder"));
     const std::string from = fromPath;  // a copy: the argument may be an element of folders_
     const std::string to = cleanFolder(toPath);
     if (from.empty() || to.empty() || from == to || inFolder(to, from)) return;  // not into itself
@@ -226,6 +229,7 @@ void EditScene::renameFolder(const std::string& fromPath, const std::string& toP
 }
 
 void EditScene::removeFolder(const std::string& pathArg) {
+    nameStep(tr("Delete Folder"));
     const std::string path = pathArg;  // a copy: the argument may be an element of folders_
     const size_t slash = path.rfind('/');
     const std::string parent = slash == std::string::npos ? std::string() : path.substr(0, slash);
@@ -293,6 +297,7 @@ void EditScene::load(const json& sceneData, std::vector<std::string>* warnings) 
 }
 
 EntityId EditScene::createEntity(const char* name) {
+    nameStep(tr("Create Entity"));
     EntityId e = world_->create();
     world_->add<Transform>(e);
     if (name && *name) std::strncpy(world_->add<Name>(e)->text, name, sizeof(Name::text) - 1);
@@ -322,11 +327,13 @@ EntityId EditScene::instantiate(const json& entityData, std::vector<std::string>
 }
 
 EntityId EditScene::duplicate(EntityId e) {
+    nameStep(tr("Duplicate Entity"));
     if (!world_->alive(e)) return kInvalidEntity;
     return instantiate(saveEntity(e));
 }
 
 void EditScene::destroy(EntityId e) {
+    nameStep(tr("Delete Entity"));
     world_->destroy(e);
     missing_.erase(e);
     meta_.erase(e);
@@ -371,20 +378,39 @@ void EditScene::removeUndoParticipant(const std::string& key) {
     committedExtras_ = captureExtras();
 }
 
+std::string EditScene::undoName(size_t i) const {
+    if (pending_) {
+        if (i == 0) return pendingName_.empty() ? std::string(tr("Change Scene")) : pendingName_;
+        --i;
+    }
+    return i < undoNames_.size() ? undoNames_[undoNames_.size() - 1 - i] : std::string();
+}
+
+std::string EditScene::redoName(size_t i) const { return i < redoNames_.size() ? redoNames_[redoNames_.size() - 1 - i] : std::string(); }
+
 void EditScene::commit() {
-    if (!pending_) return;
+    if (!pending_) {
+        if (!namedExplicitly_) pendingName_.clear();  // a widget's name with no change after it (a search field)
+        return;
+    }
     pending_ = false;
+    std::string name = std::move(pendingName_);
+    pendingName_.clear();
+    namedExplicitly_ = false;
     std::string now = save().dump();
     std::string nowExtras = captureExtras();
     if (now == committed_ && nowExtras == committedExtras_) return;
     undo_.push_back(std::move(committed_));
     undoExtras_.push_back(std::move(committedExtras_));
+    undoNames_.push_back(name.empty() ? std::string(tr("Change Scene")) : std::move(name));
     if (undo_.size() > kMaxUndo) {
         undo_.erase(undo_.begin());
         undoExtras_.erase(undoExtras_.begin());
+        undoNames_.erase(undoNames_.begin());
     }
     redo_.clear();
     redoExtras_.clear();
+    redoNames_.clear();
     committed_ = std::move(now);
     committedExtras_ = std::move(nowExtras);
 }
@@ -394,10 +420,12 @@ bool EditScene::undo() {
     if (undo_.empty()) return false;
     redo_.push_back(std::move(committed_));
     redoExtras_.push_back(std::move(committedExtras_));
+    redoNames_.push_back(std::move(undoNames_.back()));
     committed_ = std::move(undo_.back());
     committedExtras_ = std::move(undoExtras_.back());
     undo_.pop_back();
     undoExtras_.pop_back();
+    undoNames_.pop_back();
     load(json::parse(committed_));
     restoreExtras(committedExtras_);
     return true;
@@ -405,6 +433,8 @@ bool EditScene::undo() {
 
 void EditScene::revert() {
     pending_ = false;
+    pendingName_.clear();
+    namedExplicitly_ = false;
     if (!committed_.empty()) load(json::parse(committed_));
     restoreExtras(committedExtras_);
 }
@@ -414,10 +444,12 @@ bool EditScene::redo() {
     if (redo_.empty()) return false;
     undo_.push_back(std::move(committed_));
     undoExtras_.push_back(std::move(committedExtras_));
+    undoNames_.push_back(std::move(redoNames_.back()));
     committed_ = std::move(redo_.back());
     committedExtras_ = std::move(redoExtras_.back());
     redo_.pop_back();
     redoExtras_.pop_back();
+    redoNames_.pop_back();
     load(json::parse(committed_));
     restoreExtras(committedExtras_);
     return true;
@@ -428,6 +460,10 @@ void EditScene::resetHistory() {
     redo_.clear();
     undoExtras_.clear();
     redoExtras_.clear();
+    undoNames_.clear();
+    redoNames_.clear();
+    pendingName_.clear();
+    namedExplicitly_ = false;
     pending_ = false;
     committed_ = save().dump();
     committedExtras_ = captureExtras();

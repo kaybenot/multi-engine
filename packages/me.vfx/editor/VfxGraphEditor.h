@@ -22,6 +22,7 @@
 #include "VfxGraph.h"
 #include "VfxPreview.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/editor/Undo.h"
 
 namespace me::editor {
 class EditorContext;
@@ -153,9 +154,9 @@ private:
     bool focused_ = false;
     bool closePrompt_ = false;
 
-    std::vector<nlohmann::json> undo_, redo_;
-    nlohmann::json committed_;
-    bool pendingCommit_ = false;
+    // the effect's history (the view stays where it is): Ctrl+Z / Ctrl+Y while the window has the focus
+    void restoreSnapshot(const nlohmann::json& doc);
+    editor::SnapshotUndo undo_{"VFX Graph", [this] { return toJson(doc_); }, [this](const nlohmann::json& j) { restoreSnapshot(j); }};
 
     ImVec2 canvasMin_, canvasMax_;
     std::map<NodeId, Layout> layout_;

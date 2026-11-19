@@ -47,8 +47,11 @@ public:
     std::vector<ToolCallRecord> recentCalls() const override;
 
     static bool validName(const std::string& name);
+    // The tool running on the main thread now (empty: none): what it changes is an undo step named after it.
+    const std::string& running() const { return running_; }
 
 private:
+    std::string running_;
     using Clock = std::chrono::steady_clock;
     struct Queued {
         std::shared_ptr<const ToolDesc> tool;

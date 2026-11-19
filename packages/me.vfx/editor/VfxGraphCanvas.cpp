@@ -828,7 +828,7 @@ void VfxGraphEditor::drawCanvas() {
                 n->y += io.MouseDelta.y / graph().zoom;
             }
         if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
-            pendingCommit_ = true;
+            undo_.changed();
             ++revision_;
         }
     }
@@ -837,7 +837,7 @@ void VfxGraphEditor::drawCanvas() {
         n.x += io.MouseDelta.x / graph().zoom;
         n.y += io.MouseDelta.y / graph().zoom;
         if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
-            pendingCommit_ = true;
+            undo_.changed();
             ++revision_;
         }
     }
@@ -1019,8 +1019,7 @@ void VfxGraphEditor::drawCanvas() {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false))
             for (const Node& n : graph().nodes)
                 if (!isBlock(n.type)) selection_.insert(n.id);
-        if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) undo();
-        if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Y, false) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)))) redo();
+        // (Ctrl+Z / Ctrl+Y: the editor's undo service, to undo_)
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) frameNodes(!selection_.empty());
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false) && !openBlockMenu_) {

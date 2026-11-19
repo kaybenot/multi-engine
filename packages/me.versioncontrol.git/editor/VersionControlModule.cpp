@@ -11,6 +11,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/Git.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 
 namespace me::editor {
@@ -311,6 +312,7 @@ void VersionControlModule::drawPanel(bool& open) {
         ImGui::End();
         return;
     }
+    context_->undo().bindNone();  // git: commits, pulls and switches are git's own history
     const GitState& g = git_.state();
     if (!g.available) {
         ImGui::TextWrapped("%s", tr("Git was not found. Install Git for Windows (git-scm.com) and restart the editor."));

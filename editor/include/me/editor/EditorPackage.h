@@ -166,8 +166,9 @@ public:
     virtual void drawWindows() {}            // the package's own windows
     // Status bar text (right side of the menu bar), e.g. the git branch. Empty = nothing.
     virtual std::string statusText() const { return {}; }
-    // True while a window of the package is focused and handles Ctrl+S / Ctrl+Z / ... itself
-    // (the editor then leaves the scene's shortcuts alone).
+    // True while a window of the package is focused and handles Ctrl+S / F2 / ... itself (the editor then leaves the
+    // scene's shortcuts alone). Not Ctrl+Z / Ctrl+Y: those go to the undo stack the window binds
+    // (EditorContext::undo(), me/editor/Undo.h); a package that still checks them itself undoes twice.
     virtual bool wantsShortcuts() const { return false; }
 
     // ---- inspector

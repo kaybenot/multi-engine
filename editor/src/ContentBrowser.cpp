@@ -262,7 +262,12 @@ void EditorApp::drawCreateMenuItems(const fs::path& folder) {
     if (ImGui::MenuItem(tr("C# Component Inspector"))) create(CreateKind::Script, ScriptKind::Inspector);
     // modules: shader graphs, materials, audio events, ...
     const fs::path target = inContent(folder / "x") ? folder : project_.assetsDir();
+    // what a package creates is an undo step of the Project window too: the new files of the folder
+    std::vector<fs::path> before;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(target, ec)) before.push_back(entry.path());
     forEachPackage("drawCreateMenu", [&](EditorPackage& m) { m.drawCreateMenu(target); });
+    recordFilesCreatedIn(target, before);
 }
 
 void EditorApp::drawContentContextMenu(const fs::path& folder) {
@@ -325,6 +330,7 @@ void EditorApp::drawContentBrowser() {
         ImGui::End();
         return;
     }
+    undoService().bind(*filesUndo_);  // renames, moves, new files, deletions
     std::error_code ec;
     if (contentFolder_.empty() || !fs::is_directory(contentFolder_, ec)) contentFolder_ = project_.assetsDir();
     using ui::Icon;
@@ -383,7 +389,10 @@ void EditorApp::drawContentBrowser() {
         ui::toolbarAlignRight(searchW + fh * 3 + ImGui::CalcTextSize(kindName).x + ImGui::GetFontSize() * 2.5f + ImGui::GetStyle().ItemSpacing.x * 3);
         ui::toolbarNextItem();
         ImGui::SetNextItemWidth(searchW);
-        ImGui::InputTextWithHint("##filter", tr("Search the project"), contentFilter_, sizeof(contentFilter_));
+        {
+            UndoService::Ignore notData;  // a search
+            ImGui::InputTextWithHint("##filter", tr("Search the project"), contentFilter_, sizeof(contentFilter_));
+        }
         if (ui::toolbarDropdown("kind", Icon::Filter, kindName, tr("Show only one kind of file"))) ImGui::OpenPopup("kind");
         if (ImGui::BeginPopup("kind")) {
             for (const auto& [k, n] : kKinds)
@@ -439,6 +448,7 @@ void EditorApp::drawContentBrowser() {
             const float w = ImGui::GetFontSize() * 7;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
             ImGui::SetNextItemWidth(w);
+            UndoService::Ignore notData;  // a view option
             ImGui::SliderFloat("##size", &tileSize_, 56.0f, 160.0f, "");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Picture size"));
         }
@@ -453,6 +463,7 @@ void EditorApp::drawProjectLayoutWindow() {
         ImGui::End();
         return;
     }
+    undoService().bindNone();  // a check with buttons that fix what it finds
     using ui::Icon;
     ui::hint(tr("Assets/ holds content (scenes, prefabs, models, textures, materials, sounds), never C#. C# goes into Scripts/Shared (components, messages, events), Scripts/Server (server systems), Scripts/Client (client systems) or Scripts/Editor (editor extensions, never in the game). Packages keep the same areas in Packages/<id>/Scripts/."));
     if (ui::button(tr("Check again"), Icon::Refresh)) layoutIssues_ = checkProjectLayout(project_), layoutCheckedAt_ = ImGui::GetTime();

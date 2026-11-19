@@ -178,6 +178,7 @@ void EditorApp::drawPlaySettings() {
         ImGui::End();
         return;
     }
+    undoService().bind(*playUndo_);
     const bool running = session_ != nullptr;
 
     // A singleplayer game: one player on a local server (an in-memory network); clients and lag are for
@@ -356,6 +357,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
         // ---- name column: sync mark (a colored bar: how the field reaches clients) + name
         const std::string shownName = widget.label.empty() ? niceFieldName(f.name) : widget.label;
         ImGui::TableNextRow();
+        ui::undoRowLabel(shownName.c_str());  // "Change “Position”"
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
         if (showSync) {
@@ -723,7 +725,9 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         buf[sizeof(buf) - 1] = 0;
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         // Enter in the search field: the first result
+        undoService().pushIgnore();  // a search
         const bool enter = ImGui::InputTextWithHint("##f", tr("search"), buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue);
+        undoService().popIgnore();
         assetFilter_ = buf;
         const std::string fl = lower(assetFilter_);
         // the component types as a tree of groups (ComponentTree.h); those the entity has are left out
@@ -797,6 +801,10 @@ void EditorApp::drawInspector() {
         ImGui::End();
         return;
     }
+    // edits go to: the selected file's own history (its file and .meta), the scene's, or nothing (play mode's worlds)
+    if (inspectAsset_ && !selectedAsset_.empty()) undoService().bind(assetUndo(selectedAsset_));
+    else if (session_) undoService().bindNone();
+    else undoService().bind(*sceneUndo_);
     if (inspectAsset_ && !selectedAsset_.empty()) drawAssetInspector();
     else if (session_) drawPlayEntityInspector();
     else if (selected_ != kInvalidEntity && edit_.world().alive(selected_)) drawEditEntityInspector(selected_);
@@ -831,6 +839,7 @@ void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const 
     }
     ImGui::SetNextItemWidth(std::max(40.0f, ImGui::GetContentRegionAvail().x - idW));
     ImGui::BeginDisabled(!editable);
+    ui::undoRowLabel(tr("Name"));  // the undo step: Change “Name”
     if (ImGui::InputTextWithHint("##name", tr("name"), buffer, sizeof(buffer)) && editable) {
         if (!name) name = static_cast<Name*>(world.add(world.registry().idOf(kNameName), e));
         if (name) std::memcpy(name->text, buffer, sizeof(buffer));
@@ -1111,6 +1120,7 @@ void EditorApp::drawNetworkPanel() {
         ImGui::End();
         return;
     }
+    undoService().bindNone();  // statistics
     if (!session_) {
         ImGui::TextDisabled("%s", tr("Statistics appear in play mode."));
         ImGui::End();
@@ -1176,6 +1186,7 @@ void EditorApp::drawConsole() {
         ImGui::End();
         return;
     }
+    undoService().bindNone();  // the log and its filters
     if (ImGui::Button(tr("Clear"))) LogBuffer::instance().clear();
     ImGui::SameLine();
     ImGui::Checkbox(tr("Auto-scroll"), &consoleAutoScroll_);

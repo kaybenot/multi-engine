@@ -31,8 +31,12 @@ inline void labelAfter(const char* label) {
 inline float fieldWidth(float full) { return std::clamp(full * 0.3f, 56.0f, 110.0f); }
 }  // namespace detail
 
+// me/editor/Undo.h: names the undo step of an edit of the next widgets
+void undoRowLabel(const char* label);
+
 inline bool sliderFloat(const char* label, float* v, float softMin, float softMax, const char* format = "%.3f", float hardMin = -FLT_MAX,
                         float hardMax = FLT_MAX, float dragSpeed = 0.0f) {
+    if (detail::labelEnd(label) != label) undoRowLabel(label);
     ImGui::PushID(label);
     ImGui::BeginGroup();
     const float full = ImGui::CalcItemWidth();
@@ -59,6 +63,7 @@ inline bool sliderFloat(const char* label, float* v, float softMin, float softMa
 
 inline bool sliderInt(const char* label, int* v, int softMin, int softMax, const char* format = "%d", int hardMin = INT_MIN,
                       int hardMax = INT_MAX) {
+    if (detail::labelEnd(label) != label) undoRowLabel(label);
     ImGui::PushID(label);
     ImGui::BeginGroup();
     const float full = ImGui::CalcItemWidth();

@@ -83,6 +83,12 @@ struct EditorGuiApi {
     const char* (*projectFolder)();
     void (*focusWindow)(const char* id);
     uint32_t (*listAssets)(uint32_t kinds, uint64_t* out, uint32_t capacity);
+    // undo (version 2): how the window being drawn follows undo (0: not said, 1: the scene, 2: nothing, 3: its own
+    // state, captured and restored through the requests undoCapture / undoRestore), widgets that change no data
+    // (push 1 / pop 0) and a change made by code to the window's own state
+    void (*undoWindow)(int32_t mode);
+    void (*undoIgnore)(int32_t push);
+    void (*undoChanged)(const char* stepName);
 };
 
 enum EditorOp : int32_t { kDrawWindows = 1, kRunMenu = 2, kDrawToolbar = 3, kDrawInspector = 4 };
@@ -98,12 +104,14 @@ struct GuiState {
     bool toolbar = false;   // drawing into a toolbar strip
     ImGuiErrorRecoveryState recovery{};
     std::vector<ImGuiErrorRecoveryState> windowRecovery;
+    std::string window;  // the C# window being drawn (its type's full name)
 };
 GuiState g;
 std::string g_text;  // strings returned to C# (valid until the next call)
 
 void resetState(bool toolbar) {
     g.grid = false;
+    g.grids = 0;  // the grids of what is drawn now get the same ids every frame (the ids of the fields in them follow)
     g.horizontal = false;
     g.firstInRow = true;
     g.toolbar = toolbar;
@@ -155,7 +163,7 @@ const EditorGuiApi& guiApi() {
     static const EditorGuiApi api = [] {
         EditorGuiApi a{};
         a.structSize = sizeof(EditorGuiApi);
-        a.version = 1;
+        a.version = 2;
         a.beginWindow = [](const char* id, const char* title, int32_t* open, float width, float height) -> int32_t {
             if (width > 0 && height > 0) ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
             else ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 24, ImGui::GetFontSize() * 20), ImGuiCond_FirstUseEver);
@@ -164,6 +172,7 @@ const EditorGuiApi& guiApi() {
             bool o = *open != 0;
             const std::string name = std::string(title) + "###cs:" + id;
             const bool visible = ImGui::Begin(name.c_str(), &o);
+            g.window = id;
             *open = o ? 1 : 0;
             resetState(false);
             return visible ? 1 : 0;
@@ -369,6 +378,16 @@ const EditorGuiApi& guiApi() {
             return g_text.c_str();
         };
         a.focusWindow = [](const char* id) { g_app->focusWindow(id ? id : ""); };
+        a.undoWindow = [](int32_t mode) {
+            switch (mode) {
+                case 1: undoService().bindShared("scene"); break;
+                case 2: undoService().bindNone(); break;
+                case 3: undoService().bind(g_app->managedUndo(g.window)); break;
+                default: break;  // not said: the Debug warning tells the window's author
+            }
+        };
+        a.undoIgnore = [](int32_t push) { push ? undoService().pushIgnore() : undoService().popIgnore(); };
+        a.undoChanged = [](const char* stepName) { g_app->managedUndo(g.window).changed(stepName ? stepName : ""); };
         a.listAssets = [](uint32_t kinds, uint64_t* out, uint32_t capacity) -> uint32_t {
             const std::vector<AssetId> ids = g_app->managedListAssets(kinds);
             for (uint32_t i = 0; out && i < capacity && i < ids.size(); ++i) out[i] = ids[i];

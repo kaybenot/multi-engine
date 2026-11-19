@@ -93,8 +93,7 @@ void EditorApp::drawMainMenu() {
 
     // ---- Edit: undo, selection, play mode, settings
     if (ImGui::BeginMenu(tr("Edit"))) {
-        if (ImGui::MenuItem(tr("Undo"), "Ctrl+Z", false, editing && edit_.canUndo())) edit_.undo();
-        if (ImGui::MenuItem(tr("Redo"), "Ctrl+Y", false, editing && edit_.canRedo())) edit_.redo();
+        drawUndoMenuItems();  // of the focused window: the scene, a document, the settings, ...
         ImGui::Separator();
         const bool hasEntity = editing && selected_ != kInvalidEntity && !inspectAsset_;
         if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D", false, hasEntity)) selected_ = edit_.duplicate(selected_);
@@ -396,6 +395,7 @@ void EditorApp::drawWindowMenu() {
     window("General", "Project", "Ctrl+5", "Content", true);
     window("General", "Console", "Ctrl+Shift+C", "Console", true);
     window("General", "Input Actions", nullptr, "InputActions", false);
+    window("General", "History", nullptr, "UndoHistory", false);
     window("Multiplayer", "Play Settings", nullptr, "PlaySettings", true);
     window("Multiplayer", "Network", nullptr, "Network", true);
     window("Server", "Maps", nullptr, "Maps", false);
@@ -504,6 +504,9 @@ void EditorApp::drawStatus() {
 
 void EditorApp::handleShortcuts() {
     ImGuiIO& io = ImGui::GetIO();
+    // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z: only here, for every window (the focused window's undo stack, else the
+    // scene's; an active text field keeps its own undo of the text)
+    undoService().handleShortcuts();
     // The code editor wants text input too, but play / build / window keys still work there;
     // its own Ctrl+S, Ctrl+Z, F2, ... are its own.
     const bool codeEditor = codeEditor_.wantsShortcuts();
@@ -547,12 +550,6 @@ void EditorApp::handleShortcuts() {
             edit_.markChanged();
         }
     if (ImGui::IsKeyPressed(ImGuiKey_F2, false) && selected_ != kInvalidEntity && !inspectAsset_) renameEntityRequested_ = true;
-    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_Z)) {
-        if (edit_.undo() && selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-    }
-    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_Y) || keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) {
-        if (edit_.redo() && selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-    }
 }
 
 // ============================================================================ layout
@@ -596,6 +593,7 @@ void EditorApp::drawPreferences() {
         ImGui::End();
         return;
     }
+    undoService().bind(*preferencesUndo_);
     bool changed = false;
 
     drawAppearancePreferences();

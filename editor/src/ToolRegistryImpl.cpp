@@ -169,6 +169,14 @@ void EditorToolRegistry::run(const ToolDesc& tool, const json& arguments, const 
         }
         produced = true;
     };
+    struct Running {  // main thread only: names the undo steps the tool makes
+        std::string& name;
+        std::string previous;
+        Running(std::string& n, const std::string& tool, bool on) : name(n), previous(n) {
+            if (on) name = tool;
+        }
+        ~Running() { name = previous; }
+    } running(running_, tool.name, mainThread);
     if (mainThread && guard_) {
         // a crash in a tool (SEH on Windows) is contained like one in a window
         if (!guard_("Editor tool", body) && !produced) result = ToolResult::error("The tool crashed (see the editor console).");

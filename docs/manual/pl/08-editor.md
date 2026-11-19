@@ -111,6 +111,18 @@ curl -H "Authorization: Bearer <token>" -d "{\"command\": \"create_instance\", \
 
 **Konsola** serwera przyjmuje te same komendy: `status`, `transfer 3 Dungeon_Crypt` (albo `transfer 3 #4`: instancja), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [powód]`, a z pakietem me.auth `sessions`, `ban 3 7d cheating` (gracz albo id konta: `ban steam:7656... griefing`; bez czasu: na zawsze), `unban steam:7656...`, `bans`; `help`, `quit`. To, co loguje kod instancji, zaczyna się od jej nazwy (`[Dungeon_Crypt#2] ...`), a w profilerze tick każdej instancji jest osobną strefą (`[Dungeon_Crypt#2] tick`). Asystenci AI mają to samo jako narzędzia: `list_instances`, `transfer_player`, `create_instance`, `close_instance`, `list_sessions`, `ban_account`, `unban_account`, `list_bans` ([Asystenci AI](06-ai-assistants.md)).
 
+## Cofanie i ponawianie
+
+**Ctrl+Z** cofa, **Ctrl+Y** (albo **Ctrl+Shift+Z**) ponawia, w każdym oknie, które coś edytuje. Każde ma własną historię: scena (widok Sceny, Hierarchia, Inspektor encji), każdy otwarty dokument (shader graph, graf VFX, animator, zdarzenie audio, dokument UI, skrypt w edytorze kodu), pliki w oknie Project, Project Settings (także Input Actions i Maps), Preferences (także AI Assistants), Play settings, Build Settings, Audio Mixer, okno Prefs i Inspektor zaznaczonego pliku. Klawisze trafiają do okna, które ma fokus; okno bez własnej historii (Console, widok Gry) przekazuje je scenie.
+
+Krok to jedna zakończona edycja: puszczony suwak, zatwierdzone pole, upuszczony węzeł, puszczony gizmo — nie każda klatka przeciągania. **Edit → Undo / Redo** podaje nazwę następnego kroku („Undo Change “Position””, „Redo Delete Entity”) i jest wyszarzone, gdy nie ma czego cofać. **Edit → History** (także Window → General → History) pokazuje kroki historii okna z fokusem; kliknięcie kroku cofa (albo ponawia) do niego.
+
+Podczas wpisywania w pole tekstowe Ctrl+Z cofa pisanie w tym polu; po zatwierdzeniu pola cała zmiana jest jednym krokiem okna.
+
+W oknie Project zmiana nazwy, przeniesienie, utworzenie, powielenie i usunięcie plików to także kroki. Usunięty plik czeka w koszu projektu (`Library/Trash`), dopóki jego usunięcie da się cofnąć; przy zamknięciu projektu kosz trafia do systemowego kosza. Zmiany asystentów AI (narzędzia MCP) są krokami nazwanymi od narzędzia: zmiany sceny w historii sceny, pliki zapisane, przeniesione lub usunięte w historii okna Project.
+
+Okna, które tylko pokazują albo uruchamiają (Console, widok Gry, Network, Events, Instances działającego serwera, Profiler, Package Manager, Version control, Database), nie mają historii: tego, co robią, się nie cofa.
+
 ## Motywy
 
 **Edycja → Ustawienia → Wygląd**: motyw (domyślny **Multi**: ciemny, z niebieskim akcentem, całkowicie kanciasty; oraz Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), rozmiar czcionki, skala interfejsu, kolor akcentu, zaokrąglenia, odstępy, kolumna nazw inspektora i każdy kolor. **Zaokrąglenie narożników** ustawia wszystkie naraz (0 = wszędzie kanciasto), a **Narożniki** każde osobno: okna, pola i przyciski, karty, menu / popupy / podpowiedzi, uchwyty suwaków, paski przewijania, chipy i plakietki (np. „Serwer + klienci”), węzły grafów (Shader Graph, VFX, Terrain Graph, Animator, Audio Designer) oraz karty i obrazki (Hub, miniatury w oknie Projekt, podglądy). Zmiany działają od razu; **Zapisz jako nowy motyw** zapisuje je jako własny motyw: plik JSON w folderze ustawień edytora (`Themes/`, otwiera go przycisk folderu). Skopiuj taki plik, żeby podzielić się motywem.
@@ -132,6 +144,8 @@ public sealed class LevelTools : EditorWindow
 {
     AssetRef _prefab;
     int _count = 8;
+
+    protected override WindowUndo UndoMode => WindowUndo.Scene;  // Ctrl+Z tutaj: scena (patrz Undo niżej)
 
     protected override void OnGui()
     {
@@ -162,6 +176,50 @@ Okno dokuje się i łączy w karty jak okna edytora, używa motywu, otwiera się
 
 Ikony (`Icon.Plus`, `Icon.Prefab`, ...) są ikonami edytora.
 
+### Undo
+
+Każde okno, które edytuje dane, mówi, jak podąża za nim Ctrl+Z, a edycje jego pól same stają się krokami (jeden na zakończoną edycję, nazwany od pola). Trzy przypadki:
+
+- **Okno edytuje scenę**: zwróć `WindowUndo.Scene` z `UndoMode` i po zmianie świata wywołaj `EditorScene.MarkChanged()` (jak `LevelTools` wyżej). Ctrl+Z w oknie cofa kroki sceny.
+- **Okno edytuje własne dane** (lista w pliku, ustawienia narzędzia): nadpisz `CaptureUndoState` i `RestoreUndoState`. Edytor zapamiętuje stan po każdej zakończonej edycji i oddaje go przy Ctrl+Z / Ctrl+Y:
+
+```csharp
+using System.Text.Json;
+using MultiEngine.Editor;
+
+[EditorWindow("Tools/Waves")]
+public sealed class WaveEditor : EditorWindow
+{
+    List<Wave> _waves = Wave.Load();
+    string _filter = "";
+
+    protected override void OnGui()
+    {
+        using (Undo.Ignore()) Gui.Field("Search", ref _filter);   // to nie dane: bez kroku undo
+        foreach (var wave in _waves.Where(w => w.Name.Contains(_filter)))
+            if (Gui.Field(wave.Name, ref wave.Count)) Wave.Save(_waves);   // krok po zatwierdzeniu pola
+        if (Gui.Button("Add wave", Icon.Plus))
+        {
+            _waves.Add(new Wave());
+            Wave.Save(_waves);
+            Undo.MarkChanged("Add Wave");   // zmiana zrobiona przez kod: krok o tej nazwie
+        }
+    }
+
+    protected override string? CaptureUndoState() => JsonSerializer.Serialize(_waves);
+
+    protected override void RestoreUndoState(string state)
+    {
+        _waves = JsonSerializer.Deserialize<List<Wave>>(state)!;
+        Wave.Save(_waves);   // cofnięcie działa jak edycja
+    }
+}
+```
+
+- **Okno nie edytuje niczego, co trzeba cofać** (podgląd, wyszukiwanie, przyciski uruchamiające akcje): zwróć `WindowUndo.None` z `UndoMode`.
+
+Okno, które nic nie mówi, a zmienia wartość, jest zgłaszane przez edytor w buildzie Debug (ostrzeżenie w konsoli, raz na okno), a `build.bat test` otwiera każde okno, zmienia w nim wartość i sprawdza, że Ctrl+Z ją cofa, a Ctrl+Y ponawia.
+
 ### Stan edytora
 
 | Klasa | Co |
@@ -170,6 +228,7 @@ Ikony (`Icon.Plus`, `Icon.Prefab`, ...) są ikonami edytora.
 | `EditorSelection` | `Entity`, `Entities`, `Select(...)`, `AssetPath` |
 | `EditorAssets` | `PathOf(asset)`, `Find(ścieżka)`, `All(rodzaje)`, `ProjectFolder` |
 | `EditorApplication` | `IsEditor`, `FocusWindow(id)` |
+| `Undo` | `Ignore()` (pola, które nie są danymi), `MarkChanged(stepName)` (zmiana własnych danych okna zrobiona przez kod) |
 
 Komponenty silnika bez typu C# dodaje się po nazwie: `world.Add(entity, "MultiEngine.ServerOnly")`.
 
@@ -221,6 +280,39 @@ Inspektor jest rysowany nad zwykłymi polami komponentu, dla każdej encji z tym
 ### Pakiety C++
 
 Biblioteka edytora pakietu (`EditorPackage`, zob. Pakiety) ma te same możliwości w C++: menu, okna, widżety inspektora (`customizeField`, `drawComponentExtras`), rysowanie na scenie i importery assetów. `me/editor/EditorUi.h` zawiera klocki edytora (ikony, paski narzędzi, siatkę właściwości, nagłówki sekcji, ramki z komunikatami, motywy), więc okna pakietu wyglądają jak okna edytora.
+
+**Undo.** `me/editor/Undo.h`: serwis undo edytora (`EditorContext::undo()`) obsługuje Ctrl+Z / Ctrl+Y w każdym oknie, więc pakiet nigdy sam nie sprawdza tych klawiszy. Okno wiąże stos undo podczas rysowania (między `ImGui::Begin` a `ImGui::End`, przed swoimi widżetami); edycje dowolnego widżetu w nim (ImGui, `ui::`) są zauważane same i stają się jednym krokiem, gdy interakcja się kończy. Najprostszy stos tylko zapisuje i przywraca dane okna:
+
+```cpp
+#include "me/editor/Undo.h"
+
+class MixerWindow {
+    Mixer mixer_ = Mixer::load();
+    char filter_[64] = {};
+    me::editor::SnapshotUndo undo_{"Mixer", [this] { return mixer_.toJson(); },
+                                   [this](const nlohmann::json& j) { mixer_ = Mixer::fromJson(j); mixer_.save(); }};
+
+public:
+    void draw(me::editor::EditorContext& context) {
+        if (ImGui::Begin("Mixer###Mixer")) {
+            context.undo().bind(undo_);  // edycje tutaj i Ctrl+Z, gdy ma fokus: undo_
+            {
+                me::editor::UndoService::Ignore notData;  // pole wyszukiwania: bez kroku undo
+                ImGui::InputText("Search", filter_, sizeof(filter_));
+            }
+            if (me::editor::ui::sliderFloat("Master", &mixer_.master, -40, 12)) mixer_.save();  // krok po puszczeniu
+            if (ImGui::Button("Reset")) {
+                mixer_ = Mixer{};
+                mixer_.save();
+                undo_.changed("Reset Mixer");  // zmiana zrobiona przez kod: krok o tej nazwie
+            }
+        }
+        ImGui::End();
+    }
+};
+```
+
+Inne przypadki: `bindNone()` dla okna, które nie edytuje niczego do cofania (widoki, akcje); `bindShared("scene")`, `bindShared("projectSettings")` albo `bindShared("preferences")` dla okna edytującego te same dane co okna edytora; edytor dokumentów trzyma jeden `SnapshotUndo` na dokument (`AssetDocument` robi to dla jednego pliku assetu). Duże dane z własnymi, wydajnymi krokami (pociągnięcia pędzla terenu, modelowane siatki) dziedziczą z `UndoStack` albo dołączają do kroków sceny przez `addUndoParticipant`. Okno, które edytuje bez żadnego z nich, jest zgłaszane w buildzie Debug (raz na okno) i nie przechodzi testu undo edytora (`editor.exe --self-test undo`, część `build.bat test`). `wantsShortcuts()` dalej trzyma Ctrl+S, F2, ... z dala od sceny, gdy okno pakietu ma fokus, ale nie obejmuje już Ctrl+Z / Ctrl+Y; `JsonUndo` zostaje dla starszych pakietów (używaj `SnapshotUndo`).
 
 **Importery w tle.** Przy otwieraniu projektu importery pakietów, które na to pozwalają, działają w wątku w tle. Pakiet zwraca `true` z `importsOnWorker()` i dzieli import na dwie części: `importAssetsWork(assets, force)` robi tylko pracę na plikach (bez renderera, UI i wywołań `EditorContext` poza `assets()`; w tym czasie edytor nie wywołuje niczego innego z pakietu), a `assetsImported(ids)` dostaje na wątku głównym identyfikatory, które zwróciła (podglądy, otwarte edytory). `importAssets()` zostaje wersją jednorazową używaną w innych chwilach. Pakiet bez tego podziału importuje na wątku głównym, jeden pakiet na klatkę.
 

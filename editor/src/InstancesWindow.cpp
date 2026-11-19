@@ -62,6 +62,7 @@ void EditorApp::drawMapsWindow() {
         ImGui::End();
         return;
     }
+    undoService().bind(*settingsUndo_);  // the same as Project Settings > Maps
     if (!projectOpen_) ImGui::TextDisabled("%s", tr("No project is open."));
     else drawMapsSettings();  // the same page as Project Settings > Maps
     ImGui::End();
@@ -104,6 +105,7 @@ void EditorApp::drawInstancesWindow() {
         ImGui::End();
         return;
     }
+    undoService().bindNone();  // a running server: its admin commands (kick, ban, ...) cannot be undone
     // Which server: play mode's, or a dedicated server through its admin channel.
     int source = dedicated_.show ? 1 : 0;
     const char* sources[] = {tr("Play mode"), tr("Dedicated server")};

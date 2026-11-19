@@ -708,7 +708,10 @@ bool beginProperties(const char* id) {
 
 void endProperties() { ImGui::EndTable(); }
 
+void undoRowLabel(const char* label);  // Undo.cpp
+
 void propertyRow(const char* label, const char* tooltip) {
+    undoRowLabel(label);
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
     ImGui::AlignTextToFramePadding();

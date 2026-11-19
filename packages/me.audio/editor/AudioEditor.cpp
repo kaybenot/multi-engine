@@ -25,6 +25,7 @@
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Widgets.h"
 #include "me/packages/Package.h"
 #include "me/replication/ClientHost.h"
@@ -197,7 +198,10 @@ public:
         }
         if (bool& open = context_->windowOpen("AudioMixer"); open) {
             ImGui::SetNextWindowSize(ImVec2(460, 520), ImGuiCond_FirstUseEver);
-            if (ImGui::Begin(windowTitle("Audio Mixer", "AudioMixer").c_str(), &open)) drawMixer();
+            if (ImGui::Begin(windowTitle("Audio Mixer", "AudioMixer").c_str(), &open)) {
+                ::me::editor::undoService().bind(mixerUndo_);  // Mixer.json: Ctrl+Z / Ctrl+Y here
+                drawMixer();
+            }
             ImGui::End();
         }
     }
@@ -619,6 +623,7 @@ private:
         if (!mixerLoaded_) {
             reloadBuses();
             mixerLoaded_ = true;
+            mixerUndo_.reset();  // the history starts with the file as loaded
         }
         AudioEngine& engine = AudioEngine::instance();
         const AudioStats st = engine.stats();
@@ -644,7 +649,10 @@ private:
             changed = true;
         }
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-        inputText("##newbus", newBus_);
+        {
+            ::me::editor::UndoService::Ignore notData;  // the name of a bus to add
+            inputText("##newbus", newBus_);
+        }
         ImGui::SameLine();
         ImGui::BeginDisabled(newBus_.empty() || newBus_ == "Master" ||
                              std::any_of(mixer_.buses.begin(), mixer_.buses.end(), [&](const BusDesc& b) { return b.name == newBus_; }));
@@ -887,6 +895,15 @@ private:
     float previewDistance_ = 3.0f;
     // mixer
     MixerDesc mixer_;
+    // Mixer.json as it was: undo writes it back and the engine reloads it
+    ::me::editor::SnapshotUndo mixerUndo_{tr("Audio Mixer"), [this] { return mixer_.toJson(); }, [this](const nlohmann::json& j) {
+        mixer_ = MixerDesc::fromJson(j);
+        std::string error;
+        if (!writeJsonFile(context_->project().audioDir() / "Mixer.json", mixer_.toJson(), &error)) logError("{}", error);
+        buses_.clear();
+        for (const BusDesc& b : mixer_.buses) buses_.push_back(b.name);
+        AudioEngine::instance().reloadProject();
+    }};
     std::vector<std::string> buses_;
     bool mixerLoaded_ = false;
     std::string newBus_;

@@ -205,7 +205,10 @@ void CodeEditor::draw(bool* open) {
     const std::string title = windowTitle("Code Editor", "CodeEditor");
     // a file was opened: bring the editor to the front (a couple of frames later, so it also
     // works right after start, when the dock layout is still being restored)
-    if (focusWindowFrames_ > 0 && --focusWindowFrames_ == 0) ImGui::SetNextWindowFocus();
+    if (focusWindowFrames_ > 0 && --focusWindowFrames_ == 0) {
+        ImGui::SetNextWindowFocus();
+        focusText_ = true;  // focusing the window takes the keyboard from the text: give it back
+    }
     if (!ImGui::FindWindowByName(title.c_str()))
         if (ImGuiWindow* scene = ImGui::FindWindowByName("###Viewport"); scene && scene->DockId)
             ImGui::SetNextWindowDockID(scene->DockId, ImGuiCond_FirstUseEver);
@@ -216,6 +219,7 @@ void CodeEditor::draw(bool* open) {
         ImGui::End();
         return;
     }
+    undoService().bind(*undoStack_);  // Ctrl+Z / Ctrl+Y: the document in front
     font_ = monoFont();
 
     drawTabs();
@@ -802,8 +806,8 @@ void CodeEditor::handleKeyboard(OpenDoc& d) {
     if (ctrl && pressed(ImGuiKey_0)) { fontSize_ = 16.0f; return; }
 
     // ---- editing
-    if (ctrl && pressed(ImGuiKey_Z)) { undo(d, shift); }
-    else if (ctrl && pressed(ImGuiKey_Y)) { undo(d, true); }
+    // (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z: the undo service, through undoStack_)
+    if (ctrl && (pressed(ImGuiKey_Z) || pressed(ImGuiKey_Y))) {}
     else if (ctrl && pressed(ImGuiKey_A)) { d.view.anchor = {0, 0}; d.view.cursor = doc.endPos(); }
     else if (ctrl && pressed(ImGuiKey_C)) { copy(d, false); }
     else if (ctrl && pressed(ImGuiKey_X)) { copy(d, true); }

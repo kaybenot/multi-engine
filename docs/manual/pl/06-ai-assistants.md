@@ -68,7 +68,7 @@ Narzędzia są zrobione tak, żeby asystent potrzebował mało wywołań i mało
 - **Mapa API w pliku**: `Library/AI/api-overview.md` to to samo co `api_overview`: jedna linia na publiczny typ pakietów, których używa projekt, pogrupowane według pakietów i przestrzeni nazw (kilka tysięcy tokenów). Edytor odświeża go przy otwarciu projektu, zmianie pakietów i po aktualizacji silnika. `Library/` nie trafia do gita.
 - **Gotowe prompty**: serwer udostępnia prompty MCP, które Claude Code pokazuje jako komendy: `/mcp__multi-engine__new_feature` (funkcja od planu do testu), `fix_errors`, `review_scene`, `test_play`. To pliki Markdown w `templates/prompts` silnika: własne dodasz tak samo (nagłówek `---` z liniami `title:`, `description:` i `arg nazwa: opis (required)`, potem tekst z `{{nazwa}}`).
 
-Każda zmiana sceny z narzędzia to jeden krok cofania (Ctrl+Z w edytorze albo `scene_undo`). Pasek stanu pokazuje na chwilę „AI: nazwa_narzędzia”, gdy asystent czegoś używa. Kliknięcie otwiera okno AI.
+Każda zmiana sceny z narzędzia to jeden krok cofania nazwany od narzędzia (Ctrl+Z w edytorze albo `scene_undo`); pliki zapisane, zmienione, przeniesione albo usunięte przez `file_write`, `file_edit`, `file_move` i `file_delete` to kroki okna Project (Ctrl+Z w nim albo `scene_undo` z `history` "files"; usunięty plik czeka w koszu projektu do jego zamknięcia). Pasek stanu pokazuje na chwilę „AI: nazwa_narzędzia”, gdy asystent czegoś używa. Kliknięcie otwiera okno AI.
 
 ## Bez edytora
 

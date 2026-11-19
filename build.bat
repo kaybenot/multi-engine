@@ -4,7 +4,7 @@ rem  Multi Engine - budowanie silnika i edytora ze zrodel, bez IDE
 rem
 rem    build.bat                  silnik C# + C++ (Debug): edytor, GameServer, GameClient, testy
 rem    build.bat release          to samo w Release
-rem    build.bat test             buduje i uruchamia testy silnika (C++ i C#, kod z tutoriali; testy bazy danych C#
+rem    build.bat test             buduje i uruchamia testy silnika (C++ i C#, kod z tutoriali, undo w oknach edytora; testy bazy danych C#
 rem                               ida tez na PostgreSQL / MySQL, gdy ustawione sa ME_TEST_POSTGRES / ME_TEST_MYSQL)
 rem    build.bat editor [args]    buduje i uruchamia edytor (np. --project D:\Gry\MojaGra)
 rem    build.bat clean            usuwa build\ i bin\
@@ -124,6 +124,13 @@ if /i "%ACTION%"=="test" (
     "%BIN%\managed_auth_tests.exe" || exit /b 1
     rem the editor's tool registry and MCP server (AI assistants)
     "%BIN%\editor_tools_tests.exe" || exit /b 1
+    rem undo / redo of every window: the editor opens a new project in %TEMP%, changes a value in each window and
+    rem checks Ctrl+Z / Ctrl+Y. It needs a GPU and a desktop: ME_TEST_SKIP_EDITOR=1 skips it.
+    if not "%ME_TEST_SKIP_EDITOR%"=="1" (
+        start "" /wait "%BIN%\editor.exe" --self-test undo --report "%CD%\%BUILDDIR%\undo-selftest.json"
+        if errorlevel 1 ( echo BLAD: undo w oknach edytora, raport: %BUILDDIR%\undo-selftest.json & exit /b 1 )
+        echo Undo w oknach edytora: OK
+    )
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
     rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio

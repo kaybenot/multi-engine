@@ -471,8 +471,7 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicate();
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false))
             for (const CanvasNode& n : nodes_) selection_.insert(n.id);
-        if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) host.requestUndo();
-        if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Y, false) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false)))) host.requestRedo();
+        // (Ctrl+Z / Ctrl+Y: the editor's undo service, to the stack the window binds)
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) host.requestSave();
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) frame(view, !selection_.empty());
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false)) host.openSearch(at.x, at.y, {});

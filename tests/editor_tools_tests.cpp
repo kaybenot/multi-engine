@@ -25,6 +25,7 @@
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
 #include "me/editor/EditorTask.h"
+#include "me/editor/Undo.h"
 #include "me/editor/EditorUi.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
@@ -951,6 +952,73 @@ static void testRoundingFromTheme() {
 // Inspector > Add Component and the Component menu list the component types as a tree: "Game (C#)" with the game's
 // groups ([Component(Category = "Combat/Weapons")]), then the engine's groups; no category = "Other". A search
 // flattens the tree (name, type name or group path). The category is the editor's only: the schema hash ignores it.
+// Undo: a SnapshotUndo stack (steps, names, no empty steps, limit, revision) and the scene's step names. The service's
+// routing of Ctrl+Z to windows needs a running editor: editor.exe --self-test undo (build.bat test).
+static void testUndoStacks() {
+    using nlohmann::json;
+    int value = 1;
+    int restores = 0;
+    SnapshotUndo stack("Test", [&] { return json(value); }, [&](const json& j) {
+        value = j.get<int>();
+        ++restores;
+    }, 3);
+    CHECK(std::find(undoService().stacks().begin(), undoService().stacks().end(), &stack) != undoService().stacks().end());
+    stack.reset();
+    CHECK(!stack.canUndo() && !stack.canRedo());
+
+    value = 2;
+    stack.edited("Change \"Speed\"");  // a widget
+    stack.changed("Double Speed");      // code names it: wins
+    CHECK(stack.pending() && stack.undoCount() == 1 && stack.undoName() == "Double Speed");
+    stack.idle();
+    CHECK(!stack.pending() && stack.undoCount() == 1 && stack.undoName() == "Double Speed");
+    const uint64_t revision = stack.revision();
+
+    stack.changed();  // nothing changed: no step
+    stack.commit();
+    CHECK(stack.undoCount() == 1 && stack.revision() == revision);
+
+    CHECK(stack.undo() && value == 1 && restores == 1);
+    CHECK(stack.canRedo() && stack.redoName() == "Double Speed" && stack.revision() != revision);
+    CHECK(stack.redo() && value == 2);
+    CHECK(!stack.redo());
+
+    // a new edit after an undo drops what could be redone; at most `limit` steps
+    CHECK(stack.undo() && value == 1);
+    for (int i = 0; i < 5; ++i) {
+        value = 10 + i;
+        stack.changed();
+        stack.commit();
+    }
+    CHECK(!stack.canRedo() && stack.undoCount() == 3);
+    while (stack.undo()) {}
+    CHECK(value == 11);  // the oldest step kept
+    CHECK(stack.fingerprint() == "11");
+
+    // forget(): the history starts again on the next bind (here: the next edit)
+    stack.forget();
+    CHECK(!stack.started() && !stack.canUndo());
+    value = 40;
+    stack.edited("x");  // no state from before: the history starts here
+    CHECK(stack.started() && !stack.pending());
+
+    // the scene's steps carry names: the first explicit one, or a widget's
+    EditScene scene;
+    scene.resetHistory();
+    scene.createEntity("A");
+    scene.commit();
+    CHECK(scene.undoCount() == 1 && scene.undoName() == tr("Create Entity"));
+    scene.nameStep("Change \"Position\"");
+    scene.commit();  // no change after the widget's name: it is dropped
+    CHECK(scene.undoCount() == 1);
+    const EntityId b = scene.createEntity("B");
+    scene.markChanged("Spawn Wave");
+    scene.commit();
+    CHECK(scene.undoName() == "Spawn Wave");
+    CHECK(scene.undo() && !scene.world().alive(b) && scene.redoName() == "Spawn Wave");
+    CHECK(scene.undoName() == tr("Create Entity"));
+}
+
 static void testComponentTree() {
     struct Weapon {
         int damage;
@@ -1021,7 +1089,8 @@ int main() {
                           {"project last change (hub)", testProjectLastChange},
                           {"editor tasks, opening a project without a window", testEditorTask},
                           {"rounding comes from the theme", testRoundingFromTheme},
-                          {"component groups (Add Component)", testComponentTree}};
+                          {"component groups (Add Component)", testComponentTree},
+                          {"undo stacks", testUndoStacks}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

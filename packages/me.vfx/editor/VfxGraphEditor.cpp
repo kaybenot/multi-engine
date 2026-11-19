@@ -42,9 +42,7 @@ VfxGraphEditor::~VfxGraphEditor() { preview_.shutdown(); }
 
 bool VfxGraphEditor::load(std::string* error) {
     if (!loadDocument(path_, doc_, error)) return false;
-    committed_ = toJson(doc_);
-    undo_.clear();
-    redo_.clear();
+    undo_.reset();
     revision_ = savedRevision_ = 1;
     requestCompile();
     compileAt_ = 0;
@@ -73,7 +71,7 @@ void VfxGraphEditor::onAssetsChanged() { requestCompile(); }
 
 void VfxGraphEditor::changed() {
     ++revision_;
-    pendingCommit_ = true;
+    undo_.changed();
     requestCompile();
 }
 
@@ -86,47 +84,25 @@ vfx::PropertyOverrides VfxGraphEditor::propertyValues() const {
 
 void VfxGraphEditor::valuesChanged() {
     ++revision_;
-    pendingCommit_ = true;
+    undo_.changed();
     // the compiled effect has a slot for every property: the preview takes the values at once
     preview_.setOverrides(propertyValues());
 }
 
-void VfxGraphEditor::commitUndo() {
-    if (!pendingCommit_) return;
-    pendingCommit_ = false;
-    undo_.push_back(committed_);
-    if (undo_.size() > 200) undo_.erase(undo_.begin());
-    redo_.clear();
-    committed_ = toJson(doc_);
-}
+void VfxGraphEditor::commitUndo() { undo_.commit(); }
 
-void VfxGraphEditor::undo() {
-    commitUndo();
-    if (undo_.empty()) return;
+void VfxGraphEditor::restoreSnapshot(const json& doc) {
     const float vx = graph().viewX, vy = graph().viewY, zoom = graph().zoom;
-    redo_.push_back(toJson(doc_));
-    fromJson(undo_.back(), doc_);
-    undo_.pop_back();
+    fromJson(doc, doc_);
     graph().viewX = vx, graph().viewY = vy, graph().zoom = zoom;
-    committed_ = toJson(doc_);
     selection_.clear();
     ++revision_;
     requestCompile();
 }
 
-void VfxGraphEditor::redo() {
-    commitUndo();
-    if (redo_.empty()) return;
-    const float vx = graph().viewX, vy = graph().viewY, zoom = graph().zoom;
-    undo_.push_back(toJson(doc_));
-    fromJson(redo_.back(), doc_);
-    redo_.pop_back();
-    graph().viewX = vx, graph().viewY = vy, graph().zoom = zoom;
-    committed_ = toJson(doc_);
-    selection_.clear();
-    ++revision_;
-    requestCompile();
-}
+void VfxGraphEditor::undo() { undo_.undo(); }
+
+void VfxGraphEditor::redo() { undo_.redo(); }
 
 // ==================================================================================== actions
 
@@ -366,6 +342,8 @@ bool VfxGraphEditor::draw() {
     const std::string title = std::string(tr("VFX Graph")) + ": " + name_ + (dirty() ? " *" : "") + windowId_;
     bool open = true;
     const bool visible = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    undo_.setTitle(std::string(tr("VFX Graph")) + ": " + name_);
+    editor::undoService().bind(undo_);
     focused_ = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (!open) {
         if (dirty()) closePrompt_ = true;
@@ -385,18 +363,18 @@ bool VfxGraphEditor::draw() {
     drawBlockMenu();
     drawCodeWindow();
     drawClosePrompt();
-    if (pendingCommit_ && !ImGui::IsAnyItemActive() && drag_ == Drag::None) commitUndo();
+    if (undo_.pending() && !ImGui::IsAnyItemActive() && drag_ == Drag::None) commitUndo();
     return open_;
 }
 
 void VfxGraphEditor::drawToolbar() {
     if (ImGui::Button(tr("Save"))) save();
     ImGui::SameLine();
-    ImGui::BeginDisabled(undo_.empty() && !pendingCommit_);
+    ImGui::BeginDisabled(!undo_.canUndo());
     if (ImGui::Button(tr("Undo"))) undo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(redo_.empty());
+    ImGui::BeginDisabled(!undo_.canRedo());
     if (ImGui::Button(tr("Redo"))) redo();
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -423,7 +401,10 @@ void VfxGraphEditor::drawToolbar() {
     ImGui::SameLine();
     if (ImGui::Button(tr("Show generated code"))) showCode_ = true;
     ImGui::SameLine();
-    ImGui::Checkbox(tr("Preview"), &showPreview_);
+    {
+        editor::UndoService::Ignore viewOption;
+        ImGui::Checkbox(tr("Preview"), &showPreview_);
+    }
     ImGui::SameLine(0, 20);
     if (compiler_.busy() || compileRequested_) {
         ImGui::TextDisabled("%s", tr("compiling..."));

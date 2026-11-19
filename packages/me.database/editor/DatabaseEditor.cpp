@@ -26,6 +26,7 @@
 #include "me/editor/EditorUi.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Widgets.h"
 #include "me/runtime/ProjectSettings.h"
 
@@ -162,7 +163,10 @@ public:
         bool& open = context_->windowOpen("Database");
         if (!open) return;
         ImGui::SetNextWindowSize(ImVec2(1100, 600), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin(windowTitle("Database", "Database").c_str(), &open)) drawWindow();
+        if (ImGui::Begin(windowTitle("Database", "Database").c_str(), &open)) {
+        context_->undo().bindNone();  // a live database: what is sent to it is not undone (queries, connection)
+        drawWindow();
+    }
         ImGui::End();
     }
 

@@ -187,6 +187,7 @@ void EditorApp::drawInputActionsWindow() {
         ImGui::End();
         return;
     }
+    undoService().bind(*settingsUndo_);  // ProjectSettings/Input.json
     json& section = project_.settings.sections["Input"];
     if (!section.is_object()) section = json::object();
     json& maps = arrayAt(section, "maps");

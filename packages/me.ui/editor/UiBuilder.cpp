@@ -140,9 +140,7 @@ void UiBuilder::load(const fs::path& file) {
     std::error_code ec;
     fileTime_ = fs::last_write_time(file, ec);
     dirty_ = false;
-    undo_.clear();
-    redo_.clear();
-    committed_ = snapshot();
+    undo_.reset();
     markChanged();
 }
 
@@ -180,7 +178,6 @@ void UiBuilder::restore(const std::string& text) {
     if (j.is_discarded()) return;
     if (mode_ == Mode::StyleSheet) fromJson(j, sheet_);
     else fromJson(j, doc_);
-    committed_ = text;
     dirty_ = true;
     if (!element(selection_)) selection_.clear();
     markChanged();
@@ -189,30 +186,16 @@ void UiBuilder::restore(const std::string& text) {
 void UiBuilder::commitIfChanged() {
     // one undo step per finished edit (a drag, a field), not per frame of it
     if (ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left) || dragging_) return;
-    std::string now = snapshot();
-    if (now == committed_) return;
-    undo_.push_back(std::move(committed_));
-    if (undo_.size() > 200) undo_.erase(undo_.begin());
-    redo_.clear();
-    committed_ = std::move(now);
-    dirty_ = true;
+    // (the builder's edits are found by comparing the file's text, not reported one by one)
+    const uint64_t before = undo_.revision();
+    undo_.changed();
+    undo_.commit();
+    if (undo_.revision() != before) dirty_ = true;
 }
 
-void UiBuilder::undo() {
-    if (undo_.empty()) return;
-    redo_.push_back(snapshot());
-    std::string prev = std::move(undo_.back());
-    undo_.pop_back();
-    restore(prev);
-}
+void UiBuilder::undo() { undo_.undo(); }
 
-void UiBuilder::redo() {
-    if (redo_.empty()) return;
-    undo_.push_back(snapshot());
-    std::string next = std::move(redo_.back());
-    redo_.pop_back();
-    restore(next);
-}
+void UiBuilder::redo() { undo_.redo(); }
 
 // ============================================================================ elements
 
@@ -460,6 +443,9 @@ void UiBuilder::draw(bool& visible) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     const bool open = ImGui::Begin(title.c_str(), &visible, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar();
+    if (mode_ != Mode::None) undo_.setTitle(std::string(tr("UI Builder")) + ": " + pathToUtf8(file_.filename()));
+    if (mode_ != Mode::None) editor::undoService().bind(undo_);
+    else editor::undoService().bindNone();  // no file open: picking one
     focused_ = open && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (!open) {
         ImGui::End();
@@ -510,8 +496,7 @@ void UiBuilder::handleShortcuts() {
     if (!focused_ || ImGui::GetIO().WantTextInput) return;
     const bool ctrl = ImGui::GetIO().KeyCtrl, shift = ImGui::GetIO().KeyShift;
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
-    if (ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Z, false)) undo();
-    if ((ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) || (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_Z, false))) redo();
+    // (Ctrl+Z / Ctrl+Y: the editor's undo service, to undo_)
     if (mode_ != Mode::Document || interactive_) return;
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelected();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelected();
@@ -536,10 +521,10 @@ void UiBuilder::drawToolbar() {
     using ui::Icon;
     if (!ui::beginToolbar("##uiBuilderToolbar")) return;
     if (ui::toolbarButton("save", Icon::Check, tr("Save"), tr("Save the file (Ctrl+S): every view showing it reloads, also in play mode"))) save();
-    ImGui::BeginDisabled(undo_.empty());
+    ImGui::BeginDisabled(!undo_.canUndo());
     if (ui::toolbarButton("undo", Icon::Up, nullptr, tr("Undo (Ctrl+Z)"))) undo();
     ImGui::EndDisabled();
-    ImGui::BeginDisabled(redo_.empty());
+    ImGui::BeginDisabled(!undo_.canRedo());
     if (ui::toolbarButton("redo", Icon::Refresh, nullptr, tr("Redo (Ctrl+Y)"))) redo();
     ImGui::EndDisabled();
     ui::toolbarSeparator();

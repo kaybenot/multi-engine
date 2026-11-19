@@ -10,7 +10,7 @@ namespace MultiEngine.Editor;
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct EditorGuiApi
 {
-    public const uint CurrentVersion = 1;
+    public const uint CurrentVersion = 2;
 
     public uint StructSize;
     public uint Version;
@@ -66,6 +66,10 @@ internal unsafe struct EditorGuiApi
     public delegate* unmanaged<byte*> ProjectFolder;
     public delegate* unmanaged<byte*, void> FocusWindow;
     public delegate* unmanaged<uint, ulong*, uint, uint> ListAssets;
+    // undo (version 2)
+    public delegate* unmanaged<int, void> UndoWindow;
+    public delegate* unmanaged<int, void> UndoIgnore;
+    public delegate* unmanaged<byte*, void> UndoChanged;
 }
 
 internal static unsafe class EditorNative

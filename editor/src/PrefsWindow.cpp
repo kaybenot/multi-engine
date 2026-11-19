@@ -59,12 +59,28 @@ bool writeAtomically(const fs::path& file, const std::string& text, std::string&
 
 }  // namespace
 
+// Undo / redo in the Prefs window: the values of the file as they were.
+void EditorApp::restorePrefsValues(const json& state) {
+    const std::string file = state.value("file", std::string());
+    if (file.empty() || !state.contains("values")) return;
+    const fs::path path = prefsFolder(project_) / pathFromUtf8(file);
+    std::string error;
+    if (!writeAtomically(path, state["values"].dump(2) + "\n", error)) logError("{}", error);
+    if (file == prefsFile_) {
+        prefsValues_ = state["values"];
+        std::error_code ec;
+        prefsTime_ = fs::last_write_time(path, ec);
+        prefsEditKey_.clear();
+    }
+}
+
 void EditorApp::drawPrefsWindow() {
     ImGui::SetNextWindowSize(ImVec2(720, 420), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("Prefs", "Prefs").c_str(), &windowOpen("Prefs"))) {
         ImGui::End();
         return;
     }
+    undoService().bind(*prefsUndo_);
     const fs::path folder = prefsFolder(project_);
     const std::vector<std::string> files = prefsFiles(project_);
     if (files.empty()) {
@@ -89,6 +105,7 @@ void EditorApp::drawPrefsWindow() {
                 prefsFile_ = f;
                 prefsTime_ = {};
                 prefsEditKey_.clear();
+                prefsUndo_->forget();  // another file: its own history (from when it is loaded)
             }
         ImGui::EndCombo();
     }
@@ -131,6 +148,7 @@ void EditorApp::drawPrefsWindow() {
                 prefsValues_ = json::object();
                 prefsError_ = e.what();
             }
+            prefsUndo_->reset();  // changed outside (a playing world saved it): the history starts here
         }
     }
     if (!prefsError_.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", prefsError_.c_str());

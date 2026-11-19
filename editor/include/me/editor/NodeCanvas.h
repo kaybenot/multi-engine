@@ -11,7 +11,7 @@
 //           Middle / right drag (or Alt+left drag): pan. Wheel: zoom around the cursor.
 //           Right-click: node menu, link menu or the node search.
 //   keys    Space: node search. F: frame (the selection or everything). Delete / Backspace,
-//           Ctrl+C / X / V / D, Ctrl+A, Ctrl+Z / Y (Ctrl+Shift+Z), Ctrl+S.
+//           Ctrl+C / X / V / D, Ctrl+A, Ctrl+S (Ctrl+Z / Y: the editor's undo service, see me/editor/Undo.h).
 //
 // Also here: the node search popup (NodeSearch), a JSON undo stack (JsonUndo) and clipboard
 // helpers, which every graph window needs the same way.
@@ -109,6 +109,8 @@ public:
     virtual void copyNodes(const std::set<CanvasNodeId>& nodes) = 0;
     // Pastes the clipboard at a graph position; returns the new nodes (selected after).
     virtual std::set<CanvasNodeId> paste(float x, float y) = 0;
+    // The canvas no longer sends Ctrl+Z / Ctrl+Y here: the window binds its undo stack (me/editor/Undo.h) and the
+    // editor's undo service handles the keys. Kept for toolbar buttons and older packages.
     virtual void requestUndo() = 0;
     virtual void requestRedo() = 0;
     virtual void requestSave() = 0;
@@ -195,6 +197,8 @@ private:
     int index_ = 0;
 };
 
+// Deprecated: use SnapshotUndo (me/editor/Undo.h), which is bound to its window and gets Ctrl+Z / Ctrl+Y from the
+// editor's undo service. Kept for packages built against older SDKs.
 // Undo / redo of a document kept as JSON snapshots: one step per finished interaction.
 //   reset(doc) after loading; markChanged() on every edit; commit(doc) once the interaction is
 //   over (or before saving); undo(doc) / redo(doc) replace `doc` with the snapshot to load.

@@ -111,6 +111,18 @@ curl -H "Authorization: Bearer <token>" -d "{\"command\": \"create_instance\", \
 
 The server's **console** takes the same commands: `status`, `transfer 3 Dungeon_Crypt` (or `transfer 3 #4`: an instance), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [reason]`, and with package me.auth `sessions`, `ban 3 7d cheating` (a player, or an account id: `ban steam:7656... griefing`; without a duration: forever), `unban steam:7656...`, `bans`; `help`, `quit`. What the code of an instance logs starts with its name (`[Dungeon_Crypt#2] ...`), and in the profiler every instance's tick is a zone of its own (`[Dungeon_Crypt#2] tick`). AI assistants have the same as tools: `list_instances`, `transfer_player`, `create_instance`, `close_instance`, `list_sessions`, `ban_account`, `unban_account`, `list_bans` ([AI assistants](06-ai-assistants.md)).
 
+## Undo and redo
+
+**Ctrl+Z** undoes, **Ctrl+Y** (or **Ctrl+Shift+Z**) redoes, in every window that edits something. Each of them has its own history: the scene (Scene view, Hierarchy, Inspector of an entity), every open document (a shader graph, a VFX graph, an animator, an audio event, a UI document, a script in the code editor), the Project window's files, Project Settings (also Input Actions and Maps), Preferences (also AI Assistants), Play settings, Build Settings, the Audio Mixer, the Prefs window and the Inspector of a selected file. The keys go to the window that has the focus; a window without a history of its own (the Console, the Game view) passes them to the scene.
+
+A step is one finished edit: a slider released, a field confirmed, a node dropped, a gizmo let go — not every frame of a drag. **Edit → Undo / Redo** names the step that comes next ("Undo Change “Position”", "Redo Delete Entity") and is greyed out when there is nothing to undo. **Edit → History** (also Window → General → History) lists the steps of the focused window's history; a click on a step goes back (or forward) to it.
+
+While a text field is being typed into, Ctrl+Z undoes the typing inside it; once the field is confirmed, the whole change is one step of the window.
+
+In the Project window, renaming, moving, creating, duplicating and deleting files are steps too. A deleted file waits in the project's trash (`Library/Trash`) as long as its deletion can be undone; when the project closes, the trash goes to the system's recycle bin. Changes made by AI assistants (MCP tools) are steps named after the tool: scene changes in the scene's history, files written, moved or deleted in the Project window's.
+
+Windows that only show or run things (Console, Game view, Network, Events, Instances of a running server, Profiler, Package Manager, Version control, Database) have no history: what they do is not undone.
+
 ## Themes
 
 **Edit → Preferences → Appearance**: the theme (the default **Multi**: dark, a blue accent, square everywhere; and Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), font size, interface scale, accent color, rounding, spacing, the inspector's name column and every color. **Corner rounding** sets all corners at once (0 = square everywhere), **Corners** each kind on its own: windows, fields and buttons, tabs, menus / popups / tooltips, slider grabs, scrollbars, chips and badges (e.g. "Server + clients"), graph nodes (Shader Graph, VFX, Terrain Graph, Animator, Audio Designer) and cards and pictures (Hub, thumbnails in the Project window, previews). Changes apply at once; **Save as new theme** keeps them as your own theme: a JSON file in the editor's settings folder (`Themes/`, the folder button opens it). Copy such a file to share a theme.
@@ -132,6 +144,8 @@ public sealed class LevelTools : EditorWindow
 {
     AssetRef _prefab;
     int _count = 8;
+
+    protected override WindowUndo UndoMode => WindowUndo.Scene;  // Ctrl+Z here: the scene (see Undo below)
 
     protected override void OnGui()
     {
@@ -162,6 +176,50 @@ The window docks and tabs like the editor's own, uses the theme, opens from its 
 
 Icons (`Icon.Plus`, `Icon.Prefab`, ...) are the editor's own.
 
+### Undo
+
+Every window that edits data says how Ctrl+Z follows it, and its field edits become undo steps by themselves (one per finished edit, named after the field). Three cases:
+
+- **The window edits the scene**: return `WindowUndo.Scene` from `UndoMode` and call `EditorScene.MarkChanged()` after changing the world (as `LevelTools` above). Ctrl+Z in the window undoes the scene's steps.
+- **The window edits its own data** (a list in a file, settings of a tool): override `CaptureUndoState` and `RestoreUndoState`. The editor keeps the state after every finished edit and gives it back on Ctrl+Z / Ctrl+Y:
+
+```csharp
+using System.Text.Json;
+using MultiEngine.Editor;
+
+[EditorWindow("Tools/Waves")]
+public sealed class WaveEditor : EditorWindow
+{
+    List<Wave> _waves = Wave.Load();
+    string _filter = "";
+
+    protected override void OnGui()
+    {
+        using (Undo.Ignore()) Gui.Field("Search", ref _filter);   // not data: no undo step
+        foreach (var wave in _waves.Where(w => w.Name.Contains(_filter)))
+            if (Gui.Field(wave.Name, ref wave.Count)) Wave.Save(_waves);   // a step when the field is confirmed
+        if (Gui.Button("Add wave", Icon.Plus))
+        {
+            _waves.Add(new Wave());
+            Wave.Save(_waves);
+            Undo.MarkChanged("Add Wave");   // a change made by code: a step with this name
+        }
+    }
+
+    protected override string? CaptureUndoState() => JsonSerializer.Serialize(_waves);
+
+    protected override void RestoreUndoState(string state)
+    {
+        _waves = JsonSerializer.Deserialize<List<Wave>>(state)!;
+        Wave.Save(_waves);   // undo applies like an edit would
+    }
+}
+```
+
+- **The window edits nothing undo should follow** (a viewer, a search, buttons that run actions): return `WindowUndo.None` from `UndoMode`.
+
+A window that says nothing and changes a value is reported by Debug builds of the editor (a warning in the Console, once per window), and `build.bat test` opens every window, changes a value in each and checks that Ctrl+Z undoes it and Ctrl+Y redoes it.
+
 ### The editor's state
 
 | Class | What |
@@ -170,6 +228,7 @@ Icons (`Icon.Plus`, `Icon.Prefab`, ...) are the editor's own.
 | `EditorSelection` | `Entity`, `Entities`, `Select(...)`, `AssetPath` |
 | `EditorAssets` | `PathOf(asset)`, `Find(path)`, `All(kinds)`, `ProjectFolder` |
 | `EditorApplication` | `IsEditor`, `FocusWindow(id)` |
+| `Undo` | `Ignore()` (fields that are not data), `MarkChanged(stepName)` (a change of the window's own data made by code) |
 
 Engine components without a C# type are added by name: `world.Add(entity, "MultiEngine.ServerOnly")`.
 
@@ -221,6 +280,39 @@ The inspector is drawn above the component's usual fields, for every entity with
 ### C++ packages
 
 A package's editor library (`EditorPackage`, see Packages) has the same possibilities in C++: menus, windows, inspector widgets (`customizeField`, `drawComponentExtras`), scene drawing and asset importers. `me/editor/EditorUi.h` has the editor's building blocks (icons, toolbars, property grid, section headers, help boxes, themes), so a package's windows look like the editor's.
+
+**Undo.** `me/editor/Undo.h`: the editor's undo service (`EditorContext::undo()`) handles Ctrl+Z / Ctrl+Y for every window, so a package never checks those keys itself. A window binds an undo stack while it draws (between `ImGui::Begin` and `ImGui::End`, before its widgets); edits of any widget in it (ImGui's, `ui::`'s) are noticed by themselves and become one step when the interaction ends. The simplest stack only captures and restores the window's data:
+
+```cpp
+#include "me/editor/Undo.h"
+
+class MixerWindow {
+    Mixer mixer_ = Mixer::load();
+    char filter_[64] = {};
+    me::editor::SnapshotUndo undo_{"Mixer", [this] { return mixer_.toJson(); },
+                                   [this](const nlohmann::json& j) { mixer_ = Mixer::fromJson(j); mixer_.save(); }};
+
+public:
+    void draw(me::editor::EditorContext& context) {
+        if (ImGui::Begin("Mixer###Mixer")) {
+            context.undo().bind(undo_);  // edits here and Ctrl+Z while it has the focus: undo_
+            {
+                me::editor::UndoService::Ignore notData;  // a search field: not an undo step
+                ImGui::InputText("Search", filter_, sizeof(filter_));
+            }
+            if (me::editor::ui::sliderFloat("Master", &mixer_.master, -40, 12)) mixer_.save();  // a step when released
+            if (ImGui::Button("Reset")) {
+                mixer_ = Mixer{};
+                mixer_.save();
+                undo_.changed("Reset Mixer");  // a change made by code: a step with this name
+            }
+        }
+        ImGui::End();
+    }
+};
+```
+
+Other cases: `bindNone()` for a window that edits nothing undo follows (views, actions); `bindShared("scene")`, `bindShared("projectSettings")` or `bindShared("preferences")` for a window that edits the same data as the editor's own windows; a document editor keeps one `SnapshotUndo` per document (`AssetDocument` does it for one asset file). Large data with its own efficient steps (terrain strokes, modeled meshes) derives from `UndoStack` or joins the scene's steps with `addUndoParticipant`. A window that edits without any of these is reported by Debug builds (once per window) and fails the editor's undo test (`editor.exe --self-test undo`, part of `build.bat test`). `wantsShortcuts()` still keeps Ctrl+S, F2, ... away from the scene while a package's window has the focus, but no longer covers Ctrl+Z / Ctrl+Y; `JsonUndo` stays for older packages (use `SnapshotUndo`).
 
 **Importers on a worker.** While a project opens, the importers of packages that allow it run on a worker thread. The package returns `true` from `importsOnWorker()` and splits its import in two: `importAssetsWork(assets, force)` does only file work (no renderer, no UI, no `EditorContext` calls except `assets()`; the editor calls nothing else of the package meanwhile), and `assetsImported(ids)` gets the ids it returned on the main thread (previews, open editors). `importAssets()` stays the one-call version used at other times. A package without the split imports on the main thread, one package per frame.
 

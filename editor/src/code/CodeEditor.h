@@ -23,6 +23,7 @@
 
 #include "CodeDocument.h"
 #include "LspClient.h"
+#include "me/editor/Undo.h"
 
 namespace me::editor {
 
@@ -55,7 +56,8 @@ public:
     void draw(bool* open);  // the window
     void onFilesChanged();  // files may have changed on disk (focus regained, git, build)
 
-    // The editor has the keyboard: the editor's own shortcuts (Ctrl+S, Ctrl+Z, ...) stay away.
+    // The editor has the keyboard: the editor's own shortcuts (Ctrl+S, F2, ...) stay away. Ctrl+Z / Ctrl+Y are the
+    // undo service's: they reach the document in front through the window's undo stack.
     bool wantsShortcuts() const { return focused_; }
 
     bool hasUnsaved() const;
@@ -210,6 +212,22 @@ private:
     std::string language_ = "en";
     std::vector<OpenDoc> docs_;
     int active_ = -1;
+    // Undo of the document in front (each document keeps its own steps).
+    class DocumentUndo final : public UndoStack {
+    public:
+        explicit DocumentUndo(CodeEditor& editor) : UndoStack(""), editor_(editor) {}
+        size_t undoCount() const override;
+        size_t redoCount() const override;
+        std::string undoName(size_t i = 0) const override;
+        std::string redoName(size_t i = 0) const override;
+        bool undo() override;
+        bool redo() override;
+        std::string fingerprint() const override;
+
+    private:
+        CodeEditor& editor_;
+    };
+    std::unique_ptr<DocumentUndo> undoStack_ = std::make_unique<DocumentUndo>(*this);
     int requestedTab_ = -1;
     bool focused_ = false;
     bool focusText_ = false;

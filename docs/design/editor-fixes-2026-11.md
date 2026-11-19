@@ -443,6 +443,94 @@ promieni prawie poziomych) — patrz „Otwarte sprawy”.
 
 ---
 
+## Etap 8 — wspólny system undo / redo (Ctrl+Z)
+
+### Stan wyjściowy (sprawdzony w kodzie)
+
+Siedem osobnych mechanizmów: `EditScene` (scena + „uczestnicy” `addUndoParticipant`, np. teren i
+modeler), `JsonUndo` (Shader Graph, Terrain Graph, `AssetDocument` = Animator i Audio Designer),
+własne wektory stanów w VFX Graph i UI Builder, undo dokumentów edytora kodu. Ctrl+Z / Ctrl+Y były
+sprawdzane w sześciu miejscach (`Menus.cpp`, `AssetDocument.cpp`, `NodeCanvas.cpp`, `UiBuilder.cpp`,
+`VfxGraphCanvas.cpp`, `CodeEditorDraw.cpp`), a `Menus.cpp` oddawał skróty modułom przez
+`wantsShortcuts()`. Bez undo: Project Settings (z Input Actions i Maps), Preferences (z motywem i AI
+Assistants), Play settings, Build Settings, Prefs, Audio Mixer, Inspektor pliku (materiały, ustawienia
+importu), operacje na plikach w oknie Project, okna C#. Edit → Undo działało tylko dla sceny.
+
+### Co zrobione
+
+* **`me/editor/Undo.h`**: `UndoStack` (historia z nazwami kroków), `SnapshotUndo` (stos „capture /
+  restore” JSON: okno podaje tylko te dwie funkcje), `UndoService` (jeden na edytor,
+  `EditorContext::undo()` / `undoService()`): okno wiąże stos podczas rysowania (`bind`), mówi, że nie
+  edytuje danych (`bindNone`), używa stosu edytora (`bindShared("scene" | "projectSettings" |
+  "preferences")`), pola nie-danych są w `UndoService::Ignore`. Okno History ma `passFocus()`.
+* **Automatyczne zgłaszanie edycji** każdego widżetu (ImGui, `ui::`, C# `Gui`): hooki „test engine”
+  Dear ImGui (`IMGUI_ENABLE_TEST_ENGINE`, `cmake/imgui/ImGuiHooks.cpp` w `imgui.dll`) dają status
+  każdego widżetu; liczą się zmiany pól wartości (check box, drag, slider, input, kolor, wybór w combo).
+  Pola liczbowe zatwierdzane Enterem ImGui oznacza jako zmienione dopiero po zwolnieniu aktywnego id —
+  te łapie koniec klatki (`ActiveIdHasBeenEditedThisFrame` + element aktywny w tej lub poprzedniej
+  klatce). Wybór w listach (Selectable) i komendy menu nie są edycjami. Krok kończy się, gdy nic nie
+  jest przeciągane ani wpisywane (jak dotąd w scenie); nazwa kroku to etykieta pola albo wiersza
+  właściwości („Change “Position””), a kod może nadać własną (`changed("Add Wave")`,
+  `markChanged("Delete Entity")`).
+* **Jedno miejsce skrótów**: `UndoService::handleShortcuts()` w `EditorApp::handleShortcuts()`; Ctrl+Z,
+  Ctrl+Y i Ctrl+Shift+Z idą do stosu okna z fokusem (przy otwartym menu: ostatniego okna z fokusem),
+  bez stosu — do sceny. Aktywne pole tekstowe ImGui zachowuje własne undo tekstu. Lokalne sprawdzanie
+  tych klawiszy usunięte ze wszystkich sześciu miejsc; `wantsShortcuts()` zostaje dla Ctrl+S / F2,
+  `JsonUndo` i `CanvasHost::requestUndo/Redo` zostają dla starszych pakietów (oznaczone jako
+  przestarzałe).
+* **Stosy**: scena (adapter na `EditScene`, nazwy kroków dla tworzenia / usuwania / powielania encji,
+  folderów Hierarchii, gizmo Move/Rotate/Scale, narzędzi MCP), pliki projektu (rename, move, create,
+  duplicate, delete, zapis przez `file_write` / `file_edit`), Project Settings (+ Input Actions, Maps,
+  Navigation), Preferences (+ motyw, AI Assistants), Play settings, Build Settings, Prefs, Audio Mixer,
+  Inspektor pliku (plik + `.meta`), każdy dokument (Shader Graph, Terrain Graph, VFX Graph, UI Builder,
+  Animator, Audio Designer — przez `SnapshotUndo`), edytor kodu (adapter na undo dokumentu), okna C#.
+  Teren i modeler zostają przy swoich wydajnych krokach w historii sceny.
+* **Menu Edit**: „Undo <krok>” / „Redo <krok>” bieżącego stosu, wyszarzone bez kroków, oraz **History**
+  (też Window → General): kroki stosu okna z fokusem, kliknięcie przeskakuje.
+* **Pliki**: usunięcie przenosi plik z `.meta` do kosza projektu `Library/Trash` (Ctrl+Z przywraca z tym
+  samym id); przy zamknięciu projektu kosz trafia do systemowego kosza. Pozycje „Create” pakietów są
+  krokami (nowe pliki folderu po kliknięciu).
+* **MCP**: kroki sceny nazwane od narzędzia („Tool scene_update_entity”, także zmiany pakietów przez
+  `markSceneChanged` w trakcie narzędzia), `file_write` / `file_edit` / `file_move` / `file_delete` to
+  kroki okna Project, `scene_undo` ma `history: "files"` i zwraca nazwy kroków.
+* **C#**: `EditorWindow.UndoMode` (`Auto`, `Own`, `Scene`, `None`), `CaptureUndoState` /
+  `RestoreUndoState`, `Undo.Ignore()`, `Undo.MarkChanged(name)`; `EditorGuiApi` w wersji 2, ABI pakietów 7.
+  Szablon okna C# deklaruje `UndoMode`.
+* **Zabezpieczenia**: w Debug ostrzeżenie w konsoli (raz na okno), gdy widżet zmienił wartość w oknie
+  bez stosu i bez `bindNone`. Test `editor.exe --self-test undo` (w `build.bat test`, pomijany przez
+  `ME_TEST_SKIP_EDITOR=1`): tworzy projekt z szablonu w `%TEMP%` (z dwoma oknami C#), otwiera każde
+  okno z menu Window (edytora, pakietów, C#) i dokumenty pakietów, w każdym zmienia wartość jak
+  użytkownik (aktywacja widżetu z klawiatury, wpisanie liczby, Enter), naciska Ctrl+Z i Ctrl+Y przez
+  kolejkę wejścia ImGui i porównuje stan; potem rename i delete w oknie Project. Raport JSON, kod
+  wyjścia 0 / 1. Do tego test jednostkowy stosów w `editor_tools_tests`.
+* Dokumentacja: manual 08 (PL/EN): „Undo and redo” dla użytkownika, „Undo” w rozszerzaniu w C# (z
+  przykładem okna z własnym stanem) i w pakietach C++ (z przykładem okna); manual 06 (MCP).
+
+### Błędy znalezione przez test (naprawione)
+
+* **Pola okien C# zmieniały ImGui id co klatkę**: licznik tabel `##csgrid<N>` nie był zerowany, więc
+  przeciąganie albo wpisywanie w polu okna C# mogło się urywać. Licznik wraca do 0 na początku okna,
+  paska i inspektora.
+* **Edytor kodu tracił fokus tekstu po otwarciu pliku** (opóźnione ustawienie fokusu okna zabierało
+  klawiaturę polu tekstu — trzeba było kliknąć w tekst).
+* Undo ustawień projektu nie usuwało sekcji, która powstała przy edycji (`ProjectSettings::fromJson`
+  scala) — przywracanie jest teraz dokładne.
+* Opcje widoku traktowane jak dane: podgląd VFX (Night, Ground, Move, prędkość, bloom), siatka i
+  przyciąganie modelera, opcje nakładki Navigation, wyszukiwanie w Audio Designer — teraz `Ignore`.
+
+### Wynik testu
+
+36 celów: 13 „ok” (krok cofnięty i ponowiony: Inspector, Input Actions, Play settings, Maps, Build
+Settings, Project Settings, AI Assistants, Preferences, Audio Mixer, Navigation, okno C# z własnym
+stanem, Shader Graph, edytor kodu), 14 jawnie bez undo (Game, Console, Network, Instances, Events,
+Package Manager, History, Project Layout, Database, Profiler, Frame Debugger, UI Builder bez pliku, Git,
+okno C# `None`), 9 bez pola do edycji w stanie testu (Scene view — edycja gizmo, Hierarchy i Project —
+tylko wyszukiwanie, Animator i Audio Designer bez dokumentu, Modeler bez edytowanej siatki, Prefs bez
+plików, VFX — pola węzłów w kanwie, nie widżety). Operacje na plikach: 7/7. Okien edytujących bez
+undo: 0.
+
+---
+
 ## Decyzje
 
 ### Etap 1
@@ -485,6 +573,30 @@ promieni prawie poziomych) — patrz „Otwarte sprawy”.
    (własny shader), UI (tekstury) nie mają pól materiału typu `.mat` / shader graph, więc nie dotyczy.
    Shader Graph z błędem kompilacji → materiał błędu (przez `shaderFor`).
 
+### Etap 8
+
+1. **Okna bez undo z wyboru**: Events (nagrywanie, filtry, pułapki — narzędzie debugowania), Instances
+   (komendy dla działającego serwera: kick, ban, zamknięcie instancji — tego nie da się cofnąć),
+   Network i Profiler (pomiary), Console, Game, Package Manager (instalacja / usuwanie pakietów: akcje
+   z potwierdzeniem), Version control (historia gita jest jego własna), Database (żywa baza: wysłane
+   zapytania się nie cofają), Hub. Zapisane jako `bindNone()` z powodem w kodzie.
+2. **Usuwanie przez kosz projektu** (`Library/Trash`), a nie od razu do systemowego kosza: przywrócenie
+   z kosza systemowego wymaga API powłoki zależnego od systemu, a kosz projektu działa tak samo wszędzie;
+   przy zamknięciu projektu zawartość i tak trafia do kosza systemowego.
+3. **Sekcja „Packages” ustawień projektu nie jest w historii**: włączenie / wyłączenie pakietu to akcja
+   (ładowanie bibliotek), jak w Package Manager.
+4. **Historia Inspektora pliku**: migawka pliku i `.meta` (do 1 MB, tylko tekst; dla obrazów i modeli —
+   ich `.meta` z ustawieniami importu), osobno dla każdego pliku (do 32 naraz), przywrócenie = zapis i
+   ponowny import.
+5. **Prefs**: zmiana pliku z zewnątrz (zapis grającego świata) zaczyna historię od nowa, żeby undo nie
+   cofało zmian, których użytkownik nie zrobił.
+6. **Opcje widoku i narzędzi nie są danymi** (podgląd, przyciąganie, filtry, rozmiar miniatur, opcje
+   w menu i menu kontekstowych): nie są krokami. Wybór w listach (Selectable) też nie.
+7. **Test zmienia wartości przez klawiaturę ImGui** (aktywacja widżetu i wpisanie), nie przez symulację
+   myszy: pozycja kursora z backendu SDL nadpisywałaby wstrzykniętą, gdy okno edytora ma fokus.
+8. **Nazwy kroków po angielsku w kodzie, tłumaczone przy tworzeniu** (`tr`), więc zmiana języka nie
+   zmienia nazw kroków już zapisanych w historii.
+
 ---
 
 ## Otwarte sprawy
@@ -500,10 +612,19 @@ promieni prawie poziomych) — patrz „Otwarte sprawy”.
    w `Library/`.
 3. `rebuildTypes` (79 ms w Debug) i pojedyncza biblioteka pakietu (do 42 ms) to najdłuższe niepodzielne
    kawałki. Rozbicie `rebuildTypes` wymaga przebudowy rejestru typów w tle i podmiany.
+4. `me.navigation`: `update` co 700 ms czyta mapy projektu (`MapRegistry::load`), ok. 30 ms w Debug.
+   Propozycja: odczyt tylko po zdarzeniach `SceneOpened` / `SceneSaved` / `FilesChanged`.
 5. **Chmury z dużej wysokości**: promienie prawie poziome przechodzą przez warstwę na dziesiątkach
    kilometrów przy stałej liczbie kroków (32–64), więc przy horyzoncie widać cienkie smugi. Propozycja:
    krok rosnący z odległością i limit długości marszu zależny od poziomu jakości.
 6. Okno Project kosztuje ok. 8 ms na klatkę w Debug przy otwartym MultiShowcase (strefa profilera
    „Project”): do sprawdzenia (siatka miniatur / listowanie folderów).
-4. `me.navigation`: `update` co 700 ms czyta mapy projektu (`MapRegistry::load`), ok. 30 ms w Debug.
-   Propozycja: odczyt tylko po zdarzeniach `SceneOpened` / `SceneSaved` / `FilesChanged`.
+7. **Pozycje „Create” pakietów, które pytają o nazwę w osobnym oknie** (i tworzą plik później), nie są
+   krokiem tworzenia — krokami są pliki, które powstają od razu po kliknięciu. Propozycja: zdarzenie
+   „plik utworzony” w `EditorContext` dla pakietów.
+8. **Przenoszenie plików przez Tools → Check Project Layout** nie jest krokiem okna Project.
+9. **Historie dokumentów nie przetrwają zamknięcia dokumentu ani edytora** (jak dotąd); okno C# po
+   przebudowie skryptów zaczyna historię od nowej instancji.
+10. **Test undo potrzebuje GPU i pulpitu** (`ME_TEST_SKIP_EDITOR=1` go pomija) i trwa ok. 2–3 min w
+    Debug (budowa C# projektu testowego). Część okien sprawdza tylko w stanie „pusty dokument / brak
+    zaznaczenia” (Animator, Audio Designer, Modeler, VFX — pola węzłów rysowane bez widżetów ImGui).

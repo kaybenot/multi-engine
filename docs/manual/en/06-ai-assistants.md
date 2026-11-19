@@ -68,7 +68,7 @@ The tools are made so that an assistant needs few calls and reads little:
 - **The API map as a file**: `Library/AI/api-overview.md` is the same as `api_overview`: one line per public type of the packages the project uses, grouped by package and namespace (a few thousand tokens). The editor refreshes it when the project opens, when packages change and after an engine update. `Library/` is not in git.
 - **Ready-made prompts**: the server offers MCP prompts, which Claude Code shows as commands: `/mcp__multi-engine__new_feature` (a feature from plan to test), `fix_errors`, `review_scene`, `test_play`. They are Markdown files in `templates/prompts` of the engine: add your own the same way (a `---` header with `title:`, `description:` and `arg name: description (required)` lines, then the text with `{{name}}`).
 
-Every scene change made by a tool is one undo step (Ctrl+Z in the editor, or `scene_undo`). The status bar briefly shows "AI: tool_name" while an assistant uses something. Clicking it opens the AI window.
+Every scene change made by a tool is one undo step named after the tool (Ctrl+Z in the editor, or `scene_undo`); files written, edited, moved or deleted by `file_write`, `file_edit`, `file_move` and `file_delete` are undo steps of the Project window (Ctrl+Z there, or `scene_undo` with `history` "files"; a deleted file waits in the project's trash until the project closes). The status bar briefly shows "AI: tool_name" while an assistant uses something. Clicking it opens the AI window.
 
 ## Without the editor
 

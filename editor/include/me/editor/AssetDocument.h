@@ -1,10 +1,11 @@
 #pragma once
 // The common part of an editor window that edits one asset file (Animator, Audio Designer, ...):
 //
-//   - undo / redo of the document as JSON snapshots (JsonUndo): every edit calls changed(), and an
-//     edit step ends when the mouse is released (endFrame()), so a drag is one step;
-//   - the unsaved-changes marker (title() adds " *") and Ctrl+S / Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z while
-//     the window is focused (handleShortcuts());
+//   - undo / redo of the document as JSON snapshots (a SnapshotUndo stack, me/editor/Undo.h): edits of widgets in the
+//     window are noticed by themselves and every edit ends when the interaction does (a drag is one step); code that
+//     changes the document calls changed();
+//   - the unsaved-changes marker (title() adds " *") and Ctrl+S while the window is focused (handleShortcuts(), which
+//     also binds the document's undo stack to the window: Ctrl+Z / Ctrl+Y reach it through the editor's undo service);
 //   - a question before unsaved changes are lost (another file opened, the window closed):
 //     guard(then) runs `then` at once when there is nothing to lose, else after Save / Don't save.
 //
@@ -15,16 +16,16 @@
 //              .restore = [this](const json& j) { AnimatorController::fromJson(j, c_); },
 //              .save = [this](std::string* e) { return writeAnimatorController(path_, c_, e); }});
 //   doc_.opened();                          // after loading a file
-//   if (edited) doc_.changed();             // after an edit
+//   if (edited) doc_.changed();             // after an edit made by code (widgets are noticed by themselves)
 //   ImGui::Begin(doc_.title(tr("Animator"), "Animator").c_str(), &open);
-//   doc_.handleShortcuts();                 // inside the window
+//   doc_.handleShortcuts();                 // inside the window, before its widgets
 //   doc_.endFrame();  doc_.drawGuard();     // once per frame
 #include <functional>
 #include <string>
 
 #include <nlohmann/json.hpp>
 
-#include "me/editor/NodeCanvas.h"
+#include "me/editor/Undo.h"
 
 namespace me::editor {
 
@@ -39,21 +40,23 @@ public:
 
     // A file was (re)loaded: the history starts here and nothing is unsaved.
     void opened();
-    // The document changed (one undo step per edit, ended by endFrame()).
-    void changed() { undo_.markChanged(); }
-    // Ends the current edit step when no mouse button is held (call once per frame).
-    void endFrame();
+    // The document changed by code (one undo step per edit, ended when the interaction ends). `step` names it.
+    void changed(const std::string& step = {}) { undo_.changed(step); }
+    // Once per frame (kept for the windows that call it; the undo service ends the steps).
+    void endFrame() {}
 
-    bool dirty() const { return dirty_ || undo_.pending(); }
+    bool dirty() const { return dirty_ || undo_.pending() || undo_.revision() != savedRevision_; }
     bool save();  // false (and logged) when writing failed
-    bool undo();
-    bool redo();
+    bool undo() { return undo_.undo(); }
+    bool redo() { return undo_.redo(); }
     bool canUndo() const { return undo_.canUndo(); }
     bool canRedo() const { return undo_.canRedo(); }
+    SnapshotUndo& undoStack() { return undo_; }
 
     // The window's title (translated) with " *" while unsaved, and a stable ImGui id: "Animator *###Animator".
     std::string title(const char* translatedTitle, const char* id) const;
-    // Ctrl+S, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z while the current window (or one of its children) is focused.
+    // Inside the window, before its widgets: binds the document's undo stack to the window (Ctrl+Z / Ctrl+Y while it or
+    // one of its children has the focus) and handles Ctrl+S.
     void handleShortcuts();
 
     // Runs `then` now when nothing is unsaved, else asks first (drawGuard() shows the question).
@@ -62,7 +65,11 @@ public:
 
 private:
     Binding binding_;
-    JsonUndo undo_;
+    SnapshotUndo undo_{"", [this] { return binding_.snapshot ? binding_.snapshot() : nlohmann::json(); },
+                       [this](const nlohmann::json& state) {
+                           if (binding_.restore) binding_.restore(state);
+                       }};
+    uint64_t savedRevision_ = 0;
     bool dirty_ = false;
     std::function<void()> pending_;
     bool ask_ = false;

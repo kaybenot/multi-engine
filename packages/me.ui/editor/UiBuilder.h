@@ -18,6 +18,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/ui/UiInstance.h"
 #include "me/ui/UiModel.h"
+#include "me/editor/Undo.h"
 #include "me/ui/UiSystem.h"
 
 namespace me::editor {
@@ -100,8 +101,11 @@ private:
     std::vector<std::string> loadWarnings_;
     bool dirty_ = false;
     bool focused_ = false;
-    std::vector<std::string> undo_, redo_;
-    std::string committed_;
+    // the file's history (its JSON text): Ctrl+Z / Ctrl+Y while the window has the focus (the editor's undo service)
+    editor::SnapshotUndo undo_{"UI Builder", [this] { return nlohmann::json(snapshot()); },
+                               [this](const nlohmann::json& j) {
+                                   if (j.is_string()) restore(j.get<std::string>());
+                               }};
     uint64_t editVersion_ = 1, previewVersion_ = 0;
     std::filesystem::file_time_type fileTime_{};
 

@@ -1,5 +1,6 @@
 // Multi Engine editor.
 //   editor.exe [--project <folder>] [--open <file>] [--user-dir <folder>] [--validation] [--no-vsync]
+//              [--self-test undo [--report <file.json>]]
 //   --user-dir: the per-user settings (preferences, themes, layout, MCP address) in this folder instead of
 //   %APPDATA%/MultiEngine/Editor (tests, a second editor with its own settings)
 //   --open: a file of the project to open at start (scene, shader graph, ...), as a double-click would
@@ -52,6 +53,13 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) options.project = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) options.open = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--user-dir") == 0 && i + 1 < argc) userDirFlag = editor::pathFromUtf8(argv[++i]);
+        else if (std::strcmp(argv[i], "--self-test") == 0 && i + 1 < argc) options.selfTest = argv[++i];
+        else if (std::strcmp(argv[i], "--report") == 0 && i + 1 < argc) options.selfTestReport = editor::pathFromUtf8(argv[++i]);
+    }
+    // a self-test changes preferences on purpose: never the user's own
+    if (!options.selfTest.empty() && userDirFlag.empty()) {
+        std::error_code ec;
+        userDirFlag = std::filesystem::temp_directory_path(ec) / "me-undo-selftest-user";
     }
 
     // Per-user settings (%APPDATA%\MultiEngine\Editor on Windows), never inside the engine or a project.
@@ -153,5 +161,5 @@ int main(int argc, char** argv) {
     app.shutdown();
     window.shutdown();
     editor::LogBuffer::instance().uninstall();
-    return 0;
+    return app.exitCode();
 }

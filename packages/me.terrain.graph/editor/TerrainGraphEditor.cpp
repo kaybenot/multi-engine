@@ -105,7 +105,7 @@ TerrainGraphEditor::~TerrainGraphEditor() { stopLivePreview(); }
 
 bool TerrainGraphEditor::load(std::string* error) {
     if (!loadGraph(path_, graph_, error)) return false;
-    undo_.reset(toJson(graph_));
+    undo_.reset();
     revision_ = savedRevision_ = 1;
     requestPreview();
     previewAt_ = 0.0;  // right away
@@ -137,11 +137,11 @@ void TerrainGraphEditor::filesChanged() {
 
 void TerrainGraphEditor::changed() {
     ++revision_;
-    undo_.markChanged();
+    undo_.changed();
     requestPreview();
 }
 
-void TerrainGraphEditor::commitUndo() { undo_.commit(toJson(graph_)); }
+void TerrainGraphEditor::commitUndo() { undo_.commit(); }
 
 void TerrainGraphEditor::restore(json doc) {
     const editor::CanvasView v = view();
@@ -152,15 +152,9 @@ void TerrainGraphEditor::restore(json doc) {
     requestPreview();
 }
 
-void TerrainGraphEditor::requestUndo() {
-    json doc = toJson(graph_);
-    if (undo_.undo(doc)) restore(std::move(doc));
-}
+void TerrainGraphEditor::requestUndo() { undo_.undo(); }
 
-void TerrainGraphEditor::requestRedo() {
-    json doc = toJson(graph_);
-    if (undo_.redo(doc)) restore(std::move(doc));
-}
+void TerrainGraphEditor::requestRedo() { undo_.redo(); }
 
 NodeId TerrainGraphEditor::addNode(const std::string& type, ImVec2 at) {
     const NodeId id = graph_.add(type, at.x, at.y);
@@ -323,7 +317,7 @@ void TerrainGraphEditor::drawNodeWidgets(const editor::CanvasNode& cn, const edi
 void TerrainGraphEditor::moveNodes(const std::set<editor::CanvasNodeId>& nodes, float dx, float dy) {
     for (NodeId id : nodes)
         if (Node* n = graph_.find(id)) n->x += dx, n->y += dy;
-    undo_.markChanged();
+    undo_.changed();
     ++revision_;  // positions are saved too (no preview needed)
 }
 
@@ -398,6 +392,8 @@ bool TerrainGraphEditor::draw() {
     const std::string title = std::string(tr("Terrain Graph")) + ": " + name_ + (dirty() ? " *" : "") + windowId_;
     bool open = true;
     const bool visible = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    undo_.setTitle(std::string(tr("Terrain Graph")) + ": " + name_);
+    editor::undoService().bind(undo_);
     focused_ = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (!open) {
         if (dirty()) closePrompt_ = true;

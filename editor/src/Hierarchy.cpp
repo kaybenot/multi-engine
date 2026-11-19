@@ -353,6 +353,8 @@ void EditorApp::drawHierarchy() {
         ImGui::End();
         return;
     }
+    if (session_) undoService().bindNone();  // the worlds of play mode: not undone
+    else undoService().bind(*sceneUndo_);
     if (session_) drawPlayHierarchy();
     else drawEditHierarchy();
     ImGui::End();
@@ -559,7 +561,10 @@ void EditorApp::drawEditHierarchy() {
         ui::toolbarNextItem();
         const float rightButtons = ImGui::GetFrameHeight() * 2 + ImGui::GetFontSize() * 0.8f + ImGui::GetStyle().ItemSpacing.x * 2;
         ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - rightButtons));
-        ImGui::InputTextWithHint("##filter", tr("Search"), hierarchyFilter_, sizeof(hierarchyFilter_));
+        {
+            UndoService::Ignore notData;  // a search
+            ImGui::InputTextWithHint("##filter", tr("Search"), hierarchyFilter_, sizeof(hierarchyFilter_));
+        }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("A name, #12 for an id, c:Health for a component.\nSeveral words: all must match."));
         if (ui::toolbarDropdown("group", Icon::Filter, nullptr, trf("Show: {}", tr(groups[hierarchyGroup_])).c_str())) ImGui::OpenPopup("group");
         if (ImGui::BeginPopup("group")) {
@@ -918,7 +923,10 @@ void EditorApp::drawPlayHierarchy() {
         }
         ui::toolbarNextItem();
         ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x));
-        ImGui::InputTextWithHint("##filter", tr("Search"), hierarchyFilter_, sizeof(hierarchyFilter_));
+        {
+            UndoService::Ignore notData;  // a search
+            ImGui::InputTextWithHint("##filter", tr("Search"), hierarchyFilter_, sizeof(hierarchyFilter_));
+        }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("A name, #12 for an id, c:Health for a component.\nSeveral words: all must match."));
         ui::endToolbar();
     }

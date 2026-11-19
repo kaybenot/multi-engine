@@ -142,6 +142,7 @@ void EditorApp::drawEventsWindow() {
         ImGui::End();
         return;
     }
+    undoService().bindNone();  // recording, filters and breakpoints of a debugging view
     if (!session_) {
         ImGui::TextWrapped("%s", tr("Events appear in play mode: every event a world emits (C# [Event] structs and engine modules), "
                                     "with its fields, who emitted it and which handlers received it. Each world (the server, each "

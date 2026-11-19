@@ -6,6 +6,7 @@
 #include "ProfilerEditor.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 #include "me/render/SceneRenderer.h"
 
@@ -17,6 +18,7 @@ void ProfilerEditor::drawFrameDebugger(bool& open) {
         ImGui::End();
         return;
     }
+    ::me::editor::undoService().bindNone();  // a view of a captured frame
     render::SceneRenderer& renderer = context_->renderer();
     const render::RenderStats& stats = renderer.stats();
 

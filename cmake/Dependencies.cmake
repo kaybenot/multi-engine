@@ -43,11 +43,12 @@ add_library(me_imgui SHARED
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
     ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp
+    ${PROJECT_SOURCE_DIR}/cmake/imgui/ImGuiHooks.cpp  # item hooks: the editor notices edits of any widget (undo)
 )
 set_target_properties(me_imgui PROPERTIES OUTPUT_NAME imgui)
 me_shared_library(me_imgui)
 target_include_directories(me_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imguizmo_SOURCE_DIR}/src)
-target_compile_definitions(me_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_IMPL_API=)
+target_compile_definitions(me_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_IMPL_API= IMGUI_ENABLE_TEST_ENGINE)
 if(WIN32)
     target_compile_definitions(me_imgui PRIVATE "IMGUI_API=__declspec(dllexport)" INTERFACE "IMGUI_API=__declspec(dllimport)")
 else()

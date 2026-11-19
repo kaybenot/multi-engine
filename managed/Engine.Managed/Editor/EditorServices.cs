@@ -134,6 +134,57 @@ public static unsafe class EditorAssets
     }
 }
 
+/// <summary>How Ctrl+Z / Ctrl+Y follow an <see cref="EditorWindow"/> (<see cref="EditorWindow.UndoMode"/>).</summary>
+public enum WindowUndo
+{
+    /// <summary>The window's own state when it overrides <see cref="EditorWindow.CaptureUndoState"/>; otherwise not said (Debug builds of the editor warn about edits).</summary>
+    Auto,
+    /// <summary>The window's own state: <see cref="EditorWindow.CaptureUndoState"/> and <see cref="EditorWindow.RestoreUndoState"/>.</summary>
+    Own,
+    /// <summary>The window changes the scene: its edits and Ctrl+Z in it are the scene's undo steps.</summary>
+    Scene,
+    /// <summary>The window changes nothing undo should follow (searches, view options, actions).</summary>
+    None,
+}
+
+/// <summary>
+/// Undo / redo of the editor for C# editor code. Edits of <see cref="Gui"/> fields are noticed by themselves: the
+/// window's undo (<see cref="EditorWindow.UndoMode"/>) gets one step per finished edit, named after the field.
+/// </summary>
+public static unsafe class Undo
+{
+    /// <summary>
+    /// Fields drawn inside the returned scope change nothing undo should follow (a search field, a filter):
+    /// <c>using (Undo.Ignore()) _filter = Gui.TextField("Search", _filter);</c>
+    /// </summary>
+    public static IgnoreScope Ignore()
+    {
+        EditorNative.Require()->UndoIgnore(1);
+        return new IgnoreScope();
+    }
+
+    /// <summary>
+    /// The window's own data was changed by code (a button that adds a row, not a field): one undo step named
+    /// <paramref name="stepName"/>, which ends when the interaction does. For windows with their own undo state.
+    /// </summary>
+    public static void MarkChanged(string stepName)
+    {
+        using var n = new U8(stepName);
+        EditorNative.Require()->UndoChanged(n.Ptr);
+    }
+
+    /// <summary>The end of an <see cref="Ignore"/> scope.</summary>
+    public readonly struct IgnoreScope : IDisposable
+    {
+        /// <summary>Ends the scope.</summary>
+        public void Dispose()
+        {
+            var api = EditorNative.Api;
+            if (api != null) api->UndoIgnore(0);
+        }
+    }
+}
+
 /// <summary>The editor itself.</summary>
 public static unsafe class EditorApplication
 {

@@ -187,7 +187,10 @@ void AudioDesigner::drawBrowser(EditorContext& context) {
         }
     }
     ImGui::SetNextItemWidth(-FLT_MIN);
-    audioui::inputText("##filter", filter_);
+    {
+        ::me::editor::UndoService::Ignore search;
+        audioui::inputText("##filter", filter_);
+    }
     if (filter_.empty() && !ImGui::IsItemActive()) {
         const ImVec2 r = ImGui::GetItemRectMin();
         ImGui::GetWindowDrawList()->AddText(ImVec2(r.x + ImGui::GetStyle().FramePadding.x, r.y + ImGui::GetStyle().FramePadding.y),

@@ -117,6 +117,11 @@ public:
     TextPos replace(TextRange range, std::string_view text);
     bool canUndo() const { return undoIndex_ > 0; }
     bool canRedo() const { return undoIndex_ < static_cast<int>(undo_.size()); }
+    size_t undoCount() const { return static_cast<size_t>(undoIndex_); }
+    size_t redoCount() const { return undo_.size() - static_cast<size_t>(undoIndex_); }
+    // Was a step typing (letters in a row) or another edit (paste, delete line, ...)? i = 0: the next to undo / redo.
+    bool undoIsTyping(size_t i) const { return undo_[static_cast<size_t>(undoIndex_) - 1 - i].typing; }
+    bool redoIsTyping(size_t i) const { return undo_[static_cast<size_t>(undoIndex_) + i].typing; }
     bool undo(Selection& selection);
     bool redo(Selection& selection);
     // Typing several characters in a row is one undo step: the next edit joins the previous one

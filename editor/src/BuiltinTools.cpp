@@ -201,7 +201,7 @@ std::string EditorApp::relativePath(const fs::path& path) const {
 }
 
 void EditorApp::commitToolChange() {
-    edit_.markChanged();
+    edit_.markChanged(tools_.running().empty() ? std::string(tr("Tool")) : trf("Tool {}", tools_.running()));
     edit_.commit();
 }
 
@@ -895,19 +895,35 @@ void EditorApp::registerSceneTools() {
     tools_.add({
         .name = "scene_undo",
         .title = "Undo / redo",
-        .description = "Undoes (or redoes) the last changes of the edited scene, the same as Ctrl+Z / Ctrl+Y in the editor. "
-                       "Each scene tool call is one step.",
-        .input = ToolSchema().integer("steps", "How many steps (default 1)").boolean("redo", "Redo instead of undo"),
+        .description = "Undoes (or redoes) the last changes, the same as Ctrl+Z / Ctrl+Y in the editor: of the edited scene (each "
+                       "scene tool call is one step) or of the project's files (history 'files': file_write, file_edit, file_move, "
+                       "file_delete and the Project window's renames, moves, new files and deletions).",
+        .input = ToolSchema()
+                     .integer("steps", "How many steps (default 1)")
+                     .boolean("redo", "Redo instead of undo")
+                     .choice("history", "Which history (default scene)", {"scene", "files"}),
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
-                requireEditMode();
-                edit_.commit();
+                const bool files = args.string("history", "scene") == "files";
+                UndoStack& stack = files ? static_cast<UndoStack&>(*filesUndo_) : static_cast<UndoStack&>(*sceneUndo_);
+                if (!files) {
+                    requireEditMode();
+                    edit_.commit();
+                }
                 const int steps = static_cast<int>(std::clamp<int64_t>(args.integer("steps", 1), 1, 100));
                 const bool redo = args.boolean("redo", false);
-                int done = 0;
-                while (done < steps && (redo ? edit_.redo() : edit_.undo())) ++done;
-                if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-                return ToolResult::json({{"done", done}, {"canUndo", edit_.canUndo()}, {"canRedo", edit_.canRedo()}});
+                json names = json::array();
+                while (static_cast<int>(names.size()) < steps) {
+                    const std::string name = redo ? stack.redoName() : stack.undoName();
+                    if (!(redo ? stack.redo() : stack.undo())) break;
+                    names.push_back(name);
+                }
+                return ToolResult::json({{"done", names.size()},
+                                         {"steps", names},
+                                         {"canUndo", stack.canUndo()},
+                                         {"canRedo", stack.canRedo()},
+                                         {"nextUndo", stack.undoName()},
+                                         {"nextRedo", stack.redoName()}});
             },
     });
 
@@ -1187,7 +1203,10 @@ void EditorApp::registerAssetTools() {
                 const bool existed = fs::exists(p, ec);
                 const std::string content = args.string("content");
                 checkLayout(p, &content);  // C# only in the Scripts/ areas, content only in Assets/
+                const std::string before = existed ? readFile(p) : std::string();
                 writeWhole(p, content, args.string("path"));
+                if (existed) recordFileWritten(p, before, content);  // an undo step of the Project window
+                else recordFileCreated(p);
                 json result{{"path", relativePath(p)}, {"bytes", content.size()}, {"created", !existed}};
                 afterWrite(p, result);
                 return ToolResult::json(result);
@@ -1224,6 +1243,7 @@ void EditorApp::registerAssetTools() {
                 if (!fs::exists(p, ec)) throw ToolError("'" + shown + "' does not exist: create it with file_write.");
                 std::string text = readFile(p);
                 if (text.find('\0') != std::string::npos) throw ToolError("Not a text file.");
+                const std::string before = text;
                 const bool crlf = text.find("\r\n") != std::string::npos;
                 auto toFileEol = [crlf](std::string t) {
                     if (!crlf) return t;
@@ -1273,6 +1293,7 @@ void EditorApp::registerAssetTools() {
                     }
                 }
                 writeWhole(p, text, shown);
+                recordFileWritten(p, before, text);  // an undo step of the Project window
                 json result{{"path", relativePath(p)}, {"replacements", replaced}, {"lines", 1 + std::count(text.begin(), text.end(), '\n')}};
                 afterWrite(p, result);
                 return ToolResult::json(result);
@@ -1393,7 +1414,8 @@ void EditorApp::registerAssetTools() {
     tools_.add({
         .name = "file_delete",
         .title = "Delete project file",
-        .description = "Moves a file or folder of the project to the recycle bin (with its .meta file). Recoverable from the bin.",
+        .description = "Deletes a file or folder of the project (with its .meta file): an undo step of the Project window (Ctrl+Z there brings "
+                       "it back); it waits in the project's trash and goes to the recycle bin when the project closes.",
         .input = ToolSchema().string("path", "Relative to the project", true),
         .destructive = true,
         .handler =
@@ -1407,7 +1429,7 @@ void EditorApp::registerAssetTools() {
                 deletePath(p);
                 std::error_code ec;
                 if (fs::exists(p, ec)) throw ToolError("The file could not be deleted (see console_read).");
-                return ToolResult::text("Moved to the recycle bin: " + args.string("path"));
+                return ToolResult::text("Deleted (undo in the Project window brings it back): " + args.string("path"));
             },
     });
 

@@ -12,6 +12,7 @@
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 #include "me/profiler/Recorder.h"
 
@@ -108,6 +109,7 @@ void ProfilerEditor::drawProfiler(bool& open) {
         ImGui::End();
         return;
     }
+    ::me::editor::undoService().bindNone();  // measurements and how they are shown
     drawToolbar();
     if (capture_.frames.empty()) {
         ImGui::Spacing();

@@ -25,6 +25,7 @@ class SceneRenderer;
 namespace me::editor {
 
 class ToolRegistry;
+class UndoService;
 
 class EditorContext {
 public:
@@ -57,8 +58,12 @@ public:
     // Replaces the selection; the last one becomes selectedEntity() (the one in the inspector).
     virtual void selectEntities(const std::vector<EntityId>& entities) = 0;
 
-    // Undo of data that lives outside the scene (a package's own files, e.g. meshes being
-    // modeled): every undo step stores what `capture` returns next to the scene, and undo / redo
+    // ---- undo (me/editor/Undo.h): every window that edits data binds an undo stack while it draws (or says it
+    // edits nothing undo follows); Ctrl+Z / Ctrl+Y go to the focused window's stack, else to the scene's.
+    virtual UndoService& undo() = 0;
+
+    // Undo of data that lives outside the scene but changes with it (a package's own files, e.g. meshes being
+    // modeled, terrain heights): the scene's undo steps include it. Every undo step stores what `capture` returns next to the scene, and undo / redo
     // hand it back to `restore`. Capture must be cheap and deterministic (it is compared with the
     // last step to see whether anything changed). One participant per key.
     virtual void addUndoParticipant(const std::string& key, std::function<nlohmann::json()> capture,

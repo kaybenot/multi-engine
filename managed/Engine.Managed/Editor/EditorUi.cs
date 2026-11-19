@@ -101,6 +101,34 @@ public abstract class EditorWindow
     /// <summary>The window was closed.</summary>
     protected internal virtual void OnClose() { }
 
+    /// <summary>
+    /// How Ctrl+Z / Ctrl+Y (Edit > Undo) follow this window. The default, <see cref="WindowUndo.Auto"/>, is the window's
+    /// own state when it overrides <see cref="CaptureUndoState"/>; otherwise nothing is said, and Debug builds of the
+    /// editor warn when a field of the window changes a value. A window that changes the scene returns
+    /// <see cref="WindowUndo.Scene"/> (and calls <see cref="EditorScene.MarkChanged"/>); one whose fields change nothing
+    /// that should be undone (searches, view options, buttons that run actions) returns <see cref="WindowUndo.None"/>.
+    /// </summary>
+    protected internal virtual WindowUndo UndoMode => WindowUndo.Auto;
+
+    /// <summary>
+    /// The window's data as text (JSON, for example), for undo: the editor keeps it after every finished edit of a
+    /// field (a slider released, a text confirmed) and hands it back to <see cref="RestoreUndoState"/> on Ctrl+Z / Ctrl+Y.
+    /// Return what makes up the data the window edits, not its view (scroll, foldouts, selection). Null: the window has
+    /// no own undo.
+    /// </summary>
+    /// <example><code>
+    /// protected override string? CaptureUndoState() => JsonSerializer.Serialize(_waves);
+    /// protected override void RestoreUndoState(string state)
+    /// {
+    ///     _waves = JsonSerializer.Deserialize&lt;List&lt;Wave&gt;&gt;(state)!;
+    ///     Save();
+    /// }
+    /// </code></example>
+    protected internal virtual string? CaptureUndoState() => null;
+
+    /// <summary>Makes the window's data the <paramref name="state"/> returned by <see cref="CaptureUndoState"/> again (undo / redo), and saves or applies it the way an edit would.</summary>
+    protected internal virtual void RestoreUndoState(string state) { }
+
     /// <summary>Closes the window.</summary>
     public void Close() => EditorUi.CloseWindow(this);
 
@@ -281,6 +309,17 @@ internal static unsafe class EditorUi
                         ["fields"] = JsonNode.Parse(s_fieldHints.ToJsonString()),
                         ["windows"] = new JsonArray(s_open.Keys.Concat(s_reopen).Distinct().Select(k => (JsonNode)JsonValue.Create(k)!).ToArray()),
                     }.ToJsonString();
+                case "undoCapture":  // the own undo of a window (EditorWindow.CaptureUndoState)
+                case "undoRestore":
+                {
+                    string name = root.TryGetProperty("window", out var w) ? w.GetString() ?? "" : "";
+                    if (!s_open.TryGetValue(name, out var window)) return Error($"the window {name} is not open");
+                    if (op == "undoCapture")
+                        return new JsonObject { ["ok"] = true, ["state"] = window.CaptureUndoState() }.ToJsonString();
+                    string state = root.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() ?? "" : "";
+                    window.RestoreUndoState(state);
+                    return "{\"ok\":true}";
+                }
                 case "restore":  // windows open when the editor was closed
                     if (root.TryGetProperty("windows", out var list))
                         foreach (var item in list.EnumerateArray())
@@ -294,6 +333,20 @@ internal static unsafe class EditorUi
             }
         }
         catch (Exception ex) { return Error(ex.Message); }
+    }
+
+    // 0: not said, 1: the scene, 2: nothing, 3: the window's own state (EditorGuiApi.UndoWindow)
+    private static int UndoModeOf(EditorWindow window)
+    {
+        switch (window.UndoMode)
+        {
+            case WindowUndo.Scene: return 1;
+            case WindowUndo.None: return 2;
+            case WindowUndo.Own: return 3;
+            default:
+                var capture = window.GetType().GetMethod(nameof(EditorWindow.CaptureUndoState), BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                return capture != null && capture.DeclaringType != typeof(EditorWindow) ? 3 : 0;
+        }
     }
 
     private static string Error(string message) => new JsonObject { ["ok"] = false, ["error"] = message }.ToJsonString();
@@ -331,6 +384,7 @@ internal static unsafe class EditorUi
             using var id = new U8(name);
             using var title = new U8(string.IsNullOrEmpty(window.Title) ? name : window.Title);
             int visible = api->BeginWindow(id.Ptr, title.Ptr, &open, info?.Width ?? 0, info?.Height ?? 0);
+            api->UndoWindow(UndoModeOf(window));
             bool failed = false;
             if (visible != 0)
             {

@@ -45,18 +45,12 @@ const char* kInstructions =
     "changed parts) instead of rewriting files; csharp_check after every code change (about a second, no build), "
     "scripts_build only to load the code; scene_create_entities / scene_update_entities for many entities at once; "
     "play_run to test (runs play mode and reports errors, log and what changed) instead of polling.\n"
-    "- Every scene change is one undo step (scene_undo). Save with scene_save when the user wants it kept.\n"
+    "- Every scene change is one undo step (scene_undo). Save with scene_save when the user wants it kept. File tools "
+    "(file_write, file_edit, file_move, file_delete) are undo steps of the Project window (scene_undo with history 'files').\n"
     "- Check your work: play_run, view_screenshot (the Scene view; view='game' for what the player sees), console_read.\n"
     "- Units: metres, Y is up, angles in radians. Asset references accept project paths like 'Assets/Models/Tree.fbx'.\n"
     "- Packages (physics, rendering, database, version control, profiler, ...) add tools with their own prefixes.";
 
-json& mcpSettings(EditorSettings& settings) {
-    json& all = settings.modules;
-    if (!all.is_object()) all = json::object();
-    json& s = all["mcp"];
-    if (!s.is_object()) s = json::object();
-    return s;
-}
 
 std::string timeOfDay(std::chrono::system_clock::time_point t) {
     const std::time_t tt = std::chrono::system_clock::to_time_t(t);
@@ -87,6 +81,15 @@ void codeBlock(const char* id, const std::string& text) {
 }
 
 }  // namespace
+
+// The MCP options in the editor settings (also EditorUndo.cpp: the Preferences history).
+json& mcpSettings(EditorSettings& settings) {
+    json& all = settings.modules;
+    if (!all.is_object()) all = json::object();
+    json& s = all["mcp"];
+    if (!s.is_object()) s = json::object();
+    return s;
+}
 
 void EditorApp::startMcpServer() {
     const json& s = mcpSettings(settings_);
@@ -126,6 +129,7 @@ void EditorApp::drawMcpWindow() {
         ImGui::End();
         return;
     }
+    undoService().bind(*preferencesUndo_);  // the options are editor preferences
     json& s = mcpSettings(settings_);
     const bool running = mcp_ && mcp_->running();
     const std::string url = running ? mcp_->url() : std::string();

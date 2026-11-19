@@ -68,6 +68,7 @@ void EditorApp::drawGameView() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     const bool open = ImGui::Begin(windowTitle("Game", "Game").c_str(), &windowOpen("Game"));
     ImGui::PopStyleVar();
+    undoService().bindNone();  // the running game and how it is shown
     gameVisible_ = false;
     if (!open) {
         gameFocused_ = false;

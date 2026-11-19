@@ -289,7 +289,7 @@ bool EditorApp::drawGizmo() {
         // an attached entity: the gizmo moves its place on the parent (updateAttachments would undo it)
         if (Attachment* a = world->get<Attachment>(selected_); a && a->parent != selected_ && world->alive(a->parent))
             if (const Transform* pt = world->get<Transform>(a->parent)) attachKeepingPlace(*a, *pt, *t);
-        if (!session_) edit_.markChanged();
+        if (!session_) edit_.markChanged(op == ImGuizmo::TRANSLATE ? tr("Move") : op == ImGuizmo::ROTATE ? tr("Rotate") : tr("Scale"));
     }
     return ImGuizmo::IsOver() || ImGuizmo::IsUsing();
 }
@@ -385,6 +385,7 @@ void EditorApp::drawViewport() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     bool open = ImGui::Begin(windowTitle("Scene", "Viewport").c_str());
     ImGui::PopStyleVar();
+    undoService().bind(*sceneUndo_);
     sceneVisible_ = false;
     if (!open) {  // a hidden tab (e.g. the Game view in front): not rendered
         viewportActive_ = false;

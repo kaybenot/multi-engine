@@ -143,6 +143,7 @@ void EditorApp::drawProjectSettings() {
         ImGui::End();
         return;
     }
+    undoService().bind(*settingsUndo_);
     // pages: the engine's, then those of the enabled modules
     struct Page {
         std::string name;

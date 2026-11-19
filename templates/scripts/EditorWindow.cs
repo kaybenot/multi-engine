@@ -10,6 +10,10 @@ public sealed class {{NAME}} : EditorWindow
 {
     private int _count = 3;
 
+    // Ctrl+Z in this window: the scene's undo (it creates entities). A window with data of its own overrides
+    // CaptureUndoState / RestoreUndoState instead; one that edits nothing to undo returns WindowUndo.None.
+    protected override WindowUndo UndoMode => WindowUndo.Scene;
+
     protected override void OnGui()
     {
         Gui.Hint("Draw the window with Gui every frame: fields return true when changed.");

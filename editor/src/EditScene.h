@@ -93,6 +93,19 @@ public:
         pending_ = true;
         ++revision_;
     }
+    // The same, naming the step ("Delete Entity"; translated). The first name given before the step ends wins over
+    // the name of the widget that was edited (nameStep).
+    void markChanged(const std::string& stepName) {
+        markChanged();
+        if (!stepName.empty() && !namedExplicitly_) {
+            pendingName_ = stepName;
+            namedExplicitly_ = true;
+        }
+    }
+    // A name for the pending step when nothing names it (the label of the widget that was edited).
+    void nameStep(const std::string& stepName) {
+        if (pendingName_.empty()) pendingName_ = stepName;
+    }
     // Grows with every change (markChanged(), load, clear): panels cache what they show by it.
     uint64_t revision() const { return revision_; }
     void commit();
@@ -100,6 +113,11 @@ public:
     bool redo();
     bool canUndo() const { return !undo_.empty() || pending_; }
     bool canRedo() const { return !redo_.empty(); }
+    size_t undoCount() const { return undo_.size() + (pending_ ? 1 : 0); }
+    size_t redoCount() const { return redo_.size(); }
+    // Step names, translated: i = 0 is the one undo() / redo() takes now.
+    std::string undoName(size_t i = 0) const;
+    std::string redoName(size_t i = 0) const;
     void resetHistory();  // after load: current state = saved state
     // Back to the state of the last commit, dropping the changes made since (a tool that failed
     // half-way through a batch). Commit first what must be kept.
@@ -137,6 +155,9 @@ private:
     };
     std::unordered_map<std::string, Participant> participants_;
     std::vector<std::string> undoExtras_, redoExtras_;
+    std::vector<std::string> undoNames_, redoNames_;  // parallel to undo_ / redo_
+    std::string pendingName_;
+    bool namedExplicitly_ = false;
     std::string committedExtras_;
     std::string captureExtras() const;
     void restoreExtras(const std::string& extras);

@@ -260,6 +260,7 @@ void EditorApp::drawBuildSettings() {
         ImGui::End();
         return;
     }
+    undoService().bind(*buildUndo_);
     const bool building = gameBuildState_ == 1 || buildAfterScripts_;
     std::error_code ec;
 

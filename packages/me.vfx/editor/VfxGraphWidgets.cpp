@@ -352,6 +352,7 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
     const float w = previewWidth_, h = previewWidth_ * 0.75f;
     const ImVec2 at(canvasMax.x - w - 12, canvasMin.y + 34);
     if (at.x < canvasMin.x + 40 || at.y + h + 90 > canvasMax.y) return;
+    ::me::editor::UndoService::Ignore previewOptions;  // how the preview plays and looks: not the effect
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + w + 6, at.y + h + 88), IM_COL32(20, 20, 24, 240), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - 24));

@@ -126,7 +126,7 @@ GraphEditor::~GraphEditor() { preview_.shutdown(); }
 
 bool GraphEditor::load(std::string* error) {
     if (!loadGraph(path_, graph_, error)) return false;
-    undo_.reset(toJson(graph_));
+    undo_.reset();
     revision_ = savedRevision_ = 1;
     requestCompile();
     compileAt_ = 0;  // right away
@@ -159,13 +159,13 @@ void GraphEditor::onAssetsChanged() {
 
 void GraphEditor::changed() {
     ++revision_;
-    undo_.markChanged();
+    undo_.changed();
     requestCompile();
 }
 
 void GraphEditor::valueChanged(const std::string& reference) {
     ++revision_;
-    undo_.markChanged();
+    undo_.changed();
     // The preview was compiled with live constants: when the edited value has a slot in its
     // material block, only the values change - the preview follows while dragging.
     bool live = resultValid_ && result_.ok;
@@ -180,7 +180,7 @@ void GraphEditor::valueChanged(const std::string& reference) {
     }
 }
 
-void GraphEditor::commitUndo() { undo_.commit(toJson(graph_)); }
+void GraphEditor::commitUndo() { undo_.commit(); }
 
 void GraphEditor::restore(json doc) {
     const editor::CanvasView v = view();  // the view is not part of undo
@@ -191,15 +191,9 @@ void GraphEditor::restore(json doc) {
     requestCompile();
 }
 
-void GraphEditor::undo() {
-    json doc = toJson(graph_);
-    if (undo_.undo(doc)) restore(std::move(doc));
-}
+void GraphEditor::undo() { undo_.undo(); }
 
-void GraphEditor::redo() {
-    json doc = toJson(graph_);
-    if (undo_.redo(doc)) restore(std::move(doc));
-}
+void GraphEditor::redo() { undo_.redo(); }
 
 // ==================================================================================== actions
 
@@ -340,6 +334,8 @@ bool GraphEditor::draw() {
     const std::string title = std::string(tr("Shader Graph")) + ": " + name_ + (dirty() ? " *" : "") + windowId_;
     bool open = true;
     const bool visible = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    undo_.setTitle(std::string(tr("Shader Graph")) + ": " + name_);
+    editor::undoService().bind(undo_);
     focused_ = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (!open) {
         if (dirty()) closePrompt_ = true;
@@ -1025,7 +1021,7 @@ void GraphEditor::moveNodes(const std::set<editor::CanvasNodeId>& nodes, float d
             n->x += dx;
             n->y += dy;
         }
-    undo_.markChanged();
+    undo_.changed();
     ++revision_;  // positions are saved too (no recompile needed)
 }
 
