@@ -1336,7 +1336,8 @@ void EditorApp::registerPlayTools() {
             "A PNG picture of the Scene view (the edited scene, or the play mode world shown in it, from the editor's camera, "
             "without editor overlays) or of the Game view (view = 'game': what the player sees through the scene's camera entity; "
             "in play mode the camera of the client in the Game view). Scene view pictures can come from another camera "
-            "(position/lookAt, restored afterwards) or frame an entity. Use it to check what you built.",
+            "(position/lookAt, restored afterwards) or frame an entity. A view that is a tab behind another one is brought to the "
+            "front first. Use it to check what you built.",
         .input = ToolSchema()
                      .choice("view", "'scene' (default) or 'game'", {"scene", "game"})
                      .integer("maxWidth", "Scale down to at most this width in pixels (default 1024)")

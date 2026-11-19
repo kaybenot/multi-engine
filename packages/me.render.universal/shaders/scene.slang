@@ -46,16 +46,42 @@ GridVaryings gridVS(uint vertexId : SV_VulkanVertexID)
     return output;
 }
 
+// Lines of a grid with cells of `cell` meters, faded out where a cell gets only a few pixels wide (far away,
+// or seen almost along the plane): there the lines would only make moire.
 float gridLine(float2 coord, float cell)
 {
     float2 g = coord / cell;
-    float2 width = fwidth(g);
+    float2 width = fwidth(g);  // cells per pixel along x and z
     float2 a = abs(frac(g - 0.5) - 0.5) / max(width, float2(1e-5, 1e-5));
-    return 1.0 - min(min(a.x, a.y), 1.0);
+    float line = 1.0 - min(min(a.x, a.y), 1.0);
+    return line * (1.0 - smoothstep(0.15, 0.45, max(width.x, width.y)));
+}
+
+struct GridOutput
+{
+    float4 color : SV_Target;
+    float depth : SV_Depth;
+};
+
+// The grid's depth, pushed away from the camera by a tolerance in linear distance: a surface lying in the
+// grid's plane (a built-in Plane, the bottom of a cube standing on it, terrain at height 0) always wins the depth
+// test, so the lines never flicker against it and do not show under objects; things crossing the plane still cut
+// it where they cross. The tolerance grows with the distance (relative error), with how fast the distance
+// changes across this pixel (views along the plane) and is never less than a few steps of the depth buffer
+// (standard 32-bit float depth loses precision far from the camera).
+float gridDepth(GridVaryings input)
+{
+    float3 toPoint = input.world - pc.cameraPos.xyz;
+    float d = length(toPoint);
+    float tolerance = d * 2e-4 + fwidth(d) * 0.75;
+    float4 clip = toClip(input.world + toPoint / max(d, 1e-6) * tolerance);
+    float z0 = input.position.z;  // the plane's own depth at this pixel
+    float steps = asfloat(asuint(z0) + 16u) - z0;
+    return min(max(clip.z / clip.w, z0 + steps), 1.0);
 }
 
 [shader("fragment")]
-float4 gridPS(GridVaryings input) : SV_Target
+GridOutput gridPS(GridVaryings input)
 {
     float2 xz = input.world.xz;
     float minor = gridLine(xz, 1.0) * 0.25;
@@ -71,5 +97,8 @@ float4 gridPS(GridVaryings input) : SV_Target
     float distanceToCamera = length(input.world - pc.cameraPos.xyz);
     alpha *= saturate(1.0 - distanceToCamera / pc.cameraPos.w);
     if (alpha < 0.01) discard;
-    return float4(pow(color, 2.2), alpha);  // the camera color is linear
+    GridOutput output;
+    output.color = float4(pow(color, 2.2), alpha);  // the camera color is linear
+    output.depth = gridDepth(input);
+    return output;
 }

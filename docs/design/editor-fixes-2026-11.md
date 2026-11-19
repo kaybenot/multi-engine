@@ -126,6 +126,67 @@ MultiShowcase (ciepły i zimny start) i zrzut ekranu ładowania.
 
 ---
 
+## Etap 2 — siatka edytora bez z-fightingu
+
+### Stan wyjściowy
+
+Siatka (`SceneRenderer`, przebieg „Grid” po obiektach nieprzezroczystych; `gridVS` / `gridPS` w
+`packages/me.render.universal/shaders/scene.slang`) to czworokąt w płaszczyźnie y = 0 rysowany z testem
+głębokości `LessOrEqual`, bez zapisu. Sprawdzone w kodzie:
+
+* konwencja głębokości: zwykłe Z (czyszczenie do 1, porównanie `LessOrEqual`), bufor `D32Float`,
+  kamera edytora `zNear` 0,1 m, `zFar` 4000 m: precyzja daleko od kamery jest słaba (krok bufora przy
+  1 km to ok. 0,6 m w odległości liniowej);
+* siatka dostawała macierz **bez** jittera TAA (`view.viewProj()`), a meshe z jitterem: przy TAA te
+  same punkty płaszczyzny lądowały w innych miejscach piksela, więc głębokość siatki i meshu na y = 0
+  różniła się co klatkę o nachylenie razy przesunięcie jittera; to główne źródło migania z TAA;
+* bez TAA powierzchnia na y = 0 miała tę samą głębokość co siatka z dokładnością do zaokrągleń
+  (inne trójkąty: czworokąt siatki o boku 2 × 400 m, małe trójkąty meshu), więc wygrywał to jeden, to
+  drugi;
+* gęste linie daleko i przy patrzeniu wzdłuż płaszczyzny dawały morę (wygaszanie było tylko z
+  odległością).
+
+### Rozwiązanie i uzasadnienie
+
+Wybrany kierunek: **siatka sama porównuje się z głębokością sceny z tolerancją w przestrzeni
+liniowej**, ale bez czytania bufora głębokości w shaderze. Fragment siatki liczy swoją odległość od
+kamery `d`, przesuwa punkt wzdłuż promienia kamery o tolerancję
+`t = 2·10⁻⁴·d + 0,75·fwidth(d)` (błąd względny rosnący z odległością + nachylenie głębokości w tym
+pikselu, czyli kąt patrzenia), zapisuje głębokość przesuniętego punktu przez `SV_Depth` i nigdy mniej
+niż 16 kroków bufora `D32Float` ponad własną głębokość (daleko od kamery to ten składnik decyduje).
+Sprzętowy test głębokości robi resztę: powierzchnia w płaszczyźnie siatki albo tuż pod nią (w
+granicach `t`) zawsze wygrywa, obiekty nad płaszczyzną zasłaniają siatkę jak dotąd, a obiekty
+przechodzące przez y = 0 przecinają ją tam, gdzie przechodzą (przesunięte o `t`, niewidoczne z bliska).
+
+Dlaczego nie odczyt głębokości sceny w shaderze: wymagałby kopii bufora głębokości (z MSAA: resolve),
+dodatkowego zestawu zasobów dla przebiegu siatki i osobnej ścieżki na WebGPU (bufor głębokości nie
+może być jednocześnie celem i teksturą). `SV_Depth` jest już używane przez `msaa.slang`, działa na
+Vulkan Full, Compat i WGSL, z MSAA (jedna głębokość fragmentu dla wszystkich jego próbek, test na
+próbkach) i nie zależy od konwencji Z (głębokość liczona tą samą macierzą co rasteryzacja). Zwykły
+depth bias (`depthBiasConstant` / slope) działa w jednostkach bufora, których wartość liniowa zmienia
+się z kwadratem odległości, więc albo nie pomaga daleko, albo przykrywa siatkę z bliska.
+
+TAA: siatka dostaje teraz tę samą macierz z jitterem co meshe (`frameViewProj_`), więc rasteryzuje
+płaszczyznę dokładnie jak mesh leżący w niej; linie są wygładzane przez TAA jak reszta sceny.
+Rysowanie siatki po TAA nie było potrzebne.
+
+Mora: linie siatki 1 m i 10 m gasną płynnie, gdy oczko ma mniej niż ok. 2–7 pikseli (`fwidth`
+współrzędnych siatki w obu osiach, więc także przy patrzeniu prawie równolegle do płaszczyzny).
+
+### Sprawdzone
+
+Scena testowa w kopii projektu (nie w MultiShowcase): wbudowany Plane 24 × 24 m na y = 0, sześcian
+stojący na 0, sześcian przechodzący przez 0, teren 48 × 48 m na wysokości 0. Widoki z bliska, z daleka
+(170 m) i pod ostrym kątem (kamera 0,35 m nad płaszczyzną), z TAA i z MSAA 4×, Vulkan Full i Compat:
+zrzuty `2-before-*` / `2-after-*`. Przed zmianą osie siatki przebijały przez teren i Plane, po zmianie
+są pod nimi; z bliska siatka nie pokazuje się na Plane ani pod sześcianami. WebGPU: shader siatki
+kompiluje się do WGSL (siatkę rysuje tylko edytor, który działa na Vulkanie).
+
+Przy okazji: `view_screenshot` (MCP) wysuwa kartę Scena / Gra na wierzch, gdy jest schowana za inną
+kartą (wcześniej zwracało błąd).
+
+---
+
 ## Decyzje
 
 ### Etap 1

@@ -451,6 +451,7 @@ private:
     struct AsyncLoads;  // SceneRenderer.cpp
     std::unique_ptr<AsyncLoads> async_;
     std::vector<DrawItem> drawable_;  // render(): the items without kMeshLoading
+    Mat4 frameViewProj_;              // this render()'s view-projection as the meshes use it (TAA jitter)
     void applyAsyncLoads();           // main thread: what the worker finished, within a time budget
     TextureHandle storeTexture(const TextureData& data, uint64_t assetId);  // upload into a free slot
     struct Image {

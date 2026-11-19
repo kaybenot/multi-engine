@@ -447,6 +447,7 @@ private:
         uint32_t maxWidth = 1024;
         bool game = false;  // the Game view instead of the Scene view
         bool restoreCamera = false;
+        bool broughtToFront = false;  // its view's tab was brought to the front once
         EditorCamera savedCamera;
         std::string caption;
     };
@@ -454,6 +455,7 @@ private:
     // PNG bytes of the Scene view's (target 0) or the Game view's image
     std::string captureView(render::SceneRenderer::TargetHandle target, uint32_t maxWidth, uint32_t& width, uint32_t& height, std::string* error);
     std::vector<ScreenshotJob> screenshots_;
+    std::string focusTabRequest_;  // a window to bring to the front at the start of the next UI frame ("Game", "Viewport")
     // play_run: play mode watched for a while, then a summary (what was logged, what changed)
     struct PlayWatch {
         ToolReply reply;

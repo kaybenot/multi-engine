@@ -2416,6 +2416,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     {
         FrameData fd{};
         const Mat4 viewProj = projection * view.view;  // jittered with temporal anti-aliasing
+        frameViewProj_ = viewProj;  // the grid rasterizes its plane exactly like the meshes (same jitter)
         const Mat4 invView = inverse(view.view);
         copyMatrix(view.view, fd.view);
         copyMatrix(projection, fd.proj);
@@ -3038,7 +3039,8 @@ void SceneRenderer::drawGrid(RGContext& c) {
     stats_.calls.push_back({0, 0, 0, 1, 6, 0, true, true});
     if (drawLimit_ < 0 || static_cast<int>(stats_.drawCalls) < drawLimit_) {
         PushData push{};
-        const Mat4 viewProj = view.viewProj();
+        // the frame's (jittered) view-projection: the grid's plane gets the same depth as a mesh lying in it
+        const Mat4& viewProj = frameViewProj_;
         for (int col = 0; col < 4; ++col) {
             float* dst = col == 0 ? push.c0 : col == 1 ? push.c1 : col == 2 ? push.c2 : push.c3;
             for (int r = 0; r < 4; ++r) dst[r] = viewProj.m[col][r];

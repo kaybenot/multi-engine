@@ -158,6 +158,7 @@ Moving relative to the camera: the camera's `Transform.Forward` / `Transform.Rig
 ## Editor: the Scene and Game views
 
 - **Scene** always has the editor's camera (right mouse button + WASD/QE to fly), in play mode too. It shows the world chosen in the Hierarchy (the server or client N): select entities there, move them with the gizmo and look at their components. Play mode changes are gone after Stop.
+  The grid at height 0 (lines every 1 m and every 10 m, the X axis red, Z blue) never covers surfaces lying in its plane (a built-in Plane, the bottom of a cube, terrain at height 0) and does not show under objects; objects crossing y = 0 cut it where they cross. Its lines fade where a cell is only a few pixels wide (far away, or looking along the plane), so they never turn into moiré.
 - **Game** shows what the player sees: a client's camera (pick the client in the view's toolbar when there are several) drawn by the game's rules, without the grid and editor overlays, in a chosen aspect ratio (free, 16:9, 16:10, 4:3, 21:9). In play mode it is the player's window: click into it so the keyboard, mouse and gamepad go to that client. Outside play mode it shows the scene's camera, so you can frame the shot before playing.
 
 Both views are tabs next to each other; drag one tab beside the other to see both at once (e.g. play in the Game view and select things in the Scene view). Only what is visible is rendered.

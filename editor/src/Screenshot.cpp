@@ -32,6 +32,14 @@ void EditorApp::updateScreenshots() {
             ++it;
             continue;
         }
+        // the view is a tab behind another one: bring it to the front and give it a few frames
+        if (!it->broughtToFront && (it->game ? !gameVisible_ : !sceneVisible_)) {
+            it->broughtToFront = true;
+            focusTabRequest_ = it->game ? "Game" : "Viewport";
+            it->frames = 4;
+            ++it;
+            continue;
+        }
         uint32_t width = 0, height = 0;
         std::string error;
         if (it->game && !gameVisible_) error = "the Game view is not on screen (another tab is in front of it)";

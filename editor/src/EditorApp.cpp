@@ -1310,6 +1310,10 @@ void EditorApp::drawUi() {
     // Every panel is guarded: an exception in one (e.g. a broken file) shows an error and the
     // rest of the editor keeps working. ImGui's own error recovery handles push/pop mistakes.
     guard("Menu", [this] { drawMainMenu(); });
+    if (!focusTabRequest_.empty()) {
+        ImGui::SetWindowFocus(("###" + focusTabRequest_).c_str());
+        focusTabRequest_.clear();
+    }
     if (projectOpen_) {
         drawDockLayout();
         auto panel = [this](const char* id, bool byDefault, const char* what, void (EditorApp::*draw)()) {
