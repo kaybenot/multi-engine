@@ -1,0 +1,168 @@
+# Poprawki edytora i renderera (listopad 2026)
+
+Osiem poprawek zgłoszonych po pracy z projektem `MultiShowcase`: ładowanie projektu, siatka edytora,
+placeholdery, wartości domyślne `Model`, motyw, grupy komponentów, chmury i wspólne undo. Każdy punkt
+to osobny etap i osobny commit („Poprawki edytora, etap N: …”), po którym `build.bat test` przechodzi,
+a edytor, `MultiShowcase` i tryb gry (serwer + klienci) działają.
+
+Zrzuty „przed / po”: [editor-fixes-2026-11/](editor-fixes-2026-11/). Pomiary w buildzie Debug
+(`build.bat`), RTX 3070, projekt `MultiShowcase` (scena startowa `Hub.scene`, 87 encji), chyba że
+napisano inaczej.
+
+---
+
+## Etap 1 — otwieranie projektu bez zawieszania okna
+
+### Stan wyjściowy (sprawdzony w kodzie i zmierzony)
+
+`EditorApp::openProject` robił wszystko po kolei na wątku głównym, a przy `--project` jeszcze przed
+pokazaniem okna. Pomiar każdego kroku (tymczasowe logi czasu w `openProject` i w pętli `main.cpp`):
+
+| Krok | Ciepły start | Zimny start (kopia projektu bez `Library/`) |
+|---|---:|---:|
+| `Project::load` + `closeProject` | 4 ms | 3 ms |
+| `assets_.open` (skan `Assets/`, `Audio/`, pliki `.meta`) | 350–400 ms | 330 ms |
+| `loadPackages` (biblioteki edytora pakietów) | 55–72 ms | 61 ms |
+| `writeEngineProps`, `refreshAiFiles`, `ensureEditorScriptsProject`, `buildOutdatedPackages` | 6 ms | 6 ms |
+| `refreshAssets` (`refresh` + importery pakietów) | 400–500 ms | **22 957 ms** |
+| `loadManagedModule` (.NET, typy, narzędzia, rozszerzenia C#) | 170–190 ms | 149 ms |
+| `openScene` | 40–65 ms | 66 ms |
+| `codeEditor_.openProject`, `checkRecovery`, sprawdzenie skryptów | 15 ms | 12 ms |
+| **Razem, jedna zablokowana klatka** | **1,0–1,2 s** | **23,6 s** |
+
+Po otwarciu kolejne klatki: 330–480 ms (pierwsze rysowanie całego edytora: UI 178 ms, render 144 ms),
+200 i 420 ms (wczytywanie meshy, tekstur, materiałów: łącznie ok. 40 ms, reszta to pierwsze
+rysowanie), a potem co 3 sekundy skok UI o 120–220 ms. Ten ostatni to okno Project:
+`checkProjectLayout` (sprawdzanie układu plików projektu) liczone co 3 s na wątku głównym.
+
+Przy zimnym starcie okno było zablokowane 23,6 s, więc Windows oznaczał je jako „Nie odpowiada”.
+
+### Co zrobione
+
+* **`EditorTask`** (`editor/include/me/editor/EditorTask.h`, `editor/src/EditorTask.cpp`): ogólne zadanie
+  z listą kroków. Krok `Worker` działa w wątku w tle, krok `Main` na wątku głównym kawałkami (`More`:
+  jeszcze raz w tej klatce, jeśli starczy budżetu; `Wait`: w następnej klatce). `pump(budżet)` raz na
+  klatkę, postęp ważony, bieżący krok, notatki, błąd (`fail` albo wyjątek), anulowanie na granicy kroku
+  (kroki oznaczone jako nieprzerywalne kończą się przed anulowaniem), czasy kroków i najdłuższy kawałek.
+* **Otwieranie projektu jako zadanie** (`editor/src/ProjectOpen.cpp`):
+
+  | Krok | Gdzie | Uwagi |
+  |---|---|---|
+  | Zamykanie poprzedniego projektu | główny | `closeProject`, `Project` wczytany wcześniej (szybki odczyt `.meproject`, błąd od razu) |
+  | Skanowanie assetów | tło | `AssetDatabase::open`; wątek główny w tym czasie nie dotyka bazy |
+  | Wczytywanie pakietów | główny, kawałki | jedna biblioteka edytora na kawałek (`beginLoadPackages` / `loadEditorPackage` / `endLoadPackages`) |
+  | Importowanie assetów | tło | `refresh` + `importAssetsWork` pakietów, które na to pozwalają |
+  | Aktualizacja zaimportowanych | główny, kawałki | `assetsImported` (albo cały `importAssets` pakietu bez podziału), jeden pakiet na kawałek |
+  | Wczytywanie C# | tło | `ManagedModule::load` (start .NET, assembly gry) i odczyt JSON sceny startowej |
+  | Rejestracja typów C# | główny, 3 kawałki | typy, narzędzia `[EditorTool]`, rozszerzenia edytora |
+  | Otwieranie sceny | główny, 2 kawałki | `EditScene::loadData` z JSON-a przeczytanego w tle; potem serwer języka i sprawdzenie skryptów |
+  | Przygotowanie widoku sceny | główny, czeka klatki | edytor rysuje się już pod ekranem ładowania, aż renderer wczyta meshe i tekstury (`loadingAssets() == 0`, co najmniej 3 klatki, limit 20 s) |
+
+* **Ekran ładowania**: modal na całe okno (kolory i czcionka z motywu, pasek w kolorze akcentu): nazwa
+  projektu, pasek postępu, nazwa kroku, 6 ostatnich linii logu, przycisk Anuluj (wyszarzony w krokach
+  nieprzerywalnych), przy błędzie komunikat i „Wróć do Huba”. Tytuł okna: „Otwieranie …”. Do końca
+  ładowania nie działają menu, skróty, okna, upuszczanie plików, odświeżanie po powrocie fokusu ani
+  dialogi systemowe; wywołania narzędzi MCP czekają w kolejce. To samo przy otwieraniu z Huba, z
+  `--project` (zadanie startuje w `init`, okno pokazuje się od razu), z menu, nowego projektu i klonu.
+  `project_open` / `project_create` (MCP) odpowiadają po zakończeniu zadania.
+* **Importery w tle**: `EditorPackage::importsOnWorker()`, `importAssetsWork()`, `assetsImported()`.
+  Rozdzielone w pakietach silnika: `me.modelimport.assimp`, `me.modeler` (`compileFiles` bez renderera),
+  `me.shadergraph` (tekstury, grafy), `me.vfx`. Zmiana układu klasy: `kPackageAbiVersion` = 6.
+* **Renderer: meshe i tekstury w tle** (`SceneRenderer::setAsyncLoading`, włączone w edytorze): jeden
+  wątek czyta pliki `.mesh` / `.tex`, wątek główny wgrywa wyniki na początku `render()` (budżet 4 ms na
+  wywołanie). Mesh w drodze: `meshFor` zwraca `kMeshLoading`, element się nie rysuje (bez fallbacku,
+  bo to nie błąd). Tekstura w drodze: wartość domyślna właściwości, po wczytaniu materiały odświeżają
+  zestawy tekstur. Po nowych meshach czyszczona jest pamięć podręczna cieni. Unieważnienie assetu w
+  trakcie odczytu odrzuca wynik (bilet na asset), `invalidateAllAssets` (zamknięcie projektu) czeka
+  na bieżący odczyt.
+* **Okno Project**: `checkProjectLayout` co 3 s w wątku w tle (`std::async`), wynik odbierany w
+  klatce.
+
+### Pomiary po zmianie
+
+Ciepły start (`Project opened in …` z logu):
+
+| Krok | Gdzie | Czas | Najdłuższy kawałek |
+|---|---|---:|---:|
+| Zamykanie poprzedniego projektu | główny | 1 ms | 1,2 ms |
+| Skanowanie assetów | tło | 488 ms | — |
+| Wczytywanie pakietów | główny | 121 ms | 42 ms |
+| Importowanie assetów | tło | 613 ms | — |
+| Aktualizacja zaimportowanych | główny | 3 ms | 3 ms |
+| Wczytywanie C# | tło | 163 ms | — |
+| Rejestracja typów C# | główny | 85 ms | 79 ms (`rebuildTypes`) |
+| Otwieranie sceny | główny | 51 ms | 29 ms |
+| Przygotowanie widoku sceny | główny | 458 ms | — |
+| **Razem** | | **2,0 s, okno cały czas rysuje** | **79 ms** |
+
+Zimny start: 32,9–34,7 s (import 31–33 s w tle), najdłuższy kawałek na wątku głównym 60–69 ms.
+Klatki ekranu ładowania w trakcie importu: zwykle poniżej 50 ms, pojedyncze 80–160 ms (prezentacja
+klatki, gdy importery zajmują wszystkie rdzenie); okno ani razu nie przestało odpowiadać. Import w
+tle trwa dłużej niż wcześniej w jednej klatce (23 s), bo wątek główny w tym czasie rysuje, a build
+Debug importerów konkuruje z nim o procesor.
+
+Pierwsza klatka całego edytora (pod ekranem ładowania): 188 ms (UI 46 ms, render 141 ms: pierwsze
+utworzenie celów i pipeline'ów wszystkich przejść). Skoki UI co 3 s zniknęły (okno Project 12–30 ms).
+
+Zmierzone tylko w Debug; w Release wszystkie czasy na wątku głównym są kilkukrotnie krótsze.
+
+### Gdzie warto użyć `EditorTask` (nie przerobione w tym etapie)
+
+* Odświeżanie assetów po powrocie fokusu (`onFocusGained` → `refreshAssets`): 0,5–0,8 s w Debug dla
+  MultiShowcase (skan plików). Patrz „Otwarte sprawy”.
+* Otwieranie dużej sceny i komórek mapy streamingowej (`openScene`, `openCells`), dodawanie sceny do
+  komórek (`addSceneToCells`), budowa HLOD (`buildHlods`).
+* Import plików przeciągniętych z Eksploratora (`importAssetFiles` → `refreshAssets`).
+* Bake terenu i navmesha w pakietach (dziś osobne wątki z własnym paskiem stanu).
+
+### Test
+
+`editor_tools_tests`, „editor tasks, opening a project without a window”: kroki główne kawałkami,
+krok w tle na innym wątku, `Wait` oddaje klatkę, postęp i czasy, błąd i wyjątek zatrzymują zadanie,
+anulowanie czeka na koniec kroku nieprzerywalnego; potem nowy projekt z szablonu otwierany bez okna
+tymi samymi krokami, które nie rysują (plik projektu, skan assetów w tle, refresh i odczyt sceny w
+tle, `EditScene::loadData` na „wątku głównym”). Pełna ścieżka w edytorze sprawdzona przez MCP na
+MultiShowcase (ciepły i zimny start) i zrzut ekranu ładowania.
+
+---
+
+## Decyzje
+
+### Etap 1
+
+1. **Wywołania narzędzi MCP w trakcie ładowania czekają**, zamiast dostawać błąd: `tools_.pump()`
+   nie działa, dopóki projekt się otwiera. Narzędzia pakietów nie sprawdzają, czy projekt jest w
+   połowie otwarty, więc czekanie jest jedyną bezpieczną odpowiedzią, a klient MCP i tak czeka na
+   odpowiedź do limitu czasu narzędzia.
+2. **Pipeline'y materiałów zostają synchroniczne**. Pomiar pierwszej klatki z MultiShowcase: 31
+   pipeline'ów w 4,5 ms (sterownik ma je w pamięci podręcznej), odczyt skompilowanego shadera 2 ms;
+   meshe (13–16 ms na 36) i tekstury (17 ms na 5) to większość kosztu. Tworzenie pipeline'u w tle
+   wymagałoby bezpiecznego wątkowo RHI także na WebGPU (Dawn), więc zostaje na wątku głównym.
+3. **Importery w tle tylko po deklaracji pakietu.** Wcześniejsze `importAssets` pakietów silnika
+   dotykały renderera i podglądów (`invalidateAsset`, `materialPreview_`), więc uruchomienie ich w
+   tle bez podziału byłoby wyścigiem. Pakiet zewnętrzny bez podziału działa jak dotąd, jeden na klatkę.
+4. **.NET startuje w wątku w tle.** `ManagedModule::load` nie woła niczego z edytora poza logiem;
+   rejestracja typów, narzędzi i okien C# zostaje na wątku głównym.
+5. **Test bez okna nie tworzy `EditorApp`**: edytor wymaga urządzenia graficznego i okna SDL. Test
+   sprawdza `EditorTask` i kroki, które nie rysują, na nowym projekcie; pełna ścieżka jest sprawdzana
+   w edytorze (MCP).
+6. Przy okazji pomiarów: zrzuty okna do dokumentacji robione są przez `PrintWindow` (sam obraz okna
+   edytora, bez zmiany fokusu), a nie zrzutem pulpitu.
+
+---
+
+## Otwarte sprawy
+
+1. **Odświeżanie assetów po powrocie fokusu blokuje klatkę** (0,5–0,8 s w Debug dla MultiShowcase,
+   głównie skan plików w `AssetDatabase::refresh`). Propozycja: skan do nowego indeksu w tle
+   (`EditorTask`, krok `Worker`) i podmiana indeksu na wątku głównym; importery w tle przy żywym
+   edytorze wymagałyby od pakietów jawnej deklaracji, że ich `importAssetsWork` nie dzieli stanu z UI
+   (np. kolejka importu z blokadą na pakiet).
+2. **Pierwsza klatka renderera** (140 ms w Debug: cele, pipeline'y wszystkich przejść, tablice nieba)
+   jest pod ekranem ładowania, ale to wciąż jedna długa klatka. Propozycja: rozgrzewanie renderera
+   krokami (`EditorTask`) i trwała pamięć podręczna pipeline'ów (`VkPipelineCache` / Dawn) zapisywana
+   w `Library/`.
+3. `rebuildTypes` (79 ms w Debug) i pojedyncza biblioteka pakietu (do 42 ms) to najdłuższe niepodzielne
+   kawałki. Rozbicie `rebuildTypes` wymaga przebudowy rejestru typów w tle i podmiany.
+4. `me.navigation`: `update` co 700 ms czyta mapy projektu (`MapRegistry::load`), ok. 30 ms w Debug.
+   Propozycja: odczyt tylko po zdarzeniach `SceneOpened` / `SceneSaved` / `FilesChanged`.

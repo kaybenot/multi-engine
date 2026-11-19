@@ -310,6 +310,16 @@ public:
     void setMeshLoader(MeshLoader loader) { loader_ = std::move(loader); }
     void setAssetLoader(AssetLoader loader) { assetLoader_ = std::move(loader); }
     rhi::Device& device() { return *ctx_; }
+    // Meshes and textures read on a worker thread instead of inside the frame (the editor turns it
+    // on; the loaders must then be safe to call from that thread). Until a mesh is there, meshFor()
+    // returns kMeshLoading and items with it are not drawn (the scene appears object by object
+    // instead of a frame stalling); a texture that is not there yet shows its property's default.
+    // What the worker read reaches the GPU in render(), a few milliseconds per frame. Off (the
+    // default): everything loads on first use, inside the frame.
+    void setAsyncLoading(bool on);
+    // How many meshes and textures are on their way (0: everything asked for is there).
+    size_t loadingAssets() const;
+    static constexpr MeshHandle kMeshLoading = 0xFFFFFFFEu;
 
     // How lights are applied (Project Settings > Rendering). Only clustered forward exists today.
     void setRenderPath(RenderPath path) { renderPath_ = path; }
@@ -334,7 +344,8 @@ public:
     // The pre-exposure of the last render() (lights were multiplied by it).
     float lastPreExposure() const { return preExposure_; }
 
-    // GPU mesh for an asset (loaded on first use; the cube if the asset has no mesh).
+    // GPU mesh for an asset (loaded on first use; the cube if the asset has no mesh; kMeshLoading
+    // while it is read in the background, see setAsyncLoading()).
     MeshHandle meshFor(uint64_t assetId);
     // A mesh that is not an asset (previews). Stays until shutdown.
     MeshHandle addMesh(const MeshData& mesh);
@@ -437,6 +448,11 @@ public:
     uint32_t height() const { return targets_[current_].height; }
 
 private:
+    struct AsyncLoads;  // SceneRenderer.cpp
+    std::unique_ptr<AsyncLoads> async_;
+    std::vector<DrawItem> drawable_;  // render(): the items without kMeshLoading
+    void applyAsyncLoads();           // main thread: what the worker finished, within a time budget
+    TextureHandle storeTexture(const TextureData& data, uint64_t assetId);  // upload into a free slot
     struct Image {
         rhi::Texture image = {};
         rhi::TextureView view = {};

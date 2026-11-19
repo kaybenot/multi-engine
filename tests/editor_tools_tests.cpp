@@ -20,7 +20,10 @@
 #include "ProjectTools.h"
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
+#include "me/editor/EditorTask.h"
 #include "me/editor/EditorUi.h"
+#include "me/assets/AssetDatabase.h"
+#include "me/assets/Scene.h"
 #include "me/editor/Platform.h"
 #include "me/editor/I18n.h"
 
@@ -716,6 +719,128 @@ static void testProjectLastChange() {
     fs::remove_all(root, ec);
 }
 
+// EditorTask (me/editor/EditorTask.h): main-thread slices, worker steps, waiting a frame, failing, cancelling,
+// progress and timings; then opening a new project the way the editor does it, without a window: the steps
+// that do not draw (project file, asset scan on a worker, import refresh, the startup scene read on a worker
+// and applied on the "main thread") run to the end with every step timed.
+static void testEditorTask() {
+    using namespace std::chrono_literals;
+    using R = EditorTask::Result;
+    using W = EditorTask::Where;
+    {
+        EditorTask task("slices");
+        int slices = 0;
+        std::atomic<bool> workerRan{false};
+        std::thread::id workerThread;
+        int waits = 0;
+        task.add("main", W::Main, [&](EditorTask& t) {
+            t.setStepProgress(++slices / 4.0f);
+            return slices < 4 ? R::More : R::Done;
+        });
+        task.add("worker", W::Worker, [&](EditorTask&) {
+            workerThread = std::this_thread::get_id();
+            std::this_thread::sleep_for(20ms);
+            workerRan = true;
+            return R::Done;
+        }, 2.0f);
+        task.add("wait", W::Main, [&](EditorTask&) { return ++waits < 3 ? R::Wait : R::Done; });
+        CHECK(task.progress() == 0.0f && !task.finished());
+        int frames = 0;
+        while (task.pump(50ms) && frames < 1000) {
+            ++frames;
+            std::this_thread::sleep_for(1ms);
+        }
+        CHECK(task.succeeded());
+        CHECK(slices == 4 && workerRan && waits == 3);
+        CHECK(workerThread != std::this_thread::get_id());
+        CHECK(frames >= 3);  // Wait gives the frame back (and the worker is polled across frames)
+        CHECK(task.progress() == 1.0f);
+        CHECK(task.timings().size() == 3 && task.timings()[0].slices == 4 && task.timings()[1].totalMs >= 15.0);
+    }
+    {
+        EditorTask task("fails");
+        bool after = false;
+        task.add("ok", W::Main, [](EditorTask&) { return R::Done; });
+        task.add("bad", W::Worker, [](EditorTask& t) {
+            t.fail("disk full");
+            return R::Done;
+        });
+        task.add("never", W::Main, [&](EditorTask&) {
+            after = true;
+            return R::Done;
+        });
+        task.runToEnd();
+        CHECK(task.failed() && task.error() == "disk full" && !after);
+    }
+    {
+        EditorTask task("throws");
+        task.add("bad", W::Main, [](EditorTask&) -> R { throw std::runtime_error("broken file"); });
+        task.runToEnd();
+        CHECK(task.failed() && task.error() == "broken file");
+    }
+    {
+        // cancelling: between steps, and in a cancellable step that is not done; never inside a step that is not
+        EditorTask task("cancel");
+        int locked = 0, open = 0;
+        task.add("locked", W::Main, [&](EditorTask&) { return ++locked < 3 ? R::More : R::Done; }, 1.0f, false);
+        task.add("open", W::Main, [&](EditorTask&) {
+            ++open;
+            return R::More;
+        });
+        task.pump(0ms);  // one slice of "locked"
+        CHECK(!task.canCancel());
+        task.requestCancel();
+        task.runToEnd();
+        CHECK(task.cancelled() && locked == 3 && open == 0);
+    }
+    // a new project opened without the editor's window
+    namespace fs = std::filesystem;
+    const fs::path parent = fs::temp_directory_path() / "me_editor_tests_open";
+    std::error_code ec;
+    fs::remove_all(parent, ec);
+    Project created;
+    std::string error;
+    CHECK(createProject(ME_SOURCE_DIR, parent, "Opened", GameType::Multiplayer, created, &error));
+    Project project;
+    AssetDatabase assets;
+    EditScene scene;
+    scene.rebuildTypes(nullptr, nullptr);
+    fs::path startup;
+    json sceneData;
+    EditorTask task("Opened");
+    task.add("project", W::Main, [&](EditorTask& t) {
+        if (!Project::load(created.root, project, &error)) t.fail(error);
+        return R::Done;
+    });
+    task.add("scan", W::Worker, [&](EditorTask& t) {
+        if (!assets.open(project.root, &error)) t.fail(error);
+        return R::Done;
+    });
+    task.add("import", W::Worker, [&](EditorTask&) {
+        assets.refresh();
+        if (!project.startupScene.empty()) startup = project.root / project.startupScene;
+        if (!startup.empty() && !scene::readJson(startup, sceneData, &error)) sceneData = nullptr;
+        return R::Done;
+    });
+    task.add("scene", W::Main, [&](EditorTask& t) {
+        if (startup.empty()) return R::Done;
+        if (!scene.loadData(sceneData, startup, &error)) t.fail(error);
+        return R::Done;
+    });
+    int frames = 0;
+    while (task.pump(16ms) && frames < 5000) {
+        ++frames;
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(task.succeeded());
+    if (!task.succeeded()) std::printf("  %s\n", task.error().c_str());
+    CHECK(task.timings().size() == 4);
+    CHECK(assets.isOpen() && !assets.all().empty());
+    CHECK(startup.empty() || scene.file() == startup);
+    assets.close();
+    fs::remove_all(parent, ec);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -732,7 +857,8 @@ int main() {
                           {"new projects by game type", testNewProjectGameTypes},
                           {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
                           {"generated part of AGENTS.md", testAiGuideSection},
-                          {"project last change (hub)", testProjectLastChange}};
+                          {"project last change (hub)", testProjectLastChange},
+                          {"editor tasks, opening a project without a window", testEditorTask}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

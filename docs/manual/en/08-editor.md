@@ -1,6 +1,12 @@
 # The editor and extending it
 
-The editor's windows dock and tab like in other engines. This page explains how they help to keep a growing game in order (hierarchy folders, typed asset fields, the project's layout), how to change the editor's look (themes) and how to add your own windows, menu items, toolbar buttons and inspectors in C#.
+The editor's windows dock and tab. This page explains how they help to keep a growing game in order (hierarchy folders, typed asset fields, the project's layout), how to change the editor's look (themes) and how to add your own windows, menu items, toolbar buttons and inspectors in C#.
+
+## Opening a project
+
+Opening a project (from the Hub, with `--project` at start, from the File menu and with the MCP tool `project_open`) shows a loading screen: the project's name, a progress bar, the current step and the last lines of the log. The window responds the whole time: scanning files, importers, starting .NET and reading the scene run on a worker thread, the rest on the main thread in slices that fit a frame. Until it is done the editor's menus, shortcuts and windows are locked, and MCP tool calls wait for the open project. **Cancel** stops at the next step boundary (steps that cannot be interrupted safely say so) and goes back to the Hub; an error stays on the screen with a button to go back. The time of every step goes to the console ("Project opened in ...").
+
+The scene's first pictures do not stall frames either: meshes and textures are read in the background and appear when they are ready (an object whose mesh is still loading is simply not drawn; a texture shows its property's default until it is there).
 
 ## Hierarchy
 
@@ -209,6 +215,10 @@ The inspector is drawn above the component's usual fields, for every entity with
 ### C++ packages
 
 A package's editor library (`EditorPackage`, see Packages) has the same possibilities in C++: menus, windows, inspector widgets (`customizeField`, `drawComponentExtras`), scene drawing and asset importers. `me/editor/EditorUi.h` has the editor's building blocks (icons, toolbars, property grid, section headers, help boxes, themes), so a package's windows look like the editor's.
+
+**Importers on a worker.** While a project opens, the importers of packages that allow it run on a worker thread. The package returns `true` from `importsOnWorker()` and splits its import in two: `importAssetsWork(assets, force)` does only file work (no renderer, no UI, no `EditorContext` calls except `assets()`; the editor calls nothing else of the package meanwhile), and `assetsImported(ids)` gets the ids it returned on the main thread (previews, open editors). `importAssets()` stays the one-call version used at other times. A package without the split imports on the main thread, one package per frame.
+
+**Long operations.** `me/editor/EditorTask.h` describes an operation as a list of steps: a `Worker` step runs on a worker thread (only on data the main thread does not use meanwhile), a `Main` step on the main thread, slice by slice (it returns `More` while it has work left, or `Wait` to come back next frame). `pump(budget)` once per frame does as much as fits the budget; the task reports progress, the current step, step timings and an error (`fail`), and handles cancelling. Opening a project works this way; use the same mechanism for anything that can take longer than a frame (opening a large map, an import, a bake).
 
 ### Why the editor itself is not a package
 

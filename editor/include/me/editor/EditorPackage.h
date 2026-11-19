@@ -218,6 +218,16 @@ public:
     virtual bool importsFile(const std::filesystem::path& /*file*/) const { return false; }
     // Imports what is outdated (force = everything it owns). Returns the ids that changed.
     virtual std::vector<AssetId> importAssets(AssetDatabase& /*assets*/, bool /*force*/) { return {}; }
+    // Importing on a worker thread while a project opens (the editor shows a progress screen and
+    // calls nothing else of the package meanwhile). A package that returns true here splits its
+    // import in two: importAssetsWork() does the file work on the worker (no renderer, no UI, no
+    // EditorContext calls except assets()), assetsImported() then runs on the main thread with the ids
+    // it returned (previews, renderer invalidation, open editors). importAssets() stays the
+    // one-call version used at other times (usually: work + imported). Packages that keep the
+    // default import on the main thread, one package per frame.
+    virtual bool importsOnWorker() const { return false; }
+    virtual std::vector<AssetId> importAssetsWork(AssetDatabase& /*assets*/, bool /*force*/) { return {}; }
+    virtual void assetsImported(const std::vector<AssetId>& /*changed*/) {}
 
     // ---- tools (me/editor/EditorTools.h): what the package lets AI assistants and other programs
     // do, e.g. "git_commit", "db_query". Called once after attach(); the tools are removed when

@@ -456,7 +456,7 @@ void EditorApp::registerProjectTools() {
         .destructive = true,
         .timeoutSeconds = 180,
         .handler =
-            [this](const ToolArgs& args, ToolCall&) {
+            [this](const ToolArgs& args, ToolCall& call) {
                 const fs::path folder = pathFromUtf8(args.string("folder"));
                 std::error_code ec;
                 if (!fs::exists(folder, ec)) throw ToolError("The folder does not exist.");
@@ -469,8 +469,13 @@ void EditorApp::registerProjectTools() {
                     }
                 }
                 if (session_) stopPlay();
-                if (!openProject(folder)) throw ToolError("The project could not be opened (see console_read).");
-                return ToolResult::json({{"project", project_.name}, {"folder", pathToUtf8(project_.root)}});
+                // opening takes many frames (progress screen): the answer comes when it is open
+                ToolReply reply = call.defer();
+                openProject(folder, [this, reply](bool ok) {
+                        if (ok) reply.finish(ToolResult::json({{"project", project_.name}, {"folder", pathToUtf8(project_.root)}}));
+                        else reply.finish(ToolResult::error("The project could not be opened (see console_read)."));
+                    });  // answers through reply (also when it cannot start)
+                return ToolResult::text("");
             },
     });
 
@@ -490,7 +495,7 @@ void EditorApp::registerProjectTools() {
         .destructive = true,
         .timeoutSeconds = 300,
         .handler =
-            [this](const ToolArgs& args, ToolCall&) {
+            [this](const ToolArgs& args, ToolCall& call) {
                 if (projectOpen_ && edit_.dirty()) {
                     const std::string unsaved = args.string("unsaved", "fail");
                     if (unsaved == "save") {
@@ -507,10 +512,18 @@ void EditorApp::registerProjectTools() {
                     throw ToolError("Cannot create the project: " + error);
                 logInfo("{}", trf("Project created: {}", pathToUtf8(created.root)));
                 if (session_) stopPlay();
-                if (!openProject(created.root)) throw ToolError("Created, but it could not be opened (see console_read).");
                 const bool git = args.boolean("git", true);
-                if (git) initRepository(git_, created.root, options_.engineDir, true);
-                return ToolResult::json({{"project", project_.name}, {"folder", pathToUtf8(project_.root)}, {"gameType", type}, {"git", git}});
+                ToolReply reply = call.defer();
+                const fs::path root = created.root;
+                openProject(created.root, [this, reply, git, type, root](bool ok) {
+                        if (!ok) {
+                            reply.finish(ToolResult::error("Created, but it could not be opened (see console_read)."));
+                            return;
+                        }
+                        if (git) initRepository(git_, root, options_.engineDir, true);
+                        reply.finish(ToolResult::json({{"project", project_.name}, {"folder", pathToUtf8(project_.root)}, {"gameType", type}, {"git", git}}));
+                    });
+                return ToolResult::text("");
             },
     });
 

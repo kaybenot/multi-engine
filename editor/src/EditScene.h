@@ -47,6 +47,8 @@ public:
     // Scene file
     void clear();
     bool loadFile(const std::filesystem::path& file, std::string* error = nullptr);
+    // loadFile() with the file already read (opening a project reads it on a worker thread).
+    bool loadData(const nlohmann::json& data, const std::filesystem::path& file, std::string* error = nullptr);
     bool saveFile(const std::filesystem::path& file, std::string* error = nullptr);
 
     // Streaming maps (me/maps/MapCells.h): the cells of a map edited as one scene: their global part and

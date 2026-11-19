@@ -115,6 +115,10 @@ void EditScene::clear() {
 bool EditScene::loadFile(const fs::path& file, std::string* error) {
     json data;
     if (!scene::readJson(file, data, error)) return false;
+    return loadData(data, file, error);
+}
+
+bool EditScene::loadData(const json& data, const fs::path& file, std::string* error) {
     if (!data.is_object() || !data.contains("entities")) {
         if (error) *error = file.string() + ": not a scene";
         return false;

@@ -279,8 +279,7 @@ void ModelerEditor::restoreUndo(const nlohmann::json& state) {
     last_ = {};
 }
 
-bool ModelerEditor::compile(AssetId id, const PolyMesh& mesh, bool collision) {
-    AssetDatabase& assets = context_->assets();
+bool ModelerEditor::compileFiles(AssetDatabase& assets, AssetId id, const PolyMesh& mesh, bool collision) {
     std::string error;
     const MeshData data = modeler::compile(mesh);
     if (data.indices.empty()) {
@@ -288,7 +287,6 @@ bool ModelerEditor::compile(AssetId id, const PolyMesh& mesh, bool collision) {
         std::error_code ec;
         fs::remove(assets.importedPath(id, ".mesh"), ec);
         fs::remove(assets.importedPath(id, ".col"), ec);
-        context_->renderer().invalidateMesh(id);
         return true;
     }
     if (!writeMesh(assets.importedPath(id, ".mesh"), data, &error)) {
@@ -300,8 +298,13 @@ bool ModelerEditor::compile(AssetId id, const PolyMesh& mesh, bool collision) {
         modeler::compileCollision(mesh, col.vertices, col.indices);
         if (!writeCollisionMesh(assets.importedPath(id, ".col"), col, &error)) logError("modeler: {}", error);
     }
-    context_->renderer().invalidateMesh(id);
     return true;
+}
+
+bool ModelerEditor::compile(AssetId id, const PolyMesh& mesh, bool collision) {
+    const bool ok = compileFiles(context_->assets(), id, mesh, collision);
+    context_->renderer().invalidateMesh(id);
+    return ok;
 }
 
 void ModelerEditor::store(AssetId id, bool final) {
@@ -358,6 +361,16 @@ AssetId ModelerEditor::createMeshAsset(const PolyMesh& mesh, const std::string& 
 }
 
 std::vector<AssetId> ModelerEditor::importAssets(AssetDatabase& assets, bool force) {
+    std::vector<AssetId> changed = importAssetsWork(assets, force);
+    assetsImported(changed);
+    return changed;
+}
+
+void ModelerEditor::assetsImported(const std::vector<AssetId>& changed) {
+    for (AssetId id : changed) context_->renderer().invalidateMesh(id);
+}
+
+std::vector<AssetId> ModelerEditor::importAssetsWork(AssetDatabase& assets, bool force) {
     std::vector<AssetId> changed;
     for (const AssetInfo* info : assets.all()) {
         if (info->type != AssetType::Model || !isPolyMeshFile(info->path)) continue;
@@ -377,7 +390,7 @@ std::vector<AssetId> ModelerEditor::importAssets(AssetDatabase& assets, bool for
         }
         // a changed file (git pull, another editor) replaces what is open
         if (auto it = docs_.find(info->id); it != docs_.end() && info->id != editAsset_) docs_.erase(it);
-        if (compile(info->id, m, true)) {
+        if (compileFiles(assets, info->id, m, true)) {
             logInfo("import: {} ({} faces)", info->relative, m.faces.size());
             changed.push_back(info->id);
         }

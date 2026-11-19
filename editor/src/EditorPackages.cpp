@@ -61,41 +61,51 @@ void EditorApp::forEachPackage(const char* what, const std::function<void(Editor
 // ============================================================================ loading
 
 void EditorApp::loadPackages() {
+    for (const std::string& id : beginLoadPackages()) loadEditorPackage(id);
+    endLoadPackages();
+}
+
+std::vector<std::string> EditorApp::beginLoadPackages() {
     unloadPackages();
     packageWarnings_.clear();
-    PackageCatalog& catalog = PackageCatalog::instance();
-    catalog.scanProject(project_.root);
+    PackageCatalog::instance().scanProject(project_.root);
     packages_.load(project_.settings, kContextServer | kContextClient, &packageWarnings_);
-    for (const std::string& id : packages_.enabledIds()) {
-        const PackageManifest* m = catalog.find(id);
-        if (!m || !m->nativeEditor) continue;
-        std::string error;
-        void* library = catalog.loadEditorLibrary(*m, &error);
-        auto entryFn = library ? reinterpret_cast<EditorPackageEntryFunction>(native::symbol(library, "mePackageEditorEntry")) : nullptr;
-        const EditorPackageEntry* entry = entryFn ? entryFn() : nullptr;
-        if (!entry) {
-            packageWarnings_.push_back("package " + id + ": " + (error.empty() ? "the editor library has no mePackageEditorEntry" : error));
-            continue;
-        }
-        if (entry->abiVersion != kPackageAbiVersion) {
-            packageWarnings_.push_back("package " + id + ": the editor library was built for another engine version: rebuild it");
-            continue;
-        }
-        if (!entry->create) continue;
-        ActivePackage active;
-        active.id = id;
-        if (!guard("Package", [&] {
-                active.module = entry->create();
-                if (active.module) active.module->attach(*this);
-            }))
-            continue;
-        if (!active.module) continue;
-        // the package's tools for AI assistants (removed again when it is switched off)
-        tools_.setOwner(id);
-        if (!guard("Package tools", [&] { active.module->registerTools(tools_); })) tools_.removeOwner(id);
-        tools_.setOwner("editor");
-        editorPackages_.push_back(std::move(active));
+    return packages_.enabledIds();
+}
+
+void EditorApp::loadEditorPackage(const std::string& id) {
+    PackageCatalog& catalog = PackageCatalog::instance();
+    const PackageManifest* m = catalog.find(id);
+    if (!m || !m->nativeEditor) return;
+    std::string error;
+    void* library = catalog.loadEditorLibrary(*m, &error);
+    auto entryFn = library ? reinterpret_cast<EditorPackageEntryFunction>(native::symbol(library, "mePackageEditorEntry")) : nullptr;
+    const EditorPackageEntry* entry = entryFn ? entryFn() : nullptr;
+    if (!entry) {
+        packageWarnings_.push_back("package " + id + ": " + (error.empty() ? "the editor library has no mePackageEditorEntry" : error));
+        return;
     }
+    if (entry->abiVersion != kPackageAbiVersion) {
+        packageWarnings_.push_back("package " + id + ": the editor library was built for another engine version: rebuild it");
+        return;
+    }
+    if (!entry->create) return;
+    ActivePackage active;
+    active.id = id;
+    if (!guard("Package", [&] {
+            active.module = entry->create();
+            if (active.module) active.module->attach(*this);
+        }))
+        return;
+    if (!active.module) return;
+    // the package's tools for AI assistants (removed again when it is switched off)
+    tools_.setOwner(id);
+    if (!guard("Package tools", [&] { active.module->registerTools(tools_); })) tools_.removeOwner(id);
+    tools_.setOwner("editor");
+    editorPackages_.push_back(std::move(active));
+}
+
+void EditorApp::endLoadPackages() {
     for (const auto& w : packageWarnings_) logWarn("{}", trf("Packages: {}", w));
 }
 

@@ -58,6 +58,9 @@ public:
     bool importsFile(const fs::path& file) const override { return isAssimpModel(file); }
 
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override { return importOutdatedModels(assets, force); }
+    // only files (assimp, .mesh / .skel / .anim / materials): the import worker may run it
+    bool importsOnWorker() const override { return true; }
+    std::vector<AssetId> importAssetsWork(AssetDatabase& assets, bool force) override { return importOutdatedModels(assets, force); }
 
     // Imports made textures / materials under Assets: let their importers (Shader Graph) run.
     void update(float) override {

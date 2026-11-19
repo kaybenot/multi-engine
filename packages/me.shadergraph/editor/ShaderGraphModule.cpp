@@ -104,15 +104,24 @@ public:
     }
 
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override {
+        std::vector<AssetId> changed = importAssetsWork(assets, force);
+        assetsImported(changed);
+        return changed;
+    }
+    bool importsOnWorker() const override { return true; }
+    // textures and graphs to files (Slang): nothing of the renderer or the previews
+    std::vector<AssetId> importAssetsWork(AssetDatabase& assets, bool force) override {
         rescanNodes();  // graphs may use the project's custom nodes
         std::vector<AssetId> changed = importOutdatedTextures(assets, force);
         for (AssetId id : importOutdatedGraphs(assets, force)) changed.push_back(id);
+        return changed;
+    }
+    void assetsImported(const std::vector<AssetId>& changed) override {
         if (!changed.empty()) {
             for (AssetId id : changed) materialPreview_.invalidate(id);
             for (auto& g : graphs_) g->onAssetsChanged();
             releaseTexturePreview();
         }
-        return changed;
     }
 
     void onEvent(EditorEvent event) override {

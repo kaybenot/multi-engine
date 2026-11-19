@@ -948,7 +948,8 @@ void EditorApp::drawAssetInspector() {
             render::MeshHandle mesh = scene_->meshFor(info->id);
             Vec3 mn, mx;
             scene_->meshBounds(mesh, mn, mx);
-            if (mesh == 0) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Not imported (see the console). A cube is shown instead."));
+            if (mesh == render::SceneRenderer::kMeshLoading) ImGui::TextDisabled("%s", tr("Loading..."));
+            else if (mesh == 0) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Not imported (see the console). A cube is shown instead."));
             else ImGui::TextDisabled("%s", trf("Size: {:.2f} x {:.2f} x {:.2f}", mx.x - mn.x, mx.y - mn.y, mx.z - mn.z).c_str());
             ImGui::SeparatorText(tr("Use"));
             ImGui::BeginDisabled(session_ != nullptr);

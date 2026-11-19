@@ -10,6 +10,11 @@
 #include "Shadows.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <cmath>
 #include <cstddef>
@@ -900,12 +905,148 @@ MeshHandle SceneRenderer::upload(const MeshData& mesh) {
 
 MeshHandle SceneRenderer::addMesh(const MeshData& mesh) { return upload(mesh); }
 
+// ================================================================================== loading in the background
+
+// One worker thread reads mesh and texture files (the slow part: disk, decompression); the main
+// thread uploads what it finished at the start of render(). A ticket per asset: invalidating an
+// asset while it is read drops the result.
+struct SceneRenderer::AsyncLoads {
+    struct Job {
+        bool texture = false;
+        uint64_t id = 0;
+        uint64_t ticket = 0;
+        MeshLoader mesh;
+        std::function<bool(uint64_t, TextureData&)> tex;
+    };
+    struct Done {
+        bool texture = false;
+        uint64_t id = 0;
+        uint64_t ticket = 0;
+        bool ok = false;
+        MeshData mesh;
+        TextureData tex;
+    };
+    std::mutex mutex;
+    std::condition_variable wake, idle;
+    std::deque<Job> jobs;
+    std::deque<Done> done;
+    int busy = 0;
+    bool stop = false;
+    std::thread thread;
+    // main thread only: what is on its way
+    std::unordered_map<uint64_t, uint64_t> meshTickets, textureTickets;
+    uint64_t nextTicket = 1;
+
+    AsyncLoads() : thread([this] { run(); }) {}
+    ~AsyncLoads() {
+        {
+            std::lock_guard lock(mutex);
+            stop = true;
+            jobs.clear();
+        }
+        wake.notify_all();
+        thread.join();
+    }
+    void run() {
+        std::unique_lock lock(mutex);
+        for (;;) {
+            wake.wait(lock, [this] { return stop || !jobs.empty(); });
+            if (stop) return;
+            Job job = std::move(jobs.front());
+            jobs.pop_front();
+            ++busy;
+            lock.unlock();
+            Done d;
+            d.texture = job.texture;
+            d.id = job.id;
+            d.ticket = job.ticket;
+            try {
+                d.ok = job.texture ? (job.tex && job.tex(job.id, d.tex) && !d.tex.mips.empty())
+                                   : (job.mesh && job.mesh(job.id, d.mesh) && !d.mesh.indices.empty());
+            } catch (...) {
+                d.ok = false;
+            }
+            lock.lock();
+            done.push_back(std::move(d));
+            --busy;
+            idle.notify_all();
+        }
+    }
+    void request(bool texture, uint64_t id, MeshLoader mesh, std::function<bool(uint64_t, TextureData&)> tex) {
+        auto& tickets = texture ? textureTickets : meshTickets;
+        if (tickets.contains(id)) return;
+        const uint64_t ticket = nextTicket++;
+        tickets[id] = ticket;
+        {
+            std::lock_guard lock(mutex);
+            jobs.push_back({texture, id, ticket, std::move(mesh), std::move(tex)});
+        }
+        wake.notify_one();
+    }
+    // Waits for the file being read, forgets everything queued or finished.
+    void drain() {
+        std::unique_lock lock(mutex);
+        jobs.clear();
+        idle.wait(lock, [this] { return busy == 0; });
+        done.clear();
+        meshTickets.clear();
+        textureTickets.clear();
+    }
+};
+
+void SceneRenderer::setAsyncLoading(bool on) {
+    if (on == (async_ != nullptr)) return;
+    if (on) async_ = std::make_unique<AsyncLoads>();
+    else async_.reset();
+}
+
+size_t SceneRenderer::loadingAssets() const { return async_ ? async_->meshTickets.size() + async_->textureTickets.size() : 0; }
+
+void SceneRenderer::applyAsyncLoads() {
+    if (!async_ || (async_->meshTickets.empty() && async_->textureTickets.empty())) return;
+    ME_PROFILE_SCOPE("Renderer: background loads");
+    const auto start = std::chrono::steady_clock::now();
+    const auto budget = std::chrono::milliseconds(4);  // uploads per call (the scene view and the game view each call)
+    bool meshes = false, textures = false;
+    for (;;) {
+        AsyncLoads::Done d;
+        {
+            std::lock_guard lock(async_->mutex);
+            if (async_->done.empty()) break;
+            d = std::move(async_->done.front());
+            async_->done.pop_front();
+        }
+        auto& tickets = d.texture ? async_->textureTickets : async_->meshTickets;
+        auto it = tickets.find(d.id);
+        if (it == tickets.end() || it->second != d.ticket) continue;  // invalidated meanwhile
+        tickets.erase(it);
+        if (d.texture) {
+            texturesByAsset_[d.id] = d.ok ? storeTexture(d.tex, d.id) : 0;
+            textures = true;
+        } else {
+            MeshHandle handle = d.ok ? upload(d.mesh) : 0;
+            if (handle) meshes_[handle].asset = d.id;
+            byAsset_[d.id] = handle;
+            meshes = true;
+        }
+        if (std::chrono::steady_clock::now() - start > budget) break;
+    }
+    if (meshes) shadowPlanner_->clearCache();  // cached shadows were drawn without the new meshes
+    if (textures)
+        for (GpuMaterial& m : materials_)
+            if (m.alive) m.dirty = true;  // their texture sets point at the defaults until now
+}
+
 MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
     if (assetId == 0) return 0;
     auto it = byAsset_.find(assetId);
     if (it != byAsset_.end()) return it->second;
     MeshHandle handle = 0;
     MeshData data;
+    if (async_ && loader_ && !builtinMesh(assetId, data)) {
+        async_->request(false, assetId, loader_, {});
+        return kMeshLoading;
+    }
     if (builtinMesh(assetId, data) || (loader_ && loader_(assetId, data) && !data.indices.empty())) handle = upload(data);
     if (handle) meshes_[handle].asset = assetId;
     byAsset_[assetId] = handle;  // 0 is cached too: no retry every frame until invalidated
@@ -913,6 +1054,7 @@ MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
 }
 
 void SceneRenderer::invalidateMesh(uint64_t assetId) {
+    if (async_) async_->meshTickets.erase(assetId);  // a read on its way is dropped
     auto it = byAsset_.find(assetId);
     if (it == byAsset_.end()) return;
     if (it->second != 0) {
@@ -1020,26 +1162,30 @@ void SceneRenderer::destroyTexture(GpuTexture& texture) {
     texture = GpuTexture{};
 }
 
+TextureHandle SceneRenderer::storeTexture(const TextureData& data, uint64_t assetId) {
+    // reuse a free slot (a texture dropped after re-import)
+    for (TextureHandle i = 4; i < textures_.size(); ++i)
+        if (!textures_[i].image.image) {
+            TextureHandle fresh = uploadTexture(data, assetId);
+            if (!fresh) return 0;
+            textures_[i] = textures_[fresh];
+            textures_.pop_back();
+            return i;
+        }
+    return uploadTexture(data, assetId);
+}
+
 TextureHandle SceneRenderer::textureFor(uint64_t assetId) {
     if (assetId == 0) return 0;
     auto it = texturesByAsset_.find(assetId);
     if (it != texturesByAsset_.end()) return it->second;
+    if (async_ && assetLoader_.texture) {  // read in the background: the default until it is there
+        async_->request(true, assetId, {}, assetLoader_.texture);
+        return 0;
+    }
     TextureHandle handle = 0;
     TextureData data;
-    if (assetLoader_.texture && assetLoader_.texture(assetId, data) && !data.mips.empty()) {
-        // reuse a free slot (a texture dropped after re-import)
-        for (TextureHandle i = 4; i < textures_.size(); ++i)
-            if (!textures_[i].image.image) {
-                TextureHandle fresh = uploadTexture(data, assetId);
-                if (fresh) {
-                    textures_[i] = textures_[fresh];
-                    textures_.pop_back();
-                    handle = i;
-                }
-                break;
-            }
-        if (!handle) handle = uploadTexture(data, assetId);
-    }
+    if (assetLoader_.texture && assetLoader_.texture(assetId, data) && !data.mips.empty()) handle = storeTexture(data, assetId);
     texturesByAsset_[assetId] = handle;
     return handle;
 }
@@ -1233,6 +1379,7 @@ void SceneRenderer::dropAssetMaterials() {
 void SceneRenderer::invalidateAsset(uint64_t assetId) {
     if (!ctx_ || assetId == 0) return;
     shadowPlanner_->clearCache();  // handles of meshes / shaders may be reused for different content
+    if (async_) async_->textureTickets.erase(assetId);
     invalidateMesh(assetId);
     if (auto it = texturesByAsset_.find(assetId); it != texturesByAsset_.end()) {
         if (it->second >= 4) destroyTexture(textures_[it->second]);
@@ -1249,6 +1396,7 @@ void SceneRenderer::invalidateAsset(uint64_t assetId) {
 
 void SceneRenderer::invalidateAllAssets() {
     if (!ctx_) return;
+    if (async_) async_->drain();  // the loaders may read the project that is about to close
     shadowPlanner_->clearCache();
     invalidateAllMeshes();
     for (auto& [id, h] : texturesByAsset_)
@@ -1574,6 +1722,14 @@ MaterialHandle SceneRenderer::builtinEffect(BuiltinEffect effect) const {
 // Visual effects keep their particles in world space (they live across steps); their shaders and the
 // noise of terrain, water, clouds and fog add the origin back where world positions matter.
 void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {
+    applyAsyncLoads();
+    // items whose mesh is still being read are left out
+    if (std::any_of(worldItems.begin(), worldItems.end(), [](const DrawItem& i) { return i.mesh == kMeshLoading; })) {
+        drawable_.clear();
+        for (const DrawItem& i : worldItems)
+            if (i.mesh != kMeshLoading) drawable_.push_back(i);
+        worldItems = drawable_;
+    }
     Target& target = targets_[current_];
     const Vec3 origin{std::round(world.cameraPosition.x / kRenderOriginStep) * kRenderOriginStep, 0.0f,
                       std::round(world.cameraPosition.z / kRenderOriginStep) * kRenderOriginStep};
@@ -3220,6 +3376,7 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
 }
 
 void SceneRenderer::shutdown() {
+    async_.reset();  // the worker stops (after the file it is reading)
     if (!ctx_) return;
     rhi::Device& device = *ctx_;
     ctx_->waitIdle();

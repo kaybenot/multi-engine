@@ -61,14 +61,21 @@ public:
     bool importsFile(const fs::path& file) const override { return AssetDatabase::typeFromExtension(file) == AssetType::VisualEffect; }
 
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override {
+        std::vector<AssetId> changed = importAssetsWork(assets, force);
+        assetsImported(changed);
+        return changed;
+    }
+    bool importsOnWorker() const override { return true; }
+    std::vector<AssetId> importAssetsWork(AssetDatabase& assets, bool force) override {
         rescanNodes();  // effects may use the project's custom Slang nodes
-        std::vector<AssetId> changed = importOutdatedEffects(assets, force);
+        return importOutdatedEffects(assets, force);
+    }
+    void assetsImported(const std::vector<AssetId>& changed) override {
         if (!changed.empty()) {
             for (AssetId id : changed) context_->renderer().invalidateAsset(id);
             cached_.clear();
         }
         for (auto& e : editors_) e->onAssetsChanged();
-        return changed;
     }
 
     void onEvent(EditorEvent event) override {

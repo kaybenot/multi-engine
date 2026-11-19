@@ -171,6 +171,9 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
         return assets_.isOpen() && readMesh(assets_.importedPath(id, ".mesh"), out);
     });
     scene_->setAssetLoader(render::defaultAssetLoader(assets_));  // materials, compiled shader graphs, textures
+    // meshes and textures are read on a worker: opening a scene never stalls a frame on files (both loaders only
+    // read files under Library/Imported; closeProject() drains the worker before the project closes)
+    scene_->setAsyncLoading(true);
     thumbnails_ = std::make_unique<Thumbnails>();
     if (std::string error; !thumbnails_->init(*ctx_, pathToUtf8(options_.shaderDir), &error)) {
         logWarn("content browser thumbnails are off: {}", error);
@@ -190,17 +193,20 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
 
     // A project from the command line, the last one (if set in preferences), or the hub.
     if (!options_.project.empty()) {
-        if (openProject(options_.project) && !options_.open.empty()) {
+        openProject(options_.project, [this](bool ok) {
+            if (!ok || options_.open.empty()) return;
             fs::path file = options_.open;
             if (file.is_relative()) file = project_.root / file;
             openPath(file);
-        }
+        });
     }
     else if (settings_.openLastProject && !settings_.recentProjects.empty()) openProject(pathFromUtf8(settings_.recentProjects.front()));
     return true;
 }
 
 void EditorApp::shutdown() {
+    loadTask_.reset();  // a project still opening: its worker step ends first
+    loadState_.reset();
     // pending tool calls fail first (an MCP request waiting for one would hold up stopping the server)
     tools_.shutdown();
     stopMcpServer();  // no new requests
@@ -293,7 +299,7 @@ void EditorApp::requestQuit() {
 
 void EditorApp::onFocusGained() {
     // Files may have been added/changed outside the editor (Explorer, VS Code, git, ...).
-    if (projectOpen_) {
+    if (projectOpen_ && !loadTask_) {
         refreshAssets();
         forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::FilesChanged); });
         codeEditor_.onFilesChanged();
@@ -301,80 +307,19 @@ void EditorApp::onFocusGained() {
 }
 
 std::string EditorApp::title() const {
+    if (loadTask_) return "Multi Engine - " + trf("Opening {}...", loadTask_->title());
     if (!projectOpen_) return "Multi Engine";
     return "Multi Engine - " + project_.name + " - " + sceneDisplayName() + (edit_.dirty() ? "*" : "");
 }
 
 // ============================================================================ project
 
-bool EditorApp::openProject(const fs::path& folder) {
-    Project project;
-    std::string error;
-    if (!Project::load(folder, project, &error)) {
-        logError("{}", trf("Cannot open project: {}", error));
-        return false;
-    }
-    closeProject();
-    project_ = project;
-    if (project_.engineVersion != kEngineVersion) {
-        logInfo("{}", trf("Project upgraded to engine version {}", kEngineVersion));
-        project_.save();
-    }
-    ensureSavedIgnored();
-    if (!fs::exists(project_.settingsDir())) project_.saveSettings();  // projects from engine 0.2: settings move out of the .meproject
-    if (!assets_.open(project_.root, &error)) {
-        logError("{}", trf("Cannot open project: {}", error));
-        return false;
-    }
-    setActiveAssets(&assets_);
-    scene_->invalidateAllAssets();
-    if (thumbnails_) thumbnails_->setAssets(&assets_);
-    projectOpen_ = true;
-    playDefaultsForGameType();  // a singleplayer game: one client, no simulated lag
-    contentFolder_ = project_.assetsDir();
-    swapInRebuiltPackages();  // libraries rebuilt while a previous editor had them loaded
-    loadPackages();           // before the first refresh: importers are packages
-    writeEngineProps();       // after the packages: their C# assemblies are referenced there
-    refreshAiFiles();         // Library/AI/api-overview.md for AI assistants (also after an engine update)
-    {
-        // editor extensions in Scripts/Editor or a package's Scripts/Editor: Game.Editor builds them
-        // (projects made before it existed get the project file now)
-        bool editorCode = false;
-        std::error_code ec;
-        for (fs::recursive_directory_iterator it(project_.scriptsDir() / "Editor", ec), end; !editorCode && !ec && it != end; it.increment(ec))
-            editorCode = it->path().extension() == ".cs";
-        for (const auto& package : fs::directory_iterator(project_.packagesDir(), ec))
-            editorCode |= fs::is_directory(package.path() / "Scripts" / "Editor", ec);
-        std::string error;
-        if (editorCode && !ensureEditorScriptsProject(options_.engineDir, project_, &error)) logError("{}", error);
-    }
-    buildOutdatedPackages();  // project packages with C++ code: built in the background, then loaded
-    refreshAssets();
-    settings_.addRecent(project_.root);
-    saveSettings();
-
-    loadManagedModule();
-    const std::string startupScene = startupScenePath();  // the default map's first scene
-    const fs::path startup = project_.root / pathFromUtf8(startupScene);
-    std::error_code ec;
-    if (!startupScene.empty() && fs::exists(startup, ec)) openScene(startup);
-    else newScene();
-    // the C# language server loads the scripts in the background: completion is ready when a file is opened
-    codeEditor_.openProject(project_.root, options_.engineDir, language());
-    checkRecovery();
-
-    scriptStamp_ = newestScriptTime();
-    if (scriptsOutdated()) {
-        logInfo("{}", tr("Scripts changed since the last build - building..."));
-        startScriptBuild();
-    }
-    logInfo("{}", trf("Project opened: {} ({})", project_.name, pathToUtf8(project_.root)));
-    return true;
-}
-
 void EditorApp::closeProject() {
     if (projectOpen_) saveManagedWindows();
     managedWindowsRestored_ = false;
+    if (layoutCheck_.valid()) layoutCheck_.wait();  // of this project: dropped
+    layoutCheck_ = {};
+    layoutIssues_.clear();
     codeEditor_.closeProject();
     stopPlay();
     if (buildThread_.joinable()) buildThread_.join();
@@ -389,9 +334,9 @@ void EditorApp::closeProject() {
     unloadPackages();
     std::error_code ec;
     if (projectOpen_) fs::remove(recoveryFile(), ec);
+    scene_->invalidateAllAssets();  // first: meshes / textures being read in the background use assets_
     setActiveAssets(nullptr);
     assets_.close();
-    scene_->invalidateAllAssets();
     if (thumbnails_) thumbnails_->setAssets(nullptr);
     projectOpen_ = false;
 }
@@ -727,7 +672,7 @@ void EditorApp::importAssetFiles(const std::vector<fs::path>& files, const fs::p
 }
 
 void EditorApp::onFileDropped(const char* path) {
-    if (!projectOpen_ || !path) return;
+    if (!projectOpen_ || loadTask_ || !path) return;
     importAssetFiles({pathFromUtf8(path)}, contentFolder_.empty() ? project_.assetsDir() : contentFolder_);
 }
 
@@ -1223,8 +1168,18 @@ World* EditorApp::viewedWorld() {
 }
 
 void EditorApp::update(float dt) {
-    processDialogResults();
-    tools_.pump();  // tool calls from AI assistants (MCP) run here, between frames
+    if (loadTask_) {
+        // a project is opening: only its task runs (tool calls and dialogs wait until it is open); in its
+        // last step the editor is drawn under the progress screen, so packages update as usual
+        pumpProjectLoad();
+        if (mcp_) mcp_->update();
+        if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
+        editorTime_ += dt;
+        if (loadTask_ && !loadEditorLive_) return;
+    } else {
+        processDialogResults();
+        tools_.pump();  // tool calls from AI assistants (MCP) run here, between frames
+    }
     if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
     updateScreenshots();
     updatePlayWatches();
@@ -1347,6 +1302,11 @@ void EditorApp::beginUiFrame() {
 }
 
 void EditorApp::drawUi() {
+    // A project is opening: the progress screen alone, and in the task's last step over the editor.
+    if (loadTask_ && !loadEditorLive_) {
+        guard("Loading screen", [this] { drawLoadingScreen(); });
+        return;
+    }
     // Every panel is guarded: an exception in one (e.g. a broken file) shows an error and the
     // rest of the editor keeps working. ImGui's own error recovery handles push/pop mistakes.
     guard("Menu", [this] { drawMainMenu(); });
@@ -1383,6 +1343,10 @@ void EditorApp::drawUi() {
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     guard("Dialogs", [this] { drawModals(); });
     guard("Code editor", [this] { codeEditor_.drawModals(); });
+    if (loadTask_) {  // the last step of opening: the editor is there, but not usable yet
+        guard("Loading screen", [this] { drawLoadingScreen(); });
+        return;
+    }
     handleShortcuts();
 
     // One undo step per finished interaction (not per frame of a drag).
@@ -1431,7 +1395,11 @@ void EditorApp::drawModals() {
             if (createProject(options_.engineDir, pathFromUtf8(newProjectLocation_), newProjectName_, static_cast<GameType>(newProjectGameType_), created,
                               &error)) {
                 logInfo("{}", trf("Project created: {}", pathToUtf8(created.root)));
-                if (openProject(created.root) && newProjectGit_) initRepository(git_, created.root, options_.engineDir, true);
+                const bool git = newProjectGit_;
+                const fs::path root = created.root;
+                openProject(created.root, [this, git, root](bool ok) {
+                    if (ok && git) initRepository(git_, root, options_.engineDir, true);
+                });
                 ImGui::CloseCurrentPopup();
             } else {
                 logError("{}", trf("Cannot create project: {}", error));

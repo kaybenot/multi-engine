@@ -30,6 +30,7 @@
 #include "me/core/Input.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
+#include "me/editor/EditorTask.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Git.h"
 #include "me/editor/I18n.h"
@@ -190,7 +191,19 @@ private:
     };
 
     // ---- project
-    bool openProject(const std::filesystem::path& folder);
+    // Opening (ProjectOpen.cpp) is an EditorTask with a progress screen over the window: steps run on a
+    // worker or in frame-sized slices, the editor keeps drawing. Returns false at once when the folder
+    // is not a project; then(ok) runs when it is open (or failed / was cancelled).
+    bool openProject(const std::filesystem::path& folder, std::function<void(bool ok)> then = {});
+    bool projectLoading() const { return loadTask_ != nullptr; }
+    void pumpProjectLoad();    // update(): the next slice of the task
+    void drawLoadingScreen();  // drawUi(): the progress screen (a modal over everything)
+    struct ProjectLoad;
+    std::unique_ptr<EditorTask> loadTask_;
+    std::shared_ptr<ProjectLoad> loadState_;  // (shared: the type is complete only in ProjectOpen.cpp)
+    std::function<void(bool)> loadThen_;
+    uint64_t loadLogStart_ = 0;    // log lines after this one are shown on the progress screen
+    bool loadEditorLive_ = false;  // the last step: the editor is drawn (and the scene rendered) under the screen
     void closeProject();
     void loadManagedModule();
     void configureManaged();  // tells C# the project, its settings and modules (after load, settings or module changes)
@@ -201,6 +214,11 @@ private:
 
     // ---- packages (EditorPackages.cpp)
     void loadPackages();    // runtime objects + editor libraries of the project's enabled packages
+    // loadPackages() in parts (opening a project: one editor library per frame): the enabled ids,
+    // then each package, then the warnings.
+    std::vector<std::string> beginLoadPackages();
+    void loadEditorPackage(const std::string& id);
+    void endLoadPackages();
     void unloadPackages();
     void reloadPackages();  // after enabling / disabling one (stops play mode)
     void setPackageEnabled(const std::string& id, bool enabled);
@@ -749,6 +767,7 @@ private:
     int contentKind_ = -1;  // AssetType shown (search), -1 = all
     std::vector<LayoutIssue> layoutIssues_;
     double layoutCheckedAt_ = -10.0;
+    std::future<std::vector<LayoutIssue>> layoutCheck_;  // the periodic check, on a worker
     std::string assetFilter_;  // asset / component picker popups
     bool assetPickerGrid_ = true;
     nlohmann::json componentClipboard_;  // Copy values / Paste values of a component

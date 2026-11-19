@@ -14,7 +14,7 @@ inline constexpr const char* kEngineVersion = "0.4.0";
 // built for another value is refused at load time (it must be rebuilt against this engine's
 // SDK). Raised whenever a change breaks compiled packages: a changed class layout, a removed
 // or changed virtual function, a changed entry point.
-inline constexpr uint32_t kPackageAbiVersion = 5;  // 5: map instances (NetcodeHooks, IGameModule)
+inline constexpr uint32_t kPackageAbiVersion = 6;  // 6: import on a worker (EditorPackage::importsOnWorker); 5: map instances
 
 // major.minor.patch (anything after a '-' or '+' is ignored: "1.2.0-preview" == 1.2.0).
 struct Version {

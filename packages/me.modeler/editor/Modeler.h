@@ -95,6 +95,9 @@ public:
     void sceneTool(SceneToolInput& view) override;
     bool importsFile(const fs::path& file) const override;
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override;
+    bool importsOnWorker() const override { return true; }
+    std::vector<AssetId> importAssetsWork(AssetDatabase& assets, bool force) override;
+    void assetsImported(const std::vector<AssetId>& changed) override;
     void registerTools(ToolRegistry& tools) override;
 
     // ---- documents: the .polymesh files being worked on
@@ -118,6 +121,8 @@ public:
     void store(AssetId id, bool final = true);
     AssetId createMeshAsset(const PolyMesh& mesh, const std::string& name, const fs::path& folder = {});
     bool compile(AssetId id, const PolyMesh& mesh, bool collision);
+    // The files of compile() only (.mesh, .col): no renderer, safe on the import worker.
+    bool compileFiles(AssetDatabase& assets, AssetId id, const PolyMesh& mesh, bool collision);
     fs::path grayboxFolder() const;
 
     // ---- entities

@@ -1204,6 +1204,25 @@
     "Client {} ({})": "Klient {} ({})",
     "Graphics of the clients": "Grafika klientów",
     "The flags are --rhi / --tier of the game client; F3 in a client shows what it draws with and why.": "To flagi --rhi / --tier klienta gry; F3 w kliencie pokazuje, czym rysuje i dlaczego.",
-    "WebGPU needs the package Graphics (WebGPU) (Package Manager) and a new build.": "WebGPU wymaga pakietu Grafika (WebGPU) (Menedżer pakietów) i nowego builda."
+    "WebGPU needs the package Graphics (WebGPU) (Package Manager) and a new build.": "WebGPU wymaga pakietu Grafika (WebGPU) (Menedżer pakietów) i nowego builda.",
+    "A project is being opened already.": "Projekt jest już otwierany.",
+    "Closing the previous project": "Zamykanie poprzedniego projektu",
+    "Scanning assets": "Skanowanie assetów",
+    "Loading packages": "Wczytywanie pakietów",
+    "Importing assets": "Importowanie assetów",
+    "Updating imported assets": "Aktualizacja zaimportowanych assetów",
+    "Loading C#": "Wczytywanie C#",
+    "Registering C# types": "Rejestracja typów C#",
+    "Opening the scene": "Otwieranie sceny",
+    "Preparing the scene view": "Przygotowanie widoku sceny",
+    "Opening project": "Otwieranie projektu",
+    "Opening {}...": "Otwieranie {}...",
+    "The project could not be opened: {}": "Nie udało się otworzyć projektu: {}",
+    "Back to the Hub": "Wróć do Huba",
+    "Cancelling...": "Anulowanie...",
+    "(this step cannot be interrupted)": "(tego kroku nie da się przerwać)",
+    "Importing failed: {}": "Import nie powiódł się: {}",
+    "Project opened in {:.0f} ms (longest main-thread slice {:.1f} ms):{}": "Projekt otwarty w {:.0f} ms (najdłuższy kawałek na wątku głównym {:.1f} ms):{}",
+    "Loading screen": "Ekran ładowania"
   }
 }

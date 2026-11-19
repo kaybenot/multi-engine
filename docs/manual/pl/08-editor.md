@@ -1,6 +1,12 @@
 # Edytor i jego rozszerzanie
 
-Okna edytora dokuje się i łączy w karty jak w innych silnikach. Ta strona opisuje, jak pomagają utrzymać porządek w rosnącej grze (foldery w hierarchii, pola assetów z typem, układ plików projektu), jak zmienić wygląd edytora (motywy) i jak dodawać w C# własne okna, pozycje menu, przyciski na paskach narzędzi i inspektory.
+Okna edytora dokuje się i łączy w karty. Ta strona opisuje, jak pomagają utrzymać porządek w rosnącej grze (foldery w hierarchii, pola assetów z typem, układ plików projektu), jak zmienić wygląd edytora (motywy) i jak dodawać w C# własne okna, pozycje menu, przyciski na paskach narzędzi i inspektory.
+
+## Otwieranie projektu
+
+Otwarcie projektu (z Huba, z `--project` przy starcie, z menu File i przez narzędzie MCP `project_open`) pokazuje ekran ładowania: nazwę projektu, pasek postępu, bieżący krok i ostatnie linie logu. Okno przez cały czas reaguje: skanowanie plików, importery, start .NET i odczyt sceny idą w wątku w tle, a reszta na wątku głównym w kawałkach mieszczących się w klatce. Do końca ładowania menu, skróty i okna edytora są zablokowane, a wywołania narzędzi MCP czekają na otwarty projekt. **Anuluj** przerywa otwieranie na granicy kroku (kroki, których nie da się bezpiecznie przerwać, są tak oznaczone) i wraca do Huba; błąd zostaje na ekranie z przyciskiem powrotu. Czas każdego kroku trafia do konsoli („Projekt otwarty w ...”).
+
+Pierwsze obrazy sceny też nie blokują klatek: meshe i tekstury są czytane w tle i pojawiają się, gdy są gotowe (obiekt, którego mesh jeszcze się wczytuje, po prostu się nie rysuje; tekstura do czasu wczytania pokazuje wartość domyślną właściwości).
 
 ## Hierarchia
 
@@ -209,6 +215,10 @@ Inspektor jest rysowany nad zwykłymi polami komponentu, dla każdej encji z tym
 ### Pakiety C++
 
 Biblioteka edytora pakietu (`EditorPackage`, zob. Pakiety) ma te same możliwości w C++: menu, okna, widżety inspektora (`customizeField`, `drawComponentExtras`), rysowanie na scenie i importery assetów. `me/editor/EditorUi.h` zawiera klocki edytora (ikony, paski narzędzi, siatkę właściwości, nagłówki sekcji, ramki z komunikatami, motywy), więc okna pakietu wyglądają jak okna edytora.
+
+**Importery w tle.** Przy otwieraniu projektu importery pakietów, które na to pozwalają, działają w wątku w tle. Pakiet zwraca `true` z `importsOnWorker()` i dzieli import na dwie części: `importAssetsWork(assets, force)` robi tylko pracę na plikach (bez renderera, UI i wywołań `EditorContext` poza `assets()`; w tym czasie edytor nie wywołuje niczego innego z pakietu), a `assetsImported(ids)` dostaje na wątku głównym identyfikatory, które zwróciła (podglądy, otwarte edytory). `importAssets()` zostaje wersją jednorazową używaną w innych chwilach. Pakiet bez tego podziału importuje na wątku głównym, jeden pakiet na klatkę.
+
+**Długie operacje.** `me/editor/EditorTask.h` opisuje operację jako listę kroków: krok `Worker` działa w wątku w tle (tylko na danych, których wątek główny w tym czasie nie używa), krok `Main` na wątku głównym, kawałek po kawałku (zwraca `More`, dopóki ma pracę, albo `Wait`, gdy czeka na następną klatkę). `pump(budżet)` raz na klatkę wykonuje tyle, ile mieści się w budżecie; zadanie podaje postęp, bieżący krok, czasy kroków, błąd (`fail`) i obsługuje anulowanie. Tak działa otwieranie projektu; tego samego mechanizmu używaj w każdej operacji, która może trwać dłużej niż klatka (otwarcie dużej mapy, import, bake).
 
 ### Dlaczego sam edytor nie jest pakietem
 

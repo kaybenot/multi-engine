@@ -1,9 +1,10 @@
-// Content browser: the project's files (Assets/ and Scripts/).
+﻿// Content browser: the project's files (Assets/ and Scripts/).
 // Create / rename / move / duplicate / delete files, drag models and prefabs into the scene or
 // onto asset fields, drop files from Explorer to import them.
 #include <algorithm>
-#include <cctype>
 #include <chrono>
+#include <future>
+#include <cctype>
 #include <cstring>
 #include <map>
 
@@ -395,10 +396,12 @@ void EditorApp::drawContentBrowser() {
     }
 
     // ---- misplaced files (C# in Assets/, models outside it, ...): a note with a fix
-    if (projectOpen_ && ImGui::GetTime() - layoutCheckedAt_ > 3.0) {
+    // (read on a worker: walking the project's folders takes a noticeable part of a frame in large projects)
+    if (projectOpen_ && !layoutCheck_.valid() && ImGui::GetTime() - layoutCheckedAt_ > 3.0) {
         layoutCheckedAt_ = ImGui::GetTime();
-        layoutIssues_ = checkProjectLayout(project_);
+        layoutCheck_ = std::async(std::launch::async, [project = project_] { return checkProjectLayout(project); });
     }
+    if (layoutCheck_.valid() && layoutCheck_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) layoutIssues_ = layoutCheck_.get();
     const size_t misplaced = std::count_if(layoutIssues_.begin(), layoutIssues_.end(), [](const LayoutIssue& i) { return i.error; });
     if (misplaced) {
         ui::helpBox(trf("Files in the wrong place: {}. C# compiles only in Scripts/Shared, Server, Client or Editor; content belongs in Assets/, sounds in Audio/.", misplaced).c_str(), 1);
