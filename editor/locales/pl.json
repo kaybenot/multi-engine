@@ -1251,6 +1251,14 @@
     "Graph nodes": "Węzły grafów",
     "Shader Graph, VFX Graph, Terrain Graph, Animator, Audio Designer.": "Shader Graph, VFX Graph, Terrain Graph, Animator, Audio Designer.",
     "Cards and pictures": "Karty i obrazki",
-    "Hub, thumbnails in the Project window, previews.": "Hub, miniatury w oknie Projekt, podglądy."
+    "Hub, thumbnails in the Project window, previews.": "Hub, miniatury w oknie Projekt, podglądy.",
+    "Core": "Rdzeń",
+    "Lights": "Światła",
+    "Environment": "Otoczenie",
+    "Navigation": "Nawigacja",
+    "Terrain": "Teren",
+    "UI": "UI",
+    "Effects": "Efekty",
+    "Water": "Woda"
   }
 }

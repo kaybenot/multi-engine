@@ -931,7 +931,7 @@ void EditorApp::registerSceneTools() {
                 for (size_t i = 0; i < reg.count(); ++i) {
                     const ComponentDesc& d = reg.get(static_cast<ComponentId>(i));
                     if (!filter.empty() && lowerCase(d.name).find(filter) == std::string::npos) continue;
-                    json c{{"name", d.name}, {"replicated", d.replicated()}};
+                    json c{{"name", d.name}, {"replicated", d.replicated()}, {"category", d.category.empty() ? std::string("Other") : d.category}};
                     if (d.alwaysRelevant) c["alwaysRelevant"] = true;
                     if (withFields) {
                         std::vector<uint8_t> defaults(d.size, 0);

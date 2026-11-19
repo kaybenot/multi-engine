@@ -17,6 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "ComponentTree.h"
 #include "EditScene.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
@@ -947,6 +948,60 @@ static void testRoundingFromTheme() {
     CHECK(offenders == 0);
 }
 
+// Inspector > Add Component and the Component menu list the component types as a tree: "Game (C#)" with the game's
+// groups ([Component(Category = "Combat/Weapons")]), then the engine's groups; no category = "Other". A search
+// flattens the tree (name, type name or group path). The category is the editor's only: the schema hash ignores it.
+static void testComponentTree() {
+    struct Weapon {
+        int damage;
+    };
+    struct Ammo {
+        int count;
+    };
+    struct Loot {
+        int gold;
+    };
+    struct Light {
+        float intensity;
+    };
+    auto build = [](const char* weaponCategory) {
+        auto reg = std::make_unique<ComponentRegistry>();
+        reg->add<Weapon>("Game.Weapon", {ME_FIELD(Weapon, damage, Int, Reliable)});
+        reg->add<Ammo>("Game.Ammo", {ME_FIELD(Ammo, count, Int, Reliable)});
+        reg->add<Loot>("Game.Loot", {ME_FIELD(Loot, gold, Int, Reliable)});
+        reg->add<Light>("MultiEngine.TestLight", {ME_FIELD(Light, intensity, Float, Reliable)});
+        reg->setCategory("Game.Weapon", weaponCategory);
+        reg->setCategory("Game.Ammo", "Combat/Weapons");
+        reg->setCategory("MultiEngine.TestLight", "Rendering/Lights");
+        reg->finalize();
+        return reg;
+    };
+    const auto reg = build("Combat/Weapons");
+    const ComponentTreeNode tree = componentTree(*reg, {});
+    CHECK(tree.groups.size() == 2 && tree.groups[0].key == "game");  // the game first, then the engine's groups
+    const ComponentTreeNode& game = tree.groups[0];
+    CHECK(game.groups.size() == 2 && game.groups[0].name == "Combat" && game.groups[1].name == "Other");  // "Other" last
+    CHECK(game.groups[0].groups.size() == 1 && game.groups[0].groups[0].name == "Weapons" && game.groups[0].groups[0].items.size() == 2);
+    CHECK(game.groups[0].groups[0].key == "game/Combat/Weapons");
+    CHECK(game.groups[1].items.size() == 1 && game.groups[1].items[0]->name == "Game.Loot");
+    bool rendering = false;
+    for (const ComponentTreeNode& g : tree.groups)
+        if (g.key == "engine/Rendering") rendering = g.groups.size() == 1 && g.groups[0].name == "Lights" && g.groups[0].items.size() == 1;
+    CHECK(rendering);
+    CHECK(tree.count() == 4);
+    // search: by group path too, in tree order
+    const std::vector<const ComponentDesc*> weapons = searchComponentTree(tree, "weapons");
+    CHECK(weapons.size() == 2 && weapons[0]->name == "Game.Ammo");
+    CHECK(searchComponentTree(tree, "loot").size() == 1 && searchComponentTree(tree, "").size() == 4);
+    CHECK(componentGroupPath(*weapons[0], false) == "Game (C#) / Combat / Weapons");
+    // a filter leaves components out (e.g. those the entity has)
+    CHECK(componentTree(*reg, [](const ComponentDesc& d) { return d.name != "Game.Loot"; }).groups[0].groups.size() == 1);
+    // moving a component to another group changes nothing the network or saved scenes see
+    const auto moved = build("Inventory");
+    CHECK(moved->schemaHash() == reg->schemaHash());
+    CHECK(reg->get(reg->idOf("Game.Weapon")).category == "Combat/Weapons" && moved->get(moved->idOf("Game.Weapon")).category == "Inventory");
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -965,7 +1020,8 @@ int main() {
                           {"generated part of AGENTS.md", testAiGuideSection},
                           {"project last change (hub)", testProjectLastChange},
                           {"editor tasks, opening a project without a window", testEditorTask},
-                          {"rounding comes from the theme", testRoundingFromTheme}};
+                          {"rounding comes from the theme", testRoundingFromTheme},
+                          {"component groups (Add Component)", testComponentTree}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

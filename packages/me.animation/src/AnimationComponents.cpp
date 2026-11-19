@@ -30,6 +30,10 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Animator, sequence, UInt, Reliable),
                                               ME_FIELD(Animator, speed, Float, Reliable),
                                           });
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kAnimationPlayerName, "Animation");
+    registry.setCategory(kAnimationParametersName, "Animation");
+    registry.setCategory(kAnimatorName, "Animation");
 }
 
 }  // namespace me

@@ -21,6 +21,10 @@ void registerBuiltins(ComponentRegistry& registry) {
                                                   ME_FIELD(Attachment, localRotation, Quat, Reliable),
                                                   ME_FIELD(Attachment, bone, String, Reliable),
                                               });
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kTransformName, "Core");
+    registry.setCategory(kNameName, "Core");
+    registry.setCategory(kAttachmentName, "Core");
 }
 
 namespace {

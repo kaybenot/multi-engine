@@ -15,6 +15,8 @@ void registerVfxComponents(ComponentRegistry& registry) {
                                                       ME_FIELD(VisualEffect, restart, UInt, Reliable),
                                                       ME_FIELD(VisualEffect, properties, String, Reliable),
                                                   });
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kVisualEffectName, "Effects");
 }
 
 }  // namespace me

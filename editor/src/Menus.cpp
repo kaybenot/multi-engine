@@ -12,6 +12,7 @@
 // clang-format on
 
 #include "me/assets/Mesh.h"
+#include "ComponentTree.h"
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
@@ -338,25 +339,24 @@ void EditorApp::drawComponentMenu() {
     ImGui::BeginDisabled(!canAdd);
     World& world = edit_.world();
     const ComponentRegistry& reg = edit_.registry();
-    std::map<std::string, std::vector<const ComponentDesc*>> groups;
-    for (size_t i = 0; i < reg.count(); ++i) {
-        const ComponentDesc& d = reg.get(static_cast<ComponentId>(i));
-        if (d.name == kNameName) continue;
-        std::string ns(namespaceOf(d.name));
-        groups[ns == "MultiEngine" ? std::string(tr("Engine")) : (ns.empty() ? std::string(tr("Scripts")) : ns)].push_back(&d);
-    }
-    for (auto& [group, list] : groups) {
-        std::sort(list.begin(), list.end(), [](auto* a, auto* b) { return shortName(a->name) < shortName(b->name); });
-        if (!ImGui::BeginMenu(group.c_str())) continue;
-        for (const ComponentDesc* d : list) {
+    // the same groups as Inspector > Add Component (ComponentTree.h), as submenus
+    const ComponentTreeNode tree = componentTree(reg, [](const ComponentDesc& d) { return d.name != kNameName; });
+    std::function<void(const ComponentTreeNode&)> menu = [&](const ComponentTreeNode& node) {
+        for (const ComponentTreeNode& g : node.groups) {
+            const std::string label = componentGroupLabel(g) + "###" + g.key;
+            if (!ImGui::BeginMenu(label.c_str())) continue;
+            menu(g);
+            ImGui::EndMenu();
+        }
+        for (const ComponentDesc* d : node.items) {
             const bool has = canAdd && world.has(d->id, selected_);
             if (ImGui::MenuItem(std::string(shortName(d->name)).c_str(), nullptr, has, canAdd && !has)) {
                 world.add(d->id, selected_);
                 edit_.markChanged();
             }
         }
-        ImGui::EndMenu();
-    }
+    };
+    menu(tree);
     ImGui::Separator();
     if (ImGui::MenuItem(tr("New C# Component..."))) beginCreate(CreateKind::Script, ScriptKind::Component);
     forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Component); });

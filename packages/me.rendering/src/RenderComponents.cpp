@@ -155,6 +155,17 @@ void registerRenderComponents(ComponentRegistry& registry) {
     registry.setAlwaysRelevant(kDirectionalLightName);
     registry.setAlwaysRelevant(kAmbientLightName);
     registry.setAlwaysRelevant(kVolumeName);  // weather: a zone far away may still be blending in
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kModelName, "Rendering");
+    registry.setCategory(kFoliageName, "Rendering");
+    registry.setCategory(kCameraName, "Rendering");
+    registry.setCategory(kDirectionalLightName, "Rendering/Lights");
+    registry.setCategory(kPointLightName, "Rendering/Lights");
+    registry.setCategory(kSpotLightName, "Rendering/Lights");
+    registry.setCategory(kAreaLightName, "Rendering/Lights");
+    registry.setCategory(kAmbientLightName, "Rendering/Lights");
+    registry.setCategory(kVolumeName, "Rendering/Environment");
+    registry.setCategory(kLocalFogVolumeName, "Rendering/Environment");
 }
 
 float volumeWeight(const Volume& v, const Transform& t, Vec3 p) {

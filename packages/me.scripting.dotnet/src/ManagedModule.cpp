@@ -333,6 +333,9 @@ const abi::NativeApi& nativeApi() {
         a.componentSetTransient = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setTransient(name ? name : "") ? 1 : 0;
         };
+        a.componentSetCategory = [](void* reg, const char* name, const char* category) -> int32_t {
+            return static_cast<ComponentRegistry*>(reg)->setCategory(name ? name : "", category ? category : "") ? 1 : 0;
+        };
         a.clientRoundTripMs = [](void* c) -> float { return static_cast<ClientHost*>(c)->predictionStats().roundTripMs; };
         a.serverAwakeCells = [](void* s) -> uint32_t { return static_cast<uint32_t>(static_cast<MapInstance*>(s)->simulation().awakeCount()); };
         a.serverTickMs = [](void* s) -> float { return static_cast<MapInstance*>(s)->stats().tickMsAverage; };

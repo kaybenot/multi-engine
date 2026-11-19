@@ -8,6 +8,7 @@
 #include <fstream>
 #include <regex>
 
+#include "ComponentTree.h"
 #include "EditorApp.h"
 #include "EditorHelpers.h"
 #include "me/editor/EditorUi.h"
@@ -721,39 +722,63 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         std::strncpy(buf, assetFilter_.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = 0;
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (ImGui::InputTextWithHint("##f", tr("search"), buf, sizeof(buf))) assetFilter_ = buf;
-        std::string fl = lower(assetFilter_);
-        std::vector<const ComponentDesc*> engine, game;
-        for (size_t i = 0; i < reg.count(); ++i) {
-            const ComponentDesc& d = reg.get(static_cast<ComponentId>(i));
-            if (world.has(d.id, e)) continue;
-            if (!fl.empty() && lower(d.name).find(fl) == std::string::npos) continue;
-            (d.name.rfind("MultiEngine.", 0) == 0 ? engine : game).push_back(&d);
-        }
-        auto byName = [](const ComponentDesc* a, const ComponentDesc* b) {
-            return lower(std::string(shortName(a->name))) < lower(std::string(shortName(b->name)));
+        // Enter in the search field: the first result
+        const bool enter = ImGui::InputTextWithHint("##f", tr("search"), buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue);
+        assetFilter_ = buf;
+        const std::string fl = lower(assetFilter_);
+        // the component types as a tree of groups (ComponentTree.h); those the entity has are left out
+        const ComponentTreeNode tree = componentTree(reg, [&](const ComponentDesc& d) { return !world.has(d.id, e); });
+        auto add = [&](const ComponentDesc* d) {
+            world.add(d->id, e);
+            changed = true;
+            ImGui::CloseCurrentPopup();
         };
-        std::sort(engine.begin(), engine.end(), byName);
-        std::sort(game.begin(), game.end(), byName);
-        auto list = [&](const char* title, const std::vector<const ComponentDesc*>& items) {
-            if (items.empty()) return;
-            ImGui::SeparatorText(title);
-            for (const ComponentDesc* d : items) {
-                if (ImGui::Selectable(std::string(shortName(d->name)).c_str())) {
-                    world.add(d->id, e);
-                    changed = true;
-                    ImGui::CloseCurrentPopup();
-                }
-                if (ImGui::IsItemHovered()) {
-                    std::string fields;
-                    for (const auto& f : d->fields) fields += "\n  " + f.name + "  (" + syncLetter(f.mode) + ")";
-                    ImGui::SetTooltip("%s%s%s", d->name.c_str(), d->replicated() ? tr("\nreplicated to clients") : tr("\nserver only"), fields.c_str());
-                }
+        auto item = [&](const ComponentDesc* d, const std::string& groupPath) {
+            ImGui::PushID(d->name.c_str());
+            if (ImGui::Selectable(std::string(shortName(d->name)).c_str(), false, ImGuiSelectableFlags_SpanAvailWidth)) add(d);
+            if (ImGui::IsItemHovered()) {
+                std::string fields;
+                for (const auto& f : d->fields) fields += "\n  " + f.name + "  (" + syncLetter(f.mode) + ")";
+                ImGui::SetTooltip("%s%s%s", d->name.c_str(), d->replicated() ? tr("\nreplicated to clients") : tr("\nserver only"), fields.c_str());
             }
+            if (!groupPath.empty()) {  // search results: where it lives
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", groupPath.c_str());
+            }
+            ImGui::PopID();
         };
-        list(tr("Game (C#)"), game);
-        list(tr("Engine"), engine);
-        if (game.empty() && engine.empty()) ImGui::TextDisabled("%s", tr("nothing found"));
+        ImGui::BeginChild("##components", ImVec2(ImGui::GetFontSize() * 22, ImGui::GetFontSize() * 24), ImGuiChildFlags_NavFlattened);
+        if (!fl.empty()) {
+            // a search flattens the tree: name, full type name or group path
+            const std::vector<const ComponentDesc*> found = searchComponentTree(tree, fl);
+            if (enter && !found.empty()) add(found.front());
+            for (const ComponentDesc* d : found) item(d, componentGroupPath(*d));
+            if (found.empty()) ImGui::TextDisabled("%s", tr("nothing found"));
+        } else {
+            // groups open or closed as they were last time (arrows: Left / Right, Enter adds)
+            json& open = settings_.modules["addComponent"];
+            if (!open.is_object()) open = json::object();
+            std::function<void(const ComponentTreeNode&)> draw = [&](const ComponentTreeNode& node) {
+                for (const ComponentTreeNode& g : node.groups) {
+                    const bool wasOpen = open.value(g.key, g.key == "game");  // the game's own components open by default
+                    ImGui::SetNextItemOpen(wasOpen, ImGuiCond_Always);
+                    const std::string label = componentGroupLabel(g) + "  (" + std::to_string(g.count()) + ")###" + g.key;
+                    const bool isOpen = ImGui::TreeNodeEx(label.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth);
+                    if (isOpen != wasOpen) {
+                        open[g.key] = isOpen;
+                        saveSettings();
+                    }
+                    if (isOpen) {
+                        draw(g);
+                        ImGui::TreePop();
+                    }
+                }
+                for (const ComponentDesc* d : node.items) item(d, {});
+            };
+            draw(tree);
+            if (tree.count() == 0) ImGui::TextDisabled("%s", tr("nothing found"));
+        }
+        ImGui::EndChild();
         ImGui::Separator();
         if (ImGui::Selectable(tr("New C# component..."))) {
             createKind_ = CreateKind::Script;

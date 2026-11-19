@@ -42,6 +42,9 @@ void registerTerrainComponents(ComponentRegistry& registry) {
                                                         ME_FIELD(TerrainVolume, pointCount, UInt, None),
                                                         ME_FIELD(TerrainVolume, points, Raw, None),
                                                     });
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kTerrainName, "Terrain");
+    registry.setCategory(kTerrainVolumeName, "Terrain");
 }
 
 const char* terrainShapeName(TerrainShape shape) {

@@ -75,6 +75,10 @@ struct ComponentDesc {
     bool serverStatic = false;
     // Not part of a saved game (C# [Transient] on the struct): set with ComponentRegistry::setTransient().
     bool transient = false;
+    // Where the editor lists it (Add Component, the Component menu): a group path like "Rendering/Lights" or
+    // "Combat/Weapons" (C# [Component(Category = ...)]); empty = "Other". Editor metadata only: not part of the
+    // schema hash, the network or saved scenes.
+    std::string category;
 
     uint64_t unreliableMask = 0;
     uint64_t reliableMask = 0;  // Reliable fields
@@ -115,6 +119,9 @@ public:
     bool setServerStatic(std::string_view name);
     // Marks a registered component as one saved games leave out (see ComponentDesc). Before finalize().
     bool setTransient(std::string_view name);
+    // The editor's group of a registered component (see ComponentDesc::category). Any time: it changes nothing
+    // but where the editor lists it.
+    bool setCategory(std::string_view name, std::string category);
 
     void finalize();
     bool finalized() const { return finalized_; }

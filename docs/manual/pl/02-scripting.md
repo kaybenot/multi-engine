@@ -39,6 +39,20 @@ health.Current -= 10;
 
 `ref` jest ważny do czasu dodania lub usunięcia komponentu tego typu albo zniszczenia encji. Nie trzymaj go między klatkami.
 
+### Grupy w edytorze
+
+**Dodaj komponent** w inspektorze (i menu **Komponent**) pokazuje komponenty jako drzewo: najpierw **Game (C#)** z grupami gry, potem grupy silnika (Rendering, Rendering / Lights, Physics, Navigation, Audio, …). Grupę komponentu gry podaje `Category` w atrybucie, części ścieżki oddziela `/`:
+
+```csharp
+[Component(Category = "Combat/Weapons")]   // Game (C#) > Combat > Weapons
+public partial struct Ammo : IComponent
+{
+    [Sync(SyncMode.Reliable)] public int Count;
+}
+```
+
+Bez `Category` komponent trafia do grupy **Other**. Działa tak samo dla komponentów z pakietów projektu (`Packages/<id>/Scripts`). Kategoria to wyłącznie informacja dla edytora: jej zmiana nie zmienia zapisanych scen, sieci ani zgodności schematu klienta i serwera. Wyszukiwanie w okienku spłaszcza drzewo (pasuje nazwa komponentu, nazwa typu i nazwa grupy), Enter dodaje pierwszy wynik; strzałki rozwijają i zwijają grupy, a stan rozwinięcia jest zapamiętywany.
+
 ## Systemy
 
 System to klasa dziedzicząca po [ServerSystem](api:ServerSystem) albo [ClientSystem](api:ClientSystem). Silnik tworzy jedną instancję na świat i wywołuje jej metody:

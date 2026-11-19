@@ -39,6 +39,20 @@ health.Current -= 10;
 
 The `ref` stays valid until a component of that type is added or removed, or the entity is destroyed. Don't keep it across frames.
 
+### Groups in the editor
+
+**Add Component** in the inspector (and the **Component** menu) shows the components as a tree: first **Game (C#)** with the game's groups, then the engine's groups (Rendering, Rendering / Lights, Physics, Navigation, Audio, …). A game component's group is the `Category` of its attribute, path parts separated by `/`:
+
+```csharp
+[Component(Category = "Combat/Weapons")]   // Game (C#) > Combat > Weapons
+public partial struct Ammo : IComponent
+{
+    [Sync(SyncMode.Reliable)] public int Count;
+}
+```
+
+Without `Category` a component goes to **Other**. It works the same for components of the project's packages (`Packages/<id>/Scripts`). The category is for the editor only: changing it changes nothing in saved scenes, on the network or in the client / server schema check. Searching in the popup flattens the tree (it matches the component's name, its type name and its group), Enter adds the first result; the arrow keys open and close groups, and which ones are open is remembered.
+
 ## Systems
 
 A system is a class deriving from [ServerSystem](api:ServerSystem) or [ClientSystem](api:ClientSystem). The engine creates one instance per world and calls it:

@@ -60,6 +60,12 @@ internal static unsafe class Registration
             ok = Native.Api->RegisterComponent((void*)registry, name.Ptr, (uint)Unsafe.SizeOf<T>(), p, (uint)fields.Descs.Length, &defaults) == 1;
         // [Transient] on the struct: saved games leave the whole component out
         if (ok && typeof(T).IsDefined(typeof(TransientAttribute), false)) Native.Api->ComponentSetTransient((void*)registry, name.Ptr);
+        // [Component(Category = "Combat/Weapons")]: the editor's group (not part of the schema)
+        if (ok && typeof(T).GetCustomAttribute<ComponentAttribute>(false)?.Category is { Length: > 0 } category)
+        {
+            using var text = new Utf8String(category);
+            Native.Api->ComponentSetCategory((void*)registry, name.Ptr, text.Ptr);
+        }
         return ok;
     }
 

@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 18;
+inline constexpr uint32_t kApiVersion = 19;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -181,6 +181,8 @@ struct NativeApi {
     uint32_t (*serverAwakeCells)(void* server);  // simulation cells awake in this map instance
     float (*serverTickMs)(void* server);         // its tick time, smoothed
     void (*sessionQuit)();
+    // v19: C# [Component(Category = "...")]: where the editor lists the component (registration only)
+    int32_t (*componentSetCategory)(void* components, const char* name, const char* category);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

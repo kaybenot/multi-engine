@@ -340,6 +340,45 @@ z dokumentów `.meui`, nie z edytora).
 
 ---
 
+## Etap 6 — grupy komponentów w „Add Component”
+
+### Stan wyjściowy
+
+Popup „Add Component” (`EditorPanels.cpp`) miał dwie płaskie listy („Game (C#)”, „Engine”), menu
+**Component** grupowało po przestrzeni nazw C#. `ComponentDesc` nie miał kategorii, `ComponentAttribute`
+w C# tylko `Name`.
+
+### Co zrobione
+
+* `ComponentDesc::category` (ścieżka „Rendering/Lights”), `ComponentRegistry::setCategory` (także po
+  `finalize`: to tylko metadana edytora). Hash schematu jej nie uwzględnia (test).
+* Kategorie komponentów silnika nadane w rejestracji każdego pakietu: Core (Transform, Name,
+  Attachment), Network (ServerOnly, ClientOnly, Static, Relevance, AlwaysRelevant), Rendering (Model,
+  Foliage, Camera), Rendering/Lights, Rendering/Environment (Volume, LocalFogVolume), Physics, Animation,
+  Audio, Navigation, Terrain, Water, UI, Effects (VisualEffect).
+* C#: `[Component(Category = "Combat/Weapons")]` — właściwość nazwana w istniejącym atrybucie (nie osobny
+  atrybut: kategoria opisuje komponent tak jak `Name`, a jedno miejsce jest łatwiejsze do znalezienia w
+  podpowiedziach). Rejestracja (`Registration.cs`) przekazuje ją nową funkcją interfejsu natywnego
+  `componentSetCategory` (wersja API 19). Działa dla komponentów gry i pakietów projektu; serwer języka
+  i dokumentacja API biorą opis z komentarza `///` właściwości.
+* `ComponentTree` (edytor): drzewo „Game (C#)” z grupami gry, potem grupy silnika, „Other” na końcu.
+  Popup „Add Component”: drzewo z liczbą komponentów w grupie, rozwinięcie zapamiętywane w ustawieniach
+  edytora (`modules.addComponent`), strzałki / Enter / Esc (nawigacja klawiaturą ImGui), wyszukiwanie
+  spłaszczające (nazwa, pełna nazwa typu, ścieżka grupy, także po polsku), Enter dodaje pierwszy wynik;
+  podpowiedź z polami i replikacją jak dotąd, komponenty encji ukryte jak dotąd. Menu **Component**:
+  te same grupy jako podmenu. Narzędzie MCP `components_list` podaje kategorię. Hierarchia filtruje
+  tekstem (nie ma listy typów komponentów), prefaby używają tego samego inspektora.
+
+### Sprawdzone
+
+Test `editor_tools_tests` „component groups (Add Component)”: gałęzie gry i silnika, „Other”,
+wyszukiwanie po ścieżce grupy, filtr, niezmieniony hash schematu po zmianie kategorii. End-to-end w
+kopii MultiShowcase: `[Component(Category = "Showcase/Characters")]` na `Hero`, build skryptów przez
+MCP, `components_list` → `MultiShowcase.Hero -> Showcase/Characters`, `MultiShowcase.Health -> Other`,
+`MultiEngine.PointLight -> Rendering/Lights`.
+
+---
+
 ## Decyzje
 
 ### Etap 1

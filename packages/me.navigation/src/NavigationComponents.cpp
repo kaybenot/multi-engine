@@ -61,6 +61,13 @@ void registerNavigationComponents(ComponentRegistry& registry) {
     // NavModifier, agents get on NavLinks.
     registry.setServerStatic(kNavModifierName);
     registry.setServerStatic(kNavLinkName);
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kNavAgentName, "Navigation");
+    registry.setCategory(kNavDestinationName, "Navigation");
+    registry.setCategory(kNavAgentStateName, "Navigation");
+    registry.setCategory(kNavObstacleName, "Navigation");
+    registry.setCategory(kNavModifierName, "Navigation");
+    registry.setCategory(kNavLinkName, "Navigation");
 }
 
 }  // namespace me

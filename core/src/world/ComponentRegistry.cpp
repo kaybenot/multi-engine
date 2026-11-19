@@ -113,6 +113,15 @@ bool ComponentRegistry::setServerStatic(std::string_view name) {
     return false;
 }
 
+bool ComponentRegistry::setCategory(std::string_view name, std::string category) {
+    for (ComponentDesc& c : components_)
+        if (c.name == name) {
+            c.category = std::move(category);
+            return true;
+        }
+    return false;
+}
+
 bool ComponentRegistry::setTransient(std::string_view name) {
     if (finalized_) return false;
     for (ComponentDesc& c : components_)

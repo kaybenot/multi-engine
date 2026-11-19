@@ -31,6 +31,9 @@ void registerWaterComponents(ComponentRegistry& registry) {
                                           });
     registry.setAlwaysRelevant(kWaterSurfaceName);  // an ocean is seen from everywhere
     registry.setServerStatic(kWaterSurfaceName);    // a Static ocean: the server still floats things on it
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kWaterSurfaceName, "Water");
+    registry.setCategory(kBuoyancyName, "Water");
 }
 
 }  // namespace me

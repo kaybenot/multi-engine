@@ -31,6 +31,11 @@ void registerAudioComponents(ComponentRegistry& registry) {
                                                               ME_FIELD(AcousticGeometry, material, UInt, Reliable),
                                                               ME_FIELD(AcousticGeometry, center, Vec3, Reliable),
                                                           });
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kAudioEmitterName, "Audio");
+    registry.setCategory(kAudioListenerName, "Audio");
+    registry.setCategory(kAudioParametersName, "Audio");
+    registry.setCategory(kAcousticGeometryName, "Audio");
 }
 
 }  // namespace me

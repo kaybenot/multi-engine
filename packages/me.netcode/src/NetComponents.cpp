@@ -15,6 +15,12 @@ void registerNetComponents(ComponentRegistry& registry) {
     // A marker with no fields is not "replicated" by itself; AlwaysRelevant is read by the
     // server's interest management and never sent.
     registry.add<AlwaysRelevant>(kAlwaysRelevantName, {});
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kServerOnlyName, "Network");
+    registry.setCategory(kClientOnlyName, "Network");
+    registry.setCategory(kStaticName, "Network");
+    registry.setCategory(kRelevanceName, "Network");
+    registry.setCategory(kAlwaysRelevantName, "Network");
 }
 
 namespace {

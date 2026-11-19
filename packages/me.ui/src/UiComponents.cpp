@@ -18,6 +18,8 @@ void registerUiComponents(ComponentRegistry& registry) {
                                                   ME_FIELD(UiDocument, worldOffset, Vec3, None),
                                                   ME_FIELD(UiDocument, maxDistance, Float, None),
                                               });
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kUiDocumentName, "UI");
 }
 
 // Field names as C# writes them (MultiEngine.UiClicked, ...): C# registers the same events again

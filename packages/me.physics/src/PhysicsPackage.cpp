@@ -51,6 +51,10 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                       });
     // Static level geometry with a Collider is loaded by the server too (it collides with it).
     registry.setServerStatic(kColliderName);
+    // where the editor lists them (Add Component, the Component menu); editor metadata only
+    registry.setCategory(kColliderName, "Physics");
+    registry.setCategory(kRigidBodyName, "Physics");
+    registry.setCategory(kCharacterControllerName, "Physics");
 }
 
 namespace {

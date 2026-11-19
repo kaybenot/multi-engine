@@ -54,7 +54,7 @@ public enum RpcDirection : byte
 /// Fields marked <see cref="SyncAttribute"/> are replicated to clients; the others exist only on
 /// the server. A parameterless constructor sets the defaults the editor shows when the component
 /// is added. Components appear in the editor's Inspector (Add component) as soon as the scripts
-/// are built.
+/// are built, under "Game (C#)" in the group given by <see cref="Category"/>.
 /// </remarks>
 /// <example>
 /// <code>
@@ -67,6 +67,9 @@ public enum RpcDirection : byte
 ///
 ///     public Health() { Current = Max = 100; }
 /// }
+///
+/// [Component(Category = "Combat/Weapons")]  // Add Component: Game (C#) > Combat > Weapons
+/// public partial struct Ammo : IComponent { [Sync(SyncMode.Reliable)] public int Count; }
 /// </code>
 /// </example>
 [AttributeUsage(AttributeTargets.Struct, Inherited = false)]
@@ -79,6 +82,12 @@ public sealed class ComponentAttribute : Attribute
     public ComponentAttribute(string name) { Name = name; }
     /// <summary>The explicit name, or null for the full type name.</summary>
     public string? Name { get; }
+    /// <summary>
+    /// Where the editor lists the component (Inspector &gt; Add Component, the Component menu): a group path under
+    /// "Game (C#)", parts separated by '/', e.g. <c>"Combat/Weapons"</c>. Null or empty: "Other". Only the editor
+    /// uses it: changing it changes nothing in saved scenes, on the network or in the schema.
+    /// </summary>
+    public string? Category { get; set; }
 }
 
 /// <summary>

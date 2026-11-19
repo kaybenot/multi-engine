@@ -5,6 +5,7 @@ add_library(me_editor SHARED
     src/EditorApp.cpp
     src/EditorPackages.cpp
     src/EditorTask.cpp
+    src/ComponentTree.cpp
     src/ProjectOpen.cpp
     src/EditorTools.cpp
     src/ToolRegistryImpl.cpp
