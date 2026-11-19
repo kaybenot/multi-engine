@@ -4,18 +4,25 @@
 // in me.graphics / me.render.universal. C# mirrors them (MultiEngine.Model, MultiEngine.PointLight, ...).
 #include <cstdint>
 
+#include "me/assets/Material.h"
+#include "me/assets/Mesh.h"
 #include "me/core/Types.h"
 #include "me/world/ComponentRegistry.h"
 
 namespace me {
 
-// What to draw for an entity: a mesh imported from the project's Assets (by asset id), and
-// how to shade it: a material (.mat) or a shader graph (.shadergraph, used with its defaults).
+// What to draw for an entity: a mesh (a model imported from the project's Assets, or a built-in one) and
+// how to shade it: a material (.mat), a shader graph (.shadergraph, used with its defaults) or a built-in
+// material. A new Model is the built-in cube with Default Lit. 0 means "none" and is never filled in
+// silently: no mesh draws nothing (the inspector warns), no material draws the error material (a magenta
+// checker, with a warning in the console). Scenes saved before version 4 had 0 for the cube and for the
+// model's own materials; loading them turns those into Cube and Default Lit (which draws imported models with their
+// own materials, like 0 did).
 struct Model {
-    uint64_t mesh = 0;           // AssetId of a model file; 0 = placeholder cube
+    uint64_t mesh = static_cast<uint64_t>(BuiltinMesh::Cube);  // AssetId of a model file or a BuiltinMesh; 0 = none
     uint32_t tint = 0xFFFFFFFF;  // RGBA8 (sRGB) multiplied with the mesh colors
     uint32_t flags = 0;          // ModelFlags
-    uint64_t material = 0;       // AssetId of a .mat / .shadergraph; 0 = the engine's default lit material
+    uint64_t material = static_cast<uint64_t>(BuiltinMaterial::DefaultLit);  // a .mat / .shadergraph / BuiltinMaterial; 0 = none (error material)
     uint32_t layers = 1;         // rendering layers (bit mask): renderer features draw chosen layers again
 };
 

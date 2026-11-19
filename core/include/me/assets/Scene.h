@@ -29,7 +29,9 @@ namespace me::scene {
 
 // 2: physical light units (package me.rendering converts the lights of version 1 files).
 // 3: Transform's yaw / pitch / roll became a rotation quaternion (converted by the core).
-inline constexpr int kVersion = 3;
+// 4: a Model's / Foliage's mesh and material of 0 mean "none" (package me.rendering turns the old 0, which
+//    meant the cube and the mesh's own materials, into BuiltinMesh::Cube and BuiltinMaterial::DefaultLit).
+inline constexpr int kVersion = 4;
 
 // Converts the components of one saved entity ({"MultiEngine.PointLight": {...}, ...}) from
 // version toVersion - 1 to toVersion. Packages register theirs when they are loaded; registering

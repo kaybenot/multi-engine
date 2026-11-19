@@ -220,7 +220,7 @@ void EditorApp::drawEntityIcons(World& world, ImDrawList* draw) {
     ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr;
     const float size = ImGui::GetFontSize() * 0.95f;
     for (EntityId e : world.entitiesWith(transformId)) {
-        if (modelId != kInvalidComponent && world.has(modelId, e)) continue;
+        if (const auto* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr; model && model->mesh != 0) continue;
         if (serverOnlyId != kInvalidComponent && world.has(serverOnlyId, e)) continue;  // the purple marker block
         if (terrainId != kInvalidComponent && world.has(terrainId, e)) continue;
         if (render::isLightOnly(world, e, modelId) || render::isCameraOnly(world, e, modelId)) continue;  // their own icons
@@ -786,6 +786,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
             Transform t = *static_cast<const Transform*>(world->get(transformId, e));
             if (viewer && interpolate_) viewer->sampleTransform(e, t);
             const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world->get(modelId, e)) : nullptr;
+            if (model && model->mesh == 0) model = nullptr;  // a Model without a mesh draws nothing (an icon instead)
             const bool marker = serverOnlyId != kInvalidComponent && world->has(serverOnlyId, e);
             // Only what renders is drawn: an entity without a Model is nothing for the renderer (lights, cameras and
             // empty entities get an icon in the overlay, colliders a wireframe, terrains are drawn by their package).
@@ -810,6 +811,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
                 item.castShadows = (model->flags & kModelNoShadowCasting) == 0;
                 item.layers = model->layers;
                 unpackColor(model->tint, in.color);
+                render::reportModelProblems(*world, e, *model, item, *scene_);  // a missing / broken mesh or material: one warning
                 render::applySkinPose(*world, e, item);  // play mode: the client's pose (package me.animation)
             } else {  // ServerOnly without a model (spawners, player starts, ...): a small purple block, editor only
                 item.castShadows = false;

@@ -390,7 +390,26 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         if (error && error->empty()) *error = "pipeline creation failed";
         return false;
     }
-    upload(makeCubeMesh());  // handle 0
+    upload(makeCubeMesh());  // handle 0 (the cube of previews and particles; Models name BuiltinMesh::Cube)
+    // --- the error material (error.slang: a magenta checker) and the error mesh (a cube drawn with it): what a Model
+    // shows when its material or mesh is missing or broken (never a silent default)
+    {
+        auto errorShader = std::make_shared<CompiledShader>();
+        errorShader->name = "Error";
+        errorShader->state.cull = CullMode::Off;
+        errorShader->vertexSpirv = readSpirv(dir + "error.vsMain" + spv, error);
+        errorShader->fragmentSpirv = readSpirv(dir + "error.psMain" + spv, error);
+        if (errorShader->vertexSpirv.empty() || errorShader->fragmentSpirv.empty()) return false;
+        GpuShader es;
+        es.meta = errorShader;
+        es.alive = true;
+        es.pipeline = createShaderPipeline(*errorShader, error);
+        if (!es.pipeline) return false;
+        errorShader_ = static_cast<ShaderHandle>(shaders_.size());
+        shaders_.push_back(es);
+        errorMaterial_ = createMaterial(errorShader_, MaterialFile{});
+        errorMesh_ = upload(makeCubeMesh());
+    }
 
     // --- built-in full-screen effects (renderer features): one shader each, one material each
     {
@@ -1026,6 +1045,7 @@ void SceneRenderer::applyAsyncLoads() {
         } else {
             MeshHandle handle = d.ok ? upload(d.mesh) : 0;
             if (handle) meshes_[handle].asset = d.id;
+            else handle = meshFailed(d.id);
             byAsset_[d.id] = handle;
             meshes = true;
         }
@@ -1037,8 +1057,20 @@ void SceneRenderer::applyAsyncLoads() {
             if (m.alive) m.dirty = true;  // their texture sets point at the defaults until now
 }
 
+MeshHandle SceneRenderer::meshFailed(uint64_t assetId) {
+    auto [it, inserted] = meshErrors_.try_emplace(assetId, "the model is not imported or its mesh file cannot be read");
+    if (inserted) logWarn("mesh {}: {} (drawn as the error mesh)", AssetDatabase::idToString(assetId), it->second);
+    return errorMesh_;
+}
+
+std::string SceneRenderer::meshError(uint64_t assetId) const {
+    if (assetId == 0) return "no mesh";
+    auto it = meshErrors_.find(assetId);
+    return it == meshErrors_.end() ? std::string() : it->second;
+}
+
 MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
-    if (assetId == 0) return 0;
+    if (assetId == 0) return kMeshNone;  // "none": nothing is drawn
     auto it = byAsset_.find(assetId);
     if (it != byAsset_.end()) return it->second;
     MeshHandle handle = 0;
@@ -1049,15 +1081,17 @@ MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
     }
     if (builtinMesh(assetId, data) || (loader_ && loader_(assetId, data) && !data.indices.empty())) handle = upload(data);
     if (handle) meshes_[handle].asset = assetId;
-    byAsset_[assetId] = handle;  // 0 is cached too: no retry every frame until invalidated
+    else handle = meshFailed(assetId);
+    byAsset_[assetId] = handle;  // the error mesh is cached too: no retry every frame until invalidated
     return handle;
 }
 
 void SceneRenderer::invalidateMesh(uint64_t assetId) {
     if (async_) async_->meshTickets.erase(assetId);  // a read on its way is dropped
+    meshErrors_.erase(assetId);
     auto it = byAsset_.find(assetId);
     if (it == byAsset_.end()) return;
-    if (it->second != 0) {
+    if (it->second != 0 && it->second != errorMesh_) {
         GpuMesh& m = meshes_[it->second];
         destroyBufferLater(m.vertices);
         destroyBufferLater(m.indices);
@@ -1286,7 +1320,9 @@ MaterialHandle SceneRenderer::allocMaterial() {
 }
 
 MaterialHandle SceneRenderer::materialFor(uint64_t assetId) {
-    if (assetId == 0 || !ctx_) return 0;
+    if (!ctx_) return 0;
+    if (assetId == static_cast<uint64_t>(BuiltinMaterial::DefaultLit)) return 0;  // the default material (its parts: their own)
+    if (assetId == 0) return errorMaterial_;                                       // "none": visibly so
     auto it = materialsByAsset_.find(assetId);
     if (it != materialsByAsset_.end()) return it->second;
     MaterialHandle handle = 0;
@@ -1307,7 +1343,8 @@ MaterialHandle SceneRenderer::materialFor(uint64_t assetId) {
     }
     if (handle == 0) {
         auto [entry, inserted] = materialErrors_.insert_or_assign(assetId, error);
-        if (inserted) logWarn("material {}: {} (drawn with the default material)", AssetDatabase::idToString(assetId), error);
+        if (inserted) logWarn("material {}: {} (drawn with the error material)", AssetDatabase::idToString(assetId), error);
+        handle = errorMaterial_;  // a broken material shows, it is never replaced by a default silently
     } else {
         materialErrors_.erase(assetId);
     }
@@ -1316,6 +1353,7 @@ MaterialHandle SceneRenderer::materialFor(uint64_t assetId) {
 }
 
 std::string SceneRenderer::materialError(uint64_t assetId) const {
+    if (assetId == 0) return "no material";
     auto it = materialErrors_.find(assetId);
     return it == materialErrors_.end() ? std::string() : it->second;
 }
@@ -1331,7 +1369,7 @@ MaterialHandle SceneRenderer::createMaterial(ShaderHandle shader, const Material
 }
 
 void SceneRenderer::updateMaterial(MaterialHandle handle, const MaterialFile& values) {
-    if (handle == 0 || handle >= materials_.size() || !materials_[handle].alive) return;
+    if (handle == 0 || handle == errorMaterial_ || handle >= materials_.size() || !materials_[handle].alive) return;  // shared: never edited
     materials_[handle].values = values;
     materials_[handle].dirty = true;
 }
@@ -1723,11 +1761,39 @@ MaterialHandle SceneRenderer::builtinEffect(BuiltinEffect effect) const {
 // noise of terrain, water, clouds and fog add the origin back where world positions matter.
 void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {
     applyAsyncLoads();
-    // items whose mesh is still being read are left out
-    if (std::any_of(worldItems.begin(), worldItems.end(), [](const DrawItem& i) { return i.mesh == kMeshLoading; })) {
+    // items whose mesh is still being read, or that have none, are left out; a mesh that could not be loaded is
+    // drawn with the error material; a visual effect that did not compile shows as the error mesh where it plays
+    bool brokenEffects = false;
+    if (vfx_)
+        for (const SceneEffect& se : world.lighting.effects)
+            if (se.asset && vfx_->failed(se.asset)) brokenEffects = true;
+    if (brokenEffects ||
+        std::any_of(worldItems.begin(), worldItems.end(), [this](const DrawItem& i) { return i.mesh == kMeshLoading || i.mesh == kMeshNone || i.mesh == errorMesh_; })) {
         drawable_.clear();
-        for (const DrawItem& i : worldItems)
-            if (i.mesh != kMeshLoading) drawable_.push_back(i);
+        for (const DrawItem& i : worldItems) {
+            if (i.mesh == kMeshLoading || i.mesh == kMeshNone) continue;
+            drawable_.push_back(i);
+            if (i.mesh == errorMesh_) drawable_.back().material = errorMaterial_;
+        }
+        if (brokenEffects)
+            for (const SceneEffect& se : world.lighting.effects) {
+                if (!se.asset || !vfx_->failed(se.asset)) continue;
+                DrawItem d;
+                d.mesh = errorMesh_;
+                d.material = errorMaterial_;
+                d.castShadows = false;
+                d.entity = se.entity;
+                SceneInstance& in = d.instance;
+                in.position[0] = se.position.x;
+                in.position[1] = se.position.y;
+                in.position[2] = se.position.z;
+                in.yaw = se.yaw;
+                in.pitch = se.pitch;
+                in.roll = se.roll;
+                for (int k = 0; k < 3; ++k) in.scale[k] = 0.5f;
+                in.color[0] = in.color[1] = in.color[2] = in.color[3] = 1.0f;
+                drawable_.push_back(d);
+            }
         worldItems = drawable_;
     }
     Target& target = targets_[current_];

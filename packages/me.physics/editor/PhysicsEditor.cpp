@@ -116,7 +116,7 @@ public:
         if (!model || !model->mesh) return false;
         render::SceneRenderer& renderer = context_->renderer();
         const auto handle = renderer.meshFor(model->mesh);
-        ImGui::BeginDisabled(handle == 0 || handle == render::SceneRenderer::kMeshLoading);
+        ImGui::BeginDisabled(handle == render::SceneRenderer::kMeshNone || handle == render::SceneRenderer::kMeshLoading || renderer.isErrorMesh(handle));
         bool clicked = ImGui::Button(tr("Fit to model"));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Sets the size and center from the model's bounds."));
@@ -128,7 +128,7 @@ public:
     bool fitToModel(const Model& model, Collider& col) {
         render::SceneRenderer& renderer = context_->renderer();
         const auto mesh = renderer.meshFor(model.mesh);
-        if (!model.mesh || mesh == 0 || mesh == render::SceneRenderer::kMeshLoading) return false;
+        if (!model.mesh || mesh == render::SceneRenderer::kMeshNone || mesh == render::SceneRenderer::kMeshLoading || renderer.isErrorMesh(mesh)) return false;
         Vec3 mn, mx;
         renderer.meshBounds(mesh, mn, mx);
         Vec3 size{mx.x - mn.x, mx.y - mn.y, mx.z - mn.z};

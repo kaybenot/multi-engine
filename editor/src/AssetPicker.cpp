@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "EditorApp.h"
 #include "EditorHelpers.h"
@@ -98,6 +99,8 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
         nameColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     } else if (!info && builtinMeshName(value)) {  // a mesh made by the engine (Entity > 3D Object)
         name = trf("{} (built-in)", tr(builtinMeshName(value)));
+    } else if (!info && builtinMaterialName(value)) {  // the engine's default material
+        name = trf("{} (built-in)", tr(builtinMaterialName(value)));
     } else if (!info) {
         name = trf("Missing ({})", AssetDatabase::idToString(value));
         nameColor = IM_COL32(240, 100, 90, 255);
@@ -197,6 +200,22 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
             changed = true;
             ImGui::CloseCurrentPopup();
         };
+        // what the engine makes itself (read-only, never files): built-in meshes, the default material
+        struct Builtin {
+            AssetId id;
+            std::string label;
+            Icon icon;
+        };
+        std::vector<Builtin> builtins;
+        if (assetTypeAllowed(mask, AssetType::Model))
+            for (BuiltinMesh m : {BuiltinMesh::Cube, BuiltinMesh::Sphere, BuiltinMesh::Plane, BuiltinMesh::Cylinder, BuiltinMesh::Capsule})
+                builtins.push_back({static_cast<AssetId>(m), trf("{} (built-in)", tr(builtinMeshName(static_cast<uint64_t>(m)))), ui::assetIcon(static_cast<int>(AssetType::Model))});
+        if (assetTypeAllowed(mask, AssetType::Material) || assetTypeAllowed(mask, AssetType::ShaderGraph)) {
+            const AssetId lit = static_cast<AssetId>(BuiltinMaterial::DefaultLit);
+            builtins.push_back({lit, trf("{} (built-in)", tr(builtinMaterialName(lit))), ui::assetIcon(static_cast<int>(AssetType::Material))});
+        }
+        std::erase_if(builtins, [&](const Builtin& b) { return !filter.empty() && toLowerCase(b.label).find(filter) == std::string::npos; });
+        if (enter && !builtins.empty() && list.empty()) choose(builtins.front().id);
         if (enter && !list.empty()) choose(list.front()->id);
 
         if (ImGui::BeginChild("items", ImVec2(pickerW, fs * 20), ImGuiChildFlags_Borders)) {
@@ -205,7 +224,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                 const float cellW = tile + style.ItemSpacing.x;
                 const int columns = std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + style.ItemSpacing.x) / cellW));
                 int column = 0;
-                auto cell = [&](const AssetInfo* a, AssetId cid, const std::string& label) {
+                auto cell = [&](const AssetInfo* a, AssetId cid, const std::string& label, Icon icon = Icon::Close) {
                     if (column > 0) ImGui::SameLine();
                     ImGui::PushID(static_cast<int>(cid ^ (cid >> 32)));
                     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -216,7 +235,8 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     const float inset = fs * 0.4f;
                     if (a) drawAssetPicture(a, ImVec2(at.x + inset, at.y + inset), ImVec2(at.x + tile - inset, at.y + tile - inset), 6.0f);
-                    else ui::drawIcon(dl, Icon::Close, ImVec2(at.x + tile * 0.5f, at.y + tile * 0.5f), tile * 0.3f, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                    else ui::drawIcon(dl, icon, ImVec2(at.x + tile * 0.5f, at.y + tile * 0.5f), tile * (icon == Icon::Close ? 0.3f : 0.45f),
+                                      icon == Icon::Close ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : ui::accentColor());
                     // the name, at most two lines
                     const ImVec4 clip(at.x, at.y + tile, at.x + tile, at.y + tile + textH);
                     dl->AddText(ImGui::GetFont(), fs, ImVec2(at.x + 2, at.y + tile), ImGui::GetColorU32(ImGuiCol_Text), label.c_str(), nullptr, tile - 4, &clip);
@@ -224,6 +244,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     column = (column + 1) % columns;
                 };
                 cell(nullptr, 0, tr("None"));
+                for (const Builtin& b : builtins) cell(nullptr, b.id, b.label, b.icon);
                 for (const AssetInfo* a : list) cell(a, a->id, pathToUtf8(a->path.stem()));
             } else {
                 const float row = fs * 1.6f;
@@ -239,9 +260,10 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     ImGui::PopID();
                 };
                 line(nullptr, 0, tr("None"), "");
+                for (const Builtin& b : builtins) line(nullptr, b.id, b.label, tr("made by the engine"));
                 for (const AssetInfo* a : list) line(a, a->id, pathToUtf8(a->path.filename()), a->relative);
             }
-            if (list.empty()) ui::emptyState(tr("No matching files"), trf("This field takes: {}", expects).c_str(), Icon::Search);
+            if (list.empty() && builtins.empty()) ui::emptyState(tr("No matching files"), trf("This field takes: {}", expects).c_str(), Icon::Search);
         }
         ImGui::EndChild();
         ImGui::TextDisabled("%s", trf("{} files", list.size()).c_str());

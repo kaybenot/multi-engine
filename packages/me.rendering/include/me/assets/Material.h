@@ -148,6 +148,16 @@ struct MaterialFile {
     std::map<std::string, AssetId> textures;
 };
 
+// Built-in materials: reserved asset ids (never files), shown in material pickers like read-only assets.
+//   DefaultLit: what a new Model has. Every part of an imported model is drawn with the material its importer made
+//               for it; parts without one, built-in meshes and meshes without parts get the engine's default lit
+//               material (vertex colors x tint).
+// A Model's material of 0 means "none": it is drawn with the error material (a magenta checker).
+enum class BuiltinMaterial : uint64_t {
+    DefaultLit = 0x4D45'0001'0000'0001ull,
+};
+const char* builtinMaterialName(uint64_t assetId);  // "Default Lit", ...; nullptr when it is not one
+
 bool readMaterialFile(const std::filesystem::path& path, MaterialFile& out, std::string* error = nullptr);
 bool writeMaterialFile(const std::filesystem::path& path, const MaterialFile& material, std::string* error = nullptr);
 

@@ -13,7 +13,7 @@ public partial struct Foliage : IComponent
     [Sync(SyncMode.Reliable)] public AssetRef Instances;
     /// <summary>The model every copy shows.</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
-    /// <summary>A material for all copies; none = the model's own materials.</summary>
+    /// <summary>A material for all copies; <see cref="BuiltinAssets.DefaultLit"/> = the model's own materials (none = the error material).</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Material;
     /// <summary>Meters from the camera beyond which copies are not drawn (0 = always drawn).</summary>
     [Sync(SyncMode.Reliable)] public float MaxDistance;
@@ -25,7 +25,7 @@ public partial struct Foliage : IComponent
     {
         Instances = default;
         Mesh = default;
-        Material = default;
+        Material = BuiltinAssets.DefaultLit;
         MaxDistance = 300f;
         CastShadows = 1;
     }

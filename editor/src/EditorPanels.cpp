@@ -587,6 +587,20 @@ fs::path EditorApp::scriptDeclaring(std::string_view typeName) const {
     return {};
 }
 
+void EditorApp::drawModelProblems(const Model& model) {
+    // what the renderer made of it: nothing is filled in silently, so say why it looks the way it does
+    if (model.mesh == 0) {
+        ui::helpBox(tr("No mesh: nothing is drawn. Pick a model, or Cube (built-in) for the default."), 1);
+    } else if (const std::string why = scene_->meshError(model.mesh); !why.empty()) {
+        ui::helpBox(trf("The mesh is drawn as the error mesh: {}.", tr(why.c_str())).c_str(), 2);
+    }
+    if (model.material == 0) {
+        ui::helpBox(tr("No material: drawn with the error material (magenta checker). Pick a material, or Default Lit (built-in)."), 2);
+    } else if (const std::string why = scene_->materialError(model.material); !why.empty()) {
+        ui::helpBox(trf("The material is drawn with the error material: {}.", tr(why.c_str())).c_str(), 2);
+    }
+}
+
 bool EditorApp::drawComponentMenu(World& world, EntityId e, const ComponentDesc& desc, bool& remove) {
     bool changed = false;
     uint8_t* data = static_cast<uint8_t*>(world.get(desc.id, e));
@@ -660,6 +674,7 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
             bool replaced = false;
             changed |= drawManagedInspector(world, e, desc, replaced);  // C# [CustomInspector]
             if (!replaced) changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false, !clientOnly);
+            if (desc.name == kModelName) drawModelProblems(*static_cast<const Model*>(world.get(c, e)));
             forEachPackage("drawComponentExtras", [&](EditorPackage& m) { changed |= m.drawComponentExtras(world, e, desc); });
             ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.35f);
             ImGui::Spacing();
@@ -949,7 +964,7 @@ void EditorApp::drawAssetInspector() {
             Vec3 mn, mx;
             scene_->meshBounds(mesh, mn, mx);
             if (mesh == render::SceneRenderer::kMeshLoading) ImGui::TextDisabled("%s", tr("Loading..."));
-            else if (mesh == 0) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Not imported (see the console). A cube is shown instead."));
+            else if (scene_->isErrorMesh(mesh)) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Not imported (see the console). Scenes show the error mesh instead."));
             else ImGui::TextDisabled("%s", trf("Size: {:.2f} x {:.2f} x {:.2f}", mx.x - mn.x, mx.y - mn.y, mx.z - mn.z).c_str());
             ImGui::SeparatorText(tr("Use"));
             ImGui::BeginDisabled(session_ != nullptr);

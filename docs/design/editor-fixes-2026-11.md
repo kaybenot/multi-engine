@@ -231,6 +231,68 @@ myszą nie było klikane ręcznie (wymagałoby przejęcia okna).
 
 ---
 
+## Etap 4 — `Model`: jawne wartości domyślne i fallback błędu
+
+### Stan wyjściowy (sprawdzony w kodzie)
+
+* `Model::mesh = 0` → `SceneRenderer::meshFor(0)` dawał uchwyt 0, czyli sześcian wgrany przy starcie
+  renderera; mesh, którego pliku nie było, też dawał 0 (sześcian). `Model::material = 0` → domyślny
+  materiał lit; materiał zepsuty → też domyślny (z ostrzeżeniem). Nie dało się odróżnić „nie ustawione”
+  od „brakuje”.
+* **0 w `material` miało drugie znaczenie**: `appendModelItems` rysował wtedy każdą część
+  zaimportowanego modelu materiałem, który zrobił dla niej importer (dopiero gdy `material != 0`, cały
+  model dostawał jeden materiał). To samo w `Foliage` („0 = materiały modelu”) i w miniaturach.
+* `BuiltinMesh` miał Sphere / Plane / Cylinder / Capsule, bez Cube; menu **Encja → Obiekt 3D → Sześcian**
+  dodawało `Model` z 0.
+* Kod C# gier tworzy modele jako `new Model { Mesh = x }` (np. MultiShowcase `LabClientSystem`),
+  zostawiając materiał 0, czyli materiały z importu.
+
+### Co zrobione
+
+* `BuiltinMesh::Cube` (0x4D45'0000'0000'0005) i `BuiltinMaterial::DefaultLit` (0x4D45'0001'0000'0001),
+  `isBuiltinAsset()` w rdzeniu, `builtinMaterialName()`. W C# `BuiltinAssets` (Cube, Sphere, Plane,
+  Cylinder, Capsule, DefaultLit).
+* Wartości domyślne: `Model{}` (więc `ComponentDesc::defaults`: Add Component, MCP, C# bez wartości) i
+  konstruktor C# `Model()` = Cube + Default Lit; `Foliage` material = Default Lit.
+* Renderer: `meshFor(0)` = `kMeshNone` (nic się nie rysuje); mesh, którego nie da się wczytać = **siatka
+  błędu** (sześcian rysowany materiałem błędu), ostrzeżenie raz na asset; `materialFor(DefaultLit)` =
+  materiał domyślny; `materialFor(0)` i materiał zepsuty / nieistniejący / z niekompilującym się
+  shaderem = **materiał błędu**. `updateMaterial` nigdy nie zmienia współdzielonego materiału błędu.
+* `error.slang`: fioletowo-czarna szachownica w przestrzeni świata (pola 0,5 m), bez oświetlenia
+  (`ME_UNLIT`: kolor 1 to 1 niezależnie od ekspozycji), napisana jak shader graph, więc ma wszystkie
+  warianty materiału: prepass, cienie (rzuca, jak każda nieprzezroczysta powierzchnia), MSAA, wektory
+  ruchu; kompiluje się do SPIR-V Full, Compat i WGSL.
+* Efekt VFX, który się nie skompilował: siatka błędu 0,5 m w miejscu efektu (wcześniej nic).
+* Ostrzeżenie w konsoli raz na encję i przyczynę, z nazwą encji (`reportModelProblems`, wołane w widoku
+  Sceny edytora i w `collectDrawItems` gry), np. „Lamp Post: its material … is drawn with the error
+  material: not a material or shader graph”.
+* Inspektor `Model`: ostrzeżenia „brak siatki”, „brak materiału”, „siatka błędu: …”, „materiał błędu:
+  …”; picker pokazuje wbudowane siatki i Default Lit jako zasoby tylko do odczytu („(wbudowany)”).
+  Model bez siatki ma w widoku Sceny ikonę (jak encje bez modelu, etap 3).
+* Migracja: wersja scen 4 (`scene::kVersion`), upgrader pakietu me.rendering: w `Model` i `Foliage`
+  zapisane albo brakujące 0 w `mesh` → Cube, w `material` → Default Lit. Przechodzą przez nią sceny,
+  prefaby, komórki map streamingowych i pliki odzyskiwania (wszystko czytane przez `scene::readJson`),
+  także w buildzie gry. Nowo wyczyszczone pole w pliku wersji 4 zostaje 0.
+* Miniatury, „Dopasuj do modelu” (fizyka), inspektor modelu i navmesh rozumieją nowe znaczenia (navmesh
+  nie szuka pliku kolizji dla wbudowanych siatek).
+
+### Sprawdzone
+
+Test `engine_tests` „Model defaults and the version 4 upgrade”: wartości domyślne struktury i rejestru,
+scena v3 z zerami i z brakującym materiałem → Cube / Default Lit (także `Foliage`), scena v4 z
+wyczyszczonymi polami zostaje 0. Zrzuty: `4-after-error-material.png` (od prawej: nowy Model, bez
+materiału, zepsuty materiał, mesh bez pliku; model bez siatki to ikona), `4-after-inspector.png`
+(Cube (built-in), brak materiału, ostrzeżenie). MultiShowcase przed / po tą samą kamerą
+(`4-before-showcase-hub.png`, `4-after-showcase-hub.png`): identyczne (poza animowanymi chmurami), bez
+ostrzeżeń w konsoli, tryb gry bez błędów.
+
+Przy okazji znaleziony błąd z etapu 1: JSON sceny startowej był czytany w tle przez `readJson`, czyli
+z migracją **przed** zarejestrowaniem typów pakietów (upgradery rejestrują się razem z typami), więc
+plik dostawał wersję 4 bez uruchomienia migracji. Teraz w tle jest samo parsowanie, a `upgradeScene`
+działa na wątku głównym po rejestracji typów.
+
+---
+
 ## Decyzje
 
 ### Etap 1
@@ -253,6 +315,25 @@ myszą nie było klikane ręcznie (wymagałoby przejęcia okna).
    w edytorze (MCP).
 6. Przy okazji pomiarów: zrzuty okna do dokumentacji robione są przez `PrintWindow` (sam obraz okna
    edytora, bez zmiany fokusu), a nie zrzutem pulpitu.
+
+### Etap 4
+
+1. **Default Lit zachowuje dawne znaczenie 0 dla zaimportowanych modeli** (części dostają materiały
+   z importu, reszta domyślny materiał lit), zamiast rysować cały model jednym materiałem. Prompt mówi
+   o migracji 0 → Default Lit; gdyby Default Lit oznaczał jeden materiał na cały mesh, każdy
+   zaimportowany model z teksturami (np. postacie i budynki MultiShowcase) po migracji straciłby
+   tekstury, a kod C# `new Model { Mesh = x }` zmieniłby wygląd. Tak migracja i konstruktor C# są
+   zgodne wstecz, a wymuszenie jednego materiału na całym modelu robi się jak dotąd: własnym `.mat`.
+2. **Siatka błędu = sześcian z materiałem błędu** (osobny uchwyt, żeby renderer i narzędzia odróżniały
+   go od wbudowanego Cube). Osobny kształt nie dawałby więcej informacji niż szachownica.
+3. **Materiał błędu rzuca cienie**: to zwykła nieprzezroczysta geometria; brak cienia sugerowałby, że
+   obiekt jest efektem albo jest przezroczysty.
+4. **Inne komponenty z polem materiału / shadera** (przejrzane): `Foliage` — te same zasady co `Model`;
+   renderer features (`RendererFeatures.cpp`) — 0 znaczy „funkcja bez materiału / wyłączona” i tak
+   zostaje, materiał zepsuty daje teraz materiał błędu (override) albo ostrzeżenie (pełny ekran, jak
+   dotąd); VFX — siatka błędu w miejscu efektu; teren (`TerrainMaterial`, własny shader warstw), woda
+   (własny shader), UI (tekstury) nie mają pól materiału typu `.mat` / shader graph, więc nie dotyczy.
+   Shader Graph z błędem kompilacji → materiał błędu (przez `shaderFor`).
 
 ---
 

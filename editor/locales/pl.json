@@ -1225,6 +1225,16 @@
     "Project opened in {:.0f} ms (longest main-thread slice {:.1f} ms):{}": "Projekt otwarty w {:.0f} ms (najdłuższy kawałek na wątku głównym {:.1f} ms):{}",
     "Loading screen": "Ekran ładowania",
     "Show entity icons": "Pokaż ikony encji",
-    "Entities that nothing renders (no Model: sounds, effects, volumes, empty entities) are an icon in the Scene view, clickable like lights.": "Encje, których nic nie renderuje (bez Model: dźwięki, efekty, wolumeny, puste encje), są w widoku sceny ikoną, którą klika się jak światła."
+    "Entities that nothing renders (no Model: sounds, effects, volumes, empty entities) are an icon in the Scene view, clickable like lights.": "Encje, których nic nie renderuje (bez Model: dźwięki, efekty, wolumeny, puste encje), są w widoku sceny ikoną, którą klika się jak światła.",
+    "Default Lit": "Default Lit",
+    "made by the engine": "tworzone przez silnik",
+    "Not imported (see the console). Scenes show the error mesh instead.": "Niezaimportowany (zobacz konsolę). Sceny pokazują w zamian siatkę błędu.",
+    "No mesh: nothing is drawn. Pick a model, or Cube (built-in) for the default.": "Brak siatki: nic się nie rysuje. Wybierz model albo Cube (wbudowany) jako domyślny.",
+    "The mesh is drawn as the error mesh: {}.": "Siatka jest rysowana jako siatka błędu: {}.",
+    "No material: drawn with the error material (magenta checker). Pick a material, or Default Lit (built-in).": "Brak materiału: rysowany materiałem błędu (fioletowa szachownica). Wybierz materiał albo Default Lit (wbudowany).",
+    "The material is drawn with the error material: {}.": "Materiał jest rysowany materiałem błędu: {}.",
+    "the model is not imported or its mesh file cannot be read": "model nie jest zaimportowany albo nie da się odczytać pliku siatki",
+    "not a material or shader graph": "to nie jest materiał ani shader graph",
+    "the material has no shader graph": "materiał nie ma shader graphu"
   }
 }

@@ -94,6 +94,9 @@ public:
     // Why an effect asset cannot be shown ("" if it can).
     std::string effectError(uint64_t asset) const;
 
+    // The effect did not compile or load (the renderer shows the error mesh where it plays).
+    bool failed(uint64_t asset) { return effectFor(asset) == nullptr; }
+
 private:
     struct Buffer {
         rhi::Buffer buffer = {};

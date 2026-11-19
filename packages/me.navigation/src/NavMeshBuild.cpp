@@ -115,6 +115,10 @@ struct MeshFileCache {
     std::shared_ptr<CollisionMesh> get(uint64_t asset, std::vector<std::string>& notes) {
         if (auto it = meshes.find(asset); it != meshes.end()) return it->second;
         std::shared_ptr<CollisionMesh> mesh;
+        if (isBuiltinAsset(asset)) {  // a built-in shape (the cube of a new Model): no collision file, the box below
+            meshes[asset] = mesh;
+            return mesh;
+        }
         if (assets && asset) {
             auto m = std::make_shared<CollisionMesh>();
             std::string error;

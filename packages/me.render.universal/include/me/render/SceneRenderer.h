@@ -320,6 +320,14 @@ public:
     // How many meshes and textures are on their way (0: everything asked for is there).
     size_t loadingAssets() const;
     static constexpr MeshHandle kMeshLoading = 0xFFFFFFFEu;
+    // meshFor(0): a Model without a mesh. Items with it are not drawn.
+    static constexpr MeshHandle kMeshNone = 0xFFFFFFFDu;
+    // What a Model shows when its mesh could not be loaded (a cube drawn with the error material) and the error
+    // material itself (error.slang: a magenta checker, unlit): what materialFor() gives for 0 and for broken assets.
+    bool isErrorMesh(MeshHandle mesh) const { return mesh == errorMesh_; }
+    MaterialHandle errorMaterial() const { return errorMaterial_; }
+    // Why a mesh is the error mesh ("" when it is not; "no mesh" for 0).
+    std::string meshError(uint64_t assetId) const;
 
     // How lights are applied (Project Settings > Rendering). Only clustered forward exists today.
     void setRenderPath(RenderPath path) { renderPath_ = path; }
@@ -344,8 +352,8 @@ public:
     // The pre-exposure of the last render() (lights were multiplied by it).
     float lastPreExposure() const { return preExposure_; }
 
-    // GPU mesh for an asset (loaded on first use; the cube if the asset has no mesh; kMeshLoading
-    // while it is read in the background, see setAsyncLoading()).
+    // GPU mesh for an asset (loaded on first use; built-in meshes are made on the fly; kMeshNone for 0; the error
+    // mesh when the file is missing or broken; kMeshLoading while it is read in the background, see setAsyncLoading()).
     MeshHandle meshFor(uint64_t assetId);
     // A mesh that is not an asset (previews). Stays until shutdown.
     MeshHandle addMesh(const MeshData& mesh);
@@ -357,8 +365,9 @@ public:
     // The parts of a mesh with their own materials (empty: one part, the default material).
     const std::vector<SubMesh>& submeshes(MeshHandle mesh) const;
 
-    // Material of a .mat / .shadergraph asset (loaded on first use; 0 = default when missing or
-    // broken: a broken material never stops the scene from drawing).
+    // Material of a .mat / .shadergraph asset (loaded on first use). BuiltinMaterial::DefaultLit is the default
+    // material (0); 0 and a missing or broken asset give the error material: never a silent default, and a broken
+    // material never stops the scene from drawing.
     MaterialHandle materialFor(uint64_t assetId);
     // Something changed on disk (re-import, edited material): drops what was loaded from this
     // asset (mesh, texture, shader, material) and every material that may depend on it.
@@ -366,7 +375,7 @@ public:
     void invalidateAllAssets();
     // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews.
     rhi::TextureView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
-    // Why the last attempt to load this material failed ("" if it did not).
+    // Why the last attempt to load this material failed ("" if it did not; "no material" for 0).
     std::string materialError(uint64_t assetId) const;
 
     // Materials that are not assets (shader graph / material previews). `shader` is created
@@ -450,7 +459,12 @@ public:
 private:
     struct AsyncLoads;  // SceneRenderer.cpp
     std::unique_ptr<AsyncLoads> async_;
-    std::vector<DrawItem> drawable_;  // render(): the items without kMeshLoading
+    std::vector<DrawItem> drawable_;  // render(): the items without kMeshLoading / kMeshNone
+    MeshHandle errorMesh_ = 0;
+    ShaderHandle errorShader_ = 0;
+    MaterialHandle errorMaterial_ = 0;
+    std::unordered_map<uint64_t, std::string> meshErrors_;
+    MeshHandle meshFailed(uint64_t assetId);  // remembers why, warns once, gives the error mesh
     Mat4 frameViewProj_;              // this render()'s view-projection as the meshes use it (TAA jitter)
     void applyAsyncLoads();           // main thread: what the worker finished, within a time budget
     TextureHandle storeTexture(const TextureData& data, uint64_t assetId);  // upload into a free slot

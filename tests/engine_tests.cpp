@@ -42,6 +42,8 @@
 #include "me/packages/Package.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/profiler/Recorder.h"
+#include "me/assets/Material.h"
+#include "me/assets/Mesh.h"
 #include "me/rendering/Foliage.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/runtime/ProjectSettings.h"
@@ -565,6 +567,64 @@ static void testRotations() {
     CHECK(scene::loadWorld(world, old, &created));
     const Transform* lt = created.empty() ? nullptr : world.get<Transform>(created[0]);
     CHECK(lt && lt->position.z == 3.0f && angleBetween(lt->rotation, q) < 1e-4f);
+}
+
+// Model / Foliage: a new one is the built-in cube with Default Lit; 0 means "none". Files from before version 4 had 0
+// for the cube and for the model's own materials (written, or missing): they load as Cube and Default Lit, so old
+// scenes look the same. A cleared field in a new file stays 0.
+static void testModelDefaults() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    const uint64_t cube = static_cast<uint64_t>(BuiltinMesh::Cube), lit = static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
+    CHECK(Model{}.mesh == cube && Model{}.material == lit);
+    const ComponentDesc& desc = reg.get(reg.idOf(kModelName));
+    Model fromRegistry;
+    std::memcpy(&fromRegistry, desc.defaults.data(), sizeof(Model));
+    CHECK(fromRegistry.mesh == cube && fromRegistry.material == lit);  // Add Component, MCP, C# without values
+    CHECK(isBuiltinAsset(cube) && isBuiltinAsset(lit) && !isBuiltinAsset(0x1234'5678'9ABC'DEF0ull));
+    MeshData data;
+    CHECK(builtinMesh(cube, data) && !data.indices.empty() && std::string(builtinMeshName(cube)) == "Cube");
+    CHECK(std::string(builtinMaterialName(lit)) == "Default Lit");
+
+    const std::string imported = "1122334455667788";
+    nlohmann::json old = {{"version", 3},
+                          {"entities",
+                           nlohmann::json::array({
+                               {{"components", {{kModelName, {{"mesh", "0000000000000000"}, {"material", "0000000000000000"}, {"tint", 4294967295u}}}}}},
+                               {{"components", {{kModelName, {{"mesh", imported}}}}}},  // material missing: the importer's materials
+                               {{"components", {{kFoliageName, {{"mesh", "0000000000000000"}, {"material", "0000000000000000"}}}}}},
+                           })}};
+    scene::upgradeScene(old);
+    CHECK(old["version"] == scene::kVersion);
+    World world(reg);
+    std::vector<EntityId> created;
+    CHECK(scene::loadWorld(world, old, &created) && created.size() == 3);
+    if (created.size() == 3) {
+        const Model* a = world.get<Model>(created[0]);
+        const Model* b = world.get<Model>(created[1]);
+        const Foliage* f = world.get<Foliage>(created[2]);
+        CHECK(a && a->mesh == cube && a->material == lit);
+        CHECK(b && b->mesh == AssetDatabase::idFromString(imported) && b->material == lit);
+        CHECK(f && f->mesh == cube && f->material == lit);
+    }
+    // a current file: a cleared mesh / material stays cleared (none: nothing drawn / the error material)
+    Model cleared;
+    cleared.mesh = 0;
+    cleared.material = 0;
+    World w2(reg);
+    const EntityId e = w2.create();
+    *w2.add<Model>(e) = cleared;
+    nlohmann::json saved = {{"version", scene::kVersion}, {"entities", nlohmann::json::array({scene::saveEntity(w2, e)})}};
+    scene::upgradeScene(saved);
+    World w3(reg);
+    created.clear();
+    CHECK(scene::loadWorld(w3, saved, &created) && created.size() == 1);
+    if (!created.empty()) {
+        const Model* m = w3.get<Model>(created[0]);
+        CHECK(m && m->mesh == 0 && m->material == 0);
+    }
 }
 
 // Attachments: a child follows its parent on the server (after the tick) and on clients (from the
@@ -3853,6 +3913,7 @@ int main(int argc, char** argv) {
         {"angles wrap when replicated", testAnglesWrap},
         {"rotations (quaternions, wire format, old scenes)", testRotations},
         {"transient quaternion fields", testTransientQuat},
+        {"Model defaults and the version 4 upgrade", testModelDefaults},
         {"attachments and prefabs with parts", testAttachments},
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
         {"authentication in the handshake", testAuthenticationHandshake},

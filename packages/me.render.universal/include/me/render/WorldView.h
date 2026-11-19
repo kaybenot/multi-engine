@@ -54,14 +54,15 @@ inline void applySkinPose(const World& world, EntityId e, DrawItem& item) {
 }
 
 // Adds the draw items of a model: one per part of its mesh (SubMesh), each with the material the
-// importer made for it unless the Model has a material of its own (then every part uses that).
+// importer made for it when the Model has the built-in Default Lit (parts without one: the default lit
+// material); any other material (and 0, the error material) is used for every part.
 inline void appendModelItems(SceneRenderer& renderer, const DrawItem& item, const Model* model, std::vector<DrawItem>& out) {
     const std::vector<SubMesh>& parts = renderer.submeshes(item.mesh);
     if (parts.empty()) {
         out.push_back(item);
         return;
     }
-    const bool own = model && model->material != 0;
+    const bool own = model && model->material != static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
     for (const SubMesh& part : parts) {
         DrawItem p = item;
         p.firstIndex = part.firstIndex;
@@ -71,7 +72,11 @@ inline void appendModelItems(SceneRenderer& renderer, const DrawItem& item, cons
     }
 }
 
-// Every entity with a Transform and a Model (a Model without a mesh: the placeholder cube), and Foliage. With a
+// A Model drawn with the error material or as the error mesh (its material or mesh is missing or broken): one
+// warning in the log per entity and reason (the entity's name and why), never one per frame.
+void reportModelProblems(const World& world, EntityId e, const Model& model, const DrawItem& item, SceneRenderer& renderer);
+
+// Every entity with a Transform and a Model (a Model without a mesh draws nothing), and Foliage. With a
 // client, positions are interpolated (what the player sees). Entities without a Model (sounds, effects, lights,
 // cameras, colliders, markers) and ServerOnly entities are not drawn.
 void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientHost* client, std::vector<DrawItem>& out);

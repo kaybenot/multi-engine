@@ -371,6 +371,9 @@ private:
     bool drawEditableComponents(World& world, EntityId e, const nlohmann::json* missing,
                                 const std::function<void(const std::string&)>& removeMissing);
     bool addComponentList(World& world, EntityId e);  // the "Add component" choices
+    // Below a Model's fields: no mesh (nothing is drawn), no material or a broken one (the error material), a mesh
+    // that is not imported (the error mesh).
+    void drawModelProblems(const Model& model);
     // A component's "..." menu (reset, copy / paste values, edit script, remove).
     bool drawComponentMenu(World& world, EntityId e, const ComponentDesc& desc, bool& remove);
     ui::Icon componentIcon(const std::string& name) const;

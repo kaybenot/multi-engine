@@ -4,6 +4,9 @@
 #include <cstring>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
+
+#include "me/core/Log.h"
 
 #include "me/render/RendererExtension.h"
 
@@ -67,6 +70,29 @@ void unpackLinear(uint32_t rgba8, float out[3]) {
 
 }  // namespace
 
+void reportModelProblems(const World& world, EntityId e, const Model& model, const DrawItem& item, SceneRenderer& renderer) {
+    std::string why;
+    if (renderer.isErrorMesh(item.mesh)) {
+        why = "its mesh " + AssetDatabase::idToString(model.mesh) + " is drawn as the error mesh: " + renderer.meshError(model.mesh);
+    } else if (item.material == renderer.errorMaterial()) {
+        why = model.material == 0 ? std::string("it has no material (drawn with the error material)")
+                                  : "its material " + AssetDatabase::idToString(model.material) + " is drawn with the error material: " +
+                                        renderer.materialError(model.material);
+    } else if (model.material == static_cast<uint64_t>(BuiltinMaterial::DefaultLit) && item.mesh != SceneRenderer::kMeshLoading) {
+        for (const SubMesh& part : renderer.submeshes(item.mesh))  // the materials the importer made
+            if (part.material && renderer.materialFor(part.material) == renderer.errorMaterial()) {
+                why = "the imported material " + AssetDatabase::idToString(part.material) + " of its mesh is drawn with the error material: " +
+                      renderer.materialError(part.material);
+                break;
+            }
+    }
+    if (why.empty()) return;
+    static std::unordered_set<std::string> reported;
+    const auto* name = world.get<Name>(e);
+    const std::string label = name && name->text[0] ? std::string(name->text) : "entity #" + std::to_string(e);
+    if (reported.insert(label + "|" + why).second) logWarn("{}: {}", label, why);
+}
+
 bool isCameraOnly(const World& world, EntityId e, ComponentId modelId) {
     if (modelId != kInvalidComponent && world.has(modelId, e)) return false;
     const ComponentId cameraId = world.registry().idOf(kCameraName);
@@ -111,11 +137,12 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
         // Only models are drawn. Everything else with a Transform (sounds, effects, lights, cameras, colliders, spawners,
         // game data) has nothing to show in the game; the editor's Scene view marks those itself.
         const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
-        if (!model) continue;
+        if (!model || model->mesh == 0) continue;  // no mesh: nothing to draw
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (client) client->sampleTransform(e, t);
         DrawItem item = makeDrawItem(renderer, t, model);
         item.entity = e;  // motion vectors: its transform last frame
+        reportModelProblems(world, e, *model, item, renderer);
         applySkinPose(world, e, item);
         appendModelItems(renderer, item, model, out);
     }

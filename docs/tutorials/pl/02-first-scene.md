@@ -40,7 +40,7 @@ Tak wygląda każda rzecz w grze: encja i lista komponentów. Nie ma „typów o
 4. W komponencie `Model` zmień **Kolor** (tint) na szary albo zielony.
 5. **Dodaj komponent → Silnik → Collider**. Collider bez `RigidBody` to statyczna przeszkoda: po tej podłodze będzie można chodzić. Kliknij **Dopasuj do modelu**, żeby kształt kolizji pokrył sześcian.
 
-`Model` bez wybranej siatki rysuje sześcian zastępczy. Własne modele (FBX, glTF, OBJ) wystarczy przeciągnąć do okna Projekt, a potem z Projektu do Sceny.
+Nowy `Model` (także z **Dodaj komponent**) ma od razu wbudowaną siatkę **Cube** i materiał **Default Lit**; obie wartości widać w inspektorze i można je zmienić w pickerze. Wyczyszczona siatka nie rysuje niczego, a wyczyszczony albo zepsuty materiał pokazuje fioletowo-czarną szachownicę błędu. Własne modele (FBX, glTF, OBJ) wystarczy przeciągnąć do okna Projekt, a potem z Projektu do Sceny.
 
 ## Światło
 

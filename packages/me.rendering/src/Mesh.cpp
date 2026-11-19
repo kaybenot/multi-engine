@@ -234,6 +234,7 @@ bool builtinMesh(uint64_t assetId, MeshData& out) {
             break;
         }
         case BuiltinMesh::Plane: out = makePlaneMesh(1.0f); break;
+        case BuiltinMesh::Cube: out = makeCubeMesh(); break;
         case BuiltinMesh::Cylinder:
             out = MeshData{};
             revolve(out, {{0.0f, 1.0f, 0.0f, 1.0f}, {0.5f, 1.0f, 0.0f, 1.0f}}, 48);    // top
@@ -268,6 +269,7 @@ const char* builtinMeshName(uint64_t assetId) {
         case BuiltinMesh::Plane: return "Plane";
         case BuiltinMesh::Cylinder: return "Cylinder";
         case BuiltinMesh::Capsule: return "Capsule";
+        case BuiltinMesh::Cube: return "Cube";
         default: return nullptr;
     }
 }

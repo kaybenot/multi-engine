@@ -43,8 +43,29 @@ void upgradeLightsToPhysicalUnits(nlohmann::json& components) {
 
 }  // namespace
 
+// Version 4: 0 stopped meaning "the placeholder cube" (mesh) and "the mesh's own materials, else the default
+// lit one" (material). Files from before keep their look: those zeros (written or missing) become the built-ins
+// that draw the same (Cube, Default Lit).
+static void upgradeModelDefaults(nlohmann::json& components) {
+    auto fix = [](nlohmann::json& fields, const char* key, uint64_t builtin) {
+        auto it = fields.find(key);
+        const bool zero = it == fields.end() || it->is_null() || (it->is_string() && AssetDatabase::idFromString(it->get<std::string>()) == 0) ||
+                          (it->is_number() && it->get<double>() == 0.0);
+        if (zero) fields[key] = AssetDatabase::idToString(builtin);
+    };
+    for (const char* name : {kModelName, kFoliageName}) {
+        auto it = components.find(name);
+        if (it == components.end() || !it->is_object()) continue;
+        if (std::string_view(name) == kModelName) fix(*it, "mesh", static_cast<uint64_t>(BuiltinMesh::Cube));
+        else if (auto m = it->find("mesh"); m != it->end() && m->is_string() && AssetDatabase::idFromString(m->get<std::string>()) == 0)
+            *m = AssetDatabase::idToString(static_cast<uint64_t>(BuiltinMesh::Cube));  // foliage without a mesh drew cubes
+        fix(*it, "material", static_cast<uint64_t>(BuiltinMaterial::DefaultLit));
+    }
+}
+
 void registerRenderComponents(ComponentRegistry& registry) {
     scene::registerSceneUpgrader(2, "me.rendering.lights", upgradeLightsToPhysicalUnits);
+    scene::registerSceneUpgrader(4, "me.rendering.model-defaults", upgradeModelDefaults);
     registry.add<Model>(kModelName, {
                                         ME_FIELD_ASSET(Model, mesh, Reliable, ME_ASSET_TYPE(Model)),
                                         ME_FIELD(Model, tint, UInt, Reliable),

@@ -150,7 +150,10 @@ void Thumbnails::invalidateAll() {
 bool Thumbnails::sourceOf(const AssetInfo& asset, Source& out) const {
     out = Source{};
     switch (asset.type) {
-        case AssetType::Model: out.mesh = asset.id; return true;
+        case AssetType::Model:  // as a Model shows it: with the materials its importer made
+            out.mesh = asset.id;
+            out.material = static_cast<AssetId>(BuiltinMaterial::DefaultLit);
+            return true;
         case AssetType::Material:
         case AssetType::ShaderGraph: out.material = asset.id; return true;
         case AssetType::Texture:
@@ -171,7 +174,8 @@ bool Thumbnails::sourceOf(const AssetInfo& asset, Source& out) const {
                 return it != model->end() && it->is_string() ? AssetDatabase::idFromString(it->get<std::string>()) : 0;
             };
             out.mesh = id("mesh");
-            out.material = id("material");
+            out.material = id("material");  // 0: none (the error material, as in the scene)
+            if (out.mesh == 0) return false;  // a Model without a mesh shows nothing
             if (auto t = model->find("tint"); t != model->end() && t->is_number_unsigned()) out.tint = t->get<uint32_t>();
             if (auto tr = components.find(kTransformName); tr != components.end() && tr->is_object())
                 if (auto s = tr->find("scale"); s != tr->end() && s->is_array() && s->size() == 3)
@@ -320,9 +324,9 @@ void Thumbnails::render(rhi::CommandList& cmd, uint32_t frameIndex) {
 
 bool Thumbnails::renderModel(rhi::CommandList& cmd, uint32_t frameIndex, const Source& source, int tile) {
     render::DrawItem item;
-    item.mesh = source.mesh ? renderer_->meshFor(source.mesh) : 1;  // 1: sphere
-    if (source.mesh && item.mesh == 0) return false;                  // not imported (yet)
-    item.material = source.material ? renderer_->materialFor(source.material) : 0;
+    item.mesh = source.mesh ? renderer_->meshFor(source.mesh) : 1;  // 1: sphere (materials)
+    if (source.mesh && renderer_->isErrorMesh(item.mesh)) return false;  // not imported (yet)
+    item.material = renderer_->materialFor(source.material);
     render::SceneInstance& in = item.instance;
     for (int i = 0; i < 4; ++i) in.color[i] = static_cast<float>((source.tint >> (i * 8)) & 255) / 255.0f;
     in.scale[0] = source.scale.x;
@@ -357,7 +361,7 @@ bool Thumbnails::renderModel(rhi::CommandList& cmd, uint32_t frameIndex, const S
     view.lighting.sunDirection = render::normalize(Vec3{0.5f, 0.9f, 0.6f});
     std::vector<render::DrawItem> items;  // the model's parts with their imported materials (unless one is given)
     const std::vector<SubMesh>& parts = renderer_->submeshes(item.mesh);
-    if (parts.empty() || source.material) {
+    if (parts.empty() || source.material != static_cast<AssetId>(BuiltinMaterial::DefaultLit)) {
         items.push_back(item);
     } else {
         for (const SubMesh& part : parts) {

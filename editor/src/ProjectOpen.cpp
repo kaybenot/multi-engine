@@ -220,8 +220,16 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
 #else
             (void)load;
 #endif
-            // the startup scene's file is read here too (parsed JSON; applied on the main thread)
-            if (!load.scene.empty() && !scene::readJson(load.scene, load.sceneData, &load.sceneError)) load.sceneData = nullptr;
+            // the startup scene's file is read here too: parsed only, not upgraded (the packages' scene upgraders are
+            // registered with their types on the main thread, in the next step); upgraded and applied on the main thread
+            if (!load.scene.empty()) {
+                std::ifstream in(load.scene, std::ios::binary);
+                load.sceneData = in ? json::parse(in, nullptr, false) : json();
+                if (load.sceneData.is_discarded() || !in) {
+                    load.sceneError = "cannot read " + pathToUtf8(load.scene);
+                    load.sceneData = nullptr;
+                }
+            }
             return Step::Done;
         },
         2.0f);
@@ -258,6 +266,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
                     return Step::More;
                 }
                 std::string error = load.sceneError;
+                if (!load.sceneData.is_null()) scene::upgradeScene(load.sceneData);  // older versions (needs the registered types)
                 if (load.sceneData.is_null() || !edit_.loadData(load.sceneData, load.scene, &error)) {
                     logError("{}", trf("Cannot open scene: {}", error));
                     newScene();

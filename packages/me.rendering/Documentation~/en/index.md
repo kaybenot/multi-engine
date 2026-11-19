@@ -4,7 +4,7 @@ What the world looks like, as plain data that every process shares. This package
 
 | Component | What it is |
 |---|---|
-| [Model](api:Model) | a mesh with a material, tint, shadow flags and rendering layers; no mesh = a 1 m placeholder cube |
+| [Model](api:Model) | a mesh with a material, tint, shadow flags and rendering layers; a new one is the built-in cube with the Default Lit material (details below) |
 | [Foliage](api:Foliage) | many copies of one model (grass, bushes, trees) drawn without an entity each: the copies are in a `.foliage` file and drawn as instances of one mesh, up to a distance from the camera. Hierarchy → **Convert to Foliage** makes one from entities that show the same model |
 | [DirectionalLight](api:DirectionalLight) | the sun: parallel light with cascaded shadows |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed |
@@ -16,6 +16,28 @@ What the world looks like, as plain data that every process shares. This package
 Light units are physical (lux, lumens, EV100): see [Volumes](volumes.md#units).
 
 Assets: `.volume` (volume profiles), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
+
+## A model's mesh and material
+
+A new `Model` (Add Component, **Entity → 3D Object**, `new Model()` in C#, MCP tools) has its values filled in, visible in the inspector:
+
+- **Mesh** = the built-in **Cube** (`BuiltinAssets.Cube`); the other built-ins: Sphere, Plane, Cylinder, Capsule. The picker lists them first, marked "(built-in)".
+- **Material** = the built-in **Default Lit** (`BuiltinAssets.DefaultLit`): the parts of an imported model get the materials its importer made for them; parts without one, built-in meshes and meshes without parts get the default lit material (vertex colors × tint).
+
+A missing value is never replaced silently:
+
+| Case | What shows |
+|---|---|
+| Mesh cleared (`AssetRef.None`) | nothing is drawn; the inspector warns, the Scene view shows the entity as an icon |
+| Mesh set but not imported / the file is gone | the **error mesh**: a cube with the error material, a warning in the console |
+| Material cleared | the **error material**: a magenta and black checker (0.5 m cells in world space, unlit), a warning |
+| Material missing, not a material or shader graph, or its shader did not compile | the error material, a warning with the reason |
+| A visual effect did not compile | the error mesh (0.5 m) where the effect plays |
+| A mesh or texture is still loading (editor) | nothing / the texture's default until it is there: not an error |
+
+The console warning comes once per entity and reason (with the entity's name), not every frame. The error material casts shadows like any opaque surface and works in every pass (prepass, shadows, MSAA, motion vectors) on Vulkan (Full and Compat) and WebGPU.
+
+Scenes and prefabs saved before version 4 had 0 both for the cube and for "the model's own materials"; loading them turns those zeros into Cube and Default Lit, so old scenes look the same. `Foliage` follows the same rules.
 
 ## Usage example
 

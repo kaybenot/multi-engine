@@ -4,7 +4,7 @@ Jak wygląda świat, jako zwykłe dane wspólne dla wszystkich procesów. Ten pa
 
 | Komponent | Co to jest |
 |---|---|
-| [Model](api:Model) | siatka z materiałem, kolorem, flagami cieni i warstwami renderowania; bez siatki = zastępczy sześcian 1 m |
+| [Model](api:Model) | siatka z materiałem, kolorem, flagami cieni i warstwami renderowania; nowy to wbudowany sześcian z materiałem Default Lit (szczegóły niżej) |
 | [Foliage](api:Foliage) | wiele kopii jednego modelu (trawa, krzaki, drzewa) bez encji dla każdej: kopie są w pliku `.foliage` i rysowane jako instancje jednej siatki, do pewnej odległości od kamery. Hierarchy → **Zamień na roślinność** robi ją z encji pokazujących ten sam model |
 | [DirectionalLight](api:DirectionalLight) | słońce: równoległe światło z kaskadowymi cieniami |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | światła lokalne o zasięgu, opcjonalnie z cieniami |
@@ -16,6 +16,28 @@ Jak wygląda świat, jako zwykłe dane wspólne dla wszystkich procesów. Ten pa
 Jednostki światła są fizyczne (luksy, lumeny, EV100): zobacz [Volume](volumes.md#jednostki).
 
 Zasoby: `.volume` (profile volume'ów), `.mesh` (zaimportowane modele, zob. [Import modeli](package:me.modelimport.assimp)), materiały `.mat` i shader graphy ([Shader Graph](package:me.shadergraph)).
+
+## Siatka i materiał modelu
+
+Nowy `Model` (Dodaj komponent, **Encja → Obiekt 3D**, `new Model()` w C#, narzędzia MCP) ma od razu wpisane wartości, widoczne w inspektorze:
+
+- **Mesh** = wbudowany **Cube** (`BuiltinAssets.Cube`); pozostałe wbudowane: Sphere, Plane, Cylinder, Capsule. W pickerze są na początku listy, oznaczone „(wbudowany)”.
+- **Material** = wbudowany **Default Lit** (`BuiltinAssets.DefaultLit`): części zaimportowanego modelu dostają materiały, które zrobił dla nich importer; części bez materiału, wbudowane siatki i siatki bez części dostają domyślny materiał oświetlany (kolory wierzchołków × tint).
+
+Brak wartości nigdy nie jest po cichu zastępowany:
+
+| Sytuacja | Co widać |
+|---|---|
+| Mesh wyczyszczony (`AssetRef.None`) | nic się nie rysuje; inspektor ostrzega, w widoku Sceny encja ma ikonę |
+| Mesh wskazany, ale niezaimportowany / plik nie istnieje | **siatka błędu**: sześcian z materiałem błędu, ostrzeżenie w konsoli |
+| Material wyczyszczony | **materiał błędu**: fioletowo-czarna szachownica (pola 0,5 m w przestrzeni świata, bez oświetlenia), ostrzeżenie |
+| Material nie istnieje, nie jest materiałem ani Shader Graphem, albo jego shader się nie skompilował | materiał błędu, ostrzeżenie z przyczyną |
+| Efekt VFX się nie skompilował | siatka błędu (0,5 m) w miejscu efektu |
+| Siatka albo tekstura jeszcze się wczytuje (edytor) | nic / wartość domyślna tekstury do czasu wczytania: to nie błąd |
+
+Ostrzeżenie w konsoli pojawia się raz na encję i przyczynę (z nazwą encji), nie co klatkę. Materiał błędu rzuca cienie jak każda nieprzezroczysta powierzchnia i działa we wszystkich przebiegach (prepass, cienie, MSAA, wektory ruchu) na Vulkanie (Full i Compat) i WebGPU.
+
+Sceny i prefaby zapisane przed wersją 4 miały 0 zarówno dla sześcianu, jak i dla „materiałów modelu”; przy wczytaniu te zera zamieniają się na Cube i Default Lit, więc stare sceny wyglądają tak samo. `Foliage` stosuje te same zasady.
 
 ## Przykład użycia
 

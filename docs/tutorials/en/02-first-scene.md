@@ -40,7 +40,7 @@ That is what everything in the game looks like: an entity and a list of componen
 4. In the `Model` component, change **Tint** to grey or green.
 5. **Add Component → Engine → Collider**. A collider without a `RigidBody` is a static obstacle: players will be able to walk on this floor. Click **Fit to model** so the collision shape covers the cube.
 
-A `Model` without a mesh draws a placeholder cube. Your own models (FBX, glTF, OBJ) can be dragged into the Project window, and from there into the Scene.
+A new `Model` (from **Add Component** too) starts with the built-in **Cube** mesh and the **Default Lit** material; both show in the inspector and can be changed in the picker. A cleared mesh draws nothing, and a cleared or broken material shows the magenta and black error checker. Your own models (FBX, glTF, OBJ) can be dragged into the Project window, and from there into the Scene.
 
 ## Light
 

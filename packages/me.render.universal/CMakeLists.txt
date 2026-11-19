@@ -26,7 +26,7 @@ me_add_package(
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too).
 # Packages drawing through renderer extensions compile their own (me_add_package_rendering).
 me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
-    scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment
+    scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment error:vsMain:vertex error:psMain:fragment
     fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
     fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment
     skinning:csSkin:compute

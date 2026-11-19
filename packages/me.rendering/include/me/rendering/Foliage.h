@@ -18,8 +18,8 @@ namespace me {
 
 struct Foliage {
     uint64_t instances = 0;      // AssetId of the .foliage file
-    uint64_t mesh = 0;           // AssetId of the model every instance shows
-    uint64_t material = 0;       // AssetId of a material; 0 = the model's own
+    uint64_t mesh = 0;           // AssetId of the model every instance shows (0 = none: nothing is drawn)
+    uint64_t material = 0x4D45'0001'0000'0001ull;  // a material; BuiltinMaterial::DefaultLit = the model's own, else default lit (0 = none)
     float maxDistance = 300.0f;  // m from the camera; farther instances are not drawn (0 = always)
     uint32_t castShadows = 1;
 };

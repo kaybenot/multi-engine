@@ -269,6 +269,13 @@ bool readCompiledShader(const fs::path& path, CompiledShader& shader, std::strin
 
 // ------------------------------------------------------------------------------------------------ material
 
+const char* builtinMaterialName(uint64_t assetId) {
+    switch (static_cast<BuiltinMaterial>(assetId)) {
+        case BuiltinMaterial::DefaultLit: return "Default Lit";
+        default: return nullptr;
+    }
+}
+
 bool readMaterialFile(const fs::path& path, MaterialFile& out, std::string* error) {
     std::ifstream in(path);
     if (!in) {
