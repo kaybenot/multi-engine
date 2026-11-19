@@ -315,6 +315,13 @@
     "Effect distance": "Zasięg efektów",
     "Multiplies the effects' LOD Distance: how far away they still spawn all their particles.": "Mnoży LOD Distance efektów: jak daleko jeszcze tworzą wszystkie cząsteczki.",
     "Effect particle budget": "Budżet cząsteczek efektów",
-    "Living particles of all effects before the farthest ones spawn fewer (0: no limit).": "Żywe cząsteczki wszystkich efektów, po przekroczeniu których najdalsze tworzą mniej (0: bez limitu)."
+    "Living particles of all effects before the farthest ones spawn fewer (0: no limit).": "Żywe cząsteczki wszystkich efektów, po przekroczeniu których najdalsze tworzą mniej (0: bez limitu).",
+    "How much of the sky is cloudy (0.2-0.7 usual; 1 = nearly all of it).": "Jaka część nieba jest zachmurzona (zwykle 0,2-0,7; 1 = prawie całe).",
+    "How opaque the clouds are (0.3-1 usual).": "Jak nieprzezroczyste są chmury (zwykle 0,3-1).",
+    "Height of the clouds' flat bases above the ground (fair-weather cumulus ~600-2000 m).": "Wysokość płaskich podstaw chmur nad ziemią (cumulusy pięknej pogody ok. 600-2000 m).",
+    "From the base to the highest tops (800-3000 m usual; more = towering storm clouds).": "Od podstawy do najwyższych szczytów (zwykle 800-3000 m; więcej = wypiętrzone chmury burzowe).",
+    "Bigger = smaller billows (0.5-2 usual).": "Większa = mniejsze kłęby (zwykle 0,5-2).",
+    "Detail eaten away at the edges (ragged, wispy rims).": "Szczegóły wyjedzone na brzegach (postrzępione krawędzie).",
+    "Size of that detail: bigger = finer.": "Wielkość tych szczegółów: większa = drobniejsze."
   }
 }

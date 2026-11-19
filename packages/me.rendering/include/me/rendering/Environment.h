@@ -203,8 +203,8 @@ struct VolumetricCloudsSettings {
     int32_t enabled = 0;
     float coverage = 0.45f;         // 0..1: how much of the sky is covered
     float density = 0.6f;           // 0..1+
-    float bottomAltitude = 1500.0f; // m above the planet's surface
-    float thickness = 3000.0f;      // m
+    float bottomAltitude = 1000.0f; // m above the planet's surface: where the clouds' flat bases are (fair-weather cumulus ~0.6-2 km)
+    float thickness = 1800.0f;      // m from the base to the highest tops (cumulus 1-2 km, towering ones more)
     float shapeScale = 1.0f;        // bigger = smaller clouds
     float erosion = 0.6f;           // 0..1: how much detail noise eats at the edges
     float erosionScale = 1.0f;

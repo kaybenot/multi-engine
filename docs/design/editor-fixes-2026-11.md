@@ -379,6 +379,70 @@ MCP, `components_list` → `MultiShowcase.Hero -> Showcase/Characters`, `MultiSh
 
 ---
 
+## Etap 7 — wolumetryczne chmury
+
+### Odtworzenie
+
+Pusta scena (kopia projektu), słońce, płaszczyzna, `Volume` z profilem włączającym niebo fizyczne i
+chmury z **domyślnymi** parametrami: `7-before-ground.png` (z ziemi: pionowe „piszczałki” z płaskimi
+ścianami), `7-before-side.png` (z boku na wysokości chmur), `7-before-above.png` (z góry: smugi
+zbiegające się w nadirze, czyli stałe wzdłuż pionu świata). MultiShowcase (`7-before-showcase-hub.png`):
+to samo, plus prawie całkowite zachmurzenie nad horyzontem.
+
+### Przyczyna (sprawdzone hipotezy)
+
+* **Zła oś / rozmiar tekstury: nie.** Szum generuje się izotropowo (`cloudnoise.slang`, ten sam okres w
+  trzech osiach, tekstura 64³ / 32³ typu 3D z głębokością 64 / 32: `VulkanDevice` tworzy
+  `VK_IMAGE_TYPE_3D` z pełną głębokością). Eksperyment: gęstość zastąpiona sztuczną kratą 3D (pasy co
+  300 m w pionie, szachownica 1,6 km) renderuje się poprawnie, z wyraźnymi poziomymi pasami — marsz
+  promieni i składanie obrazu nie rozmazują w pionie.
+* **Właściwa przyczyna: kształt powstawał z maski 2D, nie z szumu 3D.** Szum Perlin-Worley po
+  przemapowaniu przez Worley fBm leży prawie cały w przedziale 0,72–1, więc tam, gdzie mapa pogody
+  dawała pełne pokrycie, gęstość była prawie stała w każdej osi. O kształcie decydowały: mapa pogody z
+  ostrym progiem (`/0.08`: pionowe ściany), prawie prostokątny gradient wysokości (szybkie wejście, płasko
+  do 60% wysokości) mnożący gęstość zamiast przesuwać próg, oraz kafel szumu 8 km przy warstwie 3 km.
+  Wynik: obrys 2D wyciągnięty w górę.
+* Krok marszu i zakres warstwy: bez błędu (krata 3D się zgadza); krok jest dłuższy przy promieniach
+  prawie poziomych, ale to nie on robił słupy.
+
+### Co zmienione
+
+* Profil wysokości (`cloudHeightGradient`): gładkie, szybkie wejście (płaska podstawa) i ćwiartka koła ku
+  górze; typ chmury przesunięty ku niskim (`top = lerp(0,25, 1, typ²)`): większość chmur jest niska i
+  szeroka, nieliczne sięgają szczytu warstwy, stratus (typ 0) zostaje niski i płaski.
+* Pokrycie maleje z wysokością i **przesuwa próg szumu** zamiast mnożyć gęstość: przy szczycie przechodzą
+  tylko najsilniejsze kłęby, więc chmura się zwęża i kończy kopułą; szum przed progowaniem rozciągnięty z
+  0,72–1 na 0–1.
+* Mapa pogody: łagodny próg (pasmo 0,22 zamiast 0,08), komórki ~7 i ~20 km.
+* Szum kształtu: kafel 4,5 km (było 8 km) — kłęby ~1 km, porównywalne z grubością warstwy; erozja
+  0,9 km. Pochylenie szczytów z wiatrem 200 m.
+* Marsz światła z przesunięciem (jitter) per piksel i krok: z 4–6 krokami stałe pozycje rysowały smugi
+  w kierunku słońca. Pomijany dla bardzo rzadkich próbek (brzegi kłębów i tak są prawie w pełni
+  oświetlone); wczesne wyjście przed szumem 3D, gdy pokrycie na danej wysokości nic by nie przepuściło.
+* Wartości domyślne: podstawa 1000 m (było 1500), grubość 1800 m (było 3000). Wolumeny z zapisanymi
+  wartościami zostają przy swoich; MultiShowcase nadpisuje tylko `coverage`, więc dostaje nowy wygląd.
+* Cienie chmur używają tej samej funkcji gęstości: zgodne z nowym kształtem. Działa na każdym poziomie
+  jakości (Compat: chmury na poziomie 1) i kompiluje się do SPIR-V Full / Compat i WGSL.
+* Opisy parametrów w inspektorze (zakresy) i nowa sekcja „Chmury wolumetryczne” w dokumentacji pakietu
+  me.rendering (PL/EN).
+
+### Wydajność
+
+Ta sama scena i kamera (z ziemi), `profiler_record` 4 s, licznik „GPU ms” całej klatki widoku sceny,
+chmury włączone minus wyłączone:
+
+| | Z chmurami | Bez chmur | Koszt chmur |
+|---|---:|---:|---:|
+| Przed | 1,66 ms | 0,62 ms | 1,04 ms |
+| Po (pierwsza wersja kształtu) | 1,93 ms | 0,61 ms | 1,32 ms |
+| Po (z pominięciem marszu światła w rzadkich próbkach i wczesnym wyjściem) | 1,27 ms | 0,60 ms | **0,67 ms** |
+
+Zrzuty po: `7-after-ground.png`, `7-after-side.png`, `7-after-above.png`, `7-after-showcase-hub.png`.
+Z góry (9 km nad warstwą) przy horyzoncie zostają cienkie smugi wzdłuż promieni (za mało kroków dla
+promieni prawie poziomych) — patrz „Otwarte sprawy”.
+
+---
+
 ## Decyzje
 
 ### Etap 1
@@ -436,5 +500,10 @@ MCP, `components_list` → `MultiShowcase.Hero -> Showcase/Characters`, `MultiSh
    w `Library/`.
 3. `rebuildTypes` (79 ms w Debug) i pojedyncza biblioteka pakietu (do 42 ms) to najdłuższe niepodzielne
    kawałki. Rozbicie `rebuildTypes` wymaga przebudowy rejestru typów w tle i podmiany.
+5. **Chmury z dużej wysokości**: promienie prawie poziome przechodzą przez warstwę na dziesiątkach
+   kilometrów przy stałej liczbie kroków (32–64), więc przy horyzoncie widać cienkie smugi. Propozycja:
+   krok rosnący z odległością i limit długości marszu zależny od poziomu jakości.
+6. Okno Project kosztuje ok. 8 ms na klatkę w Debug przy otwartym MultiShowcase (strefa profilera
+   „Project”): do sprawdzenia (siatka miniatur / listowanie folderów).
 4. `me.navigation`: `update` co 700 ms czyta mapy projektu (`MapRegistry::load`), ok. 30 ms w Debug.
    Propozycja: odczyt tylko po zdarzeniach `SceneOpened` / `SceneSaved` / `FilesChanged`.

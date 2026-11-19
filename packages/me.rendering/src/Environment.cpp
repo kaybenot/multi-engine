@@ -209,13 +209,15 @@ std::vector<EnvironmentParam> makeParams() {
     add(kFog, "wind", "Noise Wind (m/s)", K::Vec3, ME_ENV_OFFSET(fog.wind), -50, 50);
     // ---- clouds
     add(kClouds, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(clouds.enabled));
-    add(kClouds, "coverage", "Coverage", K::Float, ME_ENV_OFFSET(clouds.coverage), 0, 1);
-    add(kClouds, "density", "Density", K::Float, ME_ENV_OFFSET(clouds.density), 0, 2);
-    add(kClouds, "bottomAltitude", "Bottom Altitude (m)", K::Float, ME_ENV_OFFSET(clouds.bottomAltitude), 0, 10000);
-    add(kClouds, "thickness", "Thickness (m)", K::Float, ME_ENV_OFFSET(clouds.thickness), 100, 10000);
-    add(kClouds, "shapeScale", "Shape Scale", K::Float, ME_ENV_OFFSET(clouds.shapeScale), 0.1f, 5, "Bigger = smaller clouds.");
-    add(kClouds, "erosion", "Erosion", K::Float, ME_ENV_OFFSET(clouds.erosion), 0, 1, "Detail eaten away at the edges (wispy).");
-    add(kClouds, "erosionScale", "Erosion Scale", K::Float, ME_ENV_OFFSET(clouds.erosionScale), 0.1f, 5);
+    add(kClouds, "coverage", "Coverage", K::Float, ME_ENV_OFFSET(clouds.coverage), 0, 1, "How much of the sky is cloudy (0.2-0.7 usual; 1 = nearly all of it).");
+    add(kClouds, "density", "Density", K::Float, ME_ENV_OFFSET(clouds.density), 0, 2, "How opaque the clouds are (0.3-1 usual).");
+    add(kClouds, "bottomAltitude", "Bottom Altitude (m)", K::Float, ME_ENV_OFFSET(clouds.bottomAltitude), 0, 10000,
+        "Height of the clouds' flat bases above the ground (fair-weather cumulus ~600-2000 m).");
+    add(kClouds, "thickness", "Thickness (m)", K::Float, ME_ENV_OFFSET(clouds.thickness), 100, 10000,
+        "From the base to the highest tops (800-3000 m usual; more = towering storm clouds).");
+    add(kClouds, "shapeScale", "Shape Scale", K::Float, ME_ENV_OFFSET(clouds.shapeScale), 0.1f, 5, "Bigger = smaller billows (0.5-2 usual).");
+    add(kClouds, "erosion", "Erosion", K::Float, ME_ENV_OFFSET(clouds.erosion), 0, 1, "Detail eaten away at the edges (ragged, wispy rims).");
+    add(kClouds, "erosionScale", "Erosion Scale", K::Float, ME_ENV_OFFSET(clouds.erosionScale), 0.1f, 5, "Size of that detail: bigger = finer.");
     add(kClouds, "windSpeed", "Wind Speed (km/h)", K::Float, ME_ENV_OFFSET(clouds.windSpeed), 0, 300);
     add(kClouds, "windDirection", "Wind Direction", K::Float, ME_ENV_OFFSET(clouds.windDirection), 0, 360);
     add(kClouds, "ambientDimmer", "Ambient Dimmer", K::Float, ME_ENV_OFFSET(clouds.ambientDimmer), 0, 2);

@@ -332,8 +332,10 @@ bool Clouds::record(const Inputs& in) {
     CloudParams p{};
     const float base = std::max(vc.bottomAltitude, 0.0f), top = base + std::max(vc.thickness, 10.0f);
     set4(p.shell, base, top, std::max(env.physicalSky.planetRadius, 1.0f) * 1000.0f, 0.04f);
-    set4(p.shape, std::clamp(vc.coverage, 0.0f, 1.0f), std::max(vc.shapeScale, 0.01f) / 8000.0f, std::clamp(vc.erosion, 0.0f, 1.0f),
-         std::max(vc.erosionScale, 0.01f) / 1200.0f);
+    // shape noise: one tile of the 3D noise is 4.5 km (its Perlin-Worley cells ~1.1 km) in every axis, so a cloud's
+    // billows change with height as much as across: about as wide as the layer is thick
+    set4(p.shape, std::clamp(vc.coverage, 0.0f, 1.0f), std::max(vc.shapeScale, 0.01f) / 4500.0f, std::clamp(vc.erosion, 0.0f, 1.0f),
+         std::max(vc.erosionScale, 0.01f) / 900.0f);
     const float windAngle = vc.windDirection * kPi / 180.0f, windDistance = vc.windSpeed / 3.6f * in.time;
     // the wind's offset also brings render-space positions back to the world: the clouds stay put when the render origin moves
     set4(p.wind, -std::cos(windAngle) * windDistance + in.renderOrigin.x, -std::sin(windAngle) * windDistance + in.renderOrigin.z,

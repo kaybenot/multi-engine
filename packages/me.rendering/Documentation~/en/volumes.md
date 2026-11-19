@@ -27,6 +27,26 @@ Every frame each camera blends the volumes that reach it: first the project's **
 
 Hover a parameter in the inspector for its meaning and unit. The editor tool `render_volume_profile` lists them all for AI assistants.
 
+## Volumetric clouds
+
+A layer of clouds between **Bottom Altitude** and **Bottom Altitude + Thickness** above the planet's surface. Its shape: a weather map (coverage and cloud type at each place, procedural or from a texture) and 3D noise whose threshold depends on the height: a cloud has a flat base and gets narrower upwards, ending in a dome (cumulus); type 0 is a low, flat sheet (stratus), type 1 reaches the top of the layer. The defaults give fair-weather clouds seen from the ground.
+
+| Parameter | What it does | Sensible range (default) |
+|---|---|---|
+| Coverage | how much of the sky is cloudy | 0.2–0.7 (0.45); 1 = nearly the whole sky |
+| Density | how dense (opaque) the clouds are | 0.3–1 (0.6) |
+| Bottom Altitude (m) | the height of the flat bases | 600–2000 (1000) |
+| Thickness (m) | from the base to the highest tops | 800–3000 (1800); more = towering storm clouds |
+| Shape Scale | bigger = smaller billows (3D noise: a 4.5 km tile / scale) | 0.5–2 (1) |
+| Erosion, Erosion Scale | fine noise eating at the edges (ragged rims) and its size | 0.3–0.8 (0.6), 0.5–2 (1) |
+| Wind Speed, Wind Direction | moves the clouds; the tops lean a little with the wind | 0–100 km/h (30) |
+| Ambient / Sun Dimmer | brightness from the sky and from the sun | 0.5–1.5 (1) |
+| Powder Effect | darker edges facing the sun | 0–1 (0.5) |
+| Shadows, Shadow Opacity | the clouds' shadows on the ground (the same shape as the clouds) | (on, 0.8) |
+| Weather Map, Weather Map Size | a texture: red = coverage, green = type (0 flat .. 1 towering); without one the map is procedural | (none), 10–100 km (40) |
+
+Volumes with saved values keep them; profiles that do not override them use the defaults above.
+
 ## Units
 
 Light uses physical units: the sun ([DirectionalLight](api:DirectionalLight)) and the [AmbientLight](api:AmbientLight) in **lux**, point / spot / area lights in **lumens**, sky brightness in **nits**, exposure in **EV100** (a sunny day ~15, overcast ~12, indoors ~7, night ~0). The image is rendered in HDR and *pre-exposed*; automatic exposure measures it on the GPU. Scenes saved before physical units are converted when they are loaded (1 old sun = 100000 lux).

@@ -27,6 +27,26 @@ W każdej klatce każda kamera miesza volume'y, które do niej sięgają: najpie
 
 Najedź na parametr w inspektorze, żeby zobaczyć jego znaczenie i jednostkę. Narzędzie edytora `render_volume_profile` wypisuje je wszystkie dla asystentów AI.
 
+## Chmury wolumetryczne
+
+Warstwa chmur między **Bottom Altitude** a **Bottom Altitude + Thickness** nad powierzchnią planety. Kształt: mapa pogody (pokrycie i typ chmury w danym miejscu, proceduralna albo z tekstury) i szum 3D, którego próg zależy od wysokości: chmura ma płaską podstawę, a ku górze robi się węższa i kończy kopułą (cumulus); typ 0 to niska, płaska warstwa (stratus), typ 1 sięga szczytu warstwy. Domyślne wartości dają chmury pięknej pogody oglądane z ziemi.
+
+| Parametr | Co robi | Sensowny zakres (domyślnie) |
+|---|---|---|
+| Coverage | jaka część nieba jest zachmurzona | 0,2–0,7 (0,45); 1 = prawie całe niebo |
+| Density | jak gęste (nieprzezroczyste) są chmury | 0,3–1 (0,6) |
+| Bottom Altitude (m) | wysokość płaskich podstaw | 600–2000 (1000) |
+| Thickness (m) | od podstawy do najwyższych szczytów | 800–3000 (1800); więcej = wypiętrzone chmury burzowe |
+| Shape Scale | większa = mniejsze kłęby (szum 3D: kafel 4,5 km / skala) | 0,5–2 (1) |
+| Erosion, Erosion Scale | drobny szum zjadający brzegi (postrzępione krawędzie) i jego wielkość | 0,3–0,8 (0,6), 0,5–2 (1) |
+| Wind Speed, Wind Direction | przesuwanie chmur; szczyty lekko pochylają się z wiatrem | 0–100 km/h (30) |
+| Ambient / Sun Dimmer | jasność od nieba i od słońca | 0,5–1,5 (1) |
+| Powder Effect | ciemniejsze brzegi od strony słońca | 0–1 (0,5) |
+| Shadows, Shadow Opacity | cienie chmur na ziemi (ten sam kształt co chmury) | (włączone, 0,8) |
+| Weather Map, Weather Map Size | tekstura: czerwony = pokrycie, zielony = typ (0 płaskie .. 1 wypiętrzone); bez niej mapa jest proceduralna | (brak), 10–100 km (40) |
+
+Wolumeny z zapisanymi wartościami zostają przy swoich; profile, które ich nie nadpisują, używają powyższych wartości domyślnych.
+
 ## Jednostki
 
 Światło ma jednostki fizyczne: słońce ([DirectionalLight](api:DirectionalLight)) i [AmbientLight](api:AmbientLight) w **luksach**, światła punktowe / reflektory / powierzchniowe w **lumenach**, jasność nieba w **nitach**, ekspozycja w **EV100** (słoneczny dzień ~15, pochmurno ~12, wnętrza ~7, noc ~0). Obraz renderowany jest w HDR i *wstępnie naświetlony* (pre-exposure); automatyczna ekspozycja mierzy go na GPU. Sceny zapisane przed jednostkami fizycznymi są przeliczane przy wczytaniu (1 stare słońce = 100000 lx).

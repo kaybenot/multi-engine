@@ -94,34 +94,46 @@ float2 cloudWeather(float3 p)
     float2 xz = p.xz + cloud.wind.xy;
     if (cloud.weather.x > 0.5)
         return weatherMap.SampleLevel(xz * cloud.weather.y, 0).rg;
-    // procedural: large-scale Worley noise (mean ~0.48, deviation ~0.1), thresholded so that about
-    // `coverage` of the sky is covered
-    float n = shapeNoise.SampleLevel(float3(xz * 0.00004, 0.37), 0).g * 0.7 + shapeNoise.SampleLevel(float3(xz * 0.00011, 0.71), 0).b * 0.3;
+    // procedural: Worley noise at two scales (cells of a few kilometers: single clouds and their groups; mean ~0.48,
+    // deviation ~0.1), thresholded so that about `coverage` of the sky is covered. A soft threshold: coverage fades
+    // over a wide band, so the density's own noise shapes the cloud's sides (a sharp one cut vertical walls).
+    float n = shapeNoise.SampleLevel(float3(xz * 0.00005, 0.37), 0).g * 0.6 + shapeNoise.SampleLevel(float3(xz * 0.00014, 0.71), 0).b * 0.4;
     float threshold = 0.48 - 0.4 * (cloud.shape.x - 0.5);
-    float coverage = saturate((n - threshold) / 0.08) * saturate(cloud.shape.x * 4.0);
+    float coverage = saturate((n - threshold + 0.06) / 0.22) * saturate(cloud.shape.x * 4.0);
     float type = shapeNoise.SampleLevel(float3(xz * 0.00002, 0.11), 0).b;
     return float2(coverage, type);
 }
 
-// Density by altitude for a cloud type: thin stratus near the base .. tall cumulus.
+// Density by altitude for a cloud type: thin, flat stratus near the base .. tall cumulus. A quick, smooth rise at
+// the base (a flat bottom) and a round falloff towards the top: with the coverage remap below, a cloud gets narrower
+// with height, so its top is a dome instead of the cut-off column a flat profile makes.
 float cloudHeightGradient(float h, float type)
 {
-    float top = lerp(0.3, 1.0, type);
-    return saturate(cremap(h, 0.0, 0.07, 0.0, 1.0)) * saturate(cremap(h, top * 0.6, top, 1.0, 0.0));
+    float top = lerp(0.25, 1.0, type * type);  // most clouds are low and wide; a few reach the top of the layer
+    float x = saturate(h / top);
+    float base = smoothstep(0.0, 0.1, x);
+    float dome = sqrt(saturate(1.0 - x * x));  // a quarter circle: full in the middle, round at the top
+    return base * dome;
 }
 
 float cloudDensity(float3 p, bool detail)
 {
     float h = cloudAltitudeFraction(p);
     float2 w = cloudWeather(p);
-    if (w.x <= 0.001)
+    // The coverage shrinks with height (the profile): near the top only the strongest billows stay, so a cloud gets
+    // narrower upwards and ends in domes; at its edges (weather coverage fading out) the noise cuts its sides. Scaling
+    // the density by the profile and the weather instead (as before) kept the 2D footprint at every height: columns.
+    float coverage = w.x * cloudHeightGradient(h, w.y);
+    if (coverage <= 0.04)  // nothing of the noise would pass the threshold below: no 3D lookups in clear sky
         return 0.0;
-    float3 q = p + float3(cloud.wind.x, 0, cloud.wind.y) + float3(1, 0, 0) * h * 300.0;  // tops lean with the wind
+    float3 q = p + float3(cloud.wind.x, 0, cloud.wind.y) + float3(1, 0, 0) * h * 200.0;  // tops lean with the wind
     float4 n = shapeNoise.SampleLevel(q * cloud.shape.y, 0);
     float fbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-    float base = cremap(n.r, fbm - 1.0, 1.0, 0.0, 1.0);
-    base *= cloudHeightGradient(h, w.y);
-    base = saturate(cremap(base, 1.0 - w.x, 1.0, 0.0, 1.0)) * w.x;
+    float shape = saturate(cremap(n.r, fbm - 1.0, 1.0, 0.0, 1.0));  // billowy Perlin-Worley, eroded by Worley
+    // That noise lies mostly between 0.72 and 1 (Perlin-Worley is bright, its erosion mild): spread over 0..1 first,
+    // or a fully covered spot is solid and the cloud is its 2D footprint pulled up (the old vertical "columns")
+    shape = saturate((shape - 0.72) / 0.28);
+    float base = saturate(cremap(shape, 1.0 - coverage * 0.95, 1.0, 0.0, 1.0)) * saturate(coverage * 2.0);
     if (base <= 0.0)
         return 0.0;
     if (detail && cloud.shape.z > 0.0)
@@ -137,8 +149,10 @@ float cloudDensity(float3 p, bool detail)
 float cloudHG(float c, float g) { return (1.0 - g * g) / (4.0 * CLOUD_PI * pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5)); }
 float cloudPhase(float c) { return lerp(cloudHG(c, -0.25), cloudHG(c, 0.75), 0.7); }
 
-// Optical depth from p towards the sun through the clouds (a few growing steps).
-float cloudLightDepth(float3 p, float3 l)
+// Optical depth from p towards the sun through the clouds (a few growing steps). `jitter` (0..1, different per
+// pixel and frame) shifts where the steps sample: with only a few of them, fixed positions draw bright and dark
+// streaks along the sun's direction; shifted, the frames' accumulation averages them out.
+float cloudLightDepth(float3 p, float3 l, float jitter = 0.5)
 {
     int steps = int(cloud.light.z);
     float depth = 0.0;
@@ -148,7 +162,7 @@ float cloudLightDepth(float3 p, float3 l)
     {
         float dt = stepLength * (1.0 + float(i) * 0.6);
         t += dt;
-        depth += cloudDensity(p + l * (t - dt * 0.5), i < 3) * dt;
+        depth += cloudDensity(p + l * (t - dt * jitter), i < 3) * dt;
     }
     return depth * cloud.shell.w;
 }
@@ -178,7 +192,8 @@ float4 cloudMarch(float3 o, float3 d, float offset)
         if (density <= 0.0)
             continue;
         float extinction = density * cloud.shell.w;
-        float lightDepth = cloudLightDepth(p, l);
+        // the thin edges of the billows (most of the samples of puffy clouds) are lit almost fully anyway: no light march
+        float lightDepth = density > 0.12 ? cloudLightDepth(p, l, frac(offset + float(i) * 0.618)) : 0.0;
         // Beer with a softer second term for multiple scattering, darker edges facing the sun (powder)
         float beer = max(exp(-lightDepth), exp(-lightDepth * 0.25) * 0.7);
         float powder = lerp(1.0, 1.0 - exp(-extinction * 2.0 * 400.0), cloud.light.x);
