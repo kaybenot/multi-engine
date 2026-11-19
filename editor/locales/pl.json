@@ -1223,6 +1223,8 @@
     "(this step cannot be interrupted)": "(tego kroku nie da się przerwać)",
     "Importing failed: {}": "Import nie powiódł się: {}",
     "Project opened in {:.0f} ms (longest main-thread slice {:.1f} ms):{}": "Projekt otwarty w {:.0f} ms (najdłuższy kawałek na wątku głównym {:.1f} ms):{}",
-    "Loading screen": "Ekran ładowania"
+    "Loading screen": "Ekran ładowania",
+    "Show entity icons": "Pokaż ikony encji",
+    "Entities that nothing renders (no Model: sounds, effects, volumes, empty entities) are an icon in the Scene view, clickable like lights.": "Encje, których nic nie renderuje (bez Model: dźwięki, efekty, wolumeny, puste encje), są w widoku sceny ikoną, którą klika się jak światła."
   }
 }

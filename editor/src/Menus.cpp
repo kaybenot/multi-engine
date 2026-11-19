@@ -696,6 +696,8 @@ void EditorApp::drawPreferences() {
 
     ImGui::SeparatorText(tr("Scene view"));
     changed |= ImGui::Checkbox(tr("Show server-only markers"), &settings_.showServerMarkers);
+    changed |= ImGui::Checkbox(tr("Show entity icons"), &settings_.showEntityIcons);
+    ui::hint(tr("Entities that nothing renders (no Model: sounds, effects, volumes, empty entities) are an icon in the Scene view, clickable like lights."));
     ui::hint(tr("More options: the Gizmos menu in the scene view."));
 
     ImGui::SeparatorText(tr("Graphics"));

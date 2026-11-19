@@ -187,6 +187,50 @@ kartą (wcześniej zwracało błąd).
 
 ---
 
+## Etap 3 — pusta encja nie jest sześcianem
+
+### Stan wyjściowy
+
+`EditorApp::renderScene` (`EditorViewport.cpp`) dawał każdej encji z `Transform` bez `Model` szary
+sześcian (mesh 0), poza kilkoma wyjątkami wpisanymi ręcznie (światła, kamery, sam collider, teren,
+wolumen terenu). Dotyczyło to m.in. pustych encji, `AudioEmitter`, `VisualEffect`, `Volume` i encji z
+samymi komponentami gry. Gra (`collectDrawItems`) rysowała tylko encje z `Model`. W widoku Sceny nie było
+zaznaczania prostokątem (tylko klik), a **F** kadrował tylko encje z meshem.
+
+### Co zrobione
+
+* Zasada ogólna zamiast listy wyjątków: renderer dostaje tylko encje z `Model` (i znaczniki
+  `ServerOnly`). Nowy pakiet z komponentem bez `Model` nie dostanie więc nagle sześcianu.
+* Ikony w nakładce edytora (`drawEntityIcons`) dla encji, których nic nie renderuje: nie `Model`, nie
+  światło ani kamera (mają swoje ikony), nie `ServerOnly` (klocek), nie teren (rysuje go pakiet i jest
+  klikalny przez `raycastScene`). Ikona: głośnik (`AudioEmitter`), skrypt (dane gry w C#), ogólna.
+  Zaznaczona ma kolor akcentu. Respektuje ukrywanie w Hierarchii, wyłącza się w **Gizmo → Pokaż ikony
+  encji** i w Preferencjach (`showEntityIcons`, zapisywane w ustawieniach edytora).
+* Wybór: lista `sceneIcons_` (dawniej `lightIcons_`) obejmuje światła, kamery i nowe ikony; klik
+  wybiera ikonę przed meshem pod nią.
+* **Zaznaczanie prostokątem** w widoku Sceny (przeciągnięcie z pustego miejsca, Ctrl / Shift dodaje):
+  modele i znaczniki według środka obrysu na ekranie, reszta według ikony; zablokowane pomijane. Działa
+  też w trybie gry (wybiera ostatnią).
+* **F** dla encji bez meshu kadruje jej położenie.
+* Narzędzia MCP: `editor_focus_window` (otwiera okno i wysuwa jego kartę) i `view_pick` (co jest w
+  punkcie albo prostokącie widoku Sceny, z zaznaczeniem, jak klik i przeciągnięcie myszą).
+
+### Decyzje
+
+* **Znaczniki `ServerOnly` zostają klockami.** Spawnery i punkty startu mają rozmiar i obrót (klocek
+  pokazuje kierunek i skalę obszaru) i podpis z nazwą; ikona zgubiłaby te informacje. Zostają
+  przełączane osobno (**Pokaż znaczniki tylko-serwera**).
+* Collider bez `Model` dostaje ikonę (dotąd nie był klikalny w widoku, tylko jego szkielet był
+  rysowany).
+
+Zrzuty: `3-before-empty-entity.png` (pusta encja i `AudioEmitter` jako sześciany), `3-after-empty-entity.png`
+(ikony; zaznaczona pusta encja pod gizmem, spawner bez zmian). Klik i prostokąt sprawdzone
+nowym narzędziem MCP `view_pick` (ta sama logika co mysz, współrzędne 0..1 widoku): prostokąt na cały
+widok zwraca Floor, Cube, Spawner, Empty i Sound, klik w ikonę głośnika zwraca Sound. Samo przeciąganie
+myszą nie było klikane ręcznie (wymagałoby przejęcia okna).
+
+---
+
 ## Decyzje
 
 ### Etap 1

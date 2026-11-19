@@ -1305,6 +1305,72 @@ void EditorApp::registerPlayTools() {
     });
 
     tools_.add({
+        .name = "editor_focus_window",
+        .title = "Show an editor window",
+        .description = "Opens an editor window and brings its tab to the front (on the next frame), e.g. before a screenshot or to show "
+                       "the user something. Ids: Viewport (Scene view), Game, Hierarchy, Inspector, Content (Project), Console, Network, "
+                       "PlaySettings, ProjectSettings, BuildSettings, PackageManager, InputActions, Events, Prefs, Maps, Instances, "
+                       "CodeEditor, Preferences, AiAssistants, and the ids of package windows.",
+        .input = ToolSchema().string("id", "Window id, e.g. 'Inspector'", true),
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                const std::string id = args.string("id");
+                if (id.empty() || id.size() > 64) throw ToolError("Give a window id, e.g. 'Inspector'.");
+                if (id != "Viewport") windowOpen(id) = true;  // the Scene view is always there
+                focusTabRequest_ = id;
+                return ToolResult::text("Window " + id + " is shown from the next frame.");
+            },
+    });
+
+    tools_.add({
+        .name = "view_pick",
+        .title = "Pick in the scene view",
+        .description = "What is at a point of the Scene view, or inside a rectangle (box selection), exactly as a click or a drag of the "
+                       "mouse would pick it: models by their mesh (a rectangle: by the center of their bounds), lights, cameras and "
+                       "entities without a model by their icon; locked entities are skipped. Coordinates are 0..1 across the view "
+                       "(0,0 = top left). Selects what it found unless select = false.",
+        .input = ToolSchema()
+                     .number("x", "Point (or the rectangle's first corner), 0..1 from the left", true)
+                     .number("y", "0..1 from the top", true)
+                     .number("x2", "The rectangle's other corner (optional: without it, a point)")
+                     .number("y2", "")
+                     .boolean("select", "Select what was found (default true)"),
+        .readOnly = false,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireProject();
+                if (viewportSize_.x <= 1 || viewportSize_.y <= 1) throw ToolError("The Scene view is not on screen.");
+                auto at = [&](double x, double y) {
+                    return ImVec2(viewportOrigin_.x + static_cast<float>(x) * viewportSize_.x, viewportOrigin_.y + static_cast<float>(y) * viewportSize_.y);
+                };
+                const ImVec2 a = at(args.number("x"), args.number("y"));
+                std::vector<EntityId> found;
+                if (args.has("x2") && args.has("y2")) {
+                    const ImVec2 b = at(args.number("x2"), args.number("y2"));
+                    found = entitiesInRect(ImVec2(std::min(a.x, b.x), std::min(a.y, b.y)), ImVec2(std::max(a.x, b.x), std::max(a.y, b.y)));
+                } else {
+                    EntityId hit = pick(a);
+                    for (const SceneIcon& icon : sceneIcons_)
+                        if ((icon.screen.x - a.x) * (icon.screen.x - a.x) + (icon.screen.y - a.y) * (icon.screen.y - a.y) < 14.0f * 14.0f &&
+                            (session_ || !edit_.meta(icon.entity).locked))
+                            hit = icon.entity;
+                    if (hit != kInvalidEntity) found.push_back(hit);
+                }
+                if (args.boolean("select", true)) {
+                    if (session_) selected_ = found.empty() ? kInvalidEntity : found.back();
+                    else managedSelect(found);
+                }
+                json list = json::array();
+                World* world = viewedWorld();
+                for (EntityId e : found) {
+                    const Name* n = world && world->alive(e) ? world->get<Name>(e) : nullptr;
+                    list.push_back({{"id", e}, {"name", n ? std::string(n->text) : std::string()}});
+                }
+                return ToolResult::json({{"entities", list}});
+            },
+    });
+
+    tools_.add({
         .name = "view_camera",
         .title = "Scene view camera",
         .description = "Reads or moves the editor's scene view camera (what the user and view_screenshot see in edit mode). "

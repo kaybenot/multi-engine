@@ -170,6 +170,27 @@ bool EditorApp::packageRaycast(Vec3 origin, Vec3 direction, float& distance, Ent
     return any;
 }
 
+std::vector<EntityId> EditorApp::entitiesInRect(ImVec2 lo, ImVec2 hi) const {
+    std::vector<EntityId> out;
+    auto inside = [&](ImVec2 p) { return p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y; };
+    auto take = [&](EntityId e) {
+        if (!session_ && edit_.meta(e).locked) return;
+        if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+    };
+    // models and markers: the center of their bounds on screen; lights, cameras, empty entities: their icon
+    for (const DrawRef& ref : drawn_) {
+        Vec3 mn, mx;
+        scene_->meshBounds(ref.mesh, mn, mx);
+        const auto& in = ref.instance;
+        const Vec3 local{(mn.x + mx.x) * 0.5f * in.scale[0], (mn.y + mx.y) * 0.5f * in.scale[1], (mn.z + mx.z) * 0.5f * in.scale[2]};
+        ImVec2 c;
+        if (overlayProject(Vec3{in.position[0], in.position[1], in.position[2]} + me::rotate(quatFromYawPitchRoll(in.yaw, in.pitch, in.roll), local), c) && inside(c)) take(ref.entity);
+    }
+    for (const SceneIcon& icon : sceneIcons_)
+        if (inside(icon.screen)) take(icon.entity);
+    return out;
+}
+
 void EditorApp::focusOn(EntityId e) {
     for (const DrawRef& ref : drawn_) {
         if (ref.entity != e) continue;
@@ -180,6 +201,49 @@ void EditorApp::focusOn(EntityId e) {
         Vec3 center{in.position[0], in.position[1] + (mn.y + mx.y) * 0.5f * in.scale[1], in.position[2]};
         camera_.focus(center, std::clamp(size * 2.5f, 4.0f, 400.0f));
         return;
+    }
+    // no mesh (an icon): its position
+    if (World* world = const_cast<EditorApp*>(this)->viewedWorld(); world && world->alive(e))
+        if (const Transform* t = world->get<Transform>(e)) camera_.focus(t->position, 6.0f);
+}
+
+void EditorApp::drawEntityIcons(World& world, ImDrawList* draw) {
+    if (!settings_.showEntityIcons) return;
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId transformId = reg.idOf(kTransformName);
+    const ComponentId modelId = reg.idOf(kModelName);
+    const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
+    // drawn by its package and clickable through EditorPackage::raycastScene: no icon needed
+    const ComponentId terrainId = reg.idOf("MultiEngine.Terrain");
+    const ComponentId audioId = reg.idOf("MultiEngine.AudioEmitter");
+    if (transformId == kInvalidComponent) return;
+    ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr;
+    const float size = ImGui::GetFontSize() * 0.95f;
+    for (EntityId e : world.entitiesWith(transformId)) {
+        if (modelId != kInvalidComponent && world.has(modelId, e)) continue;
+        if (serverOnlyId != kInvalidComponent && world.has(serverOnlyId, e)) continue;  // the purple marker block
+        if (terrainId != kInvalidComponent && world.has(terrainId, e)) continue;
+        if (render::isLightOnly(world, e, modelId) || render::isCameraOnly(world, e, modelId)) continue;  // their own icons
+        if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;
+        Transform t = *static_cast<const Transform*>(world.get(transformId, e));
+        if (viewer) viewer->sampleTransform(e, t);
+        ImVec2 c;
+        if (!overlayProject(t.position, c)) continue;
+        // what kind of thing it is: a sound, the game's own data (C#), anything else
+        ui::Icon icon = ui::Icon::Entity;
+        if (audioId != kInvalidComponent && world.has(audioId, e)) icon = ui::Icon::Audio;
+        else if (const std::vector<ComponentId>* components = world.componentsOf(e))
+            for (ComponentId id : *components)
+                if (componentIcon(reg.get(id).name) == ui::Icon::Script) {
+                    icon = ui::Icon::Script;
+                    break;
+                }
+        const bool selectedOne = e == selected_ && !inspectAsset_;
+        const ImU32 color = selectedOne ? ui::accentColor() : IM_COL32(205, 210, 220, 210);
+        draw->AddCircleFilled(c, size * 0.75f, IM_COL32(25, 27, 32, selectedOne ? 230 : 170), 20);
+        draw->AddCircle(c, size * 0.75f, color, 20, selectedOne ? 2.0f : 1.0f);
+        ui::drawIcon(draw, icon, c, size * 0.8f, color);
+        sceneIcons_.push_back({e, c});
     }
 }
 
@@ -259,6 +323,8 @@ void EditorApp::drawViewportToolbar() {
     if (ui::toolbarDropdown("gizmos", Icon::Eye, tr("Gizmos"), tr("What is drawn over the scene"))) ImGui::OpenPopup("gizmos");
     if (ImGui::BeginPopup("gizmos")) {
         if (ImGui::MenuItem(tr("Show server-only markers"), nullptr, &settings_.showServerMarkers)) saveSettings();
+        if (ImGui::MenuItem(tr("Show entity icons"), nullptr, &settings_.showEntityIcons)) saveSettings();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Entities that nothing renders (no Model: sounds, effects, volumes, empty entities) are an icon in the Scene view, clickable like lights."));
         ImGui::MenuItem(tr("Show hidden entities"), nullptr, &showHiddenEntities_);
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Gizmos); });
         ImGui::EndPopup();
@@ -414,7 +480,7 @@ void EditorApp::drawViewport() {
 
     // --- lights have no mesh: an icon to see and click them; the selected one shows its shape
     // (sun: direction, point: range, spot: cone, area: the emitting surface)
-    lightIcons_.clear();
+    sceneIcons_.clear();
     if (World* world = viewedWorld()) {
         const ComponentRegistry& reg = world->registry();
         const ComponentId transformId = reg.idOf(kTransformName);
@@ -481,7 +547,7 @@ void EditorApp::drawViewport() {
                             line3(ortho ? nearRect[i] : t.position, farRect[i], lineColor, 1.0f);
                         }
                     }
-                    lightIcons_.push_back({e, c});
+                    sceneIcons_.push_back({e, c});
                     continue;
                 }
                 const ImU32 color = selectedOne ? IM_COL32(255, 220, 90, 255) : IM_COL32(255, 220, 90, 170);
@@ -548,9 +614,10 @@ void EditorApp::drawViewport() {
                     draw->AddCircleFilled(c, 8.0f, IM_COL32(120, 150, 190, selectedOne ? 255 : 170), 16);
                     draw->AddCircle(c, 8.0f, color, 16, 1.5f);
                 }
-                lightIcons_.push_back({e, c});
+                sceneIcons_.push_back({e, c});
             }
         }
+        drawEntityIcons(*world, draw);
     }
 
     // --- labels of server-only markers (spawners, start points, ...)
@@ -607,21 +674,51 @@ void EditorApp::drawViewport() {
     const bool overUi = ImGui::IsAnyItemHovered();
     viewportActive_ = hovered || ImGui::IsWindowFocused();
 
-    // --- picking (play mode too: the entities of the world in the view)
+    // --- picking (play mode too: the entities of the world in the view): a click selects what is under the
+    // mouse (icons are on top of the scene), a drag from empty space selects everything in the rectangle
+    const ImVec2 mouse = ImGui::GetMousePos();
     if (hovered && !overUi && !overGizmo && !tool.captureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        EntityId hit = pick(ImGui::GetMousePos());
-        const ImVec2 mouse = ImGui::GetMousePos();
-        for (const LightIcon& icon : lightIcons_)  // icons are on top of the scene
-            if ((icon.screen.x - mouse.x) * (icon.screen.x - mouse.x) + (icon.screen.y - mouse.y) * (icon.screen.y - mouse.y) < 14.0f * 14.0f &&
-                (session_ || !edit_.meta(icon.entity).locked))
-                hit = icon.entity;
-        if (session_) {
-            selected_ = hit;
-            inspectAsset_ = false;
-        } else {
-            clickSelect(hit, io.KeyCtrl || io.KeyShift, false);  // Ctrl/Shift+click: add to the selection
-        }
+        boxSelecting_ = true;
+        boxStart_ = mouse;
         ImGui::SetWindowFocus();
+    }
+    if (boxSelecting_ && (tool.captureMouse || ImGuizmo::IsUsing())) boxSelecting_ = false;
+    if (boxSelecting_) {
+        const bool dragged = std::abs(mouse.x - boxStart_.x) > 4.0f || std::abs(mouse.y - boxStart_.y) > 4.0f;
+        const ImVec2 lo(std::min(boxStart_.x, mouse.x), std::min(boxStart_.y, mouse.y)), hi(std::max(boxStart_.x, mouse.x), std::max(boxStart_.y, mouse.y));
+        if (dragged) {
+            draw->AddRectFilled(lo, hi, ui::accentColor(0.15f));
+            draw->AddRect(lo, hi, ui::accentColor(0.8f));
+        }
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            boxSelecting_ = false;
+            const bool add = io.KeyCtrl || io.KeyShift;
+            if (!dragged) {
+                EntityId hit = pick(mouse);
+                for (const SceneIcon& icon : sceneIcons_)
+                    if ((icon.screen.x - mouse.x) * (icon.screen.x - mouse.x) + (icon.screen.y - mouse.y) * (icon.screen.y - mouse.y) < 14.0f * 14.0f &&
+                        (session_ || !edit_.meta(icon.entity).locked))
+                        hit = icon.entity;
+                if (session_) {
+                    selected_ = hit;
+                    inspectAsset_ = false;
+                } else {
+                    clickSelect(hit, add, false);  // Ctrl/Shift+click: add to the selection
+                }
+            } else {
+                std::vector<EntityId> inside = entitiesInRect(lo, hi);
+                if (session_) {
+                    selected_ = inside.empty() ? kInvalidEntity : inside.back();
+                    inspectAsset_ = false;
+                } else {
+                    syncSelection();
+                    std::vector<EntityId> chosen = add ? selection_ : std::vector<EntityId>{};
+                    for (EntityId e : inside)
+                        if (std::find(chosen.begin(), chosen.end(), e) == chosen.end()) chosen.push_back(e);
+                    managedSelect(chosen);
+                }
+            }
+        }
     }
 
     // --- keys (view hovered or focused)
@@ -682,9 +779,6 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         const ComponentId transformId = reg.idOf(kTransformName);
         const ComponentId modelId = reg.idOf(kModelName);
         const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
-        const ComponentId colliderId = reg.idOf(kColliderName);
-        // drawn by their package (me.terrain: terrains by the renderer, volumes as outlines): no placeholder
-        const ComponentId terrainId = reg.idOf("MultiEngine.Terrain"), terrainVolumeId = reg.idOf("MultiEngine.TerrainVolume");
         ClientHost* viewer = session_ ? playClient(viewedPlayWorld_) : nullptr;
         const bool selectionVisible = !inspectAsset_;
 
@@ -693,10 +787,9 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
             if (viewer && interpolate_) viewer->sampleTransform(e, t);
             const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world->get(modelId, e)) : nullptr;
             const bool marker = serverOnlyId != kInvalidComponent && world->has(serverOnlyId, e);
-            if (!model && !marker && colliderId != kInvalidComponent && world->has(colliderId, e)) continue;  // collision only: wireframe
-            if (!model && ((terrainId != kInvalidComponent && world->has(terrainId, e)) || (terrainVolumeId != kInvalidComponent && world->has(terrainVolumeId, e))))
-                continue;
-            if (!model && !marker && (render::isLightOnly(*world, e, modelId) || render::isCameraOnly(*world, e, modelId))) continue;  // icon overlay
+            // Only what renders is drawn: an entity without a Model is nothing for the renderer (lights, cameras and
+            // empty entities get an icon in the overlay, colliders a wireframe, terrains are drawn by their package).
+            if (!model && !marker) continue;
             if (marker && !session_ && !settings_.showServerMarkers) continue;
             if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;  // hidden in the Hierarchy
 
@@ -718,17 +811,14 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
                 item.layers = model->layers;
                 unpackColor(model->tint, in.color);
                 render::applySkinPose(*world, e, item);  // play mode: the client's pose (package me.animation)
-            } else if (marker) {  // spawners, player starts, ...: a small purple block
-                item.castShadows = false;  // editor-only markers
+            } else {  // ServerOnly without a model (spawners, player starts, ...): a small purple block, editor only
+                item.castShadows = false;
                 in.scale[0] *= 0.8f;
                 in.scale[1] *= 0.4f;
                 in.scale[2] *= 0.8f;
                 in.color[0] = 0.62f;
                 in.color[1] = 0.38f;
                 in.color[2] = 1.0f;
-            } else {  // no model: grey placeholder
-                in.color[0] = in.color[1] = 0.62f;
-                in.color[2] = 0.68f;
             }
             if (viewer && world->owner(e) == viewer->id()) {  // this client's own character
                 in.color[0] *= 0.7f;

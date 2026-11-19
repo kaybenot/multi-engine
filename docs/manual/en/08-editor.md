@@ -90,6 +90,10 @@ The Project window has a folder tree (the `Scripts` areas say where they run), a
 
 Their tools are toolbars at the top of the view: transform tool (W/E/R), world or local axes, snapping (with its steps in the menu next to it), **Gizmos** (what is drawn over the scene), the Scene camera (speed, field of view, reset), and on the right which world is shown. A toolbar that does not fit scrolls with the mouse wheel. C# `[ToolbarItem("Scene")]` adds buttons here.
 
+Only what has a rendering component is drawn (`Model`; terrain and water are drawn by their packages). An entity without one (empty, a sound, an effect, a volume, game logic only) is nothing for the renderer, in the Scene view and in the Game view alike; in the Scene view it has a small icon at its position (a speaker for `AudioEmitter`, a script for the game's C# data, a generic one otherwise), selected with a click like lights and cameras. Icons of entities hidden in the Hierarchy are not drawn; **Gizmos → Show entity icons** (and Preferences) turns them off. `ServerOnly` entities without a model (spawners, start points) stay a purple block with their name (**Gizmos → Show server-only markers**).
+
+A click selects what is under the cursor (icons are above the scene); dragging from empty space selects everything in the rectangle: models by the center of their bounds, the others by their icon. Ctrl or Shift adds to the selection, locked entities are skipped. **F** frames the selected entity, one without a model too.
+
 ## Servers: maps and instances
 
 **Window → Server → Instances** shows a server's maps, their running instances (players, entities, awake simulation cells, tick time, memory) and the players in each. Buttons open an instance of a map, lock or close an instance, move a player to another instance or kick them. With package me.auth every player shows their account (name, account id, provider) and can be banned (an hour, a day, a week, a month, forever). The **Server** list at the top chooses whose:

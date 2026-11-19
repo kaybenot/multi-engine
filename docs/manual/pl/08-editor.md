@@ -90,6 +90,10 @@ Okno Project ma drzewo folderów (obszary `Scripts` mówią, gdzie działają), 
 
 Ich narzędzia są na paskach na górze widoku: narzędzie transformacji (W/E/R), osie świata albo lokalne, przyciąganie (kroki w menu obok), **Gizmo** (co jest rysowane na scenie), kamera Sceny (prędkość, pole widzenia, reset), a po prawej, który świat jest pokazany. Pasek, który się nie mieści, przewija się kółkiem myszy. C# `[ToolbarItem("Scene")]` dodaje tu przyciski.
 
+Rysowane jest tylko to, co ma komponent renderujący (`Model`; teren i woda rysują swoje pakiety). Encja bez niego (pusta, dźwięk, efekt, wolumen, sama logika gry) nie jest niczym dla renderera, ani w widoku Sceny, ani w Grze; w widoku Sceny ma małą ikonę w swoim położeniu (głośnik dla `AudioEmitter`, skrypt dla danych gry w C#, ogólna dla reszty), którą zaznacza się kliknięciem jak światła i kamery. Ikony ukryte w Hierarchii nie są rysowane; wyłącza je **Gizmo → Pokaż ikony encji** (i Preferencje). Encje `ServerOnly` bez modelu (spawnery, punkty startu) zostają fioletowym klockiem z nazwą (**Gizmo → Pokaż znaczniki tylko-serwera**).
+
+Kliknięcie zaznacza to, co jest pod kursorem (ikony są nad sceną); przeciągnięcie z pustego miejsca zaznacza wszystko w prostokącie: modele według środka ich obrysu, pozostałe według ikony. Ctrl albo Shift dodaje do zaznaczenia, zablokowane encje są pomijane. **F** kadruje zaznaczoną encję, także taką bez modelu.
+
 ## Serwery: mapy i instancje
 
 **Okno → Serwer → Instancje** pokazuje mapy serwera, ich uruchomione instancje (gracze, encje, obudzone komórki symulacji, czas ticku, pamięć) i graczy w każdej z nich. Przyciski otwierają instancję mapy, blokują lub zamykają instancję, przenoszą gracza do innej instancji albo go wyrzucają. Z pakietem me.auth każdy gracz pokazuje swoje konto (nazwę, id konta, dostawcę) i można go zbanować (na godzinę, dzień, tydzień, miesiąc, na zawsze). Lista **Serwer** na górze wybiera, czyj to serwer:

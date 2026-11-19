@@ -18,8 +18,8 @@ class ClientHost;
 
 namespace me::render {
 
-// Per-instance data of an entity: transform + model (tint, mesh). Entities without a Model
-// are drawn as a grey cube.
+// Per-instance data of an entity: transform + model (tint, mesh). Only entities with a Model are drawn (an entity
+// without one is nothing for the renderer; the editor shows it as an icon).
 inline DrawItem makeDrawItem(SceneRenderer& renderer, const Transform& t, const Model* model) {
     DrawItem item;
     SceneInstance& in = item.instance;
@@ -37,9 +37,7 @@ inline DrawItem makeDrawItem(SceneRenderer& renderer, const Transform& t, const 
         item.layers = model->layers;
         for (int i = 0; i < 4; ++i) in.color[i] = static_cast<float>((model->tint >> (i * 8)) & 255) / 255.0f;
     } else {
-        in.color[0] = in.color[1] = 0.62f;
-        in.color[2] = 0.68f;
-        in.color[3] = 1.0f;
+        in.color[0] = in.color[1] = in.color[2] = in.color[3] = 1.0f;
     }
     return item;
 }

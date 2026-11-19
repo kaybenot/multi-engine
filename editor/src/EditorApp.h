@@ -560,11 +560,19 @@ private:
     World* gameWorld();        // its world; in edit mode the edited scene
     render::SceneView currentSceneView();  // camera + lighting of the scene view right now
     bool overlayProject(Vec3 world, ImVec2& screen) const;  // false when behind or far off screen
-    struct LightIcon {
+    struct SceneIcon {  // a light, a camera or an entity without a model in the Scene view's overlay
         EntityId entity;
         ImVec2 screen;
     };
-    std::vector<LightIcon> lightIcons_;  // drawn this frame, for picking
+    std::vector<SceneIcon> sceneIcons_;  // drawn this frame, for picking
+    // Entities that nothing renders (no Model, not a light or camera, not drawn by a package): a small icon at
+    // their position, clickable like a light's (EditorViewport.cpp). Gizmos menu: "Show entity icons".
+    void drawEntityIcons(World& world, ImDrawList* draw);
+    // What lies inside a rectangle of the Scene view (box selection): models by the center of their bounds, the
+    // others by their icon. Locked entities are left out.
+    std::vector<EntityId> entitiesInRect(ImVec2 lo, ImVec2 hi) const;
+    bool boxSelecting_ = false;
+    ImVec2 boxStart_{0, 0};
 
     // ---- viewport helpers
     bool viewportRay(ImVec2 mouse, Vec3& origin, Vec3& direction) const;
