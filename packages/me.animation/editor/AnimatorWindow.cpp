@@ -417,8 +417,8 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
         if (canvasHovered && hit(s)) hoveredState = s;
         ImU32 fill = s < 0 ? IM_COL32(55, 95, 140, 255) : isDefault ? IM_COL32(150, 95, 40, 255) : IM_COL32(70, 72, 78, 255);
         if (s >= 0 && s == liveState) fill = IM_COL32(60, 140, 80, 255);
-        dl->AddRectFilled(a, b, fill, 6.0f);
-        dl->AddRect(a, b, selected ? IM_COL32(255, 200, 90, 255) : fadingTo ? IM_COL32(120, 220, 140, 255) : IM_COL32(25, 25, 28, 255), 6.0f,
+        dl->AddRectFilled(a, b, fill, ::me::editor::ui::rounding(::me::editor::ui::Shape::Node));
+        dl->AddRect(a, b, selected ? IM_COL32(255, 200, 90, 255) : fadingTo ? IM_COL32(120, 220, 140, 255) : IM_COL32(25, 25, 28, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node),
                     selected || fadingTo ? 2.5f : 1.0f);
         const char* text = s < 0 ? tr("Any State") : c_.states[static_cast<size_t>(s)].name.c_str();
         const ImVec2 ts = ImGui::CalcTextSize(text);

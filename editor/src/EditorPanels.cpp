@@ -361,7 +361,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             const ImVec2 at = ImGui::GetCursorScreenPos();
             const ImVec4 c = syncColor(f.mode);
             ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x, at.y + 3), ImVec2(at.x + 3, at.y + ImGui::GetFrameHeight() - 3),
-                                                      ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, f.mode == SyncMode::None ? 0.35f : 0.95f)), 1.5f);
+                                                      ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, f.mode == SyncMode::None ? 0.35f : 0.95f)), ui::rounding(ui::Shape::Grab));
             ImGui::Dummy(ImVec2(3, 1));
             ImGui::SameLine(0, fs * 0.4f);
         }

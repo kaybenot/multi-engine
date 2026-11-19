@@ -7,6 +7,7 @@
 
 #include <imgui_internal.h>  // ImRect, BeginDragDropTargetCustom
 
+#include "me/editor/EditorUi.h"
 #include "VfxEditorUi.h"
 #include "VfxGraphEditor.h"
 #include "me/core/Log.h"
@@ -418,7 +419,7 @@ void VfxGraphEditor::drawContext(Node& node, Layout& l) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float z = graph().zoom;
     const float fontSize = ImGui::GetFontSize();
-    const float rounding = 8.0f * z;
+    const float rounding = ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z;
     const bool selected = selection_.count(node.id) > 0;
     const std::string error = errorOf(node.id);
     dl->AddRectFilled(ImVec2(l.min.x + 4 * z, l.min.y + 5 * z), ImVec2(l.max.x + 4 * z, l.max.y + 5 * z), IM_COL32(0, 0, 0, 80), rounding);
@@ -462,7 +463,7 @@ void VfxGraphEditor::drawContext(Node& node, Layout& l) {
             const bool off = doc_.disabled(b);
             const bool sel = selection_.count(b) > 0;
             const std::string berr = errorOf(b);
-            const float br = 4.0f * z;
+            const float br = ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame) * z;
             dl->AddRectFilled(L.min, L.max, IM_COL32(46, 47, 54, 255), br);
             dl->AddRectFilled(L.min, ImVec2(L.min.x + 4 * z, L.max.y), L.def ? blockColor(L.def->category) : IM_COL32(90, 90, 90, 255), br,
                               ImDrawFlags_RoundLeft);
@@ -513,7 +514,7 @@ void VfxGraphEditor::drawOperator(Node& node, Layout& l) {
     const float fontSize = ImGui::GetFontSize();
     const bool selected = selection_.count(node.id) > 0;
     const std::string error = errorOf(node.id);
-    const float rounding = 6.0f * z;
+    const float rounding = ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z;
     dl->AddRectFilled(ImVec2(l.min.x + 3 * z, l.min.y + 4 * z), ImVec2(l.max.x + 3 * z, l.max.y + 4 * z), IM_COL32(0, 0, 0, 70), rounding);
     dl->AddRectFilled(l.min, l.max, IM_COL32(38, 39, 44, 245), rounding);
     dl->AddRectFilled(l.min, ImVec2(l.max.x, l.min.y + l.header), operatorColor(l.def ? l.def->category : std::string()), rounding, ImDrawFlags_RoundTop);
@@ -603,8 +604,8 @@ void VfxGraphEditor::drawNotes() {
     const float z = graph().zoom;
     for (const shadergraph::Note& n : graph().notes) {
         const ImVec2 a = toScreen(n.x, n.y), b = toScreen(n.x + n.w, n.y + n.h);
-        dl->AddRectFilled(a, b, IM_COL32(74, 68, 40, 235), 4.0f * z);
-        dl->AddRect(a, b, IM_COL32(150, 136, 70, 255), 4.0f * z);
+        dl->AddRectFilled(a, b, IM_COL32(74, 68, 40, 235), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z);
+        dl->AddRect(a, b, IM_COL32(150, 136, 70, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z);
         const float pad = 8.0f * z;
         dl->PushClipRect(a, b, true);
         dl->AddText(nullptr, ImGui::GetFontSize(), ImVec2(a.x + pad, a.y + pad), IM_COL32(240, 232, 200, 255), n.text.c_str(), nullptr,
@@ -654,7 +655,7 @@ void VfxGraphEditor::drawCanvas() {
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * z);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3 * z, 1 * z));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(3 * z, 2 * z));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * z);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, uiFrameRounding_ * z);
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);  // sizes in graph units
     layoutNodes();
     ImGui::PopFont();

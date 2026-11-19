@@ -597,7 +597,7 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
                 const TerrainLayer& l = m->layers[i];
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 const float s = ImGui::GetFrameHeight();
-                ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + s, at.y + s), layerColor(l), 3.0f);
+                ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + s, at.y + s), layerColor(l), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
                 ImGui::Dummy(ImVec2(s, s));
                 ImGui::SameLine();
                 const bool selected = brush_.tool != BrushTool::RestoreAuto && selectedLayer_ == static_cast<int>(i);

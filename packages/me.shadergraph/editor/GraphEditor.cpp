@@ -1182,7 +1182,7 @@ void GraphEditor::drawPreviewOverlay(ImVec2 canvasMin, ImVec2 canvasMax) {
     const ImVec2 at(canvasMax.x - size - 12, canvasMax.y - size - 40);
     if (at.x < canvasMin.x + 40 || at.y < canvasMin.y + 40) return;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + size + 6, at.y + size + 30), IM_COL32(22, 22, 26, 235), 6.0f);
+    dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + size + 6, at.y + size + 30), IM_COL32(22, 22, 26, 235), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - 24));
     ImGui::TextUnformatted(previewedNode_ ? tr("Preview (node)") : tr("Main Preview"));
     ImGui::SetCursorScreenPos(at);

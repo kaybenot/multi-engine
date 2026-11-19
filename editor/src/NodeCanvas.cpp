@@ -7,6 +7,7 @@
 
 #include <imgui_internal.h>  // ImRect, BeginDragDropTargetCustom
 
+#include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 
 namespace me::editor {
@@ -203,7 +204,7 @@ void NodeCanvas::drawNode(NodeCanvasHost& host, const CanvasNode& node, const Ca
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float fontSize = ImGui::GetFontSize();
     const bool selected = selection_.count(node.id) > 0;
-    const float rounding = 6.0f * z;
+    const float rounding = ui::rounding(ui::Shape::Node) * z;
     dl->AddRectFilled(ImVec2(l.min.x + 3 * z, l.min.y + 4 * z), ImVec2(l.max.x + 3 * z, l.max.y + 4 * z), IM_COL32(0, 0, 0, 70), rounding);  // shadow
     dl->AddRectFilled(l.min, l.max, IM_COL32(38, 39, 44, 245), rounding);
     dl->AddRectFilled(l.min, ImVec2(l.max.x, l.min.y + l.header), node.header, rounding, ImDrawFlags_RoundTop);
@@ -275,7 +276,7 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * z);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3 * z, 1 * z));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(3 * z, 2 * z));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3 * z);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ui::rounding(ui::Shape::Frame) * z);
     // sizes are measured at zoom 1 (graph units)
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);
     layoutNodes(view);

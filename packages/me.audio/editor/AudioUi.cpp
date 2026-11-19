@@ -278,7 +278,7 @@ bool curveEditor(const char* id, AutomationCurve& curve, float xMin, float xMax,
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), 3.0f);
+    dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
     if (xMax <= xMin) xMax = xMin + 1.0f;
     auto toScreen = [&](float x, float y) {
         return ImVec2(p0.x + (x - xMin) / (xMax - xMin) * size.x, p1.y - (std::clamp(y, yMin, yMax) - yMin) / (yMax - yMin) * size.y);

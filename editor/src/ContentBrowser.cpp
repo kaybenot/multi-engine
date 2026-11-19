@@ -616,7 +616,7 @@ void EditorApp::drawContentGrid() {
         // background
         if (selected || hovered)
             draw->AddRectFilled(p, ImVec2(p.x + cell.x, p.y + cell.y), selected ? ui::accentColor(0.35f) : ImGui::GetColorU32(ImGuiCol_HeaderHovered, 0.35f),
-                                ImGui::GetStyle().FrameRounding + 2.0f);
+                                ui::rounding(ui::Shape::Card));
         const AssetType type = isDir ? AssetType::Folder : AssetDatabase::typeFromExtension(path);
         const int typeIndex = path.extension() == ".cs" ? static_cast<int>(AssetType::Script) : static_cast<int>(type);
         // picture: the thumbnail, or the kind's icon
@@ -625,12 +625,12 @@ void EditorApp::drawContentGrid() {
         ImTextureRef picture;
         ImVec2 uv0, uv1;
         if (!isDir && info && thumbnails_ && Thumbnails::supports(info->type) && thumbnails_->get(*info, picture, uv0, uv1)) {
-            draw->AddImageRounded(picture, picMin, picMax, uv0, uv1, IM_COL32_WHITE, contentListView_ ? 2.0f : 6.0f);
+            draw->AddImageRounded(picture, picMin, picMax, uv0, uv1, IM_COL32_WHITE, ui::rounding(contentListView_ ? ui::Shape::Frame : ui::Shape::Card));
             if (!contentListView_)  // the kind as a small icon in the corner
                 ui::drawIcon(draw, ui::assetIcon(typeIndex), ImVec2(picMin.x + fs * 0.7f, picMax.y - fs * 0.7f), fs * 0.75f, ui::assetColor(typeIndex));
         } else {
             if (!contentListView_ && !isDir)
-                draw->AddRectFilled(picMin, picMax, (ui::assetColor(typeIndex) & 0x00FFFFFF) | 0x26000000, 6.0f);
+                draw->AddRectFilled(picMin, picMax, (ui::assetColor(typeIndex) & 0x00FFFFFF) | 0x26000000, ui::rounding(ui::Shape::Card));
             ui::drawIcon(draw, ui::assetIcon(typeIndex), ImVec2((picMin.x + picMax.x) * 0.5f, (picMin.y + picMax.y) * 0.5f),
                          tile * (contentListView_ ? 0.85f : isDir ? 0.7f : 0.5f), ui::assetColor(typeIndex));
             if (!isDir && !contentListView_ && type == AssetType::Unknown) {  // unknown kinds: the extension

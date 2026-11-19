@@ -518,7 +518,7 @@ void EditorApp::drawViewport() {
                 const bool selectedOne = e == selected_ && !inspectAsset_;
                 if (isCamera) {  // a small camera; the selected one shows what it sees (its frustum, up to a few meters)
                     const ImU32 color = selectedOne ? IM_COL32(150, 210, 255, 255) : IM_COL32(150, 210, 255, 170);
-                    draw->AddRectFilled(ImVec2(c.x - 8, c.y - 5), ImVec2(c.x + 4, c.y + 5), color, 2.0f);
+                    draw->AddRectFilled(ImVec2(c.x - 8, c.y - 5), ImVec2(c.x + 4, c.y + 5), color, ui::rounding(ui::Shape::Frame));
                     draw->AddTriangleFilled(ImVec2(c.x + 4, c.y), ImVec2(c.x + 10, c.y - 5), ImVec2(c.x + 10, c.y + 5), color);
                     const auto* cam = cameraId != kInvalidComponent ? static_cast<const Camera*>(world->get(cameraId, e)) : nullptr;
                     if (selectedOne && cam) {
@@ -594,8 +594,8 @@ void EditorApp::drawViewport() {
                             }
                     }
                 } else if (area) {
-                    draw->AddRectFilled(ImVec2(c.x - 6, c.y - 6), ImVec2(c.x + 6, c.y + 6), lightColor(area->color, 255), 2.0f);
-                    draw->AddRect(ImVec2(c.x - 8, c.y - 8), ImVec2(c.x + 8, c.y + 8), color, 2.0f, 1.5f);
+                    draw->AddRectFilled(ImVec2(c.x - 6, c.y - 6), ImVec2(c.x + 6, c.y + 6), lightColor(area->color, 255), ui::rounding(ui::Shape::Frame));
+                    draw->AddRect(ImVec2(c.x - 8, c.y - 8), ImVec2(c.x + 8, c.y + 8), color, ui::rounding(ui::Shape::Frame), 1.5f);
                     // the emitting surface (always: it is the light's size) + where it shines
                     const ImU32 col = selectedOne ? color : IM_COL32(255, 220, 90, 120);
                     if (area->shape == static_cast<uint32_t>(AreaShape::Disc)) {
@@ -632,7 +632,7 @@ void EditorApp::drawViewport() {
             const char* text = n && n->text[0] ? n->text : "ServerOnly";
             ImVec2 size = ImGui::CalcTextSize(text);
             ImVec2 pos(viewportOrigin_.x + sx * viewportSize_.x - size.x * 0.5f, viewportOrigin_.y + sy * viewportSize_.y - size.y);
-            draw->AddRectFilled(ImVec2(pos.x - 4, pos.y - 1), ImVec2(pos.x + size.x + 4, pos.y + size.y + 1), IM_COL32(40, 20, 60, 170), 3.0f);
+            draw->AddRectFilled(ImVec2(pos.x - 4, pos.y - 1), ImVec2(pos.x + size.x + 4, pos.y + size.y + 1), IM_COL32(40, 20, 60, 170), ui::rounding(ui::Shape::Pill, size.y + 2));
             draw->AddText(pos, IM_COL32(215, 180, 255, 255), text);
         }
     }

@@ -107,7 +107,7 @@ bool beginPanel(const char* id, ImVec2 pos, ImVec2 align = ImVec2(0, 0)) {
     ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_PopupBg);
     bg.w = 0.95f;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, bg);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ::me::editor::ui::rounding(::me::editor::ui::Shape::Card));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(5, 5));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(3, 3));
     const bool open = ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize | ImGuiChildFlags_Borders,
@@ -124,11 +124,11 @@ void endPanel(const char* id) {
 void colorSwatch(uint32_t c, float size) {
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList* d = ImGui::GetWindowDrawList();
-    d->AddRectFilled(p, ImVec2(p.x + size, p.y + size), IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, 255), 3.0f);
+    d->AddRectFilled(p, ImVec2(p.x + size, p.y + size), IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
     // the checker of prototype textures, faintly
     const float h = size * 0.5f;
-    d->AddRectFilled(p, ImVec2(p.x + h, p.y + h), IM_COL32(0, 0, 0, 28), 3.0f, ImDrawFlags_RoundTopLeft);
-    d->AddRectFilled(ImVec2(p.x + h, p.y + h), ImVec2(p.x + size, p.y + size), IM_COL32(0, 0, 0, 28), 3.0f, ImDrawFlags_RoundBottomRight);
+    d->AddRectFilled(p, ImVec2(p.x + h, p.y + h), IM_COL32(0, 0, 0, 28), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame), ImDrawFlags_RoundTopLeft);
+    d->AddRectFilled(ImVec2(p.x + h, p.y + h), ImVec2(p.x + size, p.y + size), IM_COL32(0, 0, 0, 28), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame), ImDrawFlags_RoundBottomRight);
     ImGui::Dummy(ImVec2(size, size));
 }
 
@@ -460,7 +460,7 @@ void ModelerEditor::drawPalette() {
         colorSwatch(palette[i].color, size);
         ImGui::EndGroup();
         if (static_cast<int>(i) == settings_.palette)
-            ImGui::GetWindowDrawList()->AddRect(ImVec2(p.x - 2, p.y - 2), ImVec2(p.x + size + 2, p.y + size + 2), ui::accentColor(), 4.0f, 2.0f);
+            ImGui::GetWindowDrawList()->AddRect(ImVec2(p.x - 2, p.y - 2), ImVec2(p.x + size + 2, p.y + size + 2), ui::accentColor(), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame), 2.0f);
         if (ImGui::IsItemClicked()) {
             settings_.palette = static_cast<int>(i);
             saveSettings();

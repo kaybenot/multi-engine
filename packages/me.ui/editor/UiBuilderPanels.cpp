@@ -577,7 +577,7 @@ struct BuilderPanels {
                 const bool clicked = ImGui::InvisibleButton("##a", ImVec2(s, s));
                 const bool active = l.anchorMin.x == kMin[col] && l.anchorMax.x == kMax[col] && l.anchorMin.y == kMin[row] && l.anchorMax.y == kMax[row];
                 const ImU32 frame = ImGui::IsItemHovered() || active ? editor::ui::accentColor() : IM_COL32(120, 125, 135, 255);
-                d->AddRect(ImVec2(p.x + 3, p.y + 3), ImVec2(p.x + s - 3, p.y + s - 3), frame, 2.0f);
+                d->AddRect(ImVec2(p.x + 3, p.y + 3), ImVec2(p.x + s - 3, p.y + s - 3), frame, ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
                 const float x0 = p.x + 3 + (s - 6) * kMin[col], x1 = p.x + 3 + (s - 6) * kMax[col];
                 const float y0 = p.y + 3 + (s - 6) * kMin[row], y1 = p.y + 3 + (s - 6) * kMax[row];
                 const ImU32 mark = IM_COL32(255, 210, 80, 255);

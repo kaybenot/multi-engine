@@ -156,7 +156,7 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
     ImGui::InvisibleButton("##plot", size);
     const bool open = ImGui::IsItemClicked();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, b, IM_COL32(24, 25, 30, 255), 3.0f);
+    dl->AddRectFilled(a, b, IM_COL32(24, 25, 30, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
     auto plot = [&](ImVec2 min, ImVec2 max, float t, float v) {
         return ImVec2(min.x + t * (max.x - min.x), max.y - (v - lo) / std::max(hi - lo, 1e-4f) * (max.y - min.y));
     };
@@ -168,7 +168,7 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
         dl->AddLine(prev, p, IM_COL32(120, 220, 255, 255), 1.5f);
         prev = p;
     }
-    dl->AddRect(a, b, IM_COL32(70, 72, 82, 255), 3.0f);
+    dl->AddRect(a, b, IM_COL32(70, 72, 82, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
     ImGui::SetItemTooltip("%s", tr("Click to edit the curve."));
     if (open) {
         ImGui::OpenPopup("curveEditor");
@@ -353,7 +353,7 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
     const ImVec2 at(canvasMax.x - w - 12, canvasMin.y + 34);
     if (at.x < canvasMin.x + 40 || at.y + h + 90 > canvasMax.y) return;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + w + 6, at.y + h + 88), IM_COL32(20, 20, 24, 240), 6.0f);
+    dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + w + 6, at.y + h + 88), IM_COL32(20, 20, 24, 240), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - 24));
     ImGui::TextUnformatted(tr("Preview"));
     ImGui::SetCursorScreenPos(ImVec2(at.x + w - 46, at.y - 25));  // SameLine(x) counts from the canvas, not from here

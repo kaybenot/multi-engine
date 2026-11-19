@@ -315,7 +315,7 @@ void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
             if (x1 < o.x + labelW || x0 > o.x + labelW + width) continue;
             float zy = y + static_cast<float>(z.depth) * rowH;
             const std::string& name = capture_.names[z.name];
-            draw->AddRectFilled(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), zoneColor(name), 2.0f);
+            draw->AddRectFilled(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), zoneColor(name), ::me::editor::ui::rounding(::me::editor::ui::Shape::Grab));
             if (x1 - x0 > 30.0f) {
                 std::string text = name + "  " + formatMs(static_cast<double>(z.duration()) / 1e6);
                 draw->PushClipRect(ImVec2(std::max(x0, o.x + labelW), zy), ImVec2(x1, zy + rowH), true);

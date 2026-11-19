@@ -472,10 +472,10 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
                 hovered = static_cast<int>(i);
                 onEdge = mouse.x >= x1 - kEdge;
             }
-            dl->AddRectFilled(ImVec2(x0, l0.y + 2), ImVec2(x1, l1.y - 2), trackColor(ti, track.mute ? 0.25f : 0.55f), 4.0f);
+            dl->AddRectFilled(ImVec2(x0, l0.y + 2), ImVec2(x1, l1.y - 2), trackColor(ti, track.mute ? 0.25f : 0.55f), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
             if (in.loop && in.length <= 0.0f)  // plays until the event stops
                 dl->AddRectFilledMultiColor(ImVec2(x1 - 24, l0.y + 2), ImVec2(x1, l1.y - 2), trackColor(ti, 0.55f), 0, 0, trackColor(ti, 0.55f));
-            dl->AddRect(ImVec2(x0, l0.y + 2), ImVec2(x1, l1.y - 2), selected ? IM_COL32(255, 255, 255, 255) : trackColor(ti), 4.0f, selected ? 2.0f : 1.0f);
+            dl->AddRect(ImVec2(x0, l0.y + 2), ImVec2(x1, l1.y - 2), selected ? IM_COL32(255, 255, 255, 255) : trackColor(ti), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame), selected ? 2.0f : 1.0f);
             // label: name or the first sound, the condition below
             std::string label = in.name;
             if (label.empty() && !in.sounds.empty())

@@ -293,6 +293,53 @@ działa na wątku głównym po rejestracji typów.
 
 ---
 
+## Etap 5 — domyślny motyw: kanciasty, z ustawień użytkownika, respektowany wszędzie
+
+### Stan wyjściowy
+
+Motywy w `EditorUi.cpp` (`builtinThemes()`, domyślny „Multi Dark”), `applyTheme` wymuszało
+`ScrollbarRounding = max(frame, 2) × 2` (pasek przewijania zawsze zaokrąglony), `ui::badge` rysował
+pigułki (`box.y × 0.5`), a ok. 40 miejsc w edytorze i pakietach miało zaokrąglenie wpisane liczbą
+(węzły grafów 6–8 × zoom, karty i miniatury 6, chipy, panele nad widokami, ikony w widoku Sceny).
+Ustawienia użytkownika: `settings.json` → motyw własny „ZAJEBISTY STYL” (`Themes/ZAJEBISTY STYL.json`,
+odczytany tylko do odczytu).
+
+### Co zrobione
+
+* **Motyw „Multi”** (pierwszy na liście, domyślny dla nowych instalacji: `EditorSettings::theme`):
+  kolory, akcent, czcionka 16, odstępy, ramki i kolumna nazw dokładnie z motywu użytkownika, wszystkie
+  zaokrąglenia 0 (także tych, które w pliku użytkownika miały 1: okna, karty, popupy). Ustawienie
+  użytkownika (`theme` w jego `settings.json`) nie zostało zmienione: jego edytor dalej używa jego
+  własnego motywu, „Multi” wybiera się w Ustawieniach → Wygląd.
+* **Jedno źródło prawdy**: `ui::rounding(ui::Shape)` (`Frame`, `Window`, `Popup`, `Tab`, `Grab`,
+  `Scrollbar`, `Pill`, `Node`, `Card`), z DPI i skalą motywu; `Pill` z wysokością chipa (najwyżej
+  połowa). Nowe pola motywu: `scrollbarRounding` (< 0 = jak dotąd, dla starych plików), `pillRounding`,
+  `nodeRounding`, `cardRounding`; zapis i odczyt w plikach motywów (stare pliki: wartości domyślne, czyli
+  wygląd jak przedtem). Wymuszenie `ScrollbarRounding` usunięte.
+* Wszystkie literały zaokrągleń zamienione (edytor: picker, okno Projekt, edytor kodu, widok Sceny,
+  kanwa węzłów, chipy; pakiety: VFX Graph, Animator, Audio Designer, Modeler, Profiler, Shader Graph,
+  Terrain, Terrain Graph, UI Builder). Okna C# rysują widżetami edytora (bez własnych zaokrągleń).
+* Edytor motywów: „Zaokrąglenie narożników” ustawia wszystkie (0 = kanciasto wszędzie), „Narożniki” —
+  każdy rodzaj osobnym suwakiem.
+* **Zabezpieczenie**: test `editor_tools_tests` „rounding comes from the theme” przegląda `editor/` i
+  `packages/*/editor`: argument zaokrąglenia `AddRect`, `AddRectFilled`, `PathRect`, `AddImageRounded`,
+  `drawAssetPicture` i wartość `PushStyleVar(ImGuiStyleVar_*Rounding)` nie może zawierać liczby różnej
+  od 0 (ani dodanej do zaokrąglenia z motywu, np. `FrameRounding + 2`), chyba że komentarz
+  `rounding-ok` podaje powód. Test przy pierwszym uruchomieniu znalazł dwa pominięte miejsca.
+  Zasada opisana w podręczniku (Edytor → Motywy).
+* Przy okazji: flaga edytora `--user-dir <folder>` (ustawienia, motywy, układ i adres MCP w innym
+  folderze niż `%APPDATA%`), żeby testy i zrzuty nie dotykały ustawień użytkownika.
+
+Zrzuty: `5-after-multi-editor.png` / `5-after-multi-hub.png` (Multi: chipy „Server + clients” i
+„Gameplay”, węzły Shader Graph, karty kanciaste) i `5-rounded-multi-dark-*.png` (motyw zaokrąglony:
+pigułki, zaokrąglone węzły).
+
+Gdzie zostały kształty z zaokrągleniem niezależnym od motywu: rysunki ikon (`ui::drawIcon`: folder,
+kamera itd. to glify, nie elementy interfejsu) i UI gry w pakiecie me.ui (`UiRender.cpp`: zaokrąglenia
+z dokumentów `.meui`, nie z edytora).
+
+---
+
 ## Decyzje
 
 ### Etap 1

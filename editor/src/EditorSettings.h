@@ -24,7 +24,7 @@ struct EditorSettings {
     // own choice), "--rhi=vulkan", "--rhi=vulkan --tier=compat", "--rhi=webgpu", "--rhi=webgpu-d3d11", ...
     std::vector<std::string> runClientGraphics;
     int autosaveSeconds = 60;                 // recovery copy of an unsaved scene (0 = off)
-    std::string theme = "Multi Dark";
+    std::string theme = "Multi";
     bool compatPreview = false;               // Preferences > Graphics: the editor draws with the Compat tier (after a restart)
     bool sortImportedFiles = true;            // files dropped on Assets/ go into Assets/Models, Textures, ... by kind         // Preferences > Appearance (built-in or <settings>/Themes/<name>.json)
     std::map<std::string, bool> windows;      // window id -> open (Window menu)

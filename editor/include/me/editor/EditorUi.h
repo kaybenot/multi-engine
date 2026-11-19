@@ -112,6 +112,10 @@ struct Theme {
     float fontSize = 16.0f;             // unscaled, in points
     float uiScale = 1.0f;               // on top of the monitor's DPI scale
     float windowRounding = 4.0f, frameRounding = 3.0f, tabRounding = 3.0f, grabRounding = 3.0f, popupRounding = 4.0f;
+    float scrollbarRounding = -1.0f;  // < 0: follows the fields (max(frame, 2) x 2), as before the setting existed
+    float pillRounding = 100.0f;      // chips and badges ("Server + clients"); at most half their height: large = a pill
+    float nodeRounding = 6.0f;        // nodes of graph canvases (Shader Graph, VFX, Terrain Graph, Animator, Audio)
+    float cardRounding = 6.0f;        // cards and pictures (Hub, Project window, previews, overlays in views)
     float framePaddingX = 6.0f, framePaddingY = 4.0f, itemSpacingX = 8.0f, itemSpacingY = 5.0f;
     float windowBorder = 1.0f, frameBorder = 0.0f;
     float labelColumn = 0.4f;           // property grid: share of the width for names
@@ -119,6 +123,23 @@ struct Theme {
 };
 
 const std::vector<Theme>& builtinThemes();
+
+// Corner rounding of the editor's shapes, from the current theme (in pixels, with the monitor's and the theme's
+// scale). Every rectangle the editor and its packages draw takes its rounding from here (or from ImGui's style),
+// never from a number in the code: a theme with no rounding is square everywhere. Guarded by a test
+// (editor_tools_tests: "rounding comes from the theme").
+enum class Shape {
+    Frame,      // fields, buttons, small boxes and markers
+    Window,     // windows and child areas
+    Popup,      // popups, tooltips, floating panels over views
+    Tab,
+    Grab,       // slider grabs, small bars
+    Scrollbar,
+    Pill,       // chips and badges: pass their height (clamped to half of it)
+    Node,       // nodes of graph canvases (multiply by the canvas zoom)
+    Card,       // cards, thumbnails and pictures
+};
+float rounding(Shape shape, float height = 0.0f);
 // The current theme (after applyTheme).
 const Theme& currentTheme();
 // Makes `theme` the editor's look. dpiScale: the monitor's content scale.

@@ -1235,6 +1235,22 @@
     "The material is drawn with the error material: {}.": "Materiał jest rysowany materiałem błędu: {}.",
     "the model is not imported or its mesh file cannot be read": "model nie jest zaimportowany albo nie da się odczytać pliku siatki",
     "not a material or shader graph": "to nie jest materiał ani shader graph",
-    "the material has no shader graph": "materiał nie ma shader graphu"
+    "the material has no shader graph": "materiał nie ma shader graphu",
+    "Every kind of corner at once (0 = square everywhere). The kinds one by one: Corners below.": "Wszystkie rodzaje narożników naraz (0 = wszędzie kanciasto). Każdy osobno: Narożniki niżej.",
+    "Corners": "Narożniki",
+    "Windows": "Okna",
+    "Windows and areas inside them.": "Okna i obszary w nich.",
+    "Fields and buttons": "Pola i przyciski",
+    "Also small boxes and markers.": "Także małe ramki i znaczniki.",
+    "Menus, popups and tooltips": "Menu, popupy i podpowiedzi",
+    "Also panels floating over views.": "Także panele unoszące się nad widokami.",
+    "Slider grabs": "Uchwyty suwaków",
+    "Scrollbars": "Paski przewijania",
+    "Chips and badges": "Chipy i plakietki",
+    "\"Server + clients\" and other labels; at most half their height (the maximum is a pill).": "„Serwer + klienci” i inne etykiety; najwyżej połowa ich wysokości (maksimum to pigułka).",
+    "Graph nodes": "Węzły grafów",
+    "Shader Graph, VFX Graph, Terrain Graph, Animator, Audio Designer.": "Shader Graph, VFX Graph, Terrain Graph, Animator, Audio Designer.",
+    "Cards and pictures": "Karty i obrazki",
+    "Hub, thumbnails in the Project window, previews.": "Hub, miniatury w oknie Projekt, podglądy."
   }
 }

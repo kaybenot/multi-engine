@@ -11,6 +11,9 @@
 #include <chrono>
 #include <cstdio>
 #include <thread>
+#include <regex>
+#include <cctype>
+#include <cstring>
 
 #include <nlohmann/json.hpp>
 
@@ -841,6 +844,109 @@ static void testEditorTask() {
     fs::remove_all(parent, ec);
 }
 
+// Every rectangle the editor and its packages draw takes its corner rounding from the theme (ui::rounding(),
+// ImGui's style) and never from a number in the code: otherwise a square theme gets round corners somewhere.
+// Checks the rounding argument of AddRect / AddRectFilled / PathRect / AddImageRounded / drawAssetPicture and the
+// value of PushStyleVar(ImGuiStyleVar_*Rounding) in editor/ and packages/*/editor. An argument with a number other
+// than 0 and no rounding in it ("3.0f", "box.y * 0.5f") fails, unless the line (or the one above) says
+// "rounding-ok" with the reason (e.g. the shape of an icon glyph).
+static void testRoundingFromTheme() {
+    namespace fs = std::filesystem;
+    const fs::path root = ME_SOURCE_DIR;
+    std::vector<fs::path> folders = {root / "editor" / "src", root / "editor" / "include"};
+    std::error_code ec;
+    for (const auto& p : fs::directory_iterator(root / "packages", ec))
+        if (fs::is_directory(p.path() / "editor", ec)) folders.push_back(p.path() / "editor");
+    struct Call {
+        const char* name;
+        int argument;  // 0-based index of the rounding argument
+    };
+    const Call calls[] = {{"AddRect(", 3}, {"AddRectFilled(", 3}, {"PathRect(", 2}, {"AddImageRounded(", 6}, {"drawAssetPicture(", 3}};
+    // the arguments of a call starting at `open` (just after its '('); empty when the call does not close
+    auto argumentsAt = [](const std::string& text, size_t open) {
+        std::vector<std::string> args(1);
+        int depth = 0;
+        for (size_t i = open; i < text.size(); ++i) {
+            const char c = text[i];
+            if (c == '(' || c == '{' || c == '[') ++depth;
+            if (c == ')' || c == '}' || c == ']') {
+                if (depth == 0) return args;
+                --depth;
+            }
+            if (c == ',' && depth == 0) args.emplace_back();
+            else args.back() += c;
+        }
+        return std::vector<std::string>{};
+    };
+    auto literalRounding = [](std::string arg) {
+        // what is inside rounding(...) is its own business (a chip's height, ...)
+        for (size_t at = arg.find("rounding("); at != std::string::npos; at = arg.find("rounding(", at + 9)) {
+            size_t end = at + 9;
+            for (int depth = 1; end < arg.size() && depth > 0; ++end) depth += arg[end] == '(' ? 1 : arg[end] == ')' ? -1 : 0;
+            arg.replace(at + 9, end - 1 - (at + 9), "");
+        }
+        // rounding(...), style.FrameRounding, a rounding variable: fine when only scaled (x zoom), not when a number is added
+        if (arg.find("ounding") != std::string::npos)
+            return std::regex_search(arg, std::regex(R"([+-]\s*(0*[1-9][0-9]*\.?[0-9]*|0*\.[0-9]*[1-9][0-9]*)f?)"));
+        // a number other than 0 (0, 0.0f, 0.f are fine)
+        for (size_t i = 0; i < arg.size(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(arg[i])) || (i > 0 && (std::isalnum(static_cast<unsigned char>(arg[i - 1])) || arg[i - 1] == '_'))) continue;
+            size_t j = i;
+            double value = 0;
+            while (j < arg.size() && (std::isdigit(static_cast<unsigned char>(arg[j])) || arg[j] == '.')) ++j;
+            try {
+                value = std::stod(arg.substr(i, j - i));
+            } catch (...) {
+            }
+            if (value != 0.0) return true;
+            i = j;
+        }
+        return false;
+    };
+    int offenders = 0, checked = 0;
+    for (const fs::path& folder : folders)
+        for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string ext = it->path().extension().string();
+            if (ext != ".cpp" && ext != ".h") continue;
+            std::ifstream in(it->path(), std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            auto lineOf = [&](size_t at) { return 1 + std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(at), '\n'); };
+            auto exempt = [&](size_t at) {
+                const size_t lineStart = text.rfind('\n', at);
+                const size_t prevStart = lineStart == std::string::npos || lineStart == 0 ? 0 : text.rfind('\n', lineStart - 1);
+                const size_t lineEnd = text.find('\n', at);
+                const std::string around = text.substr(prevStart == std::string::npos ? 0 : prevStart,
+                                                       (lineEnd == std::string::npos ? text.size() : lineEnd) - (prevStart == std::string::npos ? 0 : prevStart));
+                return around.find("rounding-ok") != std::string::npos;
+            };
+            auto report = [&](size_t at, const std::string& what) {
+                ++offenders;
+                std::printf("  %s:%lld: rounding not from the theme: %s\n", pathToUtf8(it->path().lexically_relative(root)).c_str(),
+                            static_cast<long long>(lineOf(at)), what.c_str());
+            };
+            for (const Call& call : calls)
+                for (size_t at = text.find(call.name); at != std::string::npos; at = text.find(call.name, at + 1)) {
+                    if (at > 0 && (std::isalnum(static_cast<unsigned char>(text[at - 1])) || text[at - 1] == '_')) continue;  // e.g. myAddRect(
+                    const std::vector<std::string> args = argumentsAt(text, at + std::strlen(call.name));
+                    if (args.size() <= static_cast<size_t>(call.argument)) continue;  // no rounding given: square
+                    if (text.compare(at > 5 ? at - 5 : 0, 5, "void ") == 0 || args[0].find("const ") != std::string::npos) continue;  // a declaration
+                    ++checked;
+                    const std::string& arg = args[static_cast<size_t>(call.argument)];
+                    if (literalRounding(arg) && !exempt(at)) report(at, std::string(call.name) + arg + ")");
+                }
+            const std::string push = "PushStyleVar(ImGuiStyleVar_";
+            for (size_t at = text.find(push); at != std::string::npos; at = text.find(push, at + 1)) {
+                const std::vector<std::string> args = argumentsAt(text, at + std::strlen("PushStyleVar("));
+                if (args.size() < 2 || args[0].find("Rounding") == std::string::npos) continue;
+                ++checked;
+                if (literalRounding(args[1]) && !exempt(at)) report(at, args[0] + " = " + args[1]);
+            }
+        }
+    std::printf("  %d rounded shapes checked\n", checked);
+    CHECK(checked > 50);
+    CHECK(offenders == 0);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -858,7 +964,8 @@ int main() {
                           {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
                           {"generated part of AGENTS.md", testAiGuideSection},
                           {"project last change (hub)", testProjectLastChange},
-                          {"editor tasks, opening a project without a window", testEditorTask}};
+                          {"editor tasks, opening a project without a window", testEditorTask},
+                          {"rounding comes from the theme", testRoundingFromTheme}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

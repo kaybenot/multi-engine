@@ -6,6 +6,7 @@
 
 #include "CSharpLexer.h"
 #include "CodeEditor.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 
@@ -1345,7 +1346,7 @@ void CodeEditor::drawCompletion(OpenDoc& d, ImVec2 caret) {
             const char* letter = kindLetter(item.kind, kindColor);
             ImDrawList* draw = ImGui::GetWindowDrawList();
             const float h = rowHeight - 2;
-            draw->AddRectFilled(ImVec2(rowPos.x + 2, rowPos.y + 3), ImVec2(rowPos.x + h - 2, rowPos.y + h - 3), (kindColor & 0x00FFFFFF) | 0x40000000, 3.0f);
+            draw->AddRectFilled(ImVec2(rowPos.x + 2, rowPos.y + 3), ImVec2(rowPos.x + h - 2, rowPos.y + h - 3), (kindColor & 0x00FFFFFF) | 0x40000000, ui::rounding(ui::Shape::Frame));
             ImVec2 ls = ImGui::CalcTextSize(letter);
             draw->AddText(ImVec2(rowPos.x + (h - ls.x) * 0.5f, rowPos.y + (h - ls.y) * 0.5f), kindColor, letter);
             draw->AddText(ImVec2(rowPos.x + h + 4, rowPos.y + (h - ImGui::GetTextLineHeight()) * 0.5f), IM_COL32(220, 220, 220, 255), item.label.c_str());

@@ -623,7 +623,7 @@ bool TerrainGraphEditor::drawCurve(Curve& curve) {
     const float w = std::min(ImGui::GetContentRegionAvail().x, 280.0f), h = w * 0.6f;
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(at, ImVec2(at.x + w, at.y + h), IM_COL32(24, 25, 30, 255), 4.0f);
+    dl->AddRectFilled(at, ImVec2(at.x + w, at.y + h), IM_COL32(24, 25, 30, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Card));
     float lo = 0.0f, hi = 1.0f, x0 = 0.0f, x1 = 1.0f;
     for (const auto& [x, y] : curve.points) lo = std::min(lo, y), hi = std::max(hi, y), x0 = std::min(x0, x), x1 = std::max(x1, x);
     auto toScreen = [&](float x, float y) {

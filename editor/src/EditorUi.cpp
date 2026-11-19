@@ -526,7 +526,7 @@ void endToolbar() {
         const float barW = std::max(20.0f, w * w / content);
         const float x = window->Pos.x + (w - barW) * (ImGui::GetScrollX() / maxX);
         const float y = window->Pos.y + window->Size.y - 3.0f;
-        d->AddRectFilled(ImVec2(x, y), ImVec2(x + barW, y + 2.0f), ImGui::GetColorU32(ImGuiCol_ScrollbarGrab), 1.0f);
+        d->AddRectFilled(ImVec2(x, y), ImVec2(x + barW, y + 2.0f), ImGui::GetColorU32(ImGuiCol_ScrollbarGrab), rounding(Shape::Grab));
     }
     d->AddLine(ImVec2(window->Pos.x + ImGui::GetScrollX() * 0, window->Pos.y + window->Size.y - 1),
                ImVec2(window->Pos.x + window->Size.x, window->Pos.y + window->Size.y - 1), ImGui::GetColorU32(ImGuiCol_Border));
@@ -687,8 +687,8 @@ void badge(const char* text, ImU32 color) {
     const ImVec2 box(size.x + padX * 2, h - style.FramePadding.y);
     const float y = pos.y + (h - box.y) * 0.5f;
     ImDrawList* d = ImGui::GetWindowDrawList();
-    d->AddRectFilled(ImVec2(pos.x, y), ImVec2(pos.x + box.x, y + box.y), (color & 0x00FFFFFF) | 0x40000000, box.y * 0.5f);
-    d->AddRect(ImVec2(pos.x, y), ImVec2(pos.x + box.x, y + box.y), (color & 0x00FFFFFF) | 0xA0000000, box.y * 0.5f);
+    d->AddRectFilled(ImVec2(pos.x, y), ImVec2(pos.x + box.x, y + box.y), (color & 0x00FFFFFF) | 0x40000000, rounding(Shape::Pill, box.y));
+    d->AddRect(ImVec2(pos.x, y), ImVec2(pos.x + box.x, y + box.y), (color & 0x00FFFFFF) | 0xA0000000, rounding(Shape::Pill, box.y));
     d->AddText(ImVec2(pos.x + padX, y + (box.y - size.y) * 0.5f), color, text);
     ImGui::Dummy(ImVec2(box.x, h));
 }
@@ -844,12 +844,24 @@ Theme darkTheme(const char* name, ImVec4 bg, ImVec4 panel, ImVec4 frame, ImVec4 
     return t;
 }
 
+// The default theme: the look the editor was tuned to (dark greys, a blue accent, compact spacing) and square
+// everywhere: no rounding on any window, field, tab, popup, scrollbar, chip, graph node or card.
+Theme multiTheme() {
+    static const char* kJson = R"json({"accent":"#4a90f0ff","borders":{"frame":0,"window":1},"colors":{"Border":"#161618ff","BorderShadow":"#00000000","Button":"#3a3c42ff","ButtonActive":"#4a90f0cc","ButtonHovered":"#4d5158ff","CheckMark":"#4a90f0ff","CheckboxSelectedBg":"#28323cff","ChildBg":"#1e1f2200","DockingEmptyBg":"#191a1cff","DockingPreview":"#4a90f099","DragDropTarget":"#4a90f0ff","DragDropTargetBg":"#00000000","FrameBg":"#323439ff","FrameBgActive":"#494b53ff","FrameBgHovered":"#3f4147ff","Header":"#4a90f059","HeaderActive":"#4a90f0a6","HeaderHovered":"#4a90f080","InputTextCursor":"#ffffffff","MenuBarBg":"#1e1e21ff","ModalWindowDimBg":"#cccccc59","NavCursor":"#4a90f0ff","NavWindowingDimBg":"#cccccc33","NavWindowingHighlight":"#ffffffb3","PlotHistogram":"#e6b300ff","PlotHistogramHovered":"#ff9900ff","PlotLines":"#9c9c9cff","PlotLinesHovered":"#ff6e59ff","PopupBg":"#292b2efa","ResizeGrip":"#4a90f033","ResizeGripActive":"#4a90f0ff","ResizeGripHovered":"#4a90f099","ScrollbarBg":"#24252800","ScrollbarGrab":"#4b4e56ff","ScrollbarGrabActive":"#4a90f0ff","ScrollbarGrabHovered":"#5f636cff","Separator":"#141416ff","SeparatorActive":"#4a90f0ff","SeparatorHovered":"#4a90f0b3","SliderGrab":"#4382d8ff","SliderGrabActive":"#4a90f0ff","Tab":"#1d1e20ff","TabDimmed":"#1d1e20ff","TabDimmedSelected":"#222326ff","TabDimmedSelectedOverline":"#4a90f000","TabHovered":"#323438ff","TabSelected":"#242528ff","TabSelectedOverline":"#4a90f0ff","TableBorderLight":"#1d1e20ff","TableBorderStrong":"#161618ff","TableHeaderBg":"#2b2c30ff","TableRowBg":"#00000000","TableRowBgAlt":"#ffffff06","Text":"#dee0e4ff","TextDisabled":"#7a7b7dff","TextLink":"#4296faff","TextSelectedBg":"#4a90f059","TitleBg":"#1d1e20ff","TitleBgActive":"#202124ff","TitleBgCollapsed":"#1d1e20ff","TreeLines":"#6e6e8080","UnsavedMarker":"#ffffffff","WindowBg":"#242528ff"},"fontSize":16,"labelColumn":0.4,"light":false,"name":"Multi","rounding":{"window":0,"frame":0,"tab":0,"grab":0,"popup":0,"scrollbar":0,"pill":0,"node":0,"card":0},"spacing":{"framePadding":[5.09,3.09],"itemSpacing":[6.86,3.86]},"uiScale":1})json";
+    Theme t;
+    themeFromJson(json::parse(kJson), t);
+    t.builtin = true;
+    return t;
+}
+
 }  // namespace
 
 const std::vector<Theme>& builtinThemes() {
     static const std::vector<Theme> themes = [] {
         std::vector<Theme> list;
-        // the default: neutral greys with a blue accent
+        // the default: dark greys with a blue accent, square everywhere (no rounding at all)
+        list.push_back(multiTheme());
+        // neutral greys with a blue accent, softly rounded
         list.push_back(darkTheme("Multi Dark", rgb(36, 37, 40), rgb(30, 31, 34), rgb(50, 52, 57), rgb(74, 144, 240), rgb(222, 224, 228)));
         // softer, warmer grey with an orange accent
         Theme graphite = darkTheme("Graphite", rgb(48, 48, 48), rgb(42, 42, 42), rgb(62, 62, 62), rgb(240, 150, 60), rgb(218, 218, 218));
@@ -896,6 +908,27 @@ const Theme& currentTheme() {
     return g_theme;
 }
 
+float rounding(Shape shape, float height) {
+    const Theme& t = currentTheme();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float scale = style.FontScaleDpi * std::clamp(t.uiScale, 0.5f, 3.0f);
+    switch (shape) {
+        case Shape::Frame: return style.FrameRounding;
+        case Shape::Window: return style.WindowRounding;
+        case Shape::Popup: return style.PopupRounding;
+        case Shape::Tab: return style.TabRounding;
+        case Shape::Grab: return style.GrabRounding;
+        case Shape::Scrollbar: return style.ScrollbarRounding;
+        case Shape::Pill: {
+            const float r = std::max(t.pillRounding, 0.0f) * scale;
+            return height > 0.0f ? std::min(r, height * 0.5f) : r;
+        }
+        case Shape::Node: return std::max(t.nodeRounding, 0.0f) * scale;
+        case Shape::Card: return std::max(t.cardRounding, 0.0f) * scale;
+    }
+    return 0.0f;
+}
+
 ImU32 accentColor(float alpha) {
     ImVec4 c = currentTheme().accent;
     c.w *= alpha;
@@ -916,7 +949,7 @@ void applyTheme(const Theme& theme, float dpiScale) {
     fresh.TabRounding = theme.tabRounding;
     fresh.GrabRounding = theme.grabRounding;
     fresh.PopupRounding = theme.popupRounding;
-    fresh.ScrollbarRounding = std::max(theme.frameRounding, 2.0f) * 2.0f;
+    fresh.ScrollbarRounding = theme.scrollbarRounding >= 0.0f ? theme.scrollbarRounding : std::max(theme.frameRounding, 2.0f) * 2.0f;
     fresh.FramePadding = ImVec2(theme.framePaddingX, theme.framePaddingY);
     fresh.ItemSpacing = ImVec2(theme.itemSpacingX, theme.itemSpacingY);
     fresh.WindowBorderSize = theme.windowBorder;
@@ -955,7 +988,8 @@ json themeToJson(const Theme& t) {
                 {"accent", hex},
                 {"fontSize", t.fontSize},
                 {"uiScale", t.uiScale},
-                {"rounding", {{"window", t.windowRounding}, {"frame", t.frameRounding}, {"tab", t.tabRounding}, {"grab", t.grabRounding}, {"popup", t.popupRounding}}},
+                {"rounding", {{"window", t.windowRounding}, {"frame", t.frameRounding}, {"tab", t.tabRounding}, {"grab", t.grabRounding}, {"popup", t.popupRounding},
+                              {"scrollbar", t.scrollbarRounding}, {"pill", t.pillRounding}, {"node", t.nodeRounding}, {"card", t.cardRounding}}},
                 {"spacing", {{"framePadding", {t.framePaddingX, t.framePaddingY}}, {"itemSpacing", {t.itemSpacingX, t.itemSpacingY}}}},
                 {"borders", {{"window", t.windowBorder}, {"frame", t.frameBorder}}},
                 {"labelColumn", t.labelColumn},
@@ -995,6 +1029,11 @@ bool themeFromJson(const json& j, Theme& t) {
         t.tabRounding = num(*it, "tab", t.tabRounding);
         t.grabRounding = num(*it, "grab", t.grabRounding);
         t.popupRounding = num(*it, "popup", t.popupRounding);
+        // newer settings (files from before keep the look they had: the defaults below)
+        t.scrollbarRounding = num(*it, "scrollbar", t.scrollbarRounding);
+        t.pillRounding = num(*it, "pill", t.pillRounding);
+        t.nodeRounding = num(*it, "node", t.nodeRounding);
+        t.cardRounding = num(*it, "card", t.cardRounding);
     }
     if (auto it = j.find("spacing"); it != j.end() && it->is_object()) {
         if (auto p = it->find("framePadding"); p != it->end() && p->is_array() && p->size() == 2)

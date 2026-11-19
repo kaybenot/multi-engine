@@ -98,8 +98,8 @@ bool isRound(ShapeKind k) {
 void label(ImDrawList* draw, ImVec2 at, const char* text, ImU32 border = IM_COL32(74, 144, 240, 255)) {
     const ImVec2 size = ImGui::CalcTextSize(text);
     const ImVec2 a(at.x - size.x * 0.5f - 6, at.y - size.y * 0.5f - 3), b(at.x + size.x * 0.5f + 6, at.y + size.y * 0.5f + 3);
-    draw->AddRectFilled(a, b, IM_COL32(30, 31, 34, 235), 4.0f);
-    draw->AddRect(a, b, border, 4.0f);
+    draw->AddRectFilled(a, b, IM_COL32(30, 31, 34, 235), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
+    draw->AddRect(a, b, border, ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
     draw->AddText(ImVec2(a.x + 6, a.y + 3), IM_COL32(222, 224, 228, 255), text);
 }
 

@@ -91,7 +91,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
     const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
     ImDrawList* d = ImGui::GetWindowDrawList();
     const float pic = h - 4.0f;
-    drawAssetPicture(info, ImVec2(pos.x + 2, pos.y + 2), ImVec2(pos.x + 2 + pic, pos.y + 2 + pic), 3.0f);
+    drawAssetPicture(info, ImVec2(pos.x + 2, pos.y + 2), ImVec2(pos.x + 2 + pic, pos.y + 2 + pic), ui::rounding(ui::Shape::Frame));
     std::string name;
     ImU32 nameColor = ImGui::GetColorU32(ImGuiCol_Text);
     if (!value) {
@@ -117,7 +117,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
             const float big = fs * 6;
             const ImVec2 at = ImGui::GetCursorScreenPos();
             ImGui::Dummy(ImVec2(big, big));
-            drawAssetPicture(info, at, ImVec2(at.x + big, at.y + big), 6.0f);
+            drawAssetPicture(info, at, ImVec2(at.x + big, at.y + big), ui::rounding(ui::Shape::Card));
             ImGui::TextUnformatted(info->relative.c_str());
             ImGui::TextDisabled("%s", assetTypeName(info->type));
             if (!assetTypeAllowed(mask, info->type)) ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.25f, 1), "%s", trf("This field expects: {}", expects).c_str());
@@ -234,7 +234,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     if (a && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", a->relative.c_str());
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     const float inset = fs * 0.4f;
-                    if (a) drawAssetPicture(a, ImVec2(at.x + inset, at.y + inset), ImVec2(at.x + tile - inset, at.y + tile - inset), 6.0f);
+                    if (a) drawAssetPicture(a, ImVec2(at.x + inset, at.y + inset), ImVec2(at.x + tile - inset, at.y + tile - inset), ui::rounding(ui::Shape::Card));
                     else ui::drawIcon(dl, icon, ImVec2(at.x + tile * 0.5f, at.y + tile * 0.5f), tile * (icon == Icon::Close ? 0.3f : 0.45f),
                                       icon == Icon::Close ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : ui::accentColor());
                     // the name, at most two lines
@@ -252,7 +252,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     ImGui::PushID(static_cast<int>(cid ^ (cid >> 32)));
                     const ImVec2 at = ImGui::GetCursorScreenPos();
                     if (ImGui::Selectable("##row", cid == value, ImGuiSelectableFlags_SpanAvailWidth, ImVec2(0, row))) choose(cid);
-                    drawAssetPicture(a, ImVec2(at.x, at.y), ImVec2(at.x + row, at.y + row), 3.0f);
+                    drawAssetPicture(a, ImVec2(at.x, at.y), ImVec2(at.x + row, at.y + row), ui::rounding(ui::Shape::Frame));
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     dl->AddText(ImVec2(at.x + row + 6, at.y + (row - fs) * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
                     const float lw = ImGui::CalcTextSize(label.c_str()).x;

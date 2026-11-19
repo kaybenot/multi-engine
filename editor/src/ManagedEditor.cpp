@@ -607,7 +607,7 @@ bool EditorApp::managedEntityField(uint32_t* entity) {
 void EditorApp::managedAssetPreview(uint64_t id, float size) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(size, size));
-    drawAssetPicture(assets_.find(id), at, ImVec2(at.x + size, at.y + size), 6.0f);
+    drawAssetPicture(assets_.find(id), at, ImVec2(at.x + size, at.y + size), ui::rounding(ui::Shape::Card));
     if (const AssetInfo* info = assets_.find(id); info && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", info->relative.c_str());
 }
 

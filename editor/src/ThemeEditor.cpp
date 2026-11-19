@@ -49,11 +49,14 @@ void EditorApp::drawAppearancePreferences() {
         apply |= ui::sliderFloat("##scale", &themeDraft_.uiScale, 0.75f, 1.5f, "%.2fx", 0.5f, 3.0f, 0.01f);
         ui::propertyRow(tr("Accent color"), tr("Selection, active buttons, checkboxes."));
         apply |= ImGui::ColorEdit4("##accent", &themeDraft_.accent.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
-        ui::propertyRow(tr("Corner rounding"));
+        ui::propertyRow(tr("Corner rounding"), tr("Every kind of corner at once (0 = square everywhere). The kinds one by one: Corners below."));
         float rounding = themeDraft_.frameRounding;
         if (ui::sliderFloat("##rounding", &rounding, 0.0f, 8.0f, "%.0f", 0.0f, 12.0f, 0.1f)) {
             themeDraft_.frameRounding = themeDraft_.grabRounding = rounding;
-            themeDraft_.windowRounding = themeDraft_.popupRounding = themeDraft_.tabRounding = std::min(rounding + 1.0f, 12.0f);
+            themeDraft_.windowRounding = themeDraft_.popupRounding = themeDraft_.tabRounding = rounding > 0.0f ? std::min(rounding + 1.0f, 12.0f) : 0.0f;
+            themeDraft_.scrollbarRounding = rounding > 0.0f ? std::max(rounding, 2.0f) * 2.0f : 0.0f;
+            themeDraft_.pillRounding = rounding > 0.0f ? 100.0f : 0.0f;
+            themeDraft_.nodeRounding = themeDraft_.cardRounding = rounding > 0.0f ? std::min(rounding * 2.0f, 12.0f) : 0.0f;
             apply = true;
         }
         ui::propertyRow(tr("Spacing"));
@@ -78,6 +81,41 @@ void EditorApp::drawAppearancePreferences() {
             apply = true;
         }
         ui::endProperties();
+    }
+    // every kind of corner on its own (ui::rounding: ui::Shape)
+    if (ImGui::TreeNode(tr("Corners"))) {
+        if (ui::beginProperties("##corners")) {
+            struct Corner {
+                float* value;
+                const char* name;
+                const char* hint;
+                float max;
+            };
+            const Corner corners[] = {
+                {&themeDraft_.windowRounding, TR_NOOP("Windows"), TR_NOOP("Windows and areas inside them."), 12.0f},
+                {&themeDraft_.frameRounding, TR_NOOP("Fields and buttons"), TR_NOOP("Also small boxes and markers."), 12.0f},
+                {&themeDraft_.tabRounding, TR_NOOP("Tabs"), nullptr, 12.0f},
+                {&themeDraft_.popupRounding, TR_NOOP("Menus, popups and tooltips"), TR_NOOP("Also panels floating over views."), 12.0f},
+                {&themeDraft_.grabRounding, TR_NOOP("Slider grabs"), nullptr, 12.0f},
+                {&themeDraft_.scrollbarRounding, TR_NOOP("Scrollbars"), nullptr, 12.0f},
+                {&themeDraft_.pillRounding, TR_NOOP("Chips and badges"), TR_NOOP("\"Server + clients\" and other labels; at most half their height (the maximum is a pill)."), 20.0f},
+                {&themeDraft_.nodeRounding, TR_NOOP("Graph nodes"), TR_NOOP("Shader Graph, VFX Graph, Terrain Graph, Animator, Audio Designer."), 16.0f},
+                {&themeDraft_.cardRounding, TR_NOOP("Cards and pictures"), TR_NOOP("Hub, thumbnails in the Project window, previews."), 16.0f},
+            };
+            if (themeDraft_.scrollbarRounding < 0.0f) themeDraft_.scrollbarRounding = std::max(themeDraft_.frameRounding, 2.0f) * 2.0f;  // was derived
+            for (const Corner& c : corners) {
+                ImGui::PushID(c.name);
+                ui::propertyRow(tr(c.name), c.hint ? tr(c.hint) : nullptr);
+                float shown = std::min(*c.value, c.max);
+                if (ui::sliderFloat("##r", &shown, 0.0f, c.max, "%.0f", 0.0f, 100.0f, 0.1f)) {
+                    *c.value = shown >= c.max && c.value == &themeDraft_.pillRounding ? 100.0f : shown;
+                    apply = true;
+                }
+                ImGui::PopID();
+            }
+            ui::endProperties();
+        }
+        ImGui::TreePop();
     }
     // the main colors; every ImGui color below
     if (ImGui::TreeNode(tr("Colors"))) {

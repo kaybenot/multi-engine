@@ -1,5 +1,7 @@
 // Multi Engine editor.
-//   editor.exe [--project <folder>] [--open <file>] [--validation] [--no-vsync]
+//   editor.exe [--project <folder>] [--open <file>] [--user-dir <folder>] [--validation] [--no-vsync]
+//   --user-dir: the per-user settings (preferences, themes, layout, MCP address) in this folder instead of
+//   %APPDATA%/MultiEngine/Editor (tests, a second editor with its own settings)
 //   --open: a file of the project to open at start (scene, shader graph, ...), as a double-click would
 // Without --project the project hub opens (pick, create or clone a project).
 #include <chrono>
@@ -39,6 +41,7 @@ int main(int argc, char** argv) {
     options.managedDir = ME_MANAGED_DIR;
     options.shaderDir = ME_SHADER_DIR;
     bool graphicsFlag = false;  // --tier / --rhi given (they win over Preferences > Graphics)
+    std::filesystem::path userDirFlag;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
@@ -48,6 +51,7 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) options.project = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) options.open = editor::pathFromUtf8(argv[++i]);
+        else if (std::strcmp(argv[i], "--user-dir") == 0 && i + 1 < argc) userDirFlag = editor::pathFromUtf8(argv[++i]);
     }
 
     // Per-user settings (%APPDATA%\MultiEngine\Editor on Windows), never inside the engine or a project.
@@ -56,6 +60,11 @@ int main(int argc, char** argv) {
         SDL_free(pref);
     } else {
         options.userDir = std::filesystem::temp_directory_path() / "MultiEngine";
+    }
+    if (!userDirFlag.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(userDirFlag, ec);
+        options.userDir = userDirFlag;
     }
     if (char* base = const_cast<char*>(SDL_GetBasePath())) options.binDir = editor::pathFromUtf8(base);
     // An installed engine (deploy.bat) lives anywhere: everything is found next to editor.exe
