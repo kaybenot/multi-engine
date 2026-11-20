@@ -18,6 +18,7 @@ me_add_package(
         src/Fog.cpp
         src/Clouds.cpp
         src/ScreenEffects.cpp
+        src/GlobalIllumination.cpp
         src/Vfx.cpp
         src/RendererExtension.cpp
     PRIVATE_LINK me_vfx_effect)  # the effect format of package me.vfx (data only; the package itself is optional)
@@ -44,6 +45,8 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     prepass:psPrepass:fragment screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
     screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute
+    gi:csClearLevel:compute gi:csVoxelize:compute gi:csHeightfield:compute gi:csDistanceX:compute gi:csDistanceY:compute gi:csDistanceZ:compute
+    gi:csProbeState:compute gi:csTrace:compute gi:csBlendIrradiance:compute gi:csBlendVisibility:compute
     msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
     vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
     vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute)

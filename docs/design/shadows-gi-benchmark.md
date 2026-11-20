@@ -198,3 +198,41 @@ Wnioski:
 - **Dopasowanie + naprzemienne kaskady (domyślne)**: GPU `forest` −35%, `many` −11…−13%, `crowd` −5%, `interior` −1,5…−3%, `outdoor` ±0; w najprostszej scenie +2,5…+3,9% (pass zakresu głębi: ~0,026 ms). CPU: `forest` −11…−13% (mniej cullingu na klatkę), małe sceny +7% (+10 µs: trzy dodatkowe passy grafu i podział programowaniem dynamicznym).
 - **Contact shadows**: +0,10…0,20 ms GPU (`simple` +0,17 ms razem z prepassem, którego ta scena wcześniej nie miała), w budżecie 0,3 ms. Pełna rozdzielczość zostaje (połowa rozdzielczości nie jest potrzebna przy tym koszcie).
 - Ruchome słońce: koszty takie same jak przy statycznym (warianty `_sun`).
+
+## Etap 2: oświetlenie globalne (GI)
+
+### GI wyłączone (ścieżka bez nowych funkcji: `--no-fit --every-frame`), A/B z punktem odniesienia
+
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.127 | 0.133 | +4.7% | 0.774 | 0.785 | +1.4% |
+| many | 2.681 | 2.772 | +3.4% | 5.931 | 5.994 | +1.1% |
+| outdoor | 0.393 | 0.413 | +5.1% | 2.819 | 2.879 | +2.1% |
+| vfx | 0.429 | 0.458 | +6.8% | 1.383 | 1.383 | +0.0% |
+| interior | 0.201 | 0.211 | +5.0% | 1.326 | 1.347 | +1.6% |
+| forest | 5.308 | 5.352 | +0.8% | 3.479 | 3.149 | -9.5% |
+| crowd | 0.673 | 0.708 | +5.2% | 2.191 | 2.226 | +1.6% |
+| simple_sun | 0.134 | 0.132 | -1.5% | 0.772 | 0.787 | +1.9% |
+| many_sun | 2.614 | 2.715 | +3.9% | 5.883 | 6.050 | +2.8% |
+| outdoor_sun | 0.393 | 0.400 | +1.8% | 2.790 | 2.810 | +0.7% |
+| interior_sun | 0.204 | 0.203 | -0.5% | 1.315 | 1.323 | +0.6% |
+| forest_sun | 5.409 | 5.367 | -0.8% | 3.663 | 3.336 | -8.9% |
+| crowd_sun | 0.701 | 0.682 | -2.7% | 2.194 | 2.213 | +0.9% |
+
+GPU −9,5…+2,8% (w `forest` szybciej, bo kaskady w tym przebiegu A miały wyższe taktowanie — p10 A z przebiegów 3,48–3,66), CPU do +5–7% w małych scenach (+10–30 µs: wiązania 20–23 w zestawie klatki, większe `FrameData`); po etapie 2 wyłączone GI nie dodaje passów (wywołanie `record` z pustymi wejściami).
+
+### GI włączone, wysoka jakość (po poprawkach z testu użytkownika), `--gi`, p10, najlepszy z 2 przebiegów (ms)
+| scena | CPU p10 bez GI | GPU p10 bez GI | CPU p10 z GI | GPU p10 z GI | koszt GPU |
+|---|---|---|---|---|---|
+| simple | 0.151 | 0.801 | 0.202 | 1.597 | +0.80 |
+| many | 2.860 | 5.332 | 3.085 | 6.475 | +1.14 |
+| outdoor | 0.432 | 2.964 | 0.476 | 3.470 | +0.51 |
+| interior | 0.243 | 1.304 | 0.274 | 2.283 | +0.98 |
+| forest | 4.968 | 2.110 | 5.324 | 3.281 | +1.17 |
+| crowd | 0.713 | 2.138 | 0.754 | 3.284 | +1.15 |
+
+Passy GI (mediana, ms): wokselizacja 0,13 (`many`) – 0,35 (`forest`) – 0,31 (`interior`; podłogi i ściany to duże trójkąty), odległości 3 × 0,01, stan sond 0,01, śledzenie 0,12–0,24, historia 0,04, mieszanie 0,11; reszta to próbkowanie sond w materiałach (pass opaque +0,3…0,8 ms). Wszystkie sceny w budżecie 1,5 ms. CPU: +0,03…0,36 ms (lista instancji poziomu i ich wgranie; `forest`: 29 tys. elementów).
+
+Przed poprawkami z testu użytkownika (siatka 16 × 8 × 16, odstęp ×2, wokselizacja wszystkich trójkątów) wokselizacja kosztowała do 2,6 ms (`many`: gęste kule na grubych poziomach), a pierwsza wersja shadera (jeden wątek na trójkąt) ~3 ms w scenach z dużymi trójkątami — stąd grupy dzielące pracę trójkątów i pudełka z granic.
+
+Test obrazem i ruchu (`render_tests --gpu`): Full / Compat / WebGPU — kąt pokoju z oknem 0,26 / 0,25 / 0,25 (bez GI 0,99), podłoga przy czerwonej ścianie r/g 1,20 / 0,98 / 0,98 (bez GI 0,82), zamknięty pokój 0,008 / 0,02 / 0,02, największy skok jasności przy przejściu 3 m 0,014 / 0,021 / 0,021 (bez GI 0,0015). Compat i WebGPU: niska jakość (odstęp 1,5 / 4,5 m) daje słabsze odbicie koloru.

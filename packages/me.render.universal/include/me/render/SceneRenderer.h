@@ -289,6 +289,7 @@ class Fog;
 class Clouds;
 class TerrainRenderer;
 class ScreenEffects;
+class GlobalIllumination;
 class Vfx;
 
 class SceneRenderer {
@@ -443,6 +444,8 @@ public:
     enum class ShadowDebugView : uint8_t { None, Cascades, TexelDensity, Updates, ContactShadows };
     void setShadowDebugView(ShadowDebugView view) { shadowDebug_ = view; }
     ShadowDebugView shadowDebugView() const { return shadowDebug_; }
+    /// Global illumination from probes (tests, debug views, stats): nullptr before init().
+    const GlobalIllumination* globalIllumination() const { return gi_.get(); }
 
     // Frame debugger: draw only the first `limit` draw calls (-1 = all).
     void setDrawLimit(int limit) { drawLimit_ = limit; }
@@ -745,6 +748,8 @@ private:
     std::vector<ExtensionSlot> extensions_;
     uint64_t extensionsVersion_ = 0;
     std::unique_ptr<ScreenEffects> effects_;
+    std::unique_ptr<GlobalIllumination> gi_;  // src/GlobalIllumination.h (off unless a map turns it on)
+    bool giRecorded_ = false;                  // this render() updates and uses the probes
     std::unique_ptr<Vfx> vfx_;
     std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass
     rhi::Sampler skySampler_ = {};  // linear, clamped, mipmapped (frame set binding 13)
@@ -763,6 +768,7 @@ private:
     std::vector<ShadowDraw> shadowDraws_;
     std::vector<float> casterRadius_;            // per sorted_ item: bounding sphere (radius < 0 = not a caster)
     std::vector<Vec3> casterCenter_;
+    bool casterSpheres_ = false;                 // casterCenter_ / casterRadius_ hold this frame's items
     std::vector<GpuMesh> meshes_;                        // index = MeshHandle (0 = cube)
     std::unordered_map<uint64_t, MeshHandle> byAsset_;   // asset id -> handle (0 when missing)
     std::vector<GpuTexture> textures_;                   // index = TextureHandle (0..3 built-in)

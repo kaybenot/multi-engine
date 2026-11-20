@@ -607,6 +607,8 @@ int main(int argc, char** argv) {
     // --crowd-static: the characters of "crowd" cast no shadows (atlas tiles stay cached); --no-shadow-cache:
     // every atlas tile every frame (with both: what the static casters of the tiles cost)
     bool crowdStatic = false, noShadowCache = false;
+    bool gi = false;  // --gi: global illumination on in every scene (docs/design/shadows-gi.md §4)
+    bool everyFrame = false;  // --every-frame: every cascade every frame (the default is staggered)
     float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
     bool validation = false, noImages = false;
@@ -626,8 +628,10 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cascades") == 0 && i + 1 < argc) cascadeOverride = std::clamp(std::atoi(argv[++i]), 1, 4);
         else if (std::strcmp(argv[i], "--no-fit") == 0) noFit = true;
         else if (std::strcmp(argv[i], "--crowd-static") == 0) crowdStatic = true;
+        else if (std::strcmp(argv[i], "--gi") == 0) gi = true;
         else if (std::strcmp(argv[i], "--no-shadow-cache") == 0) noShadowCache = true;
         else if (std::strcmp(argv[i], "--staggered") == 0) staggered = true;
+        else if (std::strcmp(argv[i], "--every-frame") == 0) everyFrame = true;
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
         else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--moving-sun") == 0) {
@@ -702,9 +706,11 @@ int main(int argc, char** argv) {
     for (Scene& s : scenes) {
         if (noFit) s.shadows.fitToDepth = false;
         if (staggered) s.shadows.cascadeUpdate = CascadeUpdate::Staggered;
+        if (everyFrame) s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
         if (contact) s.shadows.contact.enabled = true;
         s.shadows.sunDirectionStep = sunStep;
         if (noShadowCache) s.shadows.cacheLocalShadows = false;
+        if (gi) s.view.environment.globalIllumination.enabled = 1;
         if (crowdStatic && s.name == "crowd")
             for (DrawItem& it : s.items)
                 if (it.boneCount) it.castShadows = false;

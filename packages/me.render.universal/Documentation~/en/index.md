@@ -127,6 +127,20 @@ Before the camera every frame draws the sun's cascades and the tiles of the loca
 
 C#: `GraphicsSettings.ContactShadows`, `CascadeUpdate`, `FitShadowsToDepth`, `SunDirectionStep` (the player's overrides), the quality level's `contactShadowSteps`.
 
+## Global illumination (GI)
+
+The `GlobalIllumination` module (`src/GlobalIllumination.*`, `shaders/gi.slang`, `shaders/lib/me_gi.slang`; design: `docs/design/shadows-gi.md` §4). The map's environment turns it on (the **Global Illumination** effect of volumes), quality: `QualityLevel::giQuality` (0 off … 3). Off, it adds no pass (bindings 21-23 hold placeholders).
+
+| Pass | What it does |
+|---|---|
+| GI Voxelize | one clipmap level of the scene per frame (64³ voxels, a voxel = ¼ of the probe spacing): clear, the triangles of the mesh instances in range (one dispatch per mesh part; albedo from vertex colors × the instance's color), height maps from `RendererExtension::giHeightfields` (terrains) |
+| GI Distance X / Y / Z | the exact Euclidean distance to the nearest occupied voxel (up to 4 voxels) |
+| GI Probe State | every probe: moved out of geometry or switched off |
+| GI Trace | rays of this frame's probes (new ones first, then in turn) through the distance field: the sun from the cascades (beyond them a shadow ray through the field), the probes' light at the hit (more bounces), the sky on a miss |
+| GI History, GI Blend | the atlases' history, then the rays into octahedral tiles (irradiance 6×6, visibility 8×8) with a hysteresis that follows how often a probe comes around |
+
+Materials read the probes in `meShadeLit` (`meIndirectDiffuseGI`: 8 probes, normal and Chebyshev visibility weights) instead of the sky's / `AmbientLight`'s ambient light; the sky in reflections is dimmed by *Sky Occlusion*. Skinned characters receive GI but do not cast it. Renderer extensions add geometry through `giHeightfields` (terrains do).
+
 ## Anti-aliasing and render scale
 
 Chosen per quality level (Project Settings → Quality → Anti-aliasing):
@@ -144,7 +158,8 @@ On older graphics cards (Vulkan 1.1, the Compat tier of [Graphics](package:me.gr
 
 | Feature | Compat |
 |---|---|
-| Sun shadow cascades | at most 2 |
+| Sun shadow cascades | at most 2 (fitting to the depth, staggered updates and contact shadows work; contact shadows turn on the prepass) |
+| Global illumination | quality at most 1 (2 probe cascades 1.5 m apart, 32 rays per probe, 256 probes per frame) |
 | Volumetric clouds | quality at most 1 (low) |
 | Volumetric fog | tiles of at least 16 px, at most 32 slices |
 | GTAO, SSR | off |

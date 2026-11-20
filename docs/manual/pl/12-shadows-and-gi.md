@@ -61,6 +61,49 @@ Widok gry zawsze rysuje normalnie.
 | Skok jasności cieni przy granicy kaskad | różna gęstość texeli sąsiednich kaskad | więcej kaskad albo wyższe *Cascade split*; PCSS wygładza różnicę |
 | Za ostre cienie przy dużym słońcu PCSS | limit promienia filtra w texelach (96) | mniejszy *Sun size* albo mniejsza rozdzielczość kaskad |
 
+
+## Oświetlenie globalne (GI)
+
+Bez GI światło otoczenia przychodzi z nieba (albo z `AmbientLight`) jednakowo wszędzie: wnętrze pokoju świeci na niebiesko jak podwórko, a czerwona ściana nie barwi podłogi. Z GI światło odbite liczy się z **sond** wokół kamery, w każdej klatce, bez wypiekania, więc działa z ruchomym słońcem, lampami i zmianami sceny.
+
+**Jak włączyć:** środowisko mapy (Volume, profil środowiska) → **Global Illumination → Enabled**. *Intensity* mnoży światło odbite, *Sky Occlusion* mówi, jak bardzo przyciemnia niebo w odbiciach tam, gdzie sondy widzą mało nieba (wnętrza). Jakość na poziom jakości: *Quality → Global illumination* (0 wyłączone, 1 niska, 2 średnia, 3 wysoka).
+
+**Jak działa:**
+
+1. Wokół kamery są 2–4 siatki sond (16 × 12 × 16 każda, odstęp 1 / 3 / 9 / 27 m — zasięg ok. 430 m; na niskiej jakości 1,5 / 4,5 m). Przesuwają się z kamerą skokowo, całymi komórkami; nowe sondy na brzegu wchodzą stopniowo (przez pierwsze aktualizacje światło bierze sąsiednia, grubsza siatka), więc przy ruchu nic nie przeskakuje.
+2. Scena jest zamieniana na woksele (kolor + zajętość) w takich samych warstwach wokół kamery — z trójkątów siatek (kolory wierzchołków × kolor modelu) i map wysokości terenu, jedna warstwa na klatkę po kolei — i na pole odległości do najbliższej przeszkody.
+3. W każdej klatce kilkaset sond wysyła promienie (32 / 32 / 64 na sondę) przez pole odległości. Trafienie: kolor powierzchni × (słońce z cieniem + światło sond w tym miejscu, czyli kolejne odbicia z czasem). Chybienie: niebo.
+4. Sonda pamięta światło z każdego kierunku i to, jak daleko widzi; materiał w danym punkcie miesza 8 najbliższych sond z wagami (kierunek normalnej, widoczność — dzięki niej światło nie przechodzi przez ściany). Sonda w ścianie przesuwa się na wolne miejsce albo się wyłącza.
+5. GTAO dalej przyciemnia zagłębienia, SSR dalej odbija to, co na ekranie.
+
+Działa z każdym materiałem (Shader Graph, teren, woda, efekty z oświetleniem) bez zmian w projektach.
+
+**Koszt** (RTX 3070, 1080p, wysoka jakość): 0,5–1,2 ms GPU na klatkę razem z wokselizacją i aktualizacją sond (pomiary: `docs/design/shadows-gi-benchmark.md`); pamięć ok. 30 MB. Średnia i niska jakość: mniej warstw, promieni i sond na klatkę. Duże, gęste siatki na dalszych warstwach są zastępowane pudełkiem z ich granic.
+
+**Ograniczenia:**
+
+- Postacie ze skinningiem nie odbijają światła (ich kształt zmienia się co klatkę), ale je odbierają.
+- Kolor odbity pochodzi z kolorów wierzchołków i koloru modelu, nie z tekstur materiału; emisja nie świeci w GI.
+- Światła punktowe, reflektory i powierzchniowe nie wchodzą do GI (tylko słońce i niebo).
+- Obiekty cieńsze niż pół woksela najbliższej warstwy (12 cm przy wysokiej jakości) mogą przepuszczać światło sond; ściany budynków rób grubsze.
+- Ruchomy obiekt pojawia się w GI po kilku klatkach (warstwy są przebudowywane po kolei); po zmianie mapy GI dochodzi w ciągu ~0,2 s.
+
+**Typowe problemy:**
+
+| Objaw | Co zrobić |
+|---|---|
+| Światło przecieka do zamkniętego pokoju | grubsze ściany (≥ 0,3 m), sprawdź, czy ściana jest jedną bryłą bez szczelin |
+| Plamy / „bąble” światła na ścianach | wyższa jakość GI (więcej promieni); materiał bardzo jasny przy bardzo ciemnym otoczeniu daje więcej szumu |
+| Za ciemno we wnętrzu | *Intensity* powyżej 1, dodatkowe lampy (lampy nie wchodzą do GI), jaśniejsze ściany |
+| Za jasne odbicia nieba w pomieszczeniu | *Sky Occlusion* = 1 |
+| Odbicie koloru „spóźnia się” przy szybkim cyklu dnia | GI dogania zmiany w ~0,3–1 s; przy bardzo szybkim słońcu to widać — to koszt braku wypiekania |
+
+| Poziom grafiki | GI |
+|---|---|
+| Full | jak w ustawieniach jakości |
+| Compat (Vulkan 1.1+) | najwyżej niska jakość (2 warstwy sond co 1,5 m, 32 promienie, 256 sond na klatkę) |
+| WebGPU | jak Compat |
+
 ## Poziomy grafiki
 
 | Funkcja | Full | Compat (Vulkan 1.1+) | WebGPU |

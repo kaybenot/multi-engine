@@ -98,6 +98,7 @@ private:
     friend class Water;
     friend class TerrainRenderer;
     friend class ScreenEffects;
+    friend class GlobalIllumination;
     struct TargetState {
         Buffer exposure;                                   // GPU: float4 (exposure, EV100, -, valid)
         Buffer readback[rhi::Device::kFramesInFlight];   // host copies of it

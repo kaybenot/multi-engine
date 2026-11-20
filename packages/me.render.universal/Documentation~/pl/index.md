@@ -127,6 +127,20 @@ Przed kamerą każda klatka rysuje kaskady słońca i kafelki atlasu świateł l
 
 C#: `GraphicsSettings.ContactShadows`, `CascadeUpdate`, `FitShadowsToDepth`, `SunDirectionStep` (nadpisania gracza), poziom jakości `contactShadowSteps`.
 
+## Oświetlenie globalne (GI)
+
+Moduł `GlobalIllumination` (`src/GlobalIllumination.*`, `shaders/gi.slang`, `shaders/lib/me_gi.slang`; projekt: `docs/design/shadows-gi.md` §4). Włącza go środowisko mapy (efekt **Global Illumination** w volume'ach), jakość: `QualityLevel::giQuality` (0 wyłączone … 3). Wyłączony nie dokłada żadnego passa (wiązania 21–23 trzymają atrapy).
+
+| Pass | Co robi |
+|---|---|
+| GI Voxelize | jeden poziom clipmapy sceny na klatkę (64³ wokseli, woksel = ¼ odstępu sond): czyszczenie, trójkąty siatek instancji w zasięgu (jeden dispatch na część siatki; albedo z kolorów wierzchołków × kolor instancji), mapy wysokości z `RendererExtension::giHeightfields` (teren) |
+| GI Distance X / Y / Z | dokładna odległość euklidesowa do najbliższego zajętego woksela (do 4 wokseli) |
+| GI Probe State | każda sonda: przesunięta z geometrii albo wyłączona |
+| GI Trace | promienie sond z listy tej klatki (najpierw nowe, potem po kolei) przez pole odległości: słońce z kaskad (poza nimi promień cienia w polu), światło sond w punkcie trafienia (kolejne odbicia), niebo przy chybieniu |
+| GI History, GI Blend | historia atlasów i promienie do kafelków oktaedrycznych (irradiancja 6×6, widoczność 8×8) z histerezą zależną od tego, co ile klatek sonda wraca |
+
+Materiały czytają sondy w `meShadeLit` (`meIndirectDiffuseGI`: 8 sond, waga normalnej i Czebyszewa z widoczności) zamiast ambientu nieba / `AmbientLight`; niebo w odbiciach jest przyciemniane przez *Sky Occlusion*. Postacie ze skinningiem odbierają GI, ale go nie rzucają. Rozszerzenia renderera dokładają geometrię przez `giHeightfields` (teren robi to sam).
+
 ## Antyaliasing i skala renderowania
 
 Wybierany dla poziomu jakości (Ustawienia projektu → Quality → Anti-aliasing):
@@ -144,7 +158,8 @@ Na starszych kartach (Vulkan 1.1, poziom Compat z [Grafiki](package:me.graphics)
 
 | Funkcja | Compat |
 |---|---|
-| Kaskady cienia słońca | najwyżej 2 |
+| Kaskady cienia słońca | najwyżej 2 (dopasowanie do głębi, harmonogram i contact shadows działają; contact shadows włączają prepass) |
+| Oświetlenie globalne | jakość najwyżej 1 (2 kaskady sond co 1,5 m, 32 promienie na sondę, 256 sond na klatkę) |
 | Chmury wolumetryczne | jakość najwyżej 1 (niska) |
 | Mgła wolumetryczna | kafelki co najmniej 16 px, najwyżej 32 plastry |
 | GTAO, SSR | wyłączone |

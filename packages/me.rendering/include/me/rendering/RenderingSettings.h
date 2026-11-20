@@ -126,6 +126,9 @@ struct QualityLevel {
     uint32_t skyUpdateFrames = 4;        // the sky's ambient / reflections are refreshed over this many frames
     /// Contact shadows (when ShadowSettings::contact is on): ray-march steps, 0 = off on this level.
     uint32_t contactShadowSteps = 12;
+    /// Global illumination (when the map turns it on): 0 off, 1 low (2 probe cascades, 16 rays per probe),
+    /// 2 medium (3 cascades, 32 rays), 3 high (4 cascades, 64 rays). Off: the sky's / AmbientLight's ambient light.
+    uint32_t giQuality = 3;
     // visual effects (package me.vfx)
     float vfxSpawnScale = 1.0f;          // 0.1..1: particles spawned (fewer on weaker machines)
     float vfxDistanceScale = 1.0f;       // multiplies effects' LOD Distance (how far they spawn fully)

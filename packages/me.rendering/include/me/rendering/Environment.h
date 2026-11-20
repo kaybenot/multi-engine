@@ -263,6 +263,13 @@ struct ScreenSpaceReflectionsSettings {
     float minSmoothness = 0.6f;     // only surfaces at least this smooth
 };
 
+/// Global illumination from probes (docs/design/shadows-gi.md §4): off unless a map turns it on.
+struct GlobalIlluminationSettings {
+    int32_t enabled = 0;
+    float intensity = 1.0f;     ///< multiplies the bounced light
+    float skyOcclusion = 1.0f;  ///< 0..1: how much the sky in reflections is dimmed where the probes see little of it
+};
+
 struct EnvironmentSettings {
     ExposureSettings exposure;
     TonemappingSettings tonemapping;
@@ -287,6 +294,7 @@ struct EnvironmentSettings {
     MotionBlurSettings motionBlur;
     AmbientOcclusionSettings ambientOcclusion;
     ScreenSpaceReflectionsSettings ssr;
+    GlobalIlluminationSettings globalIllumination;
 };
 
 // The exposure (the factor scene luminance in nits is multiplied by) of an EV100.

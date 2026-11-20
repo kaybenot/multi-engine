@@ -182,6 +182,7 @@ json QualityLevel::write() const {
             {"motionBlur", motionBlur},
             {"skyUpdateFrames", skyUpdateFrames},
             {"contactShadowSteps", contactShadowSteps},
+            {"giQuality", giQuality},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
             {"vfxParticleBudget", vfxParticleBudget}};
@@ -211,6 +212,8 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
     jsonRead(j, "contactShadowSteps", contactShadowSteps);
     contactShadowSteps = std::min<uint32_t>(contactShadowSteps, 32);
+    jsonRead(j, "giQuality", giQuality);
+    giQuality = std::min<uint32_t>(giQuality, 3);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
     jsonRead(j, "vfxDistanceScale", vfxDistanceScale);
     jsonRead(j, "vfxParticleBudget", vfxParticleBudget);
@@ -243,6 +246,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.motionBlur = false;
     low.skyUpdateFrames = 8;
     low.contactShadowSteps = 6;
+    low.giQuality = 1;
     low.vfxSpawnScale = 0.5f;
     low.vfxDistanceScale = 0.6f;
     low.vfxParticleBudget = 512u << 10;
@@ -257,6 +261,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.screenSpaceReflections = false;
     medium.skyUpdateFrames = 6;
     medium.contactShadowSteps = 8;
+    medium.giQuality = 2;
     medium.vfxSpawnScale = 0.75f;
     medium.vfxDistanceScale = 0.8f;
     medium.vfxParticleBudget = 1u << 20;

@@ -21,6 +21,7 @@
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
+#include "GlobalIllumination.h"
 #include "Shadows.h"
 #include "Sky.h"
 #include "TerrainRendering.h"
@@ -437,6 +438,8 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
     in.color[3] = 1.0f;
     return item;
 }
+
+#include "gi_test.inl"
 
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
@@ -1507,6 +1510,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         CHECK(presented > 0);
         CHECK(g_vulkanErrors == errorsBefore);
     }
+
+    testGlobalIllumination(app, scene, outPrefix, compat);
 
     app.device().waitIdle();
     scene.shutdown();

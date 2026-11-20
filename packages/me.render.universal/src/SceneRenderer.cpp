@@ -4,6 +4,7 @@
 #include "PostProcess.h"
 #include "Clouds.h"
 #include "Fog.h"
+#include "GlobalIllumination.h"
 #include "ScreenEffects.h"
 #include "Sky.h"
 #include "Vfx.h"
@@ -75,8 +76,10 @@ struct FrameData {
     float vfx[4];           // x = 1 particle lights binned (bindings 18, 19), y = lights per cluster
     float origin[4];        // xyz = the render origin: world = render space + origin (camera-relative rendering)
     float screenShadows[4]; // x = 1 contact shadows of the main light (binding 20)
+    float gi0[4];           // global illumination (GlobalIllumination::frameData): on, intensity x pre-exposure, cascades, sky dimming
+    float giCascade[16];    // per probe cascade: first cell xyz, spacing
 };
-static_assert(sizeof(FrameData) == 1312);
+static_assert(sizeof(FrameData) == 1392);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -87,7 +90,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 21;
+constexpr uint32_t kFrameBindings = 24;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.
@@ -269,6 +272,9 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[18] = {18, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // particle lights (visual effects)
         b[19] = {19, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // their cluster bins
         b[20] = {20, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space shadows of the main light (contact)
+        b[21] = {21, rhi::ResourceType::SampledTexture, 1, stages, {}};  // global illumination: probe irradiance
+        b[22] = {22, rhi::ResourceType::SampledTexture, 1, stages, {}};  // probe visibility
+        b[23] = {23, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // probe states
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -533,6 +539,18 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         }
     }
 
+    // global illumination from probes (off unless a map turns it on): its placeholders are always bound
+    gi_ = std::make_unique<GlobalIllumination>();
+    {
+        std::string giError;
+        if (!gi_->init(context, post_.get(), frameSetLayout_, &giError)) {
+            if (!gi_->irradianceView()) {
+                if (error) *error = "global illumination placeholders: " + giError;
+                return false;
+            }
+            if (post_) logWarn("global illumination is unavailable ({})", giError);
+        }
+    }
     vfx_ = std::make_unique<Vfx>();
     {
         std::string vfxError;
@@ -899,9 +917,9 @@ MeshHandle SceneRenderer::upload(const MeshData& mesh) {
     // tier has none, effects bind the buffers as storage buffers instead
     const bool compat = ctx_->caps().tier == rhi::Tier::Compat;
     const rhi::BufferUsage vertexUsage = rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
-                                           (skinned || compat ? rhi::buffer_usage::Storage : 0u);
+                                           rhi::buffer_usage::Storage;  // + global illumination voxelizes from them (and VFX on Compat)
     const rhi::BufferUsage indexUsage = rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
-                                          (compat ? rhi::buffer_usage::Storage : 0u);
+                                          rhi::buffer_usage::Storage;
     Buffer staging;
     if (vbytes == 0 || ibytes == 0 || !createBuffer(gpu.vertices, vbytes, vertexUsage, false) ||
         !createBuffer(gpu.indices, ibytes, indexUsage, false) ||
@@ -1562,6 +1580,7 @@ QualityLevel SceneRenderer::tierLimits(const QualityLevel& quality, rhi::Tier ti
     q.ambientOcclusion = false;
     q.screenSpaceReflections = false;
     q.waterQuality = std::min(q.waterQuality, 1u);
+    q.giQuality = std::min(q.giQuality, 1u);  // 2 probe cascades, 16 rays per probe, fewer probes per frame
     return q;
 }
 
@@ -1740,8 +1759,8 @@ rhi::ResourceSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
         if (ring.pool == ring.pools.size()) {
             const rhi::PoolSize sizes[4] = {
                 {rhi::ResourceType::UniformBufferDynamic, kSetsPerPool * 2},
-                {rhi::ResourceType::StorageBuffer, kSetsPerPool * 7},
-                {rhi::ResourceType::SampledTexture, kSetsPerPool * 9},
+                {rhi::ResourceType::StorageBuffer, kSetsPerPool * 8},
+                {rhi::ResourceType::SampledTexture, kSetsPerPool * 11},
                 {rhi::ResourceType::Sampler, kSetsPerPool * 3},
             };
             const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
@@ -2172,10 +2191,72 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         ci.cubeScale = Sky::kCubeScale;
         return clouds_->record(ci);
     }();
+    // --- global illumination: the scene's voxels and the probes around the camera (before anything shades)
+    giRecorded_ = false;
+    if (gi_ && !(view.environment.globalIllumination.enabled && quality_.giQuality > 0)) {
+        gi_->record(GlobalIllumination::Inputs{});  // off: forgets its state (a fresh start when it comes back), no passes
+    } else if (gi_) {
+        GlobalIllumination::Inputs gin;
+        gin.graph = &graph_;
+        gin.frameIndex = frameIndex;
+        gin.env = &view.environment;
+        gin.quality = &quality_;
+        gin.cameraWorld = view.cameraPosition + view.renderOrigin;
+        gin.renderOrigin = view.renderOrigin;
+        gin.preExposure = preExposure_;
+        gin.cut = cameraCut;
+        gin.shadowRays = true;  // every tier: without them hits outside the cascades (behind the camera) get the full sun
+        gin.frameSet = &build_.frameSet;
+        gin.frameOffset = &build_.frameOffset;
+        gin.reads = [readShadows, readSky, cloudsRecorded, this](RGBuilder& b) {
+            readShadows(b);
+            readSky(b);
+            if (cloudsRecorded && clouds_->shadowTexture()) b.read(clouds_->shadowTexture());
+        };
+        if (view.environment.globalIllumination.enabled && quality_.giQuality > 0) {
+            // what casts bounce light: opaque meshes (skinned ones change shape every frame: they only receive it)
+            std::vector<GlobalIllumination::MeshSource>& sources = gi_->meshScratch();
+            sources.clear();
+            for (size_t i = 0; i < opaqueCount; ++i) {
+                const DrawItem& item = sorted_[i];
+                if (skinnedItem(i) || item.mesh >= meshes_.size()) continue;
+                const GpuMesh& m = meshes_[item.mesh];
+                if (!m.indexCount || !m.vertices.buffer || !m.indices.buffer) continue;
+                const bool part = item.indexCount > 0 && uint64_t{item.firstIndex} + item.indexCount <= m.indexCount;
+                GlobalIllumination::MeshSource s;
+                s.vertices = m.vertices.buffer;
+                s.indices = m.indices.buffer;
+                s.firstIndex = part ? item.firstIndex : 0;
+                s.indexCount = part ? item.indexCount : m.indexCount;
+                s.instance = &item.instance;
+                const Sphere b = casterSpheres_ && i < casterRadius_.size() && casterRadius_[i] >= 0.0f
+                                     ? Sphere{casterCenter_[i], casterRadius_[i]}  // the shadow planner's (same bounds)
+                                     : instanceBounds(item.instance, m.boundsMin, m.boundsMax);
+                s.center = b.center;
+                s.radius = b.radius;
+                s.mesh = (item.mesh << 8) ^ s.firstIndex;
+                s.boundsMin = m.boundsMin;
+                s.boundsMax = m.boundsMax;
+                sources.push_back(s);
+            }
+            gin.meshes = &sources;
+            gin.cubeVertices = meshes_[0].vertices.buffer;  // the built-in cube
+            gin.cubeIndices = meshes_[0].indices.buffer;
+            gin.cubeIndexCount = meshes_[0].indexCount;
+            for (ExtensionSlot& s : extensions_)
+                if (s.active) s.extension->giHeightfields(view.renderOrigin, gin.heightfields);
+        }
+        giRecorded_ = gi_->record(gin);
+    }
     // everything materials read through the frame set besides the shadow maps
     auto readEnvironment = [this, readSky, cloudsRecorded](RGBuilder& b) {
         readSky(b);
         if (cloudsRecorded && clouds_->shadowTexture()) b.read(clouds_->shadowTexture());
+        if (giRecorded_) {  // the probes, after this frame's update
+            b.read(gi_->irradianceTexture());
+            b.read(gi_->visibilityTexture());
+            b.read(gi_->probesBuffer(), RGUsage::StorageRead);
+        }
     };
     // --- fog: its frame data, the volumetric froxels (lit by the shadow maps, the sky and the lights)
     const bool fogRecorded = fog_ && [&] {
@@ -2627,6 +2708,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.vfx[1] = static_cast<float>(Vfx::kBinStride - 1);
         }
         if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = 1.0f;
+        if (giRecorded_) {
+            std::memcpy(fd.gi0, gi_->frameData(), sizeof(fd.gi0));
+            std::memcpy(fd.giCascade, gi_->frameData() + 4, sizeof(fd.giCascade));
+        }
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;
             fd.ssr[1] = std::clamp(env.ssr.minSmoothness, 0.0f, 0.99f);
@@ -2781,7 +2866,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         auto writeSet = [&](rhi::ResourceSet set, bool realShadowMaps) {
             using rhi::ResourceType;
             const Sky::Bindings sb = sky_->bindings(current_);
-            const rhi::ResourceWrite writes[18] = {
+            const rhi::ResourceWrite writes[21] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -2798,6 +2883,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(16, ResourceType::SampledTexture, effects_->occlusionView(current_)),
                 rhi::textureWrite(17, ResourceType::SampledTexture, effects_->reflectionsView(current_)),
                 rhi::textureWrite(20, ResourceType::SampledTexture, effects_->contactShadowView(current_)),
+                rhi::textureWrite(21, ResourceType::SampledTexture, gi_->irradianceView()),
+                rhi::textureWrite(22, ResourceType::SampledTexture, gi_->visibilityView()),
+                rhi::bufferWrite(23, ResourceType::StorageBuffer, gi_->probeBuffer()),
                 // particle lights (placeholders without visual effects: the shaders do not read them then)
                 vfx_ ? rhi::bufferWrite(18, ResourceType::StorageBuffer, vfx_->lightBuffer())
                      : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -3299,6 +3387,7 @@ void SceneRenderer::recordFullScreen(RGContext& c, MaterialHandle material, RGTe
 
 void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool cut) {
     ME_PROFILE_SCOPE("Render: shadow planning");
+    casterSpheres_ = false;
     shadowDraws_.clear();
     shadowCasters_.clear();
     ShadowPlanner& planner = *shadowPlanner_;
@@ -3346,6 +3435,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
 
     // casters: opaque items that cast shadows, as bounding spheres (the same mesh fallback as drawing)
     casterCenter_.resize(opaqueCount);
+    casterSpheres_ = true;  // (global illumination reuses them)
     casterRadius_.resize(opaqueCount);
     for (size_t i = 0; i < opaqueCount; ++i) {
         const DrawItem& item = sorted_[i];
@@ -3559,6 +3649,10 @@ void SceneRenderer::shutdown() {
     if (motionPipeline_) {
         device.destroyPipeline(motionPipeline_);
         motionPipeline_ = {};
+    }
+    if (gi_) {
+        gi_->shutdown();
+        gi_.reset();
     }
     if (fog_) {
         fog_->shutdown();
