@@ -19,7 +19,7 @@ AfterShadows         | Sky        (tablice, cubemapa, harmoniki, aerial perspect
                      | Cloud Shadows, Cloud Ambient, Clouds
                      | Water Spectrum, Water Waves, Water Slopes
                      | Fog Inject, Fog Integrate (mgła wolumetryczna)
-BeforeOpaque         | Depth Prepass, GTAO, SSR (when on)
+BeforeOpaque         | Depth Prepass, GTAO, SSR, SSGI (when on)
                      | Opaque       (czyści cele kamery, chyba że feature narysował coś wcześniej)
                      | MSAA: Far Depth, Sky + Clouds do tła, Resolve
                      | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
@@ -127,6 +127,22 @@ Przed kamerą każda klatka rysuje kaskady słońca i kafelki atlasu świateł l
 
 C#: `GraphicsSettings.ContactShadows`, `CascadeUpdate`, `FitShadowsToDepth`, `SunDirectionStep` (nadpisania gracza), poziom jakości `contactShadowSteps`.
 
+## Oświetlenie pośrednie w przestrzeni ekranu (SSGI)
+
+Moduł `ScreenSpaceGI` (`src/ScreenSpaceGI.*`, `shaders/ssgi.slang`; wspólne zasoby ekranowe w `ScreenEffects`: `shaders/screenpyramid.slang`, `shaders/screenhistory.slang`, `shaders/lib/me_screen.slang`; projekt: `docs/design/ssgi.md`). Włącza go środowisko mapy (efekt **Screen Space GI** w volume'ach), jakość: `QualityLevel::ssgiQuality` (0 wyłączone, 1 Low, 2 Medium, 3 High), gracz: `GraphicsSettings.ScreenSpaceGI`. Wyłączony nie dokłada żadnego passa (wiązania 21–23 trzymają atrapy); włączony wyłącza GTAO.
+
+| Pass | Co robi |
+|---|---|
+| Depth Prepass | + shadery z alpha clip (`psShadow` ich grafu, sama głębia) |
+| Camera Motion, Object Motion | wektory ruchu zaraz po prepassie (TAA używa tych samych) |
+| Depth Pyramid | liniowa głębia w widoku, mipy 0–7 (teksel mipa k = głębia piksela teksel · 2^k), dwa wywołania |
+| SSGI Trace | ½ albo ¼ rozdzielczości: na piksel 1–2 plasterki, na stronę `steps` próbek w promieniu + 2 dalekie (ostatnia na brzegu ekranu); maska widoczności 32 sektorów ze stałą grubością blisko piksela i horyzontami dalej; światło zasłoniętych sektorów z historii koloru poprzedniej klatki, niebo (`meIndirectFallback`) w otwartych, średnia obu w tych, których ekran nie pokazuje; luminancja jako harmoniki L1 + chrominancja L0 (YCoCg) |
+| SSGI Temporal | reprojekcja wektorami ruchu, odrzucanie po głębi i normalnej, długość historii per piksel, przycięcie do sąsiedztwa |
+| SSGI Filter | joint bilateral à-trous 3×3 (odległość od płaszczyzny, normalna, luminancja), 1–2 kroki |
+| Color History | po opaque i niebie (przed wodą, powietrzem, mgłą, przezroczystymi): źródło światła następnej klatki, z mipami i głębią w alfie |
+
+Materiały czytają wynik przez `meIndirectDiffuse(positionWS, normalWS)` (`me_lighting.slang`): upsampling bilateralny 4 tekseli niskiej rozdzielczości (głębia i normalna) i harmoniki dla normalnej materiału; `meShadeLit` używa tego zamiast `meAmbient × AO`, z przyciemnieniem odbić z widoczności. Węzeł Shader Graph / VFX Graph **Indirect Light** (*Światło pośrednie*). Widoki debug: `SceneRenderer::setShadowDebugView(SsgiLight | SsgiAccumulated | SsgiRaw | SsgiVisibility | SsgiHistory)`.
+
 ## Antyaliasing i skala renderowania
 
 Wybierany dla poziomu jakości (Ustawienia projektu → Quality → Anti-aliasing):
@@ -148,6 +164,7 @@ Na starszych kartach (Vulkan 1.1, poziom Compat z [Grafiki](package:me.graphics)
 | Chmury wolumetryczne | jakość najwyżej 1 (niska) |
 | Mgła wolumetryczna | kafelki co najmniej 16 px, najwyżej 32 plastry |
 | GTAO, SSR | wyłączone |
+| Oświetlenie pośrednie (SSGI) | najwyżej Medium |
 | Woda | jakość najwyżej 1 (niska) |
 | VFX „Position: Mesh” | działa: bufory siatki są podpięte zamiast adresów |
 | Reszta (TAA, MSAA, post-processing, DOF, motion blur, teren, Shader Graph, renderer features) | bez zmian |

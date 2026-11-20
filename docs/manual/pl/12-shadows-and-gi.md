@@ -1,6 +1,6 @@
 # Cienie i oświetlenie globalne
 
-Jak silnik rysuje cienie słońca i świateł lokalnych, jak je ustawić, ile kosztują i jak naprawić typowe problemy. Szczegóły techniczne i pomiary: `docs/design/shadows-gi.md` i `docs/design/shadows-gi-benchmark.md` w repozytorium silnika.
+Jak silnik rysuje cienie słońca i świateł lokalnych oraz oświetlenie pośrednie (SSGI), jak je ustawić, ile kosztują i jak naprawić typowe problemy. Szczegóły techniczne i pomiary: `docs/design/shadows-gi.md` i `docs/design/shadows-gi-benchmark.md`, `docs/design/ssgi.md` i `docs/design/ssgi-benchmark.md` w repozytorium silnika.
 
 ## Cienie słońca
 
@@ -61,6 +61,46 @@ Widok gry zawsze rysuje normalnie.
 | Skok jasności cieni przy granicy kaskad | różna gęstość texeli sąsiednich kaskad | więcej kaskad albo wyższe *Cascade split*; PCSS wygładza różnicę |
 | Za ostre cienie przy dużym słońcu PCSS | limit promienia filtra w texelach (96) | mniejszy *Sun size* albo mniejsza rozdzielczość kaskad |
 
+## Oświetlenie pośrednie (SSGI)
+
+Bez SSGI rozproszone światło otoczenia przychodzi z nieba (albo z `AmbientLight`) jednakowo wszędzie, przyciemnione tylko przez okluzję otoczenia (GTAO): wnętrze pokoju świeci na niebiesko jak podwórko, a czerwona ściana nie barwi podłogi. **SSGI** (screen-space global illumination) liczy w każdej klatce światło odbite od tego, co **widać na ekranie**: plama słońca na podłodze rozjaśnia ściany, czerwona ściana barwi podłogę, wnętrze jest ciemniejsze niż podwórko, świecący materiał oświetla otoczenie. Bez wypiekania — działa z ruchomym słońcem, lampami i zmianami sceny.
+
+**Jak włączyć:** środowisko mapy (Volume, profil środowiska) → **Screen Space GI → Enabled**. Jakość na poziom jakości: *Ustawienia projektu → Quality → Screen space GI* (Off / Low / Medium / High). Gracz może to zmienić w czasie gry: `GraphicsSettings.ScreenSpaceGI = ScreenSpaceGIQuality.Medium` (null = poziom jakości). Gdy SSGI działa, **zastępuje Ambient Occlusion** (GTAO się nie wykonuje — okluzja pochodzi z SSGI).
+
+| Ustawienie (efekt Screen Space GI) | Co robi |
+|---|---|
+| Intensity | mnoży całe światło pośrednie |
+| Radius (m) | jak daleko piksel szuka dokładnie (cienkie obiekty, kąty, zagłębienia); dalej — kilka próbek do brzegu ekranu, które zasłaniają jak horyzont. Większy: dalsze odbicia, więcej szumu |
+| Thickness (m) | zakładana grubość obiektów w promieniu: za cieńszymi (słupy, pnie, postacie) światło przechodzi |
+| Bounce | 0..1: światło z ekranu (i każde kolejne odbicie, bo historia klatki zawiera już SSGI). 1 = fizycznie; mniej, gdy jasne zamknięte pomieszczenia są za jasne |
+| Sky Intensity | niebo / `AmbientLight` w kierunkach, w których na ekranie nic nie ma |
+
+**Jak działa (w skrócie):** w ½ albo ¼ rozdzielczości, dla każdego piksela 1–2 kierunki na ekranie; wzdłuż każdego kilka próbek głębi. Każda próbka zasłania część półsfery nad pikselem (maska 32 sektorów ze stałą grubością) i oddaje jej światło z poprzedniej klatki. Kierunki, których nic nie zasłoniło, dostają niebo; kierunki, których ekran nie może pokazać (wychodzą z kadru — np. sufit nad kamerą), dostają średnie światło tego, co ekran pokazuje. Wynik jest uśredniany w czasie (z odrzucaniem historii przy ruchu i odsłonięciach), filtrowany przestrzennie i zapisany jako harmoniki sferyczne, które materiał liczy dla swojej normalnej — także z normal mapą.
+
+**Kto korzysta:** materiały Shader Graph z oświetleniem, domyślny materiał, teren i obiekty z alpha clip — bez zmian w projektach. **Nie korzystają** (zostają przy niebie / `AmbientLight`): przezroczyste, powierzchnia wody, cząsteczki, mgła, chmury. Węzeł Shader Graph / VFX Graph **Indirect Light** (*Światło pośrednie*) daje to światło do własnego oświetlenia (w przezroczystych: niebo).
+
+**Koszt** (RTX 3070, 1920×1080; pomiary w `docs/design/ssgi-benchmark.md`): Low +0,1–0,3 ms, Medium +0,4–0,55 ms, High +0,55–0,95 ms GPU na klatkę (netto — razem z tym, że GTAO się nie wykonuje); CPU +0,02–0,05 ms. Pamięć ok. 70 MB na widok przy High (piramida głębi, historia koloru z mipami, historia SSGI). W lesie z liśćmi z alpha clip dochodzi ~0,2 ms (liście trafiają do prepassu).
+
+**Ograniczenia (z definicji ekranowe) i jak z nimi żyć:**
+
+- SSGI zna tylko to, co na ekranie (i w poprzedniej klatce). Światło od czegoś poza kadrem (słoneczna ściana za kamerą) nie dociera; obrócenie kamery w jej stronę dodaje je w ciągu kilku klatek. Kierunki poza kadrem dostają średnie światło tego, co widać — w zamkniętym pomieszczeniu jest to ciemno, na otwartej przestrzeni niebo.
+- Jaskinia: ciemno w głębi, o ile jej ściany są na ekranie. Gdy kamera patrzy na sam wylot z ciemnego wnętrza, część światła nieba wraca (ekran pokazuje głównie jasny wylot).
+- Pierwsza klatka po cięciu kamery / zmianie mapy wygląda jak bez SSGI; wynik dochodzi w ciągu ~20–40 klatek (szybciej na otwartej przestrzeni).
+- Mały, bardzo jasny świecący obiekt w ciemnym pomieszczeniu daje plamy (za mało próbek go trafia) — do oświetlenia otoczenia użyj światła punktowego, emisja zostaje dla wyglądu.
+- Ruchomy obiekt odbija światło ze swoją pozycją z poprzedniej klatki; przy szybkich obrotach kamery nowo odsłonięte miejsca przez kilka klatek mają mniej odbitego światła.
+
+**Typowe problemy:**
+
+| Objaw | Co zrobić |
+|---|---|
+| Zamknięte jasne pomieszczenie za jasne | *Bounce* poniżej 1 (np. 0,7) |
+| Plamy / szum na ścianach | wyższa jakość (High: dwa kierunki, dwa kroki filtra), mniejszy *Radius* |
+| Za ciemno za cienkimi słupami / postaciami | mniejsza *Thickness* |
+| Światło „przecieka” za grube ściany | większa *Thickness* |
+| Za ciemno we wnętrzu | *Intensity* > 1, lampy (światła lokalne działają niezależnie od SSGI) |
+
+Widoki debug (Scene view → tryb rysowania): *Screen-space GI: indirect light* (samo światło pośrednie), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (czerwone: świeżo odsłonięte).
+
 ## Poziomy grafiki
 
 | Funkcja | Full | Compat (Vulkan 1.1+) | WebGPU |
@@ -68,3 +108,4 @@ Widok gry zawsze rysuje normalnie.
 | Kaskady dopasowane do głębi, harmonogram, krok słońca | tak | tak (najwyżej 2 kaskady) | tak (najwyżej 2 kaskady) |
 | Contact shadows | tak | tak (włączają prepass, którego Compat inaczej nie ma) | tak |
 | PCSS, atlas świateł lokalnych | tak | tak | tak |
+| Oświetlenie pośrednie (SSGI) | tak (Low / Medium / High) | najwyżej Medium | najwyżej Medium |

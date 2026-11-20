@@ -1,6 +1,6 @@
 # Oświetlenie pośrednie w przestrzeni ekranu (SSGI)
 
-Status: **etap 1 zrobiony** (etap 0: usunięcie GI na sondach, rozpoznanie, projekt; etap 1: wspólna infrastruktura ekranowa, §3 i §3.7). Dotyczy: `me.render.universal` (efekty ekranowe, nowy moduł `ScreenSpaceGI`, biblioteka shaderów), `me.rendering` (ustawienia, środowisko), `me.shadergraph` / `me.vfx` (węzeł „Indirect Light”), edytora (widoki debug), C# (`Engine.Managed`). Pomiary: [ssgi-benchmark.md](ssgi-benchmark.md). Poprzednie podejście (GI na sondach, wycofane): [shadows-gi.md](shadows-gi.md) §4 i §9.
+Status: **etapy 0–6 zrobione** (0: usunięcie GI na sondach, rozpoznanie, projekt; 1: wspólna infrastruktura ekranowa, §3.7; 2–3: śledzenie, odszumianie, §4.7; 4: zastosowanie w oświetleniu, §6.1; 5–6: ustawienia, poziomy, pomiary, §14). Otwarte sprawy: §13. Dotyczy: `me.render.universal` (efekty ekranowe, nowy moduł `ScreenSpaceGI`, biblioteka shaderów), `me.rendering` (ustawienia, środowisko), `me.shadergraph` / `me.vfx` (węzeł „Indirect Light”), edytora (widoki debug), C# (`Engine.Managed`). Pomiary: [ssgi-benchmark.md](ssgi-benchmark.md). Poprzednie podejście (GI na sondach, wycofane): [shadows-gi.md](shadows-gi.md) §4 i §9.
 
 Cel: rozproszone światło odbite od tego, co widać na ekranie, liczone co klatkę w niskiej rozdzielczości, odszumione w czasie i w przestrzeni, zapisane jako harmoniki sferyczne (SH), żeby materiał wyliczył je dla **własnej** normalnej (z normal mapą). Działa z ruchomym słońcem i bez wypiekania, na Full, Compat i WebGPU. Wspólna infrastruktura ekranowa z SSR (piramida głębi, historia koloru z mipmapami, reprojekcja, odszumianie, upsampling), bez łączenia SSR i SSGI w jeden shader.
 
@@ -60,8 +60,8 @@ Wszystko w `ScreenEffects` (per cel renderowania), funkcje shaderów w `shaders/
 
 ### 3.1. Piramida głębi
 
-- **Liniowa głębia w widoku** (metry, dodatnia), R32F, mip 0 w pełnej rozdzielczości, mipy 1–6 (do 1/64): **minimum** (najbliższa powierzchnia) z 2×2.
-- Dlaczego tylko min: SSGI z maską widoczności traktuje próbkę jako przedni horyzont + stała grubość — najbliższa powierzchnia w obszarze daleko od piksela to zachowawcza (mocniej zasłaniająca) i stabilna wartość; SSR maszeruje liniowo z grubością i dla Hi-Z także potrzebowałby min. Max (tył obiektów) nie zastąpiłby stałej grubości (piramida nie zna grubości obiektów), więc go nie ma.
+- **Liniowa głębia w widoku** (metry, dodatnia), R32F, mip 0 w pełnej rozdzielczości, mipy 1–7 (do 1/128). **Po etapie 2: teksel mipa k = głębia piksela (teksel · 2^k)**, nie minimum z 2×2 (§4.7: minimum odczytane w środku teksela dawało fałszywe zasłanianie powierzchni oglądanych pod ostrym kątem).
+- (Pierwotny projekt, zmieniony w etapie 2:) Dlaczego tylko min: SSGI z maską widoczności traktuje próbkę jako przedni horyzont + stała grubość — najbliższa powierzchnia w obszarze daleko od piksela to zachowawcza (mocniej zasłaniająca) i stabilna wartość; SSR maszeruje liniowo z grubością i dla Hi-Z także potrzebowałby min. Max (tył obiektów) nie zastąpiłby stałej grubości (piramida nie zna grubości obiektów), więc go nie ma.
 - Liniowa głębia przyspiesza śledzenie: odległość próbki bez mnożenia przez macierz odwrotną (pozycja w widoku = kierunek piksela × głębia).
 - Budowa: compute po prepassie (przy MSAA po rozwiązaniu próbki 0), raz na klatkę: wywołanie 1 liczy mip 0–3 (grupa 8×8 wątków, każdy 2×2 piksele, redukcja w pamięci grupy), wywołanie 2 mipy 4–6 z mipa 3. **Dwa wywołania na każdym poziomie**: WebGPU pozwala na 4 tekstury storage na etap, a jedno wywołanie na wszystkie mipy na Full nie daje zysku wartego osobnej ścieżki (pass ~0,03 ms — sprawdzić pomiarem).
 - Tekstura własna (`ScreenEffects`) z widokami per mip, importowana do grafu (wzorzec z `Sky.cpp`).
@@ -69,7 +69,7 @@ Wszystko w `ScreenEffects` (per cel renderowania), funkcje shaderów w `shaders/
 ### 3.2. Historia koloru z mipmapami
 
 - RGBA16F, pełna rozdzielczość, mipy do ~1/64. **rgb** = kolor HDR (przed mgłą, §2.1, przemnożony przez ekspozycję klatki — `historyExposure`, przeliczany przy odczycie), **a** = liniowa głębia tej klatki (z piramidy) — po to, żeby SSGI wykrył dziury w historii (§4.4) bez osobnej tekstury głębi poprzedniej klatki.
-- Tworzenie: pass compute zamiast kopii (`copyTexture` nie dopisze głębi): mip 0 z koloru i piramidy, potem mipy box 2×2 (prefiltr) w tym samym passie (dwa wywołania jak przy piramidzie). Mipy tylko przy SSGI (SSR bez SSGI: sam mip 0 jak dziś, chyba że pomiar pokaże zysk z rozmytych odbić — etap 1).
+- Tworzenie: pass compute zamiast kopii (`copyTexture` nie dopisze głębi): mip 0 z koloru i piramidy, potem mipy: kolor box 2×2 (prefiltr), głębia w alfie — ta sama co w piramidzie (piksel teksel · 2^k), w tym samym passie (dwa wywołania jak przy piramidzie). Mipy tylko przy SSGI (SSR bez SSGI: sam mip 0 jak dziś, chyba że pomiar pokaże zysk z rozmytych odbić — etap 1).
 - Przy SSGI odczyt dalekich próbek z wyższych mipów: mip ≈ log2(odległość próbki w pikselach pełnej rozdzielczości / rozstaw próbek) — mniej szumu, lepszy cache.
 
 ### 3.3. Reprojekcja i odrzucanie historii (biblioteka)
@@ -109,9 +109,9 @@ Technika: horyzonty z maską widoczności (Therrien, Levesque, Gilet, „Screen 
 
 | Poziom | Rozdzielczość | Plasterki (kierunki) na piksel | Próbki na stronę plasterka | Iteracje filtra |
 |---|---|---|---|---|
-| Low | ¼ w każdej osi (1/16 pikseli) | 1 | 6 | 1 |
-| Medium | ½ w każdej osi (1/4 pikseli) | 1 | 8 | 1 |
-| High | ½ w każdej osi | 2 | 8 | 2 |
+| Low | ¼ w każdej osi (1/16 pikseli) | 1 | 6 + 2 dalekie | 1 (historia 12 klatek) |
+| Medium | ½ w każdej osi (1/4 pikseli) | 1 | 8 + 2 dalekie | 1 (historia 16 klatek) |
+| High | ½ w każdej osi | 2 | 8 + 2 dalekie | 2 (historia 24 klatki) |
 
 (Do skorygowania pomiarem w etapie 2–3; budżety: High ≤ 1,0 ms, Medium ≤ 0,6 ms, Low ≤ 0,35 ms razem z piramidą, mipami historii, odszumianiem.)
 
@@ -150,6 +150,17 @@ Historia koloru zawiera światło SSGI poprzedniej klatki, więc kolejne odbicia
 
 Widoczność z maski (kosinusowo ważona część niezasłoniętych sektorów) trafia do **B.z**, filtrowana razem z SH. Przy włączonym SSGI: GTAO się nie wykonuje, wiązanie 16 dostaje białą atrapę (`meFrame.ao.x = 0`), a materiał bierze widoczność z SSGI (specular occlusion, opcjonalne przyciemnienie światła bezpośredniego jak dziś `ao.y`). Przy wyłączonym SSGI GTAO działa jak dziś.
 
+### 4.7. Co wyszło w etapie 2 (zmiany wobec projektu, po testach obrazem)
+
+Pierwsza wersja śledzenia z §4.1 dawała dobry obraz na otwartej przestrzeni, ale w pokoju oglądanym od środka światło nieba wchodziło prawie tak, jak bez SSGI (podłoga zamkniętego pokoju 0,46 wobec 0,46 bez SSGI w teście `render_tests`). Zmiany, każda sprawdzona testem (`tests/ssgi_test.inl`, widoki debug):
+
+- **Piramida głębi bez minimum.** Teksel mipa *k* to głębia jednego piksela pełnej rozdzielczości (lewy górny w bloku 2^k), a punkt próbki jest odtwarzany dokładnie w tym pikselu. Minimum odczytywane w środku teksela podnosiło punkty nad powierzchnię oglądaną pod ostrym kątem: płaska ziemia zasłaniała sama siebie (widoczność ~0,5 zamiast ~1). Historia koloru trzyma w alfie głębię tego samego piksela, a SSGI czyta ją z tego samego mipa i teksela (bez filtrowania), więc test dziury w historii porównuje to samo miejsce. **Teksel z uv liczony jako `piksel >> k`, nie `uv · floor(rozmiar / 2^k)`** — przy rozmiarach niebędących potęgą dwójki (360 px) drugie trafiało w inny teksel, historia wyglądała na nieważną i zasłaniacze dostawały niebo (główny przeciek w zamkniętym pokoju).
+- **Dalekie próbki.** Po `steps` próbkach w promieniu dwie dalsze: w 2–3× promienia i **na krawędzi ekranu** (ostatnie, co ekran pokazuje w tym kierunku: ściana, sufit, niebo). Próbki dalsze niż promień (w pikselach albo w metrach) zasłaniają jak klasyczny horyzont — wszystko od siebie do płaszczyzny stycznej — bo daleko ekran pokazuje duże powierzchnie, a kilka próbek ze stałą grubością zostawiało między sobą szczeliny, przez które wchodziło niebo. Bliskie próbki zostają przy grubości (światło za cienkimi obiektami: test słupka −2…−10% jasności ściany za nim). Grubość rośnie z odległością od piksela (`max(grubość, 0,3 · odległość)`).
+- **Kierunki, których ekran nie pokazuje.** W plasterku promienie między kierunkiem do kamery a kierunkiem do ostatniego widzianego punktu wychodzą z kadru *przed* tym, co ekran pokazuje (np. sufit nad kamerą). Nie są ani zasłonięte, ani otwarte: dostają **średnie światło tego, co znane** (otwarte niebo + światło zasłaniaczy z historii, ważone kątem bryłowym). W zamkniętym pokoju to ciemne ściany, na otwartej przestrzeni mieszanka nieba i oświetlonej ziemi (próba z „niebo × otwartość” przyciemniała ścianę w cieniu na otwartym terenie o 40%, bo jasna ziemia przed nią liczyła się jako „zasłonięte”). Do widoczności (AO) te kierunki wchodzą z otwartością znanej części.
+- **Zasłaniacz bez ważnej historii** (dziura, brzeg ekranu) dostaje tę samą średnią i liczy się w niej jako ciemny — niebo w tym miejscu było drugim przeciekiem w pokoju. **Wyjątek: pierwsza klatka po cięciu** (brak jakiejkolwiek historii koloru): zasłaniacze dostają fallback, więc klatka wygląda jak bez SSGI, a potem SSGI dochodzi do swojego wyniku (w zamkniętym pokoju w ~20–40 klatek; bez tego wyjątku pierwsza klatka wnętrza była prawie czarna).
+- **Wynik testów** (Full, 640×360): pokój z oknem — kąt podłogi 0,32 (niebo 0,46), przy plamie słońca 1,0, podłoga przy czerwonej ścianie r/g 2,05 (niebo 0,81); zamknięty pokój 0,04 (niebo 0,46); świecące pudełko oświetla podłogę obok (0,99 wobec 0,03 zgaszone), jasność po 60 i 120 klatkach ta sama; otwarta przestrzeń: ziemia 0,93 (niebo 0,89), ściana w cieniu 0,80 (0,66: odbicie od oświetlonej ziemi), słupek przed ścianą −9%; obrót kamery: największa zmiana między klatkami 0,004 (bez SSGI 0,004).
+- **Mała, bardzo jasna emisja** (świecące pudełko 0,6 m w ciemnym pokoju) daje plamy i koliste smugi: kilka próbek na piksel trafia ją rzadko, a odszumianie rozmywa szum w niskich częstotliwościach. To ograniczenie metody ekranowej — małe źródła światła powinny mieć światło punktowe (podręcznik, otwarte sprawy).
+
 ## 5. Odszumianie i upsampling (etap 3)
 
 ### 5.1. Akumulacja czasowa (`SSGI Temporal`, niska rozdzielczość)
@@ -181,6 +192,8 @@ Scene view → tryb rysowania (jak widoki cieni): surowe SSGI, po akumulacji, po
 - inaczej: `meAmbient(n) × AO` jak dziś.
 
 `meShadeLit` używa tylko tej funkcji. Test: otwarta przestrzeń z SSGI ≈ bez SSGI (podwójne przyciemnienie byłoby widać od razu).
+
+**Zrobione (etap 4):** `meIndirectDiffuseVisibility(positionWS, normalWS, out visibility)` (widoczność −1, gdy światło przyszło z nieba — wtedy wywołujący stosuje AO jak dotąd) i `meIndirectDiffuse(positionWS, normalWS)` (z AO w gałęzi nieba). Luminancja z liniowej ewaluacji L1 (`0,282 · L0 + ⅔ · 0,489 · L1·n`, obcięta do ≥ 0); dla równomiernego nieba nad półsferą daje dokładnie radiancję nieba, a test otwartej przestrzeni wypada 0,93 wobec 0,89 bez SSGI (ziemia) — rekonstrukcja nieliniowa (Hazel) nie była potrzebna. Chrominancja jako ułamek L0 luminancji. Specular occlusion: wzór Lagarde'a z widoczności SSGI; opcjonalne przyciemnienie światła bezpośredniego (`AmbientOcclusion.directLightingStrength`) też z niej. Węzeł Shader Graph i VFX Graph „Indirect Light” (`input.indirectlight`: Color, Visibility) i wejście silnika `ambient.indirect`.
 
 ### 6.2. Odbicia lustrzane
 
@@ -235,7 +248,7 @@ High razem ≈ 70 MB (z czego 16,6 MB historia SSR była już dziś); Low (¼) �
 | | Full | Compat (Vulkan 1.1+) | WebGPU |
 |---|---|---|---|
 | Piramida głębi, historia z mipami | pełne | pełne | pełne (widok samplowany mipa poprzedniego, storage tylko do zapisu) |
-| SSGI | jak w ustawieniach | do ustalenia pomiarem w etapie 5 (plan: najwyżej Medium) | jak Compat |
+| SSGI | jak w ustawieniach | najwyżej Medium (`tierLimits`: `ssgiQuality ≤ 2`; pomiar w benchmarku) | jak Compat (poziom Compat; storage RGBA16F i RGBA8 w rdzeniu WebGPU, 3 obrazy storage na pass) |
 
 Wszystko to compute z obrazami storage RGBA16F / R32F / RGBA8 (rdzeń WebGPU), najwyżej 4 obrazy storage i ≤ 12 tekstur samplowanych na pass (limity WebGPU: 4 / 16). Punkt wejścia w shaderach ten sam na każdym poziomie. Limity w `SceneRenderer::tierLimits`. Dziś Compat wyłącza GTAO i SSR (prepass był tam za drogi); SSGI na Compat ma prepass i tak (contact shadows już go tam włączają).
 
@@ -258,6 +271,19 @@ Wszystko to compute z obrazami storage RGBA16F / R32F / RGBA8 (rdzeń WebGPU), n
 
 ## 13. Otwarte sprawy
 
-(uzupełniane w kolejnych etapach)
-
 - **Wektory ruchu obiektów w próbkach SSGI / SSR.** Kolor próbki jest brany z historii przez `prevViewProj` (punkt statyczny); dla ruchomego obiektu w próbce kolor jest przesunięty o jego ruch z jednej klatki. Propozycja, jeśli będzie widać: odczyt wektora ruchu w uv próbki (jeden odczyt więcej na próbkę).
+- **Wariant B upsamplingu (osobny pass do pełnej rozdzielczości) nie był zmierzony.** Wariant A (odczyt w materiale: 4 teksele × 3 tekstury) kosztuje w passie opaque tyle, ile różnica czasu `Opaque` z SSGI i bez (benchmark); wariant B wymagałby 33 MB tekstur pełnej rozdzielczości i dawałby złe wartości na krawędziach MSAA i przy overdraw (§2.3, §3.6). Propozycja: zmierzyć, gdy powstanie scena z dużym overdraw nieprzezroczystych, w której odczyt w materiale byłby wielokrotny.
+- **Pełne L1 RGB (12 wartości) nie było porównane** z wariantem luminancja L1 + chrominancja L0. Kolorowe odbicie (czerwona ściana → podłoga r/g 2,05) działa z L0 chrominancji; różnica byłaby widoczna tylko przy dwóch silnie różnokolorowych źródłach z różnych stron jednej powierzchni. Propozycja: dodatkowa tekstura RGBA16F (Co, Cg L1) za flagą jakości, porównanie obrazem.
+- **SH w kierunku odbicia dla szorstkich powierzchni** (gdy SSR nie trafi) — nie zrobione; dziś odbicia otoczenia to cubemapa nieba przyciemniona widocznością (specular occlusion). Propozycja: dla szorstkości > 0,6 mieszać niebo z `meSsgiIrradiance(sh, chroma, r)`.
+- **Małe, bardzo jasne źródła światła na ekranie** (świecący obiekt 0,6 m w ciemnym pokoju) dają plamy i koliste smugi (§4.7). Propozycja: próbkowanie ważone (więcej kierunków w stronę jasnych pikseli historii — np. lista najjaśniejszych tekseli mipa 5) albo ograniczenie luminancji pojedynczej próbki względem średniej sąsiedztwa przed akumulacją.
+- **Kierunki, których ekran nie pokazuje**, dostają średnie światło tego, co pokazuje (§4.7). To przybliżenie: kamera patrząca z ciemnego wnętrza na jasny wylot jaskini dostaje w głębi za dużo światła. Właściwe rozwiązanie: GI w przestrzeni świata podpięte w `meIndirectFallback` (np. radiance cascades) i używane także dla tych kierunków.
+- **Rozmyte odbicia SSR z mipów historii** — nie zrobione (SSR ma jeden promień bez szorstkości, §3.7).
+- **Test GTAO w `render_tests`** (`lum(ao, contact) < lum(plain, contact) − 0.01`) nie przechodzi od co najmniej 16.11 (przed tym zadaniem, `build\val.log`): GTAO przy wysokim pudełku nie przyciemnia punktu kontaktu w scenie testowej. Nie badane w tym zadaniu (SSGI zastępuje GTAO, gdy jest włączone); propozycja: sprawdzić punkt testu (czy leży w cieniu słońca, gdzie ambient jest jedynym światłem) i promień GTAO.
+
+## 14. Co wyszło w etapach 5–6
+
+- **Ustawienia:** efekt środowiska `ssgi` (*Screen Space GI*: enabled, intensity, radius 3 m, thickness 0,5 m, bounce 1, fallbackIntensity 1), `QualityLevel::ssgiQuality` (domyślne poziomy: Low 1, Medium 2, High / Ultra 3), nadpisanie gracza `GraphicsSettings.ScreenSpaceGI` (C#, `withQualityOverrides` w kliencie i widoku gry edytora). Volume'y w C# zmieniają parametry tekstowo (`"ssgi.intensity"`) jak każdy efekt.
+- **Poziomy renderera:** Compat i WebGPU najwyżej Medium (`tierLimits`), pomiar w benchmarku: same passy SSGI ~0,4–0,5 ms na obu; na Compat dochodzi prepass (którego tam bez SSGI nie ma). Wszystkie passy to compute z RGBA16F / RGBA8 / R32F, najwyżej 3 obrazy storage na pass — rdzeń WebGPU.
+- **Budżety:** spełnione na RTX 3070 (High +0,56…0,93 ms, Medium +0,40…0,53, Low +0,08…0,27, netto z GTAO); bez SSGI koszt klatki w szumie wobec stanu po usunięciu GI.
+- **`MEFrame::reserved0`:** zawsze 0, na miejscu dawnego `gi0` — shadery skompilowane z biblioteką z czasu GI na sondach (np. efekty VFX skompilowane tego dnia) czytały tam flagę „GI włączone” i próbkowały sondy z tekstur SSGI (+0,31 ms w passie przezroczystych w scenie `vfx`).
+- **Nie zrobione w tym zadaniu:** scena w MultiShowcase z cyklem dnia i przełącznikiem SSGI (projekt ma niezatwierdzone zmiany użytkownika w scenach i volume'ach — nie ruszałem go; propozycja w podsumowaniu); test trybu gry z dwoma klientami na różnych backendach (zrobione: `build.bat test` z autotestem edytora, `render_tests` / `webgpu_tests` na Full, Compat i WebGPU, `render_bench` na trzech backendach).

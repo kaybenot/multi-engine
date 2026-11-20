@@ -59,3 +59,97 @@ A = `build\ssgi-baseline`, B = etap 1; `-Rounds 4 -Frames 300`, `--moving-sun 60
 | z alpha clip w prepassie | 6.299 (+0,0%) | 2.323 (+8,9%) | 0.551 (+0,185 ms) |
 
 Karty liści z `psShadow` grafu (fragment z `discard`) kosztują w prepassie +0,19 ms GPU przy 25 000 kart na ekranie i ~0 CPU (te same draw calle co dotąd w passie opaque; prepass ma po prostu więcej elementów). Ten koszt ponosi tylko klatka z SSGI (bez SSGI alpha clip do prepassu nie trafia), więc liczy się do kosztu SSGI w scenach z roślinnością.
+
+## Etapy 2–5: koszt SSGI (Full)
+
+A = ta sama binarka bez SSGI, B = `--ssgi 1 / 2 / 3` (efekt włączony w każdej scenie, poziom Low / Medium / High); `-Rounds 3 -Frames 300`, `--moving-sun 60 --no-images`, p10 GPU klatki (ms), w nawiasie przyrost. Przyrost jest **netto**: w scenach z GTAO (wszystkie poza `simple` i `vfx`) SSGI go zastępuje (GTAO + blur ~0,17–0,24 ms); `simple` i `vfx` nie miały wcześniej prepassu, więc płacą też za niego.
+
+| scena | bez SSGI | Low | Medium | High |
+|---|---|---|---|---|
+| simple | 0.82 | 1.09 (+0.26) | 1.28 (+0.45) | 1.49 (+0.67) |
+| many | 5.09–5.36 | 5.48 (+0.15) | 5.88 (+0.52) | 5.96 (+0.87) |
+| outdoor | 2.80–2.92 | 3.01 (+0.10) | 3.31 (+0.40) | 3.49 (+0.69) |
+| vfx | 1.36 | 1.60 (+0.23) | 1.78 (+0.39) | 1.92 (+0.56) |
+| interior | 1.28–1.31 | 1.39 (+0.08) | 1.75 (+0.44) | 2.07 (+0.79) |
+| forest | 2.25–2.30 | 2.39 (+0.09) | 2.76 (+0.46) | 3.04 (+0.79) |
+| crowd | 2.08–2.14 | 2.24 (+0.11) | 2.62 (+0.49) | 2.93 (+0.85) |
+| simple_sun | 0.80–0.81 | 1.08 (+0.27) | 1.31 (+0.50) | 1.52 (+0.72) |
+| many_sun | 5.16–5.44 | 5.51 (+0.08) | 5.88 (+0.44) | 6.05 (+0.90) |
+| outdoor_sun | 2.77–2.88 | 2.97 (+0.09) | 3.29 (+0.42) | 3.51 (+0.73) |
+| interior_sun | 1.29–1.31 | 1.42 (+0.11) | 1.77 (+0.46) | 2.07 (+0.78) |
+| forest_sun | 2.40–2.44 | 2.55 (+0.11) | 2.91 (+0.46) | 3.19 (+0.79) |
+| crowd_sun | 2.09–2.15 | 2.26 (+0.12) | 2.68 (+0.53) | 3.02 (+0.93) |
+
+(„bez SSGI” to zakres przebiegów A z trzech serii — taktowanie karty nie jest zablokowane; przyrost liczony w parze A/B tej samej serii.)
+
+**Budżety** (zasada 3 zadania; karta RTX 3070 — dla karty klasy średniej z mniejszą liczbą jednostek ~1,5–2×): High ≤ 1,0 ms — **spełniony** (+0,56…0,93 ms), Medium ≤ 0,6 ms — **spełniony** (+0,40…0,53), Low ≤ 0,35 ms — **spełniony** (+0,08…0,27). Ruchome słońce nie zmienia kosztu (warianty `_sun`).
+
+**Passy przy High** (GPU, mediana, ms): Depth Pyramid 0,028–0,037, Camera Motion 0,036–0,042 (bez TAA; z TAA i tak były), SSGI Trace 0,29 (`vfx`) – 0,39 (`simple`) – 0,55 (`outdoor`) – 0,68 (`interior`, `forest`) – 0,73 (`crowd`), SSGI Temporal 0,055–0,086, SSGI Filter (2 kroki) 0,078–0,117, Color History (compute z mipami) 0,058–0,087; odczyt w materiałach: pass Opaque +0,02–0,06 (`interior` 0,28 → 0,34). Przy Medium (1 plasterek, 1 krok filtra) Trace ~połowa, przy Low (¼ rozdzielczości) ~1/8.
+
+**CPU nagrania klatki:** +0,015…0,05 ms (5 passów, wgranie parametrów, zestawy) — w małych scenach to +10…25% z 0,14 ms, w dużych w szumie.
+
+**Wcześniejsza wersja śledzenia** (przed poprawkami z §4.7 projektu: bez dalekich próbek, z fallbackiem dla zasłaniaczy) kosztowała przy High +0,6…1,25 ms (Trace 0,47–0,80 ms); obecna, mimo 2 dodatkowych próbek na kierunek, jest tańsza dzięki szybszemu `acos`, fallbackowi liczonemu tylko tam, gdzie historia nie wie, i 4 grupom sektorów zamiast 8.
+
+**Stare skompilowane efekty.** Pierwszy pomiar `vfx` dawał przy SSGI +0,31 ms w passie `Transparent`: efekty VFX z MultiShowcase były skompilowane dziś z biblioteką z czasu GI na sondach, w której pole `MEFrame` na tym samym miejscu co nowe `ssgi` było flagą „GI włączone” — stare shadery próbkowały sondy z tekstur SSGI. Teraz to miejsce zajmuje zawsze zerowe `reserved0` (stare shadery widzą GI wyłączone); edytor i tak kompiluje grafy ponownie, gdy biblioteka jest nowsza.
+
+## Etap 6: bez SSGI wobec punktu odniesienia, Compat, WebGPU
+
+**Ścieżka bez SSGI** (kryterium akceptacji): A = `build\ssgi-baseline` (po usunięciu GI), B = etap 6 bez włączonego SSGI; `-Rounds 4`, `--moving-sun 60`:
+
+| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.138 | 0.138 | +0.0% | 0.819 | 0.822 | +0.4% |
+| many | 2.526 | 2.525 | +0.0% | 5.081 | 5.167 | +1.7% |
+| outdoor | 0.399 | 0.395 | −1.0% | 2.790 | 2.834 | +1.6% |
+| vfx | 0.433 | 0.435 | +0.5% | 1.383 | 1.395 | +0.9% |
+| interior | 0.207 | 0.209 | +1.0% | 1.288 | 1.329 | +3.2% |
+| forest | 4.650 | 4.678 | +0.6% | 2.266 | 2.282 | +0.7% |
+| crowd | 0.648 | 0.649 | +0.2% | 2.071 | 2.087 | +0.8% |
+| simple_sun | 0.136 | 0.137 | +0.7% | 0.793 | 0.804 | +1.4% |
+| many_sun | 2.541 | 2.569 | +1.1% | 5.182 | 5.242 | +1.2% |
+| outdoor_sun | 0.400 | 0.401 | +0.3% | 2.772 | 2.806 | +1.2% |
+| interior_sun | 0.206 | 0.208 | +1.0% | 1.293 | 1.301 | +0.6% |
+| forest_sun | 4.712 | 4.671 | −0.9% | 2.412 | 2.422 | +0.4% |
+| crowd_sun | 0.648 | 0.662 | +2.2% | 2.091 | 2.104 | +0.6% |
+
+`interior` powtórzone (`-Rounds 6`): GPU −0,4% (`interior_sun` −4,4%), CPU −0,5% / +1,0% — pierwsze +3,2% to szum. **Wynik: bez SSGI GPU −0,4…+1,7%, CPU −1,0…+2,2% — w granicach szumu (±2% GPU, ±3% CPU).** Ścieżka bez SSGI wykonuje te same passy co przed zadaniem; doszły 3 wiązania w zestawie klatki (atrapy), 32 B `FrameData` i historia koloru SSR w nowym miejscu klatki (kopia jak przedtem).
+
+**Compat** (Vulkan, ta sama karta, `--tier=compat`; SSGI najwyżej Medium), A bez, B z `--ssgi 2`, `--scene new`, `-Rounds 3`:
+
+| scena | GPU p10 bez | z SSGI Medium | przyrost | CPU p10 bez → z |
+|---|---|---|---|---|
+| interior | 1.274 | 1.707 | +0.43 | 0.194 → 0.227 |
+| forest | 1.398 | 2.463 | +1.07 | 4.410 → 4.520 |
+| crowd | 1.796 | 2.493 | +0.70 | 0.621 → 0.660 |
+
+Na Compat nie ma GTAO ani prepassu, więc SSGI płaci też za prepass (w `forest` ~0,55 ms: 3 mln trójkątów) i wektory ruchu; same passy SSGI (`interior`): Depth Pyramid 0,035, Trace 0,36, Temporal 0,085, Filter 0,056, Color History 0,091 ms — jak na Full.
+
+**WebGPU** (Dawn, D3D12, poziom Compat, `--rhi=webgpu`, `--ssgi 2`):
+
+| scena | GPU p10 bez | z SSGI Medium | przyrost | CPU p10 bez → z |
+|---|---|---|---|---|
+| interior | 2.097 | 2.425 | +0.33 | 0.429 → 0.520 |
+| forest | 2.163 | 3.146 | +0.98 | 4.916 → 5.049 |
+| crowd | 3.015 | 3.867 | +0.85 | 1.282 → 1.440 |
+
+Passy (`interior`): Depth Pyramid 0,066, Trace 0,39, Temporal 0,066, Filter 0,066, Color History 0,131 ms. Decyzja o poziomach: **Compat i WebGPU najwyżej Medium** (`tierLimits`) — High na tych poziomach to karty słabsze z definicji, a Medium mieści się w ~0,4–0,5 ms samych passów SSGI.
+
+Nie zmierzone osobno: MSAA (odczyt w materiale porównuje głębię fragmentu, więc nie potrzebuje próbek — §2.3 projektu; poprawność sprawdza test MSAA w `render_tests`, koszt passów SSGI nie zależy od MSAA) i SSGI bez TAA (wektory ruchu liczone tylko dla SSGI: Camera Motion ~0,04 ms; w scenach benchmarku TAA jest zawsze włączone).
+
+## Testy obrazem (etap 6, `render_tests --gpu`, `tests/ssgi_test.inl`, 640×360)
+
+Wartości to jasność wyświetlana (po tonemappingu, 0..1). Full: High; Compat i WebGPU: Medium (limit poziomu).
+
+| test | Full (Vulkan) | Compat (Vulkan) | WebGPU (D3D12) | bez SSGI |
+|---|---|---|---|---|
+| pokój z oknem: podłoga z lewej | 0.32 | 0.28 | 0.28 | 0.46 (niebo przez ściany) |
+| podłoga przy czerwonej ścianie, r/g | 2.05 | 2.63 | 2.63 | 0.81 |
+| zamknięty pokój: podłoga | 0.04 | 0.13 | 0.13 | 0.46 |
+| świecące pudełko: podłoga obok (zgaszone) | 0.99 (0.03) | 0.96 (0.09) | 0.96 (0.09) | — |
+| jasność po 60 / 120 klatkach (zbieżność) | 0.99 / 0.99 | 0.96 / 0.96 | 0.96 / 0.96 | — |
+| otwarta przestrzeń: ziemia / ściana w cieniu | 0.93 / 0.80 | 0.91 / 0.77 | 0.91 / 0.77 | 0.89 / 0.66 |
+| ściana za cienkim słupkiem (bez słupka) | 0.73 (0.80) | 0.67 (0.77) | 0.67 (0.77) | — |
+| obrót kamery: największa zmiana między klatkami | 0.004 | 0.006 | 0.006 | 0.001–0.005 |
+| pierwsza klatka po cięciu: średnia (ustalona) | 0.58 (0.34) | 0.57 (0.32) | 0.57 (0.32) | — |
+
+Wszystkie sprawdzenia SSGI przechodzą na trzech poziomach; 0 błędów walidacji Vulkana (Full, Compat). Jedyne nieudane sprawdzenie na Full to GTAO sprzed zadania (projekt §13).

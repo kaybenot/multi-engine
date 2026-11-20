@@ -19,7 +19,7 @@ AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial per
                      | Cloud Shadows, Cloud Ambient, Clouds
                      | Water Spectrum, Water Waves, Water Slopes
                      | Fog Inject, Fog Integrate (volumetric fog)
-BeforeOpaque         | Depth Prepass, GTAO, SSR (when on)
+BeforeOpaque         | Depth Prepass, GTAO, SSR, SSGI (when on)
                      | Opaque       (clears the camera targets unless a feature drew first)
                      | MSAA: Far Depth, Sky + Clouds into the background, Resolve
                      | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
@@ -127,6 +127,22 @@ Before the camera every frame draws the sun's cascades and the tiles of the loca
 
 C#: `GraphicsSettings.ContactShadows`, `CascadeUpdate`, `FitShadowsToDepth`, `SunDirectionStep` (the player's overrides), the quality level's `contactShadowSteps`.
 
+## Screen-space global illumination (SSGI)
+
+The `ScreenSpaceGI` module (`src/ScreenSpaceGI.*`, `shaders/ssgi.slang`; shared screen-space resources in `ScreenEffects`: `shaders/screenpyramid.slang`, `shaders/screenhistory.slang`, `shaders/lib/me_screen.slang`; design: `docs/design/ssgi.md`). The map's environment turns it on (the **Screen Space GI** effect of volumes), quality: `QualityLevel::ssgiQuality` (0 off, 1 Low, 2 Medium, 3 High), the player: `GraphicsSettings.ScreenSpaceGI`. Off, it adds no pass (bindings 21-23 hold placeholders); on, GTAO does not run.
+
+| Pass | What it does |
+|---|---|
+| Depth Prepass | + alpha-clipped shaders (their graph's `psShadow`, depth only) |
+| Camera Motion, Object Motion | motion vectors right after the prepass (TAA uses the same ones) |
+| Depth Pyramid | linear view depth, mips 0-7 (a texel of mip k = the depth of pixel texel · 2^k), two dispatches |
+| SSGI Trace | ½ or ¼ resolution: per pixel 1-2 slices, per side `steps` samples within the radius + 2 far ones (the last at the screen's edge); a 32-sector visibility mask with a constant thickness near the pixel and horizons farther; light of the covered sectors from last frame's color history, the sky (`meIndirectFallback`) in the open ones, the average of both in the ones the screen cannot show; luminance as spherical harmonics L1 + chroma L0 (YCoCg) |
+| SSGI Temporal | reprojection with the motion vectors, rejection by depth and normal, history length per pixel, clamp to the neighborhood |
+| SSGI Filter | joint bilateral à-trous 3×3 (plane distance, normal, luminance), 1-2 steps |
+| Color History | after the opaque objects and the sky (before water, air, fog, transparent surfaces): the next frame's light source, with mips and the depth in alpha |
+
+Materials read it through `meIndirectDiffuse(positionWS, normalWS)` (`me_lighting.slang`): a bilateral upsampling of 4 low-resolution texels (depth and normal) and the harmonics evaluated for the material's normal; `meShadeLit` uses it instead of `meAmbient × AO`, with specular occlusion from its visibility. The Shader Graph / VFX Graph node **Indirect Light**. Debug views: `SceneRenderer::setShadowDebugView(SsgiLight | SsgiAccumulated | SsgiRaw | SsgiVisibility | SsgiHistory)`.
+
 ## Anti-aliasing and render scale
 
 Chosen per quality level (Project Settings → Quality → Anti-aliasing):
@@ -148,6 +164,7 @@ On older graphics cards (Vulkan 1.1, the Compat tier of [Graphics](package:me.gr
 | Volumetric clouds | quality at most 1 (low) |
 | Volumetric fog | tiles of at least 16 px, at most 32 slices |
 | GTAO, SSR | off |
+| Screen-space GI | at most Medium |
 | Water | quality at most 1 (low) |
 | VFX Position: Mesh | works: the mesh's buffers are bound instead of addresses |
 | The rest (TAA, MSAA, post-processing, DOF, motion blur, terrain, Shader Graph, renderer features) | unchanged |

@@ -1,6 +1,6 @@
 # Shadows and global illumination
 
-How the engine draws the shadows of the sun and of local lights, how to set them up, what they cost and how to fix the usual problems. Technical details and measurements: `docs/design/shadows-gi.md` and `docs/design/shadows-gi-benchmark.md` in the engine's repository.
+How the engine draws the shadows of the sun and of local lights and the indirect light (SSGI), how to set them up, what they cost and how to fix the usual problems. Technical details and measurements: `docs/design/shadows-gi.md` and `docs/design/shadows-gi-benchmark.md`, `docs/design/ssgi.md` and `docs/design/ssgi-benchmark.md` in the engine's repository.
 
 ## Sun shadows
 
@@ -61,6 +61,46 @@ The Game view always draws normally.
 | A brightness step at a cascade border | neighboring cascades have different texel densities | more cascades or a higher *Cascade split*; PCSS smooths the difference |
 | Too sharp shadows with a big PCSS sun | the filter radius limit in texels (96) | a smaller *Sun size* or a lower cascade resolution |
 
+## Indirect light (SSGI)
+
+Without SSGI the diffuse light of the surroundings comes from the sky (or the `AmbientLight`) the same everywhere, darkened only by ambient occlusion (GTAO): a room's inside glows blue like the yard, and a red wall does not tint the floor. **SSGI** (screen-space global illumination) works out every frame the light bounced off what **is on screen**: a sunlit patch on the floor lights the walls, a red wall tints the floor, an interior is darker than the yard, a glowing material lights its surroundings. No baking — it follows a moving sun, lamps and changes to the scene.
+
+**How to turn it on:** the map's environment (a Volume, an environment profile) → **Screen Space GI → Enabled**. Quality per quality level: *Project Settings → Quality → Screen space GI* (Off / Low / Medium / High). A player can change it while playing: `GraphicsSettings.ScreenSpaceGI = ScreenSpaceGIQuality.Medium` (null = the quality level's). While SSGI runs it **replaces Ambient Occlusion** (GTAO does not run — the occlusion comes from SSGI).
+
+| Setting (Screen Space GI effect) | What it does |
+|---|---|
+| Intensity | multiplies the whole indirect light |
+| Radius (m) | how far a pixel looks closely (thin objects, corners, creases); beyond it a few samples up to the screen's edge occlude like a horizon. Larger: farther bounces, more noise |
+| Thickness (m) | how thick objects within the radius are assumed to be: light passes behind thinner ones (posts, trunks, characters) |
+| Bounce | 0..1: the light from the screen (and every further bounce, as the frame's history holds SSGI already). 1 = physical; lower when closed bright rooms get too bright |
+| Sky Intensity | the sky / `AmbientLight` in the directions where nothing is on screen |
+
+**How it works (in short):** at ½ or ¼ resolution, 1-2 directions on the screen per pixel; along each a few depth samples. Every sample covers part of the hemisphere above the pixel (a mask of 32 sectors with a constant thickness) and gives it its light from the previous frame. Directions nothing covers get the sky; directions the screen cannot show (they leave the view — e.g. a ceiling above the camera) get the average light of what the screen shows. The result is averaged over frames (with the history rejected on movement and freshly uncovered places), filtered in space and stored as spherical harmonics that a material evaluates for its own normal — normal maps included.
+
+**What uses it:** lit Shader Graph materials, the default material, terrains and alpha-clipped objects — with no changes to projects. **Not** (they keep the sky / `AmbientLight`): transparent materials, the water surface, particles, fog, clouds. The Shader Graph / VFX Graph node **Indirect Light** gives this light to custom lighting (in transparent ones: the sky).
+
+**Cost** (RTX 3070, 1920×1080; measurements in `docs/design/ssgi-benchmark.md`): Low +0.1-0.3 ms, Medium +0.4-0.55 ms, High +0.55-0.95 ms of GPU time per frame (net — GTAO does not run then); CPU +0.02-0.05 ms. About 70 MB of memory per view on High (the depth pyramid, the color history with mips, the SSGI history). In a forest with alpha-clipped leaves add ~0.2 ms (the leaves go into the prepass).
+
+**Limitations (screen space by definition) and how to live with them:**
+
+- SSGI knows only what is on screen (and was in the previous frame). Light from something outside the view (a sunlit wall behind the camera) does not arrive; turning the camera towards it adds it within a few frames. Directions outside the view get the average light of what is visible — dark in a closed room, the sky in the open.
+- A cave: dark deep inside as long as its walls are on screen. When the camera looks only at the bright mouth from the dark inside, some sky light comes back (the screen shows mostly the bright mouth).
+- The first frame after a camera cut / map change looks as without SSGI; the result settles within ~20-40 frames (faster in the open).
+- A small, very bright glowing object in a dark room gives blotches (too few samples hit it) — light the surroundings with a point light, keep the emission for the look.
+- A moving object bounces light with last frame's position; on fast camera turns freshly uncovered places have less bounced light for a few frames.
+
+**Common problems:**
+
+| Symptom | What to do |
+|---|---|
+| A closed bright room too bright | *Bounce* below 1 (e.g. 0.7) |
+| Blotches / noise on walls | higher quality (High: two directions, two filter steps), a smaller *Radius* |
+| Too dark behind thin posts / characters | a smaller *Thickness* |
+| Light "leaks" behind thick walls | a larger *Thickness* |
+| Too dark indoors | *Intensity* > 1, lamps (local lights work independently of SSGI) |
+
+Debug views (Scene view → draw mode): *Screen-space GI: indirect light* (the indirect light alone), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (red: freshly uncovered).
+
 ## Graphics tiers
 
 | Feature | Full | Compat (Vulkan 1.1+) | WebGPU |
@@ -68,3 +108,4 @@ The Game view always draws normally.
 | Cascades fitted to the depth, staggered updates, sun step | yes | yes (at most 2 cascades) | yes (at most 2 cascades) |
 | Contact shadows | yes | yes (they turn on the prepass Compat otherwise skips) | yes |
 | PCSS, local light atlas | yes | yes | yes |
+| Indirect light (SSGI) | yes (Low / Medium / High) | at most Medium | at most Medium |

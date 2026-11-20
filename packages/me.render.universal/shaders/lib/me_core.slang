@@ -63,6 +63,7 @@ struct MEFrame
     float4 origin;       // xyz = the render origin in the world
     // main light shadows from the screen (me_lighting.slang: meShadeLit)
     float4 screenShadows; // x = 1 contact shadows (binding 20: r = 1 lit, 0 shadowed), multiplied into opaque surfaces
+    float4 reserved0;     // always 0: shaders compiled with the removed probe GI read their "GI on" flag here
     // screen-space global illumination (me_lighting.slang: meIndirectDiffuse; bindings 21-23)
     float4 ssgi;          // x = 1 on, y = intensity, zw = its (low) resolution
 };
