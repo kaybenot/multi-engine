@@ -329,3 +329,19 @@ Za idącą postacią na ziemi zostawała ciemna smuga (najlepiej widoczna w jej 
 - Próg anti-lag: 5% (było 10%) poza 3 σ.
 - Wektory ruchu obiektów powstają tylko dla encji, których transform się zmienił (siatki ze skinningiem rysowane z bieżącej pozy, ruch kończyn w miejscu nie daje wektorów). Postać animowana w miejscu nie jest więc „ruchoma” dla SSGI — jej machanie rękami wygasa jak dotąd, w długości historii.
 
+### 16.2. Pojedyncze jasne piksele (słońce częściowo zakryte)
+
+Gdy słońce jest częściowo zakryte, automatyczna ekspozycja rozjaśnia obraz, a nieliczne plamy słońca w historii koloru stają się bardzo jasnymi, rzadko trafianymi próbkami. Anti-lag (§16 pkt 4) liczył taką próbkę w średniej 3×3 sąsiadów jako zmianę światła: skracał im historie, więc jasna próbka była pokazywana prawie w całości — pojedyncze jasne piksele i plamki wokół nich.
+
+- Średnia surowych próbek w anti-lag bierze każdą próbkę najwyżej do `średnia historii + 8 σ + 50%` (σ: odchylenie czasowe z drugiego momentu). Prawdziwa zmiana światła podnosi wszystkie próbki, więc dalej przekracza próg; jedna jasna próbka już nie.
+- Gdy anti-lag nie widzi zmiany, sama surowa próbka piksela jest przycinana do tego samego progu (luminancja SH i chrominancja proporcjonalnie; drugi moment z przyciętej). Próg jest szeroki, bo rzadkie jasne próbki należą do prawdziwego rozkładu: zbyt ciasne przycinanie przyciemniało pokoje oświetlone plamami słońca (§15 pkt 3). Działa od 4 klatek historii; młodszą wygładza filtr.
+
+## 17. SSR: marsz po ekranie (poprawka)
+
+SSR (`screenfx.slang: csSSR`, pół rozdzielczości) dawało odbicia prawie tylko przy patrzeniu z góry. Dwa błędy:
+
+1. **Odwrócony znak wygaszania.** Zaufanie było mnożone przez `saturate(-dot(v, r) · 4 + 1)`, co wygaszało promienie biegnące *od* kamery (każde odbicie podłogi oglądanej z boku), a zostawiało te *do* kamery (patrzenie z góry). Teraz wygaszane są promienie wracające w stronę kamery (`dot(v, r) < −0,17`, zero przy −0,5): pokazują to, co za kamerą, poza ekranem.
+2. **Marsz.** 40 kroków było rozłożonych na cały promień w świecie (60 m), w większości poza ekranem, a trafienie wymagało, żeby sam krok wylądował do 0,4 m za powierzchnią — długie promienie przeskakiwały wszystko. Teraz promień jest przycinany do płaszczyzny bliskiej i do ekranu, kroki (8–48, mniej więcej co 4 px) leżą tylko na widocznym odcinku, trafienie to przejście promienia zza powierzchni (przed → za), dopracowane bisekcją (5 kroków) i przyjęte, gdy w tym miejscu promień jest za powierzchnią najwyżej o grubość (+2% głębi); inaczej przeszedł za obiektem i idzie dalej. Odrzucane są trafienia w tył powierzchni (normalna w kierunku promienia), wygaszanie przy brzegu ekranu liczone jest w punkcie trafienia, a zanik z odległością z przebytej drogi.
+
+Ograniczenia bez zmian: jeden promień lustrzany, bez rozmycia według chropowatości, materiał miesza SSR z odbiciem nieba od gładkości `minSmoothness` (domyślnie 0,6; domyślny materiał ma 0,25, więc SSR go nie dotyczy).
+

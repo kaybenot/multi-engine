@@ -167,6 +167,24 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 
 // ------------------------------------------------------------------------------ SSR
 // tex0 = depth, tex1 = normals, tex2 = last frame's color. rgb = reflected color, a = confidence.
+//
+// The reflected ray is projected to the screen and clipped to it (and to the near plane) first, so every step
+// lands on screen: 8-48 steps spread over the visible part (about one per 4 pixels on short rays). A hit is where
+// the ray goes from in front of the depth to behind it: the crossing is refined by bisection and accepted when
+// the ray is there within the thickness behind the surface (else it passed behind an object and marches on).
+// (The ray used to be split into 40 steps over its whole length in the world, 60 m, most of them off screen,
+// and a hit needed the step itself to land within 0.4 m behind a surface: long rays, the usual case for a floor
+// seen from the side, stepped over everything. The fade of rays toward the camera had its sign flipped and
+// faded the rays going away from it instead, so only views from above showed reflections.)
+
+// The view depth (m) of the depth buffer at a uv (the texel's center), and whether it is the sky.
+float fxViewDepth(float2 uv, out bool sky)
+{
+    float d = fxDepth(uv);
+    sky = d >= 1.0;
+    return mul(fxColumns(fx.viewProj), float4(fxWorld(uv, d), 1.0)).w;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csSSR(uint3 id : SV_DispatchThreadID)
@@ -185,8 +203,16 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float3 n = normalize(nw);
     float3 v = normalize(p - fx.camera.xyz);
     float3 r = reflect(v, n);
+    // rays back toward the camera show what is behind it (not on screen): faded out
+    float facing = saturate((dot(v, r) + 0.5) * 3.0);
+    if (facing <= 0.0)
+    {
+        outImage.Store(id.xy, 0);
+        return;
+    }
     float4x4 viewProj = fxColumns(fx.viewProj);
-    float3 start = p + n * 0.02;
+    float pointDepth = mul(viewProj, float4(p, 1.0)).w;
+    float3 start = p + n * (0.01 + 0.002 * pointDepth);  // off the surface (depth precision grows with distance)
     float3 end = start + r * fx.params0.x;
     float4 c0 = mul(viewProj, float4(start, 1.0)), c1 = mul(viewProj, float4(end, 1.0));
     if (c1.w < 0.05)  // clip the ray at the near plane
@@ -195,43 +221,59 @@ void csSSR(uint3 id : SV_DispatchThreadID)
         end = lerp(start, end, t);
         c1 = mul(viewProj, float4(end, 1.0));
     }
+    // screen positions with 1 / w (linear on screen, so the ray's depth is exact at every step)
     float3 s0 = float3(c0.xy / c0.w * 0.5 + 0.5, 1.0 / c0.w), s1 = float3(c1.xy / c1.w * 0.5 + 0.5, 1.0 / c1.w);
-    const int kSteps = 40;
-    float jitter = fxNoise(float2(id.xy) + fx.params0.w);
-    float hitT = -1.0;
-    float prevT = 0.0;
-    for (int i = 1; i <= kSteps; ++i)
+    // clip to the screen
+    float2 d = s1.xy - s0.xy;
+    float tEnd = 1.0;
+    if (d.x > 1e-7) tEnd = min(tEnd, (1.0 - s0.x) / d.x);
+    else if (d.x < -1e-7) tEnd = min(tEnd, -s0.x / d.x);
+    if (d.y > 1e-7) tEnd = min(tEnd, (1.0 - s0.y) / d.y);
+    else if (d.y < -1e-7) tEnd = min(tEnd, -s0.y / d.y);
+    s1 = lerp(s0, s1, saturate(tEnd));
+    float lengthPx = length((s1.xy - s0.xy) * fx.source.xy);
+    if (lengthPx < 2.0)
     {
-        float t = (float(i) - 1.0 + jitter) / float(kSteps);
+        outImage.Store(id.xy, 0);
+        return;
+    }
+    int steps = clamp(int(lengthPx * 0.25), 8, 48);
+    float tStart = min(1.5 / lengthPx, 0.5);  // past the pixel itself
+    float jitter = fxNoise(float2(id.xy));
+    float thickness = fx.params0.y;
+    float prevT = tStart, prevDiff = -1.0;
+    float hitT = -1.0;
+    for (int i = 0; i < steps; ++i)
+    {
+        float t = tStart + (1.0 - tStart) * (float(i) + jitter) / float(steps);
         float3 s = lerp(s0, s1, t);
-        if (any(s.xy < 0.0) || any(s.xy > 1.0))
-            break;
-        float rayW = 1.0 / s.z;  // the ray's clip w (= view depth)
-        float sceneDepth = fxDepth(s.xy);
-        if (sceneDepth >= 1.0)
+        bool sky;
+        float sceneW = fxViewDepth(s.xy, sky);
+        float diff = sky ? -1.0 : 1.0 / s.z - sceneW;  // > 0: the ray is behind the surface
+        if (diff > 0.0 && prevDiff <= 0.0)
         {
-            prevT = t;
-            continue;
-        }
-        float4 sc = mul(viewProj, float4(fxWorld(s.xy, sceneDepth), 1.0));
-        float diff = rayW - sc.w;  // > 0: the ray is behind the surface
-        if (diff > 0.0 && diff < fx.params0.y)
-        {
-            // refine between the last two steps
             float a = prevT, b = t;
-            for (int k = 0; k < 4; ++k)
+            for (int k = 0; k < 5; ++k)
             {
                 float m = (a + b) * 0.5;
                 float3 sm = lerp(s0, s1, m);
-                float4 scm = mul(viewProj, float4(fxWorld(sm.xy, fxDepth(sm.xy)), 1.0));
-                if (1.0 / sm.z - scm.w > 0.0)
+                bool skyM;
+                float wm = fxViewDepth(sm.xy, skyM);
+                if (!skyM && 1.0 / sm.z - wm > 0.0)
                     b = m;
                 else
                     a = m;
             }
-            hitT = b;
-            break;
+            float3 sh = lerp(s0, s1, b);
+            bool skyH;
+            float wh = fxViewDepth(sh.xy, skyH);
+            if (!skyH && 1.0 / sh.z - wh < thickness + 0.02 * wh)
+            {
+                hitT = b;
+                break;
+            }
         }
+        prevDiff = diff;
         prevT = t;
     }
     if (hitT < 0.0)
@@ -241,17 +283,20 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     }
     float3 hs = lerp(s0, s1, hitT);
     float3 hit = fxWorld(hs.xy, fxDepth(hs.xy));
+    // the surface hit must face the ray (its back: the ray went through a thin object)
+    float3 hn = fxNormal(hs.xy);
+    float backFace = length(hn) > 0.5 ? saturate(-dot(normalize(hn), r) * 4.0 + 0.5) : 1.0;
     float4 prev = mul(fxColumns(fx.prevViewProj), float4(hit, 1.0));
     float2 puv = prev.xy / max(prev.w, 1e-5) * 0.5 + 0.5;
-    if (any(puv < 0.0) || any(puv > 1.0))
+    if (any(puv < 0.0) || any(puv > 1.0) || backFace <= 0.0)
     {
         outImage.Store(id.xy, 0);
         return;
     }
     float3 color = tex2.SampleLevel(puv, 0).rgb * fx.params0.w;
-    float2 edge = min(puv, 1.0 - puv);
-    float confidence = saturate(min(edge.x, edge.y) * 10.0) * (1.0 - hitT * hitT) * saturate(-dot(v, r) * 4.0 + 1.0);
-    confidence *= saturate(dot(n, normalize(fx.camera.xyz - hit)) * 0.0 + 1.0) * fx.params0.z;
+    float2 edge = min(hs.xy, 1.0 - hs.xy);
+    float travelled = length(hit - start) / fx.params0.x;
+    float confidence = saturate(min(edge.x, edge.y) * 12.0) * saturate(1.0 - travelled * travelled) * facing * backFace * fx.params0.z;
     outImage.Store(id.xy, float4(min(color, 60000.0), saturate(confidence)));
 }
 

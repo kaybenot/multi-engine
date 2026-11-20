@@ -410,8 +410,9 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
 // tex4 = history A, tex5 = history B, tex6 = history C, tex7 = motion vectors (full resolution).
 
 // The raw luminance (L0) averaged over the surface around a pixel: 3 x 3 taps two low-resolution pixels apart,
-// weighted by the distance from this pixel's plane, and the taps' weight.
-float ssgiRawMean(uint2 id, float depth, float3 normal, out float weight)
+// weighted by the distance from this pixel's plane, each at most `cap` (a rare very bright sample, e.g. off a
+// small sunlit patch, must not look like a change of the light to all its neighbors), and the taps' weight.
+float ssgiRawMean(uint2 id, float depth, float3 normal, float cap, out float weight)
 {
     int2 size = int2(sp.low.xy);
     float2 uv0 = (float2(ssgiFullPixel(id)) + 0.5) * sp.full.zw;
@@ -430,11 +431,11 @@ float ssgiRawMean(uint2 id, float depth, float3 normal, out float weight)
             int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
             float3 pq = meScreenViewPosition((float2(fq) + 0.5) * sp.full.zw, qd, sp.uvToView);
             float w = exp(-abs(dot(n0v, pq - p0)) / max(depth, 1e-3) * 60.0);
-            sum += tex2.Load(int3(q, 0)).x * w;
+            sum += min(tex2.Load(int3(q, 0)).x, cap) * w;
             sumW += w;
         }
     weight = sumW;
-    return sumW > 1e-4 ? sum / sumW : tex2.Load(int3(id, 0)).x;
+    return sumW > 1e-4 ? sum / sumW : min(tex2.Load(int3(id, 0)).x, cap);
 }
 
 [shader("compute")]
@@ -502,17 +503,31 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             // the history's own (its variance over time: rare bright samples included, so a dark neighborhood
             // without one of them does not count as a change), divided by the taps averaged. Only a history of a
             // few frames knows its variance; a younger one is short anyway.
+            //
+            // Fireflies: a raw sample far above what the history knows (more than 8 sigma of its own noise plus half
+            // its mean) is cut down to that, unless the light changed. (When the sun is partly hidden, auto exposure
+            // brightens the image and the few sunlit patches left become very bright samples that rarely hit: single
+            // bright pixels. The anti-lag counted one of them in its neighbors' average as a change of the light and
+            // shortened their histories, which showed it almost whole.)
             if (histLength >= 4.0)
             {
+                float sigmaHistory = sqrt(max(histMoment - histA.x * histA.x, 0.0));
+                float cap = histA.x + 8.0 * sigmaHistory + 0.5 * abs(histA.x) + 1e-4;
                 float tapsWeight;
-                float mean = ssgiRawMean(id.xy, depth, normal, tapsWeight);
-                float sigma = sqrt(max(histMoment - histA.x * histA.x, 0.0) / max(tapsWeight, 1.0));
+                float mean = ssgiRawMean(id.xy, depth, normal, cap, tapsWeight);
+                float sigma = sigmaHistory / sqrt(max(tapsWeight, 1.0));
                 float tolerance = sp.temporal.z * sigma + 0.05 * abs(histA.x) + 1e-5;
                 float excess = abs(histA.x - mean) - tolerance;
                 if (excess > 0.0)
                 {
                     float keep = tolerance / (tolerance + excess);
                     histLength = max(histLength * keep * keep, 1.0);
+                }
+                else if (rawA.x > cap)
+                {
+                    float scale = cap / rawA.x;
+                    rawA *= scale;
+                    rawB.xy *= scale;
                 }
             }
             dynamic = dynamicNow ? SSGI_DYNAMIC_FRAMES : max(dynamicPrev - 1.0, 0.0);
@@ -521,7 +536,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             float alpha = 1.0 / histLen;
             outAv = lerp(histA, rawA, alpha);
             outBv = float4(lerp(histB.xyz, rawB.xyz, alpha), depth);
-            moment = lerp(histMoment, moment, alpha);
+            moment = lerp(histMoment, rawA.x * rawA.x, alpha);
         }
     }
     outA.Store(id.xy, outAv);
