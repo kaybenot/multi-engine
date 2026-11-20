@@ -775,6 +775,7 @@ private:
     std::vector<ShadowDraw> shadowDraws_;
     std::vector<float> casterRadius_;            // per sorted_ item: bounding sphere (radius < 0 = not a caster)
     std::vector<Vec3> casterCenter_;
+    std::vector<uint8_t> casterMoving_;          // scratch: per sorted_ item, 1 = its transform changed this frame
     std::vector<GpuMesh> meshes_;                        // index = MeshHandle (0 = cube)
     std::unordered_map<uint64_t, MeshHandle> byAsset_;   // asset id -> handle (0 when missing)
     std::vector<GpuTexture> textures_;                   // index = TextureHandle (0..3 built-in)

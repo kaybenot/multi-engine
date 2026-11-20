@@ -78,6 +78,8 @@ Ustawienie `ShadowSettings::cascadeUpdate`: `EveryFrame` albo `Staggered` (**dom
 
 Zachowanie przy szybkim cyklu dnia mierzy benchmark (sceny `*_sun`: pełny obrót słońca w 60 s).
 
+**Poprawka (ruchome postacie a kaskady rysowane rzadziej):** przy aktualizacji naprzemiennej kaskada dalsza niż pierwsza pokazuje świat sprzed 1–2 klatek. Postać w takiej kaskadzie (z kamerą z trzeciej osoby i podziałem według głębi na ekranie to częste) była w mapie cieni tam, gdzie była wcześniej; biegnąc tyłem do słońca, miała na plecach czarny cień od własnego wcześniejszego ciała. Teraz `planShadows` przerysowuje w tej klatce każdą zachowaną kaskadę, w której jest ruchomy rzucający cień (siatka ze skinningiem albo encja, której transform się zmienił) zajmujący co najmniej ~5% wysokości ekranu — z macierzą, z którą kaskada była narysowana (`ShadowPlanner::redrawCascade`). Dalekie, małe ruchome obiekty zostają przy rzadszym rysowaniu (ich opóźnienie to piksel czy dwa). Koszt: przy postaci gracza w kaskadzie 1 ta kaskada jest rysowana co klatkę.
+
 ### 3.3. Contact shadows (cienie ekranowe słońca)
 
 Krótki marsz promienia po buforze głębi w kierunku słońca, w compute, w pełnej rozdzielczości (połowa rozdzielczości dawała w próbach schodkowe krawędzie przy MSAA i cienkich obiektach, a pełna mieści się w budżecie: wybór potwierdzony pomiarem w etapie 1).

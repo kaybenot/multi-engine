@@ -123,6 +123,11 @@ public:
     // target, the render origin moved, the view was cut, or invalidateCascades() was called.
     void scheduleCascades(CascadeUpdate policy, uint32_t target, Vec3 renderOrigin, bool cut);
     void invalidateCascades() { drawnValid_ = false; }
+    // Draws a cascade scheduleCascades kept from an earlier frame again this frame, with the matrix it was drawn with
+    // (what shadow lookups use: the kept picture stays consistent): a moving caster big on screen is in it.
+    void redrawCascade(size_t i) {
+        if (i < cascades_.size()) cascades_[i].render = true;
+    }
     // The fitted depth range of a render target (kept between its frames), and forgetting a target.
     CascadeFitState& fitState(uint32_t target) { return fits_[target]; }
     void dropTarget(uint32_t target) { fits_.erase(target); }

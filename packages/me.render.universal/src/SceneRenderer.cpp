@@ -3454,6 +3454,34 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
         casterRadius_[i] = s.radius;
     }
 
+    // Moving casters (skinned poses, entities whose transform changed this frame) big on screen: a cascade kept from
+    // an earlier frame (staggered updates) that holds one is drawn again now. (Otherwise the shadow map shows them
+    // where they were one or two frames ago: a character running away from the sun was shadowed by its own earlier
+    // body, a black shadow on its back. docs/design/shadows-gi.md §3.2.) Far, small ones keep the stagger: their lag
+    // is a pixel or two.
+    if (!view.orthographic && !planner.cascades().empty()) {
+        casterMoving_.assign(opaqueCount, 0);
+        for (const uint32_t i : movingItems_)
+            if (i < opaqueCount) casterMoving_[i] = 1;
+        const float tanHalf = std::tan(view.fovY * 0.5f);
+        const Mat4& v = view.view;
+        for (size_t c = 0; c < planner.cascades().size(); ++c) {
+            if (planner.cascades()[c].render) continue;
+            const ShadowCascade& cascade = planner.cascades()[c];
+            for (size_t i = 0; i < opaqueCount; ++i) {
+                const float radius = casterRadius_[i];
+                if (radius < 0.0f || !(casterMoving_[i] || skinnedItem(i))) continue;
+                const Vec3 p = casterCenter_[i];
+                const float depth = -(v.m[0][2] * p.x + v.m[1][2] * p.y + v.m[2][2] * p.z + v.m[3][2]);
+                if (depth < -radius) continue;  // behind the camera
+                if (radius < 0.05f * std::max(depth, 0.1f) * tanHalf) continue;  // under 5% of the screen's height
+                if (!cascade.frustum.intersects({p, radius}, true)) continue;
+                planner.redrawCascade(c);
+                break;
+            }
+        }
+    }
+
     // cascades: always drawn (they follow the camera); casters behind the near plane count (depth clamp)
     for (size_t c = 0; c < planner.cascades().size(); ++c) {
         const ShadowCascade& cascade = planner.cascades()[c];
