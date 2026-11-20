@@ -101,22 +101,27 @@ void ScreenEffects::destroy(Image& image) {
     ctx_->destroyTexture(old.image);
 }
 
+void ScreenEffects::destroyTarget(TargetState& t) {
+    destroy(t.ao);
+    destroy(t.ssr);
+    destroy(t.history);
+    destroy(t.contact);
+    for (RangeSlot& r : t.range) {
+        if (r.readback) ctx_->destroyBuffer(r.readback);
+        r = RangeSlot{};
+    }
+}
+
 void ScreenEffects::dropTarget(uint32_t target) {
     auto it = targets_.find(target);
     if (it == targets_.end()) return;
-    destroy(it->second.ao);
-    destroy(it->second.ssr);
-    destroy(it->second.history);
+    destroyTarget(it->second);
     targets_.erase(it);
 }
 
 void ScreenEffects::shutdown() {
     if (!ctx_) return;
-    for (auto& [id, t] : targets_) {
-        destroy(t.ao);
-        destroy(t.ssr);
-        destroy(t.history);
-    }
+    for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
     rhi::Device& device = *ctx_;
     for (Image* i : {&white_, &black_}) {
@@ -129,11 +134,11 @@ void ScreenEffects::shutdown() {
     ctx_ = nullptr;
 }
 
-bool ScreenEffects::ensure(Image& image, uint32_t width, uint32_t height, rhi::TextureUsage usage) {
-    if (image.image && image.width == width && image.height == height) return true;
+bool ScreenEffects::ensure(Image& image, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format) {
+    if (image.image && image.width == width && image.height == height && image.format == format) return true;
     destroy(image);
     rhi::TextureDesc ici;
-    ici.format = kHdr;
+    ici.format = format;
     ici.width = width;
     ici.height = height;
     ici.mips = 1;
@@ -144,7 +149,7 @@ bool ScreenEffects::ensure(Image& image, uint32_t width, uint32_t height, rhi::T
     const rhi::Texture vciTexture = image.image;
     rhi::ViewDesc vci;
     vci.type = rhi::ViewType::Tex2D;
-    vci.format = kHdr;
+    vci.format = format;
     vci.aspect = rhi::aspect::Color;
     vci.baseMip = 0;
     vci.mipCount = 1;
@@ -153,6 +158,7 @@ bool ScreenEffects::ensure(Image& image, uint32_t width, uint32_t height, rhi::T
     if (!(image.view = ctx_->createView(vciTexture, vci))) return false;
     image.width = width;
     image.height = height;
+    image.format = format;
     image.valid = false;
     return true;
 }
@@ -166,7 +172,7 @@ RGTexture ScreenEffects::import(RenderGraph& g, const char* name, Image& image, 
     s.finalLayout = rhi::Layout::ShaderReadOnly;
     s.finalStages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
     image.valid = true;
-    return g.importTexture(name, {image.width, image.height, kHdr}, s);
+    return g.importTexture(name, {image.width, image.height, image.format == rhi::Format::Undefined ? kHdr : image.format}, s);
 }
 
 bool ScreenEffects::wantsAO(const EnvironmentSettings& env, const QualityLevel& q) const {
@@ -185,6 +191,189 @@ rhi::TextureView ScreenEffects::occlusionView(uint32_t target) const {
 rhi::TextureView ScreenEffects::reflectionsView(uint32_t target) const {
     auto it = targets_.find(target);
     return it != targets_.end() && it->second.ssrActive ? it->second.ssr.view : black_.view;
+}
+
+// ================================================================================== shadows
+
+namespace {
+// shadowfx.slang: ShadowFxParams
+struct ShadowFxParams {
+    float invViewProj[16], viewProj[16], view[16];
+    float camera[4], target[4], sun[4], params[4], depthToEye[4];
+};
+static_assert(sizeof(ShadowFxParams) == 3 * 64 + 5 * 16);
+// the depth range buffer: min, ~max, then DepthFit::kBins pixel counts
+constexpr uint64_t kRangeBytes = (2 + DepthFit::kBins) * 4;
+
+// Eye depth of a raw depth d from the inverse projection: -(x d + y) / (z d + w).
+void depthToEye(const Mat4& invProj, float out[4]) {
+    out[0] = invProj.m[2][2];
+    out[1] = invProj.m[3][2];
+    out[2] = invProj.m[2][3];
+    out[3] = invProj.m[3][3];
+}
+}  // namespace
+
+void ScreenEffects::recordDepthRange(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& invProj, float nearPlane,
+                                     float shadowDistance) {
+    if (!ready_ || !depth || frameIndex >= rhi::Device::kFramesInFlight) return;
+    const rhi::Pipeline pipeline = post_->computePipeline("shadowfx.csDepthRange");
+    if (!pipeline) return;
+    TargetState& t = targets_[target];
+    RangeSlot& slot = t.range[frameIndex];
+    if (!slot.readback) {
+        slot.readback = ctx_->createBuffer({kRangeBytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback});
+        if (!slot.readback) return;
+        slot.mapped = ctx_->mapped(slot.readback);
+    }
+    const RGTextureDesc d = g.desc(depth);
+    post_->beginFrame(frameIndex);
+    ShadowFxParams p{};
+    p.target[0] = static_cast<float>(d.width);
+    p.target[1] = static_cast<float>(d.height);
+    p.target[2] = 1.0f / static_cast<float>(std::max(d.width, 1u));
+    p.target[3] = 1.0f / static_cast<float>(std::max(d.height, 1u));
+    set4(p.params, nearPlane, shadowDistance);
+    depthToEye(invProj, p.depthToEye);
+    rhi::Buffer ub;
+    uint64_t uo;
+    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
+    RGBuffer range;
+    g.addPass("Depth Range Clear", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
+        range = b.createBuffer("Depth Range", kRangeBytes);
+        b.write(range, RGUsage::TransferDst);
+        return [range](RGContext& c) {
+            c.cmd.fillBuffer(c.buffer(range), c.bufferOffset(range), 8, 0xFFFFFFFFu);  // min, ~max
+            c.cmd.fillBuffer(c.buffer(range), c.bufferOffset(range) + 8, kRangeBytes - 8, 0);  // the histogram
+        };
+    });
+    PostProcess* kit = post_;
+    const uint32_t gx = (d.width + 31) / 32, gy = (d.height + 31) / 32;
+    g.addPass("Depth Range", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(depth);
+        b.write(range, RGUsage::StorageReadWrite);
+        return [=](RGContext& c) {
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
+            if (!set) return;
+            PostProcess::SetBindings sb;
+            sb.uniform = ub;
+            sb.uniformOffset = uo;
+            sb.uniformSize = sizeof(ShadowFxParams);
+            sb.textures[0] = c.view(depth);
+            sb.histogram = c.buffer(range);
+            kit->writeSet(set, sb);
+            c.cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Compute, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.dispatch(std::max(gx, 1u), std::max(gy, 1u), 1);
+        };
+    });
+    const rhi::Buffer readback = slot.readback;
+    g.addPass("Depth Range Readback", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
+        b.read(range, RGUsage::TransferSrc);
+        b.sideEffects();
+        return [range, readback](RGContext& c) {
+            rhi::BufferCopy region{c.bufferOffset(range), 0, kRangeBytes};
+            c.cmd.copyBuffer(c.buffer(range), readback, std::span<const rhi::BufferCopy>(&region, 1));
+            rhi::MemoryBarrier mb;
+            mb.srcStages = rhi::stage::AllTransfer;
+            mb.srcAccess = rhi::access::TransferWrite;
+            mb.dstStages = rhi::stage::Host;
+            mb.dstAccess = rhi::access::HostRead;
+            c.cmd.barrier({}, {}, std::span<const rhi::MemoryBarrier>(&mb, 1));
+        };
+    });
+    slot.invProj = invProj;
+    slot.binNear = nearPlane;
+    slot.binFar = shadowDistance;
+    slot.written = true;
+}
+
+DepthFit ScreenEffects::depthRange(uint32_t target, uint32_t frameIndex) {
+    DepthFit fit;
+    auto it = targets_.find(target);
+    if (it == targets_.end() || frameIndex >= rhi::Device::kFramesInFlight) return fit;
+    RangeSlot& slot = it->second.range[frameIndex];
+    if (!slot.written || !slot.mapped) return fit;
+    ctx_->invalidate(slot.readback, 0, UINT64_MAX);
+    uint32_t bits[2 + DepthFit::kBins];
+    std::memcpy(bits, slot.mapped, sizeof(bits));
+    if (bits[0] == 0xFFFFFFFFu || bits[1] == 0xFFFFFFFFu) return fit;  // nothing but background
+    std::memcpy(fit.bins, bits + 2, sizeof(fit.bins));
+    fit.binNear = slot.binNear;
+    fit.binFar = slot.binFar;
+    float nearRaw, farRaw;
+    const uint32_t farBits = ~bits[1];
+    std::memcpy(&nearRaw, &bits[0], 4);
+    std::memcpy(&farRaw, &farBits, 4);
+    float e[4];
+    depthToEye(slot.invProj, e);
+    auto eye = [&](float d) { return -(e[0] * d + e[1]) / (e[2] * d + e[3]); };
+    fit.nearZ = eye(nearRaw);
+    fit.farZ = eye(farRaw);
+    fit.valid = std::isfinite(fit.nearZ) && std::isfinite(fit.farZ) && fit.farZ > 0.0f && fit.farZ >= fit.nearZ;
+    return fit;
+}
+
+void ScreenEffects::resetDepthRange(uint32_t target) {
+    auto it = targets_.find(target);
+    if (it == targets_.end()) return;
+    for (RangeSlot& r : it->second.range) r.written = false;
+}
+
+void ScreenEffects::recordContactShadows(RenderGraph& g, uint32_t target, uint32_t frameIndex, const ContactShadowSettings& s, uint32_t steps,
+                                         const Camera& cam, const Mat4& invProj, Vec3 towardsSun, RGTexture depth, bool temporal) {
+    frameContact_ = {};
+    TargetState& t = targets_[target];
+    t.contactActive = false;
+    if (!ready_ || !depth || steps == 0) return;
+    const rhi::Pipeline pipeline = post_->computePipeline("shadowfx.csContactShadows");
+    if (!pipeline) return;
+    ME_PROFILE_SCOPE("Render: contact shadows");
+    const RGTextureDesc d = g.desc(depth);
+    if (!ensure(t.contact, d.width, d.height, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA8Unorm)) return;
+    post_->beginFrame(frameIndex);
+    ShadowFxParams p{};
+    std::memcpy(p.invViewProj, &cam.invViewProj.m[0][0], 64);
+    std::memcpy(p.viewProj, &cam.viewProj.m[0][0], 64);
+    std::memcpy(p.view, &cam.view.m[0][0], 64);
+    set4(p.camera, cam.position.x, cam.position.y, cam.position.z, 0.0f);
+    set4(p.target, static_cast<float>(d.width), static_cast<float>(d.height), 1.0f / static_cast<float>(std::max(d.width, 1u)),
+         1.0f / static_cast<float>(std::max(d.height, 1u)));
+    const Vec3 sun = normalize(towardsSun);
+    set4(p.sun, sun.x, sun.y, sun.z, temporal ? static_cast<float>(t.contactFrame++ % 64) : -1.0f);
+    set4(p.params, s.length, s.thickness, s.distance, static_cast<float>(steps));
+    depthToEye(invProj, p.depthToEye);
+    rhi::Buffer ub;
+    uint64_t uo;
+    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
+    const RGTexture out = import(g, "Contact Shadows", t.contact, false);
+    PostProcess* kit = post_;
+    const uint32_t w = d.width, h = d.height;
+    g.addPass("Contact Shadows", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(depth);
+        b.write(out, RGUsage::StorageWrite);
+        return [=](RGContext& c) {
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
+            if (!set) return;
+            PostProcess::SetBindings sb;
+            sb.uniform = ub;
+            sb.uniformOffset = uo;
+            sb.uniformSize = sizeof(ShadowFxParams);
+            sb.textures[0] = c.view(depth);
+            sb.storage = c.view(out);
+            kit->writeSet(set, sb);
+            c.cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Compute, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        };
+    });
+    frameContact_ = out;
+    t.contactActive = true;
+}
+
+rhi::TextureView ScreenEffects::contactShadowView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() && it->second.contactActive ? it->second.contact.view : white_.view;
 }
 
 // ================================================================================== AO, SSR

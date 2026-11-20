@@ -132,7 +132,9 @@ float meShadowPCSS(float2 uv, float depth, uint cascade, float noise, float slop
     float2x2 rotation = float2x2(cos(angle), -sin(angle), sin(angle), cos(angle));
 
     // 1. blocker search: the widest penumbra a caster between the light and this point could cast
-    float search = clamp(depth * depthWorld * sunTan / widthWorld, 2.0 * texel, 24.0 * texel);
+    // (limits in texels: cascades fitted to the visible depth have finer texels, so the same world-size
+    // penumbra spans more of them; the tap count stays 16 + 16)
+    float search = clamp(depth * depthWorld * sunTan / widthWorld, 2.0 * texel, 64.0 * texel);
     float blockers = 0;
     float count = 0;
     for (uint i = 0; i < 16; ++i)
@@ -155,7 +157,7 @@ float meShadowPCSS(float2 uv, float depth, uint cascade, float noise, float slop
         return 1.0;
     // 2. penumbra from the average blocker distance, 3. filter that wide
     float distanceWorld = (depth - blockers / count) * depthWorld;
-    float radius = clamp(distanceWorld * sunTan / widthWorld, texel, 32.0 * texel);
+    float radius = clamp(distanceWorld * sunTan / widthWorld, texel, 96.0 * texel);
     float sum = 0;
     for (uint i = 0; i < 16; ++i)
     {
@@ -201,12 +203,25 @@ float meMainLightShadow(float3 positionWS, float3 normalWS)
     float nl = saturate(dot(n, meFrame.sunDir.xyz));
     float sinL = sqrt(saturate(1.0 - nl * nl));
     float tanL = min(sinL / max(nl, 0.05), 20.0);
-    float3 p = positionWS + n * (meFrame.shadowAtlas.x * meFrame.cascadeTexel[c] * (1.0 + sinL));
-    float4 clip = mul(meCascadeMatrix(c), float4(p, 1));
-    float3 ndc = clip.xyz / clip.w;
-    float2 uv = ndc.xy * 0.5 + 0.5;
-    float depth = saturate(ndc.z);
     float mapSize = meFrame.shadowFade.w;
+    // A cascade drawn a few frames ago (ShadowSettings: staggered updates) covers what the camera
+    // saw then; a point it no longer reaches takes the next cascade. Freshly drawn cascades always
+    // reach their slice (with two texels to spare), so this never changes them.
+    float2 uv;
+    float depth;
+    for (;;)
+    {
+        float3 p = positionWS + n * (meFrame.shadowAtlas.x * meFrame.cascadeTexel[c] * (1.0 + sinL));
+        float4 clip = mul(meCascadeMatrix(c), float4(p, 1));
+        float3 ndc = clip.xyz / clip.w;
+        uv = ndc.xy * 0.5 + 0.5;
+        depth = saturate(ndc.z);
+        float margin = 1.0 / mapSize;
+        if (all(uv >= margin) && all(uv <= 1.0 - margin) && ndc.z <= 1.0)
+            break;
+        if (++c >= count)
+            return 1.0;
+    }
     float slope = tanL * meFrame.cascadeTexel[c] * mapSize / max(meFrame.cascadeDepth[c], 1e-3);  // map depth per uv unit
     float s;
     if (meFrame.shadowMain.z > 0.5)

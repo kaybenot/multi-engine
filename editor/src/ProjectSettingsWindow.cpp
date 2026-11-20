@@ -106,6 +106,31 @@ bool drawShadowSettings(ShadowSettings& s) {
     changed |= ui::sliderFloat(tr("Sun size"), &s.sunAngle, 0.1f, 5.0f, "%.2f°", 0.01f, 20.0f, 0.01f);
     help(tr("PCSS: the sun's apparent diameter. Bigger = softer penumbras (the real sun: about 0.5°)."));
     ImGui::EndDisabled();
+    changed |= ImGui::Checkbox(tr("Fit cascades to the visible depth"), &s.fitToDepth);
+    help(tr("The cascades cover only the depth range the camera really sees (measured on the GPU): much sharper shadows indoors, in forests "
+            "and streets; outdoors with a far horizon the same as without."));
+    static const Choice<CascadeUpdate> updates[] = {
+        {CascadeUpdate::EveryFrame, "Every frame", "Every cascade is drawn every frame."},
+        {CascadeUpdate::Staggered, "Staggered",
+         "The nearest cascade every frame, the farther ones in turn (one per frame): cheaper, the same frame time every frame. Far "
+         "shadows of moving objects lag a frame or two."},
+    };
+    changed |= choiceCombo(tr("Cascade updates"), s.cascadeUpdate, updates);
+    changed |= ui::sliderFloat(tr("Sun direction step"), &s.sunDirectionStep, 0.0f, 2.0f, "%.2f°", 0.0f, 10.0f, 0.01f);
+    help(tr("0: shadows follow the sun every frame. Above 0: the shadows' sun moves in steps of this angle, so shadow edges stand still under "
+            "a slowly turning sun (day cycle) and move together at each step."));
+
+    ImGui::SeparatorText(tr("Contact shadows"));
+    changed |= ImGui::Checkbox(tr("Enable contact shadows"), &s.contact.enabled);
+    help(tr("Short rays marched through the depth buffer towards the sun: small, sharp shadows where objects touch the ground. Turns on the "
+            "depth prepass. Steps per quality level (Quality > Contact shadow steps)."));
+    ImGui::BeginDisabled(!s.contact.enabled);
+    changed |= ui::sliderFloat(tr("Ray length"), &s.contact.length, 0.05f, 2.0f, "%.2f m", 0.01f, 10.0f, 0.01f);
+    changed |= ui::sliderFloat(tr("Thickness"), &s.contact.thickness, 0.01f, 1.0f, "%.2f m", 0.005f, 5.0f, 0.01f);
+    help(tr("How thick objects are assumed to be. Lower it if thin things (leaves, fences) cast long false shadows; raise it if contact "
+            "shadows break up under thick objects."));
+    changed |= ui::sliderFloat(tr("Contact shadow distance"), &s.contact.distance, 5.0f, 200.0f, "%.0f m", 1.0f, 1000.0f, 1.0f);
+    ImGui::EndDisabled();
 
     ImGui::SeparatorText(tr("Point, spot and area lights"));
     changed |= choiceCombo(tr("Atlas size"), s.atlasSize, sizes);

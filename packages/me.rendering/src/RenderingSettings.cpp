@@ -32,6 +32,8 @@ bool graphicsApiFromName(std::string_view name, GraphicsApi& out) {
     return true;
 }
 
+const char* cascadeUpdateName(CascadeUpdate update) { return update == CascadeUpdate::Staggered ? "staggered" : "everyFrame"; }
+
 const char* shadowFilterName(ShadowFilter filter) {
     switch (filter) {
         case ShadowFilter::HardwarePCF: return "hardwarePCF";
@@ -67,7 +69,12 @@ json ShadowSettings::write() const {
             {"sunAngle", s.sunAngle},
             {"atlasSize", s.atlasSize},
             {"maxLocalShadows", s.maxLocalShadows},
-            {"cacheLocalShadows", s.cacheLocalShadows}};
+            {"cacheLocalShadows", s.cacheLocalShadows},
+            {"fitToDepth", s.fitToDepth},
+            {"cascadeUpdate", cascadeUpdateName(s.cascadeUpdate)},
+            {"sunDirectionStep", s.sunDirectionStep},
+            {"contactShadows",
+             {{"enabled", s.contact.enabled}, {"length", s.contact.length}, {"thickness", s.contact.thickness}, {"distance", s.contact.distance}}}};
 }
 void ShadowSettings::read(const json& j) {
     ShadowSettings& s = *this;
@@ -91,6 +98,21 @@ void ShadowSettings::read(const json& j) {
     jsonRead(j, "atlasSize", s.atlasSize);
     jsonRead(j, "maxLocalShadows", s.maxLocalShadows);
     jsonRead(j, "cacheLocalShadows", s.cacheLocalShadows);
+    jsonRead(j, "fitToDepth", s.fitToDepth);
+    std::string update = cascadeUpdateName(s.cascadeUpdate);
+    jsonRead(j, "cascadeUpdate", update);
+    s.cascadeUpdate = update == "staggered" ? CascadeUpdate::Staggered : CascadeUpdate::EveryFrame;
+    jsonRead(j, "sunDirectionStep", s.sunDirectionStep);
+    s.sunDirectionStep = std::clamp(s.sunDirectionStep, 0.0f, 10.0f);
+    if (auto c = j.find("contactShadows"); c != j.end() && c->is_object()) {
+        jsonRead(*c, "enabled", s.contact.enabled);
+        jsonRead(*c, "length", s.contact.length);
+        jsonRead(*c, "thickness", s.contact.thickness);
+        jsonRead(*c, "distance", s.contact.distance);
+    }
+    s.contact.length = std::clamp(s.contact.length, 0.01f, 10.0f);
+    s.contact.thickness = std::clamp(s.contact.thickness, 0.005f, 5.0f);
+    s.contact.distance = std::clamp(s.contact.distance, 1.0f, 1000.0f);
     s.pcfKernel = s.pcfKernel <= 1 ? 1 : s.pcfKernel <= 3 ? 3 : s.pcfKernel <= 5 ? 5 : 7;
     s.cascadeCount = std::clamp<uint32_t>(s.cascadeCount, 1, 4);
     s.cascadeResolution = powerOfTwoIn(s.cascadeResolution, 256, 8192);
@@ -126,6 +148,21 @@ void setGraphicsInfo(const GraphicsInfo& info) { g_graphics = info; }
 const GraphicsInfo& graphicsInfo() { return g_graphics; }
 void setActiveQualityLevel(int index) { g_activeQuality = index; }
 
+ShadowOverrides& shadowOverrides() {
+    static ShadowOverrides overrides;
+    return overrides;
+}
+
+ShadowSettings withShadowOverrides(const ShadowSettings& project) {
+    ShadowSettings s = project;
+    const ShadowOverrides& o = shadowOverrides();
+    if (o.contactShadows >= 0) s.contact.enabled = o.contactShadows != 0;
+    if (o.cascadeUpdate >= 0) s.cascadeUpdate = o.cascadeUpdate == 1 ? CascadeUpdate::Staggered : CascadeUpdate::EveryFrame;
+    if (o.fitToDepth >= 0) s.fitToDepth = o.fitToDepth != 0;
+    if (o.sunDirectionStep >= 0.0f) s.sunDirectionStep = std::min(o.sunDirectionStep, 10.0f);
+    return s;
+}
+
 json QualityLevel::write() const {
     return {{"name", name},
             {"postProcessing", postProcessing},
@@ -144,6 +181,7 @@ json QualityLevel::write() const {
             {"depthOfField", depthOfField},
             {"motionBlur", motionBlur},
             {"skyUpdateFrames", skyUpdateFrames},
+            {"contactShadowSteps", contactShadowSteps},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
             {"vfxParticleBudget", vfxParticleBudget}};
@@ -171,6 +209,8 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "depthOfField", depthOfField);
     jsonRead(j, "motionBlur", motionBlur);
     jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
+    jsonRead(j, "contactShadowSteps", contactShadowSteps);
+    contactShadowSteps = std::min<uint32_t>(contactShadowSteps, 32);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
     jsonRead(j, "vfxDistanceScale", vfxDistanceScale);
     jsonRead(j, "vfxParticleBudget", vfxParticleBudget);
@@ -202,6 +242,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.depthOfField = false;
     low.motionBlur = false;
     low.skyUpdateFrames = 8;
+    low.contactShadowSteps = 6;
     low.vfxSpawnScale = 0.5f;
     low.vfxDistanceScale = 0.6f;
     low.vfxParticleBudget = 512u << 10;
@@ -215,6 +256,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.waterQuality = 1;
     medium.screenSpaceReflections = false;
     medium.skyUpdateFrames = 6;
+    medium.contactShadowSteps = 8;
     medium.vfxSpawnScale = 0.75f;
     medium.vfxDistanceScale = 0.8f;
     medium.vfxParticleBudget = 1u << 20;
@@ -227,6 +269,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.cloudsQuality = 3;
     ultra.waterQuality = 3;
     ultra.skyUpdateFrames = 2;
+    ultra.contactShadowSteps = 16;
     ultra.vfxDistanceScale = 1.5f;
     ultra.vfxParticleBudget = 4u << 20;
     return {low, medium, high, ultra};

@@ -177,6 +177,15 @@ public static unsafe class VolumeProfiles
 /// <param name="Triangles">Triangles drawn.</param>
 public readonly record struct FrameStats(float GpuMs, int DrawCalls, long Triangles);
 
+/// <summary>How often the sun's shadow cascades are redrawn (<see cref="GraphicsSettings.CascadeUpdate"/>).</summary>
+public enum ShadowCascadeUpdate
+{
+    /// <summary>Every cascade every frame.</summary>
+    EveryFrame = 0,
+    /// <summary>The nearest cascade every frame, the farther ones in turn (one per frame).</summary>
+    Staggered = 1,
+}
+
 /// <summary>The graphics API a player can choose (<see cref="GraphicsSettings.SetApi"/>).</summary>
 public enum GraphicsApi
 {
@@ -238,6 +247,54 @@ public static class GraphicsSettings
 
     [DllImport("me.rendering", EntryPoint = "meRenderingLastFrame")]
     private static extern unsafe void NativeLastFrame(float* out3);
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingGetShadowOverride")]
+    private static extern float NativeGetShadowOverride(int which);
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingSetShadowOverride")]
+    private static extern void NativeSetShadowOverride(int which, float value);
+
+    private static bool? GetFlag(int which) { float v = NativeGetShadowOverride(which); return v < 0 ? null : v > 0.5f; }
+    private static void SetFlag(int which, bool? value) => NativeSetShadowOverride(which, value is null ? -1f : value.Value ? 1f : 0f);
+
+    /// <summary>
+    /// Contact shadows of the sun (short rays through the depth buffer: small sharp shadows where objects touch the
+    /// ground) on or off for this player; null = Project Settings &gt; Rendering &gt; Shadows. Their steps come from the
+    /// quality level. Costs about 0.1-0.3 ms of GPU time and turns on the depth prepass.
+    /// </summary>
+    public static bool? ContactShadows
+    {
+        get => GetFlag(0);
+        set => SetFlag(0, value);
+    }
+
+    /// <summary>
+    /// How often the sun's shadow cascades are redrawn for this player; null = the project's setting.
+    /// <see cref="ShadowCascadeUpdate.Staggered"/> draws the nearest cascade every frame and the farther ones in turn
+    /// (cheaper; far shadows of moving objects lag a frame or two).
+    /// </summary>
+    public static ShadowCascadeUpdate? CascadeUpdate
+    {
+        get { float v = NativeGetShadowOverride(1); return v < 0 ? null : (ShadowCascadeUpdate)(int)(v + 0.5f); }
+        set => NativeSetShadowOverride(1, value is null ? -1f : (float)(int)value.Value);
+    }
+
+    /// <summary>Cascades fitted to the depth the camera sees (sharper shadows) for this player; null = the project's setting.</summary>
+    public static bool? FitShadowsToDepth
+    {
+        get => GetFlag(2);
+        set => SetFlag(2, value);
+    }
+
+    /// <summary>
+    /// Degrees: the sun direction of the shadows follows the sun in steps of this angle (0: every frame); null = the
+    /// project's setting. Steps keep shadow edges still under a slowly turning sun (a day cycle).
+    /// </summary>
+    public static float? SunDirectionStep
+    {
+        get { float v = NativeGetShadowOverride(3); return v < 0 ? null : v; }
+        set => NativeSetShadowOverride(3, value is null ? -1f : System.Math.Max(value.Value, 0f));
+    }
 
     /// <summary>
     /// The quality level the client renders with: an index into Project Settings &gt; Quality

@@ -130,3 +130,71 @@ Statyczne castery we wszystkich 52 kafelkach (podłoże, budynki) kosztują 0,10
 | crowd | 1.402 | 3.080 | 1.336 | 2.818 |
 
 Uwaga do pomiaru z walidacją: z `--validation` scena `crowd` kosztuje ~10 ms CPU (warstwa walidacji przy ~1500 draw callach) — do pomiarów tylko bez walidacji.
+
+## Etap 1: ostrzejsze cienie słońca
+
+A = punkt odniesienia (`build\sgi-baseline`), B = etap 1; `scripts\render-bench-ab.ps1 -Rounds 4 -Frames 300 -BenchArgs "--moving-sun 60 --no-images" -BArgs "<przełączniki B>"`, p10, najlepszy z 4 przebiegów, A i B na przemian w jednej sesji.
+
+### Bez nowych funkcji (`--no-fit`; harmonogram co klatkę, bez contact shadows)
+
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.136 | 0.141 | +3.7% | 0.772 | 0.792 | +2.6% |
+| many | 2.867 | 2.978 | +3.9% | 5.926 | 5.998 | +1.2% |
+| outdoor | 0.408 | 0.416 | +2.0% | 2.799 | 2.850 | +1.8% |
+| vfx | 0.443 | 0.445 | +0.5% | 1.367 | 1.387 | +1.5% |
+| interior | 0.210 | 0.211 | +0.5% | 1.319 | 1.336 | +1.3% |
+| forest | 5.562 | 5.571 | +0.2% | 3.470 | 3.503 | +1.0% |
+| crowd | 0.694 | 0.709 | +2.2% | 2.185 | 2.213 | +1.3% |
+| simple_sun | 0.138 | 0.141 | +2.2% | 0.766 | 0.777 | +1.4% |
+| many_sun | 2.828 | 2.827 | +0.0% | 5.960 | 5.940 | -0.3% |
+| outdoor_sun | 0.405 | 0.409 | +1.0% | 2.772 | 2.848 | +2.7% |
+| interior_sun | 0.214 | 0.213 | -0.5% | 1.307 | 1.314 | +0.5% |
+| forest_sun | 5.577 | 5.628 | +0.9% | 3.696 | 3.660 | -1.0% |
+| crowd_sun | 0.701 | 0.697 | -0.6% | 2.184 | 2.203 | +0.9% |
+
+### Domyślne ustawienia etapu 1: dopasowanie do głębi + naprzemienne kaskady (`--staggered`)
+
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.138 | 0.148 | +7.2% | 0.775 | 0.794 | +2.5% |
+| many | 2.816 | 2.789 | -1.0% | 6.191 | 5.386 | -13.0% |
+| outdoor | 0.410 | 0.406 | -1.0% | 2.913 | 2.913 | +0.0% |
+| vfx | 0.438 | 0.453 | +3.4% | 1.399 | 1.414 | +1.1% |
+| interior | 0.204 | 0.219 | +7.4% | 1.358 | 1.313 | -3.3% |
+| forest | 5.591 | 4.984 | -10.9% | 3.514 | 2.292 | -34.8% |
+| crowd | 0.687 | 0.690 | +0.4% | 2.260 | 2.144 | -5.1% |
+| simple_sun | 0.136 | 0.145 | +6.6% | 0.773 | 0.803 | +3.9% |
+| many_sun | 2.860 | 2.689 | -6.0% | 6.112 | 5.434 | -11.1% |
+| outdoor_sun | 0.409 | 0.404 | -1.2% | 2.865 | 2.868 | +0.1% |
+| interior_sun | 0.214 | 0.211 | -1.4% | 1.341 | 1.321 | -1.5% |
+| forest_sun | 5.690 | 4.944 | -13.1% | 3.710 | 2.450 | -34.0% |
+| crowd_sun | 0.702 | 0.659 | -6.1% | 2.239 | 2.134 | -4.7% |
+
+### Contact shadows (`--no-fit --contact`, 12 kroków, pełna rozdzielczość)
+
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+|---|---|---|---|---|---|---|
+| simple | 0.136 | 0.146 | +7.4% | 0.807 | 0.981 | +21.6% |
+| many | 2.853 | 2.772 | -2.8% | 6.242 | 6.342 | +1.6% |
+| outdoor | 0.412 | 0.413 | +0.2% | 2.911 | 2.995 | +2.9% |
+| vfx | 0.438 | 0.444 | +1.4% | 1.416 | 1.564 | +10.5% |
+| interior | 0.209 | 0.211 | +1.0% | 1.373 | 1.515 | +10.3% |
+| forest | 5.661 | 5.661 | +0.0% | 3.541 | 3.693 | +4.3% |
+| crowd | 0.698 | 0.696 | -0.3% | 2.250 | 2.399 | +6.6% |
+| simple_sun | 0.137 | 0.143 | +4.4% | 0.774 | 0.974 | +25.8% |
+| many_sun | 2.720 | 2.755 | +1.3% | 6.207 | 6.315 | +1.7% |
+| outdoor_sun | 0.407 | 0.409 | +0.5% | 2.878 | 2.929 | +1.8% |
+| interior_sun | 0.209 | 0.214 | +2.4% | 1.351 | 1.476 | +9.3% |
+| forest_sun | 5.646 | 5.529 | -2.1% | 3.717 | 3.844 | +3.4% |
+| crowd_sun | 0.702 | 0.702 | +0.0% | 2.243 | 2.402 | +7.1% |
+
+Uwaga: przebiegi „bez nowych funkcji” zostały zmierzone przed zmianą domyślnej wartości `cascadeUpdate` na *Staggered* (wtedy *Every frame*) — to dokładnie ścieżka bez nowych funkcji.
+
+Wnioski:
+
+- **Bez nowych funkcji**: GPU −1,0…+2,7%, CPU −0,6…+3,9%. Dwa wyniki tuż ponad progiem (simple GPU +2,6%, outdoor_sun +2,7%; simple / many CPU +3,7 / +3,9%) przy wariantach `_sun` tych samych scen w granicach (−0,3…+1,4% GPU, 0,0…+2,2% CPU) — w zakresie rozrzutu przebiegów A (np. many: CPU A 2,79–3,17 ms). Ścieżka bez nowych funkcji wykonuje te same passy; w shaderze doszło sprawdzenie, czy punkt mieści się w mapie kaskady (kilka instrukcji), i wiązanie 20.
+- **Samo dopasowanie do głębi** (bez harmonogramu, pomiar pośredni): ostrzej, ale **drożej**: `many` +41% GPU (25 mln zamiast 13 mln trójkątów cieni), bo kaskady, które wcześniej obejmowały pustą przestrzeń przed kamerą, zaczynają obejmować gęstą geometrię tam, gdzie są piksele. Dlatego domyślnie dopasowanie idzie **razem** z naprzemiennymi kaskadami.
+- **Dopasowanie + naprzemienne kaskady (domyślne)**: GPU `forest` −35%, `many` −11…−13%, `crowd` −5%, `interior` −1,5…−3%, `outdoor` ±0; w najprostszej scenie +2,5…+3,9% (pass zakresu głębi: ~0,026 ms). CPU: `forest` −11…−13% (mniej cullingu na klatkę), małe sceny +7% (+10 µs: trzy dodatkowe passy grafu i podział programowaniem dynamicznym).
+- **Contact shadows**: +0,10…0,20 ms GPU (`simple` +0,17 ms razem z prepassem, którego ta scena wcześniej nie miała), w budżecie 0,3 ms. Pełna rozdzielczość zostaje (połowa rozdzielczości nie jest potrzebna przy tym koszcie).
+- Ruchome słońce: koszty takie same jak przy statycznym (warianty `_sun`).

@@ -383,6 +383,13 @@ public:
                     l.skyUpdateFrames = static_cast<uint32_t>(frames);
                     changed = true;
                 }
+                ui::propertyRow(tr("Contact shadow steps"),
+                                tr("Contact shadows (Project Settings > Rendering > Shadows): ray-march steps per pixel. 0: off on this level."));
+                int contactSteps = static_cast<int>(l.contactShadowSteps);
+                if (ImGui::SliderInt("##contactSteps", &contactSteps, 0, 32)) {
+                    l.contactShadowSteps = static_cast<uint32_t>(contactSteps);
+                    changed = true;
+                }
                 ui::propertyRow(tr("Effect particles"), tr("Visual effects spawn this share of their particles (fewer on weaker machines)."));
                 if (ImGui::SliderFloat("##vfxSpawn", &l.vfxSpawnScale, 0.1f, 1.0f, "%.2f")) changed = true;
                 ui::propertyRow(tr("Effect distance"), tr("Multiplies the effects' LOD Distance: how far away they still spawn all their particles."));

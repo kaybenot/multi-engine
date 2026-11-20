@@ -286,6 +286,8 @@
     "Fog slices": "Warstwy mgły",
     "Depth slices of the froxel grid.": "Warstwy głębi siatki froxeli.",
     "Sky update frames": "Klatki odświeżania nieba",
+    "Contact shadow steps": "Kroki cieni kontaktowych",
+    "Contact shadows (Project Settings > Rendering > Shadows): ray-march steps per pixel. 0: off on this level.": "Cienie kontaktowe (Ustawienia projektu > Rendering > Cienie): kroki promienia na piksel. 0: wyłączone na tym poziomie.",
     "The sky's ambient light and reflections are refreshed over this many frames.": "Światło otoczenia i odbicia nieba są odświeżane przez tyle klatek.",
     "Add level": "Dodaj poziom",
     "Reset to defaults": "Przywróć domyślne",

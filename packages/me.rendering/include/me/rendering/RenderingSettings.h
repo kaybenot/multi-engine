@@ -28,6 +28,24 @@ bool graphicsApiFromName(std::string_view name, GraphicsApi& out);
 enum class ShadowFilter : uint8_t { HardwarePCF, PCSS };
 enum class ShadowPrecision : uint8_t { Depth16, Depth32 };
 
+/// How often the main light's cascades are redrawn (docs/design/shadows-gi.md §3.2).
+///   EveryFrame  every cascade every frame
+///   Staggered   the nearest cascade every frame, the farther ones in turn, at most one of them per
+///               frame (4 cascades: each farther one every 3 frames). A cascade drawn earlier keeps
+///               the matrix it was drawn with, so the picture stays consistent while the camera and
+///               the sun move; the frame time stays even (no frame draws them all).
+enum class CascadeUpdate : uint8_t { EveryFrame, Staggered };
+
+/// Contact shadows: a short ray marched through the camera's depth buffer towards the sun, for the
+/// small, sharp shadows the cascades are too coarse for (where an object touches the ground, folds of
+/// a character). Needs the depth prepass (turned on with them). How many steps: QualityLevel.
+struct ContactShadowSettings {
+    bool enabled = false;
+    float length = 0.4f;     ///< m: how far the ray goes towards the sun
+    float thickness = 0.15f; ///< m: how thick objects in the depth buffer are assumed to be (thin leaves cast no long false shadows)
+    float distance = 30.0f;  ///< m from the camera: no contact shadows beyond (fading over the last 20%)
+};
+
 struct ShadowSettings {
     bool enabled = true;
     ShadowFilter filter = ShadowFilter::HardwarePCF;
@@ -42,6 +60,15 @@ struct ShadowSettings {
     float depthBias = 1.0f;              // casters pushed away from the light, in shadow-map texels
     float normalBias = 1.5f;             // receivers moved along their normal, in shadow-map texels
     float sunAngle = 2.0f;               // PCSS: apparent size of the sun in degrees (softness; the real sun ~0.5)
+    /// Cascades cover only the depth range the camera really sees (measured on the GPU, read back a
+    /// couple of frames later): sharper shadows indoors, in forests and streets, the same outdoors.
+    bool fitToDepth = true;
+    CascadeUpdate cascadeUpdate = CascadeUpdate::Staggered;  // with fitToDepth: sharper and cheaper (shadows-gi-benchmark.md)
+    /// Degrees: the sun direction the shadows use follows the real sun in steps of this angle (0: every
+    /// frame). Between steps shadow edges stand still under a slowly turning sun; at a step all of
+    /// them move at once. Lighting always uses the real direction.
+    float sunDirectionStep = 0.0f;
+    ContactShadowSettings contact;
     // point / spot / area lights: one atlas (spot = 1 tile, point and area = 6 tiles, a cube)
     uint32_t atlasSize = 4096;           // texels per side
     uint32_t maxLocalShadows = 16;       // shadow-casting local lights per view (the most visible win)
@@ -97,6 +124,8 @@ struct QualityLevel {
     bool depthOfField = true;
     bool motionBlur = true;
     uint32_t skyUpdateFrames = 4;        // the sky's ambient / reflections are refreshed over this many frames
+    /// Contact shadows (when ShadowSettings::contact is on): ray-march steps, 0 = off on this level.
+    uint32_t contactShadowSteps = 12;
     // visual effects (package me.vfx)
     float vfxSpawnScale = 1.0f;          // 0.1..1: particles spawned (fewer on weaker machines)
     float vfxDistanceScale = 1.0f;       // multiplies effects' LOD Distance (how far they spawn fully)
@@ -135,6 +164,18 @@ struct RenderingSettings {
 int activeQualityLevel();
 void setActiveQualityLevel(int index);
 
+/// The player's changes to the project's shadow settings (C#: GraphicsSettings.ContactShadows, ...),
+/// applied by whoever renders the game's view every frame. -1 = the project's value.
+struct ShadowOverrides {
+    int contactShadows = -1;   ///< 0 / 1
+    int cascadeUpdate = -1;    ///< CascadeUpdate
+    int fitToDepth = -1;       ///< 0 / 1
+    float sunDirectionStep = -1.0f;
+};
+ShadowOverrides& shadowOverrides();
+/// The project's shadow settings with the player's overrides applied.
+ShadowSettings withShadowOverrides(const ShadowSettings& project);
+
 // What the last frame of the game's view cost (C#: GraphicsSettings.LastFrame, a debug overlay). Set by
 // whoever renders it (the game client, the editor's Game view). gpuMs < 0: not measured.
 struct FrameStats {
@@ -164,5 +205,6 @@ const GraphicsInfo& graphicsInfo();
 
 const char* renderPathName(RenderPath path);        // "clusteredForward" (as saved)
 const char* shadowFilterName(ShadowFilter filter);  // "hardwarePCF" / "pcss" (as saved)
+const char* cascadeUpdateName(CascadeUpdate update);  // "everyFrame" / "staggered" (as saved)
 
 }  // namespace me

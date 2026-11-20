@@ -152,7 +152,8 @@ struct RenderStats {
     float gpuMs = -1.0f;         // GPU time of the scene pass incl. shadows, a few frames old (-1 = unknown)
     std::vector<DrawCallInfo> calls;
     // shadow pass
-    uint32_t shadowCascades = 0;     // main light cascades rendered
+    uint32_t shadowCascades = 0;     // main light cascades rendered this frame
+    uint32_t shadowCascadesCached = 0;  // main light cascades kept from earlier frames (CascadeUpdate::Staggered)
     uint32_t shadowViews = 0;        // local light tiles rendered this frame
     uint32_t shadowViewsCached = 0;  // local light tiles kept from earlier frames
     uint32_t shadowLights = 0;       // local lights with shadows
@@ -437,6 +438,12 @@ public:
     void recordDrawRenderers(RGContext& ctx, const DrawRenderersSettings& settings);
     void recordFullScreen(RGContext& ctx, MaterialHandle material, RGTexture source, RGTexture depth);
 
+    /// Debug views of the shadows (the editor's Scene view): the cascade of each pixel, the shadow texels on
+    /// the surfaces, what was redrawn this frame, the contact shadow mask. None (default): no pass, no cost.
+    enum class ShadowDebugView : uint8_t { None, Cascades, TexelDensity, Updates, ContactShadows };
+    void setShadowDebugView(ShadowDebugView view) { shadowDebug_ = view; }
+    ShadowDebugView shadowDebugView() const { return shadowDebug_; }
+
     // Frame debugger: draw only the first `limit` draw calls (-1 = all).
     void setDrawLimit(int limit) { drawLimit_ = limit; }
     int drawLimit() const { return drawLimit_; }
@@ -662,7 +669,9 @@ private:
     void destroyShadowPipelines();
     bool ensureShadowMaps();  // false: no shadows this frame
     void destroyShadowMaps();
-    void planShadows(const SceneView& view, size_t opaqueCount);
+    // cut: the picture jumps (no fitted depth range, every cascade drawn)
+    void planShadows(const SceneView& view, size_t opaqueCount, bool cut);
+    Vec3 shadowSun_;  // the sun direction the shadows use (ShadowSettings::sunDirectionStep)
     void recordShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, rhi::Buffer buffer, uint64_t instanceOffset);
     void beginRingFrame(uint32_t frameIndex);
     uint8_t* reserve(uint32_t frameIndex, size_t bytes, size_t& offset);  // nullptr when out of memory
@@ -786,6 +795,9 @@ private:
     std::vector<std::string> featureErrors_;
     ShaderHandle builtinShaders_[5] = {};
     MaterialHandle builtinMaterials_[5] = {};
+    ShadowDebugView shadowDebug_ = ShadowDebugView::None;
+    MaterialHandle shadowDebugMaterial_ = 0;  // shadowdebug.slang (0: unavailable)
+    std::array<float, 4> shadowDebugValues_[2] = {};  // what its block holds now (mode, cascades drawn)
     // GPU timing: three timestamps per frame in flight (start, shadows done, end)
     rhi::QueryPool timestamps_ = {};
     bool timestampsWritten_[rhi::Device::kFramesInFlight] = {};

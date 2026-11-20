@@ -1,6 +1,6 @@
 # Ostre cienie słońca i dynamiczne oświetlenie globalne (GI)
 
-Status: **etap 0** (rozpoznanie, punkt odniesienia, projekt). Dotyczy: `me.render.universal` (planer cieni, renderer, biblioteka shaderów), `me.rendering` (ustawienia, środowisko, dane siatek), `me.graphics` (RHI: opcjonalne ray query), `me.terrain` (wkład terenu do GI), edytora (widoki debug). Pomiary: [shadows-gi-benchmark.md](shadows-gi-benchmark.md).
+Status: **etap 1 zrobiony** (etap 0: rozpoznanie, punkt odniesienia, projekt; etap 1: ostrzejsze cienie słońca, §3 i §3.6). Dotyczy: `me.render.universal` (planer cieni, renderer, biblioteka shaderów), `me.rendering` (ustawienia, środowisko, dane siatek), `me.graphics` (RHI: opcjonalne ray query), `me.terrain` (wkład terenu do GI), edytora (widoki debug). Pomiary: [shadows-gi-benchmark.md](shadows-gi-benchmark.md).
 
 Silnik ma działać w wielu scenariuszach naraz: ruchome słońce (cykl dnia, także szybki), statyczne słońce, setki ruchomych postaci (MMO), otwarty teren, wnętrza, gęsta roślinność. Każdy cache opisany niżej ma więc zapisane zachowanie przy obracającym się słońcu i przy ruchomych obiektach.
 
@@ -65,12 +65,12 @@ Zysk zależy od sceny: we wnętrzu i w gęstym lesie (`max` ≪ `distance`) gęs
 
 ### 3.2. Harmonogram aktualizacji kaskad
 
-Ustawienie `ShadowSettings::cascadeUpdate`: `EveryFrame` (dziś, domyślne) albo `Staggered`.
+Ustawienie `ShadowSettings::cascadeUpdate`: `EveryFrame` albo `Staggered` (**domyślne od etapu 1**: razem z dopasowaniem do głębi daje ostrzejsze cienie taniej niż przedtem, zob. benchmark).
 
 - `Staggered`: kaskada 0 co klatkę; kaskady 1..N−1 po kolei, **najwyżej jedna dalsza kaskada na klatkę** (round robin; przy 4 kaskadach każda dalsza co 3 klatki, przy 2 kaskadach druga co 2). Koszt klatki jest stały (bez skoków), a średni koszt cieni słońca spada do `c0 + średnia(c1..cN−1)`.
 - Kaskada nierysowana w tej klatce zostaje w mapie razem z **macierzą z chwili renderu** (`ShadowPlanner` trzyma ją per kaskada) i shader używa tej macierzy. Wynik jest spójny przy ruchu kamery i słońca: kaskada pokazuje świat z chwili rysowania, a ruch kamery tylko przesuwa, które piksele do niej trafiają.
 - Bo kamera się przesunęła, punkt z wycinka `i` może wypaść poza obszar starej mapy `i`. Shader sprawdza więc, czy uv punktu mieści się w mapie (z marginesem filtra); jeśli nie, bierze następną kaskadę (dziś tylko po głębi). Ostatnia kaskada poza zasięgiem = brak cienia (jak dziś za `distance`).
-- Przesunięcie `renderOrigin` (kroki 1000 m) albo `cut`: wszystkie kaskady w tej klatce.
+- Przesunięcie `renderOrigin` (kroki 1000 m), `cut` albo skok słońca o więcej niż 2° od narysowania kaskady (skrypt ustawił porę dnia; cykl dnia przesuwa słońce między rysowaniami kaskady dużo mniej): wszystkie kaskady w tej klatce.
 - **Mapy cieni są wspólne dla celów** (§1). Harmonogram działa tylko, gdy kolejne `render()` rysują ten sam cel; gdy cel się zmienił od ostatniego rysowania kaskad (widok sceny + widok gry w edytorze), wszystkie kaskady są rysowane (jak dziś). Własne kaskady per cel to otwarta sprawa (§9).
 - Ruchome obiekty w dalszych kaskadach (postacie 40 m dalej) mają cień opóźniony o 1–2 klatki. Przy 60 FPS to do ~5 cm przy biegu; dalsze kaskady mają texele 10–50 cm, więc tego nie widać. Dlatego ustawienie dotyczy tylko kaskad ≥ 1.
 
@@ -94,6 +94,9 @@ Krótki marsz promienia po buforze głębi w kierunku słońca, w compute, w pe�
 
 Pomiar etapu 0 (scena `crowd`): ruchome castery unieważniają całe kafelki. Rozwiązanie, jeśli pomiar pokaże zysk: kafelek z ruchomymi casterami trzyma w drugim atlasie („statycznym”) głębię samych statycznych casterów (przerysowaną tylko, gdy zmieni się ich hasz), a co klatkę kopiuje ją do atlasu głównego pełnoekranowym trójkątem zapisującym głębię (kopia regionu głębi `copyTexture` nie działa w WebGPU dla części zasobu głębi) i dorysowuje tylko ruchome castery. Koszt: druga tekstura atlasu (przy 4096² D32: +64 MB) i jeden trójkąt na kafelek. Zysk: rysowanie statycznych casterów w kafelkach z postaciami. W scenie `crowd` statyczne castery w zasięgu lamp to głównie podłoże i ściany budynków (mało trójkątów), a koszt CPU idzie w setki draw calli postaci (każda postać osobno w każdej ścianie kostki), więc zysk może być mały — decyzja w etapie 1 na podstawie pomiaru (wariant `crowd` z wyłączonym cache i bez postaci daje koszt statycznych casterów).
 
+**Decyzja (pomiar etapu 1, `shadows-gi-benchmark.md`):** statyczne castery we wszystkich 52 kafelkach sceny `crowd` kosztują 0,10 ms GPU i 0,035 ms CPU, postacie 0,47 ms GPU. Rozdzielenie oszczędziłoby najwyżej ~0,09 ms przy +64 MB i kopii głębi na kafelek (koszt rzędu oszczędności), więc **nie jest zrobione**. Co dałoby zysk: instancjonowane rysowanie postaci ze skinningiem i limit postaci rzucających cień od lamp (otwarte sprawy).
+
+
 ### 3.5. Widoki debug (Scene view → tryb rysowania)
 
 - **Kaskady**: kolor kaskady, z której piksel bierze cień (zielony, niebieski, żółty, czerwony; szary = poza cieniami).
@@ -103,6 +106,16 @@ Pomiar etapu 0 (scena `crowd`): ruchome castery unieważniają całe kafelki. Ro
 
 Wszystkie jako jeden pełnoekranowy pass debug (`ShadowDebug`) po opaque, wybierany przez `SceneRenderer::setDebugView()` (edytor) — w grze niedostępne, zero kosztu, gdy wyłączone.
 
+
+### 3.6. Co wyszło w trakcie etapu 1 (zmiany wobec projektu)
+
+- **Sam zakres min / max to za mało.** Pierwsza wersja dopasowania brała tylko min / max głębi; w scenie `interior` przez okno widać teren do ~150 m, więc zakres się nie skracał, a kwantyzacja promienia (do +19%) i wyższe `nearZ` przy mieszanym podziale (składnik równy rośnie z bliską granicą) dały obraz **gorszy** niż przed zmianą. Stąd histogram (64 przedziały log-głębi, ten sam pass, zwykłe atomiki na buforze; na WebGPU wprost do bufora, na SPIR-V przez pamięć grupy) i podział programowaniem dynamicznym: dla każdej kaskady koszt = promień sfery wycinka R(a, b) = √(b²·k + ¼(b − a)²) (k = tan²(fov/2)·(1 + aspekt²)) × suma (udział pikseli / głębia) w przedziale; O(kaskady × przedziały²) = 16 tys. operacji na klatkę. Wynik w teście jednostkowym (pokój z oknem, 95% pikseli w 1–10 m): podziały 3,1 / 6,1 / 10,8 / 150 m zamiast 9,9 / 21,7 / 46,2 / 150 m, texel kaskady 0 3,9 mm zamiast 12,4 mm.
+- **Wygładzanie**: zakres i histogram zbiegają wykładniczo (0,25 s / 0,15 s), poszerzenie zakresu natychmiast; przy `deltaTime = 0` (pauza, testy) jak przy 60 FPS, żeby dopasowanie nie zamarzało.
+- **PCSS**: limity promienia wyszukiwania / filtra w texelach podniesione z 24 / 32 do 64 / 96 — przy gęstszych texelach dopasowanej kaskady ten sam półcień w metrach zajmuje więcej texeli (liczba próbek bez zmian: 16 + 16).
+- **Po cięciu kamery** dwie pierwsze klatki mają kaskady niedopasowane (pomiar wraca z GPU po 2 klatkach); udokumentowane w podręczniku. Test „scena 50 km od środka świata” porównuje obrazy po ustaleniu pomiaru.
+- **Harmonogram przy 2 kaskadach** (Compat): cykl ma co najmniej 2 sloty, więc druga kaskada co drugą klatkę.
+- **Przy okazji**: `PostProcess::uploadParams` rezerwuje co najmniej `sizeof(PostParams)` — wywołujący, którzy wgrywali mniejszy blok bez `uniformSize`, dostawali wiązanie wychodzące poza bufor 64 KB przy jego końcu (15 błędów walidacji `render_tests --tier=compat` na punkcie odniesienia; teraz 0).
+- **Contact shadows w pełnej rozdzielczości** (wybór po pomiarze, §3.3 i benchmark).
 ## 4. Etap 2 — GI na sondach z programowym śledzeniem promieni
 
 ### 4.1. Reprezentacja sceny
@@ -211,3 +224,5 @@ Limity w `SceneRenderer::tierLimits` (jak dziś dla chmur i mgły).
 - **Kaskady per cel.** Mapy cieni są wspólne dla celów renderera, więc harmonogram kaskad działa tylko, gdy kolejne klatki rysują ten sam cel (gra; edytor z jednym widokiem). Własne kaskady per cel podwajają pamięć kaskad (przy 4 × 2048² D32: +64 MB na widok). Propozycja: kaskady per cel tylko dla celów z `Staggered`, gdy edytor ma otwarte oba widoki.
 - **Koszt CPU postaci ze skinningiem w cieniach.** Każda postać ze skinningiem to osobny draw w każdej ścianie kostki każdej lampy (scena `crowd`: ~1200 draw calli cieni). Propozycja: jeden draw instancjonowany na siatkę ze skinningiem (wierzchołki wszystkich postaci w jednym buforze klatki, przesunięcie przez `firstInstance` + bufor przesunięć) — niezależne od cieni, poprawia też opaque i prepass.
 - **Objętości wpływu GI w ECS**: patrz §4.6.
+- **Contact shadows świateł lokalnych.** Nie zrobione: każde światło to osobny marsz promienia na piksel w jego zasięgu (koszt rośnie z liczbą świateł w klastrze), a typowe lampy mają kafelki atlasu o wysokiej gęstości blisko źródła. Propozycja: tylko dla N najbliższych kamerze świateł z cieniem (N ≤ 4), w tym samym passie co słońce (kanały G/B/A tekstury), z indeksem światła w `MELight`.
+- **Dopasowanie kaskad do głębi a odsłanianie dalekich obiektów.** Pomiar wraca po 2 klatkach, więc przy szybkim obrocie kamery w stronę czegoś dużo dalszego niż dotąd przez 2 klatki ostatnia kaskada kończy się bliżej (brak cienia za nią). Propozycja, jeśli będzie widać: dolna granica `farZ` = odległość do najdalszego elementu sceny w frustum (z CPU, bez opóźnienia).

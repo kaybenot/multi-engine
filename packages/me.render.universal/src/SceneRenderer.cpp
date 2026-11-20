@@ -74,8 +74,9 @@ struct FrameData {
     float ssr[4];           // x = 1 screen-space reflections (binding 17), y = min smoothness
     float vfx[4];           // x = 1 particle lights binned (bindings 18, 19), y = lights per cluster
     float origin[4];        // xyz = the render origin: world = render space + origin (camera-relative rendering)
+    float screenShadows[4]; // x = 1 contact shadows of the main light (binding 20)
 };
-static_assert(sizeof(FrameData) == 1296);
+static_assert(sizeof(FrameData) == 1312);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -86,7 +87,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 20;
+constexpr uint32_t kFrameBindings = 21;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.
@@ -267,6 +268,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[17] = {17, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections
         b[18] = {18, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // particle lights (visual effects)
         b[19] = {19, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // their cluster bins
+        b[20] = {20, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space shadows of the main light (contact)
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -444,6 +446,37 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
             builtinShaders_[i] = sh;
             builtinMaterials_[i] = createMaterial(sh, MaterialFile{});
         }
+        // the shadows' debug views (setShadowDebugView): optional, the renderer works without them
+        std::string debugError;
+        CompiledShader dbg;
+        dbg.name = "Built-in Shadow Debug";
+        dbg.state.fullScreen = true;
+        dbg.state.depthWrite = false;
+        dbg.state.cull = CullMode::Off;
+        dbg.vertexSpirv = fsVS;
+        dbg.fragmentSpirv = readSpirv(dir + "shadowdebug.psShadowDebug" + spv, &debugError);
+        for (uint32_t i = 0; i < 2; ++i) {
+            ShaderProperty p;
+            p.name = i == 0 ? "Mode" : "Drawn";
+            p.reference = i == 0 ? "_Mode" : "_Drawn";
+            p.type = ShaderPropertyType::Vector4;
+            p.offset = i * 16;
+            p.exposed = false;
+            dbg.properties.push_back(p);
+        }
+        dbg.uniformBytes = 32;
+        if (!dbg.fragmentSpirv.empty()) {
+            GpuShader gs;
+            gs.meta = std::make_shared<CompiledShader>(dbg);
+            gs.vsEntry = "vsFullscreen";
+            gs.psEntry = "psShadowDebug";
+            gs.alive = true;
+            shaders_.push_back(gs);
+            const ShaderHandle sh = static_cast<ShaderHandle>(shaders_.size() - 1);
+            shaders_[sh].pipeline = createShaderPipeline(*gs.meta, &debugError, sh);
+            if (shaders_[sh].pipeline) shadowDebugMaterial_ = createMaterial(sh, MaterialFile{});
+        }
+        if (!shadowDebugMaterial_) logWarn("shadow debug views are unavailable: {}", debugError);
     }
     graph_.init(context);
     post_ = std::make_unique<PostProcess>();
@@ -1627,6 +1660,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     if (fog_) fog_->dropTarget(target);
     if (clouds_) clouds_->dropTarget(target);
     if (effects_) effects_->dropTarget(target);
+    if (shadowPlanner_) shadowPlanner_->dropTarget(target);
     if (vfx_) vfx_->destroyTarget(target);
     if (current_ == target) current_ = 0;
 }
@@ -1707,7 +1741,7 @@ rhi::ResourceSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
             const rhi::PoolSize sizes[4] = {
                 {rhi::ResourceType::UniformBufferDynamic, kSetsPerPool * 2},
                 {rhi::ResourceType::StorageBuffer, kSetsPerPool * 7},
-                {rhi::ResourceType::SampledTexture, kSetsPerPool * 8},
+                {rhi::ResourceType::SampledTexture, kSetsPerPool * 9},
                 {rhi::ResourceType::Sampler, kSetsPerPool * 3},
             };
             const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
@@ -1872,7 +1906,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     stats_.instances = 0;
     stats_.triangles = 0;
     stats_.calls.clear();
-    stats_.shadowCascades = stats_.shadowViews = stats_.shadowViewsCached = stats_.shadowLights = stats_.shadowDrawCalls = 0;
+    stats_.shadowCascades = stats_.shadowCascadesCached = stats_.shadowViews = stats_.shadowViewsCached = stats_.shadowLights = stats_.shadowDrawCalls = 0;
     stats_.shadowTriangles = 0;
     stats_.skinnedMeshes = 0;
     stats_.skinnedVertices = 0;
@@ -1968,7 +2002,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const bool clustered = cl.lights().size() > cl.globalCount();
 
     // --- shadows: cascades and atlas tiles to render, their casters (patches the lights' shadow indices)
-    planShadows(view, opaqueCount);
+    planShadows(view, opaqueCount, cameraCut);
     const ShadowPlanner& planner = *shadowPlanner_;
     const bool shadowMapsBound = shadowMaps_.cascades.image && shadowMaps_.atlas.image;
     build_.shadowMapsBound = shadowMapsBound;
@@ -2078,7 +2112,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         bool anyCascade = false, anyTile = false;
         for (const ShadowDraw& d : shadowDraws_) (d.layer >= 0 ? anyCascade : anyTile) = true;
         graph_.addPass("Shadows", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
-            if (anyCascade) b.write(build_.cascades, RGUsage::DepthAttachment);
+            if (anyCascade) {
+                // a cascade kept from an earlier frame must survive the pass: read-write keeps the layers' content
+                bool kept = false;
+                for (const ShadowCascade& c : planner.cascades()) kept |= !c.render;
+                if (kept) b.readWrite(build_.cascades, RGUsage::DepthAttachment);
+                else b.write(build_.cascades, RGUsage::DepthAttachment);
+            }
             if (anyTile) b.readWrite(build_.atlas, RGUsage::DepthAttachment);  // cached tiles are kept
             return [this](RGContext& c) { recordShadows(c.cmd, build_.casterSet, build_.ringBuffer, build_.casterInstanceOffset); };
         });
@@ -2203,7 +2243,15 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
-    if ((wantAO || wantSSR) && !prepassSpirv_.empty() && anyOpaque) {
+    // contact shadows of the main light: from the prepass depth (which they turn on)
+    const ContactShadowSettings& contact = shadowSettings_.contact;
+    const bool wantContact = effects_ && contact.enabled && quality_.contactShadowSteps > 0 && !planner.cascades().empty() && !view.orthographic;
+    auto recordContact = [&](RGTexture depth) {
+        if (!effects_) return;
+        effects_->recordContactShadows(graph_, current_, frameIndex, contact, wantContact && depth ? quality_.contactShadowSteps : 0, fxCamera,
+                                       inverse(projection), view.lighting.sunDirection, depth, temporal);
+    };
+    if ((wantAO || wantSSR || wantContact) && !prepassSpirv_.empty() && anyOpaque) {
         const RGTexture normals = graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat});
         if (msaa) {
             // multisampled depth + normals (the opaque pass reuses the depth), sample 0 of both for the effects
@@ -2230,16 +2278,23 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             });
         }
         graph_.setTexture("CameraNormals", normals);
-        if (wantAO) effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals, temporal);
-        if (wantSSR) effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, build_.depth, normals, preExposure_);
+        // without AO / SSR the prepass is there for contact shadows alone: the calls below then only
+        // reset what those effects left from earlier frames (their passes need the flags)
+        effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, wantAO ? build_.depth : RGTexture{},
+                                  wantAO ? normals : RGTexture{}, temporal);
+        effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, wantSSR ? build_.depth : RGTexture{},
+                                    wantSSR ? normals : RGTexture{}, preExposure_);
+        recordContact(build_.depth);
     } else if (effects_) {
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, {}, {}, preExposure_);
+        recordContact({});
     }
     auto readScreenEffects = [this](RGBuilder& b) {
         if (!effects_) return;
         if (const RGTexture t = effects_->occlusionTexture()) b.read(t);
         if (const RGTexture t = effects_->reflectionsTexture()) b.read(t);
+        if (const RGTexture t = effects_->contactShadowTexture()) b.read(t);
     };
     if (msaa) {
         graph_.addPass("Opaque (MSAA)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -2311,6 +2366,32 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (underwater)
         for (ExtensionSlot& s : extensions_)
             if (s.active && s.extension->cameraInside()) s.extension->recordCameraInside(graph_, build_.color, build_.depth);
+    // the depth range this frame sees (opaque objects, terrains, water): next frames fit the cascades to it
+    if (effects_ && shadowSettings_.fitToDepth && !planner.cascades().empty() && !view.orthographic && build_.depthStarted)
+        effects_->recordDepthRange(graph_, current_, frameIndex, build_.depth, inverse(projection), view.nearPlane,
+                                   std::min(view.farPlane, shadowSettings_.distance));
+    // the shadows' debug views (editor): tints the picture after the opaque objects
+    if (shadowDebug_ != ShadowDebugView::None && shadowDebugMaterial_ && build_.colorStarted && build_.depthStarted) {
+        const std::array<float, 4> mode{static_cast<float>(shadowDebug_), 0, 0, 0};
+        std::array<float, 4> drawn{};
+        for (size_t c = 0; c < planner.cascades().size() && c < 4; ++c) drawn[c] = planner.cascades()[c].render ? 1.0f : 0.0f;
+        if (mode != shadowDebugValues_[0] || drawn != shadowDebugValues_[1]) {
+            MaterialFile values = materials_[shadowDebugMaterial_].values;
+            values.values["_Mode"] = mode;
+            values.values["_Drawn"] = drawn;
+            updateMaterial(shadowDebugMaterial_, values);
+            shadowDebugValues_[0] = mode;
+            shadowDebugValues_[1] = drawn;
+        }
+        RenderContext ctx;
+        ctx.graph_ = &graph_;
+        ctx.renderer_ = this;
+        ctx.view_ = &view;
+        ctx.width_ = width_;
+        ctx.height_ = height_;
+        ctx.frameIndex_ = frameIndex;
+        ctx.fullScreen("Shadow Debug", shadowDebugMaterial_, build_.color, build_.color);
+    }
     runFeatures(InjectionPoint::AfterOpaque);
     if (view.drawGrid) {
         graph_.addPass("Grid", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
@@ -2545,6 +2626,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.vfx[0] = 1.0f;
             fd.vfx[1] = static_cast<float>(Vfx::kBinStride - 1);
         }
+        if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = 1.0f;
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;
             fd.ssr[1] = std::clamp(env.ssr.minSmoothness, 0.0f, 0.99f);
@@ -2678,6 +2760,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             g.rect[1] = static_cast<float>(sv.y) / atlas;
             g.rect[2] = g.rect[3] = static_cast<float>(sv.size) / atlas;
             g.params[0] = sv.texelPerMeter;
+            g.params[1] = sv.render ? 1.0f : 0.0f;  // redrawn this frame (debug view "updates")
             std::memcpy(data + oShadowViews + i * sizeof(ShadowViewGpu), &g, sizeof(g));
         }
         for (size_t i = 0; i < sorted_.size(); ++i)
@@ -2698,7 +2781,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         auto writeSet = [&](rhi::ResourceSet set, bool realShadowMaps) {
             using rhi::ResourceType;
             const Sky::Bindings sb = sky_->bindings(current_);
-            const rhi::ResourceWrite writes[17] = {
+            const rhi::ResourceWrite writes[18] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -2714,6 +2797,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(15, ResourceType::SampledTexture, clouds_->shadowView(current_)),
                 rhi::textureWrite(16, ResourceType::SampledTexture, effects_->occlusionView(current_)),
                 rhi::textureWrite(17, ResourceType::SampledTexture, effects_->reflectionsView(current_)),
+                rhi::textureWrite(20, ResourceType::SampledTexture, effects_->contactShadowView(current_)),
                 // particle lights (placeholders without visual effects: the shaders do not read them then)
                 vfx_ ? rhi::bufferWrite(18, ResourceType::StorageBuffer, vfx_->lightBuffer())
                      : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -3213,7 +3297,7 @@ void SceneRenderer::recordFullScreen(RGContext& c, MaterialHandle material, RGTe
 
 // ================================================================================== shadow pass
 
-void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount) {
+void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool cut) {
     ME_PROFILE_SCOPE("Render: shadow planning");
     shadowDraws_.clear();
     shadowCasters_.clear();
@@ -3225,7 +3309,22 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount) {
     // what wants shadows: the main light, and the visible local lights that cast them
     const SceneLighting& lighting = view.lighting;
     const bool sun = lighting.sunCastShadows && lighting.sunIntensity > 0.0f && lighting.sunShadowStrength > 0.0f;
-    planner.planCascades(view, settings, sun ? lighting.sunDirection : Vec3{0, 0, 0});
+    // the sun direction of the shadows: the real one, or one following it in steps (edges stand still between them)
+    const Vec3 realSun = normalize(lighting.sunDirection);
+    if (settings.sunDirectionStep <= 0.0f || dot(shadowSun_, shadowSun_) < 0.5f || cut ||
+        dot(shadowSun_, realSun) < std::cos(settings.sunDirectionStep * kPi / 180.0f))
+        shadowSun_ = realSun;
+    // the depth range the camera saw a couple of frames ago (cascades fitted to it); forgotten on cuts
+    CascadeFitState& fit = planner.fitState(current_);
+    DepthFit measured;
+    if (cut || !settings.fitToDepth) {
+        fit.reset();
+        if (effects_) effects_->resetDepthRange(current_);
+    } else if (effects_) {
+        measured = effects_->depthRange(current_, build_.frameIndex);
+    }
+    planner.planCascades(view, settings, sun ? shadowSun_ : Vec3{0, 0, 0}, &fit, measured, view.deltaTime);
+    planner.scheduleCascades(settings.cascadeUpdate, current_, view.renderOrigin, cut);
     ClusteredLights& cl = *clusters_;
     std::vector<ShadowPlanner::Candidate> candidates;
     if (on)
@@ -3264,6 +3363,10 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount) {
     // cascades: always drawn (they follow the camera); casters behind the near plane count (depth clamp)
     for (size_t c = 0; c < planner.cascades().size(); ++c) {
         const ShadowCascade& cascade = planner.cascades()[c];
+        if (!cascade.render) {  // kept from an earlier frame (staggered updates)
+            ++stats_.shadowCascadesCached;
+            continue;
+        }
         ShadowDraw d;
         d.layer = static_cast<int>(c);
         d.size = shadowMaps_.cascadeResolution;

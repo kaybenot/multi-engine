@@ -53,6 +53,32 @@ struct ShadowCascade {
     float texelWorld = 0;  // world size of one texel
     float depthRange = 0;  // world depth covered by depth 0..1
     Frustum frustum;
+    // false: the layer keeps what an earlier frame drew, and the matrices above are that frame's
+    // (CascadeUpdate::Staggered); splitFar is always this frame's
+    bool render = true;
+};
+
+// The depth range a view really sees (camera view depth in m, the background excluded) and how its
+// pixels spread over it, measured on the GPU and read back a couple of frames later
+// (ScreenEffects::recordDepthRange, shaders/shadowfx.slang: csDepthRange).
+struct DepthFit {
+    static constexpr uint32_t kBins = 64;
+    float nearZ = 0.0f, farZ = 0.0f;
+    // pixels per bin of log eye depth from binNear to binFar (the shadow distance when measured)
+    uint32_t bins[kBins] = {};
+    float binNear = 0.0f, binFar = 0.0f;
+    bool valid = false;
+};
+
+// What keeps the cascades of one render target steady while they follow the measured depth range:
+// the smoothed range and pixel distribution, and each cascade's radius step (hysteresis). Reset on
+// camera cuts.
+struct CascadeFitState {
+    float nearZ = 0.0f, farZ = 0.0f;  // 0 = nothing measured yet
+    float bins[DepthFit::kBins] = {};  // share of the pixels per bin (smoothed over frames)
+    float binNear = 0.0f, binFar = 0.0f;
+    int radiusStep[4] = {INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN};
+    void reset() { *this = CascadeFitState{}; }
 };
 
 // One square tile of the local light atlas: a spot light, or one cube face of a point / area light.
@@ -87,14 +113,28 @@ public:
         uint32_t gpuLight = 0;    // its index in the GPU light list (clustered lights)
     };
 
-    // Main light: cascades covering the view up to the shadow distance (none when disabled).
-    void planCascades(const SceneView& view, const ShadowSettings& settings, Vec3 towardsLight);
+    // Main light: cascades covering the view up to the shadow distance (none when disabled). With
+    // settings.fitToDepth and a fit state, they cover only the measured depth range (smoothed into
+    // `fit`; `measured` may be invalid: then the last smoothed range, or the full range).
+    void planCascades(const SceneView& view, const ShadowSettings& settings, Vec3 towardsLight, CascadeFitState* fit = nullptr,
+                      const DepthFit& measured = {}, float deltaTime = 0.0f);
+    // Which cascades are drawn this frame (CascadeUpdate): marks the others render = false and gives
+    // them the matrices they were drawn with. Every cascade is drawn when the maps belong to another
+    // target, the render origin moved, the view was cut, or invalidateCascades() was called.
+    void scheduleCascades(CascadeUpdate policy, uint32_t target, Vec3 renderOrigin, bool cut);
+    void invalidateCascades() { drawnValid_ = false; }
+    // The fitted depth range of a render target (kept between its frames), and forgetting a target.
+    CascadeFitState& fitState(uint32_t target) { return fits_[target]; }
+    void dropTarget(uint32_t target) { fits_.erase(target); }
     // Local lights that want shadows: picks the most visible ones and gives them atlas tiles.
     // kernel: PCF kernel in texels (tiles get a margin so filtering stays inside).
     void planLocal(const SceneView& view, const ShadowSettings& settings, std::span<const Candidate> candidates);
     // After every view's hash is set: marks views whose tile can be kept and remembers the rest.
     void resolveCache(bool enabled);
-    void clearCache() { cache_.clear(); }
+    void clearCache() {
+        cache_.clear();
+        drawnValid_ = false;
+    }
 
     const std::vector<ShadowCascade>& cascades() const { return cascades_; }
     std::vector<ShadowView>& views() { return views_; }
@@ -108,7 +148,15 @@ private:
     bool allocate(uint32_t size, Block& out);
 
     std::vector<ShadowCascade> cascades_;
+    // the cascades as last drawn into the shared maps (Staggered), and by which target
+    ShadowCascade drawn_[kMaxCascades];
+    bool drawnValid_ = false;
+    uint32_t drawnCount_ = 0;
+    uint32_t drawnTarget_ = UINT32_MAX;
+    Vec3 drawnOrigin_;
+    uint32_t nextFar_ = 0;  // round robin over cascades 1..N-1
     std::vector<ShadowView> views_;
+    std::unordered_map<uint32_t, CascadeFitState> fits_;  // per render target
     std::vector<ShadowedLight> lights_;
     std::vector<Block> free_;
     struct CacheEntry {

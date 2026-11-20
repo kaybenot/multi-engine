@@ -329,6 +329,21 @@ void EditorApp::drawViewportToolbar() {
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Gizmos); });
         ImGui::EndPopup();
     }
+    // Draw mode: debug views of the renderer (the Scene view only; the Game view always draws normally)
+    if (ui::toolbarDropdown("drawMode", Icon::Light, nullptr, tr("Draw mode: debug views of shadows and lighting"))) ImGui::OpenPopup("drawMode");
+    if (ImGui::BeginPopup("drawMode")) {
+        using V = render::SceneRenderer::ShadowDebugView;
+        static const std::pair<V, const char*> kModes[] = {
+            {V::None, "Shaded"},
+            {V::Cascades, "Shadow cascades"},
+            {V::TexelDensity, "Shadow texel density"},
+            {V::Updates, "Shadow updates this frame"},
+            {V::ContactShadows, "Contact shadows"},
+        };
+        for (const auto& [mode, label] : kModes)
+            if (ImGui::MenuItem(tr(label), nullptr, sceneShadowDebug_ == mode)) sceneShadowDebug_ = mode;
+        ImGui::EndPopup();
+    }
     if (ui::toolbarDropdown("camera", Icon::Camera, nullptr, tr("Scene camera"))) ImGui::OpenPopup("sceneCamera");
     if (ImGui::BeginPopup("sceneCamera")) {
         if (ui::beginProperties("##camera")) {
@@ -841,7 +856,11 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     forEachPackage("renderOffscreen", [&](EditorPackage& m) { m.renderOffscreen(cmd, frameIndex); });
     if (thumbnails_) thumbnails_->render(cmd, frameIndex);  // content browser pictures (a few per frame)
     // Scene view (target 0), then the Game view (its own target): only the ones on screen.
-    if (sceneVisible_) scene_->render(cmd, frameIndex, view, drawItems_);
+    if (sceneVisible_) {
+        scene_->setShadowDebugView(sceneShadowDebug_);  // the Scene view only
+        scene_->render(cmd, frameIndex, view, drawItems_);
+        scene_->setShadowDebugView(render::SceneRenderer::ShadowDebugView::None);
+    }
     if (gameVisible_) {
         gameItems_.clear();
         World* world = gameWorld();
@@ -859,10 +878,12 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
         const bool gameQuality = session_ && activeQualityLevel() >= 0;
         if (gameQuality) scene_->setQuality(rs.quality(static_cast<uint32_t>(activeQualityLevel())));
+        if (session_) scene_->setShadowSettings(withShadowOverrides(rs.shadows));  // the player's shadow options (C#), as in a build
         scene_->setTarget(gameTarget_);
         scene_->render(cmd, frameIndex, game, gameItems_);
         scene_->setTarget(0);
         if (gameQuality) scene_->setQuality(rs.quality(rs.defaultQuality));
+        if (session_) scene_->setShadowSettings(rs.shadows);
     }
     const render::RenderStats& stats = scene_->stats();
     setLastFrameStats({stats.gpuMs, stats.drawCalls, static_cast<uint64_t>(stats.triangles)});  // C#: GraphicsSettings.LastFrame (both views)

@@ -377,11 +377,14 @@ bool PostProcess::uploadParams(uint32_t frameIndex, const void* data, size_t byt
             f.uniforms.push_back(b);
         }
         const size_t start = (f.used + uniformAlignment_ - 1) / uniformAlignment_ * uniformAlignment_;
-        if (start + bytes <= f.uniforms[f.chunk].size) {
+        // writeSet binds sizeof(PostParams) when a caller sets no uniformSize: never less than that, or
+        // the binding could reach past the end of the buffer
+        const size_t reserved = std::max(bytes, sizeof(PostParams));
+        if (start + reserved <= f.uniforms[f.chunk].size) {
             Buffer& b = f.uniforms[f.chunk];
             std::memcpy(static_cast<uint8_t*>(b.mapped) + start, data, bytes);
             ctx_->flush(b.buffer, start, bytes);
-            f.used = start + bytes;
+            f.used = start + reserved;
             buffer = b.buffer;
             offset = start;
             return true;

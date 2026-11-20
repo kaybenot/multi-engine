@@ -89,13 +89,53 @@ Sphere instanceBounds(const SceneInstance& in, Vec3 boundsMin, Vec3 boundsMax) {
 
 // ================================================================================== cascades
 
-void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s, Vec3 towardsLight) {
+void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s, Vec3 towardsLight, CascadeFitState* fit, const DepthFit& measured,
+                                 float deltaTime) {
     cascades_.clear();
     if (!s.enabled || dot(towardsLight, towardsLight) < 1e-12f) return;
     const uint32_t count = std::clamp<uint32_t>(s.cascadeCount, 1, kMaxCascades);
-    const float n = std::max(view.nearPlane, 0.01f);
-    const float f = std::min(view.farPlane, s.distance);
+    float n = std::max(view.nearPlane, 0.01f);
+    float f = std::min(view.farPlane, s.distance);
     if (f <= n * 1.001f) return;
+
+    // Fitted to the visible depth: the measured range with a margin (it is a couple of frames old),
+    // widened at once (nothing may fall out of the shadows) and narrowed smoothly (the cascade
+    // borders do not jump with every small camera move).
+    const bool fitted = s.fitToDepth && fit && !view.orthographic;
+    if (fitted) {
+        if (measured.valid && measured.farZ > measured.nearZ) {
+            const float wantNear = std::clamp(measured.nearZ * 0.85f, n, f);
+            const float wantFar = std::clamp(measured.farZ * 1.15f + 2.0f, wantNear * 1.5f + 0.5f, f);
+            // (a paused game or a test may pass 0: then as at 60 frames per second, so the fit never freezes)
+            const float dt = deltaTime > 0.0f ? deltaTime : 1.0f / 60.0f;
+            const float ease = 1.0f - std::exp(-dt / 0.25f);
+            // the pixel distribution, smoothed the same way (shares of the pixels per bin)
+            uint64_t total = 0;
+            for (uint32_t b : measured.bins) total += b;
+            const bool sameBins = fit->binNear == measured.binNear && fit->binFar == measured.binFar;
+            if (fit->farZ <= 0.0f || !sameBins) {
+                for (uint32_t k = 0; k < DepthFit::kBins; ++k)
+                    fit->bins[k] = total ? static_cast<float>(measured.bins[k]) / static_cast<float>(total) : 0.0f;
+                fit->binNear = measured.binNear;
+                fit->binFar = measured.binFar;
+            } else if (total) {
+                const float binEase = 1.0f - std::exp(-dt / 0.15f);
+                for (uint32_t k = 0; k < DepthFit::kBins; ++k)
+                    fit->bins[k] += (static_cast<float>(measured.bins[k]) / static_cast<float>(total) - fit->bins[k]) * binEase;
+            }
+            if (fit->farZ <= 0.0f) {
+                fit->nearZ = wantNear;
+                fit->farZ = wantFar;
+            } else {
+                fit->farZ = wantFar > fit->farZ ? wantFar : fit->farZ + (wantFar - fit->farZ) * ease;
+                fit->nearZ = wantNear < fit->nearZ ? wantNear : fit->nearZ + (wantNear - fit->nearZ) * ease;
+            }
+        }
+        if (fit->farZ > 0.0f) {
+            n = std::clamp(fit->nearZ, n, f);
+            f = std::clamp(fit->farZ, n * 1.001f, f);
+        }
+    }
 
     // split depths: a blend of even and logarithmic splits
     float splits[kMaxCascades + 1];
@@ -107,6 +147,59 @@ void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s,
         splits[i] = even + (logarithmic - even) * s.cascadeSplit;
     }
     splits[count] = f;
+    // Fitted: the splits go where the pixels are. A cascade covering [a, b] has a texel of about
+    // R(a, b) / resolution (R: the radius of its slice's bounding sphere), and a pixel at depth z covers
+    // about z x (2 tan(fov / 2) / height) of the world, so its shadow is blurred by about R / z. The splits
+    // minimize the sum of R / z over the measured pixels (dynamic programming over the histogram's bin
+    // edges): indoors with a window, three cascades end up in the room and the last one takes the
+    // view outside, instead of the first one alone spanning the whole room.
+    if (fitted && fit->farZ > 0.0f && count > 1 && fit->binFar > fit->binNear && fit->binNear > 0.0f) {
+        constexpr int B = static_cast<int>(DepthFit::kBins);
+        const float logNear = std::log(fit->binNear), logRange = std::log(fit->binFar / fit->binNear);
+        auto edge = [&](int e) { return std::exp(logNear + logRange * static_cast<float>(e) / static_cast<float>(B)); };
+        const int lo = std::clamp(static_cast<int>((std::log(n) - logNear) / logRange * static_cast<float>(B)), 0, B - 1);
+        const int hi = std::clamp(static_cast<int>(std::ceil((std::log(f) - logNear) / logRange * static_cast<float>(B))), lo + 1, B);
+        if (hi - lo >= static_cast<int>(count)) {
+            const float tanY = view.fovY > 0.0f ? std::tan(view.fovY * 0.5f) : 0.5f;
+            const float aspect = std::abs(view.projection.m[1][1]) > 1e-6f ? std::abs(view.projection.m[1][1] / view.projection.m[0][0]) : 1.0f;
+            const float k = tanY * tanY * (1.0f + aspect * aspect);
+            auto radius = [&](float a, float b) { return std::sqrt(b * b * k + 0.25f * (b - a) * (b - a)); };
+            // prefix sums of pixel share / depth (bin centers)
+            float prefix[B + 1];
+            prefix[0] = 0.0f;
+            // the bin edges (depths) once: the search below reads them often
+            float edges[B + 1];
+            for (int e = 0; e <= B; ++e) edges[e] = edge(e);
+            for (int e = 0; e < B; ++e) prefix[e + 1] = prefix[e] + fit->bins[e] / std::sqrt(edges[e] * edges[e + 1]);
+            auto depthAt = [&](int e) { return e <= lo ? n : e >= hi ? f : edges[e]; };
+            auto cost = [&](int s0, int s1) { return radius(depthAt(s0), depthAt(s1)) * (prefix[s1] - prefix[s0]); };
+            float best[kMaxCascades + 1][B + 1];
+            int from[kMaxCascades + 1][B + 1];
+            for (auto& row : best)
+                for (float& v : row) v = 1e30f;
+            best[0][lo] = 0.0f;
+            for (uint32_t c = 1; c <= count; ++c)
+                for (int e = lo + static_cast<int>(c); e <= hi; ++e)
+                    for (int s0 = lo + static_cast<int>(c) - 1; s0 < e; ++s0) {
+                        if (best[c - 1][s0] >= 1e29f) continue;
+                        // (a split never lands in a pixel-free gap later than needed: that would only grow the cascade before it)
+                        const float v = best[c - 1][s0] + cost(s0, e);
+                        if (v <= best[c][e]) {
+                            best[c][e] = v;
+                            from[c][e] = s0;
+                        }
+                    }
+            if (best[count][hi] < 1e29f) {
+                int e = hi;
+                for (uint32_t c = count; c > 0; --c) {
+                    splits[c] = depthAt(e);
+                    e = from[c][e];
+                }
+                splits[0] = n;
+                splits[count] = f;
+            }
+        }
+    }
 
     // the camera's four corner rays (view space), cut at each split depth
     const Mat4 invProj = inverse(view.projection);
@@ -138,7 +231,17 @@ void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s,
         for (const Vec3& p : corners) center = center + p * 0.125f;
         float radius = 0.0f;
         for (const Vec3& p : corners) radius = std::max(radius, length(p - center));
-        radius = std::ceil(radius * 16.0f) / 16.0f;  // the same every frame: the cascade's size never changes
+        if (fitted && fit->farZ > 0.0f) {
+            // The fitted slices change with the visible depth: the radius goes in steps of 2^(1/4)
+            // (+19%) and only steps down once it fits well inside the step below (hysteresis), so the
+            // texel size - and with it every shadow edge - stays put between steps.
+            const int need = static_cast<int>(std::ceil(4.0f * std::log2(std::max(radius, 1e-3f))));
+            int& step = fit->radiusStep[i];
+            if (step == INT32_MIN || need > step || radius < 0.8f * std::exp2(static_cast<float>(step - 1) * 0.25f)) step = need;
+            radius = std::exp2(static_cast<float>(step) * 0.25f);
+        } else {
+            radius = std::ceil(radius * 16.0f) / 16.0f;  // the same every frame: the cascade's size never changes
+        }
         // 2 texels of margin on each side: snapping moves the map by up to one texel
         const float half = radius * resolution / std::max(resolution - 4.0f, 1.0f);
         const float texel = 2.0f * half / resolution;
@@ -160,6 +263,36 @@ void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s,
         cascade.frustum = Frustum::fromViewProj(cascade.viewProj);
         cascades_.push_back(cascade);
     }
+}
+
+void ShadowPlanner::scheduleCascades(CascadeUpdate policy, uint32_t target, Vec3 renderOrigin, bool cut) {
+    const uint32_t count = static_cast<uint32_t>(cascades_.size());
+    bool everything = policy == CascadeUpdate::EveryFrame || cut || !drawnValid_ || drawnCount_ != count || drawnTarget_ != target ||
+                      renderOrigin.x != drawnOrigin_.x || renderOrigin.y != drawnOrigin_.y || renderOrigin.z != drawnOrigin_.z;
+    // the sun jumped (a script set the time of day): kept cascades would show the old sun's shadows.
+    // A day cycle moves it far less than 2 degrees between two draws of a cascade.
+    for (uint32_t i = 1; i < count && !everything; ++i)
+        if (dot(drawn_[i].direction, cascades_[i].direction) < 0.99939f) everything = true;  // cos(2 degrees)
+    if (!everything && count > 1) {
+        // the nearest cascade every frame, one of the farther ones in turn; with a single farther one,
+        // every other frame (a cycle of at least 2: slot `count` draws none of them)
+        const uint32_t cycle = std::max(count - 1, 2u);
+        nextFar_ = nextFar_ % cycle + 1;
+        for (uint32_t i = 1; i < count; ++i) {
+            if (i == nextFar_) continue;
+            ShadowCascade& c = cascades_[i];
+            const float splitFar = c.splitFar;
+            c = drawn_[i];
+            c.splitFar = splitFar;
+            c.render = false;
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i)
+        if (cascades_[i].render) drawn_[i] = cascades_[i];
+    drawnValid_ = count > 0;
+    drawnCount_ = count;
+    drawnTarget_ = target;
+    drawnOrigin_ = renderOrigin;
 }
 
 // ================================================================================== local lights

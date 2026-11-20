@@ -91,6 +91,19 @@ float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
 [[vk::binding(15, 0)]] Texture2D<float4> meCloudShadowMap;
 [[vk::binding(16, 0)]] Texture2D<float4> meAmbientOcclusionMap;  // GTAO of opaque surfaces (white: none)
 [[vk::binding(17, 0)]] Texture2D<float4> meReflectionsMap;       // screen-space reflections: rgb, a = confidence
+[[vk::binding(20, 0)]] Texture2D<float4> meScreenShadowMap;      // main light: contact shadows (r: 1 lit, 0 shadowed; white: none)
+
+// Main light shadow of an opaque surface from the screen (contact shadows, shaders/shadowfx.slang),
+// strength applied: 1 = lit. Only for what the camera's depth buffer shows (not transparent surfaces).
+float meScreenShadow(float3 positionWS)
+{
+    if (meFrame.screenShadows.x < 0.5)
+        return 1.0;
+    float4 clip = meWorldToClip(positionWS);
+    float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
+    float s = meScreenShadowMap.SampleLevel(meSkySampler, uv, 0).r;
+    return lerp(1.0, s, meFrame.shadowMain.y);
+}
 
 bool meSkyLighting() { return meFrame.sky.x > 0.5; }
 
@@ -461,7 +474,13 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     float3 l = meMainLightDirection();
     float3 sun = meMainLightColor();
     if (dot(b.n, l) > 0 && any(sun > 0))
-        sun *= meMainLightShadow(positionWS, b.n) * meCloudShadow(positionWS);
+    {
+        float shadow = meMainLightShadow(positionWS, b.n);
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
+        shadow = min(shadow, meScreenShadow(positionWS));  // contact shadows: what the cascades are too coarse for
+#endif
+        sun *= shadow * meCloudShadow(positionWS);
+    }
     float3 direct = meDirect(b, l, l, b.a, 1.0, sun);
     // point / spot / area lights of this pixel's cluster
     direct += meAdditionalLights(b, positionWS);

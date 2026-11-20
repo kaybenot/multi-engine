@@ -140,6 +140,113 @@ void testCascades() {
     CHECK(planner.cascades().empty());
 }
 
+// Cascades fitted to the measured depth (docs/design/shadows-gi.md §3.1) and staggered updates (§3.2).
+void testCascadeFit() {
+    std::printf("cascade fit\n");
+    ShadowSettings s;
+    s.cascadeCount = 4;
+    s.distance = 150.0f;
+    s.cascadeResolution = 2048;
+    const SceneView view = cameraAt({10, 5, 20}, 0.7f);
+    const Vec3 sun = normalize(Vec3{0.4f, 1.0f, 0.3f});
+    ShadowPlanner full;
+    full.planCascades(view, s, sun);
+    // a room with a window: 95% of the pixels between 1 and 10 m, 5% outside between 60 and 140 m
+    DepthFit room;
+    room.valid = true;
+    room.nearZ = 1.0f;
+    room.farZ = 140.0f;
+    room.binNear = view.nearPlane;
+    room.binFar = s.distance;
+    const float logRange = std::log(room.binFar / room.binNear);
+    auto addPixels = [&](float from, float to, uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i) {
+            const float z = from + (to - from) * (static_cast<float>(i) + 0.5f) / static_cast<float>(count);
+            const int bin = std::clamp(static_cast<int>(std::log(z / room.binNear) / logRange * DepthFit::kBins), 0, int(DepthFit::kBins) - 1);
+            ++room.bins[bin];
+        }
+    };
+    addPixels(1.0f, 10.0f, 9500);
+    addPixels(60.0f, 140.0f, 500);
+    ShadowPlanner fitted;
+    CascadeFitState state;
+    fitted.planCascades(view, s, sun, &state, room, 1.0f / 60.0f);
+    const auto& c = fitted.cascades();
+    CHECK(c.size() == 4);
+    if (c.size() != 4 || full.cascades().size() != 4) return;
+    std::printf("  splits %.2f %.2f %.2f %.2f (full: %.2f %.2f %.2f %.2f), texel 0: %.4f m (full %.4f m)\n", c[0].splitFar, c[1].splitFar,
+                c[2].splitFar, c[3].splitFar, full.cascades()[0].splitFar, full.cascades()[1].splitFar, full.cascades()[2].splitFar,
+                full.cascades()[3].splitFar, c[0].texelWorld, full.cascades()[0].texelWorld);
+    CHECK(c[2].splitFar <= 15.0f);                                   // three cascades in the room
+    CHECK(c[3].splitFar >= 140.0f);                                  // the last one reaches the view outside
+    CHECK(c[0].texelWorld < 0.5f * full.cascades()[0].texelWorld);  // much sharper near the camera
+    // still: every point of a slice lands inside its cascade's map
+    float lastSplit = state.nearZ;
+    for (size_t i = 0; i < c.size(); ++i) {
+        bool inside = true;
+        for (float depth : {lastSplit, (lastSplit + c[i].splitFar) * 0.5f, c[i].splitFar})
+            for (float x : {-1.0f, 0.0f, 1.0f})
+                for (float y : {-1.0f, 0.0f, 1.0f}) {
+                    float clip[4];
+                    project(c[i].viewProj, pointInView(view, x, y, depth), clip);
+                    const float nx = clip[0] / clip[3], ny = clip[1] / clip[3], nz = clip[2] / clip[3];
+                    if (std::abs(nx) > 1.0001f || std::abs(ny) > 1.0001f || nz < -1e-4f || nz > 1.0001f) inside = false;
+                }
+        CHECK(inside);
+        lastSplit = c[i].splitFar;
+    }
+    // a slightly different measurement next frame: the radius steps keep every texel size (no shimmering)
+    std::vector<float> texels;
+    for (const auto& cascade : c) texels.push_back(cascade.texelWorld);
+    DepthFit next = room;
+    next.farZ = 138.0f;
+    ++next.bins[10];
+    fitted.planCascades(cameraAt({10.2f, 5, 20.1f}, 0.75f), s, sun, &state, next, 1.0f / 60.0f);
+    for (size_t i = 0; i < c.size(); ++i) CHECK(std::abs(fitted.cascades()[i].texelWorld - texels[i]) < 1e-6f);
+    // nothing measured yet: the full range, as without fitting
+    ShadowPlanner fresh;
+    CascadeFitState empty;
+    fresh.planCascades(view, s, sun, &empty, DepthFit{}, 1.0f / 60.0f);
+    CHECK(fresh.cascades().size() == 4 && std::abs(fresh.cascades()[3].splitFar - full.cascades()[3].splitFar) < 1e-3f);
+
+    // staggered: the nearest cascade every frame, at most one farther one, each kept with its own matrix
+    ShadowPlanner stag;
+    stag.planCascades(view, s, sun);
+    stag.scheduleCascades(CascadeUpdate::Staggered, 0, {}, false);
+    int drawn = 0;
+    for (const auto& cascade : stag.cascades()) drawn += cascade.render ? 1 : 0;
+    CHECK(drawn == 4);  // the first frame draws all of them
+    std::vector<Mat4> firstMatrices;
+    for (const auto& cascade : stag.cascades()) firstMatrices.push_back(cascade.viewProj);
+    int farDrawn[4] = {};
+    for (int frame = 0; frame < 6; ++frame) {
+        stag.planCascades(cameraAt({10.0f + 0.5f * static_cast<float>(frame + 1), 5, 20}, 0.7f), s, sun);
+        stag.scheduleCascades(CascadeUpdate::Staggered, 0, {}, false);
+        const auto& sc = stag.cascades();
+        CHECK(sc[0].render);
+        int far = 0;
+        for (size_t i = 1; i < sc.size(); ++i)
+            if (sc[i].render) {
+                ++far;
+                ++farDrawn[i];
+            }
+        CHECK(far == 1);
+    }
+    CHECK(farDrawn[1] == 2 && farDrawn[2] == 2 && farDrawn[3] == 2);  // in turn: each every 3 frames
+    // the sun jumped (a script set the time of day): everything again, no cascade with the old sun
+    stag.planCascades(view, s, normalize(Vec3{-0.6f, 0.5f, 0.2f}));
+    stag.scheduleCascades(CascadeUpdate::Staggered, 0, {}, false);
+    drawn = 0;
+    for (const auto& cascade : stag.cascades()) drawn += cascade.render ? 1 : 0;
+    CHECK(drawn == 4);
+    // another target (the editor's second view) or a cut: everything again
+    stag.planCascades(view, s, sun);
+    stag.scheduleCascades(CascadeUpdate::Staggered, 1, {}, false);
+    drawn = 0;
+    for (const auto& cascade : stag.cascades()) drawn += cascade.render ? 1 : 0;
+    CHECK(drawn == 4);
+}
+
 std::vector<SceneLight> makeLights(int points, int spots) {
     std::vector<SceneLight> lights;
     for (int i = 0; i < points + spots; ++i) {
@@ -428,7 +535,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     const Image pcf = frame({}, 1.0f);
     pcf.writePpm(outPrefix + "_sun_pcf.ppm");
     // the Compat tier: at most 2 cascades (SceneRenderer::tierLimits)
-    CHECK(scene.stats().shadowCascades == (compat ? 2u : 4u));
+    CHECK(scene.stats().shadowCascades + scene.stats().shadowCascadesCached == (compat ? 2u : 4u));  // (staggered: some kept)
     std::printf("  sun: shadow %.3f lit %.3f\n", lum(pcf, sunShadow), lum(pcf, sunLit));
     CHECK(lum(pcf, sunShadow) < 0.6f * lum(pcf, sunLit));
 
@@ -459,6 +566,70 @@ int testGpu(const std::string& outPrefix, bool validation) {
     CHECK(lum(soft, contact) < 0.6f * lum(soft, sunLit));
     CHECK(lum(soft, shadowTip) > lum(pcf, shadowTip) + 0.02f);  // softer (lighter) far from the caster
     shadows.sunAngle = ShadowSettings{}.sunAngle;
+    shadows.filter = ShadowFilter::HardwarePCF;
+
+    // staggered cascades (docs/design/shadows-gi.md §3.2): a still scene looks the same as with every
+    // cascade every frame once each was drawn; fitted cascades (§3.1) need a few frames of measurements
+    {
+        shadows.cascadeUpdate = CascadeUpdate::Staggered;
+        scene.setShadowSettings(shadows);
+        Image staggered;
+        uint32_t keptSeen = 0;
+        for (int i = 0; i < 6; ++i) {
+            staggered = frame({}, 1.0f);
+            keptSeen += scene.stats().shadowCascadesCached;
+        }
+        staggered.writePpm(outPrefix + "_sun_staggered.ppm");
+        shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+        scene.setShadowSettings(shadows);
+        Image everyFrame;
+        for (int i = 0; i < 3; ++i) everyFrame = frame({}, 1.0f);
+        everyFrame.writePpm(outPrefix + "_sun_fitted.ppm");
+        std::printf("  staggered: kept %u cascades over 6 frames, shadow %.3f / %.3f, lit %.3f / %.3f\n", keptSeen, lum(staggered, sunShadow),
+                    lum(everyFrame, sunShadow), lum(staggered, sunLit), lum(everyFrame, sunLit));
+        CHECK(keptSeen >= (compat ? 2u : 8u));
+        CHECK(std::abs(lum(staggered, sunShadow) - lum(everyFrame, sunShadow)) < 0.02f);
+        CHECK(std::abs(lum(staggered, sunLit) - lum(everyFrame, sunLit)) < 0.02f);
+        CHECK(lum(everyFrame, sunShadow) < 0.6f * lum(everyFrame, sunLit));  // fitted: still shadowed, lit stays lit
+        CHECK(lum(everyFrame, sunLit) > 0.95f * lum(none, sunLit));
+    }
+    // contact shadows (§3.3): a thin bar half a meter above the ground and coarse cascades (256 texels,
+    // ~8 cm each): the cascades blur its shadow away, the contact shadows put it back; open ground and the
+    // foot of the tall box (already shadowed) stay as they were
+    {
+        shadows.cascadeResolution = 256;
+        shadows.fitToDepth = false;
+        shadows.contact.length = 0.8f;
+        scene.setShadowSettings(shadows);
+        items.push_back(box({3.5f, 0.5f, 0.0f}, {1.0f, 0.05f, 0.2f}, 0.8f, 0.8f, 0.8f));
+        const Image coarse = frame({}, 1.0f);
+        shadows.contact.enabled = true;
+        scene.setShadowSettings(shadows);
+        Image contactOn = frame({}, 1.0f);
+        contactOn = frame({}, 1.0f);
+        contactOn.writePpm(outPrefix + "_sun_contact.ppm");
+        const Vec3 underBar{3.3f, 0, -0.17f}, foot{-0.56f, 0, -0.25f};
+        std::printf("  contact shadows: under the bar %.3f (cascades only %.3f), foot %.3f (%.3f), lit %.3f (%.3f)\n", lum(contactOn, underBar),
+                    lum(coarse, underBar), lum(contactOn, foot), lum(coarse, foot), lum(contactOn, sunLit), lum(coarse, sunLit));
+        CHECK(lum(contactOn, underBar) < lum(coarse, underBar) - 0.02f);
+        CHECK(lum(contactOn, underBar) < 0.75f * lum(contactOn, sunLit));
+        CHECK(lum(contactOn, foot) <= lum(coarse, foot) + 0.005f);
+        CHECK(lum(contactOn, sunLit) > 0.97f * lum(coarse, sunLit));
+        items.pop_back();
+        // debug views of the shadows (editor): each one changes the picture, then off again
+        for (auto mode : {SceneRenderer::ShadowDebugView::Cascades, SceneRenderer::ShadowDebugView::TexelDensity,
+                          SceneRenderer::ShadowDebugView::Updates, SceneRenderer::ShadowDebugView::ContactShadows}) {
+            scene.setShadowDebugView(mode);
+            const Image dbg = frame({}, 1.0f);
+            float diff = 0.0f;
+            for (const Vec3& p : {sunLit, sunShadow, foot}) diff += std::abs(lum(dbg, p) - lum(contactOn, p));
+            CHECK(diff > 0.01f);
+            if (mode == SceneRenderer::ShadowDebugView::Cascades) dbg.writePpm(outPrefix + "_debug_cascades.ppm");
+        }
+        scene.setShadowDebugView(SceneRenderer::ShadowDebugView::None);
+        shadows = ShadowSettings{};
+        scene.setShadowSettings(shadows);
+    }
 
     // local lights only (no sun): spot and point shadows, then caching
     shadows.filter = ShadowFilter::HardwarePCF;
@@ -487,6 +658,12 @@ int testGpu(const std::string& outPrefix, bool validation) {
     items[4].instance.position[0] -= 0.5f;
 
     // everything together (to look at)
+    // (a cut first: the cascades fitted to the depth start from the same state as after the jump below)
+    view.cut = true;
+    frame({spot, point}, 1.0f);
+    view.cut = false;
+    frame({spot, point}, 1.0f);
+    frame({spot, point}, 1.0f);
     const Image all = frame({spot, point}, 1.0f);
     all.writePpm(outPrefix + "_all.ppm");
 
@@ -506,7 +683,9 @@ int testGpu(const std::string& outPrefix, bool validation) {
         farPoint.position = point.position + away;
         view.cameraPosition = home.cameraPosition + away;
         view.view = lookAt(view.cameraPosition, Vec3{0, 0, 1} + away, {0, 1, 0});
-        frame({farSpot, farPoint}, 1.0f);  // the render origin moved: a camera cut, then a settled frame
+        frame({farSpot, farPoint}, 1.0f);  // the render origin moved: a camera cut, then settled frames
+        frame({farSpot, farPoint}, 1.0f);
+        frame({farSpot, farPoint}, 1.0f);
         const Image far = frame({farSpot, farPoint}, 1.0f);
         far.writePpm(outPrefix + "_far.ppm");
         view = home;  // (pixel() projects with the view at the world's center)
@@ -1635,6 +1814,7 @@ int main(int argc, char** argv) {
     registerWebGpuBackend();
 #endif
     testCascades();
+    testCascadeFit();
     testAtlas();
     testCache();
     testCulling();

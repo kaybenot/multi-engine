@@ -5,7 +5,7 @@
 #
 #   powershell -File scripts\render-bench-ab.ps1 [-Rounds 4] [-Frames 300] [-Baseline build\rhi-baseline]
 #                                                [-Vfx <dir of .vfxc>] [-Label B] [-Env NAME=value]
-#                                                [-BenchArgs '--scene new --moving-sun']
+#                                                [-BenchArgs '--scene new --moving-sun'] [-BArgs '--no-fit' (B only)]
 #
 # The baseline folder holds bin\ (render_bench.exe and the engine's DLLs) and shaders\ of the older
 # build. -Env sets an environment variable for B only (e.g. ME_VULKAN_MAX_API=1.2).
@@ -16,7 +16,8 @@ param(
     [string]$Vfx = '',
     [string]$Label = 'B',
     [string]$Env = '',
-    [string]$BenchArgs = ''
+    [string]$BenchArgs = '',
+    [string]$BArgs = ''
 )
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
@@ -31,6 +32,7 @@ for ($r = 0; $r -lt $Rounds; $r++) {
         $c = if ($k -eq 'A') { $A } else { $B }
         if ($k -eq 'B' -and $Env) { $n, $v = $Env.Split('=', 2); Set-Item "Env:$n" $v }
         $extra = if ($BenchArgs) { $BenchArgs.Split(" ", [StringSplitOptions]::RemoveEmptyEntries) } else { @() }
+        if ($k -eq 'B' -and $BArgs) { $extra += $BArgs.Split(" ", [StringSplitOptions]::RemoveEmptyEntries) }
         $out = & $c.exe --runs 1 --frames $Frames --warmup 120 @vfxArgs @extra --shaders $c.shaders --out (Join-Path $root "build\ab-$k") 2>&1
         if ($k -eq 'B' -and $Env) { Remove-Item "Env:$($Env.Split('=')[0])" }
         foreach ($line in $out) {

@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "PostProcess.h"
+#include "Shadows.h"
 #include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
 #include "me/rendering/Environment.h"
@@ -57,6 +58,24 @@ public:
     RGTexture recordMotionBlur(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
                                RGTexture color, RGTexture motion);
 
+    // ---- main light shadows (shaders/shadowfx.slang, docs/design/shadows-gi.md §3)
+    // The depth range the camera sees, for cascades fitted to it: reduced on the GPU after the
+    // opaque objects (depth at render resolution, any time its content is final), copied for the CPU.
+    // invProj: the projection the depth was drawn with (its eye depths are worked out on the CPU).
+    // nearPlane .. shadowDistance: the range of the pixel histogram (eye depth, m).
+    void recordDepthRange(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& invProj, float nearPlane,
+                          float shadowDistance);
+    // What the frame that last used this frame slot measured (call before recording into the slot,
+    // after its fence: the copy is done). Invalid when nothing was measured or after resetDepthRange.
+    DepthFit depthRange(uint32_t target, uint32_t frameIndex);
+    void resetDepthRange(uint32_t target);
+    // Contact shadows from the prepass depth; materials read them through the frame set (binding 20).
+    // towardsSun: world space, unit. temporal: TAA averages frames, so the start offsets turn every frame.
+    void recordContactShadows(RenderGraph& g, uint32_t target, uint32_t frameIndex, const ContactShadowSettings& s, uint32_t steps,
+                              const Camera& cam, const Mat4& invProj, Vec3 towardsSun, RGTexture depth, bool temporal);
+    rhi::TextureView contactShadowView(uint32_t target) const;  // white when off
+    RGTexture contactShadowTexture() const { return frameContact_; }
+
     // ---- MSAA (shaders/msaa.slang): multisampled targets -> one sample per pixel
     bool msaaReady();
     // The prepass's depth + normals (sample 0) for GTAO / SSR.
@@ -73,15 +92,27 @@ private:
         rhi::Texture image = {};
         rhi::TextureView view = {};
         uint32_t width = 0, height = 0;
+        rhi::Format format = rhi::Format::Undefined;
         bool valid = false;  // written by an earlier frame (SHADER_READ_ONLY)
     };
+    // The depth range of one frame slot: copied for the CPU, read when the slot comes around again.
+    struct RangeSlot {
+        rhi::Buffer readback = {};
+        const void* mapped = nullptr;
+        Mat4 invProj = Mat4::identity();
+        float binNear = 0.0f, binFar = 0.0f;
+        bool written = false;
+    };
     struct TargetState {
-        Image ao, ssr, history;
-        bool aoActive = false, ssrActive = false;
+        Image ao, ssr, history, contact;
+        bool aoActive = false, ssrActive = false, contactActive = false;
         float historyExposure = 0.0f;
         uint32_t frame = 0;
+        uint32_t contactFrame = 0;  // contact shadows: the noise turns every frame (its own sequence: AO keeps its own)
+        RangeSlot range[rhi::Device::kFramesInFlight];
     };
-    bool ensure(Image& image, uint32_t width, uint32_t height, rhi::TextureUsage usage);
+    bool ensure(Image& image, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format = rhi::Format::RGBA16Float);
+    void destroyTarget(TargetState& t);
     void destroy(Image& image);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
     bool createPlaceholder(Image& image, float value);
@@ -90,7 +121,7 @@ private:
     PostProcess* post_ = nullptr;
     Image white_, black_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameAO_, frameSSR_, frameHistory_;
+    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_;
     bool ready_ = false;
     int msaaReady_ = -1;  // -1: not checked yet
 };

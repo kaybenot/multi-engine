@@ -113,6 +113,20 @@ Beyond the grid the analytic fog continues. The passes use the scene's frame set
 
 Opaque materials read the occlusion and reflections through frame set bindings 16 and 17; transparent ones do not. Each effect can be switched off per quality level. FSR (AMD FidelityFX Super Resolution) is not part of the pipeline yet: below a render scale of 1, TAA upscales.
 
+## Sun shadows
+
+Before the camera every frame draws the sun's cascades and the tiles of the local light atlas (`ShadowPlanner`, `src/Shadows.cpp`); materials sample them in `me_shadows.slang`. Project Settings → Rendering → Shadows adds (design: `docs/design/shadows-gi.md`, for game developers: the manual's "Shadows and global illumination"):
+
+| Feature | How |
+|---|---|
+| Cascades fitted to the depth (*Fit cascades to the visible depth*, on by default) | a **Depth Range** pass after the opaque objects: min / max depth and a 64-bin histogram of log depth (`shadowfx.slang`), copied for the CPU and read when the frame slot comes around (2 frames later). The planner splits the cascades by dynamic programming so that the sum of (cascade radius / pixel depth) over the pixels is smallest; sphere radii go in steps of 2^(1/4) with hysteresis and the centers still snap to texels (no shimmering). Without a measurement (first frames, camera cuts): the usual splits. |
+| *Cascade updates: Staggered* | cascade 0 every frame, the farther ones in turn; a kept cascade keeps the matrix it was drawn with, and the shader takes the next cascade when a point falls outside the old map. The shadow maps are shared by the renderer's targets: when the target changed, all cascades are drawn. |
+| *Sun direction step* | the shadows' sun direction moves in steps (lighting uses the real one) |
+| *Contact shadows* | a **Contact Shadows** pass after the prepass (turns it on): a ray marched towards the sun through the depth, the result in binding 20 of the frame set (`meScreenShadow` in `me_lighting.slang`); the sun shadow of opaque materials = min(cascades, contact) |
+| Debug views | `SceneRenderer::setShadowDebugView` (editor: Scene view → *Draw mode*): cascades, texel density, this frame's updates, the contact shadow mask |
+
+C#: `GraphicsSettings.ContactShadows`, `CascadeUpdate`, `FitShadowsToDepth`, `SunDirectionStep` (the player's overrides), the quality level's `contactShadowSteps`.
+
 ## Anti-aliasing and render scale
 
 Chosen per quality level (Project Settings → Quality → Anti-aliasing):

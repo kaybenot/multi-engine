@@ -854,6 +854,7 @@ private:
     bool folderRenameFocus_ = false;
     int setAllFoldersOpen_ = -1;  // -1 keep, 0 collapse, 1 expand (applied for one frame)
     bool showHiddenEntities_ = false;
+    render::SceneRenderer::ShadowDebugView sceneShadowDebug_ = render::SceneRenderer::ShadowDebugView::None;  // Scene view > Draw mode
     // themes (Preferences > Appearance)
     float dpiScale_ = 1.0f;
     std::vector<ui::Theme> themes_;

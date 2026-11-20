@@ -551,6 +551,7 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
         if (!frame.empty()) r.gpuFrame.push_back(total);
         const RenderStats& st = renderer.stats();
         r.cascades += st.shadowCascades;
+        r.cascadesCached += st.shadowCascadesCached;
         r.tilesDrawn += st.shadowViews;
         r.tilesCached += st.shadowViewsCached;
         r.shadowDrawCalls += st.shadowDrawCalls;
@@ -600,6 +601,13 @@ int main(int argc, char** argv) {
     std::string which = "all", vfxDir, shaderDir = ME_SHADER_DIR;
     int frames = 300, warmup = 120, runs = 1;
     int cascadeOverride = 0;     // --cascades N: every scene with N sun cascades (cost per cascade)
+    // shadows (docs/design/shadows-gi.md): --no-fit (cascades over the whole shadow distance), --staggered
+    // (far cascades in turn), --contact (contact shadows), --sun-step <degrees>
+    bool noFit = false, staggered = false, contact = false;
+    // --crowd-static: the characters of "crowd" cast no shadows (atlas tiles stay cached); --no-shadow-cache:
+    // every atlas tile every frame (with both: what the static casters of the tiles cost)
+    bool crowdStatic = false, noShadowCache = false;
+    float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
     bool validation = false, noImages = false;
     fs::path outDir, compareDir;
@@ -616,6 +624,12 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) compareDir = argv[++i];
         else if (std::strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shaderDir = argv[++i];
         else if (std::strcmp(argv[i], "--cascades") == 0 && i + 1 < argc) cascadeOverride = std::clamp(std::atoi(argv[++i]), 1, 4);
+        else if (std::strcmp(argv[i], "--no-fit") == 0) noFit = true;
+        else if (std::strcmp(argv[i], "--crowd-static") == 0) crowdStatic = true;
+        else if (std::strcmp(argv[i], "--no-shadow-cache") == 0) noShadowCache = true;
+        else if (std::strcmp(argv[i], "--staggered") == 0) staggered = true;
+        else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
+        else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--moving-sun") == 0) {
             sunCycle = 60.0f;
             if (i + 1 < argc && argv[i + 1][0] != '-') sunCycle = std::max(1.0f, static_cast<float>(std::atof(argv[++i])));
@@ -685,6 +699,16 @@ int main(int argc, char** argv) {
     if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
     if (cascadeOverride > 0)
         for (Scene& s : scenes) s.shadows.cascadeCount = static_cast<uint32_t>(cascadeOverride);
+    for (Scene& s : scenes) {
+        if (noFit) s.shadows.fitToDepth = false;
+        if (staggered) s.shadows.cascadeUpdate = CascadeUpdate::Staggered;
+        if (contact) s.shadows.contact.enabled = true;
+        s.shadows.sunDirectionStep = sunStep;
+        if (noShadowCache) s.shadows.cacheLocalShadows = false;
+        if (crowdStatic && s.name == "crowd")
+            for (DrawItem& it : s.items)
+                if (it.boneCount) it.castShadows = false;
+    }
     if (sunCycle > 0.0f) {
         const size_t count = scenes.size();
         for (size_t i = 0; i < count; ++i) {

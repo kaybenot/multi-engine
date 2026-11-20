@@ -113,6 +113,20 @@ Za siatką ciągnie się mgła analityczna. Przejścia używają zestawu klatki 
 
 Materiały nieprzezroczyste czytają okluzję i odbicia przez bindingi 16 i 17 zestawu klatki; przezroczyste nie. Każdy efekt można wyłączyć dla poziomu jakości. FSR (AMD FidelityFX Super Resolution) nie jest jeszcze częścią pipeline'u: poniżej skali renderowania 1 skaluje TAA.
 
+## Cienie słońca
+
+Przed kamerą każda klatka rysuje kaskady słońca i kafelki atlasu świateł lokalnych (`ShadowPlanner`, `src/Shadows.cpp`), a materiały próbkują je w `me_shadows.slang`. Ustawienia projektu → Rendering → Shadows dokłada do tego (projekt: `docs/design/shadows-gi.md`, opis dla twórców gier: podręcznik „Cienie i oświetlenie globalne”):
+
+| Funkcja | Jak |
+|---|---|
+| Kaskady dopasowane do głębi (*Fit cascades to the visible depth*, domyślnie) | pass **Depth Range** po obiektach nieprzezroczystych: min / max głębi i histogram 64 przedziałów log-głębi (`shadowfx.slang`), kopiowane dla CPU i czytane, gdy slot klatki wraca (2 klatki później). Planer dzieli kaskady programowaniem dynamicznym tak, żeby suma (promień kaskady / głębia piksela) po pikselach była najmniejsza; promienie sfer są kwantyzowane do kroków 2^(1/4) z histerezą, środki dalej przyciągane do texeli (bez migotania). Bez pomiaru (pierwsze klatki, cięcie kamery): podział jak dotąd. |
+| *Cascade updates: Staggered* | kaskada 0 co klatkę, dalsze po kolei; zachowana kaskada trzyma macierz z chwili renderu, a shader bierze następną kaskadę, gdy punkt wypadł poza starą mapę. Mapy cieni są wspólne dla celów renderera: gdy cel się zmienił, rysowane są wszystkie. |
+| *Sun direction step* | kierunek słońca dla cieni zmienia się krokami (oświetlenie używa prawdziwego) |
+| *Contact shadows* | pass **Contact Shadows** po prepassie (włącza prepass): marsz promienia w stronę słońca po głębi, wynik w wiązaniu 20 zestawu klatki (`meScreenShadow` w `me_lighting.slang`), cień słońca materiałów nieprzezroczystych = min(kaskady, contact) |
+| Widoki debug | `SceneRenderer::setShadowDebugView` (edytor: widok sceny → *Draw mode*): kaskady, gęstość texeli, aktualizacje w tej klatce, maska contact shadows |
+
+C#: `GraphicsSettings.ContactShadows`, `CascadeUpdate`, `FitShadowsToDepth`, `SunDirectionStep` (nadpisania gracza), poziom jakości `contactShadowSteps`.
+
 ## Antyaliasing i skala renderowania
 
 Wybierany dla poziomu jakości (Ustawienia projektu → Quality → Anti-aliasing):

@@ -61,6 +61,8 @@ struct MEFrame
     // camera-relative rendering: positions here (positionWS, cameraPos, lights, ...) are relative to a
     // render origin near the camera; the world position is position + origin (meAbsoluteWorld)
     float4 origin;       // xyz = the render origin in the world
+    // main light shadows from the screen (me_lighting.slang: meShadeLit)
+    float4 screenShadows; // x = 1 contact shadows (binding 20: r = 1 lit, 0 shadowed), multiplied into opaque surfaces
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

@@ -28,7 +28,7 @@ me_add_package(
 me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment error:vsMain:vertex error:psMain:fragment
     fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
-    fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment
+    fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment shadowdebug:psShadowDebug:fragment
     skinning:csSkin:compute
     post:csHistogram:compute post:csExposure:compute post:csBloomDown:compute post:csBloomUp:compute
     post:csLut:compute post:vsPost:vertex post:psUber:fragment post:psEncode:fragment
@@ -43,6 +43,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment
     prepass:psPrepass:fragment screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
     screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
+    shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute
     msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
     vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
     vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute)

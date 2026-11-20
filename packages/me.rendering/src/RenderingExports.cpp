@@ -27,6 +27,30 @@ extern "C" ME_EXPORT void meVolumeProfileClear(uint64_t profile) { VolumeProfile
 extern "C" ME_EXPORT int32_t meRenderingGetQuality() { return activeQualityLevel(); }
 extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualityLevel(level < 0 ? -1 : level); }
 
+// The player's shadow overrides (ShadowOverrides): which 0 contact shadows, 1 cascade updates, 2 fit to depth,
+// 3 sun direction step (degrees); value < 0 = the project's setting.
+extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
+    const ShadowOverrides& o = shadowOverrides();
+    switch (which) {
+        case 0: return static_cast<float>(o.contactShadows);
+        case 1: return static_cast<float>(o.cascadeUpdate);
+        case 2: return static_cast<float>(o.fitToDepth);
+        case 3: return o.sunDirectionStep;
+        default: return -1.0f;
+    }
+}
+extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float value) {
+    ShadowOverrides& o = shadowOverrides();
+    const int flag = value < 0.0f ? -1 : static_cast<int>(value + 0.5f);
+    switch (which) {
+        case 0: o.contactShadows = flag; break;
+        case 1: o.cascadeUpdate = flag; break;
+        case 2: o.fitToDepth = flag; break;
+        case 3: o.sunDirectionStep = value < 0.0f ? -1.0f : value; break;
+        default: break;
+    }
+}
+
 // The graphics device (GraphicsInfo): backend 0 none / 1 Vulkan / 2 WebGPU, tier 0 Full / 1 Compat.
 extern "C" ME_EXPORT int32_t meRenderingGraphicsBackend() { return static_cast<int32_t>(graphicsInfo().backend); }
 extern "C" ME_EXPORT int32_t meRenderingGraphicsTier() { return static_cast<int32_t>(graphicsInfo().tier); }
