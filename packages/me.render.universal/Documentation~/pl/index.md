@@ -107,7 +107,7 @@ Za siatką ciągnie się mgła analityczna. Przejścia używają zestawu klatki 
 | Efekt (volume) | Jak |
 |---|---|
 | Ambient Occlusion | **Depth Prepass** (obiekty nieprzezroczyste z własnym etapem wierzchołków, zapisujące głębię i normalne), potem **GTAO** w połowie rozdzielczości (dwa przekroje, sześć kroków na stronę) i rozmycie zależne od głębi. Materiały mnożą przez nie światło otoczenia (a światło bezpośrednie według *Direct Lighting Strength*). |
-| Screen Space Reflections | Ten sam prepass; promienie marszowane po głębi w połowie rozdzielczości, kolory z obrazu poprzedniej klatki (przeniesionego, **SSR History**). Materiały gładsze niż *Min Smoothness* mieszają je z odbiciem nieba. Woda śledzi własne odbicia po obrazie za nią. |
+| Screen Space Reflections | Ten sam prepass; promienie w połowie rozdzielczości, przycięte do ekranu, marszowane po głębi (trafienie: przejście promienia za powierzchnię, bisekcja, test grubości); wynik to miejsce trafienia w obrazie poprzedniej klatki i szerokość stożka tam. Materiały od *Min Smoothness* (domyślnie 0,2) czytają obraz poprzedniej klatki (historia koloru z mipami, wiązanie 24) z mipa dobranego do swojej chropowatości — ostro na gładkich, rozmyte na chropowatych. Woda śledzi własne odbicia po obrazie za nią. |
 | Depth Of Field | Po TAA: *Gaussian* (zakresy bliży / dali) albo *Bokeh* (cienka soczewka: odległość ostrości, przysłona, ogniskowa); zbieranie 40 próbek z dysku, które zostawia ostry pierwszy plan ostrym. |
 | Motion Blur | Po głębi ostrości: 12 próbek wzdłuż wektorów ruchu (z TAA; bez TAA liczone są wektory kamery). |
 

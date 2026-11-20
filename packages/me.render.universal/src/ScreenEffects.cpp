@@ -347,35 +347,20 @@ bool ScreenEffects::colorHistoryHasMips(uint32_t target) const {
     return it != targets_.end() && it->second.historyMips;
 }
 
-void ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure, bool mips) {
-    if (!ready_ || !color || (mips && !framePyramid_)) return;
+void ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure) {
+    if (!ready_ || !color || !framePyramid_) return;
     ME_PROFILE_SCOPE("Render: color history");
     TargetState& t = targets_[target];
     const RGTextureDesc d = g.desc(color);
-    if (t.history.image && (t.history.width != d.width || t.history.height != d.height)) frameHistory_ = {};
+    if (t.history.image && (t.history.width != d.width || t.history.height != d.height)) {
+        // a new image: this frame's materials must not read it for the reflections (frame set binding 24) before
+        // it is written, so SSR is off this frame
+        frameHistory_ = {};
+        frameSSR_ = {};
+        t.ssrActive = false;
+    }
     if (!ensure(t.history, d.width, d.height, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst))
         return;
-    if (!mips) {
-        // SSR alone: mip 0 is all it reads, a copy is the cheapest (the compute pass below with the depth
-        // in alpha and the mips costs ~0.07 ms more at 1080p: ssgi-benchmark.md, stage 1)
-        const RGTexture history = frameHistory_ ? frameHistory_ : import(g, "Color History", t.history, false);
-        frameHistory_ = {};
-        g.addPass("Color History", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
-            b.read(color, RGUsage::TransferSrc);
-            b.write(history, RGUsage::TransferDst);
-            return [=](RGContext& c) {
-                rhi::TextureCopy copy;
-                copy.src.width = copy.dst.width = d.width;
-                copy.src.height = copy.dst.height = d.height;
-                c.cmd.copyTexture(c.image(color), rhi::Layout::TransferSrc, c.image(history), rhi::Layout::TransferDst,
-                                  std::span<const rhi::TextureCopy>(&copy, 1));
-            };
-        });
-        t.history.valid = true;
-        t.historyMips = false;
-        t.historyExposure = preExposure;
-        return;
-    }
     const rhi::Pipeline first = screenPipeline("screenhistory.csColorHistory0"), second = screenPipeline("screenhistory.csColorHistory1");
     if (!first || !second) return;
     struct HistoryParams {
@@ -542,6 +527,21 @@ rhi::TextureView ScreenEffects::occlusionView(uint32_t target) const {
 rhi::TextureView ScreenEffects::reflectionsView(uint32_t target) const {
     auto it = targets_.find(target);
     return it != targets_.end() && it->second.ssrActive ? it->second.ssr.view : black_.view;
+}
+
+rhi::TextureView ScreenEffects::reflectionHistoryView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() && it->second.ssrActive && it->second.history.view ? it->second.history.view : black_.view;
+}
+
+float ScreenEffects::reflectionsExposureRatio(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() && it->second.ssrActive ? it->second.ssrExposureRatio : 0.0f;
+}
+
+uint32_t ScreenEffects::colorHistoryMips(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() && it->second.historyMips ? it->second.history.mipCount : 1u;
 }
 
 // ================================================================================== shadows
@@ -796,8 +796,9 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
     frameSSR_ = {};
     TargetState& t = targets_[target];
     t.ssrActive = false;
-    // no image of last frame yet: nothing to reflect (next frame will have one)
-    if (!ready_ || !depth || !normals || !t.history.valid || t.historyExposure <= 0.0f) return;
+    // no image of last frame yet: nothing to reflect (next frame will have one). Materials blur the reflection with its
+    // mips (their roughness), so a history without them (made before SSR was on) does not count either.
+    if (!ready_ || !depth || !normals || !t.history.valid || !t.historyMips || t.historyExposure <= 0.0f) return;
     const RGTexture history = colorHistory(g, target);  // shared with SSGI (imported once per view)
     if (!history) return;
     ME_PROFILE_SCOPE("Render: screen-space reflections");
@@ -807,7 +808,9 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const ScreenSpaceReflectionsSettings& s = env.ssr;
-    set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), preExposure / t.historyExposure);
+    set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), 0.0f);
+    // the color is read by the materials (binding 24), after this frame's history replaced last frame's exposure
+    t.ssrExposureRatio = preExposure / t.historyExposure;
     rhi::Buffer ub;
     uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;

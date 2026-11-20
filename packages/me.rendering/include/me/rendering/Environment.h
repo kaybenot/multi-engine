@@ -260,7 +260,7 @@ struct ScreenSpaceReflectionsSettings {
     float intensity = 1.0f;
     float maxDistance = 60.0f;      // m
     float thickness = 0.4f;         // m
-    float minSmoothness = 0.6f;     // only surfaces at least this smooth
+    float minSmoothness = 0.2f;     // only surfaces at least this smooth (rougher ones: blurrier reflections)
 };
 
 /// Screen-space global illumination (docs/design/ssgi.md): diffuse light bounced off what is on screen,

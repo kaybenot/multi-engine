@@ -91,7 +91,8 @@ float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
 
 [[vk::binding(15, 0)]] Texture2D<float4> meCloudShadowMap;
 [[vk::binding(16, 0)]] Texture2D<float4> meAmbientOcclusionMap;  // GTAO of opaque surfaces (white: none)
-[[vk::binding(17, 0)]] Texture2D<float4> meReflectionsMap;       // screen-space reflections: rgb, a = confidence
+[[vk::binding(17, 0)]] Texture2D<float4> meReflectionsMap;       // screen-space reflections: hit uv (last frame), footprint, confidence
+[[vk::binding(24, 0)]] Texture2D<float4> meReflectionHistory;    // last frame's color (pre-exposed, mips) the reflections read
 [[vk::binding(20, 0)]] Texture2D<float4> meScreenShadowMap;      // main light: contact shadows (r: 1 lit, 0 shadowed; white: none)
 // screen-space global illumination (shaders/ssgi.slang), at its low resolution:
 [[vk::binding(21, 0)]] Texture2D<float4> meSsgiLight;   // luminance as spherical harmonics: L0, L1 (x, y, z)
@@ -549,21 +550,30 @@ void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 
     }
 }
 
-// Irradiance / pi (what albedo is multiplied by) from the screen-space GI harmonics for a normal:
-// luminance from L1 (cosine lobe convolution), chroma as a fraction of the average luminance.
-// L1 is shortened to at most 0.866 L0 (1.5 Y0 / Y1): with it the convolved harmonics stay >= 0 for every normal.
-// (Unbounded, light from one side made the opposite side negative, clamped to black: black specks where the
-// upsampling or a normal map turned a normal away, and black blotches in dark, noisy corners.)
-float3 meSsgiIrradiance(float4 sh, float2 cocg, float3 n)
+// The screen-space GI harmonics evaluated in a direction through a lobe whose band-1 factor is a1: 2 / 3 is the
+// cosine lobe (irradiance / pi: what albedo is multiplied by, for a normal), 1 the radiance itself (a mirror's
+// reflection direction); rougher reflections in between. Luminance from L1, chroma as a fraction of the average
+// luminance. L1 is shortened to at most Y0 / (a1 Y1) L0 (0.866 L0 for the cosine lobe): the result is then >= 0 in
+// every direction. (Unbounded, light from one side made the opposite side negative, clamped to black: black specks
+// where the upsampling or a normal map turned a normal away, and black blotches in dark, noisy corners.)
+float3 meSsgiEvaluate(float4 sh, float2 cocg, float3 dir, float a1)
 {
     float l0 = max(sh.x, 0.0);
     float3 l1 = sh.yzw;
     float l1Length = length(l1);
-    if (l1Length > 0.866 * l0)
-        l1 *= 0.866 * l0 / max(l1Length, 1e-8);
-    float y = max(0.282095 * l0 + (2.0 / 3.0) * 0.488603 * dot(l1, n), 0.0);
+    float maxLength = 0.577350 / a1 * l0;
+    if (l1Length > maxLength)
+        l1 *= maxLength / max(l1Length, 1e-8);
+    float y = max(0.282095 * l0 + a1 * 0.488603 * dot(l1, dir), 0.0);
     float2 chroma = sh.x > 1e-6 ? cocg / sh.x : float2(0, 0);
     return max(meYCoCgToRgb(float3(y, chroma * y)), 0.0);
+}
+float3 meSsgiIrradiance(float4 sh, float2 cocg, float3 n) { return meSsgiEvaluate(sh, cocg, n, 2.0 / 3.0); }
+// The light reflected toward a reflection direction r by a surface of roughness (GGX alpha) roughness: mirror-like
+// smooth surfaces see the radiance, rough ones the irradiance-like average.
+float3 meSsgiReflection(float4 sh, float2 cocg, float3 r, float roughness)
+{
+    return meSsgiEvaluate(sh, cocg, r, lerp(1.0, 2.0 / 3.0, saturate(roughness)));
 }
 
 // The diffuse light from the surroundings of a point (what diffuseColor is multiplied by: irradiance
@@ -600,6 +610,35 @@ float3 meIndirectDiffuse(float3 positionWS, float3 normalWS)
     return light;
 }
 
+// The screen-space reflection of a point (uv on screen) for a roughness (GGX alpha): the 4 texels of the SSR image
+// around it (half resolution: where their rays hit in last frame's image, the cone's footprint there, confidence),
+// each read from last frame's color at the mip of its cone (half-angle tan ~ alpha) and weighted by its
+// confidence. rgb = reflected light (this frame's pre-exposure), a = confidence (bilinear).
+float4 meReflectionsResolve(float2 uv, float roughness)
+{
+    uint w, h;
+    meReflectionsMap.GetDimensions(w, h);
+    int2 size = int2(int(w), int(h));
+    int2 texel;
+    float4 bilinear;
+    meScreenBilinear(uv, float2(size), texel, bilinear);
+    float coneTan = max(roughness, 0.0);
+    float3 sum = 0;
+    float confidence = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        float4 hit = meReflectionsMap.Load(int3(clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), size - 1), 0));
+        float wgt = bilinear[i] * saturate(hit.w);
+        if (wgt <= 0.0)
+            continue;
+        float mip = clamp(log2(max(hit.z * coneTan, 1.0)), 0.0, meFrame.ssr.w);
+        sum += meReflectionHistory.SampleLevel(meSkySampler, hit.xy, mip).rgb * wgt;
+        confidence += wgt;
+    }
+    float3 color = confidence > 1e-5 ? sum / confidence * meFrame.ssr.z : float3(0, 0, 0);
+    return float4(min(color, 60000.0), confidence);
+}
+
 // How much of the surroundings' reflection reaches the eye from a partly occluded point (Lagarde 2014).
 float meSpecularOcclusion(float NdotV, float visibility, float perceptualRoughness)
 {
@@ -630,6 +669,28 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     float3 r = reflect(-b.v, b.n);
     float3 environment = meReflection(r, b.perceptual);
     float occlusion = saturate(s.occlusion);
+    float3 indirect;
+    float visibility = -1.0;  // the screen-space GI's (-1: none, GTAO and the sky as before)
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
+    if (meSsgiEnabled())
+    {
+        // screen-space GI: diffuse light for the normal, and the surroundings' reflection: its light in the reflection
+        // direction where the surroundings are closed (a room reflects the room, not the sky), the sky's cubemap
+        // (sharp, specular-occluded) where they are open. The visibility is in the harmonics already (no AO on top)
+        float4 sh;
+        float3 cocgVis;
+        meSsgiSample(positionWS, b.n, sh, cocgVis);
+        visibility = saturate(cocgVis.z);
+        indirect = meSsgiIrradiance(sh, cocgVis.xy, b.n) * meFrame.ssgi.y;
+        float3 surroundings = meSsgiReflection(sh, cocgVis.xy, r, b.a) * meFrame.ssgi.y;
+        environment = surroundings * (1.0 - visibility) + environment * meSpecularOcclusion(b.NdotV, visibility, b.perceptual);
+        direct *= lerp(1.0, visibility, meFrame.ao.y);
+    }
+    else
+#endif
+    {
+        indirect = meAmbient(b.n);
+    }
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
     // screen-space effects of opaque surfaces (from the depth + normals prepass)
     if (meFrame.ao.x > 0.5 || meFrame.ssr.x > 0.5)
@@ -644,27 +705,18 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         }
         if (meFrame.ssr.x > 0.5)
         {
-            float4 ssr = meReflectionsMap.SampleLevel(meSkySampler, uv, 0);
-            float smooth = saturate((s.smoothness - meFrame.ssr.y) / max(1.0 - meFrame.ssr.y, 1e-3));
-            environment = lerp(environment, ssr.rgb, saturate(ssr.a) * smooth);
+            // from the min smoothness on (faded in over 0.15), blurred for the roughness
+            float fade = saturate((s.smoothness - meFrame.ssr.y) / 0.15);
+            if (fade > 0.0)
+            {
+                float4 ssr = meReflectionsResolve(uv, b.a);
+                environment = lerp(environment, ssr.rgb, ssr.a * fade);
+            }
         }
     }
 #endif
     float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * environment;
-    float3 ambient;
-    float visibility;
-    float3 indirect = meIndirectDiffuseVisibility(positionWS, b.n, visibility);
-    if (visibility >= 0.0)
-    {
-        // screen-space GI: the visibility is in the harmonics already (no AO on top: it would darken twice);
-        // reflections of the surroundings are dimmed by it (specular occlusion), direct light as GTAO would
-        direct *= lerp(1.0, visibility, meFrame.ao.y);
-        ambient = b.diffuseColor * indirect * occlusion + ambientSpecular * occlusion * meSpecularOcclusion(b.NdotV, visibility, b.perceptual);
-    }
-    else
-    {
-        ambient = (b.diffuseColor * indirect + ambientSpecular) * occlusion;
-    }
+    float3 ambient = (b.diffuseColor * indirect + ambientSpecular) * occlusion;
 
     return direct + ambient + s.emission;
 }

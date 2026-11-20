@@ -101,6 +101,16 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 Debug views (Scene view → draw mode): *Screen-space GI: indirect light* (the indirect light alone), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (red: freshly uncovered).
 
+## Reflections of the surroundings
+
+Every surface reflects its surroundings: non-metals weakly when seen head-on (about 4%) and more and more at grazing angles, metals in the metal's color. Smoothness decides how sharp the reflection is. The engine builds it in layers:
+
+1. **Screen Space Reflections** (map environment → *Screen Space Reflections*): what is on screen — sharp on smooth surfaces, more and more blurred on rough ones (from *Min Smoothness* on, 0.2 by default). It cannot show what is not in the view (e.g. things behind the camera).
+2. **The surroundings from SSGI** (with *Screen Space GI* on): where the surroundings are closed (a room), the reflection has their light and color from the reflection direction (blurred, without detail), not the sky.
+3. **The sky** (the sky's cubemap, blurred by roughness): where the surroundings are open, and without SSGI.
+
+There are no reflection probes yet: with SSGI off, interiors reflect the sky; with it, the blurred light of the room.
+
 ## Graphics tiers
 
 | Feature | Full | Compat (Vulkan 1.1+) | WebGPU |

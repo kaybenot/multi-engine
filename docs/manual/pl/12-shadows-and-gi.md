@@ -101,6 +101,16 @@ Bez SSGI rozproszone światło otoczenia przychodzi z nieba (albo z `AmbientLigh
 
 Widoki debug (Scene view → tryb rysowania): *Screen-space GI: indirect light* (samo światło pośrednie), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (czerwone: świeżo odsłonięte).
 
+## Odbicia otoczenia
+
+Każda powierzchnia odbija otoczenie: niemetale słabo patrząc na wprost (ok. 4%) i coraz mocniej pod ostrym kątem, metale w kolorze metalu. Gładkość decyduje o tym, jak ostre jest odbicie. Silnik składa je z warstw:
+
+1. **Screen Space Reflections** (środowisko mapy → *Screen Space Reflections*): to, co widać na ekranie — ostro na gładkich powierzchniach, coraz bardziej rozmyte na chropowatych (od *Min Smoothness*, domyślnie 0,2). Nie pokazuje tego, czego nie ma w kadrze (np. rzeczy za kamerą).
+2. **Otoczenie z SSGI** (gdy *Screen Space GI* jest włączone): tam, gdzie otoczenie jest zamknięte (pokój), odbicie ma światło i kolor tego otoczenia z kierunku odbicia (rozmyte, bez szczegółów), a nie niebo.
+3. **Niebo** (cubemapa nieba, rozmyta według chropowatości): tam, gdzie otoczenie jest otwarte, i bez SSGI.
+
+Sond odbić (reflection probes) na razie nie ma: przy wyłączonym SSGI wnętrza odbijają niebo, a z SSGI — rozmyte światło pokoju.
+
 ## Poziomy grafiki
 
 | Funkcja | Full | Compat (Vulkan 1.1+) | WebGPU |

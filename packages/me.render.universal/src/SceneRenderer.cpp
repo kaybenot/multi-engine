@@ -72,7 +72,7 @@ struct FrameData {
     float fog[16];          // fog0..fog3 (me_fog.slang; Fog::frameData)
     float clouds[8];        // cloudShadow, cloudShadow2 (me_lighting.slang; Clouds::frameData)
     float ao[4];            // x = 1 ambient occlusion (binding 16), y = how much it darkens direct light
-    float ssr[4];           // x = 1 screen-space reflections (binding 17), y = min smoothness
+    float ssr[4];           // x = 1 screen-space reflections (bindings 17, 24), y = min smoothness, z = color history exposure ratio, w = its last mip
     float vfx[4];           // x = 1 particle lights binned (bindings 18, 19), y = lights per cluster
     float origin[4];        // xyz = the render origin: world = render space + origin (camera-relative rendering)
     float screenShadows[4]; // x = 1 contact shadows of the main light (binding 20)
@@ -90,7 +90,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 24;
+constexpr uint32_t kFrameBindings = 25;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.
@@ -275,6 +275,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[21] = {21, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space GI: luminance harmonics
         b[22] = {22, rhi::ResourceType::SampledTexture, 1, stages, {}};  // chroma, visibility, depth
         b[23] = {23, rhi::ResourceType::SampledTexture, 1, stages, {}};  // normals, history length
+        b[24] = {24, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections: last frame's color with mips
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -2343,11 +2344,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             });
         }
         graph_.setTexture("CameraNormals", normals);
-        // the depth pyramid shared by SSR and SSGI (docs/design/ssgi.md §3.1)
-        const RGTexture pyramid = wantSSGI ? effects_->recordDepthPyramid(graph_, current_, frameIndex, build_.depth, inverse(projection)) : RGTexture{};
+        // the depth pyramid shared by SSR and SSGI (docs/design/ssgi.md §3.1; SSR: for the color history's mips)
+        const RGTexture pyramid =
+            wantSSGI || wantSSR ? effects_->recordDepthPyramid(graph_, current_, frameIndex, build_.depth, inverse(projection)) : RGTexture{};
         // SSGI accumulates over frames before the opaque objects: the motion vectors (camera, then moving
         // objects) right after the prepass, which has every opaque surface then; TAA uses the same ones
-        if (pyramid) {
+        if (pyramid && wantSSGI) {
             recordMotionVectors();
             ScreenSpaceGI::Inputs si;
             si.graph = &graph_;
@@ -2386,6 +2388,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (!effects_) return;
         if (const RGTexture t = effects_->occlusionTexture()) b.read(t);
         if (const RGTexture t = effects_->reflectionsTexture()) b.read(t);
+        if (const RGTexture t = effects_->reflectionHistoryTexture()) b.read(t);
         if (const RGTexture t = effects_->contactShadowTexture()) b.read(t);
         if (ssgi_ && ssgi_->lightTexture()) {
             b.read(ssgi_->lightTexture());
@@ -2439,7 +2442,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // this frame's opaque scene + sky for the next frame's SSR: before the water, the air, the fog and the
     // transparent surfaces (their color does not belong to the surfaces in the depth buffer)
     if ((wantSSR || wantSSGI) && build_.colorStarted)
-        effects_->recordColorHistory(graph_, current_, frameIndex, build_.color, preExposure_, wantSSGI);
+        effects_->recordColorHistory(graph_, current_, frameIndex, build_.color, preExposure_);  // (with mips: SSGI, SSR on rough surfaces)
     for (ExtensionSlot& s : extensions_)
         if (s.active) s.extension->recordAfterSky(graph_, build_.color, build_.depth);
     // the air in front of everything (not under water: the water is in front instead)
@@ -2714,6 +2717,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;
             fd.ssr[1] = std::clamp(env.ssr.minSmoothness, 0.0f, 0.99f);
+            fd.ssr[2] = effects_->reflectionsExposureRatio(current_);
+            fd.ssr[3] = static_cast<float>(effects_->colorHistoryMips(current_) - 1);
         }
         // the sky: ambient light and reflections from its cubemap, the air (physically based sky)
         const Sky::Bindings skyBindings = sky_ ? sky_->bindings(current_) : Sky::Bindings{};
@@ -2865,7 +2870,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         auto writeSet = [&](rhi::ResourceSet set, bool realShadowMaps) {
             using rhi::ResourceType;
             const Sky::Bindings sb = sky_->bindings(current_);
-            const rhi::ResourceWrite writes[21] = {
+            const rhi::ResourceWrite writes[22] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -2885,6 +2890,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(21, ResourceType::SampledTexture, ssgi_->lightView(current_)),
                 rhi::textureWrite(22, ResourceType::SampledTexture, ssgi_->chromaView(current_)),
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
+                rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 // particle lights (placeholders without visual effects: the shaders do not read them then)
                 vfx_ ? rhi::bufferWrite(18, ResourceType::StorageBuffer, vfx_->lightBuffer())
                      : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),

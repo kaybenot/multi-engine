@@ -55,7 +55,7 @@ struct MEFrame
     float4 cloudShadow2; // x = world y of the clouds' base
     // screen-space effects (me_lighting.slang)
     float4 ao;           // x = 1 ambient occlusion (binding 16), y = how much it also darkens direct light
-    float4 ssr;          // x = 1 screen-space reflections (binding 17), y = min smoothness
+    float4 ssr;          // x = 1 screen-space reflections (bindings 17, 24), y = min smoothness, z = history exposure ratio, w = its last mip
     // visual effects (me_lighting.slang)
     float4 vfx;          // x = 1 particle lights in the cluster bins (bindings 18, 19), y = lights per cluster
     // camera-relative rendering: positions here (positionWS, cameraPos, lights, ...) are relative to a

@@ -53,9 +53,9 @@ public:
     RGTexture recordDepthPyramid(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& invProj);
     RGTexture depthPyramid() const { return framePyramid_; }
     // This frame's opaque scene + sky (before the air, fog, water and transparent surfaces) with the
-    // linear depth in alpha, for the next frame's SSR and SSGI. mips: the prefiltered chain (SSGI).
-    // Needs this frame's depth pyramid.
-    void recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure, bool mips);
+    // linear depth in alpha and the prefiltered mips (SSGI's far samples, SSR on rough surfaces), for the next
+    // frame's SSR and SSGI. Needs this frame's depth pyramid.
+    void recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure);
     // The last frame's color history in this frame's graph (imported once per view), invalid when
     // there is none yet. Its rgb was pre-exposed with colorHistoryExposure().
     RGTexture colorHistory(RenderGraph& g, uint32_t target);
@@ -90,6 +90,12 @@ public:
     rhi::TextureView reflectionsView(uint32_t target) const;
     RGTexture occlusionTexture() const { return frameAO_; }
     RGTexture reflectionsTexture() const { return frameSSR_; }
+    // Frame set binding 24: last frame's color history with its mips, read by materials to resolve the screen-space
+    // reflections at their roughness (a 1x1 placeholder while SSR is not active), and its graph handle this frame.
+    rhi::TextureView reflectionHistoryView(uint32_t target) const;
+    RGTexture reflectionHistoryTexture() const { return frameSSR_ ? frameHistory_ : RGTexture{}; }
+    uint32_t colorHistoryMips(uint32_t target) const;
+    float reflectionsExposureRatio(uint32_t target) const;  // what the reflected history's color is multiplied by
 
     // On the HDR image (any resolution; depth at render resolution). Return the new image, or `color`.
     RGTexture recordDepthOfField(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
@@ -166,6 +172,7 @@ private:
         bool historyMips = false;  // the history's mips 1+ hold this content too
         bool aoActive = false, ssrActive = false, contactActive = false;
         float historyExposure = 0.0f;
+        float ssrExposureRatio = 0.0f;  // this frame's pre-exposure over the history's that SSR reflects
         uint32_t frame = 0;
         uint32_t contactFrame = 0;  // contact shadows: the noise turns every frame (its own sequence: AO keeps its own)
         RangeSlot range[rhi::Device::kFramesInFlight];

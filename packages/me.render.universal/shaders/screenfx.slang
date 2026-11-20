@@ -2,8 +2,9 @@
 //   csGTAO, csAOBlur   ground-truth ambient occlusion (Jimenez 2016) at half resolution from the
 //                      prepass depth and normals, then a depth-aware blur; materials read it
 //                      (frame set binding 16): ambient light, optionally direct light
-//   csSSR              screen-space reflections: rays marched against the depth, colors from last
-//                      frame's image (reprojected); materials blend them in (binding 17)
+//   csSSR              screen-space reflections: rays marched against the depth; where they hit (last
+//                      frame's uv) and how wide a cone gets there; materials read last frame's image
+//                      blurred for their roughness (bindings 17, 24: me_lighting.slang meReflectionsResolve)
 //   psDepthOfField     gather depth of field (Gaussian ranges or a physical lens)
 //   psMotionBlur       blur along the motion vectors
 #include "me_tier.slang"
@@ -166,7 +167,9 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 }
 
 // ------------------------------------------------------------------------------ SSR
-// tex0 = depth, tex1 = normals, tex2 = last frame's color. rgb = reflected color, a = confidence.
+// tex0 = depth, tex1 = normals. Output: xy = the hit's uv in last frame's image, z = the hit's footprint per unit
+// cone tangent (full-resolution pixels: a cone of half-angle tan t covers z t pixels there), w = confidence.
+// The pass does not know the materials' roughness (the prepass has no material): the material picks the mip.
 //
 // The reflected ray is projected to the screen and clipped to it (and to the near plane) first, so every step
 // lands on screen: 8-48 steps spread over the visible part (about one per 4 pixels on short rays). A hit is where
@@ -293,11 +296,14 @@ void csSSR(uint3 id : SV_DispatchThreadID)
         outImage.Store(id.xy, 0);
         return;
     }
-    float3 color = tex2.SampleLevel(puv, 0).rgb * fx.params0.w;
     float2 edge = min(hs.xy, 1.0 - hs.xy);
-    float travelled = length(hit - start) / fx.params0.x;
+    float distance = length(hit - start);
+    float travelled = distance / fx.params0.x;
     float confidence = saturate(min(edge.x, edge.y) * 12.0) * saturate(1.0 - travelled * travelled) * facing * backFace * fx.params0.z;
-    outImage.Store(id.xy, float4(min(color, 60000.0), saturate(confidence)));
+    // the reflection is seen as a mirror image at (receiver depth + distance): a cone of half-angle tan t from the
+    // surface is (distance t) wide there, (focal distance t / (depth + distance)) pixels on screen
+    float footprint = distance * fx.camera.w / max(pointDepth + distance, 1e-3);
+    outImage.Store(id.xy, float4(puv, min(footprint, 60000.0), saturate(confidence)));
 }
 
 // ------------------------------------------------------------------------------ full-screen lens effects

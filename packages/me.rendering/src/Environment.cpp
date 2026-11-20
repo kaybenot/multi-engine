@@ -59,7 +59,9 @@ const std::vector<EnvironmentEffect> kEffects = {
     {"depthOfField", "Depth Of Field", "Lens", "Blur in front of and behind the focus distance."},
     {"motionBlur", "Motion Blur", "Lens", "Blur along the movement of the camera and objects (needs TAA's motion vectors)."},
     {"ambientOcclusion", "Ambient Occlusion", "Lighting", "Screen-space ambient occlusion (GTAO): contact darkening in corners and creases."},
-    {"ssr", "Screen Space Reflections", "Lighting", "Reflections of what is on screen on smooth surfaces (water, wet floors, metal)."},
+    {"ssr", "Screen Space Reflections", "Lighting",
+     "Reflections of what is on screen, sharp on smooth surfaces (water, wet floors, metal), blurred on rougher ones. "
+     "Where the screen does not show the reflected thing: the sky, or with Screen Space GI the light of the surroundings."},
     {"ssgi", "Screen Space GI", "Lighting",
      "Light bounced off what is on screen (a red wall tints the floor, rooms darker than the yard), every frame, no baking: follows a "
      "moving sun and lamps. Directions nothing on screen covers get the sky / AmbientLight. Replaces Ambient Occlusion while on. "
@@ -261,7 +263,8 @@ std::vector<EnvironmentParam> makeParams() {
     add(kSsr, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(ssr.intensity), 0, 1);
     add(kSsr, "maxDistance", "Max Distance (m)", K::Float, ME_ENV_OFFSET(ssr.maxDistance), 1, 500);
     add(kSsr, "thickness", "Thickness (m)", K::Float, ME_ENV_OFFSET(ssr.thickness), 0.01f, 5);
-    add(kSsr, "minSmoothness", "Min Smoothness", K::Float, ME_ENV_OFFSET(ssr.minSmoothness), 0, 1);
+    add(kSsr, "minSmoothness", "Min Smoothness", K::Float, ME_ENV_OFFSET(ssr.minSmoothness), 0, 1,
+        "Surfaces at least this smooth get screen-space reflections (faded in over 0.15). Rougher surfaces get blurrier ones.");
     add(kSsgi, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(ssgi.enabled));
     add(kSsgi, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(ssgi.intensity), 0, 4);
     add(kSsgi, "radius", "Radius (m)", K::Float, ME_ENV_OFFSET(ssgi.radius), 0.25f, 20,

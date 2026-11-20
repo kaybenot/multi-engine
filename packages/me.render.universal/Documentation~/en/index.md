@@ -107,7 +107,7 @@ Beyond the grid the analytic fog continues. The passes use the scene's frame set
 | Effect (volume) | How |
 |---|---|
 | Ambient Occlusion | **Depth Prepass** (opaque objects with their own vertex stage, writing depth and normals), then **GTAO** at half resolution (two slices, six steps per side) and a depth-aware blur. Materials multiply their ambient light by it (and their direct light by *Direct Lighting Strength*). |
-| Screen Space Reflections | The same prepass; rays marched against the depth at half resolution, colors from last frame's image (reprojected, **SSR History**). Materials smoother than *Min Smoothness* blend them over the sky's reflection. Water traces its own reflections against the image behind it. |
+| Screen Space Reflections | The same prepass; rays at half resolution, clipped to the screen, marched against the depth (a hit: the ray crossing behind a surface, bisection, a thickness test); the result is where the ray hit in last frame's image and how wide a cone is there. Materials from *Min Smoothness* on (0.2 by default) read last frame's image (the color history with mips, binding 24) at the mip of their roughness — sharp on smooth surfaces, blurred on rough ones. Water traces its own reflections against the image behind it. |
 | Depth Of Field | After TAA: *Gaussian* (near / far ranges) or *Bokeh* (a thin lens: focus distance, aperture, focal length); a 40-sample disc gather that keeps sharp foregrounds sharp. |
 | Motion Blur | After depth of field: 12 samples along the motion vectors (TAA's; without TAA the camera's are computed). |
 
