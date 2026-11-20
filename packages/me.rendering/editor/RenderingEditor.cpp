@@ -309,7 +309,6 @@ public:
         static const char* kAA[] = {"None", "FXAA", "SMAA", "TAA", "MSAA 2x", "MSAA 4x", "MSAA 8x"};
         static const char* kClouds[] = {"Layer only", "Low", "Medium", "High"};
         static const char* kWater[] = {"Low", "Medium", "High", "Ultra"};
-        static const char* kGi[] = {"Off", "Low", "Medium", "High"};
         int remove = -1;
         for (size_t i = 0; i < rs.qualityLevels.size(); ++i) {
             QualityLevel& q = rs.qualityLevels[i];
@@ -374,8 +373,6 @@ public:
                 }
                 combo("Clouds", l.cloudsQuality, kClouds, 4, "Volumetric clouds: ray-march steps and resolution (Layer only: the 2D cloud layer).");
                 combo("Water", l.waterQuality, kWater, 4, "FFT size, cascades and mesh density of oceans and lakes.");
-                combo("Global illumination", l.giQuality, kGi, 4,
-                      "Light bounced off the scene from probes (when the map turns it on): probe cascades, rays per probe, probes updated per frame.");
                 check("Ambient occlusion", l.ambientOcclusion);
                 check("Screen space reflections", l.screenSpaceReflections);
                 check("Depth of field", l.depthOfField);

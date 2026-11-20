@@ -21,7 +21,6 @@
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
-#include "GlobalIllumination.h"
 #include "Shadows.h"
 #include "Sky.h"
 #include "TerrainRendering.h"
@@ -438,8 +437,6 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
     in.color[3] = 1.0f;
     return item;
 }
-
-#include "gi_test.inl"
 
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
@@ -1511,8 +1508,6 @@ int testGpu(const std::string& outPrefix, bool validation) {
         CHECK(g_vulkanErrors == errorsBefore);
     }
 
-    testGlobalIllumination(app, scene, outPrefix, compat);
-
     app.device().waitIdle();
     scene.shutdown();
     app.shutdown();
@@ -1714,6 +1709,21 @@ void testVolumes() {
     c.read(a.write());
     CHECK(c.overrides.size() == a.overrides.size());
     CHECK(findEnvironmentParam("bloom.intensity") >= 0 && findEnvironmentParam("bloom.nope") < 0);
+    {
+        // files saved with the removed probe global illumination: read without warnings, gone when written
+        VolumeProfile old;
+        std::vector<std::string> warnings;
+        old.read(nlohmann::json::parse(R"({"version": 1, "effects": {
+            "globalIllumination": {"enabled": true, "intensity": 2.0, "skyOcclusion": 0.5, "active": false},
+            "bloom": {"intensity": 2.0}, "nonsense": {"x": 1}}})"),
+                 &warnings);
+        CHECK(old.overrides.size() == 1 && old.inactiveEffects.empty());
+        CHECK(warnings.size() == 1 && warnings[0] == "unknown effect nonsense");
+        CHECK(!old.write()["effects"].contains("globalIllumination"));
+        QualityLevel q;
+        q.read(nlohmann::json::parse(R"({"name": "Old", "giQuality": 3, "contactShadowSteps": 8})"));
+        CHECK(q.name == "Old" && q.contactShadowSteps == 8 && !q.write().contains("giQuality"));
+    }
     // every parameter fits inside EnvironmentSettings and has a unique name
     for (const EnvironmentParam& p : environmentParams()) {
         CHECK(p.offset + environmentParamSize(p.kind) <= sizeof(EnvironmentSettings));

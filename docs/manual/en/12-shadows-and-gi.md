@@ -61,49 +61,6 @@ The Game view always draws normally.
 | A brightness step at a cascade border | neighboring cascades have different texel densities | more cascades or a higher *Cascade split*; PCSS smooths the difference |
 | Too sharp shadows with a big PCSS sun | the filter radius limit in texels (96) | a smaller *Sun size* or a lower cascade resolution |
 
-
-## Global illumination (GI)
-
-Without GI the ambient light comes from the sky (or the `AmbientLight`) the same everywhere: a room's inside glows blue like the yard, and a red wall does not tint the floor. With GI bounced light comes from **probes** around the camera, every frame, without baking, so it works with a moving sun, lamps and a changing scene.
-
-**How to turn it on:** the map's environment (a Volume, an environment profile) → **Global Illumination → Enabled**. *Intensity* multiplies the bounced light, *Sky Occlusion* says how much the sky in reflections is dimmed where the probes see little of it (indoors). Quality per quality level: *Quality → Global illumination* (0 off, 1 low, 2 medium, 3 high).
-
-**How it works:**
-
-1. Around the camera there are 2-4 grids of probes (16 × 12 × 16 each, 1 / 3 / 9 / 27 m apart — reaching about 430 m; 1.5 / 4.5 m on low quality). They follow the camera in steps of whole cells; new probes at the edge fade in (for their first updates the next, coarser grid lights the place), so nothing jumps while moving.
-2. The scene becomes voxels (color + occupancy) in matching layers around the camera — from the meshes' triangles (vertex colors × the model's color) and the terrains' height maps, one layer per frame in turn — and a field of the distance to the nearest obstacle.
-3. Every frame a few hundred probes send rays (32 / 32 / 64 per probe) through the distance field. A hit: the surface's color × (the sun with its shadow + the probes' light there, i.e. more bounces over time). A miss: the sky.
-4. A probe remembers the light from every direction and how far it sees; a material blends the 8 nearest probes with weights (the normal's direction, visibility — which keeps light from passing through walls). A probe inside a wall moves to a free spot or switches off.
-5. GTAO still darkens creases, SSR still reflects what is on screen.
-
-It works with every material (Shader Graph, terrain, water, lit effects) without changes to projects.
-
-**Cost** (RTX 3070, 1080p, high quality): 0.5-1.2 ms of GPU time per frame including the voxelization and the probe updates (measurements: `docs/design/shadows-gi-benchmark.md`); about 30 MB of memory. Medium and low quality: fewer layers, rays and probes per frame. Big dense meshes become their bounding box on the farther layers.
-
-**Limitations:**
-
-- Skinned characters do not bounce light (their shape changes every frame), but they receive it.
-- The bounced color comes from vertex colors and the model's color, not from material textures; emission does not light through GI.
-- Point, spot and area lights do not enter GI (only the sun and the sky).
-- Objects thinner than half a voxel of the nearest layer (12 cm on high quality) may let probe light through; make building walls thicker.
-- A moving object shows up in GI after a few frames (the layers are rebuilt in turn); after a map change GI settles within ~0.2 s.
-
-**Common problems:**
-
-| Symptom | What to do |
-|---|---|
-| Light leaks into a closed room | thicker walls (≥ 0.3 m), check that a wall is one solid piece without gaps |
-| Blotches / "bubbles" of light on walls | higher GI quality (more rays); a very bright material in very dark surroundings is noisier |
-| Too dark indoors | *Intensity* above 1, extra lamps (lamps do not enter GI), brighter walls |
-| Too bright sky reflections in a room | *Sky Occlusion* = 1 |
-| Bounced color "lags" under a fast day cycle | GI catches up with changes in ~0.3-1 s; with a very fast sun it shows — the price of not baking |
-
-| Graphics tier | GI |
-|---|---|
-| Full | as the quality level says |
-| Compat (Vulkan 1.1+) | at most low quality (2 probe layers 1.5 m apart, 32 rays, 256 probes per frame) |
-| WebGPU | like Compat |
-
 ## Graphics tiers
 
 | Feature | Full | Compat (Vulkan 1.1+) | WebGPU |

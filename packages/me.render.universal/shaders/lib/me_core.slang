@@ -63,9 +63,6 @@ struct MEFrame
     float4 origin;       // xyz = the render origin in the world
     // main light shadows from the screen (me_lighting.slang: meShadeLit)
     float4 screenShadows; // x = 1 contact shadows (binding 20: r = 1 lit, 0 shadowed), multiplied into opaque surfaces
-    // global illumination from probes (me_gi.slang: meIndirectDiffuseGI; bindings 21-23)
-    float4 gi0;           // x = 1 on, y = intensity x pre-exposure, z = probe cascades, w = how much it dims the sky in reflections (0..1)
-    float4 giCascade[4];  // per probe cascade: xyz = its first cell (integer world cells), w = probe spacing (m)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

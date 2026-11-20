@@ -96,14 +96,14 @@ std::vector<uint8_t> resample(const TextureData& t, uint32_t size) {
 rhi::TextureBarrier imageBarrier(rhi::Texture image, rhi::Layout from, rhi::Layout to, uint32_t mips, uint32_t layers, bool toTransfer) {
     rhi::TextureBarrier b;
     if (toTransfer) {
-        b.srcStages = rhi::stage::VertexShader | rhi::stage::FragmentShader | rhi::stage::ComputeShader;  // (+ global illumination reads heights)
+        b.srcStages = rhi::stage::VertexShader | rhi::stage::FragmentShader;
         b.srcAccess = rhi::access::ShaderSampledRead;
         b.dstStages = rhi::stage::AllTransfer;
         b.dstAccess = rhi::access::TransferWrite;
     } else {
         b.srcStages = rhi::stage::AllTransfer;
         b.srcAccess = rhi::access::TransferWrite;
-        b.dstStages = rhi::stage::VertexShader | rhi::stage::FragmentShader | rhi::stage::ComputeShader;
+        b.dstStages = rhi::stage::VertexShader | rhi::stage::FragmentShader;
         b.dstAccess = rhi::access::ShaderSampledRead;
     }
     b.oldLayout = from;
@@ -695,9 +695,6 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         draw.data = g;
         draw.material = gm;
         draw.castShadows = st.terrain.castShadows != 0;
-        draw.position = st.position;
-        draw.size = d.size();
-        draw.resolution = g->resolution;
         select(d, st.position, ranges, levels, cameraFrustum.planes, false, lists);
         draw.camera = emit(lists);
         if (draw.castShadows && in.cascades)
@@ -959,22 +956,6 @@ void TerrainRenderer::drawShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
         if (!d.castShadows || static_cast<size_t>(cascade) >= d.cascades.size()) continue;
         bindCommon(cmd, casterSet, frameOffset, materialOffset, d);
         drawView(cmd, d, d.cascades[static_cast<size_t>(cascade)], true);
-    }
-}
-
-}  // namespace me::render
-
-namespace me::render {
-
-void TerrainRenderer::giHeightfields(Vec3 origin, std::vector<GiHeightfield>& out) const {
-    for (const Draw& d : draws_) {
-        if (!d.data || !d.data->heights.view || d.resolution < 2) continue;
-        GiHeightfield h;
-        h.heights = d.data->heights.view;
-        h.resolution = d.resolution;
-        h.corner = d.position + origin;
-        h.size = d.size;
-        out.push_back(h);
     }
 }
 

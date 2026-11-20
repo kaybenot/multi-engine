@@ -38,7 +38,6 @@ public:
         if (terrain_.visible()) terrain_.drawShadows(*d.cmd, d.casterSet, d.frameOffset, d.materialOffset, d.cascade, d.depthFormat, d.depthClamp);
     }
     void invalidateTexture(uint64_t asset) override { terrain_.invalidateTexture(asset); }
-    void giHeightfields(Vec3 origin, std::vector<GiHeightfield>& out) const override { terrain_.giHeightfields(origin, out); }
     void addStats(RenderStats& stats) const override {
         const TerrainRenderer::Stats& ts = terrain_.stats();
         stats.drawCalls += ts.drawCalls;

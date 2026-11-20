@@ -1,4 +1,4 @@
-# Pomiary: cienie słońca i oświetlenie globalne
+# Pomiary: cienie słońca (i wycofane GI na sondach)
 
 Punkt odniesienia i pomiary po każdym etapie prac z [shadows-gi.md](shadows-gi.md).
 
@@ -199,7 +199,9 @@ Wnioski:
 - **Contact shadows**: +0,10…0,20 ms GPU (`simple` +0,17 ms razem z prepassem, którego ta scena wcześniej nie miała), w budżecie 0,3 ms. Pełna rozdzielczość zostaje (połowa rozdzielczości nie jest potrzebna przy tym koszcie).
 - Ruchome słońce: koszty takie same jak przy statycznym (warianty `_sun`).
 
-## Etap 2: oświetlenie globalne (GI)
+## Etap 2: GI na sondach — historia (kod usunięty)
+
+> **Wycofane.** GI na sondach zostało usunięte (zob. `shadows-gi.md` §4 i §9); poniższe wyniki zostają jako zapis tego, ile kosztowało. Przełącznik `--gi` już nie istnieje. Oświetlenie pośrednie i jego pomiary: [ssgi.md](ssgi.md), [ssgi-benchmark.md](ssgi-benchmark.md).
 
 ### GI wyłączone (ścieżka bez nowych funkcji: `--no-fit --every-frame`), A/B z punktem odniesienia
 

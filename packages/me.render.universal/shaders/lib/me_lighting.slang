@@ -92,7 +92,6 @@ float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
 [[vk::binding(16, 0)]] Texture2D<float4> meAmbientOcclusionMap;  // GTAO of opaque surfaces (white: none)
 [[vk::binding(17, 0)]] Texture2D<float4> meReflectionsMap;       // screen-space reflections: rgb, a = confidence
 [[vk::binding(20, 0)]] Texture2D<float4> meScreenShadowMap;      // main light: contact shadows (r: 1 lit, 0 shadowed; white: none)
-#include "me_gi.slang"  // global illumination (bindings 21-23; uses meSkySampler)
 
 // Main light shadow of an opaque surface from the screen (contact shadows, shaders/shadowfx.slang),
 // strength applied: 1 = lit. Only for what the camera's depth buffer shows (not transparent surfaces).
@@ -490,18 +489,6 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     float3 r = reflect(-b.v, b.n);
     float3 environment = meReflection(r, b.perceptual);
     float occlusion = saturate(s.occlusion);
-    // diffuse light from the surroundings: the probes of the global illumination when the map has it
-    // (light bounced off the scene, none through walls), else the sky's / the AmbientLight's
-    float3 ambientLight = meAmbient(b.n);
-    if (meGiEnabled())
-    {
-        float3 sky = ambientLight;
-        ambientLight = meIndirectDiffuseGI(positionWS, b.n, b.v, sky);
-        // the sky in reflections is dimmed where the probes say little of it arrives (indoors)
-        float skyLum = dot(sky, float3(0.2126, 0.7152, 0.0722));
-        float giLum = dot(ambientLight, float3(0.2126, 0.7152, 0.0722));
-        environment *= lerp(1.0, saturate(giLum / max(skyLum, 1e-6)), meFrame.gi0.w);
-    }
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
     // screen-space effects of opaque surfaces (from the depth + normals prepass)
     if (meFrame.ao.x > 0.5 || meFrame.ssr.x > 0.5)
@@ -522,7 +509,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         }
     }
 #endif
-    float3 ambientDiffuse = b.diffuseColor * ambientLight;
+    float3 ambientDiffuse = b.diffuseColor * meAmbient(b.n);
     float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * environment;
     float3 ambient = (ambientDiffuse + ambientSpecular) * occlusion;
 

@@ -69,8 +69,6 @@ public:
                      bool depthClamp);
 
     void invalidateTexture(uint64_t asset);  // a texture changed: rebuild the materials using it
-    // The height maps of the terrains prepare() chose, for global illumination (origin: render space -> world).
-    void giHeightfields(Vec3 origin, std::vector<GiHeightfield>& out) const;
 
     struct Stats {
         uint32_t terrains = 0, patches = 0, drawCalls = 0, shadowDrawCalls = 0;
@@ -115,9 +113,6 @@ private:
         GpuMaterial* material = nullptr;
         rhi::ResourceSet set = {};
         bool castShadows = true;
-        Vec3 position;            // render space: the height map's corner (global illumination)
-        float size = 0.0f;
-        uint32_t resolution = 0;
         ViewDraw camera;
         std::vector<ViewDraw> cascades;
     };

@@ -88,16 +88,6 @@ struct ExtensionShadowDraw {
     bool depthClamp = false;
 };
 
-/// A height map an extension gives global illumination (terrains, RendererExtension::giHeightfields):
-/// the voxels of the scene under it are solid, so probes under the ground switch off and rays stop at it.
-struct GiHeightfield {
-    rhi::TextureView heights = {};  ///< R32F: height above `corner.y` (m), readable in compute shaders
-    uint32_t resolution = 0;        ///< texels per side
-    Vec3 corner;                    ///< world space (absolute): x, z of the map's corner, y of height 0
-    float size = 0.0f;              ///< m per side
-    float albedo[3] = {0.25f, 0.27f, 0.2f};  ///< linear: what bounced light off the terrain takes on
-};
-
 class RendererExtension {
 public:
     virtual ~RendererExtension() = default;
@@ -114,9 +104,6 @@ public:
     virtual void recordCameraInside(RenderGraph& /*graph*/, RGTexture /*color*/, RGTexture /*depth*/) {}
     virtual void invalidateTexture(uint64_t /*asset*/) {}  // a texture changed (0: all of them)
     virtual void addStats(RenderStats& /*stats*/) const {}
-    /// Height maps for global illumination (terrains): what prepare() chose this frame. origin: render
-    /// space -> world (GiHeightfield::corner is world space).
-    virtual void giHeightfields(Vec3 /*origin*/, std::vector<GiHeightfield>& /*out*/) const {}
 };
 
 struct ExtensionType {

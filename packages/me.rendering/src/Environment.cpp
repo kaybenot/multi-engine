@@ -31,7 +31,7 @@ enum EffectIndex : uint16_t {
     kExposure, kTonemapping, kBloom, kColorAdjustments, kWhiteBalance, kLiftGammaGain, kShadowsMidtonesHighlights,
     kSplitToning, kVignette, kChromaticAberration, kLensDistortion, kFilmGrain,
     kSky, kGradientSky, kCubemapSky, kPhysicalSky, kFog, kClouds, kCloudLayer,
-    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kGlobalIllumination,
+    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr,
 };
 
 #define ME_ENV_OFFSET(path) static_cast<uint32_t>(offsetof(EnvironmentSettings, path))
@@ -60,9 +60,6 @@ const std::vector<EnvironmentEffect> kEffects = {
     {"motionBlur", "Motion Blur", "Lens", "Blur along the movement of the camera and objects (needs TAA's motion vectors)."},
     {"ambientOcclusion", "Ambient Occlusion", "Lighting", "Screen-space ambient occlusion (GTAO): contact darkening in corners and creases."},
     {"ssr", "Screen Space Reflections", "Lighting", "Reflections of what is on screen on smooth surfaces (water, wet floors, metal)."},
-    {"globalIllumination", "Global Illumination", "Lighting",
-     "Light bounced off the scene from probes around the camera, traced every frame: no baking, follows a moving sun and lamps; dark "
-     "interiors instead of sky light through walls. Quality per level (Quality > Global illumination)."},
 };
 
 using K = EnvParamKind;
@@ -261,10 +258,6 @@ std::vector<EnvironmentParam> makeParams() {
     add(kSsr, "maxDistance", "Max Distance (m)", K::Float, ME_ENV_OFFSET(ssr.maxDistance), 1, 500);
     add(kSsr, "thickness", "Thickness (m)", K::Float, ME_ENV_OFFSET(ssr.thickness), 0.01f, 5);
     add(kSsr, "minSmoothness", "Min Smoothness", K::Float, ME_ENV_OFFSET(ssr.minSmoothness), 0, 1);
-    add(kGlobalIllumination, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(globalIllumination.enabled));
-    add(kGlobalIllumination, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(globalIllumination.intensity), 0, 4);
-    add(kGlobalIllumination, "skyOcclusion", "Sky Occlusion", K::Float, ME_ENV_OFFSET(globalIllumination.skyOcclusion), 0, 1,
-        "How much the sky in reflections is dimmed where the probes see little of it (indoors).");
     return p;
 }
 
@@ -281,6 +274,11 @@ int findEnvironmentEffect(std::string_view id) {
     for (size_t i = 0; i < kEffects.size(); ++i)
         if (id == kEffects[i].id) return static_cast<int>(i);
     return -1;
+}
+
+bool isRetiredEnvironmentEffect(std::string_view id) {
+    // "globalIllumination": the probe-based global illumination (removed; docs/design/shadows-gi.md §9)
+    return id == "globalIllumination";
 }
 
 int findEnvironmentParam(std::string_view effect, std::string_view param) {
@@ -465,7 +463,8 @@ void VolumeProfile::read(const json& j, std::vector<std::string>* warnings) {
     for (const auto& [effectId, values] : it->items()) {
         const int effect = findEnvironmentEffect(effectId);
         if (effect < 0) {
-            if (warnings) warnings->push_back("unknown effect " + effectId);
+            // effects the engine no longer has are dropped silently (gone from the file when it is saved)
+            if (warnings && !isRetiredEnvironmentEffect(effectId)) warnings->push_back("unknown effect " + effectId);
             continue;
         }
         if (!values.is_object()) continue;
