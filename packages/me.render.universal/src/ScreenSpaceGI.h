@@ -1,0 +1,102 @@
+#pragma once
+// Screen-space global illumination (shaders/ssgi.slang, docs/design/ssgi.md): diffuse light bounced off
+// what is on screen, traced with a visibility bitmask at a low resolution, accumulated over frames,
+// filtered, stored as spherical harmonics (luminance L1 + chroma L0) that materials evaluate for their
+// own normal (me_lighting.slang: meIndirectDiffuse, frame set bindings 21-23). Off unless a map turns
+// it on: no passes and placeholders in the frame set. Built on ScreenEffects (depth pyramid, color
+// history, the screen pass layout as set 1 next to the frame set).
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <unordered_map>
+
+#include "ScreenEffects.h"
+#include "me/core/Math.h"
+#include "me/render/RenderGraph.h"
+#include "me/rendering/Environment.h"
+#include "me/rendering/RenderingSettings.h"
+
+namespace me::render {
+
+class ScreenSpaceGI {
+public:
+    bool init(rhi::Device& context, ScreenEffects* effects, rhi::ResourceSetLayout frameSetLayout, std::string* error);
+    void shutdown();
+    void dropTarget(uint32_t target);
+
+    // What a quality level (QualityLevel::ssgiQuality 1..3) does.
+    struct Quality {
+        uint32_t divisor = 2;      // low resolution = render resolution / divisor (each axis)
+        uint32_t slices = 1;       // directions per pixel
+        uint32_t steps = 8;        // samples per side of a direction
+        uint32_t filterPasses = 1; // a-trous iterations
+        uint32_t maxHistory = 16;  // frames the accumulation averages at most
+    };
+    static Quality qualityFor(uint32_t level);
+
+    struct Inputs {
+        RenderGraph* graph = nullptr;
+        uint32_t target = 0;
+        uint32_t frameIndex = 0;
+        const EnvironmentSettings* env = nullptr;
+        uint32_t quality = 0;      // QualityLevel::ssgiQuality (after the tier's limits)
+        RGTexture pyramid;         // ScreenEffects::recordDepthPyramid
+        RGTexture normals;         // the prepass normals (full resolution)
+        RGTexture motion;          // motion vectors (full resolution)
+        Mat4 invProj;              // the (jittered) projection the depth was drawn with, inverted
+        float preExposure = 1.0f;
+        uint32_t pyramidMips = 1;
+        bool reset = false;        // camera cut: no history
+        uint32_t debug = 0;        // debug views: 1 no filter, 2 neither accumulation nor filter
+        const rhi::ResourceSet* frameSet = nullptr;  // filled before the passes run (Fog does the same)
+        const size_t* frameOffset = nullptr;
+        std::function<void(RGBuilder&)> reads;      // what the frame set reads (the sky's harmonics)
+    };
+    // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
+    bool record(const Inputs& in);
+    // Starts a view: forgets the graph handles of the last one.
+    void beginView();
+
+    // Frame set bindings 21-23 (placeholders when off) and the graph handles of this frame's results.
+    rhi::TextureView lightView(uint32_t target) const;
+    rhi::TextureView chromaView(uint32_t target) const;
+    rhi::TextureView normalView(uint32_t target) const;
+    RGTexture lightTexture() const { return frameLight_; }
+    RGTexture chromaTexture() const { return frameChroma_; }
+    RGTexture normalTexture() const { return frameNormal_; }
+    // MEFrame::ssgi of this frame: on, intensity, low-resolution size.
+    const float* frameData() const { return frameData_; }
+
+private:
+    struct Image {
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
+        uint32_t width = 0, height = 0;
+        rhi::Format format = rhi::Format::Undefined;
+        bool valid = false;  // written by an earlier frame
+    };
+    struct TargetState {
+        Image historyA[2], historyB[2], historyC[2];  // accumulation, written in turn
+        Image finalA, finalB;                          // after the filter: what materials read
+        uint32_t current = 0;                          // the history set written last
+        uint32_t frame = 0;
+        bool active = false;
+    };
+    bool ensure(Image& image, uint32_t width, uint32_t height, rhi::Format format);
+    void destroy(Image& image);
+    void destroyTarget(TargetState& t);
+    RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
+    rhi::Pipeline pipeline(const char* entry);
+
+    rhi::Device* ctx_ = nullptr;
+    ScreenEffects* effects_ = nullptr;
+    rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
+    rhi::Pipeline trace_ = {}, temporal_ = {}, filter_ = {};
+    Image black_, white_;
+    std::unordered_map<uint32_t, TargetState> targets_;
+    RGTexture frameLight_, frameChroma_, frameNormal_;
+    float frameData_[4] = {};
+    bool ready_ = false;
+};
+
+}  // namespace me::render

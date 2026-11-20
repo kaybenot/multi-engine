@@ -337,6 +337,11 @@ float ScreenEffects::colorHistoryExposure(uint32_t target) const {
     return it != targets_.end() ? it->second.historyExposure : 0.0f;
 }
 
+uint32_t ScreenEffects::depthPyramidMips(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() ? it->second.pyramid.mipCount : 0;
+}
+
 bool ScreenEffects::colorHistoryHasMips(uint32_t target) const {
     auto it = targets_.find(target);
     return it != targets_.end() && it->second.historyMips;

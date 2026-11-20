@@ -289,6 +289,7 @@ class Fog;
 class Clouds;
 class TerrainRenderer;
 class ScreenEffects;
+class ScreenSpaceGI;
 class Vfx;
 
 class SceneRenderer {
@@ -440,7 +441,10 @@ public:
 
     /// Debug views of the shadows (the editor's Scene view): the cascade of each pixel, the shadow texels on
     /// the surfaces, what was redrawn this frame, the contact shadow mask. None (default): no pass, no cost.
-    enum class ShadowDebugView : uint8_t { None, Cascades, TexelDensity, Updates, ContactShadows };
+    enum class ShadowDebugView : uint8_t {
+        None, Cascades, TexelDensity, Updates, ContactShadows,
+        SsgiLight, SsgiAccumulated, SsgiRaw, SsgiVisibility, SsgiHistory  // screen-space GI (docs/design/ssgi.md §5.4)
+    };
     void setShadowDebugView(ShadowDebugView view) { shadowDebug_ = view; }
     ShadowDebugView shadowDebugView() const { return shadowDebug_; }
     /// Tests and benchmarks: alpha-clipped shaders in the depth prepass even without screen-space GI (which turns
@@ -751,6 +755,7 @@ private:
     std::vector<ExtensionSlot> extensions_;
     uint64_t extensionsVersion_ = 0;
     std::unique_ptr<ScreenEffects> effects_;
+    std::unique_ptr<ScreenSpaceGI> ssgi_;  // src/ScreenSpaceGI.h (off unless a map turns it on)
     std::unique_ptr<Vfx> vfx_;
     std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass
     rhi::Sampler skySampler_ = {};  // linear, clamped, mipmapped (frame set binding 13)

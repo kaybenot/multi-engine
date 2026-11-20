@@ -1,0 +1,361 @@
+#include "ScreenSpaceGI.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "me/core/Log.h"
+#include "me/core/Profiler.h"
+
+namespace me::render {
+namespace {
+
+constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
+constexpr rhi::Format kNormal = rhi::Format::RGBA8Unorm;
+
+// Must match SsgiParams in shaders/ssgi.slang.
+struct SsgiParams {
+    float uvToView[4], low[4], full[4], trace[4], trace2[4], light[4], temporal[4], filter[4];
+};
+static_assert(sizeof(SsgiParams) == 8 * 16);
+
+void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
+    out[0] = x;
+    out[1] = y;
+    out[2] = z;
+    out[3] = w;
+}
+
+}  // namespace
+
+ScreenSpaceGI::Quality ScreenSpaceGI::qualityFor(uint32_t level) {
+    Quality q;
+    switch (level) {
+        case 1: q = {4, 1, 6, 1, 12}; break;   // Low: quarter resolution in each axis
+        case 2: q = {2, 1, 8, 1, 16}; break;   // Medium: half resolution, one direction
+        default: q = {2, 2, 8, 2, 24}; break;  // High: half resolution, two directions, two filter steps
+    }
+    return q;
+}
+
+bool ScreenSpaceGI::init(rhi::Device& context, ScreenEffects* effects, rhi::ResourceSetLayout frameSetLayout, std::string* error) {
+    ctx_ = &context;
+    effects_ = effects;
+    // placeholders of the frame set bindings while it is off (materials do not read them then)
+    for (Image* img : {&black_, &white_}) {
+        rhi::TextureDesc td;
+        td.format = kHdr;
+        td.width = td.height = 1;
+        td.mips = td.layers = 1;
+        td.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
+        if (!(img->image = ctx_->createTexture(td)) || !(img->view = ctx_->createView(img->image, rhi::ViewDesc{}))) {
+            if (error) *error = "placeholders";
+            return false;
+        }
+        const rhi::Texture handle = img->image;
+        const float v = img == &white_ ? 1.0f : 0.0f;
+        ctx_->immediate([&](rhi::CommandList& cmd) {
+            rhi::imageBarrier(cmd, handle, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst, rhi::stage::None, 0, rhi::stage::Clear,
+                              rhi::access::TransferWrite);
+            const float c[4] = {v, v, v, v};
+            cmd.clearColor(handle, rhi::Layout::TransferDst, c, 0, 1, 0, 1);
+            rhi::imageBarrier(cmd, handle, rhi::aspect::Color, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, rhi::stage::Clear,
+                              rhi::access::TransferWrite, rhi::stage::AllCommands, rhi::access::ShaderSampledRead);
+        });
+    }
+    if (!effects_ || !frameSetLayout || !effects_->screenSetLayout()) {
+        if (error) *error = "no screen-space effects";
+        return false;
+    }
+    const rhi::ResourceSetLayout sets[2] = {frameSetLayout, effects_->screenSetLayout()};
+    layout_ = ctx_->createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 2)});
+    trace_ = pipeline("csSsgiTrace");
+    temporal_ = pipeline("csSsgiTemporal");
+    filter_ = pipeline("csSsgiFilter");
+    if (!layout_ || !trace_ || !temporal_ || !filter_) {
+        if (error) *error = "shaders (ssgi.*)";
+        return false;
+    }
+    ready_ = true;
+    return true;
+}
+
+rhi::Pipeline ScreenSpaceGI::pipeline(const char* entry) {
+    const rhi::ShaderModule m = effects_ ? effects_->shaderModule(std::string("ssgi.") + entry) : rhi::ShaderModule{};
+    if (!m || !layout_) return {};
+    return ctx_->createComputePipeline(rhi::ComputePipelineDesc{m, entry, layout_});
+}
+
+void ScreenSpaceGI::destroy(Image& image) {
+    if (!image.image) return;
+    const Image old = image;
+    image = Image{};
+    if (old.view) ctx_->destroyView(old.view);
+    ctx_->destroyTexture(old.image);
+}
+
+void ScreenSpaceGI::destroyTarget(TargetState& t) {
+    for (int i = 0; i < 2; ++i) {
+        destroy(t.historyA[i]);
+        destroy(t.historyB[i]);
+        destroy(t.historyC[i]);
+    }
+    destroy(t.finalA);
+    destroy(t.finalB);
+}
+
+void ScreenSpaceGI::dropTarget(uint32_t target) {
+    auto it = targets_.find(target);
+    if (it == targets_.end()) return;
+    destroyTarget(it->second);
+    targets_.erase(it);
+}
+
+void ScreenSpaceGI::shutdown() {
+    if (!ctx_) return;
+    for (auto& [id, t] : targets_) destroyTarget(t);
+    targets_.clear();
+    for (rhi::Pipeline* p : {&trace_, &temporal_, &filter_})
+        if (*p) {
+            ctx_->destroyPipeline(*p);
+            *p = {};
+        }
+    if (layout_) ctx_->destroyPipelineLayout(layout_);
+    layout_ = {};
+    destroy(black_);
+    destroy(white_);
+    ready_ = false;
+    effects_ = nullptr;
+    ctx_ = nullptr;
+}
+
+bool ScreenSpaceGI::ensure(Image& image, uint32_t width, uint32_t height, rhi::Format format) {
+    if (image.image && image.width == width && image.height == height && image.format == format) return true;
+    destroy(image);
+    rhi::TextureDesc td;
+    td.format = format;
+    td.width = width;
+    td.height = height;
+    td.mips = td.layers = 1;
+    td.usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
+    if (!(image.image = ctx_->createTexture(td))) return false;
+    rhi::ViewDesc vd;
+    vd.format = format;
+    if (!(image.view = ctx_->createView(image.image, vd))) return false;
+    image.width = width;
+    image.height = height;
+    image.format = format;
+    image.valid = false;
+    return true;
+}
+
+RGTexture ScreenSpaceGI::import(RenderGraph& g, const char* name, Image& image, bool keep) {
+    RGImportedTexture s;
+    s.image = image.image;
+    s.view = image.view;
+    s.layout = keep && image.valid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+    s.stages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+    s.finalLayout = rhi::Layout::ShaderReadOnly;
+    s.finalStages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+    return g.importTexture(name, {image.width, image.height, image.format}, s);
+}
+
+rhi::TextureView ScreenSpaceGI::lightView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() && it->second.active ? it->second.finalA.view : black_.view;
+}
+
+rhi::TextureView ScreenSpaceGI::chromaView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() && it->second.active ? it->second.finalB.view : white_.view;
+}
+
+rhi::TextureView ScreenSpaceGI::normalView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() && it->second.active ? it->second.historyC[it->second.current].view : black_.view;
+}
+
+void ScreenSpaceGI::beginView() {
+    frameLight_ = frameChroma_ = frameNormal_ = {};
+    std::memset(frameData_, 0, sizeof(frameData_));
+}
+
+bool ScreenSpaceGI::record(const Inputs& in) {
+    beginView();
+    if (!ready_ || !in.graph || !in.env) return false;
+    TargetState& t = targets_[in.target];
+    const bool wasActive = t.active;
+    t.active = false;
+    const ScreenSpaceGISettings& s = in.env->ssgi;
+    if (!s.enabled || in.quality == 0 || !in.pyramid || !in.normals || !in.motion || !in.frameSet || !in.frameOffset) {
+        if (wasActive) {  // off: forget the history (a fresh start when it comes back)
+            for (int i = 0; i < 2; ++i) t.historyA[i].valid = t.historyB[i].valid = t.historyC[i].valid = false;
+        }
+        return false;
+    }
+    ME_PROFILE_SCOPE("Render: screen-space GI");
+    RenderGraph& g = *in.graph;
+    const Quality q = qualityFor(in.quality);
+    const RGTextureDesc full = g.desc(in.pyramid);
+    const uint32_t lw = std::max(1u, (full.width + q.divisor - 1) / q.divisor), lh = std::max(1u, (full.height + q.divisor - 1) / q.divisor);
+    const uint32_t cur = t.current ^ 1u, prev = t.current;
+    bool reset = in.reset || !wasActive || !t.historyA[prev].valid || t.historyA[prev].width != lw || t.historyA[prev].height != lh;
+    for (Image* img : {&t.historyA[0], &t.historyA[1], &t.historyB[0], &t.historyB[1], &t.finalA, &t.finalB})
+        if (!ensure(*img, lw, lh, kHdr)) return false;
+    for (Image* img : {&t.historyC[0], &t.historyC[1]})
+        if (!ensure(*img, lw, lh, kNormal)) return false;
+    reset = reset || !t.historyA[prev].valid;
+
+    // last frame's color history: only one made with the depth in alpha and the mips (made with SSGI on)
+    const RGTexture history = effects_->colorHistoryHasMips(in.target) ? effects_->colorHistory(g, in.target) : RGTexture{};
+    const float historyExposure = effects_->colorHistoryExposure(in.target);
+    const float historyRatio = history && historyExposure > 0.0f && !in.reset ? in.preExposure / historyExposure : 0.0f;
+
+    // parameters: trace + temporal, then one block per filter step (its a-trous step)
+    SsgiParams p{};
+    ScreenEffects::uvToView(in.invProj, p.uvToView);
+    set4(p.low, static_cast<float>(lw), static_cast<float>(lh), 1.0f / static_cast<float>(lw), 1.0f / static_cast<float>(lh));
+    set4(p.full, static_cast<float>(full.width), static_cast<float>(full.height), 1.0f / static_cast<float>(full.width),
+         1.0f / static_cast<float>(full.height));
+    const float maxRadiusPx = 256.0f * static_cast<float>(full.height) / 1080.0f;
+    set4(p.trace, std::clamp(s.radius, 0.25f, 50.0f), std::clamp(s.thickness, 0.01f, 10.0f), maxRadiusPx, static_cast<float>(q.steps));
+    set4(p.trace2, static_cast<float>(q.slices), static_cast<float>(t.frame++ % 1024), historyRatio, static_cast<float>(std::max(in.pyramidMips, 1u)));
+    set4(p.light, std::clamp(s.bounce, 0.0f, 1.0f), std::max(s.fallbackIntensity, 0.0f), static_cast<float>(q.divisor),
+         static_cast<float>(std::max(in.pyramidMips, 1u)));
+    set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, 2.5f, static_cast<float>(in.debug));
+    rhi::Buffer ub[3];
+    uint64_t uo[3];
+    if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), ub[0], uo[0])) return false;
+    for (uint32_t i = 0; i < q.filterPasses && i < 2; ++i) {
+        SsgiParams f = p;
+        set4(f.filter, static_cast<float>(1u << i), 1.0f, static_cast<float>(in.debug));
+        if (!effects_->uploadParams(in.frameIndex, &f, sizeof(f), ub[1 + i], uo[1 + i])) return false;
+    }
+
+    const RGTexture rawA = g.createTexture("SSGI Raw A", {lw, lh, kHdr});
+    const RGTexture rawB = g.createTexture("SSGI Raw B", {lw, lh, kHdr});
+    const RGTexture histA = reset ? RGTexture{} : import(g, "SSGI History A", t.historyA[prev], true);
+    const RGTexture histB = reset ? RGTexture{} : import(g, "SSGI History B", t.historyB[prev], true);
+    const RGTexture histC = reset ? RGTexture{} : import(g, "SSGI History C", t.historyC[prev], true);
+    const RGTexture accA = import(g, "SSGI Accumulated A", t.historyA[cur], false);
+    const RGTexture accB = import(g, "SSGI Accumulated B", t.historyB[cur], false);
+    const RGTexture accC = import(g, "SSGI Accumulated C", t.historyC[cur], false);
+    const RGTexture outA = import(g, "SSGI A", t.finalA, false);
+    const RGTexture outB = import(g, "SSGI B", t.finalB, false);
+
+    ScreenEffects* fx = effects_;
+    const rhi::PipelineLayout layout = layout_;
+    const rhi::ResourceSet* frameSet = in.frameSet;
+    const size_t* frameOffset = in.frameOffset;
+    const uint32_t frameIndex = in.frameIndex;
+    auto dispatch = [fx, layout, frameSet, frameOffset, frameIndex, lw, lh](RGContext& c, rhi::Pipeline pipeline, const ScreenEffects::ScreenBindings& b) {
+        const rhi::ResourceSet set = fx->screenSet(frameIndex, b);
+        if (!set || !*frameSet || !pipeline) return;
+        const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
+        const rhi::ResourceSet sets[2] = {*frameSet, set};
+        c.cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+        c.cmd.bindSets(rhi::BindPoint::Compute, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+        c.cmd.dispatch((lw + 7) / 8, (lh + 7) / 8, 1);
+    };
+    auto params = [&](uint32_t i) {
+        ScreenEffects::ScreenBindings b;
+        b.uniform = ub[i];
+        b.uniformOffset = uo[i];
+        b.uniformSize = sizeof(SsgiParams);
+        return b;
+    };
+    const RGTexture pyramid = in.pyramid, normals = in.normals, motion = in.motion;
+    const rhi::Pipeline tracePipe = trace_, temporalPipe = temporal_, filterPipe = filter_;
+    const auto reads = in.reads;
+
+    // --- trace
+    const ScreenEffects::ScreenBindings traceParams = params(0);
+    g.addPass("SSGI Trace", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        if (reads) reads(b);
+        b.read(pyramid);
+        b.read(normals);
+        if (history) b.read(history);
+        b.write(rawA, RGUsage::StorageWrite);
+        b.write(rawB, RGUsage::StorageWrite);
+        return [=](RGContext& c) {
+            ScreenEffects::ScreenBindings sb = traceParams;
+            sb.textures[0] = c.view(pyramid);
+            sb.textures[1] = c.view(normals);
+            sb.textures[2] = history ? c.view(history) : rhi::TextureView{};
+            sb.storage[0] = c.view(rawA);
+            sb.storage[1] = c.view(rawB);
+            dispatch(c, tracePipe, sb);
+        };
+    });
+    // --- temporal accumulation
+    g.addPass("SSGI Temporal", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        if (reads) reads(b);
+        b.read(pyramid);
+        b.read(normals);
+        b.read(motion);
+        b.read(rawA);
+        b.read(rawB);
+        if (histA) {
+            b.read(histA);
+            b.read(histB);
+            b.read(histC);
+        }
+        b.write(accA, RGUsage::StorageWrite);
+        b.write(accB, RGUsage::StorageWrite);
+        b.write(accC, RGUsage::StorageWrite);
+        return [=](RGContext& c) {
+            ScreenEffects::ScreenBindings sb = traceParams;
+            sb.textures[0] = c.view(pyramid);
+            sb.textures[1] = c.view(normals);
+            sb.textures[2] = c.view(rawA);
+            sb.textures[3] = c.view(rawB);
+            sb.textures[4] = histA ? c.view(histA) : rhi::TextureView{};
+            sb.textures[5] = histB ? c.view(histB) : rhi::TextureView{};
+            sb.textures[6] = histC ? c.view(histC) : rhi::TextureView{};
+            sb.textures[7] = c.view(motion);
+            sb.storage[0] = c.view(accA);
+            sb.storage[1] = c.view(accB);
+            sb.storage[2] = c.view(accC);
+            dispatch(c, temporalPipe, sb);
+        };
+    });
+    // --- spatial filter: accumulated -> (temporary ->) the final images
+    RGTexture srcA = accA, srcB = accB;
+    const uint32_t passes = std::clamp(q.filterPasses, 1u, 2u);
+    for (uint32_t i = 0; i < passes; ++i) {
+        const bool last = i + 1 == passes;
+        const RGTexture dstA = last ? outA : g.createTexture("SSGI Filter A", {lw, lh, kHdr});
+        const RGTexture dstB = last ? outB : g.createTexture("SSGI Filter B", {lw, lh, kHdr});
+        const ScreenEffects::ScreenBindings filterParams = params(1 + i);
+        const RGTexture a = srcA, bb = srcB;
+        g.addPass("SSGI Filter", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+            if (reads) reads(b);
+            b.read(a);
+            b.read(bb);
+            b.read(accC);
+            b.write(dstA, RGUsage::StorageWrite);
+            b.write(dstB, RGUsage::StorageWrite);
+            return [=](RGContext& c) {
+                ScreenEffects::ScreenBindings sb = filterParams;
+                sb.textures[2] = c.view(a);
+                sb.textures[3] = c.view(bb);
+                sb.textures[4] = c.view(accC);
+                sb.storage[0] = c.view(dstA);
+                sb.storage[1] = c.view(dstB);
+                dispatch(c, filterPipe, sb);
+            };
+        });
+        srcA = dstA;
+        srcB = dstB;
+    }
+    for (Image* img : {&t.historyA[cur], &t.historyB[cur], &t.historyC[cur], &t.finalA, &t.finalB}) img->valid = true;
+    t.current = cur;
+    t.active = true;
+    frameLight_ = outA;
+    frameChroma_ = outB;
+    frameNormal_ = accC;
+    set4(frameData_, 1.0f, std::max(s.intensity, 0.0f), static_cast<float>(lw), static_cast<float>(lh));
+    return true;
+}
+
+}  // namespace me::render

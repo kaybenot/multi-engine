@@ -63,6 +63,8 @@ struct MEFrame
     float4 origin;       // xyz = the render origin in the world
     // main light shadows from the screen (me_lighting.slang: meShadeLit)
     float4 screenShadows; // x = 1 contact shadows (binding 20: r = 1 lit, 0 shadowed), multiplied into opaque surfaces
+    // screen-space global illumination (me_lighting.slang: meIndirectDiffuse; bindings 21-23)
+    float4 ssgi;          // x = 1 on, y = intensity, zw = its (low) resolution
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

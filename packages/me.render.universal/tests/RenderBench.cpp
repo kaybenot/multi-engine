@@ -614,6 +614,7 @@ int main(int argc, char** argv) {
     // --clip-leaves: the forest's leaf cards with an alpha-clipped material; --prepass-clip: alpha-clipped
     // shaders in the depth prepass (what screen-space GI turns on; docs/design/ssgi.md §2.2)
     bool clipLeaves = false, prepassClip = false;
+    int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
     float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
     bool validation = false, noImages = false;
@@ -638,6 +639,10 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--every-frame") == 0) everyFrame = true;
         else if (std::strcmp(argv[i], "--clip-leaves") == 0) clipLeaves = true;
         else if (std::strcmp(argv[i], "--prepass-clip") == 0) prepassClip = true;
+        else if (std::strcmp(argv[i], "--ssgi") == 0) {
+            ssgi = 3;
+            if (i + 1 < argc && argv[i + 1][0] != '-') ssgi = std::clamp(std::atoi(argv[++i]), 0, 3);
+        }
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
         else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--moving-sun") == 0) {
@@ -736,6 +741,10 @@ int main(int argc, char** argv) {
         if (contact) s.shadows.contact.enabled = true;
         s.shadows.sunDirectionStep = sunStep;
         if (noShadowCache) s.shadows.cacheLocalShadows = false;
+        if (ssgi >= 0) {
+            s.view.environment.ssgi.enabled = ssgi > 0 ? 1 : 0;
+            s.quality.ssgiQuality = static_cast<uint32_t>(ssgi);
+        }
         if (crowdStatic && s.name == "crowd")
             for (DrawItem& it : s.items)
                 if (it.boneCount) it.castShadows = false;

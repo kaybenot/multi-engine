@@ -263,6 +263,18 @@ struct ScreenSpaceReflectionsSettings {
     float minSmoothness = 0.6f;     // only surfaces at least this smooth
 };
 
+/// Screen-space global illumination (docs/design/ssgi.md): diffuse light bounced off what is on screen,
+/// with the sky / AmbientLight in the directions nothing on screen covers. Off unless a map turns it on;
+/// quality per quality level (QualityLevel::ssgiQuality). Replaces GTAO while it is on.
+struct ScreenSpaceGISettings {
+    int32_t enabled = 0;
+    float intensity = 1.0f;          ///< multiplies the indirect diffuse light
+    float radius = 3.0f;             ///< m: how far a pixel looks for surfaces that light or shade it
+    float thickness = 0.5f;          ///< m: how thick surfaces are assumed to be (light passes behind thinner ones)
+    float bounce = 1.0f;             ///< 0..1: screen light (and with it every further bounce) multiplier
+    float fallbackIntensity = 1.0f;  ///< the sky's / AmbientLight's light in directions nothing on screen covers
+};
+
 struct EnvironmentSettings {
     ExposureSettings exposure;
     TonemappingSettings tonemapping;
@@ -287,6 +299,7 @@ struct EnvironmentSettings {
     MotionBlurSettings motionBlur;
     AmbientOcclusionSettings ambientOcclusion;
     ScreenSpaceReflectionsSettings ssr;
+    ScreenSpaceGISettings ssgi;
 };
 
 // The exposure (the factor scene luminance in nits is multiplied by) of an EV100.

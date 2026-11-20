@@ -153,6 +153,12 @@ ShadowOverrides& shadowOverrides() {
     return overrides;
 }
 
+QualityLevel withQualityOverrides(const QualityLevel& level) {
+    QualityLevel q = level;
+    if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 3);
+    return q;
+}
+
 ShadowSettings withShadowOverrides(const ShadowSettings& project) {
     ShadowSettings s = project;
     const ShadowOverrides& o = shadowOverrides();
@@ -182,6 +188,7 @@ json QualityLevel::write() const {
             {"motionBlur", motionBlur},
             {"skyUpdateFrames", skyUpdateFrames},
             {"contactShadowSteps", contactShadowSteps},
+            {"ssgiQuality", ssgiQuality},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
             {"vfxParticleBudget", vfxParticleBudget}};
@@ -211,6 +218,8 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
     jsonRead(j, "contactShadowSteps", contactShadowSteps);
     contactShadowSteps = std::min<uint32_t>(contactShadowSteps, 32);
+    jsonRead(j, "ssgiQuality", ssgiQuality);
+    ssgiQuality = std::min<uint32_t>(ssgiQuality, 3);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
     jsonRead(j, "vfxDistanceScale", vfxDistanceScale);
     jsonRead(j, "vfxParticleBudget", vfxParticleBudget);
@@ -243,6 +252,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.motionBlur = false;
     low.skyUpdateFrames = 8;
     low.contactShadowSteps = 6;
+    low.ssgiQuality = 1;
     low.vfxSpawnScale = 0.5f;
     low.vfxDistanceScale = 0.6f;
     low.vfxParticleBudget = 512u << 10;
@@ -257,6 +267,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.screenSpaceReflections = false;
     medium.skyUpdateFrames = 6;
     medium.contactShadowSteps = 8;
+    medium.ssgiQuality = 2;
     medium.vfxSpawnScale = 0.75f;
     medium.vfxDistanceScale = 0.8f;
     medium.vfxParticleBudget = 1u << 20;

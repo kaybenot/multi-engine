@@ -6,6 +6,7 @@
 //   3 updates        cascades drawn this frame bright, kept from earlier frames (staggered) dark;
 //                    pixels lit by a local light whose atlas tile was redrawn this frame magenta
 //   4 contact        the contact shadow mask (white lit, black shadowed)
+//   5-9 screen-space GI: its light (after the filter / accumulated / raw), visibility, history length
 #include "me_fullscreen.slang"
 #include "me_lighting.slang"
 
@@ -56,6 +57,27 @@ float4 psShadowDebug(MEFullscreenVaryings v) : SV_Target
     float3 base = float3(l, l, l);
     float3 tint = float3(0.5, 0.5, 0.5);
     float amount = 0.6;
+    if (view >= 5)
+    {
+        // screen-space GI (docs/design/ssgi.md §5.4): 5-7 its light for the normal without albedo (after the
+        // filter / after accumulation only / the raw trace), 8 its visibility, 9 its history length (red: none)
+        if (!meSsgiEnabled())
+            return float4(0.3, 0.0, 0.3, 1.0);  // off in this view: magenta
+        float4 sh;
+        float3 cocgVis;
+        meSsgiSample(p, n, sh, cocgVis);
+        if (view == 8)
+            return float4(cocgVis.zzz * 0.6, 1.0);
+        if (view == 9)
+        {
+            float4 clip = meWorldToClip(p);
+            float2 suv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
+            float frames = meSsgiNormal.Load(int3(int2(suv * meFrame.ssgi.zw), 0)).z * 255.0;
+            float t = saturate(frames / 16.0);
+            return float4(lerp(float3(0.6, 0.05, 0.05), float3(0.05, 0.6, 0.1), t), 1.0);
+        }
+        return float4(meSsgiIrradiance(sh, cocgVis.xy, n) * meFrame.ssgi.y * 0.5, 1.0);  // (pre-exposed, like the scene)
+    }
     if (view == 4)
     {
         float s = meFrame.screenShadows.x > 0.5 ? meScreenShadowMap.SampleLevel(meSkySampler, v.uv, 0).r : 1.0;

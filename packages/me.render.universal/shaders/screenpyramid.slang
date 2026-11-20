@@ -1,6 +1,8 @@
 // The depth pyramid of the screen-space effects (src/ScreenEffects.cpp: recordDepthPyramid,
-// docs/design/ssgi.md §3.1): linear view depth (m) in R32F, mip 0 at full resolution, every further
-// mip the minimum (nearest surface) of 2 x 2. Two dispatches on every tier (WebGPU allows 4 storage
+// docs/design/ssgi.md §3.1): linear view depth (m) in R32F, mip 0 at full resolution, a texel of mip k is
+// the depth of full-resolution pixel (texel x 2^k): an exact point on a surface (a minimum read at the
+// texel center would lift points above surfaces seen at a grazing angle: false occlusion). Two dispatches
+// on every tier (WebGPU allows 4 storage
 // textures per stage): mips 0-3 from the depth buffer, then mips 4-7 from mip 3.
 // Screen pass layout (ScreenEffects::screenSet): binding 0 parameters, 1-8 textures, 9-10 samplers,
 // 11-14 storage images.
@@ -41,7 +43,7 @@ void reduce(uint2 group, uint2 thread, bool fromRaw)
         }
         d[i] = v;
     }
-    float m = min(min(d[0], d[1]), min(d[2], d[3]));
+    float m = d[0];  // the top-left pixel of the block (an exact point on a surface, see the header)
     // fromRaw: this 2 x 2 minimum is mip 1; otherwise it is the first output (the next mip of the source)
     int2 size1 = max(sourceSize >> 1, 1);
     int2 p1 = int2(group) * 8 + int2(thread);
@@ -58,7 +60,7 @@ void reduce(uint2 group, uint2 thread, bool fromRaw)
     if (all(thread < 4))
     {
         uint2 s = thread * 2;
-        m2 = min(min(gsDepth[s.y][s.x], gsDepth[s.y][s.x + 1]), min(gsDepth[s.y + 1][s.x], gsDepth[s.y + 1][s.x + 1]));
+        m2 = gsDepth[s.y][s.x];
         int2 p2 = int2(group) * 4 + int2(thread);
         if (all(p2 < max(sourceSize >> 2, 1)))
         {
@@ -76,7 +78,7 @@ void reduce(uint2 group, uint2 thread, bool fromRaw)
     if (all(thread < 2))
     {
         uint2 s = thread * 2;
-        m3 = min(min(gsDepth[s.y][s.x], gsDepth[s.y][s.x + 1]), min(gsDepth[s.y + 1][s.x], gsDepth[s.y + 1][s.x + 1]));
+        m3 = gsDepth[s.y][s.x];
         int2 p3 = int2(group) * 2 + int2(thread);
         if (all(p3 < max(sourceSize >> 3, 1)))
         {
@@ -94,7 +96,7 @@ void reduce(uint2 group, uint2 thread, bool fromRaw)
     GroupMemoryBarrierWithGroupSync();
     if (all(thread == 0))
     {
-        float m4 = min(min(gsDepth[0][0], gsDepth[0][1]), min(gsDepth[1][0], gsDepth[1][1]));
+        float m4 = gsDepth[0][0];
         if (all(int2(group) < max(sourceSize >> 4, 1)))
             outMip3.Store(group, m4);
     }

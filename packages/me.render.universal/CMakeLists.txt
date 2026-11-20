@@ -18,6 +18,7 @@ me_add_package(
         src/Fog.cpp
         src/Clouds.cpp
         src/ScreenEffects.cpp
+        src/ScreenSpaceGI.cpp
         src/Vfx.cpp
         src/RendererExtension.cpp
     PRIVATE_LINK me_vfx_effect)  # the effect format of package me.vfx (data only; the package itself is optional)
@@ -28,6 +29,7 @@ me_add_package(
 me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment
     defaultclip:vsMain:vertex defaultclip:psMain:fragment defaultclip:psShadow:fragment
+    defaultemissive:vsMain:vertex defaultemissive:psMain:fragment
     error:vsMain:vertex error:psMain:fragment
     fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
     fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment shadowdebug:psShadowDebug:fragment
@@ -48,6 +50,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute
     screenpyramid:csDepthPyramid0:compute screenpyramid:csDepthPyramid1:compute
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
+    ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute
     msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
     vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
     vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute)

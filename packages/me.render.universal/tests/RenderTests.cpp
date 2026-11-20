@@ -438,6 +438,8 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
     return item;
 }
 
+#include "ssgi_test.inl"
+
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
     setLogSink(countingSink);
@@ -1507,6 +1509,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         CHECK(presented > 0);
         CHECK(g_vulkanErrors == errorsBefore);
     }
+
+    testScreenSpaceGI(app, scene, outPrefix, compat);
 
     app.device().waitIdle();
     scene.shutdown();

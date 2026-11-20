@@ -31,7 +31,7 @@ enum EffectIndex : uint16_t {
     kExposure, kTonemapping, kBloom, kColorAdjustments, kWhiteBalance, kLiftGammaGain, kShadowsMidtonesHighlights,
     kSplitToning, kVignette, kChromaticAberration, kLensDistortion, kFilmGrain,
     kSky, kGradientSky, kCubemapSky, kPhysicalSky, kFog, kClouds, kCloudLayer,
-    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr,
+    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kSsgi,
 };
 
 #define ME_ENV_OFFSET(path) static_cast<uint32_t>(offsetof(EnvironmentSettings, path))
@@ -60,6 +60,10 @@ const std::vector<EnvironmentEffect> kEffects = {
     {"motionBlur", "Motion Blur", "Lens", "Blur along the movement of the camera and objects (needs TAA's motion vectors)."},
     {"ambientOcclusion", "Ambient Occlusion", "Lighting", "Screen-space ambient occlusion (GTAO): contact darkening in corners and creases."},
     {"ssr", "Screen Space Reflections", "Lighting", "Reflections of what is on screen on smooth surfaces (water, wet floors, metal)."},
+    {"ssgi", "Screen Space GI", "Lighting",
+     "Light bounced off what is on screen (a red wall tints the floor, rooms darker than the yard), every frame, no baking: follows a "
+     "moving sun and lamps. Directions nothing on screen covers get the sky / AmbientLight. Replaces Ambient Occlusion while on. "
+     "Quality per level (Quality > Screen space GI)."},
 };
 
 using K = EnvParamKind;
@@ -258,6 +262,16 @@ std::vector<EnvironmentParam> makeParams() {
     add(kSsr, "maxDistance", "Max Distance (m)", K::Float, ME_ENV_OFFSET(ssr.maxDistance), 1, 500);
     add(kSsr, "thickness", "Thickness (m)", K::Float, ME_ENV_OFFSET(ssr.thickness), 0.01f, 5);
     add(kSsr, "minSmoothness", "Min Smoothness", K::Float, ME_ENV_OFFSET(ssr.minSmoothness), 0, 1);
+    add(kSsgi, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(ssgi.enabled));
+    add(kSsgi, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(ssgi.intensity), 0, 4);
+    add(kSsgi, "radius", "Radius (m)", K::Float, ME_ENV_OFFSET(ssgi.radius), 0.25f, 20,
+        "How far a pixel looks for surfaces that light or shade it. Larger: more distant bounces, more noise.");
+    add(kSsgi, "thickness", "Thickness (m)", K::Float, ME_ENV_OFFSET(ssgi.thickness), 0.05f, 5,
+        "How thick surfaces are assumed to be: light passes behind thinner objects (posts, trunks, characters).");
+    add(kSsgi, "bounce", "Bounce", K::Float, ME_ENV_OFFSET(ssgi.bounce), 0, 1,
+        "Light from the screen (and every further bounce through it). Below 1: less light piling up in closed bright rooms.");
+    add(kSsgi, "fallbackIntensity", "Sky Intensity", K::Float, ME_ENV_OFFSET(ssgi.fallbackIntensity), 0, 2,
+        "The sky / AmbientLight in the directions nothing on screen covers.");
     return p;
 }
 

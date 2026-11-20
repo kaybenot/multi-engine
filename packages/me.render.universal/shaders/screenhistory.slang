@@ -2,7 +2,7 @@
 // docs/design/ssgi.md §3.2): this frame's opaque scene + sky (before the air, fog, water and
 // transparent surfaces) for the next frame's reflections and global illumination. RGBA16F: rgb = the
 // pre-exposed color, a = the linear view depth of the pixel (what tells the next frame a hole in the
-// history from a surface). Mips: rgb averaged (prefiltered radiance for far samples), a = the nearest
+// history from a surface). Mips: rgb averaged (prefiltered radiance for far samples), a = the top-left
 // depth. Two dispatches like the depth pyramid: mips 0-3 from the image, then mips 4-7 from mip 3.
 #include "me_tier.slang"
 #include "me_screen.slang"
@@ -23,7 +23,7 @@ groupshared float4 gsTexel[8][8];
 
 float4 combine(float4 a, float4 b, float4 c, float4 d)
 {
-    return float4((a.rgb + b.rgb + c.rgb + d.rgb) * 0.25, min(min(a.a, b.a), min(c.a, d.a)));
+    return float4((a.rgb + b.rgb + c.rgb + d.rgb) * 0.25, a.a);  // depth: the top-left pixel, like the depth pyramid
 }
 
 void reduce(uint2 group, uint2 thread, bool fromImage)

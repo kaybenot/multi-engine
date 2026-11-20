@@ -126,6 +126,9 @@ struct QualityLevel {
     uint32_t skyUpdateFrames = 4;        // the sky's ambient / reflections are refreshed over this many frames
     /// Contact shadows (when ShadowSettings::contact is on): ray-march steps, 0 = off on this level.
     uint32_t contactShadowSteps = 12;
+    /// Screen-space global illumination (when the map turns it on): 0 off (GTAO and the sky's ambient light),
+    /// 1 low (quarter resolution), 2 medium (half resolution, one direction), 3 high (half resolution, two directions).
+    uint32_t ssgiQuality = 3;
     // visual effects (package me.vfx)
     float vfxSpawnScale = 1.0f;          // 0.1..1: particles spawned (fewer on weaker machines)
     float vfxDistanceScale = 1.0f;       // multiplies effects' LOD Distance (how far they spawn fully)
@@ -171,8 +174,11 @@ struct ShadowOverrides {
     int cascadeUpdate = -1;    ///< CascadeUpdate
     int fitToDepth = -1;       ///< 0 / 1
     float sunDirectionStep = -1.0f;
+    int ssgiQuality = -1;      ///< screen-space GI: 0 off, 1..3 low..high (C#: GraphicsSettings.ScreenSpaceGI)
 };
 ShadowOverrides& shadowOverrides();
+/// A quality level with the player's overrides applied (screen-space GI).
+QualityLevel withQualityOverrides(const QualityLevel& level);
 /// The project's shadow settings with the player's overrides applied.
 ShadowSettings withShadowOverrides(const ShadowSettings& project);
 
