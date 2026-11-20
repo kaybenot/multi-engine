@@ -2312,10 +2312,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // contact shadows of the main light: from the prepass depth (which they turn on)
     const ContactShadowSettings& contact = shadowSettings_.contact;
     const bool wantContact = effects_ && contact.enabled && quality_.contactShadowSteps > 0 && !planner.cascades().empty() && !view.orthographic;
-    auto recordContact = [&](RGTexture depth) {
+    auto recordContact = [&](RGTexture depth, RGTexture normals) {
         if (!effects_) return;
         effects_->recordContactShadows(graph_, current_, frameIndex, contact, wantContact && depth ? quality_.contactShadowSteps : 0, fxCamera,
-                                       inverse(projection), view.lighting.sunDirection, depth, temporal);
+                                       inverse(projection), view.lighting.sunDirection, depth, normals, temporal);
     };
     if ((wantAO || wantSSR || wantContact || wantSSGI) && !prepassSpirv_.empty() && anyOpaque) {
         const RGTexture normals = graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat});
@@ -2378,11 +2378,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                                   gtao ? normals : RGTexture{}, temporal);
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, wantSSR ? build_.depth : RGTexture{},
                                     wantSSR ? normals : RGTexture{}, preExposure_);
-        recordContact(build_.depth);
+        recordContact(build_.depth, normals);
     } else if (effects_) {
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, {}, {}, preExposure_);
-        recordContact({});
+        recordContact({}, {});
     }
     auto readScreenEffects = [this](RGBuilder& b) {
         if (!effects_) return;

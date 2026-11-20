@@ -116,8 +116,9 @@ public:
     void resetDepthRange(uint32_t target);
     // Contact shadows from the prepass depth; materials read them through the frame set (binding 20).
     // towardsSun: world space, unit. temporal: TAA averages frames, so the start offsets turn every frame.
+    // normals (the prepass's, optional): the ray starts off the surface and only what is above its plane blocks it.
     void recordContactShadows(RenderGraph& g, uint32_t target, uint32_t frameIndex, const ContactShadowSettings& s, uint32_t steps,
-                              const Camera& cam, const Mat4& invProj, Vec3 towardsSun, RGTexture depth, bool temporal);
+                              const Camera& cam, const Mat4& invProj, Vec3 towardsSun, RGTexture depth, RGTexture normals, bool temporal);
     rhi::TextureView contactShadowView(uint32_t target) const;  // white when off
     RGTexture contactShadowTexture() const { return frameContact_; }
 

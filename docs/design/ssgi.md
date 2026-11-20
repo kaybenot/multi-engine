@@ -358,3 +358,7 @@ Każda powierzchnia odbija otoczenie (Fresnel: ~4% na wprost dla niemetali, do 1
 - Pass Opaque czyta historię koloru w grafie (`reflectionHistoryTexture`), więc zapis nowej historii po nim czeka na odczyt.
 - Ograniczenia: rozmycie z mipów to przybliżenie stożka (mipy uśredniają też przez krawędzie obiektów); promień jest jeden, w kierunku lustrzanym, więc chropowata powierzchnia, której promień lustrzany nie trafił, nie ma SSR (bierze warstwę 1). Sondy odbić (reflection probes) — osobne zadanie.
 
+### 18.1. Rozciągnięte cienkie obiekty w odbiciach
+
+Odbicie miecza ciągnęło się pod nim w pasy: trafienie było przyjmowane, gdy promień przechodził za obiektem najwyżej o grubość (0,4 m), więc promienie z podłogi mijające miecz od tyłu „trafiały” go. Teraz po bisekcji SSR sprawdza, czy między ostatnim punktem przed i pierwszym za buforem głębi głębia skacze (krawędź bliższego obiektu: punkt przed widzi coś dużo dalej). Na krawędzi trafienie wymaga, żeby promień dosięgnął głębi obiektu w ostatnim przedziale bisekcji (+ do 5 cm i 1% głębi); grubość działa tylko na jednej powierzchni bez skoku (zmiana głębi powierzchni z piksela na piksel pod ostrym kątem). Promień, który minął obiekt od tyłu, idzie dalej. Cienkie obiekty mogą mieć w odbiciu dziury tam, gdzie promień wchodzi w ich niewidoczną stronę — mniejsze zło niż smugi.
+

@@ -672,7 +672,7 @@ void ScreenEffects::resetDepthRange(uint32_t target) {
 }
 
 void ScreenEffects::recordContactShadows(RenderGraph& g, uint32_t target, uint32_t frameIndex, const ContactShadowSettings& s, uint32_t steps,
-                                         const Camera& cam, const Mat4& invProj, Vec3 towardsSun, RGTexture depth, bool temporal) {
+                                         const Camera& cam, const Mat4& invProj, Vec3 towardsSun, RGTexture depth, RGTexture normals, bool temporal) {
     frameContact_ = {};
     TargetState& t = targets_[target];
     t.contactActive = false;
@@ -687,7 +687,7 @@ void ScreenEffects::recordContactShadows(RenderGraph& g, uint32_t target, uint32
     std::memcpy(p.invViewProj, &cam.invViewProj.m[0][0], 64);
     std::memcpy(p.viewProj, &cam.viewProj.m[0][0], 64);
     std::memcpy(p.view, &cam.view.m[0][0], 64);
-    set4(p.camera, cam.position.x, cam.position.y, cam.position.z, 0.0f);
+    set4(p.camera, cam.position.x, cam.position.y, cam.position.z, normals ? 1.0f : 0.0f);  // w = 1: normals bound
     set4(p.target, static_cast<float>(d.width), static_cast<float>(d.height), 1.0f / static_cast<float>(std::max(d.width, 1u)),
          1.0f / static_cast<float>(std::max(d.height, 1u)));
     const Vec3 sun = normalize(towardsSun);
@@ -702,6 +702,7 @@ void ScreenEffects::recordContactShadows(RenderGraph& g, uint32_t target, uint32
     const uint32_t w = d.width, h = d.height;
     g.addPass("Contact Shadows", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.read(depth);
+        if (normals) b.read(normals);
         b.write(out, RGUsage::StorageWrite);
         return [=](RGContext& c) {
             rhi::ResourceSet set = kit->allocateSet(frameIndex);
@@ -711,6 +712,7 @@ void ScreenEffects::recordContactShadows(RenderGraph& g, uint32_t target, uint32
             sb.uniformOffset = uo;
             sb.uniformSize = sizeof(ShadowFxParams);
             sb.textures[0] = c.view(depth);
+            if (normals) sb.textures[1] = c.view(normals);
             sb.storage = c.view(out);
             kit->writeSet(set, sb);
             c.cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);

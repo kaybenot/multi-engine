@@ -136,6 +136,39 @@ float sfxNoise(float2 p)  // interleaved gradient noise
 // where a pixel covers more of the world); a ray passing farther behind it than that is not blocked.
 // The shadow also fades over the last quarter of the ray, so even a misjudged thin object (a leaf
 // card) casts a short soft shadow, not a long band.
+//
+// With the prepass normals (tex1, camera.w = 1): the ray starts a little off the surface along its normal, and
+// only depth-buffer points above the surface's tangent plane can block it (a ray toward the sun leaves the plane
+// upward, nothing below it can be in the way). (Without that, a curved surface lit at a grazing angle, e.g. a
+// character's back, shadowed itself where its own neighboring pixels were nearer to the camera than the ray:
+// shadows flickering with the animation.) A hit is where the ray goes from in front of the depth to behind it,
+// refined by bisection and accepted within the thickness there. (A step that merely landed within the thickness
+// behind an object depended on the step's jitter: neighboring pixels hit and missed, grainy shadows at the
+// bases of objects that changed with the camera.)
+
+// The ray's depth behind the depth buffer at a point (m, > 0: behind), and the world position the depth buffer
+// shows there. valid = false: off screen or behind the camera.
+float sfxBehind(float3 q, float4x4 viewProj, float4x4 view, out float3 sceneWS, out bool valid)
+{
+    sceneWS = q;
+    valid = false;
+    float4 clip = mul(viewProj, float4(q, 1.0));
+    if (clip.w <= 1e-4)
+        return 0.0;
+    float2 quv = clip.xy / clip.w * 0.5 + 0.5;
+    if (any(quv < 0.0) || any(quv > 1.0))
+        return 0.0;
+    int2 pixel = int2(quv * fx.target.xy);
+    float raw = sfxRawDepth(pixel);
+    if (raw >= 1.0)  // the sky: nothing in the way
+        return -1e9;
+    valid = true;
+    float2 puv = (float2(clamp(pixel, int2(0, 0), int2(fx.target.xy) - 1)) + 0.5) * fx.target.zw;
+    float4 w = mul(sfxColumns(fx.invViewProj), float4(puv * 2.0 - 1.0, raw, 1.0));
+    sceneWS = w.xyz / w.w;
+    return -mul(view, float4(q, 1.0)).z - sfxEyeDepth(raw);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csContactShadows(uint3 id : SV_DispatchThreadID)
@@ -151,38 +184,68 @@ void csContactShadows(uint3 id : SV_DispatchThreadID)
     {
         float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
         float4 w = mul(sfxColumns(fx.invViewProj), float4(uv * 2.0 - 1.0, raw, 1.0));
-        float3 p = w.xyz / w.w;
+        float3 surface = w.xyz / w.w;
         float3 l = fx.sun.xyz;
-        uint steps = max(uint(fx.params.w), 1u);
-        float rayLength = fx.params.x;
-        float thickness = fx.params.y * (1.0 + eye / 20.0);
-        float noise = fx.sun.w >= 0.0 ? sfxNoise(float2(id.xy) + fx.sun.w * 5.588238) : sfxNoise(float2(id.xy & 3u));
-        float4x4 viewProj = sfxColumns(fx.viewProj);
-        float4x4 view = sfxColumns(fx.view);
-        // the surface's own depth changes from pixel to pixel: no hit closer than about a texel's depth
-        float bias = 0.002 * eye + 0.004;
-        float occlusion = 0.0;
-        for (uint i = 0; i < steps; ++i)
+        float3 n = float3(0, 0, 0);
+        bool hasNormal = false;
+        if (fx.camera.w > 0.5)
         {
-            float t = (float(i) + noise) / float(steps);
-            float3 q = p + l * (t * rayLength);
-            float4 clip = mul(viewProj, float4(q, 1.0));
-            if (clip.w <= 1e-4)
-                break;
-            float2 quv = clip.xy / clip.w * 0.5 + 0.5;
-            if (any(quv < 0.0) || any(quv > 1.0))
-                break;
-            float rayEye = -mul(view, float4(q, 1.0)).z;
-            float sceneEye = sfxEyeDepth(sfxRawDepth(int2(quv * fx.target.xy)));
-            float behind = rayEye - sceneEye;
-            if (behind > bias && behind < thickness)
-            {
-                occlusion = 1.0 - smoothstep(0.75, 1.0, t);
-                break;
-            }
+            float3 nn = ME_LOAD(tex1, int3(int2(id.xy), 0)).xyz * 2.0 - 1.0;
+            hasNormal = dot(nn, nn) > 0.25;
+            n = hasNormal ? normalize(nn) : n;
         }
-        float fade = saturate((maxDistance - eye) / (0.2 * maxDistance));
-        shadow = 1.0 - occlusion * fade;
+        bool facing = !hasNormal || dot(n, l) > 0.0;  // facing away: N.L and the cascades shade it, nothing to add
+        if (facing)
+        {
+            float3 p = hasNormal ? surface + n * (0.005 + 0.002 * eye) : surface;
+            uint steps = max(uint(fx.params.w), 1u);
+            float rayLength = fx.params.x;
+            float thickness = fx.params.y * (1.0 + eye / 20.0);
+            float noise = fx.sun.w >= 0.0 ? sfxNoise(float2(id.xy) + fx.sun.w * 5.588238) : sfxNoise(float2(id.xy & 3u));
+            float4x4 viewProj = sfxColumns(fx.viewProj);
+            float4x4 view = sfxColumns(fx.view);
+            // the surface's own depth changes from pixel to pixel: no hit closer than about a texel's depth
+            float bias = 0.002 * eye + 0.004;
+            float planeBias = 0.01 + 0.002 * eye;
+            float occlusion = 0.0;
+            float prevBehind = 0.0, prevT = 0.0;
+            for (uint i = 0; i < steps; ++i)
+            {
+                float t = (float(i) + noise) / float(steps);
+                float3 sceneWS;
+                bool valid;
+                float behind = sfxBehind(p + l * (t * rayLength), viewProj, view, sceneWS, valid);
+                if (!valid && behind == 0.0)
+                    break;  // off screen
+                if (behind > bias && prevBehind <= bias)
+                {
+                    float lo = prevT, hi = t;
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        float m = (lo + hi) * 0.5;
+                        float3 sm;
+                        bool vm;
+                        if (sfxBehind(p + l * (m * rayLength), viewProj, view, sm, vm) > bias)
+                            hi = m;
+                        else
+                            lo = m;
+                    }
+                    float3 sh;
+                    bool vh;
+                    float behindHit = sfxBehind(p + l * (hi * rayLength), viewProj, view, sh, vh);
+                    bool above = !hasNormal || dot(sh - surface, n) > planeBias;
+                    if (vh && behindHit < thickness && above)
+                    {
+                        occlusion = 1.0 - smoothstep(0.75, 1.0, hi);
+                        break;
+                    }
+                }
+                prevBehind = behind;
+                prevT = t;
+            }
+            float fade = saturate((maxDistance - eye) / (0.2 * maxDistance));
+            shadow = 1.0 - occlusion * fade;
+        }
     }
     outImage.Store(id.xy, float4(shadow, shadow, shadow, 1.0));
 }

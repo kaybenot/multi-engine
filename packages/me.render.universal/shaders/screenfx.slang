@@ -174,7 +174,8 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 // The reflected ray is projected to the screen and clipped to it (and to the near plane) first, so every step
 // lands on screen: 8-48 steps spread over the visible part (about one per 4 pixels on short rays). A hit is where
 // the ray goes from in front of the depth to behind it: the crossing is refined by bisection and accepted when
-// the ray is there within the thickness behind the surface (else it passed behind an object and marches on).
+// the ray is there within the thickness behind the surface (else it passed behind an object and marches on); at
+// the edge of a nearer object only when it reaches the object's depth there (no thickness behind thin objects).
 // (The ray used to be split into 40 steps over its whole length in the world, 60 m, most of them off screen,
 // and a hit needed the step itself to land within 0.4 m behind a surface: long rays, the usual case for a floor
 // seen from the side, stepped over everything. The fade of rays toward the camera had its sign flipped and
@@ -267,10 +268,17 @@ void csSSR(uint3 id : SV_DispatchThreadID)
                 else
                     a = m;
             }
-            float3 sh = lerp(s0, s1, b);
-            bool skyH;
+            float3 sh = lerp(s0, s1, b), sa = lerp(s0, s1, a);
+            bool skyH, skyA;
             float wh = fxViewDepth(sh.xy, skyH);
-            if (!skyH && 1.0 / sh.z - wh < thickness + 0.02 * wh)
+            float wa = fxViewDepth(sa.xy, skyA);
+            // the depth buffer jumps between the last point in front and the first behind: the edge of a nearer
+            // object, and the ray passes behind it unless it reaches the object's depth within this last interval
+            // (the thickness would stretch thin things, a sword, a post, into long streaks below them). On one
+            // surface (no jump) the thickness covers the depth the surface changes by from pixel to pixel.
+            bool edge = skyA || wa - wh > max(thickness, 0.03 * wh);
+            float allowed = edge ? 2.0 * abs(1.0 / sh.z - 1.0 / sa.z) + min(thickness, 0.05) + 0.01 * wh : thickness + 0.02 * wh;
+            if (!skyH && 1.0 / sh.z - wh < allowed)
             {
                 hitT = b;
                 break;
