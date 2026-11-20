@@ -186,6 +186,19 @@ public enum ShadowCascadeUpdate
     Staggered = 1,
 }
 
+/// <summary>Quality of screen-space global illumination (<see cref="GraphicsSettings.ScreenSpaceGI"/>).</summary>
+public enum ScreenSpaceGIQuality
+{
+    /// <summary>Off: the sky's / AmbientLight's ambient light with GTAO.</summary>
+    Off = 0,
+    /// <summary>A quarter of the resolution in each axis, one direction per pixel.</summary>
+    Low = 1,
+    /// <summary>Half the resolution in each axis, one direction per pixel.</summary>
+    Medium = 2,
+    /// <summary>Half the resolution, two directions per pixel, two filter steps.</summary>
+    High = 3,
+}
+
 /// <summary>The graphics API a player can choose (<see cref="GraphicsSettings.SetApi"/>).</summary>
 public enum GraphicsApi
 {
@@ -294,6 +307,18 @@ public static class GraphicsSettings
     {
         get { float v = NativeGetShadowOverride(3); return v < 0 ? null : v; }
         set => NativeSetShadowOverride(3, value is null ? -1f : System.Math.Max(value.Value, 0f));
+    }
+
+    /// <summary>
+    /// Screen-space global illumination (light bounced off what is on screen; replaces ambient occlusion) for this
+    /// player: <see cref="ScreenSpaceGIQuality.Off"/> turns it off, Low / Medium / High choose its quality; null = the
+    /// quality level's setting. It only runs where the map's environment turns it on (the Screen Space GI effect of
+    /// volumes). Costs about 0.3-1 ms of GPU time at 1080p (Low-High).
+    /// </summary>
+    public static ScreenSpaceGIQuality? ScreenSpaceGI
+    {
+        get { float v = NativeGetShadowOverride(4); return v < 0 ? null : (ScreenSpaceGIQuality)(int)(v + 0.5f); }
+        set => NativeSetShadowOverride(4, value is null ? -1f : (float)(int)value.Value);
     }
 
     /// <summary>

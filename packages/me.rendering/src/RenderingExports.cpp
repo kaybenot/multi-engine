@@ -28,7 +28,7 @@ extern "C" ME_EXPORT int32_t meRenderingGetQuality() { return activeQualityLevel
 extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualityLevel(level < 0 ? -1 : level); }
 
 // The player's shadow overrides (ShadowOverrides): which 0 contact shadows, 1 cascade updates, 2 fit to depth,
-// 3 sun direction step (degrees); value < 0 = the project's setting.
+// 3 sun direction step (degrees), 4 screen-space GI quality (0 off .. 3); value < 0 = the project's setting.
 extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
     const ShadowOverrides& o = shadowOverrides();
     switch (which) {
@@ -36,6 +36,7 @@ extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
         case 1: return static_cast<float>(o.cascadeUpdate);
         case 2: return static_cast<float>(o.fitToDepth);
         case 3: return o.sunDirectionStep;
+        case 4: return static_cast<float>(o.ssgiQuality);
         default: return -1.0f;
     }
 }
@@ -47,6 +48,7 @@ extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float valu
         case 1: o.cascadeUpdate = flag; break;
         case 2: o.fitToDepth = flag; break;
         case 3: o.sunDirectionStep = value < 0.0f ? -1.0f : value; break;
+        case 4: o.ssgiQuality = flag; break;
         default: break;
     }
 }

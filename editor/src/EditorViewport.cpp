@@ -339,6 +339,11 @@ void EditorApp::drawViewportToolbar() {
             {V::TexelDensity, "Shadow texel density"},
             {V::Updates, "Shadow updates this frame"},
             {V::ContactShadows, "Contact shadows"},
+            {V::SsgiLight, "Screen-space GI: indirect light"},
+            {V::SsgiAccumulated, "Screen-space GI: accumulated, unfiltered"},
+            {V::SsgiRaw, "Screen-space GI: raw trace"},
+            {V::SsgiVisibility, "Screen-space GI: visibility (AO)"},
+            {V::SsgiHistory, "Screen-space GI: history length"},
         };
         for (const auto& [mode, label] : kModes)
             if (ImGui::MenuItem(tr(label), nullptr, sceneShadowDebug_ == mode)) sceneShadowDebug_ = mode;
@@ -877,7 +882,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         // as in a build; the Scene view keeps Project Settings > Rendering > Quality (default)
         const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
         const bool gameQuality = session_ && activeQualityLevel() >= 0;
-        if (gameQuality) scene_->setQuality(rs.quality(static_cast<uint32_t>(activeQualityLevel())));
+        if (gameQuality) scene_->setQuality(withQualityOverrides(rs.quality(static_cast<uint32_t>(activeQualityLevel()))));
         if (session_) scene_->setShadowSettings(withShadowOverrides(rs.shadows));  // the player's shadow options (C#), as in a build
         scene_->setTarget(gameTarget_);
         scene_->render(cmd, frameIndex, game, gameItems_);

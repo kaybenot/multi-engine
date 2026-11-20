@@ -81,6 +81,8 @@ const std::vector<EngineInput>& engineInputs() {
         {"ambient.sky", "Ambient", "Sky", V3, "meFrame.ambientSky.rgb", ""},
         {"ambient.equator", "Ambient", "Equator", V3, "meFrame.ambientEquator.rgb", ""},
         {"ambient.ground", "Ambient", "Ground", V3, "meFrame.ambientGround.rgb", ""},
+        {"ambient.indirect", "Ambient", "Indirect Light", V3, "meIndirectDiffuse(IN.positionWS, IN.normalWS)",
+         "Diffuse light from the surroundings: screen-space GI when the map has it, else the ambient light x AO."},
         {"time.time", "Time", "Time", F, "meFrame.time.x", "Seconds."},
         {"time.sin", "Time", "Sine Time", F, "meFrame.time.y", ""},
         {"time.cos", "Time", "Cosine Time", F, "meFrame.time.z", ""},
@@ -405,6 +407,18 @@ void registerInputNodes(NodeLibrary& lib) {
         d.outputs = {out("Color", V3), out("Sky", V3), out("Equator", V3), out("Ground", V3)};
         d.code = "$o0 = meAmbient(normalize($i0));\n$o1 = meFrame.ambientSky.rgb;\n$o2 = meFrame.ambientEquator.rgb;\n$o3 = meFrame.ambientGround.rgb;";
         d.keywords = {"sky", "environment"};
+        lib.add(d);
+    }
+    {
+        NodeDef d = node("input.indirectlight", "Indirect Light", "Input/Scene",
+                         "Diffuse light arriving from the surroundings for a normal (what albedo is multiplied by): screen-space global "
+                         "illumination when the map has it (light bounced off what is on screen, with its ambient occlusion), else the "
+                         "sky's / AmbientLight's ambient light x ambient occlusion. Transparent materials and particles always get the "
+                         "sky / AmbientLight (they are not on the screen-space GI's screen). Visibility: 0..1 (1 without SSGI).");
+        d.inputs = {inBound("Position", V3, Binding::PositionWS), inBound("Normal", V3, Binding::NormalWS)};
+        d.outputs = {out("Color", V3), out("Visibility", F)};
+        d.code = "$o0 = meIndirectDiffuseVisibility($i0, normalize($i1), $o1);\n$o1 = $o1 < 0.0 ? 1.0 : $o1;";
+        d.keywords = {"global illumination", "gi", "ssgi", "bounce", "ambient occlusion", "swiatlo posrednie"};
         lib.add(d);
     }
     // ---- full-screen passes (Full Screen material type, renderer features). In other graphs and in

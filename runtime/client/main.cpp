@@ -440,7 +440,7 @@ int main(int argc, char** argv) {
             render::drawViewOverlays(game.packages(), overlay);
         }
         // graphics options: the game picks a quality level (C#: GraphicsSettings.QualityLevel)
-        renderer.setQuality(rendering.quality(activeQualityLevel() >= 0 ? static_cast<uint32_t>(activeQualityLevel()) : rendering.defaultQuality));
+        renderer.setQuality(withQualityOverrides(rendering.quality(activeQualityLevel() >= 0 ? static_cast<uint32_t>(activeQualityLevel()) : rendering.defaultQuality)));
         renderer.setShadowSettings(withShadowOverrides(rendering.shadows));  // C#: GraphicsSettings.ContactShadows, ...
         app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
         const render::RenderStats& rs = renderer.stats();

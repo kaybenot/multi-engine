@@ -15,6 +15,8 @@
     "Alpha": "Alpha",
     "Alpha clipping": "Alpha clipping (wycinanie)",
     "Ambient": "Otoczenie",
+    "Indirect Light": "Światło pośrednie",
+    "Visibility": "Widoczność",
     "Auto": "Auto",
     "Back": "Tył",
     "Back to the shader graph's default value.": "Wróć do wartości domyślnej z shader graphu.",
