@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -94,6 +95,12 @@ struct Scene {
     std::vector<DrawItem> items;
     QualityLevel quality;
     ShadowSettings shadows;
+    // Moving things (characters): called before every frame with the scene's clock.
+    std::function<void(Scene&, float)> animate;
+    std::vector<float> palettes;  // bone palettes of the skinned items (animate fills them)
+    // > 0: the sun goes once around the sky in this many seconds (azimuth 360 degrees, elevation
+    // 15..65 degrees and back): the "moving sun" variant of a scene (<name>_sun).
+    float sunCycle = 0.0f;
 };
 
 void camera(SceneView& v, Vec3 eye, Vec3 target, float farPlane = 2000.0f) {
@@ -243,6 +250,187 @@ Scene vfxScene(size_t effects) {
     return s;
 }
 
+// A room with a window (walls 0.3 m thick, interior x -5..5, z -4..4, y 0..3.5), a red wall (colored
+// bounce light), furniture and a shadowed lamp; the sun shines in through the window. The camera is
+// inside: what global illumination and light leaking are about.
+Scene interiorScene() {
+    Scene s;
+    s.name = "interior";
+    camera(s.view, {-4.4f, 1.6f, -2.6f}, {2.5f, 0.8f, 3.0f}, 500.0f);
+    gameLook(s.view.environment);
+    s.view.environment.ambientOcclusion.intensity = 1.0f;
+    s.view.lighting.sunDirection = normalize(Vec3{0.25f, 0.55f, 1.0f});  // from +z: through the window onto the floor
+    const float wall[3] = {0.8f, 0.78f, 0.74f};
+    auto w = [&](Vec3 p, Vec3 size) { s.items.push_back(box(p, size, wall[0], wall[1], wall[2])); };
+    s.items.push_back(box({0, -0.4f, 0}, {200, 0.1f, 200}, 0.45f, 0.5f, 0.35f));  // the ground outside
+    w({0, -0.3f, 0}, {10.6f, 0.3f, 8.6f});     // floor
+    w({0, 3.5f, 0}, {10.6f, 0.3f, 8.6f});      // ceiling
+    w({0, 0, -4.15f}, {10.6f, 3.5f, 0.3f});    // back wall
+    w({-5.15f, 0, 0}, {0.3f, 3.5f, 8.6f});     // left wall
+    s.items.push_back(box({5.15f, 0, 0}, {0.3f, 3.5f, 8.6f}, 0.85f, 0.08f, 0.06f));  // red wall
+    w({-3.25f, 0, 4.15f}, {3.5f, 3.5f, 0.3f}); // the window wall: left of the window
+    w({3.25f, 0, 4.15f}, {3.5f, 3.5f, 0.3f});  // right of it
+    w({0, 0, 4.15f}, {3.0f, 1.0f, 0.3f});      // below
+    w({0, 2.5f, 4.15f}, {3.0f, 1.0f, 0.3f});   // above
+    s.items.push_back(box({0.5f, 0.75f, 0.5f}, {2.0f, 0.08f, 1.0f}, 0.55f, 0.35f, 0.2f));  // table top
+    for (int i = 0; i < 4; ++i)
+        s.items.push_back(box({0.5f + ((i & 1) ? 0.9f : -0.9f), 0, 0.5f + ((i & 2) ? 0.4f : -0.4f)}, {0.08f, 0.75f, 0.08f}, 0.5f, 0.3f, 0.18f));
+    s.items.push_back(box({-3.0f, 0, -3.65f}, {1.5f, 2.2f, 0.6f}, 0.3f, 0.45f, 0.7f));  // cupboard against the back wall
+    s.items.push_back(box({3.5f, 0, -2.5f}, {1.2f, 0.5f, 2.0f}, 0.75f, 0.7f, 0.6f));    // bed
+    s.items.push_back(box({-2.0f, 0, 2.0f}, {0.5f, 3.5f, 0.5f}, 0.7f, 0.7f, 0.7f));     // pillar
+    Rng rng;
+    for (int i = 0; i < 60; ++i)  // outside: rocks and posts the window looks at
+        s.items.push_back(box({rng.range(-30, 30), -0.3f, rng.range(8, 50)}, {rng.range(0.5f, 2), rng.range(0.5f, 4), rng.range(0.5f, 2)}, 0.5f,
+                              0.5f, 0.45f));
+    SceneLight lamp;
+    lamp.id = 1;
+    lamp.type = LightType::Point;
+    lamp.position = {-3.0f, 2.8f, 1.0f};
+    lamp.intensity = 800.0f;  // lumens: a 60 W bulb
+    lamp.range = 9.0f;
+    lamp.color[1] = 0.85f;
+    lamp.color[2] = 0.65f;
+    lamp.castShadows = true;
+    s.view.lighting.lights.push_back(lamp);
+    return s;
+}
+
+// A dense forest: trunks, canopies of spheres, thin leaf cards (thin objects for contact shadows)
+// and undergrowth; the camera at eye height inside it.
+Scene forestScene(SceneRenderer& renderer) {
+    Scene s;
+    s.name = "forest";
+    camera(s.view, {0, 1.7f, 0}, {40, 4, 60}, 1500.0f);
+    gameLook(s.view.environment);
+    s.view.environment.ambientOcclusion.intensity = 1.0f;
+    s.view.lighting.sunDirection = normalize(Vec3{-0.5f, 0.75f, 0.4f});
+    const MeshHandle sphere = renderer.addMesh(makeSphereMesh(0.5f, 16, 8));
+    s.items.push_back(box({0, -0.1f, 0}, {400, 0.1f, 400}, 0.3f, 0.4f, 0.2f));
+    Rng rng;
+    for (int i = 0; i < 2500; ++i) {
+        const float x = rng.range(-120, 120), z = rng.range(-120, 120);
+        if (x * x + z * z < 4.0f) continue;  // not in the camera
+        const float height = rng.range(4, 9), crown = rng.range(1.8f, 3.2f);
+        s.items.push_back(box({x, 0, z}, {0.35f, height, 0.35f}, 0.35f, 0.25f, 0.15f));
+        for (int c = 0; c < 3; ++c) {
+            const Vec3 p{x + rng.range(-0.8f, 0.8f), height - 0.3f + rng.range(-0.6f, 0.8f), z + rng.range(-0.8f, 0.8f)};
+            s.items.push_back(box(p, {crown, crown * 0.8f, crown}, 0.2f, rng.range(0.4f, 0.55f), 0.15f, sphere));
+        }
+        for (int c = 0; c < 6; ++c) {  // leaf cards: 2 cm thin
+            DrawItem card = box({x + rng.range(-1.6f, 1.6f), height + rng.range(-1.5f, 0.5f), z + rng.range(-1.6f, 1.6f)}, {0.7f, 0.02f, 0.5f}, 0.25f,
+                                0.5f, 0.12f);
+            card.instance.yaw = rng.range(0, 6.28f);
+            card.instance.pitch = rng.range(-0.6f, 0.6f);
+            s.items.push_back(card);
+        }
+    }
+    for (int i = 0; i < 4000; ++i) {  // undergrowth
+        const float size = rng.range(0.3f, 1.0f);
+        s.items.push_back(box({rng.range(-120, 120), -0.2f, rng.range(-120, 120)}, {size, size * 0.7f, size}, 0.25f, 0.45f, 0.15f, sphere));
+    }
+    return s;
+}
+
+// About 200 animated characters (GPU-skinned capsules with three bones, walking in circles) on a
+// square between buildings lit by shadowed street lamps: what moving casters do to the cached
+// local light shadows, and the cost of skinning.
+Scene crowdScene(SceneRenderer& renderer) {
+    Scene s;
+    s.name = "crowd";
+    camera(s.view, {0, 16, 22}, {0, 0, -3}, 1000.0f);
+    gameLook(s.view.environment);
+    s.view.environment.ambientOcclusion.intensity = 1.0f;
+    s.view.lighting.sunIntensity = 30000.0f;
+    MeshData body;
+    builtinMesh(static_cast<uint64_t>(BuiltinMesh::Capsule), body);
+    body.boneCount = 3;  // legs, body, head: weights by height (the capsule stands 0..2 m)
+    body.skin.clear();
+    for (const MeshVertex& v : body.vertices) {
+        const float y = v.position[1];
+        SkinVertex sv{};
+        if (y < 0.8f) {
+            sv.joints[0] = 0;
+            sv.weights[0] = 65535;
+        } else if (y < 1.5f) {
+            const float t = std::clamp((y - 0.8f) / 0.7f, 0.0f, 1.0f);
+            sv.joints[0] = 0;
+            sv.joints[1] = 1;
+            sv.weights[1] = static_cast<uint16_t>(t * 65535.0f);
+            sv.weights[0] = static_cast<uint16_t>(65535 - sv.weights[1]);
+        } else {
+            sv.joints[0] = 2;
+            sv.weights[0] = 65535;
+        }
+        body.skin.push_back(sv);
+    }
+    const MeshHandle character = renderer.addMesh(body);
+    s.items.push_back(box({0, -0.1f, 0}, {160, 0.1f, 160}, 0.55f, 0.55f, 0.55f));
+    Rng rng;
+    for (int i = 0; i < 40; ++i) {  // buildings around the square
+        const float a = static_cast<float>(i) / 40.0f * 6.28318f, r = rng.range(26, 40);
+        s.items.push_back(box({std::cos(a) * r, 0, std::sin(a) * r}, {rng.range(4, 8), rng.range(5, 14), rng.range(4, 8)}, rng.range(0.5f, 0.8f), 0.6f,
+                              rng.range(0.5f, 0.7f)));
+    }
+    constexpr int kCharacters = 200;
+    const size_t first = s.items.size();
+    for (int i = 0; i < kCharacters; ++i) {
+        DrawItem it = box({0, 0, 0}, {0.45f, 0.9f, 0.45f}, rng.next(), rng.next(), rng.next(), character);
+        it.entity = static_cast<uint32_t>(1000 + i);
+        it.boneCount = 3;
+        it.boundsMin = {-0.6f, 0, -0.6f};
+        it.boundsMax = {0.6f, 2.0f, 0.6f};
+        s.items.push_back(it);
+    }
+    s.palettes.assign(size_t{kCharacters} * 3 * 12, 0.0f);
+    std::vector<float> radius(kCharacters), phase(kCharacters), speed(kCharacters);
+    for (int i = 0; i < kCharacters; ++i) {
+        radius[i] = rng.range(2, 22);
+        phase[i] = rng.range(0, 6.28f);
+        speed[i] = rng.range(0.6f, 1.6f) / radius[i] * (i % 2 ? 1.0f : -1.0f);
+    }
+    s.animate = [first, radius, phase, speed](Scene& sc, float t) {
+        for (int i = 0; i < kCharacters; ++i) {
+            DrawItem& it = sc.items[first + static_cast<size_t>(i)];
+            const float a = phase[i] + speed[i] * t;
+            it.instance.position[0] = std::cos(a) * radius[i];
+            it.instance.position[2] = std::sin(a) * radius[i];
+            it.instance.yaw = -a;
+            // rows of 3x4 matrices: legs still, body and head sway (a walk's rocking)
+            float* p = &sc.palettes[static_cast<size_t>(i) * 36];
+            const float sway = 0.12f * std::sin(t * 7.0f + phase[i]);
+            for (int b = 0; b < 3; ++b) {
+                float* m = p + b * 12;
+                std::fill(m, m + 12, 0.0f);
+                m[0] = m[5] = m[10] = 1.0f;
+                m[3] = sway * static_cast<float>(b);  // x offset grows towards the head
+            }
+            it.bones = p;
+        }
+    };
+    constexpr float kLumens = 4.0f * 3.14159265f * 100000.0f;
+    for (int i = 0; i < 12; ++i) {  // street lamps around the square, all shadowed
+        const float a = static_cast<float>(i) / 12.0f * 6.28318f;
+        SceneLight l;
+        l.id = static_cast<uint64_t>(i + 1);
+        l.type = i % 3 == 0 ? LightType::Spot : LightType::Point;
+        l.position = {std::cos(a) * 16.0f, 4.5f, std::sin(a) * 16.0f};
+        l.direction = {0, -1, 0};
+        l.outerAngle = 0.9f;
+        l.intensity = 3.0f * kLumens;
+        l.range = 12.0f;
+        l.castShadows = true;
+        s.view.lighting.lights.push_back(l);
+    }
+    return s;
+}
+
+// The sun of a "moving sun" scene at time t: once around the sky per cycle.
+Vec3 movingSun(float t, float cycle) {
+    const float a = 6.28318f * t / cycle;
+    const float elevation = (15.0f + 25.0f * (1.0f - std::cos(2.0f * a))) * 3.14159265f / 180.0f;  // 15..65 degrees, twice per cycle
+    return normalize(Vec3{std::cos(a) * std::cos(elevation), std::sin(elevation), std::sin(a) * std::cos(elevation)});
+}
+
 struct Result {
     std::string scene;
     std::vector<double> cpuMs;
@@ -251,6 +439,8 @@ struct Result {
     std::vector<std::string> order;
     uint32_t drawCalls = 0, instances = 0, passes = 0;
     uint64_t triangles = 0;
+    // shadows, mean per measured frame: cascades and local light tiles drawn, tiles kept from earlier frames
+    double cascades = 0, cascadesCached = 0, tilesDrawn = 0, tilesCached = 0, shadowDrawCalls = 0, shadowTriangles = 0;
 };
 
 // The 10th percentile: what a frame costs when nothing else (other programs, a lower GPU clock)
@@ -325,9 +515,14 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
     s.view.cut = true;
     // a fixed clock: animated things (water, clouds, effects) look the same on every run
     const float dt = 1.0f / 60.0f;
+    auto step = [&s](float t) {
+        if (s.animate) s.animate(s, t);
+        if (s.sunCycle > 0.0f) s.view.lighting.sunDirection = movingSun(t, s.sunCycle);
+    };
     for (int f = 0; f < warmup + frames; ++f) {
         s.view.time = static_cast<float>(f) * dt;
         s.view.deltaTime = dt;
+        step(s.view.time);
         app.pollEvents({});
         app.beginUi();
         double cpu = 0;
@@ -354,6 +549,21 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
             total += ms;
         }
         if (!frame.empty()) r.gpuFrame.push_back(total);
+        const RenderStats& st = renderer.stats();
+        r.cascades += st.shadowCascades;
+        r.tilesDrawn += st.shadowViews;
+        r.tilesCached += st.shadowViewsCached;
+        r.shadowDrawCalls += st.shadowDrawCalls;
+        r.shadowTriangles += static_cast<double>(st.shadowTriangles);
+    }
+    {
+        const double n = std::max(frames, 1);
+        r.cascades /= n;
+        r.cascadesCached /= n;
+        r.tilesDrawn /= n;
+        r.tilesCached /= n;
+        r.shadowDrawCalls /= n;
+        r.shadowTriangles /= n;
     }
     const RenderStats& st = renderer.stats();
     r.drawCalls = st.drawCalls;
@@ -368,6 +578,7 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
         for (int f = 0; f < 90; ++f) {
             s.view.time = 10.0f + static_cast<float>(f) * dt;
             s.view.deltaTime = dt;
+            step(s.view.time);
             app.pollEvents({});
             app.beginUi();
             app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
@@ -388,6 +599,8 @@ std::string gpuDescription(rhi::Device& device) {
 int main(int argc, char** argv) {
     std::string which = "all", vfxDir, shaderDir = ME_SHADER_DIR;
     int frames = 300, warmup = 120, runs = 1;
+    int cascadeOverride = 0;     // --cascades N: every scene with N sun cascades (cost per cascade)
+    float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
     bool validation = false, noImages = false;
     fs::path outDir, compareDir;
     ContextSettings graphics;  // --tier=compat: the Compat tier (its limits) on this card
@@ -402,10 +615,15 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--no-images") == 0) noImages = true;
         else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) compareDir = argv[++i];
         else if (std::strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shaderDir = argv[++i];
+        else if (std::strcmp(argv[i], "--cascades") == 0 && i + 1 < argc) cascadeOverride = std::clamp(std::atoi(argv[++i]), 1, 4);
+        else if (std::strcmp(argv[i], "--moving-sun") == 0) {
+            sunCycle = 60.0f;
+            if (i + 1 < argc && argv[i + 1][0] != '-') sunCycle = std::max(1.0f, static_cast<float>(std::atof(argv[++i])));
+        }
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -454,11 +672,29 @@ int main(int argc, char** argv) {
     ShadowSettings shadows;
     renderer.setShadowSettings(shadows);
 
+    // "base": the four scenes of the renderer's own measurements (rhi-benchmark.md); "new": the scenes
+    // added for shadows and global illumination (shadows-gi-benchmark.md); "all": both
     std::vector<Scene> scenes;
-    if (which == "all" || which == "simple") scenes.push_back(simpleScene());
-    if (which == "all" || which == "many") scenes.push_back(manyScene(renderer));
-    if (which == "all" || which == "outdoor") scenes.push_back(outdoorScene());
-    if ((which == "all" || which == "vfx") && !effects.empty()) scenes.push_back(vfxScene(effects.size()));
+    auto want = [&](const char* name, bool isNew) { return which == "all" || which == name || which == (isNew ? "new" : "base"); };
+    if (want("simple", false)) scenes.push_back(simpleScene());
+    if (want("many", false)) scenes.push_back(manyScene(renderer));
+    if (want("outdoor", false)) scenes.push_back(outdoorScene());
+    if (want("vfx", false) && !effects.empty()) scenes.push_back(vfxScene(effects.size()));
+    if (want("interior", true)) scenes.push_back(interiorScene());
+    if (want("forest", true)) scenes.push_back(forestScene(renderer));
+    if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
+    if (cascadeOverride > 0)
+        for (Scene& s : scenes) s.shadows.cascadeCount = static_cast<uint32_t>(cascadeOverride);
+    if (sunCycle > 0.0f) {
+        const size_t count = scenes.size();
+        for (size_t i = 0; i < count; ++i) {
+            if (scenes[i].name == "vfx") continue;  // the effects' own scene: the sun barely matters
+            Scene moving = scenes[i];
+            moving.name += "_sun";
+            moving.sunCycle = sunCycle;
+            scenes.push_back(std::move(moving));
+        }
+    }
     if (scenes.empty()) {
         std::printf("no scene to measure (vfx needs --vfx <dir of .vfxc files>)\n");
         return 2;
@@ -477,6 +713,7 @@ int main(int argc, char** argv) {
         double bestGpu = 1e30;
         uint32_t passes = 0, drawCalls = 0, instances = 0;
         uint64_t triangles = 0;
+        double cascades = 0, cascadesCached = 0, tilesDrawn = 0, tilesCached = 0, shadowDrawCalls = 0, shadowTriangles = 0;
     };
     std::vector<Summary> summary(scenes.size());
     for (int run_ = 0; run_ < runs; ++run_)
@@ -505,6 +742,12 @@ int main(int argc, char** argv) {
             sum.drawCalls = r.drawCalls;
             sum.instances = r.instances;
             sum.triangles = r.triangles;
+            sum.cascades = r.cascades;
+            sum.cascadesCached = r.cascadesCached;
+            sum.tilesDrawn = r.tilesDrawn;
+            sum.tilesCached = r.tilesCached;
+            sum.shadowDrawCalls = r.shadowDrawCalls;
+            sum.shadowTriangles = r.shadowTriangles;
         }
     md << "\n| scene | CPU record (ms) | GPU frame (ms) | CPU runs | GPU runs | passes | draw calls | instances | triangles | CPU p10 (ms) | GPU p10 (ms) |\n"
           "|---|---|---|---|---|---|---|---|---|---|---|\n";
@@ -525,6 +768,21 @@ int main(int argc, char** argv) {
         std::snprintf(row, sizeof row, "| %s | %.3f | %.3f | %s | %s | %u | %u | %u | %llu | %.3f | %.3f |\n", scenes[si].name.c_str(), cpu, gpuMs, list(sum.cpu).c_str(),
                       list(sum.gpu).c_str(), sum.passes, sum.drawCalls, sum.instances, static_cast<unsigned long long>(sum.triangles),
                       *std::min_element(sum.cpuP10.begin(), sum.cpuP10.end()), *std::min_element(sum.gpuP10.begin(), sum.gpuP10.end()));
+        md << row;
+        std::printf("%s", row);
+    }
+    // shadows (last run, mean per frame): what the cascades and the local light atlas cost to keep up
+    const char* shadowHeader =
+        "\n| scene | cascades drawn | cascades kept | atlas tiles drawn | atlas tiles cached | shadow draw calls | shadow triangles |\n"
+        "|---|---|---|---|---|---|---|\n";
+    md << shadowHeader;
+    std::printf("%s", shadowHeader);
+    for (size_t si = 0; si < scenes.size(); ++si) {
+        const Summary& sum = summary[si];
+        char row[512];
+        // "(shadows)" after the name: scripts\render-bench-ab.ps1 reads only the timing rows
+        std::snprintf(row, sizeof row, "| %s (shadows) | %.1f | %.1f | %.1f | %.1f | %.0f | %.0f |\n", scenes[si].name.c_str(), sum.cascades,
+                      sum.cascadesCached, sum.tilesDrawn, sum.tilesCached, sum.shadowDrawCalls, sum.shadowTriangles);
         md << row;
         std::printf("%s", row);
     }
