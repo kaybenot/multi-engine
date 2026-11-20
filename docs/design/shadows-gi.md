@@ -120,6 +120,15 @@ Wszystkie jako jeden pełnoekranowy pass debug (`ShadowDebug`) po opaque, wybier
 - **Harmonogram przy 2 kaskadach** (Compat): cykl ma co najmniej 2 sloty, więc druga kaskada co drugą klatkę.
 - **Przy okazji**: `PostProcess::uploadParams` rezerwuje co najmniej `sizeof(PostParams)` — wywołujący, którzy wgrywali mniejszy blok bez `uniformSize`, dostawali wiązanie wychodzące poza bufor 64 KB przy jego końcu (15 błędów walidacji `render_tests --tier=compat` na punkcie odniesienia; teraz 0).
 - **Contact shadows w pełnej rozdzielczości** (wybór po pomiarze, §3.3 i benchmark).
+### 3.7. Szwy kaskad (poprawka)
+
+Granice kaskad były wyraźnie widoczne z dwóch powodów (`me_shadows.slang: meMainLightShadow`):
+
+1. **Brak przejścia.** Piksel brał cień z jednej kaskady; na granicy twardy przeskok rozdzielczości i przesunięć (bias w texelach). Teraz w ostatnich 15% wycinka kaskady cień jest mieszany (smoothstep) z cieniem następnej kaskady — dwa odczyty tylko w tym pasie (`meCascadeShadow` dla obu).
+2. **Filtr o stałej szerokości w texelach.** PCF 3×3 w kaskadzie o 2–3× większym texelu jest 2–3× szerszy w świecie: krawędź cienia nagle grubieje za każdym szwem. Teraz jądro PCF jest dobierane na kaskadę tak, żeby szerokość w świecie była zbliżona do jądra z ustawień w kaskadzie 0 (`jądro · texel₀ / texel_c`, zaokrąglone w dół do 7 / 5 / 3 / 1, nie więcej niż w ustawieniach). PCSS ma półcień w jednostkach świata, więc bez zmian.
+
+**Cienie odstające od obiektów** (peter-panning) biorą się z biasów w texelach (`depthBias` przesuwa castery od światła, `normalBias` odbiorniki wzdłuż normalnej): przy nisko stojącym słońcu szczelina na podłodze rośnie jak cotangens kąta słońca, w dalszych kaskadach proporcjonalnie do texela. Nie zmieniam domyślnych biasów na ślepo (za małe dają „trądzik” na powierzchniach pod ostrym kątem do słońca); szczelinę przy styku z podłożem zamykają **contact shadows** (§3.3), domyślnie wyłączone — zalecane włączenie w grach z postaciami. Lepsze rozwiązanie na przyszłość: bias zależny od nachylenia castera w passie cieni (dziś stały) — w otwartych sprawach.
+
 ## 4. Etap 2 — GI na sondach (zrobione i wycofane)
 
 Etap 2 dodał oświetlenie globalne na sondach z programowym śledzeniem promieni w polu odległości (woksele w clipmapach z trójkątów siatek i map wysokości terenu, kaskady siatek sond 16 × 12 × 16 wokół kamery, irradiancja oktaedryczna z testem widoczności Czebyszewa). **Zostało usunięte w całości** (kod, shadery, ustawienia, testy) — w pierwszym teście użytkownika dało słaby obraz przy dużej złożoności. Co z niego zostało jako wiedza: §9 („GI na sondach — wycofane”). Oświetlenie pośrednie robi teraz SSGI w przestrzeni ekranu: [ssgi.md](ssgi.md); przyszłe GI w przestrzeni świata podpina się jako fallback SSGI.

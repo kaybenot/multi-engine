@@ -184,8 +184,39 @@ uint meCascadeIndex(float3 positionWS)
     return count;
 }
 
+// One cascade's shadow of a point: 1 = lit, 0 = in shadow. covered = false when the cascade does not reach the
+// point (a cascade drawn a few frames ago, ShadowSettings: staggered updates, covers what the camera saw then;
+// freshly drawn cascades always reach their slice, with two texels to spare). The normal bias moves the lookup off
+// the surface, more the lower the light over it (x 1..2); slope: how much the surface's own depth changes across
+// the filter. The PCF kernel is chosen for about the same width in the world in every cascade (the setting's
+// kernel in cascade 0, fewer texels in the coarser ones): with a fixed width in texels, the shadow's edge was two
+// or three times blurrier past every cascade seam.
+float meCascadeShadow(uint c, float3 positionWS, float3 n, float sinL, float tanL, float noise, out bool covered)
+{
+    float mapSize = meFrame.shadowFade.w;
+    float3 p = positionWS + n * (meFrame.shadowAtlas.x * meFrame.cascadeTexel[c] * (1.0 + sinL));
+    float4 clip = mul(meCascadeMatrix(c), float4(p, 1));
+    float3 ndc = clip.xyz / clip.w;
+    float2 uv = ndc.xy * 0.5 + 0.5;
+    float depth = saturate(ndc.z);
+    float margin = 1.0 / mapSize;
+    covered = all(uv >= margin) && all(uv <= 1.0 - margin) && ndc.z <= 1.0;
+    if (!covered)
+        return 1.0;
+    float slope = tanL * meFrame.cascadeTexel[c] * mapSize / max(meFrame.cascadeDepth[c], 1e-3);  // map depth per uv unit
+    if (meFrame.shadowMain.z > 0.5)
+        return meShadowPCSS(uv, depth, c, noise, slope);  // (its penumbra is in world units already)
+    uint kernel = uint(meFrame.shadowMain.w);
+    float want = float(kernel) * meFrame.cascadeTexel[0] / max(meFrame.cascadeTexel[c], 1e-6);
+    uint k = want >= 6.0 ? 7u : want >= 4.0 ? 5u : want >= 2.0 ? 3u : 1u;
+    k = min(k, kernel);
+    // (the PCF kernel reaches about half its width from the center)
+    return meShadowPCF(false, uv, depth - slope * 0.5 * float(k) / mapSize, float(c), mapSize, k, float4(0, 0, 1, 1));
+}
+
 // How much of the main light reaches a point: 1 = lit, 0 = in shadow (strength applied).
-// Both shader stages; normalWS moves the lookup off the surface (normal bias).
+// Both shader stages; normalWS moves the lookup off the surface (normal bias). Over the last 15% of a cascade's
+// slice the shadow blends into the next cascade's (two lookups there only), so the seams do not show.
 float meMainLightShadow(float3 positionWS, float3 normalWS)
 {
     uint count = uint(meFrame.shadowMain.x);
@@ -197,38 +228,35 @@ float meMainLightShadow(float3 positionWS, float3 normalWS)
     uint c = meCascadeIndex(positionWS);
     if (c >= count)
         return 1.0;
-    // the lower the light over the surface, the further the lookup moves off it (normal bias x 1..2), and
-    // the more the surface's own depth changes across the filter (slope, for the filters' taps)
     float3 n = normalize(normalWS);
     float nl = saturate(dot(n, meFrame.sunDir.xyz));
     float sinL = sqrt(saturate(1.0 - nl * nl));
     float tanL = min(sinL / max(nl, 0.05), 20.0);
-    float mapSize = meFrame.shadowFade.w;
-    // A cascade drawn a few frames ago (ShadowSettings: staggered updates) covers what the camera
-    // saw then; a point it no longer reaches takes the next cascade. Freshly drawn cascades always
-    // reach their slice (with two texels to spare), so this never changes them.
-    float2 uv;
-    float depth;
-    for (;;)
+    float noise = meFrame.shadowMain.z > 0.5 ? meShadowNoise(positionWS) : 0.0;
+    bool covered = false;
+    float s = 1.0;
+    for (; c < count; ++c)
     {
-        float3 p = positionWS + n * (meFrame.shadowAtlas.x * meFrame.cascadeTexel[c] * (1.0 + sinL));
-        float4 clip = mul(meCascadeMatrix(c), float4(p, 1));
-        float3 ndc = clip.xyz / clip.w;
-        uv = ndc.xy * 0.5 + 0.5;
-        depth = saturate(ndc.z);
-        float margin = 1.0 / mapSize;
-        if (all(uv >= margin) && all(uv <= 1.0 - margin) && ndc.z <= 1.0)
+        s = meCascadeShadow(c, positionWS, n, sinL, tanL, noise, covered);
+        if (covered)
             break;
-        if (++c >= count)
-            return 1.0;
     }
-    float slope = tanL * meFrame.cascadeTexel[c] * mapSize / max(meFrame.cascadeDepth[c], 1e-3);  // map depth per uv unit
-    float s;
-    if (meFrame.shadowMain.z > 0.5)
-        s = meShadowPCSS(uv, depth, c, meShadowNoise(positionWS), slope);
-    else  // the PCF kernel reaches about half its width from the center
-        s = meShadowPCF(false, uv, depth - slope * 0.5 * meFrame.shadowMain.w / mapSize, float(c), mapSize, uint(meFrame.shadowMain.w),
-                        float4(0, 0, 1, 1));
+    if (!covered)
+        return 1.0;
+    if (c + 1 < count)
+    {
+        float start = c > 0 ? meFrame.cascadeSplits[c - 1] : 0.0;
+        float end = meFrame.cascadeSplits[c];
+        float band = 0.15 * max(end - start, 1e-3);
+        float t = saturate((viewDepth - (end - band)) / band);
+        if (t > 0.0)
+        {
+            bool nextCovered;
+            float next = meCascadeShadow(c + 1, positionWS, n, sinL, tanL, noise, nextCovered);
+            if (nextCovered)
+                s = lerp(s, next, t * t * (3.0 - 2.0 * t));
+        }
+    }
     float fade = saturate((meFrame.shadowFade.x - viewDepth) * meFrame.shadowFade.y);
     return lerp(1.0, s, meFrame.shadowMain.y * fade);
 }
