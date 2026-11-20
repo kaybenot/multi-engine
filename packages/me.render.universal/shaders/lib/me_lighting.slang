@@ -549,9 +549,17 @@ void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 
 
 // Irradiance / pi (what albedo is multiplied by) from the screen-space GI harmonics for a normal:
 // luminance from L1 (cosine lobe convolution), chroma as a fraction of the average luminance.
+// L1 is shortened to at most 0.866 L0 (1.5 Y0 / Y1): with it the convolved harmonics stay >= 0 for every normal.
+// (Unbounded, light from one side made the opposite side negative, clamped to black: black specks where the
+// upsampling or a normal map turned a normal away, and black blotches in dark, noisy corners.)
 float3 meSsgiIrradiance(float4 sh, float2 cocg, float3 n)
 {
-    float y = max(0.282095 * sh.x + (2.0 / 3.0) * 0.488603 * dot(sh.yzw, n), 0.0);
+    float l0 = max(sh.x, 0.0);
+    float3 l1 = sh.yzw;
+    float l1Length = length(l1);
+    if (l1Length > 0.866 * l0)
+        l1 *= 0.866 * l0 / max(l1Length, 1e-8);
+    float y = max(0.282095 * l0 + (2.0 / 3.0) * 0.488603 * dot(l1, n), 0.0);
     float2 chroma = sh.x > 1e-6 ? cocg / sh.x : float2(0, 0);
     return max(meYCoCgToRgb(float3(y, chroma * y)), 0.0);
 }

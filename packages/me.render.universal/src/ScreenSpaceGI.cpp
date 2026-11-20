@@ -11,16 +11,15 @@ namespace me::render {
 namespace {
 
 constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
-constexpr rhi::Format kNormal = rhi::Format::RGBA16Float;  // C: oct normal, history length, fast luminance
+constexpr rhi::Format kNormal = rhi::Format::RGBA16Float;  // C: oct normal, history length, the luminance's second moment
 
-// Temporal accumulation (shaders/ssgi.slang: csSsgiTemporal, docs/design/ssgi.md §5): the fast history of the
-// luminance (frames), how far the long one may be from it before it is counted shorter (times the fast one's
-// noise), the history fix (a wide gather while a history is younger than kFixFrames; radius: this share of the
-// low resolution's height, in its pixels)
-constexpr float kFastFrames = 2.0f;
-constexpr float kAntiLag = 1.0f;
-constexpr float kFixFrames = 8.0f;
-constexpr float kFixRadius = 0.02f;
+// Temporal accumulation and filter (shaders/ssgi.slang, docs/design/ssgi.md §5, §16): how far the history may be from
+// this frame's samples around a pixel before it is counted shorter (times their noise), and how far a neighbor's
+// luminance may be from the pixel's in the filter (times the luminance's noise). The far samples of the trace reach
+// this share of the render height (full-resolution pixels) or twice the radius, whichever is more.
+constexpr float kAntiLag = 3.0f;
+constexpr float kLuminanceTolerance = 4.0f;
+constexpr float kFarReach = 0.5f;
 
 // Must match SsgiParams in shaders/ssgi.slang.
 struct SsgiParams {
@@ -40,7 +39,7 @@ void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
 ScreenSpaceGI::Quality ScreenSpaceGI::qualityFor(uint32_t level) {
     Quality q;
     switch (level) {
-        case 1: q = {4, 1, 6, 1, 12}; break;   // Low: quarter resolution in each axis
+        case 1: q = {4, 1, 6, 2, 12}; break;   // Low: quarter resolution in each axis, two filter steps
         case 2: q = {2, 1, 8, 2, 16}; break;   // Medium: half resolution, one direction, two filter steps
         default: q = {2, 2, 8, 2, 24}; break;  // High: half resolution, two directions, two filter steps
     }
@@ -232,17 +231,16 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     set4(p.light, std::clamp(s.bounce, 0.0f, 1.0f), std::max(s.fallbackIntensity, 0.0f), static_cast<float>(q.divisor),
          static_cast<float>(std::max(in.pyramidMips, 1u)));
     set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, kAntiLag, static_cast<float>(in.debug));
-    // the history fix (a young history: a wide gather of the raw samples instead of the pixel's own), and the
-    // history's pre-exposure against this frame's (the accumulated light is in the units of the frame it was made in)
-    set4(p.filter, std::max(kFixRadius * static_cast<float>(lh), 2.0f), kFixFrames, kFastFrames,
-         !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
+    // the far samples' reach, and the history's pre-exposure against this frame's (the accumulated light is in the
+    // units of the frame it was made in)
+    set4(p.filter, kFarReach * static_cast<float>(full.height), 0.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
     t.exposure = in.preExposure;
     rhi::Buffer ub[3];
     uint64_t uo[3];
     if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), ub[0], uo[0])) return false;
     for (uint32_t i = 0; i < q.filterPasses && i < 2; ++i) {
         SsgiParams f = p;
-        set4(f.filter, static_cast<float>(1u << i), 1.0f, static_cast<float>(in.debug));
+        set4(f.filter, static_cast<float>(1u << i), kLuminanceTolerance, static_cast<float>(in.debug));
         if (!effects_->uploadParams(in.frameIndex, &f, sizeof(f), ub[1 + i], uo[1 + i])) return false;
     }
 

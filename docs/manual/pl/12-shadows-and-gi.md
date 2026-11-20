@@ -75,7 +75,7 @@ Bez SSGI rozproszone światło otoczenia przychodzi z nieba (albo z `AmbientLigh
 | Bounce | 0..1: światło z ekranu (i każde kolejne odbicie, bo historia klatki zawiera już SSGI). 1 = fizycznie; mniej, gdy jasne zamknięte pomieszczenia są za jasne |
 | Sky Intensity | niebo / `AmbientLight` w kierunkach, w których na ekranie nic nie ma |
 
-**Jak działa (w skrócie):** w ½ albo ¼ rozdzielczości, dla każdego piksela 1–2 kierunki na ekranie; wzdłuż każdego kilka próbek głębi. Każda próbka zasłania część półsfery nad pikselem (maska 32 sektorów ze stałą grubością) i oddaje jej światło z poprzedniej klatki. Kierunki, których nic nie zasłoniło, dostają niebo; kierunki, których ekran nie może pokazać (wychodzą z kadru — np. sufit nad kamerą), dostają średnie światło tego, co ekran pokazuje. Wynik jest uśredniany w czasie (z odrzucaniem historii przy ruchu i odsłonięciach), filtrowany przestrzennie i zapisany jako harmoniki sferyczne, które materiał liczy dla swojej normalnej — także z normal mapą.
+**Jak działa (w skrócie):** w ½ albo ¼ rozdzielczości, dla każdego piksela 1–2 kierunki na ekranie; wzdłuż każdego kilka próbek głębi. Każda próbka zasłania część półsfery nad pikselem (maska 32 sektorów ze stałą grubością) i oddaje jej światło z poprzedniej klatki. Kierunki, których nic nie zasłoniło, dostają niebo; kierunki, których ekran nie może pokazać (wychodzą z kadru — np. sufit nad kamerą), dostają niebo w takiej części, w jakiej otwarte są kierunki widoczne. Wynik jest uśredniany w czasie (z odrzucaniem historii przy ruchu i odsłonięciach), filtrowany przestrzennie i zapisany jako harmoniki sferyczne, które materiał liczy dla swojej normalnej — także z normal mapą.
 
 **Kto korzysta:** materiały Shader Graph z oświetleniem, domyślny materiał, teren i obiekty z alpha clip — bez zmian w projektach. **Nie korzystają** (zostają przy niebie / `AmbientLight`): przezroczyste, powierzchnia wody, cząsteczki, mgła, chmury. Węzeł Shader Graph / VFX Graph **Indirect Light** (*Światło pośrednie*) daje to światło do własnego oświetlenia (w przezroczystych: niebo).
 
@@ -83,7 +83,7 @@ Bez SSGI rozproszone światło otoczenia przychodzi z nieba (albo z `AmbientLigh
 
 **Ograniczenia (z definicji ekranowe) i jak z nimi żyć:**
 
-- SSGI zna tylko to, co na ekranie (i w poprzedniej klatce). Światło od czegoś poza kadrem (słoneczna ściana za kamerą) nie dociera; obrócenie kamery w jej stronę dodaje je w ciągu kilku klatek. Kierunki poza kadrem dostają średnie światło tego, co widać — w zamkniętym pomieszczeniu jest to ciemno, na otwartej przestrzeni niebo.
+- SSGI zna tylko to, co na ekranie (i w poprzedniej klatce). Światło od czegoś poza kadrem (słoneczna ściana za kamerą) nie dociera; obrócenie kamery w jej stronę dodaje je w ciągu kilku klatek. Kierunki poza kadrem dostają światło nieba w takiej części, w jakiej otwarte są kierunki widoczne — w zamkniętym pomieszczeniu jest to ciemno, na otwartej przestrzeni niebo.
 - Jaskinia: ciemno w głębi, o ile jej ściany są na ekranie. Gdy kamera patrzy na sam wylot z ciemnego wnętrza, część światła nieba wraca (ekran pokazuje głównie jasny wylot).
 - Pierwsza klatka po cięciu kamery / zmianie mapy wygląda jak bez SSGI; wynik dochodzi w ciągu ~30 klatek. Gdy zmienia się światło (lampa, okno, coś przechodzi obok), odbite światło nadąża w ciągu około pół sekundy: idzie przez obraz poprzedniej klatki.
 - Mały, bardzo jasny świecący obiekt w ciemnym pomieszczeniu daje wokół siebie więcej szumu (mało próbek go trafia) — do oświetlenia otoczenia użyj światła punktowego, emisja zostaje dla wyglądu.

@@ -1,15 +1,16 @@
-// Screen-space global illumination (src/ScreenSpaceGI.cpp, docs/design/ssgi.md §4-5): diffuse light
+// Screen-space global illumination (src/ScreenSpaceGI.cpp, docs/design/ssgi.md §4-5, §16): diffuse light
 // bounced off what is on screen, at a low resolution, as spherical harmonics (luminance L1 + chroma
 // L0, YCoCg) that materials evaluate for their own normal (me_lighting.slang: meIndirectDiffuse).
 //
 //   csSsgiTrace     horizons with a visibility bitmask (Therrien, Levesque, Gilet 2023): per slice 32
 //                   sectors of the normal's hemisphere; a sample covers the sectors between its front
-//                   and back (a constant thickness), lights the newly covered ones with last frame's
-//                   color history; sectors nothing covers take the fallback (meIndirectFallback)
+//                   and back (a constant thickness), or, when it lies on one surface with the previous
+//                   sample, everything between the two; newly covered sectors take last frame's color
+//                   history at the sample; sectors nothing covers take the fallback (meIndirectFallback)
 //   csSsgiTemporal  accumulation over frames: motion vectors, rejection by depth and normal, history
-//                   length per pixel; a fast history of the luminance shortens the long one when the light
-//                   changed (anti-lag); a young history shows a wide gather of the raw samples (history fix)
-//   csSsgiFilter    joint bilateral a-trous 3 x 3 (plane distance, normal, luminance)
+//                   length per pixel, the luminance's second moment (its variance); the history is counted
+//                   shorter when it is further from this frame's samples around the pixel than their noise
+//   csSsgiFilter    joint bilateral a-trous 3 x 3 (plane distance, normal, luminance against its variance)
 //
 // Set 0 is the frame set (meFrame, the sky's harmonics: the fallback), set 1 the screen pass layout
 // (ScreenEffects::screenSet): 0 parameters, 1-8 textures, 9-10 samplers, 11-14 storage images.
@@ -25,10 +26,9 @@ struct SsgiParams
     float4 trace;     // x = radius (m), y = thickness (m), z = max radius (full-resolution pixels), w = samples per side
     float4 trace2;    // x = slices, y = frame (noise), z = history exposure ratio (0: no color history), w = history mips
     float4 light;     // x = bounce (screen light multiplier), y = fallback multiplier, z = full / low pixels (2, 4), w = depth pyramid mips
-    float4 temporal;  // x = max history (frames), y = 1: no history (reset), z = anti-lag (fast history noise multiple), w = debug (2: raw)
-    float4 filter;    // filter passes: x = a-trous step (low-res pixels), y = luminance weight strength, z = debug (1, 2: no filter);
-                      // trace / temporal: x = history fix radius (low-res pixels), y = history fix frames, z = fast history frames,
-                      // w = this frame's pre-exposure over the history's
+    float4 temporal;  // x = max history (frames), y = 1: no history (reset), z = anti-lag (times the noise), w = debug (2: raw)
+    float4 filter;    // filter passes: x = a-trous step (low-res pixels), y = luminance tolerance (times its noise), z = debug (1, 2: no filter);
+                      // trace / temporal: x = far samples' reach (full-resolution pixels), w = this frame's pre-exposure over the history's
 };
 [[vk::binding(0, 1)]] ConstantBuffer<SsgiParams> sp;
 [[vk::binding(1, 1)]] Texture2D<float4> tex0;
@@ -41,7 +41,7 @@ struct SsgiParams
 [[vk::binding(9, 1)]] SamplerState linearSampler;
 [[vk::binding(11, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outA;  // luminance SH
 [[vk::binding(12, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outB;  // Co, Cg, visibility, depth
-[[vk::binding(13, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outC;   // oct normal, history length, fast luminance
+[[vk::binding(13, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outC;   // oct normal, history length, luminance second moment
 
 static const float SSGI_PI = 3.14159265358979;
 static const float SSGI_Y0 = 0.282095;
@@ -53,9 +53,9 @@ float ssgiNoise(float2 p, float frame)  // interleaved gradient noise, moved eve
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
 
-// White noise from a pixel and the frame (PCG hash, Jarzynski & Olano 2020): the rotation of the wide gathers.
-// (Not the interleaved gradient noise of the trace: its neighbors turn almost alike, and a sparse disk of taps
-// turned alike prints arcs that the bounce then carries from frame to frame.)
+// White noise from a pixel and the frame (PCG hash, Jarzynski & Olano 2020): the jitter of the sample distances.
+// (Not a second interleaved gradient noise with an offset: that one is a shifted copy of the first, so the
+// slice's angle and the samples' distances moved together and printed the same pattern into both.)
 float ssgiHash(uint2 p, float frame)
 {
     uint v = p.x * 1973u + p.y * 9277u + uint(frame) * 26699u;
@@ -102,22 +102,26 @@ void ssgiAdd(inout SsgiSH sh, float3 rgb, float3 dirWS, float weight)
     sh.cocg += ycc.yz * SSGI_Y0;
 }
 
-// A mask of the sectors between a and b (0..1 over the normal's hemisphere in the slice), 32 sectors.
+// A slice angle (from the view direction, signed toward the slice's + side) relative to the projected normal's
+// angle -> 0..1 over the normal's hemisphere in the slice (0: the - side's horizon, 1: the + side's).
+float ssgiSector(float relativeAngle) { return (clamp(relativeAngle, -SSGI_PI * 0.5, SSGI_PI * 0.5) + SSGI_PI * 0.5) / SSGI_PI; }
+
+// A mask of the sectors between a and b (0..1 over the hemisphere), 32 sectors.
 uint ssgiSectors(float a, float b)
 {
-    uint start = uint(clamp(floor(a * 32.0), 0.0, 31.0));
-    uint end = uint(clamp(ceil(b * 32.0), 0.0, 32.0));
-    if (end <= start)
+    a = saturate(a);
+    b = saturate(b);
+    if (b <= a)
         return 0u;
-    uint count = end - start;
+    uint start = min(uint(a * 32.0), 31u);
+    uint count = min(uint(ceil((b - a) * 32.0)), 32u - start);
     return (count >= 32u ? 0xFFFFFFFFu : ((1u << count) - 1u)) << start;
 }
 
-uint ssgiBits(uint v) { return countbits(v); }
-
-// acos to ~1e-4 rad without the library call (Abramowitz & Stegun 4.4.45): three per sample.
+// acos to ~1e-4 rad without the library call (Abramowitz & Stegun 4.4.45).
 float ssgiAcos(float x)
 {
+    x = clamp(x, -1.0, 1.0);
     float a = abs(x);
     float r = ((-0.0187293 * a + 0.0742610) * a - 0.2121144) * a + 1.5707288;
     r *= sqrt(max(1.0 - a, 0.0));
@@ -125,9 +129,20 @@ float ssgiAcos(float x)
 }
 
 // ------------------------------------------------------------------------------ trace
-// tex0 = depth pyramid (linear view depth, min mips), tex1 = prepass normals (world, full resolution),
-// tex2 = last frame's color history (rgb pre-exposed, a = its view depth; mips).
+// tex0 = depth pyramid (linear view depth; a texel of mip k is the full-resolution pixel texel 2^k), tex1 = prepass
+// normals (world, full resolution), tex2 = last frame's color history (rgb pre-exposed, a = its view depth; mips).
 // outA = luminance SH, outB = (Co, Cg, visibility, view depth).
+//
+// Per slice and side: `steps` samples within the radius (denser near the pixel), then 2 far ones up to the far
+// reach (stratified in the logarithm of the distance), every distance jittered per pixel and frame, so the
+// accumulation covers the whole range evenly. A sample covers its own thickness; when it lies on the same surface
+// as the previous sample of its side (a wall, a ceiling, terrain: depths within the thickness plus 5%), it covers
+// everything between the two as well, so a big surface seen through sparse samples closes the hemisphere without
+// gaps for the sky to leak through (and without the noise of those gaps). Sectors nothing covers take the fallback in
+// their direction (the sky / AmbientLight; one function, where world-space GI would plug in). Where the march left
+// the screen before its reach, the sectors past the last thing it saw are not known: they take the fallback times
+// the openness of the directions that are known (a closed room stays dark at the screen's edges, open terrain
+// gets the sky), a smooth measure that changes slowly with the camera.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csSsgiTrace(uint3 id : SV_DispatchThreadID)
@@ -162,24 +177,29 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float historyRatio = sp.trace2.z;
     float historyMip = sp.trace2.w - 1.0;
     float pyramidMip = sp.light.w - 1.0;
-    float noise = ssgiNoise(float2(id.xy), sp.trace2.y);
-    float noise2 = ssgiNoise(float2(id.xy) + float2(17.0, 31.0), sp.trace2.y);
+    float bounce = sp.light.x;
+    float fallbackScale = sp.light.y;
+    float farPx = max(sp.filter.x, radiusPx * 2.0);
+    float farLog = log2(farPx / max(radiusPx, 1.0));
+    float noiseSlice = ssgiNoise(float2(id.xy), sp.trace2.y);
+    float noiseStep = ssgiHash(id.xy, sp.trace2.y);
 
     SsgiSH sh;
     sh.y = 0;
     sh.cocg = 0;
-    // what the screen shows (open sky and lit occluders): its average light stands in for the directions it
-    // cannot show (rays leaving the view in front of the screen's edge or behind the camera)
-    float3 knownLight = 0;
+    SsgiSH offSh;  // fallback of the directions past the screen's edge (times the openness at the end)
+    offSh.y = 0;
+    offSh.cocg = 0;
+    float3 knownLight = 0;  // light of the covered sectors whose history is valid, and their measure
     float knownWeight = 0.0;
-    float4 unknownBasis = 0;  // the harmonics basis of the unknown directions, weighted
-    float knownOpen = 0.0, knownClosed = 0.0, unknownOpen = 0.0;  // cosine-weighted measures
+    float4 holeBasis = 0;   // the harmonics basis of covered sectors without a valid history (a hole, the first frame), weighted
+    float visOpen = 0.0, visClosed = 0.0, visOff = 0.0;  // cosine-weighted measures (the visibility)
     float sliceMeasure = SSGI_PI / float(slices);  // dphi of one slice (both sides of it)
     const float sectorAngle = SSGI_PI / 32.0;
 
     for (int s = 0; s < slices; ++s)
     {
-        float phi = (float(s) + noise) / float(slices) * SSGI_PI;
+        float phi = (float(s) + noiseSlice) / float(slices) * SSGI_PI;
         float2 dir = float2(cos(phi), sin(phi));  // in uv units (y down)
         // the slice: its direction in view space (from where the screen direction goes at this depth)
         float3 towards = meScreenViewPosition(uv + dir * sp.full.zw * 4.0, depth, sp.uvToView) - P;
@@ -193,240 +213,177 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
         if (projLen < 1e-4)
             continue;
         projN /= projLen;
-        float n = (dot(projN, ortho) >= 0.0 ? 1.0 : -1.0) * ssgiAcos(clamp(dot(projN, V), -1.0, 1.0));
+        float n = (dot(projN, ortho) >= 0.0 ? 1.0 : -1.0) * ssgiAcos(dot(projN, V));
+        // the 4 groups of 8 sectors: |sin| of their angle from the view direction (the solid angle's measure in
+        // this parametrization) and the cosine to the normal (the visibility's weight)
+        float groupSin[4];
+        float groupCos[4];
+        for (int g = 0; g < 4; ++g)
+        {
+            float psi = (float(g) + 0.5) / 4.0 * SSGI_PI - SSGI_PI * 0.5;
+            groupSin[g] = abs(sin(psi + n));
+            groupCos[g] = cos(psi);
+        }
+        float u0 = ssgiSector(-n);  // the view direction
 
         uint occluded = 0u;
-        // per side: the sectors the screen cannot show (between the view direction and the last point the march
-        // saw: rays there leave the view in front of what the screen shows), and how much that counts
-        uint unknownBits[2];
-        float unknownWeight[2];
-        float u0 = (SSGI_PI * 0.5 - n) / SSGI_PI;  // the view direction in sector units: + side above, - side below
+        uint offscreen = 0u;
         for (int side = 0; side < 2; ++side)
         {
             float2 d = side == 0 ? dir : -dir;
             float sign = side == 0 ? 1.0 : -1.0;
-            // the screen edge along this direction, in pixels: when it is within 2x the radius the rays that leave
-            // the view there are unknown; beyond 4x the radius the far samples stopped before it (smooth in between)
-            float2 room = float2(d.x > 0.0 ? 1.0 - uv.x : uv.x, d.y > 0.0 ? 1.0 - uv.y : uv.y) * sp.full.xy;
-            float2 ad = max(abs(d), 1e-4);
-            float edgePx = min(room.x / ad.x, room.y / ad.y);
-            unknownWeight[side] = 1.0;
-            float prevPx = 0.0;
-            float lastTheta = sign * SSGI_PI;  // nothing seen: the whole side unknown
-            bool lastSky = false;              // the last thing the march saw was the sky (the open sky goes on past it)
-            // steps samples within the radius (denser near the pixel), then 2 far ones (coarse mips): a ceiling or a
-            // wall beyond the radius still closes the hemisphere. The first far one anywhere between the radius and the
-            // screen's edge (evenly in the logarithm of the distance, a new place every frame), the second at the edge
-            // (the last thing the screen shows that way: a wall, a ceiling, the sky; beyond it the screen cannot say).
-            // (The first far one used to be always at 2-3x the radius: what lay between the radius and there, or
-            // further, was never seen, and a bright patch or a dark object at exactly that distance drew rings.)
-            float farLog = log2(max(edgePx - 2.0, radiusPx + 1.0) / max(radiusPx + float(steps), 1.0));
+            float uLast = u0;  // the last direction the march saw (nothing yet: the view direction)
+            bool left = false;
+            bool havePrev = false;
+            float prevDepth = 0.0, prevU = 0.0, prevPx = 0.0;
             for (int i = 0; i < steps + 2; ++i)
             {
-                float t = (float(i) + frac(noise2 + float(i) * 0.618034)) / float(steps);
-                float px = i < steps ? t * t * radiusPx + float(i) + 1.0
-                                     : i == steps ? (radiusPx + float(steps)) * exp2(farLog * frac(noise2 * 7.0 + noise)) : edgePx - 2.0;
-                if (i >= steps)
+                float jitter = frac(noiseStep + float(i) * 0.618034);
+                float px;
+                if (i < steps)
                 {
-                    px = min(px, edgePx - 2.0);
-                    if (px <= prevPx + 1.0)
-                        continue;
+                    float t = (float(i) + jitter) / float(steps);
+                    px = max(t * t * radiusPx, float(i) + 1.0);
                 }
+                else
+                {
+                    px = radiusPx * exp2(farLog * (float(i - steps) + jitter) * 0.5);
+                }
+                if (px <= prevPx + 0.5)
+                    continue;
                 prevPx = px;
                 float2 suv = uv + d * px * sp.full.zw;
-                if (any(suv < 0.0) || any(suv > 1.0))
+                if (any(suv < 0.0) || any(suv >= 1.0))
+                {
+                    left = true;
                     break;
-                float mip = clamp(floor(log2(max(px, 1.0))) - 2.0, 0.0, pyramidMip);
-
-                float2 mipSize = max(floor(sp.full.xy / exp2(mip)), 1.0);
-                int2 texel = min(int2(suv * sp.full.xy) >> int(mip), int2(mipSize) - 1);  // (texel t of mip k = pixel t 2^k)
+                }
+                float mip = clamp(floor(log2(px)) - 3.0, 0.0, pyramidMip);
+                int2 mipSize = max(int2(sp.full.xy) >> int(mip), int2(1, 1));
+                int2 texel = min(int2(suv * sp.full.xy) >> int(mip), mipSize - 1);
+                int2 spx = texel << int(mip);  // the full-resolution pixel the texel holds
+                float2 tuv = (float2(spx) + 0.5) * sp.full.zw;
                 float sd = tex0.Load(int3(texel, int(mip))).r;
                 if (meScreenIsSky(sd))
                 {
-                    // the sky: rays toward it escape (open), up to the direction of that pixel's camera ray
-                    lastTheta = sign * ssgiAcos(clamp(dot(normalize(meScreenViewRay(suv, sp.uvToView)), V), -1.0, 1.0));
-                    lastSky = true;
+                    // the sky: rays toward it escape, up to the direction of that pixel's camera ray
+                    uLast = ssgiSector(sign * ssgiAcos(dot(normalize(meScreenViewRay(tuv, sp.uvToView)), V)) - n);
+                    havePrev = false;
                     continue;
                 }
-                float2 tuv = (float2(texel) * exp2(mip) + 0.5) * sp.full.zw;  // (the full-resolution pixel the texel holds)
                 float3 S = meScreenViewPosition(tuv, sd, sp.uvToView);
                 float3 delta = S - P;
                 float len = length(delta);
                 if (len < 1e-4)
                     continue;
                 float3 front = delta / len;
-                float thetaFront = sign * ssgiAcos(clamp(dot(front, V), -1.0, 1.0));
-                lastTheta = thetaFront;
-                lastSky = false;
-                if (dot(delta, N) < 0.01 * len)  // in this pixel's tangent plane (or below): no occluder
+                float uFront = ssgiSector(sign * ssgiAcos(dot(front, V)) - n);
+                // on one surface with the previous sample: the surface between them covers what lies between
+                bool joined = havePrev && abs(sd - prevDepth) < thickness + 0.05 * sd;
+                float uPrev = prevU;
+                havePrev = true;
+                prevDepth = sd;
+                prevU = uFront;
+                uLast = uFront;
+                if (!joined && dot(delta, N) < 0.01 * len)  // in this pixel's tangent plane (or below), alone: no occluder
                     continue;
-                // the assumed thickness: the setting near the pixel; far samples are more likely walls than posts, and
-                // the samples get sparse far away (a thin shell there would let the fallback through the gaps)
-                float thick = max(thickness, 0.3 * len);
-                float3 back = normalize(S + normalize(S) * thick - P);
-                float thetaBack = sign * ssgiAcos(clamp(dot(back, V), -1.0, 1.0));
-                float a = (clamp(min(thetaFront, thetaBack) - n, -SSGI_PI * 0.5, SSGI_PI * 0.5) + SSGI_PI * 0.5) / SSGI_PI;
-                float b = (clamp(max(thetaFront, thetaBack) - n, -SSGI_PI * 0.5, SSGI_PI * 0.5) + SSGI_PI * 0.5) / SSGI_PI;
-                // the two far samples close everything below them like a classic horizon (far away the screen shows big
-                // surfaces: walls, a ceiling, terrain, and two samples cannot cover them sector by sector), but only when
-                // they hit a big surface: the screen beside them (across the slice, a third of their distance away) at
-                // about their depth. A character or a post there is a narrow thing and only covers its thickness. (A far
-                // sample at a fixed distance that closed everything when it hit something drew rings around every object:
-                // the floor at that distance from a character went dark, nearer and farther not, and the rings moved
-                // and flickered with it. Every sample past the radius was a horizon too: a dark halo on the wall far
-                // behind a character.)
-                bool horizon = false;
-                if (i >= steps)
+                float3 back = normalize(S + normalize(S) * (thickness + 0.05 * len) - P);
+                float uBack = ssgiSector(sign * ssgiAcos(dot(back, V)) - n);
+                float a = min(uFront, uBack), b = max(uFront, uBack);
+                if (joined)
                 {
-                    float2 across = float2(-d.y, d.x) * (px * 0.33) * sp.full.zw;
-                    horizon = true;
-                    for (int k = 0; k < 2; ++k)
-                    {
-                        float2 nuv = clamp(suv + (k == 0 ? across : -across), 0.0, 1.0);
-                        float nd = tex0.Load(int3(min(int2(nuv * sp.full.xy) >> int(mip), int2(mipSize) - 1), int(mip))).r;
-                        horizon = horizon && !meScreenIsSky(nd) && abs(nd - sd) < 0.2 * sd + thick;
-                    }
+                    a = min(a, uPrev);
+                    b = max(b, uPrev);
                 }
-                uint mask = !horizon ? ssgiSectors(a, b) : side == 0 ? ssgiSectors(a, 1.0) : ssgiSectors(0.0, b);
+                uint mask = ssgiSectors(a, b);
                 uint fresh = mask & ~occluded;
                 occluded |= mask;
                 if (fresh == 0u)
                     continue;
+                float weight = 0.0;
+                for (int g = 0; g < 4; ++g)
+                    weight += float(countbits((fresh >> uint(g * 8)) & 0xFFu)) * groupSin[g];
+                weight *= sectorAngle * sliceMeasure;
+
                 // light from the sample's surface toward this pixel: last frame's color there
                 float3 dirWS = normalize(mul(invView, float4(front, 0.0)).xyz);
-                float3 sampleWS = mul(invView, float4(S, 1.0)).xyz;
-                float3 radiance;
-                float prevDepth;
-                float2 puv = meScreenPrevUv(sampleWS, prevViewProj, prevDepth);
-                float2 edge = min(puv, 1.0 - puv);
-                float onScreen = saturate(min(edge.x, edge.y) * 20.0);
                 float valid = 0.0;
-                float3 screenLight = 0;
-                if (historyRatio > 0.0 && onScreen > 0.0)
+                float3 radiance = 0;
+                if (historyRatio > 0.0)
                 {
-                    float hmip = min(mip, historyMip);  // (the same mip as the depth: its alpha is the same pixel's depth)
-                    // the texel itself (not filtered: its alpha is the depth of one pixel, the one the sample stands for)
-                    float2 hsize = max(floor(sp.full.xy / exp2(hmip)), 1.0);
-                    float4 hist = tex2.Load(int3(min(int2(puv * sp.full.xy) >> int(hmip), int2(hsize) - 1), int(hmip)));
-                    // a hole in the history (freshly uncovered): its depth does not match where the sample was
-                    valid = saturate(1.5 - abs(hist.a - prevDepth) / max(prevDepth, 1e-3) * 5.0) * onScreen;
-                    // the sample's surface must face this pixel (its back gives no light, it only occludes)
-                    float3 sn = tex1.Load(int3(int2(suv * sp.full.xy), 0)).xyz * 2.0 - 1.0;
-                    float facing = dot(sn, sn) > 0.25 ? saturate(-dot(normalize(sn), dirWS) * 4.0 + 0.25) : 1.0;
-                    screenLight = hist.rgb * (historyRatio * sp.light.x) * facing;
+                    float3 sampleWS = mul(invView, float4(S, 1.0)).xyz;
+                    float prevDepthW;
+                    float2 puv = meScreenPrevUv(sampleWS, prevViewProj, prevDepthW);
+                    float2 edge = min(puv, 1.0 - puv);
+                    float onScreen = saturate(min(edge.x, edge.y) * 50.0);
+                    if (onScreen > 0.0)
+                    {
+                        // a hole in the history (freshly uncovered): the depth of the pixel it lands on (mip 0: the
+                        // exact pixel, valid however the camera moved; a coarse mip's depth is one pixel of a block that
+                        // no longer lines up after the camera moved, and every far sample was a "hole" in motion)
+                        int2 hp = clamp(int2(puv * sp.full.xy), int2(0, 0), int2(sp.full.xy) - 1);
+                        float histDepth = tex2.Load(int3(hp, 0)).a;
+                        float rel = abs(histDepth - prevDepthW) / max(prevDepthW, 1e-3);
+                        valid = saturate(2.0 - rel * 10.0) * onScreen;
+                        // the light: filtered, from a mip that grows with the distance (a point load of a coarse
+                        // mip jumped from block to block as the image moved: blotches crawling with the camera)
+                        float hmip = clamp(log2(px) - 4.0, 0.0, historyMip);
+                        float3 hist = tex2.SampleLevel(linearSampler, puv, hmip).rgb;
+                        // the sample's surface must face this pixel (its back gives no light, it only occludes)
+                        float3 sn = tex1.Load(int3(spx, 0)).xyz * 2.0 - 1.0;
+                        float facing = dot(sn, sn) > 0.25 ? saturate(-dot(normalize(sn), dirWS) * 4.0 + 0.25) : 1.0;
+                        radiance = hist * (historyRatio * bounce) * facing;
+                    }
                 }
-                // where the history does not know the surface (a hole, the screen's edge, the first frame) it gets the
-                // average light of what is known, like the directions the screen cannot show (unknownBasis), and counts
-                // as dark in that average (the sky there would light a closed room)
-                radiance = screenLight;
-                if (historyRatio <= 0.0)  // no color history at all (the first frame after a cut): the fallback, no black frame
-                {
-                    radiance = meIndirectFallback(positionWS, dirWS) * sp.light.y;
-                    valid = 1.0;
-                }
-                float thetaMid = 0.5 * (thetaFront + thetaBack);
-                float weight = float(ssgiBits(fresh)) * sectorAngle * abs(sin(thetaMid)) * sliceMeasure;
                 ssgiAdd(sh, radiance, dirWS, weight * valid);
                 knownLight += radiance * (weight * valid);
-                knownWeight += weight;
-                unknownBasis += (weight * (1.0 - valid)) * float4(SSGI_Y0, SSGI_Y1 * dirWS);
+                knownWeight += weight * valid;
+                holeBasis += (weight * (1.0 - valid)) * float4(SSGI_Y0, SSGI_Y1 * dirWS);
             }
-            float uLast = (clamp(lastTheta - n, -SSGI_PI * 0.5, SSGI_PI * 0.5) + SSGI_PI * 0.5) / SSGI_PI;
-            unknownBits[side] = (side == 0 ? ssgiSectors(u0, uLast) : ssgiSectors(uLast, u0)) & ~occluded;
-            // the march ends at the screen's edge: past the last surface it saw there (toward this side's horizon) the
-            // screen shows nothing either. Open sky only if the sky was the last thing seen; otherwise unknown (a closed
-            // room's walls near the top of the screen took the sky's light there: a band that moved with the camera)
-            if (!lastSky)
-                unknownBits[side] |= (side == 0 ? ssgiSectors(uLast, 1.0) : ssgiSectors(0.0, uLast)) & ~occluded;
+            // the march left the screen before its reach: past the last thing it saw (toward this side's horizon)
+            // the screen cannot say what is there
+            if (left)
+                offscreen |= side == 0 ? ssgiSectors(uLast, 1.0) : ssgiSectors(0.0, uLast);
         }
-        // sectors nothing covered: the fallback in their direction (4 groups of 8), and the visibility. Directions
-        // the screen cannot show (unknownBits) take the average light of the ones it shows (unknownBasis)
+        // sectors nothing covered: the fallback in their direction (4 groups of 8), and the visibility
+        offscreen &= ~occluded;
         for (int g = 0; g < 4; ++g)
         {
-            float psi = (float(g) + 0.5) / 4.0 * SSGI_PI - SSGI_PI * 0.5;
-            float theta = psi + n;
-            float measure = abs(sin(theta)) * cos(psi) * projLen;
             uint shift = uint(g * 8);
-            float closed = float(ssgiBits((occluded >> shift) & 0xFFu));
-            float openAll = float(ssgiBits((~occluded >> shift) & 0xFFu));
-            float dark = float(ssgiBits(((unknownBits[0] & ~occluded) >> shift) & 0xFFu)) * unknownWeight[0] +
-                         float(ssgiBits(((unknownBits[1] & ~occluded) >> shift) & 0xFFu)) * unknownWeight[1];
-            float open = openAll - dark;
-            float3 dirView = V * cos(theta) + ortho * sin(theta);
-            knownClosed += closed * measure;
-            knownOpen += open * measure;
-            unknownOpen += dark * measure;
-            if (openAll > 0.0)
+            float closed = float(countbits((occluded >> shift) & 0xFFu));
+            float off = float(countbits((offscreen >> shift) & 0xFFu));
+            float open = 8.0 - closed - off;
+            float measure = groupSin[g] * groupCos[g] * projLen;
+            visClosed += closed * measure;
+            visOpen += open * measure;
+            visOff += off * measure;
+            if (open + off > 0.0)
             {
+                float theta = (float(g) + 0.5) / 4.0 * SSGI_PI - SSGI_PI * 0.5 + n;
+                float3 dirView = V * cos(theta) + ortho * sin(theta);
                 float3 dirWS = normalize(mul(invView, float4(dirView, 0.0)).xyz);
-                float3 light = meIndirectFallback(positionWS, dirWS) * sp.light.y;
-                float w = sectorAngle * abs(sin(theta)) * sliceMeasure;
-                if (open > 0.0)
-                {
-                    ssgiAdd(sh, light, dirWS, open * w);
-                    knownLight += light * (open * w);
-                    knownWeight += open * w;
-                }
-                unknownBasis += dark * w * float4(SSGI_Y0, SSGI_Y1 * dirWS);
+                float3 light = meIndirectFallback(positionWS, dirWS) * fallbackScale;
+                float w = sectorAngle * groupSin[g] * sliceMeasure;
+                ssgiAdd(sh, light, dirWS, open * w);
+                ssgiAdd(offSh, light, dirWS, off * w);
             }
         }
     }
-    // off-screen directions: assumed as open as the ones the screen showed (a closed room seen from inside
-    // stays dark where the camera does not look; open terrain gets the sky). Little or nothing known (a floor at
-    // the bottom of the screen: its directions show only floor or leave the screen): the light of what the screen
-    // shows around it, last frame's color history at its coarsest mip (in a room the room, outdoors with the sky
-    // in it), not the sky itself (that lit the floor of a closed room blue at the screen's corners)
-    float openness = knownOpen + knownClosed > 1e-4 ? knownOpen / (knownOpen + knownClosed) : 1.0;
-    float3 around = meIndirectFallback(positionWS, nWS) * sp.light.y;
-    if (historyRatio > 0.0)
-    {
-        float prevDepthP;
-        float2 puvP = saturate(meScreenPrevUv(positionWS, prevViewProj, prevDepthP));
-        around = tex2.SampleLevel(linearSampler, puvP, historyMip).rgb * (historyRatio * sp.light.x);  // (filtered: no blocks)
-    }
-    float3 unknownLight = lerp(around, knownWeight > 1e-6 ? knownLight / knownWeight : around, saturate(knownWeight / (0.1 * SSGI_PI)));
-    float3 ycc = meRgbToYCoCg(unknownLight);
-    sh.y += ycc.x * unknownBasis;
-    sh.cocg += ycc.yz * unknownBasis.x;
-    float total = knownOpen + knownClosed + unknownOpen;
-    float visibility = total > 0.0 ? saturate((knownOpen + unknownOpen * openness) / total) : 1.0;
+    // the openness of the known directions: the unknown ones are assumed as open (closed room: dark, terrain: sky)
+    float openness = visOpen + visClosed > 1e-4 ? visOpen / (visOpen + visClosed) : 1.0;
+    sh.y += offSh.y * openness;
+    sh.cocg += offSh.cocg * openness;
+    // covered sectors without a valid history: the average light of the covered ones with it, or (little known)
+    // the fallback toward the normal times the openness
+    float3 around = meIndirectFallback(positionWS, nWS) * (fallbackScale * openness);
+    float3 holeLight = knownWeight > 1e-6 ? lerp(around, knownLight / knownWeight, saturate(knownWeight / (0.1 * SSGI_PI))) : around;
+    float3 ycc = meRgbToYCoCg(holeLight);
+    sh.y += ycc.x * holeBasis;
+    sh.cocg += ycc.yz * holeBasis.x;
+    float total = visOpen + visClosed + visOff;
+    float visibility = total > 0.0 ? saturate((visOpen + visOff * openness) / total) : 1.0;
     outA.Store(id.xy, sh.y);
     outB.Store(id.xy, float4(sh.cocg, visibility, depth));
-}
-
-// The raw luminance averaged over the surface around a pixel (4 taps on a disk of 0.3 sp.filter.x low-resolution
-// pixels, turned per frame, weighted by the distance from this pixel's plane), the spread of the taps (the
-// noise of one sample) and their weight.
-void ssgiGatherLuminance(uint2 id, float depth, float3 normal, out float mean, out float spread, out float weight)
-{
-    int2 size = int2(sp.low.xy);
-    float2 uv0 = (float2(id) * sp.light.z + 0.5) * sp.full.zw;
-    float3 p0 = meScreenViewPosition(uv0, depth, sp.uvToView);
-    float3 n0v = normalize(mul(meViewMatrix(), float4(normal, 0.0)).xyz);
-    float y = tex2.Load(int3(id, 0)).x;
-    float sum = y, sum2 = y * y, sumW = 1.0;
-    float turn = ssgiHash(uint2(7u, 3u), sp.trace2.y) * 6.2831853;  // (one turn per frame: neighbors read neighbors, the cache helps)
-    for (int k = 0; k < 4; ++k)
-    {
-        float r = max(sp.filter.x * 0.3, 1.5) * sqrt((float(k) + 0.5) / 4.0);  // (small: the long history it is compared with is sharp)
-        float angle = float(k) * 2.3999632 + turn;
-        int2 q = int2(id) + int2(round(float2(cos(angle), sin(angle)) * r));
-        if (any(q < 0) || any(q >= size))
-            continue;
-        float qd = tex3.Load(int3(q, 0)).w;
-        if (meScreenIsSky(qd))
-            continue;
-        int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
-        float3 pq = meScreenViewPosition((float2(fq) + 0.5) * sp.full.zw, qd, sp.uvToView);
-        float w = exp(-abs(dot(n0v, pq - p0)) / max(depth, 1e-3) * 60.0);
-        float v = tex2.Load(int3(q, 0)).x;
-        sum += v * w;
-        sum2 += v * v * w;
-        sumW += w;
-    }
-    mean = sum / sumW;
-    spread = sqrt(max(sum2 / sumW - mean * mean, 0.0));
-    weight = sumW;
 }
 
 // ------------------------------------------------------------------------------ temporal accumulation
@@ -434,47 +391,32 @@ void ssgiGatherLuminance(uint2 id, float depth, float3 normal, out float mean, o
 // tex5 = history B, tex6 = history C, tex7 (binding 8) = motion vectors (full resolution).
 [[vk::binding(8, 1)]] Texture2D<float4> tex7;
 
-// The history fix: a pixel with a young history (just uncovered, after a cut, after a big change of the light)
-// would show its own few samples, noise the bounce then carries around the room for seconds (the next frames
-// gather light from this one). A wide gather of the raw samples on the same surface stands in for them
-// (8 taps on a disk of sp.filter.x low-resolution pixels, turned per 4 x 4 block and frame, weighted by the
-// distance from this pixel's plane and the normal), less and less up to sp.filter.y frames of history.
-void ssgiHistoryFix(uint2 id, float depth, float3 normal, float histLen, inout float4 a, inout float4 b)
+// The raw luminance (L0) averaged over the surface around a pixel: 3 x 3 taps two low-resolution pixels apart,
+// weighted by the distance from this pixel's plane, and the taps' weight.
+float ssgiRawMean(uint2 id, float depth, float3 normal, out float weight)
 {
     int2 size = int2(sp.low.xy);
-    float2 uv0 = (float2(id) * sp.light.z + 0.5) * sp.full.zw;
+    float2 uv0 = (float2(ssgiFullPixel(id)) + 0.5) * sp.full.zw;
     float3 p0 = meScreenViewPosition(uv0, depth, sp.uvToView);
     float3 n0v = normalize(mul(meViewMatrix(), float4(normal, 0.0)).xyz);
-    float4 sumA = a, sumB = b;  // the pixel itself, weight 1
-    float sumW = 1.0;
-    float turn = ssgiHash(id >> 2u, sp.trace2.y) * 6.2831853;  // (per 4 x 4 block: coherent reads within it)
-    float radius = sp.filter.x;
-    for (int k = 0; k < 8; ++k)
-    {
-        float r = radius * sqrt((float(k) + 0.5) / 8.0);
-        float angle = float(k) * 2.3999632 + turn;  // golden angle spiral
-        int2 q = int2(id) + int2(round(float2(cos(angle), sin(angle)) * r));
-        if (any(q < 0) || any(q >= size))
-            continue;
-        float4 qa = tex2.Load(int3(q, 0));
-        float4 qb = tex3.Load(int3(q, 0));
-        if (meScreenIsSky(qb.w))
-            continue;
-        int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
-        float3 pq = meScreenViewPosition((float2(fq) + 0.5) * sp.full.zw, qb.w, sp.uvToView);
-        float plane = abs(dot(n0v, pq - p0)) / max(depth, 1e-3);
-        float3 nq = tex1.Load(int3(fq, 0)).xyz * 2.0 - 1.0;
-        float facing = dot(nq, nq) > 0.25 ? saturate(dot(normalize(nq), normal)) : 1.0;
-        float w = exp(-plane * 60.0) * facing * facing * facing * facing;
-        sumA += qa * w;
-        sumB += qb * w;
-        sumW += w;
-    }
-    float keep = saturate((histLen - 1.0) / max(sp.filter.y - 1.0, 1.0));  // how much of the pixel's own sample
-    float depthKeep = b.w;
-    a = lerp(sumA / sumW, a, keep);
-    b = lerp(sumB / sumW, b, keep);
-    b.w = depthKeep;
+    float sum = 0.0, sumW = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+        {
+            int2 q = int2(id) + int2(x, y) * 2;
+            if (any(q < 0) || any(q >= size))
+                continue;
+            float qd = tex3.Load(int3(q, 0)).w;
+            if (meScreenIsSky(qd))
+                continue;
+            int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
+            float3 pq = meScreenViewPosition((float2(fq) + 0.5) * sp.full.zw, qd, sp.uvToView);
+            float w = exp(-abs(dot(n0v, pq - p0)) / max(depth, 1e-3) * 60.0);
+            sum += tex2.Load(int3(q, 0)).x * w;
+            sumW += w;
+        }
+    weight = sumW;
+    return sumW > 1e-4 ? sum / sumW : tex2.Load(int3(id, 0)).x;
 }
 
 [shader("compute")]
@@ -489,16 +431,15 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     float depth = rawB.w;
     int2 fp = min(ssgiFullPixel(id.xy), int2(sp.full.xy) - 1);
     float2 uv = (float2(fp) + 0.5) * sp.full.zw;
+    bool sky = meScreenIsSky(depth);
     float3 normal = float3(0, 1, 0);
-    if (!meScreenIsSky(depth))
+    if (!sky)
         normal = ssgiNormal(fp, meScreenViewPosition(uv, depth, sp.uvToView));
-    float maxHistory = sp.temporal.x;
     float4 outAv = rawA;
     float4 outBv = rawB;
-    float histLen = meScreenIsSky(depth) ? 0.0 : 1.0;  // this frame alone counts as one
-    bool accumulated = false;
-    float fastY0 = 0.0;
-    if (sp.temporal.y < 0.5 && sp.temporal.w < 1.5 && !meScreenIsSky(depth))
+    float histLen = sky ? 0.0 : 1.0;  // this frame alone counts as one
+    float moment = rawA.x * rawA.x;
+    if (sp.temporal.y < 0.5 && sp.temporal.w < 1.5 && !sky)
     {
         // last frame's texels where this pixel was (bilinear, each weighted by how well depth and normal match)
         float2 motion = tex7.Load(int3(fp, 0)).xy;
@@ -507,7 +448,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
         float4 bilinear;
         meScreenBilinearLow(prevUv, sp.full.xy, sp.light.z, texel, bilinear);
         float4 histA = 0, histB = 0;
-        float histLength = 0.0, histFast = 0.0, weights = 0.0;
+        float histLength = 0.0, histMoment = 0.0, weights = 0.0;
         for (int i = 0; i < 4; ++i)
         {
             int2 q = texel + ME_SCREEN_TAP[i];
@@ -521,64 +462,53 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             histA += tex4.Load(int3(q, 0)) * w;
             histB += hb * w;
             histLength += hc.z * 255.0 * w;
-            histFast += hc.w * w;
+            histMoment += hc.w * w;
             weights += w;
         }
         if (weights > 0.05)
         {
             // (in last frame's pre-exposed units: into this frame's)
-            histA *= sp.filter.w / weights;
-            histB.xy *= sp.filter.w / weights;
+            float e = sp.filter.w;
+            histA *= e / weights;
+            histB.xy *= e / weights;
             histB.zw /= weights;
-            histFast *= sp.filter.w / weights;
+            histMoment *= e * e / weights;
             histLength /= weights;
-            // two histories of the luminance: the long one (what is shown: little noise) and a fast one of a few
-            // frames of the raw luminance averaged over the surface around the pixel (little noise too, little
-            // detail). When the light changes (a lamp, the sun patch moving, the bounce settling after something
-            // passed by: the bounce goes through last frame's image, so with the long history alone it settles over
-            // seconds) and the long one is further from the fast one than k times the fast one's noise (plus a
-            // twentieth), the long one is counted shorter: it takes the new samples in faster (and a short history
-            // gets the history fix: smooth). Neither history is clamped: with a few samples per pixel the noise is
-            // skewed (rare bright samples from sunlit patches), clamping to a noisy range darkened the result, and
-            // the raw neighborhood's range jumped from pixel to pixel into crawling blotches
-            float gathered, spread, gatheredWeight;
-            ssgiGatherLuminance(id.xy, depth, normal, gathered, spread, gatheredWeight);
-            float fastLen = min(histLength + 1.0, sp.filter.z);
-            fastY0 = lerp(histFast, gathered, 1.0 / fastLen);
-            // (k times the fast one's noise, plus a twentieth: a wider window, both histories' noise times 2-3, let
-            // the bounce settle for seconds after something passed by)
-            float window = sp.temporal.z * spread / sqrt(gatheredWeight * fastLen) + 0.05 * abs(fastY0);
-            float lag = abs(histA.x - fastY0);
-            if (lag > window)
-                histLength = min(histLength, max(sp.filter.z, histLength * window / lag));
-            histLen = min(histLength + 1.0, maxHistory);
-            float4 newA = rawA, newB = rawB;
-            if (histLen < sp.filter.y)
-                ssgiHistoryFix(id.xy, depth, normal, histLen, newA, newB);
+            // anti-lag: the light changed (a lamp, the sun, something passing by) when the history is further from
+            // this frame's samples averaged over the surface around the pixel than their noise allows. The noise is
+            // the history's own (its variance over time: rare bright samples included, so a dark neighborhood
+            // without one of them does not count as a change), divided by the taps averaged. Only a history of a
+            // few frames knows its variance; a younger one is short anyway.
+            if (histLength >= 4.0)
+            {
+                float tapsWeight;
+                float mean = ssgiRawMean(id.xy, depth, normal, tapsWeight);
+                float sigma = sqrt(max(histMoment - histA.x * histA.x, 0.0) / max(tapsWeight, 1.0));
+                float tolerance = sp.temporal.z * sigma + 0.1 * abs(histA.x) + 1e-5;
+                float excess = abs(histA.x - mean) - tolerance;
+                if (excess > 0.0)
+                {
+                    float keep = tolerance / (tolerance + excess);
+                    histLength = max(histLength * keep * keep, 1.0);
+                }
+            }
+            histLen = min(histLength + 1.0, sp.temporal.x);
             float alpha = 1.0 / histLen;
-            outAv = lerp(histA, newA, alpha);
-            outBv = float4(lerp(histB.xyz, newB.xyz, alpha), depth);
-            accumulated = true;
+            outAv = lerp(histA, rawA, alpha);
+            outBv = float4(lerp(histB.xyz, rawB.xyz, alpha), depth);
+            moment = lerp(histMoment, moment, alpha);
         }
-        else
-        {
-            histLen = 1.0;
-        }
-    }
-    if (!accumulated && !meScreenIsSky(depth) && sp.temporal.w < 1.5)
-        ssgiHistoryFix(id.xy, depth, normal, 1.0, outAv, outBv);  // no history (uncovered, a cut): the wide gather alone
-    if (!accumulated && !meScreenIsSky(depth))
-    {
-        float spread, gatheredWeight;
-        ssgiGatherLuminance(id.xy, depth, normal, fastY0, spread, gatheredWeight);
     }
     outA.Store(id.xy, outAv);
     outB.Store(id.xy, outBv);
-    outC.Store(id.xy, float4(meOctEncode(normal), saturate(histLen / 255.0), fastY0));
+    outC.Store(id.xy, float4(meOctEncode(normal), saturate(histLen / 255.0), min(moment, 60000.0)));
 }
 
 // ------------------------------------------------------------------------------ spatial filter
-// tex2 = A, tex3 = B, tex4 = C (this frame, after accumulation or the last filter step).
+// tex2 = A, tex3 = B, tex4 = C (after accumulation: normal, history length, the luminance's second moment).
+// Edge-stopping on the luminance against its noise (the variance from the accumulation, or, while the history is
+// young, from the 3 x 3 taps themselves), not against the pixel's own value: a dark pixel's own value made the
+// tolerance tiny exactly where the noise is strongest, and dark areas kept their noise as blotches.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csSsgiFilter(uint3 id : SV_DispatchThreadID)
@@ -595,41 +525,65 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
         outB.Store(id.xy, b0);
         return;
     }
-    float2 uv0 = (float2(id.xy) * sp.light.z + 0.5) * sp.full.zw;
+    float2 uv0 = (float2(ssgiFullPixel(id.xy)) + 0.5) * sp.full.zw;
     float3 p0 = meScreenViewPosition(uv0, b0.w, sp.uvToView);
     float3 n0 = meOctDecode(c0.xy);
     float3 n0v = normalize(mul(meViewMatrix(), float4(n0, 0.0)).xyz);
     float history = c0.z * 255.0;
-    // little history (just uncovered): a wider luminance tolerance, so the filter blurs the noise more
-    float lumTolerance = max(a0.x, 1e-4) * sp.filter.y * (1.0 + 4.0 / (1.0 + history));
     int step = int(sp.filter.x);
+    const float kernel[3] = { 0.25, 0.5, 0.25 };
+
+    float4 ta[9];
+    float4 tb[9];
+    float tw[9];  // kernel x geometry
+    float sumG = 0.0, sumY = 0.0, sumY2 = 0.0;
+    for (int k = 0; k < 9; ++k)
+    {
+        int x = k % 3 - 1, y = k / 3 - 1;
+        tw[k] = 0.0;
+        ta[k] = 0;
+        tb[k] = 0;
+        int2 q = int2(id.xy) + int2(x, y) * step;
+        if (any(q < 0) || any(q >= size))
+            continue;
+        float4 a = tex2.Load(int3(q, 0));
+        float4 b = tex3.Load(int3(q, 0));
+        if (meScreenIsSky(b.w))
+            continue;
+        float4 c = tex4.Load(int3(q, 0));
+        float2 uvq = (float2(ssgiFullPixel(uint2(q))) + 0.5) * sp.full.zw;
+        float3 pq = meScreenViewPosition(uvq, b.w, sp.uvToView);
+        // distance from the plane of this pixel (not the depth difference: a floor seen at a grazing
+        // angle changes depth fast but stays in its plane)
+        float plane = abs(dot(n0v, pq - p0)) / max(b0.w, 1e-3);
+        float w = kernel[x + 1] * kernel[y + 1] * exp(-plane * 60.0) * pow(saturate(dot(n0, meOctDecode(c.xy))), 8.0);
+        ta[k] = a;
+        tb[k] = b;
+        tw[k] = w;
+        sumG += w;
+        sumY += a.x * w;
+        sumY2 += a.x * a.x * w;
+    }
+    // the luminance's noise: over time (from about 4 frames of history on), the taps' spread while it is younger
+    float variance = max(c0.w - a0.x * a0.x, 0.0);
+    if (sumG > 1e-6)
+    {
+        float m = sumY / sumG;
+        float spatial = max(sumY2 / sumG - m * m, 0.0);
+        variance = lerp(max(variance, spatial), variance, saturate((history - 1.0) / 3.0));
+    }
+    float tolerance = sp.filter.y * sqrt(variance) + 0.05 * abs(a0.x) + 1e-5;
     float4 sumA = 0, sumB = 0;
     float sumW = 0.0;
-    const float kernel[3] = { 0.25, 0.5, 0.25 };
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x)
-        {
-            int2 q = int2(id.xy) + int2(x, y) * step;
-            if (any(q < 0) || any(q >= size))
-                continue;
-            float4 a = tex2.Load(int3(q, 0));
-            float4 b = tex3.Load(int3(q, 0));
-            float4 c = tex4.Load(int3(q, 0));
-            if (meScreenIsSky(b.w))
-                continue;
-            float2 uvq = (float2(q) * sp.light.z + 0.5) * sp.full.zw;
-            float3 pq = meScreenViewPosition(uvq, b.w, sp.uvToView);
-            // distance from the plane of this pixel (not the depth difference: a floor seen at a grazing
-            // angle changes depth fast but stays in its plane)
-            float plane = abs(dot(n0v, pq - p0)) / max(b0.w, 1e-3);
-            float w = kernel[x + 1] * kernel[y + 1];
-            w *= exp(-plane * 60.0);
-            w *= pow(saturate(dot(n0, meOctDecode(c.xy))), 8.0);
-            w *= exp(-abs(a.x - a0.x) / lumTolerance);
-            sumA += a * w;
-            sumB += b * w;
-            sumW += w;
-        }
+    for (int k = 0; k < 9; ++k)
+    {
+        if (tw[k] <= 0.0)
+            continue;
+        float w = tw[k] * exp(-abs(ta[k].x - a0.x) / tolerance);
+        sumA += ta[k] * w;
+        sumB += tb[k] * w;
+        sumW += w;
+    }
     float4 outAv = sumW > 1e-6 ? sumA / sumW : a0;
     float4 outBv = sumW > 1e-6 ? sumB / sumW : b0;
     outBv.w = b0.w;  // the depth stays the pixel's own (upsampling compares it)
