@@ -370,6 +370,7 @@ void testCulling() {
 
 int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
+bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 
 void countingSink(LogLevel level, std::string_view message) {
     if (level == LogLevel::Error && (message.find("[vulkan]") != std::string_view::npos || message.find("[webgpu]") != std::string_view::npos))
@@ -469,6 +470,17 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
+    if (g_ssgiOnly) {
+        testScreenSpaceGI(app, scene, outPrefix, compat);
+        testScreenSpaceGIStability(app, scene, outPrefix);
+        app.device().waitIdle();
+        scene.shutdown();
+        app.shutdown();
+        std::printf("  vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");
+        CHECK(g_vulkanErrors == 0);
+        setLogSink(nullptr);
+        return 0;
+    }
 
     SceneView view;
     view.cameraPosition = {0, 14, 16};
@@ -1511,6 +1523,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
 
     testScreenSpaceGI(app, scene, outPrefix, compat);
+    testScreenSpaceGIStability(app, scene, outPrefix);
 
     app.device().waitIdle();
     scene.shutdown();
@@ -1825,6 +1838,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpuOut = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
+        else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());

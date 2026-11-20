@@ -79,14 +79,14 @@ Bez SSGI rozproszone światło otoczenia przychodzi z nieba (albo z `AmbientLigh
 
 **Kto korzysta:** materiały Shader Graph z oświetleniem, domyślny materiał, teren i obiekty z alpha clip — bez zmian w projektach. **Nie korzystają** (zostają przy niebie / `AmbientLight`): przezroczyste, powierzchnia wody, cząsteczki, mgła, chmury. Węzeł Shader Graph / VFX Graph **Indirect Light** (*Światło pośrednie*) daje to światło do własnego oświetlenia (w przezroczystych: niebo).
 
-**Koszt** (RTX 3070, 1920×1080; pomiary w `docs/design/ssgi-benchmark.md`): Low +0,1–0,3 ms, Medium +0,4–0,55 ms, High +0,55–0,95 ms GPU na klatkę (netto — razem z tym, że GTAO się nie wykonuje); CPU +0,02–0,05 ms. Pamięć ok. 70 MB na widok przy High (piramida głębi, historia koloru z mipami, historia SSGI). W lesie z liśćmi z alpha clip dochodzi ~0,2 ms (liście trafiają do prepassu).
+**Koszt** (RTX 3070, 1920×1080; pomiary w `docs/design/ssgi-benchmark.md`): Low +0,1–0,3 ms, Medium +0,45–0,7 ms, High +0,6–1,1 ms GPU na klatkę (netto — razem z tym, że GTAO się nie wykonuje); CPU +0,02–0,05 ms. Pamięć ok. 75 MB na widok przy High (piramida głębi, historia koloru z mipami, historia SSGI). W lesie z liśćmi z alpha clip dochodzi ~0,2 ms (liście trafiają do prepassu).
 
 **Ograniczenia (z definicji ekranowe) i jak z nimi żyć:**
 
 - SSGI zna tylko to, co na ekranie (i w poprzedniej klatce). Światło od czegoś poza kadrem (słoneczna ściana za kamerą) nie dociera; obrócenie kamery w jej stronę dodaje je w ciągu kilku klatek. Kierunki poza kadrem dostają średnie światło tego, co widać — w zamkniętym pomieszczeniu jest to ciemno, na otwartej przestrzeni niebo.
 - Jaskinia: ciemno w głębi, o ile jej ściany są na ekranie. Gdy kamera patrzy na sam wylot z ciemnego wnętrza, część światła nieba wraca (ekran pokazuje głównie jasny wylot).
-- Pierwsza klatka po cięciu kamery / zmianie mapy wygląda jak bez SSGI; wynik dochodzi w ciągu ~20–40 klatek (szybciej na otwartej przestrzeni).
-- Mały, bardzo jasny świecący obiekt w ciemnym pomieszczeniu daje plamy (za mało próbek go trafia) — do oświetlenia otoczenia użyj światła punktowego, emisja zostaje dla wyglądu.
+- Pierwsza klatka po cięciu kamery / zmianie mapy wygląda jak bez SSGI; wynik dochodzi w ciągu ~30 klatek. Gdy zmienia się światło (lampa, okno, coś przechodzi obok), odbite światło nadąża w ciągu około pół sekundy: idzie przez obraz poprzedniej klatki.
+- Mały, bardzo jasny świecący obiekt w ciemnym pomieszczeniu daje wokół siebie więcej szumu (mało próbek go trafia) — do oświetlenia otoczenia użyj światła punktowego, emisja zostaje dla wyglądu.
 - Ruchomy obiekt odbija światło ze swoją pozycją z poprzedniej klatki; przy szybkich obrotach kamery nowo odsłonięte miejsca przez kilka klatek mają mniej odbitego światła.
 
 **Typowe problemy:**

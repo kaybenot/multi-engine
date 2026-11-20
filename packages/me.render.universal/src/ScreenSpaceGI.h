@@ -80,6 +80,7 @@ private:
         Image finalA, finalB;                          // after the filter: what materials read
         uint32_t current = 0;                          // the history set written last
         uint32_t frame = 0;
+        float exposure = 0.0f;                         // the pre-exposure the history was made with (0: none)
         bool active = false;
     };
     bool ensure(Image& image, uint32_t width, uint32_t height, rhi::Format format);

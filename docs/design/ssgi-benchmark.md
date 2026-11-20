@@ -153,3 +153,37 @@ Wartości to jasność wyświetlana (po tonemappingu, 0..1). Full: High; Compat 
 | pierwsza klatka po cięciu: średnia (ustalona) | 0.58 (0.34) | 0.57 (0.32) | 0.57 (0.32) | — |
 
 Wszystkie sprawdzenia SSGI przechodzą na trzech poziomach; 0 błędów walidacji Vulkana (Full, Compat). Jedyne nieudane sprawdzenie na Full to GTAO sprzed zadania (projekt §13).
+
+## Poprawki po atrium (projekt §15)
+
+**Koszt** (Full, RTX 3070, 1080p; A = ta sama binarka bez SSGI, B = `--ssgi 1 / 2 / 3`; `-Rounds 3 -Frames 300`, `--moving-sun 60 --no-images`, p10 GPU klatki w ms, w nawiasie przyrost; `many` ma w obu wariantach rozrzut przebiegów do ~1 ms — jego przyrost nie jest miarodajny):
+
+| scena | bez SSGI | Low | Medium | High |
+|---|---|---|---|---|
+| simple | 0.80–0.82 | 1.10 (+0.31) | 1.43 (+0.61) | 1.62 (+0.81) |
+| outdoor | 2.85–2.90 | 3.03 (+0.18) | 3.36 (+0.47) | 3.76 (+0.87) |
+| vfx | 1.39–1.42 | 1.65 (+0.26) | 1.92 (+0.53) | 2.06 (+0.63) |
+| interior | 1.31–1.32 | 1.44 (+0.13) | 1.94 (+0.63) | 2.28 (+0.96) |
+| forest | 2.34 | 2.47 (+0.13) | 3.04 (+0.70) | 3.34 (+0.99) |
+| crowd | 2.12–2.18 | 2.27 (+0.15) | 2.80 (+0.66) | 3.16 (+0.98) |
+| simple_sun | 0.81 | 1.11 (+0.29) | 1.43 (+0.62) | 1.64 (+0.83) |
+| outdoor_sun | 2.82–2.87 | 2.98 (+0.17) | 3.35 (+0.48) | 3.65 (+0.78) |
+| interior_sun | 1.31–1.32 | 1.44 (+0.13) | 1.94 (+0.64) | 2.31 (+0.99) |
+| forest_sun | 2.53–2.57 | 2.69 (+0.12) | 3.16 (+0.60) | 3.63 (+1.09) |
+| crowd_sun | 2.13–2.15 | 2.29 (+0.16) | 2.82 (+0.66) | 3.19 (+1.06) |
+
+Passy (`interior`, High, mediana ms): Trace 0,74 (przed 0,68: dwa odczyty głębi przy każdej dalekiej próbce, średnie światło z najgrubszego mipa), Temporal 0,14–0,24 (przed 0,055–0,086: szybka historia z 4 próbek, history fix z 8 próbek dla młodej historii; pomiar pojedynczego passa skacze między przebiegami), Filter 0,13 (bez zmian; Medium ma teraz 2 kroki jak High: +0,06 ms).
+
+**Budżety skorygowane:** Low ≤ 0,35 ms — mieści się (+0,12…0,31). **Medium ≤ 0,7 ms** (było 0,6; teraz +0,47…0,70) i **High ≤ 1,1 ms** (było 1,0; teraz +0,63…1,09). Uzasadnienie: dawne liczby (Medium +0,40…0,53, High +0,56…0,93) dotyczyły SSGI, które w scenie z gry dawało okręgi, wiry, pełzające plamy i aureole (§15 projektu); ~0,1 ms więcej to szybka historia i history fix (zamiast przycinania, które robiło plamy), sprawdzanie, czy daleka próbka trafiła w dużą powierzchnię, i drugi krok filtra na Medium (bez niego na Compat / WebGPU szum przy nieruchomej kamerze był 4× większy). Dalsze zejście: §13 projektu (wariancja czasowa zamiast przestrzennej w anti-lag — rzadsze history fix).
+
+**Testy stabilności** (`testScreenSpaceGIStability`, 960×540, TAA, automatyczna ekspozycja; Full: High, Compat i WebGPU: Medium):
+
+| test | stary kod (Full) | Full | Compat | WebGPU | bez SSGI |
+|---|---|---|---|---|---|
+| kamera nieruchoma: piksele zmieniające się > 4/255 | 0,18% | 0,09% | 0,12% | 0,17% | 0,05% |
+| po przejściu dwóch skrzyń: zmiana po 4 / 20 klatkach | 0,095 / 0,060 | 0,078 / 0,015 | 0,072 / 0,011 | 0,072 / 0,011 | 0,002 / 0,002 |
+| zamknięte okno: klatki do ustalenia się (2/255) | > 60 | 27 | 30 | 30 | 1 |
+| atrium: struktura podłogi (okręgi) | 0,017 | 0,010 | 0,009 | 0,009 | 0,002 |
+| kamera krążąca po pokoju: drobny szczegół | — | 0,0050 | 0,0049 | 0,0050 | 0,0034 |
+
+Testy obrazem z etapu 6 po poprawkach (Full / Compat i WebGPU): róg pokoju z oknem 0,17 / 0,26 (był 0,32 / 0,28 — dawne wartości zmierzone po 40 klatkach, kiedy wynik jeszcze schodził z jasnej pierwszej klatki), czerwona ściana r/g 2,86 / 3,54, zamknięty pokój 0,008 / 0,05, otwarta przestrzeń 0,93 / 0,95 (bez SSGI 0,89), ściana za cienkim słupkiem 0,70 (0,77 bez słupka). `render_tests --gpu --validation` (Full): 822 sprawdzenia, 1 nieudane (GTAO sprzed zadania); Compat i WebGPU (`--ssgi-only`): wszystkie sprawdzenia SSGI przechodzą; 0 błędów walidacji.

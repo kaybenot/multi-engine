@@ -11,7 +11,16 @@ namespace me::render {
 namespace {
 
 constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
-constexpr rhi::Format kNormal = rhi::Format::RGBA8Unorm;
+constexpr rhi::Format kNormal = rhi::Format::RGBA16Float;  // C: oct normal, history length, fast luminance
+
+// Temporal accumulation (shaders/ssgi.slang: csSsgiTemporal, docs/design/ssgi.md §5): the fast history of the
+// luminance (frames), how far the long one may be from it before it is counted shorter (times the fast one's
+// noise), the history fix (a wide gather while a history is younger than kFixFrames; radius: this share of the
+// low resolution's height, in its pixels)
+constexpr float kFastFrames = 2.0f;
+constexpr float kAntiLag = 1.0f;
+constexpr float kFixFrames = 8.0f;
+constexpr float kFixRadius = 0.02f;
 
 // Must match SsgiParams in shaders/ssgi.slang.
 struct SsgiParams {
@@ -32,7 +41,7 @@ ScreenSpaceGI::Quality ScreenSpaceGI::qualityFor(uint32_t level) {
     Quality q;
     switch (level) {
         case 1: q = {4, 1, 6, 1, 12}; break;   // Low: quarter resolution in each axis
-        case 2: q = {2, 1, 8, 1, 16}; break;   // Medium: half resolution, one direction
+        case 2: q = {2, 1, 8, 2, 16}; break;   // Medium: half resolution, one direction, two filter steps
         default: q = {2, 2, 8, 2, 24}; break;  // High: half resolution, two directions, two filter steps
     }
     return q;
@@ -222,7 +231,12 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     set4(p.trace2, static_cast<float>(q.slices), static_cast<float>(t.frame++ % 1024), historyRatio, static_cast<float>(std::max(in.pyramidMips, 1u)));
     set4(p.light, std::clamp(s.bounce, 0.0f, 1.0f), std::max(s.fallbackIntensity, 0.0f), static_cast<float>(q.divisor),
          static_cast<float>(std::max(in.pyramidMips, 1u)));
-    set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, 2.5f, static_cast<float>(in.debug));
+    set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, kAntiLag, static_cast<float>(in.debug));
+    // the history fix (a young history: a wide gather of the raw samples instead of the pixel's own), and the
+    // history's pre-exposure against this frame's (the accumulated light is in the units of the frame it was made in)
+    set4(p.filter, std::max(kFixRadius * static_cast<float>(lh), 2.0f), kFixFrames, kFastFrames,
+         !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
+    t.exposure = in.preExposure;
     rhi::Buffer ub[3];
     uint64_t uo[3];
     if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), ub[0], uo[0])) return false;

@@ -718,6 +718,7 @@ private:
         // temporal: last frame of this target
         Mat4 prevViewProj = Mat4::identity();  // without jitter
         Vec3 prevCamera;
+        float prevTime = 0.0f;                 // SceneView::time of the last frame
         bool hasPrev = false;
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;

@@ -511,7 +511,7 @@ void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 
     float2 size = meFrame.ssgi.zw;
     int2 texel;
     float4 bilinear;
-    meScreenBilinear(uv, size, texel, bilinear);
+    meScreenBilinearLow(uv, meFrame.screen.xy, round(meFrame.screen.x / max(size.x, 1.0)), texel, bilinear);
     sh = 0;
     cocgVis = 0;
     float weights = 0.0, nearest = 1e30;

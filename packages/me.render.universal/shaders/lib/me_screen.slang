@@ -62,6 +62,17 @@ void meScreenBilinear(float2 uv, float2 size, out int2 texel, out float4 weights
 }
 static const int2 ME_SCREEN_TAP[4] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
 
+// The same on a low-resolution image whose texel t holds full-resolution pixel t x divisor (the top-left of its
+// block: what the screen-space GI traces), not the block's center: uv in the full resolution's [0, 1]. (With the
+// center assumed, every reprojection moved the history by a quarter texel: it crept, smeared and swirled.)
+void meScreenBilinearLow(float2 uv, float2 fullSize, float divisor, out int2 texel, out float4 weights)
+{
+    float2 p = (uv * fullSize - 0.5) / divisor;
+    float2 f = frac(p);
+    texel = int2(floor(p));
+    weights = float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+}
+
 // ------------------------------------------------------------------------------ bilateral upsampling
 // The weight of one low-resolution texel for a full-resolution point: bilinear x depth (relative) x
 // normal. depthSharpness: how fast the weight falls with the relative depth difference.

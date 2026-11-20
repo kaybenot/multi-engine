@@ -79,14 +79,14 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 **What uses it:** lit Shader Graph materials, the default material, terrains and alpha-clipped objects — with no changes to projects. **Not** (they keep the sky / `AmbientLight`): transparent materials, the water surface, particles, fog, clouds. The Shader Graph / VFX Graph node **Indirect Light** gives this light to custom lighting (in transparent ones: the sky).
 
-**Cost** (RTX 3070, 1920×1080; measurements in `docs/design/ssgi-benchmark.md`): Low +0.1-0.3 ms, Medium +0.4-0.55 ms, High +0.55-0.95 ms of GPU time per frame (net — GTAO does not run then); CPU +0.02-0.05 ms. About 70 MB of memory per view on High (the depth pyramid, the color history with mips, the SSGI history). In a forest with alpha-clipped leaves add ~0.2 ms (the leaves go into the prepass).
+**Cost** (RTX 3070, 1920×1080; measurements in `docs/design/ssgi-benchmark.md`): Low +0.1-0.3 ms, Medium +0.45-0.7 ms, High +0.6-1.1 ms of GPU time per frame (net — GTAO does not run then); CPU +0.02-0.05 ms. About 75 MB of memory per view on High (the depth pyramid, the color history with mips, the SSGI history). In a forest with alpha-clipped leaves add ~0.2 ms (the leaves go into the prepass).
 
 **Limitations (screen space by definition) and how to live with them:**
 
 - SSGI knows only what is on screen (and was in the previous frame). Light from something outside the view (a sunlit wall behind the camera) does not arrive; turning the camera towards it adds it within a few frames. Directions outside the view get the average light of what is visible — dark in a closed room, the sky in the open.
 - A cave: dark deep inside as long as its walls are on screen. When the camera looks only at the bright mouth from the dark inside, some sky light comes back (the screen shows mostly the bright mouth).
-- The first frame after a camera cut / map change looks as without SSGI; the result settles within ~20-40 frames (faster in the open).
-- A small, very bright glowing object in a dark room gives blotches (too few samples hit it) — light the surroundings with a point light, keep the emission for the look.
+- The first frame after a camera cut / map change looks as without SSGI; the result settles within ~30 frames. When the light changes (a lamp, a window, something passing by) the bounced light follows within about half a second: it goes through the previous frame's image.
+- A small, very bright glowing object in a dark room gives more noise around it (few samples hit it) — light the surroundings with a point light, keep the emission for the look.
 - A moving object bounces light with last frame's position; on fast camera turns freshly uncovered places have less bounced light for a few frames.
 
 **Common problems:**

@@ -1914,8 +1914,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     const Mat4 viewProjNoJitter = view.viewProj();
     const Mat4 projection = temporal ? jittered(view.projection, jitterX, jitterY) : view.projection;
+    // a cut: the caller says so, the camera jumped, or this target was not drawn for a while (a view that was
+    // hidden, e.g. the editor's Game view behind another tab): last frame's histories (anti-aliasing, motion,
+    // screen-space GI) are too old to reproject
     const bool cameraCut = view.cut || !target.hasPrev || target.prevAA != quality_.antiAliasing ||
-                           lengthSq(view.cameraPosition - target.prevCamera) > 50.0f * 50.0f;
+                           lengthSq(view.cameraPosition - target.prevCamera) > 50.0f * 50.0f || std::abs(view.time - target.prevTime) > 0.5f;
     const Mat4 prevViewProj = target.hasPrev && !cameraCut ? target.prevViewProj : viewProjNoJitter;
 
     beginRingFrame(frameIndex);
@@ -2940,6 +2943,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (s.active) s.extension->addStats(stats_);
     target.prevViewProj = viewProjNoJitter;
     target.prevCamera = view.cameraPosition;
+    target.prevTime = view.time;
     target.hasPrev = true;
     target.prevAA = quality_.antiAliasing;
     for (const RGPassInfo& p : graph_.passInfo())
