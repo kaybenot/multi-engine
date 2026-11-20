@@ -96,7 +96,9 @@ float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
 // screen-space global illumination (shaders/ssgi.slang), at its low resolution:
 [[vk::binding(21, 0)]] Texture2D<float4> meSsgiLight;   // luminance as spherical harmonics: L0, L1 (x, y, z)
 [[vk::binding(22, 0)]] Texture2D<float4> meSsgiChroma;  // Co, Cg (L0), visibility (ambient occlusion), view depth
-[[vk::binding(23, 0)]] Texture2D<float4> meSsgiNormal;  // the normal (octahedral, rg), history length
+[[vk::binding(23, 0)]] Texture2D<float4> meSsgiNormal;  // the normal (octahedral, rg), history (b: meSsgiHistoryFrames), luminance moment
+// The history length (frames) of meSsgiNormal.b; above it (b / 64) the frames since the pixel last saw a moving object.
+float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
 
 // Main light shadow of an opaque surface from the screen (contact shadows, shaders/shadowfx.slang),
 // strength applied: 1 = lit. Only for what the camera's depth buffer shows (not transparent surfaces).

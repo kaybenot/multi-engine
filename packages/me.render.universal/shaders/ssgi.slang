@@ -9,7 +9,8 @@
 //                   history at the sample; sectors nothing covers take the fallback (meIndirectFallback)
 //   csSsgiTemporal  accumulation over frames: motion vectors, rejection by depth and normal, history
 //                   length per pixel, the luminance's second moment (its variance); the history is counted
-//                   shorter when it is further from this frame's samples around the pixel than their noise
+//                   shorter when it is further from this frame's samples around the pixel than their noise,
+//                   and kept short for a few frames after the trace saw a moving object
 //   csSsgiFilter    joint bilateral a-trous 3 x 3 (plane distance, normal, luminance against its variance)
 //
 // Set 0 is the frame set (meFrame, the sky's harmonics: the fallback), set 1 the screen pass layout
@@ -38,14 +39,21 @@ struct SsgiParams
 [[vk::binding(5, 1)]] Texture2D<float4> tex4;
 [[vk::binding(6, 1)]] Texture2D<float4> tex5;
 [[vk::binding(7, 1)]] Texture2D<float4> tex6;
+[[vk::binding(8, 1)]] Texture2D<float4> tex7;  // motion vectors (full resolution, uv units, this frame - last)
 [[vk::binding(9, 1)]] SamplerState linearSampler;
 [[vk::binding(11, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outA;  // luminance SH
-[[vk::binding(12, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outB;  // Co, Cg, visibility, depth
-[[vk::binding(13, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outC;   // oct normal, history length, luminance second moment
+[[vk::binding(12, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outB;  // Co, Cg, visibility, depth (trace: negative = saw a moving object)
+[[vk::binding(13, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outC;   // oct normal, history (meSsgiHistoryFrames), luminance second moment
 
 static const float SSGI_PI = 3.14159265358979;
 static const float SSGI_Y0 = 0.282095;
 static const float SSGI_Y1 = 0.488603;
+// After the trace saw a moving object (a character passing by: it occludes and lights what is around it), the
+// pixel's history is at most SSGI_DYNAMIC_HISTORY frames, growing back to the full length over SSGI_DYNAMIC_FRAMES
+// frames. (A long history kept the occlusion of where the character was for a third of a second: a dark trail on the
+// ground behind it. Nothing else rejects that history: the ground does not move.)
+static const float SSGI_DYNAMIC_FRAMES = 8.0;
+static const float SSGI_DYNAMIC_HISTORY = 4.0;
 
 float ssgiNoise(float2 p, float frame)  // interleaved gradient noise, moved every frame (Jimenez 2014)
 {
@@ -190,6 +198,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     SsgiSH offSh;  // fallback of the directions past the screen's edge (times the openness at the end)
     offSh.y = 0;
     offSh.cocg = 0;
+    float dynamicWeight = 0.0;  // measure of the sectors covered by moving objects
     float3 knownLight = 0;  // light of the covered sectors whose history is valid, and their measure
     float knownWeight = 0.0;
     float4 holeBasis = 0;   // the harmonics basis of covered sectors without a valid history (a hole, the first frame), weighted
@@ -309,11 +318,20 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 float3 dirWS = normalize(mul(invView, float4(front, 0.0)).xyz);
                 float valid = 0.0;
                 float3 radiance = 0;
+                float3 sampleWS = mul(invView, float4(S, 1.0)).xyz;
+                float prevDepthW;
+                float2 puv = meScreenPrevUv(sampleWS, prevViewProj, prevDepthW);
+                // a moving object (its motion vector says it was elsewhere than the camera's motion alone would put
+                // it): last frame's color where the object was, and the pixel's history must stay short
+                float2 moved = meScreenReproject(tuv, tex7.Load(int3(spx, 0)).xy);
+                bool moving = any(abs(moved - puv) * sp.full.xy > 1.0);
+                if (moving)
+                {
+                    puv = moved;
+                    dynamicWeight += weight;
+                }
                 if (historyRatio > 0.0)
                 {
-                    float3 sampleWS = mul(invView, float4(S, 1.0)).xyz;
-                    float prevDepthW;
-                    float2 puv = meScreenPrevUv(sampleWS, prevViewProj, prevDepthW);
                     float2 edge = min(puv, 1.0 - puv);
                     float onScreen = saturate(min(edge.x, edge.y) * 50.0);
                     if (onScreen > 0.0)
@@ -324,7 +342,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                         int2 hp = clamp(int2(puv * sp.full.xy), int2(0, 0), int2(sp.full.xy) - 1);
                         float histDepth = tex2.Load(int3(hp, 0)).a;
                         float rel = abs(histDepth - prevDepthW) / max(prevDepthW, 1e-3);
-                        valid = saturate(2.0 - rel * 10.0) * onScreen;
+                        valid = (moving ? 1.0 : saturate(2.0 - rel * 10.0)) * onScreen;  // (a moving object's last depth is unknown)
                         // the light: filtered, from a mip that grows with the distance (a point load of a coarse
                         // mip jumped from block to block as the image moved: blotches crawling with the camera)
                         float hmip = clamp(log2(px) - 4.0, 0.0, historyMip);
@@ -383,13 +401,13 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float total = visOpen + visClosed + visOff;
     float visibility = total > 0.0 ? saturate((visOpen + visOff * openness) / total) : 1.0;
     outA.Store(id.xy, sh.y);
-    outB.Store(id.xy, float4(sh.cocg, visibility, depth));
+    // a moving object covered more than 1% of the hemisphere (2 pi): the depth's sign tells the accumulation
+    outB.Store(id.xy, float4(sh.cocg, visibility, dynamicWeight > 0.0628 ? -depth : depth));
 }
 
 // ------------------------------------------------------------------------------ temporal accumulation
-// tex0 = depth pyramid, tex1 = prepass normals, tex2 = raw A, tex3 = raw B, tex4 = history A,
-// tex5 = history B, tex6 = history C, tex7 (binding 8) = motion vectors (full resolution).
-[[vk::binding(8, 1)]] Texture2D<float4> tex7;
+// tex0 = depth pyramid, tex1 = prepass normals, tex2 = raw A, tex3 = raw B (w: depth, negative = saw a moving object),
+// tex4 = history A, tex5 = history B, tex6 = history C, tex7 = motion vectors (full resolution).
 
 // The raw luminance (L0) averaged over the surface around a pixel: 3 x 3 taps two low-resolution pixels apart,
 // weighted by the distance from this pixel's plane, and the taps' weight.
@@ -406,7 +424,7 @@ float ssgiRawMean(uint2 id, float depth, float3 normal, out float weight)
             int2 q = int2(id) + int2(x, y) * 2;
             if (any(q < 0) || any(q >= size))
                 continue;
-            float qd = tex3.Load(int3(q, 0)).w;
+            float qd = abs(tex3.Load(int3(q, 0)).w);
             if (meScreenIsSky(qd))
                 continue;
             int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
@@ -428,7 +446,9 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     int2 size = int2(sp.low.xy);
     float4 rawA = tex2.Load(int3(id.xy, 0));
     float4 rawB = tex3.Load(int3(id.xy, 0));
-    float depth = rawB.w;
+    float depth = abs(rawB.w);
+    bool dynamicNow = rawB.w < 0.0;
+    rawB.w = depth;
     int2 fp = min(ssgiFullPixel(id.xy), int2(sp.full.xy) - 1);
     float2 uv = (float2(fp) + 0.5) * sp.full.zw;
     bool sky = meScreenIsSky(depth);
@@ -439,6 +459,8 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     float4 outBv = rawB;
     float histLen = sky ? 0.0 : 1.0;  // this frame alone counts as one
     float moment = rawA.x * rawA.x;
+    float dynamicPrev = 0.0;  // last frame's frames-to-go since its history saw a moving object (the taps' largest)
+    float dynamic = dynamicNow ? SSGI_DYNAMIC_FRAMES : 0.0;  // this frame's (not accumulated: only this frame counts)
     if (sp.temporal.y < 0.5 && sp.temporal.w < 1.5 && !sky)
     {
         // last frame's texels where this pixel was (bilinear, each weighted by how well depth and normal match)
@@ -461,7 +483,8 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
                 continue;
             histA += tex4.Load(int3(q, 0)) * w;
             histB += hb * w;
-            histLength += hc.z * 255.0 * w;
+            histLength += meSsgiHistoryFrames(hc.z) * w;
+            dynamicPrev = max(dynamicPrev, floor(max(hc.z, 0.0) / 64.0));
             histMoment += hc.w * w;
             weights += w;
         }
@@ -484,7 +507,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
                 float tapsWeight;
                 float mean = ssgiRawMean(id.xy, depth, normal, tapsWeight);
                 float sigma = sqrt(max(histMoment - histA.x * histA.x, 0.0) / max(tapsWeight, 1.0));
-                float tolerance = sp.temporal.z * sigma + 0.1 * abs(histA.x) + 1e-5;
+                float tolerance = sp.temporal.z * sigma + 0.05 * abs(histA.x) + 1e-5;
                 float excess = abs(histA.x - mean) - tolerance;
                 if (excess > 0.0)
                 {
@@ -492,7 +515,9 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
                     histLength = max(histLength * keep * keep, 1.0);
                 }
             }
-            histLen = min(histLength + 1.0, sp.temporal.x);
+            dynamic = dynamicNow ? SSGI_DYNAMIC_FRAMES : max(dynamicPrev - 1.0, 0.0);
+            float cap = lerp(sp.temporal.x, min(SSGI_DYNAMIC_HISTORY, sp.temporal.x), dynamic / SSGI_DYNAMIC_FRAMES);
+            histLen = min(histLength + 1.0, cap);
             float alpha = 1.0 / histLen;
             outAv = lerp(histA, rawA, alpha);
             outBv = float4(lerp(histB.xyz, rawB.xyz, alpha), depth);
@@ -501,7 +526,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     }
     outA.Store(id.xy, outAv);
     outB.Store(id.xy, outBv);
-    outC.Store(id.xy, float4(meOctEncode(normal), saturate(histLen / 255.0), min(moment, 60000.0)));
+    outC.Store(id.xy, float4(meOctEncode(normal), min(histLen, 63.0) + 64.0 * dynamic, min(moment, 60000.0)));
 }
 
 // ------------------------------------------------------------------------------ spatial filter
@@ -529,7 +554,7 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
     float3 p0 = meScreenViewPosition(uv0, b0.w, sp.uvToView);
     float3 n0 = meOctDecode(c0.xy);
     float3 n0v = normalize(mul(meViewMatrix(), float4(n0, 0.0)).xyz);
-    float history = c0.z * 255.0;
+    float history = meSsgiHistoryFrames(c0.z);
     int step = int(sp.filter.x);
     const float kernel[3] = { 0.25, 0.5, 0.25 };
 

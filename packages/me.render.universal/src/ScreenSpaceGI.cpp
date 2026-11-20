@@ -11,7 +11,7 @@ namespace me::render {
 namespace {
 
 constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
-constexpr rhi::Format kNormal = rhi::Format::RGBA16Float;  // C: oct normal, history length, the luminance's second moment
+constexpr rhi::Format kNormal = rhi::Format::RGBA16Float;  // C: oct normal, history length (+ 64 x moving-object frames), luminance moment
 
 // Temporal accumulation and filter (shaders/ssgi.slang, docs/design/ssgi.md §5, §16): how far the history may be from
 // this frame's samples around a pixel before it is counted shorter (times their noise), and how far a neighbor's
@@ -286,6 +286,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
         if (reads) reads(b);
         b.read(pyramid);
         b.read(normals);
+        b.read(motion);  // (samples on moving objects: their last position, and the pixel's history kept short)
         if (history) b.read(history);
         b.write(rawA, RGUsage::StorageWrite);
         b.write(rawB, RGUsage::StorageWrite);
@@ -294,6 +295,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
             sb.textures[0] = c.view(pyramid);
             sb.textures[1] = c.view(normals);
             sb.textures[2] = history ? c.view(history) : rhi::TextureView{};
+            sb.textures[7] = c.view(motion);
             sb.storage[0] = c.view(rawA);
             sb.storage[1] = c.view(rawB);
             dispatch(c, tracePipe, sb);

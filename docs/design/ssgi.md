@@ -319,3 +319,13 @@ Po §15 SSGI dalej dawało **silny szum w ciemnych miejscach**, „brudny” obr
 8. **Skorelowany szum.** Kąt plasterka i przesunięcie próbek brały szum IGN z dwóch przesunięć tego samego wzoru — to praktycznie ta sama liczba (IGN z przesunięciem to przesunięta kopia), więc kierunek i odległości zmieniały się razem i odciskały jeden wzór. Odległości mają teraz osobny szum (hash PCG).
 
 Parametry: anti-lag `k = 3`, tolerancja luminancji filtra `4 σ`, zasięg dalekich próbek ½ wysokości ekranu (`ScreenSpaceGI.cpp`); Low ma teraz 2 kroki filtra (jak Medium i High). Kanał C.a historii: drugi moment luminancji zamiast szybkiej historii. Testy obrazem z §15 (`render_tests --ssgi-only`) i pomiary w `ssgi-benchmark.md` trzeba powtórzyć na tej wersji — liczby w §4.7 i §15 dotyczą poprzedniego kodu.
+
+### 16.1. Ruchome obiekty (smuga za postacią)
+
+Za idącą postacią na ziemi zostawała ciemna smuga (najlepiej widoczna w jej cieniu, gdzie ziemię oświetla tylko światło pośrednie). Postać zasłania część półsfery punktów ziemi wokół siebie, a ziemia się nie rusza, więc nic nie odrzucało jej historii: zasłonięcie z miejsc, gdzie postać była, wygasało przez całą długość historii (16–24 klatki). Anti-lag tego nie łapie, bo zmiana jest rzędu szumu.
+
+- **Śledzenie** czyta wektor ruchu w pikselu każdej próbki, która zasłania nowe sektory. Gdy różni się od ruchu samej kamery (`meScreenPrevUv` punktu statycznego) o > 1 px, próbka leży na ruchomym obiekcie: światło bierze z miejsca, gdzie obiekt był w poprzedniej klatce (z wektora ruchu — wcześniej z miejsca punktu statycznego, czyli z tła za obiektem), bez testu dziury po głębi. Gdy ruchome obiekty zasłaniają > 1% półsfery, piksel jest oznaczony (ujemna głębia w surowym B).
+- **Akumulacja:** oznaczony piksel ma historię najwyżej 4 klatki; po ostatnim oznaczeniu limit wraca do pełnej długości liniowo przez 8 klatek. Licznik klatek jest w C.b nad długością historii (`długość + 64 · klatki`, odczyt `meSsgiHistoryFrames`). Punkty, które postać przestała zasłaniać, odzyskują jasność w kilka klatek.
+- Próg anti-lag: 5% (było 10%) poza 3 σ.
+- Wektory ruchu obiektów powstają tylko dla encji, których transform się zmienił (siatki ze skinningiem rysowane z bieżącej pozy, ruch kończyn w miejscu nie daje wektorów). Postać animowana w miejscu nie jest więc „ruchoma” dla SSGI — jej machanie rękami wygasa jak dotąd, w długości historii.
+

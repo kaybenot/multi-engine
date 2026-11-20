@@ -72,7 +72,7 @@ float4 psShadowDebug(MEFullscreenVaryings v) : SV_Target
         {
             float4 clip = meWorldToClip(p);
             float2 suv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
-            float frames = meSsgiNormal.Load(int3(int2(suv * meFrame.ssgi.zw), 0)).z * 255.0;
+            float frames = meSsgiHistoryFrames(meSsgiNormal.Load(int3(int2(suv * meFrame.ssgi.zw), 0)).z);
             float t = saturate(frames / 16.0);
             return float4(lerp(float3(0.6, 0.05, 0.05), float3(0.05, 0.6, 0.1), t), 1.0);
         }
