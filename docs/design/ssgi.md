@@ -1,6 +1,6 @@
 # Oświetlenie pośrednie w przestrzeni ekranu (SSGI)
 
-Status: **etap 0 zrobiony** (usunięcie GI na sondach, rozpoznanie, projekt). Dotyczy: `me.render.universal` (efekty ekranowe, nowy moduł `ScreenSpaceGI`, biblioteka shaderów), `me.rendering` (ustawienia, środowisko), `me.shadergraph` / `me.vfx` (węzeł „Indirect Light”), edytora (widoki debug), C# (`Engine.Managed`). Pomiary: [ssgi-benchmark.md](ssgi-benchmark.md). Poprzednie podejście (GI na sondach, wycofane): [shadows-gi.md](shadows-gi.md) §4 i §9.
+Status: **etap 1 zrobiony** (etap 0: usunięcie GI na sondach, rozpoznanie, projekt; etap 1: wspólna infrastruktura ekranowa, §3 i §3.7). Dotyczy: `me.render.universal` (efekty ekranowe, nowy moduł `ScreenSpaceGI`, biblioteka shaderów), `me.rendering` (ustawienia, środowisko), `me.shadergraph` / `me.vfx` (węzeł „Indirect Light”), edytora (widoki debug), C# (`Engine.Managed`). Pomiary: [ssgi-benchmark.md](ssgi-benchmark.md). Poprzednie podejście (GI na sondach, wycofane): [shadows-gi.md](shadows-gi.md) §4 i §9.
 
 Cel: rozproszone światło odbite od tego, co widać na ekranie, liczone co klatkę w niskiej rozdzielczości, odszumione w czasie i w przestrzeni, zapisane jako harmoniki sferyczne (SH), żeby materiał wyliczył je dla **własnej** normalnej (z normal mapą). Działa z ruchomym słońcem i bez wypiekania, na Full, Compat i WebGPU. Wspólna infrastruktura ekranowa z SSR (piramida głębi, historia koloru z mipmapami, reprojekcja, odszumianie, upsampling), bez łączenia SSR i SSGI w jeden shader.
 
@@ -94,6 +94,13 @@ Dwa warianty do zmierzenia w etapie 3:
 - **A. Odczyt w materiale** (domyślny projekt): materiał czyta 4 teksele niskiej rozdzielczości (SH + głębia + normalna) i robi upsampling bilateralny; zero pamięci pełnej rozdzielczości, krawędzie MSAA poprawne (§2.3); koszt w passie opaque (12 odczytów tekstur na piksel).
 - **B. Osobny pass**: 2 tekstury RGBA16F pełnej rozdzielczości (33 MB przy 1080p), materiał czyta 2 teksele; upsampling raz na piksel (nie raz na nakładający się fragment), ale krawędzie MSAA i obiekty przed obiektami (overdraw opaque z innym `z`) dostają wartość próbki 0.
 
+### 3.7. Co wyszło w etapie 1 (zmiany wobec projektu)
+
+- **SSR bez SSGI zostaje przy kopii** mipa 0 (`copyTexture`), bez piramidy i mipów: compute z głębią w alfie i mipami kosztował +0,073 ms przy 1080p (`outdoor`: +3,5…4,3% GPU), a SSR nie czyta ani piramidy, ani mipów (marsz liniowy po głębi pełnej rozdzielczości). Wspólna jest tekstura i jej **nowe miejsce w klatce** (przed wodą, powietrzem, mgłą i przezroczystymi — §2.1); obraz SSR w teście (`render_tests`) bez zmian (średnia zmiana 0,101 jak przed). Piramida i historia z mipami powstają tylko przy SSGI (wtedy historia ma flagę „z głębią i mipami”; SSGI nie czyta historii zrobionej samą kopią).
+- **Rozmyte odbicia SSR z mipów** — nie zrobione: SSR ma dziś jeden promień na piksel bez szorstkości (próg gładkości `minSmoothness`), więc mip zależny od szorstkości nie miałby czego rozmywać bez zmiany samego SSR (otwarte sprawy).
+- **Układ passów ekranowych**: `ScreenEffects::screenSet` / `screenPipeline` — własny układ (UBO, 8 tekstur bez samplera, sampler liniowy i punktowy z mipami, 4 obrazy storage), pule zestawów per ramka; SSGI używa go jako zestawu 1 obok zestawu klatki (jak mgła).
+- **Prepass z alpha clip**: potok z `psShadow` grafu, maska koloru 0 (`PipelineDesc::writeColor`), tylko gdy `prepassAlphaClip_` (SSGI albo `setPrepassAlphaClip` w testach); koszt w scenie leśnej z liśćmi z alpha clip +0,19 ms GPU (benchmark). Materiał testowy `shaders/defaultclip.slang` (domyślny z maską liścia) dla `render_bench --clip-leaves` i testów.
+- Piramida: mipy 0–7 (do 1/128) w dwóch wywołaniach; liniowa głębia nieba = 65000 (mieści się w half floatach historii).
 ## 4. Śledzenie (etap 2): maska widoczności
 
 Technika: horyzonty z maską widoczności (Therrien, Levesque, Gilet, „Screen Space Indirect Lighting with Visibility Bitmask”, 2023). Uzasadnienie wyboru (zadanie): koszt rzędu GTAO, mało szumu przy kilku kierunkach na piksel, a maska ze stałą grubością przepuszcza światło za cienkimi obiektami (słupy, pnie, postacie), które klasyczny horyzont (HBIL) zaciemnia w całości. Z tej samej maski wychodzi AO, więc przy włączonym SSGI **pass GTAO się nie wykonuje**.

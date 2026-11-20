@@ -619,6 +619,7 @@ rhi::Pipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
     p.depthWrite = hasDepth && (shadow || depthWrite);
     p.depthCompare = shadow ? rhi::CompareOp::LessOrEqual : compareOp(desc.depthTest >= 0 ? static_cast<DepthTest>(desc.depthTest) : state.depthTest);
     rhi::BlendState blendState;
+    blendState.writeMask = desc.writeColor ? rhi::kColorAll : 0;
     if (state.transparent) {
         blendState.enable = true;
         blendState.colorOp = rhi::BlendOp::Add;
@@ -787,24 +788,30 @@ uint32_t SceneRenderer::msaaSamples() const {
 rhi::Pipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t samples) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || prepassSpirv_.empty()) return {};
     GpuShader& s = shaders_[handle];
+    // alpha-clipped shaders only when screen-space global illumination asks for them (docs/design/ssgi.md
+    // §2.2): depth only, through the graph's psShadow (the same clip as the shadow maps); no normal is
+    // written there (the effects rebuild it from the depth)
+    const bool clip = s.meta->state.alphaClip;
+    if (clip && !prepassAlphaClip_) return {};
     const uint32_t slot = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
     if (s.prepassPipeline[slot] || s.prepassFailed[slot]) return s.prepassPipeline[slot];
     const CompiledShader& meta = *s.meta;
-    if (meta.state.transparent || meta.state.fullScreen || meta.state.alphaClip || meta.state.vertexSource != 0) {
+    if (meta.state.transparent || meta.state.fullScreen || meta.state.vertexSource != 0 || (clip && meta.shadowSpirv.empty())) {
         s.prepassFailed[slot] = true;
         return {};
     }
     rhi::Device& device = *ctx_;
     rhi::ShaderModule vs = createModule(device, meta.vertexSpirv);
-    rhi::ShaderModule ps = createModule(device, prepassSpirv_);
+    rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv) : createModule(device, prepassSpirv_);
     if (vs && ps) {
         PipelineDesc d;
         d.vs = vs;
         d.ps = ps;
         d.vsEntry = s.vsEntry;
-        d.psEntry = "psPrepass";
+        d.psEntry = clip ? "psShadow" : "psPrepass";
         d.state = meta.state;
         d.color = ScreenEffects::kNormalFormat;
+        d.writeColor = !clip;
         d.depth = kDepthFormat;
         d.depthWrite = 1;
         d.samples = 1u << slot;
@@ -2226,6 +2233,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     fxCamera.focalPixels = std::abs(projection.m[1][1]) * static_cast<float>(height_) * 0.5f;  // (Vulkan: y flipped)
     fxCamera.nearPlane = view.nearPlane;
     fxCamera.farPlane = view.farPlane;
+    if (effects_) effects_->beginView();
+    prepassAlphaClip_ = prepassAlphaClipForced_;
     // features drawing before the opaque objects run first (the prepass then keeps what they drew)
     runFeatures(InjectionPoint::BeforeOpaque);
     // particle lights into this view's clusters (every lit material reads them), sorted particles
@@ -2243,6 +2252,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
+    const bool wantSSGI = false;  // screen-space global illumination (stage 2)
     // contact shadows of the main light: from the prepass depth (which they turn on)
     const ContactShadowSettings& contact = shadowSettings_.contact;
     const bool wantContact = effects_ && contact.enabled && quality_.contactShadowSteps > 0 && !planner.cascades().empty() && !view.orthographic;
@@ -2278,6 +2288,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             });
         }
         graph_.setTexture("CameraNormals", normals);
+        // the depth pyramid shared by SSR and SSGI (docs/design/ssgi.md §3.1)
+        if (wantSSGI) effects_->recordDepthPyramid(graph_, current_, frameIndex, build_.depth, inverse(projection));
         // without AO / SSR the prepass is there for contact shadows alone: the calls below then only
         // reset what those effects left from earlier frames (their passes need the flags)
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, wantAO ? build_.depth : RGTexture{},
@@ -2358,6 +2370,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         sky_->recordBackground(graph_, frameIndex, build_.color, build_.depth);
         if (cloudsRecorded) clouds_->recordApply(graph_, frameIndex, build_.color, build_.depth);
     }
+    // this frame's opaque scene + sky for the next frame's SSR: before the water, the air, the fog and the
+    // transparent surfaces (their color does not belong to the surfaces in the depth buffer)
+    if ((wantSSR || wantSSGI) && build_.colorStarted)
+        effects_->recordColorHistory(graph_, current_, frameIndex, build_.color, preExposure_, wantSSGI);
     for (ExtensionSlot& s : extensions_)
         if (s.active) s.extension->recordAfterSky(graph_, build_.color, build_.depth);
     // the air in front of everything (not under water: the water is in front instead)
@@ -2455,8 +2471,6 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 return {};
             });
         }
-        // this frame's image for next frame's screen-space reflections
-        if (wantSSR && build_.colorStarted) effects_->recordHistory(graph_, current_, build_.color, preExposure_);
         // motion blur without TAA: the camera's motion vectors
         const bool wantMotionBlur = effects_ && post_ && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
         if (wantMotionBlur && !build_.motion) {

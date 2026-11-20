@@ -26,7 +26,9 @@ me_add_package(
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too).
 # Packages drawing through renderer extensions compile their own (me_add_package_rendering).
 me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
-    scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment error:vsMain:vertex error:psMain:fragment
+    scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment
+    defaultclip:vsMain:vertex defaultclip:psMain:fragment defaultclip:psShadow:fragment
+    error:vsMain:vertex error:psMain:fragment
     fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
     fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment shadowdebug:psShadowDebug:fragment
     skinning:csSkin:compute
@@ -44,6 +46,8 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     prepass:psPrepass:fragment screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
     screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute
+    screenpyramid:csDepthPyramid0:compute screenpyramid:csDepthPyramid1:compute
+    screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
     msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
     vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
     vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute)

@@ -1366,7 +1366,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (compat) {  // no SSR on the Compat tier
             CHECK(!passRan("SSR"));
         } else {
-            CHECK(passRan("SSR") && passRan("SSR History"));
+            CHECK(passRan("SSR") && passRan("Color History"));
             CHECK(changed / (ssr.rgba.size() / 4) > 0.05);
         }
         view.environment.ssr = ScreenSpaceReflectionsSettings{};

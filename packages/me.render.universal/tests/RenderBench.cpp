@@ -297,7 +297,9 @@ Scene interiorScene() {
 
 // A dense forest: trunks, canopies of spheres, thin leaf cards (thin objects for contact shadows)
 // and undergrowth; the camera at eye height inside it.
-Scene forestScene(SceneRenderer& renderer) {
+// clipLeaves: a material with alpha clip (shaders/defaultclip.slang): the leaf cards become bigger and
+// alpha-clipped (foliage as games draw it), 10 per tree; 0: 2 cm thin boxes of the default material.
+Scene forestScene(SceneRenderer& renderer, MaterialHandle clipLeaves = 0) {
     Scene s;
     s.name = "forest";
     camera(s.view, {0, 1.7f, 0}, {40, 4, 60}, 1500.0f);
@@ -316,11 +318,12 @@ Scene forestScene(SceneRenderer& renderer) {
             const Vec3 p{x + rng.range(-0.8f, 0.8f), height - 0.3f + rng.range(-0.6f, 0.8f), z + rng.range(-0.8f, 0.8f)};
             s.items.push_back(box(p, {crown, crown * 0.8f, crown}, 0.2f, rng.range(0.4f, 0.55f), 0.15f, sphere));
         }
-        for (int c = 0; c < 6; ++c) {  // leaf cards: 2 cm thin
-            DrawItem card = box({x + rng.range(-1.6f, 1.6f), height + rng.range(-1.5f, 0.5f), z + rng.range(-1.6f, 1.6f)}, {0.7f, 0.02f, 0.5f}, 0.25f,
-                                0.5f, 0.12f);
+        for (int c = 0; c < (clipLeaves ? 10 : 6); ++c) {  // leaf cards: 2 cm thin
+            const Vec3 size = clipLeaves ? Vec3{1.4f, 0.02f, 1.0f} : Vec3{0.7f, 0.02f, 0.5f};
+            DrawItem card = box({x + rng.range(-1.6f, 1.6f), height + rng.range(-1.5f, 0.5f), z + rng.range(-1.6f, 1.6f)}, size, 0.25f, 0.5f, 0.12f);
             card.instance.yaw = rng.range(0, 6.28f);
             card.instance.pitch = rng.range(-0.6f, 0.6f);
+            card.material = clipLeaves;
             s.items.push_back(card);
         }
     }
@@ -608,6 +611,9 @@ int main(int argc, char** argv) {
     // every atlas tile every frame (with both: what the static casters of the tiles cost)
     bool crowdStatic = false, noShadowCache = false;
     bool everyFrame = false;  // --every-frame: every cascade every frame (the default is staggered)
+    // --clip-leaves: the forest's leaf cards with an alpha-clipped material; --prepass-clip: alpha-clipped
+    // shaders in the depth prepass (what screen-space GI turns on; docs/design/ssgi.md §2.2)
+    bool clipLeaves = false, prepassClip = false;
     float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
     bool validation = false, noImages = false;
@@ -630,6 +636,8 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--no-shadow-cache") == 0) noShadowCache = true;
         else if (std::strcmp(argv[i], "--staggered") == 0) staggered = true;
         else if (std::strcmp(argv[i], "--every-frame") == 0) everyFrame = true;
+        else if (std::strcmp(argv[i], "--clip-leaves") == 0) clipLeaves = true;
+        else if (std::strcmp(argv[i], "--prepass-clip") == 0) prepassClip = true;
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
         else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--moving-sun") == 0) {
@@ -697,7 +705,27 @@ int main(int argc, char** argv) {
     if (want("outdoor", false)) scenes.push_back(outdoorScene());
     if (want("vfx", false) && !effects.empty()) scenes.push_back(vfxScene(effects.size()));
     if (want("interior", true)) scenes.push_back(interiorScene());
-    if (want("forest", true)) scenes.push_back(forestScene(renderer));
+    MaterialHandle clipMaterial = 0;
+    if (clipLeaves) {
+        auto words = [&](const char* entry) {
+            std::ifstream f(fs::path(shaderDir) / (std::string("defaultclip.") + entry + rhi::shaderFileSuffix(app.device().caps())), std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            std::vector<uint32_t> w((bytes.size() + 3) / 4, 0u);
+            if (!bytes.empty()) std::memcpy(w.data(), bytes.data(), bytes.size());
+            return w;
+        };
+        CompiledShader clip;
+        clip.name = "Default (alpha clip)";
+        clip.state.alphaClip = true;
+        clip.state.cull = CullMode::Off;
+        clip.vertexSpirv = words("vsMain");
+        clip.fragmentSpirv = words("psMain");
+        clip.shadowSpirv = words("psShadow");
+        if (const ShaderHandle sh = renderer.createShader(clip, &error)) clipMaterial = renderer.createMaterial(sh, MaterialFile{});
+        if (!clipMaterial) std::printf("--clip-leaves: no alpha-clip material (%s)\n", error.c_str());
+    }
+    renderer.setPrepassAlphaClip(prepassClip);
+    if (want("forest", true)) scenes.push_back(forestScene(renderer, clipMaterial));
     if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
     if (cascadeOverride > 0)
         for (Scene& s : scenes) s.shadows.cascadeCount = static_cast<uint32_t>(cascadeOverride);

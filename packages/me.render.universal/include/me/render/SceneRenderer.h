@@ -443,6 +443,9 @@ public:
     enum class ShadowDebugView : uint8_t { None, Cascades, TexelDensity, Updates, ContactShadows };
     void setShadowDebugView(ShadowDebugView view) { shadowDebug_ = view; }
     ShadowDebugView shadowDebugView() const { return shadowDebug_; }
+    /// Tests and benchmarks: alpha-clipped shaders in the depth prepass even without screen-space GI (which turns
+    /// them on by itself; docs/design/ssgi.md §2.2).
+    void setPrepassAlphaClip(bool on) { prepassAlphaClipForced_ = on; }
 
     // Frame debugger: draw only the first `limit` draw calls (-1 = all).
     void setDrawLimit(int limit) { drawLimit_ = limit; }
@@ -582,6 +585,7 @@ private:
         int depthTest = -1, depthWrite = -1, cull = -1;  // overrides of state
         uint32_t samples = 1;                     // MSAA sample count of the targets
         uint8_t vertexSource = 0;                 // ShaderVertexSource: particles use the effects' pipeline layout
+        bool writeColor = true;                   // false: the color target is kept (a depth-only fragment stage)
     };
     // The frame being built by render() (what features and passes need from it).
     struct FrameBuild {
@@ -664,6 +668,8 @@ private:
     rhi::Pipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader);
     rhi::Pipeline shadowPipelineFor(ShaderHandle shader);
     rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1);
+    bool prepassAlphaClip_ = false;  // this frame's prepass also draws alpha-clipped shaders (screen-space GI)
+    bool prepassAlphaClipForced_ = false;
     // MSAA samples this frame may use (the quality level clamped to what the device supports), 1 = off.
     uint32_t msaaSamples() const;
     void destroyShadowPipelines();

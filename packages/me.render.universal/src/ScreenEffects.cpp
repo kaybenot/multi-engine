@@ -89,8 +89,339 @@ bool ScreenEffects::init(rhi::Device& context, PostProcess* post, std::string* e
         if (error) *error = "screen effect shaders (screenfx.*.spv)";
         return false;
     }
+    // the screen pass layout (several storage images per pass: depth pyramid, color history, SSGI)
+    rhi::SamplerDesc sd;
+    sd.magFilter = sd.minFilter = rhi::Filter::Linear;
+    sd.mipmapMode = rhi::MipmapMode::Linear;
+    sd.addressU = sd.addressV = sd.addressW = rhi::AddressMode::ClampToEdge;
+    linearMip_ = ctx_->createSampler(sd);
+    sd.magFilter = sd.minFilter = rhi::Filter::Nearest;
+    sd.mipmapMode = rhi::MipmapMode::Nearest;
+    pointMip_ = ctx_->createSampler(sd);
+    if (!linearMip_ || !pointMip_) {
+        if (error) *error = "screen pass samplers";
+        return false;
+    }
+    {
+        const rhi::ShaderStages stages = rhi::shader_stage::Compute;
+        rhi::ResourceBinding b[1 + kScreenTextures + 2 + kScreenStorage]{};
+        b[0] = {0, rhi::ResourceType::UniformBuffer, 1, stages, {}};
+        for (uint32_t i = 0; i < kScreenTextures; ++i) b[1 + i] = {1 + i, rhi::ResourceType::SampledTexture, 1, stages, {}};
+        b[1 + kScreenTextures] = {1 + kScreenTextures, rhi::ResourceType::Sampler, 1, stages, linearMip_};
+        b[2 + kScreenTextures] = {2 + kScreenTextures, rhi::ResourceType::Sampler, 1, stages, pointMip_};
+        for (uint32_t i = 0; i < kScreenStorage; ++i)
+            b[3 + kScreenTextures + i] = {3 + kScreenTextures + i, rhi::ResourceType::StorageTexture, 1, stages, {}};
+        screenSetLayout_ = ctx_->createSetLayout(b);
+        screenLayout_ = screenSetLayout_ ? ctx_->createPipelineLayout({std::span<const rhi::ResourceSetLayout>(&screenSetLayout_, 1), {}})
+                                         : rhi::PipelineLayout{};
+    }
+    if (!screenLayout_ || !ensure(dummyStorage_, 1, 1, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) {
+        if (error) *error = "screen pass layout";
+        return false;
+    }
+    const rhi::Texture dummy = dummyStorage_.image;  // storage images are bound in GENERAL
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        rhi::imageBarrier(cmd, dummy, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::General, rhi::stage::None, 0,
+                          rhi::stage::AllCommands, rhi::access::ShaderStorageWrite);
+    });
     ready_ = true;
     return true;
+}
+
+// ================================================================================== screen passes
+
+rhi::Pipeline ScreenEffects::screenPipeline(const std::string& entry) {
+    if (auto it = screenPipelines_.find(entry); it != screenPipelines_.end()) return it->second;
+    rhi::Pipeline pipeline = {};
+    if (rhi::ShaderModule m = post_ ? post_->module(entry) : rhi::ShaderModule{}) {
+        const std::string name = entry.substr(entry.find('.') + 1);
+        pipeline = ctx_->createComputePipeline(rhi::ComputePipelineDesc{m, name.c_str(), screenLayout_});
+    }
+    screenPipelines_[entry] = pipeline;
+    return pipeline;
+}
+
+rhi::ResourceSet ScreenEffects::screenSet(uint32_t frameIndex, const ScreenBindings& b) {
+    FrameSets& f = screenFrames_[frameIndex];
+    const uint64_t frame = ctx_->frameNumber();
+    if (f.frame != frame) {
+        f.frame = frame;
+        for (rhi::ResourceSetPool p : f.pools) ctx_->resetSetPool(p);
+        f.pool = 0;
+    }
+    rhi::ResourceSet set = {};
+    for (;;) {
+        bool fresh = false;
+        if (f.pool == f.pools.size()) {
+            constexpr uint32_t kSets = 32;
+            const rhi::PoolSize sizes[4] = {{rhi::ResourceType::UniformBuffer, kSets},
+                                            {rhi::ResourceType::SampledTexture, kSets * kScreenTextures},
+                                            {rhi::ResourceType::Sampler, kSets * 2},
+                                            {rhi::ResourceType::StorageTexture, kSets * kScreenStorage}};
+            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSets, sizes);
+            if (!pool) return {};
+            f.pools.push_back(pool);
+            fresh = true;
+        }
+        if ((set = ctx_->allocateSet(f.pools[f.pool], screenSetLayout_))) break;
+        if (fresh) return {};
+        ++f.pool;
+    }
+    using rhi::ResourceType;
+    rhi::ResourceWrite w[1 + kScreenTextures + kScreenStorage];
+    w[0] = rhi::bufferWrite(0, ResourceType::UniformBuffer, b.uniform, b.uniformOffset, b.uniformSize);
+    for (uint32_t i = 0; i < kScreenTextures; ++i)
+        w[1 + i] = rhi::textureWrite(1 + i, ResourceType::SampledTexture, b.textures[i] ? b.textures[i] : white_.view,
+                                     b.textures[i] && b.layouts[i] != rhi::Layout::Undefined ? b.layouts[i] : rhi::Layout::ShaderReadOnly);
+    for (uint32_t i = 0; i < kScreenStorage; ++i)
+        w[1 + kScreenTextures + i] = rhi::textureWrite(3 + kScreenTextures + i, ResourceType::StorageTexture,
+                                                       b.storage[i] ? b.storage[i] : dummyStorage_.view, rhi::Layout::General);
+    ctx_->updateSet(set, w);
+    return set;
+}
+
+bool ScreenEffects::uploadParams(uint32_t frameIndex, const void* data, size_t bytes, rhi::Buffer& buffer, uint64_t& offset) {
+    post_->beginFrame(frameIndex);
+    return post_->uploadParams(frameIndex, data, bytes, buffer, offset);
+}
+
+void ScreenEffects::screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline, rhi::ResourceSet set, uint32_t gx, uint32_t gy) {
+    if (!pipeline || !set) return;
+    cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+    cmd.bindSets(rhi::BindPoint::Compute, screenLayout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+    cmd.dispatch(std::max(gx, 1u), std::max(gy, 1u), 1);
+}
+
+bool ScreenEffects::ensure(MipImage& image, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage) {
+    uint32_t mips = 1;
+    while (mips < kMaxMips && (std::max(width, height) >> mips) >= 1) ++mips;
+    if (image.image && image.width == width && image.height == height && image.format == format) return true;
+    destroy(image);
+    rhi::TextureDesc td;
+    td.format = format;
+    td.width = width;
+    td.height = height;
+    td.mips = mips;
+    td.layers = 1;
+    td.usage = usage;
+    if (!(image.image = ctx_->createTexture(td))) return false;
+    rhi::ViewDesc vd;
+    vd.type = rhi::ViewType::Tex2D;
+    vd.format = format;
+    vd.aspect = rhi::aspect::Color;
+    vd.baseMip = 0;
+    vd.mipCount = mips;
+    vd.baseLayer = 0;
+    vd.layerCount = 1;
+    if (!(image.view = ctx_->createView(image.image, vd))) return false;
+    for (uint32_t m = 0; m < mips; ++m) {
+        vd.baseMip = m;
+        vd.mipCount = 1;
+        if (!(image.mips[m] = ctx_->createView(image.image, vd))) return false;
+    }
+    image.width = width;
+    image.height = height;
+    image.mipCount = mips;
+    image.format = format;
+    image.valid = false;
+    return true;
+}
+
+void ScreenEffects::destroy(MipImage& image) {
+    if (!image.image) return;
+    const MipImage old = image;
+    image = MipImage{};
+    for (uint32_t m = 0; m < kMaxMips; ++m)
+        if (old.mips[m]) ctx_->destroyView(old.mips[m]);
+    if (old.view) ctx_->destroyView(old.view);
+    ctx_->destroyTexture(old.image);
+}
+
+RGTexture ScreenEffects::import(RenderGraph& g, const char* name, MipImage& image, bool keep) {
+    RGImportedTexture s;
+    s.image = image.image;
+    s.view = image.view;
+    s.layout = keep && image.valid ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined;
+    s.stages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+    s.finalLayout = rhi::Layout::ShaderReadOnly;
+    s.finalStages = rhi::stage::ComputeShader | rhi::stage::FragmentShader;
+    return g.importTexture(name, {image.width, image.height, image.format, 1, image.mipCount}, s);
+}
+
+void ScreenEffects::uvToView(const Mat4& invProj, float out[4]) {
+    // the view ray at depth 1 through ndc (x, y): linear in x and y for any perspective projection
+    auto ray = [&](float x, float y) {
+        float p[4];
+        for (int r = 0; r < 4; ++r) p[r] = invProj.m[0][r] * x + invProj.m[1][r] * y + invProj.m[2][r] * 0.5f + invProj.m[3][r];
+        const float vx = p[0] / p[3], vy = p[1] / p[3], vz = p[2] / p[3];
+        return Vec3{vx / -vz, vy / -vz, -1.0f};
+    };
+    const Vec3 o = ray(0, 0), rx = ray(1, 0), ry = ray(0, 1);
+    out[0] = rx.x - o.x;
+    out[1] = ry.y - o.y;
+    out[2] = o.x;
+    out[3] = o.y;
+}
+
+// ================================================================================== shared resources
+
+void ScreenEffects::beginView() {
+    frameAO_ = frameSSR_ = frameHistory_ = frameContact_ = framePyramid_ = {};
+}
+
+RGTexture ScreenEffects::recordDepthPyramid(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& invProj) {
+    framePyramid_ = {};
+    if (!ready_ || !depth) return {};
+    const rhi::Pipeline first = screenPipeline("screenpyramid.csDepthPyramid0"), second = screenPipeline("screenpyramid.csDepthPyramid1");
+    if (!first || !second) return {};
+    ME_PROFILE_SCOPE("Render: depth pyramid");
+    TargetState& t = targets_[target];
+    const RGTextureDesc d = g.desc(depth);
+    if (!ensure(t.pyramid, d.width, d.height, rhi::Format::R32Float, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) return {};
+    struct PyramidParams {
+        float depthToEye[4], size[4];
+    } p0{}, p1{};
+    depthToEye(invProj, p0.depthToEye);
+    set4(p0.size, static_cast<float>(d.width), static_cast<float>(d.height), 1.0f);
+    const uint32_t w3 = std::max(d.width >> 3, 1u), h3 = std::max(d.height >> 3, 1u);
+    set4(p1.size, static_cast<float>(w3), static_cast<float>(h3), 0.0f);
+    rhi::Buffer ub0, ub1;
+    uint64_t uo0, uo1;
+    if (!uploadParams(frameIndex, &p0, sizeof(p0), ub0, uo0) || !uploadParams(frameIndex, &p1, sizeof(p1), ub1, uo1)) return {};
+    const RGTexture pyramid = import(g, "Depth Pyramid", t.pyramid, false);
+    const MipImage img = t.pyramid;
+    const uint32_t mips = img.mipCount;
+    ScreenEffects* self = this;
+    g.addPass("Depth Pyramid", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(depth);
+        b.readWrite(pyramid, RGUsage::StorageReadWrite);
+        return [=](RGContext& c) {
+            ScreenBindings s0;
+            s0.uniform = ub0;
+            s0.uniformOffset = uo0;
+            s0.uniformSize = sizeof(PyramidParams);
+            s0.textures[0] = c.view(depth);
+            for (uint32_t m = 0; m < 4; ++m) s0.storage[m] = m < mips ? img.mips[m] : rhi::TextureView{};
+            self->screenDispatch(c.cmd, first, self->screenSet(frameIndex, s0), (d.width + 15) / 16, (d.height + 15) / 16);
+            if (mips <= 4) return;
+            rhi::MemoryBarrier mb;
+            mb.srcStages = rhi::stage::ComputeShader;
+            mb.srcAccess = rhi::access::ShaderStorageWrite;
+            mb.dstStages = rhi::stage::ComputeShader;
+            mb.dstAccess = rhi::access::ShaderSampledRead | rhi::access::ShaderStorageRead;
+            c.cmd.barrier({}, {}, std::span<const rhi::MemoryBarrier>(&mb, 1));
+            ScreenBindings s1;
+            s1.uniform = ub1;
+            s1.uniformOffset = uo1;
+            s1.uniformSize = sizeof(PyramidParams);
+            s1.textures[0] = img.mips[3];
+            s1.layouts[0] = rhi::Layout::General;
+            for (uint32_t m = 0; m < 4; ++m) s1.storage[m] = 4 + m < mips ? img.mips[4 + m] : rhi::TextureView{};
+            self->screenDispatch(c.cmd, second, self->screenSet(frameIndex, s1), (w3 + 15) / 16, (h3 + 15) / 16);
+        };
+    });
+    framePyramid_ = pyramid;
+    return pyramid;
+}
+
+RGTexture ScreenEffects::colorHistory(RenderGraph& g, uint32_t target) {
+    if (frameHistory_) return frameHistory_;
+    auto it = targets_.find(target);
+    if (it == targets_.end() || !it->second.history.valid || it->second.historyExposure <= 0.0f) return {};
+    frameHistory_ = import(g, "Color History", it->second.history, true);
+    return frameHistory_;
+}
+
+float ScreenEffects::colorHistoryExposure(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() ? it->second.historyExposure : 0.0f;
+}
+
+bool ScreenEffects::colorHistoryHasMips(uint32_t target) const {
+    auto it = targets_.find(target);
+    return it != targets_.end() && it->second.historyMips;
+}
+
+void ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure, bool mips) {
+    if (!ready_ || !color || (mips && !framePyramid_)) return;
+    ME_PROFILE_SCOPE("Render: color history");
+    TargetState& t = targets_[target];
+    const RGTextureDesc d = g.desc(color);
+    if (t.history.image && (t.history.width != d.width || t.history.height != d.height)) frameHistory_ = {};
+    if (!ensure(t.history, d.width, d.height, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst))
+        return;
+    if (!mips) {
+        // SSR alone: mip 0 is all it reads, a copy is the cheapest (the compute pass below with the depth
+        // in alpha and the mips costs ~0.07 ms more at 1080p: ssgi-benchmark.md, stage 1)
+        const RGTexture history = frameHistory_ ? frameHistory_ : import(g, "Color History", t.history, false);
+        frameHistory_ = {};
+        g.addPass("Color History", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
+            b.read(color, RGUsage::TransferSrc);
+            b.write(history, RGUsage::TransferDst);
+            return [=](RGContext& c) {
+                rhi::TextureCopy copy;
+                copy.src.width = copy.dst.width = d.width;
+                copy.src.height = copy.dst.height = d.height;
+                c.cmd.copyTexture(c.image(color), rhi::Layout::TransferSrc, c.image(history), rhi::Layout::TransferDst,
+                                  std::span<const rhi::TextureCopy>(&copy, 1));
+            };
+        });
+        t.history.valid = true;
+        t.historyMips = false;
+        t.historyExposure = preExposure;
+        return;
+    }
+    const rhi::Pipeline first = screenPipeline("screenhistory.csColorHistory0"), second = screenPipeline("screenhistory.csColorHistory1");
+    if (!first || !second) return;
+    struct HistoryParams {
+        float size[4];
+    } p0{}, p1{};
+    set4(p0.size, static_cast<float>(d.width), static_cast<float>(d.height));
+    const uint32_t w3 = std::max(d.width >> 3, 1u), h3 = std::max(d.height >> 3, 1u);
+    set4(p1.size, static_cast<float>(w3), static_cast<float>(h3));
+    rhi::Buffer ub0, ub1;
+    uint64_t uo0, uo1;
+    if (!uploadParams(frameIndex, &p0, sizeof(p0), ub0, uo0) || !uploadParams(frameIndex, &p1, sizeof(p1), ub1, uo1)) return;
+    const RGTexture history = frameHistory_ ? frameHistory_ : import(g, "Color History", t.history, false);
+    frameHistory_ = {};
+    const RGTexture pyramid = framePyramid_;
+    const MipImage img = t.history;
+    const uint32_t count = img.mipCount;
+    const bool chain = count > 4;
+    ScreenEffects* self = this;
+    g.addPass("Color History", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(color);
+        b.read(pyramid);
+        b.readWrite(history, RGUsage::StorageReadWrite);
+        return [=](RGContext& c) {
+            ScreenBindings s0;
+            s0.uniform = ub0;
+            s0.uniformOffset = uo0;
+            s0.uniformSize = sizeof(HistoryParams);
+            s0.textures[0] = c.view(color);
+            s0.textures[1] = c.view(pyramid);
+            for (uint32_t m = 0; m < 4; ++m) s0.storage[m] = m < count ? img.mips[m] : rhi::TextureView{};
+            self->screenDispatch(c.cmd, first, self->screenSet(frameIndex, s0), (d.width + 15) / 16, (d.height + 15) / 16);
+            if (!chain) return;
+            rhi::MemoryBarrier mb;
+            mb.srcStages = rhi::stage::ComputeShader;
+            mb.srcAccess = rhi::access::ShaderStorageWrite;
+            mb.dstStages = rhi::stage::ComputeShader;
+            mb.dstAccess = rhi::access::ShaderSampledRead | rhi::access::ShaderStorageRead;
+            c.cmd.barrier({}, {}, std::span<const rhi::MemoryBarrier>(&mb, 1));
+            ScreenBindings s1;
+            s1.uniform = ub1;
+            s1.uniformOffset = uo1;
+            s1.uniformSize = sizeof(HistoryParams);
+            s1.textures[0] = img.mips[3];
+            s1.layouts[0] = rhi::Layout::General;
+            for (uint32_t m = 0; m < 4; ++m) s1.storage[m] = 4 + m < count ? img.mips[4 + m] : rhi::TextureView{};
+            self->screenDispatch(c.cmd, second, self->screenSet(frameIndex, s1), (w3 + 15) / 16, (h3 + 15) / 16);
+        };
+    });
+    t.history.valid = true;
+    t.historyMips = true;  // (also the depth in alpha)
+    t.historyExposure = preExposure;
 }
 
 void ScreenEffects::destroy(Image& image) {
@@ -105,6 +436,7 @@ void ScreenEffects::destroyTarget(TargetState& t) {
     destroy(t.ao);
     destroy(t.ssr);
     destroy(t.history);
+    destroy(t.pyramid);
     destroy(t.contact);
     for (RangeSlot& r : t.range) {
         if (r.readback) ctx_->destroyBuffer(r.readback);
@@ -124,7 +456,21 @@ void ScreenEffects::shutdown() {
     for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
     rhi::Device& device = *ctx_;
-    for (Image* i : {&white_, &black_}) {
+    for (auto& [entry, p] : screenPipelines_)
+        if (p) device.destroyPipeline(p);
+    screenPipelines_.clear();
+    for (FrameSets& f : screenFrames_) {
+        for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
+        f = FrameSets{};
+    }
+    if (screenLayout_) device.destroyPipelineLayout(screenLayout_);
+    if (screenSetLayout_) device.destroySetLayout(screenSetLayout_);
+    if (linearMip_) device.destroySampler(linearMip_);
+    if (pointMip_) device.destroySampler(pointMip_);
+    screenLayout_ = {};
+    screenSetLayout_ = {};
+    linearMip_ = pointMip_ = {};
+    for (Image* i : {&white_, &black_, &dummyStorage_}) {
         if (i->view) device.destroyView(i->view);
         if (i->image) device.destroyTexture(i->image);
         *i = Image{};
@@ -204,15 +550,15 @@ struct ShadowFxParams {
 static_assert(sizeof(ShadowFxParams) == 3 * 64 + 5 * 16);
 // the depth range buffer: min, ~max, then DepthFit::kBins pixel counts
 constexpr uint64_t kRangeBytes = (2 + DepthFit::kBins) * 4;
+}  // namespace
 
 // Eye depth of a raw depth d from the inverse projection: -(x d + y) / (z d + w).
-void depthToEye(const Mat4& invProj, float out[4]) {
+void ScreenEffects::depthToEye(const Mat4& invProj, float out[4]) {
     out[0] = invProj.m[2][2];
     out[1] = invProj.m[3][2];
     out[2] = invProj.m[2][3];
     out[3] = invProj.m[3][3];
 }
-}  // namespace
 
 void ScreenEffects::recordDepthRange(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& invProj, float nearPlane,
                                      float shadowDistance) {
@@ -443,11 +789,12 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
 void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
                                       RGTexture depth, RGTexture normals, float preExposure) {
     frameSSR_ = {};
-    frameHistory_ = {};
     TargetState& t = targets_[target];
     t.ssrActive = false;
     // no image of last frame yet: nothing to reflect (next frame will have one)
     if (!ready_ || !depth || !normals || !t.history.valid || t.historyExposure <= 0.0f) return;
+    const RGTexture history = colorHistory(g, target);  // shared with SSGI (imported once per view)
+    if (!history) return;
     ME_PROFILE_SCOPE("Render: screen-space reflections");
     const RGTextureDesc full = g.desc(depth);
     const uint32_t w = std::max(1u, full.width / 2), h = std::max(1u, full.height / 2);
@@ -459,8 +806,6 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
     rhi::Buffer ub;
     uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
-    const RGTexture history = import(g, "SSR History", t.history, true);
-    frameHistory_ = history;  // imported once per frame: recordHistory() writes the same texture
     const RGTexture out = import(g, "Screen-Space Reflections", t.ssr, false);
     PostProcess* kit = post_;
     const rhi::Pipeline pipeline = post_->computePipeline("screenfx.csSSR");
@@ -488,28 +833,6 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
     });
     frameSSR_ = out;
     t.ssrActive = true;
-}
-
-void ScreenEffects::recordHistory(RenderGraph& g, uint32_t target, RGTexture color, float preExposure) {
-    if (!ready_ || !color) return;
-    TargetState& t = targets_[target];
-    const RGTextureDesc d = g.desc(color);
-    if (t.history.image && (t.history.width != d.width || t.history.height != d.height)) frameHistory_ = {};
-    if (!ensure(t.history, d.width, d.height, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst)) return;
-    const RGTexture history = frameHistory_ ? frameHistory_ : import(g, "SSR History", t.history, false);
-    frameHistory_ = {};
-    g.addPass("SSR History", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
-        b.read(color, RGUsage::TransferSrc);
-        b.write(history, RGUsage::TransferDst);
-        return [=](RGContext& c) {
-            rhi::TextureCopy copy;
-            copy.src.width = copy.dst.width = d.width;
-            copy.src.height = copy.dst.height = d.height;
-            c.cmd.copyTexture(c.image(color), rhi::Layout::TransferSrc, c.image(history), rhi::Layout::TransferDst,
-                              std::span<const rhi::TextureCopy>(&copy, 1));
-        };
-    });
-    t.historyExposure = preExposure;
 }
 
 // ================================================================================== lens effects

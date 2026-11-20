@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "PostProcess.h"
 #include "Shadows.h"
@@ -44,8 +45,42 @@ public:
                          RGTexture normals, bool temporal = true);
     void recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
                            RGTexture normals, float preExposure);
-    // Keeps this frame's HDR image for next frame's reflections (when they are on).
-    void recordHistory(RenderGraph& g, uint32_t target, RGTexture color, float preExposure);
+    // ---- shared screen-space resources (docs/design/ssgi.md §3), per target
+    // Starts a view: forgets the graph handles of the last one (call before recording its passes).
+    void beginView();
+    // The depth pyramid (linear view depth, minimum mips) after the prepass, for SSR and SSGI.
+    // invProj: the (jittered) projection the depth was drawn with. Returns the imported texture.
+    RGTexture recordDepthPyramid(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& invProj);
+    RGTexture depthPyramid() const { return framePyramid_; }
+    // This frame's opaque scene + sky (before the air, fog, water and transparent surfaces) with the
+    // linear depth in alpha, for the next frame's SSR and SSGI. mips: the prefiltered chain (SSGI).
+    // Needs this frame's depth pyramid.
+    void recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure, bool mips);
+    // The last frame's color history in this frame's graph (imported once per view), invalid when
+    // there is none yet. Its rgb was pre-exposed with colorHistoryExposure().
+    RGTexture colorHistory(RenderGraph& g, uint32_t target);
+    float colorHistoryExposure(uint32_t target) const;
+    bool colorHistoryHasMips(uint32_t target) const;
+    // The view ray of a screen uv (me_screen.slang: meScreenViewRay) and raw depth -> view depth, from
+    // the inverse of the projection the depth was drawn with.
+    static void uvToView(const Mat4& invProj, float out[4]);
+    static void depthToEye(const Mat4& invProj, float out[4]);
+
+    // ---- screen passes: the effects' own descriptor layout (shaders/screen*.slang, ssgi.slang):
+    // binding 0 parameters, 1-8 textures (separate, no sampler), 9 linear and 10 point samplers
+    // (clamped, mipmapped), 11-14 storage images (WebGPU allows 4 per stage).
+    static constexpr uint32_t kScreenTextures = 8, kScreenStorage = 4;
+    struct ScreenBindings {
+        rhi::Buffer uniform = {};
+        uint64_t uniformOffset = 0, uniformSize = 0;
+        rhi::TextureView textures[kScreenTextures] = {};  // {}: a 1x1 placeholder
+        rhi::Layout layouts[kScreenTextures] = {};        // Undefined: SHADER_READ_ONLY (General: also written in the pass)
+        rhi::TextureView storage[kScreenStorage] = {};
+    };
+    rhi::Pipeline screenPipeline(const std::string& entry);  // "screenpyramid.csDepthPyramid0"
+    rhi::ResourceSet screenSet(uint32_t frameIndex, const ScreenBindings& b);  // allocated + written for this frame
+    bool uploadParams(uint32_t frameIndex, const void* data, size_t bytes, rhi::Buffer& buffer, uint64_t& offset);
+    void screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline, rhi::ResourceSet set, uint32_t gx, uint32_t gy);
     // Frame set bindings 16 / 17 and their graph handles (reads of the passes that shade).
     rhi::TextureView occlusionView(uint32_t target) const;
     rhi::TextureView reflectionsView(uint32_t target) const;
@@ -103,8 +138,28 @@ private:
         float binNear = 0.0f, binFar = 0.0f;
         bool written = false;
     };
+    // A texture with mips and a view of each (written mip by mip, read whole).
+    static constexpr uint32_t kMaxMips = 8;
+    struct MipImage {
+        rhi::Texture image = {};
+        rhi::TextureView view = {};  // every mip
+        rhi::TextureView mips[kMaxMips] = {};
+        uint32_t width = 0, height = 0, mipCount = 0;
+        rhi::Format format = rhi::Format::Undefined;
+        bool valid = false;  // written by an earlier frame
+    };
+    bool ensure(MipImage& image, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage);
+    void destroy(MipImage& image);
+    RGTexture import(RenderGraph& g, const char* name, MipImage& image, bool keep);
+    struct FrameSets {
+        uint64_t frame = UINT64_MAX;
+        std::vector<rhi::ResourceSetPool> pools;
+        size_t pool = 0;
+    };
     struct TargetState {
-        Image ao, ssr, history, contact;
+        Image ao, ssr, contact;
+        MipImage pyramid, history;
+        bool historyMips = false;  // the history's mips 1+ hold this content too
         bool aoActive = false, ssrActive = false, contactActive = false;
         float historyExposure = 0.0f;
         uint32_t frame = 0;
@@ -121,7 +176,14 @@ private:
     PostProcess* post_ = nullptr;
     Image white_, black_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_;
+    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_;
+    // the screen pass layout
+    rhi::ResourceSetLayout screenSetLayout_ = {};
+    rhi::PipelineLayout screenLayout_ = {};
+    rhi::Sampler linearMip_ = {}, pointMip_ = {};
+    Image dummyStorage_;
+    FrameSets screenFrames_[rhi::Device::kFramesInFlight];
+    std::unordered_map<std::string, rhi::Pipeline> screenPipelines_;
     bool ready_ = false;
     int msaaReady_ = -1;  // -1: not checked yet
 };
