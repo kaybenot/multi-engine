@@ -2,6 +2,10 @@
 //
 //   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--user-data FOLDER]
 //              [--rhi=vulkan|webgpu|webgpu-d3d11|webgpu-vulkan|webgpu-warp] [--tier=auto|full|compat]
+//              [--debug-markers] [--frame-capture]
+//
+// --debug-markers: pass names and object names reach the graphics API (graphics debuggers).
+// --frame-capture: frames can be captured for the Frame Debugger (every texture copyable).
 //
 // --connect: play on that server (a game with a dedicated server: Player > Game type multiplayer
 // or both), whatever Player > Start mode says.
@@ -191,6 +195,8 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
+        else if (std::strcmp(argv[i], "--debug-markers") == 0) settings.context.debugMarkers = true;
+        else if (std::strcmp(argv[i], "--frame-capture") == 0) settings.context.frameCapture = settings.context.debugMarkers = true;
         else if (std::string flagError; render::parseGraphicsFlag(argv[i], settings.context, &flagError) && !flagError.empty())
             logWarn("{}", flagError);
     }
@@ -203,6 +209,8 @@ int main(int argc, char** argv) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), error.c_str(), nullptr);
         return 1;
     }
+    renderer.setLabel("Game");
+
     const RenderingSettings& rendering = project.get<RenderingSettings>();
     renderer.setMeshLoader([&game](uint64_t id, MeshData& out) { return readMesh(game.assets().importedPath(id, ".mesh"), out); });
     renderer.setAssetLoader(render::defaultAssetLoader(game.assets()));

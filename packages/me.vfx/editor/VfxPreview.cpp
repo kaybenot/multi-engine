@@ -29,6 +29,8 @@ bool VfxPreview::init(rhi::Device& context, render::AssetLoader loader) {
         renderer_.reset();
         return false;
     }
+    renderer_->setLabel("VFX Graph preview");
+
     // the effect being edited comes from memory, everything it uses (textures, meshes) from the project
     auto fallback = loader.effect;
     loader.effect = [this, fallback](uint64_t id, vfx::CompiledEffect& out) {

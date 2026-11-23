@@ -24,3 +24,29 @@ GPU: NVIDIA GeForce RTX 3070, sterownik NVIDIA 616.92, Vulkan 1.3 (poziom Full).
 | crowd | 0.994 | 2.353 | 1.274 / 0.994 / 1.016 | 2.353 / 2.723 / 2.695 | 36 | 201 | 0.876 | 2.325 |
 
 Rozrzut między przebiegami (np. many GPU 5.66–7.14 ms) jest większy niż cel ±2%, więc porównania A/B robi się naprzemiennie i na p10.
+
+## Etapy 1–2: etykiety, nazwy, metadane, przechwytywanie (bez przechwytywania w klatce)
+
+Trzy wersje na przemian w jednej sesji (A, B, C, A, B, C, A, B, C), po 2 przebiegi × 300 klatek, najlepszy p10 z 6 przebiegów każdej wersji:
+
+- **A**: punkt odniesienia (`build\prof-baseline`),
+- **B**: nowa wersja, urządzenie jak w grze (bez `--debug-markers`, bez `--frame-capture`): etykieta wokół każdego passa w liście poleceń (backend ją pomija), rejestr obiektów RHI (nazwy, opisy, refleksja przy tworzeniu), pomiar wszystkich grafów, `objectTag` sprawdzane przy każdym draw,
+- **C**: nowa wersja z ustawieniami urządzenia edytora: `VK_EXT_debug_utils` (etykiety i nazwy w sterowniku) i `TransferSrc` w każdej teksturze i buforze.
+
+| scena | CPU p10 A | CPU p10 B | Δ B | CPU p10 C | GPU p10 A | GPU p10 B | Δ B | GPU p10 C | Δ C |
+|---|---|---|---|---|---|---|---|---|---|
+| simple | 0.142 | 0.138 | −2.8% | 0.141 | 0.817 | 0.736 | −9.9% | 0.732 | −10.4% |
+| many | 2.548 | 2.573 | +1.0% | 2.594 | 5.011 | 5.009 | 0.0% | 5.037 | +0.5% |
+| outdoor | 0.531 | 0.451 | −15.1% | 0.517 | 2.942 | 2.881 | −2.1% | 2.892 | −1.7% |
+| vfx | 0.552 | 0.477 | −13.6% | 0.536 | 1.359 | 1.318 | −3.0% | 1.294 | −4.8% |
+| interior | 0.283 | 0.222 | −21.6% | 0.280 | 1.297 | 1.241 | −4.3% | 1.239 | −4.5% |
+| forest | 4.751 | 4.757 | +0.1% | 4.610 | 2.261 | 2.201 | −2.7% | 2.203 | −2.6% |
+| crowd | 0.780 | 0.809 | +3.7% | 0.816 | 2.320 | 2.275 | −1.9% | 2.258 | −2.7% |
+
+Wniosek: bez przechwytywania czasy są w granicach szumu tej maszyny (rozrzut tej samej wersji między przebiegami sięga 20%, np. A interior 0.283–0.359 ms). Jedyny wynik ponad ±3% CPU to crowd (+3,7%, 29 µs): scena z 2015 draw callami i 44 kafelkami atlasu (etykieta na kafelek); do sprawdzenia w pomiarze końcowym (etap 10) przy większej liczbie przebiegów. GPU: etykiety w sterowniku i `TransferSrc` (wersja C) nie zmieniają czasu GPU.
+
+Pierwsza wersja rejestru (blokada i mapa przy każdym `allocateSet` / `updateSet`, także dla zestawów z pul per klatka) kosztowała do +10% CPU w scenach z wieloma małymi passami (interior, vfx); obecna sprawdza bez blokady, czy pula jest trwała albo czy trwa przechwycenie (`DebugRegistry::recordsPool`), a `updateSet` zaraz po `allocateSet` nie dotyka rejestru.
+
+### Przechwycenie
+
+`frame_capture_tests`, scena simple ze wszystkimi efektami (SSGI, SSR, GTAO, contact shadows, mgła wolumetryczna, DOF, motion blur), 640×360: 42 passy, 51 zasobów, 79 migawek, 265,9 MB pamięci GPU na migawki (głównie mapy cieni: kaskady 4 × 2048² i atlas 4096² w stanie z początku klatki, po każdej kaskadzie i po passie). Migawka „Camera Output” po ostatnim passie jest identyczna bajt w bajt z obrazem widoku. Po zwolnieniu przechwycenia liczba obiektów RHI wraca do stanu sprzed (tekstury 75 → 75, bufory 150 → 150).

@@ -8,6 +8,8 @@ me_add_package(
     TARGET me_graphics
     SOURCES
         src/Rhi.cpp
+        src/RhiDebug.cpp
+        src/FrameCapture.cpp
         src/VulkanContext.cpp
         src/VulkanDevice.cpp
         src/AppWindow.cpp

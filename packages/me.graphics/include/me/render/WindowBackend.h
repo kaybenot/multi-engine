@@ -38,6 +38,14 @@ struct ContextSettings {
     /// What chose backend and tier, for the log and the F3 overlay (e.g. "--rhi=webgpu",
     /// "the player's setting"); empty = the defaults.
     std::string choiceSource;
+    /// Debug labels and object names reach the graphics API (graphics debuggers, validation
+    /// messages; Vulkan: VK_EXT_debug_utils, WebGPU: debug groups and labels). The editor turns it
+    /// on; game builds with --debug-markers. Without it label commands cost one skipped command.
+    bool debugMarkers = false;
+    /// Frame captures (Frame Debugger, F10 in development builds): every texture can be copied
+    /// (TransferSrc) and captured passes can be replayed. The editor turns it on; game builds with
+    /// --frame-capture.
+    bool frameCapture = false;
 };
 
 /// One graphics API behind an AppWindow (see the top of this file).

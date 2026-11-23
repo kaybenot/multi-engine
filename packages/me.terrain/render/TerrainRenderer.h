@@ -122,9 +122,9 @@ private:
         uint32_t layers = 1;
     };
 
-    bool createImage(Image& out, rhi::Format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array);
+    bool createImage(Image& out, const char* name, rhi::Format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array);
     void destroyImage(Image& image);
-    bool createBuffer(Buffer& out, uint64_t bytes, rhi::BufferUsage usage, bool hostVisible);
+    bool createBuffer(Buffer& out, const char* name, uint64_t bytes, rhi::BufferUsage usage, bool hostVisible);
     void destroyBuffer(Buffer& b);
     GpuData* dataFor(uint64_t asset, const std::shared_ptr<TerrainData>& data);
     bool upload(GpuData& g);

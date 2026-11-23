@@ -172,10 +172,24 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     const char* const* sdlExts = SDL_Vulkan_GetInstanceExtensions(&sdlExtCount);
     std::vector<const char*> extensions(sdlExts, sdlExts + sdlExtCount);
     std::vector<const char*> layers;
+    // Debug labels and object names (graphics debuggers, the Frame Debugger's labels in them, readable
+    // validation messages): VK_EXT_debug_utils when the loader has it.
+    auto hasInstanceExtension = [](const char* name) {
+        uint32_t n = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> props(n);
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, props.data());
+        for (const VkExtensionProperties& p : props)
+            if (std::strcmp(p.extensionName, name) == 0) return true;
+        return false;
+    };
+    if ((settings_.validation || settings_.debugMarkers) && hasInstanceExtension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+        extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        debugUtils_ = true;
+    }
     if (settings_.validation) {
         if (hasLayer("VK_LAYER_KHRONOS_validation")) {
             layers.push_back("VK_LAYER_KHRONOS_validation");
-            extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         } else {
             logWarn("validation requested but VK_LAYER_KHRONOS_validation is not installed (install the Vulkan SDK)");
             settings_.validation = false;
@@ -386,6 +400,9 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     caps_.depthClamp = supported.depthClamp == VK_TRUE;
     caps_.apiVersion = "Vulkan " + versionText(chosen.apiVersion);
     fillCaps(supported.shaderInt64 == VK_TRUE);
+    caps_.debugMarkers = debugUtils_ && vkCmdBeginDebugUtilsLabelEXT && vkSetDebugUtilsObjectNameEXT;
+    caps_.frameCapture = settings_.frameCapture;
+    caps_.frameCaptureReplay = settings_.frameCapture;
     if (!createSwapchain(error)) return false;
     logInfo("Vulkan: {} (Vulkan {}, tier {}: {}; {}, {}; validation {})", gpuName_, versionText(chosen.apiVersion), rhi::tierName(caps_.tier),
             caps_.tierReason, useDynamicRendering_ ? "dynamic rendering" : "render passes", useSync2_ ? "synchronization2" : "classic barriers",

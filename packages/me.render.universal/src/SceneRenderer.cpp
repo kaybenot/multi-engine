@@ -127,9 +127,9 @@ std::vector<uint32_t> readSpirv(const std::string& path, std::string* error) {
     return words;
 }
 
-rhi::ShaderModule createModule(rhi::Device& device, const std::vector<uint32_t>& code) {
+rhi::ShaderModule createModule(rhi::Device& device, const std::vector<uint32_t>& code, const std::string& name) {
     if (code.empty()) return {};
-    return device.createShader({code, {}});
+    return device.createShader({code, {}}, name.c_str());
 }
 
 size_t alignUp(size_t v, size_t a) { return (v + a - 1) / a * a; }
@@ -365,7 +365,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     defaultPS_ = readSpirv(dir + "default.psMain" + spv, error);
     if (gridVS.empty() || gridPS.empty() || defaultVS_.empty() || defaultPS_.empty()) return false;
     {
-        rhi::ShaderModule vs = createModule(device, gridVS), ps = createModule(device, gridPS);
+        rhi::ShaderModule vs = createModule(device, gridVS, "grid.gridVS"), ps = createModule(device, gridPS, "grid.gridPS");
         ShaderRenderState grid;
         grid.transparent = true;
         grid.cull = CullMode::Off;
@@ -377,6 +377,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         d.psEntry = "gridPS";
         d.meshes = false;
         d.state = grid;
+        d.name = "Editor grid";
         if (vs && ps) gridPipeline_ = createPipeline(d);
         device.destroyShader(vs);
         device.destroyShader(ps);
@@ -565,8 +566,8 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     // --- 1x1 shadow maps at depth 1 ("lit"): bound whenever there are no real ones
     {
         const rhi::TextureUsage usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
-        if (!createImage(shadowMaps_.dummyArray, rhi::Format::D16Unorm, usage, rhi::aspect::Depth, 1, 1, 1, 1, true) ||
-            !createImage(shadowMaps_.dummy, rhi::Format::D16Unorm, usage, rhi::aspect::Depth, 1, 1)) {
+        if (!createImage(shadowMaps_.dummyArray, "Shadow map placeholder (array)", rhi::Format::D16Unorm, usage, rhi::aspect::Depth, 1, 1, 1, 1, true) ||
+            !createImage(shadowMaps_.dummy, "Shadow map placeholder", rhi::Format::D16Unorm, usage, rhi::aspect::Depth, 1, 1)) {
             if (error) *error = "cannot create the shadow map placeholders";
             return false;
         }
@@ -677,15 +678,19 @@ rhi::Pipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
     p.depthFormat = desc.depth;
     p.layout = source != ShaderVertexSource::Mesh && vfx_ ? vfx_->pipelineLayout() : layout_;
     if (source != ShaderVertexSource::Mesh && !vfx_) return {};
+    p.name = desc.name.empty() ? nullptr : desc.name.c_str();
+    p.asset = desc.asset;
     return ctx_->createGraphicsPipeline(p);
 }
 
-rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle) {
+rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle, uint64_t asset) {
     rhi::Device& device = *ctx_;
-    rhi::ShaderModule vs = createModule(device, shader.vertexSpirv);
-    rhi::ShaderModule ps = createModule(device, shader.fragmentSpirv);
+    rhi::ShaderModule vs = createModule(device, shader.vertexSpirv, shader.name + " (vertex)");
+    rhi::ShaderModule ps = createModule(device, shader.fragmentSpirv, shader.name + " (fragment)");
     rhi::Pipeline pipeline = {};
     PipelineDesc d;
+    d.name = shader.name;
+    d.asset = handle != kNoShader && handle < shaders_.size() ? shaders_[handle].asset : asset;
     d.vs = vs;
     d.ps = ps;
     if (handle != kNoShader && handle < shaders_.size()) {
@@ -725,10 +730,12 @@ rhi::Pipeline SceneRenderer::pipelineFor(MaterialHandle material, rhi::Format co
     v.depthWrite = depthWrite;
     v.cull = cull;
     v.samples = samples;
-    rhi::ShaderModule vs = createModule(device, s.meta->vertexSpirv);
-    rhi::ShaderModule ps = createModule(device, s.meta->fragmentSpirv);
+    rhi::ShaderModule vs = createModule(device, s.meta->vertexSpirv, s.meta->name + " (vertex)");
+    rhi::ShaderModule ps = createModule(device, s.meta->fragmentSpirv, s.meta->name + " (fragment)");
     if (vs && ps) {
         PipelineDesc d;
+        d.name = s.meta->name + " (variant)";
+        d.asset = s.asset;
         d.vs = vs;
         d.ps = ps;
         d.vsEntry = s.vsEntry;
@@ -772,9 +779,11 @@ rhi::Pipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle) {
     const CompiledShader& meta = *s.meta;
     // alpha clip needs the graph's fragment stage (psShadow); everything else is depth only
     const bool clip = meta.state.alphaClip && !meta.shadowSpirv.empty();
-    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv);
-    rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv) : rhi::ShaderModule{};
+    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : rhi::ShaderModule{};
     PipelineDesc d;
+    d.name = meta.name + " (shadow)";
+    d.asset = s.asset;
     d.vs = vs;
     d.ps = ps;
     d.psEntry = "psShadow";
@@ -820,10 +829,12 @@ rhi::Pipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t sa
         return {};
     }
     rhi::Device& device = *ctx_;
-    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv);
-    rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv) : createModule(device, prepassSpirv_);
+    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : createModule(device, prepassSpirv_, "prepass.psPrepass");
     if (vs && ps) {
         PipelineDesc d;
+        d.name = meta.name + " (prepass)";
+        d.asset = s.asset;
         d.vs = vs;
         d.ps = ps;
         d.vsEntry = s.vsEntry;
@@ -899,9 +910,9 @@ void SceneRenderer::destroyShadowPipelines() {
 
 // ================================================================================== buffers & meshes
 
-bool SceneRenderer::createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible) {
+bool SceneRenderer::createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible) {
     out = Buffer{};
-    out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly});
+    out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly, name});
     if (!out.buffer) return false;
     out.mapped = ctx_->mapped(out.buffer);
     out.capacity = bytes;
@@ -929,10 +940,10 @@ MeshHandle SceneRenderer::upload(const MeshData& mesh) {
     const rhi::BufferUsage indexUsage = rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                           (compat ? rhi::buffer_usage::Storage : 0u);
     Buffer staging;
-    if (vbytes == 0 || ibytes == 0 || !createBuffer(gpu.vertices, vbytes, vertexUsage, false) ||
-        !createBuffer(gpu.indices, ibytes, indexUsage, false) ||
-        (skinned && !createBuffer(gpu.skin, sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
-        !createBuffer(staging, vbytes + ibytes + sbytes, rhi::buffer_usage::TransferSrc, true)) {
+    if (vbytes == 0 || ibytes == 0 || !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false) ||
+        !createBuffer(gpu.indices, "Mesh indices", ibytes, indexUsage, false) ||
+        (skinned && !createBuffer(gpu.skin, "Mesh skin weights", sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
+        !createBuffer(staging, "Upload staging", vbytes + ibytes + sbytes, rhi::buffer_usage::TransferSrc, true)) {
         logError("mesh upload failed ({} vertices)", mesh.vertices.size());
         destroyBufferLater(gpu.vertices);
         destroyBufferLater(gpu.indices);
@@ -1199,9 +1210,9 @@ TextureHandle SceneRenderer::uploadTexture(const TextureData& data, uint64_t ass
     size_t total = 0;
     for (const auto& m : data.mips) total += m.size();
     Buffer staging;
-    if (mips == 0 || !createImage(tex.image, format, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color,
+    if (mips == 0 || !createImage(tex.image, "Texture", format, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color,
                                   data.width, data.height, mips) ||
-        !createBuffer(staging, total, rhi::buffer_usage::TransferSrc, true)) {
+        !createBuffer(staging, "Upload staging", total, rhi::buffer_usage::TransferSrc, true)) {
         logError("texture upload failed ({}x{})", data.width, data.height);
         destroyImageLater(tex.image);
         destroyBufferLater(staging);
@@ -1308,7 +1319,7 @@ ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error) {
         if (error) *error = "the shader graph was compiled without its WebGPU stages (reimport it)";
     } else if (ctx_->caps().backend != rhi::Backend::WebGPU && ctx_->caps().tier == rhi::Tier::Compat && !meta->useCompatStages()) {
         if (error) *error = "the shader graph was compiled without the Compat tier's stages (reimport it)";
-    } else if (rhi::Pipeline pipeline = createShaderPipeline(*meta, error)) {
+    } else if (rhi::Pipeline pipeline = createShaderPipeline(*meta, error, kNoShader, assetId)) {
         GpuShader s;
         s.meta = meta;
         s.pipeline = pipeline;
@@ -1549,7 +1560,7 @@ void SceneRenderer::prepareMaterial(GpuMaterial& m) {
 
 // ================================================================================== target
 
-bool SceneRenderer::createImage(Image& out, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width,
+bool SceneRenderer::createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width,
                                 uint32_t height, uint32_t mips, uint32_t layers, bool arrayView) {
     rhi::TextureDesc td;
     td.format = format;
@@ -1559,6 +1570,7 @@ bool SceneRenderer::createImage(Image& out, rhi::Format format, rhi::TextureUsag
     td.layers = layers;
     td.usage = usage;
     td.dedicated = (usage & (rhi::texture_usage::ColorAttachment | rhi::texture_usage::DepthStencilAttachment)) != 0;
+    td.name = name;
     out.image = ctx_->createTexture(td);
     if (!out.image) return false;
     rhi::ViewDesc vd;
@@ -1624,8 +1636,8 @@ bool SceneRenderer::ensureShadowMaps() {
     if (shadowMaps_.format != format) destroyShadowPipelines();  // pipelines are made for one depth format
     shadowMaps_.format = format;
     const rhi::TextureUsage usage = rhi::texture_usage::DepthStencilAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
-    if (!createImage(shadowMaps_.cascades, format, usage, rhi::aspect::Depth, s.cascadeResolution, s.cascadeResolution, 1, cascades, true) ||
-        !createImage(shadowMaps_.atlas, format, usage, rhi::aspect::Depth, s.atlasSize, s.atlasSize)) {
+    if (!createImage(shadowMaps_.cascades, "Shadow Cascades", format, usage, rhi::aspect::Depth, s.cascadeResolution, s.cascadeResolution, 1, cascades, true) ||
+        !createImage(shadowMaps_.atlas, "Shadow Atlas", format, usage, rhi::aspect::Depth, s.atlasSize, s.atlasSize)) {
         logError("cannot create shadow maps ({} x {}^2 cascades, {}^2 atlas): shadows are off", cascades, s.cascadeResolution, s.atlasSize);
         destroyShadowMaps();
         shadowSettings_.enabled = false;  // until the settings change
@@ -1705,10 +1717,10 @@ bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
     t.width = width;
     t.height = height;
     // TRANSFER_SRC: the image may be copied (thumbnails atlas, tests reading pixels back)
-    if (!createImage(t.color, kColorFormat, rhi::texture_usage::ColorAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc,
+    if (!createImage(t.color, "View Color", kColorFormat, rhi::texture_usage::ColorAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc,
                      rhi::aspect::Color, t.width, t.height) ||
         // SAMPLED: renderer features read the depth (Scene Depth in full-screen passes)
-        !createImage(t.depth, kDepthFormat, rhi::texture_usage::DepthStencilAttachment | rhi::texture_usage::Sampled, rhi::aspect::Depth,
+        !createImage(t.depth, "View Depth", kDepthFormat, rhi::texture_usage::DepthStencilAttachment | rhi::texture_usage::Sampled, rhi::aspect::Depth,
                      t.width, t.height)) {
         logError("failed to create a {}x{} scene target", width, height);
         return true;
@@ -1749,7 +1761,7 @@ uint8_t* SceneRenderer::reserve(uint32_t frameIndex, size_t bytes, size_t& offse
         size_t capacity = std::max<size_t>(ring.buffer.capacity * 2, 256 * 1024);
         while (capacity < bytes) capacity *= 2;
         destroyBufferLater(ring.buffer);
-        if (!createBuffer(ring.buffer, capacity,
+        if (!createBuffer(ring.buffer, "Frame ring", capacity,
                           rhi::buffer_usage::Uniform | rhi::buffer_usage::Storage | rhi::buffer_usage::Vertex, true)) {
             logError("frame buffer allocation failed ({} bytes)", capacity);
             return nullptr;
@@ -1899,7 +1911,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const uint32_t height_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(outHeight) * renderScale)));
     if (target.depthWidth != width_ || target.depthHeight != height_ || !target.depth.image) {
         destroyImageLater(target.depth);
-        if (!createImage(target.depth, kDepthFormat, rhi::texture_usage::DepthStencilAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc,
+        if (!createImage(target.depth, "Target Depth", kDepthFormat, rhi::texture_usage::DepthStencilAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc,
                          rhi::aspect::Depth, width_, height_))
             return;
         target.depthWidth = width_;
@@ -2053,13 +2065,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         color.finalStages = rhi::stage::FragmentShader;
         color.finalAccess = rhi::access::ShaderSampledRead;
         build_.output = graph_.importTexture("Camera Output", {outWidth, outHeight, kColorFormat}, color);
-        build_.color = graph_.createTexture("Camera Color", {width_, height_, kHdrFormat});  // HDR, linear, pre-exposed
+        build_.color = graph_.createTexture("Camera Color", {width_, height_, kHdrFormat, 1, 1, 1, rhi::VisualizeHint::HdrColor});  // HDR, linear, pre-exposed
         RGImportedTexture depth;
         depth.image = target.depth.image;
         depth.view = target.depth.view;
         depth.layout = rhi::Layout::Undefined;  // cleared every frame
         depth.stages = rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests | rhi::stage::FragmentShader;
-        build_.depth = graph_.importTexture("Camera Depth", {width_, height_, kDepthFormat}, depth);
+        build_.depth = graph_.importTexture("Camera Depth", {width_, height_, kDepthFormat, 1, 1, 1, rhi::VisualizeHint::Depth}, depth);
         graph_.setTexture("CameraColor", build_.color);
         graph_.setTexture("CameraDepth", build_.depth);
         if (shadowMapsBound) {
@@ -2073,11 +2085,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             sm.view = shadowMaps_.cascades.view;
             sm.layerViews = shadowMaps_.cascadeLayers;
             build_.cascades = graph_.importTexture("Shadow Cascades", {shadowMaps_.cascadeResolution, shadowMaps_.cascadeResolution,
-                                                                       shadowMaps_.format, shadowMaps_.cascadeCount}, sm);
+                                                                       shadowMaps_.format, shadowMaps_.cascadeCount, 1, 1, rhi::VisualizeHint::Depth}, sm);
             sm.image = shadowMaps_.atlas.image;
             sm.view = shadowMaps_.atlas.view;
             sm.layerViews.clear();
-            build_.atlas = graph_.importTexture("Shadow Atlas", {shadowMaps_.atlasSize, shadowMaps_.atlasSize, shadowMaps_.format}, sm);
+            build_.atlas = graph_.importTexture("Shadow Atlas", {shadowMaps_.atlasSize, shadowMaps_.atlasSize, shadowMaps_.format, 1, 1, 1, rhi::VisualizeHint::TileAtlas}, sm);
             graph_.setTexture("ShadowCascades", build_.cascades);
             graph_.setTexture("ShadowAtlas", build_.atlas);
         }
@@ -2271,8 +2283,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     RGTexture msColor, msDepth;
     bool msDepthStarted = false;
     if (msaa) {
-        msColor = graph_.createTexture("Camera Color (MSAA)", {width_, height_, kHdrFormat, 1, 1, samples});
-        msDepth = graph_.createTexture("Camera Depth (MSAA)", {width_, height_, kDepthFormat, 1, 1, samples});
+        msColor = graph_.createTexture("Camera Color (MSAA)", {width_, height_, kHdrFormat, 1, 1, samples, rhi::VisualizeHint::HdrColor});
+        msDepth = graph_.createTexture("Camera Depth (MSAA)", {width_, height_, kDepthFormat, 1, 1, samples, rhi::VisualizeHint::Depth});
     }
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
@@ -2318,10 +2330,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                                        inverse(projection), view.lighting.sunDirection, depth, normals, temporal);
     };
     if ((wantAO || wantSSR || wantContact || wantSSGI) && !prepassSpirv_.empty() && anyOpaque) {
-        const RGTexture normals = graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat});
+        const RGTexture normals = graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, 1, rhi::VisualizeHint::NormalsWorld});
         if (msaa) {
             // multisampled depth + normals (the opaque pass reuses the depth), sample 0 of both for the effects
-            const RGTexture msNormals = graph_.createTexture("Normals (MSAA)", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, samples});
+            const RGTexture msNormals = graph_.createTexture("Normals (MSAA)", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, samples, rhi::VisualizeHint::NormalsWorld});
             graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, msNormals, RGLoad::Clear, {0, 0, 0, 0});
                 b.setDepth(msDepth, RGLoad::Clear, 1.0f, true);
@@ -2989,7 +3001,7 @@ bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
     std::string error;
     const std::vector<uint32_t> vsCode = readSpirv(shaderDirectory + "/motion.vsMotion" + rhi::shaderFileSuffix(device.caps()), &error);
     const std::vector<uint32_t> psCode = readSpirv(shaderDirectory + "/motion.psMotion" + rhi::shaderFileSuffix(device.caps()), &error);
-    rhi::ShaderModule vs = createModule(device, vsCode), ps = createModule(device, psCode);
+    rhi::ShaderModule vs = createModule(device, vsCode, "motion.vsObjectMotion"), ps = createModule(device, psCode, "motion.psObjectMotion");
     if (!vs || !ps) {
         if (vs) device.destroyShader(vs);
         if (ps) device.destroyShader(ps);
@@ -3081,7 +3093,7 @@ bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
     skinMeshPool_ = device.createSetPool(kMaxSkinnedMeshes, std::span<const rhi::PoolSize>(&size, 1), true);
     if (!skinMeshPool_) return false;
     skinPoolRef_ = std::make_shared<rhi::ResourceSetPool>(skinMeshPool_);
-    rhi::ShaderModule module = createModule(device, code);
+    rhi::ShaderModule module = createModule(device, code, "skin.csSkin");
     if (!module) return false;
     skinPipeline_ = device.createComputePipeline({module, "csSkin", skinLayout_, "skinning"});
     device.destroyShader(module);
@@ -3121,7 +3133,7 @@ void SceneRenderer::planSkinning(uint32_t frameIndex) {
         size_t capacity = std::max<size_t>(ring.skinned.capacity * 2, 4u << 20);
         while (capacity < outBytes) capacity *= 2;
         destroyBufferLater(ring.skinned);
-        if (!createBuffer(ring.skinned, capacity, rhi::buffer_usage::Vertex | rhi::buffer_usage::Storage | rhi::buffer_usage::DeviceAddress, false)) {
+        if (!createBuffer(ring.skinned, "Skinned vertices", capacity, rhi::buffer_usage::Vertex | rhi::buffer_usage::Storage | rhi::buffer_usage::DeviceAddress, false)) {
             logError("skinning buffer allocation failed ({} bytes)", capacity);
             ring.skinned = Buffer{};
             skinJobs_.clear();
@@ -3141,6 +3153,18 @@ void SceneRenderer::planSkinning(uint32_t frameIndex) {
     skinPaletteBytes_ = size_t{rows} * 16;
 }
 
+void SceneRenderer::tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items) {
+    if (!cmd.capturing()) return;
+    tagEntities_.clear();
+    for (size_t i = first; i < last; ++i) {
+        const DrawItem& d = sorted_[items ? items[i] : i];
+        if (d.entity) tagEntities_.push_back(d.entity);
+    }
+    const uint64_t meshAsset = mesh < meshes_.size() ? meshes_[mesh].asset : 0;
+    const uint64_t materialAsset = material < materials_.size() ? materials_[material].asset : 0;
+    cmd.objectTag(meshAsset, materialAsset, tagEntities_);
+}
+
 void SceneRenderer::recordSkinning(rhi::CommandList& cmd) {
     if (skinJobs_.empty() || !build_.skinFrameSet) return;
     // earlier draws of this frame may still read the buffer (another render() call): wait for them
@@ -3151,6 +3175,7 @@ void SceneRenderer::recordSkinning(rhi::CommandList& cmd) {
     for (const SkinJob& job : skinJobs_) {
         const GpuMesh& mesh = meshes_[job.mesh];
         cmd.bindSets(rhi::BindPoint::Compute, skinLayout_, 1, std::span<const rhi::ResourceSet>(&mesh.skinSet, 1));
+        if (cmd.capturing()) cmd.objectTag(mesh.asset, 0, {}, "skinned mesh");
         const uint32_t push[4] = {mesh.vertexCount, job.paletteRow, job.outByte, 0};
         cmd.pushConstants(skinLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
         cmd.dispatch((mesh.vertexCount + 63) / 64, 1, 1);
@@ -3218,6 +3243,7 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
                 }
                 bindMeshVertices(cmd, first, mesh);
                 cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+                if (cmd.capturing()) tagDraw(cmd, h, mat, first, last);
                 cmd.drawIndexed(indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
                 stats_.instances += count;
                 stats_.triangles += uint64_t{indexCount / 3} * count;
@@ -3269,13 +3295,19 @@ ExtensionDraw SceneRenderer::extensionDraw() const {
 void SceneRenderer::drawExtensionsOpaque(RGContext& c) {
     const ExtensionDraw d = extensionDraw();
     for (ExtensionSlot& s : extensions_)
-        if (s.active) s.extension->drawOpaque(c, d);
+        if (s.active) {
+            rhi::ScopedLabel label(c.cmd, s.id);
+            s.extension->drawOpaque(c, d);
+        }
 }
 
 void SceneRenderer::drawExtensionsPrepass(RGContext& c) {
     const ExtensionDraw d = extensionDraw();
     for (ExtensionSlot& s : extensions_)
-        if (s.active) s.extension->drawPrepass(c, d);
+        if (s.active) {
+            rhi::ScopedLabel label(c.cmd, s.id);
+            s.extension->drawPrepass(c, d);
+        }
 }
 
 void SceneRenderer::drawGrid(RGContext& c) {
@@ -3595,6 +3627,7 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
                 const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
                 bindMeshVertices(cmd, shadowCasters_[k], mesh);
                 cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+                if (cmd.capturing()) tagDraw(cmd, h, mat, k, last, shadowCasters_.data());
                 cmd.drawIndexed(indexCount, last - k, firstIndex, 0, k);
                 ++stats_.shadowDrawCalls;
                 stats_.shadowTriangles += uint64_t{indexCount / 3} * (last - k);
@@ -3623,12 +3656,17 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
             ri.depth.store = rhi::StoreOp::Store;
             ri.depth.clearDepth = 1.0f;
             ri.depthFormat = shadowMaps_.format;
+            cmd.beginLabel("Cascade", static_cast<uint32_t>(d.layer), 0u);
             cmd.beginRendering(ri);
             viewport(0, 0, d.size);
             drawCasters(d);
-            if (vfx_) vfx_->drawShadows(cmd, casterSet, d.frameOffset);  // mesh particles: main light only
+            if (vfx_) {
+                rhi::ScopedLabel label(cmd, "VFX mesh particles");
+                vfx_->drawShadows(cmd, casterSet, d.frameOffset);  // mesh particles: main light only
+            }
             for (ExtensionSlot& s : extensions_) {  // terrains: main light only
                 if (!s.active) continue;
+                rhi::ScopedLabel label(cmd, s.id);
                 ExtensionShadowDraw sd;
                 sd.cmd = &cmd;
                 sd.casterSet = casterSet;
@@ -3640,6 +3678,7 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
                 s.extension->drawShadows(sd);
             }
             cmd.endRendering();
+            cmd.endLabel();
         }
     }
 
@@ -3653,9 +3692,12 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
         ri.depth.load = rhi::LoadOp::Load;
         ri.depth.store = rhi::StoreOp::Store;
         ri.depthFormat = shadowMaps_.format;
+        cmd.beginLabel("Atlas tiles");
         cmd.beginRendering(ri);
+        uint32_t tile = 0;
         for (const ShadowDraw& d : shadowDraws_) {
             if (d.layer >= 0) continue;
+            rhi::ScopedLabel label(cmd, "Atlas tile", tile++, 0u);
             viewport(d.x, d.y, d.size);
             rhi::ClearAttachment clear;
             clear.aspect = rhi::aspect::Depth;
@@ -3665,6 +3707,7 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
             drawCasters(d);
         }
         cmd.endRendering();
+        cmd.endLabel();
     }
 }
 

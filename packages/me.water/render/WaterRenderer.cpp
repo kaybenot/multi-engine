@@ -36,8 +36,8 @@ float srgbChannel(uint32_t rgba, int i) {
 
 }  // namespace
 
-bool Water::createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible) {
-    out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly});
+bool Water::createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible) {
+    out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly, name});
     if (!out.buffer) return false;
     out.mapped = ctx_->mapped(out.buffer);
     return true;
@@ -49,8 +49,9 @@ void Water::destroyBuffer(Buffer& b) {
     b = Buffer{};
 }
 
-bool Water::createArray(ImageArray& out, uint32_t layers) {
+bool Water::createArray(ImageArray& out, const char* name, uint32_t layers) {
     rhi::TextureDesc ici;
+    ici.name = name;
     ici.format = kHdr;
     ici.width = kN;
     ici.height = kN;
@@ -95,8 +96,8 @@ bool Water::createGrid(Grid& grid, uint32_t resolution) {
             const uint32_t i = z * side + x;
             indices.insert(indices.end(), {i, i + side, i + 1, i + 1, i + side, i + side + 1});
         }
-    if (!createBuffer(grid.vertices, vertices.size() * sizeof(float), rhi::buffer_usage::Vertex, true) ||
-        !createBuffer(grid.indices, indices.size() * sizeof(uint32_t), rhi::buffer_usage::Index, true))
+    if (!createBuffer(grid.vertices, "Water: grid vertices", vertices.size() * sizeof(float), rhi::buffer_usage::Vertex, true) ||
+        !createBuffer(grid.indices, "Water: grid indices", indices.size() * sizeof(uint32_t), rhi::buffer_usage::Index, true))
         return false;
     std::memcpy(grid.vertices.mapped, vertices.data(), vertices.size() * sizeof(float));
     std::memcpy(grid.indices.mapped, indices.data(), indices.size() * sizeof(uint32_t));
@@ -273,9 +274,9 @@ Water::Spectrum* Water::spectrumFor(const WaterSpectrum& key) {
     auto s = std::make_unique<Spectrum>();
     s->key = key;
     s->simulation = WaterSimulation::get(key);
-    if (!createBuffer(s->amplitudes, kModes * 16, rhi::buffer_usage::Storage, true) ||
-        !createBuffer(s->rows, kModes * 3 * 8, rhi::buffer_usage::Storage, false) || !createArray(s->displacement, kBands) ||
-        !createArray(s->derivatives, kBands)) {
+    if (!createBuffer(s->amplitudes, "Water: amplitudes", kModes * 16, rhi::buffer_usage::Storage, true) ||
+        !createBuffer(s->rows, "Water: rows", kModes * 3 * 8, rhi::buffer_usage::Storage, false) || !createArray(s->displacement, "Water: displacement", kBands) ||
+        !createArray(s->derivatives, "Water: derivatives", kBands)) {
         logError("water: cannot create the wave maps");
         destroyBuffer(s->amplitudes);
         destroyBuffer(s->rows);
@@ -335,7 +336,7 @@ bool Water::record(const Inputs& in) {
         if (!spectrum->frameDisplacement) {
             if (fp.phase == fp.phases.size()) {
                 fp.phases.emplace_back();
-                if (!createBuffer(fp.phases.back(), kModes * 8, rhi::buffer_usage::Storage, true)) {
+                if (!createBuffer(fp.phases.back(), "Water: phases", kModes * 8, rhi::buffer_usage::Storage, true)) {
                     fp.phases.pop_back();
                     continue;
                 }
@@ -599,6 +600,7 @@ void Water::recordSurfaces(RenderGraph& g, RGTexture color, RGTexture depth) {
                 const uint64_t zero = 0;
                 c.cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&grid.vertices.buffer, 1), std::span<const uint64_t>(&zero, 1));
                 c.cmd.bindIndexBuffer(grid.indices.buffer, 0, rhi::IndexType::Uint32);
+                if (c.cmd.capturing()) c.cmd.objectTag(0, 0, {}, d.ocean ? "ocean" : "water");
                 c.cmd.drawIndexed(grid.indexCount, 1, 0, 0, 0);
             }
         };

@@ -28,6 +28,8 @@ bool Preview::init(rhi::Device& context, const render::AssetLoader& loader) {
         renderer_.reset();
         return false;
     }
+    renderer_->setLabel("Shader Graph preview");
+
     renderer_->setAssetLoader(loader);
     meshes_[0] = renderer_->addMesh(makeSphereMesh(0.5f, 64, 32));
     meshes_[1] = 0;  // the built-in cube

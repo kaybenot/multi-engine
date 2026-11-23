@@ -53,6 +53,8 @@ bool Thumbnails::init(rhi::Device& context, const std::string& shaderDirectory, 
         renderer_.reset();
         return false;
     }
+    renderer_->setLabel("Thumbnails");
+
     renderer_->addMesh(makeSphereMesh(0.5f, 48, 24));  // handle 1: materials and shader graphs
     renderer_->ensureTarget(kTile, kTile);
 
@@ -63,6 +65,7 @@ bool Thumbnails::init(rhi::Device& context, const std::string& shaderDirectory, 
     ii.mips = 1;
     ii.layers = 1;
     ii.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
+    ii.name = "Thumbnail atlas";
     atlas_ = ctx_->createTexture(ii);
     if (!atlas_) {
         if (error) *error = "thumbnail atlas";
@@ -434,7 +437,7 @@ bool Thumbnails::renderTexture(rhi::CommandList& cmd, AssetId texture, int tile)
             out[3] = 255;
         }
 
-    const rhi::Buffer buffer = ctx_->createBuffer({pixels.size(), rhi::buffer_usage::TransferSrc, rhi::Memory::Upload});
+    const rhi::Buffer buffer = ctx_->createBuffer({pixels.size(), rhi::buffer_usage::TransferSrc, rhi::Memory::Upload, "Thumbnail upload"});
     if (!buffer) return false;
     std::memcpy(ctx_->mapped(buffer), pixels.data(), pixels.size());
     ctx_->flush(buffer, 0, pixels.size());

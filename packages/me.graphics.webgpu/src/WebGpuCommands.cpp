@@ -58,6 +58,8 @@ public:
             b->promote = {};
         }
         vertexBuffers_ = {};
+        labels_.clear();
+        pendingEncoderPops_ = 0;
         index_ = nullptr;
         indexApplied_ = false;
         pendingBegin_ = {};
@@ -75,6 +77,11 @@ public:
         }
         endCompute();
         if (pass_) endRenderPass();
+        // debug groups left open by the list
+        for (LabelIn in : labels_)
+            if (in == LabelIn::Encoder) wgpuCommandEncoderPopDebugGroup(enc_);
+        labels_.clear();
+        for (; pendingEncoderPops_; --pendingEncoderPops_) wgpuCommandEncoderPopDebugGroup(enc_);
         // timestamps: resolved into the pool's readback buffer (read when the submit is done)
         for (QueryPoolRec* q : d_.queryPools_) {
             if (std::find(q->written.begin(), q->written.end(), true) == q->written.end()) continue;
@@ -303,10 +310,57 @@ private:
                 c.fn(enc_, c.user);
                 break;
             }
+            // Debug groups: inside a render pass on its encoder (ended with the pass at the latest),
+            // otherwise on the command encoder (an open compute pass is ended first: WebGPU allows
+            // no command encoder calls while a pass is open).
+            case Op::BeginLabel: {
+                if (!d_.caps().debugMarkers) break;
+                const auto c = rhi::readCmd<rhi::cmd::Label>(d);
+                const WGPUStringView text{rhi::cmd::labelText(d), c.length};
+                if (pass_) {
+                    wgpuRenderPassEncoderPushDebugGroup(pass_, text);
+                    labels_.push_back(LabelIn::Pass);
+                } else {
+                    endCompute();
+                    wgpuCommandEncoderPushDebugGroup(enc_, text);
+                    labels_.push_back(LabelIn::Encoder);
+                }
+                break;
+            }
+            case Op::EndLabel: {
+                if (!d_.caps().debugMarkers || labels_.empty()) break;
+                const LabelIn in = labels_.back();
+                labels_.pop_back();
+                if (in == LabelIn::Pass && pass_) {
+                    wgpuRenderPassEncoderPopDebugGroup(pass_);
+                } else if (in == LabelIn::Encoder) {
+                    if (pass_) ++pendingEncoderPops_;  // popped once the pass ends
+                    else {
+                        endCompute();
+                        wgpuCommandEncoderPopDebugGroup(enc_);
+                    }
+                }
+                break;
+            }
+            case Op::Marker: {
+                if (!d_.caps().debugMarkers) break;
+                const auto c = rhi::readCmd<rhi::cmd::Label>(d);
+                const WGPUStringView text{rhi::cmd::labelText(d), c.length};
+                if (pass_) wgpuRenderPassEncoderInsertDebugMarker(pass_, text);
+                else if (computePass_) wgpuComputePassEncoderInsertDebugMarker(computePass_, text);
+                else wgpuCommandEncoderInsertDebugMarker(enc_, text);
+                break;
+            }
+            case Op::ObjectTag: break;  // for the Frame Debugger only
         }
     }
 
     Bindings& bindings(rhi::BindPoint point) { return point == rhi::BindPoint::Compute ? compute_ : graphics_; }
+
+    // open debug groups: where each one was pushed
+    enum class LabelIn : uint8_t { Encoder, Pass, Dropped };
+    std::vector<LabelIn> labels_;
+    uint32_t pendingEncoderPops_ = 0;
 
     // the buffer bound at an RHI binding of group g (nullptr: none)
     static const BufferRec* bound(const Bindings& b, uint32_t g, uint32_t rhiBinding) {
@@ -600,9 +654,16 @@ private:
     }
 
     void endRenderPass() {
+        // debug groups begun inside the pass end with it
+        for (LabelIn& in : labels_)
+            if (in == LabelIn::Pass) {
+                wgpuRenderPassEncoderPopDebugGroup(pass_);
+                in = LabelIn::Dropped;
+            }
         wgpuRenderPassEncoderEnd(pass_);
         wgpuRenderPassEncoderRelease(pass_);
         pass_ = nullptr;
+        for (; pendingEncoderPops_; --pendingEncoderPops_) wgpuCommandEncoderPopDebugGroup(enc_);
     }
 
     // ---- transfers

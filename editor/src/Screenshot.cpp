@@ -71,7 +71,7 @@ std::string EditorApp::captureView(render::SceneRenderer::TargetHandle target, u
     }
     // GPU -> CPU copy (the image is SHADER_READ_ONLY after the scene was rendered)
     const uint64_t bytes = uint64_t{width} * height * 4;
-    const rhi::Buffer buffer = ctx_->createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback});
+    const rhi::Buffer buffer = ctx_->createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Screenshot readback"});
     if (!buffer) {
         if (error) *error = "out of memory";
         return {};

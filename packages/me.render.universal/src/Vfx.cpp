@@ -110,10 +110,10 @@ Vfx::~Vfx() = default;
 
 // ================================================================================== init
 
-bool Vfx::createBuffer(Buffer& out, uint64_t size, rhi::BufferUsage usage, bool hostVisible) {
+bool Vfx::createBuffer(Buffer& out, const char* name, uint64_t size, rhi::BufferUsage usage, bool hostVisible) {
     const uint64_t bytes = std::max<uint64_t>(size, 16);
     // host-visible VFX buffers are read back (statistics) and written: random access, cached
-    out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Readback : rhi::Memory::GpuOnly});
+    out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Readback : rhi::Memory::GpuOnly, name});
     if (!out.buffer) return false;
     out.mapped = ctx_->mapped(out.buffer);
     out.size = bytes;
@@ -165,15 +165,15 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
 
     // --- global buffers: particle lights, light count, cluster bins; a placeholder
     const rhi::BufferUsage storage = rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst | rhi::buffer_usage::TransferSrc;
-    if (!createBuffer(lights_, uint64_t{kMaxLights} * 96, storage, false) || !createBuffer(globals_, 256, storage, false) ||
-        !createBuffer(bins_, uint64_t{ClusteredLights::kClusters} * kBinStride * 4, storage, false) || !createBuffer(dummy_, 256, storage, false))
+    if (!createBuffer(lights_, "VFX: lights", uint64_t{kMaxLights} * 96, storage, false) || !createBuffer(globals_, "VFX: globals", 256, storage, false) ||
+        !createBuffer(bins_, "VFX: bins", uint64_t{ClusteredLights::kClusters} * kBinStride * 4, storage, false) || !createBuffer(dummy_, "VFX: dummy", 256, storage, false))
         return fail("vfx buffers");
     // --- placeholders of set 2: a black color, a far depth
     {
         Image& c = dummyColor_;
         Image& d = dummyDepth_;
-        if (!renderer.createImage(c.image, SceneRenderer::kHdrFormat, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color, 1, 1) ||
-            !renderer.createImage(d.image, SceneRenderer::kDepthFormat, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Depth, 1, 1))
+        if (!renderer.createImage(c.image, "VFX: scene color placeholder", SceneRenderer::kHdrFormat, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color, 1, 1) ||
+            !renderer.createImage(d.image, "VFX: depth placeholder", SceneRenderer::kDepthFormat, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Depth, 1, 1))
             return fail("vfx placeholder images");
         const rhi::Buffer globals = globals_.buffer, bins = bins_.buffer, dummy = dummy_.buffer;
         const rhi::Texture ci = c.image.image, di = d.image.image;
@@ -200,7 +200,7 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
         c.valid = d.valid = true;
     }
     for (Readback& r : readbacks_)
-        if (!createBuffer(r.buffer, kReadbackBytes, rhi::buffer_usage::TransferDst, true)) return fail("vfx readback buffers");
+        if (!createBuffer(r.buffer, "VFX: readback", kReadbackBytes, rhi::buffer_usage::TransferDst, true)) return fail("vfx readback buffers");
 
     // --- the renderer's kernels
     const std::string dir = shaderDirectory + "/";
@@ -437,7 +437,7 @@ bool Vfx::createInstance(Instance& inst, const SceneEffect& se) {
         sys.spawners.assign(s.spawners.size(), vfx::Spawner{});
         sys.reset = true;
     }
-    if (!createBuffer(inst.buffer, at,
+    if (!createBuffer(inst.buffer, "VFX: particles", at,
                       rhi::buffer_usage::Storage | rhi::buffer_usage::Indirect | rhi::buffer_usage::TransferDst |
                           rhi::buffer_usage::TransferSrc,
                       false)) {
@@ -1109,11 +1109,18 @@ void Vfx::recordSimulation(RenderGraph& graph) {
             const rhi::ResourceSet inputs = inputSet(frameIndex, {}, history);
             auto bind = [&](Instance* inst, size_t si) {
                 bindCommon(cmd, rhi::BindPoint::Compute, inst->propertyMaterial, inputs, simulationSet(inst->systems[si], frameIndex));
+                if (cmd.capturing()) {  // Frame Debugger: the entity, the effect and its system
+                    char text[32];
+                    const int n = std::snprintf(text, sizeof text, "system %zu", si);
+                    const uint32_t entity = inst->entity;
+                    cmd.objectTag(0, inst->effect->asset, std::span<const uint32_t>(&entity, entity ? 1 : 0), std::string_view(text, static_cast<size_t>(n)));
+                }
             };
             auto ready = [&](Instance* inst) {
                 return inst->propertyMaterial < renderer_->materials_.size() && renderer_->materials_[inst->propertyMaterial].textures;
             };
             // reset
+            cmd.beginLabel("Reset");
             bool any = false;
             for (Instance* inst : list) {
                 if (!ready(inst)) continue;
@@ -1126,7 +1133,9 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                 }
             }
             if (any) computeToCompute(cmd);
+            cmd.endLabel();
             // begin
+            cmd.beginLabel("Begin");
             for (Instance* inst : list) {
                 if (!ready(inst)) continue;
                 for (size_t si = 0; si < inst->systems.size(); ++si) {
@@ -1135,7 +1144,9 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                 }
             }
             computeToCompute(cmd);
+            cmd.endLabel();
             // update: last frame's living particles
+            cmd.beginLabel("Update");
             for (Instance* inst : list) {
                 if (!ready(inst)) continue;
                 for (size_t si = 0; si < inst->systems.size(); ++si) {
@@ -1146,7 +1157,9 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                 }
             }
             computeToCompute(cmd);
+            cmd.endLabel();
             // GPU events received: how many to spawn
+            cmd.beginLabel("GPU events");
             any = false;
             for (Instance* inst : list) {
                 if (!ready(inst)) continue;
@@ -1158,7 +1171,9 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                 }
             }
             if (any) computeToCompute(cmd);
+            cmd.endLabel();
             // initialize: the CPU's spawn batches, then the GPU events
+            cmd.beginLabel("Initialize");
             for (Instance* inst : list) {
                 if (!ready(inst)) continue;
                 for (size_t si = 0; si < inst->systems.size(); ++si) {
@@ -1203,7 +1218,9 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                 }
             }
             computeToCompute(cmd);
+            cmd.endLabel();
             // finalize: instance counts of the indirect draws
+            cmd.beginLabel("Finalize");
             for (Instance* inst : list) {
                 if (!ready(inst)) continue;
                 for (size_t si = 0; si < inst->systems.size(); ++si) {
@@ -1215,7 +1232,9 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                           kCompute | rhi::stage::VertexShader | rhi::stage::FragmentShader |
                               rhi::stage::DrawIndirect | rhi::stage::AllTransfer,
                           kRW | rhi::access::IndirectCommandRead | rhi::access::TransferRead);
+            cmd.endLabel();
             // living particles -> the readback (read when this frame slot comes around again)
+            rhi::ScopedLabel readbackLabel(cmd, "Readback");
             const rhi::Buffer readback = readbacks_[frameIndex].buffer.buffer;
             if (firstOfFrame) {
                 rhi::BufferCopy lights{0, 0, 4};
@@ -1247,6 +1266,7 @@ void Vfx::viewCompute(rhi::CommandList& cmd) {
                   rhi::stage::AllTransfer | kCompute, rhi::access::TransferWrite | kRW);
     const uint32_t frameOffsets[2] = {static_cast<uint32_t>(r.build_.frameOffset), 0};
     if (binLights_) {
+        rhi::ScopedLabel label(cmd, "Particle lights");
         cmd.fillBuffer(bins_.buffer, 0, UINT64_MAX, 0);
         memoryBarrier(cmd, rhi::stage::AllTransfer, rhi::access::TransferWrite, kCompute, kRW);
         cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&r.build_.frameSet, 1), std::span<const uint32_t>(frameOffsets, 2));
@@ -1261,6 +1281,11 @@ void Vfx::viewCompute(rhi::CommandList& cmd) {
         for (const auto& [inst, si] : sorted_) {
             const System& sys = inst->systems[si];
             const vfx::EffectSystem& s = inst->effect->data->systems[si];
+            rhi::ScopedLabel label(cmd, "Sort system", static_cast<uint32_t>(si), 0u);
+            if (cmd.capturing()) {
+                const uint32_t entity = inst->entity;
+                cmd.objectTag(0, inst->effect->asset, std::span<const uint32_t>(&entity, entity ? 1 : 0));
+            }
             cmd.bindSets(rhi::BindPoint::Compute, layout_, 3, std::span<const rhi::ResourceSet>(&sys.set, 1));
             Push p{};
             std::memcpy(p.t, inst->transform, sizeof(p.t));
@@ -1296,7 +1321,7 @@ RGTexture Vfx::recordDepthCopy(RenderGraph& graph, RGTexture depth) {
     if (h.width != desc.width || h.height != desc.height || !h.image.image) {
         renderer_->destroyImageLater(h.image);
         h = Image{};
-        if (!renderer_->createImage(h.image, desc.format, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Depth,
+        if (!renderer_->createImage(h.image, "VFX: depth copy", desc.format, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Depth,
                                     desc.width, desc.height)) {
             depthHistory_.erase(target_);
             return {};

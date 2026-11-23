@@ -159,7 +159,8 @@ private:
         rhi::Format format = rhi::Format::Undefined;
         bool valid = false;  // written by an earlier frame
     };
-    bool ensure(MipImage& image, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage);
+    bool ensure(MipImage& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage,
+                rhi::VisualizeHint visualize = rhi::VisualizeHint::None);
     void destroy(MipImage& image);
     RGTexture import(RenderGraph& g, const char* name, MipImage& image, bool keep);
     struct FrameSets {
@@ -178,11 +179,12 @@ private:
         uint32_t contactFrame = 0;  // contact shadows: the noise turns every frame (its own sequence: AO keeps its own)
         RangeSlot range[rhi::Device::kFramesInFlight];
     };
-    bool ensure(Image& image, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format = rhi::Format::RGBA16Float);
+    bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format = rhi::Format::RGBA16Float,
+                rhi::VisualizeHint visualize = rhi::VisualizeHint::None);
     void destroyTarget(TargetState& t);
     void destroy(Image& image);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
-    bool createPlaceholder(Image& image, float value);
+    bool createPlaceholder(Image& image, const char* name, float value);
 
     rhi::Device* ctx_ = nullptr;
     PostProcess* post_ = nullptr;

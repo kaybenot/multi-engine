@@ -400,6 +400,9 @@ public:
     TargetHandle createTarget();
     void destroyTarget(TargetHandle target);  // not 0; the images go once the GPU is done with them
     void setTarget(TargetHandle target);      // an unknown handle selects target 0
+    /// Names the next render() calls in debugging tools (Frame Debugger tree, the profiler's GPU
+    /// track): "Scene view", "Game view", "Thumbnails". Kept until changed.
+    void setLabel(std::string_view label) { graph_.setLabel(label); }
     TargetHandle target() const { return current_; }
 
     // (Re)creates the current target if the size changed. Returns true when it was recreated — the
@@ -590,6 +593,8 @@ private:
         uint32_t samples = 1;                     // MSAA sample count of the targets
         uint8_t vertexSource = 0;                 // ShaderVertexSource: particles use the effects' pipeline layout
         bool writeColor = true;                   // false: the color target is kept (a depth-only fragment stage)
+        std::string name;                         // debugging tools
+        uint64_t asset = 0;                       // the shader asset it comes from
     };
     // The frame being built by render() (what features and passes need from it).
     struct FrameBuild {
@@ -660,16 +665,16 @@ private:
     rhi::Pipeline motionPipeline_ = {};
     std::vector<uint32_t> movingItems_;   // indices into sorted_
     uint64_t prevInstanceOffset_ = 0; // their last transforms in the frame ring (one per moving item)
-    bool createImage(Image& out, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width, uint32_t height,
+    bool createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width, uint32_t height,
                      uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
     void destroyImageLater(Image& image);
     void destroyBufferLater(Buffer& buffer);
-    bool createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
+    bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
     // shadowFormat != UNDEFINED: a depth-only shadow caster pipeline (ps may be null).
     static constexpr ShaderHandle kNoShader = UINT32_MAX;
     // handle: the shader the pipeline is for (its entry point names), kNoShader = vsMain / psMain
-    rhi::Pipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader);
+    rhi::Pipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader, uint64_t asset = 0);
     rhi::Pipeline shadowPipelineFor(ShaderHandle shader);
     rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1);
     bool prepassAlphaClip_ = false;  // this frame's prepass also draws alpha-clipped shaders (screen-space GI)
@@ -748,6 +753,10 @@ private:
     std::unique_ptr<Sky> sky_;
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
+    // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of
+    // sorted_[first..last) when items is null), its mesh and material assets.
+    void tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items = nullptr);
+    std::vector<uint32_t> tagEntities_;  // scratch (only filled while capturing)
     struct ExtensionSlot {
         std::string id;
         std::unique_ptr<RendererExtension> extension;

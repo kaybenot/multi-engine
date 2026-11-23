@@ -102,6 +102,7 @@ bool Sky::init(rhi::Device& context, PostProcess* post, std::string* error) {
     // placeholders bound when there is no sky: a black cube and a black array (transmittance 1)
     auto make = [&](rhi::Texture& image, rhi::TextureView& view, bool cube) {
         rhi::TextureDesc ici;
+        ici.name = cube ? "Sky: placeholder cube" : "Sky: placeholder array";
         ici.type = cube ? rhi::TextureType::Cube : rhi::TextureType::Tex2D;
         ici.format = kHdr;
         ici.layers = cube ? 6 : 1;
@@ -117,7 +118,7 @@ bool Sky::init(rhi::Device& context, PostProcess* post, std::string* error) {
     };
     auto makeBuffer = [&](PostProcess::Buffer& b) {
         b.size = 9 * 16;
-        b.buffer = ctx_->createBuffer({9 * 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, rhi::Memory::GpuOnly});
+        b.buffer = ctx_->createBuffer({9 * 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, rhi::Memory::GpuOnly, "Sky: placeholder harmonics"});
         return static_cast<bool>(b.buffer);
     };
     if (!make(dummyCube_, dummyCubeView_, true) || !make(dummyArray_, dummyArrayView_, false) || !makeBuffer(dummyHarmonics_)) {
@@ -215,6 +216,8 @@ bool Sky::createCube(TargetState& t) {
     ici.mips = kCubeMips;
     ici.layers = 6;
     ici.usage = rhi::texture_usage::Sampled | rhi::texture_usage::Storage;
+    ici.name = "Sky Cubemap";
+    ici.visualize = rhi::VisualizeHint::HdrColor;
     t.cube = ctx_->createTexture(ici);
     if (!t.cube) return false;
     rhi::ViewDesc vci;
@@ -236,6 +239,7 @@ bool Sky::createCube(TargetState& t) {
     ici.width = ici.height = kAerialSize;
     ici.mips = 1;
     ici.layers = kAerialSize;
+    ici.name = "Aerial Perspective";
     t.aerial.image = ctx_->createTexture(ici);
     if (!t.aerial.image) return false;
     rhi::ViewDesc avd;
@@ -244,7 +248,7 @@ bool Sky::createCube(TargetState& t) {
     avd.mipCount = 1;
     avd.layerCount = kAerialSize;
     if (!(t.aerial.view = ctx_->createView(t.aerial.image, avd))) return false;
-    return post_->createBuffer(t.harmonics, 9 * 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false);
+    return post_->createBuffer(t.harmonics, "Sky: harmonics", 9 * 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false);
 }
 
 Sky::Bindings Sky::bindings(uint32_t target) const {
@@ -349,8 +353,8 @@ bool Sky::record(const Inputs& in) {
         const uint64_t hash = hashBytes(p.radii, sizeof(float) * 20);
         const bool bake = !t.lutsValid || t.atmosphereHash != hash;
         if (!t.transmittance.image) {
-            if (!post.createImage(t.transmittance, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, kTransmittanceW, kTransmittanceH) ||
-                !post.createImage(t.multiScattering, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, kMultiSize, kMultiSize))
+            if (!post.createImage(t.transmittance, "Sky: transmittance", kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, kTransmittanceW, kTransmittanceH) ||
+                !post.createImage(t.multiScattering, "Sky: multiple scattering", kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, kMultiSize, kMultiSize))
                 return false;
         }
         RGImportedTexture state;

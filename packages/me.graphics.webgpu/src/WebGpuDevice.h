@@ -194,36 +194,36 @@ public:
     WGPUTextureView nativeView(rhi::TextureView view) const;
 
     // ---- rhi::Device
-    rhi::Buffer createBuffer(const rhi::BufferDesc& desc) override;
-    void destroyBuffer(rhi::Buffer buffer) override;
+    rhi::Buffer createBufferImpl(const rhi::BufferDesc& desc) override;
+    void destroyBufferImpl(rhi::Buffer buffer) override;
     void* mapped(rhi::Buffer buffer) const override;
     void flush(rhi::Buffer buffer, uint64_t offset, uint64_t size) override;
     void invalidate(rhi::Buffer, uint64_t, uint64_t) override {}
     uint64_t bufferSize(rhi::Buffer buffer) const override;
     uint64_t bufferAddress(rhi::Buffer) const override { return 0; }
-    rhi::Texture createTexture(const rhi::TextureDesc& desc) override;
-    void destroyTexture(rhi::Texture texture) override;
+    rhi::Texture createTextureImpl(const rhi::TextureDesc& desc) override;
+    void destroyTextureImpl(rhi::Texture texture) override;
     const rhi::TextureDesc& textureDesc(rhi::Texture texture) const override;
-    rhi::TextureView createView(rhi::Texture texture, const rhi::ViewDesc& desc) override;
-    void destroyView(rhi::TextureView view) override;
+    rhi::TextureView createViewImpl(rhi::Texture texture, const rhi::ViewDesc& desc) override;
+    void destroyViewImpl(rhi::TextureView view) override;
     rhi::Sampler createSampler(const rhi::SamplerDesc& desc) override;
     void destroySampler(rhi::Sampler sampler) override;
     bool linearFilter(rhi::Format format) const override;
-    rhi::ShaderModule createShader(const rhi::ShaderCode& code, const char* name) override;
-    void destroyShader(rhi::ShaderModule module) override;
-    rhi::ResourceSetLayout createSetLayout(std::span<const rhi::ResourceBinding> bindings) override;
-    void destroySetLayout(rhi::ResourceSetLayout layout) override;
-    rhi::PipelineLayout createPipelineLayout(const rhi::PipelineLayoutDesc& desc) override;
-    void destroyPipelineLayout(rhi::PipelineLayout layout) override;
-    rhi::Pipeline createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) override;
-    rhi::Pipeline createComputePipeline(const rhi::ComputePipelineDesc& desc) override;
-    void destroyPipeline(rhi::Pipeline pipeline) override;
-    rhi::ResourceSetPool createSetPool(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) override;
-    void destroySetPool(rhi::ResourceSetPool pool) override;
-    void resetSetPool(rhi::ResourceSetPool pool) override;
-    rhi::ResourceSet allocateSet(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) override;
-    void freeSet(rhi::ResourceSetPool pool, rhi::ResourceSet set) override;
-    void updateSet(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) override;
+    rhi::ShaderModule createShaderImpl(const rhi::ShaderCode& code, const char* name) override;
+    void destroyShaderImpl(rhi::ShaderModule module) override;
+    rhi::ResourceSetLayout createSetLayoutImpl(std::span<const rhi::ResourceBinding> bindings) override;
+    void destroySetLayoutImpl(rhi::ResourceSetLayout layout) override;
+    rhi::PipelineLayout createPipelineLayoutImpl(const rhi::PipelineLayoutDesc& desc) override;
+    void destroyPipelineLayoutImpl(rhi::PipelineLayout layout) override;
+    rhi::Pipeline createGraphicsPipelineImpl(const rhi::GraphicsPipelineDesc& desc) override;
+    rhi::Pipeline createComputePipelineImpl(const rhi::ComputePipelineDesc& desc) override;
+    void destroyPipelineImpl(rhi::Pipeline pipeline) override;
+    rhi::ResourceSetPool createSetPoolImpl(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) override;
+    void destroySetPoolImpl(rhi::ResourceSetPool pool) override;
+    void resetSetPoolImpl(rhi::ResourceSetPool pool) override;
+    rhi::ResourceSet allocateSetImpl(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) override;
+    void freeSetImpl(rhi::ResourceSetPool pool, rhi::ResourceSet set) override;
+    void updateSetImpl(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) override;
     rhi::QueryPool createTimestampPool(uint32_t count) override;
     void destroyQueryPool(rhi::QueryPool pool) override;
     bool timestamps(rhi::QueryPool pool, uint32_t first, uint32_t count, uint64_t* out) override;

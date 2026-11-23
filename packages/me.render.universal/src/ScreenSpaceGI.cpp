@@ -52,6 +52,7 @@ bool ScreenSpaceGI::init(rhi::Device& context, ScreenEffects* effects, rhi::Reso
     // placeholders of the frame set bindings while it is off (materials do not read them then)
     for (Image* img : {&black_, &white_}) {
         rhi::TextureDesc td;
+        td.name = img == &black_ ? "SSGI: black" : "SSGI: white";
         td.format = kHdr;
         td.width = td.height = 1;
         td.mips = td.layers = 1;
@@ -137,7 +138,7 @@ void ScreenSpaceGI::shutdown() {
     ctx_ = nullptr;
 }
 
-bool ScreenSpaceGI::ensure(Image& image, uint32_t width, uint32_t height, rhi::Format format) {
+bool ScreenSpaceGI::ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize) {
     if (image.image && image.width == width && image.height == height && image.format == format) return true;
     destroy(image);
     rhi::TextureDesc td;
@@ -146,6 +147,8 @@ bool ScreenSpaceGI::ensure(Image& image, uint32_t width, uint32_t height, rhi::F
     td.height = height;
     td.mips = td.layers = 1;
     td.usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
+    td.name = name;
+    td.visualize = visualize;
     if (!(image.image = ctx_->createTexture(td))) return false;
     rhi::ViewDesc vd;
     vd.format = format;
@@ -208,10 +211,14 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     const uint32_t lw = std::max(1u, (full.width + q.divisor - 1) / q.divisor), lh = std::max(1u, (full.height + q.divisor - 1) / q.divisor);
     const uint32_t cur = t.current ^ 1u, prev = t.current;
     bool reset = in.reset || !wasActive || !t.historyA[prev].valid || t.historyA[prev].width != lw || t.historyA[prev].height != lh;
-    for (Image* img : {&t.historyA[0], &t.historyA[1], &t.historyB[0], &t.historyB[1], &t.finalA, &t.finalB})
-        if (!ensure(*img, lw, lh, kHdr)) return false;
+    {
+        Image* const sh[] = {&t.historyA[0], &t.historyA[1], &t.historyB[0], &t.historyB[1], &t.finalA, &t.finalB};
+        const char* const names[] = {"SSGI History A0", "SSGI History A1", "SSGI History B0", "SSGI History B1", "SSGI A", "SSGI B"};
+        for (size_t i = 0; i < std::size(sh); ++i)
+            if (!ensure(*sh[i], names[i], lw, lh, kHdr, rhi::VisualizeHint::ShYCoCg)) return false;
+    }
     for (Image* img : {&t.historyC[0], &t.historyC[1]})
-        if (!ensure(*img, lw, lh, kNormal)) return false;
+        if (!ensure(*img, img == &t.historyC[0] ? "SSGI History C0" : "SSGI History C1", lw, lh, kNormal, rhi::VisualizeHint::None)) return false;
     reset = reset || !t.historyA[prev].valid;
 
     // last frame's color history: only one made with the depth in alpha and the mips (made with SSGI on)

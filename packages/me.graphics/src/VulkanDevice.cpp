@@ -5,6 +5,7 @@
 
 #include "me/core/Log.h"
 #include "me/render/VulkanContext.h"
+#include "me/rhi/Debug.h"
 
 namespace me::render {
 namespace {
@@ -77,11 +78,32 @@ void VulkanContext::fillCaps(bool shaderInt64) {
 }
 
 VkImage VulkanContext::nativeImage(rhi::Texture texture) const { return vk(texture); }
+
+void VulkanContext::nameObject(rhi::ObjectType type, uint64_t handle, const char* name) {
+    VkDebugUtilsObjectNameInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
+    info.pObjectName = name;
+    switch (type) {
+        case rhi::ObjectType::Buffer:
+            info.objectType = VK_OBJECT_TYPE_BUFFER;
+            info.objectHandle = reinterpret_cast<uint64_t>(vk(rhi::Buffer{handle}));
+            break;
+        case rhi::ObjectType::Texture:
+            info.objectType = VK_OBJECT_TYPE_IMAGE;
+            info.objectHandle = reinterpret_cast<uint64_t>(vk(rhi::Texture{handle}));
+            break;
+        case rhi::ObjectType::Shader: info.objectType = VK_OBJECT_TYPE_SHADER_MODULE; info.objectHandle = handle; break;
+        case rhi::ObjectType::SetLayout: info.objectType = VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT; info.objectHandle = handle; break;
+        case rhi::ObjectType::PipelineLayout: info.objectType = VK_OBJECT_TYPE_PIPELINE_LAYOUT; info.objectHandle = handle; break;
+        case rhi::ObjectType::Pipeline: info.objectType = VK_OBJECT_TYPE_PIPELINE; info.objectHandle = handle; break;
+        default: return;
+    }
+    if (info.objectHandle) vkSetDebugUtilsObjectNameEXT(device_, &info);
+}
 VkBuffer VulkanContext::nativeBuffer(rhi::Buffer buffer) const { return vk(buffer); }
 
 // ================================================================================ buffers
 
-rhi::Buffer VulkanContext::createBuffer(const rhi::BufferDesc& desc) {
+rhi::Buffer VulkanContext::createBufferImpl(const rhi::BufferDesc& desc) {
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = desc.size;
     bci.usage = desc.usage;
@@ -109,7 +131,7 @@ rhi::Buffer VulkanContext::createBuffer(const rhi::BufferDesc& desc) {
     return rhi::Buffer{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(r))};
 }
 
-void VulkanContext::destroyBuffer(rhi::Buffer buffer) {
+void VulkanContext::destroyBufferImpl(rhi::Buffer buffer) {
     if (!buffer) return;
     BufferRec* r = rec(buffer);
     VmaAllocator allocator = allocator_;
@@ -136,7 +158,7 @@ uint64_t VulkanContext::bufferAddress(rhi::Buffer buffer) const {
 
 // ================================================================================ textures
 
-rhi::Texture VulkanContext::createTexture(const rhi::TextureDesc& desc) {
+rhi::Texture VulkanContext::createTextureImpl(const rhi::TextureDesc& desc) {
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = desc.type == rhi::TextureType::Tex3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     if (desc.type == rhi::TextureType::Cube) ici.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
@@ -161,7 +183,7 @@ rhi::Texture VulkanContext::createTexture(const rhi::TextureDesc& desc) {
     return rhi::Texture{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(r))};
 }
 
-void VulkanContext::destroyTexture(rhi::Texture texture) {
+void VulkanContext::destroyTextureImpl(rhi::Texture texture) {
     if (!texture) return;
     TextureRec* r = rec(texture);
     VmaAllocator allocator = allocator_;
@@ -173,7 +195,7 @@ void VulkanContext::destroyTexture(rhi::Texture texture) {
 
 const rhi::TextureDesc& VulkanContext::textureDesc(rhi::Texture texture) const { return rec(texture)->desc; }
 
-rhi::TextureView VulkanContext::createView(rhi::Texture texture, const rhi::ViewDesc& desc) {
+rhi::TextureView VulkanContext::createViewImpl(rhi::Texture texture, const rhi::ViewDesc& desc) {
     if (!texture) return {};
     const TextureRec* r = rec(texture);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -187,7 +209,7 @@ rhi::TextureView VulkanContext::createView(rhi::Texture texture, const rhi::View
     return handle<rhi::TextureView>(view);
 }
 
-void VulkanContext::destroyView(rhi::TextureView view) {
+void VulkanContext::destroyViewImpl(rhi::TextureView view) {
     if (!view) return;
     VkDevice device = device_;
     VkImageView v = vk(view);
@@ -245,7 +267,7 @@ bool VulkanContext::linearFilter(rhi::Format format) const {
 
 // ================================================================================ pipelines
 
-rhi::ShaderModule VulkanContext::createShader(const rhi::ShaderCode& code, const char* name) {
+rhi::ShaderModule VulkanContext::createShaderImpl(const rhi::ShaderCode& code, const char* name) {
     if (code.spirv.empty()) {
         logError("shader {}: no SPIR-V", name ? name : "");
         return {};
@@ -258,11 +280,11 @@ rhi::ShaderModule VulkanContext::createShader(const rhi::ShaderCode& code, const
     return handle<rhi::ShaderModule>(m);
 }
 
-void VulkanContext::destroyShader(rhi::ShaderModule module) {
+void VulkanContext::destroyShaderImpl(rhi::ShaderModule module) {
     if (module) vkDestroyShaderModule(device_, vk(module), nullptr);
 }
 
-rhi::ResourceSetLayout VulkanContext::createSetLayout(std::span<const rhi::ResourceBinding> bindings) {
+rhi::ResourceSetLayout VulkanContext::createSetLayoutImpl(std::span<const rhi::ResourceBinding> bindings) {
     std::vector<VkDescriptorSetLayoutBinding> b(bindings.size());
     std::vector<VkSampler> samplers(bindings.size());
     for (size_t i = 0; i < bindings.size(); ++i) {
@@ -284,11 +306,11 @@ rhi::ResourceSetLayout VulkanContext::createSetLayout(std::span<const rhi::Resou
     return handle<rhi::ResourceSetLayout>(layout);
 }
 
-void VulkanContext::destroySetLayout(rhi::ResourceSetLayout layout) {
+void VulkanContext::destroySetLayoutImpl(rhi::ResourceSetLayout layout) {
     if (layout) vkDestroyDescriptorSetLayout(device_, vk(layout), nullptr);
 }
 
-rhi::PipelineLayout VulkanContext::createPipelineLayout(const rhi::PipelineLayoutDesc& desc) {
+rhi::PipelineLayout VulkanContext::createPipelineLayoutImpl(const rhi::PipelineLayoutDesc& desc) {
     std::vector<VkDescriptorSetLayout> sets(desc.sets.size());
     for (size_t i = 0; i < sets.size(); ++i) sets[i] = vk(desc.sets[i]);
     std::vector<VkPushConstantRange> ranges(desc.pushConstants.size());
@@ -303,11 +325,11 @@ rhi::PipelineLayout VulkanContext::createPipelineLayout(const rhi::PipelineLayou
     return handle<rhi::PipelineLayout>(layout);
 }
 
-void VulkanContext::destroyPipelineLayout(rhi::PipelineLayout layout) {
+void VulkanContext::destroyPipelineLayoutImpl(rhi::PipelineLayout layout) {
     if (layout) vkDestroyPipelineLayout(device_, vk(layout), nullptr);
 }
 
-rhi::Pipeline VulkanContext::createGraphicsPipeline(const rhi::GraphicsPipelineDesc& d) {
+rhi::Pipeline VulkanContext::createGraphicsPipelineImpl(const rhi::GraphicsPipelineDesc& d) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     uint32_t stageCount = 0;
     stages[stageCount++] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vk(d.vertex), d.vertexEntry, nullptr};
@@ -399,7 +421,7 @@ rhi::Pipeline VulkanContext::createGraphicsPipeline(const rhi::GraphicsPipelineD
     return handle<rhi::Pipeline>(p);
 }
 
-rhi::Pipeline VulkanContext::createComputePipeline(const rhi::ComputePipelineDesc& d) {
+rhi::Pipeline VulkanContext::createComputePipelineImpl(const rhi::ComputePipelineDesc& d) {
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -414,7 +436,7 @@ rhi::Pipeline VulkanContext::createComputePipeline(const rhi::ComputePipelineDes
     return handle<rhi::Pipeline>(p);
 }
 
-void VulkanContext::destroyPipeline(rhi::Pipeline pipeline) {
+void VulkanContext::destroyPipelineImpl(rhi::Pipeline pipeline) {
     if (!pipeline) return;
     VkDevice device = device_;
     VkPipeline p = vk(pipeline);
@@ -423,7 +445,7 @@ void VulkanContext::destroyPipeline(rhi::Pipeline pipeline) {
 
 // ================================================================================ resource sets
 
-rhi::ResourceSetPool VulkanContext::createSetPool(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) {
+rhi::ResourceSetPool VulkanContext::createSetPoolImpl(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) {
     std::vector<VkDescriptorPoolSize> s(sizes.size());
     for (size_t i = 0; i < s.size(); ++i) s[i] = {static_cast<VkDescriptorType>(sizes[i].type), sizes[i].count};
     VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -436,18 +458,18 @@ rhi::ResourceSetPool VulkanContext::createSetPool(uint32_t maxSets, std::span<co
     return handle<rhi::ResourceSetPool>(pool);
 }
 
-void VulkanContext::destroySetPool(rhi::ResourceSetPool pool) {
+void VulkanContext::destroySetPoolImpl(rhi::ResourceSetPool pool) {
     if (!pool) return;
     VkDevice device = device_;
     VkDescriptorPool p = vk(pool);
     defer([device, p] { vkDestroyDescriptorPool(device, p, nullptr); });
 }
 
-void VulkanContext::resetSetPool(rhi::ResourceSetPool pool) {
+void VulkanContext::resetSetPoolImpl(rhi::ResourceSetPool pool) {
     if (pool) vkResetDescriptorPool(device_, vk(pool), 0);
 }
 
-rhi::ResourceSet VulkanContext::allocateSet(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) {
+rhi::ResourceSet VulkanContext::allocateSetImpl(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) {
     if (!pool) return {};
     VkDescriptorSetLayout l = vk(layout);
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -459,13 +481,13 @@ rhi::ResourceSet VulkanContext::allocateSet(rhi::ResourceSetPool pool, rhi::Reso
     return handle<rhi::ResourceSet>(set);
 }
 
-void VulkanContext::freeSet(rhi::ResourceSetPool pool, rhi::ResourceSet set) {
+void VulkanContext::freeSetImpl(rhi::ResourceSetPool pool, rhi::ResourceSet set) {
     if (!pool || !set) return;
     VkDescriptorSet s = vk(set);
     vkFreeDescriptorSets(device_, vk(pool), 1, &s);
 }
 
-void VulkanContext::updateSet(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) {
+void VulkanContext::updateSetImpl(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) {
     if (!set || writes.empty()) return;
     // small updates: on the stack
     constexpr size_t kMax = 32;
@@ -998,6 +1020,22 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
                 c.fn(cmd, c.user);
                 break;
             }
+            case Op::BeginLabel:
+            case Op::Marker: {
+                if (!caps_.debugMarkers) break;
+                const auto c = rhi::readCmd<Label>(d);
+                VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
+                label.pLabelName = rhi::cmd::labelText(d);
+                if (c.color)
+                    for (int i = 0; i < 4; ++i) label.color[i] = static_cast<float>((c.color >> (24 - 8 * i)) & 0xFF) / 255.0f;
+                if (op == Op::BeginLabel) vkCmdBeginDebugUtilsLabelEXT(cmd, &label);
+                else vkCmdInsertDebugUtilsLabelEXT(cmd, &label);
+                break;
+            }
+            case Op::EndLabel:
+                if (caps_.debugMarkers) vkCmdEndDebugUtilsLabelEXT(cmd);
+                break;
+            case Op::ObjectTag: break;  // for the Frame Debugger only
         }
     }
 }

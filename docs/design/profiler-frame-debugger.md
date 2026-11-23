@@ -1,6 +1,6 @@
 # Frame Debugger, profiler i API wydajności w grze
 
-Status: **etap 0** (rozpoznanie, projekt, punkt odniesienia). Dotyczy: `me.graphics` (RHI, render graph, backendy Vulkan i WebGPU), `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.profiler`, `me.ui`, `me.netcode`, `me.net.enet`, rdzenia (`core/`), `Engine.Managed`, edytora. Pomiary: [profiler-benchmark.md](profiler-benchmark.md).
+Status: **etapy 0–3** (rozpoznanie i projekt; nazwy, etykiety i metadane w RHI i grafie; przechwytywanie klatki; okno Frame Debuggera). Dotyczy: `me.graphics` (RHI, render graph, backendy Vulkan i WebGPU), `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.profiler`, `me.ui`, `me.netcode`, `me.net.enet`, rdzenia (`core/`), `Engine.Managed`, edytora. Pomiary: [profiler-benchmark.md](profiler-benchmark.md).
 
 ## 1. Cel
 
@@ -227,4 +227,6 @@ Limit (Preferencje → Profiler → „Pamięć przechwycenia”, domyślnie 1,5
 
 ## 8. Otwarte sprawy
 
-(Uzupełniane w kolejnych etapach.)
+- **Istniejące porażki `render_tests --gpu`** (sprawdzone na czystym HEAD przed tymi pracami, te same wartości): test GTAO przy krawędzi bryły (kontakt 0.176 przy 0.175 bez AO, znany z [rhi.md](rhi.md)) i test SSGI „sealed room” (`ssgi_test.inl`: podłoga 0.481 przy 0.463 samego nieba, test oczekuje < 0.75 ×). `build.bat test` nie uruchamia `render_tests --gpu`.
+- **Pamięć migawek przy mapach cieni.** Kaskady (4 × 2048²) i atlas (4096²) to po 64 MB na migawkę; w scenie z cieniami są kopiowane na początku klatki, po każdej kaskadzie (warstwa) i po passie. W 1080p ze wszystkimi efektami przechwycenie przekracza 1 GB. Limit działa (migawki ponad nim są pomijane z informacją), ale lepsze byłoby: kopie po kaskadach zamiast kopii całej tablicy po passie (złożenie w podglądzie) i migawki dużych tekstur w niższej rozdzielczości (shader zmniejszający, wspólny z podglądem). Propozycja: wspólny compute „downsample” w `TexturePreview` używany przez `FrameCapture::snapshotTexture` po przekroczeniu połowy limitu.
+- **Różnica dwóch tekstur** działa dla tekstur 2D / tablic tego samego rozmiaru i formatu (`csDiffArray`); dla 3D, MSAA i formatów całkowitych porównanie jest tylko obok siebie.

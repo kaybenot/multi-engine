@@ -98,6 +98,9 @@ int main(int argc, char** argv) {
     if (settings.context.backend == rhi::BackendChoice::WebGPU) logWarn("the editor draws with Vulkan (--rhi=webgpu is for game clients)");
     settings.context.backend = rhi::BackendChoice::Vulkan;
     settings.context.backendFallback = false;
+    // the Frame Debugger: pass labels and object names in graphics debuggers, every texture copyable
+    settings.context.debugMarkers = true;
+    settings.context.frameCapture = true;
     render::AppWindow window;
     std::string error;
     if (!window.init(settings, &error)) {

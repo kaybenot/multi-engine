@@ -45,7 +45,7 @@ uint32_t bytesPerPixel(Format f) {
 std::vector<uint8_t> readTexture(Device& device, Texture texture, uint32_t width, uint32_t height, Layout layout, Stages stages) {
     std::vector<uint8_t> out;
     const uint64_t bytes = uint64_t{width} * height * 4;
-    const Buffer buffer = device.createBuffer({bytes, buffer_usage::TransferDst, Memory::Readback});
+    const Buffer buffer = device.createBuffer({bytes, buffer_usage::TransferDst, Memory::Readback, "readTexture"});
     if (!buffer) return out;
     device.waitIdle();
     device.immediate([&](CommandList& cmd) {

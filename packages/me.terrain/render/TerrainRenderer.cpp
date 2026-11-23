@@ -121,8 +121,9 @@ rhi::TextureBarrier imageBarrier(rhi::Texture image, rhi::Layout from, rhi::Layo
 
 // ================================================================================ resources
 
-bool TerrainRenderer::createImage(Image& out, rhi::Format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array) {
+bool TerrainRenderer::createImage(Image& out, const char* name, rhi::Format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array) {
     rhi::TextureDesc ici;
+    ici.name = name;
     ici.format = format;
     ici.width = width;
     ici.height = height;
@@ -158,9 +159,9 @@ void TerrainRenderer::destroyImage(Image& image) {
     ctx_->destroyTexture(old.image);
 }
 
-bool TerrainRenderer::createBuffer(Buffer& out, uint64_t bytes, rhi::BufferUsage usage, bool hostVisible) {
+bool TerrainRenderer::createBuffer(Buffer& out, const char* name, uint64_t bytes, rhi::BufferUsage usage, bool hostVisible) {
     const uint64_t size = std::max<uint64_t>(bytes, 16);
-    out.buffer = ctx_->createBuffer({size, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly});
+    out.buffer = ctx_->createBuffer({size, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly, name});
     if (!out.buffer) {
         out = Buffer{};
         return false;
@@ -242,8 +243,8 @@ bool TerrainRenderer::init(SceneRenderer& renderer, PostProcess* post, rhi::Reso
             }
     }
     quarterIndices_ = static_cast<uint32_t>(indices.size() / 4);
-    if (!createBuffer(gridVertices_, vertices.size() * sizeof(float), rhi::buffer_usage::Vertex, true) ||
-        !createBuffer(gridIndices_, indices.size() * sizeof(uint16_t), rhi::buffer_usage::Index, true)) {
+    if (!createBuffer(gridVertices_, "Terrain: grid vertices", vertices.size() * sizeof(float), rhi::buffer_usage::Vertex, true) ||
+        !createBuffer(gridIndices_, "Terrain: grid indices", indices.size() * sizeof(uint16_t), rhi::buffer_usage::Index, true)) {
         if (error) *error = "terrain grid";
         return false;
     }
@@ -252,13 +253,13 @@ bool TerrainRenderer::init(SceneRenderer& renderer, PostProcess* post, rhi::Reso
     ctx_->flush(gridVertices_.buffer, 0, UINT64_MAX);
     ctx_->flush(gridIndices_.buffer, 0, UINT64_MAX);
     // 1x1 x 4 layers of zeros: what an array binding gets when there is nothing
-    if (!createImage(whiteArray_, kRgba, 1, 1, 4, 1, true)) {
+    if (!createImage(whiteArray_, "Terrain: white array", kRgba, 1, 1, 4, 1, true)) {
         if (error) *error = "terrain placeholder";
         return false;
     }
     {
         Buffer staging;
-        createBuffer(staging, 16, rhi::buffer_usage::TransferSrc, true);
+        createBuffer(staging, "Terrain: staging", 16, rhi::buffer_usage::TransferSrc, true);
         std::memset(staging.mapped, 0, 16);
         ctx_->flush(staging.buffer, 0, UINT64_MAX);
         const rhi::Texture image = whiteArray_.image;
@@ -354,8 +355,8 @@ bool TerrainRenderer::upload(GpuData& g) {
         destroyImage(g.heights);
         destroyImage(g.derived);
         destroyImage(g.paint);
-        if (!createImage(g.heights, kHeightFormat, n, n, 1, 1, false) || !createImage(g.derived, kRgba, n, n, 1, 1, false) ||
-            !createImage(g.paint, kRgba, pn, pn, TerrainData::kPlanes, 1, true)) {
+        if (!createImage(g.heights, "Terrain: heights", kHeightFormat, n, n, 1, 1, false) || !createImage(g.derived, "Terrain: derived", kRgba, n, n, 1, 1, false) ||
+            !createImage(g.paint, "Terrain: paint", kRgba, pn, pn, TerrainData::kPlanes, 1, true)) {
             logError("terrain: out of GPU memory ({}x{} heightmap)", n, n);
             destroyImage(g.heights);
             destroyImage(g.derived);
@@ -389,7 +390,7 @@ bool TerrainRenderer::upload(GpuData& g) {
     Buffer* staging = &f.staging;
     uint64_t base = 0;
     if (immediate) {
-        if (!createBuffer(temp, total, rhi::buffer_usage::TransferSrc, true)) return false;
+        if (!createBuffer(temp, "Terrain: temp", total, rhi::buffer_usage::TransferSrc, true)) return false;
         staging = &temp;
     } else {
         base = (f.stagingUsed + 15) & ~uint64_t{15};
@@ -397,7 +398,7 @@ bool TerrainRenderer::upload(GpuData& g) {
             // grow (the old buffer stays alive for what this frame already copied from it)
             if (f.stagingUsed > 0) return true;  // try again next frame: g.version stays stale below
             destroyBuffer(f.staging);
-            if (!createBuffer(f.staging, std::max<uint64_t>(total * 2, 1u << 20), rhi::buffer_usage::TransferSrc, true)) return false;
+            if (!createBuffer(f.staging, "Terrain: staging", std::max<uint64_t>(total * 2, 1u << 20), rhi::buffer_usage::TransferSrc, true)) return false;
             base = 0;
         }
         f.stagingUsed = base + total;
@@ -536,7 +537,7 @@ bool TerrainRenderer::buildArrays(GpuMaterial& g, const TerrainMaterial& m) {
     }
     destroyImage(g.albedo);
     destroyImage(g.normal);
-    if (!createImage(g.albedo, kRgbaSrgb, size, size, layers, mips, true) || !createImage(g.normal, kRgba, size, size, layers, mips, true)) {
+    if (!createImage(g.albedo, "Terrain: albedo", kRgbaSrgb, size, size, layers, mips, true) || !createImage(g.normal, "Terrain: normal", kRgba, size, size, layers, mips, true)) {
         logError("terrain: out of GPU memory ({} layers of {}x{})", layers, size, size);
         destroyImage(g.albedo);
         destroyImage(g.normal);
@@ -547,7 +548,7 @@ bool TerrainRenderer::buildArrays(GpuMaterial& g, const TerrainMaterial& m) {
     for (uint32_t i = 0; i < layers; ++i)
         for (uint32_t mip = 0; mip < mips; ++mip) total += albedo[i].mips[mip].size() + normal[i].mips[mip].size();
     Buffer staging;
-    if (!createBuffer(staging, total, rhi::buffer_usage::TransferSrc, true)) return false;
+    if (!createBuffer(staging, "Terrain: staging", total, rhi::buffer_usage::TransferSrc, true)) return false;
     std::vector<rhi::BufferTextureCopy> ca, cn;
     uint64_t offset = 0;
     auto* bytes = static_cast<uint8_t*>(staging.mapped);
@@ -786,7 +787,7 @@ bool TerrainRenderer::prepare(const Inputs& in) {
             // a new buffer: what earlier renders of this frame recorded keeps the old one until the GPU is done
             const uint64_t size = std::max<uint64_t>((base + bytes) * 2, 64u << 10);
             destroyBuffer(f.instances);
-            if (!createBuffer(f.instances, size, rhi::buffer_usage::Vertex, true)) {
+            if (!createBuffer(f.instances, "Terrain: instances", size, rhi::buffer_usage::Vertex, true)) {
                 draws_.clear();
                 return false;
             }
@@ -809,8 +810,11 @@ bool TerrainRenderer::prepare(const Inputs& in) {
                 for (const Upload& u : uploads)
                     barriers.push_back(imageBarrier(u.image, rhi::Layout::ShaderReadOnly, rhi::Layout::TransferDst, 1, u.layers, true));
                                 c.cmd.barrier(std::span<const rhi::TextureBarrier>(barriers.data(), static_cast<uint32_t>(barriers.size())), {}, {});
-                for (const Upload& u : uploads)
+                uint32_t index = 0;
+                for (const Upload& u : uploads) {
+                    rhi::ScopedLabel label(c.cmd, "Brush change", index++, 0u);
                     c.cmd.copyBufferToTexture(staging, u.image, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(u.copies.data(), u.copies.size()));
+                }
                 barriers.clear();
                 for (const Upload& u : uploads)
                     barriers.push_back(imageBarrier(u.image, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, 1, u.layers, false));
@@ -890,6 +894,7 @@ void TerrainRenderer::bindCommon(rhi::CommandList& cmd, rhi::ResourceSet frameSe
 
 void TerrainRenderer::drawView(rhi::CommandList& cmd, const Draw& d, const ViewDraw& v, bool shadow) {
     (void)d;
+    if (cmd.capturing()) cmd.objectTag(0, 0, {}, "terrain");
     for (uint32_t k = 0; k < 5; ++k) {
         if (!v.count[k]) continue;
         const uint32_t count = k == 0 ? quarterIndices_ * 4 : quarterIndices_;

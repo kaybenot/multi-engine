@@ -89,7 +89,7 @@ private:
         PostProcess::Buffer volumes;  // FogVolumeGpu[kMaxVolumes], host visible
     };
 
-    bool createVolume(Volume3D& v, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);
+    bool createVolume(Volume3D& v, const char* name, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);
     void destroyVolume(Volume3D& v);
     void destroyTarget(TargetState& t);
     void beginFrame(uint32_t frameIndex);

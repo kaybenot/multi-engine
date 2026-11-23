@@ -11,7 +11,8 @@
 //   - puts every barrier and layout transition between passes (nothing to synchronize by hand),
 //   - begins and ends rendering for raster passes (their render targets declared up front:
 //     load / clear / store decided by the graph),
-//   - measures each pass on the GPU (Profiler, Frame Debugger).
+//   - measures each pass on the GPU (Profiler, Frame Debugger): every graph of every frame,
+//   - puts a debug label around every pass (graphics debuggers, the Frame Debugger's tree).
 //
 // Building a graph is cheap (a few microseconds for a few dozen passes): it is rebuilt every
 // frame, so passes can come and go with settings, cameras and features. Commands go through the
@@ -42,6 +43,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -51,6 +53,7 @@
 namespace me::render {
 
 class RenderGraph;
+class FrameCapture;
 
 struct RGTexture {
     static constexpr uint32_t kNone = UINT32_MAX;
@@ -75,7 +78,14 @@ struct RGTextureDesc {
     uint32_t layers = 1;  // > 1: a 2D array (sampled as an array, layerView() for each layer)
     uint32_t mips = 1;
     uint32_t samples = 1;  // > 1: a multisampled render target (MSAA)
+    /// How the Frame Debugger shows the texture (normals, motion vectors, an atlas, ...). Not part
+    /// of the texture itself: two textures differing only in this share pooled memory.
+    rhi::VisualizeHint visualize = rhi::VisualizeHint::None;
     bool operator==(const RGTextureDesc&) const = default;
+    /// The same image (everything but the visualization hint).
+    bool sameImage(const RGTextureDesc& o) const {
+        return width == o.width && height == o.height && format == o.format && layers == o.layers && mips == o.mips && samples == o.samples;
+    }
 };
 
 enum class RGPassType : uint8_t { Raster, Compute, Transfer, Custom };
@@ -190,12 +200,41 @@ private:
 };
 
 // What the graph did last frame (Frame Debugger, Profiler).
+struct RGResourceUse {
+    uint32_t resource = 0;  // index into RGExecutionInfo::resources
+    RGUsage usage = RGUsage::Sampled;
+    bool write = false;
+};
 struct RGPassInfo {
     std::string name;
     RGPassType type = RGPassType::Raster;
     bool culled = false;
     float gpuMs = -1.0f;  // a few frames old; -1 = not measured
-    std::vector<std::string> reads, writes;
+    // GPU timestamps of the pass (ns in the device's timestamp domain; 0 = not measured)
+    uint64_t gpuBeginNs = 0, gpuEndNs = 0;
+    std::vector<std::string> reads, writes;  // resource names
+    std::vector<RGResourceUse> uses;         // every declared use
+    uint32_t barriers = 0;                   // barriers the graph put before it
+};
+// A texture or buffer of one execution of the graph.
+struct RGResourceInfo {
+    std::string name;
+    bool buffer = false;
+    bool imported = false;
+    RGTextureDesc desc;        // textures
+    uint64_t size = 0;         // buffers: bytes; textures: bytes of mip 0 of all layers
+    uint32_t firstPass = UINT32_MAX, lastPass = 0;  // kept passes that use it
+    rhi::Texture texture;      // the image it was placed in (transient: a pooled image)
+    rhi::Buffer bufferHandle;
+    int pooled = -1;           // transient: index of the pooled image / buffer (shared by aliases)
+};
+// One execution (compile + execute) of the graph: a camera, a view, a preview.
+struct RGExecutionInfo {
+    std::string label;  // RenderGraph::setLabel ("Scene view", "Game view", ...)
+    std::vector<RGPassInfo> passes;
+    std::vector<RGResourceInfo> resources;  // textures first, then buffers (RGBuffer id + texture count)
+    uint32_t textureCount = 0;
+    float gpuMs = -1.0f;  // sum of the measured passes
 };
 struct RGStats {
     uint32_t passes = 0, culled = 0;
@@ -207,7 +246,6 @@ struct RGStats {
 
 class RenderGraph {
 public:
-    static constexpr uint32_t kMaxTimedPasses = 64;
 
     RenderGraph();
     ~RenderGraph();
@@ -220,6 +258,10 @@ public:
     // ---- building (every frame)
     // Forgets the previous frame's passes. frameIndex: the frame in flight being recorded.
     void begin(uint32_t frameIndex);
+    /// Names the next execution (the Frame Debugger's tree, the profiler's GPU track): "Scene view",
+    /// "Game view", "Preview". Kept until changed.
+    void setLabel(std::string_view label) { label_.assign(label); }
+    const std::string& label() const { return label_; }
     RGTexture importTexture(std::string_view name, const RGTextureDesc& desc, const RGImportedTexture& state);
     RGBuffer importBuffer(std::string_view name, const RGImportedBuffer& state);
     RGTexture createTexture(std::string_view name, const RGTextureDesc& desc);  // same as RGBuilder::create
@@ -247,9 +289,15 @@ public:
     RGTextureState finalState(RGTexture t) const;
 
     // ---- information about the last executed frame
-    const std::vector<RGPassInfo>& passInfo() const { return info_; }
+    /// The passes of the latest execution.
+    const std::vector<RGPassInfo>& passInfo() const;
     const RGStats& stats() const { return stats_; }
     rhi::Device& device() const { return *device_; }
+    /// Every execution of the previous complete frame (scene view, game view, ...), with GPU times
+    /// a few frames old.
+    std::span<const RGExecutionInfo> lastFrame() const { return {last_.data(), lastCount_}; }
+    /// The executions of the frame being recorded so far.
+    std::span<const RGExecutionInfo> currentFrame() const { return {current_.data(), currentCount_}; }
 
 private:
     friend class RGBuilder;
@@ -283,6 +331,7 @@ private:
         std::vector<rhi::TextureBarrier> imageBarriers;
         std::vector<rhi::BufferBarrier> bufferBarriers;
         std::vector<uint32_t> imageBarrierTargets, bufferBarrierTargets;  // texture / buffer of each barrier
+        std::vector<std::pair<uint32_t, rhi::Layout>> endLayouts;  // frame captures: textures' layouts after it
     };
     struct PooledImage;
     struct Texture {
@@ -321,6 +370,7 @@ private:
         // state at the end of its last use (the next user's barrier starts here)
         rhi::Stages stages = rhi::stage::None;
         rhi::Access access = 0;
+        bool captureOwned = false;  // made for a captured frame: handed to the capture afterwards
     };
     struct PooledBuffer {
         uint64_t size = 0;
@@ -329,6 +379,7 @@ private:
         bool busy = false;
         rhi::Stages stages = rhi::stage::None;
         rhi::Access access = 0;
+        bool captureOwned = false;
     };
 
     uint32_t addTexture(std::string_view name, const RGTextureDesc& desc);
@@ -337,7 +388,13 @@ private:
     int acquireBuffer(const Buffer& b);
     void destroyPooled(PooledImage& image);
     void planBuffer(Pass& pass, Buffer& b, RGUsage usage, bool write);
-    void readTimings();
+    void readTimings(uint32_t slot);
+    void fillInfo(RGExecutionInfo& info);
+    // frame captures (FrameCapture.h): only while a captured frame is recorded
+    void captureStart(const RGExecutionInfo& info);
+    void captureBefore(rhi::CommandList& cmd, uint32_t pass);
+    void captureAfter(rhi::CommandList& cmd, uint32_t pass);
+    void captureFinish();
 
     rhi::Device* device_ = nullptr;
     uint32_t frameIndex_ = 0;
@@ -350,15 +407,41 @@ private:
     std::vector<std::pair<std::string, RGBuffer>> namedBuffers_;
     std::vector<PooledImage> pool_;
     std::vector<PooledBuffer> bufferPool_;
-    std::vector<RGPassInfo> info_;
     RGStats stats_;
-    // GPU timing: two timestamps per measured pass and frame in flight
+    std::string label_ = "Render graph";
+    // executions: this device frame's and the previous one's (vectors reused between frames)
+    std::vector<RGExecutionInfo> current_, last_;
+    size_t currentCount_ = 0, lastCount_ = 0;
+    uint64_t currentFrame_ = UINT64_MAX;
+    // GPU timing: two timestamps per measured pass, a range of the pool per frame in flight; every
+    // execution of a frame is measured, the pool grows when a frame has more passes
     rhi::QueryPool timestamps_;
     float timestampPeriodNs_ = 0.0f;
-    std::vector<std::string> timedNames_[rhi::Device::kFramesInFlight];  // per frame in flight: the measured passes
-    uint64_t timedFrame_[rhi::Device::kFramesInFlight] = {};  // only the first graph of a frame is measured
-    bool timing_ = false;
-    std::vector<std::pair<std::string, float>> lastTimes_;
+    uint32_t timedCapacity_ = 0;  // passes per frame slot
+    uint32_t timedNeeded_ = 0;    // the most passes a frame wanted
+    struct TimedPass {
+        std::string label, name;  // execution label, pass name
+        uint32_t occurrence = 0;  // the same name earlier in the same execution
+    };
+    struct TimedSlot {
+        uint64_t frame = 0;  // device frame number + 1 (0 = never)
+        std::vector<TimedPass> passes;
+        size_t count = 0;
+        bool reset = false;  // its queries were reset this frame
+    };
+    TimedSlot timed_[rhi::Device::kFramesInFlight];
+    struct Measured {
+        std::string label, name;
+        uint32_t occurrence = 0;
+        float ms = 0;
+        uint64_t beginNs = 0, endNs = 0;
+    };
+    std::vector<Measured> lastTimes_;  // the latest results (a few frames old)
+    std::vector<uint64_t> timestampScratch_;
+    // frame capture of this execution (null: a normal frame)
+    FrameCapture* capture_ = nullptr;
+    size_t captureGraph_ = 0;
+    rhi::CommandList passList_;  // a captured pass records here first
     // execute(): barrier lists reused between passes
     std::vector<rhi::TextureBarrier> images_;
     std::vector<rhi::BufferBarrier> buffersScratch_;

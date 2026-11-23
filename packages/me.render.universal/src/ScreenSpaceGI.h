@@ -83,7 +83,7 @@ private:
         float exposure = 0.0f;                         // the pre-exposure the history was made with (0: none)
         bool active = false;
     };
-    bool ensure(Image& image, uint32_t width, uint32_t height, rhi::Format format);
+    bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize);
     void destroy(Image& image);
     void destroyTarget(TargetState& t);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);

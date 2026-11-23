@@ -21,6 +21,7 @@ me_add_package(
         src/ScreenSpaceGI.cpp
         src/Vfx.cpp
         src/RendererExtension.cpp
+        src/TexturePreview.cpp
     PRIVATE_LINK me_vfx_effect)  # the effect format of package me.vfx (data only; the package itself is optional)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
@@ -53,7 +54,8 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute
     msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
     vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
-    vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute)
+    vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute
+    debugview:csViewArray:compute debugview:csViewArrayUint:compute debugview:csView3D:compute debugview:csViewMS:compute debugview:csDiffArray:compute)
 add_dependencies(me_render me_shaders)
 
 # CPU parts of the renderer that need no GPU (shadow planning)
@@ -77,9 +79,19 @@ if(ME_BUILD_TESTS)
     target_compile_definitions(render_bench PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
     add_dependencies(render_bench me_shaders)
     me_warnings(render_bench)
+    # Frame Debugger coverage (docs/design/profiler-frame-debugger.md §5.8): every pass, resource and
+    # pipeline of every effect readable by the debugger. Needs a GPU; build.bat test runs it.
+    add_executable(frame_capture_tests tests/FrameCaptureTests.cpp)
+    target_include_directories(frame_capture_tests PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.terrain/render ${PROJECT_SOURCE_DIR}/packages/me.water/render
+                                                     ${PROJECT_SOURCE_DIR}/packages/me.vfx/render)
+    target_link_libraries(frame_capture_tests PRIVATE me_render me_terrain me_water me_vfx)
+    target_compile_definitions(frame_capture_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    add_dependencies(frame_capture_tests me_shaders)
+    me_warnings(frame_capture_tests)
+
     # --rhi=webgpu: the WebGPU backend (package me.graphics.webgpu) when it is built
     if(TARGET me_graphics_webgpu)
-        foreach(t render_tests render_bench)
+        foreach(t render_tests render_bench frame_capture_tests)
             target_link_libraries(${t} PRIVATE me_graphics_webgpu)
             target_compile_definitions(${t} PRIVATE ME_WEBGPU_BACKEND)
         endforeach()

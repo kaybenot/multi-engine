@@ -41,8 +41,9 @@ FxParams paramsFor(const ScreenEffects::Camera& cam, uint32_t w, uint32_t h, uin
 
 }  // namespace
 
-bool ScreenEffects::createPlaceholder(Image& image, float value) {
+bool ScreenEffects::createPlaceholder(Image& image, const char* name, float value) {
     rhi::TextureDesc ici;
+    ici.name = name;
     ici.format = kHdr;
     ici.width = 1;
     ici.height = 1;
@@ -77,7 +78,7 @@ bool ScreenEffects::createPlaceholder(Image& image, float value) {
 bool ScreenEffects::init(rhi::Device& context, PostProcess* post, std::string* error) {
     ctx_ = &context;
     post_ = post;
-    if (!createPlaceholder(white_, 1.0f) || !createPlaceholder(black_, 0.0f)) {
+    if (!createPlaceholder(white_, "Screen effects: white", 1.0f) || !createPlaceholder(black_, "Screen effects: black", 0.0f)) {
         if (error) *error = "screen effect placeholders";
         return false;
     }
@@ -115,7 +116,7 @@ bool ScreenEffects::init(rhi::Device& context, PostProcess* post, std::string* e
         screenLayout_ = screenSetLayout_ ? ctx_->createPipelineLayout({std::span<const rhi::ResourceSetLayout>(&screenSetLayout_, 1), {}})
                                          : rhi::PipelineLayout{};
     }
-    if (!screenLayout_ || !ensure(dummyStorage_, 1, 1, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) {
+    if (!screenLayout_ || !ensure(dummyStorage_, "Screen effects: dummy storage", 1, 1, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) {
         if (error) *error = "screen pass layout";
         return false;
     }
@@ -192,7 +193,8 @@ void ScreenEffects::screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline
     cmd.dispatch(std::max(gx, 1u), std::max(gy, 1u), 1);
 }
 
-bool ScreenEffects::ensure(MipImage& image, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage) {
+bool ScreenEffects::ensure(MipImage& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage,
+                           rhi::VisualizeHint visualize) {
     uint32_t mips = 1;
     while (mips < kMaxMips && (std::max(width, height) >> mips) >= 1) ++mips;
     if (image.image && image.width == width && image.height == height && image.format == format) return true;
@@ -204,6 +206,8 @@ bool ScreenEffects::ensure(MipImage& image, uint32_t width, uint32_t height, rhi
     td.mips = mips;
     td.layers = 1;
     td.usage = usage;
+    td.name = name;
+    td.visualize = visualize;
     if (!(image.image = ctx_->createTexture(td))) return false;
     rhi::ViewDesc vd;
     vd.type = rhi::ViewType::Tex2D;
@@ -277,7 +281,8 @@ RGTexture ScreenEffects::recordDepthPyramid(RenderGraph& g, uint32_t target, uin
     ME_PROFILE_SCOPE("Render: depth pyramid");
     TargetState& t = targets_[target];
     const RGTextureDesc d = g.desc(depth);
-    if (!ensure(t.pyramid, d.width, d.height, rhi::Format::R32Float, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) return {};
+    if (!ensure(t.pyramid, "Depth Pyramid", d.width, d.height, rhi::Format::R32Float, rhi::texture_usage::Storage | rhi::texture_usage::Sampled,
+                rhi::VisualizeHint::DepthReversed)) return {};
     struct PyramidParams {
         float depthToEye[4], size[4];
     } p0{}, p1{};
@@ -359,7 +364,7 @@ void ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t
         frameSSR_ = {};
         t.ssrActive = false;
     }
-    if (!ensure(t.history, d.width, d.height, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst))
+    if (!ensure(t.history, "Color History", d.width, d.height, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst))
         return;
     const rhi::Pipeline first = screenPipeline("screenhistory.csColorHistory0"), second = screenPipeline("screenhistory.csColorHistory1");
     if (!first || !second) return;
@@ -470,7 +475,8 @@ void ScreenEffects::shutdown() {
     ctx_ = nullptr;
 }
 
-bool ScreenEffects::ensure(Image& image, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format) {
+bool ScreenEffects::ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format,
+                           rhi::VisualizeHint visualize) {
     if (image.image && image.width == width && image.height == height && image.format == format) return true;
     destroy(image);
     rhi::TextureDesc ici;
@@ -480,6 +486,8 @@ bool ScreenEffects::ensure(Image& image, uint32_t width, uint32_t height, rhi::T
     ici.mips = 1;
     ici.layers = 1;
     ici.usage = usage;
+    ici.name = name;
+    ici.visualize = visualize;
     image.image = ctx_->createTexture(ici);
     if (!image.image) return false;
     const rhi::Texture vciTexture = image.image;
@@ -573,7 +581,7 @@ void ScreenEffects::recordDepthRange(RenderGraph& g, uint32_t target, uint32_t f
     TargetState& t = targets_[target];
     RangeSlot& slot = t.range[frameIndex];
     if (!slot.readback) {
-        slot.readback = ctx_->createBuffer({kRangeBytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback});
+        slot.readback = ctx_->createBuffer({kRangeBytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Depth Range Readback"});
         if (!slot.readback) return;
         slot.mapped = ctx_->mapped(slot.readback);
     }
@@ -681,7 +689,7 @@ void ScreenEffects::recordContactShadows(RenderGraph& g, uint32_t target, uint32
     if (!pipeline) return;
     ME_PROFILE_SCOPE("Render: contact shadows");
     const RGTextureDesc d = g.desc(depth);
-    if (!ensure(t.contact, d.width, d.height, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA8Unorm)) return;
+    if (!ensure(t.contact, "Contact Shadows", d.width, d.height, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA8Unorm)) return;
     post_->beginFrame(frameIndex);
     ShadowFxParams p{};
     std::memcpy(p.invViewProj, &cam.invViewProj.m[0][0], 64);
@@ -740,7 +748,7 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
     ME_PROFILE_SCOPE("Render: ambient occlusion");
     const RGTextureDesc full = g.desc(depth);
     const uint32_t w = std::max(1u, full.width / 2), h = std::max(1u, full.height / 2);
-    if (!ensure(t.ao, w, h, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) return;
+    if (!ensure(t.ao, "AO", w, h, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA16Float, rhi::VisualizeHint::Mask)) return;
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const AmbientOcclusionSettings& ao = env.ambientOcclusion;
@@ -806,7 +814,7 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
     ME_PROFILE_SCOPE("Render: screen-space reflections");
     const RGTextureDesc full = g.desc(depth);
     const uint32_t w = std::max(1u, full.width / 2), h = std::max(1u, full.height / 2);
-    if (!ensure(t.ssr, w, h, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) return;
+    if (!ensure(t.ssr, "SSR", w, h, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA16Float, rhi::VisualizeHint::HdrColor)) return;
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const ScreenSpaceReflectionsSettings& s = env.ssr;

@@ -82,7 +82,7 @@ private:
         size_t pool = 0;
     };
 
-    bool createImage(Image& out, rhi::TextureType type, rhi::Format format, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);
+    bool createImage(Image& out, const char* name, rhi::TextureType type, rhi::Format format, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);
     void destroyImage(Image& image);
     void destroyTarget(TargetState& t);
     bool generateNoise();

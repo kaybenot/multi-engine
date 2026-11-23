@@ -89,9 +89,9 @@ private:
         uint32_t resolution = 0;
     };
 
-    bool createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
+    bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
     void destroyBuffer(Buffer& b);
-    bool createArray(ImageArray& out, uint32_t layers);
+    bool createArray(ImageArray& out, const char* name, uint32_t layers);
     void destroyArray(ImageArray& a);
     Spectrum* spectrumFor(const WaterSpectrum& key);
     bool createGrid(Grid& grid, uint32_t resolution);

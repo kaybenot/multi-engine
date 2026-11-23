@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <cstring>
 
+#include <unordered_map>
+
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
+#include "me/render/FrameCapture.h"
+#include "me/rhi/Debug.h"
 
 namespace me::render {
 
@@ -216,7 +220,17 @@ RenderGraph::~RenderGraph() { shutdown(); }
 void RenderGraph::init(rhi::Device& device) {
     device_ = &device;
     timestampPeriodNs_ = device.caps().timestampPeriodNs;
-    if (device.caps().timestamps) timestamps_ = device.createTimestampPool(kMaxTimedPasses * 2 * rhi::Device::kFramesInFlight);
+    if (device.caps().timestamps) {
+        timedCapacity_ = 64;  // grows when a frame (all its executions) has more passes
+        timestamps_ = device.createTimestampPool(timedCapacity_ * 2 * rhi::Device::kFramesInFlight);
+    }
+}
+
+const std::vector<RGPassInfo>& RenderGraph::passInfo() const {
+    static const std::vector<RGPassInfo> none;
+    if (currentCount_) return current_[currentCount_ - 1].passes;
+    if (lastCount_) return last_[lastCount_ - 1].passes;
+    return none;
 }
 
 void RenderGraph::shutdown() {
@@ -249,13 +263,41 @@ void RenderGraph::begin(uint32_t frameIndex) {
     buffers_.clear();
     namedTextures_.clear();
     namedBuffers_.clear();
-    // Several graphs may run in one frame (scene view + previews): the first one is measured.
+    // A new device frame: the previous one is complete (its executions become lastFrame()).
     const uint64_t frameNumber = device_ ? device_->frameNumber() + 1 : 0;  // +1: 0 means "never"
-    timing_ = timestamps_ && timedFrame_[frameIndex] != frameNumber;
-    if (timing_) {
-        readTimings();
-        timedFrame_[frameIndex] = frameNumber;
+    if (frameNumber != currentFrame_) {
+        std::swap(current_, last_);
+        lastCount_ = currentCount_;
+        currentCount_ = 0;
+        currentFrame_ = frameNumber;
     }
+    // a requested frame capture (the Frame Debugger): this execution records into it
+    capture_ = nullptr;
+    if (device_ && frameCaptureHub().pending())
+        if (FrameCapture* c = frameCaptureHub().graphBegins(*device_, device_->frameNumber())) {
+            const int g = c->beginGraph(label_);
+            if (g >= 0) {
+                capture_ = c;
+                captureGraph_ = static_cast<size_t>(g);
+            }
+        }
+    // GPU timing: every execution of every frame. The slot's previous results are complete (its
+    // fence was waited before this frame could start recording into it).
+    if (!timestamps_) return;
+    TimedSlot& slot = timed_[frameIndex];
+    if (slot.frame == frameNumber) return;
+    readTimings(frameIndex);
+    slot.frame = frameNumber;
+    slot.count = 0;
+    slot.reset = false;
+    if (timedNeeded_ > timedCapacity_) {
+        // more passes than the pool has: a bigger pool (the other slot's results in flight are lost)
+        device_->destroyQueryPool(timestamps_);
+        timedCapacity_ = std::max(timedNeeded_ + timedNeeded_ / 2, timedCapacity_ * 2);
+        timestamps_ = device_->createTimestampPool(timedCapacity_ * 2 * rhi::Device::kFramesInFlight);
+        for (TimedSlot& s : timed_) s.count = 0;
+    }
+    timedNeeded_ = 0;
 }
 
 uint32_t RenderGraph::addTexture(std::string_view name, const RGTextureDesc& desc) {
@@ -348,9 +390,10 @@ RGTextureState RenderGraph::finalState(RGTexture t) const {
 // ---------------------------------------------------------------------------- pool
 
 int RenderGraph::acquireImage(const Texture& t) {
-    for (size_t i = 0; i < pool_.size(); ++i) {
+    // a captured frame: no aliasing (every texture its own image, kept by the capture)
+    for (size_t i = 0; !capture_ && i < pool_.size(); ++i) {
         PooledImage& p = pool_[i];
-        if (!p.busy && p.image && p.desc == t.desc && (p.usage & t.usage) == t.usage) {
+        if (!p.busy && p.image && p.desc.sameImage(t.desc) && (p.usage & t.usage) == t.usage) {
             p.busy = true;
             p.lastFrame = frame_;
             return static_cast<int>(i);
@@ -366,7 +409,9 @@ int RenderGraph::acquireImage(const Texture& t) {
     td.mips = t.desc.mips;
     td.layers = t.desc.layers;
     td.samples = std::max(1u, t.desc.samples);
-    td.usage = t.usage;
+    td.usage = t.usage | (capture_ ? rhi::texture_usage::TransferSrc : 0u);
+    td.name = t.name.c_str();  // the first texture placed in it (later ones may share the memory)
+    td.visualize = t.desc.visualize;
     p.image = device_->createTexture(td);
     if (!p.image) {
         logError("render graph: cannot create texture '{}' ({}x{})", t.name, t.desc.width, t.desc.height);
@@ -390,6 +435,7 @@ int RenderGraph::acquireImage(const Texture& t) {
     p.bytes = uint64_t{t.desc.width} * t.desc.height * t.desc.layers * bytesPerPixel(t.desc.format);
     p.busy = true;
     p.lastFrame = frame_;
+    p.captureOwned = capture_ != nullptr;
     for (size_t i = 0; i < pool_.size(); ++i)
         if (!pool_[i].image) {
             pool_[i] = std::move(p);
@@ -400,7 +446,7 @@ int RenderGraph::acquireImage(const Texture& t) {
 }
 
 int RenderGraph::acquireBuffer(const Buffer& b) {
-    for (size_t i = 0; i < bufferPool_.size(); ++i) {
+    for (size_t i = 0; !capture_ && i < bufferPool_.size(); ++i) {
         PooledBuffer& p = bufferPool_[i];
         if (!p.busy && p.buffer && p.size >= b.size && p.size <= b.size * 2) {
             p.busy = true;
@@ -413,13 +459,14 @@ int RenderGraph::acquireBuffer(const Buffer& b) {
     p.buffer = device_->createBuffer({b.size,
                                       rhi::buffer_usage::Storage | rhi::buffer_usage::Uniform | rhi::buffer_usage::Vertex | rhi::buffer_usage::Index |
                                           rhi::buffer_usage::Indirect | rhi::buffer_usage::TransferSrc | rhi::buffer_usage::TransferDst,
-                                      rhi::Memory::GpuOnly});
+                                      rhi::Memory::GpuOnly, b.name.c_str()});
     if (!p.buffer) {
         logError("render graph: cannot create buffer '{}' ({} bytes)", b.name, b.size);
         return -1;
     }
     p.busy = true;
     p.lastFrame = frame_;
+    p.captureOwned = capture_ != nullptr;
     bufferPool_.push_back(p);
     return static_cast<int>(bufferPool_.size() - 1);
 }
@@ -606,6 +653,10 @@ void RenderGraph::compile() {
             if (!m.write) t.readStages |= m.stages;
             t.content = true;
         }
+        if (capture_) {  // where every texture it touched is left (its snapshots copy from there)
+            p.endLayouts.clear();
+            for (uint32_t id : touched) p.endLayouts.emplace_back(id, textures_[id].layout);
+        }
         for (const Access& a : p.accesses) {
             if (!a.buffer) continue;
             Buffer& b = buffers_[a.resource];
@@ -660,54 +711,142 @@ void RenderGraph::compile() {
 
 // ---------------------------------------------------------------------------- execute
 
-void RenderGraph::readTimings() {
-    if (!timestamps_ || !device_) return;
-    std::vector<std::string>& names = timedNames_[frameIndex_];
-    lastTimes_.clear();
-    if (!names.empty()) {
-        const uint32_t base = frameIndex_ * kMaxTimedPasses * 2;
-        std::vector<uint64_t> t(names.size() * 2, 0);
-        if (device_->timestamps(timestamps_, base, static_cast<uint32_t>(t.size()), t.data())) {
-            for (size_t i = 0; i < names.size(); ++i)
-                if (t[i * 2 + 1] >= t[i * 2])
-                    lastTimes_.emplace_back(names[i], static_cast<float>(static_cast<double>(t[i * 2 + 1] - t[i * 2]) * timestampPeriodNs_ / 1e6));
-        }
+void RenderGraph::readTimings(uint32_t slot) {
+    TimedSlot& s = timed_[slot];
+    if (!timestamps_ || !device_ || !s.count) return;
+    const uint32_t base = slot * timedCapacity_ * 2;
+    timestampScratch_.assign(s.count * 2, 0);
+    if (!device_->timestamps(timestamps_, base, static_cast<uint32_t>(s.count * 2), timestampScratch_.data())) return;
+    // the results replace the previous ones (vectors and strings keep their memory)
+    size_t n = 0;
+    for (size_t i = 0; i < s.count; ++i) {
+        const uint64_t a = timestampScratch_[i * 2], b = timestampScratch_[i * 2 + 1];
+        if (b < a) continue;
+        if (n == lastTimes_.size()) lastTimes_.emplace_back();
+        Measured& m = lastTimes_[n++];
+        m.label = s.passes[i].label;
+        m.name = s.passes[i].name;
+        m.occurrence = s.passes[i].occurrence;
+        m.beginNs = static_cast<uint64_t>(static_cast<double>(a) * timestampPeriodNs_);
+        m.endNs = static_cast<uint64_t>(static_cast<double>(b) * timestampPeriodNs_);
+        m.ms = static_cast<float>(static_cast<double>(m.endNs - m.beginNs) / 1e6);
     }
-    names.clear();
+    lastTimes_.resize(n);
 }
+
+void RenderGraph::fillInfo(RGExecutionInfo& info) {
+    info.label = label_;
+    info.textureCount = static_cast<uint32_t>(textures_.size());
+    info.resources.resize(textures_.size() + buffers_.size());
+    for (size_t i = 0; i < textures_.size(); ++i) {
+        const Texture& t = textures_[i];
+        RGResourceInfo& r = info.resources[i];
+        r.name = t.name;
+        r.buffer = false;
+        r.imported = t.imported;
+        r.desc = t.desc;
+        r.size = uint64_t{t.desc.width} * t.desc.height * t.desc.layers * std::max(1u, t.desc.samples) * bytesPerPixel(t.desc.format);
+        r.firstPass = t.firstUse;
+        r.lastPass = t.lastUse;
+        r.pooled = t.pooled;
+        r.texture = t.imported ? t.import.image : (t.pooled >= 0 ? pool_[static_cast<size_t>(t.pooled)].image : rhi::Texture{});
+        r.bufferHandle = {};
+    }
+    for (size_t i = 0; i < buffers_.size(); ++i) {
+        const Buffer& b = buffers_[i];
+        RGResourceInfo& r = info.resources[textures_.size() + i];
+        r.name = b.name;
+        r.buffer = true;
+        r.imported = b.imported;
+        r.desc = {};
+        r.size = b.imported && b.import.size == UINT64_MAX && device_ ? device_->bufferSize(b.import.buffer) : b.size;
+        r.firstPass = b.firstUse;
+        r.lastPass = b.lastUse;
+        r.pooled = b.pooled;
+        r.texture = {};
+        r.bufferHandle = b.imported ? b.import.buffer : (b.pooled >= 0 ? bufferPool_[static_cast<size_t>(b.pooled)].buffer : rhi::Buffer{});
+    }
+}
+
+namespace {
+uint32_t passColor(RGPassType type) {
+    switch (type) {
+        case RGPassType::Raster: return 0x4A90E2FFu;
+        case RGPassType::Compute: return 0x50C878FFu;
+        case RGPassType::Transfer: return 0xE2A64AFFu;
+        case RGPassType::Custom: return 0xB07CE8FFu;
+    }
+    return 0;
+}
+}  // namespace
 
 void RenderGraph::execute(rhi::CommandList& cmd) {
     ME_PROFILE_SCOPE("Render graph: execute");
     if (!compiled_) compile();
-    info_.clear();
-    info_.reserve(passes_.size());
-    std::vector<std::string>& timed = timedNames_[frameIndex_];
-    const uint32_t queryBase = frameIndex_ * kMaxTimedPasses * 2;
-    if (timing_) {
-        timed.clear();
-        cmd.resetQueries(timestamps_, queryBase, kMaxTimedPasses * 2);
-    }
 
-    RGContext ctx(cmd);
-    ctx.frameIndex = frameIndex_;
-    ctx.graph = this;
+    // this execution's record (reused between frames)
+    if (currentCount_ == current_.size()) current_.emplace_back();
+    RGExecutionInfo& info = current_[currentCount_++];
+    fillInfo(info);
+    info.passes.resize(passes_.size());
+    info.gpuMs = -1.0f;
+
+    TimedSlot& slot = timed_[frameIndex_];
+    const bool timing = timestamps_ && slot.frame == currentFrame_;
+    const uint32_t queryBase = frameIndex_ * timedCapacity_ * 2;
+    if (timing && !slot.reset) {
+        cmd.resetQueries(timestamps_, queryBase, timedCapacity_ * 2);
+        slot.reset = true;
+    }
+    size_t timeCursor = 0;  // results come in the same order as the passes, usually
+
     std::vector<rhi::TextureBarrier>& images = images_;
     std::vector<rhi::BufferBarrier>& buffers = buffersScratch_;
+    if (capture_) captureStart(info);
 
-    for (Pass& p : passes_) {
-        RGPassInfo info;
-        info.name = p.name;
-        info.type = p.type;
-        info.culled = p.culled;
+    for (size_t passIndex = 0; passIndex < passes_.size(); ++passIndex) {
+        Pass& p = passes_[passIndex];
+        RGPassInfo& pi = info.passes[passIndex];
+        pi.name = p.name;
+        pi.type = p.type;
+        pi.culled = p.culled;
+        pi.gpuMs = -1.0f;
+        pi.gpuBeginNs = pi.gpuEndNs = 0;
+        pi.barriers = static_cast<uint32_t>(p.imageBarriers.size() + p.bufferBarriers.size());
+        pi.reads.clear();
+        pi.writes.clear();
+        pi.uses.clear();
         for (const Access& a : p.accesses) {
             const std::string& n = a.buffer ? buffers_[a.resource].name : textures_[a.resource].name;
-            std::vector<std::string>& list = a.write ? info.writes : info.reads;
+            std::vector<std::string>& list = a.write ? pi.writes : pi.reads;
             if (std::find(list.begin(), list.end(), n) == list.end()) list.push_back(n);
+            pi.uses.push_back({a.buffer ? static_cast<uint32_t>(textures_.size()) + a.resource : a.resource, a.usage, a.write});
         }
-        for (const auto& [name, ms] : lastTimes_)
-            if (name == p.name) info.gpuMs = ms;
-        info_.push_back(std::move(info));
+        // the latest measured time of the same pass of the same execution label
+        uint32_t occurrence = 0;
+        for (size_t j = 0; j < passIndex; ++j)
+            if (!passes_[j].culled && passes_[j].name.size() == p.name.size() && passes_[j].name == p.name) ++occurrence;
+        for (size_t k = 0; k < lastTimes_.size(); ++k) {
+            const Measured& m = lastTimes_[(timeCursor + k) % lastTimes_.size()];
+            if (m.occurrence == occurrence && m.name == p.name && m.label == label_) {
+                pi.gpuMs = m.ms;
+                pi.gpuBeginNs = m.beginNs;
+                pi.gpuEndNs = m.endNs;
+                timeCursor = (timeCursor + k + 1) % lastTimes_.size();
+                if (!p.culled) info.gpuMs = (info.gpuMs < 0 ? 0.0f : info.gpuMs) + m.ms;
+                break;
+            }
+        }
         if (p.culled) continue;
+
+        // a captured frame: the pass records into its own list first (kept by the capture), the
+        // snapshots go around it in the frame's list
+        if (capture_) captureBefore(cmd, static_cast<uint32_t>(passIndex));
+        rhi::CommandList& out = capture_ ? passList_ : cmd;
+        RGContext ctx(out);
+        ctx.frameIndex = frameIndex_;
+        ctx.graph = this;
+        out.beginLabel(p.name, passColor(p.type));
 
         // barriers (resource handles resolved now: pool placement is final)
         images.clear();
@@ -724,10 +863,11 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             b.buffer = buf.imported ? buf.import.buffer : bufferPool_[static_cast<size_t>(buf.pooled)].buffer;
             buffers.push_back(b);
         }
-        cmd.barrier(images, buffers);
+        out.barrier(images, buffers);
 
-        const bool timedPass = timing_ && timed.size() < kMaxTimedPasses;
-        if (timedPass) cmd.writeTimestamp(rhi::stage::TopOfPipe, timestamps_, queryBase + static_cast<uint32_t>(timed.size()) * 2);
+        const bool timedPass = timing && slot.count < timedCapacity_;
+        if (timing) ++timedNeeded_;
+        if (timedPass) out.writeTimestamp(rhi::stage::TopOfPipe, timestamps_, queryBase + static_cast<uint32_t>(slot.count) * 2);
 
         ctx.extent = {0, 0};
         ctx.colorCount = 0;
@@ -736,13 +876,13 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
         if (p.type == RGPassType::Raster) {
             rhi::RenderingInfo ri;
             uint32_t width = UINT32_MAX, height = UINT32_MAX;
-            const uint32_t passIndex = static_cast<uint32_t>(&p - passes_.data());
+            const uint32_t passNumber = static_cast<uint32_t>(passIndex);
             auto attach = [&](const Attachment& a, bool isDepth, rhi::TextureView& view, rhi::LoadOp& load, rhi::StoreOp& store) {
                 const Texture& t = textures_[a.texture.id];
                 view = a.layer > 0 ? ctx.layerView(a.texture, a.layer) : ctx.view(a.texture);
                 if (t.desc.layers > 1) view = ctx.layerView(a.texture, a.layer);
                 load = a.load == RGLoad::Load ? rhi::LoadOp::Load : a.load == RGLoad::Clear ? rhi::LoadOp::Clear : rhi::LoadOp::DontCare;
-                const bool usedLater = t.imported || t.lastUse > passIndex;
+                const bool usedLater = t.imported || t.lastUse > passNumber;
                 store = (usedLater && (!isDepth || a.depthWrite)) ? rhi::StoreOp::Store : rhi::StoreOp::DontCare;
                 if (isDepth && !a.depthWrite) store = rhi::StoreOp::None;
                 width = std::min(width, t.desc.width);
@@ -750,14 +890,14 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
                 ctx.samples = std::max(1u, t.desc.samples);
             };
             for (uint32_t c = 0; c < p.colorCount; ++c) {
-                rhi::ColorTarget& out = ri.colors[c];
+                rhi::ColorTarget& target = ri.colors[c];
                 if (p.colors[c].texture) {
-                    attach(p.colors[c], false, out.view, out.load, out.store);
-                    out.layout = rhi::Layout::ColorAttachment;
-                    std::memcpy(out.clear, p.colors[c].clear.data(), sizeof(float) * 4);
+                    attach(p.colors[c], false, target.view, target.load, target.store);
+                    target.layout = rhi::Layout::ColorAttachment;
+                    std::memcpy(target.clear, p.colors[c].clear.data(), sizeof(float) * 4);
                     ctx.colorFormats[c] = textures_[p.colors[c].texture.id].desc.format;
                 } else {
-                    out = {};
+                    target = {};
                     ctx.colorFormats[c] = rhi::Format::Undefined;
                 }
                 ri.colorFormats[c] = ctx.colorFormats[c];
@@ -779,19 +919,25 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             ri.height = height;
             ri.colorCount = p.colorCount;
             ri.samples = ctx.samples;
-            cmd.beginRendering(ri);
-            cmd.setViewport({0, 0, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f});
-            cmd.setScissor({0, 0, width, height});
+            out.beginRendering(ri);
+            out.setViewport({0, 0, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f});
+            out.setScissor({0, 0, width, height});
             if (p.execute) p.execute(ctx);
-            cmd.endRendering();
+            out.endRendering();
         } else if (p.execute) {
             p.execute(ctx);
         }
 
         if (timedPass) {
-            cmd.writeTimestamp(rhi::stage::AllCommands, timestamps_, queryBase + static_cast<uint32_t>(timed.size()) * 2 + 1);
-            timed.push_back(p.name);
+            out.writeTimestamp(rhi::stage::AllCommands, timestamps_, queryBase + static_cast<uint32_t>(slot.count) * 2 + 1);
+            if (slot.count == slot.passes.size()) slot.passes.emplace_back();
+            TimedPass& tp = slot.passes[slot.count++];
+            tp.label = label_;
+            tp.name = p.name;
+            tp.occurrence = occurrence;
         }
+        out.endLabel();
+        if (capture_) captureAfter(cmd, static_cast<uint32_t>(passIndex));
     }
 
     // ---- imported textures to the state their owner asked for
@@ -816,6 +962,321 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
         t.readStages = 0;
     }
     cmd.barrier(images);
+    if (capture_) captureFinish();
+}
+
+// ---------------------------------------------------------------------------- frame capture
+
+void RenderGraph::captureStart(const RGExecutionInfo& info) {
+    CaptureGraph& g = capture_->graphs[captureGraph_];
+    g.stats = stats_;
+    const rhi::DebugRegistry& reg = device_->debug();
+    // the textures and buffers of the graph (the capture's resource table, same order as info)
+    g.resources.resize(info.resources.size());
+    for (size_t i = 0; i < info.resources.size(); ++i) {
+        const RGResourceInfo& r = info.resources[i];
+        CaptureResource& c = g.resources[i];
+        c.name = r.name;
+        c.buffer = r.buffer;
+        c.imported = r.imported;
+        c.declared = true;
+        c.size = r.size;
+        c.texture = r.texture;
+        c.bufferHandle = r.bufferHandle;
+        c.firstPass = r.firstPass;
+        c.lastPass = r.lastPass;
+        c.visualize = r.desc.visualize;
+        if (!r.buffer) {
+            if (auto t = reg.texture(r.texture)) c.desc = t->desc;
+            else {
+                c.desc.format = r.desc.format;
+                c.desc.width = r.desc.width;
+                c.desc.height = r.desc.height;
+                c.desc.layers = r.desc.layers;
+                c.desc.mips = r.desc.mips;
+                c.desc.samples = r.desc.samples;
+            }
+            if (c.visualize == rhi::VisualizeHint::None) c.visualize = c.desc.visualize;
+            c.desc.visualize = c.visualize;
+        }
+    }
+    // what aliasing saves in a normal frame: the same label's last execution (pooled images shared)
+    for (size_t e = lastCount_; e-- > 0;) {
+        const RGExecutionInfo& prev = last_[e];
+        if (prev.label != label_) continue;
+        std::unordered_map<int, uint64_t> pooled;
+        uint64_t all = 0;
+        for (const RGResourceInfo& r : prev.resources) {
+            if (r.imported || r.pooled < 0 || r.buffer) continue;
+            all += r.size;
+            pooled[r.pooled] = std::max(pooled[r.pooled], r.size);
+            for (CaptureResource& c : g.resources)
+                if (c.name == r.name && !c.imported) c.pooled = r.pooled;
+        }
+        uint64_t shared = 0;
+        for (const auto& [_, bytes] : pooled) shared += bytes;
+        g.aliasedBytes = all > shared ? all - shared : 0;
+        break;
+    }
+    g.passes.resize(info.passes.size());
+    for (size_t i = 0; i < info.passes.size(); ++i) {
+        const RGPassInfo& pi = info.passes[i];
+        CapturePass& cp = g.passes[i];
+        cp.name = pi.name;
+        cp.type = pi.type;
+        cp.culled = pi.culled;
+        cp.gpuMs = pi.gpuMs;
+        cp.barriers = pi.barriers;
+        cp.uses = pi.uses;
+    }
+    passList_.setCapturing(true);
+}
+
+void RenderGraph::captureBefore(rhi::CommandList& cmd, uint32_t pass) {
+    CaptureGraph& g = capture_->graphs[captureGraph_];
+    CapturePass& cp = g.passes[pass];
+    passList_.reset();
+    // imported resources: their state at the start of the frame, before the first pass that uses them
+    for (const Access& a : passes_[pass].accesses) {
+        const uint32_t r = a.buffer ? static_cast<uint32_t>(textures_.size()) + a.resource : a.resource;
+        CaptureResource& res = g.resources[r];
+        if (!res.imported || !res.history.empty()) continue;
+        uint32_t snap;
+        if (a.buffer) {
+            const Buffer& b = buffers_[a.resource];
+            const uint64_t size = b.import.size == UINT64_MAX ? device_->bufferSize(b.import.buffer) - b.import.offset : b.import.size;
+            snap = capture_->snapshotBuffer(cmd, r, b.import.buffer, b.import.offset, size);
+        } else {
+            const Texture& t = textures_[a.resource];
+            snap = capture_->snapshotTexture(cmd, r, t.import.image, res.desc, t.import.layout, 0, UINT32_MAX, 0, UINT32_MAX);
+        }
+        res.history.emplace_back(UINT32_MAX, snap);
+        cp.before.push_back(snap);
+    }
+}
+
+void RenderGraph::captureAfter(rhi::CommandList& cmd, uint32_t pass) {
+    CaptureGraph& g = capture_->graphs[captureGraph_];
+    CapturePass& cp = g.passes[pass];
+    const Pass& p = passes_[pass];
+    const rhi::DebugRegistry& reg = device_->debug();
+    // a resource found in the commands (owned outside the graph): added to the table
+    auto external = [&](rhi::Texture t, rhi::Buffer b) -> uint32_t {
+        uint32_t r = t ? capture_->findTexture(g, t) : capture_->findBuffer(g, b);
+        if (r != UINT32_MAX) return r;
+        CaptureResource c;
+        c.declared = false;
+        c.firstPass = c.lastPass = pass;
+        if (t) {
+            c.texture = t;
+            if (auto info = reg.texture(t)) {
+                c.name = info->name;
+                c.desc = info->desc;
+                c.visualize = info->desc.visualize;
+            }
+            c.size = uint64_t{c.desc.width} * c.desc.height * std::max(c.desc.layers, 1u) * rhi::bytesPerPixel(c.desc.format);
+        } else {
+            c.buffer = true;
+            c.bufferHandle = b;
+            if (auto info = reg.buffer(b)) {
+                c.name = info->name;
+                c.size = info->desc.size;
+            }
+        }
+        if (c.name.empty()) c.name = t ? "(unnamed texture)" : "(unnamed buffer)";
+        g.resources.push_back(std::move(c));
+        return static_cast<uint32_t>(g.resources.size() - 1);
+    };
+    std::vector<uint32_t> written;
+    auto wrote = [&](uint32_t r) {
+        if (r == UINT32_MAX) return;
+        g.resources[r].lastPass = std::max(g.resources[r].lastPass, pass);
+        if (std::find(written.begin(), written.end(), r) == written.end()) written.push_back(r);
+    };
+    std::unordered_map<uint64_t, rhi::Layout> layouts;  // texture -> the layout the commands left it in
+    rhi::RenderingInfo rendering;
+    rhi::Pipeline pipelines[2] = {};
+    rhi::ResourceSet sets[2][8] = {};
+    // the subresource a view covers
+    auto viewTexture = [&](rhi::TextureView v, uint32_t& mip, uint32_t& mipCount, uint32_t& layer, uint32_t& layerCount) -> rhi::Texture {
+        const auto info = reg.view(v);
+        if (!info) return {};
+        mip = info->desc.baseMip;
+        mipCount = info->desc.mipCount;
+        layer = info->desc.baseLayer;
+        layerCount = info->desc.layerCount;
+        return info->texture;
+    };
+    // storage resources the bound pipeline's shaders write (reflection: not NonWritable)
+    auto storageWrites = [&](rhi::BindPoint point) {
+        const auto pipe = reg.pipeline(pipelines[point == rhi::BindPoint::Compute ? 1 : 0]);
+        if (!pipe) return;
+        for (const rhi::ShaderInfo* shader : {&pipe->vertexShader, &pipe->fragmentShader, &pipe->computeShader})
+            for (const rhi::ReflectedBinding& b : shader->reflection.bindings) {
+                if (b.readOnly || (b.kind != rhi::BindingKind::StorageBuffer && b.kind != rhi::BindingKind::StorageTexture) || b.set >= 8) continue;
+                const rhi::ResourceSet set = sets[point == rhi::BindPoint::Compute ? 1 : 0][b.set];
+                const auto info = reg.set(set);
+                if (!info) continue;
+                for (const rhi::ResourceWrite& w : info->writes) {
+                    if (w.binding != b.binding) continue;
+                    if (w.buffer) wrote(external({}, w.buffer));
+                    if (w.view) {
+                        uint32_t m, mc, l, lc;
+                        if (const rhi::Texture t = viewTexture(w.view, m, mc, l, lc)) {
+                            wrote(external(t, {}));
+                            layouts[t.value] = w.layout;
+                        }
+                    }
+                }
+            }
+    };
+    // walk the pass's commands into the frame's list, with snapshots after its render passes
+    rhi::CommandList::Reader reader(passList_);
+    rhi::cmd::Op op;
+    const uint8_t* d = nullptr;
+    while (reader.next(op, d)) {
+        cmd.appendCommand(d);
+        using rhi::cmd::Op;
+        switch (op) {
+            case Op::Barrier: {
+                const auto c = rhi::readCmd<rhi::cmd::BarrierCmd>(d);
+                for (uint32_t k = 0; k < c.textures; ++k) {
+                    const auto b = rhi::readCmd<rhi::TextureBarrier>(d + sizeof(rhi::cmd::BarrierCmd) + k * sizeof(rhi::TextureBarrier));
+                    layouts[b.texture.value] = b.newLayout;
+                }
+                break;
+            }
+            case Op::BindPipeline: {
+                const auto c = rhi::readCmd<rhi::cmd::BindPipeline>(d);
+                pipelines[c.point == rhi::BindPoint::Compute ? 1 : 0] = c.pipeline;
+                break;
+            }
+            case Op::BindSets: {
+                const auto c = rhi::readCmd<rhi::cmd::BindSets>(d);
+                for (uint32_t k = 0; k < c.setCount && c.firstSet + k < 8; ++k)
+                    sets[c.point == rhi::BindPoint::Compute ? 1 : 0][c.firstSet + k] =
+                        rhi::readCmd<rhi::ResourceSet>(d + sizeof(rhi::cmd::BindSets) + k * sizeof(rhi::ResourceSet));
+                break;
+            }
+            case Op::Draw:
+            case Op::DrawIndexed:
+            case Op::DrawIndirect:
+            case Op::DrawIndexedIndirect: storageWrites(rhi::BindPoint::Graphics); break;
+            case Op::Dispatch:
+            case Op::DispatchIndirect: storageWrites(rhi::BindPoint::Compute); break;
+            case Op::BeginRendering: {
+                rendering = rhi::readCmd<rhi::RenderingInfo>(d);
+                cp.renderPasses.emplace_back();
+                auto attachment = [&](rhi::TextureView v, rhi::Layout layout) {
+                    uint32_t m, mc, l, lc;
+                    if (const rhi::Texture t = viewTexture(v, m, mc, l, lc)) {
+                        wrote(external(t, {}));
+                        layouts[t.value] = layout;
+                    }
+                };
+                for (uint32_t k = 0; k < rendering.colorCount; ++k) attachment(rendering.colors[k].view, rendering.colors[k].layout);
+                if (rendering.hasDepth) attachment(rendering.depth.view, rendering.depth.layout);
+                break;
+            }
+            case Op::EndRendering: {
+                // a render pass inside a pass of its own (cascades, atlas tiles): its targets now
+                if (p.type == RGPassType::Raster || cp.renderPasses.empty()) break;
+                auto snapshot = [&](rhi::TextureView v, rhi::Layout layout) {
+                    uint32_t m, mc, l, lc;
+                    const rhi::Texture t = viewTexture(v, m, mc, l, lc);
+                    if (!t) return;
+                    const uint32_t r = external(t, {});
+                    const uint32_t snap = capture_->snapshotTexture(cmd, r, t, g.resources[r].desc, layout, m, 1, l, lc);
+                    cp.renderPasses.back().snapshots.push_back(snap);
+                };
+                for (uint32_t k = 0; k < rendering.colorCount; ++k) snapshot(rendering.colors[k].view, rendering.colors[k].layout);
+                if (rendering.hasDepth) snapshot(rendering.depth.view, rendering.depth.layout);
+                break;
+            }
+            case Op::CopyBuffer: wrote(external({}, rhi::readCmd<rhi::cmd::CopyBuffer>(d).dst)); break;
+            case Op::CopyBufferToTexture: {
+                const auto c = rhi::readCmd<rhi::cmd::CopyBufferTexture>(d);
+                wrote(external(c.texture, {}));
+                layouts[c.texture.value] = c.layout;
+                break;
+            }
+            case Op::CopyTextureToBuffer: wrote(external({}, rhi::readCmd<rhi::cmd::CopyBufferTexture>(d).buffer)); break;
+            case Op::CopyTexture: {
+                const auto c = rhi::readCmd<rhi::cmd::CopyTexture>(d);
+                wrote(external(c.dst, {}));
+                layouts[c.dst.value] = c.dstLayout;
+                break;
+            }
+            case Op::FillBuffer: wrote(external({}, rhi::readCmd<rhi::cmd::FillBuffer>(d).buffer)); break;
+            case Op::UpdateBuffer: wrote(external({}, rhi::readCmd<rhi::cmd::UpdateBuffer>(d).buffer)); break;
+            case Op::ClearColor: {
+                const auto c = rhi::readCmd<rhi::cmd::ClearColor>(d);
+                wrote(external(c.texture, {}));
+                layouts[c.texture.value] = c.layout;
+                break;
+            }
+            case Op::ClearDepth: {
+                const auto c = rhi::readCmd<rhi::cmd::ClearDepth>(d);
+                wrote(external(c.texture, {}));
+                layouts[c.texture.value] = c.layout;
+                break;
+            }
+            default: break;
+        }
+    }
+    // the declared writes
+    for (const Access& a : p.accesses)
+        if (a.write) wrote(a.buffer ? static_cast<uint32_t>(textures_.size()) + a.resource : a.resource);
+    // every written resource right after the pass
+    for (uint32_t r : written) {
+        CaptureResource& res = g.resources[r];
+        uint32_t snap = UINT32_MAX;
+        if (res.buffer) {
+            uint64_t offset = 0, size = res.size;
+            if (r >= textures_.size() && r < textures_.size() + buffers_.size()) {
+                const Buffer& b = buffers_[r - textures_.size()];
+                if (b.imported) {
+                    offset = b.import.offset;
+                    size = b.import.size == UINT64_MAX ? device_->bufferSize(b.import.buffer) - offset : b.import.size;
+                }
+            }
+            snap = capture_->snapshotBuffer(cmd, r, res.bufferHandle, offset, size);
+        } else {
+            rhi::Layout layout = rhi::Layout::Undefined;
+            if (r < textures_.size()) {
+                for (const auto& [id, l] : p.endLayouts)
+                    if (id == r) layout = l;
+            }
+            if (layout == rhi::Layout::Undefined)
+                if (auto it = layouts.find(res.texture.value); it != layouts.end()) layout = it->second;
+            snap = capture_->snapshotTexture(cmd, r, res.texture, res.desc, layout, 0, UINT32_MAX, 0, UINT32_MAX);
+            if (layout == rhi::Layout::Undefined && snap < capture_->snapshots.size()) capture_->snapshots[snap].skipped = "its layout after the pass is not known";
+        }
+        res.history.emplace_back(pass, snap);
+        cp.after.push_back(snap);
+    }
+    cp.written = std::move(written);
+    const std::span<const uint8_t> bytes = passList_.data();
+    cp.commands.assign(bytes.begin(), bytes.end());
+    passList_.reset();
+}
+
+void RenderGraph::captureFinish() {
+    // the images made for this frame go to the capture (its snapshots and replay use them)
+    for (PooledImage& pi : pool_)
+        if (pi.captureOwned && pi.image) {
+            capture_->own(pi.image, pi.view, pi.layerViews);
+            pi = {};
+        }
+    for (PooledBuffer& pb : bufferPool_)
+        if (pb.captureOwned && pb.buffer) {
+            capture_->own(pb.buffer);
+            pb = {};
+        }
+    capture_->finishGraph(capture_->graphs[captureGraph_]);
+    passList_.setCapturing(false);
+    passList_.reset();
+    capture_ = nullptr;
 }
 
 }  // namespace me::render

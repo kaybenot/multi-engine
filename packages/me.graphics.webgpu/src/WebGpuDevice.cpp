@@ -455,6 +455,12 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     caps_.storageOffsetAlignment = limits_.minStorageBufferOffsetAlignment;
     caps_.maxAnisotropy = 16.0f;
     caps_.msaaSampleCounts = 1u | 4u;  // 1 and 4 samples
+    // debug groups and markers (labels of objects are given at creation)
+    caps_.debugMarkers = settings.debugMarkers || settings.validation;
+    // frame captures: snapshots only (resource sets are records made when drawn, so a captured pass
+    // cannot be replayed with the sets it had: docs/design/profiler-frame-debugger.md §5.5)
+    caps_.frameCapture = settings.frameCapture;
+    caps_.frameCaptureReplay = false;
     wgpuAdapterInfoFreeMembers(info);
 
     // ---- internal resources
@@ -549,7 +555,7 @@ void WebGpuDevice::shutdown() {
 
 // ================================================================================ buffers
 
-rhi::Buffer WebGpuDevice::createBuffer(const rhi::BufferDesc& desc) {
+rhi::Buffer WebGpuDevice::createBufferImpl(const rhi::BufferDesc& desc) {
     auto* b = new BufferRec;
     b->size = desc.size;
     b->gpuSize = alignUp(std::max<uint64_t>(desc.size, 16), 16);
@@ -582,7 +588,7 @@ rhi::Buffer WebGpuDevice::createBuffer(const rhi::BufferDesc& desc) {
     return handle<rhi::Buffer>(b);
 }
 
-void WebGpuDevice::destroyBuffer(rhi::Buffer buffer) {
+void WebGpuDevice::destroyBufferImpl(rhi::Buffer buffer) {
     BufferRec* b = rec<BufferRec>(buffer.value);
     if (!b) return;
     defer([this, b] {
@@ -647,7 +653,7 @@ void WebGpuDevice::uploadWrittenBuffers() {
 
 // ================================================================================ textures
 
-rhi::Texture WebGpuDevice::createTexture(const rhi::TextureDesc& desc) {
+rhi::Texture WebGpuDevice::createTextureImpl(const rhi::TextureDesc& desc) {
     auto* t = new TextureRec;
     t->desc = desc;
     t->desc.name = nullptr;
@@ -679,7 +685,7 @@ rhi::Texture WebGpuDevice::createTexture(const rhi::TextureDesc& desc) {
     return handle<rhi::Texture>(t);
 }
 
-void WebGpuDevice::destroyTexture(rhi::Texture texture) {
+void WebGpuDevice::destroyTextureImpl(rhi::Texture texture) {
     TextureRec* t = rec<TextureRec>(texture.value);
     if (!t) return;
     defer([t] {
@@ -695,7 +701,7 @@ const rhi::TextureDesc& WebGpuDevice::textureDesc(rhi::Texture texture) const {
     return t ? t->desc : none;
 }
 
-rhi::TextureView WebGpuDevice::createView(rhi::Texture texture, const rhi::ViewDesc& desc) {
+rhi::TextureView WebGpuDevice::createViewImpl(rhi::Texture texture, const rhi::ViewDesc& desc) {
     TextureRec* t = rec<TextureRec>(texture.value);
     if (!t) return {};
     auto* v = new ViewRec;
@@ -720,7 +726,7 @@ rhi::TextureView WebGpuDevice::createView(rhi::Texture texture, const rhi::ViewD
     return handle<rhi::TextureView>(v);
 }
 
-void WebGpuDevice::destroyView(rhi::TextureView view) {
+void WebGpuDevice::destroyViewImpl(rhi::TextureView view) {
     ViewRec* v = rec<ViewRec>(view.value);
     if (!v) return;
     defer([v] {
@@ -806,7 +812,7 @@ bool WebGpuDevice::linearFilter(rhi::Format format) const {
 
 // ================================================================================ shaders
 
-rhi::ShaderModule WebGpuDevice::createShader(const rhi::ShaderCode& code, const char* name) {
+rhi::ShaderModule WebGpuDevice::createShaderImpl(const rhi::ShaderCode& code, const char* name) {
     // WGSL text: code.wgsl, or in code.spirv's words (zero-padded)
     std::string_view source = code.wgsl;
     if (source.empty() && !code.spirv.empty()) {
@@ -862,7 +868,7 @@ rhi::ShaderModule WebGpuDevice::createShader(const rhi::ShaderCode& code, const 
     return handle<rhi::ShaderModule>(s);
 }
 
-void WebGpuDevice::destroyShader(rhi::ShaderModule module) {
+void WebGpuDevice::destroyShaderImpl(rhi::ShaderModule module) {
     ShaderRec* s = rec<ShaderRec>(module.value);
     if (!s) return;
     // pipelines are made from it when first drawn: they keep it (ShaderRec::references)
@@ -871,7 +877,7 @@ void WebGpuDevice::destroyShader(rhi::ShaderModule module) {
 
 // ================================================================================ layouts and pipelines
 
-rhi::ResourceSetLayout WebGpuDevice::createSetLayout(std::span<const rhi::ResourceBinding> bindings) {
+rhi::ResourceSetLayout WebGpuDevice::createSetLayoutImpl(std::span<const rhi::ResourceBinding> bindings) {
     auto* l = new SetLayoutRec;
     l->bindings.assign(bindings.begin(), bindings.end());
     std::sort(l->bindings.begin(), l->bindings.end(), [](const auto& a, const auto& b) { return a.binding < b.binding; });
@@ -880,19 +886,19 @@ rhi::ResourceSetLayout WebGpuDevice::createSetLayout(std::span<const rhi::Resour
     return handle<rhi::ResourceSetLayout>(l);
 }
 
-void WebGpuDevice::destroySetLayout(rhi::ResourceSetLayout layout) {
+void WebGpuDevice::destroySetLayoutImpl(rhi::ResourceSetLayout layout) {
     SetLayoutRec* l = rec<SetLayoutRec>(layout.value);
     if (l) defer([l] { delete l; });
 }
 
-rhi::PipelineLayout WebGpuDevice::createPipelineLayout(const rhi::PipelineLayoutDesc& desc) {
+rhi::PipelineLayout WebGpuDevice::createPipelineLayoutImpl(const rhi::PipelineLayoutDesc& desc) {
     auto* l = new PipelineLayoutRec;
     for (rhi::ResourceSetLayout s : desc.sets) l->sets.push_back(rec<SetLayoutRec>(s.value));
     for (const rhi::PushConstantRange& r : desc.pushConstants) l->pushSize = std::max(l->pushSize, r.offset + r.size);
     return handle<rhi::PipelineLayout>(l);
 }
 
-void WebGpuDevice::destroyPipelineLayout(rhi::PipelineLayout layout) {
+void WebGpuDevice::destroyPipelineLayoutImpl(rhi::PipelineLayout layout) {
     PipelineLayoutRec* l = rec<PipelineLayoutRec>(layout.value);
     if (l) defer([l] { delete l; });
 }
@@ -916,7 +922,7 @@ void addResources(PipelineRec& p, const ShaderRec* s, WGPUShaderStage stage) {
 
 }  // namespace
 
-rhi::Pipeline WebGpuDevice::createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) {
+rhi::Pipeline WebGpuDevice::createGraphicsPipelineImpl(const rhi::GraphicsPipelineDesc& desc) {
     auto* p = new PipelineRec;
     p->name = desc.name ? desc.name : "";
     if (const PipelineLayoutRec* l = rec<PipelineLayoutRec>(desc.layout.value)) {
@@ -951,7 +957,7 @@ rhi::Pipeline WebGpuDevice::createGraphicsPipeline(const rhi::GraphicsPipelineDe
     return handle<rhi::Pipeline>(p);
 }
 
-rhi::Pipeline WebGpuDevice::createComputePipeline(const rhi::ComputePipelineDesc& desc) {
+rhi::Pipeline WebGpuDevice::createComputePipelineImpl(const rhi::ComputePipelineDesc& desc) {
     auto* p = new PipelineRec;
     p->compute = true;
     p->name = desc.name ? desc.name : "";
@@ -971,7 +977,7 @@ rhi::Pipeline WebGpuDevice::createComputePipeline(const rhi::ComputePipelineDesc
     return handle<rhi::Pipeline>(p);
 }
 
-void WebGpuDevice::destroyPipeline(rhi::Pipeline pipeline) {
+void WebGpuDevice::destroyPipelineImpl(rhi::Pipeline pipeline) {
     PipelineRec* p = rec<PipelineRec>(pipeline.value);
     if (!p) return;
     defer([p] {
@@ -1418,7 +1424,7 @@ const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::arr
 
 // ================================================================================ resource sets
 
-rhi::ResourceSetPool WebGpuDevice::createSetPool(uint32_t maxSets, std::span<const rhi::PoolSize>, bool freeable) {
+rhi::ResourceSetPool WebGpuDevice::createSetPoolImpl(uint32_t maxSets, std::span<const rhi::PoolSize>, bool freeable) {
     auto* p = new PoolRec;
     p->maxSets = maxSets;
     p->freeable = freeable;
@@ -1432,7 +1438,7 @@ void releaseGroups(SetRec* s) {
 }
 }  // namespace
 
-void WebGpuDevice::destroySetPool(rhi::ResourceSetPool pool) {
+void WebGpuDevice::destroySetPoolImpl(rhi::ResourceSetPool pool) {
     PoolRec* p = rec<PoolRec>(pool.value);
     if (!p) return;
     defer([p] {
@@ -1444,7 +1450,7 @@ void WebGpuDevice::destroySetPool(rhi::ResourceSetPool pool) {
     });
 }
 
-void WebGpuDevice::resetSetPool(rhi::ResourceSetPool pool) {
+void WebGpuDevice::resetSetPoolImpl(rhi::ResourceSetPool pool) {
     PoolRec* p = rec<PoolRec>(pool.value);
     if (!p) return;
     for (SetRec* s : p->sets) {
@@ -1454,7 +1460,7 @@ void WebGpuDevice::resetSetPool(rhi::ResourceSetPool pool) {
     p->sets.clear();
 }
 
-rhi::ResourceSet WebGpuDevice::allocateSet(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) {
+rhi::ResourceSet WebGpuDevice::allocateSetImpl(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) {
     PoolRec* p = rec<PoolRec>(pool.value);
     SetLayoutRec* l = rec<SetLayoutRec>(layout.value);
     if (!p || !l || p->sets.size() >= p->maxSets) return {};
@@ -1475,7 +1481,7 @@ rhi::ResourceSet WebGpuDevice::allocateSet(rhi::ResourceSetPool pool, rhi::Resou
     return handle<rhi::ResourceSet>(s);
 }
 
-void WebGpuDevice::freeSet(rhi::ResourceSetPool pool, rhi::ResourceSet set) {
+void WebGpuDevice::freeSetImpl(rhi::ResourceSetPool pool, rhi::ResourceSet set) {
     PoolRec* p = rec<PoolRec>(pool.value);
     SetRec* s = rec<SetRec>(set.value);
     if (!p || !s) return;
@@ -1484,7 +1490,7 @@ void WebGpuDevice::freeSet(rhi::ResourceSetPool pool, rhi::ResourceSet set) {
     delete s;
 }
 
-void WebGpuDevice::updateSet(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) {
+void WebGpuDevice::updateSetImpl(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) {
     SetRec* s = rec<SetRec>(set.value);
     if (!s) return;
     for (const rhi::ResourceWrite& w : writes) {

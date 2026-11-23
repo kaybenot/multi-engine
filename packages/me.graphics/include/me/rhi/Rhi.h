@@ -19,6 +19,8 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <memory>
+#include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
@@ -205,6 +207,24 @@ enum class Memory : uint8_t {
 };
 
 enum class TextureType : uint8_t { Tex2D, Tex3D, Cube };  // Tex2D with layers > 1: a 2D array
+
+/// How debugging tools (the Frame Debugger) best show a texture's content, declared by whoever
+/// creates it (TextureDesc::visualize, RGTextureDesc::visualize). Tools work without it; it only
+/// picks the default view mode.
+enum class VisualizeHint : uint8_t {
+    None,           ///< plain values
+    HdrColor,       ///< linear HDR color: exposure + tone mapping
+    Depth,          ///< depth, 0 = near
+    DepthReversed,  ///< depth, 1 = near
+    NormalsView,    ///< normals in view space (xyz in -1..1)
+    NormalsWorld,   ///< normals in world space
+    MotionVectors,  ///< screen-space motion (direction as hue, length as brightness)
+    ShYCoCg,        ///< L1 spherical harmonics with YCoCg color (screen-space GI)
+    TileAtlas,      ///< an atlas of tiles (shadow maps): a grid over the image
+    Mask,           ///< 0..1 mask (AO, shadows): grayscale
+    Integer,        ///< integer ids / counters: values as distinct colors
+};
+const char* visualizeHintName(VisualizeHint hint);
 enum class ViewType : uint32_t { Tex2D = 1, Tex3D = 2, Cube = 3, Tex2DArray = 5, CubeArray = 6 };
 
 enum class ResourceType : uint32_t {
@@ -267,7 +287,8 @@ struct TextureDesc {
     uint32_t samples = 1;
     TextureUsage usage = 0;
     bool dedicated = false;  // its own allocation (large render targets)
-    const char* name = nullptr;
+    const char* name = nullptr;  // shown by debugging tools, passed to the driver (copied)
+    VisualizeHint visualize = VisualizeHint::None;  // how the Frame Debugger shows it
 };
 
 struct ViewDesc {
@@ -318,6 +339,7 @@ struct PushConstantRange {
 struct PipelineLayoutDesc {
     std::span<const ResourceSetLayout> sets;
     std::span<const PushConstantRange> pushConstants;
+    const char* name = nullptr;
 };
 
 struct VertexBufferLayout {
@@ -365,6 +387,7 @@ struct GraphicsPipelineDesc {
     std::span<const BlendState> blend;  // one per color format (empty: no blending, all channels)
     Format depthFormat = Format::Undefined;
     const char* name = nullptr;
+    uint64_t asset = 0;  // the asset it was made from (Shader Graph, VFX Graph), 0 = engine shaders
 };
 
 struct ComputePipelineDesc {
@@ -372,6 +395,7 @@ struct ComputePipelineDesc {
     const char* entry = "main";
     PipelineLayout layout;
     const char* name = nullptr;
+    uint64_t asset = 0;  // the asset it was made from (VFX Graph), 0 = engine shaders
 };
 
 // One write into a resource set (a descriptor update).
@@ -536,6 +560,14 @@ struct Caps {
     float maxAnisotropy = 1.0f;
     // MSAA sample counts (bit n: 2^n samples) usable for color and depth targets that are sampled later
     uint32_t msaaSampleCounts = 1;
+    // Debug labels and object names reach the native API (graphics debuggers, validation messages);
+    // otherwise label commands are skipped while translating (ContextSettings::debugMarkers).
+    bool debugMarkers = false;
+    // Frame captures (Frame Debugger) can copy any texture: every texture gets TransferSrc
+    // (ContextSettings::frameCapture). Without it only textures created with TransferSrc are copied.
+    bool frameCapture = false;
+    // A captured pass can be replayed up to one of its commands (Frame Debugger, pixel history).
+    bool frameCaptureReplay = false;
 };
 
 /// The file suffix of the engine's compiled shaders for a device: ".spv" (Vulkan, Full tier),
@@ -548,19 +580,30 @@ inline const char* shaderFileSuffix(const Caps& caps) {
 }
 
 class CommandList;
+class DebugRegistry;
+enum class ObjectType : uint8_t;
 
 // What a backend implements. Calls on it create and destroy objects and submit work: they are not
 // made per draw (draws go into a CommandList), so they may be virtual.
+//
+// Creating and destroying objects goes through non-virtual wrappers that keep the debugging records
+// (names, descriptions, shader reflection: me/rhi/Debug.h, debug()) and call the backend's *Impl.
+// Debug builds log objects created without a name, with the place that created them.
 class Device {
 public:
     static constexpr uint32_t kFramesInFlight = 2;
 
-    virtual ~Device() = default;
+    Device();
+    virtual ~Device();
+    Device(const Device&) = delete;
+    Device& operator=(const Device&) = delete;
     const Caps& caps() const { return caps_; }
+    /// Names, descriptions, reflection and resource set contents of this device's objects.
+    DebugRegistry& debug() const { return *debug_; }
 
     // ---- buffers
-    virtual Buffer createBuffer(const BufferDesc& desc) = 0;
-    virtual void destroyBuffer(Buffer buffer) = 0;  // deferred until the GPU is done with it
+    Buffer createBuffer(const BufferDesc& desc, std::source_location where = std::source_location::current());
+    void destroyBuffer(Buffer buffer);  // deferred until the GPU is done with it
     virtual void* mapped(Buffer buffer) const = 0;  // Upload / Readback memory (nullptr otherwise)
     // Upload memory written by the CPU: makes the range visible to the GPU (no-op on coherent memory).
     virtual void flush(Buffer buffer, uint64_t offset, uint64_t size) = 0;
@@ -570,36 +613,36 @@ public:
     virtual uint64_t bufferAddress(Buffer buffer) const = 0;  // Full tier, BufferUsage::DeviceAddress
 
     // ---- textures
-    virtual Texture createTexture(const TextureDesc& desc) = 0;
-    virtual void destroyTexture(Texture texture) = 0;  // deferred; destroy its views first
+    Texture createTexture(const TextureDesc& desc, std::source_location where = std::source_location::current());
+    void destroyTexture(Texture texture);  // deferred; destroy its views first
     virtual const TextureDesc& textureDesc(Texture texture) const = 0;
-    virtual TextureView createView(Texture texture, const ViewDesc& desc) = 0;
-    virtual void destroyView(TextureView view) = 0;  // deferred
+    TextureView createView(Texture texture, const ViewDesc& desc);
+    void destroyView(TextureView view);  // deferred
     virtual Sampler createSampler(const SamplerDesc& desc) = 0;
     virtual void destroySampler(Sampler sampler) = 0;  // deferred
     // Linear filtering of a format is supported (sampled textures).
     virtual bool linearFilter(Format format) const = 0;
 
     // ---- shaders and pipelines
-    virtual ShaderModule createShader(const ShaderCode& code, const char* name = nullptr) = 0;
-    virtual void destroyShader(ShaderModule module) = 0;  // immediate: pipelines keep what they need
-    virtual ResourceSetLayout createSetLayout(std::span<const ResourceBinding> bindings) = 0;
-    virtual void destroySetLayout(ResourceSetLayout layout) = 0;
-    virtual PipelineLayout createPipelineLayout(const PipelineLayoutDesc& desc) = 0;
-    virtual void destroyPipelineLayout(PipelineLayout layout) = 0;
-    virtual Pipeline createGraphicsPipeline(const GraphicsPipelineDesc& desc) = 0;
-    virtual Pipeline createComputePipeline(const ComputePipelineDesc& desc) = 0;
-    virtual void destroyPipeline(Pipeline pipeline) = 0;  // deferred
+    ShaderModule createShader(const ShaderCode& code, const char* name = nullptr);
+    void destroyShader(ShaderModule module);  // immediate: pipelines keep what they need
+    ResourceSetLayout createSetLayout(std::span<const ResourceBinding> bindings, const char* name = nullptr);
+    void destroySetLayout(ResourceSetLayout layout);
+    PipelineLayout createPipelineLayout(const PipelineLayoutDesc& desc);
+    void destroyPipelineLayout(PipelineLayout layout);
+    Pipeline createGraphicsPipeline(const GraphicsPipelineDesc& desc, std::source_location where = std::source_location::current());
+    Pipeline createComputePipeline(const ComputePipelineDesc& desc, std::source_location where = std::source_location::current());
+    void destroyPipeline(Pipeline pipeline);  // deferred
 
     // ---- resource sets
     // freeable: sets can be freed one by one (freeSet), else only all at once (resetSetPool).
-    virtual ResourceSetPool createSetPool(uint32_t maxSets, std::span<const PoolSize> sizes, bool freeable = false) = 0;
-    virtual void destroySetPool(ResourceSetPool pool) = 0;  // deferred
-    virtual void resetSetPool(ResourceSetPool pool) = 0;   // the GPU must be done with its sets
+    ResourceSetPool createSetPool(uint32_t maxSets, std::span<const PoolSize> sizes, bool freeable = false);
+    void destroySetPool(ResourceSetPool pool);  // deferred
+    void resetSetPool(ResourceSetPool pool);    // the GPU must be done with its sets
     // A set from the pool; none when the pool is full (allocate from another one).
-    virtual ResourceSet allocateSet(ResourceSetPool pool, ResourceSetLayout layout) = 0;
-    virtual void freeSet(ResourceSetPool pool, ResourceSet set) = 0;
-    virtual void updateSet(ResourceSet set, std::span<const ResourceWrite> writes) = 0;
+    ResourceSet allocateSet(ResourceSetPool pool, ResourceSetLayout layout);
+    void freeSet(ResourceSetPool pool, ResourceSet set);
+    void updateSet(ResourceSet set, std::span<const ResourceWrite> writes);
 
     // ---- GPU timing
     virtual QueryPool createTimestampPool(uint32_t count) = 0;
@@ -622,7 +665,41 @@ public:
     virtual double lastTranslateMs() const = 0;
 
 protected:
+    virtual Buffer createBufferImpl(const BufferDesc& desc) = 0;
+    virtual void destroyBufferImpl(Buffer buffer) = 0;
+    virtual Texture createTextureImpl(const TextureDesc& desc) = 0;
+    virtual void destroyTextureImpl(Texture texture) = 0;
+    virtual TextureView createViewImpl(Texture texture, const ViewDesc& desc) = 0;
+    virtual void destroyViewImpl(TextureView view) = 0;
+    virtual ShaderModule createShaderImpl(const ShaderCode& code, const char* name) = 0;
+    virtual void destroyShaderImpl(ShaderModule module) = 0;
+    virtual ResourceSetLayout createSetLayoutImpl(std::span<const ResourceBinding> bindings) = 0;
+    virtual void destroySetLayoutImpl(ResourceSetLayout layout) = 0;
+    virtual PipelineLayout createPipelineLayoutImpl(const PipelineLayoutDesc& desc) = 0;
+    virtual void destroyPipelineLayoutImpl(PipelineLayout layout) = 0;
+    virtual Pipeline createGraphicsPipelineImpl(const GraphicsPipelineDesc& desc) = 0;
+    virtual Pipeline createComputePipelineImpl(const ComputePipelineDesc& desc) = 0;
+    virtual void destroyPipelineImpl(Pipeline pipeline) = 0;
+    virtual ResourceSetPool createSetPoolImpl(uint32_t maxSets, std::span<const PoolSize> sizes, bool freeable) = 0;
+    virtual void destroySetPoolImpl(ResourceSetPool pool) = 0;
+    virtual void resetSetPoolImpl(ResourceSetPool pool) = 0;
+    virtual ResourceSet allocateSetImpl(ResourceSetPool pool, ResourceSetLayout layout) = 0;
+    virtual void freeSetImpl(ResourceSetPool pool, ResourceSet set) = 0;
+    virtual void updateSetImpl(ResourceSet set, std::span<const ResourceWrite> writes) = 0;
+    // Gives a new object its name in the native API (graphics debuggers). Called only when
+    // Caps::debugMarkers is on and the object has a name.
+    virtual void nameObject(ObjectType type, uint64_t handle, const char* name) {
+        (void)type;
+        (void)handle;
+        (void)name;
+    }
+
     Caps caps_;
+
+private:
+    std::unique_ptr<DebugRegistry> debug_;
+    ResourceSet lastSet_;           // the latest allocateSet: whether it is recorded (updateSet right after skips the registry)
+    bool lastSetRecorded_ = false;
 };
 
 }  // namespace me::rhi

@@ -107,8 +107,8 @@ PostProcess::~PostProcess() = default;
 
 // ================================================================================== resources
 
-bool PostProcess::createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible, bool readback) {
-    out.buffer = ctx_->createBuffer({bytes, usage, !hostVisible ? rhi::Memory::GpuOnly : readback ? rhi::Memory::Readback : rhi::Memory::Upload});
+bool PostProcess::createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible, bool readback) {
+    out.buffer = ctx_->createBuffer({bytes, usage, !hostVisible ? rhi::Memory::GpuOnly : readback ? rhi::Memory::Readback : rhi::Memory::Upload, name});
     if (!out.buffer) return false;
     out.mapped = ctx_->mapped(out.buffer);
     out.size = bytes;
@@ -121,8 +121,9 @@ void PostProcess::destroyBuffer(Buffer& b) {
     b = Buffer{};
 }
 
-bool PostProcess::createImage(Image& out, rhi::Format format, rhi::TextureUsage usage, uint32_t width, uint32_t height) {
+bool PostProcess::createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, uint32_t width, uint32_t height) {
     rhi::TextureDesc ici;
+    ici.name = name;
     ici.format = format;
     ici.width = width;
     ici.height = height;
@@ -198,9 +199,9 @@ bool PostProcess::init(rhi::Device& context, const std::string& shaderDirectory,
     }
 
     // placeholders for unused bindings
-    if (!createImage(dummySampled_, kHdrFormat, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, 1, 1) ||
-        !createImage(dummyStorage_, kHdrFormat, rhi::texture_usage::Storage, 1, 1) ||
-        !createBuffer(dummyBuffer_, 1024, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) {
+    if (!createImage(dummySampled_, "Post: dummy sampled", kHdrFormat, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, 1, 1) ||
+        !createImage(dummyStorage_, "Post: dummy storage", kHdrFormat, rhi::texture_usage::Storage, 1, 1) ||
+        !createBuffer(dummyBuffer_, "Post: dummy buffer", 1024, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) {
         if (error) *error = "post-processing placeholders";
         return false;
     }
@@ -373,7 +374,7 @@ bool PostProcess::uploadParams(uint32_t frameIndex, const void* data, size_t byt
     for (;;) {
         if (f.chunk == f.uniforms.size()) {
             Buffer b;
-            if (!createBuffer(b, kChunk, rhi::buffer_usage::Uniform, true)) return false;
+            if (!createBuffer(b, "Post: uniform chunk", kChunk, rhi::buffer_usage::Uniform, true)) return false;
             f.uniforms.push_back(b);
         }
         const size_t start = (f.used + uniformAlignment_ - 1) / uniformAlignment_ * uniformAlignment_;
@@ -440,18 +441,18 @@ bool PostProcess::record(const Inputs& in) {
 
     // ---- persistent per-target resources
     if (!t.exposure.buffer) {
-        if (!createBuffer(t.exposure, 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferSrc | rhi::buffer_usage::TransferDst,
+        if (!createBuffer(t.exposure, "Exposure", 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferSrc | rhi::buffer_usage::TransferDst,
                           false))
             return false;
         t.reset = true;
     }
     if (!t.readback[in.frameIndex].buffer &&
-        !createBuffer(t.readback[in.frameIndex], 16, rhi::buffer_usage::TransferDst, true, true))
+        !createBuffer(t.readback[in.frameIndex], "Exposure Readback", 16, rhi::buffer_usage::TransferDst, true, true))
         return false;
     const uint32_t lutSize = quality.lutSize <= 16 ? 16 : quality.lutSize <= 32 ? 32 : 64;
     if (t.lutSize != lutSize || !t.lut.image) {
         destroyImage(t.lut);
-        if (!createImage(t.lut, kHdrFormat, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, lutSize * lutSize, lutSize)) return false;
+        if (!createImage(t.lut, "Color Grading LUT", kHdrFormat, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, lutSize * lutSize, lutSize)) return false;
         t.lutSize = lutSize;
         t.lutValid = false;
     }
@@ -837,7 +838,7 @@ RGTexture PostProcess::recordCameraMotion(const TemporalInputs& in) {
     rhi::Buffer uniform = {};
     uint64_t uniformOffset = 0;
     if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return {};
-    const RGTexture motion = g.createTexture("Motion Vectors", {dd.width, dd.height, rhi::Format::RGBA16Float});
+    const RGTexture motion = g.createTexture("Motion Vectors", {dd.width, dd.height, rhi::Format::RGBA16Float, 1, 1, 1, rhi::VisualizeHint::MotionVectors});
     const RGTexture depth = in.depth;
     const uint32_t frameIndex = in.frameIndex;
     g.addPass("Camera Motion", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
@@ -871,7 +872,7 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     if (t.historyWidth != in.outputWidth || t.historyHeight != in.outputHeight || !t.history[0].image) {
         for (Image& h : t.history) destroyImage(h);
         for (Image& h : t.history)
-            if (!createImage(h, kHdrFormat,
+            if (!createImage(h, "TAA History", kHdrFormat,
                              rhi::texture_usage::Storage | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc | rhi::texture_usage::TransferDst,
                              in.outputWidth,
                              in.outputHeight))

@@ -863,6 +863,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     // Scene view (target 0), then the Game view (its own target): only the ones on screen.
     if (sceneVisible_) {
         scene_->setShadowDebugView(sceneShadowDebug_);  // the Scene view only
+        scene_->setLabel("Scene view");
         scene_->render(cmd, frameIndex, view, drawItems_);
         scene_->setShadowDebugView(render::SceneRenderer::ShadowDebugView::None);
     }
@@ -885,6 +886,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         if (gameQuality) scene_->setQuality(withQualityOverrides(rs.quality(static_cast<uint32_t>(activeQualityLevel()))));
         if (session_) scene_->setShadowSettings(withShadowOverrides(rs.shadows));  // the player's shadow options (C#), as in a build
         scene_->setTarget(gameTarget_);
+        scene_->setLabel("Game view");
         scene_->render(cmd, frameIndex, game, gameItems_);
         scene_->setTarget(0);
         if (gameQuality) scene_->setQuality(rs.quality(rs.defaultQuality));

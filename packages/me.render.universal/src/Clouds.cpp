@@ -41,8 +41,9 @@ void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
 
 }  // namespace
 
-bool Clouds::createImage(Image& out, rhi::TextureType type, rhi::Format format, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage) {
+bool Clouds::createImage(Image& out, const char* name, rhi::TextureType type, rhi::Format format, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage) {
     rhi::TextureDesc ici;
+    ici.name = name;
     ici.type = type;
     ici.format = format;
     ici.width = x;
@@ -78,8 +79,8 @@ bool Clouds::init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayou
     post_ = post;
     rhi::Device& device = *ctx_;
     // the placeholder shadow map: no shadow (and a 1x1 2D texture for unused bindings)
-    if (!createImage(dummyShadow_, rhi::TextureType::Tex2D, kHdr, 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst) ||
-        !createImage(dummy2D_, rhi::TextureType::Tex2D, kHdr, 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst)) {
+    if (!createImage(dummyShadow_, "Clouds: dummy shadow", rhi::TextureType::Tex2D, kHdr, 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst) ||
+        !createImage(dummy2D_, "Clouds: dummy2d", rhi::TextureType::Tex2D, kHdr, 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst)) {
         if (error) *error = "cloud placeholders";
         return false;
     }
@@ -154,8 +155,8 @@ bool Clouds::init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayou
 bool Clouds::generateNoise() {
     rhi::Device& device = *ctx_;
     const rhi::TextureUsage usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
-    if (!createImage(shape_, rhi::TextureType::Tex3D, rhi::Format::RGBA8Unorm, kShapeSize, kShapeSize, kShapeSize, usage) ||
-        !createImage(detail_, rhi::TextureType::Tex3D, rhi::Format::RGBA8Unorm, kDetailSize, kDetailSize, kDetailSize, usage))
+    if (!createImage(shape_, "Clouds: shape", rhi::TextureType::Tex3D, rhi::Format::RGBA8Unorm, kShapeSize, kShapeSize, kShapeSize, usage) ||
+        !createImage(detail_, "Clouds: detail", rhi::TextureType::Tex3D, rhi::Format::RGBA8Unorm, kDetailSize, kDetailSize, kDetailSize, usage))
         return false;
     rhi::ShaderModule shapeModule = post_->module("cloudnoise.csShapeNoise"), detailModule = post_->module("cloudnoise.csDetailNoise");
     if (!shapeModule || !detailModule) return false;
@@ -383,7 +384,7 @@ bool Clouds::record(const Inputs& in) {
         // ---- the shadow map on the ground, around the camera (snapped to its texels)
         if (vc.shadows && vc.shadowOpacity > 0.0f) {
             if (!t.shadow.image &&
-                !createImage(t.shadow, rhi::TextureType::Tex2D, kHdr, kShadowSize, kShadowSize, 1, rhi::texture_usage::Storage | rhi::texture_usage::Sampled))
+                !createImage(t.shadow, "Clouds: shadow", rhi::TextureType::Tex2D, kHdr, kShadowSize, kShadowSize, 1, rhi::texture_usage::Storage | rhi::texture_usage::Sampled))
                 return false;
             const float texel = kShadowExtent / kShadowSize;
             const float cx = std::round(in.cameraPosition.x / texel) * texel, cz = std::round(in.cameraPosition.z / texel) * texel;
@@ -445,7 +446,7 @@ bool Clouds::record(const Inputs& in) {
             destroyImage(t.clouds[0]);
             destroyImage(t.clouds[1]);
             const rhi::TextureUsage usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
-            if (!createImage(t.clouds[0], rhi::TextureType::Tex2D, kHdr, w, h, 1, usage) || !createImage(t.clouds[1], rhi::TextureType::Tex2D, kHdr, w, h, 1, usage)) {
+            if (!createImage(t.clouds[0], "Clouds: history A", rhi::TextureType::Tex2D, kHdr, w, h, 1, usage) || !createImage(t.clouds[1], "Clouds: history B", rhi::TextureType::Tex2D, kHdr, w, h, 1, usage)) {
                 logError("clouds: cannot create their images ({} x {})", w, h);
                 destroyTarget(t);
                 return false;

@@ -53,7 +53,7 @@ bool Fog::init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout f
     post_ = post;
     rhi::Device& device = *ctx_;
     // the placeholder: no fog (in-scattering 0, transmittance 1)
-    if (!createVolume(dummy_, 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst)) {
+    if (!createVolume(dummy_, "Fog: dummy", 1, 1, 1, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst)) {
         if (error) *error = "fog placeholder";
         return false;
     }
@@ -114,8 +114,9 @@ bool Fog::init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout f
     return true;
 }
 
-bool Fog::createVolume(Volume3D& v, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage) {
+bool Fog::createVolume(Volume3D& v, const char* name, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage) {
     rhi::TextureDesc ici;
+    ici.name = name;
     ici.type = rhi::TextureType::Tex3D;
     ici.format = kHdr;
     ici.width = x;
@@ -289,8 +290,8 @@ bool Fog::record(const Inputs& in) {
         destroyVolume(t.scatter[1]);
         destroyVolume(t.integrated);
         const rhi::TextureUsage usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
-        if (!createVolume(t.scatter[0], gx, gy, slices, usage) || !createVolume(t.scatter[1], gx, gy, slices, usage) ||
-            !createVolume(t.integrated, gx, gy, slices, usage)) {
+        if (!createVolume(t.scatter[0], "Fog: scatter A", gx, gy, slices, usage) || !createVolume(t.scatter[1], "Fog: scatter B", gx, gy, slices, usage) ||
+            !createVolume(t.integrated, "Fog: integrated", gx, gy, slices, usage)) {
             logError("fog: cannot create the froxel volume ({} x {} x {})", gx, gy, slices);
             destroyTarget(t);
             return true;
@@ -317,7 +318,7 @@ bool Fog::record(const Inputs& in) {
     uint32_t volumeCount = 0;
     if (in.volumes && !in.volumes->empty()) {
         if (!fr.volumes.buffer &&
-            !post_->createBuffer(fr.volumes, kMaxVolumes * sizeof(FogVolumeGpu), rhi::buffer_usage::Storage, true))
+            !post_->createBuffer(fr.volumes, "Fog: volumes", kMaxVolumes * sizeof(FogVolumeGpu), rhi::buffer_usage::Storage, true))
             return true;
         auto* out = static_cast<FogVolumeGpu*>(fr.volumes.mapped);
         for (const SceneFogVolume& v : *in.volumes) {

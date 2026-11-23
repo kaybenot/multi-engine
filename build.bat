@@ -131,6 +131,11 @@ if /i "%ACTION%"=="test" (
         if errorlevel 1 ( echo BLAD: undo w oknach edytora, raport: %BUILDDIR%\undo-selftest.json & exit /b 1 )
         echo Undo w oknach edytora: OK
     )
+    rem Frame Debugger coverage: every pass, resource and pipeline of every effect readable by the debugger
+    rem ^(names, labels, no native commands, GPU times^). Needs a GPU: ME_TEST_SKIP_GPU=1 skips it.
+    if not "%ME_TEST_SKIP_GPU%"=="1" (
+        "%BIN%rame_capture_tests.exe" || ( echo BLAD: pokrycie Frame Debuggera ^(frame_capture_tests^) & exit /b 1 )
+    )
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
     rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio

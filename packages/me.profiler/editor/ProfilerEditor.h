@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "FrameDebuggerView.h"
 #include "me/editor/EditorPackage.h"
 #include "me/profiler/Capture.h"
 
@@ -19,6 +20,7 @@ public:
     void windows(std::vector<WindowEntry>& out) const override;
     void drawWindows() override;
     void registerTools(ToolRegistry& tools) override;  // profiler_record (ProfilerTools.cpp)
+    void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override;  // Frame Debugger previews
 
 private:
     // Profiler window (ProfilerWindow.cpp)
@@ -32,8 +34,8 @@ private:
     void stopRecording();
     void openFileDialog(bool save, bool chromeTrace);
     void handleDialogResults();
-    // Frame debugger (FrameDebugger.cpp)
-    void drawFrameDebugger(bool& open);
+    // Frame Debugger (FrameDebuggerView.cpp): made when the window first opens
+    std::unique_ptr<FrameDebuggerView> frameDebugger_;
 
     profiler::Capture capture_;  // what the window shows (live snapshot or a loaded file)
     bool live_ = true;            // capture_ follows the recorder
@@ -65,11 +67,9 @@ private:
     };
     std::vector<ToolRecording> toolRecordings_;
     void updateToolRecordings(float dt);
-
-    // frame debugger
-    bool frameDebugging_ = false;
-    int drawLimit_ = -1;
-    int selectedCall_ = -1;
+    // frame_capture tool: answers when the capture is complete
+    std::vector<ToolReply> toolCaptures_;
+    void openFrameDebugger();
 };
 
 }  // namespace me::editor

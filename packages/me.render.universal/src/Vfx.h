@@ -196,7 +196,7 @@ private:
     bool createInstance(Instance& inst, const SceneEffect& se);
     void destroyInstance(Instance& inst);
     void applyOverrides(Instance& inst, const vfx::PropertyOverrides& overrides);
-    bool createBuffer(Buffer& out, uint64_t size, rhi::BufferUsage usage, bool hostVisible);
+    bool createBuffer(Buffer& out, const char* name, uint64_t size, rhi::BufferUsage usage, bool hostVisible);
     void destroyBuffer(Buffer& b);
     rhi::Pipeline computePipeline(const std::vector<uint32_t>& spirv, const char* entry);
     rhi::ResourceSet allocateSet(rhi::ResourceSetPool* pool = nullptr);  // pool: where it came from (to free it)

@@ -123,9 +123,9 @@ private:
         size_t chunk = 0, used = 0;
     };
 
-    bool createBuffer(Buffer& out, size_t bytes, rhi::BufferUsage usage, bool hostVisible, bool readback = false);
+    bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible, bool readback = false);
     void destroyBuffer(Buffer& b);
-    bool createImage(Image& out, rhi::Format format, rhi::TextureUsage usage, uint32_t width, uint32_t height);
+    bool createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, uint32_t width, uint32_t height);
     void destroyImage(Image& image);
     void beginFrame(uint32_t frameIndex);
     rhi::ResourceSet allocateSet(uint32_t frameIndex);

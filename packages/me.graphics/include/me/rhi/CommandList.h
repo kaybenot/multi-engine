@@ -5,12 +5,13 @@
 // renderer made before the RHI existed).
 //
 // Methods are inline and not virtual: recording a draw costs a bounds check and a small copy, never
-// a virtual call or a branch on the backend (docs/design/rhi.md, "Lista polece?? i brak narzutu na draw").
+// a virtual call or a branch on the backend (docs/design/rhi.md, "Lista polecen i brak narzutu na draw").
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "me/rhi/Rhi.h"
@@ -51,6 +52,10 @@ enum class Op : uint16_t {
     ResetQueries,
     WriteTimestamp,
     Native,
+    BeginLabel,  // a named group of commands (Frame Debugger tree, graphics debuggers)
+    EndLabel,
+    Marker,      // a named point
+    ObjectTag,   // who the next draw belongs to (entities, mesh, material); only in frame captures
 };
 
 struct Header {
@@ -168,6 +173,21 @@ struct Native {
     NativeFn fn;
     void* user;
 };
+struct Label {  // + char[length + 1] (zero-terminated)
+    uint32_t color;   // 0xRRGGBBAA, 0 = the tool's default
+    uint32_t length;
+};
+struct ObjectTag {  // + uint32_t entities[entityCount] + char[textLength + 1]
+    uint64_t mesh;      // asset id of the mesh (0: none / built-in)
+    uint64_t material;  // asset id of the material (0: none / built-in)
+    uint32_t entityCount;
+    uint32_t textLength;
+};
+inline const char* labelText(const uint8_t* data) { return reinterpret_cast<const char*>(data + sizeof(Label)); }
+inline const uint32_t* tagEntities(const uint8_t* data) { return reinterpret_cast<const uint32_t*>(data + sizeof(ObjectTag)); }
+inline const char* tagText(const uint8_t* data, const ObjectTag& t) {
+    return reinterpret_cast<const char*>(data + sizeof(ObjectTag) + t.entityCount * sizeof(uint32_t));
+}
 
 }  // namespace cmd
 
@@ -304,6 +324,71 @@ public:
     // this point of the list. Only for code marked Vulkan-only, and the UI renderer.
     void native(cmd::NativeFn fn, void* user) { put(cmd::Op::Native, cmd::Native{fn, user}); }
 
+    // ---- debugging (docs/design/profiler-frame-debugger.md)
+    /// Starts a named group of commands: a node in the Frame Debugger's tree, a group in graphics
+    /// debuggers. Every group must be ended in the same list. The render graph puts one around every
+    /// pass; use them for parts of a pass ("Cascade 2", "Emitter: Sparks"). The text is copied.
+    ///
+    ///     cmd.beginLabel("Cascade", cascade, 0);   // "Cascade 2", no allocation
+    ///     ... draws ...
+    ///     cmd.endLabel();
+    ///
+    /// Costs one small command; backends skip it unless debug markers are on (Caps::debugMarkers).
+    void beginLabel(std::string_view text, uint32_t color = 0) { label(cmd::Op::BeginLabel, text, color); }
+    /// "text index" (e.g. "Atlas tile 14") without building a string.
+    void beginLabel(std::string_view text, uint32_t index, uint32_t color) {
+        char buf[96];
+        label(cmd::Op::BeginLabel, withIndex(buf, sizeof buf, text, index), color);
+    }
+    void endLabel() { begin(cmd::Op::EndLabel, 0); }
+    /// A named point between commands.
+    void marker(std::string_view text, uint32_t color = 0) { label(cmd::Op::Marker, text, color); }
+
+    /// True while this list records a frame capture (the Frame Debugger): only then objectTag()
+    /// records anything, so callers may skip collecting tag data otherwise.
+    bool capturing() const { return capturing_; }
+    void setCapturing(bool on) { capturing_ = on; }
+    /// Says who the next draw belongs to: the entities it draws (instanced draws: all of them), the
+    /// mesh and material assets, an optional text. The Frame Debugger shows names, filters by entity
+    /// and highlights the selection. Does nothing (returns at once) outside a frame capture.
+    ///
+    ///     cmd.objectTag(item.meshAsset, item.materialAsset, entitiesOfBatch);
+    ///     cmd.drawIndexed(...);
+    void objectTag(uint64_t mesh, uint64_t material, std::span<const uint32_t> entities = {}, std::string_view text = {}) {
+        if (!capturing_) return;
+        uint8_t* p = begin(cmd::Op::ObjectTag, sizeof(cmd::ObjectTag) + entities.size_bytes() + text.size() + 1);
+        const cmd::ObjectTag c{mesh, material, static_cast<uint32_t>(entities.size()), static_cast<uint32_t>(text.size())};
+        p = write(p, &c, sizeof c);
+        p = write(p, entities.data(), entities.size_bytes());
+        p = write(p, text.data(), text.size());
+        *p = 0;
+    }
+
+    /// Appends the commands of another list (frame captures: a pass recorded on its own).
+    void append(const CommandList& other) {
+        if (!other.size_) return;
+        if (size_ + other.size_ > words_.size()) words_.resize(std::max(words_.size() * 2, size_ + other.size_));
+        std::memcpy(words_.data() + size_, other.words_.data(), other.size_ * 8);
+        size_ += other.size_;
+    }
+    /// The raw bytes of the list (frame captures keep a copy of each pass).
+    std::span<const uint8_t> data() const { return {bytes(), size_ * 8}; }
+    /// Replaces the list with commands saved by data() (replay).
+    void assign(std::span<const uint8_t> bytes) {
+        size_ = (bytes.size() + 7) / 8;
+        if (size_ > words_.size()) words_.resize(size_);
+        if (!bytes.empty()) std::memcpy(words_.data(), bytes.data(), bytes.size());
+    }
+    /// Appends one command as returned by a Reader (`data` points after its header).
+    void appendCommand(const uint8_t* data) {
+        cmd::Header h;
+        std::memcpy(&h, data - sizeof(cmd::Header), sizeof h);
+        const size_t words = h.bytes / 8;
+        if (size_ + words > words_.size()) words_.resize(std::max(words_.size() * 2, size_ + words));
+        std::memcpy(words_.data() + size_, data - sizeof(cmd::Header), h.bytes);
+        size_ += words;
+    }
+
     // ---- reading (backends)
     class Reader {
     public:
@@ -346,6 +431,26 @@ private:
         if (bytes) std::memcpy(p, data, bytes);
         return p + bytes;
     }
+    void label(cmd::Op op, std::string_view text, uint32_t color) {
+        uint8_t* p = begin(op, sizeof(cmd::Label) + text.size() + 1);
+        const cmd::Label c{color, static_cast<uint32_t>(text.size())};
+        p = write(p, &c, sizeof c);
+        p = write(p, text.data(), text.size());
+        *p = 0;
+    }
+    static std::string_view withIndex(char* buf, size_t size, std::string_view text, uint32_t index) {
+        size_t n = std::min(text.size(), size - 12);
+        std::memcpy(buf, text.data(), n);
+        buf[n++] = ' ';
+        char digits[10];
+        size_t d = 0;
+        do {
+            digits[d++] = static_cast<char>('0' + index % 10);
+            index /= 10;
+        } while (index && d < sizeof digits);
+        while (d) buf[n++] = digits[--d];
+        return {buf, n};
+    }
     void copyBT(cmd::Op op, Buffer buffer, Texture texture, Layout layout, std::span<const BufferTextureCopy> regions) {
         uint8_t* p = begin(op, sizeof(cmd::CopyBufferTexture) + regions.size_bytes());
         const cmd::CopyBufferTexture c{buffer, texture, layout, static_cast<uint32_t>(regions.size())};
@@ -355,6 +460,22 @@ private:
 
     std::vector<uint64_t> words_;
     size_t size_ = 0;  // in words
+    bool capturing_ = false;
+};
+
+/// A label around a scope (CommandList::beginLabel / endLabel).
+///
+///     { rhi::ScopedLabel label(cmd, "Emitter", emitterIndex, 0); ... dispatches ... }
+class ScopedLabel {
+public:
+    ScopedLabel(CommandList& cmd, std::string_view text, uint32_t color = 0) : cmd_(cmd) { cmd.beginLabel(text, color); }
+    ScopedLabel(CommandList& cmd, std::string_view text, uint32_t index, uint32_t color) : cmd_(cmd) { cmd.beginLabel(text, index, color); }
+    ~ScopedLabel() { cmd_.endLabel(); }
+    ScopedLabel(const ScopedLabel&) = delete;
+    ScopedLabel& operator=(const ScopedLabel&) = delete;
+
+private:
+    CommandList& cmd_;
 };
 
 // One texture barrier over every mip and layer (setup code, uploads).

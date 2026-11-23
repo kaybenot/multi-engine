@@ -2,6 +2,7 @@
 // and answer with a summary an AI can read: frame times, the most expensive zones, counters.
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 
 #include <nlohmann/json.hpp>
@@ -63,6 +64,51 @@ json summarizeCapture(const profiler::Capture& c, int top) {
 
 }  // namespace
 
+namespace {
+void registerFrameDebuggerTools(ProfilerEditor& self, ToolRegistry& tools, const std::function<FrameDebuggerView&()>& view,
+                                std::vector<ToolReply>& captures) {
+    (void)self;
+    tools.add({
+        .name = "frame_capture",
+        .title = "Capture a frame (Frame Debugger)",
+        .description =
+            "Captures the next frame of the Scene view (or the Game view, or every render graph) in the Frame Debugger and returns "
+            "it as text: every render graph pass with its type and GPU time, the most expensive passes, how many draws / "
+            "dispatches / render passes each has, what it writes, and the frame's textures and buffers. Opens the Frame Debugger "
+            "window on it. Use frame_debugger_inspect for the commands and GPU state of one pass.",
+        .input = ToolSchema().string("view", "scene (default), game or all"),
+        .readOnly = true,
+        .timeoutSeconds = 30,
+        .handler =
+            [view, &captures](const ToolArgs& args, ToolCall& call) {
+                const std::string v = args.string("view", "scene");
+                view().requestCapture(v == "game" ? "Game view" : v == "all" ? "" : "Scene view");
+                captures.push_back(call.defer());
+                return ToolResult{};
+            },
+    });
+    tools.add({
+        .name = "frame_debugger_inspect",
+        .title = "Inspect a pass of the captured frame",
+        .description =
+            "Selects a pass of the frame captured by frame_capture (by name, like a click in the Frame Debugger) and returns its "
+            "commands (draws, dispatches, copies, render passes, with the objects they draw), the snapshots taken after it, and "
+            "for one command (index from the list) the GPU state: pipeline, shader bindings with their names, render target.",
+        .input = ToolSchema()
+                     .string("pass", "Pass name, e.g. Opaque, Shadows, SSGI Trace")
+                     .string("graph", "Graph label (Scene view, Game view); default: the first that has the pass")
+                     .integer("event", "Command index to describe (default: none)")
+                     .integer("max", "How many commands to list (default 60)"),
+        .readOnly = true,
+        .handler =
+            [view](const ToolArgs& args, ToolCall&) {
+                return ToolResult::json(view().inspect(args.string("graph", ""), args.string("pass", ""), static_cast<int>(args.integer("event", -1)),
+                                                       static_cast<int>(std::clamp<int64_t>(args.integer("max", 60), 1, 1000))));
+            },
+    });
+}
+}  // namespace
+
 void ProfilerEditor::registerTools(ToolRegistry& tools) {
     tools.add({
         .name = "profiler_record",
@@ -89,6 +135,10 @@ void ProfilerEditor::registerTools(ToolRegistry& tools) {
                 return ToolResult{};
             },
     });
+    registerFrameDebuggerTools(*this, tools, [this]() -> FrameDebuggerView& {
+        openFrameDebugger();
+        return *frameDebugger_;
+    }, toolCaptures_);
 }
 
 void ProfilerEditor::updateToolRecordings(float dt) {
