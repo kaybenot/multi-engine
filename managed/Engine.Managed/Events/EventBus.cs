@@ -162,7 +162,12 @@ public sealed unsafe class EventBus
         _sourceSystem = null;
         _sourceName = entry.Label;  // what the handler emits comes from the handler
         bool profile = Native.Api->ProfileActive() != 0;
-        if (profile) Native.Api->ProfileBegin(entry.Label);
+        long allocated = 0;
+        if (profile)
+        {
+            Native.Api->ProfileBegin(entry.Label);
+            allocated = GC.GetAllocatedBytesForCurrentThread();
+        }
         // the host may dispatch outside game code (e.g. what a package's C++ system emitted after the
         // systems ran, like the animators' events): handlers always run in their own world, and the code
         // after an await in a handler comes back to it (WorldSyncContext), never to a pool thread
@@ -172,7 +177,7 @@ public sealed unsafe class EventBus
         catch (Exception ex) { _context.ReportError(entry.Name, ex); }
         finally
         {
-            if (profile) Native.Api->ProfileEnd();
+            if (profile) Native.Api->ProfileEndAlloc(GC.GetAllocatedBytesForCurrentThread() - allocated);
             _sourceSystem = system;
             _sourceWhat = what;
             _sourceName = name;

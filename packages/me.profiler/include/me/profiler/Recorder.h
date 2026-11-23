@@ -37,8 +37,12 @@ public:
     Capture snapshot() const;
 
     // ---- Sink
+    void begin(const profiling::ZoneDesc* zone) override;
     void begin(const char* name) override;
     void end() override;
+    void arg(std::string_view text) override;
+    void arg(double value) override;
+    void alloc(int64_t bytes) override;
     void counter(const char* name, double value) override;
     void frame(const char* track) override;
 
@@ -46,17 +50,24 @@ private:
     Recorder() = default;
     struct RecZone {
         const char* name;
+        const profiling::ZoneDesc* desc;  // null: a zone named at run time
         uint64_t start, end;
         uint16_t depth, thread;
+        const char* argText;  // interned
+        double argValue;
+        uint8_t argKind;      // 0 none, 1 text, 2 value
+        int64_t alloc;        // -1: not measured
     };
     struct ThreadBuffer {
         std::mutex mutex;
         uint16_t index = 0;
         uint32_t generation = 0;  // recordings started; old data is dropped on a new one
-        std::vector<std::pair<const char*, uint64_t>> open;  // stack: name, start
+        const char* name = nullptr;  // profiling::setThreadName
+        std::vector<RecZone> open;   // stack (end not set yet)
         std::vector<RecZone> done;
         std::vector<std::pair<const char*, double>> counters;
     };
+    void push(const char* name, const profiling::ZoneDesc* desc);
     struct RecFrame {
         uint64_t start = 0, end = 0;
         std::vector<RecZone> zones;

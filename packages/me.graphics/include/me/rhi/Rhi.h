@@ -663,6 +663,13 @@ public:
     // CPU time (ms) the backend spent translating the last frame's command list into native commands
     // (part of what recording a frame costs, measured apart because it runs at submit).
     virtual double lastTranslateMs() const = 0;
+    /// Where the CPU spent the last frame inside the backend (ms): waiting for the GPU to finish the
+    /// frame that used this slot, waiting for a swapchain image, translating the commands, submitting,
+    /// presenting (with vsync on, the wait for the display). The performance statistics read it.
+    struct FrameTimes {
+        double waitGpuMs = 0, acquireMs = 0, translateMs = 0, submitMs = 0, presentMs = 0;
+    };
+    const FrameTimes& frameTimes() const { return frameTimes_; }
 
 protected:
     virtual Buffer createBufferImpl(const BufferDesc& desc) = 0;
@@ -695,6 +702,7 @@ protected:
     }
 
     Caps caps_;
+    FrameTimes frameTimes_;
 
 private:
     std::unique_ptr<DebugRegistry> debug_;

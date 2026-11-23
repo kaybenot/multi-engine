@@ -29,7 +29,12 @@ private:
     void drawFrameGraph();
     void drawTimeline(const profiler::Frame& frame);
     void drawHierarchy(size_t firstFrame, size_t count);
+    void drawInverted(size_t firstFrame, size_t count);
+    void drawZoneDetails(size_t firstFrame, size_t count);
+    void drawCompare();
     void drawCounters(const profiler::Frame& frame);
+    void openSource(uint32_t name);
+    bool zoneMatches(uint32_t name) const;
     void startRecording();
     void stopRecording();
     void openFileDialog(bool save, bool chromeTrace);
@@ -49,6 +54,17 @@ private:
     float timelineOffset_ = 0.0f;  // 0..1 of the frame
     int maxFrames_ = 600;
     bool hierarchyBySelf_ = false;
+    // search (highlighted in the timeline, filters the tables), "only zones longer than"
+    char search_[96] = {};
+    float thresholdMs_ = 0.0f;
+    int selectedZone_ = -1;   // name index: its callers / callees
+    int slowestCursor_ = 0;   // "next slowest frame"
+    // comparison: two ranges of this capture, or this capture against a file
+    profiler::Capture compareFile_;
+    std::string compareFileName_;
+    bool compareWithFile_ = false;
+    int compareA_[2] = {0, 0}, compareB_[2] = {0, 0};  // first frame, count
+    std::string cppEditor_ = "code";  // command opening C++ files at a line ("code", "cursor", ...)
 
     std::mutex dialogMutex_;
     struct DialogResult {

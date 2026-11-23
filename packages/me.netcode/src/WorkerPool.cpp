@@ -1,4 +1,5 @@
 #include "me/replication/WorkerPool.h"
+#include "me/core/Profiler.h"
 
 #include <algorithm>
 
@@ -34,7 +35,10 @@ bool WorkerPool::takeWork(std::unique_lock<std::mutex>& lock, unsigned index) {
         const size_t i = next_++;
         const Job* job = job_;
         lock.unlock();
-        (*job)(i);
+        {
+            ME_PROFILE_SCOPE_VALUE("Job", i);
+            (*job)(i);
+        }
         lock.lock();
         if (++finished_ == count_) done_.notify_all();
         return true;
@@ -57,6 +61,9 @@ bool WorkerPool::takeWork(std::unique_lock<std::mutex>& lock, unsigned index) {
 void WorkerPool::loop(unsigned index) {
     t_pool = this;
     t_index = index;
+    char name[32];
+    std::snprintf(name, sizeof name, "Workers %u", index);
+    profiling::setThreadName(name);
     std::unique_lock lock(mutex_);
     for (;;) {
         wake_.wait(lock, [&] {

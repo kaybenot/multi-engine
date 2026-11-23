@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 19;
+inline constexpr uint32_t kApiVersion = 20;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -183,6 +183,13 @@ struct NativeApi {
     void (*sessionQuit)();
     // v19: C# [Component(Category = "...")]: where the editor lists the component (registration only)
     int32_t (*componentSetCategory)(void* components, const char* name, const char* category);
+    // v20: profiler zones with their source, arguments and managed allocations (MultiEngine.Profiler)
+    const void* (*profileSite)(const char* name, const char* file, int32_t line, const char* member);  // one per site, kept
+    void (*profileBeginSite)(const void* site);
+    void (*profileArgText)(const char* utf8);     // the innermost open zone's text
+    void (*profileArgValue)(double value);
+    void (*profileEndAlloc)(int64_t bytes);       // ends the innermost zone with the managed bytes it allocated
+    void (*profileCounter)(const char* name, double value);  // name from profileName
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

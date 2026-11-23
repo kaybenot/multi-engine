@@ -1,4 +1,5 @@
 #include "me/audio/AudioSystem.h"
+#include "me/core/Profiler.h"
 
 #include <algorithm>
 #include <cmath>
@@ -218,6 +219,7 @@ void AudioSystem::updateGeometry(World& world) {
 }
 
 void AudioSystem::update(World& world, float /*dt*/) {
+    ME_PROFILE_SCOPE("Audio: update");
     ++frame_;
     AudioEngine& engine = AudioEngine::instance();
     updateListener(world);

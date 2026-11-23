@@ -51,12 +51,12 @@ void Recorder::start(const char* frameTrack, uint32_t maxFrames) {
         generation_.fetch_add(1, std::memory_order_acq_rel);
     }
     recording_ = true;
-    profiling::setSink(this);
+    profiling::addReceiver(this);
 }
 
 void Recorder::stop() {
     recording_ = false;
-    if (profiling::sink() == this) profiling::setSink(nullptr);
+    profiling::removeReceiver(this);
 }
 
 bool Recorder::stop(const std::filesystem::path& file, std::string* error) {
@@ -80,20 +80,53 @@ size_t Recorder::frameCount() const {
     return frames_.size();
 }
 
-void Recorder::begin(const char* name) {
+void Recorder::push(const char* name, const profiling::ZoneDesc* desc) {
     if (!recording_) return;
     ThreadBuffer& b = buffer();
     std::lock_guard lock(b.mutex);
-    b.open.emplace_back(name, now());
+    if (!b.name) b.name = profiling::threadName();
+    b.open.push_back({name, desc, now(), 0, static_cast<uint16_t>(b.open.size()), b.index, nullptr, 0.0, 0, -1});
 }
+
+void Recorder::begin(const profiling::ZoneDesc* zone) { push(profiling::zoneName(zone), zone); }
+void Recorder::begin(const char* name) { push(name, nullptr); }
 
 void Recorder::end() {
     ThreadBuffer& b = buffer();
     std::lock_guard lock(b.mutex);
     if (b.open.empty()) return;  // the scope began before this recording
-    auto [name, start] = b.open.back();
+    RecZone z = b.open.back();
     b.open.pop_back();
-    b.done.push_back({name, start, now(), static_cast<uint16_t>(b.open.size()), b.index});
+    z.end = now();
+    z.depth = static_cast<uint16_t>(b.open.size());
+    b.done.push_back(z);
+}
+
+void Recorder::arg(std::string_view text) {
+    if (!recording_) return;
+    ThreadBuffer& b = buffer();
+    std::lock_guard lock(b.mutex);
+    if (b.open.empty()) return;
+    b.open.back().argText = profiling::intern(text);
+    b.open.back().argKind = 1;
+}
+
+void Recorder::arg(double value) {
+    if (!recording_) return;
+    ThreadBuffer& b = buffer();
+    std::lock_guard lock(b.mutex);
+    if (b.open.empty()) return;
+    b.open.back().argValue = value;
+    b.open.back().argKind = 2;
+}
+
+void Recorder::alloc(int64_t bytes) {
+    if (!recording_) return;
+    ThreadBuffer& b = buffer();
+    std::lock_guard lock(b.mutex);
+    if (b.open.empty()) return;
+    RecZone& z = b.open.back();
+    z.alloc = (z.alloc < 0 ? 0 : z.alloc) + bytes;
 }
 
 void Recorder::counter(const char* name, double value) {
@@ -152,7 +185,14 @@ Capture Recorder::snapshot() const {
         return index;
     };
     std::lock_guard lock(mutex_);
-    for (size_t i = 0; i < threads_.size(); ++i) c.threads.push_back(i == 0 ? "Main" : "Thread " + std::to_string(i));
+    for (size_t i = 0; i < threads_.size(); ++i)
+        c.threads.push_back(threads_[i]->name ? std::string(threads_[i]->name) : i == 0 ? "Main" : "Thread " + std::to_string(i));
+    auto source = [&](uint32_t name, const profiling::ZoneDesc* desc) {
+        if (!desc) return;
+        if (c.sources.size() <= name) c.sources.resize(name + 1);
+        if (c.sources[name].known()) return;
+        c.sources[name] = {desc->file ? desc->file : "", desc->function ? desc->function : "", desc->line, desc->flags};
+    };
     const uint64_t base = frames_.empty() ? 0 : frames_.front().start;
     for (const RecFrame& rf : frames_) {
         Frame f;
@@ -162,13 +202,21 @@ Capture Recorder::snapshot() const {
         f.zoneCount = static_cast<uint32_t>(rf.zones.size());
         f.firstCounter = static_cast<uint32_t>(c.counters.size());
         f.counterCount = static_cast<uint32_t>(rf.counters.size());
-        for (const RecZone& z : rf.zones)
-            c.zones.push_back({nameIndex(z.name), z.thread, z.depth, z.start >= base ? z.start - base : 0, z.end >= base ? z.end - base : 0});
+        for (const RecZone& z : rf.zones) {
+            Zone zone{nameIndex(z.name), z.thread, z.depth, z.start >= base ? z.start - base : 0, z.end >= base ? z.end - base : 0};
+            source(zone.name, z.desc);
+            if (z.argKind) {
+                zone.arg = static_cast<uint32_t>(c.args.size());
+                c.args.push_back(z.argKind == 1 ? ZoneArg{true, z.argText ? z.argText : "", 0} : ZoneArg{false, {}, z.argValue});
+            }
+            zone.alloc = z.alloc;
+            c.zones.push_back(zone);
+        }
         for (const auto& [n, v] : rf.counters) c.counters.push_back({nameIndex(n), v});
         c.frames.push_back(f);
     }
-    // The thread that cuts frames is the main thread: name it after the track.
-    if (!c.threads.empty() && !c.frameTrack.empty()) c.threads[0] = c.frameTrack + " (main)";
+    // The thread that cuts frames is the main thread: name it after the track (unless it has a name).
+    if (!c.threads.empty() && !c.frameTrack.empty() && !threads_[0]->name) c.threads[0] = c.frameTrack + " (main)";
     return c;
 }
 

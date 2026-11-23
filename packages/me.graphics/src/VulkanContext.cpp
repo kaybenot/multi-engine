@@ -8,6 +8,7 @@
 #include <SDL3/SDL_vulkan.h>
 
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 
 namespace me::render {
 namespace {
@@ -582,14 +583,28 @@ bool VulkanContext::beginFrame(Frame& out) {
 
     const uint32_t slot = (frameIndex_ + 1) % kFramesInFlight;
     FrameData& f = frames_[slot];
-    if (const VkResult w = vkWaitForFences(device_, 1, &f.inFlight, VK_TRUE, UINT64_MAX); w != VK_SUCCESS) logError("Vulkan: waiting for a frame failed: {}", resultName(w));
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
+    {
+        ME_PROFILE_WAIT("Wait for GPU");  // the frame that used this slot (kFramesInFlight ago)
+        const auto t0 = Clock::now();
+        if (const VkResult w = vkWaitForFences(device_, 1, &f.inFlight, VK_TRUE, UINT64_MAX); w != VK_SUCCESS)
+            logError("Vulkan: waiting for a frame failed: {}", resultName(w));
+        frameTimes_.waitGpuMs = ms(t0);
+    }
     frameIndex_ = slot;
     // Everything deferred while this slot was last used is now safe to destroy.
     auto deletions = std::move(f.deletions);
     f.deletions.clear();
     for (auto& fn : deletions) fn();
 
-    VkResult r = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired, VK_NULL_HANDLE, &imageIndex_);
+    VkResult r;
+    {
+        ME_PROFILE_WAIT("Acquire swapchain image");
+        const auto t0 = Clock::now();
+        r = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired, VK_NULL_HANDLE, &imageIndex_);
+        frameTimes_.acquireMs = ms(t0);
+    }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         swapchainDirty_ = true;
         return false;
@@ -651,8 +666,14 @@ void VulkanContext::endFrame(const Frame& frame) {
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     const auto translateStart = std::chrono::steady_clock::now();
-    record(f.cmd, f.commands);
+    {
+        ME_PROFILE_SCOPE("Translate commands (Vulkan)");
+        record(f.cmd, f.commands);
+    }
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
+    frameTimes_.translateMs = lastTranslateMs_;
+    const auto submitStart = std::chrono::steady_clock::now();
+    ME_PROFILE_SCOPE("Submit");
     swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
     vkEndCommandBuffer(f.cmd);
@@ -687,13 +708,20 @@ void VulkanContext::endFrame(const Frame& frame) {
     if (const VkResult s = vkQueueSubmit2(queue_, 1, &submit, f.inFlight); s != VK_SUCCESS) logError("Vulkan: frame submit failed: {}", resultName(s));
     }
 
+    frameTimes_.submitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
     present.pWaitSemaphores = &renderFinished_[imageIndex_];
     present.swapchainCount = 1;
     present.pSwapchains = &swapchain_;
     present.pImageIndices = &imageIndex_;
-    VkResult r = vkQueuePresentKHR(queue_, &present);
+    VkResult r;
+    {
+        ME_PROFILE_WAIT("Present");  // with vsync: may wait for the display
+        const auto presentStart = std::chrono::steady_clock::now();
+        r = vkQueuePresentKHR(queue_, &present);
+        frameTimes_.presentMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count();
+    }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swapchainDirty_ = true;
     ++frameNumber_;
 }

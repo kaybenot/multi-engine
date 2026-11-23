@@ -132,6 +132,7 @@ void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    me::profiling::setThreadName("Main");
     SDL_SetMainReady();
     // a game client has no console: its log goes into client.log next to the game (or the temp folder when the
     // game's folder is read-only), so a player can send it when something goes wrong

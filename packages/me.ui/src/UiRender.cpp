@@ -1,4 +1,5 @@
 #include "me/ui/UiRender.h"
+#include "me/core/Profiler.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -434,6 +435,7 @@ private:
 
 void drawInstance(UiInstance& ui, const DrawParams& params) {
     if (!params.draw || !ui.loaded() || ui.root() < 0) return;
+    ME_PROFILE_SCOPE("UI: draw document");
     ui.layout();
     Painter(ui, params).run();
 }

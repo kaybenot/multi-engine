@@ -1,4 +1,5 @@
 #include "me/navigation/NavMeshStreamer.h"
+#include "me/core/Profiler.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -49,6 +50,7 @@ struct NavMeshStreamer::State {
     }
 
     void work() {
+        profiling::setThreadName("Navmesh streaming");
         for (;;) {
             Cell cell;
             {

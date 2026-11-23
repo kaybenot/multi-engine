@@ -2362,6 +2362,109 @@ static void testProfiler() {
     session.stop();
 }
 
+// Profiler details (docs/design/profiler-frame-debugger.md §6): zone sources, arguments, managed
+// allocations, waits, thread names, several receivers at once, callers / callees, comparison, and
+// .meprof version 1 files still loading.
+namespace {
+struct CountingSink final : profiling::Sink {
+    int begins = 0, ends = 0;
+    void begin(const profiling::ZoneDesc*) override { ++begins; }
+    void begin(const char*) override { ++begins; }
+    void end() override { ++ends; }
+    void counter(const char*, double) override {}
+    void frame(const char*) override {}
+};
+void profiledLeaf() { ME_PROFILE_FUNCTION(); }
+void profiledWork(int n) {
+    ME_PROFILE_SCOPE_VALUE("Work", n);
+    for (int i = 0; i < n; ++i) profiledLeaf();
+    ME_PROFILE_SCOPE_TEXT("Load", std::string("level.map"));
+    { ME_PROFILE_WAIT("Wait for it"); }
+}
+}  // namespace
+
+static void testProfilerDetails() {
+    namespace fs = std::filesystem;
+    auto& recorder = profiler::Recorder::instance();
+    CountingSink other;
+    profiling::addReceiver(&other);  // a second receiver: both see every zone
+    recorder.start("Test", 100);
+    std::thread worker([] {
+        profiling::setThreadName("Test worker");
+        ME_PROFILE_SCOPE("Worker zone");
+    });
+    worker.join();
+    for (int f = 0; f < 5; ++f) {
+        ME_PROFILE_FRAME("Test");
+        profiledWork(3);
+        if (profiling::Sink* s = profiling::sink()) {  // what a C# zone sends: managed bytes
+            s->begin(profiling::zoneSite("CSharpZone", "Scripts/Game.cs", 42, "Tick"));
+            s->alloc(128);
+            s->end();
+        }
+    }
+    ME_PROFILE_FRAME("Test");
+    recorder.stop();
+    profiling::removeReceiver(&other);
+    CHECK(profiling::sink() == nullptr);
+    CHECK(other.begins > 0 && other.begins == other.ends);
+    const profiler::Capture c = recorder.snapshot();
+    CHECK(c.frames.size() >= 4);
+    const int work = c.findName("Work"), load = c.findName("Load"), wait = c.findName("Wait for it"), cs = c.findName("CSharpZone");
+    int leaf = -1;
+    for (size_t i = 0; i < c.names.size(); ++i)
+        if (c.names[i].find("profiledLeaf") != std::string::npos) leaf = static_cast<int>(i);
+    CHECK(work >= 0 && load >= 0 && wait >= 0 && cs >= 0 && leaf >= 0);  // ME_PROFILE_FUNCTION: named after the function
+    if (work < 0 || load < 0 || wait < 0 || cs < 0 || leaf < 0) return;
+    const profiler::ZoneSource* src = c.zoneSource(static_cast<uint32_t>(work));
+    CHECK(src && src->file.find("engine_tests.cpp") != std::string::npos && src->line > 0 && src->function.find("profiledWork") != std::string::npos);
+    CHECK(c.isWait(static_cast<uint32_t>(wait)) && !c.isWait(static_cast<uint32_t>(work)));
+    const profiler::ZoneSource* csSrc = c.zoneSource(static_cast<uint32_t>(cs));
+    CHECK(csSrc && csSrc->file == "Scripts/Game.cs" && csSrc->line == 42);
+    bool text = false, value = false, alloc = false;
+    for (const profiler::Zone& z : c.zones) {
+        if (z.name == static_cast<uint32_t>(load) && z.arg < c.args.size()) text |= c.args[z.arg].isText && c.args[z.arg].text == "level.map";
+        if (z.name == static_cast<uint32_t>(work) && z.arg < c.args.size()) value |= !c.args[z.arg].isText && c.args[z.arg].value == 3.0;
+        if (z.name == static_cast<uint32_t>(cs)) alloc |= z.alloc == 128;
+    }
+    CHECK(text && value && alloc);
+    bool workerNamed = false;
+    for (const std::string& t : c.threads) workerNamed |= t == "Test worker";
+    CHECK(workerNamed);
+    // callers / callees
+    const auto callers = profiler::callers(c, 0, c.frames.size(), static_cast<uint32_t>(leaf));
+    CHECK(!callers.empty() && callers[0].name == static_cast<uint32_t>(work) && callers[0].calls >= 12);
+    const auto callees = profiler::callees(c, 0, c.frames.size(), static_cast<uint32_t>(work));
+    CHECK(callees.size() >= 2);  // the leaf and Load (the wait is inside Load)
+    auto stats = profiler::summarize(c, 0, c.frames.size());
+    bool allocStat = false;
+    for (const auto& z : stats) allocStat |= z.name == static_cast<uint32_t>(cs) && z.allocBytes >= 128 * 4;
+    CHECK(allocStat);
+    const auto diff = profiler::compare(c, 0, 2, c, 2, 2);
+    CHECK(!diff.empty());
+    // version 2 round trip
+    std::string error;
+    const fs::path file = fs::temp_directory_path() / "me_test_v2.meprof";
+    CHECK(c.save(file, &error));
+    profiler::Capture loaded;
+    CHECK(profiler::Capture::load(file, loaded, &error));
+    CHECK(loaded.zones.size() == c.zones.size() && loaded.args.size() == c.args.size());
+    CHECK(loaded.zoneSource(static_cast<uint32_t>(work)) && loaded.zoneSource(static_cast<uint32_t>(work))->line == src->line);
+    CHECK(loaded.isWait(static_cast<uint32_t>(wait)));
+    fs::remove(file);
+    // a version 1 file (no sources, args or allocations) still loads
+    const fs::path old = fs::temp_directory_path() / "me_test_v1.meprof";
+    {
+        std::ofstream out(old, std::ios::binary);
+        out << R"j({"format":"meprof","version":1,"source":"old","frameTrack":"Server","created":"2026-11-01 10:00:00","names":["Tick","Entities"],)j"
+            << R"j("threads":["Server (main)"],"frames":[[0,1000000,0,1,0,1]],"zones":[0,0,0,100,900000],"counters":[1,12.0]})j";
+    }
+    profiler::Capture v1;
+    CHECK(profiler::Capture::load(old, v1, &error));
+    CHECK(v1.zones.size() == 1 && v1.zones[0].arg == UINT32_MAX && v1.zones[0].alloc == -1 && !v1.zoneSource(0));
+    fs::remove(old);
+}
+
 // ---------------------------------------------------------------- events
 
 struct TestDamage {
@@ -3934,6 +4037,7 @@ int main(int argc, char** argv) {
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
+        {"profiler details", testProfilerDetails},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},

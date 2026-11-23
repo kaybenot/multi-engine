@@ -1037,6 +1037,7 @@ struct SceneRenderer::AsyncLoads {
         thread.join();
     }
     void run() {
+        profiling::setThreadName("Asset loader");
         std::unique_lock lock(mutex);
         for (;;) {
             wake.wait(lock, [this] { return stop || !jobs.empty(); });
@@ -1050,6 +1051,7 @@ struct SceneRenderer::AsyncLoads {
             d.id = job.id;
             d.ticket = job.ticket;
             try {
+                ME_PROFILE_SCOPE_VALUE("Assets: read file", job.id);  // the value: the asset id
                 d.ok = job.texture ? (job.tex && job.tex(job.id, d.tex) && !d.tex.mips.empty())
                                    : (job.mesh && job.mesh(job.id, d.mesh) && !d.mesh.indices.empty());
             } catch (...) {
@@ -1092,6 +1094,7 @@ void SceneRenderer::setAsyncLoading(bool on) {
 size_t SceneRenderer::loadingAssets() const { return async_ ? async_->meshTickets.size() + async_->textureTickets.size() : 0; }
 
 void SceneRenderer::applyAsyncLoads() {
+    ME_PROFILE_SCOPE("Assets: upload loaded");
     if (!async_ || (async_->meshTickets.empty() && async_->textureTickets.empty())) return;
     ME_PROFILE_SCOPE("Renderer: background loads");
     const auto start = std::chrono::steady_clock::now();

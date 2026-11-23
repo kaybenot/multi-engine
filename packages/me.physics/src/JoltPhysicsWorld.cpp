@@ -1,4 +1,5 @@
 #include "me/physics/JoltPhysics.h"
+#include "me/core/Profiler.h"
 
 // clang-format off
 #include <Jolt/Jolt.h>
@@ -989,6 +990,7 @@ void JoltPhysicsWorld::writeCharacter(World& world, EntityId e, const CharacterS
 }
 
 bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore, uint32_t layerMask) const {
+    ME_PROFILE_SCOPE("Physics: raycast");
     float len = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
     if (len < 1e-6f || maxDistance <= 0.0f) return false;
     JPH::Vec3 dir = toJ(direction) / len;
@@ -1041,6 +1043,7 @@ size_t overlapShape(const JPH::PhysicsSystem& system, const JPH::Shape& shape, J
 }  // namespace
 
 size_t JoltPhysicsWorld::overlapSphere(Vec3 center, float radius, EntityId* out, size_t capacity, EntityId ignore, uint32_t layerMask) const {
+    ME_PROFILE_SCOPE("Physics: overlap");
     if (!(radius > 0.0f) || !std::isfinite(radius)) return 0;
     JPH::SphereShape sphere(radius);
     sphere.SetEmbedded();  // on the stack: Jolt must not free it

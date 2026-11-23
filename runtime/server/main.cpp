@@ -86,6 +86,7 @@ struct ConsoleInput {
 }  // namespace
 
 int main(int argc, char** argv) {
+    me::profiling::setThreadName("Main");
     GameRuntime game;
     std::string error;
     if (!game.load(executableDirectory(), kContextServer, &error, GameRuntime::managedArgs(argc, argv))) {

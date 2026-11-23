@@ -842,6 +842,8 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
         // a captured frame: the pass records into its own list first (kept by the capture), the
         // snapshots go around it in the frame's list
         if (capture_) captureBefore(cmd, static_cast<uint32_t>(passIndex));
+        // the profiler: recording each pass is a zone named after it (only while something listens)
+        const profiling::Scope passZone(profiling::sink() ? profiling::intern(p.name) : "");
         rhi::CommandList& out = capture_ ? passList_ : cmd;
         RGContext ctx(out);
         ctx.frameIndex = frameIndex_;

@@ -15,6 +15,7 @@ void ProfilerEditor::attach(EditorContext& context) {
     EditorPackage::attach(context);
     const auto& s = context.packageSettings(kModuleId);
     maxFrames_ = s.is_object() ? s.value("maxFrames", 600) : 600;
+    cppEditor_ = s.is_object() ? s.value("cppEditor", std::string("code")) : std::string("code");
     profiler::Recorder::instance().setSource("Editor");
 }
 

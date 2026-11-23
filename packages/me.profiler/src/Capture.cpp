@@ -1,6 +1,7 @@
 #include "me/profiler/Capture.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <unordered_map>
 
@@ -28,7 +29,7 @@ int Capture::findName(std::string_view name) const {
 bool Capture::save(const fs::path& file, std::string* error) const {
     json j;
     j["format"] = "meprof";
-    j["version"] = 1;
+    j["version"] = 2;
     j["source"] = source;
     j["frameTrack"] = frameTrack;
     j["created"] = created;
@@ -54,6 +55,27 @@ bool Capture::save(const fs::path& file, std::string* error) const {
         c.push_back(v.value);
     }
     j["counters"] = std::move(c);
+    // version 2 (optional: version 1 files have none): zone sources, arguments, managed allocations
+    json src = json::array();
+    for (size_t i = 0; i < sources.size(); ++i)
+        if (sources[i].known()) src.push_back(json::array({i, sources[i].file, sources[i].line, sources[i].function, sources[i].flags}));
+    j["sources"] = std::move(src);
+    json a = json::array();
+    for (const ZoneArg& arg : args) a.push_back(arg.isText ? json(arg.text) : json(arg.value));
+    j["args"] = std::move(a);
+    json za = json::array(), zm = json::array();
+    for (size_t i = 0; i < zones.size(); ++i) {
+        if (zones[i].arg != UINT32_MAX) {
+            za.push_back(i);
+            za.push_back(zones[i].arg);
+        }
+        if (zones[i].alloc >= 0) {
+            zm.push_back(i);
+            zm.push_back(zones[i].alloc);
+        }
+    }
+    j["zoneArgs"] = std::move(za);
+    j["zoneAlloc"] = std::move(zm);
 
     std::error_code ec;
     if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
@@ -100,6 +122,31 @@ bool Capture::load(const fs::path& file, Capture& out, std::string* error) {
                                z[i + 4].get<uint64_t>()});
         const json& cv = j.at("counters");
         for (size_t i = 0; i + 1 < cv.size(); i += 2) c.counters.push_back({cv[i].get<uint32_t>(), cv[i + 1].get<double>()});
+        // version 2
+        if (j.contains("sources"))
+            for (const auto& s : j["sources"]) {
+                const size_t n = s.at(0).get<size_t>();
+                if (n >= c.names.size()) continue;
+                if (c.sources.size() <= n) c.sources.resize(n + 1);
+                c.sources[n] = {s.at(1).get<std::string>(), s.at(3).get<std::string>(), s.at(2).get<uint32_t>(), s.at(4).get<uint32_t>()};
+            }
+        if (j.contains("args"))
+            for (const auto& a : j["args"]) c.args.push_back(a.is_string() ? ZoneArg{true, a.get<std::string>(), 0} : ZoneArg{false, {}, a.get<double>()});
+        if (j.contains("zoneArgs")) {
+            const json& za = j["zoneArgs"];
+            for (size_t i = 0; i + 1 < za.size(); i += 2) {
+                const size_t zi = za[i].get<size_t>();
+                const uint32_t ai = za[i + 1].get<uint32_t>();
+                if (zi < c.zones.size() && ai < c.args.size()) c.zones[zi].arg = ai;
+            }
+        }
+        if (j.contains("zoneAlloc")) {
+            const json& zm = j["zoneAlloc"];
+            for (size_t i = 0; i + 1 < zm.size(); i += 2) {
+                const size_t zi = zm[i].get<size_t>();
+                if (zi < c.zones.size()) c.zones[zi].alloc = zm[i + 1].get<int64_t>();
+            }
+        }
         // Validate indices so a damaged file cannot crash the viewer.
         for (const Frame& fr : c.frames)
             if (size_t{fr.firstZone} + fr.zoneCount > c.zones.size() || size_t{fr.firstCounter} + fr.counterCount > c.counters.size())
@@ -125,8 +172,13 @@ bool Capture::exportChromeTrace(const fs::path& file, std::string* error) const 
                           {"dur", (fr.end - fr.start) / 1000.0}});
         for (uint32_t i = 0; i < fr.zoneCount; ++i) {
             const Zone& z = zones[fr.firstZone + i];
-            events.push_back({{"name", names[z.name]}, {"ph", "X"}, {"pid", 1}, {"tid", z.thread}, {"ts", z.start / 1000.0},
-                              {"dur", (z.end - z.start) / 1000.0}});
+            json e{{"name", names[z.name]}, {"ph", "X"}, {"pid", 1}, {"tid", z.thread}, {"ts", z.start / 1000.0}, {"dur", (z.end - z.start) / 1000.0}};
+            json args = json::object();
+            if (z.arg < this->args.size()) args["arg"] = this->args[z.arg].isText ? json(this->args[z.arg].text) : json(this->args[z.arg].value);
+            if (z.alloc >= 0) args["alloc"] = z.alloc;
+            if (const ZoneSource* s = zoneSource(z.name)) args["source"] = s->file + ":" + std::to_string(s->line);
+            if (!args.empty()) e["args"] = std::move(args);
+            events.push_back(std::move(e));
         }
         for (uint32_t i = 0; i < fr.counterCount; ++i) {
             const CounterValue& c = counters[fr.firstCounter + i];
@@ -170,6 +222,7 @@ std::vector<ZoneStats> summarize(const Capture& capture, size_t firstFrame, size
             s.totalMs += ms;
             s.selfMs += ms;
             s.maxMs = std::max(s.maxMs, ms);
+            if (z.alloc >= 0) s.allocBytes = (s.allocBytes < 0 ? 0 : s.allocBytes) + z.alloc;
             if (!stack.empty()) byName[capture.zones[stack.back().zone].name].selfMs -= ms;
             stack.push_back({zi});
         }
@@ -182,6 +235,87 @@ std::vector<ZoneStats> summarize(const Capture& capture, size_t firstFrame, size
     }
     std::sort(result.begin(), result.end(), [](const ZoneStats& a, const ZoneStats& b) { return a.totalMs > b.totalMs; });
     return result;
+}
+
+namespace {
+// Every zone of the frames with its parent (the zone it is nested in on its thread), in order.
+template <class F>
+void forEachWithParent(const Capture& capture, size_t firstFrame, size_t frameCount, F&& f) {
+    std::vector<size_t> stack;
+    const size_t end = std::min(capture.frames.size(), firstFrame + frameCount);
+    for (size_t fi = firstFrame; fi < end; ++fi) {
+        const Frame& fr = capture.frames[fi];
+        stack.clear();
+        uint16_t thread = 0xFFFF;
+        for (uint32_t i = 0; i < fr.zoneCount; ++i) {
+            const size_t zi = fr.firstZone + i;
+            const Zone& z = capture.zones[zi];
+            if (z.thread != thread) {
+                stack.clear();
+                thread = z.thread;
+            }
+            while (!stack.empty() && capture.zones[stack.back()].end <= z.start) stack.pop_back();
+            f(z, stack.empty() ? nullptr : &capture.zones[stack.back()]);
+            stack.push_back(zi);
+        }
+    }
+}
+std::vector<ZoneEdge> sorted(std::unordered_map<uint32_t, ZoneEdge>& map) {
+    std::vector<ZoneEdge> out;
+    for (auto& [_, e] : map) out.push_back(e);
+    std::sort(out.begin(), out.end(), [](const ZoneEdge& a, const ZoneEdge& b) { return a.ms > b.ms; });
+    return out;
+}
+}  // namespace
+
+std::vector<ZoneEdge> callers(const Capture& capture, size_t firstFrame, size_t frameCount, uint32_t name) {
+    std::unordered_map<uint32_t, ZoneEdge> map;
+    forEachWithParent(capture, firstFrame, frameCount, [&](const Zone& z, const Zone* parent) {
+        if (z.name != name) return;
+        const uint32_t p = parent ? parent->name : UINT32_MAX;
+        ZoneEdge& e = map[p];
+        e.name = p;
+        ++e.calls;
+        e.ms += static_cast<double>(z.duration()) / 1e6;
+    });
+    return sorted(map);
+}
+
+std::vector<ZoneEdge> callees(const Capture& capture, size_t firstFrame, size_t frameCount, uint32_t name) {
+    std::unordered_map<uint32_t, ZoneEdge> map;
+    forEachWithParent(capture, firstFrame, frameCount, [&](const Zone& z, const Zone* parent) {
+        if (!parent || parent->name != name) return;
+        ZoneEdge& e = map[z.name];
+        e.name = z.name;
+        ++e.calls;
+        e.ms += static_cast<double>(z.duration()) / 1e6;
+    });
+    return sorted(map);
+}
+
+std::vector<ZoneDiff> compare(const Capture& a, size_t aFirst, size_t aCount, const Capture& b, size_t bFirst, size_t bCount) {
+    const std::vector<ZoneStats> sa = summarize(a, aFirst, aCount), sb = summarize(b, bFirst, bCount);
+    const double na = static_cast<double>(std::max<size_t>(1, std::min(aCount, a.frames.size() - std::min(aFirst, a.frames.size()))));
+    const double nb = static_cast<double>(std::max<size_t>(1, std::min(bCount, b.frames.size() - std::min(bFirst, b.frames.size()))));
+    std::unordered_map<std::string, ZoneDiff> map;
+    for (const ZoneStats& s : sa) {
+        ZoneDiff& d = map[a.names[s.name]];
+        d.name = a.names[s.name];
+        d.totalA = s.totalMs / na;
+        d.selfA = s.selfMs / na;
+        d.callsA = s.calls / na;
+    }
+    for (const ZoneStats& s : sb) {
+        ZoneDiff& d = map[b.names[s.name]];
+        d.name = b.names[s.name];
+        d.totalB = s.totalMs / nb;
+        d.selfB = s.selfMs / nb;
+        d.callsB = s.calls / nb;
+    }
+    std::vector<ZoneDiff> out;
+    for (auto& [_, d] : map) out.push_back(d);
+    std::sort(out.begin(), out.end(), [](const ZoneDiff& x, const ZoneDiff& y) { return std::abs(x.totalB - x.totalA) > std::abs(y.totalB - y.totalA); });
+    return out;
 }
 
 }  // namespace me::profiler

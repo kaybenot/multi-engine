@@ -255,6 +255,7 @@ void CellStreamer::unloadAll(World& world) {
 }
 
 void CellStreamer::work() {
+    profiling::setThreadName("Map streaming");
     for (;;) {
         Request req;
         {

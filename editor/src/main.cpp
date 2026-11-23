@@ -28,6 +28,7 @@
 using namespace me;
 
 int main(int argc, char** argv) {
+    me::profiling::setThreadName("Main");
     editor::LogBuffer::instance().install();
     SDL_SetMainReady();
 

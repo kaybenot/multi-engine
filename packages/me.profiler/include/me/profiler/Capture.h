@@ -14,7 +14,24 @@ struct Zone {
     uint16_t depth = 0;   // nesting level within its thread (0 = outermost)
     uint64_t start = 0;   // ns since the capture started
     uint64_t end = 0;
+    uint32_t arg = UINT32_MAX;  // index into Capture::args (a text or a number given with the zone)
+    int64_t alloc = -1;         // managed (C#) bytes allocated inside it, -1 = not measured
     uint64_t duration() const { return end - start; }
+};
+
+// Where a zone is in the code (version 2): by name index (Capture::sources[name]).
+struct ZoneSource {
+    std::string file;      // as the compiler saw it (C++: absolute path; C#: the script's path)
+    std::string function;
+    uint32_t line = 0;
+    uint32_t flags = 0;    // profiling::zone_flag (Wait)
+    bool known() const { return !file.empty(); }
+};
+
+struct ZoneArg {
+    bool isText = false;
+    std::string text;
+    double value = 0;
 };
 
 struct CounterValue {
@@ -41,6 +58,11 @@ struct Capture {
     std::vector<Frame> frames;
     std::vector<Zone> zones;            // grouped by frame (Frame::firstZone), sorted by start
     std::vector<CounterValue> counters;  // grouped by frame
+    std::vector<ZoneSource> sources;     // per name (may be shorter than names: unknown)
+    std::vector<ZoneArg> args;
+
+    const ZoneSource* zoneSource(uint32_t name) const { return name < sources.size() && sources[name].known() ? &sources[name] : nullptr; }
+    bool isWait(uint32_t name) const { return name < sources.size() && (sources[name].flags & 1u); }
 
     bool empty() const { return frames.empty(); }
     // Last value of a counter in a frame (or NaN-free fallback `missing`).
@@ -60,7 +82,25 @@ struct ZoneStats {
     double totalMs = 0;  // including children
     double selfMs = 0;   // excluding children
     double maxMs = 0;
+    int64_t allocBytes = -1;  // managed allocations inside (-1: not measured)
 };
 std::vector<ZoneStats> summarize(const Capture& capture, size_t firstFrame, size_t frameCount);
+
+// Who calls a zone / what it calls (the zone it is nested in on its thread), over frames: name =
+// UINT32_MAX for "top level"; ms: the time of the called zone.
+struct ZoneEdge {
+    uint32_t name = UINT32_MAX;
+    uint32_t calls = 0;
+    double ms = 0;
+};
+std::vector<ZoneEdge> callers(const Capture& capture, size_t firstFrame, size_t frameCount, uint32_t name);
+std::vector<ZoneEdge> callees(const Capture& capture, size_t firstFrame, size_t frameCount, uint32_t name);
+
+// Two frame ranges (of one capture or two files) zone by zone (by name), per frame on average.
+struct ZoneDiff {
+    std::string name;
+    double totalA = 0, totalB = 0, selfA = 0, selfB = 0, callsA = 0, callsB = 0;
+};
+std::vector<ZoneDiff> compare(const Capture& a, size_t aFirst, size_t aCount, const Capture& b, size_t bFirst, size_t bCount);
 
 }  // namespace me::profiler

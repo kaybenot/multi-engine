@@ -187,13 +187,19 @@ internal abstract unsafe class WorldContext
         foreach (var s in Systems)
         {
             if (s is not TSystem typed || !IsActive(s)) continue;
-            if (profile) Native.Api->ProfileBegin(ProfileName(s, what));
+            long allocated = 0;
+            if (profile)
+            {
+                Native.Api->ProfileBegin(ProfileName(s, what));
+                allocated = GC.GetAllocatedBytesForCurrentThread();
+            }
             Events.SetSource(s, what);
             try { action(typed); }
             catch (Exception ex) { ReportError(s, what, ex); }
             finally
             {
-                if (profile) Native.Api->ProfileEnd();
+                // the zone ends with what the system allocated (GC Alloc in the profiler)
+                if (profile) Native.Api->ProfileEndAlloc(GC.GetAllocatedBytesForCurrentThread() - allocated);
                 Events.ClearSource();
             }
             // Event handlers run right after the system that emitted the events.

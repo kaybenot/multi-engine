@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 19;
+    public const uint CurrentVersion = 20;
 
     public uint StructSize;
     public uint Version;
@@ -132,6 +132,13 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void> SessionQuit;
     // v19
     public delegate* unmanaged<void*, byte*, byte*, int> ComponentSetCategory;
+    // v20: profiler zones with their source, arguments and managed allocations
+    public delegate* unmanaged<byte*, byte*, int, byte*, void*> ProfileSite;
+    public delegate* unmanaged<void*, void> ProfileBeginSite;
+    public delegate* unmanaged<byte*, void> ProfileArgText;
+    public delegate* unmanaged<double, void> ProfileArgValue;
+    public delegate* unmanaged<long, void> ProfileEndAlloc;
+    public delegate* unmanaged<byte*, double, void> ProfileCounter;
 }
 
 /// <summary>Mirrors me::EventChannelView: the still readable events of one type, oldest first.</summary>

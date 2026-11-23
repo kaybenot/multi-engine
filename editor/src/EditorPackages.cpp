@@ -23,7 +23,7 @@ using nlohmann::json;
 // ============================================================================ errors
 
 bool EditorApp::guard(const char* what, const std::function<void()>& fn, const char* zone) {
-    ME_PROFILE_SCOPE(zone ? zone : what);  // every panel / package hook is its own zone in the profiler
+    const profiling::Scope profileZone(zone ? zone : what);  // every panel / package hook is its own zone in the profiler
     ImGuiContext* g = ImGui::GetCurrentContext();
     const bool inFrame = g && g->WithinFrameScope;
     ImGuiErrorRecoveryState state;

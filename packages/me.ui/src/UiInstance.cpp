@@ -1,4 +1,5 @@
 #include "me/ui/UiInstance.h"
+#include "me/core/Profiler.h"
 
 #include <algorithm>
 #include <cmath>
@@ -759,6 +760,7 @@ Rect UiInstance::anchored(int i, const Rect& parent) {
 
 void UiInstance::layout() {
     if (!layoutDirty_ || nodes_.empty()) return;
+    ME_PROFILE_SCOPE("UI: layout");
     layoutDirty_ = false;
     const Rect canvas{0.0f, 0.0f, size_.x, size_.y};
     layoutNode(0, anchored(0, canvas));

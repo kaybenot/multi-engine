@@ -333,6 +333,27 @@ const abi::NativeApi& nativeApi() {
         a.componentSetTransient = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setTransient(name ? name : "") ? 1 : 0;
         };
+        a.profileSite = [](const char* name, const char* file, int32_t line, const char* member) -> const void* {
+            return profiling::zoneSite(name ? name : "?", file ? file : "", static_cast<uint32_t>(std::max(line, 0)), member ? member : "");
+        };
+        a.profileBeginSite = [](const void* site) {
+            if (profiling::Sink* s = profiling::sink()) s->begin(static_cast<const profiling::ZoneDesc*>(site));
+        };
+        a.profileArgText = [](const char* text) {
+            if (profiling::Sink* s = profiling::sink()) s->arg(std::string_view(text ? text : ""));
+        };
+        a.profileArgValue = [](double value) {
+            if (profiling::Sink* s = profiling::sink()) s->arg(value);
+        };
+        a.profileEndAlloc = [](int64_t bytes) {
+            if (profiling::Sink* s = profiling::sink()) {
+                if (bytes > 0) s->alloc(bytes);
+                s->end();
+            }
+        };
+        a.profileCounter = [](const char* name, double value) {
+            if (profiling::Sink* s = profiling::sink()) s->counter(name, value);
+        };
         a.componentSetCategory = [](void* reg, const char* name, const char* category) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setCategory(name ? name : "", category ? category : "") ? 1 : 0;
         };
