@@ -1019,6 +1019,10 @@ void RenderGraph::captureStart(const RGExecutionInfo& info) {
         break;
     }
     g.passes.resize(info.passes.size());
+    // every pass's textures: the layout they have when it starts (replay sets them up the same way)
+    std::vector<rhi::Layout> layouts(textures_.size(), rhi::Layout::Undefined);
+    for (size_t i = 0; i < textures_.size(); ++i)
+        if (textures_[i].imported) layouts[i] = textures_[i].import.layout;
     for (size_t i = 0; i < info.passes.size(); ++i) {
         const RGPassInfo& pi = info.passes[i];
         CapturePass& cp = g.passes[i];
@@ -1028,6 +1032,11 @@ void RenderGraph::captureStart(const RGExecutionInfo& info) {
         cp.gpuMs = pi.gpuMs;
         cp.barriers = pi.barriers;
         cp.uses = pi.uses;
+        if (pi.culled) continue;
+        for (const Access& a : passes_[i].accesses)
+            if (!a.buffer && std::none_of(cp.layoutsBefore.begin(), cp.layoutsBefore.end(), [&](const auto& l) { return l.first == a.resource; }))
+                cp.layoutsBefore.emplace_back(a.resource, layouts[a.resource]);
+        for (const auto& [id, l] : passes_[i].endLayouts) layouts[id] = l;
     }
     passList_.setCapturing(true);
 }

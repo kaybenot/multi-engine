@@ -1379,16 +1379,8 @@ RGTexture Vfx::recordColorCopy(RenderGraph& graph, RGTexture color) {
 void Vfx::drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, rhi::ResourceSet inputs) {
     SceneRenderer& r = *renderer_;
     const System& sys = inst.systems[system];
-    const vfx::EffectOutput& out = inst.effect->data->systems[system].outputs[output];
     const MaterialHandle material = sys.materials[output];
     if (!material || material >= r.materials_.size() || !r.materials_[material].textures) return;
-    const uint32_t points = inst.effect->data->systems[system].trailPoints;
-    const uint32_t vertices = out.kind == vfx::OutputKind::Mesh ? 0u : out.kind == vfx::OutputKind::Strip ? (points > 1 ? (points - 1) * 6 : 0u) : 6u;
-    r.stats_.calls.push_back({0, out.mesh, inst.asset, sys.alive, vertices, 0, false, out.shader.state.transparent});
-    if (r.drawLimit_ >= 0 && static_cast<int>(r.stats_.drawCalls) >= r.drawLimit_) {
-        ++r.stats_.drawCalls;
-        return;
-    }
     ++r.stats_.drawCalls;
     const rhi::Format colorFormat = c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined;
     const rhi::Pipeline pipeline = r.pipelineFor(material, colorFormat, c.depthFormat, -1, -1, -1, c.samples);

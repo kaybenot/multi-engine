@@ -224,6 +224,11 @@ private:
 #endif
 };
 
+/// Decodes one texel of a format into floats (CPU readbacks of exact values): RGBA8 / sRGB / BGRA8,
+/// R8, RG8, RGB10A2, R11G11B10, half and float formats, 32-bit integers, depth (the depth aspect of
+/// depth-stencil formats). False when the format is unknown.
+bool decodeTexel(Format format, const uint8_t* bytes, float out[4]);
+
 /// "file.cpp:123" of a source location (paths shortened to the file name).
 std::string whereText(const std::source_location& where);
 

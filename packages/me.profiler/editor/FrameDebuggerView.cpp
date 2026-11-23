@@ -180,7 +180,31 @@ void FrameDebuggerView::requestCapture(const std::string& filter) {
     status_ = tr("Capturing the next frame...");
 }
 
+// The selected command replayed (and the one before it, for before / after and difference views).
+void FrameDebuggerView::updateReplay() {
+    if (!capture_ || !replayOn_ || !capture_->device().caps().frameCaptureReplay) return;
+    const CapturePass* p = pass();
+    if (!p || event_ < 0 || moment_ != Moment::AfterEvent) return;
+    const bool before = compare_ == Compare::BeforeAfter || compare_ == Compare::Difference;
+    if (replayGraph_ == graph_ && replayPass_ == pass_ && replayEvent_ == event_ && replayBefore_ == before) return;
+    replayGraph_ = graph_;
+    replayPass_ = pass_;
+    replayEvent_ = event_;
+    replayBefore_ = before;
+    const render::CaptureReplay& r = capture_->replay(static_cast<uint32_t>(graph_), static_cast<uint32_t>(pass_), static_cast<uint32_t>(event_), 0);
+    if (before && event_ > 0) capture_->replay(static_cast<uint32_t>(graph_), static_cast<uint32_t>(pass_), static_cast<uint32_t>(event_ - 1), 1);
+    for (Preview* pr : {&main_, &other_}) pr->rangeDone = false;
+    status_ = r.valid() ? trf("Replayed {} up to command {} ({:.1f} ms)", p->name, event_, r.milliseconds) : trf("Replay: {}", r.error);
+}
+
+bool FrameDebuggerView::replaying() const {
+    if (!capture_ || moment_ != Moment::AfterEvent || event_ < 0) return false;
+    const render::CaptureReplay& r = capture_->lastReplay(0);
+    return r.valid() && static_cast<int>(r.graph) == graph_ && static_cast<int>(r.pass) == pass_ && static_cast<int>(r.event) == event_;
+}
+
 void FrameDebuggerView::update() {
+    updateReplay();
     if (!pending_) return;
     rhi::Device& device = context_.renderer().device();
     render::frameCaptureHub().update(device, device.frameNumber());
@@ -359,6 +383,15 @@ void FrameDebuggerView::renderOffscreen(rhi::CommandList& cmd, uint32_t frameInd
                 const CaptureSnapshot& s = capture_->snapshots[snap];
                 texture = s.texture;
                 if (auto info = device.debug().texture(s.texture)) desc = info->desc;
+            }
+            // the exact state after the selected command (replay); the second view: before it
+            if (replaying()) {
+                const render::CaptureReplay& r = capture_->lastReplay(sameBefore && event_ > 0 ? 1 : 0);
+                const bool matches = !sameBefore || (event_ > 0 && static_cast<int>(r.event) == event_ - 1 && static_cast<int>(r.pass) == pass_);
+                if (const rhi::Texture t = matches && r.valid() ? r.texture(source.resource) : rhi::Texture{}) {
+                    texture = t;
+                    if (auto info = device.debug().texture(t)) desc = info->desc;
+                }
             }
             if (second && compare_ == Compare::BeforeAfter) p->params = main_.params;
         }
@@ -854,6 +887,12 @@ void FrameDebuggerView::drawTextureTab() {
     ImGui::SetNextItemWidth(150);
     if (ImGui::Combo("##moment", &m, moments, 4)) moment_ = static_cast<Moment>(m);
     ImGui::SameLine();
+    if (capture_->device().caps().frameCaptureReplay) {
+        ImGui::Checkbox(tr("Replay"), &replayOn_);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("After the command: run the pass again up to the selected command (exact). Off: the snapshot after its render pass or pass."));
+        ImGui::SameLine();
+    }
     const char* compares[] = {tr("No comparison"), tr("Before / after"), tr("Other texture"), tr("Difference")};
     int c = static_cast<int>(compare_);
     ImGui::SetNextItemWidth(140);
@@ -868,7 +907,14 @@ void FrameDebuggerView::drawTextureTab() {
     }
     const uint32_t snap = main_.snapshot;
     const CaptureSnapshot* s = snap < capture_->snapshots.size() ? &capture_->snapshots[snap] : nullptr;
-    if (!main_.live && (!s || !s->texture)) {
+    if (replaying()) {
+        const render::CaptureReplay& r = capture_->lastReplay(0);
+        ImGui::TextDisabled("%s", trf("Replayed up to this command ({:.1f} ms){}", r.milliseconds, r.notes.empty() ? "" : ": " + r.notes.front()).c_str());
+        if (compare_ == Compare::Difference && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Red: what this command changed."));
+    } else if (capture_->lastReplay(0).pass != UINT32_MAX && !capture_->lastReplay(0).error.empty() && moment_ == Moment::AfterEvent) {
+        ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", trf("Replay: {}", capture_->lastReplay(0).error).c_str());
+    }
+    if (!main_.live && !replaying() && (!s || !s->texture)) {
         ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s",
                            s ? trf("No snapshot: {}", s->skipped).c_str() : tr("No snapshot of it at this moment (not written yet in this frame)."));
         return;
@@ -1183,7 +1229,44 @@ void FrameDebuggerView::drawPixelHistory() {
     ImGui::TextWrapped("%s", tr("Click a pixel of the texture preview, then list what wrote it."));
     if (historyX_ < 0 || historyResource_ == UINT32_MAX) return;
     ImGui::Text("%s", trf("{} at {}, {}", resourceLabel(historyResource_), historyX_, historyY_).c_str());
-    ImGui::TextDisabled("%s", tr("Pixel history needs replay (not available in this build)."));
+    if (!capture_->device().caps().frameCaptureReplay) {
+        ImGui::TextDisabled("%s", tr("Pixel history replays the frame's commands: this device cannot (WebGPU)."));
+        return;
+    }
+    if (ImGui::Button(tr("List what wrote it")))
+        history_ = capture_->pixelHistory(static_cast<uint32_t>(graph_), historyResource_, static_cast<uint32_t>(historyX_),
+                                          static_cast<uint32_t>(historyY_), main_.params.layer);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", tr("(replays every command that renders into the texture, up to 256)"));
+    if (history_.empty() || !ImGui::BeginTable("history", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable))
+        return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn(tr("Pass"), ImGuiTableColumnFlags_WidthFixed, 140);
+    ImGui::TableSetupColumn(tr("Command"));
+    ImGui::TableSetupColumn(tr("Value after it"), ImGuiTableColumnFlags_WidthFixed, 260);
+    ImGui::TableSetupColumn(tr("Note"));
+    ImGui::TableHeadersRow();
+    const CaptureGraph& g = *graph();
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const render::PixelHistoryEntry& h = history_[i];
+        ImGui::TableNextRow();
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::TableNextColumn();
+        const bool start = h.event == UINT32_MAX;
+        if (ImGui::Selectable(start ? tr("(start)") : g.passes[h.pass].name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns) && !start) {
+            selectEvent(h.pass, h.event);
+            scrollToSelection_ = true;
+        }
+        ImGui::TableNextColumn();
+        if (!start && h.event < g.passes[h.pass].events.size()) ImGui::TextUnformatted(eventText(g.passes[h.pass], h.event).c_str());
+        ImGui::TableNextColumn();
+        ImGui::TextColored(h.changed ? ImVec4(0.5f, 1, 0.5f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%.5g %.5g %.5g %.5g", h.value[0], h.value[1],
+                           h.value[2], h.value[3]);
+        ImGui::TableNextColumn();
+        ImGui::TextWrapped("%s", h.note.c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
 }
 
 }  // namespace me::editor

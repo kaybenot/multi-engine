@@ -16,6 +16,7 @@
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/render/SceneRenderer.h"
+#include "me/rhi/Debug.h"
 
 namespace me::editor {
 
@@ -76,7 +77,7 @@ bool readTexels(rhi::Device& device, rhi::Texture texture, const rhi::TextureDes
         if (desc.format == rhi::Format::D32FloatS8Uint) decodeAs = rhi::Format::D32Float;
         if (desc.format == rhi::Format::D24UnormS8Uint) decodeAs = rhi::Format::X8D24Unorm;
         if (desc.format == rhi::Format::D16UnormS8Uint) decodeAs = rhi::Format::D16Unorm;
-        for (size_t i = 0; i < size_t{width} * height && ok; ++i) ok = render::decodeTexel(decodeAs, p + i * bpp, &rgba[i * 4]);
+        for (size_t i = 0; i < size_t{width} * height && ok; ++i) ok = rhi::decodeTexel(decodeAs, p + i * bpp, &rgba[i * 4]);
     }
     device.destroyBuffer(buffer);
     return ok;

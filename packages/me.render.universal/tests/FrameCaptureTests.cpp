@@ -50,6 +50,7 @@ namespace {
 constexpr uint32_t W = 640, H = 360;
 int g_failures = 0;
 int g_apiErrors = 0;
+bool g_webgpu = false;
 
 #define CHECK(cond)                                                                 \
     do {                                                                            \
@@ -77,7 +78,9 @@ void everything(Scene& s) {
     e.depthOfField.mode = 1;
     e.fog.enabled = 1;
     e.fog.volumetric = 1;
-    s.shadows.contact.enabled = true;
+    // contact shadows: their pipeline does not validate on WebGPU (an issue of the effect, open in
+    // docs/design/profiler-frame-debugger.md), so not there
+    s.shadows.contact.enabled = !g_webgpu;
     s.quality.ssgiQuality = 2;
 }
 
@@ -247,6 +250,47 @@ void runScene(AppWindow& app, SceneRenderer& renderer, Scene s, const char* vari
                 check.draws, check.dispatches);
 }
 
+// Every texel of mip 0 (all layers) as bytes (depth formats: the depth aspect); empty for MSAA.
+std::vector<uint8_t> readRaw(rhi::Device& device, rhi::Texture texture) {
+    std::vector<uint8_t> out;
+    const auto info = device.debug().texture(texture);
+    if (!info || info->desc.samples > 1) return out;
+    const rhi::TextureDesc& d = info->desc;
+    uint32_t bpp = rhi::bytesPerPixel(d.format);
+    if (d.format == rhi::Format::D32FloatS8Uint || d.format == rhi::Format::D24UnormS8Uint) bpp = 4;
+    const uint32_t layers = d.type == rhi::TextureType::Tex3D ? d.depth : std::max(d.layers, 1u);
+    const uint64_t bytes = uint64_t{d.width} * d.height * layers * bpp;
+    const rhi::Buffer buffer = device.createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "test readback"});
+    device.waitIdle();
+    device.immediate([&](rhi::CommandList& cmd) {
+        rhi::TextureBarrier b;
+        b.texture = texture;
+        b.aspect = rhi::aspectOf(d.format);
+        b.oldLayout = rhi::Layout::ShaderReadOnly;
+        b.newLayout = rhi::Layout::TransferSrc;
+        b.srcStages = rhi::stage::AllCommands;
+        b.dstStages = rhi::stage::Copy;
+        b.dstAccess = rhi::access::TransferRead;
+        cmd.barrier(b);
+        rhi::BufferTextureCopy c;
+        c.texture.aspect = rhi::isDepthFormat(d.format) ? rhi::aspect::Depth : rhi::aspect::Color;
+        c.texture.layerCount = d.type == rhi::TextureType::Tex3D ? 1 : layers;
+        c.texture.width = d.width;
+        c.texture.height = d.height;
+        c.texture.depth = d.type == rhi::TextureType::Tex3D ? d.depth : 1;
+        cmd.copyTextureToBuffer(texture, rhi::Layout::TransferSrc, buffer, std::span<const rhi::BufferTextureCopy>(&c, 1));
+        std::swap(b.oldLayout, b.newLayout);
+        b.srcStages = rhi::stage::Copy;
+        b.dstStages = rhi::stage::AllCommands;
+        b.dstAccess = rhi::access::ShaderSampledRead;
+        cmd.barrier(b);
+    });
+    device.invalidate(buffer, 0, bytes);
+    if (const auto* m = static_cast<const uint8_t*>(device.mapped(buffer))) out.assign(m, m + bytes);
+    device.destroyBuffer(buffer);
+    return out;
+}
+
 // One frame of `s` through the hub; returns the completed capture (null when it did not complete).
 std::shared_ptr<FrameCapture> captureFrame(AppWindow& app, SceneRenderer& renderer, Scene& s, const std::string& filter,
                                            const std::function<void(rhi::CommandList&, uint32_t)>& extra = {}) {
@@ -342,6 +386,78 @@ void testCapture(AppWindow& app, SceneRenderer& renderer) {
                 CHECK(!a.empty() && a.size() == b.size() && diff == 0);
             }
         }
+        // ---- replay (etap 4): the last command of a pass gives the snapshot after it; the barrier that
+        // opens a pass (before anything wrote) gives the snapshot before it
+        if (device.caps().frameCaptureReplay) {
+            uint32_t passes = 0, compared = 0, differing = 0, beforeCompared = 0, beforeDiffering = 0;
+            for (uint32_t pi = 0; pi < g.passes.size(); ++pi) {
+                const CapturePass& p = g.passes[pi];
+                if (p.culled || p.events.empty()) continue;
+                const CaptureReplay& r = capture->replay(0, pi, static_cast<uint32_t>(p.events.size() - 1));
+                if (!r.valid()) {
+                    std::printf("  replay of %s: %s\n", p.name.c_str(), r.error.c_str());
+                    CHECK(r.valid());
+                    continue;
+                }
+                ++passes;
+                for (const auto& [res, tex] : r.textures) {
+                    const uint32_t snap = capture->snapshotAfter(g, res, pi);
+                    if (snap >= capture->snapshots.size() || !capture->snapshots[snap].texture) continue;
+                    // snapshots after a render pass inside the pass cover one layer: compare full ones only
+                    const CaptureSnapshot& sn = capture->snapshots[snap];
+                    if (sn.mip != 0 || sn.layer != 0 || sn.layerCount != std::max(g.resources[res].desc.layers, 1u)) continue;
+                    const std::vector<uint8_t> a = readRaw(device, tex), b = readRaw(device, sn.texture);
+                    if (a.empty() || a.size() != b.size()) continue;
+                    ++compared;
+                    if (a != b) {
+                        ++differing;
+                        size_t n = 0;
+                        for (size_t i = 0; i < a.size(); ++i) n += a[i] != b[i];
+                        std::printf("  replay != snapshot after %s: %s (%zu of %zu bytes)\n", p.name.c_str(), g.resources[res].name.c_str(), n, a.size());
+                    }
+                }
+                // the first barrier of the pass: textures that keep their content (old layout known) = before
+                for (uint32_t ei = 0; ei < p.events.size(); ++ei) {
+                    if (p.events[ei].op != rhi::cmd::Op::Barrier) continue;
+                    const uint8_t* d = capture->commandData(p, p.events[ei]);
+                    const auto c = rhi::readCmd<rhi::cmd::BarrierCmd>(d);
+                    const CaptureReplay& rb = capture->replay(0, pi, ei, 1);
+                    for (uint32_t k = 0; k < c.textures && rb.valid(); ++k) {
+                        const auto tb = rhi::readCmd<rhi::TextureBarrier>(d + sizeof(rhi::cmd::BarrierCmd) + k * sizeof(rhi::TextureBarrier));
+                        if (tb.oldLayout == rhi::Layout::Undefined) continue;  // discarded: nothing to compare
+                        const uint32_t res = capture->findTexture(g, tb.texture);
+                        const rhi::Texture tex = rb.texture(res);
+                        const uint32_t snap = capture->snapshotBefore(g, res, pi);
+                        if (!tex || snap >= capture->snapshots.size() || !capture->snapshots[snap].texture) continue;
+                        const std::vector<uint8_t> a = readRaw(device, tex), b = readRaw(device, capture->snapshots[snap].texture);
+                        if (a.empty() || a.size() != b.size()) continue;
+                        ++beforeCompared;
+                        if (a != b) {
+                            ++beforeDiffering;
+                            std::printf("  replay to the opening barrier != snapshot before %s: %s\n", p.name.c_str(), g.resources[res].name.c_str());
+                        }
+                    }
+                    break;
+                }
+            }
+            std::printf("  replay: %u passes, after: %u textures compared, %u differ; before: %u compared, %u differ\n", passes, compared, differing,
+                        beforeCompared, beforeDiffering);
+            CHECK(passes > 0 && compared > 0);
+            CHECK(differing == 0);
+            CHECK(beforeDiffering == 0);
+            // pixel history of the output's center: the passes that write it, the last value = the snapshot's
+            uint32_t out = UINT32_MAX;
+            for (uint32_t r = 0; r < g.resources.size(); ++r)
+                if (g.resources[r].name == "Camera Color") out = r;
+            if (out != UINT32_MAX) {
+                const std::vector<PixelHistoryEntry> h = capture->pixelHistory(0, out, W / 2, H / 2, 0);
+                uint32_t changed = 0;
+                for (const PixelHistoryEntry& e : h) changed += e.changed;
+                std::printf("  pixel history of Camera Color (%u, %u): %zu steps, %u changed it\n", W / 2, H / 2, h.size(), changed);
+                CHECK(!h.empty());
+                CHECK(changed > 0);
+            }
+        }
     }
     // the capture released: no objects left behind (its copies and images were destroyed)
     frames(4);
@@ -407,6 +523,7 @@ int main(int argc, char** argv) {
         std::printf("no GPU: %s (skipped)\n", error.c_str());
         return 0;
     }
+    g_webgpu = app.device().caps().backend == rhi::Backend::WebGPU;
     std::printf("%s %s, tier %s\n", rhi::backendName(app.device().caps().backend), app.device().caps().adapterName.c_str(),
                 rhi::tierName(app.device().caps().tier));
     SceneRenderer renderer;

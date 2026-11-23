@@ -1,6 +1,6 @@
 # Frame Debugger, profiler i API wydajności w grze
 
-Status: **etapy 0–3** (rozpoznanie i projekt; nazwy, etykiety i metadane w RHI i grafie; przechwytywanie klatki; okno Frame Debuggera). Dotyczy: `me.graphics` (RHI, render graph, backendy Vulkan i WebGPU), `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.profiler`, `me.ui`, `me.netcode`, `me.net.enet`, rdzenia (`core/`), `Engine.Managed`, edytora. Pomiary: [profiler-benchmark.md](profiler-benchmark.md).
+Status: **etapy 0–4** (rozpoznanie i projekt; nazwy, etykiety i metadane w RHI i grafie; przechwytywanie klatki; okno Frame Debuggera; odtwarzanie do zdarzenia i historia piksela). Dotyczy: `me.graphics` (RHI, render graph, backendy Vulkan i WebGPU), `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.profiler`, `me.ui`, `me.netcode`, `me.net.enet`, rdzenia (`core/`), `Engine.Managed`, edytora. Pomiary: [profiler-benchmark.md](profiler-benchmark.md).
 
 ## 1. Cel
 
@@ -154,13 +154,17 @@ Pass P, zdarzenie N. Jedna lista natychmiastowa (`Device::immediate`, poza klatk
 6. kopie celów renderowania (i zapisanych zasobów) do tekstur wyniku,
 7. przywrócenie żywej zawartości zasobów importowanych (krok 1) i pamięci `Upload`.
 
-Żywe renderowanie się nie zmienia (wszystko wraca przed następną klatką). Ograniczenia (opisane w oknie):
+**Jak to zrobiono (etap 4).** Zamiast przywracania i zapisywania żywych zasobów (pkt 1 i 7) odtwarzanie działa w całości na kopiach należących do przechwycenia (`FrameCaptureReplay.cpp`), co jest prostsze i bezpieczniejsze: tekstury i bufory grafu, których dotykają polecenia passa do zdarzenia N, dostają kopie wypełnione migawkami „przed P” i ustawione w układ, jakiego pass oczekuje na starcie (`CapturePass::layoutsBefore`, liczone z planu barier grafu; dla zasobów spoza grafu: stary układ pierwszej bariery passa); bufory pamięci `Upload` dostają kopie z bajtami, które zapisała przechwycona klatka; zestawy zasobów są tworzone od nowa z zapisanej zawartości i wskazują kopie; polecenia passa (w tym bariery, render passy, kopie, czyszczenia, draw / dispatch pośrednie) są przepisywane na kopie. Obiekty, których klatka nie zmienia (tekstury materiałów, siatki, potoki, samplery), są używane bez zmian, o ile nadal istnieją. Wynik: kopie tekstur zapisywanych przez pass w stanie po zdarzeniu N. Dwa sloty (zdarzenie i zdarzenie wcześniej) dają widok „przed / po poleceniu” i różnicę („co narysował ten draw”).
+
+Test (`frame_capture_tests`, scena z każdym efektem): odtworzenie każdego passa do jego ostatniego polecenia daje bit w bit migawkę po passie (42 passy, 42 tekstury na Vulkanie Full; 41 na Compat, także `ME_VULKAN_MAX_API=1.1`), a odtworzenie do bariery otwierającej pass (tekstury, które zachowują zawartość) — migawkę przed passem (9 tekstur). Operacje niedeterministyczne (atomiki z kolejnością zależną od GPU, np. sortowanie cząstek VFX z równymi kluczami) mogą dać różnice; w scenie testu ich nie było.
+
+Ograniczenia (opisane w oknie):
 
 - zasób spoza grafu, który pass zapisuje (np. bufory cząstek VFX, jeśli nie są zadeklarowane w grafie), jest w stanie bieżącym, nie z chwili przechwycenia,
 - obiekt zniszczony od przechwycenia (zmiana rozmiaru okna, przeładowany materiał) wyłącza odtwarzanie tego passa z informacją,
 - WebGPU: tylko migawki (bez odtwarzania): zestawy są zmiennymi rekordami tworzonymi przy rysowaniu, a podstawienie pamięci `Upload` wymaga osobnej ścieżki zapisu. `Caps::frameCaptureReplay = false`.
 
-Odtwarzanie zastępuje `SceneRenderer::setDrawLimit` (usuwany w etapie 4).
+Odtwarzanie zastąpiło `SceneRenderer::setDrawLimit` i listę `RenderStats::calls` (usunięte w etapie 4).
 
 ### 5.6. Historia piksela (uproszczona)
 
@@ -230,3 +234,7 @@ Limit (Preferencje → Profiler → „Pamięć przechwycenia”, domyślnie 1,5
 - **Istniejące porażki `render_tests --gpu`** (sprawdzone na czystym HEAD przed tymi pracami, te same wartości): test GTAO przy krawędzi bryły (kontakt 0.176 przy 0.175 bez AO, znany z [rhi.md](rhi.md)) i test SSGI „sealed room” (`ssgi_test.inl`: podłoga 0.481 przy 0.463 samego nieba, test oczekuje < 0.75 ×). `build.bat test` nie uruchamia `render_tests --gpu`.
 - **Pamięć migawek przy mapach cieni.** Kaskady (4 × 2048²) i atlas (4096²) to po 64 MB na migawkę; w scenie z cieniami są kopiowane na początku klatki, po każdej kaskadzie (warstwa) i po passie. W 1080p ze wszystkimi efektami przechwycenie przekracza 1 GB. Limit działa (migawki ponad nim są pomijane z informacją), ale lepsze byłoby: kopie po kaskadach zamiast kopii całej tablicy po passie (złożenie w podglądzie) i migawki dużych tekstur w niższej rozdzielczości (shader zmniejszający, wspólny z podglądem). Propozycja: wspólny compute „downsample” w `TexturePreview` używany przez `FrameCapture::snapshotTexture` po przekroczeniu połowy limitu.
 - **Różnica dwóch tekstur** działa dla tekstur 2D / tablic tego samego rozmiaru i formatu (`csDiffArray`); dla 3D, MSAA i formatów całkowitych porównanie jest tylko obok siebie.
+- **Contact shadows na WebGPU**: potok `csContactShadows` nie przechodzi walidacji Dawna (tekstura `binding 2` deklarowana jako filtrowana, sampler bez filtrowania); błąd istnieje także w punkcie odniesienia (`render_bench --rhi=webgpu --contact`). `frame_capture_tests` na WebGPU nie włącza contact shadows. Do poprawy w efekcie (odczyt przez `ME_LOAD`, jak opisano dla GTAO w [rhi.md](rhi.md)).
+- **Historia piksela**: test głębi, stencil i blend są opisane heurystycznie (wartość się nie zmieniła + stan potoku), bez informacji per fragment (który trójkąt pokrył piksel, czy odrzucił go test głębi). Dokładna odpowiedź wymaga odtworzenia z zapytaniem okluzji na prostokąt 1×1 (`vkCmdBeginQuery` z `scissor` na piksel) albo shadera, który zapisuje identyfikator prymitywu; propozycja: polecenie RHI dla zapytań okluzji i wariant odtworzenia z nożycami 1×1.
+- **Siatka wireframe obiektu** przy podglądzie draw calla: wymaga potoku z `PolygonMode::Line` z tych samych shaderów, a moduły shaderów są niszczone zaraz po utworzeniu potoku. Propozycja: rejestr zachowuje kod shaderów (SPIR-V) na urządzeniach z `Caps::frameCapture`, odtwarzanie tworzy wariant potoku z `polygonMode = Line` i kolorem podświetlenia. Dziś zamiast tego jest różnica przed / po poleceniu (na czerwono: co narysował draw).
+- **Zasoby spoza grafu bez migawki przed passem** (np. bufory cząstek VFX zapisywane w „VFX Simulation” w poprzednich klatkach): ich kopia w odtworzeniu nie ma zawartości sprzed passa (notatka w oknie). Zadeklarowanie ich w grafie (`RGBuilder::readWrite` na importowanym buforze) daje pełne odtworzenie.

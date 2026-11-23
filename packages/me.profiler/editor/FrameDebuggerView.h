@@ -42,8 +42,6 @@ public:
     /// Selects a pass (and a command) like a click in the tree, and describes it.
     nlohmann::json inspect(const std::string& graph, const std::string& pass, int event, int maxEvents);
 
-    // Replay (stage 4) hooks the window uses; implemented in FrameDebuggerReplay.cpp.
-    struct ReplayResult;
 
 private:
     // which snapshot of a resource the preview shows
@@ -135,14 +133,14 @@ private:
     int bufferRows_ = 64;
     std::map<uint32_t, std::vector<uint8_t>> snapshotCache_;  // read back snapshot buffers
 
-    // pixel history (stage 4)
-    struct HistoryRow {
-        uint32_t pass, event;
-        float value[4];
-        bool changed;
-        std::string note;
-    };
-    std::vector<HistoryRow> history_;
+    // replay: the selected command (slot 0) and the one before it (slot 1)
+    bool replayOn_ = true;
+    int replayGraph_ = -1, replayPass_ = -1, replayEvent_ = -1;
+    bool replayBefore_ = false;
+    void updateReplay();
+    bool replaying() const;  // the shown snapshots come from a replay of the selected command
+    // pixel history
+    std::vector<render::PixelHistoryEntry> history_;
     int historyX_ = -1, historyY_ = -1;
     uint32_t historyResource_ = UINT32_MAX;
 };

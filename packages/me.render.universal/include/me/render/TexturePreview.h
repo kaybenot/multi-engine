@@ -99,8 +99,4 @@ private:
     std::unordered_map<ViewKey, rhi::TextureView, ViewKeyHash> views_;
 };
 
-/// Decodes one texel of a format into floats (CPU readbacks of exact values): RGBA8 / sRGB / BGRA8,
-/// R8, RG8, RGB10A2, R11G11B10, half and float formats, 32-bit integers, depth. False when unknown.
-bool decodeTexel(rhi::Format format, const uint8_t* bytes, float out[4]);
-
 }  // namespace me::render

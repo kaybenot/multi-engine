@@ -49,6 +49,7 @@ struct CaptureSnapshot {
     uint32_t layer = 0, layerCount = 1;
     uint32_t width = 0, height = 0, depth = 1;  ///< of the first copied mip
     uint64_t bytes = 0;
+    uint64_t offset = 0;  ///< buffers: where in the buffer the copy starts
     std::string skipped;  ///< not copied: why (memory limit, format, usage); texture / buffer are empty then
 };
 
@@ -86,6 +87,8 @@ struct CapturePass {
     std::vector<uint32_t> written;          ///< resources it wrote: declared, copied / cleared into, rendered to, bound as storage
     std::vector<uint32_t> before;           ///< snapshots taken right before it (imported resources read for the first time)
     std::vector<uint32_t> after;            ///< snapshots taken right after it
+    /// The layout of every declared texture it uses when it starts (replay sets them up so).
+    std::vector<std::pair<uint32_t, rhi::Layout>> layoutsBefore;
 };
 
 struct CaptureResource {
@@ -110,6 +113,32 @@ struct CaptureGraph {
     std::vector<CaptureResource> resources;
     RGStats stats;
     uint64_t aliasedBytes = 0;  ///< pooled memory of a normal frame (transient textures share it)
+};
+
+/// A pass replayed up to one of its commands (FrameCapture::replay): the textures it uses, as they
+/// are right after that command.
+struct CaptureReplay {
+    uint32_t graph = UINT32_MAX, pass = UINT32_MAX, event = UINT32_MAX;
+    /// (resource, its copy after the event): readable in shaders (ShaderReadOnly), owned by the
+    /// capture until the next replay into the same slot.
+    std::vector<std::pair<uint32_t, rhi::Texture>> textures;
+    std::vector<std::string> notes;  ///< what could not be set up exactly (e.g. a resource's content before the pass)
+    std::string error;               ///< empty: done
+    double milliseconds = 0;
+    bool valid() const { return error.empty() && pass != UINT32_MAX; }
+    rhi::Texture texture(uint32_t resource) const {
+        for (const auto& [r, t] : textures)
+            if (r == resource) return t;
+        return {};
+    }
+};
+
+/// One step of a pixel's history (FrameCapture::pixelHistory).
+struct PixelHistoryEntry {
+    uint32_t pass = 0, event = UINT32_MAX;  ///< event UINT32_MAX: the value at the start of the frame
+    float value[4] = {};
+    bool changed = false;
+    std::string note;  ///< why it may not have changed (depth test, blending off / masked, ...)
 };
 
 /// The state the GPU is in at one event of a pass, worked out from the command stream.
@@ -180,6 +209,19 @@ public:
     CaptureState stateAt(const CapturePass& pass, uint32_t event) const;
     /// A command's data (after its header).
     const uint8_t* commandData(const CapturePass& pass, const CaptureEvent& e) const { return pass.commands.data() + e.offset; }
+    /// Runs pass `pass` of graph `graph` again from its start up to (and including) command `event`,
+    /// on copies of what it uses (resources the graph knows come from the snapshots before the pass,
+    /// resource sets are made again from their recorded contents, Upload memory from the capture's
+    /// copy): the live renderer is not touched. Waits for the GPU. Devices with
+    /// Caps::frameCaptureReplay only (Vulkan). Two slots: e.g. after a command and before it.
+    const CaptureReplay& replay(uint32_t graph, uint32_t pass, uint32_t event, int slot = 0);
+    const CaptureReplay& lastReplay(int slot = 0) const { return replays_[slot & 1]; }
+    /// What wrote texel (x, y) of `resource` during the frame: every draw, dispatch, clear or copy of
+    /// the passes that write it, with the value after it (replayed one by one; at most `maxEvents`).
+    std::vector<PixelHistoryEntry> pixelHistory(uint32_t graph, uint32_t resource, uint32_t x, uint32_t y, uint32_t layer, size_t maxEvents = 256);
+    /// One texel of a texture in ShaderReadOnly (not multisampled), decoded to floats; waits for the GPU.
+    bool readTexel(rhi::Texture texture, const rhi::TextureDesc& desc, uint32_t x, uint32_t y, uint32_t layer, uint32_t mip, float out[4]);
+
     /// The latest snapshot of a resource at the start of a pass (before it ran) / after it; UINT32_MAX = none.
     uint32_t snapshotBefore(const CaptureGraph& graph, uint32_t resource, uint32_t pass) const;
     uint32_t snapshotAfter(const CaptureGraph& graph, uint32_t resource, uint32_t pass) const;
@@ -210,8 +252,17 @@ private:
     friend class FrameCaptureHub;
     void buildEvents(CapturePass& pass);
     void collectReferences(const CapturePass& pass);
+    struct ReplayObjects {
+        std::vector<rhi::Texture> textures;
+        std::vector<rhi::TextureView> views;
+        std::vector<rhi::Buffer> buffers;
+        rhi::ResourceSetPool pool;
+    };
+    void releaseReplay(int slot);
     rhi::Device& device_;
     Settings settings_;
+    CaptureReplay replays_[2];
+    ReplayObjects replayObjects_[2];
     std::atomic<Status> status_{Status::Waiting};
     std::vector<rhi::Texture> ownedTextures_;
     std::vector<rhi::TextureView> ownedViews_;

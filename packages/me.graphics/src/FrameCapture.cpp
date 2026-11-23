@@ -151,6 +151,8 @@ void FrameCaptureHub::update(rhi::Device& device, uint64_t frame) {
 FrameCapture::FrameCapture(rhi::Device& device, const Settings& settings) : device_(device), settings_(settings) {}
 
 FrameCapture::~FrameCapture() {
+    releaseReplay(0);
+    releaseReplay(1);
     for (CaptureSnapshot& s : snapshots) {
         if (s.view) device_.destroyView(s.view);
         if (s.texture) device_.destroyTexture(s.texture);
@@ -304,6 +306,7 @@ uint32_t FrameCapture::snapshotBuffer(rhi::CommandList& cmd, uint32_t resource, 
     CaptureSnapshot s;
     s.resource = resource;
     s.bytes = size;
+    s.offset = offset;
     const uint32_t index = static_cast<uint32_t>(snapshots.size());
     const auto info = device_.debug().buffer(buffer);
     if (!buffer || !size) s.skipped = "empty";

@@ -1948,7 +1948,6 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     stats_.drawCalls = 0;
     stats_.instances = 0;
     stats_.triangles = 0;
-    stats_.calls.clear();
     stats_.shadowCascades = stats_.shadowCascadesCached = stats_.shadowViews = stats_.shadowViewsCached = stats_.shadowLights = stats_.shadowDrawCalls = 0;
     stats_.shadowTriangles = 0;
     stats_.skinnedMeshes = 0;
@@ -3226,8 +3225,8 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
         const DrawItem& head = sorted_[first];
         const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
         const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
-        stats_.calls.push_back({h, mesh.asset, materials_[mat].asset, count, indexCount, static_cast<uint32_t>(first), false, transparentPass});
-        if ((drawLimit_ < 0 || static_cast<int>(stats_.drawCalls) < drawLimit_) && materials_[mat].textures) {
+        (void)transparentPass;
+        if (materials_[mat].textures) {
             const rhi::Pipeline pipeline = pipelineFor(mat, colorFormat, c.depthFormat, -1, -1, -1, c.samples);
             if (pipeline) {
                 if (pipeline != boundPipeline) {
@@ -3312,8 +3311,7 @@ void SceneRenderer::drawExtensionsPrepass(RGContext& c) {
 
 void SceneRenderer::drawGrid(RGContext& c) {
     const SceneView& view = *build_.view;
-    stats_.calls.push_back({0, 0, 0, 1, 6, 0, true, true});
-    if (drawLimit_ < 0 || static_cast<int>(stats_.drawCalls) < drawLimit_) {
+    {
         PushData push{};
         // the frame's (jittered) view-projection: the grid's plane gets the same depth as a mesh lying in it
         const Mat4& viewProj = frameViewProj_;

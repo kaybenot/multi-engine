@@ -131,26 +131,13 @@ struct DrawItem {
     uint32_t entity = 0;
 };
 
-// One draw call of the last frame (frame debugger).
-struct DrawCallInfo {
-    MeshHandle mesh = 0;
-    uint64_t asset = 0;          // asset id of the mesh (0 = built-in cube)
-    uint64_t material = 0;       // asset id of the material (0 = default / preview)
-    uint32_t instances = 0;
-    uint32_t indices = 0;        // per instance
-    uint32_t firstInstance = 0;  // into the sorted instance list
-    bool grid = false;           // the editor grid, not a mesh
-    bool transparent = false;
-};
-
-// What the last render() did. Always collected (cheap); used by the profiler and the frame
-// debugger.
+// What the last render() did. Always collected (cheap); used by the profiler, the F3 overlay and
+// the performance statistics.
 struct RenderStats {
     uint32_t drawCalls = 0;
     uint32_t instances = 0;
     uint64_t triangles = 0;
     float gpuMs = -1.0f;         // GPU time of the scene pass incl. shadows, a few frames old (-1 = unknown)
-    std::vector<DrawCallInfo> calls;
     // shadow pass
     uint32_t shadowCascades = 0;     // main light cascades rendered this frame
     uint32_t shadowCascadesCached = 0;  // main light cascades kept from earlier frames (CascadeUpdate::Staggered)
@@ -454,9 +441,6 @@ public:
     /// them on by itself; docs/design/ssgi.md §2.2).
     void setPrepassAlphaClip(bool on) { prepassAlphaClipForced_ = on; }
 
-    // Frame debugger: draw only the first `limit` draw calls (-1 = all).
-    void setDrawLimit(int limit) { drawLimit_ = limit; }
-    int drawLimit() const { return drawLimit_; }
     const RenderStats& stats() const { return stats_; }
     // Visual effects (package me.vfx): what the last render() drew, why an effect cannot be shown.
     struct EffectStats {
@@ -807,7 +791,6 @@ private:
     size_t skinPaletteBytes_ = 0;
     std::vector<size_t> materialOffsets_;                // per material: offset of its block this frame
     RenderStats stats_;
-    int drawLimit_ = -1;
     // render graph and renderer features
     RenderGraph graph_;
     FrameBuild build_;
