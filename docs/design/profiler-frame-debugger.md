@@ -1,0 +1,230 @@
+# Frame Debugger, profiler i API wydajności w grze
+
+Status: **etap 0** (rozpoznanie, projekt, punkt odniesienia). Dotyczy: `me.graphics` (RHI, render graph, backendy Vulkan i WebGPU), `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.profiler`, `me.ui`, `me.netcode`, `me.net.enet`, rdzenia (`core/`), `Engine.Managed`, edytora. Pomiary: [profiler-benchmark.md](profiler-benchmark.md).
+
+## 1. Cel
+
+1. **Frame Debugger**: cała klatka krok po kroku (passy grafu, render passy wewnątrz passów `Custom`, każdy draw / dispatch / kopia / czyszczenie), tekstury przed i po każdym kroku, stan potoku, bufory, czasy GPU, odtwarzanie do dowolnego zdarzenia, historia piksela.
+2. **Automatyczność**: nowy pass, funkcja renderera (C++ albo C#), pakiet albo zmiana kolejności passów pojawiają się w debuggerze bez zmian w jego kodzie.
+3. **Profiler**: źródło stref, argumenty, alokacje C#, widok odwrócony, porównania, oś GPU zgrana z CPU, moduły z licznikami rejestrowanymi przez pakiety, głębokie profilowanie C#, próbkowanie C++.
+4. **API wydajności w grze**: zawsze włączone, lekkie statystyki w rdzeniu (C++ i C#), własne metryki, historia, percentyle, element `Chart` w `me.ui`, nakładka debug w trybie natychmiastowym, gotowa nakładka wydajności.
+
+## 2. Zasada nadrzędna
+
+Debugger i profiler GPU czytają tylko z trzech źródeł, z których każdy kod renderujący i tak korzysta:
+
+| Źródło | Co daje |
+|---|---|
+| render graph (`RenderGraph`) | passy, typy, zasoby, odczyty / zapisy, bariery, culling, czasy GPU |
+| lista poleceń RHI (`rhi::CommandList`, `cmd::Op`) | każdy draw, dispatch, kopia, czyszczenie, `BeginRendering` z załącznikami, wiązania, push constants, etykiety |
+| metadane obiektów RHI | nazwy tekstur, buforów, potoków, shaderów; refleksja SPIR-V (nazwy wiązań i pól struktur) |
+
+Funkcje renderera mogą dodać nazwy i etykiety (`cmd.beginLabel`, `ScopedLabel`), ale debugger działa bez nich. Jedyne zdarzenie nieprzezroczyste to `Op::Native`. Specjalne widoki zasobów (atlas, kaskady, wektory ruchu, SH) są sterowane **wskazówką wizualizacji** zadeklarowaną przy tworzeniu tekstury (`rhi::VisualizeHint`, `RGTextureDesc::visualize`), nie kodem w debuggerze. To samo dla statystyk w grze: pakiety rejestrują swoje metryki, API i wykresy nie znają ich z nazwy.
+
+## 3. Stan obecny (rozpoznanie, sprawdzone w kodzie)
+
+### 3.1. Passy grafu
+
+Wszystkie passy dodaje `RenderGraph::addPass` (73 wywołania w `packages/`; poza testami żaden kod nie nagrywa pracy GPU klatki poza grafem). Konfiguracja „wszystko włączone” (cienie, SSGI, SSR, GTAO, contact shadows, TAA, MSAA, mgła wolumetryczna, chmury, woda, teren, VFX, skinning, post-processing, siatka edytora):
+
+| Grupa | Passy (typ) | Plik |
+|---|---|---|
+| Przygotowanie | Skinning (Custom), Terrain Upload (Custom), VFX Simulation (Custom), VFX Lights & Sort (Custom) | `SceneRenderer.cpp`, `TerrainRenderer.cpp`, `Vfx.cpp` |
+| Cienie | Shadows (Custom: kaskady słońca jako warstwy tablicy, kafelki atlasu świateł lokalnych, każdy jako osobny `beginRendering`) | `SceneRenderer.cpp` |
+| Niebo i atmosfera | Sky Transmittance, Sky Multiple Scattering, Sky View, Sky Cubemap, Sky Harmonics, Aerial Perspective (Compute); Sky, Aerial Perspective (apply) (Raster) | `Sky.cpp` |
+| Chmury, mgła | Cloud Shadows, Cloud Ambient, Clouds (Compute), Clouds (apply) (Raster); Fog Inject, Fog Integrate (Compute), Fog (Raster) | `Clouds.cpp`, `Fog.cpp` |
+| Woda | Water Spectrum, Water Waves, Water Slopes (Compute), Water Background (Transfer), Water, Underwater (Raster) | `WaterRenderer.cpp` |
+| Głębia i ekran | Object Motion, Depth Prepass (Raster), MSAA Resolve (prepass), MSAA Far Depth (Raster), Depth Pyramid, Depth Range (Compute), Depth Range Clear / Readback (Transfer), Contact Shadows, GTAO, GTAO Blur, SSR, SSGI Trace / Temporal / Filter, Color History (Compute) | `SceneRenderer.cpp`, `ScreenEffects.cpp`, `ScreenSpaceGI.cpp` |
+| Scena | Opaque / Opaque (MSAA), Grid, Transparent, Clear (Raster), VFX Depth / VFX Scene Color (Transfer), MSAA Resolve (Raster) | `SceneRenderer.cpp`, `Vfx.cpp`, `ScreenEffects.cpp` |
+| Post-processing | Camera Motion, TAA History Clear, TAA Resolve, Exposure Reset / Histogram Clear / Histogram / Exposure / Readback, Bloom Prefilter / Down / Up, Color Grading LUT, Uber Post, Encode sRGB, Depth Of Field, Motion Blur | `PostProcess.cpp`, `ScreenEffects.cpp` |
+| Renderer features | dowolne nazwy (`drawRenderers`, `fullScreen`, `blit`, passy C++ i C# przez `RenderContext`) | `RendererFeatures.cpp`, `ManagedFeatures.cpp` |
+
+Passy `Custom` bez widocznego wnętrza: **Skinning**, **Shadows**, **VFX Simulation**, **VFX Lights & Sort**, **Terrain Upload**. Innych nie ma (renderer features z C# idą przez `RenderContext` jako passy Raster).
+
+**Grafy na klatkę.** Jeden `SceneRenderer` ma jeden `RenderGraph`, ale `render()` wołane kilka razy na klatkę buduje go od nowa za każdym razem. Edytor: widok sceny i widok gry tym samym rendererem (`EditorViewport.cpp`: `scene_->render` dwa razy, gra z `setTarget(gameTarget_)`), plus osobne renderery podglądów (Shader Graph `Preview`, `VfxPreview`, `Thumbnails`: po kilka miniatur na klatkę). Klient gry: jeden renderer, jeden graf. Dziś czasy GPU mierzy tylko pierwszy graf klatki (`timedFrame_`), do 64 passów (`kMaxTimedPasses`).
+
+**Co omija graf.** Wgrania przy tworzeniu zasobów (`Device::immediate`: siatki, tekstury, mapy cieni przy zmianie rozmiaru) — poza klatką, nie należą do niej. `Op::Native`: tylko UI ImGui w `AppWindow` (po wszystkich grafach, na swapchainie). Ręczne bariery w passach `Custom` (Skinning: `MemoryBarrier` między compute a wejściem wierzchołków) są w liście poleceń passa, więc debugger je widzi.
+
+### 3.2. Obiekty RHI i nazwy
+
+- `BufferDesc::name`, `TextureDesc::name`, `GraphicsPipelineDesc::name`, `ComputePipelineDesc::name`, `createShader(code, name)` istnieją, ale backend Vulkana ich nie przekazuje do sterownika (`VK_EXT_debug_utils` tylko dla messengera walidacji, `VulkanDevice.cpp` zeruje `desc.name`, bo wskaźnik nie żyje dłużej niż wywołanie). Rendery wołają `createTexture` 44 razy, `createBuffer` 45 razy, `create*Pipeline` 19 razy (poza backendami); nazwę ma około 35 z nich. Tekstury tymczasowe grafu dostają `TextureDesc` bez nazwy (nazwa jest tylko w grafie). Układy (`ResourceSetLayout`, `PipelineLayout`) nie mają pola nazwy.
+- **Refleksja**: Slang nie zapisuje dziś refleksji (`me_add_shaders` w `cmake/Packages.cmake`). SPIR-V z `slangc` ma `OpName` / `OpMemberName` (nazwy zmiennych i pól struktur) oraz dekoracje `DescriptorSet` / `Binding` / `Offset`, więc backend może je przeczytać przy `createShader` (jeden przebieg po słowach SPIR-V, tylko przy tworzeniu). Tak samo dla shaderów Shader Graph i VFX Graph (skompilowane assety to SPIR-V). WGSL (WebGPU): `WgslFixup` już parsuje deklaracje `@group/@binding`.
+
+### 3.3. Pierścień danych klatki i pule deskryptorów
+
+- `SceneRenderer::FrameRing` (per ramka w locie): bufor `Upload` z danymi klatki, bloki materiałów, światła, instancje; pule zestawów (`pools`, `inputPools`, `skinPools`) i bufor wyjścia skinningu. `beginRingFrame` resetuje wszystko, gdy slot wraca (co 2 klatki).
+- Osobne pule per klatka mają też `Clouds`, `Fog`, `PostProcess`, `ScreenEffects`, `TerrainRenderer`, `WaterRenderer` (reset w ich `beginFrame`), a `Vfx` i materiały mają pule trwałe (`freeable`).
+- Wniosek dla odtwarzania: zestawy z pul per klatka są nieważne po resecie (2 klatki później), a pamięć `Upload` jest nadpisywana. „Zatrzymanie” klatki w ośmiu właścicielach pul byłoby rozproszone po rendererze. Zamiast tego (§5.5) backend w klatce capture zapisuje opis każdego zestawu (układ + zapisy) i zawartość pamięci `Upload`, a odtwarzanie odtwarza zestawy we własnej puli. Renderer się nie zmienia.
+
+### 3.4. Formaty i kopiowanie
+
+| Przypadek | Migawka | Podgląd |
+|---|---|---|
+| kolor 8 / 16 / 32-bit, R11G11B10 | `copyTexture` do tekstury tego samego formatu | shader podglądu (§5.7) |
+| głębia (D32F, D24S8, D16), stencil | `copyTexture` (Vulkan: dozwolone dla tego samego formatu) | głębia z mapowaniem zakresu; stencil osobno (aspekt) |
+| MSAA | kopia wielopróbkowa (ta sama liczba próbek) | średnia próbek albo wybrana próbka w shaderze podglądu |
+| tablice, kostki, mipmapy, 3D | cała tekstura | warstwa / ściana / mip / plaster |
+| formaty skompresowane | nie są celami renderowania; tekstury assetów pokazuje się bez migawek (nie zmieniają się w klatce) | |
+| WebGPU, głębia | `copyTextureToTexture` głębi jest dozwolone tylko dla całej tekstury i niektórych formatów (`depth24plus` nie da się kopiować) | migawka głębi `depth24plus` pomijana z informacją |
+
+Warunek konieczny: tekstura ma użycie `TransferSrc`. Tymczasowe w trybie capture dostają je w grafie. Dla trwałych (importowanych) urządzenie z włączonym `ContextSettings::frameCapture` dodaje `TransferSrc` do każdej tekstury przy tworzeniu (edytor zawsze; klient gry na żądanie, etap 9). Koszt: na kartach desktopowych `TransferSrc` nie wyłącza kompresji (mierzone w etapie 1).
+
+### 3.5. Profiler
+
+- 71 stref w C++ (`ME_PROFILE_SCOPE`); najwięcej w sieci (`MapInstance`, `ServerHost`, `ClientHost`) i rendererze. Bez stref: fizyka (Jolt), audio, nawigacja poza `NavigationSystem`, ładowanie assetów, UI (2 strefy), skrypty C# poza automatycznymi (systemy, handlery, zdarzenia), tłumaczenie listy poleceń (mierzone osobno jako `lastTranslateMs`), submit / present / czekanie na płot. **Czekanie na GPU nie jest widoczne**: `beginFrame` czeka na płot klatki sprzed dwóch bez strefy.
+- Wątki: nazwy tylko w nagraniu, jako „Thread N” (kolejność utworzenia bufora); żaden wątek nie ma nazwy systemowej (`SetThreadDescription` nie jest używane).
+- Jeden globalny `Sink` (`profiling::sink()`), tylko podczas nagrywania.
+
+### 3.6. Pod etap 8
+
+- **Sieć**: klient ma `ClientHost::Stats` (snapshoty, bajty odebrane), `PredictionStats::roundTripMs` (RTT z potwierdzeń komend, wygładzony), `renderTick` vs `latestServerTick` (bufor interpolacji); serwer: `MapInstance::Stats` (bajty niezawodne / zawodne, snapshoty, `tickMs`, `tickMsAverage`). ENet ma natywnie RTT, wariancję RTT (jitter) i utratę pakietów per peer, ale `ITransport` ich nie wystawia. Brak: utraty pakietów, jittera i przepustowości per klient w API.
+- **Znaczniki czasu GPU**: już dziś stale włączone dla pierwszego grafu (2 zapytania na pass). Koszt mierzony w etapie 1; na WebGPU tylko z `timestamp-query`, D3D11 bez zapytań.
+- **UI gry** rysuje przez `ImDrawList` (prostokąty z zaokrągleniem, obrazy, tekst, przycinanie): ImGui łączy wszystko w kilka draw calli na listę. Wykres to `AddPolyline` (wygładzane linie), `AddRectFilled` (słupki), `AddConvexPolyFilled` (obszary) w tym samym buforze: zero dodatkowych passów.
+
+## 4. Pomiar odniesienia
+
+Commit 37db309, Release, `render_bench` (sceny simple, many, outdoor, vfx z MultiShowcase), 1920×1080. Wyniki i metoda: [profiler-benchmark.md](profiler-benchmark.md). Kopia binariów odniesienia: `build\prof-baseline` (do pomiarów A/B na przemian w jednej sesji, jak w [rhi-benchmark.md](rhi-benchmark.md)).
+
+## 5. Projekt: Frame Debugger
+
+### 5.1. Wybrane podejście
+
+Przechwycenie jednej klatki w trybie capture, z migawkami po każdym kroku i odtwarzaniem do zdarzenia:
+
+1. „Capture” uzbraja `FrameCaptureHub` (`me/render/FrameCapture.h`, jeden na proces). Następna klatka urządzenia (`Device::frameNumber`) zapisuje każdy graf, którego etykieta pasuje do filtra (widok sceny, widok gry, wszystkie).
+2. Graf w trybie capture kompiluje się **bez aliasowania**: każda tekstura i bufor tymczasowy ma własny obraz z dodanym `TransferSrc`, przekazany na własność przechwyceniu (zwalniany razem z nim, nie wraca do puli). Nic się nie nadpisuje.
+3. Każdy pass nagrywa się do osobnej listy (bariery grafu, etykieta passa, `beginRendering`, polecenia passa, `endRendering`). Graf kopiuje ją do listy klatki i dokłada polecenia migawek:
+   - przed passem: migawka każdej importowanej tekstury, którą pass czyta, a której jeszcze nie ma (stan „na początku klatki”),
+   - po każdym `EndRendering` wewnątrz passa: migawka załączników tego render passa (kaskada, kafelek atlasu),
+   - po passie: migawka każdej tekstury i bufora, które pass zapisał.
+   Migawka = bariera do `TransferSrc`, `copyTexture` / `copyBuffer` do zasobu przechwycenia, bariera z powrotem. Stan „przed krokiem” zasobu to ostatnia migawka przed nim.
+4. Przechwycenie zachowuje bajty poleceń każdego passa. Stan każdego zdarzenia (potok, zestawy, offsety, push constants, bufory wierzchołków / indeksów, viewport, scissor, render targety) liczy `CaptureState` przez przejście strumienia od początku passa: zero pracy GPU.
+5. Odtwarzanie (§5.5) i historia piksela działają na kopiach należących do przechwycenia.
+
+**Rozważone alternatywy**:
+
+- *Ponowne renderowanie klatki z punktem zatrzymania* (prościej): klatki nie są powtarzalne (TAA, historie SSR / SSGI, cache cieni, czas gry, symulacja VFX), więc zatrzymanie w passie N pokazałoby inną klatkę niż ta, którą użytkownik ogląda. Odrzucone jako podstawa.
+- *Tylko zewnętrzne narzędzie* (debugger grafiki przechwytujący proces): nie działa wewnątrz edytora jako okno, nie zna encji, materiałów ani grafu. Zostaje jako dodatek (etap 9: etykiety i nazwy z etapu 1 trafiają tam same).
+
+### 5.2. Nowe polecenia RHI i koszt
+
+| Polecenie | Po co | Koszt poza capture |
+|---|---|---|
+| `beginLabel(text, color)` / `endLabel()` / `marker(text)` (`Op::BeginLabel`, `EndLabel`, `Marker`; tekst kopiowany do listy) | grupy w drzewie debuggera, etykiety w zewnętrznych narzędziach | graf: 2 polecenia na pass (zapis ~32–64 B); backend: `vkCmdBeginDebugUtilsLabelEXT` tylko gdy `VK_EXT_debug_utils` jest włączone, inaczej `break` w `switch` |
+| `ScopedLabel` (RAII) | grupy w kodzie renderera | jw. |
+| `objectTag(ObjectTag)` (`Op::ObjectTag`: encja, asset siatki, materiał, warstwa) | „kto” rysuje (podświetlenie, filtr po encji) | **brak**: metoda wraca od razu, gdy lista nie jest w trybie capture (`CommandList::capturing()`); w capture jedno polecenie przed drawem |
+
+Etykiety i znaczniki nie mają wpływu na GPU. Pomiar kosztu per draw: [profiler-benchmark.md](profiler-benchmark.md), etap 1.
+
+### 5.3. Nazwy, metadane, refleksja
+
+- `Device::setDebugName` nie jest potrzebne: nazwy idą w opisach (`TextureDesc::name`, ...), backend kopiuje je do własnego rekordu (żyją tyle co obiekt) i przekazuje do sterownika (`vkSetDebugUtilsObjectNameEXT`, `label` w WebGPU), gdy narzędzia debug są włączone.
+- `PipelineLayoutDesc::name`, `createSetLayout(bindings, name)`: nazwy układów.
+- Tekstury tymczasowe grafu dostają nazwę z grafu.
+- `Device::describe(handle)` (wirtualne, nie na draw): nazwa, opis, dla widoku: tekstura i zakres; dla potoku: shadery i ich refleksja; dla zestawu (w capture): układ i zapisy.
+- Refleksja SPIR-V przy `createShader` (Vulkan): wiązania (set, binding, typ, nazwa), bloki push constants i UBO jako lista pól (nazwa, offset, typ). WebGPU: wiązania z deklaracji WGSL.
+- W buildach Debug: brak nazwy przy `createTexture` / `createBuffer` / `create*Pipeline` = ostrzeżenie w logu z miejscem wywołania (`std::source_location` w domyślnym argumencie `name`). Test pokrycia (§5.8) psuje `build.bat test`.
+
+### 5.4. Model przechwycenia
+
+```
+FrameCapture
+  frame (numer urządzenia), backend, poziom, czas, ostrzeżenia (limit pamięci, migawki pominięte)
+  graphs[]           (etykieta: "Scene view", "Game view", "Preview: ...")
+    passes[]         (nazwa, typ, culled, czas GPU, dostępy z uchwytami zasobów, bariery)
+      commands       (bajty listy passa: polecenia RHI)
+      events[]       (indeks polecenia, rodzaj, rodzic: etykieta / render pass, numer render passa)
+      snapshots      (zasób -> migawka "po passie"; render pass -> migawki załączników)
+  resources[]        (nazwa, opis, importowany?, pierwszy / ostatni pass, rozmiar, wskazówka wizualizacji,
+                      migawki: początek klatki, po każdym zapisie)
+  device data        (zestawy z opisem, zawartość pamięci Upload, nazwy obiektów, refleksja potoków)
+```
+
+Drzewo w oknie: klatka → graf → pass → etykiety (z listy) → render pass (`BeginRendering`…`EndRendering`) → zdarzenia. Pass bez etykiet i bez render passów pokazuje zdarzenia płasko. Zapis do pliku (etap 9): `.mecap` = JSON (struktura, stany, nazwy) + surowe dane migawek (mip 0, kolor przekonwertowany do RGBA16F / głębia R32F), bez odtwarzania.
+
+### 5.5. Odtwarzanie do zdarzenia
+
+Pass P, zdarzenie N. Jedna lista natychmiastowa (`Device::immediate`, poza klatką, po `waitIdle`):
+
+1. zasoby importowane, których P dotyka: kopia bieżącej (żywej) zawartości do tekstur tymczasowych,
+2. przywrócenie stanu „przed P” z migawek: do zasobów importowanych i do kopii tymczasowych należących do przechwycenia,
+3. zestawy z pul per klatka: odtworzone z zapisanych opisów w puli przechwycenia; polecenia `BindSets` przemapowane,
+4. pamięć `Upload`: zawartość z chwili przechwycenia podstawiona na czas odtwarzania (procesor nie pisze w tym czasie: odtwarzanie jest między klatkami),
+5. polecenia P od początku do N (bariery grafu włącznie), domknięcie otwartego render passa i etykiet,
+6. kopie celów renderowania (i zapisanych zasobów) do tekstur wyniku,
+7. przywrócenie żywej zawartości zasobów importowanych (krok 1) i pamięci `Upload`.
+
+Żywe renderowanie się nie zmienia (wszystko wraca przed następną klatką). Ograniczenia (opisane w oknie):
+
+- zasób spoza grafu, który pass zapisuje (np. bufory cząstek VFX, jeśli nie są zadeklarowane w grafie), jest w stanie bieżącym, nie z chwili przechwycenia,
+- obiekt zniszczony od przechwycenia (zmiana rozmiaru okna, przeładowany materiał) wyłącza odtwarzanie tego passa z informacją,
+- WebGPU: tylko migawki (bez odtwarzania): zestawy są zmiennymi rekordami tworzonymi przy rysowaniu, a podstawienie pamięci `Upload` wymaga osobnej ścieżki zapisu. `Caps::frameCaptureReplay = false`.
+
+Odtwarzanie zastępuje `SceneRenderer::setDrawLimit` (usuwany w etapie 4).
+
+### 5.6. Historia piksela (uproszczona)
+
+Dla piksela (x, y) celu renderowania T: lista zdarzeń passów, które piszą do T (draw / clear / dispatch / kopia) — z drzewa. Dla każdego: odtworzenie do zdarzenia i odczyt jednego piksela (kopia 1×1 do bufora `Readback`), wartość i czy się zmieniła. Test głębi: wartość głębi przed i po oraz porównanie z ustawieniem potoku; odrzucenie przez blend / maskę zapisu: z potoku. Pełne przyczyny odrzucenia fragmentu (test stencil per fragment, discard w shaderze) → „Otwarte sprawy”.
+
+### 5.7. Podgląd zasobów
+
+Wspólny shader podglądu (`frame_debug_view.slang`, compute) zamienia migawkę dowolnego formatu na RGBA8 do wyświetlenia: kanały R / G / B / A osobno, zakres (min / max), ekspozycja, gamma, mip / warstwa / ściana / plaster, MSAA (średnia albo próbka), głębia z mapowaniem zakresu (także odwróconej), tryby ze wskazówki wizualizacji:
+
+| `VisualizeHint` | Widok |
+|---|---|
+| `None` | kolor / wartość |
+| `DepthReversed` | głębia 1 = blisko |
+| `NormalsView` | `n * 0.5 + 0.5` |
+| `MotionVectors` | kierunek jako barwa, długość jako jasność |
+| `ShYCoCg` | SH L1 w YCoCg: odcień i kierunek |
+| `TileAtlas` | siatka kafelków nałożona na obraz |
+| `HdrColor` | ekspozycja + ACES |
+
+Wartość pod kursorem: odczyt jednego teksela z migawki (dokładna wartość, nie z obrazu podglądu). Histogram: compute na migawce (64 przedziały w zakresie). Eksport: PNG (z podglądu) i EXR (surowe float, bez kompresji).
+
+### 5.8. Test pokrycia
+
+`render_tests --gpu` (część „frame capture coverage”): sceny z każdą funkcją, przechwycone, sprawdzone:
+
+- każde polecenie listy grafu leży w passie (graf nagrywa wszystko w passach; polecenia między passami to tylko jego bariery),
+- każdy zasób grafu, każda tekstura / bufor / potok użyty w poleceniach ma nazwę,
+- każdy pass ma czas GPU (gdy urządzenie ma znaczniki czasu),
+- każdy `BeginRendering` ma załączniki rozpoznane jako widoki znanych tekstur,
+- `Op::Native` występuje tylko w miejscach z listy dozwolonych (w grafie: żadne).
+
+### 5.9. Poziomy i backendy
+
+| | Vulkan Full | Vulkan Compat | WebGPU |
+|---|---|---|---|
+| etykiety w narzędziach | tak (`VK_EXT_debug_utils`) | tak | `pushDebugGroup` |
+| przechwycenie, migawki | tak | tak | tak (bez migawek `depth24plus`) |
+| stan zdarzeń, refleksja | SPIR-V | SPIR-V 1.3 | WGSL (wiązania) |
+| odtwarzanie, historia piksela | tak | tak | nie (`Caps::frameCaptureReplay`) |
+| czasy GPU | tak | tak | z `timestamp-query` (D3D11: brak) |
+
+### 5.10. Zarządzanie pamięcią migawek
+
+Limit (Preferencje → Profiler → „Pamięć przechwycenia”, domyślnie 1,5 GB). Przed migawką graf liczy jej rozmiar; po przekroczeniu limitu: migawki tekstur większych niż 1/16 limitu robione z mipa 1 (połowa rozdzielczości, przez `blit`... brak w RHI, więc pomijane), pozostałe pomijane; każda pominięta ma wpis w oknie („pominięto: limit pamięci”). Nigdy awaria.
+
+## 6. Projekt: profiler
+
+- **Deskryptor strefy** (`profiling::ZoneDesc`: nazwa, plik, linia, funkcja, kolor, flaga „czekanie”): statyczny obiekt w makrze, przekazywany jako wskaźnik (koszt jak dziś: jeden wskaźnik). `ME_PROFILE_SCOPE_TEXT(name, text)`, `ME_PROFILE_SCOPE_VALUE(name, value)`, `ME_PROFILE_WAIT(name)`.
+- **Kilku odbiorców**: `Sink` zostaje jednym wskaźnikiem (rekorder albo multiplekser); `Performance.Watch` instaluje lekki odbiornik, który sumuje czas wybranych deskryptorów (porównanie wskaźników), więc strefy nieobserwowane bez nagrywania kosztują dalej jedno sprawdzenie wskaźnika.
+- **C#**: `Profiler.Zone(name, [CallerFilePath], [CallerLineNumber])`, alokacje (`GC.GetAllocatedBytesForCurrentThread`) na wejściu i wyjściu strefy, odśmiecania jako strefy (`GC.RegisterForFullGCNotification` nie działa w trybie współbieżnym; zamiast tego licznik `GC.CollectionCount` i `GC.GetTotalPauseDuration` odczytywane co klatkę).
+- **Format `.meprof`**: nowe pola opcjonalne (`zoneInfo`: plik, linia, funkcja; `args`; `alloc`; `gpu`: strefy toru GPU; `modules`; `samples`); stare pliki bez nich wczytują się bez zmian.
+- **Oś GPU**: strefy passów i etykiet z grafu (znaczniki czasu), kalibracja z CPU przez `VK_EXT_calibrated_timestamps` (gdy jest), inaczej przez pomiar znacznika na początku klatki i czasu `submit` (przybliżenie opisane w oknie).
+- **Moduły**: `profiling::registerCounter(module, name, unit)` — pakiety rejestrują swoje; profiler pokazuje grupy bez znajomości nazw.
+- **Próbkowanie C++** (Windows): wątek próbkujący `SuspendThread` + `GetThreadContext` + `RtlVirtualUnwind` / `StackWalk64` na zarejestrowanych wątkach silnika, symbole z PDB (`SymFromAddr`, DbgHelp), 1 kHz.
+- **Głębokie profilowanie C#**: generator źródeł albo przepisanie IL po kompilacji (decyzja po pomiarze w etapie 7).
+
+## 7. Projekt: API wydajności w grze
+
+- **Rdzeń** (`core/include/me/core/Performance.h`, `me.core`): `perf::Ring` — 1024 klatki × N metryk (`float`), zapis bez alokacji; wbudowane statystyki (czas klatki, CPU głównego wątku, czekanie GPU / present, GPU klatki, draw calle, trójkąty, encje, pamięć, sieć) i metryki rejestrowane przez pakiety i grę (`perf::metric(name, unit, kind)`). Każdy proces (edytor: osobno klient i serwer trybu gry przez kontekst świata) ma własny zestaw. Niezależny od `me.profiler`.
+- **C#** (`MultiEngine.Performance`): `Performance.Stat(Stat.FrameTime)`, `Performance.Metric("AI", Unit.Milliseconds)`, `metric.Measure()`, `Performance.Average/Percentile/Low1Percent(...)`, `Performance.History(stat, Span<float>)`, `Performance.Spike` (zdarzenie), `Performance.Summary()`, `Performance.WriteCsv(...)`, `--benchmark <s> <plik.csv>`.
+- **`Chart` w `me.ui`**: nowy `ElementType::Chart` (linia, obszar, słupki, słupki skumulowane, histogram, sparkline), serie z bindingiem do statystyki / metryki po nazwie albo z danymi z C# (`chart.Series("Ping").Push(v)`, `SetData`), progi i kolor według progów, siatka, osie, legenda, rysowanie przez `ImDrawList` w tym samym buforze co reszta UI.
+- **`DebugHud`**: tryb natychmiastowy na tym samym rysowaniu wykresu.
+- **Nakładka**: `Samples~/PerformanceOverlay` w `me.ui`.
+
+## 8. Otwarte sprawy
+
+(Uzupełniane w kolejnych etapach.)
