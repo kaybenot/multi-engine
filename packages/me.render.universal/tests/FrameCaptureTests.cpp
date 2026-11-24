@@ -35,7 +35,9 @@
 #include "me/core/Profiler.h"
 #include "me/render/AppWindow.h"
 #include "me/render/FrameCapture.h"
+#include "me/render/RendererFeature.h"
 #include "me/render/SceneRenderer.h"
+#include "me/rendering/RenderingSettings.h"
 #include "me/rhi/Debug.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/vfx/VfxEffect.h"
@@ -572,6 +574,87 @@ void testGpuTimeline(AppWindow& app, SceneRenderer& renderer) {
     CHECK(timedPass);
 }
 
+// A future renderer feature (stage 10): a package nobody told the debugger or the profiler about adds a
+// compute-type pass and two raster passes with textures of its own. Without any change in them it is in
+// the capture's tree with its commands, textures and snapshots, has a GPU time (statistics and the GPU
+// track), replays, and moves with its injection point.
+struct FutureFeature final : RendererFeature {
+    void record(RenderContext& ctx) override {
+        RenderGraph& graph = ctx.graph();
+        RGTextureDesc d;
+        d.width = std::max(ctx.width() / 2, 1u);
+        d.height = std::max(ctx.height() / 2, 1u);
+        d.format = rhi::Format::RGBA8Unorm;
+        RGTexture mask = graph.createTexture("Future Mask", d);
+        graph.addPass("Future Prepare", RGPassType::Compute, [mask](RGBuilder& b) {
+            b.write(mask, RGUsage::TransferDst);
+            return [mask](RGContext& c) {
+                const float color[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+                c.cmd.clearColor(c.image(mask), rhi::Layout::TransferDst, color);
+            };
+        });
+        ctx.blit("Future Blit", ctx.cameraColor(), mask);       // raster: the camera's colors into its own texture
+        ctx.blit("Future Composite", mask, ctx.cameraColor());  // and back over the picture
+    }
+};
+
+void testFutureFeature(AppWindow& app, SceneRenderer& renderer) {
+    std::printf("future feature\n");
+    RendererFeatureRegistry::instance().add({.id = "Tests.Future", .displayName = "Future", .defaultInjection = InjectionPoint::AfterOpaque,
+                                             .create = [] { return std::make_unique<FutureFeature>(); }, .source = "tests"});
+    Scene s = simpleScene();
+    everything(s);
+    s.quality.antiAliasing = AntiAliasing::None;
+    renderer.setQuality(s.quality);
+    renderer.setShadowSettings(s.shadows);
+    renderer.setLabel("Scene view");
+    auto passOrder = [&](const char* injection) -> std::vector<std::string> {
+        renderer.setFeatures({RendererFeatureEntry{"Tests.Future", "Future", true, injection, nlohmann::json::object()}});
+        for (int f = 0; f < 8; ++f) {
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+        }
+        std::shared_ptr<FrameCapture> capture = captureFrame(app, renderer, s, "Scene view");
+        CHECK(capture != nullptr);
+        std::vector<std::string> order;
+        if (!capture || capture->graphs.empty()) return order;
+        const CaptureGraph& g = capture->graphs[0];
+        for (uint32_t pi = 0; pi < g.passes.size(); ++pi) {
+            const CapturePass& p = g.passes[pi];
+            order.push_back(p.name);
+            if (p.name.rfind("Future", 0) != 0) continue;
+            CHECK(!p.culled && !p.events.empty() && !p.after.empty());  // commands and snapshots after it
+            if (capture->device().caps().frameCaptureReplay) {
+                const CaptureReplay& r = capture->replay(0, pi, static_cast<uint32_t>(p.events.size() - 1));
+                CHECK(r.valid());
+            }
+        }
+        bool maskSeen = false;
+        for (const CaptureResource& r : g.resources) maskSeen |= r.name == "Future Mask" && !r.history.empty();
+        CHECK(maskSeen);  // its own texture, with its contents after each step
+        // GPU time in the statistics of the frames before (the GPU track gets the same passes)
+        bool timed = false;
+        for (const RGExecutionInfo& e : renderer.graph().lastFrame())
+            for (const RGPassInfo& pass : e.passes) timed |= pass.name == "Future Blit" && pass.gpuMs >= 0;
+        CHECK(timed || !app.device().caps().timestamps);
+        return order;
+    };
+    auto indexOf = [](const std::vector<std::string>& v, const char* name) {
+        return static_cast<int>(std::find(v.begin(), v.end(), name) - v.begin());
+    };
+    const auto afterOpaque = passOrder("afterOpaque");
+    const auto afterPost = passOrder("afterPostProcessing");
+    const int a = indexOf(afterOpaque, "Future Blit"), b = indexOf(afterPost, "Future Blit");
+    const int opaqueA = indexOf(afterOpaque, "Opaque"), postA = indexOf(afterOpaque, "Uber Post"), postB = indexOf(afterPost, "Uber Post");
+    std::printf("  Future Blit: pass %d of %zu after Opaque, pass %d of %zu after post-processing\n", a, afterOpaque.size(), b, afterPost.size());
+    CHECK(a < static_cast<int>(afterOpaque.size()) && b < static_cast<int>(afterPost.size()));
+    CHECK(a > opaqueA && (postA >= static_cast<int>(afterOpaque.size()) || a < postA));  // where it was put
+    CHECK(postB >= static_cast<int>(afterPost.size()) || b > postB);                      // moved: after post-processing
+    renderer.setFeatures({});
+    RendererFeatureRegistry::instance().remove("Tests.Future");
+}
+
 int main(int argc, char** argv) {
     std::string vfxDir;
     ContextSettings graphics;
@@ -645,6 +728,7 @@ int main(int argc, char** argv) {
     runScene(app, renderer, msaa, " (MSAA 4x)");
     testCapture(app, renderer);
     testGpuTimeline(app, renderer);
+    testFutureFeature(app, renderer);
 
     app.device().waitIdle();
     renderer.shutdown();

@@ -2587,6 +2587,30 @@ static void testRemoteProfiler() {
     if (!saved) profiling::setController(nullptr);
 }
 
+// A future package's metric (stage 10): registered by it alone, it is in the performance statistics and
+// in a profiler recording as a counter of its own module, with nothing changed in either (a Chart binds to it
+// by name: ui_tests "charts", a metric registered after the document loaded).
+static void testFuturePackageMetric() {
+    auto& recorder = profiler::Recorder::instance();
+    recorder.start("Test", 100);
+    const perf::MetricId widgets = perf::metric("Future package: widgets", perf::Unit::Count, perf::Kind::Value, "Future package");
+    for (int f = 0; f < 8; ++f) {
+        perf::set(widgets, 10 + f);
+        perf::frame();
+        ME_PROFILE_FRAME("Test");
+    }
+    recorder.stop();
+    perf::Stats s;
+    CHECK(perf::find("Future package: widgets") == widgets && perf::stats(widgets, 8, s) && s.max == 17.0f);
+    const profiler::Capture c = recorder.snapshot();
+    const int n = c.findName("Future package: widgets");
+    CHECK(n >= 0);
+    if (n < 0) return;
+    const profiler::CounterInfo* info = c.counterMeta(static_cast<uint32_t>(n));
+    CHECK(info && info->group == "Future package");
+    CHECK(!c.frames.empty() && c.counter(c.frames.back(), static_cast<uint32_t>(n)) >= 10);
+}
+
 static void testPerformance() {
     namespace fs = std::filesystem;
     // built-in statistics have their fixed ids and names
@@ -4305,6 +4329,7 @@ int main(int argc, char** argv) {
         {"performance", testPerformance},
         {"C++ sampling", testSampling},
         {"remote profiler", testRemoteProfiler},
+        {"a future package's metric", testFuturePackageMetric},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
