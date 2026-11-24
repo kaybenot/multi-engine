@@ -222,6 +222,7 @@ public:
     void focusWindow(const std::string& id) override;
     std::string databaseRequest(const std::string& json) override;
     std::string packageRequest(const std::string& package, const std::string& json) override;
+    void buildScripts() override { startScriptBuild(); }
     ToolRegistry& tools() override { return tools_; }
     UndoService& undo() override { return undoService(); }
 

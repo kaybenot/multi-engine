@@ -62,6 +62,44 @@ foreach (string package in new[] { "me.netcode", "me.physics", "me.render.univer
     }
     if (!Lint(project, $"samples of {package}: {files} files compiled as a game project")) ++failures;
 }
+// Deep profiling (DeepProfile.targets): the same samples rewritten with a zone in every method still compile
+// (the rewritten copies replace the scripts, as the build target does).
+{
+    string project = NewProject("deep-profiling");
+    int files = 0;
+    foreach (string package in new[] { "me.netcode", "me.physics", "me.render.universal", "me.navigation" })
+        foreach (string sample in Directory.GetDirectories(Path.Combine(engine, "packages", package, "Samples~")).Order())
+        {
+            string scripts = Path.Combine(sample, "Scripts");
+            if (!Directory.Exists(scripts)) continue;
+            foreach (string cs in Directory.EnumerateFiles(scripts, "*.cs", SearchOption.AllDirectories))
+            {
+                string target = Path.Combine(project, "Scripts", Path.GetRelativePath(scripts, cs));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(cs, Path.Combine(Path.GetDirectoryName(target)!, package + "_" + Path.GetFileName(sample) + "_" + Path.GetFileName(cs)));
+            }
+        }
+    bool ok = true;
+    foreach (string area in new[] { "Shared", "Server", "Client" })
+    {
+        string dir = Path.Combine(project, "Scripts", area);
+        var sources = Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories).ToList();
+        string list = Path.Combine(project, area + ".deep.files"), output = Path.Combine(project, "deep-" + area);
+        File.WriteAllLines(list, sources);
+        var run = Process.Start(new ProcessStartInfo("dotnet", $"\"{tools}\" instrument \"{list}\" \"{output}\" Game.{area}") { RedirectStandardOutput = true })!;
+        string said = run.StandardOutput.ReadToEnd();
+        run.WaitForExit();
+        ok &= run.ExitCode == 0 && said.Contains("deep profiling:");
+        foreach (string cs in sources) File.Delete(cs);
+        foreach (string cs in Directory.EnumerateFiles(output, "*.cs"))
+        {
+            File.Copy(cs, Path.Combine(dir, "Deep_" + Path.GetFileName(cs)));
+            ++files;
+        }
+    }
+    if (!ok) Console.WriteLine("  FAIL Engine.Tools instrument");
+    if (!ok || !Lint(project, $"deep profiling: {files} instrumented files compiled as a game project")) ++failures;
+}
 Console.WriteLine($"tutorial snippets: {(failures == 0 ? "ok" : failures + " project(s) failed")}");
 return failures == 0 ? 0 : 1;
 

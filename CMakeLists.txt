@@ -35,6 +35,13 @@ function(me_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /wd4100 /wd4251 /wd4275)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+        # Release with symbols in separate PDB files (no effect on the code): the profiler's C++
+        # sampling names functions from them, crash dumps and debuggers use them too.
+        target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:/Zi /FS>)
+        get_target_property(_type ${target} TYPE)
+        if(NOT _type STREQUAL "STATIC_LIBRARY")
+            target_link_options(${target} PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
+        endif()
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter -Wno-missing-field-initializers)
     endif()

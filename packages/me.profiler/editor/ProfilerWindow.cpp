@@ -6,6 +6,7 @@
 #include <functional>
 #include <cstring>
 #include <format>
+#include <fstream>
 
 #include <SDL3/SDL_dialog.h>
 
@@ -186,6 +187,10 @@ void ProfilerEditor::drawProfiler(bool& open) {
             drawCounters(frame);
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem(tr("Functions (samples)"))) {
+            drawSamples(first, count);
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem(tr("Modules"))) {
             drawModules();
             ImGui::EndTabItem();
@@ -230,6 +235,43 @@ void ProfilerEditor::drawToolbar() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Chrome trace format: open it in ui.perfetto.dev or chrome://tracing."));
     ImGui::EndDisabled();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!profiler::Recorder::samplingAvailable());
+    bool sampling = rec.sampling();
+    if (ImGui::Checkbox(tr("C++ sampling"), &sampling)) {
+        rec.setSampling(sampling);
+        context_->packageSettings("me.profiler")["sampling"] = sampling;
+        context_->saveEditorSettings();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", profiler::Recorder::samplingAvailable()
+                                    ? tr("While recording, the call stacks of the engine's threads 1000 times a second: the Functions view shows every C++ function by the time it took, without zones (names from the PDB files; about 3-5% more CPU)")
+                                    : tr("Sampling is only available on Windows x64"));
+    ImGui::SameLine();
+    // deep profiling: the project's scripts rebuilt with a zone in every method (Library/DeepProfile.props)
+    const fs::path deepProps = context_->project().root / "Library" / "DeepProfile.props";
+    std::error_code deepEc;
+    bool deep = fs::exists(deepProps, deepEc);
+    if (ImGui::Checkbox(tr("Deep C# profiling"), &deep)) {
+        if (deep) {
+            std::ofstream out(deepProps, std::ios::binary | std::ios::trunc);
+            out << "<Project>\n  <!-- Written by the editor's Profiler: deep profiling of the scripts is on (never in game builds). -->\n"
+                   "  <PropertyGroup>\n    <MultiEngineDeepProfile>true</MultiEngineDeepProfile>\n  </PropertyGroup>\n"
+                   "  <Import Project=\"$(MultiEngineDir)/managed/DeepProfile.targets\" />\n</Project>\n";
+        } else {
+            fs::remove(deepProps, deepEc);
+        }
+        context_->buildScripts();  // the scripts again, with or without the zones
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Rebuilds the game's scripts with a profiler zone in every method (async methods and iterators excepted): the "
+                                   "profiler shows all of the game's C# code without Profiler.Zone. Slows the scripts down a lot while recording; "
+                                   "game builds never have it. Turn it off to build the scripts as usual."));
+    if (deep) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "%s", tr("deep: C# slower"));
+    }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(110);
     if (ImGui::DragInt(tr("frames kept"), &maxFrames_, 10.0f, 60, 100000, "%d", ImGuiSliderFlags_AlwaysClamp)) {

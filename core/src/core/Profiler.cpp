@@ -174,9 +174,72 @@ const ZoneDesc* zoneSite(std::string_view name, std::string_view file, uint32_t 
     return d;
 }
 
+namespace {
+std::mutex& threadsMutex() {
+    static auto* m = new std::mutex();
+    return *m;
+}
+std::vector<ThreadEntry>& threadList() {
+    static auto* list = new std::vector<ThreadEntry>();
+    return *list;
+}
+// Registers the calling thread once; its destructor (thread exit) takes it out again.
+struct ThreadRegistration {
+    bool registered = false;
+    void add(const char* name) {
+        std::lock_guard lock(threadsMutex());
+        if (registered) {
+            for (ThreadEntry& t : threadList())
+                if (t.id == currentThreadId()) t.name = name;
+            return;
+        }
+        ThreadEntry e;
+        e.id = currentThreadId();
+        e.name = name;
+#ifdef _WIN32
+        HANDLE h = nullptr;
+        if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h,
+                            THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0))
+            e.handle = h;
+#endif
+        threadList().push_back(e);
+        registered = true;
+    }
+    ~ThreadRegistration() {
+        if (!registered) return;
+        std::lock_guard lock(threadsMutex());
+        auto& list = threadList();
+        const uint64_t id = currentThreadId();
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i].id == id) {
+#ifdef _WIN32
+                if (list[i].handle) CloseHandle(list[i].handle);
+#endif
+                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
+                break;
+            }
+    }
+};
+thread_local ThreadRegistration t_registration;
+}  // namespace
+
+uint64_t currentThreadId() {
+#ifdef _WIN32
+    return GetCurrentThreadId();
+#else
+    return static_cast<uint64_t>(pthread_self());
+#endif
+}
+
+void forEachThread(void (*fn)(const ThreadEntry& thread, void* user), void* user) {
+    std::lock_guard lock(threadsMutex());
+    for (const ThreadEntry& t : threadList()) fn(t, user);
+}
+
 void setThreadName(const char* name) {
     t_threadName = name ? intern(name) : nullptr;
     if (!name) return;
+    t_registration.add(t_threadName);
 #ifdef _WIN32
     const std::string utf8(name);
     std::wstring wide(utf8.begin(), utf8.end());

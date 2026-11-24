@@ -37,6 +37,8 @@ private:
     void drawCounters(const profiler::Frame& frame);
     // Modules and Memory views (ProfilerViews.cpp)
     void drawModules();
+    void drawSamples(size_t firstFrame, size_t count);
+    int selectedFunction_ = -1;
     void drawMemory();
     void takeMemorySnapshot();
     std::set<std::string> hiddenModules_;

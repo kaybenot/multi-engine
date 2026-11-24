@@ -62,6 +62,22 @@ public static unsafe class Profiler
         Native.Api->ProfileCounter(Interned.Get(name), value);
     }
 
+    /// <summary>Engine internals: the zone deep profiling puts at the start of every method of the game's scripts
+    /// (the Profiler window's "Deep C# profiling" rebuilds them with it). Not for game code.</summary>
+    /// <param name="site">The method's site, made at the first call while recording.</param>
+    /// <param name="name">"Type.Method".</param>
+    /// <param name="file">The script.</param>
+    /// <param name="line">The method's line.</param>
+    /// <returns>The zone, ended when disposed.</returns>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static ProfilerZone Deep(ref nint site, string name, string file, int line)
+    {
+        if (Native.Api == null || Native.Api->ProfileActive() == 0) return default;
+        if (site == 0) site = Sites.GetOrAdd(new SiteKey(name, file, line), static (k, m) => MakeSite(k, m), name);
+        Native.Api->ProfileBeginSite((void*)site);
+        return new ProfilerZone(true, GC.GetAllocatedBytesForCurrentThread());
+    }
+
     private static IntPtr MakeSite(SiteKey k, string member)
     {
         Span<byte> n = stackalloc byte[256], f = stackalloc byte[512], m = stackalloc byte[256];

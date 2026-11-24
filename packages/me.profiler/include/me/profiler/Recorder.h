@@ -17,6 +17,8 @@
 
 namespace me::profiler {
 
+class Sampler;
+
 class Recorder final : public profiling::Sink, public profiling::Controller {
 public:
     // One per process: profiling scopes may run on any thread at any time.
@@ -34,7 +36,13 @@ public:
     size_t frameCount() const;
     uint64_t framesRecorded() const { return framesRecorded_; }  // ever, including dropped ones
     // Everything recorded so far (or since the last clear) as a capture.
-    Capture snapshot() const;
+    // `withSamples`: also the C++ samples with their symbols (slower: the live view leaves them out).
+    Capture snapshot(bool withSamples = true) const;
+    /// C++ sampling (Windows x64): the engine's named threads' call stacks `hz` times a second while
+    /// recording, shown as functions with the time they took (PDB symbols). Costs ~3-5% CPU at 1 kHz.
+    void setSampling(bool on, uint32_t hz = 1000);
+    bool sampling() const { return samplingWanted_; }
+    static bool samplingAvailable();
 
     // ---- Sink
     void begin(const profiling::ZoneDesc* zone) override;
@@ -48,7 +56,8 @@ public:
     void gpu(const profiling::GpuZone& zone) override;
 
 private:
-    Recorder() = default;
+    Recorder();
+    ~Recorder() override;
     struct RecZone {
         const char* name;
         const profiling::ZoneDesc* desc;  // null: a zone named at run time
@@ -64,6 +73,7 @@ private:
         uint16_t index = 0;
         uint32_t generation = 0;  // recordings started; old data is dropped on a new one
         const char* name = nullptr;  // profiling::setThreadName
+        uint64_t osId = 0;
         std::vector<RecZone> open;   // stack (end not set yet)
         std::vector<RecZone> done;
         std::vector<std::pair<const char*, double>> counters;
@@ -91,6 +101,9 @@ private:
     mutable std::mutex mutex_;  // frames_, threads_
     std::deque<RecFrame> frames_;
     std::vector<std::unique_ptr<ThreadBuffer>> threads_;  // never shrinks: thread_local pointers stay valid
+    std::unique_ptr<Sampler> sampler_;
+    bool samplingWanted_ = false;
+    uint32_t samplingHz_ = 1000;
 };
 
 // "2026-11-09 14:03:12" and "20261109-140312" (file names) for captures.

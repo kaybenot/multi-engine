@@ -258,7 +258,10 @@ void EditorApp::writeEngineProps() {
     text << "<Project>\n  <!-- Written by the Multi Engine editor: where the engine is on this machine, and the C# assemblies of\n"
             "       the packages this project uses (Project Settings > Packages / Package Manager). -->\n"
             "  <PropertyGroup>\n    <MultiEngineDir>"
-         << engine << "</MultiEngineDir>\n  </PropertyGroup>\n  <ItemGroup>\n";
+         << engine << "</MultiEngineDir>\n  </PropertyGroup>\n"
+            "  <!-- Deep profiling of the scripts (Profiler window): written while it is on, never in game builds. -->\n"
+            "  <Import Project=\"$(MSBuildThisFileDirectory)DeepProfile.props\" Condition=\"Exists('$(MSBuildThisFileDirectory)DeepProfile.props')\" />\n"
+            "  <ItemGroup>\n";
 #ifdef ME_WITH_DOTNET
     for (const fs::path& assembly : ManagedModule::packageAssemblies(packages_, options_.managedDir))
         text << "    <Reference Include=\"" << pathToUtf8(assembly.stem()) << "\">\n      <HintPath>" << pathToUtf8(fs::absolute(assembly).make_preferred())

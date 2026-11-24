@@ -1,0 +1,21 @@
+<Project>
+  <!-- Deep profiling of a game's scripts (Profiler window: Deep C# profiling). Imported by the project's
+       Library/DeepProfile.props, which the editor writes while it is on: before the compiler runs, the
+       scripts are copied to obj/ with a profiler zone at the start of every method (Engine.Tools
+       instrument) and the copies are compiled instead. Game builds never have it (the file is only in the
+       editor's Library/), and the editor's own scripts (Game.Editor) are left as they are. -->
+  <Target Name="MultiEngineDeepProfile" BeforeTargets="CoreCompile"
+          Condition="'$(MultiEngineDeepProfile)' == 'true' and '$(MSBuildProjectName)' != 'Game.Editor'">
+    <PropertyGroup>
+      <_MeDeepDir>$(IntermediateOutputPath)deep</_MeDeepDir>  <!-- no trailing slash: it would quote the next argument -->
+      <_MeDeepList>$(IntermediateOutputPath)deep.files</_MeDeepList>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_MeDeepList)" Lines="@(Compile->'%(FullPath)')" Overwrite="true" />
+    <Exec Command="dotnet &quot;$(MultiEngineDir)\bin\tools\Engine.Tools.dll&quot; instrument &quot;$(_MeDeepList)&quot; &quot;$(_MeDeepDir)&quot; $(MSBuildProjectName)" />
+    <ItemGroup>
+      <_MeDeepCompile Include="$(_MeDeepDir)\*.cs" />
+      <Compile Remove="@(Compile)" />
+      <Compile Include="@(_MeDeepCompile)" />
+    </ItemGroup>
+  </Target>
+</Project>

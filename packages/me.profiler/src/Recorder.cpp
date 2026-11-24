@@ -1,5 +1,7 @@
 #include "me/profiler/Recorder.h"
 
+#include "Sampler.h"
+
 #include <algorithm>
 #include <ctime>
 #include <string>
@@ -25,6 +27,7 @@ Recorder::ThreadBuffer& Recorder::buffer() {
         std::lock_guard lock(mutex_);
         auto buf = std::make_unique<ThreadBuffer>();
         buf->index = static_cast<uint16_t>(threads_.size());
+        buf->osId = profiling::currentThreadId();
         local = buf.get();
         threads_.push_back(std::move(buf));
     }
@@ -53,11 +56,16 @@ void Recorder::start(const char* frameTrack, uint32_t maxFrames) {
     }
     recording_ = true;
     profiling::setGpuTimeline(true);
+    if (samplingWanted_ && Sampler::available()) {
+        if (!sampler_) sampler_ = std::make_unique<Sampler>();
+        sampler_->start(samplingHz_);
+    }
     profiling::addReceiver(this);
 }
 
 void Recorder::stop() {
     recording_ = false;
+    if (sampler_) sampler_->stop();
     profiling::setGpuTimeline(false);
     profiling::removeReceiver(this);
 }
@@ -174,7 +182,24 @@ void Recorder::frame(const char* track) {
     while (frames_.size() > maxFrames_) frames_.pop_front();
 }
 
-Capture Recorder::snapshot() const {
+Recorder::Recorder() = default;
+Recorder::~Recorder() = default;
+
+bool Recorder::samplingAvailable() { return Sampler::available(); }
+
+void Recorder::setSampling(bool on, uint32_t hz) {
+    samplingWanted_ = on && Sampler::available();
+    samplingHz_ = hz;
+    if (!recording_) return;
+    if (samplingWanted_) {
+        if (!sampler_) sampler_ = std::make_unique<Sampler>();
+        if (!sampler_->running()) sampler_->start(samplingHz_);
+    } else if (sampler_) {
+        sampler_->stop();
+    }
+}
+
+Capture Recorder::snapshot(bool withSamples) const {
     Capture c;
     c.source = source_;
     c.frameTrack = frameTrack_;
@@ -244,6 +269,46 @@ Capture Recorder::snapshot() const {
     }
     std::sort(c.gpuZones.begin(), c.gpuZones.end(), [](const GpuZone& a, const GpuZone& b) { return a.start != b.start ? a.start < b.start : a.depth < b.depth; });
     if (!c.gpuZones.empty()) c.gpuClock = profiling::gpuClockNote();
+    // C++ samples: on the capture's clock, threads by their OS id, functions from the PDBs
+    if (withSamples && sampler_ && !frames_.empty()) {
+        const int64_t origin = std::chrono::duration_cast<std::chrono::nanoseconds>(origin_.time_since_epoch()).count() + static_cast<int64_t>(base);
+        std::unordered_map<uint64_t, uint16_t> threadOf;
+        for (const auto& t : threads_) threadOf.emplace(t->osId, t->index);
+        std::unordered_map<uint64_t, uint32_t> functionOfPc;
+        std::unordered_map<std::string, uint32_t> functionOfName;
+        auto functionIndex = [&](uint64_t pc) {
+            if (auto it = functionOfPc.find(pc); it != functionOfPc.end()) return it->second;
+            Sampler::Symbol sym;
+            Sampler::resolve(pc, sym);
+            std::string key = sym.name.empty() ? "[" + (sym.module.empty() ? std::string("unknown") : sym.module) + "]" : sym.name;
+            const std::string id = key + "|" + sym.module;
+            uint32_t f;
+            if (auto it = functionOfName.find(id); it != functionOfName.end()) {
+                f = it->second;
+            } else {
+                f = static_cast<uint32_t>(c.functions.size());
+                c.functions.push_back({key, sym.module, sym.file, sym.line});
+                functionOfName.emplace(id, f);
+            }
+            functionOfPc.emplace(pc, f);
+            return f;
+        };
+        for (const Sampler::RawSample& r : sampler_->samples(origin)) {
+            auto t = threadOf.find(r.thread);
+            uint16_t thread;
+            if (t != threadOf.end()) {
+                thread = t->second;
+            } else {  // a named thread that recorded no zone: a lane of its own
+                thread = static_cast<uint16_t>(c.threads.size());
+                c.threads.push_back("Thread " + std::to_string(r.thread));
+                threadOf.emplace(r.thread, thread);
+            }
+            Sample s{thread, static_cast<uint64_t>(r.time - origin), static_cast<uint32_t>(c.sampleStacks.size()), r.count};
+            for (uint8_t k = 0; k < r.count; ++k) c.sampleStacks.push_back(functionIndex(r.pcs[k]));
+            c.samples.push_back(s);
+        }
+        c.sampleIntervalMs = static_cast<double>(sampler_->interval().count()) / 1000.0;
+    }
     // The thread that cuts frames is the main thread: name it after the track (unless it has a name).
     if (!c.threads.empty() && !c.frameTrack.empty() && !threads_[0]->name) c.threads[0] = c.frameTrack + " (main)";
     return c;

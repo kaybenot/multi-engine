@@ -37,6 +37,20 @@ struct GpuZone {
     uint64_t start = 0, end = 0;
     uint64_t duration() const { return end - start; }
 };
+// A sampled call stack (version 3, C++ sampling): its functions innermost first,
+// Capture::sampleStacks[first .. first + count) as indices into Capture::functions.
+struct Sample {
+    uint16_t thread = 0;
+    uint64_t time = 0;  // ns, the capture's clock
+    uint32_t first = 0;
+    uint16_t count = 0;
+};
+struct SampledFunction {
+    std::string name;    // "me::render::SceneRenderer::render"; "[module]" without symbols (C#, drivers)
+    std::string module;  // "me.render.universal"
+    std::string file;
+    uint32_t line = 0;
+};
 struct ZoneArg {
     bool isText = false;
     std::string text;
@@ -77,7 +91,11 @@ struct Capture {
     std::vector<ZoneSource> sources;     // per name (may be shorter than names: unknown)
     std::vector<ZoneArg> args;
     std::vector<CounterInfo> counterInfo;  // per name (may be shorter than names)
-    std::vector<GpuZone> gpuZones;       // sorted by start; may begin before the first frame (late results)
+    std::vector<GpuZone> gpuZones;
+    std::vector<Sample> samples;           // sorted by time
+    std::vector<uint32_t> sampleStacks;
+    std::vector<SampledFunction> functions;
+    double sampleIntervalMs = 0;           // between two samples of one thread       // sorted by start; may begin before the first frame (late results)
     std::string gpuClock;                // how GPU times were put on the CPU's clock (empty: no GPU track)
 
     const CounterInfo* counterMeta(uint32_t name) const { return name < counterInfo.size() && counterInfo[name].known() ? &counterInfo[name] : nullptr; }
@@ -105,6 +123,17 @@ struct ZoneStats {
     int64_t allocBytes = -1;  // managed allocations inside (-1: not measured)
 };
 std::vector<ZoneStats> summarize(const Capture& capture, size_t firstFrame, size_t frameCount);
+// The innermost zone open on `thread` at `time` (its name index), or UINT32_MAX.
+uint32_t zoneAt(const Capture& capture, uint16_t thread, uint64_t time);
+// Functions in the samples of a frame range: self (the innermost frame) and total (anywhere in the
+// stack, once per sample), and the zone they spent most samples in.
+struct FunctionStats {
+    uint32_t function = 0;
+    uint32_t selfSamples = 0, totalSamples = 0;
+    uint32_t zone = UINT32_MAX;  // name index of the zone with the most of its samples
+    uint32_t zoneSamples = 0;
+};
+std::vector<FunctionStats> sampledFunctions(const Capture& capture, size_t firstFrame, size_t frameCount);
 
 // Who calls a zone / what it calls (the zone it is nested in on its thread), over frames: name =
 // UINT32_MAX for "top level"; ms: the time of the called zone.

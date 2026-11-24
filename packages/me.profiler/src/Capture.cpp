@@ -93,6 +93,21 @@ bool Capture::save(const fs::path& file, std::string* error) const {
         j["gpu"] = std::move(g);
         j["gpuClock"] = gpuClock;
     }
+    if (!samples.empty()) {  // C++ sampling: [thread, time, first, count, ...], stacks, functions
+        json sm = json::array();
+        for (const Sample& s : samples) {
+            sm.push_back(s.thread);
+            sm.push_back(s.time);
+            sm.push_back(s.first);
+            sm.push_back(s.count);
+        }
+        j["samples"] = std::move(sm);
+        j["sampleStacks"] = sampleStacks;
+        json fn = json::array();
+        for (const SampledFunction& sf : functions) fn.push_back(json::array({sf.name, sf.module, sf.file, sf.line}));
+        j["functions"] = std::move(fn);
+        j["sampleInterval"] = sampleIntervalMs;
+    }
 
     std::error_code ec;
     if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
@@ -180,6 +195,19 @@ bool Capture::load(const fs::path& file, Capture& out, std::string* error) {
             }
             c.gpuClock = j.value("gpuClock", "");
         }
+        if (j.contains("samples")) {
+            for (const auto& f : j.at("functions"))
+                c.functions.push_back({f.at(0).get<std::string>(), f.at(1).get<std::string>(), f.at(2).get<std::string>(), f.at(3).get<uint32_t>()});
+            c.sampleStacks = j.at("sampleStacks").get<std::vector<uint32_t>>();
+            for (uint32_t s : c.sampleStacks)
+                if (s >= c.functions.size()) throw std::runtime_error("sample out of range");
+            const json& sm = j["samples"];
+            for (size_t i = 0; i + 3 < sm.size(); i += 4) {
+                Sample s{sm[i].get<uint16_t>(), sm[i + 1].get<uint64_t>(), sm[i + 2].get<uint32_t>(), sm[i + 3].get<uint16_t>()};
+                if (size_t{s.first} + s.count <= c.sampleStacks.size()) c.samples.push_back(s);
+            }
+            c.sampleIntervalMs = j.value("sampleInterval", 1.0);
+        }
         // Validate indices so a damaged file cannot crash the viewer.
         for (const Frame& fr : c.frames)
             if (size_t{fr.firstZone} + fr.zoneCount > c.zones.size() || size_t{fr.firstCounter} + fr.counterCount > c.counters.size())
@@ -238,6 +266,58 @@ bool Capture::exportChromeTrace(const fs::path& file, std::string* error) const 
     }
     out << json{{"traceEvents", events}, {"displayTimeUnit", "ms"}}.dump();
     return static_cast<bool>(out);
+}
+
+uint32_t zoneAt(const Capture& capture, uint16_t thread, uint64_t time) {
+    // the frame containing the time, then its zones of that thread (sorted by thread, start)
+    auto fr = std::upper_bound(capture.frames.begin(), capture.frames.end(), time, [](uint64_t t, const Frame& f) { return t < f.start; });
+    if (fr == capture.frames.begin()) return UINT32_MAX;
+    --fr;
+    uint32_t best = UINT32_MAX;
+    int depth = -1;
+    for (uint32_t i = 0; i < fr->zoneCount; ++i) {
+        const Zone& z = capture.zones[fr->firstZone + i];
+        if (z.thread != thread || z.start > time || z.end < time) continue;
+        if (static_cast<int>(z.depth) > depth) {
+            depth = z.depth;
+            best = z.name;
+        }
+    }
+    return best;
+}
+
+std::vector<FunctionStats> sampledFunctions(const Capture& capture, size_t firstFrame, size_t frameCount) {
+    std::vector<FunctionStats> out;
+    if (capture.samples.empty() || firstFrame >= capture.frames.size()) return out;
+    const size_t last = std::min(capture.frames.size(), firstFrame + frameCount) - 1;
+    const uint64_t from = capture.frames[firstFrame].start, to = capture.frames[last].end;
+    std::unordered_map<uint32_t, size_t> index;
+    std::unordered_map<uint64_t, uint32_t> zoneSamples;  // function << 32 | zone -> samples
+    std::vector<uint32_t> seen;
+    auto it = std::lower_bound(capture.samples.begin(), capture.samples.end(), from, [](const Sample& s, uint64_t t) { return s.time < t; });
+    for (; it != capture.samples.end() && it->time <= to; ++it) {
+        seen.clear();
+        const uint32_t zone = zoneAt(capture, it->thread, it->time);
+        for (uint32_t k = 0; k < it->count; ++k) {
+            const uint32_t f = capture.sampleStacks[it->first + k];
+            if (std::find(seen.begin(), seen.end(), f) != seen.end()) continue;  // recursion: once per sample
+            seen.push_back(f);
+            auto [pos, fresh] = index.emplace(f, out.size());
+            if (fresh) out.push_back({f, 0, 0, UINT32_MAX, 0});
+            FunctionStats& st = out[pos->second];
+            ++st.totalSamples;
+            if (k == 0) ++st.selfSamples;
+            if (zone != UINT32_MAX) ++zoneSamples[(uint64_t{f} << 32) | zone];
+        }
+    }
+    for (const auto& [key, n] : zoneSamples) {
+        FunctionStats& st = out[index[static_cast<uint32_t>(key >> 32)]];
+        if (n > st.zoneSamples) {
+            st.zoneSamples = n;
+            st.zone = static_cast<uint32_t>(key & 0xFFFFFFFFu);
+        }
+    }
+    return out;
 }
 
 std::vector<ZoneStats> summarize(const Capture& capture, size_t firstFrame, size_t frameCount) {

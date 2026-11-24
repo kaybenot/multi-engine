@@ -2491,6 +2491,67 @@ void busyWait(double ms) {
 }
 }  // namespace
 
+// C++ sampling (Windows x64): the call stacks of named threads while recording, functions named from
+// the PDBs, each sample in the zone that was open on its thread.
+namespace {
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
+double sampledHotFunction(int rounds) {
+    volatile double x = 1.0;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(rounds);
+    while (std::chrono::steady_clock::now() < end)
+        for (int i = 0; i < 1000; ++i) x = x * 1.0000001 + 0.5;
+    return x;
+}
+}  // namespace
+
+static void testSampling() {
+    auto& recorder = profiler::Recorder::instance();
+    if (!profiler::Recorder::samplingAvailable()) {
+        std::printf("  skipped (sampling: Windows x64 only)\n");
+        return;
+    }
+    profiling::setThreadName("Main");  // only named threads are sampled
+    recorder.setSampling(true, 1000);
+    recorder.start("Test", 100);
+    for (int f = 0; f < 6; ++f) {
+        ME_PROFILE_FRAME("Test");
+        ME_PROFILE_SCOPE("Test sampled zone");
+        sampledHotFunction(40);
+    }
+    ME_PROFILE_FRAME("Test");
+    recorder.stop();
+    recorder.setSampling(false);
+    const profiler::Capture c = recorder.snapshot();
+    std::printf("  %zu samples, %zu functions, every %.2f ms\n", c.samples.size(), c.functions.size(), c.sampleIntervalMs);
+    CHECK(c.samples.size() >= 100);  // ~240 ms at 1 kHz
+    int hot = -1;
+    for (size_t i = 0; i < c.functions.size(); ++i)
+        if (c.functions[i].name.find("sampledHotFunction") != std::string::npos) hot = static_cast<int>(i);
+    CHECK(hot >= 0);  // the name comes from engine_tests.pdb
+    if (hot < 0) return;
+    CHECK(c.functions[static_cast<size_t>(hot)].file.find("engine_tests.cpp") != std::string::npos);
+    const auto stats = profiler::sampledFunctions(c, 0, c.frames.size());
+    const int zone = c.findName("Test sampled zone");
+    bool attributed = false;
+    for (const auto& f : stats)
+        if (f.function == static_cast<uint32_t>(hot)) {
+            CHECK(f.totalSamples >= 50);
+            attributed = static_cast<int>(f.zone) == zone && f.zoneSamples * 10 >= f.totalSamples * 8;  // most in its zone
+        }
+    CHECK(attributed);
+    // saved and loaded with the recording
+    namespace fs = std::filesystem;
+    const fs::path file = fs::temp_directory_path() / "me_test_samples.meprof";
+    std::string error;
+    CHECK(c.save(file, &error));
+    profiler::Capture loaded;
+    CHECK(profiler::Capture::load(file, loaded, &error));
+    CHECK(loaded.samples.size() == c.samples.size() && loaded.functions.size() == c.functions.size() && loaded.sampleStacks == c.sampleStacks);
+    fs::remove(file);
+}
+
 static void testPerformance() {
     namespace fs = std::filesystem;
     // built-in statistics have their fixed ids and names
@@ -4207,6 +4268,7 @@ int main(int argc, char** argv) {
         {"profiler", testProfiler},
         {"profiler details", testProfilerDetails},
         {"performance", testPerformance},
+        {"C++ sampling", testSampling},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},

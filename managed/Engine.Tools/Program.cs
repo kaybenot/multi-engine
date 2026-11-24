@@ -94,6 +94,8 @@ internal static class Program
                     Console.WriteLine($"Documentation: {pages} pages -> {Path.Combine(output, "index.html")}");
                     return 0;
                 }
+                case "instrument" when args.Length >= 4:  // deep profiling (DeepProfile.targets)
+                    return DeepProfile.Run(args[1], args[2], args[3]);
                 case "lint":
                 {
                     if (args.Length < 2 || args[1].StartsWith("--"))

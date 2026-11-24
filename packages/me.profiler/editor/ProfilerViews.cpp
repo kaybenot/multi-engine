@@ -12,6 +12,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/profiler/Recorder.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rhi/Debug.h"
 
@@ -163,6 +164,98 @@ void ProfilerEditor::drawModules() {
             ImGui::PopID();
         }
         ImGui::PopID();
+    }
+    ImGui::EndChild();
+}
+
+// ============================================================================ samples
+
+void ProfilerEditor::drawSamples(size_t firstFrame, size_t count) {
+    if (capture_.samples.empty()) {
+        ImGui::TextWrapped("%s", live_ && profiler::Recorder::instance().recording()
+                                     ? tr("The samples are shown when the recording stops.")
+                                     : tr("No samples: turn on C++ sampling and record. Every C++ function of the engine's threads then shows with the time it took, also where there are no zones."));
+        return;
+    }
+    const auto stats = profiler::sampledFunctions(capture_, firstFrame, count);
+    uint32_t samples = 0;
+    for (const auto& s : stats) samples += s.selfSamples;
+    const double ms = capture_.sampleIntervalMs;
+    ImGui::TextDisabled("%s", trf("{} samples of {} threads every {:.2f} ms; time = samples x interval (per frame on average).", samples,
+                                  capture_.threads.size(), ms)
+                                  .c_str());
+    std::vector<const profiler::FunctionStats*> order;
+    for (const auto& s : stats)
+        if (!search_[0] || capture_.functions[s.function].name.find(search_) != std::string::npos) order.push_back(&s);
+    std::sort(order.begin(), order.end(), [](const auto* a, const auto* b) { return a->selfSamples != b->selfSamples ? a->selfSamples > b->selfSamples : a->totalSamples > b->totalSamples; });
+    const double frames = static_cast<double>(std::max<size_t>(count, 1));
+    ImGui::BeginChild("samples", ImVec2(0, selectedFunction_ >= 0 ? ImGui::GetContentRegionAvail().y * 0.62f : 0));
+    if (ImGui::BeginTable("functions", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn(tr("Function"), ImGuiTableColumnFlags_WidthStretch, 3.0f);
+        ImGui::TableSetupColumn(tr("Module"));
+        ImGui::TableSetupColumn(tr("Self"));
+        ImGui::TableSetupColumn(tr("Total"));
+        ImGui::TableSetupColumn(tr("Samples"));
+        ImGui::TableSetupColumn(tr("Mostly in zone"), ImGuiTableColumnFlags_WidthStretch, 1.5f);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < order.size() && i < 400; ++i) {
+            const profiler::FunctionStats& s = *order[i];
+            const profiler::SampledFunction& f = capture_.functions[s.function];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (ImGui::Selectable(f.name.c_str(), selectedFunction_ == static_cast<int>(s.function), ImGuiSelectableFlags_SpanAllColumns))
+                selectedFunction_ = static_cast<int>(s.function);
+            if (ImGui::IsItemHovered() && !f.file.empty()) ImGui::SetTooltip("%s:%u", f.file.c_str(), f.line);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(f.module.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(std::format("{:.3f} ms", s.selfSamples * ms / frames).c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(std::format("{:.3f} ms", s.totalSamples * ms / frames).c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%u", s.totalSamples);
+            ImGui::TableNextColumn();
+            if (s.zone != UINT32_MAX)
+                ImGui::TextUnformatted(std::format("{} ({:.0f}%)", capture_.names[s.zone], 100.0 * s.zoneSamples / std::max(1u, s.totalSamples)).c_str());
+            else
+                ImGui::TextDisabled("%s", tr("outside zones"));
+        }
+        ImGui::EndTable();
+    }
+    ImGui::EndChild();
+    if (selectedFunction_ < 0 || selectedFunction_ >= static_cast<int>(capture_.functions.size())) return;
+    // who calls the selected function and what it calls, from the stacks of these frames
+    std::map<uint32_t, uint32_t> callers, callees;
+    const uint64_t from = capture_.frames[firstFrame].start, to = capture_.frames[std::min(capture_.frames.size(), firstFrame + count) - 1].end;
+    for (const profiler::Sample& s : capture_.samples) {
+        if (s.time < from || s.time > to) continue;
+        for (uint32_t k = 0; k < s.count; ++k) {
+            if (capture_.sampleStacks[s.first + k] != static_cast<uint32_t>(selectedFunction_)) continue;
+            if (k + 1 < s.count) ++callers[capture_.sampleStacks[s.first + k + 1]];
+            if (k > 0) ++callees[capture_.sampleStacks[s.first + k - 1]];
+            break;
+        }
+    }
+    auto list = [&](const char* title, const std::map<uint32_t, uint32_t>& m) {
+        std::vector<std::pair<uint32_t, uint32_t>> v(m.begin(), m.end());
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        ImGui::SeparatorText(title);
+        for (size_t i = 0; i < v.size() && i < 12; ++i) {
+            ImGui::TextUnformatted(std::format("{:8.3f} ms  ", v[i].second * ms / frames).c_str());
+            ImGui::SameLine();
+            if (ImGui::Selectable(std::format("{}##{}{}", capture_.functions[v[i].first].name, title, i).c_str())) selectedFunction_ = static_cast<int>(v[i].first);
+        }
+        if (v.empty()) ImGui::TextDisabled("%s", tr("none"));
+    };
+    ImGui::BeginChild("edges");
+    ImGui::TextUnformatted(capture_.functions[static_cast<size_t>(selectedFunction_)].name.c_str());
+    if (ImGui::BeginTable("edges", 2)) {
+        ImGui::TableNextColumn();
+        list(tr("Called by"), callers);
+        ImGui::TableNextColumn();
+        list(tr("Calls"), callees);
+        ImGui::EndTable();
     }
     ImGui::EndChild();
 }

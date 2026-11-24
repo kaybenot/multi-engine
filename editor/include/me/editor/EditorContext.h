@@ -88,6 +88,8 @@ public:
     virtual void selectFile(const std::filesystem::path& file) = 0;
     virtual void openFile(const std::filesystem::path& file) = 0;  // scene: opens it; script: code editor; ...
     virtual render::SceneRenderer& renderer() = 0;
+    // Builds the project's C# scripts (as Ctrl+R); the result shows in the Console.
+    virtual void buildScripts() = 0;
     virtual const std::string& gpuName() const = 0;
 
     // ---- C#

@@ -134,6 +134,16 @@ void setGpuClockNote(const char* note);  // a string literal
 void setThreadName(const char* name);
 /// The name the calling thread was given, or nullptr.
 const char* threadName();
+/// The operating system's id of the calling thread.
+uint64_t currentThreadId();
+/// The engine's named threads (setThreadName), alive now: the profiler's sampler reads their call
+/// stacks. `handle`: a Windows thread handle (suspend, get context), null elsewhere.
+struct ThreadEntry {
+    uint64_t id = 0;
+    void* handle = nullptr;
+    const char* name = nullptr;
+};
+void forEachThread(void (*fn)(const ThreadEntry& thread, void* user), void* user);
 
 class Scope {
 public:

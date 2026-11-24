@@ -16,6 +16,7 @@ void ProfilerEditor::attach(EditorContext& context) {
     EditorPackage::attach(context);
     const auto& s = context.packageSettings(kModuleId);
     maxFrames_ = s.is_object() ? s.value("maxFrames", 600) : 600;
+    if (s.is_object() && s.value("sampling", false)) profiler::Recorder::instance().setSampling(true);  // C++ sampling stays on between sessions
     cppEditor_ = s.is_object() ? s.value("cppEditor", std::string("code")) : std::string("code");
     profiler::Recorder::instance().setSource("Editor");
 }
@@ -56,7 +57,7 @@ void ProfilerEditor::update(float dt) {
     refreshTimer_ += dt;
     if (refreshTimer_ < 0.25f) return;  // a copy four times a second is plenty for the UI
     refreshTimer_ = 0;
-    capture_ = profiler::Recorder::instance().snapshot();
+    capture_ = profiler::Recorder::instance().snapshot(false);  // C++ samples: when the recording stops
     if (followLatest_ || selected_ >= static_cast<int>(capture_.frames.size())) selected_ = static_cast<int>(capture_.frames.size()) - 1;
 }
 
