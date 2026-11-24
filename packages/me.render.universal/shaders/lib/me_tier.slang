@@ -31,26 +31,32 @@
 //   ME_LOAD(tex, int3(x, y, mip))       ME_LOAD(tex, int4(x, y, layer or z, mip))
 // Slang's WGSL output of Load on a combined sampler is wrong, so WebGPU samples the texel's
 // center at that mip instead (the same value: no filtering happens exactly at a texel center).
+// The sampling stays at the call (only the coordinate comes from a function): WebGPU pairs every
+// texture with every sampler a function samples it with, across all its calls, so one shared
+// sampling function would pair a depth texture with the filtering sampler of another texture
+// (an invalid pipeline). `c` is evaluated twice.
 #if ME_BACKEND_WEBGPU
-float4 meLoad(Sampler2D<float4> t, int3 c)
+float2 meLoadCoord(Sampler2D<float4> t, int3 c)
 {
     uint w, h, levels;
     t.GetDimensions(uint(c.z), w, h, levels);
-    return t.SampleLevel((float2(c.xy) + 0.5) / float2(w, h), float(c.z));
+    return (float2(c.xy) + 0.5) / float2(w, h);
 }
-float4 meLoad(Sampler2DArray<float4> t, int4 c)
+float3 meLoadCoord(Sampler2DArray<float4> t, int4 c)
 {
     uint w, h, layers, levels;
     t.GetDimensions(uint(c.w), w, h, layers, levels);
-    return t.SampleLevel(float3((float2(c.xy) + 0.5) / float2(w, h), float(c.z)), float(c.w));
+    return float3((float2(c.xy) + 0.5) / float2(w, h), float(c.z));
 }
-float4 meLoad(Sampler3D<float4> t, int4 c)
+float3 meLoadCoord(Sampler3D<float4> t, int4 c)
 {
     uint w, h, d, levels;
     t.GetDimensions(uint(c.w), w, h, d, levels);
-    return t.SampleLevel((float3(c.xyz) + 0.5) / float3(w, h, d), float(c.w));
+    return (float3(c.xyz) + 0.5) / float3(w, h, d);
 }
-#define ME_LOAD(t, c) meLoad(t, c)
+float meLoadLevel(int3 c) { return float(c.z); }
+float meLoadLevel(int4 c) { return float(c.w); }
+#define ME_LOAD(t, c) (t).SampleLevel(meLoadCoord(t, c), meLoadLevel(c))
 #else
 #define ME_LOAD(t, c) t.Load(c)
 #endif

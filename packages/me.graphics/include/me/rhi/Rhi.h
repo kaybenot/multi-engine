@@ -634,6 +634,9 @@ struct Caps {
     bool bufferDeviceAddress = false;  // Full only
     bool timestamps = false;           // GPU timing of passes
     float timestampPeriodNs = 1.0f;
+    // The most queries one timestamp pool (createTimestampPool) can have. WebGPU: 4095 (a query set
+    // has at most 4096, one of them the backend's spare); Vulkan: no limit.
+    uint32_t maxTimestampQueries = UINT32_MAX;
     uint32_t uniformOffsetAlignment = 256;  // dynamic / bound uniform buffer offsets
     uint32_t storageOffsetAlignment = 256;
     float maxAnisotropy = 1.0f;

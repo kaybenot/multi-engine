@@ -20,6 +20,8 @@ namespace me::webgpu {
 
 namespace {
 
+constexpr uint32_t kMaxQueriesPerSet = 4096;  // the WebGPU spec's limit of a GPUQuerySet's count
+
 WGPUStringView sv(const char* s) { return WGPUStringView{s, s ? WGPU_STRLEN : 0}; }
 WGPUStringView sv(const std::string& s) { return WGPUStringView{s.data(), s.size()}; }
 std::string text(WGPUStringView s) {
@@ -468,6 +470,7 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     caps_.bufferDeviceAddress = false;
     caps_.timestamps = timestampQueries_;
     caps_.timestampPeriodNs = 1.0f;
+    caps_.maxTimestampQueries = kMaxQueriesPerSet - 1;  // createTimestampPool adds a spare one
     caps_.uniformOffsetAlignment = limits_.minUniformBufferOffsetAlignment;
     caps_.storageOffsetAlignment = limits_.minStorageBufferOffsetAlignment;
     caps_.maxAnisotropy = 16.0f;
@@ -1586,7 +1589,7 @@ void WebGpuDevice::updateSetImpl(rhi::ResourceSet set, std::span<const rhi::Reso
 // ================================================================================ timing
 
 rhi::QueryPool WebGpuDevice::createTimestampPool(uint32_t count) {
-    if (!timestampQueries_) return {};
+    if (!timestampQueries_ || count == 0 || count > caps_.maxTimestampQueries) return {};
     auto* q = new QueryPoolRec;
     q->count = count;
     WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;

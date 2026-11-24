@@ -292,10 +292,12 @@ void RenderGraph::begin(uint32_t frameIndex) {
     slot.frame = frameNumber;
     slot.count = 0;
     slot.reset = false;
-    if (timedNeeded_ > timedCapacity_) {
+    // (passes past the most the device's pool can have are not timed: WebGPU's query sets are small)
+    const uint32_t maxCapacity = device_->caps().maxTimestampQueries / (2 * rhi::Device::kFramesInFlight);
+    if (timedNeeded_ > timedCapacity_ && timedCapacity_ < maxCapacity) {
         // more passes than the pool has: a bigger pool (the other slot's results in flight are lost)
         device_->destroyQueryPool(timestamps_);
-        timedCapacity_ = std::max(timedNeeded_ + timedNeeded_ / 2, timedCapacity_ * 2);
+        timedCapacity_ = std::min(std::max(timedNeeded_ + timedNeeded_ / 2, timedCapacity_ * 2), maxCapacity);
         timestamps_ = device_->createTimestampPool(timedCapacity_ * 2 * rhi::Device::kFramesInFlight);
         for (TimedSlot& s : timed_) s.count = 0;
     }
