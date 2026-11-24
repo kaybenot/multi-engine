@@ -4,19 +4,19 @@ Nagrywa, co silnik robi w każdej klatce - w edytorze, w serwerze i klientach tr
 
 | Widok | Co pokazuje |
 |---|---|
-| **Oś czasu** | każdą klatkę jako zagnieżdżone strefy per wątek (tick serwera, sieć, rozgrywka, każdy system C#, passy renderowania, czekanie na GPU / vsync), z plikiem i linią, tekstem albo liczbą i alokacjami C#; tory **GPU** każdego render graphu z passami i grupami etykiet na zegarze CPU (kliknięcie otwiera pass we Frame Debuggerze) |
-| **Hierarchia**, **Odwrócony** | strefy zakresu klatek według czasu całkowitego albo własnego, GC Alloc, maks., % klatki; wywołujący i wywoływani strefy; wyszukiwanie, próg, najwolniejsze klatki |
+| **Wykres klatek** | klatki jako słupki (czas albo dowolny licznik); klik wybiera klatkę, przeciągnięcie zaznacza zakres dla tabel; dymek rozbija CPU / GPU / czekanie; znaczniki odśmiecania C# i skoków |
+| **Oś czasu** | każdą klatkę jako zagnieżdżone strefy per wątek (tick serwera, sieć, rozgrywka, każdy system C#, passy renderowania, czekanie na GPU / vsync), z plikiem i linią, tekstem albo liczbą i alokacjami C#; klik zaznacza strefę i pokazuje jej szczegóły, podwójny klik przybliża; tory **GPU** każdego render graphu z grupami passów renderera, passami i grupami etykiet na zegarze CPU (szczegóły passa otwierają go we Frame Debuggerze) |
+| **Funkcje** | drzewo wywołań zakresu klatek (całkowity, własny, wywołania, GC Alloc, maks., % klatki), płaska lista z wywołującymi i wywoływanymi albo widok odwrócony; ze stref albo z *próbkowania C++* (Windows: każda funkcja C++ wątków silnika, symbole z plików PDB); wyszukiwanie, próg, najwolniejsze klatki |
 | **Porównanie** | dwa zakresy klatek albo dwa nagrania, strefa po strefie |
-| **Liczniki**, **Moduły** | wartości na klatkę; moduły to grupy, w których pakiety rejestrują swoje metryki (renderowanie, pamięć, sieć, fizyka, nawigacja, audio, animacja, assety, UI, skrypty, twoje pakiety), jako wykresy |
+| **Moduły** | grupy, w których pakiety rejestrują swoje metryki (renderowanie, pamięć, sieć, fizyka, nawigacja, audio, animacja, assety, UI, skrypty, twoje pakiety), jako wykresy; liczniki zaznaczonej klatki |
 | **Pamięć** | migawki: sterty GPU i budżety, każda tekstura i bufor po nazwie, rozmiarze, rodzaju i twórcy, pula render graphu, sterta C#, proces; porównanie dwóch |
-| **Funkcje (próbki)** | z *próbkowaniem C++* (Windows): każda funkcja C++ wątków silnika według czasu własnego i całkowitego, strefa, w której była, wywołujący i wywoływani (symbole z plików PDB) |
-| **Frame Debugger** (osobne okno) | przechwycona klatka: każdy pass, grupa etykiet i polecenie z teksturami przed i po każdym kroku, stan potoku, bufory, odtworzenie do dowolnego polecenia, historia piksela; *Przechwyć w RenderDoc*, gdy edytor działa pod nim |
+| **Frame Debugger** (osobne okno, Ctrl+F11) | przechwycona klatka jako drzewo grafów, grup passów, passów, grup etykiet i poleceń z czasami GPU; tekstury przed i po każdym kroku (linki Pokaż, przypinanie), stan potoku, bufory, odtworzenie do dowolnego polecenia w tle, historia piksela; *Przechwyć w RenderDoc*, gdy edytor działa pod nim |
 
 Strefy kosztują jedno sprawdzenie globalnego wskaźnika, gdy nic nie nagrywa. [Statystyki wydajności](api:Performance) silnika (czas klatki, CPU, GPU, czekanie, pamięć, sieć, metryki pakietów i gier) działają zawsze, także bez tego pakietu; nagranie dostaje je jako liczniki.
 
 ## Przykład użycia
 
-**W edytorze:** Okno → Analiza → **Profiler** (Ctrl+7) → **Nagrywaj**, używaj edytora albo naciśnij Graj, potem **Stop**. Kliknij klatkę na wykresie, żeby ją obejrzeć. *Zapisz...* zachowuje nagranie jako `.meprof`; *Eksportuj dla Perfetto...* zapisuje ślad Chrome dla [ui.perfetto.dev](https://ui.perfetto.dev) albo `chrome://tracing` (z torem GPU jako osobnym procesem). *Próbkowanie C++* i *Głębokie profilowanie C#* na pasku dodają stosy wywołań kodu C++ i strefę w każdej metodzie skryptów gry.
+**W edytorze:** Okno → Analiza → **Profiler** (Ctrl+7) → **Nagrywaj**, używaj edytora albo naciśnij Graj, potem **Stop**. Kliknij klatkę na wykresie, żeby ją obejrzeć. *Plik → Zapisz...* zachowuje nagranie jako `.meprof`; *Eksportuj dla Perfetto...* zapisuje ślad Chrome dla [ui.perfetto.dev](https://ui.perfetto.dev) albo `chrome://tracing` (z torem GPU jako osobnym procesem). *Próbkowanie C++* i *Głębokie profilowanie C#* w menu *Opcje* dodają stosy wywołań kodu C++ i strefę w każdej metodzie skryptów gry.
 
 **W buildach gry:** klient nagrywa po **F9** (drugie naciśnięcie zatrzymuje) do `Profiles/client-*.meprof`; serwer dedykowany z `--profile [sekundy]` do `Profiles/server-*.meprof`. Z `--remote-profiler [port]` (albo Ustawienia projektu → Player → *Zdalny profiler w buildach*) przycisk **Zdalnie...** w edytorze nagrywa działającą grę i czyta jej statystyki; słucha tylko na tym komputerze i wymaga tokenu, który gra wypisuje przy starcie. `--benchmark <sekundy> <plik.csv>` zapisuje statystyki każdej klatki i kończy grę.
 
@@ -51,6 +51,8 @@ void Pathfinder::update() {
     perf::add(searched, count);                            // widok Moduły, statystyki, bindingi Chart
 }
 ```
+
+**Grupy passów** dla drzewa Frame Debuggera i toru GPU: `RGGroup group(graph, "Outline");` w C++, `using (ctx.Group("Outline")) { ... }` w funkcji renderera w C# (rozdział podręcznika, *Grupuj passy*).
 
 `ME_PROFILE_FRAME("Editor" / "Server" / "Client")` oznacza klatki w każdej pętli głównej; zdefiniowanie `ME_PROFILING=0` usuwa wszystkie strefy z kompilacji.
 

@@ -132,9 +132,11 @@ if /i "%ACTION%"=="test" (
         echo Undo w oknach edytora: OK
     )
     rem Frame Debugger coverage: every pass, resource and pipeline of every effect readable by the debugger
-    rem ^(names, labels, no native commands, GPU times^). Needs a GPU: ME_TEST_SKIP_GPU=1 skips it.
+    rem ^(names, labels, no native commands, GPU times^), pass groups and the tree, and the stress test of the
+    rem window's operations ^(replays, previews, pixel history, limits, many captures; --stress-full: every
+    rem command^). Needs a GPU: ME_TEST_SKIP_GPU=1 skips it.
     if not "%ME_TEST_SKIP_GPU%"=="1" (
-        "%BIN%\frame_capture_tests.exe" || ( echo BLAD: pokrycie Frame Debuggera ^(frame_capture_tests^) & exit /b 1 )
+        "%BIN%\frame_capture_tests.exe" --stress || ( echo BLAD: pokrycie Frame Debuggera ^(frame_capture_tests^) & exit /b 1 )
     )
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
