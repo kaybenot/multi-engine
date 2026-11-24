@@ -105,7 +105,7 @@ void ProfilerEditor::drawModules() {
             ImGui::InvisibleButton(id, ImVec2(width, height));
             const bool hovered = ImGui::IsItemHovered();
             ImDrawList* d = ImGui::GetWindowDrawList();
-            d->AddRectFilled(o, ImVec2(o.x + width, o.y + height), IM_COL32(25, 25, 30, 255));
+            d->AddRectFilled(o, ImVec2(o.x + width, o.y + height), ImGui::GetColorU32(ImGuiCol_FrameBg));
             std::vector<std::vector<double>> v(list.size(), std::vector<double>(frames, 0.0));
             double top = 0;
             for (size_t f = 0; f < frames; ++f) {
@@ -137,7 +137,7 @@ void ProfilerEditor::drawModules() {
             // the selected frame
             if (selected_ >= 0) {
                 const float x = o.x + bw * (static_cast<float>(selected_) + 0.5f);
-                d->AddLine(ImVec2(x, o.y), ImVec2(x, o.y + height), IM_COL32(255, 255, 255, 120));
+                d->AddLine(ImVec2(x, o.y), ImVec2(x, o.y + height), ImGui::GetColorU32(ImGuiCol_Text, 0.5f));
             }
             // legend: names and the selected frame's values
             float lx = o.x + 4;
@@ -145,11 +145,11 @@ void ProfilerEditor::drawModules() {
                 const double now = selected_ >= 0 ? v[k][static_cast<size_t>(selected_)] : 0.0;
                 const std::string text = std::format("{} {}", capture_.names[list[k]->name], formatValue(now, list[k]->unit));
                 d->AddRectFilled(ImVec2(lx, o.y + 4), ImVec2(lx + 8, o.y + 12), seriesColor(k));
-                d->AddText(ImVec2(lx + 11, o.y + 1), IM_COL32(220, 220, 220, 255), text.c_str());
+                d->AddText(ImVec2(lx + 11, o.y + 1), ImGui::GetColorU32(ImGuiCol_Text), text.c_str());
                 lx += ImGui::CalcTextSize(text.c_str()).x + 24;
             }
             const std::string topText = formatValue(top, list.empty() ? std::string() : list[0]->unit);
-            d->AddText(ImVec2(o.x + width - ImGui::CalcTextSize(topText.c_str()).x - 4, o.y + 1), IM_COL32(160, 160, 160, 255), topText.c_str());
+            d->AddText(ImVec2(o.x + width - ImGui::CalcTextSize(topText.c_str()).x - 4, o.y + 1), ImGui::GetColorU32(ImGuiCol_TextDisabled), topText.c_str());
             if (hovered && frames > 0) {
                 const size_t f = static_cast<size_t>(std::clamp((ImGui::GetMousePos().x - o.x) / bw, 0.0f, static_cast<float>(frames - 1)));
                 std::string tip = trf("Frame {}", f + 1);
@@ -474,7 +474,7 @@ void ProfilerEditor::drawMemory() {
             if (b) {
                 ImGui::TableNextColumn();
                 const std::string d = delta(now, before);
-                if (!d.empty()) ImGui::TextColored(d[0] == '+' ? ImVec4(1.0f, 0.55f, 0.45f, 1) : ImVec4(0.5f, 0.85f, 0.5f, 1), "%s", d.c_str());
+                if (!d.empty()) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(d[0] == '+' ? ImGui::GetColorU32(ImGuiCol_PlotHistogram) : ImGui::GetColorU32(ImGuiCol_PlotLines)), "%s", d.c_str());
             }
         };
         for (size_t h = 0; h < s.heaps.size(); ++h) {

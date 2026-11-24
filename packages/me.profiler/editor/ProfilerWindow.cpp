@@ -24,14 +24,34 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Whether the editor's theme is light (dark text): colours are made to suit it.
+bool lightTheme() {
+    const ImVec4 text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    return text.x + text.y + text.z < 1.5f;
+}
+
 ImU32 zoneColor(const std::string& name) {
-    // stable pleasant colours per name
+    // a stable hue per name; saturation and brightness suit the theme (the zone's text stays readable)
     uint32_t h = 2166136261u;
     for (char c : name) h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
     float hue = static_cast<float>(h % 360) / 360.0f;
     float r, g, b;
-    ImGui::ColorConvertHSVtoRGB(hue, 0.45f, 0.75f, r, g, b);
+    if (lightTheme()) ImGui::ColorConvertHSVtoRGB(hue, 0.30f, 0.92f, r, g, b);
+    else ImGui::ColorConvertHSVtoRGB(hue, 0.45f, 0.75f, r, g, b);
     return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 1.0f));
+}
+
+// Text on a zone (zones are light in both themes): dark.
+ImU32 zoneTextColor() { return IM_COL32(15, 15, 15, 255); }
+
+// A status colour (good / warning / bad) that reads in the theme.
+ImU32 statusColor(int level) {
+    const bool light = lightTheme();
+    switch (level) {
+        case 0: return light ? IM_COL32(40, 150, 70, 255) : IM_COL32(90, 200, 120, 255);
+        case 1: return light ? IM_COL32(200, 140, 20, 255) : IM_COL32(240, 190, 70, 255);
+        default: return light ? IM_COL32(200, 50, 40, 255) : IM_COL32(235, 90, 80, 255);
+    }
 }
 
 std::string formatMs(double ms) {
@@ -130,7 +150,14 @@ void ProfilerEditor::drawProfiler(bool& open) {
     drawToolbar();
     if (capture_.frames.empty()) {
         ImGui::Spacing();
-        ImGui::TextWrapped("%s", tr("Press Record and use the editor or play the game: every frame is recorded with the time of each part of the engine (server ticks, clients, physics, C# systems, rendering) and counters (draw calls, entities, GPU time). Captures from game builds (F9 in the client, --profile on the server) open with Open."));
+        ImGui::BeginDisabled(profiler::Recorder::instance().recording());
+        if (ImGui::Button(tr("Record"), ImVec2(std::min(260.0f, ImGui::GetContentRegionAvail().x), ImGui::GetFrameHeight() * 2.0f))) startRecording();
+        ImGui::EndDisabled();
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", tr("Press Record and use the editor or play the game: every frame is recorded with the time of each part of the engine (server ticks, clients, physics, C# systems, rendering) and counters (draw calls, entities, GPU time). Captures from game builds (F9 in the client, --profile on the server) open with File > Open."));
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s", tr("Then: drag over the frame graph to choose the frames of the tables, click a zone of the timeline for its details, Functions for the call tree."));
+        ImGui::PopTextWrapPos();
         ImGui::End();
         return;
     }
@@ -150,6 +177,7 @@ void ProfilerEditor::drawProfiler(bool& open) {
         slowestCursor_ = order.empty() ? 0 : slowestCursor_ % static_cast<int>(std::min<size_t>(order.size(), 10));
         if (!order.empty()) selected_ = static_cast<int>(order[static_cast<size_t>(slowestCursor_++)]);
         followLatest_ = false;
+        timelineZone_ = timelineGpu_ = -1;
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Jumps through the 10 slowest frames of the capture."));
     ImGui::SameLine();
@@ -160,38 +188,46 @@ void ProfilerEditor::drawProfiler(bool& open) {
     ImGui::DragFloat("##threshold", &thresholdMs_, 0.01f, 0.0f, 100.0f, tr("> %.2f ms"));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Only zones longer than this (timeline and tables)."));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(120);
-    ImGui::SliderInt(tr("frames in table"), &rangeFrames_, 1, std::max(1, std::min(300, static_cast<int>(capture_.frames.size()))));
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The table shows the average over this many frames, ending with the selected one."));
+    // the frames the tables sum: dragged out on the graph, else this many ending with the selected one
+    const bool dragged = rangeFirst_ >= 0 && rangeLast_ >= rangeFirst_ && rangeLast_ < static_cast<int>(capture_.frames.size());
+    if (dragged) {
+        ImGui::TextDisabled("%s", trf("Tables: frames {} - {}", rangeFirst_ + 1, rangeLast_ + 1).c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Clear range"))) rangeFirst_ = rangeLast_ = -1;
+    } else {
+        ImGui::SetNextItemWidth(70);
+        ImGui::DragInt(tr("frames in tables"), &rangeFrames_, 0.2f, 1, std::max(1, std::min(1000, static_cast<int>(capture_.frames.size()))), "%d",
+                       ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The tables show the average over this many frames, ending with the selected one. Drag over the frame graph to choose a range."));
+    }
+    // left / right: the previous / next frame (when no text field has the keyboard)
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && selected_ > 0) --selected_, followLatest_ = false, timelineZone_ = timelineGpu_ = -1;
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && selected_ + 1 < static_cast<int>(capture_.frames.size()))
+            ++selected_, followLatest_ = false, timelineZone_ = timelineGpu_ = -1;
+    }
 
+    size_t count = static_cast<size_t>(std::clamp(rangeFrames_, 1, selected_ + 1));
+    size_t first = static_cast<size_t>(selected_) + 1 - count;
+    if (dragged) {
+        first = static_cast<size_t>(rangeFirst_);
+        count = static_cast<size_t>(rangeLast_ - rangeFirst_ + 1);
+    }
     if (ImGui::BeginTabBar("views")) {
         if (ImGui::BeginTabItem(tr("Timeline"))) {
             drawTimeline(frame);
             ImGui::EndTabItem();
         }
-        const size_t count = static_cast<size_t>(std::clamp(rangeFrames_, 1, selected_ + 1));
-        const size_t first = static_cast<size_t>(selected_) + 1 - count;
-        if (ImGui::BeginTabItem(tr("Hierarchy"))) {
-            drawHierarchy(first, count);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(tr("Inverted"))) {
-            drawInverted(first, count);
+        if (ImGui::BeginTabItem(tr("Functions"))) {
+            drawFunctions(first, count);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem(tr("Compare"))) {
             drawCompare();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem(tr("Counters"))) {
-            drawCounters(frame);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(tr("Functions (samples)"))) {
-            drawSamples(first, count);
-            ImGui::EndTabItem();
-        }
         if (ImGui::BeginTabItem(tr("Modules"))) {
+            if (ImGui::CollapsingHeader(tr("Counters of the selected frame"))) drawCounters(frame);
             drawModules();
             ImGui::EndTabItem();
         }
@@ -207,14 +243,15 @@ void ProfilerEditor::drawProfiler(bool& open) {
 void ProfilerEditor::drawToolbar() {
     profiler::Recorder& rec = profiler::Recorder::instance();
     const bool recording = rec.recording();
+    // ---- recording: Record / Stop, Clear, how many frames are kept
     if (!recording) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.18f, 0.16f, 1));
+        ImGui::PushStyleColor(ImGuiCol_Button, statusColor(2));
         if (ImGui::Button(tr("Record"))) startRecording();
         ImGui::PopStyleColor();
     } else {
         if (ImGui::Button(tr("Stop"))) stopRecording();
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "%s", tr("REC"));
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(statusColor(2)), "%s", tr("REC"));
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(recording);
@@ -224,67 +261,103 @@ void ProfilerEditor::drawToolbar() {
         live_ = true;
         loadedFile_.clear();
         selected_ = -1;
+        rangeFirst_ = rangeLast_ = -1;
+        timelineZone_ = timelineGpu_ = -1;
     }
+    ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Open..."))) openFileDialog(false, false);
+    ImGui::SetNextItemWidth(80);
+    if (ImGui::DragInt("##kept", &maxFrames_, 10.0f, 60, 100000, tr("%d frames"), ImGuiSliderFlags_AlwaysClamp)) {
+        context_->packageSettings("me.profiler")["maxFrames"] = maxFrames_;
+        context_->saveEditorSettings();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How many frames a recording keeps (the oldest go)."));
+    // ---- File: open, save, export, remote
     ImGui::SameLine();
-    if (ImGui::Button(tr("Remote..."))) ImGui::OpenPopup("remote");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", tr("Record a running game client or dedicated server (started with --remote-profiler, or with Project Settings > Player > Remote profiler) and read its performance statistics"));
+    if (ImGui::Button(tr("File"))) ImGui::OpenPopup("file");
+    bool openRemote = false;
+    if (ImGui::BeginPopup("file")) {
+        if (ImGui::MenuItem(tr("Open..."), nullptr, false, !recording)) openFileDialog(false, false);
+        if (ImGui::MenuItem(tr("Save..."), nullptr, false, !recording && !capture_.frames.empty())) openFileDialog(true, false);
+        if (ImGui::MenuItem(tr("Export for Perfetto..."), nullptr, false, !recording && !capture_.frames.empty())) openFileDialog(true, true);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Chrome trace format: open it in ui.perfetto.dev or chrome://tracing."));
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Remote..."), nullptr, false, !recording)) openRemote = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Record a running game client or dedicated server (started with --remote-profiler, or with Project Settings > Player > Remote profiler) and read its performance statistics"));
+        ImGui::EndPopup();
+    }
+    if (openRemote) ImGui::OpenPopup("remote");
     if (ImGui::BeginPopup("remote")) {
         drawRemote();
         ImGui::EndPopup();
     }
+    // ---- Options: C++ sampling, deep C# profiling, the C++ editor
     ImGui::SameLine();
-    ImGui::BeginDisabled(capture_.frames.empty());
-    if (ImGui::Button(tr("Save..."))) openFileDialog(true, false);
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Export for Perfetto..."))) openFileDialog(true, true);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Chrome trace format: open it in ui.perfetto.dev or chrome://tracing."));
-    ImGui::EndDisabled();
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!profiler::Recorder::samplingAvailable());
-    bool sampling = rec.sampling();
-    if (ImGui::Checkbox(tr("C++ sampling"), &sampling)) {
-        rec.setSampling(sampling);
-        context_->packageSettings("me.profiler")["sampling"] = sampling;
-        context_->saveEditorSettings();
-    }
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", profiler::Recorder::samplingAvailable()
-                                    ? tr("While recording, the call stacks of the engine's threads 1000 times a second: the Functions view shows every C++ function by the time it took, without zones (names from the PDB files; the main thread gets about 5-12% slower while it runs)")
-                                    : tr("Sampling is only available on Windows x64"));
-    ImGui::SameLine();
-    // deep profiling: the project's scripts rebuilt with a zone in every method (Library/DeepProfile.props)
     const fs::path deepProps = context_->project().root / "Library" / "DeepProfile.props";
     std::error_code deepEc;
-    bool deep = fs::exists(deepProps, deepEc);
-    if (ImGui::Checkbox(tr("Deep C# profiling"), &deep)) {
-        if (deep) {
+    const bool deep = fs::exists(deepProps, deepEc);
+    if (ImGui::Button(tr("Options"))) ImGui::OpenPopup("options");
+    if (ImGui::BeginPopup("options")) {
+        ImGui::BeginDisabled(!profiler::Recorder::samplingAvailable());
+        bool sampling = rec.sampling();
+        if (ImGui::Checkbox(tr("C++ sampling"), &sampling)) {
+            rec.setSampling(sampling);
+            context_->packageSettings("me.profiler")["sampling"] = sampling;
+            context_->saveEditorSettings();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", profiler::Recorder::samplingAvailable()
+                                        ? tr("While recording, the call stacks of the engine's threads 1000 times a second: the Functions view shows every C++ function by the time it took, without zones (names from the PDB files; the main thread gets about 5-12% slower while it runs)")
+                                        : tr("Sampling is only available on Windows x64"));
+        bool deepOn = deep;
+        if (ImGui::Checkbox(tr("Deep C# profiling"), &deepOn)) {
+            if (deepOn) confirmDeep_ = true;  // asks first: it rebuilds the scripts
+            else {
+                fs::remove(deepProps, deepEc);
+                context_->buildScripts();  // the scripts again, without the zones
+            }
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Rebuilds the game's scripts with a profiler zone in every method (async methods and iterators excepted): the "
+                                       "profiler shows all of the game's C# code without Profiler.Zone. Slows the scripts down a lot while recording; "
+                                       "game builds never have it. Turn it off to build the scripts as usual."));
+        char editor[96];
+        std::snprintf(editor, sizeof editor, "%s", cppEditor_.c_str());
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::InputText(tr("C++ editor"), editor, sizeof editor)) {
+            cppEditor_ = editor;
+            context_->packageSettings("me.profiler")["cppEditor"] = cppEditor_;
+            context_->saveEditorSettings();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The command that opens C++ files at a line (code, cursor, ...): Ctrl+click on a zone."));
+        ImGui::EndPopup();
+    }
+    if (confirmDeep_) {
+        ImGui::OpenPopup("deep?");
+        confirmDeep_ = false;
+    }
+    if (ImGui::BeginPopupModal("deep?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+        ImGui::TextUnformatted(tr("Deep C# profiling rebuilds the game's scripts with a zone in every method. The scripts get much slower while the profiler records (game builds never have it). Rebuild the scripts now?"));
+        ImGui::PopTextWrapPos();
+        if (ImGui::Button(tr("Rebuild with deep profiling"))) {
             std::ofstream out(deepProps, std::ios::binary | std::ios::trunc);
             out << "<Project>\n  <!-- Written by the editor's Profiler: deep profiling of the scripts is on (never in game builds). -->\n"
                    "  <PropertyGroup>\n    <MultiEngineDeepProfile>true</MultiEngineDeepProfile>\n  </PropertyGroup>\n"
                    "  <Import Project=\"$(MultiEngineDir)/managed/DeepProfile.targets\" />\n</Project>\n";
-        } else {
-            fs::remove(deepProps, deepEc);
+            out.close();
+            context_->buildScripts();
+            ImGui::CloseCurrentPopup();
         }
-        context_->buildScripts();  // the scripts again, with or without the zones
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", tr("Rebuilds the game's scripts with a profiler zone in every method (async methods and iterators excepted): the "
-                                   "profiler shows all of the game's C# code without Profiler.Zone. Slows the scripts down a lot while recording; "
-                                   "game builds never have it. Turn it off to build the scripts as usual."));
     if (deep) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "%s", tr("deep: C# slower"));
-    }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(110);
-    if (ImGui::DragInt(tr("frames kept"), &maxFrames_, 10.0f, 60, 100000, "%d", ImGuiSliderFlags_AlwaysClamp)) {
-        context_->packageSettings("me.profiler")["maxFrames"] = maxFrames_;
-        context_->saveEditorSettings();
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(statusColor(1)), "%s", tr("deep: C# slower"));
     }
     ImGui::SameLine();
     if (!live_) ImGui::TextDisabled("%s", trf("file: {}  ({}, {})", loadedFile_, capture_.source, capture_.created).c_str());
@@ -304,63 +377,116 @@ void ProfilerEditor::drawFrameGraph() {
             if (ImGui::Selectable(capture_.names[static_cast<size_t>(c)].c_str(), graphCounter_ == c)) graphCounter_ = c;
         ImGui::EndCombo();
     }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", tr("click: a frame, drag: the frames of the tables"));
     const size_t n = capture_.frames.size();
     std::vector<float> values(n);
     float maxValue = graphCounter_ < 0 ? 33.4f : 1.0f;
+    double sum = 0;
     for (size_t i = 0; i < n; ++i) {
         const profiler::Frame& f = capture_.frames[i];
         values[i] = graphCounter_ < 0 ? static_cast<float>(f.milliseconds()) : static_cast<float>(capture_.counter(f, static_cast<uint32_t>(graphCounter_)));
         maxValue = std::max(maxValue, values[i]);
+        sum += values[i];
     }
+    const float average = n ? static_cast<float>(sum / static_cast<double>(n)) : 0.0f;
+    const int gcName = capture_.findName("GC collections");
     const float height = 90.0f;
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
     ImGui::InvisibleButton("graph", ImVec2(width, height));
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), IM_COL32(25, 25, 30, 255));
+    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), ImGui::GetColorU32(ImGuiCol_FrameBg));
     auto yOf = [&](float v) { return origin.y + height - (v / maxValue) * (height - 4.0f); };
+    const ImU32 grid = ImGui::GetColorU32(ImGuiCol_Border);
     if (graphCounter_ < 0)
         for (float ms : {16.67f, 33.33f}) {
             float y = yOf(ms);
-            draw->AddLine(ImVec2(origin.x, y), ImVec2(origin.x + width, y), IM_COL32(255, 255, 255, 40));
-            draw->AddText(ImVec2(origin.x + 2, y - 13), IM_COL32(255, 255, 255, 90), ms < 20 ? "60 FPS" : "30 FPS");
+            draw->AddLine(ImVec2(origin.x, y), ImVec2(origin.x + width, y), grid);
+            draw->AddText(ImVec2(origin.x + 2, y - 13), ImGui::GetColorU32(ImGuiCol_TextDisabled), ms < 20 ? "60 FPS" : "30 FPS");
         }
     const float barWidth = width / static_cast<float>(std::max<size_t>(n, 1));
+    auto frameAt = [&](float x) { return static_cast<int>(std::clamp((x - origin.x) / barWidth, 0.0f, static_cast<float>(n ? n - 1 : 0))); };
+    // the range the tables use
+    const bool dragged = rangeFirst_ >= 0 && rangeLast_ >= rangeFirst_;
+    int lo = dragged ? rangeFirst_ : std::max(0, selected_ + 1 - std::max(rangeFrames_, 1));
+    int hi = dragged ? rangeLast_ : selected_;
+    if (dragStart_ >= 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        lo = std::min(dragStart_, frameAt(ImGui::GetMousePos().x));
+        hi = std::max(dragStart_, frameAt(ImGui::GetMousePos().x));
+    }
+    if (hi >= lo && n) {
+        const ImVec4 sel = ImGui::GetStyleColorVec4(ImGuiCol_TextSelectedBg);
+        draw->AddRectFilled(ImVec2(origin.x + barWidth * static_cast<float>(lo), origin.y), ImVec2(origin.x + barWidth * static_cast<float>(hi + 1), origin.y + height),
+                            ImGui::ColorConvertFloat4ToU32(sel));
+    }
     for (size_t i = 0; i < n; ++i) {
         float x0 = origin.x + barWidth * static_cast<float>(i);
         float x1 = std::max(x0 + 1.0f, x0 + barWidth - (barWidth > 3 ? 1.0f : 0.0f));
-        ImU32 color = IM_COL32(90, 170, 240, 255);
-        if (graphCounter_ < 0) color = values[i] > 33.4f ? IM_COL32(235, 90, 80, 255) : values[i] > 16.7f ? IM_COL32(240, 190, 70, 255) : IM_COL32(90, 200, 120, 255);
-        if (static_cast<int>(i) == selected_) color = IM_COL32(255, 255, 255, 255);
+        ImU32 color = ImGui::GetColorU32(ImGuiCol_PlotHistogram);
+        if (graphCounter_ < 0) color = statusColor(values[i] > 33.4f ? 2 : values[i] > 16.7f ? 1 : 0);
+        if (static_cast<int>(i) == selected_) color = ImGui::GetColorU32(ImGuiCol_Text);
         draw->AddRectFilled(ImVec2(x0, yOf(values[i])), ImVec2(x1, origin.y + height), color);
+        // markers: a garbage collection (C#), a spike (twice the average)
+        if (gcName >= 0 && capture_.counter(capture_.frames[i], static_cast<uint32_t>(gcName)) > 0)
+            draw->AddTriangleFilled(ImVec2(x0, origin.y), ImVec2(x0 + 6, origin.y), ImVec2(x0 + 3, origin.y + 6), statusColor(1));
+        if (graphCounter_ < 0 && n > 10 && values[i] > 2.0f * average && values[i] > average + 8.0f)
+            draw->AddCircleFilled(ImVec2((x0 + x1) * 0.5f, std::max(origin.y + 4, yOf(values[i]) - 4)), 2.5f, statusColor(2));
     }
     if (ImGui::IsItemHovered() && n > 0) {
-        size_t i = static_cast<size_t>(std::clamp((ImGui::GetMousePos().x - origin.x) / barWidth, 0.0f, static_cast<float>(n - 1)));
-        ImGui::SetTooltip("%s", trf("Frame {}: {}", i + 1, graphCounter_ < 0 ? formatMs(values[i]) : std::format("{:.2f}", values[i])).c_str());
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            selected_ = static_cast<int>(i);
-            followLatest_ = false;
+        const size_t i = static_cast<size_t>(frameAt(ImGui::GetMousePos().x));
+        const profiler::Frame& f = capture_.frames[i];
+        // the frame's breakdown: CPU main thread, GPU, waiting
+        std::string tip = trf("Frame {}: {}", i + 1, graphCounter_ < 0 ? formatMs(values[i]) : std::format("{:.2f}", values[i]));
+        auto counterMs = [&](const char* name) -> double {
+            const int c = capture_.findName(name);
+            return c >= 0 ? capture_.counter(f, static_cast<uint32_t>(c), -1.0) : -1.0;
+        };
+        if (const double cpu = counterMs("CPU main thread"); cpu >= 0) tip += "\n" + trf("CPU main thread: {}", formatMs(cpu));
+        if (const double gpu = counterMs("GPU frame"); gpu > 0) tip += "\n" + trf("GPU: {}", formatMs(gpu));
+        double wait = 0;
+        for (const char* w : {"Wait: GPU", "Wait: swapchain", "Wait: present"})
+            if (const double v = counterMs(w); v > 0) wait += v;
+        if (wait > 0) tip += "\n" + trf("Waiting (GPU, swapchain, present): {}", formatMs(wait));
+        if (gcName >= 0 && capture_.counter(f, static_cast<uint32_t>(gcName)) > 0) tip += "\n" + std::string(tr("C# garbage collection in this frame"));
+        if (graphCounter_ < 0 && n > 10 && values[i] > 2.0f * average && values[i] > average + 8.0f) tip += "\n" + std::string(tr("A spike (more than twice the average)"));
+        ImGui::SetTooltip("%s", tip.c_str());
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) dragStart_ = static_cast<int>(i);
+    }
+    if (dragStart_ >= 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        const int end = frameAt(ImGui::GetMousePos().x);
+        if (end == dragStart_) {  // a click: that frame, the tables over the last frames again
+            selected_ = end;
+            rangeFirst_ = rangeLast_ = -1;
+        } else {  // a drag: the tables over the range, the frame at its end
+            rangeFirst_ = std::min(dragStart_, end);
+            rangeLast_ = std::max(dragStart_, end);
+            selected_ = rangeLast_;
         }
+        followLatest_ = false;
+        timelineZone_ = timelineGpu_ = -1;
+        dragStart_ = -1;
     }
 }
 
 void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
     const double frameNs = static_cast<double>(std::max<uint64_t>(1, frame.end - frame.start));
-    // lanes: threads with zones in this frame, each as deep as its deepest zone
+    // lanes: threads with zones in this frame (empty threads are not shown), each as deep as its deepest
+    // zone, or one row when collapsed (a click on its name)
     std::vector<int> depth(capture_.threads.size() + 1, -1);
     for (uint32_t i = 0; i < frame.zoneCount; ++i) {
         const profiler::Zone& z = capture_.zones[frame.firstZone + i];
         if (z.thread < depth.size()) depth[z.thread] = std::max(depth[z.thread], static_cast<int>(z.depth));
     }
+    for (size_t t = 0; t < depth.size(); ++t)
+        if (depth[t] >= 0 && collapsedThreads_.contains(static_cast<uint16_t>(t))) depth[t] = 0;
     const float rowH = ImGui::GetTextLineHeight() + 4.0f;
     const float labelW = 150.0f;
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float width = std::max(100.0f, ImGui::GetContentRegionAvail().x - labelW);
     float totalH = 0;
     for (int d : depth)
         if (d >= 0) totalH += (static_cast<float>(d) + 1.0f) * rowH + 6.0f;
-    // the GPU: what it ran while this frame's CPU work went on (passes and their label groups, per
-    // graph label), on the CPU's clock; earlier frames' work usually, the GPU runs behind
+    // the GPU: what it ran while this frame's CPU work went on (groups of passes, passes, labels inside
+    // them, per graph label), on the CPU's clock; earlier frames' work usually, the GPU runs behind
     struct GpuLane {
         uint32_t track;
         int depth;
@@ -383,14 +509,19 @@ void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
     }
     totalH = std::max(totalH, rowH);
 
-    ImGui::BeginChild("timeline", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+    // the selected zone's details take the bottom of the view
+    const bool details = (timelineZone_ >= 0 && static_cast<size_t>(timelineZone_) < capture_.zones.size()) ||
+                         (timelineGpu_ >= 0 && static_cast<size_t>(timelineGpu_) < capture_.gpuZones.size());
+    const float detailsH = details ? std::min(170.0f, ImGui::GetContentRegionAvail().y * 0.4f) : 0.0f;
+    ImGui::BeginChild("timeline", ImVec2(0, details ? ImGui::GetContentRegionAvail().y - detailsH : 0.0f), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_HorizontalScrollbar);
     const ImVec2 o = ImGui::GetCursorScreenPos();
+    const float width = std::max(100.0f, ImGui::GetContentRegionAvail().x - labelW);
     ImGui::InvisibleButton("area", ImVec2(labelW + width, totalH + 20));
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    (void)origin;
 
-    // zoom (wheel, around the mouse) and pan (drag)
+    // zoom (wheel, around the mouse), pan (drag), double click on empty space: the whole frame
     const float visible = 1.0f / timelineZoom_;
     if (hovered && ImGui::GetIO().MouseWheel != 0) {
         float mouseT = timelineOffset_ + std::clamp((ImGui::GetMousePos().x - o.x - labelW) / width, 0.0f, 1.0f) * visible;
@@ -399,70 +530,85 @@ void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
         timelineOffset_ = mouseT - (mouseT - timelineOffset_) * (newVisible / visible);
     }
     if (hovered && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) timelineOffset_ -= ImGui::GetIO().MouseDelta.x / width / timelineZoom_;
-    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        timelineZoom_ = 1.0f;
-        timelineOffset_ = 0.0f;
-    }
-    timelineOffset_ = std::clamp(timelineOffset_, 0.0f, 1.0f - 1.0f / timelineZoom_);
     auto xOf = [&](uint64_t t) {
-        double rel = static_cast<double>(t - frame.start) / frameNs;
+        double rel = (static_cast<double>(t) - static_cast<double>(frame.start)) / frameNs;
         return o.x + labelW + static_cast<float>((rel - timelineOffset_) * timelineZoom_) * width;
+    };
+    auto zoomTo = [&](uint64_t a, uint64_t b) {
+        const double ra = (static_cast<double>(a) - static_cast<double>(frame.start)) / frameNs, rb = (static_cast<double>(b) - static_cast<double>(frame.start)) / frameNs;
+        const double span = std::max(rb - ra, 1e-6);
+        timelineZoom_ = std::clamp(static_cast<float>(0.9 / span), 1.0f, 2000.0f);
+        timelineOffset_ = static_cast<float>(ra - (1.0 / timelineZoom_ - span) * 0.5);
     };
 
     // time ruler
     const float rulerY = o.y;
     const double visibleMs = frameNs / 1e6 / timelineZoom_;
-    // grid every 1, 2 or 5 x 10^n ms, about 5..10 lines
     double step = std::pow(10.0, std::floor(std::log10(std::max(visibleMs, 1e-6) / 8.0)));
     if (visibleMs / step > 40) step *= 5;
     else if (visibleMs / step > 16) step *= 2;
     const double startMs = timelineOffset_ * frameNs / 1e6;
+    const ImU32 gridColor = ImGui::GetColorU32(ImGuiCol_Border, 0.5f);
     for (double t = std::ceil(startMs / step) * step; t < startMs + visibleMs; t += step) {
         float x = o.x + labelW + static_cast<float>((t - startMs) / visibleMs) * width;
-        draw->AddLine(ImVec2(x, rulerY), ImVec2(x, rulerY + totalH + 18), IM_COL32(255, 255, 255, 18));
-        draw->AddText(ImVec2(x + 2, rulerY), IM_COL32(170, 170, 170, 255), formatMs(t).c_str());
+        draw->AddLine(ImVec2(x, rulerY), ImVec2(x, rulerY + totalH + 18), gridColor);
+        draw->AddText(ImVec2(x + 2, rulerY), ImGui::GetColorU32(ImGuiCol_TextDisabled), formatMs(t).c_str());
     }
 
     float y = o.y + 18.0f;
     const profiler::Zone* hoveredZone = nullptr;
+    const ImVec2 mouse = ImGui::GetMousePos();
+    const ImU32 laneBg = ImGui::GetColorU32(ImGuiCol_TableHeaderBg), laneText = ImGui::GetColorU32(ImGuiCol_Text);
+    const float rounding = ::me::editor::ui::rounding(::me::editor::ui::Shape::Grab);
     draw->PushClipRect(ImVec2(o.x, o.y), ImVec2(o.x + labelW + width, o.y + totalH + 20), true);
     for (size_t t = 0; t < depth.size(); ++t) {
         if (depth[t] < 0) continue;
+        const bool collapsed = collapsedThreads_.contains(static_cast<uint16_t>(t));
         const float laneH = (static_cast<float>(depth[t]) + 1.0f) * rowH;
-        draw->AddRectFilled(ImVec2(o.x, y), ImVec2(o.x + labelW - 4, y + laneH), IM_COL32(40, 40, 48, 255));
+        draw->AddRectFilled(ImVec2(o.x, y), ImVec2(o.x + labelW - 4, y + laneH), laneBg);
         const std::string& threadName = t < capture_.threads.size() ? capture_.threads[t] : std::string("?");
-        draw->AddText(ImVec2(o.x + 4, y + 2), IM_COL32(220, 220, 220, 255), threadName.c_str());
+        draw->AddText(ImVec2(o.x + 4, y + 2), laneText, ((collapsed ? "> " : "v ") + threadName).c_str());
+        // a click on the name: the lane folds to one row (its outermost zones) and back
+        if (hovered && mouse.x >= o.x && mouse.x < o.x + labelW - 4 && mouse.y >= y && mouse.y < y + laneH) {
+            ImGui::SetTooltip("%s", collapsed ? tr("Click: show every level") : tr("Click: only the outermost zones"));
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x == 0.0f) {
+                if (collapsed) collapsedThreads_.erase(static_cast<uint16_t>(t));
+                else collapsedThreads_.insert(static_cast<uint16_t>(t));
+            }
+        }
         draw->PushClipRect(ImVec2(o.x + labelW, y), ImVec2(o.x + labelW + width, y + laneH), true);
         for (uint32_t i = 0; i < frame.zoneCount; ++i) {
-            const profiler::Zone& z = capture_.zones[frame.firstZone + i];
-            if (z.thread != t) continue;
+            const size_t zi = frame.firstZone + i;
+            const profiler::Zone& z = capture_.zones[zi];
+            if (z.thread != t || (collapsed && z.depth > 0)) continue;
             float x0 = xOf(z.start), x1 = std::max(xOf(z.end), x0 + 1.0f);
             if (x1 < o.x + labelW || x0 > o.x + labelW + width) continue;
             float zy = y + static_cast<float>(z.depth) * rowH;
             const std::string& name = capture_.names[z.name];
             if (thresholdMs_ > 0 && static_cast<double>(z.duration()) / 1e6 < thresholdMs_) continue;
-            ImU32 color = capture_.isWait(z.name) ? IM_COL32(110, 110, 125, 255) : zoneColor(name);
+            ImU32 color = capture_.isWait(z.name) ? ImGui::GetColorU32(ImGuiCol_FrameBgActive) : zoneColor(name);
             if (search_[0] && !zoneMatches(z.name)) color = (color & 0x00FFFFFFu) | 0x50000000u;  // dimmed: not what is searched
-            draw->AddRectFilled(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), color, ::me::editor::ui::rounding(::me::editor::ui::Shape::Grab));
-            if (search_[0] && zoneMatches(z.name)) draw->AddRect(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), IM_COL32(255, 255, 255, 230));
+            draw->AddRectFilled(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), color, rounding);
+            if (search_[0] && zoneMatches(z.name)) draw->AddRect(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), laneText, rounding);
+            if (static_cast<int64_t>(zi) == timelineZone_) draw->AddRect(ImVec2(x0 - 1, zy - 1), ImVec2(x1 + 1, zy + rowH - 1), ImGui::GetColorU32(ImGuiCol_NavCursor), rounding, 2.5f);
             if (x1 - x0 > 30.0f) {
                 std::string text = name + "  " + formatMs(static_cast<double>(z.duration()) / 1e6);
                 draw->PushClipRect(ImVec2(std::max(x0, o.x + labelW), zy), ImVec2(x1, zy + rowH), true);
-                draw->AddText(ImVec2(std::max(x0, o.x + labelW) + 3, zy + 1), IM_COL32(15, 15, 15, 255), text.c_str());
+                draw->AddText(ImVec2(std::max(x0, o.x + labelW) + 3, zy + 1), zoneTextColor(), text.c_str());
                 draw->PopClipRect();
             }
-            ImVec2 m = ImGui::GetMousePos();
-            if (hovered && m.x >= x0 && m.x <= x1 && m.y >= zy && m.y < zy + rowH) hoveredZone = &z;
+            if (hovered && mouse.x >= x0 && mouse.x <= x1 && mouse.y >= zy && mouse.y < zy + rowH) hoveredZone = &z;
         }
         draw->PopClipRect();
         y += laneH + 6.0f;
     }
     const profiler::GpuZone* hoveredGpu = nullptr;
+    const ImU32 gpuText = statusColor(1);
     for (const GpuLane& lane : gpuLanes) {
         const float laneH = (static_cast<float>(lane.depth) + 1.0f) * rowH;
-        draw->AddRectFilled(ImVec2(o.x, y), ImVec2(o.x + labelW - 4, y + laneH), IM_COL32(48, 36, 30, 255));
+        draw->AddRectFilled(ImVec2(o.x, y), ImVec2(o.x + labelW - 4, y + laneH), laneBg);
         const std::string laneName = "GPU: " + capture_.names[lane.track];
-        draw->AddText(ImVec2(o.x + 4, y + 2), IM_COL32(240, 200, 170, 255), laneName.c_str());
+        draw->AddText(ImVec2(o.x + 4, y + 2), gpuText, laneName.c_str());
         draw->PushClipRect(ImVec2(o.x + labelW, y), ImVec2(o.x + labelW + width, y + laneH), true);
         for (size_t i = gpuFirst; i < gpuEnd; ++i) {
             const profiler::GpuZone& z = capture_.gpuZones[i];
@@ -473,54 +619,136 @@ void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
             const float zy = y + static_cast<float>(z.depth) * rowH;
             const std::string& name = capture_.names[z.name];
             ImU32 color = zoneColor(name);
+            if (z.kind == 2) color = (color & 0x00FFFFFFu) | 0x90000000u;  // a group of passes: lighter, the passes stand out
             if (search_[0] && !zoneMatches(z.name)) color = (color & 0x00FFFFFFu) | 0x50000000u;
-            draw->AddRectFilled(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), color, ::me::editor::ui::rounding(::me::editor::ui::Shape::Grab));
-            draw->AddRect(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), IM_COL32(255, 170, 120, 90), ::me::editor::ui::rounding(::me::editor::ui::Shape::Grab));
+            draw->AddRectFilled(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), color, rounding);
+            draw->AddRect(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), gpuText, rounding);
+            if (static_cast<int64_t>(i) == timelineGpu_) draw->AddRect(ImVec2(x0 - 1, zy - 1), ImVec2(x1 + 1, zy + rowH - 1), ImGui::GetColorU32(ImGuiCol_NavCursor), rounding, 2.5f);
             if (x1 - x0 > 30.0f) {
                 std::string text = name + "  " + formatMs(static_cast<double>(z.duration()) / 1e6);
                 draw->PushClipRect(ImVec2(std::max(x0, o.x + labelW), zy), ImVec2(x1, zy + rowH), true);
-                draw->AddText(ImVec2(std::max(x0, o.x + labelW) + 3, zy + 1), IM_COL32(15, 15, 15, 255), text.c_str());
+                draw->AddText(ImVec2(std::max(x0, o.x + labelW) + 3, zy + 1), zoneTextColor(), text.c_str());
                 draw->PopClipRect();
             }
-            ImVec2 m = ImGui::GetMousePos();
-            if (hovered && m.x >= x0 && m.x <= x1 && m.y >= zy && m.y < zy + rowH) hoveredGpu = &z;
+            if (hovered && mouse.x >= x0 && mouse.x <= x1 && mouse.y >= zy && mouse.y < zy + rowH) hoveredGpu = &z;
         }
         draw->PopClipRect();
         y += laneH + 6.0f;
     }
     draw->PopClipRect();
+    const bool clicked = ImGui::IsMouseReleased(ImGuiMouseButton_Left) && std::abs(ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x) < 2.0f;
     if (hoveredGpu) {
-        // a label group belongs to the pass around it (the pass opens in the Frame Debugger)
-        const profiler::GpuZone* pass = hoveredGpu;
-        for (size_t i = static_cast<size_t>(hoveredGpu - capture_.gpuZones.data()); pass->kind == 1 && i-- > 0;)
-            if (capture_.gpuZones[i].track == hoveredGpu->track && capture_.gpuZones[i].kind == 0 && capture_.gpuZones[i].end >= hoveredGpu->end)
-                pass = &capture_.gpuZones[i];
         const double ms = static_cast<double>(hoveredGpu->duration()) / 1e6;
-        std::string text = std::format("{}\n{} ({})\n{}", capture_.names[hoveredGpu->name], formatMs(ms), tr("GPU"), trf("Graph: {}", capture_.names[hoveredGpu->track]));
-        if (pass != hoveredGpu) text += "\n" + trf("In the pass: {}", capture_.names[pass->name]);
-        text += std::string("\n") + trf("Times: {}", capture_.gpuClock);
-        text += std::string("\n") + tr("Click: open the pass in the Frame Debugger (captures a new frame)");
-        ImGui::SetTooltip("%s", text.c_str());
-        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x == 0.0f)
-            openGpuPass(capture_.names[pass->track], capture_.names[pass->name]);
+        const char* kind = hoveredGpu->kind == 2 ? tr("group of passes") : hoveredGpu->kind == 1 ? tr("label inside a pass") : tr("pass");
+        ImGui::SetTooltip("%s", std::format("{}\n{} ({}, {})\n{}", capture_.names[hoveredGpu->name], formatMs(ms), tr("GPU"), kind,
+                                            trf("Graph: {}", capture_.names[hoveredGpu->track]))
+                                    .c_str());
+        if (clicked) {
+            timelineGpu_ = hoveredGpu - capture_.gpuZones.data();
+            timelineZone_ = -1;
+        }
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) zoomTo(hoveredGpu->start, hoveredGpu->end);
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            timelineGpu_ = hoveredGpu - capture_.gpuZones.data();
+            timelineZone_ = -1;
+            ImGui::OpenPopup("gpuMenu");
+        }
     }
-    if (gpuLanes.empty() && !capture_.frames.empty() && live_ && capture_.gpuZones.empty())
-        ::me::editor::ui::hint(tr("No GPU track: the graphics API reports no GPU times (timestamp queries)"));
     if (hoveredZone) {
         double ms = static_cast<double>(hoveredZone->duration()) / 1e6;
         std::string text = std::format("{}\n{}  ({:.1f} % {})", capture_.names[hoveredZone->name], formatMs(ms), 100.0 * ms / (frameNs / 1e6), tr("of the frame"));
         if (capture_.isWait(hoveredZone->name)) text += std::string("\n") + tr("waiting (GPU, vsync, a lock)");
-        if (hoveredZone->arg < capture_.args.size()) {
-            const profiler::ZoneArg& a = capture_.args[hoveredZone->arg];
-            text += "\n" + (a.isText ? a.text : std::format("{}", a.value));
-        }
-        if (hoveredZone->alloc >= 0) text += std::string("\n") + trf("GC Alloc: {}", formatBytes(static_cast<double>(hoveredZone->alloc)));
-        if (const profiler::ZoneSource* src = capture_.zoneSource(hoveredZone->name))
-            text += std::format("\n{}:{}  ({})", pathToUtf8(pathFromUtf8(src->file).filename()), src->line, tr("Ctrl+click: open"));
+        text += std::string("\n") + tr("Click: details, double click: zoom to it, Ctrl+click: its source");
         ImGui::SetTooltip("%s", text.c_str());
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::GetIO().KeyCtrl) openSource(hoveredZone->name);
+        else if (clicked) {
+            timelineZone_ = hoveredZone - capture_.zones.data();
+            timelineGpu_ = -1;
+            selectedZone_ = static_cast<int>(hoveredZone->name);  // the same zone in Functions
+        }
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) zoomTo(hoveredZone->start, hoveredZone->end);
+    } else if (!hoveredGpu && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        timelineZoom_ = 1.0f;
+        timelineOffset_ = 0.0f;
+    } else if (!hoveredGpu && hovered && clicked && mouse.x > o.x + labelW) {
+        timelineZone_ = timelineGpu_ = -1;  // a click on empty space: no selection
     }
-    ::me::editor::ui::hint(tr("Wheel: zoom   drag: move   double-click: whole frame"));
+    timelineOffset_ = std::clamp(timelineOffset_, 0.0f, 1.0f - 1.0f / timelineZoom_);
+    if (ImGui::BeginPopup("gpuMenu")) {
+        if (timelineGpu_ >= 0 && static_cast<size_t>(timelineGpu_) < capture_.gpuZones.size()) {
+            const profiler::GpuZone& z = capture_.gpuZones[static_cast<size_t>(timelineGpu_)];
+            if (ImGui::MenuItem(tr("Open in the Frame Debugger (captures a new frame)"), nullptr, false, z.kind != 2))
+                openGpuPass(capture_.names[z.track], capture_.names[z.name]);
+        }
+        ImGui::EndPopup();
+    }
+    if (gpuLanes.empty() && !capture_.frames.empty() && live_ && capture_.gpuZones.empty())
+        ::me::editor::ui::hint(tr("No GPU track: the graphics API reports no GPU times (timestamp queries)"));
+    ::me::editor::ui::hint(tr("Wheel: zoom   drag: move   click: details   double click: zoom to a zone / the whole frame   Left / Right: frames"));
+    ImGui::EndChild();
+    if (details) drawSelectionDetails(frame);
+}
+
+// The zone selected on the timeline: its time, share, argument, allocations, source, callers and callees.
+void ProfilerEditor::drawSelectionDetails(const profiler::Frame& frame) {
+    ImGui::BeginChild("details", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    const double frameMs = std::max(frame.milliseconds(), 1e-6);
+    if (timelineGpu_ >= 0 && static_cast<size_t>(timelineGpu_) < capture_.gpuZones.size()) {
+        const profiler::GpuZone& z = capture_.gpuZones[static_cast<size_t>(timelineGpu_)];
+        // a label group belongs to the pass around it (the pass opens in the Frame Debugger)
+        const profiler::GpuZone* pass = &z;
+        for (size_t i = static_cast<size_t>(timelineGpu_); pass->kind == 1 && i-- > 0;)
+            if (capture_.gpuZones[i].track == z.track && capture_.gpuZones[i].kind == 0 && capture_.gpuZones[i].end >= z.end) pass = &capture_.gpuZones[i];
+        const double ms = static_cast<double>(z.duration()) / 1e6;
+        ImGui::Text("%s", capture_.names[z.name].c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", trf("GPU {}  ({:.1f} % of the frame)  {}", formatMs(ms), 100.0 * ms / frameMs, trf("Graph: {}", capture_.names[z.track])).c_str());
+        if (pass != &z) ImGui::TextDisabled("%s", trf("In the pass: {}", capture_.names[pass->name]).c_str());
+        ImGui::TextDisabled("%s", trf("Times: {}", capture_.gpuClock).c_str());
+        if (z.kind != 2 && ImGui::Button(tr("Open in the Frame Debugger (captures a new frame)"))) openGpuPass(capture_.names[pass->track], capture_.names[pass->name]);
+        ImGui::EndChild();
+        return;
+    }
+    if (timelineZone_ < 0 || static_cast<size_t>(timelineZone_) >= capture_.zones.size()) {
+        ImGui::EndChild();
+        return;
+    }
+    const profiler::Zone& z = capture_.zones[static_cast<size_t>(timelineZone_)];
+    const double ms = static_cast<double>(z.duration()) / 1e6;
+    ImGui::Text("%s", capture_.names[z.name].c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", trf("{}  ({:.1f} % of the frame), thread {}", formatMs(ms), 100.0 * ms / frameMs,
+                                  z.thread < capture_.threads.size() ? capture_.threads[z.thread] : std::string("?"))
+                                  .c_str());
+    if (capture_.isWait(z.name)) ImGui::TextDisabled("%s", tr("waiting (GPU, vsync, a lock)"));
+    if (z.arg < capture_.args.size()) {
+        const profiler::ZoneArg& a = capture_.args[z.arg];
+        ImGui::TextUnformatted((a.isText ? a.text : std::format("{}", a.value)).c_str());
+    }
+    if (z.alloc >= 0) ImGui::TextUnformatted(trf("GC Alloc: {}", formatBytes(static_cast<double>(z.alloc))).c_str());
+    if (const profiler::ZoneSource* src = capture_.zoneSource(z.name)) {
+        if (ImGui::SmallButton(std::format("{}:{}", pathToUtf8(pathFromUtf8(src->file).filename()), src->line).c_str())) openSource(z.name);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", src->file.c_str(), src->function.c_str());
+    }
+    // callers and callees in this frame
+    const size_t index = static_cast<size_t>(selected_);
+    const auto callers = profiler::callers(capture_, index, 1, z.name);
+    const auto callees = profiler::callees(capture_, index, 1, z.name);
+    auto list = [&](const char* title, const std::vector<profiler::ZoneEdge>& edges) {
+        ImGui::TextDisabled("%s", title);
+        ImGui::SameLine();
+        for (size_t i = 0; i < edges.size() && i < 6; ++i) {
+            const profiler::ZoneEdge& e = edges[i];
+            ImGui::PushID(static_cast<int>(i) + (title == tr("Called from") ? 0 : 100));
+            const char* n = e.name == UINT32_MAX ? tr("(top level)") : capture_.names[e.name].c_str();
+            if (ImGui::SmallButton(std::format("{} {}", n, formatMs(e.ms)).c_str()) && e.name != UINT32_MAX) selectedZone_ = static_cast<int>(e.name);
+            ImGui::PopID();
+            ImGui::SameLine();
+        }
+        ImGui::NewLine();
+    };
+    list(tr("Called from"), callers);
+    list(tr("Calls"), callees);
     ImGui::EndChild();
 }
 
@@ -545,6 +773,168 @@ void ProfilerEditor::openSource(uint32_t name) {
     // C# scripts: the editor's code editor; C++: the configured editor at the line
     if (file.extension() == ".cs") openInScriptEditor("", context_->project().root, file, static_cast<int>(src->line));
     else openInScriptEditor(cppEditor_, context_->engineDir(), file, static_cast<int>(src->line));
+}
+
+// Functions: the zones as a call tree, a flat list or inverted (by own time, with their callers), or the
+// C++ functions of the samples; the zone selected on the timeline is selected here too.
+void ProfilerEditor::drawFunctions(size_t firstFrame, size_t count) {
+    const char* modes[] = {tr("Tree"), tr("List"), tr("Inverted")};
+    const char* sources[] = {tr("Zones"), tr("C++ samples")};
+    ImGui::SetNextItemWidth(110);
+    ImGui::Combo("##source", &functionsSource_, sources, 2);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Zones: the engine's and the game's profiler zones. C++ samples: every C++ function the sampler saw (Options > C++ sampling)."));
+    if (functionsSource_ == 1) {
+        drawSamples(firstFrame, count);
+        return;
+    }
+    ImGui::SameLine();
+    for (int m = 0; m < 3; ++m) {
+        if (m) ImGui::SameLine();
+        ImGui::RadioButton(modes[m], &functionsMode_, m);
+    }
+    if (functionsMode_ == 0) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Expand the most expensive path"))) expandHottest_ = true;
+    }
+    if (functionsMode_ == 0) drawCallTree(firstFrame, count);
+    else if (functionsMode_ == 1) drawHierarchy(firstFrame, count);
+    else drawInverted(firstFrame, count);
+}
+
+void ProfilerEditor::drawCallTree(size_t firstFrame, size_t count) {
+    // the tree of the range, made again only when the range (or a live recording) changes
+    if (callTreeFirst_ != firstFrame || callTreeCount_ != count || callTreeFrames_ != capture_.frames.size()) {
+        callTree_ = profiler::callTree(capture_, firstFrame, count);
+        callTreeFirst_ = firstFrame;
+        callTreeCount_ = count;
+        callTreeFrames_ = capture_.frames.size();
+    }
+    const std::vector<profiler::CallNode>& tree = callTree_;
+    const double perFrame = 1.0 / static_cast<double>(std::max<size_t>(count, 1));
+    double frameMs = 0;
+    for (size_t i = firstFrame; i < firstFrame + count && i < capture_.frames.size(); ++i) frameMs += capture_.frames[i].milliseconds();
+    frameMs *= perFrame;
+    // the most expensive path from each thread: opened on request
+    std::set<uint32_t> hottest;
+    if (expandHottest_) {
+        for (uint32_t r = 0; r < tree.size(); ++r) {
+            if (tree[r].name != UINT32_MAX) continue;
+            for (uint32_t n = r; n < tree.size();) {
+                hottest.insert(n);
+                uint32_t best = UINT32_MAX;
+                for (uint32_t c : tree[n].children)
+                    if (best == UINT32_MAX || tree[c].totalMs > tree[best].totalMs) best = c;
+                n = best;
+            }
+        }
+    }
+    const float detailsH = selectedZone_ >= 0 ? 170.0f : 0.0f;
+    if (!ImGui::BeginTable("calltree", 8,
+                           ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersV | ImGuiTableFlags_Sortable | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                           ImVec2(0, ImGui::GetContentRegionAvail().y - detailsH)))
+        return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn(tr("Name"), ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_NoHide);
+    ImGui::TableSetupColumn(tr("Calls"), ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 60);
+    ImGui::TableSetupColumn(tr("Total"), ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_PreferSortDescending, 90);
+    ImGui::TableSetupColumn(tr("Self"), ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 90);
+    ImGui::TableSetupColumn(tr("GC Alloc"), ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 80);
+    ImGui::TableSetupColumn(tr("Max"), ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 90);
+    ImGui::TableSetupColumn(tr("% of frame"), ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 110);
+    ImGui::TableSetupColumn(tr("Source"), ImGuiTableColumnFlags_WidthFixed, 160);
+    ImGui::TableHeadersRow();
+    int sortColumn = 2;
+    bool ascending = false;
+    if (ImGuiTableSortSpecs* sort = ImGui::TableGetSortSpecs(); sort && sort->SpecsCount > 0) {
+        sortColumn = sort->Specs[0].ColumnIndex;
+        ascending = sort->Specs[0].SortDirection == ImGuiSortDirection_Ascending;
+    }
+    auto key = [&](const profiler::CallNode& n) -> double {
+        switch (sortColumn) {
+            case 1: return n.calls;
+            case 3: return n.selfMs;
+            case 4: return static_cast<double>(n.allocBytes);
+            case 5: return n.maxMs;
+            default: return n.totalMs;
+        }
+    };
+    // children sorted within their parent; a node is shown when it (or something inside it) passes the
+    // search and the threshold
+    std::vector<uint8_t> shown(tree.size(), 0);
+    for (size_t i = tree.size(); i-- > 0;) {
+        const profiler::CallNode& n = tree[i];
+        bool ok = n.name == UINT32_MAX || (zoneMatches(n.name) && n.totalMs * perFrame >= thresholdMs_);
+        for (uint32_t c : n.children) ok |= shown[c] != 0;
+        shown[i] = ok;
+    }
+    auto row = [&](auto& self, uint32_t index) -> void {
+        const profiler::CallNode& n = tree[index];
+        if (!shown[index]) return;
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::PushID(static_cast<int>(index));
+        std::vector<uint32_t> children(n.children.begin(), n.children.end());
+        std::sort(children.begin(), children.end(), [&](uint32_t a, uint32_t b) {
+            if (sortColumn == 0 || sortColumn == 7) {
+                const std::string& na = capture_.names[tree[a].name];
+                const std::string& nb = capture_.names[tree[b].name];
+                return ascending ? na < nb : na > nb;
+            }
+            return ascending ? key(tree[a]) < key(tree[b]) : key(tree[a]) > key(tree[b]);
+        });
+        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick;
+        if (children.empty()) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+        if (n.name != UINT32_MAX && static_cast<int>(n.name) == selectedZone_) flags |= ImGuiTreeNodeFlags_Selected;
+        if (n.name == UINT32_MAX) flags |= ImGuiTreeNodeFlags_DefaultOpen;
+        if (expandHottest_ && hottest.contains(index)) ImGui::SetNextItemOpen(true);
+        const bool wait = n.name != UINT32_MAX && capture_.isWait(n.name);
+        if (wait) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        const std::string label = n.name == UINT32_MAX ? (n.thread < capture_.threads.size() ? capture_.threads[n.thread] : std::string("?")) : capture_.names[n.name];
+        const bool open = ImGui::TreeNodeEx("node", flags, "%s", label.c_str());
+        if (wait) ImGui::PopStyleColor();
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen() && n.name != UINT32_MAX) selectedZone_ = static_cast<int>(n.name);
+        if (wait && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Waiting (GPU, vsync, a lock): time the thread did no work."));
+        ImGui::TableNextColumn();
+        if (n.name != UINT32_MAX) ImGui::Text("%.1f", n.calls * perFrame);
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(formatMs(n.totalMs * perFrame).c_str());
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(formatMs(n.selfMs * perFrame).c_str());
+        ImGui::TableNextColumn();
+        if (n.allocBytes >= 0) ImGui::TextUnformatted(formatBytes(static_cast<double>(n.allocBytes) * perFrame).c_str());
+        ImGui::TableNextColumn();
+        if (n.name != UINT32_MAX) ImGui::TextUnformatted(formatMs(n.maxMs).c_str());
+        ImGui::TableNextColumn();
+        // the share of the frame, as a bar and a number
+        const double share = frameMs > 0 ? n.totalMs * perFrame / frameMs : 0.0;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float h = ImGui::GetTextLineHeight();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.25f), ImVec2(p.x + 40.0f, p.y + h * 0.75f), ImGui::GetColorU32(ImGuiCol_FrameBg));
+        dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.25f), ImVec2(p.x + 40.0f * static_cast<float>(std::clamp(share, 0.0, 1.0)), p.y + h * 0.75f),
+                          ImGui::GetColorU32(ImGuiCol_PlotHistogram));
+        ImGui::Dummy(ImVec2(44.0f, h));
+        ImGui::SameLine();
+        ImGui::Text("%.1f %%", share * 100.0);
+        ImGui::TableNextColumn();
+        if (n.name != UINT32_MAX)
+            if (const profiler::ZoneSource* src = capture_.zoneSource(n.name)) {
+                const std::string file = pathToUtf8(pathFromUtf8(src->file).filename()) + ":" + std::to_string(src->line);
+                if (ImGui::SmallButton(file.c_str())) openSource(n.name);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", src->file.c_str(), src->function.c_str());
+            }
+        if (open && !children.empty()) {
+            for (uint32_t c : children) self(self, c);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    };
+    for (uint32_t r = 0; r < tree.size(); ++r)
+        if (tree[r].name == UINT32_MAX) row(row, r);
+    ImGui::EndTable();
+    expandHottest_ = false;
+    if (tree.empty()) ImGui::TextDisabled("%s", tr("No zones in these frames."));
+    if (selectedZone_ >= 0) drawZoneDetails(firstFrame, count);
 }
 
 void ProfilerEditor::drawHierarchy(size_t firstFrame, size_t count) {
@@ -590,7 +980,7 @@ void ProfilerEditor::drawHierarchy(size_t firstFrame, size_t count) {
         ImGui::TableNextColumn();
         ImGui::PushID(static_cast<int>(z.name));
         const bool wait = capture_.isWait(z.name);
-        if (wait) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.65f, 0.75f, 1));
+        if (wait) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         if (ImGui::Selectable(capture_.names[z.name].c_str(), selectedZone_ == static_cast<int>(z.name), ImGuiSelectableFlags_SpanAllColumns))
             selectedZone_ = selectedZone_ == static_cast<int>(z.name) ? -1 : static_cast<int>(z.name);
         if (wait) {
@@ -728,7 +1118,7 @@ void ProfilerEditor::drawCompare() {
         ImGui::TextUnformatted(formatMs(d.totalB).c_str());
         ImGui::TableNextColumn();
         const double delta = d.totalB - d.totalA;
-        ImGui::TextColored(delta > 0.005 ? ImVec4(1, 0.5f, 0.4f, 1) : delta < -0.005 ? ImVec4(0.5f, 1, 0.5f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text), "%s%s",
+        ImGui::TextColored(delta > 0.005 ? ImGui::ColorConvertU32ToFloat4(statusColor(2)) : delta < -0.005 ? ImGui::ColorConvertU32ToFloat4(statusColor(0)) : ImGui::GetStyleColorVec4(ImGuiCol_Text), "%s%s",
                            delta > 0 ? "+" : "", formatMs(delta).c_str());
         ImGui::TableNextColumn();
         ImGui::Text("%s / %s", formatMs(d.selfA).c_str(), formatMs(d.selfB).c_str());

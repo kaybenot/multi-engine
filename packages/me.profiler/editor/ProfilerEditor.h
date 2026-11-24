@@ -33,6 +33,9 @@ private:
     void drawToolbar();
     void drawFrameGraph();
     void drawTimeline(const profiler::Frame& frame);
+    void drawSelectionDetails(const profiler::Frame& frame);
+    void drawFunctions(size_t firstFrame, size_t count);
+    void drawCallTree(size_t firstFrame, size_t count);
     void drawHierarchy(size_t firstFrame, size_t count);
     void drawInverted(size_t firstFrame, size_t count);
     void drawZoneDetails(size_t firstFrame, size_t count);
@@ -96,7 +99,20 @@ private:
     // search (highlighted in the timeline, filters the tables), "only zones longer than"
     char search_[96] = {};
     float thresholdMs_ = 0.0f;
-    int selectedZone_ = -1;   // name index: its callers / callees
+    int selectedZone_ = -1;   // name index: its callers / callees (and the zone selected on the timeline)
+    // the timeline's selection: one zone (index into capture_.zones) or one GPU zone; the details under it
+    int64_t timelineZone_ = -1, timelineGpu_ = -1;
+    std::set<uint16_t> collapsedThreads_;  // timeline lanes shown as one row
+    bool zoomToSelection_ = false;
+    // the frame graph: a range of frames dragged out for the tables (-1: the last rangeFrames_ frames)
+    int rangeFirst_ = -1, rangeLast_ = -1;
+    int dragStart_ = -1;
+    // Functions: 0 tree, 1 list, 2 inverted; source 0 zones, 1 C++ samples
+    int functionsMode_ = 0, functionsSource_ = 0;
+    bool expandHottest_ = false;
+    std::vector<profiler::CallNode> callTree_;   // cached for the shown range
+    size_t callTreeFirst_ = SIZE_MAX, callTreeCount_ = 0, callTreeFrames_ = 0;
+    bool confirmDeep_ = false;  // the deep profiling confirmation popup
     int slowestCursor_ = 0;   // "next slowest frame"
     // comparison: two ranges of this capture, or this capture against a file
     profiler::Capture compareFile_;

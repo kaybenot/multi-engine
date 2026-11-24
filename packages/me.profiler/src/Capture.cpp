@@ -329,6 +329,83 @@ std::vector<FunctionStats> sampledFunctions(const Capture& capture, size_t first
     return out;
 }
 
+std::vector<CallNode> callTree(const Capture& capture, size_t firstFrame, size_t frameCount) {
+    std::vector<CallNode> nodes;
+    std::unordered_map<uint64_t, uint32_t> child;  // (parent << 32 | name) -> node
+    std::vector<uint32_t> roots(capture.threads.size() + 1, UINT32_MAX);
+    auto rootOf = [&](uint16_t thread) {
+        if (thread >= roots.size()) roots.resize(thread + 1u, UINT32_MAX);
+        if (roots[thread] == UINT32_MAX) {
+            roots[thread] = static_cast<uint32_t>(nodes.size());
+            CallNode r;
+            r.thread = thread;
+            nodes.push_back(r);
+        }
+        return roots[thread];
+    };
+    struct Open {
+        size_t zone;
+        uint32_t node;
+    };
+    std::vector<Open> stack;
+    const size_t end = std::min(capture.frames.size(), firstFrame + frameCount);
+    for (size_t f = firstFrame; f < end; ++f) {
+        const Frame& fr = capture.frames[f];
+        // zones of a frame are sorted by (thread, start, depth): a stack finds each one's parent
+        stack.clear();
+        uint16_t thread = 0xFFFF;
+        for (uint32_t i = 0; i < fr.zoneCount; ++i) {
+            const size_t zi = fr.firstZone + i;
+            const Zone& z = capture.zones[zi];
+            if (z.thread != thread) {
+                stack.clear();
+                thread = z.thread;
+            }
+            while (!stack.empty() && capture.zones[stack.back().zone].end <= z.start) stack.pop_back();
+            const uint32_t parent = stack.empty() ? rootOf(z.thread) : stack.back().node;
+            const uint64_t key = (uint64_t{parent} << 32) | z.name;
+            uint32_t node;
+            if (auto it = child.find(key); it != child.end()) {
+                node = it->second;
+            } else {
+                node = static_cast<uint32_t>(nodes.size());
+                CallNode n;
+                n.name = z.name;
+                n.thread = z.thread;
+                n.parent = parent;
+                n.depth = static_cast<uint16_t>(nodes[parent].depth + 1);
+                nodes.push_back(n);
+                nodes[parent].children.push_back(node);
+                child.emplace(key, node);
+            }
+            const double ms = static_cast<double>(z.duration()) / 1e6;
+            CallNode& n = nodes[node];
+            ++n.calls;
+            n.totalMs += ms;
+            n.maxMs = std::max(n.maxMs, ms);
+            if (z.alloc >= 0) n.allocBytes = (n.allocBytes < 0 ? 0 : n.allocBytes) + z.alloc;
+            stack.push_back({zi, node});
+        }
+    }
+    // self = total - the children's total; a thread's root: the sum of its top zones
+    for (size_t i = nodes.size(); i-- > 0;) {
+        CallNode& n = nodes[i];
+        double inside = 0;
+        int64_t alloc = -1;
+        for (uint32_t c : n.children) {
+            inside += nodes[c].totalMs;
+            if (nodes[c].allocBytes >= 0) alloc = (alloc < 0 ? 0 : alloc) + nodes[c].allocBytes;
+        }
+        if (n.name == UINT32_MAX) {
+            n.totalMs = inside;
+            n.allocBytes = alloc;
+            n.calls = 1;
+        }
+        n.selfMs = std::max(0.0, n.totalMs - inside);
+    }
+    return nodes;
+}
+
 std::vector<ZoneStats> summarize(const Capture& capture, size_t firstFrame, size_t frameCount) {
     std::unordered_map<uint32_t, ZoneStats> byName;
     struct Open {

@@ -124,6 +124,19 @@ struct ZoneStats {
     int64_t allocBytes = -1;  // managed allocations inside (-1: not measured)
 };
 std::vector<ZoneStats> summarize(const Capture& capture, size_t firstFrame, size_t frameCount);
+// The zones of a frame range as a call tree: a root per thread, then zones merged by their path of
+// names (the same zone called from two places is two nodes). Times summed over the range.
+struct CallNode {
+    uint32_t name = UINT32_MAX;  // index into Capture::names; UINT32_MAX: a thread's root
+    uint16_t thread = 0;
+    uint16_t depth = 0;          // 0: a thread's root
+    uint32_t parent = UINT32_MAX;
+    std::vector<uint32_t> children;
+    uint32_t calls = 0;
+    double totalMs = 0, selfMs = 0, maxMs = 0;
+    int64_t allocBytes = -1;
+};
+std::vector<CallNode> callTree(const Capture& capture, size_t firstFrame, size_t frameCount);
 // The innermost zone open on `thread` at `time` (its name index), or UINT32_MAX.
 uint32_t zoneAt(const Capture& capture, uint16_t thread, uint64_t time);
 // Functions in the samples of a frame range: self (the innermost frame) and total (anywhere in the

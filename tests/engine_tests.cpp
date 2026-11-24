@@ -2465,6 +2465,18 @@ static void testProfilerDetails() {
     CHECK(allocStat);
     const auto diff = profiler::compare(c, 0, 2, c, 2, 2);
     CHECK(!diff.empty());
+    // the call tree: work -> leaf on the main thread's root, times summed, self = total - children
+    const auto tree = profiler::callTree(c, 0, c.frames.size());
+    bool leafUnderWork = false, selfOk = true;
+    for (const profiler::CallNode& n : tree) {
+        if (n.name == static_cast<uint32_t>(leaf) && n.parent < tree.size() && tree[n.parent].name == static_cast<uint32_t>(work)) leafUnderWork = n.calls >= 12;
+        double inside = 0;
+        for (uint32_t ch : n.children) inside += tree[ch].totalMs;
+        selfOk &= std::abs(n.selfMs - std::max(0.0, n.totalMs - inside)) < 1e-6;
+        if (n.parent != UINT32_MAX) selfOk &= tree[n.parent].depth + 1 == n.depth && tree[n.parent].thread == n.thread;
+    }
+    CHECK(leafUnderWork);
+    CHECK(selfOk);
     // the GPU track: zones on the capture's clock, sorted, with their track and depth
     CHECK(!profiling::gpuTimeline());
     CHECK(c.gpuZones.size() >= 8);  // two per frame (the first frame's are before the capture starts)
