@@ -709,6 +709,8 @@ void EditorApp::drawPreferences() {
         ImGui::SetTooltip("%s", tr("The editor draws the scene and the game view the way devices of the Compat tier do (Vulkan 1.1, WebGPU):\n"
                                    "simpler clouds, water and fog, no ambient occlusion or screen-space reflections, at most 2 shadow cascades."));
     if ((ctx_->caps().tier == rhi::Tier::Compat) != settings_.compatPreview) ui::hint(tr("Takes effect after the editor restarts."));
+    // the packages' own preferences (each under its heading)
+    forEachPackage("drawPreferences", [](EditorPackage& m) { m.drawPreferences(); });
     if (changed) saveSettings();
     ImGui::End();
 }

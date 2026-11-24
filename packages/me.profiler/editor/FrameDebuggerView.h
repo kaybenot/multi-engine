@@ -23,6 +23,9 @@ namespace me::editor {
 
 class EditorContext;
 
+/// The name of a texture format ("RGBA16Float"), for the Frame Debugger's views.
+const char* captureFormatName(rhi::Format f);
+
 class FrameDebuggerView {
 public:
     explicit FrameDebuggerView(EditorContext& context);
@@ -36,11 +39,14 @@ public:
     void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex);
     /// Captures the next frame of the graphs labelled `filter` ("" = every graph).
     void requestCapture(const std::string& filter);
+    /// Captures the view chosen in the window (the toolbar, Ctrl+F11, the scene view's toolbar).
+    void captureTarget();
     bool capturing() const { return pending_ != nullptr; }
     const std::shared_ptr<render::FrameCapture>& capture() const { return capture_; }
     /// Selects a pass by name in the shown capture (the profiler's GPU track opens it here).
     bool selectPass(const std::string& graph, const std::string& pass);
     void close();  // drops the capture (its GPU memory)
+    void setMemoryLimit(uint64_t megabytes) { memoryLimitMb_ = megabytes; }
     /// The capture as JSON for AI assistants (MCP tools: FrameDebuggerTools.cpp).
     nlohmann::json summary(int topPasses) const;
     /// Selects a pass (and a command) like a click in the tree, and describes it.
@@ -68,6 +74,7 @@ private:
         bool rangePending = false;        // a readback for the range / histogram is in flight
         std::vector<float> histogram;     // 64 bins over [min, max] of the shown channels
         float histogramMin = 0, histogramMax = 1;
+        bool pinned = false;              // kept when the selection in the tree changes
     };
 
     // ---- navigation: every "Show", link and menu goes through these (the right tab, the moment,
@@ -81,6 +88,7 @@ private:
 
     // ---- drawing
     void drawToolbar();
+    void drawEmptyState();
     void drawGroupSummary(uint32_t node);
     void drawLastFrame();
     void drawTree();
@@ -90,6 +98,12 @@ private:
     void drawDetails();
     void drawTextureTab();
     void drawPreviewImage(Preview& p, const char* id, float width, float height);
+    void drawViewOptions(const rhi::TextureDesc& desc);
+    void drawResourceHistory();
+    void previewKeys();
+    /// A tooltip for a texture's name: its size, format and a small picture (the hover preview).
+    void resourceTooltip(uint32_t resource);
+    std::vector<uint32_t> writerPasses(uint32_t resource) const;
     void drawPipelineTab();
     void drawBuffersTab();
     void drawResourcesTab();
@@ -186,6 +200,15 @@ private:
 
     // previews
     Preview main_, other_;
+    // a small picture of a texture under the cursor (tooltips of names): asked for while drawing,
+    // recorded in the next renderOffscreen
+    render::TexturePreview hoverPreview_;
+    uint64_t hoverUi_ = 0;
+    rhi::TextureView hoverUiView_;
+    uint32_t hoverWanted_ = UINT32_MAX, hoverRecorded_ = UINT32_MAX;  // snapshots
+    bool viewOptionsOpen_ = true;
+    float treeWidth_ = 0;     // the tree's width (kept in the editor's settings), 0 = a third of the window
+    bool oneToOne_ = false;  // zoom so that one texel is one pixel (next draw of the preview)
     Moment moment_ = Moment::AfterEvent;
     Compare compare_ = Compare::None;
     float zoom_ = 1.0f;

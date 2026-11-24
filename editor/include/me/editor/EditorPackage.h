@@ -210,6 +210,10 @@ public:
         return false;
     }
 
+    // ---- preferences of the user (Edit > Preferences): the package's own section at the end
+    // (a SeparatorText heading and its widgets; stored with packageSettings)
+    virtual void drawPreferences() {}
+
     // ---- project settings (Edit > Project Settings): pages with English names
     virtual std::vector<std::string> settingsPages() const { return {}; }
     // Returns true if a setting changed (the editor saves and applies it).

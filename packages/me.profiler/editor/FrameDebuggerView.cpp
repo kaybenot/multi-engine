@@ -3,6 +3,8 @@
 // the GPU state of an event, buffers and the graph's resources.
 #include "FrameDebuggerView.h"
 
+#include <nlohmann/json.hpp>
+
 #include "me/render/ExternalCapture.h"
 
 #include <algorithm>
@@ -36,36 +38,6 @@ using render::FrameCapture;
 
 namespace {
 
-const char* formatName(rhi::Format f) {
-    using F = rhi::Format;
-    switch (f) {
-        case F::Undefined: return "Undefined";
-        case F::R8Unorm: return "R8Unorm";
-        case F::R8Uint: return "R8Uint";
-        case F::RG8Unorm: return "RG8Unorm";
-        case F::RGBA8Unorm: return "RGBA8Unorm";
-        case F::RGBA8Srgb: return "RGBA8Srgb";
-        case F::BGRA8Unorm: return "BGRA8Unorm";
-        case F::BGRA8Srgb: return "BGRA8Srgb";
-        case F::RGB10A2Unorm: return "RGB10A2Unorm";
-        case F::R16Float: return "R16Float";
-        case F::RG16Float: return "RG16Float";
-        case F::RGBA16Float: return "RGBA16Float";
-        case F::R32Uint: return "R32Uint";
-        case F::R32Float: return "R32Float";
-        case F::RG32Float: return "RG32Float";
-        case F::RGB32Float: return "RGB32Float";
-        case F::RGBA32Float: return "RGBA32Float";
-        case F::RG11B10Float: return "RG11B10Float";
-        case F::D16Unorm: return "D16Unorm";
-        case F::X8D24Unorm: return "X8D24Unorm";
-        case F::D32Float: return "D32Float";
-        case F::D16UnormS8Uint: return "D16UnormS8Uint";
-        case F::D24UnormS8Uint: return "D24UnormS8Uint";
-        case F::D32FloatS8Uint: return "D32FloatS8Uint";
-    }
-    return "?";
-}
 
 const char* passTypeName(render::RGPassType t) {
     static const char* names[] = {"Raster", "Compute", "Transfer", "Custom"};
@@ -142,6 +114,38 @@ std::string bytesText(uint64_t b) {
 
 }  // namespace
 
+// The name of a format (resources, pipeline state, render targets).
+const char* captureFormatName(rhi::Format f) {
+    using F = rhi::Format;
+    switch (f) {
+        case F::Undefined: return "Undefined";
+        case F::R8Unorm: return "R8Unorm";
+        case F::R8Uint: return "R8Uint";
+        case F::RG8Unorm: return "RG8Unorm";
+        case F::RGBA8Unorm: return "RGBA8Unorm";
+        case F::RGBA8Srgb: return "RGBA8Srgb";
+        case F::BGRA8Unorm: return "BGRA8Unorm";
+        case F::BGRA8Srgb: return "BGRA8Srgb";
+        case F::RGB10A2Unorm: return "RGB10A2Unorm";
+        case F::R16Float: return "R16Float";
+        case F::RG16Float: return "RG16Float";
+        case F::RGBA16Float: return "RGBA16Float";
+        case F::R32Uint: return "R32Uint";
+        case F::R32Float: return "R32Float";
+        case F::RG32Float: return "RG32Float";
+        case F::RGB32Float: return "RGB32Float";
+        case F::RGBA32Float: return "RGBA32Float";
+        case F::RG11B10Float: return "RG11B10Float";
+        case F::D16Unorm: return "D16Unorm";
+        case F::X8D24Unorm: return "X8D24Unorm";
+        case F::D32Float: return "D32Float";
+        case F::D16UnormS8Uint: return "D16UnormS8Uint";
+        case F::D24UnormS8Uint: return "D24UnormS8Uint";
+        case F::D32FloatS8Uint: return "D32FloatS8Uint";
+    }
+    return "?";
+}
+
 // ============================================================================== lifetime
 
 FrameDebuggerView::FrameDebuggerView(EditorContext& context) : context_(context) {
@@ -155,6 +159,17 @@ FrameDebuggerView::FrameDebuggerView(EditorContext& context) : context_(context)
     if (s.is_object()) {
         memoryLimitMb_ = s.value("captureMemoryMb", uint64_t{1536});
         replayOn_ = s.value("frameDebuggerReplay", true);
+        // how the window was left: the moment, the comparison, the target, the filters, the tree's width
+        if (const auto v = s.find("frameDebugger"); v != s.end() && v->is_object()) {
+            moment_ = static_cast<Moment>(std::clamp(v->value("moment", 0), 0, 3));
+            compare_ = static_cast<Compare>(std::clamp(v->value("compare", 0), 0, 3));
+            target_ = std::clamp(v->value("target", 0), 0, 2);
+            showState_ = v->value("showState", false);
+            treeOptions_.showCulled = v->value("showCulled", false);
+            selectObjects_ = v->value("selectObjects", true);
+            viewOptionsOpen_ = v->value("viewOptions", true);
+            treeWidth_ = v->value("treeWidth", 0.0f);
+        }
     }
     // the previous session lost the GPU while this window had work on it: say so once
     const std::filesystem::path noteFile = context.project().root / "Library" / "FrameDebugger" / "device-lost.txt";
@@ -185,12 +200,15 @@ void FrameDebuggerView::installCapture(std::shared_ptr<FrameCapture> capture) {
         p->snapshot = UINT32_MAX;
         p->rangeDone = false;
     }
+    hoverPreview_.forgetAll();
+    hoverWanted_ = hoverRecorded_ = UINT32_MAX;
     historyJob_.reset();
     capture_ = std::move(capture);
     if (capture_)  // replay copies are released while the window may still show them
         capture_->onRelease = [this](rhi::Texture t) {
             main_.preview.forget(t);
             other_.preview.forget(t);
+            hoverPreview_.forget(t);
         };
     replayGraph_ = replayPass_ = replayEvent_ = -1;
     replayBeforePending_ = false;
@@ -219,6 +237,9 @@ void FrameDebuggerView::close() {
         p->liveSerial = 0;
         p->rangePending = false;
     }
+    if (hoverUi_) render::uiRemoveTexture(hoverUi_);
+    hoverUi_ = 0;
+    hoverUiView_ = {};
     if (pending_) render::frameCaptureHub().cancel(pending_);
     pending_.reset();
     installCapture(nullptr);
@@ -424,7 +445,9 @@ void FrameDebuggerView::selectEvent(uint32_t passIndex, uint32_t event) {
                 resource = r;
                 break;
             }
-    if (resource != UINT32_MAX && (main_.resource == UINT32_MAX || std::find(p->written.begin(), p->written.end(), main_.resource) == p->written.end()))
+    // a pinned texture stays; else the preview follows the selection
+    if (!main_.pinned && resource != UINT32_MAX &&
+        (main_.resource == UINT32_MAX || std::find(p->written.begin(), p->written.end(), main_.resource) == p->written.end()))
         choosePreviewResource(main_, resource);
     if (selectObjects_ && event_ >= 0) {
         const std::vector<uint32_t> entities = tagEntities(*p, static_cast<uint32_t>(event_));
@@ -485,13 +508,38 @@ void FrameDebuggerView::renderOffscreen(rhi::CommandList& cmd, uint32_t frameInd
     rhi::Device& device = context_.renderer().device();
     if (!shaderReady_ && !shaderFailed_) {
         std::string error;
-        shaderReady_ = main_.preview.init(device, shaderDir_, &error) && other_.preview.init(device, shaderDir_, &error);
+        shaderReady_ = main_.preview.init(device, shaderDir_, &error) && other_.preview.init(device, shaderDir_, &error) &&
+                       hoverPreview_.init(device, shaderDir_, &error);
         if (!shaderReady_) {
             shaderFailed_ = true;
             logError("Frame Debugger: texture preview: {}", error);
         }
     }
     if (!shaderReady_) return;
+    // the small picture a tooltip asked for (a name under the cursor)
+    if (hoverWanted_ < capture_->snapshots.size() && capture_->snapshots[hoverWanted_].texture) {
+        const CaptureSnapshot& hs = capture_->snapshots[hoverWanted_];
+        if (auto info = device.debug().texture(hs.texture)) {
+            render::TexturePreview::Params hp;
+            hp.mode = info->desc.visualize;
+            const bool depth = rhi::isDepthFormat(info->desc.format);
+            hp.channels[1] = hp.channels[2] = !depth;
+            hp.srgb = !depth;
+            if (depth) hp.min = 0.9f;
+            const float fit = 160.0f / static_cast<float>(std::max(info->desc.width, info->desc.height));
+            hp.width = std::max(1u, static_cast<uint32_t>(static_cast<float>(info->desc.width) * fit));
+            hp.height = std::max(1u, static_cast<uint32_t>(static_cast<float>(info->desc.height) * fit));
+            if (const rhi::TextureView out = hoverPreview_.record(cmd, frameIndex, hs.texture, info->desc, hp)) {
+                if (out != hoverUiView_) {
+                    if (hoverUi_) render::uiRemoveTexture(hoverUi_);
+                    hoverUi_ = render::uiAddTexture(out);
+                    hoverUiView_ = out;
+                }
+                hoverRecorded_ = hoverWanted_;
+            }
+        }
+    }
+    hoverWanted_ = UINT32_MAX;  // asked for again while the tooltip stays
     for (Preview* p : {&main_, &other_}) {
         const bool second = p == &other_;
         if (second && compare_ == Compare::None) continue;
@@ -568,7 +616,7 @@ void FrameDebuggerView::draw(bool& open) {
         // once: the previous session lost the GPU while this window replayed something
         const std::string action = deviceLostNote_.substr(0, deviceLostNote_.find('\n'));
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", trf("The previous session ended with the GPU lost during: {}", action).c_str());
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s", trf("The previous session ended with the GPU lost during: {}", action).c_str());
         ImGui::PopTextWrapPos();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", deviceLostNote_.c_str());
         auto dismiss = [&] {
@@ -588,14 +636,21 @@ void FrameDebuggerView::draw(bool& open) {
     }
     drawToolbar();
     if (!capture_ || !graph()) {  // (a capture always has a graph; the views below rely on it)
+        drawEmptyState();
         drawLastFrame();
         ImGui::End();
         return;
     }
-    const float treeWidth = std::max(280.0f, ImGui::GetContentRegionAvail().x * 0.34f);
+    const float treeWidth = treeWidth_ > 100.0f ? treeWidth_ : std::max(280.0f, ImGui::GetContentRegionAvail().x * 0.34f);
+    ImGui::SetNextWindowSize(ImVec2(treeWidth, 0), ImGuiCond_Appearing);
     ImGui::BeginChild("tree", ImVec2(treeWidth, 0), ImGuiChildFlags_ResizeX | ImGuiChildFlags_Borders);
     drawTree();
     ImGui::EndChild();
+    // the tree's width, kept for the next session (when the user let go of the splitter)
+    if (const float w = ImGui::GetItemRectSize().x; std::abs(w - treeWidth_) > 2.0f && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        treeWidth_ = w;
+        saveViewSettings();
+    }
     ImGui::SameLine();
     ImGui::BeginChild("details", ImVec2(0, 0));
     drawPathBar();
@@ -607,14 +662,14 @@ void FrameDebuggerView::draw(bool& open) {
 void FrameDebuggerView::drawToolbar() {
     const char* targets[] = {tr("Scene view"), tr("Game view"), tr("Every graph")};
     ImGui::SetNextItemWidth(130);
-    ImGui::Combo("##target", &target_, targets, 3);
+    if (ImGui::Combo("##target", &target_, targets, 3)) saveViewSettings();
     ImGui::SameLine();
     ImGui::BeginDisabled(pending_ != nullptr);
     if (ImGui::Button(tr("Capture")) || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_F11, false)))
-        requestCapture(target_ == 0 ? "Scene view" : target_ == 1 ? "Game view" : "");
+        captureTarget();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", tr("Captures the next frame of the chosen view: every pass, every command, textures before and after each step (F11 in this window)."));
+        ImGui::SetTooltip("%s", tr("Captures the next frame of the chosen view: every pass, every command, textures before and after each step (F11 in this window, Ctrl+F11 anywhere in the editor)."));
     // a graphics debugger the editor was started from (RenderDoc): the same frame there, with the engine's labels
     if (const std::string tool = render::ExternalCapture::tool(); !tool.empty()) {
         ImGui::SameLine();
@@ -632,18 +687,28 @@ void FrameDebuggerView::drawToolbar() {
         ImGui::SameLine();
         if (ImGui::Button(tr("Close capture"))) {
             close();
-            ImGui::TextDisabled("%s", tr("No capture."));
             return;
         }
     }
+    // less used settings: a menu
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(110);
-    int limit = static_cast<int>(memoryLimitMb_);
-    if (ImGui::DragInt(tr("MB limit"), &limit, 16, 64, 16384)) {
-        memoryLimitMb_ = static_cast<uint64_t>(limit);
-        context_.packageSettings("me.profiler")["captureMemoryMb"] = memoryLimitMb_;
+    if (ImGui::Button("...")) ImGui::OpenPopup("more");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("More settings"));
+    if (ImGui::BeginPopup("more")) {
+        ImGui::SetNextItemWidth(120);
+        int limit = static_cast<int>(memoryLimitMb_);
+        if (ImGui::DragInt(tr("Capture memory (MB)"), &limit, 16, 64, 16384)) {
+            memoryLimitMb_ = static_cast<uint64_t>(limit);
+            context_.packageSettings("me.profiler")["captureMemoryMb"] = memoryLimitMb_;
+            context_.saveEditorSettings();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("GPU memory the snapshots of a capture may take; above it snapshots are skipped (shown as such). Also in Edit > Preferences > Profiler."));
+        if (ImGui::Checkbox(tr("Replay the selected command"), &replayOn_)) {
+            context_.packageSettings("me.profiler")["frameDebuggerReplay"] = replayOn_;
+            context_.saveEditorSettings();
+        }
+        ImGui::EndPopup();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("GPU memory the snapshots of a capture may take; above it snapshots are skipped (shown as such)."));
     if (!status_.empty()) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", status_.c_str());
@@ -652,8 +717,56 @@ void FrameDebuggerView::drawToolbar() {
         ImGui::TextDisabled("%s", trf("{} {} on {} | frame {} | {} snapshots, {}", capture_->backend, capture_->tier, capture_->adapter, capture_->frameNumber,
                                       capture_->snapshots.size(), bytesText(capture_->snapshotBytes))
                                      .c_str());
-        for (const std::string& w : capture_->warnings) ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", w.c_str());
+        // what was not captured exactly: one line with a count, the list when opened
+        size_t skipped = 0;
+        for (const CaptureSnapshot& sn : capture_->snapshots) skipped += !sn.skipped.empty();
+        if (!capture_->warnings.empty() || skipped) {
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram));
+            const bool open = ImGui::TreeNodeEx("warnings", ImGuiTreeNodeFlags_None, "%s",
+                                                trf("{} warning(s), {} snapshot(s) skipped", capture_->warnings.size(), skipped).c_str());
+            ImGui::PopStyleColor();
+            if (open) {
+                for (const std::string& w : capture_->warnings) ImGui::BulletText("%s", w.c_str());
+                std::map<std::string, size_t> reasons;
+                for (const CaptureSnapshot& sn : capture_->snapshots)
+                    if (!sn.skipped.empty()) ++reasons[sn.skipped];
+                for (const auto& [why, n] : reasons) ImGui::BulletText("%s", trf("{} x {}", n, why).c_str());
+                ImGui::TreePop();
+            }
+        }
     }
+}
+
+void FrameDebuggerView::saveViewSettings() {
+    nlohmann::json& v = context_.packageSettings("me.profiler")["frameDebugger"];
+    v = nlohmann::json{{"moment", static_cast<int>(moment_)}, {"compare", static_cast<int>(compare_)}, {"target", target_},
+                       {"showState", showState_}, {"showCulled", treeOptions_.showCulled}, {"selectObjects", selectObjects_},
+                       {"viewOptions", viewOptionsOpen_}, {"treeWidth", treeWidth_}};
+    context_.saveEditorSettings();
+}
+
+void FrameDebuggerView::captureTarget() { requestCapture(target_ == 0 ? "Scene view" : target_ == 1 ? "Game view" : ""); }
+
+// No capture yet: how to start, then the last frame's graph (no capture needed).
+void FrameDebuggerView::drawEmptyState() {
+    ImGui::Spacing();
+    const float w = std::min(320.0f, ImGui::GetContentRegionAvail().x);
+    ImGui::BeginDisabled(pending_ != nullptr);
+    if (ImGui::Button(pending_ ? tr("Capturing...") : tr("Capture a frame"), ImVec2(w, ImGui::GetFrameHeight() * 2.0f))) captureTarget();
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+    ImGui::TextUnformatted(tr("How to start:"));
+    ImGui::PushTextWrapPos(0);
+    for (const char* step : {tr("Choose the view above (the Scene view, the Game view, or every graph of the frame) and press Capture (F11 here, Ctrl+F11 anywhere)."),
+                             tr("Pick a group, a pass or a command in the tree on the left: its textures, pipeline state and buffers show on the right."),
+                             tr("Click a pixel of the texture to list what wrote it (Pixel history); right-click a row of the tree for more.")}) {
+        ImGui::Bullet();
+        ImGui::TextUnformatted(step);
+    }
+    ImGui::TextDisabled("%s", tr("Keys: Up / Down through the tree, Left / Right close / open; over the picture: Left / Right through the commands, Ctrl+Left / Right through the passes that wrote the texture, R G B A channels, F fit, 1 one texel per pixel."));
+    ImGui::PopTextWrapPos();
+    ImGui::Separator();
 }
 
 // The renderer's statistics and the last frame's render graph (no capture needed).
@@ -735,7 +848,7 @@ std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event, c
         if (!mesh.empty()) who += (who.empty() ? "" : " ") + mesh;
         if (!material.empty()) who += " [" + material + "]";
         if (tag.entityCount == 1) who += std::format(" #{}", rhi::cmd::tagEntities(td)[0]);
-        else if (tag.entityCount > 1) who += std::format(" ({} entities)", tag.entityCount);
+        else if (tag.entityCount > 1) who += trf(" ({} entities)", tag.entityCount);
     }
     auto pipelineName = [&](rhi::BindPoint point) {
         const rhi::Pipeline pipe = point == rhi::BindPoint::Compute ? state.computePipeline : state.graphicsPipeline;
@@ -745,17 +858,17 @@ std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event, c
     switch (e.op) {
         case Op::Draw: {
             const auto c = rhi::readCmd<rhi::cmd::Draw>(d);
-            return std::format("Draw {} vertices x {} — {}", c.vertexCount, c.instanceCount, who.empty() ? pipelineName(rhi::BindPoint::Graphics) : who);
+            return trf("Draw {} vertices x {} — {}", c.vertexCount, c.instanceCount, who.empty() ? pipelineName(rhi::BindPoint::Graphics) : who);
         }
         case Op::DrawIndexed: {
             const auto c = rhi::readCmd<rhi::cmd::DrawIndexed>(d);
-            return std::format("DrawIndexed {} indices x {} — {}", c.indexCount, c.instanceCount, who.empty() ? pipelineName(rhi::BindPoint::Graphics) : who);
+            return trf("DrawIndexed {} indices x {} — {}", c.indexCount, c.instanceCount, who.empty() ? pipelineName(rhi::BindPoint::Graphics) : who);
         }
         case Op::DrawIndirect:
         case Op::DrawIndexedIndirect: return std::format("{} — {}", opName(e.op), who.empty() ? pipelineName(rhi::BindPoint::Graphics) : who);
         case Op::Dispatch: {
             const auto c = rhi::readCmd<rhi::cmd::Dispatch>(d);
-            return std::format("Dispatch {}x{}x{} — {}{}", c.x, c.y, c.z, pipelineName(rhi::BindPoint::Compute), who.empty() ? "" : " " + who);
+            return trf("Dispatch {}x{}x{} — {}{}", c.x, c.y, c.z, pipelineName(rhi::BindPoint::Compute), who.empty() ? "" : " " + who);
         }
         case Op::DispatchIndirect: return std::format("DispatchIndirect — {}{}", pipelineName(rhi::BindPoint::Compute), who.empty() ? "" : " " + who);
         case Op::BeginLabel:
@@ -768,16 +881,16 @@ std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event, c
                 if (it == capture_->views.end()) return;
                 std::string name = capture_->textureName(it->second.texture);
                 if (it->second.desc.baseLayer || (it->second.desc.layerCount != UINT32_MAX && it->second.desc.layerCount > 1))
-                    name += std::format(" [layer {}]", it->second.desc.baseLayer);
+                    name += trf(" [layer {}]", it->second.desc.baseLayer);
                 targets += (targets.empty() ? "" : ", ") + name;
             };
             for (uint32_t k = 0; k < ri.colorCount; ++k) add(ri.colors[k].view);
             if (ri.hasDepth) add(ri.depth.view);
-            return std::format("Render pass {}x{}: {}", ri.width, ri.height, targets);
+            return trf("Render pass {}x{}: {}", ri.width, ri.height, targets);
         }
         case Op::Barrier: {
             const auto c = rhi::readCmd<rhi::cmd::BarrierCmd>(d);
-            return std::format("Barrier: {} textures, {} buffers, {} memory", c.textures, c.buffers, c.memory);
+            return trf("Barrier: {} textures, {} buffers, {} memory", c.textures, c.buffers, c.memory);
         }
         case Op::CopyTexture: {
             const auto c = rhi::readCmd<rhi::cmd::CopyTexture>(d);
@@ -811,8 +924,12 @@ std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event, c
 void FrameDebuggerView::drawDetails() {
     // every tab is there whatever is selected (a texture can be shown with no pass selected); a "Show"
     // anywhere switches to the tab with what it shows
+    // a "Show" asks for a tab during this frame's drawing (often from inside another tab): taken now,
+    // switched to in this draw, asked again by the next "Show"
+    const Tab want = requestedTab_;
+    requestedTab_ = Tab::None;
     auto tab = [&](const char* name, Tab which, auto&& body) {
-        const ImGuiTabItemFlags flags = requestedTab_ == which ? ImGuiTabItemFlags_SetSelected : 0;
+        const ImGuiTabItemFlags flags = want == which ? ImGuiTabItemFlags_SetSelected : 0;
         if (ImGui::BeginTabItem(name, nullptr, flags)) {
             body();
             ImGui::EndTabItem();
@@ -837,7 +954,6 @@ void FrameDebuggerView::drawDetails() {
         tab(tr("Pixel history"), Tab::PixelHistory, [&] { drawPixelHistory(); });
         ImGui::EndTabBar();
     }
-    requestedTab_ = Tab::None;
 }
 
 // A graph, a group or a repetition selected: what is in it.
@@ -931,20 +1047,21 @@ std::string FrameDebuggerView::resourceLabel(uint32_t resource) const {
     const CaptureResource& r = g->resources[resource];
     if (r.buffer) return std::format("{} ({})", r.name, bytesText(r.size));
     return std::format("{} ({}x{}{}{}, {})", r.name, r.desc.width, r.desc.height, r.desc.layers > 1 ? std::format("x{}", r.desc.layers) : std::string(),
-                       r.desc.samples > 1 ? std::format(", {}x MSAA", r.desc.samples) : std::string(), formatName(r.desc.format));
+                       r.desc.samples > 1 ? std::format(", {}x MSAA", r.desc.samples) : std::string(), captureFormatName(r.desc.format));
 }
 
 void FrameDebuggerView::drawTextureTab() {
     const CaptureGraph& g = *graph();
     const CapturePass* selectedPass = pass();
-    // which texture
-    ImGui::SetNextItemWidth(std::max(200.0f, ImGui::GetContentRegionAvail().x * 0.45f));
+    // ---- row 1: which texture, pinned, which moment, replay, comparison
+    ImGui::SetNextItemWidth(std::max(200.0f, ImGui::GetContentRegionAvail().x * 0.40f));
     const std::string current = main_.live ? capture_->textureName(main_.live) + " " + tr("(not in the graph)") : resourceLabel(main_.resource);
     if (ImGui::BeginCombo("##texture", current.empty() ? tr("(choose a texture)") : current.c_str())) {
         auto item = [&](uint32_t r, const char* why) {
             if (r >= g.resources.size() || g.resources[r].buffer) return;
-            const std::string text = resourceLabel(r) + (why ? std::string("  — ") + why : "");
+            const std::string text = resourceLabel(r) + (why ? std::string("  - ") + why : "");
             if (ImGui::Selectable((text + "##" + std::to_string(r)).c_str(), main_.resource == r)) choosePreviewResource(main_, r);
+            if (ImGui::IsItemHovered()) resourceTooltip(r);
         };
         if (selectedPass) {
             ImGui::SeparatorText(tr("Written by this pass"));
@@ -958,10 +1075,19 @@ void FrameDebuggerView::drawTextureTab() {
         ImGui::EndCombo();
     }
     ImGui::SameLine();
+    if (ImGui::Checkbox(tr("Pin"), &main_.pinned)) saveViewSettings();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Pinned: the texture stays when you select other passes and commands. Not pinned: it follows the selection (the render target of the command, else what the pass wrote)."));
+    ImGui::SameLine();
     const char* moments[] = {tr("After the command"), tr("Before the pass"), tr("After the pass"), tr("Start of the frame")};
     int m = static_cast<int>(moment_);
     ImGui::SetNextItemWidth(150);
-    if (ImGui::Combo("##moment", &m, moments, 4)) moment_ = static_cast<Moment>(m);
+    if (ImGui::Combo("##moment", &m, moments, 4)) {
+        moment_ = static_cast<Moment>(m);
+        saveViewSettings();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Moment: when in the frame the texture is shown.\n- After the command: right after the selected command (replayed when Replay is on; else the snapshot after its render pass or pass)\n- Before the pass: as the selected pass found it\n- After the pass: as the selected pass left it\n- Start of the frame: as the frame found it (textures kept between frames)"));
     ImGui::SameLine();
     if (capture_->device().caps().frameCaptureReplay) {
         if (ImGui::Checkbox(tr("Replay"), &replayOn_)) {
@@ -969,7 +1095,7 @@ void FrameDebuggerView::drawTextureTab() {
             context_.saveEditorSettings();
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", tr("After the command: run the pass again up to the selected command (exact). Off: the snapshot after its render pass or pass."));
+            ImGui::SetTooltip("%s", tr("Replay: runs the selected pass again, in the background, on copies of what it uses, up to the selected command: the exact state after it. Off: the snapshot after its render pass or pass."));
         ImGui::SameLine();
     }
     const char* compares[] = {tr("No comparison"), tr("Before / after"), tr("Other texture"), tr("Difference")};
@@ -978,12 +1104,18 @@ void FrameDebuggerView::drawTextureTab() {
     if (ImGui::Combo("##compare", &c, compares, 4)) {
         compare_ = static_cast<Compare>(c);
         if (compare_ == Compare::Other && other_.resource == UINT32_MAX) choosePreviewResource(other_, main_.resource);
+        saveViewSettings();
     }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Before / after: the same texture before the selected command (or pass) next to it.\nOther texture: any texture next to it.\nDifference: red where the two differ (the same texture: what the command changed); the range's width is full red."));
 
     if (main_.resource == UINT32_MAX && !main_.live) {
         ImGui::TextDisabled("%s", selectedPass ? tr("This pass writes no texture. Choose one above.") : tr("Choose a texture above (its state at the end of the frame), or select a pass in the tree."));
         return;
     }
+    // ---- the texture's history: every moment it was written, clickable; the film slider
+    if (!main_.live) drawResourceHistory();
+
     const uint32_t snap = main_.snapshot;
     const CaptureSnapshot* s = snap < capture_->snapshots.size() ? &capture_->snapshots[snap] : nullptr;
     const render::CaptureReplay& lr = capture_->lastReplay(0);
@@ -999,7 +1131,7 @@ void FrameDebuggerView::drawTextureTab() {
         ImGui::TextDisabled("%s", tr("Replaying... (the snapshot after the pass is shown until then)"));
     } else if (lr.pass != UINT32_MAX && !lr.error.empty() && moment_ == Moment::AfterEvent && static_cast<int>(lr.pass) == pass_) {
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", trf("Not replayed: {}", lr.error).c_str());
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s", trf("Not replayed: {}", lr.error).c_str());
         ImGui::PopTextWrapPos();
         if (lr.overridable) {
             if (ImGui::SmallButton(tr("Replay anyway"))) startReplay(true);
@@ -1007,103 +1139,28 @@ void FrameDebuggerView::drawTextureTab() {
         }
     }
     if (main_.live && !textureUsable(main_.live, main_.liveSerial)) {
-        ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", tr("(destroyed since the capture)"));
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s", tr("(destroyed since the capture)"));
         return;
     }
     if (!main_.live && !replaying() && (!s || !s->texture)) {
-        ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s",
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s",
                            s ? trf("No snapshot: {}", s->skipped).c_str() : tr("No snapshot of it at this moment (not written yet in this frame)."));
         return;
     }
-    // view settings
-    render::TexturePreview::Params& pp = main_.params;
     rhi::TextureDesc desc;
     if (main_.live) {
         if (auto info = context_.renderer().device().debug().texture(main_.live)) desc = info->desc;
     } else if (auto info = context_.renderer().device().debug().texture(s->texture)) {
         desc = info->desc;
     }
-    const bool depth = rhi::isDepthFormat(desc.format);
-    const char* channelNames[4] = {"R", "G", "B", "A"};
-    for (int k = 0; k < 4; ++k) {
-        if (k) ImGui::SameLine();
-        if (ImGui::Checkbox(channelNames[k], &pp.channels[k])) main_.rangeDone = false;
-    }
-    ImGui::SameLine();
-    const char* modes[] = {"Values", "HDR color", "Depth", "Depth (reversed)", "Normals (view)", "Normals (world)", "Motion vectors", "SH L1 (YCoCg)",
-                           "Tile atlas", "Mask", "Integer ids"};
-    int mode = static_cast<int>(pp.mode);
-    ImGui::SetNextItemWidth(140);
-    if (ImGui::Combo(tr("View"), &mode, modes, 11)) pp.mode = static_cast<rhi::VisualizeHint>(mode);
-    ImGui::SameLine();
-    ImGui::Checkbox("sRGB", &pp.srgb);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Encode for the screen (linear color data)."));
-    const uint32_t mips = std::max(desc.mips, 1u);
-    const uint32_t layers = desc.type == rhi::TextureType::Tex3D ? std::max(1u, desc.depth >> pp.mip) : std::max(desc.layers, 1u);
-    if (mips > 1) {
-        int mip = static_cast<int>(pp.mip);
-        ImGui::SetNextItemWidth(120);
-        if (ImGui::SliderInt(tr("Mip"), &mip, 0, static_cast<int>(mips) - 1)) {
-            pp.mip = static_cast<uint32_t>(mip);
-            main_.rangeDone = false;
-        }
-        ImGui::SameLine();
-    }
-    if (layers > 1) {
-        int layer = static_cast<int>(pp.layer);
-        ImGui::SetNextItemWidth(120);
-        const char* what = desc.type == rhi::TextureType::Tex3D ? tr("Slice") : desc.type == rhi::TextureType::Cube ? tr("Face") : tr("Layer");
-        if (ImGui::SliderInt(what, &layer, 0, static_cast<int>(layers) - 1)) {
-            pp.layer = static_cast<uint32_t>(layer);
-            main_.rangeDone = false;
-        }
-        ImGui::SameLine();
-    }
-    if (desc.samples > 1) {
-        int sample = pp.sample == UINT32_MAX ? -1 : static_cast<int>(pp.sample);
-        ImGui::SetNextItemWidth(120);
-        if (ImGui::SliderInt(tr("Sample"), &sample, -1, static_cast<int>(desc.samples) - 1, sample < 0 ? tr("average") : "%d"))
-            pp.sample = sample < 0 ? UINT32_MAX : static_cast<uint32_t>(sample);
-        ImGui::SameLine();
-    }
-    ImGui::NewLine();
-    ImGui::SetNextItemWidth(180);
-    float range[2] = {pp.min, pp.max};
-    if (ImGui::DragFloat2(tr("Range"), range, depth ? 0.0005f : 0.01f)) {
-        pp.min = range[0];
-        pp.max = range[1];
-        main_.autoRange = false;
-    }
-    ImGui::SameLine();
-    if (ImGui::Checkbox(tr("Auto"), &main_.autoRange)) main_.rangeDone = false;
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(120);
-    ImGui::DragFloat(tr("Exposure"), &pp.exposure, 0.05f, -16.0f, 16.0f, "%.2f EV");
-    if (pp.mode == rhi::VisualizeHint::TileAtlas) {
-        ImGui::SameLine();
-        int tile = static_cast<int>(pp.tileSize);
-        ImGui::SetNextItemWidth(100);
-        if (ImGui::DragInt(tr("Tile"), &tile, 1, 0, 4096)) pp.tileSize = static_cast<uint32_t>(std::max(tile, 0));
-    }
-    if (pp.mode == rhi::VisualizeHint::MotionVectors) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(100);
-        ImGui::DragFloat(tr("Scale"), &pp.motionScale, 0.5f, 0.1f, 1000.0f);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("PNG")) exportPng(main_);
-    ImGui::SameLine();
-    if (ImGui::Button("EXR")) exportExr(main_);
-    if (!main_.histogram.empty()) {
-        ImGui::PlotHistogram("##histogram", main_.histogram.data(), static_cast<int>(main_.histogram.size()), 0, nullptr, 0.0f, FLT_MAX, ImVec2(-FLT_MIN, 40));
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("Histogram of {} .. {}", main_.histogramMin, main_.histogramMax).c_str());
-    }
+    // ---- row 2 (folds away): how it is shown
+    drawViewOptions(desc);
     // the value under the cursor (exact, read back)
     float v[4];
     if (hoverX_ >= 0 && main_.preview.probe(v))
         ImGui::Text("%s", trf("Pixel {}, {}: {:.6g}  {:.6g}  {:.6g}  {:.6g}", hoverX_, hoverY_, v[0], v[1], v[2], v[3]).c_str());
     else
-        ImGui::TextDisabled("%s", tr("Point at the image for exact values; wheel: zoom, middle mouse: move, double click: fit."));
+        ImGui::TextDisabled("%s", tr("Point at the image for exact values; wheel: zoom, middle mouse: move, double click: fit; R G B A: channels, F: fit, 1: one texel per pixel."));
     if (s && !s->skipped.empty()) ImGui::TextDisabled("%s", s->skipped.c_str());
 
     const float avail = ImGui::GetContentRegionAvail().x;
@@ -1123,11 +1180,240 @@ void FrameDebuggerView::drawTextureTab() {
                 ImGui::EndCombo();
             }
         } else {
-            ImGui::TextDisabled("%s", tr("Before the pass"));
+            ImGui::TextDisabled("%s", event_ > 0 ? tr("Before the command") : tr("Before the pass"));
         }
         drawPreviewImage(other_, "##other", w, h - ImGui::GetFrameHeightWithSpacing());
         ImGui::EndGroup();
     }
+    previewKeys();
+}
+
+// The options of the preview: channels, mode, mips / layers / samples, range, exposure, export.
+void FrameDebuggerView::drawViewOptions(const rhi::TextureDesc& desc) {
+    render::TexturePreview::Params& pp = main_.params;
+    ImGui::SetNextItemOpen(viewOptionsOpen_, ImGuiCond_Always);
+    const bool wasOpen = viewOptionsOpen_;
+    viewOptionsOpen_ = ImGui::CollapsingHeader(tr("View"));
+    if (wasOpen != viewOptionsOpen_) saveViewSettings();
+    if (!viewOptionsOpen_) return;
+    const bool depth = rhi::isDepthFormat(desc.format);
+    const char* channelNames[4] = {"R", "G", "B", "A"};
+    for (int k = 0; k < 4; ++k) {
+        if (k) ImGui::SameLine();
+        if (ImGui::Checkbox(channelNames[k], &pp.channels[k])) main_.rangeDone = false;
+    }
+    ImGui::SameLine();
+    const char* modes[] = {tr("Values"), tr("HDR color"), tr("Depth"), tr("Depth (reversed)"), tr("Normals (view)"), tr("Normals (world)"), tr("Motion vectors"),
+                           tr("SH L1 (YCoCg)"), tr("Tile atlas"), tr("Mask"), tr("Integer ids")};
+    int mode = static_cast<int>(pp.mode);
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::Combo(tr("Mode"), &mode, modes, 11)) pp.mode = static_cast<rhi::VisualizeHint>(mode);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How the values are turned into colors (the texture's own hint chooses the default)."));
+    ImGui::SameLine();
+    ImGui::Checkbox("sRGB", &pp.srgb);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Encode for the screen (linear color data)."));
+    const uint32_t mips = std::max(desc.mips, 1u);
+    const uint32_t layers = desc.type == rhi::TextureType::Tex3D ? std::max(1u, desc.depth >> pp.mip) : std::max(desc.layers, 1u);
+    if (mips > 1) {
+        ImGui::SameLine();
+        int mip = static_cast<int>(pp.mip);
+        ImGui::SetNextItemWidth(110);
+        if (ImGui::SliderInt(tr("Mip"), &mip, 0, static_cast<int>(mips) - 1)) {
+            pp.mip = static_cast<uint32_t>(mip);
+            main_.rangeDone = false;
+        }
+    }
+    if (layers > 1) {
+        ImGui::SameLine();
+        int layer = static_cast<int>(pp.layer);
+        ImGui::SetNextItemWidth(110);
+        const char* what = desc.type == rhi::TextureType::Tex3D ? tr("Slice") : desc.type == rhi::TextureType::Cube ? tr("Face") : tr("Layer");
+        if (ImGui::SliderInt(what, &layer, 0, static_cast<int>(layers) - 1)) {
+            pp.layer = static_cast<uint32_t>(layer);
+            main_.rangeDone = false;
+        }
+    }
+    if (desc.samples > 1) {
+        ImGui::SameLine();
+        int sample = pp.sample == UINT32_MAX ? -1 : static_cast<int>(pp.sample);
+        ImGui::SetNextItemWidth(110);
+        if (ImGui::SliderInt(tr("Sample"), &sample, -1, static_cast<int>(desc.samples) - 1, sample < 0 ? tr("average") : "%d"))
+            pp.sample = sample < 0 ? UINT32_MAX : static_cast<uint32_t>(sample);
+    }
+    ImGui::SetNextItemWidth(180);
+    float range[2] = {pp.min, pp.max};
+    if (ImGui::DragFloat2(tr("Range"), range, depth ? 0.0005f : 0.01f)) {
+        pp.min = range[0];
+        pp.max = range[1];
+        main_.autoRange = false;
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox(tr("Auto"), &main_.autoRange)) main_.rangeDone = false;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The range from the values of the shown mip and layer (read back in the background)."));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110);
+    ImGui::DragFloat(tr("Exposure"), &pp.exposure, 0.05f, -16.0f, 16.0f, "%.2f EV");
+    if (pp.mode == rhi::VisualizeHint::TileAtlas) {
+        ImGui::SameLine();
+        int tile = static_cast<int>(pp.tileSize);
+        ImGui::SetNextItemWidth(90);
+        if (ImGui::DragInt(tr("Tile"), &tile, 1, 0, 4096)) pp.tileSize = static_cast<uint32_t>(std::max(tile, 0));
+    }
+    if (pp.mode == rhi::VisualizeHint::MotionVectors) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(90);
+        ImGui::DragFloat(tr("Scale"), &pp.motionScale, 0.5f, 0.1f, 1000.0f);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(tr("Fit"))) {
+        zoom_ = 1.0f;
+        center_ = ImVec2(0.5f, 0.5f);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The whole texture (F)"));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("1:1")) oneToOne_ = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("One texel per screen pixel (1)"));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("PNG")) exportPng(main_);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("What the preview shows, as a PNG in Library/FrameDebugger"));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("EXR")) exportExr(main_);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The values of the shown mip and layer (32-bit float) in Library/FrameDebugger"));
+    if (!main_.histogram.empty()) {
+        ImGui::PlotHistogram("##histogram", main_.histogram.data(), static_cast<int>(main_.histogram.size()), 0, nullptr, 0.0f, FLT_MAX, ImVec2(-FLT_MIN, 36));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("Histogram of {} .. {}", main_.histogramMin, main_.histogramMax).c_str());
+    }
+}
+
+// The passes that wrote a resource, in frame order.
+std::vector<uint32_t> FrameDebuggerView::writerPasses(uint32_t resource) const {
+    std::vector<uint32_t> out;
+    const CaptureGraph* g = graph();
+    if (!g || resource >= g->resources.size()) return out;
+    for (const auto& [pi, snap] : g->resources[resource].history)
+        if (pi != UINT32_MAX && pi < g->passes.size() && (out.empty() || out.back() != pi)) out.push_back(pi);
+    return out;
+}
+
+// The moments a texture was written, as a strip of chips (start of the frame, each pass that wrote it)
+// and a slider through them: the frame like a film, for this texture.
+void FrameDebuggerView::drawResourceHistory() {
+    const CaptureGraph& g = *graph();
+    if (main_.resource >= g.resources.size()) return;
+    const CaptureResource& r = g.resources[main_.resource];
+    const std::vector<uint32_t> writers = writerPasses(main_.resource);
+    bool start = false;
+    for (const auto& [pi, snap] : r.history) start |= pi == UINT32_MAX;
+    if (writers.empty() && !start) return;
+    // the slider: through the passes that wrote it (Ctrl+left / right, Home / End do the same)
+    int at = -1;
+    for (size_t k = 0; k < writers.size(); ++k)
+        if (static_cast<int>(writers[k]) == pass_) at = static_cast<int>(k);
+    if (writers.size() > 1) {
+        int step = std::max(at, 0);
+        ImGui::SetNextItemWidth(std::min(260.0f, ImGui::GetContentRegionAvail().x * 0.35f));
+        if (ImGui::SliderInt("##film", &step, 0, static_cast<int>(writers.size()) - 1, trf("{} / {}", step + 1, writers.size()).c_str())) {
+            selectEvent(writers[static_cast<size_t>(step)], UINT32_MAX);
+            revealNode(selectedNode());
+            if (moment_ == Moment::BeforePass || moment_ == Moment::StartOfFrame) moment_ = Moment::AfterPass;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Through the passes that wrote this texture (Ctrl+Left / Ctrl+Right, Home / End)"));
+        ImGui::SameLine();
+    }
+    ImGui::BeginChild("history", ImVec2(0, ImGui::GetFrameHeight() + ImGui::GetStyle().ScrollbarSize + 2), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    if (start) {
+        if (ImGui::SmallButton(tr("Start"))) {
+            moment_ = Moment::StartOfFrame;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("As the frame found it"));
+        ImGui::SameLine();
+    }
+    for (size_t k = 0; k < writers.size(); ++k) {
+        const uint32_t pi = writers[k];
+        const uint32_t node = tree_.findPass(static_cast<uint32_t>(graph_), pi);
+        const std::string name = node < tree_.size() ? tree_.node(node).name : g.passes[pi].name;
+        ImGui::PushID(static_cast<int>(k));
+        const bool current = static_cast<int>(pi) == pass_;
+        if (current) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        if (ImGui::SmallButton(name.c_str())) {
+            selectEvent(pi, UINT32_MAX);
+            revealNode(selectedNode());
+            if (moment_ != Moment::AfterEvent) moment_ = Moment::AfterPass;
+        }
+        if (current) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", (node < tree_.size() ? tree_.path(node) : name).c_str());
+        ImGui::PopID();
+        ImGui::SameLine();
+    }
+    ImGui::NewLine();
+    ImGui::EndChild();
+}
+
+// Keys over the preview: channels, fit, 1:1; the frame like a film (left / right: the commands of the
+// tree, ctrl: the passes that wrote the texture, Home / End).
+void FrameDebuggerView::previewKeys() {
+    if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || ImGui::GetIO().WantTextInput) return;
+    if (!ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_R, false)) main_.params.channels[0] = !main_.params.channels[0], main_.rangeDone = false;
+    if (ImGui::IsKeyPressed(ImGuiKey_G, false)) main_.params.channels[1] = !main_.params.channels[1], main_.rangeDone = false;
+    if (ImGui::IsKeyPressed(ImGuiKey_B, false)) main_.params.channels[2] = !main_.params.channels[2], main_.rangeDone = false;
+    if (ImGui::IsKeyPressed(ImGuiKey_A, false)) main_.params.channels[3] = !main_.params.channels[3], main_.rangeDone = false;
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+        zoom_ = 1.0f;
+        center_ = ImVec2(0.5f, 0.5f);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_1, false) && !ImGui::GetIO().KeyCtrl) oneToOne_ = true;
+    // the film
+    const bool ctrl = ImGui::GetIO().KeyCtrl;
+    const std::vector<uint32_t> writers = main_.resource != UINT32_MAX ? writerPasses(main_.resource) : std::vector<uint32_t>{};
+    auto goPass = [&](uint32_t pi) {
+        selectEvent(pi, UINT32_MAX);
+        revealNode(selectedNode());
+    };
+    if (ctrl && !writers.empty()) {
+        int at = -1;
+        for (size_t k = 0; k < writers.size(); ++k)
+            if (static_cast<int>(writers[k]) <= pass_) at = static_cast<int>(k);
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) goPass(writers[static_cast<size_t>(std::min(at + 1, static_cast<int>(writers.size()) - 1))]);
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && at > 0) goPass(writers[static_cast<size_t>(at - 1)]);
+    } else if (!ctrl) {
+        // the previous / next command shown in the tree
+        const uint32_t sel = selectedNode();
+        int row = -1;
+        for (size_t r = 0; r < rows_.size(); ++r)
+            if (rows_[r] == sel) row = static_cast<int>(r);
+        auto step = [&](int dir) {
+            for (int r = row + dir; r >= 0 && r < static_cast<int>(rows_.size()); r += dir)
+                if (tree_.node(rows_[static_cast<size_t>(r)]).kind == render::CaptureTreeNode::Kind::Event) {
+                    selectNode(rows_[static_cast<size_t>(r)], true);
+                    scrollToSelection_ = true;
+                    return;
+                }
+        };
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) step(1);
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) step(-1);
+    }
+    if (!writers.empty() && ImGui::IsKeyPressed(ImGuiKey_Home, false)) goPass(writers.front());
+    if (!writers.empty() && ImGui::IsKeyPressed(ImGuiKey_End, false)) goPass(writers.back());
+}
+
+// A tooltip for a texture's name: size, format, a small picture of it at the current moment.
+void FrameDebuggerView::resourceTooltip(uint32_t resource) {
+    const CaptureGraph* g = graph();
+    if (!g || resource >= g->resources.size()) return;
+    const CaptureResource& r = g->resources[resource];
+    uint32_t snap = pass() ? capture_->snapshotAfter(*g, resource, static_cast<uint32_t>(pass_)) : UINT32_MAX;
+    if (snap == UINT32_MAX && !r.history.empty()) snap = r.history.back().second;
+    if (!r.buffer && snap < capture_->snapshots.size() && capture_->snapshots[snap].texture) hoverWanted_ = snap;
+    ImGui::BeginTooltip();
+    ImGui::TextUnformatted(resourceLabel(resource).c_str());
+    ImGui::TextDisabled("%s", (!r.declared ? tr("external") : r.imported ? tr("imported") : tr("transient")));
+    if (hoverUi_ && hoverRecorded_ == snap && snap == hoverWanted_) {
+        const float w = static_cast<float>(hoverPreview_.outputWidth()), h = static_cast<float>(hoverPreview_.outputHeight());
+        if (w > 0 && h > 0) ImGui::Image(ImTextureRef(static_cast<ImTextureID>(hoverUi_)), ImVec2(w, h));
+    }
+    ImGui::EndTooltip();
 }
 
 void FrameDebuggerView::drawPreviewImage(Preview& p, const char* id, float width, float height) {
@@ -1143,10 +1429,29 @@ void FrameDebuggerView::drawPreviewImage(Preview& p, const char* id, float width
     ImVec2 size = area;
     if (size.x / size.y > aspect) size.x = size.y * aspect;
     else size.y = size.x / aspect;
+    // 1:1 (button, key 1): one texel of the shown mip per screen pixel, around the center
+    if (oneToOne_ && &p == &main_) {
+        zoom_ = std::clamp(static_cast<float>(tw) / std::max(size.x, 1.0f), 1.0f, 256.0f);
+        oneToOne_ = false;
+    }
     const float half = 0.5f / zoom_;
     const ImVec2 uv0(center_.x - half, center_.y - half), uv1(center_.x + half, center_.y + half);
     const ImVec2 pos = ImGui::GetCursorScreenPos();
+    // a checkerboard under the image when alpha is shown (transparent parts stay visible)
+    if (p.params.channels[3]) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float cell = 8.0f;
+        const ImU32 a = ImGui::GetColorU32(ImGuiCol_FrameBg), b = ImGui::GetColorU32(ImGuiCol_FrameBgHovered);
+        for (float y = 0; y < size.y; y += cell)
+            for (float x = 0; x < size.x; x += cell) {
+                const bool odd = (static_cast<int>(x / cell) + static_cast<int>(y / cell)) & 1;
+                dl->AddRectFilled(ImVec2(pos.x + x, pos.y + y), ImVec2(pos.x + std::min(x + cell, size.x), pos.y + std::min(y + cell, size.y)), odd ? a : b);
+            }
+    }
     ImGui::Image(ImTextureRef(static_cast<ImTextureID>(p.uiTexture)), size, uv0, uv1);
+    // a moment after a "Show": a frame around the picture
+    if (static_cast<float>(ImGui::GetTime()) < highlightUntil_)
+        ImGui::GetWindowDrawList()->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), ImGui::GetColorU32(ImGuiCol_NavCursor), 0.0f, 3.0f);
     const bool hovered = ImGui::IsItemHovered();
     // texel grid when zoomed in far enough
     const uint32_t mipW = p.preview.outputWidth(), mipH = p.preview.outputHeight();
@@ -1156,11 +1461,11 @@ void FrameDebuggerView::drawPreviewImage(Preview& p, const char* id, float width
         const float x0 = uv0.x * static_cast<float>(mipW), y0 = uv0.y * static_cast<float>(mipH);
         for (float x = std::ceil(x0); x < uv1.x * static_cast<float>(mipW); x += 1.0f) {
             const float sx = pos.x + (x - x0) * texelPx;
-            dl->AddLine(ImVec2(sx, pos.y), ImVec2(sx, pos.y + size.y), IM_COL32(0, 0, 0, 90));
+            dl->AddLine(ImVec2(sx, pos.y), ImVec2(sx, pos.y + size.y), ImGui::GetColorU32(ImGuiCol_Border));
         }
         for (float y = std::ceil(y0); y < uv1.y * static_cast<float>(mipH); y += 1.0f) {
             const float sy = pos.y + (y - y0) * texelPx;
-            dl->AddLine(ImVec2(pos.x, sy), ImVec2(pos.x + size.x, sy), IM_COL32(0, 0, 0, 90));
+            dl->AddLine(ImVec2(pos.x, sy), ImVec2(pos.x + size.x, sy), ImGui::GetColorU32(ImGuiCol_Border));
         }
     }
     if (hovered && &p == &main_) {
@@ -1226,7 +1531,7 @@ void FrameDebuggerView::drawPassTab() {
     ImGui::TextDisabled("%s", trf("{} commands: {} draws, {} dispatches, {} copies / clears, {} render passes, {} barriers by the graph", p.events.size(),
                                   draws, dispatches, copies, p.renderPasses.size(), p.barriers)
                                  .c_str());
-    if (native) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "%s", tr("Native commands (Vulkan): their contents are not visible; the textures the pass declared are."));
+    if (native) ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s", tr("Native commands (Vulkan): their contents are not visible; the textures the pass declared are."));
     if (ImGui::BeginTable("uses", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn(tr("Resource"));
         ImGui::TableSetupColumn(tr("Use"), ImGuiTableColumnFlags_WidthFixed, 130);
@@ -1236,7 +1541,13 @@ void FrameDebuggerView::drawPassTab() {
         auto row = [&](uint32_t r, const char* use, bool declared) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(resourceLabel(r).c_str());
+            ImGui::PushID(static_cast<int>(r));
+            ImGui::Selectable(resourceLabel(r).c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+            if (ImGui::IsItemHovered()) {
+                resourceTooltip(r);
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) showTexture(r, Moment::AfterPass);
+            }
+            ImGui::PopID();
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(use);
             ImGui::TableNextColumn();
@@ -1277,40 +1588,82 @@ void FrameDebuggerView::drawResourcesTab() {
     ImGui::TableSetupColumn(tr("Writers"), ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 90);
     ImGui::TableHeadersRow();
+    // a pass name as a link: selects the pass (and keeps the texture shown)
+    auto passLink = [&](uint32_t pi, bool& first) {
+        if (!first) {
+            ImGui::SameLine(0, 0);
+            ImGui::TextUnformatted(", ");
+            ImGui::SameLine(0, 0);
+        }
+        first = false;
+        const uint32_t node = tree_.findPass(static_cast<uint32_t>(graph_), pi);
+        const std::string name = node < tree_.size() ? tree_.node(node).name : g.passes[pi].name;
+        ImGui::PushID(static_cast<int>(pi));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        ImGui::TextUnformatted(name.c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("%s", (node < tree_.size() ? tree_.path(node) : name).c_str());
+        }
+        if (ImGui::IsItemClicked()) {
+            selectEvent(pi, UINT32_MAX);
+            revealNode(selectedNode());
+        }
+        ImGui::PopID();
+    };
     for (uint32_t i = 0; i < g.resources.size(); ++i) {
         const CaptureResource& r = g.resources[i];
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(r.name.c_str());
+        ImGui::PushID(static_cast<int>(i));
+        // the name: hover for a picture, double click = Show
+        ImGui::Selectable(r.name.c_str(), main_.resource == i && !r.buffer, ImGuiSelectableFlags_AllowDoubleClick);
+        if (ImGui::IsItemHovered()) {
+            resourceTooltip(i);
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) showTexture(i, Moment::AfterPass);
+        }
+        ImGui::PopID();
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(!r.declared ? tr("external") : r.imported ? tr("imported") : tr("transient"));
         if (r.pooled >= 0 && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("Shares pooled image {} with other textures in a normal frame", r.pooled).c_str());
         ImGui::TableNextColumn();
         if (r.buffer) ImGui::TextUnformatted(tr("buffer"));
         else
-            ImGui::Text("%ux%u%s %s", r.desc.width, r.desc.height, r.desc.layers > 1 ? std::format("x{}", r.desc.layers).c_str() : "", formatName(r.desc.format));
+            ImGui::Text("%ux%u%s %s", r.desc.width, r.desc.height, r.desc.layers > 1 ? std::format("x{}", r.desc.layers).c_str() : "", captureFormatName(r.desc.format));
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(bytesText(r.size).c_str());
         ImGui::TableNextColumn();
         if (r.firstPass != UINT32_MAX && r.firstPass < g.passes.size())
             ImGui::Text("%s .. %s", g.passes[r.firstPass].name.c_str(), g.passes[std::min<size_t>(r.lastPass, g.passes.size() - 1)].name.c_str());
-        std::string readers, writers;
-        for (const CapturePass& p : g.passes) {
+        std::vector<uint32_t> readers, writers;
+        for (uint32_t pi = 0; pi < g.passes.size(); ++pi) {
+            const CapturePass& p = g.passes[pi];
             bool reads = false, writes = std::find(p.written.begin(), p.written.end(), i) != p.written.end();
             for (const render::RGResourceUse& u : p.uses)
                 if (u.resource == i) (u.write ? writes : reads) = true;
-            if (reads) readers += (readers.empty() ? "" : ", ") + p.name;
-            if (writes) writers += (writers.empty() ? "" : ", ") + p.name;
+            if (reads) readers.push_back(pi);
+            if (writes) writers.push_back(pi);
         }
-        ImGui::TableNextColumn();
-        ImGui::TextWrapped("%s", readers.c_str());
-        ImGui::TableNextColumn();
-        ImGui::TextWrapped("%s", writers.c_str());
-        ImGui::TableNextColumn();
         ImGui::PushID(static_cast<int>(i));
-        if (ImGui::SmallButton(tr("Show"))) showTexture(i, pass() ? Moment::AfterPass : Moment::AfterPass);
+        ImGui::TableNextColumn();
+        ImGui::PushID("r");
+        bool first = true;
+        for (uint32_t pi : readers) passLink(pi, first);
+        ImGui::PopID();
+        ImGui::TableNextColumn();
+        ImGui::PushID("w");
+        first = true;
+        for (uint32_t pi : writers) passLink(pi, first);
+        ImGui::PopID();
+        ImGui::TableNextColumn();
+        if (ImGui::SmallButton(tr("Show"))) showTexture(i, Moment::AfterPass);
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Filter"))) filterResource_ = i;
+        if (ImGui::SmallButton(tr("Filter"))) {
+            filterResource_ = i;
+            filterDirty_ = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The tree shows only the passes that use it"));
         ImGui::PopID();
     }
     ImGui::EndTable();

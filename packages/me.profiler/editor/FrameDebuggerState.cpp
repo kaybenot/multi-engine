@@ -34,6 +34,16 @@ const char* factorName(rhi::BlendFactor f) {
     static const char* n[] = {"0", "1", "src", "1-src", "dst", "1-dst", "srcA", "1-srcA", "dstA", "1-dstA"};
     return n[static_cast<int>(f)];
 }
+const char* opName(rhi::BlendOp o) {
+    switch (o) {
+        case rhi::BlendOp::Add: return "+";
+        case rhi::BlendOp::Subtract: return "-";
+        case rhi::BlendOp::ReverseSubtract: return "rev-";
+        case rhi::BlendOp::Min: return "min";
+        case rhi::BlendOp::Max: return "max";
+    }
+    return "?";
+}
 const char* resourceTypeName(rhi::ResourceType t) {
     switch (t) {
         case rhi::ResourceType::Sampler: return "sampler";
@@ -79,42 +89,56 @@ void FrameDebuggerView::drawPipelineTab() {
     const uint32_t ev = static_cast<uint32_t>(event_);
     if (ev >= p.events.size()) return;
     const CaptureEvent& e = p.events[ev];
-    const CaptureState s = capture_->stateAt(p, ev);
+    const CaptureState s = stateAt(static_cast<uint32_t>(graph_), static_cast<uint32_t>(pass_), ev);
     const bool compute = e.kind == CaptureEventKind::Dispatch;
     const rhi::Pipeline pipe = compute ? s.computePipeline : s.graphicsPipeline;
     const uint8_t* d = capture_->commandData(p, e);
+    // everything shown is also collected as text ("Copy as text")
+    std::string clip;
+    auto put = [&](const std::string& text, bool disabled = false) {
+        if (disabled) ImGui::TextDisabled("%s", text.c_str());
+        else ImGui::TextUnformatted(text.c_str());
+        clip += text + "\n";
+    };
+    auto section = [&](const char* title) {
+        clip += std::string("\n[") + title + "]\n";
+        return ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen);
+    };
+    const bool copy = ImGui::SmallButton(tr("Copy as text"));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The whole state of this command to the clipboard (for a bug report, a diff, an AI assistant)"));
+    clip += tree_.path(selectedNode()) + "\n";
 
     // ---- the command
     using rhi::cmd::Op;
     switch (e.op) {
         case Op::Draw: {
             const auto c = rhi::readCmd<rhi::cmd::Draw>(d);
-            ImGui::Text("Draw: vertices %u, instances %u, first vertex %u, first instance %u", c.vertexCount, c.instanceCount, c.firstVertex, c.firstInstance);
+            put(trf("Draw: vertices {}, instances {}, first vertex {}, first instance {}", c.vertexCount, c.instanceCount, c.firstVertex, c.firstInstance));
             break;
         }
         case Op::DrawIndexed: {
             const auto c = rhi::readCmd<rhi::cmd::DrawIndexed>(d);
-            ImGui::Text("DrawIndexed: indices %u, instances %u, first index %u, vertex offset %d, first instance %u", c.indexCount, c.instanceCount,
-                        c.firstIndex, c.vertexOffset, c.firstInstance);
+            put(trf("DrawIndexed: indices {}, instances {}, first index {}, vertex offset {}, first instance {}", c.indexCount, c.instanceCount, c.firstIndex,
+                    c.vertexOffset, c.firstInstance));
             break;
         }
         case Op::DrawIndirect:
         case Op::DrawIndexedIndirect: {
             const auto c = rhi::readCmd<rhi::cmd::DrawIndirect>(d);
-            ImGui::Text("%s", std::format("Indirect: {} at {}, {} draws, stride {}", capture_->bufferName(c.buffer), c.offset, c.drawCount, c.stride).c_str());
+            put(trf("Indirect: {} at {}, {} draws, stride {}", capture_->bufferName(c.buffer), c.offset, c.drawCount, c.stride));
             break;
         }
         case Op::Dispatch: {
             const auto c = rhi::readCmd<rhi::cmd::Dispatch>(d);
-            ImGui::Text("Dispatch: %u x %u x %u groups", c.x, c.y, c.z);
+            put(trf("Dispatch: {} x {} x {} groups", c.x, c.y, c.z));
             break;
         }
         case Op::DispatchIndirect: {
             const auto c = rhi::readCmd<rhi::cmd::DispatchIndirect>(d);
-            ImGui::Text("%s", std::format("DispatchIndirect: {} at {}", capture_->bufferName(c.buffer), c.offset).c_str());
+            put(trf("DispatchIndirect: {} at {}", capture_->bufferName(c.buffer), c.offset));
             break;
         }
-        default: ImGui::Text("%s", eventText(p, ev).c_str()); break;
+        default: put(eventText(p, ev, s)); break;
     }
     if (s.tag != UINT32_MAX && s.tag < p.events.size()) {
         const uint8_t* td = capture_->commandData(p, p.events[s.tag]);
@@ -123,7 +147,7 @@ void FrameDebuggerView::drawPipelineTab() {
         std::string text = rhi::cmd::tagText(td, tag);
         if (tag.mesh) text += std::format("  {}: {}", tr("mesh"), assetName(tag.mesh));
         if (tag.material) text += std::format("  {}: {}", tr("material"), assetName(tag.material));
-        ImGui::TextDisabled("%s", text.c_str());
+        put(text, true);
         if (tag.entityCount) {
             ImGui::SameLine();
             if (ImGui::SmallButton(trf("Select {} entities", tag.entityCount).c_str()))
@@ -135,56 +159,64 @@ void FrameDebuggerView::drawPipelineTab() {
                 if (const AssetInfo* a = context_.assets().find(tag.material)) context_.openFile(a->path);
         }
     }
+    auto finish = [&] {
+        if (copy) ImGui::SetClipboardText(clip.c_str());
+    };
     if (!pipe && (e.kind == CaptureEventKind::Draw || e.kind == CaptureEventKind::Dispatch)) {
-        ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("No pipeline bound."));
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s", tr("No pipeline bound."));
+        clip += std::string(tr("No pipeline bound.")) + "\n";
+        finish();
         return;
     }
     const auto pit = capture_->pipelines.find(pipe.value);
     if (pit == capture_->pipelines.end()) {
-        if (e.kind != CaptureEventKind::Draw && e.kind != CaptureEventKind::Dispatch) return;
-        ImGui::TextDisabled("%s", tr("(pipeline not recorded)"));
+        if (e.kind == CaptureEventKind::Draw || e.kind == CaptureEventKind::Dispatch) put(tr("(pipeline not recorded)"), true);
+        finish();
         return;
     }
     const rhi::PipelineInfo& info = pit->second;
+    const bool pipelineAlive = capture_->device().debug().alive(rhi::ObjectType::Pipeline, pipe.value, info.serial);
 
     // ---- pipeline and shaders
-    ImGui::SeparatorText(tr("Pipeline"));
-    ImGui::Text("%s", info.name.c_str());
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", info.createdAt.c_str());
-    if (info.asset) {
+    if (section(tr("Pipeline"))) {
+        put(info.name + (pipelineAlive ? "" : std::string("  ") + tr("(destroyed since the capture)")));
         ImGui::SameLine();
-        if (ImGui::SmallButton(trf("Open {}", assetName(info.asset)).c_str()))
-            if (const AssetInfo* a = context_.assets().find(info.asset)) context_.openFile(a->path);
-    }
-    auto shaderLine = [&](const char* stage, const rhi::ShaderInfo& sh, const std::string& entry) {
-        if (sh.name.empty() && entry.empty()) return;
-        ImGui::BulletText("%s: %s (%s)", stage, sh.name.c_str(), entry.c_str());
-        // engine shaders: <file>.<entry> -> shaders/<file>.slang of the engine's packages
-        const size_t dot = sh.name.find('.');
-        if (!info.asset && dot != std::string::npos) {
-            const std::string file = sh.name.substr(0, dot) + ".slang";
-            for (const char* pkg : {"me.render.universal", "me.terrain", "me.water", "me.vfx", "me.ui"}) {
-                const std::filesystem::path path = context_.engineDir() / "packages" / pkg / "shaders" / file;
-                std::error_code ec;
-                if (std::filesystem::exists(path, ec)) {
-                    ImGui::SameLine();
-                    ImGui::PushID(stage);
-                    if (ImGui::SmallButton(tr("Open source"))) context_.openFile(path);
-                    ImGui::PopID();
-                    break;
+        ImGui::TextDisabled("%s", info.createdAt.c_str());
+        if (info.asset) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(trf("Open {}", assetName(info.asset)).c_str()))
+                if (const AssetInfo* a = context_.assets().find(info.asset)) context_.openFile(a->path);
+        }
+        auto shaderLine = [&](const char* stage, const rhi::ShaderInfo& sh, const std::string& entry) {
+            if (sh.name.empty() && entry.empty()) return;
+            const std::string text = std::format("{}: {} ({})", stage, sh.name, entry);
+            ImGui::BulletText("%s", text.c_str());
+            clip += "  " + text + "\n";
+            // engine shaders: <file>.<entry> -> shaders/<file>.slang of the engine's packages
+            const size_t dot = sh.name.find('.');
+            if (!info.asset && dot != std::string::npos) {
+                const std::string file = sh.name.substr(0, dot) + ".slang";
+                for (const char* pkg : {"me.render.universal", "me.terrain", "me.water", "me.vfx", "me.ui"}) {
+                    const std::filesystem::path path = context_.engineDir() / "packages" / pkg / "shaders" / file;
+                    std::error_code ec;
+                    if (std::filesystem::exists(path, ec)) {
+                        ImGui::SameLine();
+                        ImGui::PushID(stage);
+                        if (ImGui::SmallButton(tr("Open source"))) context_.openFile(path);
+                        ImGui::PopID();
+                        break;
+                    }
                 }
             }
+        };
+        if (info.point == rhi::BindPoint::Compute) shaderLine(tr("compute"), info.computeShader, info.computeEntry);
+        else {
+            shaderLine(tr("vertex"), info.vertexShader, info.vertexEntry);
+            shaderLine(tr("fragment"), info.fragmentShader, info.fragmentEntry);
         }
-    };
-    if (info.point == rhi::BindPoint::Compute) shaderLine("compute", info.computeShader, info.computeEntry);
-    else {
-        shaderLine("vertex", info.vertexShader, info.vertexEntry);
-        shaderLine("fragment", info.fragmentShader, info.fragmentEntry);
     }
 
     // ---- bindings: per set and slot, names from reflection, what is bound
-    ImGui::SeparatorText(tr("Resources"));
     const CaptureState::BoundSet* sets = compute ? s.computeSets : s.graphicsSets;
     auto reflected = [&](uint32_t set, uint32_t binding) -> const rhi::ReflectedBinding* {
         for (const rhi::ShaderInfo* sh : {&info.vertexShader, &info.fragmentShader, &info.computeShader})
@@ -192,7 +224,7 @@ void FrameDebuggerView::drawPipelineTab() {
                 if (b.set == set && b.binding == binding) return &b;
         return nullptr;
     };
-    if (ImGui::BeginTable("bindings", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
+    if (section(tr("Resources")) && ImGui::BeginTable("bindings", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn(tr("Set.slot"), ImGuiTableColumnFlags_WidthFixed, 60);
         ImGui::TableSetupColumn(tr("Name"));
         ImGui::TableSetupColumn(tr("Type"), ImGuiTableColumnFlags_WidthFixed, 140);
@@ -208,6 +240,7 @@ void FrameDebuggerView::drawPipelineTab() {
                 ImGui::Text("%u", set);
                 ImGui::TableNextColumn();
                 ImGui::TextDisabled("%s", tr("(contents not recorded)"));
+                clip += std::format("  {}: {}\n", set, tr("(contents not recorded)"));
                 continue;
             }
             uint32_t dynamicIndex = 0;
@@ -222,15 +255,15 @@ void FrameDebuggerView::drawPipelineTab() {
                 const rhi::ReflectedBinding* rb = reflected(set, w.binding);
                 ImGui::TextUnformatted(rb ? rb->name.c_str() : "");
                 ImGui::TableNextColumn();
-                ImGui::TextUnformatted(resourceTypeName(w.type));
+                ImGui::TextUnformatted(tr(resourceTypeName(w.type)));
                 ImGui::TableNextColumn();
                 const bool dynamic = w.type == rhi::ResourceType::UniformBufferDynamic || w.type == rhi::ResourceType::StorageBufferDynamic;
                 uint64_t offset = w.offset;
                 if (dynamic && dynamicIndex < sets[set].offsets.size()) offset += sets[set].offsets[dynamicIndex++];
+                std::string bound;
                 if (w.buffer) {
-                    ImGui::TextUnformatted(std::format("{} @ {}{}", capture_->bufferName(w.buffer), offset,
-                                                       w.range != UINT64_MAX ? std::format(" ({} B)", w.range) : std::string())
-                                               .c_str());
+                    bound = std::format("{} @ {}{}", capture_->bufferName(w.buffer), offset, w.range != UINT64_MAX ? std::format(" ({} B)", w.range) : std::string());
+                    ImGui::TextUnformatted(bound.c_str());
                     // uniform blocks: their fields with the values this frame wrote (Upload memory)
                     if (rb && !rb->block.members.empty() && w.type != rhi::ResourceType::StorageBuffer && w.type != rhi::ResourceType::StorageBufferDynamic) {
                         auto up = capture_->uploads.find(w.buffer.value);
@@ -244,23 +277,26 @@ void FrameDebuggerView::drawPipelineTab() {
                             ImGui::TreePop();
                         }
                     }
+                    ImGui::TableNextColumn();
+                    if (ImGui::SmallButton(tr("Show"))) showBuffer(capture_->findBuffer(*graph(), w.buffer), w.buffer, offset);
                 } else if (w.view) {
                     auto vi = capture_->views.find(w.view.value);
                     const rhi::Texture tex = vi != capture_->views.end() ? vi->second.texture : rhi::Texture{};
-                    ImGui::TextUnformatted(capture_->textureName(tex).c_str());
+                    const uint32_t r = tex ? capture_->findTexture(*graph(), tex) : UINT32_MAX;
+                    bound = capture_->textureName(tex);
+                    if (r == UINT32_MAX && tex && !capture_->textureAlive(tex)) bound += std::string("  ") + tr("(destroyed since the capture)");
+                    ImGui::TextUnformatted(bound.c_str());
+                    if (r != UINT32_MAX && ImGui::IsItemHovered()) resourceTooltip(r);
                     ImGui::TableNextColumn();
                     if (tex && ImGui::SmallButton(tr("Show"))) {
-                        const uint32_t r = capture_->findTexture(*graph(), tex);
                         if (r != UINT32_MAX) showTexture(r, Moment::BeforePass);  // what the command reads: as the pass found it
-                        else showLiveTexture(tex);
+                        else if (capture_->textureAlive(tex)) showLiveTexture(tex);
                     }
-                    ImGui::PopID();
-                    continue;
                 } else if (w.sampler) {
-                    ImGui::TextDisabled("%s", tr("sampler"));
+                    bound = tr("sampler");
+                    ImGui::TextDisabled("%s", bound.c_str());
                 }
-                ImGui::TableNextColumn();
-                if (w.buffer && ImGui::SmallButton(tr("Show"))) showBuffer(capture_->findBuffer(*graph(), w.buffer), w.buffer, offset);
+                clip += std::format("  {}.{} {} ({}): {}\n", set, w.binding, rb ? rb->name : std::string(), resourceTypeName(w.type), bound);
                 ImGui::PopID();
             }
         }
@@ -271,67 +307,89 @@ void FrameDebuggerView::drawPipelineTab() {
     const rhi::ShaderInfo* withPush = nullptr;
     for (const rhi::ShaderInfo* sh : {&info.vertexShader, &info.fragmentShader, &info.computeShader})
         if (sh->reflection.hasPushConstants) withPush = sh;
-    if (!s.pushConstants.empty()) {
-        ImGui::SeparatorText(tr("Push constants"));
+    if (!s.pushConstants.empty() && section(tr("Push constants"))) {
         if (withPush && ImGui::BeginTable("push", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
             fieldRows(withPush->reflection.pushConstants, s.pushConstants, 0, 0);
             ImGui::EndTable();
+            for (const rhi::ReflectedField& f : withPush->reflection.pushConstants.members)
+                clip += std::format("  {} = {}\n", f.name, rhi::formatField(f, s.pushConstants));
         } else {
             showBufferBytes(s.pushConstants, 0, nullptr);
         }
     }
 
-    if (compute) return;
-    // ---- fixed-function state
-    const rhi::GraphicsState& g = info.graphics;
-    ImGui::SeparatorText(tr("Rasterizer, depth, blending"));
-    ImGui::Text("%s", std::format("topology {}, cull {}, front {}, {}{}", topologyName(g.topology), cullName(g.cull),
-                                  g.frontFace == rhi::FrontFace::Clockwise ? "clockwise" : "counter-clockwise", g.polygonMode == rhi::PolygonMode::Line ? "wireframe" : "fill",
-                                  g.depthClamp ? ", depth clamp" : "")
-                          .c_str());
-    ImGui::Text("%s", std::format("depth test {} ({}), write {}{}", g.depthTest ? "on" : "off", compareName(g.depthCompare), g.depthWrite ? "on" : "off",
-                                  g.depthBias ? std::format(", bias {} / slope {}", g.depthBiasConstant, g.depthBiasSlope) : std::string())
-                          .c_str());
-    for (size_t i = 0; i < g.colorFormats.size(); ++i) {
-        const rhi::BlendState b = i < g.blend.size() ? g.blend[i] : rhi::BlendState{};
-        ImGui::Text("%s", std::format("target {}: blend {}{}, mask {}{}{}{}", i, b.enable ? "on" : "off",
-                                      b.enable ? std::format(" ({} * src + {} * dst)", factorName(b.srcColor), factorName(b.dstColor)) : std::string(),
-                                      (b.writeMask & 1) ? "R" : "-", (b.writeMask & 2) ? "G" : "-", (b.writeMask & 4) ? "B" : "-", (b.writeMask & 8) ? "A" : "-")
-                              .c_str());
-    }
-    ImGui::Text("%s", std::format("samples {}", g.samples).c_str());
-    ImGui::Text("viewport %.0f, %.0f %.0f x %.0f (depth %.2f..%.2f), scissor %d, %d %u x %u", s.viewport.x, s.viewport.y, s.viewport.width, s.viewport.height,
-                s.viewport.minDepth, s.viewport.maxDepth, s.scissor.x, s.scissor.y, s.scissor.width, s.scissor.height);
-    // ---- vertex input
-    if (!g.vertexBuffers.empty()) {
-        ImGui::SeparatorText(tr("Vertex input"));
-        for (const rhi::VertexBufferLayout& vb : g.vertexBuffers) {
-            const rhi::Buffer b = vb.binding < 8 ? s.vertexBuffers[vb.binding] : rhi::Buffer{};
-            ImGui::BulletText("%s", std::format("binding {}: stride {}, per {}: {} @ {}", vb.binding, vb.stride, vb.rate == rhi::VertexRate::Instance ? "instance" : "vertex",
-                                                capture_->bufferName(b), vb.binding < 8 ? s.vertexOffsets[vb.binding] : 0)
-                                        .c_str());
+    if (!compute) {
+        // ---- fixed-function state
+        const rhi::GraphicsState& g = info.graphics;
+        if (section(tr("Rasterizer, depth, blending"))) {
+            put(trf("topology {}, cull {}, front {}, {}{}", tr(topologyName(g.topology)), tr(cullName(g.cull)),
+                    g.frontFace == rhi::FrontFace::Clockwise ? tr("clockwise") : tr("counter-clockwise"), g.polygonMode == rhi::PolygonMode::Line ? tr("wireframe") : tr("fill"),
+                    g.depthClamp ? std::string(", ") + tr("depth clamp") : std::string()));
+            put(trf("depth test {} ({}), write {}{}", g.depthTest ? tr("on") : tr("off"), tr(compareName(g.depthCompare)), g.depthWrite ? tr("on") : tr("off"),
+                    g.depthBias ? trf(", bias {} / slope {}", g.depthBiasConstant, g.depthBiasSlope) : std::string()));
+            for (size_t i = 0; i < g.colorFormats.size(); ++i) {
+                const rhi::BlendState b = i < g.blend.size() ? g.blend[i] : rhi::BlendState{};
+                const std::string mask = std::format("{}{}{}{}", (b.writeMask & 1) ? "R" : "-", (b.writeMask & 2) ? "G" : "-", (b.writeMask & 4) ? "B" : "-",
+                                                     (b.writeMask & 8) ? "A" : "-");
+                if (b.enable)
+                    put(trf("target {} ({}): blend color {} * src {} {} * dst, alpha {} * src {} {} * dst, mask {}", i, captureFormatName(g.colorFormats[i]),
+                            factorName(b.srcColor), opName(b.colorOp), factorName(b.dstColor), factorName(b.srcAlpha), opName(b.alphaOp), factorName(b.dstAlpha), mask));
+                else
+                    put(trf("target {} ({}): blend off, mask {}", i, captureFormatName(g.colorFormats[i]), mask));
+            }
+            if (g.depthFormat != rhi::Format::Undefined) put(trf("depth format {}", captureFormatName(g.depthFormat)));
+            put(trf("samples {}", g.samples));
+            put(trf("viewport {}, {} {} x {} (depth {:.2f}..{:.2f}), scissor {}, {} {} x {}", s.viewport.x, s.viewport.y, s.viewport.width, s.viewport.height,
+                    s.viewport.minDepth, s.viewport.maxDepth, s.scissor.x, s.scissor.y, s.scissor.width, s.scissor.height));
         }
-        std::string attrs;
-        for (const rhi::VertexAttribute& a : g.vertexAttributes) attrs += std::format("{}{}: binding {} +{}", attrs.empty() ? "" : ", ", a.location, a.binding, a.offset);
-        ImGui::TextWrapped("%s", (std::string(tr("attributes")) + ": " + attrs).c_str());
-        if (s.indexBuffer)
-            ImGui::BulletText("%s", std::format("indices: {} @ {} ({})", capture_->bufferName(s.indexBuffer), s.indexOffset,
-                                                s.indexType == rhi::IndexType::Uint16 ? "16-bit" : "32-bit")
-                                        .c_str());
+        // ---- vertex input
+        if (!g.vertexBuffers.empty() && section(tr("Vertex input"))) {
+            for (const rhi::VertexBufferLayout& vb : g.vertexBuffers) {
+                const rhi::Buffer b = vb.binding < 8 ? s.vertexBuffers[vb.binding] : rhi::Buffer{};
+                const std::string text = trf("binding {}: stride {}, per {}: {} @ {}", vb.binding, vb.stride, vb.rate == rhi::VertexRate::Instance ? tr("instance") : tr("vertex"),
+                                             capture_->bufferName(b), vb.binding < 8 ? s.vertexOffsets[vb.binding] : 0);
+                ImGui::BulletText("%s", text.c_str());
+                clip += "  " + text + "\n";
+            }
+            std::string attrs;
+            for (const rhi::VertexAttribute& a : g.vertexAttributes)
+                attrs += std::format("{}{}: binding {} +{} {}", attrs.empty() ? "" : ", ", a.location, a.binding, a.offset, captureFormatName(a.format));
+            ImGui::TextWrapped("%s", (std::string(tr("attributes")) + ": " + attrs).c_str());
+            clip += std::string(tr("attributes")) + ": " + attrs + "\n";
+            if (s.indexBuffer) {
+                const std::string text = trf("indices: {} @ {} ({})", capture_->bufferName(s.indexBuffer), s.indexOffset,
+                                             s.indexType == rhi::IndexType::Uint16 ? tr("16-bit") : tr("32-bit"));
+                ImGui::BulletText("%s", text.c_str());
+                clip += "  " + text + "\n";
+            }
+        }
+        // ---- render targets
+        if (s.inRenderPass && section(tr("Render targets"))) {
+            auto target = [&](const char* what, rhi::TextureView v, rhi::Format f, rhi::LoadOp l, rhi::StoreOp st) {
+                auto vi = capture_->views.find(v.value);
+                const std::string name = vi != capture_->views.end() ? capture_->textureName(vi->second.texture) : std::string("?");
+                const std::string text = std::format("{}: {} ({}), {} / {}", what, name, captureFormatName(f), tr(loadName(l)), tr(storeName(st)));
+                ImGui::BulletText("%s", text.c_str());
+                clip += "  " + text + "\n";
+                if (vi != capture_->views.end()) {
+                    const uint32_t r = capture_->findTexture(*graph(), vi->second.texture);
+                    if (r != UINT32_MAX) {
+                        if (ImGui::IsItemHovered()) resourceTooltip(r);
+                        ImGui::SameLine();
+                        ImGui::PushID(what);
+                        if (ImGui::SmallButton(tr("Show"))) showTexture(r, Moment::AfterEvent);
+                        ImGui::PopID();
+                    }
+                }
+            };
+            for (uint32_t k = 0; k < s.rendering.colorCount; ++k)
+                if (s.rendering.colors[k].view)
+                    target(tr("color"), s.rendering.colors[k].view, s.rendering.colorFormats[k], s.rendering.colors[k].load, s.rendering.colors[k].store);
+            if (s.rendering.hasDepth) target(tr("depth"), s.rendering.depth.view, s.rendering.depthFormat, s.rendering.depth.load, s.rendering.depth.store);
+            put(trf("{}x{}, {} samples", s.rendering.width, s.rendering.height, s.rendering.samples));
+        }
     }
-    // ---- render targets
-    if (s.inRenderPass) {
-        ImGui::SeparatorText(tr("Render targets"));
-        auto target = [&](const char* what, rhi::TextureView v, rhi::Format f, rhi::LoadOp l, rhi::StoreOp st) {
-            auto vi = capture_->views.find(v.value);
-            const std::string name = vi != capture_->views.end() ? capture_->textureName(vi->second.texture) : std::string("?");
-            ImGui::BulletText("%s", std::format("{}: {} ({}), {} / {}", what, name, static_cast<int>(f), loadName(l), storeName(st)).c_str());
-        };
-        for (uint32_t k = 0; k < s.rendering.colorCount; ++k)
-            if (s.rendering.colors[k].view) target("color", s.rendering.colors[k].view, s.rendering.colorFormats[k], s.rendering.colors[k].load, s.rendering.colors[k].store);
-        if (s.rendering.hasDepth) target("depth", s.rendering.depth.view, s.rendering.depthFormat, s.rendering.depth.load, s.rendering.depth.store);
-        ImGui::Text("%ux%u, %u samples", s.rendering.width, s.rendering.height, s.rendering.samples);
-    }
+    finish();
 }
 
 // The bytes of a snapshot buffer: read back once in the background, then cached (null until then).

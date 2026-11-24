@@ -2,8 +2,11 @@
 
 #include <cstdio>
 
+#include <nlohmann/json.hpp>
+
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 #include "me/profiler/Recorder.h"
 #include "me/render/SceneRenderer.h"
@@ -78,11 +81,17 @@ void ProfilerEditor::update(float dt) {
 
 void ProfilerEditor::windows(std::vector<WindowEntry>& out) const {
     out.push_back({"Profiler", tr("Analysis"), tr("Profiler"), "Ctrl+7"});
-    out.push_back({"FrameDebugger", tr("Analysis"), tr("Frame Debugger")});
+    out.push_back({"FrameDebugger", tr("Analysis"), tr("Frame Debugger"), "Ctrl+F11"});
 }
 
 void ProfilerEditor::drawWindows() {
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_7) && !ImGui::GetIO().WantTextInput) context_->focusWindow("Profiler");
+    // Ctrl+F11 anywhere: the Frame Debugger, capturing the view chosen in it
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F11) && !ImGui::GetIO().WantTextInput) {
+        openFrameDebugger();
+        context_->focusWindow("FrameDebugger");
+        if (!frameDebugger_->capturing()) frameDebugger_->captureTarget();
+    }
     bool& profilerOpen = context_->windowOpen("Profiler");
     if (profilerOpen) drawProfiler(profilerOpen);
     bool& debuggerOpen = context_->windowOpen("FrameDebugger");
@@ -91,6 +100,34 @@ void ProfilerEditor::drawWindows() {
         frameDebugger_->draw(debuggerOpen);
     } else if (frameDebugger_ && frameDebugger_->capture()) {
         frameDebugger_->close();  // closed: its capture's GPU memory goes
+    }
+}
+
+void ProfilerEditor::drawPreferences() {
+    ImGui::SeparatorText(tr("Profiler"));
+    nlohmann::json& s = context_->packageSettings(kModuleId);
+    int memory = s.is_object() ? s.value("captureMemoryMb", 1536) : 1536;
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::DragInt(tr("Frame capture memory (MB)"), &memory, 16, 64, 16384, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+        s["captureMemoryMb"] = memory;
+        if (frameDebugger_) frameDebugger_->setMemoryLimit(static_cast<uint64_t>(memory));
+        context_->saveEditorSettings();
+    }
+    ui::hint(tr("GPU memory the snapshots of a Frame Debugger capture may take; above it snapshots are skipped (shown as such)."));
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::DragInt(tr("Profiler frames kept"), &maxFrames_, 10.0f, 60, 100000, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+        s["maxFrames"] = maxFrames_;
+        context_->saveEditorSettings();
+    }
+}
+
+void ProfilerEditor::drawSceneToolbar() {
+    ui::toolbarSeparator();
+    if (ui::toolbarButton("##capture", ui::Icon::Camera, tr("Capture"),
+                          tr("Capture this frame in the Frame Debugger: every pass and command, the textures before and after each step (Ctrl+F11)"))) {
+        openFrameDebugger();
+        context_->focusWindow("FrameDebugger");
+        if (!frameDebugger_->capturing()) frameDebugger_->captureTarget();
     }
 }
 

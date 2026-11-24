@@ -24,6 +24,8 @@ public:
     void drawWindows() override;
     void registerTools(ToolRegistry& tools) override;  // profiler_record (ProfilerTools.cpp)
     void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override;  // Frame Debugger previews
+    void drawSceneToolbar() override;  // "Capture frame" (the Frame Debugger)
+    void drawPreferences() override;   // Profiler: the capture memory limit, frames kept
 
 private:
     // Profiler window (ProfilerWindow.cpp)

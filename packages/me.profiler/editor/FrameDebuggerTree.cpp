@@ -414,8 +414,11 @@ void FrameDebuggerView::drawTreeRow(uint32_t row) {
     }
     // ---- right side: warning, counts, share of the frame's GPU time, the time, the pass type
     if (n.kind != Kind::Event && n.kind != Kind::Label && n.kind != Kind::RenderPass) {
+        // the columns on the right, only where they do not cover the name
+        const float labelEnd = ImGui::GetItemRectMin().x - ImGui::GetWindowPos().x + ImGui::GetScrollX() + ImGui::GetTreeNodeToLabelSpacing() +
+                               ImGui::CalcTextSize(label.c_str()).x + 8.0f;
         const float col = right - 210.0f;
-        if (col > ImGui::GetItemRectMin().x - ImGui::GetWindowPos().x + 60.0f) {
+        if (col - 20.0f > labelEnd) {
             if (n.warning) {
                 ImGui::SameLine(col - 18.0f);
                 ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "!");
@@ -443,6 +446,10 @@ void FrameDebuggerView::drawTreeRow(uint32_t row) {
                 ImGui::SameLine(right - 12.0f);
                 ImGui::TextColored(typeColor(type), "%s", passTypeShort(type));
             }
+        } else if (n.gpuMs >= 0 && right - 64.0f > labelEnd) {
+            // narrow: the time only
+            ImGui::SameLine(right - 56.0f);
+            ImGui::TextDisabled("%s", std::format("{:.3f}", n.gpuMs).c_str());
         }
     }
     ImGui::Unindent(static_cast<float>(n.depth) * ImGui::GetStyle().IndentSpacing);
