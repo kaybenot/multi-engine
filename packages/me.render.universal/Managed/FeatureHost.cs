@@ -43,6 +43,7 @@ internal sealed unsafe class FeatureHost : ManagedPackage
                     Setup = &Setup,
                     Record = &Record,
                     Destroy = &Destroy,
+                    Prewarm = &Prewarm,
                 };
                 Native.meRenderSetManagedCallbacks(&callbacks);
                 s_callbacksSet = true;
@@ -208,6 +209,16 @@ internal sealed unsafe class FeatureHost : ManagedPackage
             instance.Failed = true;
             Log.Error($"renderer feature {instance.Feature.GetType().Name}.Record failed and is switched off until it is recreated: {ex}");
         }
+        finally { s_creating = null; }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void Prewarm(long handle, void* warm)
+    {
+        if (!s_instances.TryGetValue(handle, out var instance) || instance.Failed) return;
+        s_creating = instance;  // materials made while warming up belong to the instance too
+        try { instance.Feature.Prewarm(new PrewarmContext(warm)); }
+        catch (Exception ex) { Log.Error($"renderer feature {instance.Feature.GetType().Name}.Prewarm: {ex}"); }
         finally { s_creating = null; }
     }
 

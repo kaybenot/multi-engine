@@ -56,7 +56,23 @@ ShaderWarmup.Prewarm(myEffectMaterial);
 if (h.IsDone) EnterLevel();   // h.Progress, h.Cancel()
 ```
 
+`ShaderWarmup.Progress` i `h.Progress` nigdy się nie cofają (także gdy krok znajdzie więcej pipeline'ów do skompilowania albo dojdzie następne rozgrzewanie), więc pasek może pokazywać je wprost.
+
 W opcjach gry warto dać przycisk „Wyczyść pamięć shaderów” (`ShaderWarmup.ClearCache()`): następne uruchomienie przygotuje shadery od nowa. Statystyki do nakładki debug: `Graphics.PipelineStats` (ile pipeline'ów, ile w trakcie gry, trafienia w pamięć podręczną). Na serwerze dedykowanym (bez grafiki) całe API jest bezpieczne i nic nie robi.
+
+## Renderer features
+
+Feature, który rysuje obiekty z innym testem głębi, cullingiem albo materiałem (Render Objects, obrys, „widzenie przez ściany”) albo materiał pełnoekranowy, używa pipeline'ów, których nie da się wyliczyć z ustawień jakości: każda taka kombinacja to osobny pipeline, kompilowany przy pierwszym rysowaniu. Feature deklaruje je w `Prewarm` (C#) / `prewarm` (C++) tymi samymi ustawieniami, co w `Record`; rozgrzewanie woła to po `Create`, a wariant bez materiału zastępczego dostaje każdy materiał kolejki — załadowany teraz i ładowany później przez rozgrzewanie mapy. Wbudowane Full Screen Pass i Render Objects robią to same.
+
+```csharp
+public override void Prewarm(PrewarmContext ctx)
+{
+    ctx.DrawRenderers(new DrawRenderersSettings(RenderQueue.Opaque) { DepthTest = DepthTest.Greater, DepthWrite = false });
+    ctx.FullScreen(_effect!);   // materiał z Create
+}
+```
+
+C++: `void prewarm(FeaturePrewarm& warm) override` z `warm.drawRenderers(settings)` i `warm.fullScreen(material)`; własne pipeline'y feature'a utworzone tutaj kompilują się w tle (zakres `rhi::AsyncPipelines`).
 
 ## Jak to sprawdzić
 

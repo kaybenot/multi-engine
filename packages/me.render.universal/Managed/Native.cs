@@ -15,6 +15,7 @@ internal static unsafe class Native
         public delegate* unmanaged<long, void*, void> Setup;
         public delegate* unmanaged<long, void*, void> Record;
         public delegate* unmanaged<long, void> Destroy;
+        public delegate* unmanaged<long, void*, void> Prewarm;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -43,6 +44,10 @@ internal static unsafe class Native
     [DllImport(Lib)] public static extern void meRenderDrawRenderers(void* ctx, byte* pass, DrawRenderers* settings);
     [DllImport(Lib)] public static extern void meRenderFullScreen(void* ctx, byte* pass, uint material, uint source, uint destination);
     [DllImport(Lib)] public static extern void meRenderBlit(void* ctx, byte* pass, uint source, uint destination);
+    [DllImport(Lib)] public static extern void* meRenderPrewarmRenderer(void* warm);
+    [DllImport(Lib)] public static extern int meRenderPrewarmInjectionPoint(void* warm);
+    [DllImport(Lib)] public static extern void meRenderPrewarmDrawRenderers(void* warm, DrawRenderers* settings, int colorFormat);
+    [DllImport(Lib)] public static extern void meRenderPrewarmFullScreen(void* warm, uint material, int destinationFormat);
     [DllImport(Lib)] public static extern void meRenderBeginGroup(void* ctx, byte* name);
     [DllImport(Lib)] public static extern void meRenderEndGroup(void* ctx);
 

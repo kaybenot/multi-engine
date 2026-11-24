@@ -68,6 +68,8 @@ void SceneRenderer::prewarmEngine() {
     p.quality = &quality_;
     for (ExtensionSlot& slot : extensions_)
         if (slot.extension) slot.extension->prewarm(p);
+    // renderer features: what record() draws with (DrawRenderers variants, full-screen materials)
+    prewarmFeatures();
 }
 
 bool SceneRenderer::prewarmMaterial(uint64_t assetId) {
@@ -93,6 +95,8 @@ void SceneRenderer::prewarmShader(ShaderHandle shader) {
         prepassAlphaClip_ = clip;
     }
     if (ensureShadowMaps()) shadowPipelineFor(shader);
+    // the DrawRenderers variants of renderer features (prewarmFeatures)
+    for (const FeatureVariant& v : featureVariants_) prewarmFeatureVariant(shader, v);
 }
 
 bool SceneRenderer::prewarmEffect(uint64_t assetId) {

@@ -447,7 +447,8 @@ public:
     // Every prewarm* call returns at once; the pipelines compile on the pipeline threads
     // (rhi::Device::pendingPipelines()). A frame that needs one earlier waits for it at submit.
     /// The engine's pipelines for the current quality level, shadow settings and MSAA: sky, fog,
-    /// clouds, post-processing, screen effects, GI, extensions (terrain, water).
+    /// clouds, post-processing, screen effects, GI, extensions (terrain, water), renderer features
+    /// (RendererFeature::prewarm).
     void prewarmEngine();
     /// A material or shader graph asset: the pipelines that draw it with the current settings (main,
     /// MSAA variant, prepass, shadow casters). False when it cannot be loaded.
@@ -661,6 +662,18 @@ private:
         uint32_t outByte = 0;     // into FrameRing::skinned
     };
     static constexpr uint32_t kNotSkinned = UINT32_MAX;
+    // DrawRenderers variants the features declared (FeaturePrewarm::drawRenderers without an override
+    // material): every material of the queue gets them when it is warmed up.
+    struct FeatureVariant {
+        RenderQueue queue = RenderQueue::Opaque;
+        rhi::Format color = rhi::Format::Undefined, depth = rhi::Format::Undefined;
+        int depthTest = -1, depthWrite = -1, cull = -1;
+        bool operator==(const FeatureVariant&) const = default;
+    };
+    std::vector<FeatureVariant> featureVariants_;
+    void prewarmFeatures();
+    void prewarmFeatureVariant(ShaderHandle shader, const FeatureVariant& v);
+    friend class FeaturePrewarm;
     struct ActiveFeature {
         RendererFeatureEntry entry;
         std::unique_ptr<RendererFeature> feature;

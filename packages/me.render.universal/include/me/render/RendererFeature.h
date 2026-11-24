@@ -142,6 +142,29 @@ private:
     static inline const std::string kNoName = "Feature";
 };
 
+// What a feature draws, declared ahead for the shader warm-up (RendererFeature::prewarm;
+// docs/design/pipeline-cache.md). The calls mirror RenderContext's, with formats in place of the frame's
+// textures: they make the pipelines those calls will use, before the game starts.
+class FeaturePrewarm {
+public:
+    SceneRenderer& renderer() const { return *renderer_; }
+    InjectionPoint injectionPoint() const { return point_; }
+    // The formats of the camera targets a feature sees (cameraColor(), cameraDepth()), at every injection point.
+    rhi::Format cameraColorFormat() const;
+    rhi::Format cameraDepthFormat() const;
+    // RenderContext::drawRenderers with these settings (their color / depth textures are not read: the
+    // camera's formats unless `color` / `depth` are given). With an override material: its pipeline;
+    // else the variant of every material of the queue, those loaded now and those warmed up later.
+    void drawRenderers(const DrawRenderersSettings& settings, rhi::Format color = rhi::Format::Undefined, rhi::Format depth = rhi::Format::Undefined);
+    // RenderContext::fullScreen of `material` into a target of `destination` format (Undefined: the camera color).
+    void fullScreen(MaterialHandle material, rhi::Format destination = rhi::Format::Undefined);
+
+private:
+    friend class SceneRenderer;
+    SceneRenderer* renderer_ = nullptr;
+    InjectionPoint point_ = InjectionPoint::BeforeRendering;
+};
+
 class RendererFeature {
 public:
     virtual ~RendererFeature() = default;
@@ -152,6 +175,11 @@ public:
     virtual void destroy(SceneRenderer& /*renderer*/) {}
     // Once per frame and camera, at the feature's injection point: add passes to ctx.graph().
     virtual void record(RenderContext& ctx) = 0;
+    // The shader warm-up (SceneRenderer::prewarmEngine, after create()): declare the pipelines record()
+    // draws with (DrawRenderers with another depth test, cull or material, full-screen materials), so they
+    // are compiled under the loading screen instead of in the first frame that shows the feature.
+    // Raw pipelines of a feature's own are made here too (inside rhi::AsyncPipelines: in the background).
+    virtual void prewarm(FeaturePrewarm& /*warm*/) {}
 };
 
 // A field of a feature type, shown by the editor (Project Settings > Rendering) and saved by name

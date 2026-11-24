@@ -56,7 +56,23 @@ ShaderWarmup.Prewarm(myEffectMaterial);
 if (h.IsDone) EnterLevel();   // h.Progress, h.Cancel()
 ```
 
+`ShaderWarmup.Progress` and `h.Progress` never go back (also when a step finds more pipelines to compile or another warm-up is queued), so a progress bar can show them as they are.
+
 A "Clear shader cache" button in the game's options is a good idea (`ShaderWarmup.ClearCache()`): the next start prepares the shaders again. Numbers for a debug overlay: `Graphics.PipelineStats` (pipelines made, made during gameplay, cache hits). On a dedicated server (no graphics) the whole API is safe and does nothing.
+
+## Renderer features
+
+A feature that draws objects with another depth test, cull mode or material (Render Objects, outlines, "seeing through walls") or a full-screen material uses pipelines the quality settings do not tell: each such combination is a pipeline of its own, compiled the first time it is drawn. The feature declares them in `Prewarm` (C#) / `prewarm` (C++) with the same settings as in `Record`; the warm-up calls it after `Create`, and a variant without an override material goes to every material of the queue — loaded now or loaded later by a map's warm-up. The built-in Full Screen Pass and Render Objects do it themselves.
+
+```csharp
+public override void Prewarm(PrewarmContext ctx)
+{
+    ctx.DrawRenderers(new DrawRenderersSettings(RenderQueue.Opaque) { DepthTest = DepthTest.Greater, DepthWrite = false });
+    ctx.FullScreen(_effect!);   // the material made in Create
+}
+```
+
+C++: `void prewarm(FeaturePrewarm& warm) override` with `warm.drawRenderers(settings)` and `warm.fullScreen(material)`; the feature's own pipelines made there compile in the background (an `rhi::AsyncPipelines` scope).
 
 ## How to check it
 

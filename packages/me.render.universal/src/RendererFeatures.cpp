@@ -59,36 +59,43 @@ public:
         own_ = 0;
     }
     void record(RenderContext& ctx) override {
-        SceneRenderer& r = ctx.renderer();
-        MaterialHandle m = 0;
-        if (effect_ == 0) {
-            if (!asset_) return;
-            m = r.materialFor(asset_);
-            if (!r.isFullScreen(m)) {
-                if (!warned_) logWarn("renderer feature '{}': the material is not a Full Screen shader graph", ctx.name());
-                warned_ = true;
-                return;
-            }
-        } else {
-            const ShaderHandle shader = r.builtinEffectShader(static_cast<BuiltinEffect>(effect_));
-            if (!own_ || dirty_) {
-                MaterialFile values;
-                values.values["_Intensity"] = {intensity_, 0, 0, 0};
-                if (!own_ || ownShader_ != shader) {
-                    if (own_) r.destroyMaterial(own_);
-                    own_ = r.createMaterial(shader, values);
-                    ownShader_ = shader;
-                } else {
-                    r.updateMaterial(own_, values);
-                }
-            }
-            m = own_;
-        }
-        dirty_ = false;
-        ctx.fullScreen(ctx.name(), m, ctx.cameraColor(), ctx.cameraColor());
+        const MaterialHandle m = material(ctx.renderer(), ctx.name());
+        if (m != kNoMaterial) ctx.fullScreen(ctx.name(), m, ctx.cameraColor(), ctx.cameraColor());
+    }
+    void prewarm(FeaturePrewarm& warm) override {
+        // the shader graph's pipeline (loaded now, compiled in the background) or the built-in effect's
+        const MaterialHandle m = material(warm.renderer(), "Full Screen Pass");
+        if (m != kNoMaterial) warm.fullScreen(m);
     }
 
 private:
+    MaterialHandle material(SceneRenderer& r, const std::string& name) {
+        if (effect_ == 0) {
+            if (!asset_) return kNoMaterial;
+            const MaterialHandle m = r.materialFor(asset_);
+            if (!r.isFullScreen(m)) {
+                if (!warned_) logWarn("renderer feature '{}': the material is not a Full Screen shader graph", name);
+                warned_ = true;
+                return kNoMaterial;
+            }
+            return m;
+        }
+        const ShaderHandle shader = r.builtinEffectShader(static_cast<BuiltinEffect>(effect_));
+        if (!own_ || dirty_) {
+            MaterialFile values;
+            values.values["_Intensity"] = {intensity_, 0, 0, 0};
+            if (!own_ || ownShader_ != shader) {
+                if (own_) r.destroyMaterial(own_);
+                own_ = r.createMaterial(shader, values);
+                ownShader_ = shader;
+            } else {
+                r.updateMaterial(own_, values);
+            }
+        }
+        dirty_ = false;
+        return own_;
+    }
+
     int effect_ = 1;
     uint64_t asset_ = 0;
     float intensity_ = 1.0f;
@@ -121,6 +128,15 @@ public:
             if (ctx.renderer().isFullScreen(s.overrideMaterial)) return;
         }
         ctx.drawRenderers(ctx.name(), s);
+    }
+    void prewarm(FeaturePrewarm& warm) override {
+        // the same settings: the override material's variant, or the variant of every material of the queue
+        DrawRenderersSettings s = settings_;
+        if (asset_) {
+            s.overrideMaterial = warm.renderer().materialFor(asset_);
+            if (warm.renderer().isFullScreen(s.overrideMaterial)) return;
+        }
+        warm.drawRenderers(s);
     }
 
 private:
@@ -226,6 +242,41 @@ nlohmann::json RendererFeatureRegistry::withDefaults(const FeatureType& type, co
     for (const FeatureField& f : type.fields)
         if (!out.contains(f.name)) out[f.name] = f.defaultValue;
     return out;
+}
+
+// ============================================================================ FeaturePrewarm
+
+// What features see at every injection point (SceneRenderer::render): the HDR camera color (also after
+// post-processing when a feature runs there) and the resolved camera depth, one sample.
+rhi::Format FeaturePrewarm::cameraColorFormat() const { return SceneRenderer::kHdrFormat; }
+rhi::Format FeaturePrewarm::cameraDepthFormat() const { return SceneRenderer::kDepthFormat; }
+
+void FeaturePrewarm::drawRenderers(const DrawRenderersSettings& settings, rhi::Format color, rhi::Format depth) {
+    SceneRenderer& r = *renderer_;
+    // as RenderContext::drawRenderers + SceneRenderer::recordDrawRenderers ask for them
+    SceneRenderer::FeatureVariant v;
+    v.queue = settings.queue;
+    v.color = color != rhi::Format::Undefined ? color : cameraColorFormat();
+    v.depth = settings.noDepth ? rhi::Format::Undefined : depth != rhi::Format::Undefined ? depth : cameraDepthFormat();
+    v.depthTest = settings.depthTest;
+    v.depthWrite = settings.depthWrite;
+    v.cull = settings.cull;
+    if (settings.overrideMaterial != kNoMaterial) {
+        r.pipelineFor(settings.overrideMaterial, v.color, v.depth, v.depthTest, v.depthWrite, v.cull, 1);
+        return;
+    }
+    if (std::find(r.featureVariants_.begin(), r.featureVariants_.end(), v) != r.featureVariants_.end()) return;
+    r.featureVariants_.push_back(v);
+    for (ShaderHandle h = 0; h < r.shaders_.size(); ++h) r.prewarmFeatureVariant(h, v);  // the materials loaded so far
+}
+
+void FeaturePrewarm::fullScreen(MaterialHandle material, rhi::Format destination) {
+    SceneRenderer& r = *renderer_;
+    if (!r.isFullScreen(material)) return;
+    const rhi::Format format = destination != rhi::Format::Undefined ? destination : cameraColorFormat();
+    r.pipelineFor(material, format, rhi::Format::Undefined, -1, -1, -1, 1);
+    // source == destination copies the source first (the built-in Copy effect into the same format)
+    r.pipelineFor(r.builtinEffect(BuiltinEffect::Copy), format, rhi::Format::Undefined, -1, -1, -1, 1);
 }
 
 // ============================================================================ RenderContext
@@ -394,6 +445,37 @@ void SceneRenderer::setFeatures(const std::vector<RendererFeatureEntry>& entries
         f.failed = !f.feature;
         features_.push_back(std::move(f));
     }
+}
+
+void SceneRenderer::prewarmFeatures() {
+    featureVariants_.clear();
+    if (features_.empty()) return;
+    if (featureRegistryVersion_ != RendererFeatureRegistry::instance().version())
+        setFeatures(std::vector<RendererFeatureEntry>(featureEntries_));  // a feature type was (re)registered
+    FeaturePrewarm warm;
+    warm.renderer_ = this;
+    for (ActiveFeature& f : features_) {
+        if (!f.entry.enabled || f.failed || !f.feature) continue;
+        warm.point_ = f.point;
+        try {
+            if (!f.created) {  // create() comes before prewarm() as it comes before the first record()
+                f.created = true;
+                f.feature->create(*this);
+            }
+            f.feature->prewarm(warm);
+        } catch (const std::exception& e) {
+            // a broken warm-up does not switch the feature off: its pipelines are made when it draws
+            logError("renderer feature '{}': prewarm failed: {}", f.entry.name, e.what());
+        }
+    }
+}
+
+void SceneRenderer::prewarmFeatureVariant(ShaderHandle h, const FeatureVariant& v) {
+    if (h >= shaders_.size() || !shaders_[h].alive || !shaders_[h].meta) return;
+    const auto& state = shaders_[h].meta->state;
+    if (state.fullScreen || state.vertexSource != 0) return;  // DrawRenderers draws neither (render() swaps them for the default)
+    if ((v.queue == RenderQueue::Opaque && state.transparent) || (v.queue == RenderQueue::Transparent && !state.transparent)) return;
+    variantFor(h, v.color, v.depth, v.depthTest, v.depthWrite, v.cull, 1);
 }
 
 void SceneRenderer::runFeatures(InjectionPoint point) {

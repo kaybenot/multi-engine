@@ -149,6 +149,80 @@ public abstract class RendererFeature
     /// <summary>Adds the feature's passes to this frame.</summary>
     /// <param name="ctx">The frame being built.</param>
     public abstract void Record(RenderContext ctx);
+
+    /// <summary>
+    /// The shader warm-up (under the loading screen, after <see cref="Create"/>): declare what <see cref="Record"/> draws with,
+    /// so its pipelines are compiled before the first frame that shows the feature. Needed when the feature draws objects with
+    /// another depth test, cull mode or material (<see cref="RenderContext.DrawRenderers"/>) or a full-screen material: each
+    /// of those is a pipeline of its own, compiled the first time it is drawn (a stutter on a player's first run) unless it is
+    /// declared here with the same settings.
+    /// </summary>
+    /// <param name="ctx">What to warm up.</param>
+    /// <example>
+    /// <code>
+    /// public override void Prewarm(PrewarmContext ctx)
+    /// {
+    ///     ctx.DrawRenderers(new DrawRenderersSettings(RenderQueue.Opaque) { DepthTest = DepthTest.Greater, DepthWrite = false });
+    ///     ctx.FullScreen(_effect!);
+    /// }
+    /// </code>
+    /// </example>
+    public virtual void Prewarm(PrewarmContext ctx) { }
+}
+
+/// <summary>
+/// The shader warm-up as a renderer feature sees it (<see cref="RendererFeature.Prewarm"/>): the same calls as
+/// <see cref="RenderContext"/>, with formats in place of the frame's textures. Each call makes the pipelines the
+/// matching <see cref="RenderContext"/> call will use; they compile in the background.
+/// </summary>
+public readonly unsafe struct PrewarmContext
+{
+    private readonly void* _warm;
+    internal PrewarmContext(void* warm) => _warm = warm;
+
+    /// <summary>The renderer (to create materials).</summary>
+    public Renderer Renderer => new((nint)Native.meRenderPrewarmRenderer(_warm));
+    /// <summary>Where in the frame the feature runs.</summary>
+    public InjectionPoint InjectionPoint => (InjectionPoint)Native.meRenderPrewarmInjectionPoint(_warm);
+
+    /// <summary>
+    /// <see cref="RenderContext.DrawRenderers"/> with these settings into the camera targets (the settings' textures are not read).
+    /// With <see cref="DrawRenderersSettings.OverrideMaterial"/>: that material's pipeline; else every material of the queue gets
+    /// the variant, the ones loaded now and the ones the warm-up loads later (a map's).
+    /// </summary>
+    /// <param name="settings">The settings <see cref="RendererFeature.Record"/> uses.</param>
+    public void DrawRenderers(in DrawRenderersSettings settings) => DrawRenderers(settings, -1);
+
+    /// <summary><see cref="RenderContext.DrawRenderers"/> into a color texture of the feature's own (and the camera depth unless <see cref="DrawRenderersSettings.NoDepth"/>).</summary>
+    /// <param name="settings">The settings <see cref="RendererFeature.Record"/> uses.</param>
+    /// <param name="color">The format of the color texture (<see cref="RenderContext.CreateTexture"/>).</param>
+    public void DrawRenderers(in DrawRenderersSettings settings, TextureFormat color) => DrawRenderers(settings, (int)color);
+
+    /// <summary><see cref="RenderContext.FullScreen"/> of a full-screen material into the camera image.</summary>
+    /// <param name="material">A full-screen material.</param>
+    public void FullScreen(Material material) => Native.meRenderPrewarmFullScreen(_warm, material.Handle, -1);
+
+    /// <summary><see cref="RenderContext.FullScreen"/> of a full-screen material into a texture of the feature's own.</summary>
+    /// <param name="material">A full-screen material.</param>
+    /// <param name="destination">The format of the destination texture.</param>
+    public void FullScreen(Material material, TextureFormat destination) => Native.meRenderPrewarmFullScreen(_warm, material.Handle, (int)destination);
+
+    private void DrawRenderers(in DrawRenderersSettings settings, int color)
+    {
+        var s = new Native.DrawRenderers
+        {
+            Queue = (int)settings.Queue,
+            LayerMask = settings.LayerMask,
+            OverrideMaterial = settings.OverrideMaterial?.Handle ?? uint.MaxValue,
+            Color = uint.MaxValue,
+            Depth = uint.MaxValue,
+            NoDepth = settings.NoDepth ? 1 : 0,
+            DepthTest = settings.DepthTest.HasValue ? (int)settings.DepthTest.Value : -1,
+            DepthWrite = settings.DepthWrite.HasValue ? (settings.DepthWrite.Value ? 1 : 0) : -1,
+            Cull = settings.Cull.HasValue ? (int)settings.Cull.Value : -1,
+        };
+        Native.meRenderPrewarmDrawRenderers(_warm, &s, color);
+    }
 }
 
 /// <summary>Display name, default injection point and description of a <see cref="RendererFeature"/> class.</summary>

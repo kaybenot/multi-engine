@@ -26,6 +26,7 @@ struct ManagedFeatureCallbacks {
     void (*setup)(int64_t handle, void* renderer);
     void (*record)(int64_t handle, void* context);
     void (*destroy)(int64_t handle);
+    void (*prewarm)(int64_t handle, void* warm);  // FeaturePrewarm*
 };
 
 ManagedFeatureCallbacks& callbacks() {
@@ -50,6 +51,9 @@ public:
     void record(RenderContext& ctx) override {
         if (handle_ && callbacks().record) callbacks().record(handle_, &ctx);
     }
+    void prewarm(FeaturePrewarm& warm) override {
+        if (handle_ && callbacks().prewarm) callbacks().prewarm(handle_, &warm);
+    }
 
 private:
     void release() {
@@ -60,6 +64,7 @@ private:
 };
 
 RenderContext& ctxOf(void* c) { return *static_cast<RenderContext*>(c); }
+FeaturePrewarm& warmOf(void* w) { return *static_cast<FeaturePrewarm*>(w); }
 RGTexture texture(uint32_t id) { return RGTexture{id}; }
 
 }  // namespace
@@ -179,6 +184,28 @@ extern "C" ME_EXPORT void meRenderBlit(void* c, const char* pass, uint32_t sourc
 // groups of passes (RenderContext.Group in C#): the Frame Debugger's tree, the profiler's GPU track
 extern "C" ME_EXPORT void meRenderBeginGroup(void* c, const char* name) { ctxOf(c).graph().beginGroup(name ? name : "Group"); }
 extern "C" ME_EXPORT void meRenderEndGroup(void* c) { ctxOf(c).graph().endGroup(); }
+
+// ---------------------------------------------------------------------------- FeaturePrewarm (RendererFeature.Prewarm in C#)
+
+extern "C" ME_EXPORT void* meRenderPrewarmRenderer(void* w) { return &warmOf(w).renderer(); }
+extern "C" ME_EXPORT int32_t meRenderPrewarmInjectionPoint(void* w) { return static_cast<int32_t>(warmOf(w).injectionPoint()); }
+
+// n's color / depth textures are not read (there is no frame): colorFormat < 0 = the camera color's
+extern "C" ME_EXPORT void meRenderPrewarmDrawRenderers(void* w, const DrawRenderersNative* n, int32_t colorFormat) {
+    DrawRenderersSettings s;
+    s.queue = static_cast<RenderQueue>(std::clamp(n->queue, 0, 2));
+    s.layerMask = n->layerMask;
+    s.overrideMaterial = n->overrideMaterial;
+    s.noDepth = n->noDepth != 0;
+    s.depthTest = n->depthTest;
+    s.depthWrite = n->depthWrite;
+    s.cull = n->cull;
+    warmOf(w).drawRenderers(s, colorFormat < 0 ? rhi::Format::Undefined : static_cast<rhi::Format>(colorFormat));
+}
+
+extern "C" ME_EXPORT void meRenderPrewarmFullScreen(void* w, uint32_t material, int32_t destinationFormat) {
+    warmOf(w).fullScreen(material, destinationFormat < 0 ? rhi::Format::Undefined : static_cast<rhi::Format>(destinationFormat));
+}
 
 // ---------------------------------------------------------------------------- materials (renderer = SceneRenderer*)
 

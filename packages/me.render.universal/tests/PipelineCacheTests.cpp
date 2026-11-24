@@ -267,7 +267,23 @@ Scene makeScene(const std::string& name, SceneRenderer& renderer) {
 struct Variant {
     const char* name;
     std::function<void(QualityLevel&, ShadowSettings&)> apply;
+    std::vector<RendererFeatureEntry> features;  // renderer features drawing with pipelines of their own
 };
+
+// A Full Screen Pass (a built-in effect) and Render Objects drawing the opaque objects again with another
+// depth test and no depth write (x-ray): variants of every material the frame draws (RendererFeature::prewarm).
+std::vector<RendererFeatureEntry> featureEntries() {
+    RendererFeatureEntry fullScreen;
+    fullScreen.type = "FullScreenPass";
+    fullScreen.name = "Sepia";
+    fullScreen.settings = {{"effect", 3}, {"intensity", 0.5f}};
+    RendererFeatureEntry objects;
+    objects.type = "RenderObjects";
+    objects.name = "X-ray";
+    objects.injection = "afterTransparent";
+    objects.settings = {{"queue", 0}, {"depthTest", 5}, {"depthWrite", 2}};  // Greater, no depth write
+    return {fullScreen, objects};
+}
 const std::vector<Variant>& variants() {
     static const std::vector<Variant> v = {
         {"default", [](QualityLevel&, ShadowSettings&) {}},
@@ -281,6 +297,7 @@ const std::vector<Variant>& variants() {
              q.ssgiQuality = 2;
              s.contact.enabled = true;
          }},
+        {"Full Screen, Render Objects", [](QualityLevel&, ShadowSettings&) {}, featureEntries()},
     };
     return v;
 }
@@ -440,21 +457,32 @@ void testCoverage(AppWindow& app, const std::vector<std::string>& sceneNames) {
             v.apply(s.quality, s.shadows);
             renderer.setQuality(s.quality);
             renderer.setShadowSettings(s.shadows);
+            renderer.setFeatures(v.features);
             device.setPipelinePhase(rhi::PipelinePhase::Loading);
             // the warm-up: the engine's pipelines (explicit), then one frame inside AsyncPipelines
             const uint64_t created0 = device.pipelineStats().created;
             renderer.prewarmEngine();
             device.waitPipelines();
             const uint64_t explicitCount = device.pipelineStats().created - created0;
+            std::set<std::string> explicitNames;
+            {
+                const std::vector<rhi::PipelineEvent> recent = device.recentPipelines();
+                for (size_t i = recent.size() - std::min<size_t>(recent.size(), explicitCount); i < recent.size(); ++i) explicitNames.insert(recent[i].name);
+            }
             const uint64_t frame0 = device.pipelineStats().created;
             s.view.cut = true;
             renderFrames(app, renderer, s, 1, true);
             device.waitPipelines();
             const uint64_t frameCount = device.pipelineStats().created - frame0;
+            uint64_t unasked = 0;  // made in the warm-up frame for a pipeline the explicit warm-up did not ask for
             if (frameCount) {  // what the explicit warm-up missed (the warm-up frame made it)
                 const std::vector<rhi::PipelineEvent> recent = device.recentPipelines();
-                for (size_t i = recent.size() - std::min<size_t>(recent.size(), frameCount); i < recent.size(); ++i)
-                    std::printf("    in the warm-up frame: '%s' at %s\n", recent[i].name.c_str(), recent[i].createdAt.c_str());
+                for (size_t i = recent.size() - std::min<size_t>(recent.size(), frameCount); i < recent.size(); ++i) {
+                    const bool asked = explicitNames.count(recent[i].name) > 0;
+                    unasked += asked ? 0 : 1;
+                    std::printf("    in the warm-up frame: '%s' at %s%s\n", recent[i].name.c_str(), recent[i].createdAt.c_str(),
+                                asked ? " (another bind group layout of a warmed pipeline)" : "");
+                }
             }
             // the game: no pipeline may be made now
             device.setPipelinePhase(rhi::PipelinePhase::Gameplay);
@@ -471,8 +499,11 @@ void testCoverage(AppWindow& app, const std::vector<std::string>& sceneNames) {
                                 e.createdAt.c_str());
             CHECK(during == 0);
             // the modules' own warm-up (prewarmEngine, RendererExtension::prewarm) covers the frame: a module that
-            // only the warm-up frame catches has no prewarm() (its pipelines are missing at a first launch's warm-up)
-            CHECK(frameCount == 0);
+            // only the warm-up frame catches has no prewarm() (its pipelines are missing at a first launch's warm-up).
+            // WebGPU: a pipeline's native variants depend on what is bound (unfilterable textures, non-filtering
+            // samplers), so the frame may still make other variants of warmed pipelines, never unasked ones.
+            if (device.caps().backend == rhi::Backend::WebGPU) CHECK(unasked == 0);
+            else CHECK(frameCount == 0);
             device.setPipelinePhase(rhi::PipelinePhase::Loading);
             device.waitIdle();
             renderer.shutdown();
@@ -520,25 +551,36 @@ void testShaderWarmup(AppWindow& app) {
     r.recipes = {stale};
     r.label = "test";
     bool finished = false;
-    warmup.setOnFinished([&](const ShaderWarmup::Finished& f) { finished = f.label == "test" && !f.cancelled; });
+    warmup.setOnFinished([&](const ShaderWarmup::Finished& f) {
+        if (f.label == "test") finished = !f.cancelled;
+    });
     const uint64_t id = warmup.begin(std::move(r));
+    // a second request queued behind it (the loaded materials): progress() covers both
+    ShaderWarmup::Request second;
+    second.scope = ShaderWarmup::kLoaded;
+    const uint64_t id2 = warmup.begin(std::move(second));
     CHECK(warmup.running() && !warmup.done(id));
-    float last = 0;
-    bool monotonic = true, framed = false;
+    float last = 0, lastAll = 0;
+    bool monotonic = true, monotonicAll = true, framed = false;
     s.view.cut = true;
-    for (int i = 0; i < 20000 && !warmup.done(id); ++i) {
+    for (int i = 0; i < 20000 && !warmup.done(id2); ++i) {
         warmup.update(4.0);
+        // never back, although steps queue pipelines (the denominator grows) and requests finish
         const float p = warmup.progress(id);
-        monotonic = monotonic && p + 0.05f >= last;  // pipelines queued later may move it back a little
-        last = std::max(last, p);
+        monotonic = monotonic && p >= last;
+        last = p;
+        const float all = warmup.progress();
+        monotonicAll = monotonicAll && all >= lastAll;
+        lastAll = all;
         if (warmup.wantsWarmupFrame()) {
             renderFrames(app, renderer, s, 1, true);
             warmup.warmupFrameDone();
             framed = true;
         }
-        if (!warmup.done(id)) device.waitPipelines(5.0);
+        if (!warmup.done(id2)) device.waitPipelines(5.0);
     }
-    CHECK(warmup.done(id) && finished && framed && monotonic);
+    CHECK(warmup.done(id) && warmup.done(id2) && finished && framed);
+    CHECK(monotonic && monotonicAll);
     CHECK(warmup.progress() == 1.0f && !warmup.running());
     // cancelled: stops at once, what was asked for compiles on
     ShaderWarmup::Request c;
