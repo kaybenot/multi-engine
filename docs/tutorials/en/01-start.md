@@ -11,6 +11,7 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 | [5. Saving and building](saving-and-build.md) | a database without SQL, the Database window, a server and a client that run without the editor |
 | [6. A single-player game](singleplayer.md) | the local server, a main menu (`Session`), pause, saving into slots, back to multiplayer |
 | [7. A first NPC walking on a navigation mesh](first-npc.md) | the navigation mesh (bake), a `NavAgent`, `Navigation.SetDestination`, agents in play mode |
+| [8. Your own performance overlay](performance-overlay.md) | `Performance` (FPS, frame time, ping, your own metrics), `DebugHud`, a `Chart` in a UI document, the ready-made overlay, `--benchmark` |
 
 ## Before you start
 

@@ -11,6 +11,7 @@ Te tutoriale prowadzą od pustego projektu do małej gry sieciowej: kilku graczy
 | [5. Zapis i build](saving-and-build.md) | baza danych bez SQL, okno Baza danych, gotowy serwer i klient poza edytorem |
 | [6. Gra jednoosobowa](singleplayer.md) | serwer lokalny, menu główne (`Session`), pauza, zapis w slotach, powrót do gry wieloosobowej |
 | [7. Pierwszy NPC chodzący po navmeshu](first-npc.md) | navmesh (bake), agent `NavAgent`, `Navigation.SetDestination`, debug agentów w trybie gry |
+| [8. Własna nakładka wydajności w grze](performance-overlay.md) | `Performance` (FPS, czas klatki, ping, własne metryki), `DebugHud`, `Chart` w dokumencie UI, gotowa nakładka, `--benchmark` |
 
 ## Zanim zaczniesz
 

@@ -39,6 +39,9 @@
 #include "WaterRendering.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
+#include "me/core/Profiler.h"
+#include "me/profiler/Recorder.h"
 #include "me/render/AppWindow.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
@@ -50,6 +53,10 @@
 using namespace me;
 using namespace me::render;
 namespace fs = std::filesystem;
+
+namespace {
+bool g_perfStats = false, g_profile = false, g_sample = false;
+}  // namespace
 
 namespace {
 
@@ -158,10 +165,18 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
         app.pollEvents({});
         app.beginUi();
         double cpu = 0;
+        double statsMs = 0;
+        if (g_perfStats || g_profile) {  // the game client's main loop: the statistics' frame, then the profiler's
+            const auto t0 = std::chrono::steady_clock::now();
+            perf::frame();
+            statsMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ME_PROFILE_FRAME("Bench");
+        }
         app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) {
             const auto t0 = std::chrono::steady_clock::now();
             renderer.render(cmd, frameIndex, s.view, s.items);
-            cpu = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (g_perfStats || g_profile) renderer.reportPerformance();
+            cpu = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() + statsMs;
         });
         s.view.cut = false;
         if (f < warmup) continue;
@@ -260,6 +275,11 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--debug-markers") == 0) graphics.debugMarkers = true;  // labels reach the driver (cost per pass)
         else if (std::strcmp(argv[i], "--frame-capture") == 0) graphics.frameCapture = true;   // every texture TransferSrc (editor device)
         else if (std::strcmp(argv[i], "--no-images") == 0) noImages = true;
+        // the profiler's costs (docs/design/profiler-benchmark.md): the always-on statistics as the game client
+        // has them, a profiler recording (zones, counters, GPU track), C++ sampling during the recording
+        else if (std::strcmp(argv[i], "--perf") == 0) g_perfStats = true;
+        else if (std::strcmp(argv[i], "--profile") == 0) g_profile = true;
+        else if (std::strcmp(argv[i], "--sample") == 0) g_profile = g_sample = true;
         else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) compareDir = argv[++i];
         else if (std::strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shaderDir = argv[++i];
         else if (std::strcmp(argv[i], "--cascades") == 0 && i + 1 < argc) cascadeOverride = std::clamp(std::atoi(argv[++i]), 1, 4);
@@ -312,6 +332,12 @@ int main(int argc, char** argv) {
     if (!app.init(ws, &error)) {
         std::printf("no GPU: %s\n", error.c_str());
         return 1;
+    }
+    profiling::setThreadName("Main");
+    if (g_profile) {  // recording the whole run (the newest frames are kept, as in the editor)
+        profiler::Recorder::instance().setSampling(g_sample);
+        profiler::Recorder::instance().start("Bench", 600);
+        std::printf("profiler recording%s\n", g_sample ? " with C++ sampling" : "");
     }
     SceneRenderer renderer;
     if (!renderer.init(app.device(), ws.shaderDirectory, &error)) {
