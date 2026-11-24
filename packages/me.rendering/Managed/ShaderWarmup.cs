@@ -60,7 +60,7 @@ public sealed class WarmupHandle
     internal readonly ulong Id;
     internal WarmupHandle(ulong id) => Id = id;
 
-    /// <summary>0..1 (1 when done, cancelled, or when nothing was started: no renderer in this process).</summary>
+    /// <summary>0..1 (1 when done, cancelled, or when nothing was started: no renderer in this process). Never goes back.</summary>
     public float Progress => Id == 0 ? 1.0f : ShaderWarmup.NativeProgress(Id);
 
     /// <summary>Everything it asked for is compiled (or it was cancelled).</summary>
@@ -138,7 +138,10 @@ public static class ShaderWarmup
     /// <summary>A warm-up is in progress (the engine's or one started with <see cref="Begin"/>).</summary>
     public static bool IsRunning => Read().Running != 0;
 
-    /// <summary>0..1 over the warm-ups in progress (1 when none is).</summary>
+    /// <summary>
+    /// 0..1 over the warm-ups started since none was running (1 when none is). Never goes back, also when a step finds more
+    /// pipelines to compile or another warm-up is queued: a progress bar can show it as it is.
+    /// </summary>
     public static float Progress => Read().Progress;
 
     /// <summary>

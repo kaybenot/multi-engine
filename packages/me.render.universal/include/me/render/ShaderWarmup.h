@@ -56,9 +56,10 @@ public:
     void warmupFrameDone();
 
     bool running() const { return !queue_.empty(); }
-    /// 0..1 over every queued request (1 when nothing runs).
+    /// 0..1 over every request queued since the queue was last empty (1 when nothing runs). Never
+    /// goes back while requests run, even when a step adds pipelines to compile or a request is queued.
     float progress() const;
-    float progress(uint64_t id) const;  ///< 1 when done, cancelled or unknown
+    float progress(uint64_t id) const;  ///< 1 when done, cancelled or unknown; never goes back
     bool done(uint64_t id) const;
     /// What the current step is doing ("Engine", "Materials 12 / 40", "Compiling 37 pipelines").
     std::string status() const;
@@ -90,6 +91,7 @@ private:
         double startTime = 0;
         bool cancelled = false;
         bool frameWanted = false;
+        mutable float shown = 0;   // the highest progress reported so far (progress never goes back)
     };
     void advance(Job& job);  // to the next step that has work
     float jobProgress(const Job& job) const;
@@ -97,6 +99,9 @@ private:
 
     SceneRenderer& renderer_;
     std::vector<Job> queue_;
+    // progress() over a run of requests (from the queue's first request until it is empty again)
+    size_t runRequests_ = 0, runFinished_ = 0;
+    mutable float runShown_ = 0;
     std::vector<uint64_t> finished_;  // ids done (for done()), the latest 64
     uint64_t nextId_ = 1;
     std::function<void(const Finished&)> onFinished_;

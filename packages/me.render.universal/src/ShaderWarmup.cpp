@@ -23,6 +23,11 @@ ShaderWarmup* ShaderWarmup::main() { return g_main.load(); }
 void ShaderWarmup::setMain(ShaderWarmup* warmup) { g_main.store(warmup); }
 
 uint64_t ShaderWarmup::begin(Request request) {
+    if (queue_.empty()) {  // a new run of requests: progress() starts from 0
+        runRequests_ = runFinished_ = 0;
+        runShown_ = 0;
+    }
+    ++runRequests_;
     Job job;
     job.id = nextId_++;
     job.request = std::move(request);
@@ -144,6 +149,7 @@ void ShaderWarmup::update(double budgetMs) {
             case Job::Step::Done: {
                 Job done = std::move(job);
                 queue_.erase(queue_.begin());
+                ++runFinished_;
                 finish(done);
                 break;
             }
@@ -170,20 +176,30 @@ void ShaderWarmup::finish(Job& job) {
 
 float ShaderWarmup::jobProgress(const Job& job) const {
     if (job.step == Job::Step::Done) return 1.0f;
+    // steps done + pipelines compiled, over steps + pipelines queued so far. A step that queues new
+    // pipelines makes the denominator grow, so the value can drop: what is shown is the highest so far
+    // (it waits until the work catches up instead of going back).
     double queued = 0, compiled = 0;
     if (const rhi::Device* device = renderer_.devicePtr(); device && job.startTime != 0) {
         queued = static_cast<double>(device->pipelineStats().background - job.backgroundAtStart);
         compiled = std::max(0.0, queued - device->pendingPipelines());
     }
     const double total = static_cast<double>(job.total) + queued;
-    if (total <= 0) return job.step == Job::Step::Compile ? 0.99f : 0.0f;
-    return static_cast<float>(std::clamp((static_cast<double>(job.completed) + compiled) / total, 0.0, 0.999));
+    float value = 0.0f;
+    if (total <= 0) value = job.step == Job::Step::Compile ? 0.99f : 0.0f;
+    else value = static_cast<float>(std::clamp((static_cast<double>(job.completed) + compiled) / total, 0.0, 0.999));
+    job.shown = std::max(job.shown, value);
+    return job.shown;
 }
 
 float ShaderWarmup::progress() const {
     if (queue_.empty()) return 1.0f;
-    // the running request's progress, shared over the queued ones
-    return jobProgress(queue_.front()) / static_cast<float>(queue_.size());
+    // the requests of this run: the finished ones count whole, the running one by its progress; a
+    // request queued meanwhile adds to the denominator, so again the highest value so far is shown
+    const double requests = static_cast<double>(std::max(runRequests_, runFinished_ + queue_.size()));
+    const double value = (static_cast<double>(runFinished_) + jobProgress(queue_.front())) / requests;
+    runShown_ = std::max(runShown_, static_cast<float>(std::min(value, 0.999)));
+    return runShown_;
 }
 
 float ShaderWarmup::progress(uint64_t id) const {
