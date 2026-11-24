@@ -186,6 +186,14 @@ void ProfilerEditor::drawProfiler(bool& open) {
             drawCounters(frame);
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem(tr("Modules"))) {
+            drawModules();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(tr("Memory"))) {
+            drawMemory();
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
     }
     ImGui::End();
@@ -301,6 +309,28 @@ void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
     float totalH = 0;
     for (int d : depth)
         if (d >= 0) totalH += (static_cast<float>(d) + 1.0f) * rowH + 6.0f;
+    // the GPU: what it ran while this frame's CPU work went on (passes and their label groups, per
+    // graph label), on the CPU's clock; earlier frames' work usually, the GPU runs behind
+    struct GpuLane {
+        uint32_t track;
+        int depth;
+    };
+    std::vector<GpuLane> gpuLanes;
+    size_t gpuFirst = 0, gpuEnd = 0;
+    {
+        const auto& g = capture_.gpuZones;
+        const uint64_t from = frame.start > 200'000'000 ? frame.start - 200'000'000 : 0;  // zones started up to 200 ms before
+        gpuFirst = static_cast<size_t>(std::lower_bound(g.begin(), g.end(), from, [](const profiler::GpuZone& z, uint64_t t) { return z.start < t; }) - g.begin());
+        gpuEnd = gpuFirst;
+        while (gpuEnd < g.size() && g[gpuEnd].start < frame.end) ++gpuEnd;
+        for (size_t i = gpuFirst; i < gpuEnd; ++i) {
+            if (g[i].end <= frame.start) continue;
+            auto it = std::find_if(gpuLanes.begin(), gpuLanes.end(), [&](const GpuLane& l) { return l.track == g[i].track; });
+            if (it == gpuLanes.end()) gpuLanes.push_back({g[i].track, g[i].depth});
+            else it->depth = std::max(it->depth, static_cast<int>(g[i].depth));
+        }
+        for (const GpuLane& l : gpuLanes) totalH += (static_cast<float>(l.depth) + 1.0f) * rowH + 6.0f;
+    }
     totalH = std::max(totalH, rowH);
 
     ImGui::BeginChild("timeline", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
@@ -377,7 +407,55 @@ void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
         draw->PopClipRect();
         y += laneH + 6.0f;
     }
+    const profiler::GpuZone* hoveredGpu = nullptr;
+    for (const GpuLane& lane : gpuLanes) {
+        const float laneH = (static_cast<float>(lane.depth) + 1.0f) * rowH;
+        draw->AddRectFilled(ImVec2(o.x, y), ImVec2(o.x + labelW - 4, y + laneH), IM_COL32(48, 36, 30, 255));
+        const std::string laneName = "GPU: " + capture_.names[lane.track];
+        draw->AddText(ImVec2(o.x + 4, y + 2), IM_COL32(240, 200, 170, 255), laneName.c_str());
+        draw->PushClipRect(ImVec2(o.x + labelW, y), ImVec2(o.x + labelW + width, y + laneH), true);
+        for (size_t i = gpuFirst; i < gpuEnd; ++i) {
+            const profiler::GpuZone& z = capture_.gpuZones[i];
+            if (z.track != lane.track || z.end <= frame.start) continue;
+            float x0 = xOf(z.start), x1 = std::max(xOf(z.end), x0 + 1.0f);
+            if (x1 < o.x + labelW || x0 > o.x + labelW + width) continue;
+            if (thresholdMs_ > 0 && static_cast<double>(z.duration()) / 1e6 < thresholdMs_) continue;
+            const float zy = y + static_cast<float>(z.depth) * rowH;
+            const std::string& name = capture_.names[z.name];
+            ImU32 color = zoneColor(name);
+            if (search_[0] && !zoneMatches(z.name)) color = (color & 0x00FFFFFFu) | 0x50000000u;
+            draw->AddRectFilled(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), color, ::me::editor::ui::rounding(::me::editor::ui::Shape::Grab));
+            draw->AddRect(ImVec2(x0, zy), ImVec2(x1, zy + rowH - 2), IM_COL32(255, 170, 120, 90), ::me::editor::ui::rounding(::me::editor::ui::Shape::Grab));
+            if (x1 - x0 > 30.0f) {
+                std::string text = name + "  " + formatMs(static_cast<double>(z.duration()) / 1e6);
+                draw->PushClipRect(ImVec2(std::max(x0, o.x + labelW), zy), ImVec2(x1, zy + rowH), true);
+                draw->AddText(ImVec2(std::max(x0, o.x + labelW) + 3, zy + 1), IM_COL32(15, 15, 15, 255), text.c_str());
+                draw->PopClipRect();
+            }
+            ImVec2 m = ImGui::GetMousePos();
+            if (hovered && m.x >= x0 && m.x <= x1 && m.y >= zy && m.y < zy + rowH) hoveredGpu = &z;
+        }
+        draw->PopClipRect();
+        y += laneH + 6.0f;
+    }
     draw->PopClipRect();
+    if (hoveredGpu) {
+        // a label group belongs to the pass around it (the pass opens in the Frame Debugger)
+        const profiler::GpuZone* pass = hoveredGpu;
+        for (size_t i = static_cast<size_t>(hoveredGpu - capture_.gpuZones.data()); pass->depth > 0 && i-- > 0;)
+            if (capture_.gpuZones[i].track == hoveredGpu->track && capture_.gpuZones[i].depth == 0 && capture_.gpuZones[i].end >= hoveredGpu->end)
+                pass = &capture_.gpuZones[i];
+        const double ms = static_cast<double>(hoveredGpu->duration()) / 1e6;
+        std::string text = std::format("{}\n{} ({})\n{}", capture_.names[hoveredGpu->name], formatMs(ms), tr("GPU"), trf("Graph: {}", capture_.names[hoveredGpu->track]));
+        if (pass != hoveredGpu) text += "\n" + trf("In the pass: {}", capture_.names[pass->name]);
+        text += std::string("\n") + trf("Times: {}", capture_.gpuClock);
+        text += std::string("\n") + tr("Click: open the pass in the Frame Debugger (captures a new frame)");
+        ImGui::SetTooltip("%s", text.c_str());
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x == 0.0f)
+            openGpuPass(capture_.names[pass->track], capture_.names[pass->name]);
+    }
+    if (gpuLanes.empty() && !capture_.frames.empty() && live_ && capture_.gpuZones.empty())
+        ::me::editor::ui::hint(tr("No GPU track: the graphics API reports no GPU times (timestamp queries)"));
     if (hoveredZone) {
         double ms = static_cast<double>(hoveredZone->duration()) / 1e6;
         std::string text = std::format("{}\n{}  ({:.1f} % {})", capture_.names[hoveredZone->name], formatMs(ms), 100.0 * ms / (frameNs / 1e6), tr("of the frame"));

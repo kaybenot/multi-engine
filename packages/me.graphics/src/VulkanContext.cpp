@@ -1,6 +1,15 @@
 ﻿#include "me/render/VulkanContext.h"
 
 #include <algorithm>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include <chrono>
 #include <cstring>
 
@@ -331,6 +340,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         if (has(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
             deviceExtensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
             calibratedTimestamps_ = true;
+            calibratedKhr_ = true;
         } else if (has(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
             deviceExtensions.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
             calibratedTimestamps_ = true;
@@ -698,6 +708,7 @@ void VulkanContext::endFrame(const Frame& frame) {
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
     frameTimes_.translateMs = lastTranslateMs_;
     const auto submitStart = std::chrono::steady_clock::now();
+    submitTimes_[frame.frameIndex % kFramesInFlight] = std::chrono::duration_cast<std::chrono::nanoseconds>(submitStart.time_since_epoch()).count();
     ME_PROFILE_SCOPE("Submit");
     swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
@@ -857,6 +868,61 @@ rhi::Device::MemoryInfo VulkanContext::memoryInfo() const {
         info.budget += budgets[i].budget;
     }
     return info;
+}
+
+std::vector<rhi::Device::HeapInfo> VulkanContext::memoryHeaps() const {
+    std::vector<HeapInfo> out;
+    if (!allocator_) return out;
+    const VkPhysicalDeviceMemoryProperties* props = nullptr;
+    vmaGetMemoryProperties(allocator_, &props);
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+    vmaGetHeapBudgets(allocator_, budgets);
+    for (uint32_t i = 0; i < props->memoryHeapCount; ++i)
+        out.push_back({budgets[i].usage, budgets[i].budget, props->memoryHeaps[i].size, (props->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0});
+    return out;
+}
+
+bool VulkanContext::calibrateTimestamps(uint64_t& gpuNs, int64_t& cpuNs) {
+    if (!calibratedTimestamps_ || !device_) return false;
+    if (hostTimeDomain_ == -1) {  // once: which CPU clock the driver can pair with the GPU's
+        hostTimeDomain_ = -2;
+        uint32_t count = 0;
+        auto domainsFn = calibratedKhr_ ? vkGetPhysicalDeviceCalibrateableTimeDomainsKHR : vkGetPhysicalDeviceCalibrateableTimeDomainsEXT;
+        if (domainsFn && domainsFn(gpu_, &count, nullptr) == VK_SUCCESS && count) {
+            std::vector<VkTimeDomainKHR> domains(count);
+            domainsFn(gpu_, &count, domains.data());
+#ifdef _WIN32
+            const VkTimeDomainKHR host = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR;
+#else
+            const VkTimeDomainKHR host = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+#endif
+            bool device = false, cpu = false;
+            for (VkTimeDomainKHR d : domains) {
+                device |= d == VK_TIME_DOMAIN_DEVICE_KHR;
+                cpu |= d == host;
+            }
+            if (device && cpu) hostTimeDomain_ = static_cast<int>(host);
+        }
+        profiling::setGpuClockNote(hostTimeDomain_ >= 0 ? "calibrated timestamps" : "estimated from submits");
+    }
+    if (hostTimeDomain_ < 0) return false;
+    VkCalibratedTimestampInfoKHR infos[2] = {{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR}, {VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR}};
+    infos[0].timeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
+    infos[1].timeDomain = static_cast<VkTimeDomainKHR>(hostTimeDomain_);
+    uint64_t ts[2] = {}, deviation = 0;
+    auto fn = calibratedKhr_ ? vkGetCalibratedTimestampsKHR : vkGetCalibratedTimestampsEXT;
+    if (!fn || fn(device_, 2, infos, ts, &deviation) != VK_SUCCESS) return false;
+    gpuNs = static_cast<uint64_t>(static_cast<double>(ts[0]) * caps_.timestampPeriodNs);
+#ifdef _WIN32
+    // steady_clock is the performance counter scaled to ns (MSVC): the same conversion
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    const uint64_t f = static_cast<uint64_t>(freq.QuadPart);
+    cpuNs = static_cast<int64_t>((ts[1] / f) * 1000000000ull + (ts[1] % f) * 1000000000ull / f);
+#else
+    cpuNs = static_cast<int64_t>(ts[1]);  // CLOCK_MONOTONIC = steady_clock
+#endif
+    return true;
 }
 
 }  // namespace me::render

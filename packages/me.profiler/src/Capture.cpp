@@ -29,7 +29,7 @@ int Capture::findName(std::string_view name) const {
 bool Capture::save(const fs::path& file, std::string* error) const {
     json j;
     j["format"] = "meprof";
-    j["version"] = 2;
+    j["version"] = 3;
     j["source"] = source;
     j["frameTrack"] = frameTrack;
     j["created"] = created;
@@ -76,6 +76,23 @@ bool Capture::save(const fs::path& file, std::string* error) const {
     }
     j["zoneArgs"] = std::move(za);
     j["zoneAlloc"] = std::move(zm);
+    // version 3 (optional): counters' modules and units, the GPU track [name, track, depth, start, end, ...]
+    json ci = json::array();
+    for (size_t i = 0; i < counterInfo.size(); ++i)
+        if (counterInfo[i].known()) ci.push_back(json::array({i, counterInfo[i].group, counterInfo[i].unit}));
+    if (!ci.empty()) j["counterInfo"] = std::move(ci);
+    if (!gpuZones.empty()) {
+        json g = json::array();
+        for (const GpuZone& gz : gpuZones) {
+            g.push_back(gz.name);
+            g.push_back(gz.track);
+            g.push_back(gz.depth);
+            g.push_back(gz.start);
+            g.push_back(gz.end);
+        }
+        j["gpu"] = std::move(g);
+        j["gpuClock"] = gpuClock;
+    }
 
     std::error_code ec;
     if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
@@ -147,6 +164,22 @@ bool Capture::load(const fs::path& file, Capture& out, std::string* error) {
                 if (zi < c.zones.size()) c.zones[zi].alloc = zm[i + 1].get<int64_t>();
             }
         }
+        // version 3
+        if (j.contains("counterInfo"))
+            for (const auto& x : j["counterInfo"]) {
+                const size_t n = x.at(0).get<size_t>();
+                if (n >= c.names.size()) continue;
+                if (c.counterInfo.size() <= n) c.counterInfo.resize(n + 1);
+                c.counterInfo[n] = {x.at(1).get<std::string>(), x.at(2).get<std::string>()};
+            }
+        if (j.contains("gpu")) {
+            const json& g = j["gpu"];
+            for (size_t i = 0; i + 4 < g.size(); i += 5) {
+                GpuZone gz{g[i].get<uint32_t>(), g[i + 1].get<uint32_t>(), g[i + 2].get<uint16_t>(), g[i + 3].get<uint64_t>(), g[i + 4].get<uint64_t>()};
+                if (gz.name < c.names.size() && gz.track < c.names.size() && gz.end >= gz.start) c.gpuZones.push_back(gz);
+            }
+            c.gpuClock = j.value("gpuClock", "");
+        }
         // Validate indices so a damaged file cannot crash the viewer.
         for (const Frame& fr : c.frames)
             if (size_t{fr.firstZone} + fr.zoneCount > c.zones.size() || size_t{fr.firstCounter} + fr.counterCount > c.counters.size())
@@ -173,11 +206,11 @@ bool Capture::exportChromeTrace(const fs::path& file, std::string* error) const 
         for (uint32_t i = 0; i < fr.zoneCount; ++i) {
             const Zone& z = zones[fr.firstZone + i];
             json e{{"name", names[z.name]}, {"ph", "X"}, {"pid", 1}, {"tid", z.thread}, {"ts", z.start / 1000.0}, {"dur", (z.end - z.start) / 1000.0}};
-            json args = json::object();
-            if (z.arg < this->args.size()) args["arg"] = this->args[z.arg].isText ? json(this->args[z.arg].text) : json(this->args[z.arg].value);
-            if (z.alloc >= 0) args["alloc"] = z.alloc;
-            if (const ZoneSource* s = zoneSource(z.name)) args["source"] = s->file + ":" + std::to_string(s->line);
-            if (!args.empty()) e["args"] = std::move(args);
+            json extra = json::object();
+            if (z.arg < args.size()) extra["arg"] = args[z.arg].isText ? json(args[z.arg].text) : json(args[z.arg].value);
+            if (z.alloc >= 0) extra["alloc"] = z.alloc;
+            if (const ZoneSource* s = zoneSource(z.name)) extra["source"] = s->file + ":" + std::to_string(s->line);
+            if (!extra.empty()) e["args"] = std::move(extra);
             events.push_back(std::move(e));
         }
         for (uint32_t i = 0; i < fr.counterCount; ++i) {
@@ -186,6 +219,18 @@ bool Capture::exportChromeTrace(const fs::path& file, std::string* error) const 
         }
     }
     events.push_back({{"name", "thread_name"}, {"ph", "M"}, {"pid", 1}, {"tid", 1000}, {"args", {{"name", "Frames (" + frameTrack + ")"}}}});
+    // the GPU: one lane per track (graph label)
+    std::vector<uint32_t> tracks;
+    for (const GpuZone& z : gpuZones) {
+        auto it = std::find(tracks.begin(), tracks.end(), z.track);
+        size_t lane = static_cast<size_t>(it - tracks.begin());
+        if (it == tracks.end()) {
+            tracks.push_back(z.track);
+            events.push_back({{"name", "thread_name"}, {"ph", "M"}, {"pid", 2}, {"tid", lane}, {"args", {{"name", "GPU: " + names[z.track]}}}});
+        }
+        events.push_back({{"name", names[z.name]}, {"ph", "X"}, {"pid", 2}, {"tid", lane}, {"ts", z.start / 1000.0}, {"dur", (z.end - z.start) / 1000.0}});
+    }
+    if (!tracks.empty()) events.push_back({{"name", "process_name"}, {"ph", "M"}, {"pid", 2}, {"args", {{"name", "GPU (" + gpuClock + ")"}}}});
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     if (!out) {
         if (error) *error = "cannot write " + file.string();

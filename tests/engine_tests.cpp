@@ -2337,7 +2337,10 @@ static void testProfiler() {
     recorder.setSource("tests");
     control->start("Server", 100);
     CHECK(profiling::sink() != nullptr);
-    for (int i = 0; i < 150; ++i) session.update(1.0f / 60);  // ~50 server ticks at 20 Hz
+    for (int i = 0; i < 150; ++i) {  // ~50 server ticks at 20 Hz
+        perf::frame();  // the main loop's statistics: they reach the recording as counters (Server entities, ...)
+        session.update(1.0f / 60);
+    }
     profiler::Capture capture = recorder.snapshot();
     CHECK(capture.frames.size() >= 40 && capture.frames.size() <= 51);
     int tick = capture.findName("Replication");
@@ -2398,6 +2401,12 @@ static void testProfilerDetails() {
     for (int f = 0; f < 5; ++f) {
         ME_PROFILE_FRAME("Test");
         profiledWork(3);
+        {  // what the renderer sends while recording: GPU work on the CPU's clock
+            const int64_t t = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            CHECK(profiling::gpuTimeline());
+            profiling::gpuZone({"Test GPU pass", "Test graph", 0, t - 2000, t - 500});
+            profiling::gpuZone({"Test GPU group", "Test graph", 1, t - 1800, t - 900});
+        }
         if (profiling::Sink* s = profiling::sink()) {  // what a C# zone sends: managed bytes
             s->begin(profiling::zoneSite("CSharpZone", "Scripts/Game.cs", 42, "Tick"));
             s->alloc(128);
@@ -2443,7 +2452,13 @@ static void testProfilerDetails() {
     CHECK(allocStat);
     const auto diff = profiler::compare(c, 0, 2, c, 2, 2);
     CHECK(!diff.empty());
-    // version 2 round trip
+    // the GPU track: zones on the capture's clock, sorted, with their track and depth
+    CHECK(!profiling::gpuTimeline());
+    CHECK(c.gpuZones.size() >= 8);  // two per frame (the first frame's are before the capture starts)
+    const int gpuPass = c.findName("Test GPU pass"), gpuTrack = c.findName("Test graph");
+    CHECK(gpuPass >= 0 && gpuTrack >= 0 && !c.gpuZones.empty() && c.gpuZones[0].track == static_cast<uint32_t>(gpuTrack));
+    for (size_t i = 1; i < c.gpuZones.size(); ++i) CHECK(c.gpuZones[i - 1].start <= c.gpuZones[i].start);
+    // version 3 round trip
     std::string error;
     const fs::path file = fs::temp_directory_path() / "me_test_v2.meprof";
     CHECK(c.save(file, &error));
@@ -2452,6 +2467,7 @@ static void testProfilerDetails() {
     CHECK(loaded.zones.size() == c.zones.size() && loaded.args.size() == c.args.size());
     CHECK(loaded.zoneSource(static_cast<uint32_t>(work)) && loaded.zoneSource(static_cast<uint32_t>(work))->line == src->line);
     CHECK(loaded.isWait(static_cast<uint32_t>(wait)));
+    CHECK(loaded.gpuZones.size() == c.gpuZones.size() && loaded.gpuZones.back().end == c.gpuZones.back().end && loaded.gpuZones.back().depth == c.gpuZones.back().depth);
     fs::remove(file);
     // a version 1 file (no sources, args or allocations) still loads
     const fs::path old = fs::temp_directory_path() / "me_test_v1.meprof";

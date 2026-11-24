@@ -1,4 +1,5 @@
 #include "me/ui/UiInstance.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
 #include <algorithm>
@@ -788,6 +789,8 @@ Rect UiInstance::anchored(int i, const Rect& parent) {
 void UiInstance::layout() {
     if (!layoutDirty_ || nodes_.empty()) return;
     ME_PROFILE_SCOPE("UI: layout");
+    static const perf::MetricId layoutTime = perf::metric("UI: layout", perf::Unit::Milliseconds, perf::Kind::Time, "UI");
+    perf::Measure measure(layoutTime);
     layoutDirty_ = false;
     const Rect canvas{0.0f, 0.0f, size_.x, size_.y};
     layoutNode(0, anchored(0, canvas));

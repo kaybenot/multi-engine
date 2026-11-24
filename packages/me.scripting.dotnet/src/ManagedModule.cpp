@@ -18,6 +18,15 @@
 #include "ManagedAuth.h"
 
 namespace me {
+
+namespace {
+// C# game code: every world's systems, handlers and events per frame
+perf::MetricId scriptsMetric() {
+    static const perf::MetricId id = perf::metric("Scripts: C# systems", perf::Unit::Milliseconds, perf::Kind::Time, "Scripts");
+    return id;
+}
+}  // namespace
+
 namespace {
 // C# assemblies of the enabled packages for the next Init ("\n"-separated paths).
 std::string& packageAssemblyList() {
@@ -447,7 +456,10 @@ public:
     void onRpc(ClientId from, RpcId id, std::span<const uint8_t> p) override {
         x_.rpc(h_, from, id, p.data(), static_cast<int32_t>(p.size()));
     }
-    void onTick(float dt) override { x_.tick(h_, dt); }
+    void onTick(float dt) override {
+        perf::Measure m(scriptsMetric());  // the profiler's Scripts module and the performance statistics
+        x_.tick(h_, dt);
+    }
     void onIdle() override { x_.idle(h_); }
 
 private:
@@ -461,7 +473,10 @@ public:
     ManagedProcessListener(const abi::ManagedExports& x, int64_t handle) : x_(x), h_(handle) {}
     ~ManagedProcessListener() override { x_.destroyWorld(h_); }
     void onStart() override { x_.start(h_); }
-    void onTick(float dt) override { x_.tick(h_, dt); }
+    void onTick(float dt) override {
+        perf::Measure m(scriptsMetric());  // the profiler's Scripts module and the performance statistics
+        x_.tick(h_, dt);
+    }
     void onClientConnected(ClientId c) override { x_.playerConnected(h_, c); }
     void onClientDisconnected(ClientId c) override { x_.playerDisconnected(h_, c); }
     void onRpc(ClientId from, RpcId id, std::span<const uint8_t> p) override {
@@ -488,7 +503,10 @@ public:
     void onRpc(RpcId id, std::span<const uint8_t> p) override {
         x_.rpc(h_, kNoClient, id, p.data(), static_cast<int32_t>(p.size()));
     }
-    void onTick(float dt) override { x_.tick(h_, dt); }
+    void onTick(float dt) override {
+        perf::Measure m(scriptsMetric());  // the profiler's Scripts module and the performance statistics
+        x_.tick(h_, dt);
+    }
 
 private:
     const abi::ManagedExports& x_;

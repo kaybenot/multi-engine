@@ -1,0 +1,375 @@
+// The Profiler window's Modules view (counters grouped by the module a package registered them in,
+// drawn over the recorded frames) and Memory view (GPU heaps, memory by kind and by creator, the
+// largest resources by name, the C# heap, the process; snapshots on demand and their comparison).
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+#include <format>
+#include <map>
+
+#include "ProfilerEditor.h"
+#include "me/core/Performance.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
+#include "me/render/SceneRenderer.h"
+#include "me/rhi/Debug.h"
+
+namespace me::editor {
+
+namespace {
+
+std::string formatValue(double v, const std::string& unit) {
+    if (unit == "B" || unit == "B/s") {
+        const char* s = unit == "B" ? "" : "/s";
+        const double a = std::abs(v);
+        if (a >= 1024.0 * 1024.0 * 1024.0) return std::format("{:.2f} GB{}", v / (1024.0 * 1024.0 * 1024.0), s);
+        if (a >= 1024.0 * 1024.0) return std::format("{:.1f} MB{}", v / (1024.0 * 1024.0), s);
+        if (a >= 1024.0) return std::format("{:.1f} KB{}", v / 1024.0, s);
+        return std::format("{:.0f} B{}", v, s);
+    }
+    if (unit.empty()) return v == std::floor(v) ? std::format("{:.0f}", v) : std::format("{:.2f}", v);
+    return std::format("{:.2f} {}", v, unit);
+}
+
+ImU32 seriesColor(size_t i) {
+    static const ImU32 palette[] = {IM_COL32(90, 160, 240, 255), IM_COL32(245, 166, 35, 255), IM_COL32(126, 211, 33, 255),
+                                    IM_COL32(208, 80, 90, 255),  IM_COL32(170, 110, 250, 255), IM_COL32(80, 227, 194, 255),
+                                    IM_COL32(240, 220, 90, 255), IM_COL32(200, 200, 200, 255)};
+    return palette[i % std::size(palette)];
+}
+
+}  // namespace
+
+// ============================================================================ modules
+
+void ProfilerEditor::drawModules() {
+    // counters by module, in the order of first appearance
+    struct Series {
+        uint32_t name;
+        std::string unit;
+    };
+    std::vector<std::pair<std::string, std::vector<Series>>> modules;
+    std::vector<bool> seen(capture_.names.size(), false);
+    for (const profiler::CounterValue& v : capture_.counters) {
+        if (v.name >= seen.size() || seen[v.name]) continue;
+        seen[v.name] = true;
+        const profiler::CounterInfo* info = capture_.counterMeta(v.name);
+        const std::string group = info ? info->group : std::string("Other");
+        auto it = std::find_if(modules.begin(), modules.end(), [&](const auto& m) { return m.first == group; });
+        if (it == modules.end()) {
+            modules.push_back({group, {}});
+            it = modules.end() - 1;
+        }
+        it->second.push_back({v.name, info ? info->unit : std::string()});
+    }
+    if (modules.empty()) {
+        ImGui::TextDisabled("%s", tr("No counters in this recording."));
+        return;
+    }
+    ::me::editor::ui::hint(tr("Modules are the groups packages register their metrics in (rendering, memory, physics, network, ...). "
+                              "Click a module to show or hide it; click a chart to select that frame."));
+    for (const auto& [group, series] : modules) {
+        const bool hidden = hiddenModules_.count(group) != 0;
+        ImGui::PushStyleColor(ImGuiCol_Button, hidden ? ImGui::GetStyleColorVec4(ImGuiCol_FrameBg) : ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        if (ImGui::SmallButton(std::format("{} ({})", tr(group.c_str()), series.size()).c_str())) {
+            if (hidden) hiddenModules_.erase(group);
+            else hiddenModules_.insert(group);
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+    }
+    ImGui::NewLine();
+    const size_t frames = capture_.frames.size();
+    ImGui::BeginChild("modules");
+    const float width = ImGui::GetContentRegionAvail().x;
+    std::vector<double> values(frames);
+    for (const auto& [group, series] : modules) {
+        if (hiddenModules_.count(group)) continue;
+        ImGui::SeparatorText(tr(group.c_str()));
+        // times of one module stack (how the frame's time splits); other units get a chart each
+        std::vector<const Series*> times;
+        for (const Series& s : series)
+            if (s.unit == "ms") times.push_back(&s);
+        auto chart = [&](const std::vector<const Series*>& list, bool stacked, const char* id) {
+            const float height = stacked ? 90.0f : 54.0f;
+            const ImVec2 o = ImGui::GetCursorScreenPos();
+            ImGui::InvisibleButton(id, ImVec2(width, height));
+            const bool hovered = ImGui::IsItemHovered();
+            ImDrawList* d = ImGui::GetWindowDrawList();
+            d->AddRectFilled(o, ImVec2(o.x + width, o.y + height), IM_COL32(25, 25, 30, 255));
+            std::vector<std::vector<double>> v(list.size(), std::vector<double>(frames, 0.0));
+            double top = 0;
+            for (size_t f = 0; f < frames; ++f) {
+                double sum = 0;
+                for (size_t k = 0; k < list.size(); ++k) {
+                    v[k][f] = capture_.counter(capture_.frames[f], list[k]->name);
+                    sum = stacked ? sum + std::max(0.0, v[k][f]) : std::max(sum, v[k][f]);
+                }
+                top = std::max(top, sum);
+            }
+            if (top <= 0) top = 1;
+            const float bw = width / static_cast<float>(std::max<size_t>(frames, 1));
+            auto Y = [&](double x) { return o.y + height - static_cast<float>(x / top) * (height - 14.0f); };
+            if (stacked) {
+                for (size_t f = 0; f < frames; ++f) {
+                    double acc = 0;
+                    for (size_t k = 0; k < list.size(); ++k) {
+                        const double x = std::max(0.0, v[k][f]);
+                        if (x <= 0) continue;
+                        d->AddRectFilled(ImVec2(o.x + bw * f, Y(acc + x)), ImVec2(o.x + bw * (f + 1), Y(acc)), seriesColor(k));
+                        acc += x;
+                    }
+                }
+            } else {
+                for (size_t k = 0; k < list.size(); ++k)
+                    for (size_t f = 1; f < frames; ++f)
+                        d->AddLine(ImVec2(o.x + bw * (f - 0.5f), Y(v[k][f - 1])), ImVec2(o.x + bw * (f + 0.5f), Y(v[k][f])), seriesColor(k), 1.5f);
+            }
+            // the selected frame
+            if (selected_ >= 0) {
+                const float x = o.x + bw * (static_cast<float>(selected_) + 0.5f);
+                d->AddLine(ImVec2(x, o.y), ImVec2(x, o.y + height), IM_COL32(255, 255, 255, 120));
+            }
+            // legend: names and the selected frame's values
+            float lx = o.x + 4;
+            for (size_t k = 0; k < list.size(); ++k) {
+                const double now = selected_ >= 0 ? v[k][static_cast<size_t>(selected_)] : 0.0;
+                const std::string text = std::format("{} {}", capture_.names[list[k]->name], formatValue(now, list[k]->unit));
+                d->AddRectFilled(ImVec2(lx, o.y + 4), ImVec2(lx + 8, o.y + 12), seriesColor(k));
+                d->AddText(ImVec2(lx + 11, o.y + 1), IM_COL32(220, 220, 220, 255), text.c_str());
+                lx += ImGui::CalcTextSize(text.c_str()).x + 24;
+            }
+            const std::string topText = formatValue(top, list.empty() ? std::string() : list[0]->unit);
+            d->AddText(ImVec2(o.x + width - ImGui::CalcTextSize(topText.c_str()).x - 4, o.y + 1), IM_COL32(160, 160, 160, 255), topText.c_str());
+            if (hovered && frames > 0) {
+                const size_t f = static_cast<size_t>(std::clamp((ImGui::GetMousePos().x - o.x) / bw, 0.0f, static_cast<float>(frames - 1)));
+                std::string tip = trf("Frame {}", f + 1);
+                for (size_t k = 0; k < list.size(); ++k) tip += std::format("\n{}: {}", capture_.names[list[k]->name], formatValue(v[k][f], list[k]->unit));
+                ImGui::SetTooltip("%s", tip.c_str());
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    selected_ = static_cast<int>(f);
+                    followLatest_ = false;
+                }
+            }
+        };
+        ImGui::PushID(group.c_str());
+        if (times.size() > 1) chart(times, true, "times");
+        int n = 0;
+        for (const Series& s : series) {
+            if (times.size() > 1 && s.unit == "ms") continue;
+            ImGui::PushID(n++);
+            chart({&s}, false, "chart");
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+}
+
+// ============================================================================ memory
+
+void ProfilerEditor::takeMemorySnapshot() {
+    MemorySnapshot snap;
+    std::time_t t = std::time(nullptr);
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%H:%M:%S", std::localtime(&t));
+    snap.time = buf;
+    rhi::Device& device = context_->renderer().device();
+    snap.heaps = device.memoryHeaps();
+    // every texture and buffer the device knows (with names: Frame Debugger metadata, stage 1)
+    for (const auto& [texture, info] : device.debug().textures()) {
+        const rhi::TextureDesc& d = info.desc;
+        const bool target = (d.usage & (rhi::texture_usage::ColorAttachment | rhi::texture_usage::DepthStencilAttachment)) != 0;
+        MemorySnapshot::Item item;
+        item.name = info.name.empty() ? std::string(tr("(no name)")) : info.name;
+        item.kind = target ? "Render targets" : "Textures";
+        item.creator = info.createdAt.substr(0, info.createdAt.rfind(':'));
+        item.bytes = rhi::textureBytes(d);
+        item.detail = std::format("{}x{}{}{}, {} B/px", d.width, d.height, d.layers > 1 ? std::format(" x{}", d.layers) : std::string(),
+                                  d.mips > 1 ? std::format(", {} mips", d.mips) : std::string(), rhi::bytesPerPixel(d.format));
+        snap.items.push_back(std::move(item));
+    }
+    for (const auto& [buffer, info] : device.debug().buffers()) {
+        const rhi::BufferDesc& d = info.desc;
+        MemorySnapshot::Item item;
+        item.name = info.name.empty() ? std::string(tr("(no name)")) : info.name;
+        item.kind = d.memory == rhi::Memory::Upload || d.memory == rhi::Memory::Readback ? "Upload and readback"
+                    : (d.usage & (rhi::buffer_usage::Vertex | rhi::buffer_usage::Index)) ? "Meshes (vertex, index)"
+                                                                                          : "Buffers";
+        item.creator = info.createdAt.substr(0, info.createdAt.rfind(':'));
+        item.bytes = d.size;
+        snap.items.push_back(std::move(item));
+    }
+    std::sort(snap.items.begin(), snap.items.end(), [](const auto& a, const auto& b) { return a.bytes > b.bytes; });
+    for (const auto& i : snap.items) {
+        snap.kinds[i.kind] += i.bytes;
+        // the file that made it (its owner: the renderer, a package's renderer, a preview)
+        const size_t slash = i.creator.find_last_of("/\\");
+        snap.creators[slash == std::string::npos ? i.creator : i.creator.substr(slash + 1)] += i.bytes;
+    }
+    snap.graphPool = context_->renderer().graph().stats().pooledBytes;
+    if (frameDebugger_ && frameDebugger_->capture())
+        for (const auto& s : frameDebugger_->capture()->snapshots) snap.captures += s.bytes;
+    snap.managedHeap = perf::value(perf::Stat::ManagedHeap);
+    snap.process = perf::value(perf::Stat::ProcessMemory);
+    memorySnapshots_.push_back(std::move(snap));
+    if (memorySnapshots_.size() > 16) memorySnapshots_.erase(memorySnapshots_.begin());
+    memoryShown_ = static_cast<int>(memorySnapshots_.size()) - 1;
+}
+
+void ProfilerEditor::drawMemory() {
+    if (ui::button(tr("Take snapshot"), ui::Icon::Plus, tr("GPU heaps, every texture and buffer with its name and size, the C# heap and the process, now")))
+        takeMemorySnapshot();
+    ImGui::SameLine();
+    // the statistics now (always on: me/core/Performance.h)
+    ImGui::TextDisabled("%s", std::format("{}  GPU {} / {}   C# {}   {} {}", tr("Now:"), formatValue(perf::value(perf::Stat::GpuMemory), "B"),
+                                          formatValue(perf::value(perf::Stat::GpuBudget), "B"), formatValue(perf::value(perf::Stat::ManagedHeap), "B"),
+                                          tr("process"), formatValue(perf::value(perf::Stat::ProcessMemory), "B"))
+                                  .c_str());
+    if (memorySnapshots_.empty()) {
+        ImGui::TextWrapped("%s", tr("A snapshot lists GPU memory by heap, by kind (textures, render targets, meshes, buffers) and by the code that made it, the largest resources by name, the C# heap and the process. Take two to see what changed."));
+        return;
+    }
+    // which snapshot, and which to compare with
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::BeginCombo("##snap", memorySnapshots_[static_cast<size_t>(memoryShown_)].time.c_str())) {
+        for (size_t i = 0; i < memorySnapshots_.size(); ++i)
+            if (ImGui::Selectable(memorySnapshots_[i].time.c_str(), static_cast<int>(i) == memoryShown_)) memoryShown_ = static_cast<int>(i);
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(180);
+    const std::string against = memoryBase_ >= 0 && memoryBase_ < static_cast<int>(memorySnapshots_.size())
+                                    ? trf("compared with {}", memorySnapshots_[static_cast<size_t>(memoryBase_)].time)
+                                    : std::string(tr("no comparison"));
+    if (ImGui::BeginCombo("##base", against.c_str())) {
+        if (ImGui::Selectable(tr("no comparison"), memoryBase_ < 0)) memoryBase_ = -1;
+        for (size_t i = 0; i < memorySnapshots_.size(); ++i)
+            if (static_cast<int>(i) != memoryShown_ && ImGui::Selectable(trf("compared with {}", memorySnapshots_[i].time).c_str(), static_cast<int>(i) == memoryBase_))
+                memoryBase_ = static_cast<int>(i);
+        ImGui::EndCombo();
+    }
+    const MemorySnapshot& s = memorySnapshots_[static_cast<size_t>(memoryShown_)];
+    const MemorySnapshot* b = memoryBase_ >= 0 && memoryBase_ < static_cast<int>(memorySnapshots_.size()) && memoryBase_ != memoryShown_
+                                  ? &memorySnapshots_[static_cast<size_t>(memoryBase_)]
+                                  : nullptr;
+    auto delta = [](double now, double before) {
+        const double d = now - before;
+        if (std::abs(d) < 0.5) return std::string();
+        return (d > 0 ? "+" : "-") + formatValue(std::abs(d), "B");
+    };
+    ImGui::BeginChild("memory");
+    if (ImGui::BeginTable("summary", b ? 3 : 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn(tr("What"));
+        ImGui::TableSetupColumn(tr("Size"));
+        if (b) ImGui::TableSetupColumn(tr("Change"));
+        ImGui::TableHeadersRow();
+        auto row = [&](const std::string& what, double now, double before, const char* tip = nullptr) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(what.c_str());
+            if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(formatValue(now, "B").c_str());
+            if (b) {
+                ImGui::TableNextColumn();
+                const std::string d = delta(now, before);
+                if (!d.empty()) ImGui::TextColored(d[0] == '+' ? ImVec4(1.0f, 0.55f, 0.45f, 1) : ImVec4(0.5f, 0.85f, 0.5f, 1), "%s", d.c_str());
+            }
+        };
+        for (size_t h = 0; h < s.heaps.size(); ++h) {
+            const auto& heap = s.heaps[h];
+            const double before = b && h < b->heaps.size() ? static_cast<double>(b->heaps[h].used) : 0.0;
+            row(trf("GPU heap {} ({}): used of {} budget", h, heap.deviceLocal ? tr("video memory") : tr("system memory"), formatValue(static_cast<double>(heap.budget), "B")),
+                static_cast<double>(heap.used), before, tr("What the driver counts for this process (VK_EXT_memory_budget when the driver has it)"));
+        }
+        for (const auto& [kind, bytes] : s.kinds) row(tr(kind.c_str()), static_cast<double>(bytes), b && b->kinds.count(kind) ? static_cast<double>(b->kinds.at(kind)) : 0.0);
+        row(tr("Render graph pool"), static_cast<double>(s.graphPool), b ? static_cast<double>(b->graphPool) : 0.0,
+            tr("Transient textures of the scene views (aliased: several share one image)"));
+        if (s.captures || (b && b->captures)) row(tr("Frame Debugger capture"), static_cast<double>(s.captures), b ? static_cast<double>(b->captures) : 0.0);
+        row(tr("C# heap"), s.managedHeap, b ? b->managedHeap : 0.0);
+        row(tr("Process"), s.process, b ? b->process : 0.0, tr("Working set: everything of the editor in system memory"));
+        ImGui::EndTable();
+    }
+    if (ImGui::CollapsingHeader(tr("By creator (the file that made it)"))) {
+        std::vector<std::pair<std::string, uint64_t>> list(s.creators.begin(), s.creators.end());
+        std::sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
+        if (ImGui::BeginTable("creators", b ? 3 : 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+            for (const auto& [file, bytes] : list) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(file.empty() ? "?" : file.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(formatValue(static_cast<double>(bytes), "B").c_str());
+                if (b) {
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(delta(static_cast<double>(bytes), b->creators.count(file) ? static_cast<double>(b->creators.at(file)) : 0.0).c_str());
+                }
+            }
+            ImGui::EndTable();
+        }
+    }
+    ImGui::SeparatorText(b ? tr("Resources that appeared, went or changed") : tr("The largest resources"));
+    if (ImGui::BeginTable("items", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY,
+                          ImVec2(0, ImGui::GetContentRegionAvail().y))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn(tr("Name"));
+        ImGui::TableSetupColumn(tr("Kind"));
+        ImGui::TableSetupColumn(tr("Size"));
+        ImGui::TableSetupColumn(b ? tr("Change") : tr("Details"));
+        ImGui::TableSetupColumn(tr("Made at"));
+        ImGui::TableHeadersRow();
+        auto line = [&](const MemorySnapshot::Item& i, const std::string& change) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(i.name.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(tr(i.kind.c_str()));
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(formatValue(static_cast<double>(i.bytes), "B").c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(b ? change.c_str() : i.detail.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", i.creator.c_str());
+        };
+        if (!b) {
+            for (size_t k = 0; k < s.items.size() && k < 200; ++k) line(s.items[k], {});
+        } else {
+            // by name and kind: sums (several resources can share a name)
+            std::map<std::pair<std::string, std::string>, std::pair<uint64_t, uint64_t>> sums;  // (now, before)
+            std::map<std::pair<std::string, std::string>, const MemorySnapshot::Item*> example;
+            for (const auto& i : s.items) {
+                sums[{i.name, i.kind}].first += i.bytes;
+                example[{i.name, i.kind}] = &i;
+            }
+            for (const auto& i : b->items) {
+                sums[{i.name, i.kind}].second += i.bytes;
+                if (!example.count({i.name, i.kind})) example[{i.name, i.kind}] = &i;
+            }
+            std::vector<std::pair<std::pair<std::string, std::string>, std::pair<uint64_t, uint64_t>>> changed;
+            for (const auto& e : sums)
+                if (e.second.first != e.second.second) changed.push_back(e);
+            std::sort(changed.begin(), changed.end(), [](const auto& x, const auto& y) {
+                return std::llabs(static_cast<long long>(x.second.first) - static_cast<long long>(x.second.second)) >
+                       std::llabs(static_cast<long long>(y.second.first) - static_cast<long long>(y.second.second));
+            });
+            for (size_t k = 0; k < changed.size() && k < 200; ++k) {
+                MemorySnapshot::Item i = *example[changed[k].first];
+                i.bytes = changed[k].second.first;
+                const std::string what = changed[k].second.second == 0 ? std::string(tr("new")) : changed[k].second.first == 0 ? std::string(tr("gone")) : std::string();
+                line(i, what.empty() ? delta(static_cast<double>(changed[k].second.first), static_cast<double>(changed[k].second.second))
+                                     : what + " " + delta(static_cast<double>(changed[k].second.first), static_cast<double>(changed[k].second.second)));
+            }
+            if (changed.empty()) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("%s", tr("No texture or buffer changed."));
+            }
+        }
+        ImGui::EndTable();
+    }
+    ImGui::EndChild();
+}
+
+}  // namespace me::editor

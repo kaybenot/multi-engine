@@ -680,6 +680,26 @@ public:
         uint64_t used = 0, budget = 0;
     };
     virtual MemoryInfo memoryInfo() const { return {}; }
+    /// The same per memory heap (Vulkan: the heaps the driver reports; WebGPU: one).
+    struct HeapInfo {
+        uint64_t used = 0, budget = 0, size = 0;
+        bool deviceLocal = true;
+    };
+    virtual std::vector<HeapInfo> memoryHeaps() const {
+        const MemoryInfo m = memoryInfo();
+        return {HeapInfo{m.used, m.budget, m.budget, true}};
+    }
+    /// The GPU's timestamp clock against the CPU's: a GPU time (ns, with timestampPeriodNs applied) and
+    /// the std::chrono::steady_clock time (ns since its epoch) read at the same moment. False when the
+    /// device cannot (Vulkan without VK_KHR / EXT_calibrated_timestamps, WebGPU): the profiler's GPU
+    /// track then estimates from submitTime().
+    virtual bool calibrateTimestamps(uint64_t& gpuNs, int64_t& cpuNs) {
+        (void)gpuNs;
+        (void)cpuNs;
+        return false;
+    }
+    /// When the CPU submitted the frame last recorded into slot `frameIndex` (steady_clock ns since its epoch).
+    int64_t submitTime(uint32_t frameIndex) const { return submitTimes_[frameIndex % kFramesInFlight]; }
 
 protected:
     virtual Buffer createBufferImpl(const BufferDesc& desc) = 0;
@@ -713,6 +733,7 @@ protected:
 
     Caps caps_;
     FrameTimes frameTimes_;
+    int64_t submitTimes_[kFramesInFlight] = {};  // set by the backends at submit
 
 private:
     std::unique_ptr<DebugRegistry> debug_;

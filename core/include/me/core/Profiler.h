@@ -60,6 +60,16 @@ struct ZoneDesc {
 /// whole program. All texts are copied.
 const ZoneDesc* zoneSite(std::string_view name, std::string_view file, uint32_t line, std::string_view function, uint32_t flags = 0);
 
+/// A span of GPU work on the CPU's clock: a render graph pass, or a labelled group of commands
+/// inside one (cascades, atlas tiles, VFX systems). Sent by the renderer while gpuTimeline() is on.
+struct GpuZone {
+    const char* name = "";   ///< interned
+    const char* track = "";  ///< the graph's label ("Game", "Scene view"), interned
+    uint16_t depth = 0;      ///< 0: a pass, 1..: labels inside it
+    int64_t start = 0;       ///< std::chrono::steady_clock, ns since its epoch
+    int64_t end = 0;
+};
+
 class Sink {
 public:
     virtual ~Sink() = default;
@@ -77,6 +87,8 @@ public:
     virtual void counter(const char* name, double value) = 0;
     /// A main loop starts a new frame of `track` (string literal).
     virtual void frame(const char* track) = 0;
+    /// GPU work, arriving a few frames after it was recorded (the GPU's results come late).
+    virtual void gpu(const GpuZone& zone) { (void)zone; }
 };
 
 // Starting / stopping a recording from game code or a runtime (F9 in the game client,
@@ -107,6 +119,15 @@ const char* intern(std::string_view name);
 /// A short readable name of a zone site: its name, or the function's name without the return type,
 /// calling convention and parameters ("me::render::SceneRenderer::render"). Interned.
 const char* zoneName(const ZoneDesc* zone);
+
+/// The recorder wants GPU zones: renderers then time their passes' label groups too and send every
+/// measured pass and group (gpuZone). Off: passes are timed as always (statistics), nothing is sent.
+bool gpuTimeline();
+void setGpuTimeline(bool on);
+/// How GPU times are put on the CPU's clock ("calibrated timestamps", "estimated from submits"), shown
+/// with the GPU track. Set by the graphics backend.
+const char* gpuClockNote();
+void setGpuClockNote(const char* note);  // a string literal
 
 /// Names the calling thread (debuggers, crash dumps, the profiler's lanes). Call once per thread at
 /// its start: "Main", "Jobs 3", "Audio", "Asset loader".
@@ -144,6 +165,10 @@ inline void counter(const char* name, double value) {
 
 inline void frame(const char* track) {
     if (Sink* s = sink()) s->frame(track);
+}
+
+inline void gpuZone(const GpuZone& zone) {
+    if (Sink* s = sink()) s->gpu(zone);
 }
 
 }  // namespace me::profiling

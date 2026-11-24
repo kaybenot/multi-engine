@@ -4,7 +4,7 @@ me_add_package(
     SOURCES src/Capture.cpp src/Recorder.cpp src/ProfilerPackage.cpp
     RUNTIME_FACTORY createProfilerPackage
     EDITOR_TARGET me_profiler_editor
-    EDITOR_SOURCES editor/ProfilerWindow.cpp editor/FrameDebuggerView.cpp editor/FrameDebuggerState.cpp editor/FrameDebuggerExport.cpp editor/FrameDebuggerTools.cpp
+    EDITOR_SOURCES editor/ProfilerWindow.cpp editor/ProfilerViews.cpp editor/FrameDebuggerView.cpp editor/FrameDebuggerState.cpp editor/FrameDebuggerExport.cpp editor/FrameDebuggerTools.cpp
                    editor/ProfilerEditor.cpp editor/ProfilerTools.cpp
     EDITOR_FACTORY createProfilerEditor)
 if(TARGET me_profiler_editor)

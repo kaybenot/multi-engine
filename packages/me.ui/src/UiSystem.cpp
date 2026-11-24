@@ -1,4 +1,5 @@
 #include "me/ui/UiSystem.h"
+#include "me/core/Performance.h"
 
 #include <algorithm>
 #include <cctype>
@@ -804,7 +805,13 @@ void UiSystem::preUpdate(World& /*world*/, float dt) {
 
 void UiSystem::update(World& /*world*/, float dt) {
     ME_PROFILE_SCOPE("UI");
+    static const perf::MetricId time = perf::metric("UI: update", perf::Unit::Milliseconds, perf::Kind::Time, "UI");
+    static const perf::MetricId documents = perf::metric("UI: documents shown", perf::Unit::Count, perf::Kind::PerFrame, "UI");
+    perf::Measure measure(time);
     ui_.update(dt);
+    uint32_t shown = 0;
+    for (const UiWorld::Doc& d : ui_.docs()) shown += d.visible() ? 1u : 0u;
+    perf::add(documents, shown);
 }
 
 }  // namespace me::ui

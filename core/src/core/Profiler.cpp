@@ -62,6 +62,9 @@ public:
     void frame(const char* track) override {
         forEach([&](Sink* s) { s->frame(track); });
     }
+    void gpu(const GpuZone& zone) override {
+        forEach([&](Sink* s) { s->gpu(zone); });
+    }
 
 private:
     template <class F>
@@ -186,5 +189,15 @@ void setThreadName(const char* name) {
 }
 
 const char* threadName() { return t_threadName; }
+
+namespace {
+std::atomic<bool> g_gpuTimeline{false};
+std::atomic<const char*> g_gpuClockNote{""};
+}  // namespace
+
+bool gpuTimeline() { return g_gpuTimeline.load(std::memory_order_relaxed); }
+void setGpuTimeline(bool on) { g_gpuTimeline.store(on, std::memory_order_relaxed); }
+const char* gpuClockNote() { return g_gpuClockNote.load(std::memory_order_relaxed); }
+void setGpuClockNote(const char* note) { g_gpuClockNote.store(note ? note : "", std::memory_order_relaxed); }
 
 }  // namespace me::profiling

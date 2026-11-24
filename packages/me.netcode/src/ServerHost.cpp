@@ -380,7 +380,7 @@ void ServerHost::tick() {
         ME_PROFILE_SCOPE("Network: send");
         transport_.flush();
     }
-    ME_PROFILE_COUNTER("Clients", connections_.size());
+    // (players: the performance statistic ServerPlayers, reportPerformance)
 }
 
 void ServerHost::reportPerformance(double tickMs) {

@@ -1,4 +1,5 @@
 #include "me/maps/CellStreamer.h"
+#include "me/core/Performance.h"
 
 #include <algorithm>
 #include <chrono>
@@ -238,7 +239,13 @@ void CellStreamer::update(World& world, Vec3 center) {
         else if (cell.level == CellLevel::Reduced) ++stats_.reduced;
         else if (cell.level == CellLevel::Hlod) ++stats_.hlod;
     }
-    ME_PROFILE_COUNTER("Streamed cells", stats_.full + stats_.reduced + stats_.hlod);
+    // the profiler's Assets module and the performance statistics
+    static const perf::MetricId cells = perf::metric("Assets: streamed cells", perf::Unit::Count, perf::Kind::Value, "Assets");
+    static const perf::MetricId pending = perf::metric("Assets: cells loading", perf::Unit::Count, perf::Kind::Value, "Assets");
+    static const perf::MetricId streamedBytes = perf::metric("Assets: streamed bytes", perf::Unit::Bytes, perf::Kind::Value, "Memory");
+    perf::set(cells, stats_.full + stats_.reduced + stats_.hlod);
+    perf::set(pending, stats_.pending);
+    perf::set(streamedBytes, static_cast<double>(stats_.bytes));
 }
 
 void CellStreamer::unloadAll(World& world) {

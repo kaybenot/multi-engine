@@ -223,7 +223,8 @@ void ClientHost::update(float dt) {
     struct EventFrame {
         EventBus& events;
         ~EventFrame() {
-            ME_PROFILE_COUNTER("Client events", events.emittedThisFrame());
+            static const perf::MetricId clientEvents = perf::metric("Scripts: client events", perf::Unit::Count, perf::Kind::PerFrame, "Scripts");
+            perf::add(clientEvents, events.emittedThisFrame());
             events.endFrame();
         }
     } eventFrame{world_.events()};
@@ -260,10 +261,16 @@ void ClientHost::update(float dt) {
                 case NetEvent::Type::Disconnected:
                     if (!closed_) close("", "connection closed");
                     break;
-                case NetEvent::Type::Message:
+                case NetEvent::Type::Message: {
+                    static const perf::MetricId messages = perf::metric("Network: messages received", perf::Unit::Count, perf::Kind::PerFrame, "Network");
+                    static const perf::MetricId reliableIn = perf::metric("Network: reliable bytes received", perf::Unit::Bytes, perf::Kind::PerFrame, "Network");
+                    static const perf::MetricId unreliableIn = perf::metric("Network: unreliable bytes received", perf::Unit::Bytes, perf::Kind::PerFrame, "Network");
+                    perf::add(messages, 1);
+                    perf::add(ev.channel == Channel::Reliable ? reliableIn : unreliableIn, static_cast<double>(ev.data.size()));
                     stats_.bytesReceived += ev.data.size();
                     handleMessage(ev.channel, ev.data);
                     break;
+                }
             }
         }
         // A client made with a transport whose credential was not ready when the connection came up.

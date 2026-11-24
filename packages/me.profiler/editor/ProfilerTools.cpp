@@ -57,8 +57,34 @@ json summarizeCapture(const profiler::Capture& c, int top) {
         ++seen[c.names[v.name]];
     }
     json cs = json::object();
-    for (const auto& [name, sm] : counters) cs[name] = {{"average", round2(sm.first / seen[name])}, {"max", round2(sm.second)}};
+    for (const auto& [name, sm] : counters) {
+        json entry{{"average", round2(sm.first / seen[name])}, {"max", round2(sm.second)}};
+        if (const int n = c.findName(name); n >= 0)
+            if (const profiler::CounterInfo* info = c.counterMeta(static_cast<uint32_t>(n))) {
+                entry["module"] = info->group;  // the group a package registered the metric in
+                if (!info->unit.empty()) entry["unit"] = info->unit;
+            }
+        cs[name] = std::move(entry);
+    }
     out["counters"] = std::move(cs);
+    // the GPU track: passes and their label groups, per frame on average, the most expensive first
+    if (!c.gpuZones.empty()) {
+        std::map<std::pair<uint32_t, uint32_t>, std::pair<double, uint32_t>> byPass;  // (track, name) -> ms, depth
+        for (const profiler::GpuZone& z : c.gpuZones) {
+            auto& [msTotal, depth] = byPass[{z.track, z.name}];
+            msTotal += static_cast<double>(z.duration()) / 1e6;
+            depth = z.depth;
+        }
+        std::vector<std::pair<std::pair<uint32_t, uint32_t>, std::pair<double, uint32_t>>> list(byPass.begin(), byPass.end());
+        std::sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x.second.first > y.second.first; });
+        json passes = json::array();
+        for (size_t i = 0; i < list.size() && static_cast<int>(i) < top; ++i)
+            passes.push_back({{"pass", c.names[list[i].first.second]},
+                              {"graph", c.names[list[i].first.first]},
+                              {"labelGroup", list[i].second.second > 0},
+                              {"gpuMsPerFrame", round2(list[i].second.first / frames)}});
+        out["gpu"] = {{"clock", c.gpuClock}, {"passes", std::move(passes)}};
+    }
     return out;
 }
 

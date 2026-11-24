@@ -1,4 +1,5 @@
 #include "me/replication/MapInstance.h"
+#include "me/core/Performance.h"
 
 #include <algorithm>
 #include <chrono>
@@ -109,7 +110,8 @@ void MapInstance::tick() {
         physics_->sync(world_, dt);  // ...and what gameplay just changed
         if (dt > 0.0f) physics_->step(world_, dt);  // time scale 0: frozen
     }
-    ME_PROFILE_COUNTER("Server events", events.emittedThisFrame());
+    static const perf::MetricId serverEvents = perf::metric("Scripts: server events", perf::Unit::Count, perf::Kind::PerFrame, "Scripts");
+    perf::add(serverEvents, events.emittedThisFrame());
     {
         ME_PROFILE_SCOPE("Events");
         events.endFrame();  // delivers what physics emitted; events older than a tick are dropped
@@ -118,9 +120,15 @@ void MapInstance::tick() {
     ++tick_;
     {
         ME_PROFILE_SCOPE("Replication");
+        static const perf::MetricId reliable = perf::metric("Network: reliable bytes sent", perf::Unit::Bytes, perf::Kind::PerFrame, "Network");
+        static const perf::MetricId unreliable = perf::metric("Network: unreliable bytes sent", perf::Unit::Bytes, perf::Kind::PerFrame, "Network");
+        static const perf::MetricId snapshots = perf::metric("Network: snapshots sent", perf::Unit::Count, perf::Kind::PerFrame, "Network");
+        const Stats before = stats_;
         replicate();
+        perf::add(reliable, static_cast<double>(stats_.reliableBytes - before.reliableBytes));
+        perf::add(unreliable, static_cast<double>(stats_.unreliableBytes - before.unreliableBytes));
+        perf::add(snapshots, static_cast<double>(stats_.snapshotsSent - before.snapshotsSent));
     }
-    ME_PROFILE_COUNTER("Server entities", world_.entityCount());
 }
 
 // ---------------------------------------------------------------- players

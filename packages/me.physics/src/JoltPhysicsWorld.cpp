@@ -1,4 +1,5 @@
 #include "me/physics/JoltPhysics.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
 // clang-format off
@@ -871,7 +872,17 @@ void JoltPhysicsWorld::step(World& world, float dt) {
     Impl& im = *impl_;
     if (im.role != Role::Server || dt <= 0.0f) return;
     const int collisionSteps = std::clamp(static_cast<int>(std::ceil(dt * im.settings.simulationRate - 1e-3f)), 1, 64);
-    JPH::EPhysicsUpdateError err = im.system.Update(dt, collisionSteps, &im.temp, jolt().jobs.get());
+    // the profiler's Physics module and the performance statistics (every map instance adds its own)
+    static const perf::MetricId simulate = perf::metric("Physics: simulate", perf::Unit::Milliseconds, perf::Kind::Time, "Physics");
+    static const perf::MetricId bodies = perf::metric("Physics: bodies", perf::Unit::Count, perf::Kind::PerFrame, "Physics");
+    static const perf::MetricId active = perf::metric("Physics: active bodies", perf::Unit::Count, perf::Kind::PerFrame, "Physics");
+    JPH::EPhysicsUpdateError err;
+    {
+        perf::Measure m(simulate);
+        err = im.system.Update(dt, collisionSteps, &im.temp, jolt().jobs.get());
+    }
+    perf::add(bodies, static_cast<double>(im.bodies.size()));
+    perf::add(active, static_cast<double>(im.system.GetNumActiveBodies(JPH::EBodyType::RigidBody)));
     if (err != JPH::EPhysicsUpdateError::None) logWarn("physics: update error {} (raise the body pair / contact limits?)", static_cast<int>(err));
 
     const ComponentRegistry& reg = world.registry();

@@ -99,6 +99,8 @@ public:
     uint64_t frameNumber() const override { return frameNumber_; }
     double lastTranslateMs() const override { return lastTranslateMs_; }
     MemoryInfo memoryInfo() const override;
+    std::vector<HeapInfo> memoryHeaps() const override;
+    bool calibrateTimestamps(uint64_t& gpuNs, int64_t& cpuNs) override;
 
     // Translates a command list into a Vulkan command buffer (recording).
     void record(VkCommandBuffer cmd, const rhi::CommandList& list);
@@ -192,6 +194,8 @@ private:
     bool useDynamicRendering_ = true, useSync2_ = true;
     bool memoryBudget_ = false;          // VK_EXT_memory_budget
     bool calibratedTimestamps_ = false;  // VK_KHR / EXT_calibrated_timestamps
+    bool calibratedKhr_ = false;         // the KHR functions (else EXT)
+    int hostTimeDomain_ = -1;            // VkTimeDomainKHR of the CPU clock (QPC / CLOCK_MONOTONIC), -1: none
     bool debugUtils_ = false;  // VK_EXT_debug_utils is on: labels and object names reach the driver
     std::vector<std::pair<PassKey, VkRenderPass>> renderPasses_;
     struct FramebufferEntry {

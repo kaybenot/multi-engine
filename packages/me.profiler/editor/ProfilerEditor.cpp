@@ -1,5 +1,6 @@
 #include "ProfilerEditor.h"
 
+#include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
 #include "me/profiler/Recorder.h"
@@ -31,8 +32,20 @@ void ProfilerEditor::openFrameDebugger() {
     if (!frameDebugger_) frameDebugger_ = std::make_unique<FrameDebuggerView>(*context_);
 }
 
+void ProfilerEditor::openGpuPass(const std::string& track, const std::string& pass) {
+    openFrameDebugger();
+    pendingGpuTrack_ = track;
+    pendingGpuPass_ = pass;
+    frameDebugger_->requestCapture(track);  // the frame now, not the recorded one (the same passes, usually)
+}
+
 void ProfilerEditor::update(float dt) {
     if (frameDebugger_) frameDebugger_->update();
+    if (frameDebugger_ && !frameDebugger_->capturing() && !pendingGpuPass_.empty()) {
+        if (!frameDebugger_->selectPass(pendingGpuTrack_, pendingGpuPass_))
+            logInfo("{}", trf("Frame Debugger: the pass {} is not in the new capture of {}", pendingGpuPass_, pendingGpuTrack_));
+        pendingGpuPass_.clear();
+    }
     if (frameDebugger_ && !frameDebugger_->capturing() && !toolCaptures_.empty()) {
         for (ToolReply& r : toolCaptures_) r.finish(ToolResult::json(frameDebugger_->summary(10)));
         toolCaptures_.clear();

@@ -45,6 +45,7 @@ public:
     void alloc(int64_t bytes) override;
     void counter(const char* name, double value) override;
     void frame(const char* track) override;
+    void gpu(const profiling::GpuZone& zone) override;
 
 private:
     Recorder() = default;
@@ -66,12 +67,14 @@ private:
         std::vector<RecZone> open;   // stack (end not set yet)
         std::vector<RecZone> done;
         std::vector<std::pair<const char*, double>> counters;
+        std::vector<profiling::GpuZone> gpu;
     };
     void push(const char* name, const profiling::ZoneDesc* desc);
     struct RecFrame {
         uint64_t start = 0, end = 0;
         std::vector<RecZone> zones;
         std::vector<std::pair<const char*, double>> counters;
+        std::vector<profiling::GpuZone> gpu;  // arrived during this frame (its work is a few frames older)
     };
 
     ThreadBuffer& buffer();

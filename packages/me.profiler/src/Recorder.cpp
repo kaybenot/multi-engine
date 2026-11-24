@@ -6,6 +6,7 @@
 #include <unordered_map>
 
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 
 namespace me::profiler {
 
@@ -51,11 +52,13 @@ void Recorder::start(const char* frameTrack, uint32_t maxFrames) {
         generation_.fetch_add(1, std::memory_order_acq_rel);
     }
     recording_ = true;
+    profiling::setGpuTimeline(true);
     profiling::addReceiver(this);
 }
 
 void Recorder::stop() {
     recording_ = false;
+    profiling::setGpuTimeline(false);
     profiling::removeReceiver(this);
 }
 
@@ -136,6 +139,13 @@ void Recorder::counter(const char* name, double value) {
     b.counters.emplace_back(name, value);
 }
 
+void Recorder::gpu(const profiling::GpuZone& zone) {
+    if (!recording_) return;
+    ThreadBuffer& b = buffer();
+    std::lock_guard lock(b.mutex);
+    b.gpu.push_back(zone);
+}
+
 void Recorder::frame(const char* track) {
     if (!recording_ || !track || std::string_view(track) != frameTrack_) return;
     const uint64_t t = now();
@@ -148,8 +158,10 @@ void Recorder::frame(const char* track) {
         if (b->generation != generation_.load(std::memory_order_acquire)) continue;
         f.zones.insert(f.zones.end(), b->done.begin(), b->done.end());
         f.counters.insert(f.counters.end(), b->counters.begin(), b->counters.end());
+        f.gpu.insert(f.gpu.end(), b->gpu.begin(), b->gpu.end());
         b->done.clear();
         b->counters.clear();
+        b->gpu.clear();
     }
     std::sort(f.zones.begin(), f.zones.end(), [](const RecZone& a, const RecZone& b) {
         if (a.thread != b.thread) return a.thread < b.thread;
@@ -214,7 +226,24 @@ Capture Recorder::snapshot() const {
         }
         for (const auto& [n, v] : rf.counters) c.counters.push_back({nameIndex(n), v});
         c.frames.push_back(f);
+        // GPU zones: absolute steady-clock times onto the capture's clock (work before the first frame is dropped)
+        const int64_t origin = std::chrono::duration_cast<std::chrono::nanoseconds>(origin_.time_since_epoch()).count() + static_cast<int64_t>(base);
+        for (const profiling::GpuZone& g : rf.gpu) {
+            if (g.end < origin || g.end < g.start) continue;
+            c.gpuZones.push_back({nameIndex(g.name), nameIndex(g.track), g.depth, static_cast<uint64_t>(std::max<int64_t>(g.start - origin, 0)),
+                                  static_cast<uint64_t>(g.end - origin)});
+        }
     }
+    // counters that are performance metrics: their module and unit (me/core/Performance.h)
+    for (const CounterValue& v : c.counters) {
+        if (v.name < c.counterInfo.size() && c.counterInfo[v.name].known()) continue;
+        const perf::MetricId id = perf::find(c.names[v.name]);
+        if (id == perf::kNoMetric) continue;
+        if (c.counterInfo.size() <= v.name) c.counterInfo.resize(v.name + 1);
+        c.counterInfo[v.name] = {perf::info(id).group, perf::unitName(perf::info(id).unit)};
+    }
+    std::sort(c.gpuZones.begin(), c.gpuZones.end(), [](const GpuZone& a, const GpuZone& b) { return a.start != b.start ? a.start < b.start : a.depth < b.depth; });
+    if (!c.gpuZones.empty()) c.gpuClock = profiling::gpuClockNote();
     // The thread that cuts frames is the main thread: name it after the track (unless it has a name).
     if (!c.threads.empty() && !c.frameTrack.empty() && !threads_[0]->name) c.threads[0] = c.frameTrack + " (main)";
     return c;

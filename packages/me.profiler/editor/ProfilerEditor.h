@@ -2,6 +2,8 @@
 // Editor part of the profiler module: the Profiler window (recordings of the editor, play
 // mode, or captures from game builds) and the Frame Debugger (draw calls of the scene view).
 #include <filesystem>
+#include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -33,6 +35,26 @@ private:
     void drawZoneDetails(size_t firstFrame, size_t count);
     void drawCompare();
     void drawCounters(const profiler::Frame& frame);
+    // Modules and Memory views (ProfilerViews.cpp)
+    void drawModules();
+    void drawMemory();
+    void takeMemorySnapshot();
+    std::set<std::string> hiddenModules_;
+    struct MemorySnapshot {
+        std::string time;
+        std::vector<rhi::Device::HeapInfo> heaps;
+        struct Item {
+            std::string name, kind, creator, detail;
+            uint64_t bytes = 0;
+        };
+        std::vector<Item> items;                   // largest first
+        std::map<std::string, uint64_t> kinds;     // textures, render targets, meshes, buffers, ...
+        std::map<std::string, uint64_t> creators;  // by the source file that made them
+        uint64_t graphPool = 0, captures = 0;
+        double managedHeap = 0, process = 0;
+    };
+    std::vector<MemorySnapshot> memorySnapshots_;
+    int memoryShown_ = -1, memoryBase_ = -1;
     void openSource(uint32_t name);
     bool zoneMatches(uint32_t name) const;
     void startRecording();
@@ -86,6 +108,9 @@ private:
     // frame_capture tool: answers when the capture is complete
     std::vector<ToolReply> toolCaptures_;
     void openFrameDebugger();
+    // A GPU zone was clicked: the Frame Debugger captures the graph `track` and selects `pass`.
+    void openGpuPass(const std::string& track, const std::string& pass);
+    std::string pendingGpuTrack_, pendingGpuPass_;
 };
 
 }  // namespace me::editor

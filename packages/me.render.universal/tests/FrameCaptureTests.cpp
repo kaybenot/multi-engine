@@ -13,6 +13,7 @@
 //
 // Needs a GPU (a hidden window). Exit code: the number of failed checks.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -31,6 +32,7 @@
 #include "WaterRendering.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 #include "me/render/AppWindow.h"
 #include "me/render/FrameCapture.h"
 #include "me/render/SceneRenderer.h"
@@ -489,6 +491,87 @@ void testCapture(AppWindow& app, SceneRenderer& renderer) {
 
 }  // namespace
 
+// The profiler's GPU track (docs/design/profiler-frame-debugger.md §6): while a recorder wants GPU
+// zones, every measured pass and (Vulkan) every label group inside non-raster passes arrives as a
+// zone on the CPU's clock; frames keep rendering normally.
+struct GpuSink final : profiling::Sink {
+    struct Z {
+        std::string name, track;
+        uint16_t depth;
+        int64_t start, end;
+    };
+    std::vector<Z> zones;
+    void begin(const profiling::ZoneDesc*) override {}
+    void begin(const char*) override {}
+    void end() override {}
+    void counter(const char*, double) override {}
+    void frame(const char*) override {}
+    void gpu(const profiling::GpuZone& z) override { zones.push_back({z.name, z.track, z.depth, z.start, z.end}); }
+};
+
+void testGpuTimeline(AppWindow& app, SceneRenderer& renderer) {
+    rhi::Device& device = app.device();
+    if (!device.caps().timestamps) {
+        std::printf("GPU track: no timestamps on this device (skipped)\n");
+        return;
+    }
+    Scene s = simpleScene();
+    everything(s);
+    renderer.setQuality(s.quality);
+    renderer.setShadowSettings(s.shadows);
+    renderer.setLabel("GPU track");
+    s.view.cut = true;
+    GpuSink sink;
+    profiling::addReceiver(&sink);
+    profiling::setGpuTimeline(true);
+    for (int f = 0; f < 8; ++f) {
+        s.view.time = static_cast<float>(f) / 60.0f;
+        s.view.deltaTime = 1.0f / 60.0f;
+        app.pollEvents({});
+        app.beginUi();
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+        s.view.cut = false;
+    }
+    profiling::setGpuTimeline(false);
+    profiling::removeReceiver(&sink);
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    size_t passes = 0, groups = 0, cascades = 0, ordered = 0;
+    for (const GpuSink::Z& z : sink.zones) {
+        CHECK(z.end >= z.start);  // (the first results may be the previous test's frames: they come two frames late)
+        if (z.track != "GPU track") continue;
+        // on the CPU's clock: the last second, never ahead of now
+        CHECK(z.end <= now + 5'000'000 && z.end > now - 2'000'000'000);
+        if (z.depth == 0) ++passes;
+        else ++groups;
+        if (z.depth > 0 && z.name.rfind("Cascade", 0) == 0) ++cascades;
+    }
+    // a label group lies inside its pass
+    for (size_t i = 0; i < sink.zones.size(); ++i) {
+        const GpuSink::Z& g = sink.zones[i];
+        if (g.depth == 0) continue;
+        for (const GpuSink::Z& p : sink.zones)
+            if (p.depth == 0 && p.start <= g.start + 1000 && p.end + 1000 >= g.end) {
+                ++ordered;
+                break;
+            }
+    }
+    const char* clock = profiling::gpuClockNote();
+    std::printf("GPU track: %zu pass zones, %zu label groups (%zu cascades), clock: %s\n", passes, groups, cascades, *clock ? clock : "?");
+    CHECK(passes > 0);
+    bool shadows = false;
+    for (const GpuSink::Z& z : sink.zones) shadows |= z.depth == 0 && z.name == "Shadows";
+    CHECK(shadows);
+    if (device.caps().backend == rhi::Backend::Vulkan) {
+        CHECK(cascades > 0);         // the Shadows pass's cascades, timed on their own
+        CHECK(ordered == groups);    // inside a pass
+    }
+    // the statistics' pass times are still there (label groups do not take their place)
+    bool timedPass = false;
+    for (const RGExecutionInfo& e : renderer.graph().lastFrame())
+        for (const RGPassInfo& p : e.passes) timedPass |= p.name == "Shadows" && p.gpuMs >= 0;
+    CHECK(timedPass);
+}
+
 int main(int argc, char** argv) {
     std::string vfxDir;
     ContextSettings graphics;
@@ -561,6 +644,7 @@ int main(int argc, char** argv) {
     msaa.quality.antiAliasing = AntiAliasing::MSAA4;
     runScene(app, renderer, msaa, " (MSAA 4x)");
     testCapture(app, renderer);
+    testGpuTimeline(app, renderer);
 
     app.device().waitIdle();
     renderer.shutdown();

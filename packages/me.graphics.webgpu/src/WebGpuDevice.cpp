@@ -1793,6 +1793,7 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, nullptr);
     wgpuCommandEncoderRelease(encoder);
     const auto submitStart = std::chrono::steady_clock::now();
+    submitTimes_[frameIndex_ % kFramesInFlight] = std::chrono::duration_cast<std::chrono::nanoseconds>(submitStart.time_since_epoch()).count();
     f.submit = submit(commands);
     frameTimes_.submitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();
     WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;

@@ -1,4 +1,5 @@
 #include "me/audio/AudioSystem.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
 #include <algorithm>
@@ -222,6 +223,15 @@ void AudioSystem::update(World& world, float /*dt*/) {
     ME_PROFILE_SCOPE("Audio: update");
     ++frame_;
     AudioEngine& engine = AudioEngine::instance();
+    if (frame_ % 15 == 0) {  // the profiler's Audio module and the performance statistics
+        static const perf::MetricId instances = perf::metric("Audio: events playing", perf::Unit::Count, perf::Kind::Value, "Audio");
+        static const perf::MetricId sounds = perf::metric("Audio: sounds", perf::Unit::Count, perf::Kind::Value, "Audio");
+        static const perf::MetricId voices3d = perf::metric("Audio: 3D voices", perf::Unit::Count, perf::Kind::Value, "Audio");
+        const AudioStats st = engine.stats();
+        perf::set(instances, st.instances);
+        perf::set(sounds, st.sounds);
+        perf::set(voices3d, st.voices3d);
+    }
     updateListener(world);
     updateEmitters(world);
     updateGeometry(world);

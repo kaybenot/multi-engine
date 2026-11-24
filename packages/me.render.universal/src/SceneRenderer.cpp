@@ -1096,6 +1096,8 @@ size_t SceneRenderer::loadingAssets() const { return async_ ? async_->meshTicket
 
 void SceneRenderer::applyAsyncLoads() {
     ME_PROFILE_SCOPE("Assets: upload loaded");
+    static const perf::MetricId uploads = perf::metric("Assets: time uploading", perf::Unit::Milliseconds, perf::Kind::Time, "Assets");
+    perf::Measure measure(uploads);
     if (!async_ || (async_->meshTickets.empty() && async_->textureTickets.empty())) return;
     ME_PROFILE_SCOPE("Renderer: background loads");
     const auto start = std::chrono::steady_clock::now();
@@ -1874,6 +1876,10 @@ void SceneRenderer::reportPerformance() const {
     perf::set(barriers, g.barriers);
     perf::set(transient, g.textures);
     perf::set(pool, static_cast<double>(g.pooledBytes));
+    static const perf::MetricId skinned = perf::metric("Animation: skinned meshes", Unit::Count, Kind::Value, "Animation");
+    static const perf::MetricId skinnedVertices = perf::metric("Animation: skinned vertices", Unit::Count, Kind::Value, "Animation");
+    perf::set(skinned, stats_.skinnedMeshes);
+    perf::set(skinnedVertices, static_cast<double>(stats_.skinnedVertices));
 }
 
 void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {

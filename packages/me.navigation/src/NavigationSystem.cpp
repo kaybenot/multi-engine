@@ -1,5 +1,6 @@
 // The navigation system of a map instance: agents walking on the navigation mesh (see NavigationSystem.h).
 #include "me/navigation/NavigationSystem.h"
+#include "me/core/Performance.h"
 
 #include <algorithm>
 #include <chrono>
@@ -293,6 +294,21 @@ void NavigationSystem::forAgents(size_t grain, F&& fn) {
 
 void NavigationSystem::update(World& world, float dt) {
     ME_PROFILE_SCOPE("Navigation");
+    struct Report {  // the profiler's Navigation module and the performance statistics, on every path out
+        const Stats& s;
+        ~Report() {
+            static const perf::MetricId agents = perf::metric("Navigation: agents", perf::Unit::Count, perf::Kind::PerFrame, "Navigation");
+            static const perf::MetricId paths = perf::metric("Navigation: paths found", perf::Unit::Count, perf::Kind::PerFrame, "Navigation");
+            static const perf::MetricId nodes = perf::metric("Navigation: search nodes", perf::Unit::Count, perf::Kind::PerFrame, "Navigation");
+            static const perf::MetricId queued = perf::metric("Navigation: queued requests", perf::Unit::Count, perf::Kind::PerFrame, "Navigation");
+            static const perf::MetricId time = perf::metric("Navigation: update", perf::Unit::Milliseconds, perf::Kind::Time, "Navigation");
+            perf::add(agents, s.agents);
+            perf::add(paths, s.completed);
+            perf::add(nodes, s.nodes);
+            perf::add(queued, s.queued);
+            perf::add(time, s.msTotal);
+        }
+    } report{stats_};
     const auto t0 = Clock::now();
     ++tick_;
     tickDt_ = dt;

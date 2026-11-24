@@ -727,11 +727,88 @@ void RenderGraph::readTimings(uint32_t slot) {
         m.label = s.passes[i].label;
         m.name = s.passes[i].name;
         m.occurrence = s.passes[i].occurrence;
+        m.depth = s.passes[i].depth;
         m.beginNs = static_cast<uint64_t>(static_cast<double>(a) * timestampPeriodNs_);
         m.endNs = static_cast<uint64_t>(static_cast<double>(b) * timestampPeriodNs_);
         m.ms = static_cast<float>(static_cast<double>(m.endNs - m.beginNs) / 1e6);
     }
     lastTimes_.resize(n);
+    if (profiling::gpuTimeline()) sendGpuZones(slot);
+}
+
+// The profiler records: the slot's passes and label groups as GPU zones on the CPU's clock.
+void RenderGraph::sendGpuZones(uint32_t slot) {
+    if (lastTimes_.empty() || !profiling::sink()) return;
+    int64_t offset = 0;  // CPU ns = GPU ns + offset
+    uint64_t gpuNs = 0;
+    int64_t cpuNs = 0;
+    if (device_->calibrateTimestamps(gpuNs, cpuNs)) {
+        offset = cpuNs - static_cast<int64_t>(gpuNs);
+    } else {
+        // estimated: the frame's first GPU work starts when the CPU submitted it (true when the GPU
+        // waits for work; a busy GPU starts later, so these zones may sit a little early)
+        uint64_t first = UINT64_MAX;
+        for (const Measured& m : lastTimes_) first = std::min(first, m.beginNs);
+        offset = device_->submitTime(slot) - static_cast<int64_t>(first);
+        if (!*profiling::gpuClockNote()) profiling::setGpuClockNote("estimated from submits");
+    }
+    for (const Measured& m : lastTimes_) {
+        profiling::GpuZone z;
+        z.name = profiling::intern(m.name);
+        z.track = profiling::intern(m.label.empty() ? std::string_view("Render graph") : std::string_view(m.label));
+        z.depth = m.depth;
+        z.start = static_cast<int64_t>(m.beginNs) + offset;
+        z.end = static_cast<int64_t>(m.endNs) + offset;
+        profiling::gpuZone(z);
+    }
+}
+
+// Copies a pass's commands and puts timestamps around its label groups (not the pass's own label,
+// timed already). Groups past the pool's room stay untimed; the pool grows for the next frame.
+void RenderGraph::spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase) {
+    labelStack_.clear();
+    int depth = 0;
+    rhi::CommandList::Reader reader(from);
+    rhi::cmd::Op op;
+    const uint8_t* data;
+    while (reader.next(op, data)) {
+        if (op == rhi::cmd::Op::BeginLabel) {
+            to.appendCommand(data);
+            ++depth;
+            if (depth == 1) continue;  // the pass itself
+            ++timedNeeded_;
+            if (slot.count >= timedCapacity_) {
+                labelStack_.push_back(-1);
+                continue;
+            }
+            rhi::cmd::Label l;
+            std::memcpy(&l, data, sizeof l);
+            if (slot.count == slot.passes.size()) slot.passes.emplace_back();
+            TimedPass& tp = slot.passes[slot.count];
+            tp.label = label_;
+            tp.name.assign(reinterpret_cast<const char*>(data + sizeof l), l.length);
+            tp.occurrence = 0;
+            tp.depth = static_cast<uint16_t>(depth - 1);
+            labelStack_.push_back(static_cast<int>(slot.count));
+            to.writeTimestamp(rhi::stage::AllCommands, timestamps_, queryBase + static_cast<uint32_t>(slot.count) * 2);
+            ++slot.count;
+        } else if (op == rhi::cmd::Op::EndLabel) {
+            if (depth > 1 && !labelStack_.empty()) {
+                const int entry = labelStack_.back();
+                labelStack_.pop_back();
+                if (entry >= 0) to.writeTimestamp(rhi::stage::AllCommands, timestamps_, queryBase + static_cast<uint32_t>(entry) * 2 + 1);
+            }
+            --depth;
+            to.appendCommand(data);
+        } else {
+            to.appendCommand(data);
+        }
+    }
+    // a group left open (should not happen): its end is the pass's end
+    while (!labelStack_.empty()) {
+        if (labelStack_.back() >= 0) to.writeTimestamp(rhi::stage::AllCommands, timestamps_, queryBase + static_cast<uint32_t>(labelStack_.back()) * 2 + 1);
+        labelStack_.pop_back();
+    }
 }
 
 void RenderGraph::fillInfo(RGExecutionInfo& info) {
@@ -828,7 +905,7 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             if (!passes_[j].culled && passes_[j].name.size() == p.name.size() && passes_[j].name == p.name) ++occurrence;
         for (size_t k = 0; k < lastTimes_.size(); ++k) {
             const Measured& m = lastTimes_[(timeCursor + k) % lastTimes_.size()];
-            if (m.occurrence == occurrence && m.name == p.name && m.label == label_) {
+            if (m.depth == 0 && m.occurrence == occurrence && m.name == p.name && m.label == label_) {
                 pi.gpuMs = m.ms;
                 pi.gpuBeginNs = m.beginNs;
                 pi.gpuEndNs = m.endNs;
@@ -844,7 +921,12 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
         if (capture_) captureBefore(cmd, static_cast<uint32_t>(passIndex));
         // the profiler: recording each pass is a zone named after it (only while something listens)
         const profiling::Scope passZone(profiling::sink() ? profiling::intern(p.name) : "");
-        rhi::CommandList& out = capture_ ? passList_ : cmd;
+        // the profiler's GPU track: label groups inside non-raster passes get timestamps (Vulkan:
+        // timestamps may sit anywhere; WebGPU only at pass boundaries)
+        const bool timeLabels = !capture_ && timing && profiling::gpuTimeline() && p.type != RGPassType::Raster &&
+                                device_->caps().backend == rhi::Backend::Vulkan;
+        if (timeLabels) labelList_.reset();
+        rhi::CommandList& out = capture_ ? passList_ : timeLabels ? labelList_ : cmd;
         RGContext ctx(out);
         ctx.frameIndex = frameIndex_;
         ctx.graph = this;
@@ -937,8 +1019,10 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             tp.label = label_;
             tp.name = p.name;
             tp.occurrence = occurrence;
+            tp.depth = 0;
         }
         out.endLabel();
+        if (timeLabels) spliceTimedLabels(labelList_, cmd, slot, queryBase);
         if (capture_) captureAfter(cmd, static_cast<uint32_t>(passIndex));
     }
 

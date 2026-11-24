@@ -420,8 +420,9 @@ private:
     uint32_t timedCapacity_ = 0;  // passes per frame slot
     uint32_t timedNeeded_ = 0;    // the most passes a frame wanted
     struct TimedPass {
-        std::string label, name;  // execution label, pass name
+        std::string label, name;  // execution label, pass name (or a label group's text)
         uint32_t occurrence = 0;  // the same name earlier in the same execution
+        uint16_t depth = 0;       // 0: a pass; 1..: a label group inside it (profiler recording only)
     };
     struct TimedSlot {
         uint64_t frame = 0;  // device frame number + 1 (0 = never)
@@ -433,9 +434,15 @@ private:
     struct Measured {
         std::string label, name;
         uint32_t occurrence = 0;
+        uint16_t depth = 0;
         float ms = 0;
         uint64_t beginNs = 0, endNs = 0;
     };
+    // the profiler's GPU track: a pass's label groups get timestamps of their own
+    void spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase);
+    void sendGpuZones(uint32_t slot);
+    rhi::CommandList labelList_;
+    std::vector<int> labelStack_;
     std::vector<Measured> lastTimes_;  // the latest results (a few frames old)
     std::vector<uint64_t> timestampScratch_;
     // frame capture of this execution (null: a normal frame)

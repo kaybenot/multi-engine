@@ -28,12 +28,28 @@ struct ZoneSource {
     bool known() const { return !file.empty(); }
 };
 
+// GPU work on the capture's clock (version 3): render graph passes (depth 0) and the labelled groups
+// inside them, per track (the graph's label: "Game", "Scene view").
+struct GpuZone {
+    uint32_t name = 0;   // index into Capture::names
+    uint32_t track = 0;  // index into Capture::names
+    uint16_t depth = 0;
+    uint64_t start = 0, end = 0;
+    uint64_t duration() const { return end - start; }
+};
 struct ZoneArg {
     bool isText = false;
     std::string text;
     double value = 0;
 };
 
+// What a counter is (version 3): its module (the group a package registered it in: "Rendering",
+// "Physics", "Network", ...) and unit ("ms", "B", ""). Counters without it are in "Other".
+struct CounterInfo {
+    std::string group;
+    std::string unit;
+    bool known() const { return !group.empty(); }
+};
 struct CounterValue {
     uint32_t name = 0;  // index into Capture::names
     double value = 0;
@@ -60,7 +76,11 @@ struct Capture {
     std::vector<CounterValue> counters;  // grouped by frame
     std::vector<ZoneSource> sources;     // per name (may be shorter than names: unknown)
     std::vector<ZoneArg> args;
+    std::vector<CounterInfo> counterInfo;  // per name (may be shorter than names)
+    std::vector<GpuZone> gpuZones;       // sorted by start; may begin before the first frame (late results)
+    std::string gpuClock;                // how GPU times were put on the CPU's clock (empty: no GPU track)
 
+    const CounterInfo* counterMeta(uint32_t name) const { return name < counterInfo.size() && counterInfo[name].known() ? &counterInfo[name] : nullptr; }
     const ZoneSource* zoneSource(uint32_t name) const { return name < sources.size() && sources[name].known() ? &sources[name] : nullptr; }
     bool isWait(uint32_t name) const { return name < sources.size() && (sources[name].flags & 1u); }
 
