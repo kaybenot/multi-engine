@@ -263,6 +263,8 @@ void RenderGraph::begin(uint32_t frameIndex) {
     buffers_.clear();
     namedTextures_.clear();
     namedBuffers_.clear();
+    groupCount_ = 0;  // (names keep their memory)
+    groupStack_.clear();
     // A new device frame: the previous one is complete (its executions become lastFrame()).
     const uint64_t frameNumber = device_ ? device_->frameNumber() + 1 : 0;  // +1: 0 means "never"
     if (frameNumber != currentFrame_) {
@@ -340,11 +342,69 @@ void RenderGraph::addPass(std::string_view name, RGPassType type, const std::fun
     Pass p;
     p.name = std::string(name);
     p.type = type;
+    p.group = groupStack_.empty() ? UINT32_MAX : groupStack_.back();
+    // the same pass name again in the same group (a mip chain, cascades): numbered in the tools
+    for (const Pass& o : passes_)
+        if (o.group == p.group && o.name.size() == p.name.size() && o.name == p.name) ++p.occurrence;
     passes_.push_back(std::move(p));
     const uint32_t index = static_cast<uint32_t>(passes_.size() - 1);
     RGBuilder builder(*this, index);
     RGExecute exec = setup ? setup(builder) : RGExecute{};
     passes_[index].execute = std::move(exec);
+}
+
+void RenderGraph::beginGroup(std::string_view name) {
+    if (compiled_) {
+        logError("render graph: group '{}' begun after compile()", name);
+        return;
+    }
+    if (groupCount_ == groups_.size()) groups_.emplace_back();
+    RGGroupInfo& g = groups_[groupCount_];
+    g.name.assign(name);
+    g.parent = groupStack_.empty() ? UINT32_MAX : groupStack_.back();
+    g.depth = static_cast<uint32_t>(groupStack_.size());
+    groupStack_.push_back(static_cast<uint32_t>(groupCount_++));
+}
+
+void RenderGraph::endGroup() {
+    if (groupStack_.empty()) {
+#ifndef NDEBUG
+        logError("render graph: endGroup() without a group");
+#endif
+        return;
+    }
+    groupStack_.pop_back();
+}
+
+void RenderGraph::groupPath(uint32_t group, std::string& out) const {
+    out.clear();
+    uint32_t chain[32];
+    uint32_t n = 0;
+    for (uint32_t g = group; g != UINT32_MAX && g < groupCount_ && n < 32; g = groups_[g].parent) chain[n++] = g;
+    while (n-- > 0) {
+        if (!out.empty()) out += '\x1f';
+        out += groups_[chain[n]].name;
+    }
+}
+
+// Debug labels of the groups around pass group `group` (graphics debuggers, the frame's commands):
+// closes the open groups the pass is not in and opens the ones it is in.
+void RenderGraph::groupLabels(rhi::CommandList& cmd, uint32_t group) {
+    uint32_t chain[32];
+    uint32_t n = 0;
+    for (uint32_t g = group; g != UINT32_MAX && g < groupCount_ && n < 32; g = groups_[g].parent) chain[n++] = g;
+    // chain[n-1] is the outermost; the open labels match from the outside in as far as they agree
+    size_t same = 0;
+    while (same < openLabels_.size() && same < n && openLabels_[same] == chain[n - 1 - same]) ++same;
+    while (openLabels_.size() > same) {
+        cmd.endLabel();
+        openLabels_.pop_back();
+    }
+    for (size_t k = same; k < n; ++k) {
+        const uint32_t g = chain[n - 1 - k];
+        cmd.beginLabel(groups_[g].name, 0x9AA5B1FFu);
+        openLabels_.push_back(g);
+    }
 }
 
 void RenderGraph::use(uint32_t pass, uint32_t resource, bool buffer, RGUsage usage, bool write) {
@@ -504,6 +564,12 @@ void RenderGraph::compile() {
     if (compiled_) return;
     compiled_ = true;
     const uint32_t passCount = static_cast<uint32_t>(passes_.size());
+    if (!groupStack_.empty()) {
+#ifndef NDEBUG
+        logError("render graph: group '{}' was not closed (endGroup) before compile()", groups_[groupStack_.back()].name);
+#endif
+        groupStack_.clear();
+    }
 
     // ---- culling: walk backwards from what leaves the graph (imported resources, side effects)
     std::vector<uint8_t> neededTex(textures_.size(), 0), neededBuf(buffers_.size(), 0);
@@ -728,6 +794,7 @@ void RenderGraph::readTimings(uint32_t slot) {
         m.name = s.passes[i].name;
         m.occurrence = s.passes[i].occurrence;
         m.depth = s.passes[i].depth;
+        m.groups = s.passes[i].groups;
         m.beginNs = static_cast<uint64_t>(static_cast<double>(a) * timestampPeriodNs_);
         m.endNs = static_cast<uint64_t>(static_cast<double>(b) * timestampPeriodNs_);
         m.ms = static_cast<float>(static_cast<double>(m.endNs - m.beginNs) / 1e6);
@@ -752,20 +819,60 @@ void RenderGraph::sendGpuZones(uint32_t slot) {
         offset = device_->submitTime(slot) - static_cast<int64_t>(first);
         if (!*profiling::gpuClockNote()) profiling::setGpuClockNote("estimated from submits");
     }
+    // groups of passes: the span of their passes (no queries of their own); only while recording
+    struct GroupSpan {
+        std::string_view label, path;
+        uint16_t depth;
+        uint64_t begin, end;
+    };
+    std::vector<GroupSpan> spans;
     for (const Measured& m : lastTimes_) {
+        const std::string_view label = m.label.empty() ? std::string_view("Render graph") : std::string_view(m.label);
+        uint16_t groupDepth = 0;
+        if (!m.groups.empty()) {
+            groupDepth = 1;
+            for (char c : m.groups) groupDepth += c == '\x1f';
+        }
         profiling::GpuZone z;
         z.name = profiling::intern(m.name);
-        z.track = profiling::intern(m.label.empty() ? std::string_view("Render graph") : std::string_view(m.label));
-        z.depth = m.depth;
+        z.track = profiling::intern(label);
+        z.depth = static_cast<uint16_t>(groupDepth + m.depth);
+        z.kind = m.depth == 0 ? profiling::GpuZoneKind::Pass : profiling::GpuZoneKind::Label;
         z.start = static_cast<int64_t>(m.beginNs) + offset;
         z.end = static_cast<int64_t>(m.endNs) + offset;
+        profiling::gpuZone(z);
+        if (m.depth != 0 || m.groups.empty()) continue;
+        const std::string_view all(m.groups);
+        uint16_t depth = 0;
+        for (size_t at = 0;; ++depth) {
+            const size_t sep = all.find('\x1f', at);
+            const std::string_view prefix = all.substr(0, sep);
+            auto it = std::find_if(spans.begin(), spans.end(), [&](const GroupSpan& g) { return g.label == label && g.path == prefix; });
+            if (it == spans.end()) spans.push_back({label, prefix, depth, m.beginNs, m.endNs});
+            else {
+                it->begin = std::min(it->begin, m.beginNs);
+                it->end = std::max(it->end, m.endNs);
+            }
+            if (sep == std::string_view::npos) break;
+            at = sep + 1;
+        }
+    }
+    for (const GroupSpan& g : spans) {
+        const size_t last = g.path.rfind('\x1f');
+        profiling::GpuZone z;
+        z.name = profiling::intern(last == std::string_view::npos ? g.path : g.path.substr(last + 1));
+        z.track = profiling::intern(g.label);
+        z.depth = g.depth;
+        z.kind = profiling::GpuZoneKind::Group;
+        z.start = static_cast<int64_t>(g.begin) + offset;
+        z.end = static_cast<int64_t>(g.end) + offset;
         profiling::gpuZone(z);
     }
 }
 
 // Copies a pass's commands and puts timestamps around its label groups (not the pass's own label,
 // timed already). Groups past the pool's room stay untimed; the pool grows for the next frame.
-void RenderGraph::spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase) {
+void RenderGraph::spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase, const std::string& groups) {
     labelStack_.clear();
     int depth = 0;
     rhi::CommandList::Reader reader(from);
@@ -789,6 +896,7 @@ void RenderGraph::spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to
             tp.name.assign(reinterpret_cast<const char*>(data + sizeof l), l.length);
             tp.occurrence = 0;
             tp.depth = static_cast<uint16_t>(depth - 1);
+            tp.groups = groups;
             labelStack_.push_back(static_cast<int>(slot.count));
             to.writeTimestamp(rhi::stage::AllCommands, timestamps_, queryBase + static_cast<uint32_t>(slot.count) * 2);
             ++slot.count;
@@ -813,6 +921,12 @@ void RenderGraph::spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to
 
 void RenderGraph::fillInfo(RGExecutionInfo& info) {
     info.label = label_;
+    info.groups.resize(groupCount_);
+    for (size_t i = 0; i < groupCount_; ++i) {
+        info.groups[i].name = groups_[i].name;
+        info.groups[i].parent = groups_[i].parent;
+        info.groups[i].depth = groups_[i].depth;
+    }
     info.textureCount = static_cast<uint32_t>(textures_.size());
     info.resources.resize(textures_.size() + buffers_.size());
     for (size_t i = 0; i < textures_.size(); ++i) {
@@ -887,6 +1001,8 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
         pi.name = p.name;
         pi.type = p.type;
         pi.culled = p.culled;
+        pi.group = p.group;
+        pi.occurrence = p.occurrence;
         pi.gpuMs = -1.0f;
         pi.gpuBeginNs = pi.gpuEndNs = 0;
         pi.barriers = static_cast<uint32_t>(p.imageBarriers.size() + p.bufferBarriers.size());
@@ -915,6 +1031,8 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             }
         }
         if (p.culled) continue;
+        // the labels of the groups around it (in the frame's list: graphics debuggers see the groups)
+        if (groupCount_ || !openLabels_.empty()) groupLabels(cmd, p.group);
 
         // a captured frame: the pass records into its own list first (kept by the capture), the
         // snapshots go around it in the frame's list
@@ -1020,10 +1138,20 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             tp.name = p.name;
             tp.occurrence = occurrence;
             tp.depth = 0;
+            groupPath(p.group, tp.groups);
         }
         out.endLabel();
-        if (timeLabels) spliceTimedLabels(labelList_, cmd, slot, queryBase);
+        if (timeLabels) {
+            groupPath(p.group, groupScratch_);
+            spliceTimedLabels(labelList_, cmd, slot, queryBase, groupScratch_);
+        }
         if (capture_) captureAfter(cmd, static_cast<uint32_t>(passIndex));
+    }
+
+    // the last groups' labels
+    while (!openLabels_.empty()) {
+        cmd.endLabel();
+        openLabels_.pop_back();
     }
 
     // ---- imported textures to the state their owner asked for
@@ -1106,6 +1234,7 @@ void RenderGraph::captureStart(const RGExecutionInfo& info) {
         break;
     }
     g.passes.resize(info.passes.size());
+    g.groups = info.groups;
     // every pass's textures: the layout they have when it starts (replay sets them up the same way)
     std::vector<rhi::Layout> layouts(textures_.size(), rhi::Layout::Undefined);
     for (size_t i = 0; i < textures_.size(); ++i)
@@ -1116,6 +1245,8 @@ void RenderGraph::captureStart(const RGExecutionInfo& info) {
         cp.name = pi.name;
         cp.type = pi.type;
         cp.culled = pi.culled;
+        cp.group = pi.group;
+        cp.occurrence = pi.occurrence;
         cp.gpuMs = pi.gpuMs;
         cp.barriers = pi.barriers;
         cp.uses = pi.uses;

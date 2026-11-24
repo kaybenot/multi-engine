@@ -123,6 +123,7 @@ private:
     // frame_capture tool: answers when the capture is complete
     std::vector<ToolReply> toolCaptures_;
     void openFrameDebugger();
+    void makeFrameDebugger();
     // A GPU zone was clicked: the Frame Debugger captures the graph `track` and selects `pass`.
     void openGpuPass(const std::string& track, const std::string& pass);
     std::string pendingGpuTrack_, pendingGpuPass_;

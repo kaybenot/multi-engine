@@ -34,6 +34,7 @@
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/render/AppWindow.h"
+#include "me/render/CaptureTree.h"
 #include "me/render/FrameCapture.h"
 #include "me/render/RendererFeature.h"
 #include "me/render/SceneRenderer.h"
@@ -55,6 +56,7 @@ namespace {
 constexpr uint32_t W = 640, H = 360;
 int g_failures = 0;
 int g_apiErrors = 0;
+int g_graphErrors = 0;  // "render graph: ..." errors (an unclosed group)
 bool g_webgpu = false;
 
 #define CHECK(cond)                                                                 \
@@ -68,6 +70,7 @@ bool g_webgpu = false;
 void sink(LogLevel level, std::string_view message) {
     if (level == LogLevel::Error && (message.find("[vulkan]") != std::string_view::npos || message.find("[webgpu]") != std::string_view::npos))
         ++g_apiErrors;
+    if (level == LogLevel::Error && message.rfind("render graph:", 0) == 0) ++g_graphErrors;
     if (level >= LogLevel::Warn) std::fprintf(stderr, "%.*s\n", static_cast<int>(message.size()), message.data());
 }
 
@@ -251,6 +254,15 @@ void runScene(AppWindow& app, SceneRenderer& renderer, Scene s, const char* vari
     // every resource of the graph has a name
     for (const RGExecutionInfo& e : renderer.graph().lastFrame())
         for (const RGResourceInfo& r : e.resources) CHECK(!r.name.empty());
+    // every pass sits in a group of passes (the frame's phases, a feature's group): a pass at the top
+    // level is a warning (the Frame Debugger still shows it, just not where it belongs). Passes that may
+    // stay at the top level are listed here, never in the debugger.
+    static const std::set<std::string> topLevelAllowed = {};
+    std::set<std::string> topLevel;
+    for (const RGExecutionInfo& e : renderer.graph().lastFrame())
+        for (const RGPassInfo& p : e.passes)
+            if (p.group == UINT32_MAX && !topLevelAllowed.contains(p.name)) topLevel.insert(p.name);
+    for (const std::string& name : topLevel) std::printf("  warning: pass outside any group: %s\n", name.c_str());
     std::printf("  %u commands, %u labels, %u render passes, %u draws, %u dispatches\n", check.commands, check.labels, check.renderPasses,
                 check.draws, check.dispatches);
 }
@@ -497,6 +509,127 @@ void testCapture(AppWindow& app, SceneRenderer& renderer) {
     }
 }
 
+// The Frame Debugger's tree without its window (me/render/CaptureTree.h): graphs as roots, the
+// renderer's groups, repetitions collapsed, numbered passes, stable keys.
+void testCaptureTree(AppWindow& app) {
+    std::printf("capture tree\n");
+    rhi::Device& device = app.device();
+    FrameCapture capture(device, {});
+    auto addPass = [](CaptureGraph& g, const char* name, uint32_t group, bool culled = false) {
+        CapturePass p;
+        p.name = name;
+        p.group = group;
+        p.culled = culled;
+        p.gpuMs = culled ? -1.0f : 0.5f;
+        for (const CapturePass& o : g.passes) p.occurrence += o.group == group && o.name == p.name;
+        g.passes.push_back(std::move(p));
+    };
+    // graph 0: Post-processing > Bloom > {Prefilter, Down x3, Up x2}, Post-processing > Uber; a top-level pass; a culled one
+    CaptureGraph& a = capture.graphs.emplace_back();
+    a.label = "Scene view";
+    a.groups = {{"Post-processing", UINT32_MAX, 0}, {"Bloom", 0, 1}, {"Empty", 0, 1}};
+    addPass(a, "Opaque", UINT32_MAX);
+    addPass(a, "Bloom Prefilter", 1);
+    addPass(a, "Bloom Down", 1);
+    addPass(a, "Bloom Down", 1);
+    addPass(a, "Bloom Down", 1);
+    addPass(a, "Bloom Up", 1);
+    addPass(a, "Bloom Up", 1);
+    addPass(a, "Uber Post", 0);
+    addPass(a, "Debug", 0, true);
+    // graph 1: another view with the same label: its own root
+    CaptureGraph& b = capture.graphs.emplace_back();
+    b.label = "Scene view";
+    addPass(b, "Opaque", UINT32_MAX);
+
+    CaptureTree tree;
+    tree.build(capture, {});
+    CHECK(tree.roots().size() == 2);
+    const CaptureTreeNode& root = tree.node(tree.roots()[0]);
+    CHECK(root.kind == CaptureTreeNode::Kind::Graph && root.name == "Scene view");
+    CHECK(root.children.size() == 2);  // Opaque, Post-processing (the empty group is not shown)
+    const uint32_t post = root.children.size() > 1 ? root.children[1] : 0;
+    CHECK(tree.node(post).kind == CaptureTreeNode::Kind::Group && tree.node(post).name == "Post-processing");
+    CHECK(tree.node(post).children.size() == 2);  // Bloom, Uber Post (Debug was culled: hidden)
+    const uint32_t bloom = tree.node(post).children.empty() ? 0 : tree.node(post).children[0];
+    CHECK(tree.node(bloom).name == "Bloom" && tree.node(bloom).children.size() == 3);  // Prefilter, Down x3, Up x2
+    if (tree.node(bloom).children.size() == 3) {
+        const CaptureTreeNode& down = tree.node(tree.node(bloom).children[1]);
+        CHECK(down.kind == CaptureTreeNode::Kind::Repeat && down.name == "Bloom Down" && down.repeat == 3);
+        CHECK(down.children.size() == 3 && tree.node(down.children[2]).name == "Bloom Down #3");
+        CHECK(tree.path(down.children[2]) == "Scene view > Post-processing > Bloom > Bloom Down #3");
+        const CaptureTreeNode& up = tree.node(tree.node(bloom).children[2]);
+        CHECK(up.kind == CaptureTreeNode::Kind::Repeat && up.repeat == 2);
+        CHECK(std::abs(tree.node(bloom).gpuMs - 3.0f) < 1e-4f);  // six passes x 0.5 ms
+        CHECK(tree.node(post).passes == 7);
+    }
+    // keys: the same frame structure gives the same keys, and keys find the same nodes
+    const uint32_t third = tree.findPass(0, 4);
+    CHECK(third != UINT32_MAX && tree.node(third).key == "Scene view/Post-processing/Bloom/Bloom Down#2");
+    CHECK(tree.findKey(tree.node(third).key) == third);
+    CHECK(tree.node(tree.roots()[1]).key == "Scene view#1");
+    // culled passes on request
+    tree.build(capture, {.showCulled = true});
+    CHECK(tree.findPass(0, 8) != UINT32_MAX && tree.node(tree.findPass(0, 8)).culled);
+    // without collapsing: the passes side by side
+    tree.build(capture, {.collapseRepeats = false});
+    CHECK(tree.node(tree.findPass(0, 3)).parent == tree.findKey("Scene view/Post-processing/Bloom"));
+
+    // a group left open is an error of the graph (debug builds), closed at compile()
+    RenderGraph graph;
+    graph.init(device);
+    graph.begin(0);
+    const int before = g_graphErrors;
+    graph.beginGroup("Left open");
+    graph.addPass("Lonely", RGPassType::Compute, [](RGBuilder& bld) -> RGExecute {
+        bld.sideEffects();
+        return {};
+    });
+    graph.compile();
+#ifndef NDEBUG
+    CHECK(g_graphErrors == before + 1);
+#else
+    (void)before;
+#endif
+    graph.shutdown();
+}
+
+// The groups of a real frame: the renderer's phases and the effects' groups in the capture and its
+// tree (no name of a pass or group in the tree's code; these checks only read the result).
+void testCaptureGroups(AppWindow& app, SceneRenderer& renderer) {
+    std::printf("capture groups\n");
+    Scene s = simpleScene();
+    everything(s);
+    renderer.setQuality(s.quality);
+    renderer.setShadowSettings(s.shadows);
+    renderer.setLabel("Scene view");
+    for (int f = 0; f < 4; ++f) {
+        app.pollEvents({});
+        app.beginUi();
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+    }
+    std::shared_ptr<FrameCapture> capture = captureFrame(app, renderer, s, "Scene view");
+    CHECK(capture != nullptr);
+    if (!capture || capture->graphs.empty()) return;
+    const CaptureGraph& g = capture->graphs[0];
+    CHECK(!g.groups.empty());
+    CaptureTree tree;
+    tree.build(*capture, {});
+    const uint32_t bloom = tree.findKey("Scene view/Post-processing/Bloom");
+    CHECK(bloom != UINT32_MAX);
+    bool repeat = false;
+    if (bloom != UINT32_MAX)
+        for (uint32_t c : tree.node(bloom).children) repeat |= tree.node(c).kind == CaptureTreeNode::Kind::Repeat && tree.node(c).repeat >= 2;
+    CHECK(repeat);  // "Bloom Down x N"
+    size_t topLevelPasses = 0;
+    for (uint32_t c : tree.node(tree.roots()[0]).children) topLevelPasses += tree.node(c).kind == CaptureTreeNode::Kind::Pass;
+    std::printf("  %zu groups, tree of %zu nodes, %zu passes at the top level, bloom %s\n", g.groups.size(), tree.size(), topLevelPasses,
+                bloom != UINT32_MAX ? tree.path(bloom).c_str() : "-");
+    CHECK(topLevelPasses == 0);
+    // the group's GPU time is the sum of its passes'
+    if (bloom != UINT32_MAX && app.device().caps().timestamps) CHECK(tree.node(bloom).gpuMs >= 0);
+}
+
 #include "FrameCaptureStress.inl"
 
 }  // namespace
@@ -508,6 +641,7 @@ struct GpuSink final : profiling::Sink {
     struct Z {
         std::string name, track;
         uint16_t depth;
+        profiling::GpuZoneKind kind;
         int64_t start, end;
     };
     std::vector<Z> zones;
@@ -516,7 +650,7 @@ struct GpuSink final : profiling::Sink {
     void end() override {}
     void counter(const char*, double) override {}
     void frame(const char*) override {}
-    void gpu(const profiling::GpuZone& z) override { zones.push_back({z.name, z.track, z.depth, z.start, z.end}); }
+    void gpu(const profiling::GpuZone& z) override { zones.push_back({z.name, z.track, z.depth, z.kind, z.start, z.end}); }
 };
 
 void testGpuTimeline(AppWindow& app, SceneRenderer& renderer) {
@@ -545,31 +679,37 @@ void testGpuTimeline(AppWindow& app, SceneRenderer& renderer) {
     profiling::setGpuTimeline(false);
     profiling::removeReceiver(&sink);
     const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    size_t passes = 0, groups = 0, cascades = 0, ordered = 0;
+    size_t passes = 0, groups = 0, cascades = 0, ordered = 0, passGroups = 0;
     for (const GpuSink::Z& z : sink.zones) {
         CHECK(z.end >= z.start);  // (the first results may be the previous test's frames: they come two frames late)
         if (z.track != "GPU track") continue;
-        // on the CPU's clock: the last second, never ahead of now
-        CHECK(z.end <= now + 5'000'000 && z.end > now - 2'000'000'000);
-        if (z.depth == 0) ++passes;
-        else ++groups;
-        if (z.depth > 0 && z.name.rfind("Cascade", 0) == 0) ++cascades;
+        // on the CPU's clock: the last seconds of the test (slow software rasterizers with validation
+        // take a few seconds for these frames), never ahead of now
+        if (!(z.end <= now + 5'000'000 && z.end > now - 10'000'000'000))
+            std::printf("  zone %s (kind %d) ends %.3f s before now\n", z.name.c_str(), static_cast<int>(z.kind), static_cast<double>(now - z.end) / 1e9);
+        CHECK(z.end <= now + 5'000'000 && z.end > now - 10'000'000'000);
+        if (z.kind == profiling::GpuZoneKind::Pass) ++passes;
+        else if (z.kind == profiling::GpuZoneKind::Label) ++groups;
+        else ++passGroups;
+        if (z.kind == profiling::GpuZoneKind::Label && z.name.rfind("Cascade", 0) == 0) ++cascades;
     }
     // a label group lies inside its pass
     for (size_t i = 0; i < sink.zones.size(); ++i) {
         const GpuSink::Z& g = sink.zones[i];
-        if (g.depth == 0) continue;
+        if (g.kind != profiling::GpuZoneKind::Label) continue;
         for (const GpuSink::Z& p : sink.zones)
-            if (p.depth == 0 && p.start <= g.start + 1000 && p.end + 1000 >= g.end) {
+            if (p.kind == profiling::GpuZoneKind::Pass && p.start <= g.start + 1000 && p.end + 1000 >= g.end) {
                 ++ordered;
                 break;
             }
     }
     const char* clock = profiling::gpuClockNote();
-    std::printf("GPU track: %zu pass zones, %zu label groups (%zu cascades), clock: %s\n", passes, groups, cascades, *clock ? clock : "?");
+    std::printf("GPU track: %zu pass zones, %zu label groups (%zu cascades), %zu groups of passes, clock: %s\n", passes, groups, cascades, passGroups,
+                *clock ? clock : "?");
     CHECK(passes > 0);
+    CHECK(passGroups > 0);  // the renderer's phases and effects as spans over their passes
     bool shadows = false;
-    for (const GpuSink::Z& z : sink.zones) shadows |= z.depth == 0 && z.name == "Shadows";
+    for (const GpuSink::Z& z : sink.zones) shadows |= z.kind == profiling::GpuZoneKind::Pass && z.name == "Shadows";
     CHECK(shadows);
     if (device.caps().backend == rhi::Backend::Vulkan) {
         CHECK(cascades > 0);         // the Shadows pass's cascades, timed on their own
@@ -638,6 +778,9 @@ void testFutureFeature(AppWindow& app, SceneRenderer& renderer) {
                 CHECK(r.valid());
             }
         }
+        // its passes are in the group named after its entry (made by the renderer, nothing in the feature)
+        for (const CapturePass& p : g.passes)
+            if (p.name.rfind("Future", 0) == 0) CHECK(p.group < g.groups.size() && g.groups[p.group].name == "Future");
         bool maskSeen = false;
         for (const CaptureResource& r : g.resources) maskSeen |= r.name == "Future Mask" && !r.history.empty();
         CHECK(maskSeen);  // its own texture, with its contents after each step
@@ -781,6 +924,8 @@ int main(int argc, char** argv) {
         msaa.quality.antiAliasing = AntiAliasing::MSAA4;
         runScene(app, renderer, msaa, " (MSAA 4x)");
         testCapture(app, renderer);
+        testCaptureTree(app);
+        testCaptureGroups(app, renderer);
         testGpuTimeline(app, renderer);
         testFutureFeature(app, renderer);
         if (costs) testCaptureCost(app, renderer);

@@ -12,7 +12,10 @@
 //   - begins and ends rendering for raster passes (their render targets declared up front:
 //     load / clear / store decided by the graph),
 //   - measures each pass on the GPU (Profiler, Frame Debugger): every graph of every frame,
-//   - puts a debug label around every pass (graphics debuggers, the Frame Debugger's tree).
+//   - puts a debug label around every pass (graphics debuggers, the Frame Debugger's tree),
+//   - keeps the groups the renderer declares around its passes (beginGroup / RGGroup: "Shadows",
+//     "Post-processing" > "Bloom"): the Frame Debugger's tree, the profiler's GPU track and the
+//     labels in graphics debuggers show them; a group's GPU time is the span of its passes.
 //
 // Building a graph is cheap (a few microseconds for a few dozen passes): it is rebuilt every
 // frame, so passes can come and go with settings, cameras and features. Commands go through the
@@ -209,6 +212,8 @@ struct RGPassInfo {
     std::string name;
     RGPassType type = RGPassType::Raster;
     bool culled = false;
+    uint32_t group = UINT32_MAX;  // innermost group (RGExecutionInfo::groups), UINT32_MAX = none
+    uint32_t occurrence = 0;      // earlier passes of the same name in the same group (0 = the first)
     float gpuMs = -1.0f;  // a few frames old; -1 = not measured
     // GPU timestamps of the pass (ns in the device's timestamp domain; 0 = not measured)
     uint64_t gpuBeginNs = 0, gpuEndNs = 0;
@@ -228,10 +233,17 @@ struct RGResourceInfo {
     rhi::Buffer bufferHandle;
     int pooled = -1;           // transient: index of the pooled image / buffer (shared by aliases)
 };
+// A group of passes (RenderGraph::beginGroup).
+struct RGGroupInfo {
+    std::string name;
+    uint32_t parent = UINT32_MAX;  // the enclosing group, UINT32_MAX = top level
+    uint32_t depth = 0;            // 0 = top level
+};
 // One execution (compile + execute) of the graph: a camera, a view, a preview.
 struct RGExecutionInfo {
     std::string label;  // RenderGraph::setLabel ("Scene view", "Game view", ...)
     std::vector<RGPassInfo> passes;
+    std::vector<RGGroupInfo> groups;  // in the order they were opened
     std::vector<RGResourceInfo> resources;  // textures first, then buffers (RGBuffer id + texture count)
     uint32_t textureCount = 0;
     float gpuMs = -1.0f;  // sum of the measured passes
@@ -268,6 +280,14 @@ public:
 
     // setup() declares the pass's resources and returns what records its commands (may be empty).
     void addPass(std::string_view name, RGPassType type, const std::function<RGExecute(RGBuilder&)>& setup);
+
+    // Groups of passes: every pass added between beginGroup and its endGroup belongs to the group;
+    // groups nest. Only names and indices (no work in the frame); a group left open is an error
+    // (logged in debug builds, closed at compile()). Use RGGroup for a scope:
+    //   RGGroup bloom(graph, "Bloom");
+    //   graph.addPass("Bloom Down", ...);  // "Bloom Down #1", "#2", ... in the Frame Debugger
+    void beginGroup(std::string_view name);
+    void endGroup();
 
     // Named handles passes share ("CameraColor", "CameraDepth", ...): set by whoever creates a
     // texture, found by the passes that use it (invalid handle when unknown).
@@ -319,6 +339,8 @@ private:
     struct Pass {
         std::string name;
         RGPassType type = RGPassType::Raster;
+        uint32_t group = UINT32_MAX;
+        uint32_t occurrence = 0;
         RGExecute execute;
         std::vector<Access> accesses;
         Attachment colors[8];
@@ -404,6 +426,13 @@ private:
     std::vector<Texture> textures_;
     std::vector<Buffer> buffers_;
     std::vector<std::pair<std::string, RGTexture>> namedTextures_;
+    // groups of this execution (names kept between frames: no allocation once warmed up)
+    std::vector<RGGroupInfo> groups_;
+    size_t groupCount_ = 0;
+    std::vector<uint32_t> groupStack_;
+    std::vector<uint32_t> openLabels_;  // execute(): the groups whose debug label is open
+    std::string groupScratch_;
+    void groupLabels(rhi::CommandList& cmd, uint32_t group);
     std::vector<std::pair<std::string, RGBuffer>> namedBuffers_;
     std::vector<PooledImage> pool_;
     std::vector<PooledBuffer> bufferPool_;
@@ -421,6 +450,7 @@ private:
     uint32_t timedNeeded_ = 0;    // the most passes a frame wanted
     struct TimedPass {
         std::string label, name;  // execution label, pass name (or a label group's text)
+        std::string groups;       // the pass's groups, outermost first, separated by '\x1f' ("" = none)
         uint32_t occurrence = 0;  // the same name earlier in the same execution
         uint16_t depth = 0;       // 0: a pass; 1..: a label group inside it (profiler recording only)
     };
@@ -432,14 +462,15 @@ private:
     };
     TimedSlot timed_[rhi::Device::kFramesInFlight];
     struct Measured {
-        std::string label, name;
+        std::string label, name, groups;
         uint32_t occurrence = 0;
         uint16_t depth = 0;
         float ms = 0;
         uint64_t beginNs = 0, endNs = 0;
     };
     // the profiler's GPU track: a pass's label groups get timestamps of their own
-    void spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase);
+    void spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase, const std::string& groups);
+    void groupPath(uint32_t group, std::string& out) const;
     void sendGpuZones(uint32_t slot);
     rhi::CommandList labelList_;
     std::vector<int> labelStack_;
@@ -452,6 +483,18 @@ private:
     // execute(): barrier lists reused between passes
     std::vector<rhi::TextureBarrier> images_;
     std::vector<rhi::BufferBarrier> buffersScratch_;
+};
+
+// A group of passes for the scope of a block (RenderGraph::beginGroup / endGroup).
+class RGGroup {
+public:
+    RGGroup(RenderGraph& graph, std::string_view name) : graph_(graph) { graph_.beginGroup(name); }
+    ~RGGroup() { graph_.endGroup(); }
+    RGGroup(const RGGroup&) = delete;
+    RGGroup& operator=(const RGGroup&) = delete;
+
+private:
+    RenderGraph& graph_;
 };
 
 }  // namespace me::render

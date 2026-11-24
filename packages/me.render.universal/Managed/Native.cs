@@ -43,6 +43,8 @@ internal static unsafe class Native
     [DllImport(Lib)] public static extern void meRenderDrawRenderers(void* ctx, byte* pass, DrawRenderers* settings);
     [DllImport(Lib)] public static extern void meRenderFullScreen(void* ctx, byte* pass, uint material, uint source, uint destination);
     [DllImport(Lib)] public static extern void meRenderBlit(void* ctx, byte* pass, uint source, uint destination);
+    [DllImport(Lib)] public static extern void meRenderBeginGroup(void* ctx, byte* name);
+    [DllImport(Lib)] public static extern void meRenderEndGroup(void* ctx);
 
     [DllImport(Lib)] public static extern uint meRenderMaterialCreate(void* renderer, ulong asset);
     [DllImport(Lib)] public static extern uint meRenderBuiltinEffect(void* renderer, int effect);

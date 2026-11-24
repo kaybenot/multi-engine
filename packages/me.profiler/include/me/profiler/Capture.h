@@ -33,8 +33,9 @@ struct ZoneSource {
 struct GpuZone {
     uint32_t name = 0;   // index into Capture::names
     uint32_t track = 0;  // index into Capture::names
-    uint16_t depth = 0;
+    uint16_t depth = 0;  // row in the track: groups of passes, the pass, labels inside it
     uint64_t start = 0, end = 0;
+    uint8_t kind = 0;    // profiling::GpuZoneKind: 0 pass, 1 label inside a pass, 2 group of passes ("gpuKinds", optional)
     uint64_t duration() const { return end - start; }
 };
 // A sampled call stack (version 3, C++ sampling): its functions innermost first,

@@ -1067,6 +1067,7 @@ void Vfx::recordSimulation(RenderGraph& graph) {
         }
     std::vector<Instance*> list = simulated_;
     const uint32_t frameIndex = frameIndex_;
+    RGGroup group(graph, "VFX");
     graph.addPass("VFX Simulation", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
         b.sideEffects();
         return [this, list, copies, history, frameIndex, firstOfFrame, trails, meshes](RGContext& c) {
@@ -1252,6 +1253,7 @@ void Vfx::recordSimulation(RenderGraph& graph) {
 
 void Vfx::recordViewCompute(RenderGraph& graph) {
     if (!binLights_ && sorted_.empty()) return;
+    RGGroup group(graph, "VFX");
     graph.addPass("VFX Lights & Sort", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
         b.sideEffects();
         return [this](RGContext& c) { viewCompute(c.cmd); };

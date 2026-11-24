@@ -417,6 +417,7 @@ void SceneRenderer::runFeatures(InjectionPoint point) {
                 f.created = true;
                 f.feature->create(*this);
             }
+            RGGroup group(graph_, f.entry.name);  // each feature's passes under its name (the Frame Debugger, the GPU track)
             f.feature->record(ctx);
         } catch (const std::exception& e) {
             // a broken feature never stops the frame: it is switched off until the list changes

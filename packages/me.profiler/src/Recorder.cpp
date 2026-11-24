@@ -256,7 +256,7 @@ Capture Recorder::snapshot(bool withSamples) const {
         for (const profiling::GpuZone& g : rf.gpu) {
             if (g.end < origin || g.end < g.start) continue;
             c.gpuZones.push_back({nameIndex(g.name), nameIndex(g.track), g.depth, static_cast<uint64_t>(std::max<int64_t>(g.start - origin, 0)),
-                                  static_cast<uint64_t>(g.end - origin)});
+                                  static_cast<uint64_t>(g.end - origin), static_cast<uint8_t>(g.kind)});
         }
     }
     // counters that are performance metrics: their module and unit (me/core/Performance.h)

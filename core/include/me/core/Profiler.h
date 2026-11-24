@@ -60,14 +60,20 @@ struct ZoneDesc {
 /// whole program. All texts are copied.
 const ZoneDesc* zoneSite(std::string_view name, std::string_view file, uint32_t line, std::string_view function, uint32_t flags = 0);
 
-/// A span of GPU work on the CPU's clock: a render graph pass, or a labelled group of commands
-/// inside one (cascades, atlas tiles, VFX systems). Sent by the renderer while gpuTimeline() is on.
+/// What a GPU zone is: a render graph pass, a labelled group of commands inside one, or a group of
+/// passes the renderer declared (RenderGraph::beginGroup: its span).
+enum class GpuZoneKind : uint8_t { Pass, Label, Group };
+
+/// A span of GPU work on the CPU's clock: a render graph pass, a labelled group of commands inside
+/// one (cascades, atlas tiles, VFX systems), or a group of passes ("Post-processing", "Bloom"). Sent
+/// by the renderer while gpuTimeline() is on.
 struct GpuZone {
     const char* name = "";   ///< interned
     const char* track = "";  ///< the graph's label ("Game", "Scene view"), interned
-    uint16_t depth = 0;      ///< 0: a pass, 1..: labels inside it
+    uint16_t depth = 0;      ///< row: groups of passes first (0..), then the pass, then labels inside it
     int64_t start = 0;       ///< std::chrono::steady_clock, ns since its epoch
     int64_t end = 0;
+    GpuZoneKind kind = GpuZoneKind::Pass;
 };
 
 class Sink {

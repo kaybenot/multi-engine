@@ -92,6 +92,10 @@ bool Capture::save(const fs::path& file, std::string* error) const {
         }
         j["gpu"] = std::move(g);
         j["gpuClock"] = gpuClock;
+        // what each zone is (passes, labels inside them, groups of passes): optional, older files have none
+        json kinds = json::array();
+        for (const GpuZone& gz : gpuZones) kinds.push_back(gz.kind);
+        j["gpuKinds"] = std::move(kinds);
     }
     if (!samples.empty()) {  // C++ sampling: [thread, time, first, count, ...], stacks, functions
         json sm = json::array();
@@ -194,6 +198,11 @@ bool Capture::load(const fs::path& file, Capture& out, std::string* error) {
                 if (gz.name < c.names.size() && gz.track < c.names.size() && gz.end >= gz.start) c.gpuZones.push_back(gz);
             }
             c.gpuClock = j.value("gpuClock", "");
+            if (j.contains("gpuKinds") && j["gpuKinds"].size() == c.gpuZones.size()) {
+                for (size_t i = 0; i < c.gpuZones.size(); ++i) c.gpuZones[i].kind = j["gpuKinds"][i].get<uint8_t>();
+            } else {
+                for (GpuZone& gz : c.gpuZones) gz.kind = gz.depth == 0 ? 0 : 1;  // files without groups
+            }
         }
         if (j.contains("samples")) {
             for (const auto& f : j.at("functions"))

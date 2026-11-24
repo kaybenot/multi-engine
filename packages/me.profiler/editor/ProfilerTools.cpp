@@ -74,7 +74,7 @@ json summarizeCapture(const profiler::Capture& c, int top) {
         for (const profiler::GpuZone& z : c.gpuZones) {
             auto& [msTotal, depth] = byPass[{z.track, z.name}];
             msTotal += static_cast<double>(z.duration()) / 1e6;
-            depth = z.depth;
+            depth = z.kind;
         }
         std::vector<std::pair<std::pair<uint32_t, uint32_t>, std::pair<double, uint32_t>>> list(byPass.begin(), byPass.end());
         std::sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x.second.first > y.second.first; });
@@ -82,7 +82,7 @@ json summarizeCapture(const profiler::Capture& c, int top) {
         for (size_t i = 0; i < list.size() && static_cast<int>(i) < top; ++i)
             passes.push_back({{"pass", c.names[list[i].first.second]},
                               {"graph", c.names[list[i].first.first]},
-                              {"labelGroup", list[i].second.second > 0},
+                              {"kind", list[i].second.second == 2 ? "group" : list[i].second.second == 1 ? "label" : "pass"},
                               {"gpuMsPerFrame", round2(list[i].second.first / frames)}});
         out["gpu"] = {{"clock", c.gpuClock}, {"passes", std::move(passes)}};
     }

@@ -311,6 +311,7 @@ bool Water::record(const Inputs& in) {
     if (!ready_ || !in.graph || !in.waters || in.waters->empty()) return false;
     ME_PROFILE_SCOPE("Render: water");
     RenderGraph& g = *in.graph;
+    RGGroup group(g, "Water");
     post_->beginFrame(in.frameIndex);
     beginFrame(in.frameIndex);
     frameIndex_ = in.frameIndex;
@@ -542,6 +543,7 @@ void Water::recordSurfaces(RenderGraph& g, RGTexture color, RGTexture depth) {
     if (draws_.empty() || !color || !depth || !frameSet_ || !frameOffset_) return;
     const rhi::Pipeline pipeline = surfacePipeline(g.desc(color).format, g.desc(depth).format);
     if (!pipeline) return;
+    RGGroup group(g, "Water");
     // what is behind the water: a copy of the camera color and depth
     const RGTextureDesc colorDesc = g.desc(color), depthDesc = g.desc(depth);
     const RGTexture colorCopy = g.createTexture("Water Background", colorDesc);

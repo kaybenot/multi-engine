@@ -251,14 +251,8 @@ void FrameDebuggerView::drawPipelineTab() {
                     ImGui::TableNextColumn();
                     if (tex && ImGui::SmallButton(tr("Show"))) {
                         const uint32_t r = capture_->findTexture(*graph(), tex);
-                        if (r != UINT32_MAX) choosePreviewResource(main_, r);
-                        else {
-                            main_.resource = UINT32_MAX;
-                            main_.live = tex;  // a texture outside the graph (materials): as it is now, while it is the same object
-                            auto ti = capture_->textures.find(tex.value);
-                            main_.liveSerial = ti != capture_->textures.end() ? ti->second.serial : 0;
-                            main_.rangeDone = false;
-                        }
+                        if (r != UINT32_MAX) showTexture(r, Moment::BeforePass);  // what the command reads: as the pass found it
+                        else showLiveTexture(tex);
                     }
                     ImGui::PopID();
                     continue;
@@ -266,11 +260,7 @@ void FrameDebuggerView::drawPipelineTab() {
                     ImGui::TextDisabled("%s", tr("sampler"));
                 }
                 ImGui::TableNextColumn();
-                if (w.buffer && ImGui::SmallButton(tr("Show"))) {
-                    bufferHandle_ = w.buffer;
-                    bufferOffset_ = offset;
-                    bufferResource_ = capture_->findBuffer(*graph(), w.buffer);
-                }
+                if (w.buffer && ImGui::SmallButton(tr("Show"))) showBuffer(capture_->findBuffer(*graph(), w.buffer), w.buffer, offset);
                 ImGui::PopID();
             }
         }

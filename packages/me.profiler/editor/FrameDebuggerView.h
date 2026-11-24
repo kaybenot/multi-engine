@@ -8,12 +8,14 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <imgui.h>
 #include <nlohmann/json_fwd.hpp>
 
+#include "me/render/CaptureTree.h"
 #include "me/render/FrameCapture.h"
 #include "me/render/TexturePreview.h"
 
@@ -43,6 +45,8 @@ public:
     nlohmann::json summary(int topPasses) const;
     /// Selects a pass (and a command) like a click in the tree, and describes it.
     nlohmann::json inspect(const std::string& graph, const std::string& pass, int event, int maxEvents);
+    /// "Open in the profiler" (a row's menu): the graph's label and the pass's name.
+    std::function<void(const std::string& graph, const std::string& pass)> onOpenProfiler;
 
 
 private:
@@ -66,11 +70,23 @@ private:
         float histogramMin = 0, histogramMax = 1;
     };
 
+    // ---- navigation: every "Show", link and menu goes through these (the right tab, the moment,
+    // the selection; a pass is chosen when none is)
+    enum class Tab : uint8_t { None, Textures, Pipeline, Buffers, Pass, Resources, PixelHistory };
+    void showTexture(uint32_t resource, Moment moment);
+    void showLiveTexture(rhi::Texture texture);
+    void showBuffer(uint32_t resource, rhi::Buffer buffer, uint64_t offset);
+    Tab requestedTab_ = Tab::None;   // switched to on the next draw (ImGuiTabItemFlags_SetSelected)
+    float highlightUntil_ = 0;       // the preview / buffer view flashes briefly after a "Show"
+
     // ---- drawing
     void drawToolbar();
+    void drawGroupSummary(uint32_t node);
     void drawLastFrame();
     void drawTree();
-    void drawPassEvents(const render::CaptureGraph& g, uint32_t passIndex, uint32_t first, uint32_t parent);
+    void drawTreeRow(uint32_t row);
+    void drawNodeMenu(uint32_t node);
+    void drawPathBar();
     void drawDetails();
     void drawTextureTab();
     void drawPreviewImage(Preview& p, const char* id, float width, float height);
@@ -84,8 +100,22 @@ private:
     const render::CaptureGraph* graph() const;
     const render::CapturePass* pass() const;
     std::string eventText(const render::CapturePass& p, uint32_t event) const;
-    bool eventVisible(const render::CapturePass& p, uint32_t event) const;
-    bool passVisible(const render::CaptureGraph& g, uint32_t pass) const;
+    std::string eventText(const render::CapturePass& p, uint32_t event, const render::CaptureState& state) const;
+    /// The GPU state at an event from the nearest checkpoint (every kCheckpoint commands of a pass).
+    render::CaptureState stateAt(uint32_t graph, uint32_t pass, uint32_t event) const;
+
+    // ---- the tree (FrameDebuggerTree.cpp): a model built once per capture, rows flattened when the
+    // expanded nodes, the search or the filters change, drawn with a clipper (only visible rows)
+    void rebuildTree();
+    void updateFilter();
+    void buildRows();
+    std::string nodeLabel(uint32_t node) const;
+    void selectNode(uint32_t node, bool userClick);
+    void revealNode(uint32_t node);
+    uint32_t selectedNode() const;
+    void setExpanded(uint32_t node, bool open);
+    bool isExpanded(uint32_t node) const;
+    void saveViewSettings();
     std::string resourceLabel(uint32_t resource) const;
     uint32_t resolveSnapshot(const Preview& p, bool before) const;
     void choosePreviewResource(Preview& p, uint32_t resource);
@@ -129,14 +159,30 @@ private:
     int graph_ = 0;
     int pass_ = -1;
     int event_ = -1;
+    uint32_t groupNode_ = UINT32_MAX;  // a graph / group / repeat node selected (no pass)
     bool scrollToSelection_ = false;
-    std::vector<std::pair<int, int>> visibleOrder_;  // (pass, event) in tree order this frame: arrow keys
+    // the tree
+    render::CaptureTree tree_;
+    render::CaptureTreeOptions treeOptions_;
+    std::vector<std::string> nodeText_;          // per node: what the row shows (commands described once)
+    std::vector<uint8_t> nodeShown_;             // per node: passes the search and the filters (or has such a descendant)
+    std::vector<uint8_t> nodeMatch_;             // per node: matches the search itself (highlighted)
+    std::vector<uint32_t> rows_;                 // the visible rows, in order
+    std::set<std::string> expanded_;             // keys of the expanded nodes (kept between captures)
+    bool rowsDirty_ = true, filterDirty_ = true;
+    std::chrono::steady_clock::time_point searchEdited_{};
+    std::string searchApplied_;
+    static constexpr uint32_t kCheckpoint = 64;
+    // per graph, per pass: the state every kCheckpoint commands (stateAt from the nearest one)
+    std::vector<std::vector<std::vector<render::CaptureState>>> checkpoints_;
+    std::string selectedKey_;                    // the selected node's key: kept for the next capture
     // tree filters
     char search_[128] = {};
     bool onlyDraws_ = false, onlyDispatches_ = false, showState_ = false;
     bool selectedEntityOnly_ = false;
     bool selectObjects_ = true;  // selecting a draw selects its entities in the editor
     uint32_t filterResource_ = UINT32_MAX;
+    uint32_t filterEntity_ = 0;  // the entity the "selected entity" filter was computed for
 
     // previews
     Preview main_, other_;

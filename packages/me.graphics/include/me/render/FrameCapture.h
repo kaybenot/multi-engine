@@ -79,6 +79,8 @@ struct CapturePass {
     std::string name;
     RGPassType type = RGPassType::Raster;
     bool culled = false;
+    uint32_t group = UINT32_MAX;  ///< innermost group (CaptureGraph::groups), UINT32_MAX = none
+    uint32_t occurrence = 0;      ///< earlier passes of the same name in the same group
     float gpuMs = -1.0f;
     uint32_t barriers = 0;
     std::vector<RGResourceUse> uses;        ///< declared in the graph (resources: CaptureGraph::resources)
@@ -112,6 +114,7 @@ struct CaptureResource {
 struct CaptureGraph {
     std::string label;
     std::vector<CapturePass> passes;
+    std::vector<RGGroupInfo> groups;  ///< the renderer's groups of passes (RenderGraph::beginGroup)
     std::vector<CaptureResource> resources;
     RGStats stats;
     uint64_t aliasedBytes = 0;  ///< pooled memory of a normal frame (transient textures share it)

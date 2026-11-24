@@ -38,6 +38,11 @@ json FrameDebuggerView::summary(int topPasses) const {
         for (const render::CapturePass* p : order) total += std::max(0.0f, p->gpuMs);
         for (const render::CapturePass& p : g.passes) {
             json j{{"name", p.name}, {"type", static_cast<int>(p.type) == 0 ? "raster" : static_cast<int>(p.type) == 1 ? "compute" : static_cast<int>(p.type) == 2 ? "transfer" : "custom"}};
+            // the renderer's groups around it ("Post-processing/Bloom") and its number among same-named passes
+            std::string group;
+            for (uint32_t gi = p.group; gi < g.groups.size(); gi = g.groups[gi].parent) group = g.groups[gi].name + (group.empty() ? "" : "/" + group);
+            if (!group.empty()) j["group"] = group;
+            if (p.occurrence) j["occurrence"] = p.occurrence + 1;
             if (p.culled) {
                 j["culled"] = true;
                 passes.push_back(j);
@@ -85,14 +90,18 @@ json FrameDebuggerView::inspect(const std::string& graphLabel, const std::string
     json out{{"pass", p.name}, {"events", p.events.size()}};
     json events = json::array();
     int shown = 0;
+    // the commands the tree shows (from its model: the same texts, no walk per command)
     for (uint32_t i = 0; i < p.events.size() && shown < maxEvents; ++i) {
-        if (!eventVisible(p, i)) continue;
-        events.push_back({{"index", i}, {"text", eventText(p, i)}});
+        const uint32_t node = tree_.findEvent(static_cast<uint32_t>(graph_), static_cast<uint32_t>(pass_), i);
+        if (node >= tree_.size() || tree_.node(node).event != i) continue;
+        events.push_back({{"index", i}, {"text", node < nodeText_.size() ? nodeText_[node] : eventText(p, i)}});
         ++shown;
     }
+    out["path"] = tree_.path(tree_.findPass(static_cast<uint32_t>(graph_), static_cast<uint32_t>(pass_)));
     out["commands"] = events;
     json written = json::array();
     for (uint32_t snap : p.after) {
+        if (snap >= capture_->snapshots.size()) continue;
         const render::CaptureSnapshot& s = capture_->snapshots[snap];
         json js{{"resource", s.resource < graph()->resources.size() ? graph()->resources[s.resource].name : std::string()}, {"bytes", s.bytes}};
         if (!s.skipped.empty()) js["skipped"] = s.skipped;

@@ -2182,6 +2182,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     extensionFrame.frameSet = &build_.frameSet;
     extensionFrame.frameOffset = &build_.frameOffset;
     bool anyExtension = false;
+    // The frame's phases as groups of passes (the Frame Debugger's tree, the profiler's GPU track,
+    // labels in graphics debuggers). Renderer features get a group of their own (runFeatures).
+    graph_.beginGroup("Prepare");
     for (ExtensionSlot& s : extensions_) {
         auto data = view.lighting.extensions.find(s.id);
         extensionFrame.data = data != view.lighting.extensions.end() ? data->second.get() : nullptr;
@@ -2197,9 +2200,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         });
     }
     if (vfx_) vfx_->recordSimulation(graph_);  // particles: once per frame, before anything draws them
+    graph_.endGroup();  // Prepare
     runFeatures(InjectionPoint::BeforeRendering);
     runFeatures(InjectionPoint::BeforeShadows);
     if (!shadowDraws_.empty() && shadowMapsBound) {
+        RGGroup group(graph_, "Shadows");
         bool anyCascade = false, anyTile = false;
         for (const ShadowDraw& d : shadowDraws_) (d.layer >= 0 ? anyCascade : anyTile) = true;
         graph_.addPass("Shadows", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
@@ -2215,6 +2220,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         });
     }
     runFeatures(InjectionPoint::AfterShadows);
+    graph_.beginGroup("Environment");
     // --- the sky: LUTs, its cubemap and harmonics (ambient + reflections), the aerial perspective
     const bool skyRecorded = sky_ && view.environment.sky.type != static_cast<int32_t>(SkyType::None) && [&] {
         Sky::Inputs si;
@@ -2307,6 +2313,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         s.active = s.extension->record(extensionFrame);
         underwater |= s.active && s.extension->cameraInside();
     }
+    graph_.endGroup();  // Environment
     // --- depth + normals prepass (when screen-space ambient occlusion or reflections are on)
     ScreenEffects::Camera fxCamera;
     fxCamera.viewProj = projection * view.view;
@@ -2321,6 +2328,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     prepassAlphaClip_ = prepassAlphaClipForced_;
     // features drawing before the opaque objects run first (the prepass then keeps what they drew)
     runFeatures(InjectionPoint::BeforeOpaque);
+    graph_.beginGroup("Depth and Screen Effects");
     // particle lights into this view's clusters (every lit material reads them), sorted particles
     if (vfx_) vfx_->recordViewCompute(graph_);
     // MSAA: the opaque objects into multisampled targets, resolved before the sky (unless features
@@ -2351,6 +2359,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // motion vectors: the camera's (from the depth), then objects that moved since the last frame (TAA, motion
     // blur; with SSGI right after the prepass, otherwise after the opaque objects)
     auto recordMotionVectors = [&]() {
+        RGGroup group(graph_, "Motion Vectors");
         PostProcess::TemporalInputs t;
         t.graph = &graph_;
         t.target = current_;
@@ -2456,6 +2465,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             b.read(ssgi_->normalTexture());
         }
     };
+    graph_.endGroup();  // Depth and Screen Effects
+    graph_.beginGroup("Opaque");
     if (msaa) {
         graph_.addPass("Opaque (MSAA)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, msColor, RGLoad::Clear, clearColor);
@@ -2505,6 +2516,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         effects_->recordColorHistory(graph_, current_, frameIndex, build_.color, preExposure_);  // (with mips: SSGI, SSR on rough surfaces)
     for (ExtensionSlot& s : extensions_)
         if (s.active) s.extension->recordAfterSky(graph_, build_.color, build_.depth);
+    graph_.endGroup();  // Opaque
+    graph_.beginGroup("Atmosphere");
     // the air in front of everything (not under water: the water is in front instead)
     if (skyRecorded && !underwater) sky_->recordAerialPerspective(graph_, frameIndex, build_.color, build_.depth);
     if (fogRecorded && !underwater) fog_->recordApply(graph_, frameIndex, build_.color, build_.depth, &build_.frameSet, &build_.frameOffset);
@@ -2515,8 +2528,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (effects_ && shadowSettings_.fitToDepth && !planner.cascades().empty() && !view.orthographic && build_.depthStarted)
         effects_->recordDepthRange(graph_, current_, frameIndex, build_.depth, inverse(projection), view.nearPlane,
                                    std::min(view.farPlane, shadowSettings_.distance));
+    graph_.endGroup();  // Atmosphere
     // the shadows' debug views (editor): tints the picture after the opaque objects
     if (shadowDebug_ != ShadowDebugView::None && shadowDebugMaterial_ && build_.colorStarted && build_.depthStarted) {
+        RGGroup group(graph_, "Debug Views");
         const std::array<float, 4> mode{static_cast<float>(shadowDebug_), 0, 0, 0};
         std::array<float, 4> drawn{};
         for (size_t c = 0; c < planner.cascades().size() && c < 4; ++c) drawn[c] = planner.cascades()[c].render ? 1.0f : 0.0f;
@@ -2539,6 +2554,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     runFeatures(InjectionPoint::AfterOpaque);
     if (view.drawGrid) {
+        RGGroup group(graph_, "Editor");
         graph_.addPass("Grid", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, build_.color, cameraColorLoad(), clearColor);
             b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
@@ -2546,10 +2562,14 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         });
     }
     runFeatures(InjectionPoint::BeforeTransparent);
+    graph_.beginGroup("Transparent");
     // visual effects: the scene behind them (soft particles, distortion; depth collisions next frame)
     RGTexture vfxDepth, vfxColor;
-    if (vfx_ && build_.depthStarted) vfxDepth = vfx_->recordDepthCopy(graph_, build_.depth);
-    if (vfx_ && build_.colorStarted && vfx_->hasTransparent()) vfxColor = vfx_->recordColorCopy(graph_, build_.color);
+    if (vfx_) {
+        RGGroup group(graph_, "VFX");
+        if (build_.depthStarted) vfxDepth = vfx_->recordDepthCopy(graph_, build_.depth);
+        if (build_.colorStarted && vfx_->hasTransparent()) vfxColor = vfx_->recordColorCopy(graph_, build_.color);
+    }
     if (opaqueCount < sorted_.size() || (vfx_ && vfx_->hasTransparent())) {
         graph_.addPass("Transparent", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, build_.color, cameraColorLoad(), clearColor);
@@ -2585,11 +2605,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             };
         });
     }
+    graph_.endGroup();  // Transparent
     runFeatures(InjectionPoint::AfterTransparent);
     runFeatures(InjectionPoint::BeforePostProcessing);
     // --- post-processing: HDR camera color -> the output (or, when features run after it, a
     // linear image they work on, encoded into the output at the end)
     {
+        RGGroup group(graph_, "Post-processing");
         bool featuresAfter = false;
         for (const ActiveFeature& f : features_)
             if (f.entry.enabled && !f.failed && f.feature && (f.point == InjectionPoint::AfterPostProcessing || f.point == InjectionPoint::AfterRendering))
@@ -2663,6 +2685,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     runFeatures(InjectionPoint::AfterPostProcessing);
     runFeatures(InjectionPoint::AfterRendering);
     if (build_.color != build_.output) {
+        RGGroup group(graph_, "Output");
         // linear (features after post-processing, or no post-processing at all): encode into the output
         if (post_) {
             post_->recordEncode(graph_, frameIndex, build_.color, build_.output, quality_.antiAliasing);

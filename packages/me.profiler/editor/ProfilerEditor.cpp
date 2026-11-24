@@ -1,5 +1,7 @@
 #include "ProfilerEditor.h"
 
+#include <cstdio>
+
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
@@ -31,7 +33,18 @@ void ProfilerEditor::detach() {
 
 void ProfilerEditor::openFrameDebugger() {
     context_->windowOpen("FrameDebugger") = true;
-    if (!frameDebugger_) frameDebugger_ = std::make_unique<FrameDebuggerView>(*context_);
+    makeFrameDebugger();
+}
+
+void ProfilerEditor::makeFrameDebugger() {
+    if (frameDebugger_) return;
+    frameDebugger_ = std::make_unique<FrameDebuggerView>(*context_);
+    // "Open in the profiler" of a pass: the Profiler window, searching for it (its GPU zones)
+    frameDebugger_->onOpenProfiler = [this](const std::string&, const std::string& pass) {
+        context_->windowOpen("Profiler") = true;
+        context_->focusWindow("Profiler");
+        std::snprintf(search_, sizeof search_, "%s", pass.c_str());
+    };
 }
 
 void ProfilerEditor::openGpuPass(const std::string& track, const std::string& pass) {
@@ -74,7 +87,7 @@ void ProfilerEditor::drawWindows() {
     if (profilerOpen) drawProfiler(profilerOpen);
     bool& debuggerOpen = context_->windowOpen("FrameDebugger");
     if (debuggerOpen) {
-        if (!frameDebugger_) frameDebugger_ = std::make_unique<FrameDebuggerView>(*context_);
+        makeFrameDebugger();
         frameDebugger_->draw(debuggerOpen);
     } else if (frameDebugger_ && frameDebugger_->capture()) {
         frameDebugger_->close();  // closed: its capture's GPU memory goes

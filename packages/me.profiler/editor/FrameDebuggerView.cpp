@@ -194,6 +194,8 @@ void FrameDebuggerView::installCapture(std::shared_ptr<FrameCapture> capture) {
         };
     replayGraph_ = replayPass_ = replayEvent_ = -1;
     replayBeforePending_ = false;
+    groupNode_ = UINT32_MAX;
+    rebuildTree();
 }
 
 bool FrameDebuggerView::textureUsable(rhi::Texture t, uint64_t serial) const {
@@ -331,14 +333,28 @@ void FrameDebuggerView::update() {
     // the new capture replaces the old one (the previews forget the old snapshots first)
     snapshotCache_.clear();
     history_.clear();
-    std::string keepPass;
-    if (const CapturePass* old = pass()) keepPass = old->name;
+    const std::string keep = selectedKey_;  // the same group / pass / command in the new capture (by its path)
     installCapture(std::move(done));
     status_ = trf("Captured frame {}: {} graph(s), {} snapshots ({})", capture_->frameNumber, capture_->graphs.size(), capture_->snapshots.size(),
                   bytesText(capture_->snapshotBytes));
     graph_ = std::clamp(graph_, 0, static_cast<int>(capture_->graphs.size()) - 1);
     pass_ = event_ = -1;
-    if (!keepPass.empty()) selectPass(capture_->graphs[static_cast<size_t>(graph_)].label, keepPass);
+    if (!keep.empty()) {
+        // a command: its pass's key + "/<index>"; a pass, a group: their key
+        uint32_t node = tree_.findKey(keep);
+        uint32_t event = UINT32_MAX;
+        if (node == UINT32_MAX)
+            if (const size_t slash = keep.rfind('/'); slash != std::string::npos) {
+                node = tree_.findKey(keep.substr(0, slash));
+                event = static_cast<uint32_t>(std::strtoul(keep.c_str() + slash + 1, nullptr, 10));
+            }
+        if (node != UINT32_MAX) {
+            const render::CaptureTreeNode& n = tree_.node(node);
+            if (event != UINT32_MAX && n.kind == render::CaptureTreeNode::Kind::Pass) node = tree_.findEvent(n.graph, n.pass, event);
+            selectNode(node, false);
+            revealNode(node);
+        }
+    }
 }
 
 bool FrameDebuggerView::selectPass(const std::string& graphLabel, const std::string& passName) {
@@ -349,8 +365,9 @@ bool FrameDebuggerView::selectPass(const std::string& graphLabel, const std::str
         for (size_t p = 0; p < passes.size(); ++p)
             if (passes[p].name == passName) {
                 graph_ = static_cast<int>(g);
+                groupNode_ = UINT32_MAX;
                 selectEvent(static_cast<uint32_t>(p), passes[p].events.empty() ? UINT32_MAX : static_cast<uint32_t>(passes[p].events.size() - 1));
-                scrollToSelection_ = true;
+                revealNode(selectedNode());
                 return true;
             }
     }
@@ -385,15 +402,17 @@ std::vector<uint32_t> FrameDebuggerView::tagEntities(const CapturePass& p, uint3
 
 void FrameDebuggerView::selectEvent(uint32_t passIndex, uint32_t event) {
     selectionTime_ = std::chrono::steady_clock::now();
+    groupNode_ = UINT32_MAX;
     pass_ = static_cast<int>(passIndex);
     event_ = event == UINT32_MAX ? -1 : static_cast<int>(event);
     const CapturePass* p = pass();
     if (!p) return;
+    selectedKey_ = tree_.keyOf(selectedNode());
     // the texture to show: the event's render target, else what the pass wrote
     uint32_t resource = UINT32_MAX;
     if (event_ >= static_cast<int>(p->events.size())) event_ = static_cast<int>(p->events.size()) - 1;
     if (event_ >= 0) {
-        const render::CaptureState s = capture_->stateAt(*p, static_cast<uint32_t>(event_));
+        const render::CaptureState s = stateAt(static_cast<uint32_t>(graph_), passIndex, static_cast<uint32_t>(event_));
         if (s.inRenderPass) {
             const rhi::TextureView v = s.rendering.colorCount ? s.rendering.colors[0].view : s.rendering.depth.view;
             if (auto it = capture_->views.find(v.value); it != capture_->views.end()) resource = capture_->findTexture(*graph(), it->second.texture);
@@ -579,6 +598,7 @@ void FrameDebuggerView::draw(bool& open) {
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("details", ImVec2(0, 0));
+    drawPathBar();
     drawDetails();
     ImGui::EndChild();
     ImGui::End();
@@ -695,6 +715,13 @@ void FrameDebuggerView::drawLastFrame() {
 
 std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event) const {
     if (event >= p.events.size()) return {};
+    return eventText(p, event, capture_->stateAt(p, event));
+}
+
+// What a command is, in a line (the tree, the pixel history): `state` is the GPU state at it (the tree
+// walks each pass once and passes it in; nothing here walks the commands again).
+std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event, const render::CaptureState& state) const {
+    if (event >= p.events.size()) return {};
     const CaptureEvent& e = p.events[event];
     const uint8_t* d = capture_->commandData(p, e);
     using rhi::cmd::Op;
@@ -711,8 +738,7 @@ std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event) c
         else if (tag.entityCount > 1) who += std::format(" ({} entities)", tag.entityCount);
     }
     auto pipelineName = [&](rhi::BindPoint point) {
-        const render::CaptureState s = capture_->stateAt(p, event);
-        const rhi::Pipeline pipe = point == rhi::BindPoint::Compute ? s.computePipeline : s.graphicsPipeline;
+        const rhi::Pipeline pipe = point == rhi::BindPoint::Compute ? state.computePipeline : state.graphicsPipeline;
         auto it = capture_->pipelines.find(pipe.value);
         return it != capture_->pipelines.end() ? it->second.name : std::string();
     };
@@ -780,224 +806,123 @@ std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event) c
     }
 }
 
-bool FrameDebuggerView::eventVisible(const CapturePass& p, uint32_t event) const {
-    const CaptureEvent& e = p.events[event];
-    switch (e.kind) {
-        case CaptureEventKind::Tag:
-        case CaptureEventKind::Timing: return false;
-        case CaptureEventKind::State: return showState_;
-        default: break;
-    }
-    if (e.op == rhi::cmd::Op::EndLabel || e.op == rhi::cmd::Op::EndRendering) return false;
-    if (onlyDraws_ || onlyDispatches_) {
-        if (e.kind == CaptureEventKind::Label || e.kind == CaptureEventKind::RenderPass) return true;  // groups stay
-        if (onlyDraws_ && e.kind == CaptureEventKind::Draw) return true;
-        if (onlyDispatches_ && e.kind == CaptureEventKind::Dispatch) return true;
-        return false;
-    }
-    if (selectedEntityOnly_ && (e.kind == CaptureEventKind::Draw || e.kind == CaptureEventKind::Dispatch)) {
-        const EntityId selected = context_.selectedEntity();
-        const std::vector<uint32_t> entities = tagEntities(p, event);
-        if (std::find(entities.begin(), entities.end(), selected) == entities.end()) return false;
-    }
-    if (search_[0] && e.kind != CaptureEventKind::Label && e.kind != CaptureEventKind::RenderPass)
-        return containsNoCase(eventText(p, event), search_);
-    return true;
-}
-
-bool FrameDebuggerView::passVisible(const CaptureGraph& g, uint32_t passIndex) const {
-    const CapturePass& p = g.passes[passIndex];
-    if (filterResource_ != UINT32_MAX) {
-        bool uses = std::find(p.written.begin(), p.written.end(), filterResource_) != p.written.end();
-        for (const render::RGResourceUse& u : p.uses) uses |= u.resource == filterResource_;
-        if (!uses) return false;
-    }
-    if (selectedEntityOnly_) {
-        const EntityId selected = context_.selectedEntity();
-        bool any = false;
-        for (uint32_t i = 0; i < p.events.size() && !any; ++i)
-            if (p.events[i].kind == CaptureEventKind::Tag) {
-                const std::vector<uint32_t> e = tagEntities(p, i + 1 < p.events.size() ? i + 1 : i);
-                any = std::find(e.begin(), e.end(), selected) != e.end();
-            }
-        if (!any) return false;
-    }
-    if (search_[0] && !containsNoCase(p.name, search_)) {
-        for (uint32_t i = 0; i < p.events.size(); ++i)
-            if (eventVisible(p, i) && p.events[i].kind != CaptureEventKind::Label && p.events[i].kind != CaptureEventKind::RenderPass) return true;
-        return false;
-    }
-    return true;
-}
-
-void FrameDebuggerView::drawTree() {
-    if (capture_->graphs.size() > 1) {
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo("##graph", capture_->graphs[static_cast<size_t>(graph_)].label.c_str())) {
-            for (size_t i = 0; i < capture_->graphs.size(); ++i)
-                if (ImGui::Selectable((capture_->graphs[i].label + "##" + std::to_string(i)).c_str(), graph_ == static_cast<int>(i))) {
-                    graph_ = static_cast<int>(i);
-                    pass_ = event_ = -1;
-                    main_.resource = other_.resource = UINT32_MAX;
-                }
-            ImGui::EndCombo();
-        }
-    }
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##search", tr("Search passes and commands"), search_, sizeof search_);
-    ImGui::Checkbox(tr("Draws"), &onlyDraws_);
-    ImGui::SameLine();
-    ImGui::Checkbox(tr("Dispatches"), &onlyDispatches_);
-    ImGui::SameLine();
-    ImGui::Checkbox(tr("State"), &showState_);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Also bind / push / viewport commands"));
-    ImGui::Checkbox(tr("Selected entity"), &selectedEntityOnly_);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Only the commands that draw the entity selected in the editor"));
-    ImGui::SameLine();
-    ImGui::Checkbox(tr("Select objects"), &selectObjects_);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Selecting a draw selects its entities in the Hierarchy and the Scene view"));
-    if (filterResource_ != UINT32_MAX) {
-        ImGui::TextDisabled("%s", trf("Using: {}", resourceLabel(filterResource_)).c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Clear"))) filterResource_ = UINT32_MAX;
-    }
-    ImGui::Separator();
-    ImGui::BeginChild("events");
-    visibleOrder_.clear();
-    const CaptureGraph& g = *graph();
-    for (uint32_t i = 0; i < g.passes.size(); ++i) {
-        if (!passVisible(g, i)) continue;
-        const CapturePass& p = g.passes[i];
-        ImGui::PushID(static_cast<int>(i));
-        if (p.culled) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth;
-        if (p.culled || p.events.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
-        if (pass_ == static_cast<int>(i) && event_ < 0) flags |= ImGuiTreeNodeFlags_Selected;
-        if (scrollToSelection_ && pass_ == static_cast<int>(i)) ImGui::SetNextItemOpen(true);
-        const std::string label = p.culled ? p.name + "  " + tr("(culled)") : p.name;
-        const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-        const bool open = ImGui::TreeNodeEx("pass", flags, "%s", label.c_str());
-        visibleOrder_.emplace_back(static_cast<int>(i), -1);
-        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectEvent(i, UINT32_MAX);
-        if (scrollToSelection_ && pass_ == static_cast<int>(i) && event_ < 0) ImGui::SetScrollHereY();
-        ImGui::SameLine(right - 120);
-        ImGui::TextColored(passColor(p.type), "%s", passTypeName(p.type));
-        if (p.gpuMs >= 0) {
-            ImGui::SameLine(right - 58);
-            ImGui::TextDisabled("%.3f ms", p.gpuMs);
-        }
-        if (p.culled) ImGui::PopStyleColor();
-        if (open) {
-            if (!p.culled) drawPassEvents(g, i, 0, UINT32_MAX);
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-    }
-    scrollToSelection_ = false;
-    // arrow keys move through the visible commands
-    if (ImGui::IsWindowFocused() && !visibleOrder_.empty()) {
-        int at = -1;
-        for (size_t k = 0; k < visibleOrder_.size(); ++k)
-            if (visibleOrder_[k].first == pass_ && visibleOrder_[k].second == event_) at = static_cast<int>(k);
-        int next = at;
-        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) next = std::min(at + 1, static_cast<int>(visibleOrder_.size()) - 1);
-        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) next = std::max(at - 1, 0);
-        if (next != at && next >= 0) {
-            selectEvent(static_cast<uint32_t>(visibleOrder_[static_cast<size_t>(next)].first),
-                        visibleOrder_[static_cast<size_t>(next)].second < 0 ? UINT32_MAX : static_cast<uint32_t>(visibleOrder_[static_cast<size_t>(next)].second));
-            scrollToSelection_ = true;
-        }
-    }
-    ImGui::EndChild();
-}
-
-// The events of a pass under `parent` (a label or render pass, or the pass itself), from `first`.
-void FrameDebuggerView::drawPassEvents(const CaptureGraph& g, uint32_t passIndex, uint32_t first, uint32_t parent) {
-    const CapturePass& p = g.passes[passIndex];
-    for (uint32_t i = first; i < p.events.size(); ++i) {
-        const CaptureEvent& e = p.events[i];
-        if (e.parent != parent) {
-            if (parent != UINT32_MAX && i > p.events[parent].end) break;
-            continue;
-        }
-        if (!eventVisible(p, i)) continue;
-        ImGui::PushID(static_cast<int>(i));
-        const bool selected = pass_ == static_cast<int>(passIndex) && event_ == static_cast<int>(i);
-        const bool group = e.op == rhi::cmd::Op::BeginLabel || e.op == rhi::cmd::Op::BeginRendering;
-        if (group) {
-            ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth;
-            if (selected) flags |= ImGuiTreeNodeFlags_Selected;
-            if (scrollToSelection_ && pass_ == static_cast<int>(passIndex) && event_ > static_cast<int>(i) && event_ <= static_cast<int>(e.end))
-                ImGui::SetNextItemOpen(true);
-            const std::string text = eventText(p, i);
-            const bool open = ImGui::TreeNodeEx("group", flags, "%s", text.c_str());
-            visibleOrder_.emplace_back(static_cast<int>(passIndex), static_cast<int>(i));
-            if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectEvent(passIndex, i);
-            if (selected && scrollToSelection_) ImGui::SetScrollHereY();
-            if (open) {
-                drawPassEvents(g, passIndex, i + 1, i);
-                ImGui::TreePop();
-            }
-        } else {
-            const std::string text = eventText(p, i);
-            ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-            if (e.kind == CaptureEventKind::Barrier || e.kind == CaptureEventKind::State) color = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-            if (e.kind == CaptureEventKind::Native) color = ImVec4(1, 0.6f, 0.3f, 1);
-            ImGui::PushStyleColor(ImGuiCol_Text, color);
-            ImGui::TreeNodeEx("event", ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth |
-                                           (selected ? ImGuiTreeNodeFlags_Selected : 0),
-                              "%s", text.c_str());
-            ImGui::PopStyleColor();
-            visibleOrder_.emplace_back(static_cast<int>(passIndex), static_cast<int>(i));
-            if (ImGui::IsItemClicked()) selectEvent(passIndex, i);
-            if (selected && scrollToSelection_) ImGui::SetScrollHereY();
-        }
-        ImGui::PopID();
-        if (group && e.end != UINT32_MAX) i = e.end;  // its children were drawn (or the node is closed)
-    }
-}
-
 // ---- details
 
 void FrameDebuggerView::drawDetails() {
-    if (!pass()) {
-        ImGui::TextDisabled("%s", tr("Select a pass or a command in the tree."));
-        if (ImGui::BeginTabBar("frame")) {
-            if (ImGui::BeginTabItem(tr("Resources"))) {
-                drawResourcesTab();
-                ImGui::EndTabItem();
-            }
-            ImGui::EndTabBar();
+    // every tab is there whatever is selected (a texture can be shown with no pass selected); a "Show"
+    // anywhere switches to the tab with what it shows
+    auto tab = [&](const char* name, Tab which, auto&& body) {
+        const ImGuiTabItemFlags flags = requestedTab_ == which ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem(name, nullptr, flags)) {
+            body();
+            ImGui::EndTabItem();
         }
-        return;
+    };
+    if (groupNode_ != UINT32_MAX && groupNode_ < tree_.size()) {
+        drawGroupSummary(groupNode_);
+        ImGui::Separator();
     }
     if (ImGui::BeginTabBar("details")) {
-        if (ImGui::BeginTabItem(tr("Textures"))) {
-            drawTextureTab();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(tr("Pipeline state"))) {
-            drawPipelineTab();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(tr("Buffers"))) {
-            drawBuffersTab();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(tr("Pass"))) {
-            drawPassTab();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(tr("Resources"))) {
-            drawResourcesTab();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(tr("Pixel history"))) {
-            drawPixelHistory();
-            ImGui::EndTabItem();
-        }
+        tab(tr("Textures"), Tab::Textures, [&] { drawTextureTab(); });
+        tab(tr("Pipeline state"), Tab::Pipeline, [&] {
+            if (!pass() || event_ < 0) ImGui::TextWrapped("%s", tr("Select a command (a draw, a dispatch) in the tree: its pipeline, shaders, bindings, push constants and fixed-function state show here."));
+            else drawPipelineTab();
+        });
+        tab(tr("Buffers"), Tab::Buffers, [&] { drawBuffersTab(); });
+        tab(tr("Pass"), Tab::Pass, [&] {
+            if (!pass()) ImGui::TextWrapped("%s", tr("Select a pass in the tree: its type, GPU time, commands and the resources it declared show here."));
+            else drawPassTab();
+        });
+        tab(tr("Resources"), Tab::Resources, [&] { drawResourcesTab(); });
+        tab(tr("Pixel history"), Tab::PixelHistory, [&] { drawPixelHistory(); });
         ImGui::EndTabBar();
     }
+    requestedTab_ = Tab::None;
+}
+
+// A graph, a group or a repetition selected: what is in it.
+void FrameDebuggerView::drawGroupSummary(uint32_t node) {
+    const render::CaptureTreeNode& n = tree_.node(node);
+    ImGui::Text("%s", nodeLabel(node).c_str());
+    ImGui::TextDisabled("%s", trf("{} passes, {} draws, {} dispatches", n.passes, n.draws, n.dispatches).c_str());
+    if (n.gpuMs >= 0) {
+        ImGui::SameLine();
+        const float share = tree_.totalGpuMs() > 0 ? n.gpuMs / tree_.totalGpuMs() * 100.0f : 0.0f;
+        ImGui::TextDisabled("%s", trf("| GPU {:.3f} ms ({:.1f} % of the frame)", n.gpuMs, share).c_str());
+    }
+    if (n.warning) ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s", tr("Inside: snapshots skipped or native commands"));
+    // the most expensive things directly inside
+    std::vector<uint32_t> children(n.children.begin(), n.children.end());
+    std::sort(children.begin(), children.end(), [&](uint32_t a, uint32_t b) { return tree_.node(a).gpuMs > tree_.node(b).gpuMs; });
+    if (!children.empty() && ImGui::BeginTable("inside", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV, ImVec2(0, std::min(200.0f, 24.0f + 20.0f * static_cast<float>(children.size()))))) {
+        ImGui::TableSetupColumn(tr("Inside"));
+        ImGui::TableSetupColumn(tr("GPU"), ImGuiTableColumnFlags_WidthFixed, 80);
+        ImGui::TableSetupColumn(tr("Draws / dispatches"), ImGuiTableColumnFlags_WidthFixed, 120);
+        ImGui::TableHeadersRow();
+        for (uint32_t c : children) {
+            const render::CaptureTreeNode& cn = tree_.node(c);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::PushID(static_cast<int>(c));
+            if (ImGui::Selectable(nodeLabel(c).c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) {
+                selectNode(c, true);
+                revealNode(c);
+            }
+            ImGui::PopID();
+            ImGui::TableNextColumn();
+            if (cn.gpuMs >= 0) ImGui::Text("%.3f ms", cn.gpuMs);
+            ImGui::TableNextColumn();
+            ImGui::Text("%u / %u", cn.draws, cn.dispatches);
+        }
+        ImGui::EndTable();
+    }
+}
+
+// ---- navigation
+
+// Shows a texture of the graph in the Textures tab at a moment of the frame: with no pass selected,
+// the last pass that wrote it is selected (its state after it).
+void FrameDebuggerView::showTexture(uint32_t resource, Moment moment) {
+    const CaptureGraph* g = graph();
+    if (!g || resource >= g->resources.size()) return;
+    if (g->resources[resource].buffer) {
+        showBuffer(resource, g->resources[resource].bufferHandle, 0);
+        return;
+    }
+    if (!pass()) {
+        uint32_t writer = UINT32_MAX;
+        for (const auto& [pi, snap] : g->resources[resource].history)
+            if (pi != UINT32_MAX && pi < g->passes.size()) writer = pi;
+        if (writer != UINT32_MAX) {
+            selectEvent(writer, UINT32_MAX);
+            revealNode(selectedNode());
+            moment = Moment::AfterPass;
+        } else {
+            moment = Moment::StartOfFrame;
+        }
+    }
+    choosePreviewResource(main_, resource);  // an explicit "Show" replaces a pinned texture too
+    moment_ = moment;
+    requestedTab_ = Tab::Textures;
+    highlightUntil_ = static_cast<float>(ImGui::GetTime()) + 0.6f;
+}
+
+void FrameDebuggerView::showLiveTexture(rhi::Texture tex) {
+    main_.resource = UINT32_MAX;
+    main_.live = tex;  // a texture outside the graph (materials): as it is now, while it is the same object
+    auto ti = capture_->textures.find(tex.value);
+    main_.liveSerial = ti != capture_->textures.end() ? ti->second.serial : 0;
+    main_.rangeDone = false;
+    requestedTab_ = Tab::Textures;
+    highlightUntil_ = static_cast<float>(ImGui::GetTime()) + 0.6f;
+}
+
+void FrameDebuggerView::showBuffer(uint32_t resource, rhi::Buffer buffer, uint64_t offset) {
+    bufferResource_ = resource;
+    bufferHandle_ = buffer;
+    bufferOffset_ = offset;
+    requestedTab_ = Tab::Buffers;
+    highlightUntil_ = static_cast<float>(ImGui::GetTime()) + 0.6f;
 }
 
 std::string FrameDebuggerView::resourceLabel(uint32_t resource) const {
@@ -1011,7 +936,7 @@ std::string FrameDebuggerView::resourceLabel(uint32_t resource) const {
 
 void FrameDebuggerView::drawTextureTab() {
     const CaptureGraph& g = *graph();
-    const CapturePass& p = *pass();
+    const CapturePass* selectedPass = pass();
     // which texture
     ImGui::SetNextItemWidth(std::max(200.0f, ImGui::GetContentRegionAvail().x * 0.45f));
     const std::string current = main_.live ? capture_->textureName(main_.live) + " " + tr("(not in the graph)") : resourceLabel(main_.resource);
@@ -1021,11 +946,13 @@ void FrameDebuggerView::drawTextureTab() {
             const std::string text = resourceLabel(r) + (why ? std::string("  — ") + why : "");
             if (ImGui::Selectable((text + "##" + std::to_string(r)).c_str(), main_.resource == r)) choosePreviewResource(main_, r);
         };
-        ImGui::SeparatorText(tr("Written by this pass"));
-        for (uint32_t r : p.written) item(r, nullptr);
-        ImGui::SeparatorText(tr("Used by this pass"));
-        for (const render::RGResourceUse& u : p.uses)
-            if (!u.write) item(u.resource, usageName(u.usage));
+        if (selectedPass) {
+            ImGui::SeparatorText(tr("Written by this pass"));
+            for (uint32_t r : selectedPass->written) item(r, nullptr);
+            ImGui::SeparatorText(tr("Used by this pass"));
+            for (const render::RGResourceUse& u : selectedPass->uses)
+                if (!u.write) item(u.resource, usageName(u.usage));
+        }
         ImGui::SeparatorText(tr("Every texture of the frame"));
         for (uint32_t r = 0; r < g.resources.size(); ++r) item(r, nullptr);
         ImGui::EndCombo();
@@ -1054,7 +981,7 @@ void FrameDebuggerView::drawTextureTab() {
     }
 
     if (main_.resource == UINT32_MAX && !main_.live) {
-        ImGui::TextDisabled("%s", tr("This pass writes no texture. Choose one above."));
+        ImGui::TextDisabled("%s", selectedPass ? tr("This pass writes no texture. Choose one above.") : tr("Choose a texture above (its state at the end of the frame), or select a pass in the tree."));
         return;
     }
     const uint32_t snap = main_.snapshot;
@@ -1316,7 +1243,7 @@ void FrameDebuggerView::drawPassTab() {
             ImGui::TextUnformatted(declared ? tr("yes") : tr("no"));
             ImGui::TableNextColumn();
             ImGui::PushID(static_cast<int>(r));
-            if (!g.resources[r].buffer && ImGui::SmallButton(tr("Show"))) choosePreviewResource(main_, r);
+            if (ImGui::SmallButton(tr("Show"))) showTexture(r, Moment::AfterPass);
             ImGui::PopID();
         };
         for (const render::RGResourceUse& u : p.uses) row(u.resource, usageName(u.usage), true);
@@ -1381,12 +1308,7 @@ void FrameDebuggerView::drawResourcesTab() {
         ImGui::TextWrapped("%s", writers.c_str());
         ImGui::TableNextColumn();
         ImGui::PushID(static_cast<int>(i));
-        if (!r.buffer && ImGui::SmallButton(tr("Show"))) choosePreviewResource(main_, i);
-        if (r.buffer && ImGui::SmallButton(tr("Show"))) {
-            bufferResource_ = i;
-            bufferHandle_ = r.bufferHandle;
-            bufferOffset_ = 0;
-        }
+        if (ImGui::SmallButton(tr("Show"))) showTexture(i, pass() ? Moment::AfterPass : Moment::AfterPass);
         ImGui::SameLine();
         if (ImGui::SmallButton(tr("Filter"))) filterResource_ = i;
         ImGui::PopID();

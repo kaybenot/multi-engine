@@ -294,6 +294,7 @@ bool Sky::record(const Inputs& in) {
         return false;
     }
     RenderGraph& g = *in.graph;
+    RGGroup group(g, "Sky");  // LUTs, cubemap, harmonics, aerial perspective (the Frame Debugger, the GPU track)
     PostProcess& post = *post_;
     post.beginFrame(in.frameIndex);
     const bool physical = type == SkyType::Physical;

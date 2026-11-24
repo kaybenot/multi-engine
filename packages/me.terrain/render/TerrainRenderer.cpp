@@ -802,6 +802,7 @@ bool TerrainRenderer::prepare(const Inputs& in) {
     // ---- what brushes changed this frame, before anything draws terrains
     if (!uploads_.empty()) {
         const rhi::Buffer staging = f.staging.buffer;
+        RGGroup group(*in.graph, "Terrain");
         in.graph->addPass("Terrain Upload", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes images the graph does not track
             std::vector<Upload> uploads = uploads_;

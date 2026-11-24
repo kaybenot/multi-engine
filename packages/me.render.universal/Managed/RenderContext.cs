@@ -166,6 +166,39 @@ public readonly unsafe struct RenderContext
         using var n = new NativeText(passName);
         Native.meRenderBlit(_ctx, n.Ptr, source.Id, destination.Id);
     }
+
+    /// <summary>
+    /// A group of passes: every pass added until the returned scope is disposed belongs to it. The Frame Debugger shows it as a
+    /// node of its tree, the profiler's GPU track as a span over its passes. Groups nest; every feature already has a group named
+    /// after its entry.
+    /// </summary>
+    /// <example><code>
+    /// using (ctx.Group("Outline"))
+    /// {
+    ///     ctx.DrawRenderers("Outline Mask", mask);
+    ///     ctx.FullScreen("Outline Blur", blur, maskTexture, ctx.CameraColor);
+    /// }
+    /// </code></example>
+    /// <param name="name">Shown in the Frame Debugger and the profiler.</param>
+    /// <returns>The scope; dispose it (using) to close the group.</returns>
+    public GroupScope Group(string name)
+    {
+        using var n = new NativeText(name);
+        Native.meRenderBeginGroup(_ctx, n.Ptr);
+        return new GroupScope(_ctx);
+    }
+
+    /// <summary>A group of passes opened by <see cref="Group"/>; closed when disposed.</summary>
+    public readonly struct GroupScope : IDisposable
+    {
+        private readonly void* _ctx;
+        internal GroupScope(void* ctx) => _ctx = ctx;
+        /// <summary>Closes the group.</summary>
+        public void Dispose()
+        {
+            if (_ctx != null) Native.meRenderEndGroup(_ctx);
+        }
+    }
 }
 
 /// <summary>The renderer a feature instance belongs to: creates materials for it.</summary>

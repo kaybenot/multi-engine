@@ -576,6 +576,7 @@ void ScreenEffects::depthToEye(const Mat4& invProj, float out[4]) {
 void ScreenEffects::recordDepthRange(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& invProj, float nearPlane,
                                      float shadowDistance) {
     if (!ready_ || !depth || frameIndex >= rhi::Device::kFramesInFlight) return;
+    RGGroup group(g, "Depth Range");
     const rhi::Pipeline pipeline = post_->computePipeline("shadowfx.csDepthRange");
     if (!pipeline) return;
     TargetState& t = targets_[target];
@@ -746,6 +747,7 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
     t.aoActive = false;
     if (!ready_ || !depth || !normals) return;
     ME_PROFILE_SCOPE("Render: ambient occlusion");
+    RGGroup group(g, "GTAO");
     const RGTextureDesc full = g.desc(depth);
     const uint32_t w = std::max(1u, full.width / 2), h = std::max(1u, full.height / 2);
     if (!ensure(t.ao, "AO", w, h, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA16Float, rhi::VisualizeHint::Mask)) return;

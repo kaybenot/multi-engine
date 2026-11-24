@@ -310,6 +310,7 @@ bool Fog::record(const Inputs& in) {
     fd[13] = static_cast<float>(in.height) / static_cast<float>(gy * tile);
 
     RenderGraph& g = *in.graph;
+    RGGroup group(g, "Volumetric Fog");
     post_->beginFrame(in.frameIndex);
     beginFrame(in.frameIndex);
     FrameResources& fr = frames_[in.frameIndex];

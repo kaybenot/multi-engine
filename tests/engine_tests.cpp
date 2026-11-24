@@ -2406,7 +2406,7 @@ static void testProfilerDetails() {
             const int64_t t = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             CHECK(profiling::gpuTimeline());
             profiling::gpuZone({"Test GPU pass", "Test graph", 0, t - 2000, t - 500});
-            profiling::gpuZone({"Test GPU group", "Test graph", 1, t - 1800, t - 900});
+            profiling::gpuZone({"Test GPU group", "Test graph", 1, t - 1800, t - 900, profiling::GpuZoneKind::Label});
         }
         if (profiling::Sink* s = profiling::sink()) {  // what a C# zone sends: managed bytes
             s->begin(profiling::zoneSite("CSharpZone", "Scripts/Game.cs", 42, "Tick"));

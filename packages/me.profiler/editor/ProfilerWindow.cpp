@@ -492,8 +492,8 @@ void ProfilerEditor::drawTimeline(const profiler::Frame& frame) {
     if (hoveredGpu) {
         // a label group belongs to the pass around it (the pass opens in the Frame Debugger)
         const profiler::GpuZone* pass = hoveredGpu;
-        for (size_t i = static_cast<size_t>(hoveredGpu - capture_.gpuZones.data()); pass->depth > 0 && i-- > 0;)
-            if (capture_.gpuZones[i].track == hoveredGpu->track && capture_.gpuZones[i].depth == 0 && capture_.gpuZones[i].end >= hoveredGpu->end)
+        for (size_t i = static_cast<size_t>(hoveredGpu - capture_.gpuZones.data()); pass->kind == 1 && i-- > 0;)
+            if (capture_.gpuZones[i].track == hoveredGpu->track && capture_.gpuZones[i].kind == 0 && capture_.gpuZones[i].end >= hoveredGpu->end)
                 pass = &capture_.gpuZones[i];
         const double ms = static_cast<double>(hoveredGpu->duration()) / 1e6;
         std::string text = std::format("{}\n{} ({})\n{}", capture_.names[hoveredGpu->name], formatMs(ms), tr("GPU"), trf("Graph: {}", capture_.names[hoveredGpu->track]));

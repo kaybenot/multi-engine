@@ -206,6 +206,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     }
     ME_PROFILE_SCOPE("Render: screen-space GI");
     RenderGraph& g = *in.graph;
+    RGGroup group(g, "SSGI");
     const Quality q = qualityFor(in.quality);
     const RGTextureDesc full = g.desc(in.pyramid);
     const uint32_t lw = std::max(1u, (full.width + q.divisor - 1) / q.divisor), lh = std::max(1u, (full.height + q.divisor - 1) / q.divisor);

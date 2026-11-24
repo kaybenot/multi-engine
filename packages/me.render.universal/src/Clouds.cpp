@@ -326,6 +326,7 @@ bool Clouds::record(const Inputs& in) {
     ME_PROFILE_SCOPE("Render: clouds");
     TargetState& t = state ? *state : targets_[in.target];
     RenderGraph& g = *in.graph;
+    RGGroup group(g, "Clouds");
     post_->beginFrame(in.frameIndex);
     beginFrame(in.frameIndex);
 

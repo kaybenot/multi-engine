@@ -176,6 +176,10 @@ extern "C" ME_EXPORT void meRenderBlit(void* c, const char* pass, uint32_t sourc
     ctxOf(c).blit(pass ? pass : "Blit", texture(source), texture(destination));
 }
 
+// groups of passes (RenderContext.Group in C#): the Frame Debugger's tree, the profiler's GPU track
+extern "C" ME_EXPORT void meRenderBeginGroup(void* c, const char* name) { ctxOf(c).graph().beginGroup(name ? name : "Group"); }
+extern "C" ME_EXPORT void meRenderEndGroup(void* c) { ctxOf(c).graph().endGroup(); }
+
 // ---------------------------------------------------------------------------- materials (renderer = SceneRenderer*)
 
 extern "C" ME_EXPORT uint32_t meRenderMaterialCreate(void* renderer, uint64_t asset) {

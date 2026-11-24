@@ -572,6 +572,7 @@ bool PostProcess::record(const Inputs& in) {
     };
 
     // ---- exposure: clear the histogram, fill it, average + adapt, copy for the CPU
+    g.beginGroup("Exposure");
     if (t.reset || in.resetExposure) {
         g.addPass("Exposure Reset", RGPassType::Transfer, [&](RGBuilder& b) -> RGExecute {
             b.write(exposureBuf, RGUsage::TransferDst);
@@ -627,9 +628,12 @@ bool PostProcess::record(const Inputs& in) {
         t.readbackWritten[in.frameIndex] = true;
     }
 
+    g.endGroup();  // Exposure
+
     // ---- bloom: down the chain from half (or quarter) resolution, then back up
     RGTexture bloomResult;
     if (bloom) {
+        RGGroup bloomGroup(g, "Bloom");
         const uint32_t divisor = quality.highQualityBloom ? 2u : 4u;
         std::vector<RGTexture> down, up;
         uint32_t w = std::max(width / divisor, 1u), h = std::max(height / divisor, 1u);
@@ -865,6 +869,7 @@ RGTexture PostProcess::recordCameraMotion(const TemporalInputs& in) {
 RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     if (!ready_ || !in.graph || !in.color || !in.depth || !in.motion || !in.outputWidth || !in.outputHeight) return {};
     RenderGraph& g = *in.graph;
+    RGGroup group(g, "TAA");
     beginFrame(in.frameIndex);
     const rhi::Pipeline pipeline = computePipeline("taa.csTaa");
     if (!pipeline) return {};
