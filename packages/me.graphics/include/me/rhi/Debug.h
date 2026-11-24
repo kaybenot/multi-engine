@@ -153,6 +153,12 @@ struct PipelineInfo {
     /// The shaders as they were when the pipeline was made (modules are destroyed right after).
     ShaderInfo vertexShader, fragmentShader, computeShader;
     std::string createdAt;
+    /// How it was made (docs/design/pipeline-cache.md): its key, the device frame, the compile time on the
+    /// frame's thread (< 0: compiled in the background), the device's phase then.
+    uint64_t key = 0;
+    uint64_t createdFrame = 0;
+    double compileMs = -1.0;
+    PipelinePhase phase = PipelinePhase::Loading;
 };
 struct SetInfo {
     uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
@@ -174,6 +180,8 @@ public:
     void addPipelineLayout(PipelineLayout l, const PipelineLayoutDesc& desc);
     void addGraphicsPipeline(Pipeline p, const GraphicsPipelineDesc& desc, const std::source_location& where);
     void addComputePipeline(Pipeline p, const ComputePipelineDesc& desc, const std::source_location& where);
+    /// How a pipeline just added was made (Device's wrappers).
+    void notePipelineCreation(Pipeline p, uint64_t key, uint64_t frame, double compileMs, PipelinePhase phase);
     void addSetPool(ResourceSetPool pool, bool freeable);
     void addSet(ResourceSet set, ResourceSetPool pool, ResourceSetLayout layout);
     void writeSet(ResourceSet set, std::span<const ResourceWrite> writes);

@@ -14,8 +14,13 @@
 //  - kFramesInFlight frames are recorded while the GPU works on previous ones. Resources that a
 //    frame may still use are destroyed through defer(), never immediately.
 //  - Command lists are translated in one call (record()): one vkCmd* per command.
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <volk.h>
@@ -23,6 +28,7 @@
 
 #include "me/render/WindowBackend.h"
 #include "me/rhi/CommandList.h"
+#include "me/rhi/PipelineCacheFile.h"
 #include "me/rhi/Rhi.h"
 
 struct SDL_Window;
@@ -82,7 +88,13 @@ public:
     void destroyPipelineLayoutImpl(rhi::PipelineLayout layout) override;
     rhi::Pipeline createGraphicsPipelineImpl(const rhi::GraphicsPipelineDesc& desc) override;
     rhi::Pipeline createComputePipelineImpl(const rhi::ComputePipelineDesc& desc) override;
+    rhi::Pipeline createGraphicsPipelineAsyncImpl(const rhi::GraphicsPipelineDesc& desc) override;
+    rhi::Pipeline createComputePipelineAsyncImpl(const rhi::ComputePipelineDesc& desc) override;
     void destroyPipelineImpl(rhi::Pipeline pipeline) override;
+    bool savePipelineCache() override;
+    void clearPipelineCache() override;
+    rhi::PipelineCacheInfo pipelineCacheInfo() const override;
+    void setPipelineCacheDirectory(const std::string& directory, const std::string& contentVersion) override;
     rhi::ResourceSetPool createSetPoolImpl(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) override;
     void destroySetPoolImpl(rhi::ResourceSetPool pool) override;
     void resetSetPoolImpl(rhi::ResourceSetPool pool) override;
@@ -133,6 +145,7 @@ public:
     bool dynamicRendering() const { return useDynamicRendering_; }
     VkRenderPass swapchainRenderPass() const { return swapchainPass_; }
     VkBuffer nativeBuffer(rhi::Buffer buffer) const;
+    VkPipeline nativePipeline(rhi::Pipeline pipeline) const;  // VK_NULL_HANDLE while it compiles
 
 private:
     struct FrameData {
@@ -162,6 +175,32 @@ private:
     VkRenderPass compatiblePass(std::span<const rhi::Format> colors, rhi::Format depth, uint32_t samples);
     VkFramebuffer framebufferFor(VkRenderPass pass, const VkImageView* views, uint32_t count, uint32_t width, uint32_t height);
     void beginLegacyPass(VkCommandBuffer cmd, const rhi::RenderingInfo& info);
+    std::mutex passMutex_;  // compatiblePass() runs on the pipeline threads too
+
+    // ---- pipelines (VulkanPipelines.cpp; docs/design/pipeline-cache.md)
+    // The compile itself (any thread). cacheHit: creation feedback (1 / 0 / -1 unknown).
+    VkPipeline compileGraphics(const rhi::GraphicsPipelineDesc& desc, int8_t& cacheHit);
+    VkPipeline compileCompute(const rhi::ComputePipelineDesc& desc, int8_t& cacheHit);
+    // Shader modules and layouts a background compile still uses are destroyed after it.
+    void retainForJob(uint64_t shaderA, uint64_t shaderB, uint64_t layout);
+    void releaseAfterJob(uint64_t shaderA, uint64_t shaderB, uint64_t layout);
+    bool postponeDestroy(uint64_t handle, bool layout);  // true: destroyed later by the job
+    std::mutex jobUsesMutex_;
+    std::unordered_map<uint64_t, int> jobUses_;            // shader module / layout -> compiles using it
+    std::unordered_set<uint64_t> doomedShaders_, doomedLayouts_;  // destroyed once no compile uses them
+    // The persistent pipeline cache
+    void loadPipelineCache();
+    rhi::pipeline_cache::Identity cacheIdentity() const;
+    void maybeSavePipelineCache();  // endFrame: in the background when there are new pipelines
+    bool writePipelineCache();
+    VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
+    mutable std::mutex cacheMutex_;
+    rhi::PipelineCacheInfo cacheInfo_;
+    std::string cachePath_;
+    std::chrono::steady_clock::time_point lastCacheSave_{};
+    std::atomic<bool> cacheSaveQueued_{false};
+    bool creationFeedback_ = false;   // Vulkan 1.3: VkPipelineCreationFeedback
+    bool skipGraphics_ = false, skipCompute_ = false;  // record(): the bound pipeline failed to compile
     void legacyBarrier(VkCommandBuffer cmd, const uint8_t* data);
 
     SDL_Window* window_ = nullptr;

@@ -9,6 +9,9 @@ me_add_package(
     SOURCES
         src/Rhi.cpp
         src/RhiDebug.cpp
+        src/PipelineLibrary.cpp
+        src/PipelineCacheFile.cpp
+        src/VulkanPipelineCache.cpp
         src/ExternalCapture.cpp
         src/CaptureTree.cpp
         src/FrameCapture.cpp

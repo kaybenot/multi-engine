@@ -457,6 +457,12 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     caps_.debugMarkers = debugUtils_ && vkCmdBeginDebugUtilsLabelEXT && vkSetDebugUtilsObjectNameEXT;
     caps_.frameCapture = settings_.frameCapture;
     caps_.frameCaptureReplay = settings_.frameCapture;
+    // pipelines: compiled on the pipeline threads when asked, through one persistent cache
+    caps_.backgroundPipelines = true;
+    creationFeedback_ = apiVersion_ >= VK_API_VERSION_1_3;  // VkPipelineCreationFeedback is core in 1.3
+    caps_.pipelineFeedback = creationFeedback_;
+    setPipelineThreads(settings_.pipelineCache.threads);
+    loadPipelineCache();
     if (!createSwapchain(error)) return false;
     logInfo("Vulkan: {} (Vulkan {}, tier {}: {}; {}, {}; validation {})", gpuName_, versionText(chosen.apiVersion), rhi::tierName(caps_.tier),
             caps_.tierReason, useDynamicRendering_ ? "dynamic rendering" : "render passes", useSync2_ ? "synchronization2" : "classic barriers",
@@ -786,6 +792,8 @@ void VulkanContext::endFrame(const Frame& frame) {
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swapchainDirty_ = true;
     ++frameNumber_;
+    beginPipelineFrame();      // the frame's pipeline counters (performance statistics, profiler)
+    maybeSavePipelineCache();  // new pipelines: written in the background every 30 s at most
 }
 
 void VulkanContext::defer(std::function<void()> fn) { frames_[frameIndex_].deletions.push_back(std::move(fn)); }
@@ -946,6 +954,7 @@ VulkanContext::~VulkanContext() { shutdown(); }
 void VulkanContext::shutdown() {
     if (!instance_) return;
     if (device_) {
+        stopPipelineThreads();  // background compiles finish (they use the device and the cache)
         vkDeviceWaitIdle(device_);
         for (int pass = 0; pass < 2; ++pass)  // a deletion may defer more work
             for (FrameData& f : frames_) {
@@ -970,6 +979,19 @@ void VulkanContext::shutdown() {
         renderPasses_.clear();
         if (swapchainPass_) vkDestroyRenderPass(device_, swapchainPass_, nullptr);
         swapchainPass_ = VK_NULL_HANDLE;
+        if (pipelineCache_) {
+            if (pipelinesSinceSave() > 0) writePipelineCache();
+            vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
+            pipelineCache_ = VK_NULL_HANDLE;
+        }
+        {
+            std::lock_guard lock(jobUsesMutex_);  // postponed destructions (no compile is left)
+            for (uint64_t h : doomedShaders_) vkDestroyShaderModule(device_, reinterpret_cast<VkShaderModule>(static_cast<uintptr_t>(h)), nullptr);
+            for (uint64_t h : doomedLayouts_) vkDestroyPipelineLayout(device_, reinterpret_cast<VkPipelineLayout>(static_cast<uintptr_t>(h)), nullptr);
+            doomedShaders_.clear();
+            doomedLayouts_.clear();
+            jobUses_.clear();
+        }
         if (allocator_) vmaDestroyAllocator(allocator_);
         vkDestroyDevice(device_, nullptr);
     }

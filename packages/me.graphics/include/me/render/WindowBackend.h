@@ -46,6 +46,19 @@ struct ContextSettings {
     /// (TransferSrc) and captured passes can be replayed. The editor turns it on; game builds with
     /// --frame-capture.
     bool frameCapture = false;
+    /// The persistent pipeline cache (docs/design/pipeline-cache.md): compiled pipelines kept on disk
+    /// between runs, so the second start does not compile again. Empty directory: no cache. The
+    /// game client puts it in the player's data folder (never the game's folder), the editor in the
+    /// project's Library/ShaderCache.
+    struct PipelineCache {
+        std::string directory;
+        /// The game's version (or anything that should start a fresh cache when it changes).
+        std::string contentVersion;
+        /// Larger caches are not written; the next run starts empty and writes a smaller one.
+        uint64_t maxBytes = 256ull << 20;
+        /// Threads compiling background pipelines (0 = automatic).
+        unsigned threads = 0;
+    } pipelineCache;
 };
 
 /// One graphics API behind an AppWindow (see the top of this file).

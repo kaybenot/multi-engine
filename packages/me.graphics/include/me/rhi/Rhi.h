@@ -15,6 +15,7 @@
 //
 // No virtual call and no backend branch per command: CommandList (CommandList.h) only appends
 // plain commands to a reused buffer; the backend translates a whole list in one call.
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -366,6 +367,31 @@ struct BlendState {
     ColorMask writeMask = kColorAll;
 };
 
+/// How a pipeline is made (GraphicsPipelineDesc::mode, ComputePipelineDesc::mode; docs/design/pipeline-cache.md).
+/// Compiling a pipeline (the driver turns SPIR-V into GPU code) can take tens of milliseconds on a
+/// cold cache; Background moves that off the calling thread.
+enum class PipelineMode : uint8_t {
+    Default,     ///< Immediate, or Background inside an AsyncPipelines scope
+    Immediate,   ///< compiled in the create call
+    Background,  ///< compiled on the pipeline threads: the handle is valid at once, pipelineReady() says
+                 ///< when it is compiled; a frame that binds it earlier waits for it when it is submitted
+};
+
+/// What a pipeline handle points at on every backend (the first member of the backend's record):
+/// whether it can be used. Read with pipelineReady() (one atomic load: fine per draw batch).
+struct PipelineRecordBase {
+    enum Status : uint8_t { Ready = 0, Pending = 1, Failed = 2 };
+    std::atomic<uint8_t> status{Ready};
+};
+/// The pipeline is compiled (always true for Immediate pipelines; false for none and failed ones).
+inline bool pipelineReady(Pipeline p) {
+    return p && reinterpret_cast<const PipelineRecordBase*>(p.value)->status.load(std::memory_order_acquire) == PipelineRecordBase::Ready;
+}
+/// Compiling the pipeline failed (a Background pipeline whose compile failed: draws with it are skipped).
+inline bool pipelineFailed(Pipeline p) {
+    return p && reinterpret_cast<const PipelineRecordBase*>(p.value)->status.load(std::memory_order_acquire) == PipelineRecordBase::Failed;
+}
+
 // Viewport and scissor are always dynamic (set by the render graph for raster passes).
 struct GraphicsPipelineDesc {
     ShaderModule vertex;
@@ -391,6 +417,7 @@ struct GraphicsPipelineDesc {
     Format depthFormat = Format::Undefined;
     const char* name = nullptr;
     uint64_t asset = 0;  // the asset it was made from (Shader Graph, VFX Graph), 0 = engine shaders
+    PipelineMode mode = PipelineMode::Default;
 };
 
 struct ComputePipelineDesc {
@@ -399,6 +426,55 @@ struct ComputePipelineDesc {
     PipelineLayout layout;
     const char* name = nullptr;
     uint64_t asset = 0;  // the asset it was made from (VFX Graph), 0 = engine shaders
+    PipelineMode mode = PipelineMode::Default;
+};
+
+/// When pipelines are being made (Device::setPipelinePhase): pipelines compiled while the game is
+/// played are counted, logged and recorded (docs/design/pipeline-cache.md).
+enum class PipelinePhase : uint8_t {
+    Loading,   ///< start-up, loading screens, warm-up: making pipelines is expected
+    Gameplay,  ///< the game is played: a pipeline made now may stutter (warning, statistics)
+    Editing,   ///< the editor outside Play: counted, not warned about
+};
+const char* pipelinePhaseName(PipelinePhase phase);
+
+/// Pipelines made by a device (Device::pipelineStats). Counts since the device was created.
+struct PipelineStats {
+    uint64_t created = 0;            ///< every pipeline made (immediate + background)
+    uint64_t background = 0;         ///< of them compiled on the pipeline threads
+    uint64_t duringGameplay = 0;     ///< compiled on the calling thread (or waited for) in PipelinePhase::Gameplay
+    uint64_t cacheHits = 0;          ///< the driver found it in the pipeline cache (Vulkan 1.3 creation feedback)
+    uint64_t cacheMisses = 0;        ///< compiled from scratch (known only with creation feedback)
+    uint64_t waits = 0;              ///< a frame waited at submit for a background pipeline
+    double compileMs = 0;            ///< total time spent compiling (all threads)
+    uint32_t pending = 0;            ///< background pipelines not compiled yet
+    uint32_t createdLastFrame = 0;   ///< made on the calling thread during the last frame
+    double createdLastFrameMs = 0;   ///< what that cost the frame (ms)
+};
+
+/// One pipeline made (Device::recentPipelines): debugging tools, the "created during gameplay" log.
+struct PipelineEvent {
+    std::string name;
+    uint64_t key = 0;        ///< what determines it (pipelineKey of the description)
+    double ms = 0;           ///< compile time
+    uint64_t frame = 0;      ///< Device::frameNumber() when it was made
+    PipelinePhase phase = PipelinePhase::Loading;
+    bool background = false; ///< compiled on the pipeline threads (else on the calling thread)
+    bool waited = false;     ///< a frame waited for it at submit
+    int8_t cacheHit = -1;    ///< 1 hit, 0 miss, -1 unknown
+    std::string createdAt;   ///< the code that asked for it (file:line)
+};
+
+/// The persistent pipeline cache of a device (Vulkan: VkPipelineCache in a file; docs/design/pipeline-cache.md).
+struct PipelineCacheInfo {
+    bool enabled = false;      ///< a directory was given (ContextSettings::pipelineCache)
+    bool loaded = false;       ///< a valid file was read at start
+    bool firstLaunch = true;   ///< no usable file: new GPU, driver, game version, or never run
+    std::string path;          ///< the file of this GPU
+    std::string status;        ///< e.g. "loaded (12.3 MB)", "no file", "other driver", "damaged"
+    uint64_t loadedBytes = 0;  ///< size of the data read at start
+    uint64_t savedBytes = 0;   ///< size of the data last written
+    uint64_t saves = 0;        ///< writes so far
 };
 
 // One write into a resource set (a descriptor update).
@@ -571,6 +647,11 @@ struct Caps {
     bool frameCapture = false;
     // A captured pass can be replayed up to one of its commands (Frame Debugger, pixel history).
     bool frameCaptureReplay = false;
+    // Pipelines can be compiled on other threads (PipelineMode::Background). Vulkan: yes; WebGPU: no
+    // (the native pipelines are made when first drawn, docs/design/pipeline-cache.md).
+    bool backgroundPipelines = false;
+    // The driver tells whether a pipeline came from its cache (Vulkan 1.3 / VK_EXT_pipeline_creation_feedback).
+    bool pipelineFeedback = false;
 };
 
 /// The file suffix of the engine's compiled shaders for a device: ".spv" (Vulkan, Full tier),
@@ -636,6 +717,43 @@ public:
     Pipeline createGraphicsPipeline(const GraphicsPipelineDesc& desc, std::source_location where = std::source_location::current());
     Pipeline createComputePipeline(const ComputePipelineDesc& desc, std::source_location where = std::source_location::current());
     void destroyPipeline(Pipeline pipeline);  // deferred
+
+    // ---- pipeline compilation, cache and statistics (docs/design/pipeline-cache.md)
+    /// What determines a pipeline: its shaders' code, entry points, layout and state (a 64-bit
+    /// hash, stable between runs). Shown in logs and debugging tools.
+    uint64_t pipelineKey(const GraphicsPipelineDesc& desc) const;
+    uint64_t pipelineKey(const ComputePipelineDesc& desc) const;
+    /// Background pipelines this device can compile (false: every pipeline is made in the create call).
+    bool backgroundPipelines() const { return caps_.backgroundPipelines; }
+    /// Background pipelines not compiled yet.
+    uint32_t pendingPipelines() const;
+    /// Waits until every background pipeline is compiled (or `timeoutMs`; < 0 = no limit). True when none is left.
+    bool waitPipelines(double timeoutMs = -1.0);
+    /// Threads compiling background pipelines (0 = automatic: the CPU's threads less two, 1..8).
+    void setPipelineThreads(unsigned count);
+    unsigned pipelineThreads() const;
+    void setPipelinePhase(PipelinePhase phase);
+    /// Log a warning for every pipeline compiled during gameplay ("add it to the warm-up"). On by
+    /// default; game builds keep it for development builds only (the client turns it off).
+    void setPipelineWarnings(bool on);
+    PipelinePhase pipelinePhase() const { return phase_.load(std::memory_order_relaxed); }
+    PipelineStats pipelineStats() const;
+    /// The latest pipelines made (newest last; at most 64), only those made in Gameplay when asked.
+    std::vector<PipelineEvent> recentPipelines(bool gameplayOnly = false) const;
+    /// Writes the persistent cache now (after a warm-up). False when there is none or writing failed.
+    virtual bool savePipelineCache() { return false; }
+    /// Forgets the persistent cache: deletes the file; the next start is a first launch.
+    virtual void clearPipelineCache() {}
+    virtual PipelineCacheInfo pipelineCacheInfo() const { return {}; }
+    /// Moves the persistent cache to another folder (the editor opened another project: its
+    /// Library/ShaderCache): what was compiled so far is written to the old folder, the new folder's
+    /// file is read and merged in. Empty: no persistent cache from now on.
+    virtual void setPipelineCacheDirectory(const std::string& directory, const std::string& contentVersion) {
+        (void)directory;
+        (void)contentVersion;
+    }
+    /// Backends: once per frame (after presenting) — rolls the per-frame pipeline counters.
+    void beginPipelineFrame();
 
     // ---- resource sets
     // freeable: sets can be freed one by one (freeSet), else only all at once (resetSetPool).
@@ -739,6 +857,32 @@ protected:
     virtual ResourceSet allocateSetImpl(ResourceSetPool pool, ResourceSetLayout layout) = 0;
     virtual void freeSetImpl(ResourceSetPool pool, ResourceSet set) = 0;
     virtual void updateSetImpl(ResourceSet set, std::span<const ResourceWrite> writes) = 0;
+    // Background compilation (Caps::backgroundPipelines): a record in the Pending state whose
+    // compile job the backend gives to runPipelineJob(). Backends without it never get these calls.
+    virtual Pipeline createGraphicsPipelineAsyncImpl(const GraphicsPipelineDesc& desc) { return createGraphicsPipelineImpl(desc); }
+    virtual Pipeline createComputePipelineAsyncImpl(const ComputePipelineDesc& desc) { return createComputePipelineImpl(desc); }
+    /// Backends: queue a compile job on the pipeline threads. `job` returns the compile time (ms) and
+    /// whether the driver's cache had it (1 / 0 / -1 unknown). The job id lets waitPipelineJob() run
+    /// it on the calling thread when it has not started yet (a frame that needs it now).
+    struct PipelineJobResult {
+        double ms = 0;
+        int8_t cacheHit = -1;
+        bool ok = true;
+    };
+    uint64_t queuePipelineJob(std::function<PipelineJobResult()> job);
+    /// Waits for (or runs now) a queued job. Called while translating a command list that binds a
+    /// pipeline still being compiled.
+    void waitPipelineJob(uint64_t job);
+    /// Backends: the persistent cache writes itself in the background (a job on the pipeline threads).
+    void queuePipelineTask(std::function<void()> task);
+    /// Backends: before destroying the device — finishes every job.
+    void stopPipelineThreads();
+    /// Backends that make native pipelines when they are first drawn (WebGPU): one was compiled now.
+    void noteLatePipeline(const char* name, double ms, std::source_location where = std::source_location::current());
+    /// Pipelines made since the cache was last written (the backend writes it when there are new ones).
+    uint64_t pipelinesSinceSave() const;
+    void markPipelineCacheSaved();
+
     // Gives a new object its name in the native API (graphics debuggers). Called only when
     // Caps::debugMarkers is on and the object has a name.
     virtual void nameObject(ObjectType type, uint64_t handle, const char* name) {
@@ -749,12 +893,35 @@ protected:
 
     Caps caps_;
     FrameTimes frameTimes_;
+    int8_t lastCacheHit_ = -1;  // backends: what the last immediate creation reported (1 / 0 / -1 unknown)
     int64_t submitTimes_[kFramesInFlight] = {};  // set by the backends at submit
 
 private:
+    friend class AsyncPipelines;
+    struct PipelineLibrary;  // PipelineLibrary.cpp: keys, statistics, the pipeline threads
+    std::unique_ptr<PipelineLibrary> pipelines_;
+    std::atomic<PipelinePhase> phase_{PipelinePhase::Loading};
+    int asyncScopes_ = 0;  // AsyncPipelines scopes open (the thread that creates pipelines)
+    void notePipeline(Pipeline p, uint64_t key, const char* name, bool background, double ms, int8_t cacheHit, const std::source_location& where);
     std::unique_ptr<DebugRegistry> debug_;
     ResourceSet lastSet_;           // the latest allocateSet: whether it is recorded (updateSet right after skips the registry)
     bool lastSetRecorded_ = false;
+};
+
+/// Pipelines made inside this scope (with PipelineMode::Default) are compiled on the pipeline
+/// threads: a warm-up asks every module for its pipelines inside one, and they compile side by side.
+///
+///   { rhi::AsyncPipelines async(device); renderer.prewarm(...); }  // returns at once
+///   while (device.pendingPipelines()) drawLoadingScreen(...);
+class AsyncPipelines {
+public:
+    explicit AsyncPipelines(Device& device) : device_(device) { ++device_.asyncScopes_; }
+    ~AsyncPipelines() { --device_.asyncScopes_; }
+    AsyncPipelines(const AsyncPipelines&) = delete;
+    AsyncPipelines& operator=(const AsyncPipelines&) = delete;
+
+private:
+    Device& device_;
 };
 
 // What happened when the GPU was lost (VK_ERROR_DEVICE_LOST, a removed device): the last action of

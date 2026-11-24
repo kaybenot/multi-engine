@@ -68,6 +68,26 @@ Choosing it: `ContextSettings::tier` (`TierChoice::Auto` / `Full` / `Compat`), a
 
 Everything goes through `rhi::Device` (`SceneRenderer::device()`, `AppWindow::device()`): `createBuffer`, `createTexture` / `createView`, `createSampler`, `createShader`, `createSetLayout`, `createPipelineLayout`, `createGraphicsPipeline` / `createComputePipeline`, `createSetPool` / `allocateSet` / `updateSet`. Objects that a frame in flight may still use are destroyed later (`destroyBuffer`, `destroyTexture`, `destroyView`, `destroyPipeline` wait for the GPU on their own). `Memory::Upload` buffers stay mapped (`device.mapped(buffer)`); one-off uploads go through `device.immediate([&](rhi::CommandList& cmd) { ... })`.
 
+## Pipelines: background compiles, the cache, statistics
+
+The driver turns SPIR-V into GPU code only in `createGraphicsPipeline` / `createComputePipeline`: on a cold cache that is a few to tens of milliseconds per pipeline. The RHI gives three things (design: `docs/design/pipeline-cache.md`):
+
+- **A persistent cache.** The Vulkan backend uses one `VkPipelineCache`, read at start from `ContextSettings::pipelineCache.directory` (one file per graphics card and tier) and written atomically after a warm-up, in the background at most every 30 s when pipelines were added, and at exit. Another card, driver, game version (`contentVersion`) or a damaged file is simply an empty cache (`device.pipelineCacheInfo().firstLaunch`), never an error. `device.savePipelineCache()`, `clearPipelineCache()`, `setPipelineCacheDirectory()` (the editor after opening a project: `Library/ShaderCache`).
+- **Background compiles.** `desc.mode = rhi::PipelineMode::Background`, or an `rhi::AsyncPipelines` scope (every pipeline made inside it with the `Default` mode): the handle is valid at once, the compile runs on the pipeline threads (`setPipelineThreads`), `rhi::pipelineReady(p)` says when it is done. A frame that binds it earlier waits at submit. `pendingPipelines()`, `waitPipelines()`.
+- **Keys and statistics.** `pipelineKey(desc)`: a hash of everything that decides a pipeline (shader code, entry points, layout, state), stable between runs. `setPipelinePhase(Loading | Gameplay | Editing)`: a pipeline compiled on the frame's thread in the `Gameplay` phase is counted (`pipelineStats().duringGameplay`), listed by `recentPipelines(true)` (name, key, time, the code that asked) and logged as a warning (`setPipelineWarnings`). Profiler: the zone "Pipeline compile" with the name, the threads "Pipelines N", the counter "Pipelines created", the metrics "Pipelines created", "Pipeline compile time", "Pipelines compiling".
+
+```cpp
+{
+    rhi::AsyncPipelines async(device);  // everything below compiles side by side
+    renderer.prewarmEngine();
+    for (uint64_t material : materials) renderer.prewarmMaterial(material);
+}
+while (device.pendingPipelines() > 0) drawLoadingScreen();
+device.setPipelinePhase(rhi::PipelinePhase::Gameplay);
+```
+
+WebGPU makes its native pipelines when they are first drawn (they depend on the bound sets), so there a frame compiles them; they are counted the same way (`noteLatePipeline`). A persistent cache and background compiles for Dawn: open issues in the design document. In a browser the browser manages the shader cache.
+
 ## Vulkan-only code
 
 Code that needs Vulkan itself (a future ray tracing feature, an external library) includes `me/render/VulkanContext.h`, gets the native handles from the backend (`VulkanContext::device()`, `nativeImage()`, `nativeBuffer()`) and records native commands in order with `cmd.native(fn, user)`, which calls `fn` with the `VkCommandBuffer` at that point of the list. Such code works only on the Vulkan backend; mark it as Vulkan-only. Vulkan functions are loaded per library (volk): a library that calls `vk*` itself calls `me::render::bindVulkan(context)` once before its first Vulkan call.

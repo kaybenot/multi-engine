@@ -1334,7 +1334,9 @@ const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::arr
         cd.layout = layout;
         cd.compute.module = writableModule(p.fragment, p, promote);
         cd.compute.entryPoint = sv(p.fragmentEntry);
+        const auto start = std::chrono::steady_clock::now();
         v.compute = wgpuDeviceCreateComputePipeline(device_, &cd);
+        noteLatePipeline(p.name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     } else {
         // vertex buffers: slot = the RHI binding
         uint32_t slots = 0;
@@ -1401,7 +1403,9 @@ const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::arr
             fs.targets = targets.data();
             rd.fragment = &fs;
         }
+        const auto start = std::chrono::steady_clock::now();
         v.render = wgpuDeviceCreateRenderPipeline(device_, &rd);
+        noteLatePipeline(p.name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
     struct Scope {
         std::string message;
@@ -1815,6 +1819,7 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
     ++frameNumber_;
     frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
     inFrame_ = false;
+    beginPipelineFrame();  // the frame's pipeline counters (performance statistics, profiler)
 }
 
 // ================================================================================ internal pipelines

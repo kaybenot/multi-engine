@@ -109,7 +109,7 @@ struct PipelineResource {
 
 struct SetRec;
 
-struct PipelineRec {
+struct PipelineRec : rhi::PipelineRecordBase {  // always Ready: native pipelines are made when first drawn
     bool compute = false;
     std::string name;
     // copied from the layout (pipelines are made when first drawn, the layout may be gone by then)

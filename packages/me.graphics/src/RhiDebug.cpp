@@ -3,13 +3,18 @@
 // straight from SPIR-V words (names, bindings, block layouts) or WGSL declarations.
 #include "me/rhi/Debug.h"
 
+#include "PipelineLibrary.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <format>
 #include <map>
 
+#include "me/core/Hash.h"
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 
 namespace me::rhi {
 
@@ -71,8 +76,12 @@ std::string whereText(const std::source_location& where) {
 
 // ============================================================================== Device wrappers
 
-Device::Device() : debug_(std::make_unique<DebugRegistry>()) {}
-Device::~Device() = default;
+Device::Device() : pipelines_(std::make_unique<PipelineLibrary>()), debug_(std::make_unique<DebugRegistry>()) { pipelines_->device = this; }
+Device::~Device() { stopPipelineThreads(); }
+
+// PipelineLibrary.cpp
+uint64_t shaderCodeHash(const ShaderCode& code);
+uint64_t setLayoutContentHash(std::span<const ResourceBinding> bindings);
 
 Buffer Device::createBuffer(const BufferDesc& desc, std::source_location where) {
     BufferDesc d = desc;
@@ -121,6 +130,11 @@ void Device::destroyView(TextureView view) {
 ShaderModule Device::createShader(const ShaderCode& code, const char* name) {
     const ShaderModule m = createShaderImpl(code, name);
     if (m) {
+        const uint64_t hash = shaderCodeHash(code);
+        {
+            std::lock_guard lock(pipelines_->keyMutex);
+            pipelines_->shaderHash[m.value] = hash;
+        }
         debug_->addShader(m, code, name);
         if (caps_.debugMarkers && name) nameObject(ObjectType::Shader, m.value, name);
     }
@@ -128,6 +142,10 @@ ShaderModule Device::createShader(const ShaderCode& code, const char* name) {
 }
 void Device::destroyShader(ShaderModule module) {
     if (!module) return;
+    {
+        std::lock_guard lock(pipelines_->keyMutex);
+        pipelines_->shaderHash.erase(module.value);
+    }
     debug_->remove(ObjectType::Shader, module.value);
     destroyShaderImpl(module);
 }
@@ -135,6 +153,10 @@ void Device::destroyShader(ShaderModule module) {
 ResourceSetLayout Device::createSetLayout(std::span<const ResourceBinding> bindings, const char* name) {
     const ResourceSetLayout l = createSetLayoutImpl(bindings);
     if (l) {
+        {
+            std::lock_guard lock(pipelines_->keyMutex);
+            pipelines_->setLayoutHash[l.value] = setLayoutContentHash(bindings);
+        }
         debug_->addSetLayout(l, bindings, name);
         if (caps_.debugMarkers && name) nameObject(ObjectType::SetLayout, l.value, name);
     }
@@ -142,6 +164,10 @@ ResourceSetLayout Device::createSetLayout(std::span<const ResourceBinding> bindi
 }
 void Device::destroySetLayout(ResourceSetLayout layout) {
     if (!layout) return;
+    {
+        std::lock_guard lock(pipelines_->keyMutex);
+        pipelines_->setLayoutHash.erase(layout.value);
+    }
     debug_->remove(ObjectType::SetLayout, layout.value);
     destroySetLayoutImpl(layout);
 }
@@ -149,6 +175,19 @@ void Device::destroySetLayout(ResourceSetLayout layout) {
 PipelineLayout Device::createPipelineLayout(const PipelineLayoutDesc& desc) {
     const PipelineLayout l = createPipelineLayoutImpl(desc);
     if (l) {
+        {
+            std::lock_guard lock(pipelines_->keyMutex);
+            uint64_t h = 0x4c41594full;
+            for (ResourceSetLayout set : desc.sets) {
+                auto it = pipelines_->setLayoutHash.find(set.value);
+                h = hashCombine(h, it != pipelines_->setLayoutHash.end() ? it->second : 0);
+            }
+            for (const PushConstantRange& r : desc.pushConstants) {
+                h = hashCombine(h, r.stages);
+                h = hashCombine(h, (uint64_t{r.offset} << 32) | r.size);
+            }
+            pipelines_->layoutHash[l.value] = h;
+        }
         debug_->addPipelineLayout(l, desc);
         if (caps_.debugMarkers && desc.name) nameObject(ObjectType::PipelineLayout, l.value, desc.name);
     }
@@ -156,22 +195,82 @@ PipelineLayout Device::createPipelineLayout(const PipelineLayoutDesc& desc) {
 }
 void Device::destroyPipelineLayout(PipelineLayout layout) {
     if (!layout) return;
+    {
+        std::lock_guard lock(pipelines_->keyMutex);
+        pipelines_->layoutHash.erase(layout.value);
+    }
     debug_->remove(ObjectType::PipelineLayout, layout.value);
     destroyPipelineLayoutImpl(layout);
 }
 
+namespace {
+bool backgroundMode(PipelineMode mode, int scopes, bool supported) {
+    if (!supported || mode == PipelineMode::Immediate) return false;
+    return mode == PipelineMode::Background || scopes > 0;
+}
+}  // namespace
+
 Pipeline Device::createGraphicsPipeline(const GraphicsPipelineDesc& desc, std::source_location where) {
-    const Pipeline p = createGraphicsPipelineImpl(desc);
+    const uint64_t key = pipelineKey(desc);
+    // engine shaders name a pipeline by their entry points when it has no name (as the debug registry does)
+    std::string entries;
+    if (!desc.name && desc.vertexEntry) {
+        entries = desc.vertexEntry;
+        if (desc.fragment && desc.fragmentEntry && std::strcmp(desc.fragmentEntry, "main") != 0) entries += std::string(" / ") + desc.fragmentEntry;
+    }
+    const char* name = desc.name ? desc.name : entries.c_str();
+    const bool background = backgroundMode(desc.mode, asyncScopes_, caps_.backgroundPipelines);
+    Pipeline p;
+    double ms = 0;
+    if (background) {
+        PipelineEvent& e = pipelines_->pendingEvent;
+        e = PipelineEvent{};
+        e.name = name;
+        e.key = key;
+        e.frame = frameNumber();
+        e.phase = pipelinePhase();
+        e.createdAt = whereText(where);
+        p = createGraphicsPipelineAsyncImpl(desc);
+    } else {
+        ME_PROFILE_SCOPE_TEXT("Pipeline compile", name);
+        lastCacheHit_ = -1;
+        const auto start = std::chrono::steady_clock::now();
+        p = createGraphicsPipelineImpl(desc);
+        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    }
+    notePipeline(p, key, name, background, ms, lastCacheHit_, where);
     if (p) {
         debug_->addGraphicsPipeline(p, desc, where);
+        debug_->notePipelineCreation(p, key, frameNumber(), background ? -1.0 : ms, pipelinePhase());
         if (caps_.debugMarkers && desc.name) nameObject(ObjectType::Pipeline, p.value, desc.name);
     }
     return p;
 }
 Pipeline Device::createComputePipeline(const ComputePipelineDesc& desc, std::source_location where) {
-    const Pipeline p = createComputePipelineImpl(desc);
+    const uint64_t key = pipelineKey(desc);
+    const bool background = backgroundMode(desc.mode, asyncScopes_, caps_.backgroundPipelines);
+    Pipeline p;
+    double ms = 0;
+    if (background) {
+        PipelineEvent& e = pipelines_->pendingEvent;
+        e = PipelineEvent{};
+        e.name = desc.name ? desc.name : (desc.entry ? desc.entry : "");
+        e.key = key;
+        e.frame = frameNumber();
+        e.phase = pipelinePhase();
+        e.createdAt = whereText(where);
+        p = createComputePipelineAsyncImpl(desc);
+    } else {
+        ME_PROFILE_SCOPE_TEXT("Pipeline compile", desc.name ? desc.name : (desc.entry ? desc.entry : ""));
+        lastCacheHit_ = -1;
+        const auto start = std::chrono::steady_clock::now();
+        p = createComputePipelineImpl(desc);
+        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    }
+    notePipeline(p, key, desc.name ? desc.name : desc.entry, background, ms, lastCacheHit_, where);
     if (p) {
         debug_->addComputePipeline(p, desc, where);
+        debug_->notePipelineCreation(p, key, frameNumber(), background ? -1.0 : ms, pipelinePhase());
         if (caps_.debugMarkers && desc.name) nameObject(ObjectType::Pipeline, p.value, desc.name);
     }
     return p;
@@ -340,6 +439,16 @@ void DebugRegistry::addGraphicsPipeline(Pipeline p, const GraphicsPipelineDesc& 
     // Pipelines keep the reflection of their shaders: modules are destroyed right after creation.
     info.serial = ++serial_;
     pipelines_[p.value] = std::move(info);
+}
+
+void DebugRegistry::notePipelineCreation(Pipeline p, uint64_t key, uint64_t frame, double compileMs, PipelinePhase phase) {
+    std::lock_guard lock(mutex_);
+    auto it = pipelines_.find(p.value);
+    if (it == pipelines_.end()) return;
+    it->second.key = key;
+    it->second.createdFrame = frame;
+    it->second.compileMs = compileMs;
+    it->second.phase = phase;
 }
 
 void DebugRegistry::addComputePipeline(Pipeline p, const ComputePipelineDesc& desc, const std::source_location& where) {

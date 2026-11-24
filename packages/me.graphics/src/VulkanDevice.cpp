@@ -2,6 +2,8 @@
 // translation of command lists. rhi:: enum values are Vulkan's, so most translation is a cast.
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <string>
 
 #include "me/core/Log.h"
 #include "me/render/VulkanContext.h"
@@ -36,7 +38,6 @@ VkSampler vk(rhi::Sampler s) { return vkHandle<VkSampler>(s.value); }
 VkShaderModule vk(rhi::ShaderModule m) { return vkHandle<VkShaderModule>(m.value); }
 VkDescriptorSetLayout vk(rhi::ResourceSetLayout l) { return vkHandle<VkDescriptorSetLayout>(l.value); }
 VkPipelineLayout vk(rhi::PipelineLayout l) { return vkHandle<VkPipelineLayout>(l.value); }
-VkPipeline vk(rhi::Pipeline p) { return vkHandle<VkPipeline>(p.value); }
 VkDescriptorSet vk(rhi::ResourceSet s) { return vkHandle<VkDescriptorSet>(s.value); }
 VkDescriptorPool vk(rhi::ResourceSetPool p) { return vkHandle<VkDescriptorPool>(p.value); }
 VkQueryPool vk(rhi::QueryPool q) { return vkHandle<VkQueryPool>(q.value); }
@@ -94,7 +95,10 @@ void VulkanContext::nameObject(rhi::ObjectType type, uint64_t handle, const char
         case rhi::ObjectType::Shader: info.objectType = VK_OBJECT_TYPE_SHADER_MODULE; info.objectHandle = handle; break;
         case rhi::ObjectType::SetLayout: info.objectType = VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT; info.objectHandle = handle; break;
         case rhi::ObjectType::PipelineLayout: info.objectType = VK_OBJECT_TYPE_PIPELINE_LAYOUT; info.objectHandle = handle; break;
-        case rhi::ObjectType::Pipeline: info.objectType = VK_OBJECT_TYPE_PIPELINE; info.objectHandle = handle; break;
+        case rhi::ObjectType::Pipeline:
+            info.objectType = VK_OBJECT_TYPE_PIPELINE;
+            info.objectHandle = reinterpret_cast<uint64_t>(nativePipeline(rhi::Pipeline{handle}));  // none while it compiles
+            break;
         default: return;
     }
     if (info.objectHandle) vkSetDebugUtilsObjectNameEXT(device_, &info);
@@ -281,7 +285,8 @@ rhi::ShaderModule VulkanContext::createShaderImpl(const rhi::ShaderCode& code, c
 }
 
 void VulkanContext::destroyShaderImpl(rhi::ShaderModule module) {
-    if (module) vkDestroyShaderModule(device_, vk(module), nullptr);
+    if (!module || postponeDestroy(module.value, false)) return;  // a background compile still reads it
+    vkDestroyShaderModule(device_, vk(module), nullptr);
 }
 
 rhi::ResourceSetLayout VulkanContext::createSetLayoutImpl(std::span<const rhi::ResourceBinding> bindings) {
@@ -326,10 +331,12 @@ rhi::PipelineLayout VulkanContext::createPipelineLayoutImpl(const rhi::PipelineL
 }
 
 void VulkanContext::destroyPipelineLayoutImpl(rhi::PipelineLayout layout) {
-    if (layout) vkDestroyPipelineLayout(device_, vk(layout), nullptr);
+    if (!layout || postponeDestroy(layout.value, true)) return;  // a background compile still uses it
+    vkDestroyPipelineLayout(device_, vk(layout), nullptr);
 }
 
-rhi::Pipeline VulkanContext::createGraphicsPipelineImpl(const rhi::GraphicsPipelineDesc& d) {
+VkPipeline VulkanContext::compileGraphics(const rhi::GraphicsPipelineDesc& d, int8_t& cacheHit) {
+    cacheHit = -1;
     VkPipelineShaderStageCreateInfo stages[2]{};
     uint32_t stageCount = 0;
     stages[stageCount++] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vk(d.vertex), d.vertexEntry, nullptr};
@@ -401,7 +408,10 @@ rhi::Pipeline VulkanContext::createGraphicsPipelineImpl(const rhi::GraphicsPipel
 
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     if (useDynamicRendering_) ci.pNext = &rendering;
-    else ci.renderPass = compatiblePass(d.colorFormats, d.depthFormat, d.samples);
+    else {
+        std::lock_guard lock(passMutex_);
+        ci.renderPass = compatiblePass(d.colorFormats, d.depthFormat, d.samples);
+    }
     ci.stageCount = stageCount;
     ci.pStages = stages;
     ci.pVertexInputState = &vertexInput;
@@ -413,34 +423,219 @@ rhi::Pipeline VulkanContext::createGraphicsPipelineImpl(const rhi::GraphicsPipel
     ci.pColorBlendState = &colorBlend;
     ci.pDynamicState = &dynamic;
     ci.layout = vk(d.layout);
-    VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &ci, nullptr, &p) != VK_SUCCESS) {
-        logError("graphics pipeline {} could not be created", d.name ? d.name : "");
-        return {};
+    VkPipelineCreationFeedback feedback{}, stageFeedback[2]{};
+    VkPipelineCreationFeedbackCreateInfo feedbackInfo{VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO};
+    if (creationFeedback_) {
+        feedbackInfo.pPipelineCreationFeedback = &feedback;
+        feedbackInfo.pipelineStageCreationFeedbackCount = stageCount;
+        feedbackInfo.pPipelineStageCreationFeedbacks = stageFeedback;
+        feedbackInfo.pNext = ci.pNext;
+        ci.pNext = &feedbackInfo;
     }
-    return handle<rhi::Pipeline>(p);
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &ci, nullptr, &p) != VK_SUCCESS) {
+        logError("graphics pipeline {} could not be created", d.name ? d.name : "");
+        return VK_NULL_HANDLE;
+    }
+    if (creationFeedback_ && (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT))
+        cacheHit = (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) ? 1 : 0;
+    return p;
 }
 
-rhi::Pipeline VulkanContext::createComputePipelineImpl(const rhi::ComputePipelineDesc& d) {
+VkPipeline VulkanContext::compileCompute(const rhi::ComputePipelineDesc& d, int8_t& cacheHit) {
+    cacheHit = -1;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     ci.stage.module = vk(d.shader);
     ci.stage.pName = d.entry;
     ci.layout = vk(d.layout);
-    VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &ci, nullptr, &p) != VK_SUCCESS) {
-        logError("compute pipeline {} could not be created", d.name ? d.name : "");
-        return {};
+    VkPipelineCreationFeedback feedback{}, stageFeedback{};
+    VkPipelineCreationFeedbackCreateInfo feedbackInfo{VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO};
+    if (creationFeedback_) {
+        feedbackInfo.pPipelineCreationFeedback = &feedback;
+        feedbackInfo.pipelineStageCreationFeedbackCount = 1;
+        feedbackInfo.pPipelineStageCreationFeedbacks = &stageFeedback;
+        ci.pNext = &feedbackInfo;
     }
-    return handle<rhi::Pipeline>(p);
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateComputePipelines(device_, pipelineCache_, 1, &ci, nullptr, &p) != VK_SUCCESS) {
+        logError("compute pipeline {} could not be created", d.name ? d.name : "");
+        return VK_NULL_HANDLE;
+    }
+    if (creationFeedback_ && (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT))
+        cacheHit = (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) ? 1 : 0;
+    return p;
+}
+
+namespace {
+// A pipeline handle points at this record: the native pipeline arrives later when it compiles in the
+// background (docs/design/pipeline-cache.md). Destroying it while it compiles leaves it to the job.
+struct VulkanPipeline : rhi::PipelineRecordBase {
+    VkPipeline native = VK_NULL_HANDLE;  // written before status turns Ready (release)
+    uint64_t job = 0;                    // the compile job while Pending
+    bool destroyed = false;              // destroyPipeline() while Pending (guarded by jobUsesMutex_)
+};
+VulkanPipeline* pipelineRec(rhi::Pipeline p) { return reinterpret_cast<VulkanPipeline*>(static_cast<uintptr_t>(p.value)); }
+void nameNative(VkDevice device, VkPipeline pipeline, const std::string& name) {
+    VkDebugUtilsObjectNameInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
+    info.objectType = VK_OBJECT_TYPE_PIPELINE;
+    info.objectHandle = reinterpret_cast<uint64_t>(pipeline);
+    info.pObjectName = name.c_str();
+    vkSetDebugUtilsObjectNameEXT(device, &info);
+}
+}  // namespace
+
+rhi::Pipeline VulkanContext::createGraphicsPipelineImpl(const rhi::GraphicsPipelineDesc& d) {
+    VkPipeline native = compileGraphics(d, lastCacheHit_);
+    if (!native) return {};
+    auto* rec = new VulkanPipeline;
+    rec->native = native;
+    return rhi::Pipeline{reinterpret_cast<uint64_t>(rec)};
+}
+
+rhi::Pipeline VulkanContext::createComputePipelineImpl(const rhi::ComputePipelineDesc& d) {
+    VkPipeline native = compileCompute(d, lastCacheHit_);
+    if (!native) return {};
+    auto* rec = new VulkanPipeline;
+    rec->native = native;
+    return rhi::Pipeline{reinterpret_cast<uint64_t>(rec)};
+}
+
+namespace {
+// A description with everything it points at copied (the caller's arrays and strings are gone by the
+// time a background compile runs).
+struct GraphicsCopy {
+    rhi::GraphicsPipelineDesc desc;
+    std::string vertexEntry, fragmentEntry, name;
+    std::vector<rhi::VertexBufferLayout> vertexBuffers;
+    std::vector<rhi::VertexAttribute> vertexAttributes;
+    std::vector<rhi::Format> colorFormats;
+    std::vector<rhi::BlendState> blend;
+    explicit GraphicsCopy(const rhi::GraphicsPipelineDesc& d)
+        : desc(d), vertexEntry(d.vertexEntry ? d.vertexEntry : "main"), fragmentEntry(d.fragmentEntry ? d.fragmentEntry : "main"),
+          name(d.name ? d.name : ""), vertexBuffers(d.vertexBuffers.begin(), d.vertexBuffers.end()),
+          vertexAttributes(d.vertexAttributes.begin(), d.vertexAttributes.end()), colorFormats(d.colorFormats.begin(), d.colorFormats.end()),
+          blend(d.blend.begin(), d.blend.end()) {
+        desc.vertexEntry = vertexEntry.c_str();
+        desc.fragmentEntry = fragmentEntry.c_str();
+        desc.name = d.name ? name.c_str() : nullptr;
+        desc.vertexBuffers = vertexBuffers;
+        desc.vertexAttributes = vertexAttributes;
+        desc.colorFormats = colorFormats;
+        desc.blend = blend;
+    }
+};
+}  // namespace
+
+void VulkanContext::retainForJob(uint64_t a, uint64_t b, uint64_t layout) {
+    std::lock_guard lock(jobUsesMutex_);
+    for (uint64_t h : {a, b, layout})
+        if (h) ++jobUses_[h];
+}
+
+void VulkanContext::releaseAfterJob(uint64_t a, uint64_t b, uint64_t layout) {
+    std::lock_guard lock(jobUsesMutex_);
+    for (uint64_t h : {a, b, layout}) {
+        if (!h) continue;
+        auto it = jobUses_.find(h);
+        if (it == jobUses_.end() || --it->second > 0) continue;
+        jobUses_.erase(it);
+        if (doomedShaders_.erase(h)) vkDestroyShaderModule(device_, vkHandle<VkShaderModule>(h), nullptr);
+        if (doomedLayouts_.erase(h)) vkDestroyPipelineLayout(device_, vkHandle<VkPipelineLayout>(h), nullptr);
+    }
+}
+
+bool VulkanContext::postponeDestroy(uint64_t handle, bool layout) {
+    std::lock_guard lock(jobUsesMutex_);
+    if (!jobUses_.contains(handle)) return false;
+    (layout ? doomedLayouts_ : doomedShaders_).insert(handle);
+    return true;
+}
+
+rhi::Pipeline VulkanContext::createGraphicsPipelineAsyncImpl(const rhi::GraphicsPipelineDesc& d) {
+    auto* rec = new VulkanPipeline;
+    rec->status.store(rhi::PipelineRecordBase::Pending, std::memory_order_relaxed);
+    auto copy = std::make_shared<GraphicsCopy>(d);
+    const uint64_t vs = d.vertex.value, fs = d.fragment.value, layout = d.layout.value;
+    retainForJob(vs, fs, layout);
+    const bool name = debugUtils_ && vkSetDebugUtilsObjectNameEXT && d.name;
+    rec->job = queuePipelineJob([this, rec, copy, vs, fs, layout, name]() {
+        PipelineJobResult r;
+        VkPipeline native = compileGraphics(copy->desc, r.cacheHit);
+        r.ok = native != VK_NULL_HANDLE;
+        if (native && name) nameNative(device_, native, copy->name);
+        releaseAfterJob(vs, fs, layout);
+        std::lock_guard lock(jobUsesMutex_);
+        if (rec->destroyed) {  // nobody wants it any more
+            if (native) vkDestroyPipeline(device_, native, nullptr);
+            delete rec;
+            return r;
+        }
+        rec->native = native;
+        rec->status.store(native ? rhi::PipelineRecordBase::Ready : rhi::PipelineRecordBase::Failed, std::memory_order_release);
+        return r;
+    });
+    return rhi::Pipeline{reinterpret_cast<uint64_t>(rec)};
+}
+
+rhi::Pipeline VulkanContext::createComputePipelineAsyncImpl(const rhi::ComputePipelineDesc& d) {
+    auto* rec = new VulkanPipeline;
+    rec->status.store(rhi::PipelineRecordBase::Pending, std::memory_order_relaxed);
+    struct ComputeCopy {
+        rhi::ComputePipelineDesc desc;
+        std::string entry, name;
+    };
+    auto copy = std::make_shared<ComputeCopy>();
+    copy->desc = d;
+    copy->entry = d.entry ? d.entry : "main";
+    copy->name = d.name ? d.name : copy->entry;
+    copy->desc.entry = copy->entry.c_str();
+    copy->desc.name = copy->name.c_str();
+    const uint64_t cs = d.shader.value, layout = d.layout.value;
+    retainForJob(cs, 0, layout);
+    const bool name = debugUtils_ && vkSetDebugUtilsObjectNameEXT && d.name;
+    rec->job = queuePipelineJob([this, rec, copy, cs, layout, name]() {
+        PipelineJobResult r;
+        VkPipeline native = compileCompute(copy->desc, r.cacheHit);
+        r.ok = native != VK_NULL_HANDLE;
+        if (native && name) nameNative(device_, native, copy->name);
+        releaseAfterJob(cs, 0, layout);
+        std::lock_guard lock(jobUsesMutex_);
+        if (rec->destroyed) {
+            if (native) vkDestroyPipeline(device_, native, nullptr);
+            delete rec;
+            return r;
+        }
+        rec->native = native;
+        rec->status.store(native ? rhi::PipelineRecordBase::Ready : rhi::PipelineRecordBase::Failed, std::memory_order_release);
+        return r;
+    });
+    return rhi::Pipeline{reinterpret_cast<uint64_t>(rec)};
+}
+
+VkPipeline VulkanContext::nativePipeline(rhi::Pipeline pipeline) const {
+    if (!pipeline) return VK_NULL_HANDLE;
+    const VulkanPipeline* rec = pipelineRec(pipeline);
+    return rec->status.load(std::memory_order_acquire) == rhi::PipelineRecordBase::Ready ? rec->native : VK_NULL_HANDLE;
 }
 
 void VulkanContext::destroyPipelineImpl(rhi::Pipeline pipeline) {
     if (!pipeline) return;
+    VulkanPipeline* rec = pipelineRec(pipeline);
+    {
+        std::lock_guard lock(jobUsesMutex_);
+        if (rec->status.load(std::memory_order_acquire) == rhi::PipelineRecordBase::Pending) {
+            rec->destroyed = true;  // the compile job destroys it when it is done
+            return;
+        }
+    }
     VkDevice device = device_;
-    VkPipeline p = vk(pipeline);
-    defer([device, p] { vkDestroyPipeline(device, p, nullptr); });
+    VkPipeline p = rec->native;
+    defer([device, p, rec] {
+        if (p) vkDestroyPipeline(device, p, nullptr);
+        delete rec;
+    });
 }
 
 // ================================================================================ resource sets
@@ -739,11 +934,20 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
     rhi::CommandList::Reader reader(list);
     Op op;
     const uint8_t* d;
+    skipGraphics_ = skipCompute_ = false;
     while (reader.next(op, d)) {
         switch (op) {
             case Op::BindPipeline: {
                 const auto c = rhi::readCmd<BindPipeline>(d);
-                vkCmdBindPipeline(cmd, static_cast<VkPipelineBindPoint>(c.point), vk(c.pipeline));
+                VulkanPipeline* p = pipelineRec(c.pipeline);
+                uint8_t status = p->status.load(std::memory_order_acquire);
+                if (status == rhi::PipelineRecordBase::Pending) {  // still compiling: this frame needs it now
+                    waitPipelineJob(p->job);
+                    status = p->status.load(std::memory_order_acquire);
+                }
+                const bool usable = status == rhi::PipelineRecordBase::Ready;  // a failed compile: its draws are skipped
+                (c.point == rhi::BindPoint::Compute ? skipCompute_ : skipGraphics_) = !usable;
+                if (usable) vkCmdBindPipeline(cmd, static_cast<VkPipelineBindPoint>(c.point), p->native);
                 break;
             }
             case Op::BindSets: {
@@ -777,31 +981,37 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
                 break;
             }
             case Op::Draw: {
+                if (skipGraphics_) break;
                 const auto c = rhi::readCmd<Draw>(d);
                 vkCmdDraw(cmd, c.vertexCount, c.instanceCount, c.firstVertex, c.firstInstance);
                 break;
             }
             case Op::DrawIndexed: {
+                if (skipGraphics_) break;
                 const auto c = rhi::readCmd<DrawIndexed>(d);
                 vkCmdDrawIndexed(cmd, c.indexCount, c.instanceCount, c.firstIndex, c.vertexOffset, c.firstInstance);
                 break;
             }
             case Op::DrawIndirect: {
+                if (skipGraphics_) break;
                 const auto c = rhi::readCmd<DrawIndirect>(d);
                 vkCmdDrawIndirect(cmd, vk(c.buffer), c.offset, c.drawCount, c.stride);
                 break;
             }
             case Op::DrawIndexedIndirect: {
+                if (skipGraphics_) break;
                 const auto c = rhi::readCmd<DrawIndirect>(d);
                 vkCmdDrawIndexedIndirect(cmd, vk(c.buffer), c.offset, c.drawCount, c.stride);
                 break;
             }
             case Op::Dispatch: {
+                if (skipCompute_) break;
                 const auto c = rhi::readCmd<Dispatch>(d);
                 vkCmdDispatch(cmd, c.x, c.y, c.z);
                 break;
             }
             case Op::DispatchIndirect: {
+                if (skipCompute_) break;
                 const auto c = rhi::readCmd<DispatchIndirect>(d);
                 vkCmdDispatchIndirect(cmd, vk(c.buffer), c.offset);
                 break;
