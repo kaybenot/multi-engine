@@ -343,13 +343,19 @@ bool moveToTrash(const fs::path& path, std::string* error) {
 int runCaptured(const std::string& commandLine, const std::function<void(std::string_view)>& onLine) {
     FILE* pipe = popen((commandLine + " 2>&1").c_str(), "r");
     if (!pipe) return -1;
-    char line[2048];
-    while (std::fgets(line, sizeof(line), pipe)) {
+    char chunk[2048];
+    std::string line;  // a line longer than the chunk arrives in parts: one call per whole line (as on Windows)
+    while (std::fgets(chunk, sizeof(chunk), pipe)) {
+        line += chunk;
+        if (line.back() != '\n') continue;
         std::string_view text(line);
         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.remove_suffix(1);
         onLine(text);
+        line.clear();
     }
-    return pclose(pipe);
+    if (!line.empty()) onLine(line);
+    const int status = pclose(pipe);  // a wait status: the exit code as on Windows
+    return status >= 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 ChildProcess::~ChildProcess() = default;
 
