@@ -126,3 +126,15 @@ Czas: od żądania do kompletnego przechwycenia (klatka z kopiami). Cel ≤ 2 s 
 | czekanie w wątku UI przy zmianie zaznaczenia | cały czas odtworzenia, przy każdym kroku strzałki | 0 (podanie bez czekania po 150 ms spokoju) |
 | historia piksela `Camera Color`, 8 kroków | 309 ms w wątku UI | 222–357 ms w tle (jedno odtworzenie na podanie, postęp, anulowanie) |
 | test obciążeniowy `--stress --validation` | awaria procesu | przechodzi, 0 błędów walidacji, bez wycieków |
+
+### Etap 4: wydajność okna Frame Debuggera (to samo środowisko)
+
+Przechwycenie sceny crowd z 600 postaciami (`frame_capture_tests --costs`, `testTreeCost`): 28 849 poleceń, 5 251 draw, drzewo 6 140 węzłów.
+
+| co | przed (okno bez modelu) | po (model drzewa) |
+|---|---|---|
+| teksty poleceń przy aktywnym wyszukiwaniu albo rozwiniętym drzewie | 88,3 ms **co klatkę** (`eventText` dla każdego polecenia, stan potoku liczony od początku passa: O(n²)) | 123 ms **raz na przechwycenie** (model, teksty jednym przejściem przez każdy pass, punkty kontrolne stanu co 64 polecenia) |
+| zmiana tekstu wyszukiwania | (w kosztach co klatkę) | 0,2 ms raz, po 150 ms przerwy w pisaniu |
+| rysowanie drzewa | wszystkie widoczne wiersze | tylko wiersze w polu widzenia (`ImGuiListClipper`) |
+
+Okno w edytorze (Debug, llvmpipe, `profiler_record` przez MCP, okno Frame Debuggera otwarte z przechwyceniem i aktywnym wyszukiwaniem, rozwinięte dopasowania): strefa `me.profiler: drawWindows` (rysowanie okna) średnio **0,86 ms** na klatkę edytora, najwięcej 3,48 ms w klatce, w której zmieniło się wyszukiwanie (przeliczenie filtra i wierszy). Cel ≤ 2 ms na klatkę spełniony średnio; koszt klatki nie zależy od liczby poleceń przechwycenia (rysowane są tylko widoczne wiersze, teksty są gotowe). Pomiar w buildzie Release na maszynie odniesienia — do powtórzenia tam (koszt budowy modelu w Release będzie kilka razy mniejszy).

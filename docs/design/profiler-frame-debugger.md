@@ -337,6 +337,10 @@ Potwierdzone w kodzie bez osobnej reprodukcji (dalsze punkty z A):
 - **Ustawienia okna** zapamiętywane w ustawieniach edytora (`packageSettings("me.profiler").frameDebugger`): moment, porównanie, widok do przechwycenia, polecenia stanu, wycięte passy, zaznaczanie obiektów, zwinięcie „View”, szerokość drzewa; odtwarzanie — `frameDebuggerReplay`.
 - **Tłumaczenia**: wszystkie teksty okna przez `tr` / `trf`, także opisy poleceń w drzewie („Draw … vertices x …”, „Render pass …”, „Barrier …”), tryby podglądu i stan potoku (topologia, porównania, odrzucanie, load / store, rodzaje wiązań) — `packages/me.profiler/locales/pl.json`. Nazwy passów, grup, zasobów i potoków pochodzą z kodu i nie są tłumaczone.
 
+## 7e. Wydajność okna
+
+Model wyświetlania jest budowany raz na przechwycenie (i przy zmianie „State” / „Culled”): drzewo (`render::CaptureTree`), tekst każdego wiersza (opisy poleceń liczone jednym przejściem przez każdy pass ze stanem przekazywanym dalej, zamiast `stateAt` od początku passa dla każdego polecenia) i punkty kontrolne stanu co 64 polecenia w każdym passie (`FrameDebuggerView::stateAt` liczy od najbliższego punktu: zakładka Pipeline state, zaznaczanie, menu). Wyszukiwanie i filtry (draw, dispatch, encja, zasób) są przeliczane tylko przy zmianie (wyszukiwanie po 150 ms przerwy w pisaniu), lista widocznych wierszy — tylko przy zmianie rozwinięcia, wyszukiwania albo filtrów; drzewo rysuje `ImGuiListClipper` (tylko wiersze w polu widzenia). Koszt klatki edytora przestał zależeć od wielkości przechwycenia; pomiary: [profiler-benchmark.md](profiler-benchmark.md), „Etap 4”.
+
 ## 8. Otwarte sprawy
 
 - **Istniejące porażki `render_tests --gpu`** (sprawdzone na czystym HEAD przed tymi pracami, te same wartości): test GTAO przy krawędzi bryły (kontakt 0.176 przy 0.175 bez AO, znany z [rhi.md](rhi.md)) i test SSGI „sealed room” (`ssgi_test.inl`: podłoga 0.481 przy 0.463 samego nieba, test oczekuje < 0.75 ×). `build.bat test` nie uruchamia `render_tests --gpu`.

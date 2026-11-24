@@ -630,6 +630,79 @@ void testCaptureGroups(AppWindow& app, SceneRenderer& renderer) {
     if (bloom != UINT32_MAX && app.device().caps().timestamps) CHECK(tree.node(bloom).gpuMs >= 0);
 }
 
+// What the Frame Debugger's tree costs on a big capture (docs/design/profiler-benchmark.md, "Stabilność i
+// okna"): the window before the model (every frame: a text per command, each walking its pass from the
+// start for the pipeline's name, when a search is active or the tree is open) against the model (built
+// once per capture: the tree, the texts with one walk per pass, checkpoints; a search filters it once).
+void testTreeCost(AppWindow& app, SceneRenderer& renderer) {
+    Scene s = crowdScene(renderer, 600);
+    everything(s);
+    renderer.setQuality(s.quality);
+    renderer.setShadowSettings(s.shadows);
+    renderer.setLabel("Scene view");
+    for (int f = 0; f < 3; ++f) {
+        s.view.time = static_cast<float>(f) / 60.0f;
+        s.view.deltaTime = 1.0f / 60.0f;
+        if (s.animate) s.animate(s, s.view.time);
+        app.pollEvents({});
+        app.beginUi();
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+    }
+    std::shared_ptr<FrameCapture> capture = captureFrame(app, renderer, s, "Scene view");
+    CHECK(capture != nullptr);
+    if (!capture || capture->graphs.empty()) return;
+    const CaptureGraph& g = capture->graphs[0];
+    size_t events = 0, draws = 0;
+    for (const CapturePass& p : g.passes)
+        for (const CaptureEvent& e : p.events) {
+            ++events;
+            draws += e.kind == CaptureEventKind::Draw;
+        }
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
+    // ---- before: a text per command every frame, the state walked from the pass's start for each
+    std::string sink;
+    auto t0 = Clock::now();
+    for (const CapturePass& p : g.passes)
+        for (uint32_t i = 0; i < p.events.size(); ++i) {
+            const CaptureEvent& e = p.events[i];
+            if (e.kind == CaptureEventKind::Tag || e.kind == CaptureEventKind::Timing || e.kind == CaptureEventKind::State) continue;
+            if ((e.kind == CaptureEventKind::Draw && e.tag == UINT32_MAX) || e.kind == CaptureEventKind::Dispatch) {
+                const CaptureState st = capture->stateAt(p, i);
+                sink = std::format("{} {}", i, st.graphicsPipeline.value + st.computePipeline.value);
+            } else {
+                sink = std::format("{} {}", i, static_cast<int>(e.op));
+            }
+        }
+    const double before = ms(t0);
+    // ---- after: the model and the texts once (one walk through each pass)
+    t0 = Clock::now();
+    CaptureTree tree;
+    tree.build(*capture, {});
+    size_t texts = 0;
+    for (const CapturePass& p : g.passes) {
+        CaptureState st;
+        uint32_t at = UINT32_MAX;
+        for (uint32_t i = 0; i < p.events.size(); ++i) {
+            st = capture->stateAt(p, i, st, at);
+            at = i;
+            sink = std::format("{} {}", i, st.graphicsPipeline.value + st.computePipeline.value);
+            ++texts;
+        }
+    }
+    const double build = ms(t0);
+    // a search: every node's text compared once (not every frame)
+    t0 = Clock::now();
+    size_t matches = 0;
+    for (const CaptureTreeNode& n : tree.nodes()) matches += n.name.find("Opaque") != std::string::npos;
+    const double search = ms(t0);
+    std::printf("tree cost: %zu commands, %zu draws, %zu nodes; before: %.2f ms every frame; after: %.2f ms once per capture, a search %.3f ms once\n",
+                events, draws, tree.size(), before, build, search);
+    CHECK(draws >= 5000);
+    (void)matches;
+    (void)texts;
+}
+
 #include "FrameCaptureStress.inl"
 
 }  // namespace
@@ -928,7 +1001,10 @@ int main(int argc, char** argv) {
         testCaptureGroups(app, renderer);
         testGpuTimeline(app, renderer);
         testFutureFeature(app, renderer);
-        if (costs) testCaptureCost(app, renderer);
+        if (costs) {
+            testCaptureCost(app, renderer);
+            testTreeCost(app, renderer);
+        }
     }
     if (stress) testStress(app, renderer, stressFull);
 

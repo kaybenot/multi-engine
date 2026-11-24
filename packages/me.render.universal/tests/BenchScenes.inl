@@ -279,7 +279,7 @@ Scene forestScene(SceneRenderer& renderer, MaterialHandle clipLeaves = 0) {
 // About 200 animated characters (GPU-skinned capsules with three bones, walking in circles) on a
 // square between buildings lit by shadowed street lamps: what moving casters do to the cached
 // local light shadows, and the cost of skinning.
-Scene crowdScene(SceneRenderer& renderer) {
+Scene crowdScene(SceneRenderer& renderer, int kCharacters = 200) {  // (more characters: the Frame Debugger window's cost test)
     Scene s;
     s.name = "crowd";
     camera(s.view, {0, 16, 22}, {0, 0, -3}, 1000.0f);
@@ -316,7 +316,6 @@ Scene crowdScene(SceneRenderer& renderer) {
         s.items.push_back(box({std::cos(a) * r, 0, std::sin(a) * r}, {rng.range(4, 8), rng.range(5, 14), rng.range(4, 8)}, rng.range(0.5f, 0.8f), 0.6f,
                               rng.range(0.5f, 0.7f)));
     }
-    constexpr int kCharacters = 200;
     const size_t first = s.items.size();
     for (int i = 0; i < kCharacters; ++i) {
         DrawItem it = box({0, 0, 0}, {0.45f, 0.9f, 0.45f}, rng.next(), rng.next(), rng.next(), character);
@@ -333,7 +332,7 @@ Scene crowdScene(SceneRenderer& renderer) {
         phase[i] = rng.range(0, 6.28f);
         speed[i] = rng.range(0.6f, 1.6f) / radius[i] * (i % 2 ? 1.0f : -1.0f);
     }
-    s.animate = [first, radius, phase, speed](Scene& sc, float t) {
+    s.animate = [first, radius, phase, speed, kCharacters](Scene& sc, float t) {
         for (int i = 0; i < kCharacters; ++i) {
             DrawItem& it = sc.items[first + static_cast<size_t>(i)];
             const float a = phase[i] + speed[i] * t;

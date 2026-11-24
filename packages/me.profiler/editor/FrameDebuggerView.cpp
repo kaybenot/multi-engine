@@ -19,6 +19,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
@@ -606,6 +607,7 @@ void FrameDebuggerView::renderOffscreen(rhi::CommandList& cmd, uint32_t frameInd
 // ============================================================================== window
 
 void FrameDebuggerView::draw(bool& open) {
+    ME_PROFILE_SCOPE("Frame Debugger window");  // its cost per editor frame (docs/design/profiler-benchmark.md)
     ImGui::SetNextWindowSize(ImVec2(1100, 700), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("Frame Debugger", "FrameDebugger").c_str(), &open)) {
         ImGui::End();
