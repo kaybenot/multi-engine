@@ -994,6 +994,16 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
     std::vector<rhi::TextureBarrier>& images = images_;
     std::vector<rhi::BufferBarrier>& buffers = buffersScratch_;
     if (capture_) captureStart(info);
+    const bool groupMarkers = device_ && device_->caps().debugMarkers;
+    // the group path of the passes ("Post-processing\x1fBloom"), built again only when the group changes
+    uint32_t pathGroup = UINT32_MAX - 1;
+    const auto groupPathOf = [&](uint32_t group) -> const std::string& {
+        if (group != pathGroup) {
+            groupPath(group, groupScratch_);
+            pathGroup = group;
+        }
+        return groupScratch_;
+    };
 
     for (size_t passIndex = 0; passIndex < passes_.size(); ++passIndex) {
         Pass& p = passes_[passIndex];
@@ -1032,7 +1042,9 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
         }
         if (p.culled) continue;
         // the labels of the groups around it (in the frame's list: graphics debuggers see the groups)
-        if (groupCount_ || !openLabels_.empty()) groupLabels(cmd, p.group);
+        // (only when labels reach a graphics debugger: the Frame Debugger and the profiler take the
+        // groups from the graph, so a frame without debug markers records no group commands)
+        if (groupMarkers && (groupCount_ || !openLabels_.empty())) groupLabels(cmd, p.group);
 
         // a captured frame: the pass records into its own list first (kept by the capture), the
         // snapshots go around it in the frame's list
@@ -1138,12 +1150,13 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             tp.name = p.name;
             tp.occurrence = occurrence;
             tp.depth = 0;
-            groupPath(p.group, tp.groups);
+            // the path only for the profiler's GPU track (the timestamps come back a few frames later)
+            if (profiling::gpuTimeline()) tp.groups = groupPathOf(p.group);
+            else tp.groups.clear();
         }
         out.endLabel();
         if (timeLabels) {
-            groupPath(p.group, groupScratch_);
-            spliceTimedLabels(labelList_, cmd, slot, queryBase, groupScratch_);
+            spliceTimedLabels(labelList_, cmd, slot, queryBase, groupPathOf(p.group));
         }
         if (capture_) captureAfter(cmd, static_cast<uint32_t>(passIndex));
     }

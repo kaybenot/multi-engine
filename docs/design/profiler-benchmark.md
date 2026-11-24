@@ -138,3 +138,15 @@ Przechwycenie sceny crowd z 600 postaciami (`frame_capture_tests --costs`, `test
 | rysowanie drzewa | wszystkie widoczne wiersze | tylko wiersze w polu widzenia (`ImGuiListClipper`) |
 
 Okno w edytorze (Debug, llvmpipe, `profiler_record` przez MCP, okno Frame Debuggera otwarte z przechwyceniem i aktywnym wyszukiwaniem, rozwinięte dopasowania): strefa `me.profiler: drawWindows` (rysowanie okna) średnio **0,86 ms** na klatkę edytora, najwięcej 3,48 ms w klatce, w której zmieniło się wyszukiwanie (przeliczenie filtra i wierszy). Cel ≤ 2 ms na klatkę spełniony średnio; koszt klatki nie zależy od liczby poleceń przechwycenia (rysowane są tylko widoczne wiersze, teksty są gotowe). Pomiar w buildzie Release na maszynie odniesienia — do powtórzenia tam (koszt budowy modelu w Release będzie kilka razy mniejszy).
+
+### Etap 6: koszt grup passów w klatce bez przechwytywania (to samo środowisko)
+
+A/B na jednej binarce: tymczasowy przełącznik (zmienna środowiskowa, poza repozytorium) wyłączał `beginGroup` / `endGroup`; `render_bench --scene simple --frames 40 --warmup 10 --runs 2 --no-images`, 1920×1080, trzy pary przebiegów na przemian. „CPU” to nagrywanie klatki (budowa grafu, polecenia, tłumaczenie przez backend), średnia z median przebiegów i z p10.
+
+| wersja | CPU, mediana | CPU, p10 | GPU klatki |
+|---|---|---|---|
+| grupy bez optymalizacji: z grupami / bez | 1,720 / 1,653 ms (+4,1%) | 1,538 / 1,505 ms (+2,2%) | w szumie (llvmpipe, ±5%) |
+| ścieżka grupy liczona raz na zmianę grupy | 1,706 / 1,658 ms (+2,9%) | 1,556 / 1,490 ms (+4,4%) | w szumie |
+| + polecenia etykiet grup tylko z debug markerami, ścieżka tylko przy nagrywaniu toru GPU (wersja w repozytorium) | 1,745 / 1,767 ms (−1,2%) | 1,542 / 1,491 ms (+3,4%) | w szumie |
+
+W tym środowisku rasteryzacja llvmpipe zajmuje te same 4 rdzenie co wątek nagrywania, więc rozrzut median między przebiegami tej samej wersji (1,63–2,0 ms) jest większy niż mierzony efekt; p10 pokazuje stałe ok. +0,04 ms w buildzie Debug (≈ 20 grup na klatkę: nazwa grupy, kopia opisu grup do `RGExecutionInfo`). Po zmianach grupy w klatce bez narzędzi to tylko nazwy i indeksy: bez poleceń w liście (bez debug markerów), bez budowania ścieżek, bez alokacji po pierwszej klatce; GPU nie dostaje nic (czas grupy to rozpiętość jej passów, bez własnych zapytań). Kryterium ±3% CPU / ±2% GPU trzeba potwierdzić w Release na maszynie odniesienia (`render_bench` A/B na przemian, procedura jak w „Etap 10”) — tutaj nie da się go rozstrzygnąć.
