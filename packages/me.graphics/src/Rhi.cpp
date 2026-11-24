@@ -3,6 +3,11 @@
 
 #include "me/rhi/CommandList.h"
 
+#include <atomic>
+#include <mutex>
+
+#include "me/core/Log.h"
+
 namespace me::rhi {
 
 const char* backendName(Backend b) { return b == Backend::Vulkan ? "Vulkan" : "WebGPU"; }
@@ -73,5 +78,55 @@ std::vector<uint8_t> readTexture(Device& device, Texture texture, uint32_t width
     device.destroyBuffer(buffer);
     return out;
 }
+
+// ============================================================================== diagnostics
+
+namespace diagnostics {
+namespace {
+std::mutex& diagMutex() {
+    static std::mutex m;
+    return m;
+}
+std::string& actionText() {
+    static std::string s;
+    return s;
+}
+std::function<void(const std::string&, const std::string&)>& lostHandler() {
+    static std::function<void(const std::string&, const std::string&)> h;
+    return h;
+}
+std::atomic<bool> g_lost{false};
+}  // namespace
+
+void setToolAction(std::string_view action) {
+    std::lock_guard lock(diagMutex());
+    actionText().assign(action);
+}
+
+std::string toolAction() {
+    std::lock_guard lock(diagMutex());
+    return actionText();
+}
+
+void deviceLost(std::string_view backendDetails) {
+    if (g_lost.exchange(true)) return;  // once
+    std::string action, details(backendDetails);
+    std::function<void(const std::string&, const std::string&)> handler;
+    {
+        std::lock_guard lock(diagMutex());
+        action = actionText();
+        handler = lostHandler();
+    }
+    logError("GPU device lost{}{}{}", action.empty() ? std::string() : " while " + action, details.empty() ? "" : ": ", details);
+    if (handler) handler(action, details);
+}
+
+bool deviceWasLost() { return g_lost.load(); }
+
+void setDeviceLostHandler(std::function<void(const std::string&, const std::string&)> handler) {
+    std::lock_guard lock(diagMutex());
+    lostHandler() = std::move(handler);
+}
+}  // namespace diagnostics
 
 }  // namespace me::rhi

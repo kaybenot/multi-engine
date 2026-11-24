@@ -109,7 +109,10 @@ void TexturePreview::shutdown() {
 }
 
 rhi::TextureView TexturePreview::sourceView(rhi::Texture texture, const rhi::TextureDesc& desc, int kind) {
-    const ViewKey key{texture.value, kind};
+    // the texture as it is now: a destroyed one is never shown (its handle may be another texture's)
+    const uint64_t serial = device_->debug().serial(texture);
+    if (!serial) return {};
+    const ViewKey key{texture.value, serial, kind};
     if (auto it = views_.find(key); it != views_.end()) return it->second;
     rhi::ViewDesc vd;
     vd.type = kind == kVolume ? rhi::ViewType::Tex3D : kind == kMultisampled ? rhi::ViewType::Tex2D : rhi::ViewType::Tex2DArray;
@@ -135,8 +138,19 @@ size_t TexturePreview::staleViews() const {
     if (!device_) return 0;
     size_t n = 0;
     for (const auto& [key, v] : views_)
-        if (!device_->debug().alive(rhi::ObjectType::Texture, key.texture)) ++n;
+        if (!device_->debug().alive(rhi::ObjectType::Texture, key.texture, key.serial)) ++n;
     return n;
+}
+
+void TexturePreview::dropStaleViews() {
+    for (auto it = views_.begin(); it != views_.end();) {
+        if (!device_->debug().alive(rhi::ObjectType::Texture, it->first.texture, it->first.serial)) {
+            if (it->second) device_->destroyView(it->second);
+            it = views_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void TexturePreview::forgetAll() {
@@ -186,6 +200,7 @@ rhi::TextureView TexturePreview::recordImpl(rhi::CommandList& cmd, uint32_t fram
     if (poolFrame_[frameIndex] != d.frameNumber() + 1) {
         d.resetSetPool(pools_[frameIndex]);
         poolFrame_[frameIndex] = d.frameNumber() + 1;
+        dropStaleViews();  // views of textures destroyed without forget(): once a frame
     }
     const uint32_t mips = std::max(desc.mips, 1u);
     const uint32_t mip = std::min(p.mip, mips - 1);
@@ -269,7 +284,9 @@ rhi::TextureView TexturePreview::recordImpl(rhi::CommandList& cmd, uint32_t fram
     toRead.dstAccess = rhi::access::ShaderSampledRead;
     cmd.barrier(toRead);
     if (probing) {
-        cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite, rhi::stage::Copy, rhi::access::TransferRead});
+        // the probe written by the shader; the readback buffer's previous copy (kFramesInFlight frames ago) done
+        cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader | rhi::stage::Copy, rhi::access::ShaderStorageWrite | rhi::access::TransferWrite, rhi::stage::Copy,
+                                       rhi::access::TransferRead | rhi::access::TransferWrite});
         cmd.copyBuffer(probe_, readback_[frameIndex], rhi::BufferCopy{0, 0, 16});
         cmd.barrier(rhi::MemoryBarrier{rhi::stage::Copy, rhi::access::TransferWrite, rhi::stage::Host, rhi::access::HostRead});
         probeFrame_[frameIndex] = d.frameNumber() + 1;

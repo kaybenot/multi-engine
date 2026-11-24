@@ -12,6 +12,7 @@
 #endif
 #include <chrono>
 #include <cstring>
+#include <format>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -337,6 +338,17 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
             deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             memoryBudget_ = true;
         }
+        // what the driver knows when the device is lost (rhi::diagnostics): only queried then
+        if (has(VK_EXT_DEVICE_FAULT_EXTENSION_NAME) && vkGetPhysicalDeviceFeatures2) {
+            VkPhysicalDeviceFaultFeaturesEXT fault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+            VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            query.pNext = &fault;
+            vkGetPhysicalDeviceFeatures2(gpu_, &query);
+            if (fault.deviceFault) {
+                deviceExtensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+                deviceFault_ = true;
+            }
+        }
         if (has(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
             deviceExtensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
             calibratedTimestamps_ = true;
@@ -382,6 +394,12 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     // 64-bit integers in shaders: buffer device addresses (VFX Graph: sampling meshes' vertices)
     features.features.shaderInt64 = caps_.tier == rhi::Tier::Full ? supported.shaderInt64 : VK_FALSE;
 
+    VkPhysicalDeviceFaultFeaturesEXT faultFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    if (deviceFault_) {
+        faultFeatures.deviceFault = VK_TRUE;
+        faultFeatures.pNext = features.pNext;
+        features.pNext = &faultFeatures;
+    }
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &features;
     dci.queueCreateInfoCount = 1;
@@ -623,8 +641,10 @@ bool VulkanContext::beginFrame(Frame& out) {
     {
         ME_PROFILE_WAIT("Wait for GPU");  // the frame that used this slot (kFramesInFlight ago)
         const auto t0 = Clock::now();
-        if (const VkResult w = vkWaitForFences(device_, 1, &f.inFlight, VK_TRUE, UINT64_MAX); w != VK_SUCCESS)
+        if (const VkResult w = vkWaitForFences(device_, 1, &f.inFlight, VK_TRUE, UINT64_MAX); w != VK_SUCCESS) {
             logError("Vulkan: waiting for a frame failed: {}", resultName(w));
+            checkLost(w, "waiting for a frame");
+        }
         frameTimes_.waitGpuMs = ms(t0);
     }
     frameIndex_ = slot;
@@ -724,7 +744,10 @@ void VulkanContext::endFrame(const Frame& frame) {
         si.pCommandBuffers = &f.cmd;
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &renderFinished_[imageIndex_];
-        if (const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight); s != VK_SUCCESS) logError("Vulkan: frame submit failed: {}", resultName(s));
+        if (const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight); s != VK_SUCCESS) {
+        logError("Vulkan: frame submit failed: {}", resultName(s));
+        checkLost(s, "submitting a frame");
+    }
     } else {
     VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     wait.semaphore = f.imageAcquired;
@@ -741,7 +764,10 @@ void VulkanContext::endFrame(const Frame& frame) {
     submit.pCommandBufferInfos = &cmdInfo;
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos = &signal;
-    if (const VkResult s = vkQueueSubmit2(queue_, 1, &submit, f.inFlight); s != VK_SUCCESS) logError("Vulkan: frame submit failed: {}", resultName(s));
+    if (const VkResult s = vkQueueSubmit2(queue_, 1, &submit, f.inFlight); s != VK_SUCCESS) {
+        logError("Vulkan: frame submit failed: {}", resultName(s));
+        checkLost(s, "submitting a frame");
+    }
     }
 
     frameTimes_.submitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();
@@ -799,14 +825,110 @@ void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& reco
         si.pCommandBuffers = &cmd;
         submitted = vkQueueSubmit(queue_, 1, &si, immediateFence_);
     }
-    if (submitted != VK_SUCCESS) logError("Vulkan: one-off submit failed: {}", resultName(submitted));
-    vkWaitForFences(device_, 1, &immediateFence_, VK_TRUE, UINT64_MAX);
+    if (submitted != VK_SUCCESS) {
+        logError("Vulkan: one-off submit failed: {}", resultName(submitted));
+        checkLost(submitted, "a one-off submit");
+    }
+    checkLost(vkWaitForFences(device_, 1, &immediateFence_, VK_TRUE, UINT64_MAX), "waiting for a one-off submit");
     vkResetFences(device_, 1, &immediateFence_);
     vkFreeCommandBuffers(device_, immediatePool_, 1, &cmd);
 }
 
+uint64_t VulkanContext::submitAsync(const std::function<void(rhi::CommandList&)>& recordFn) {
+    rhi::CommandList list;
+    recordFn(list);
+    VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cai.commandPool = immediatePool_;
+    cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cai.commandBufferCount = 1;
+    AsyncSubmit a;
+    vkAllocateCommandBuffers(device_, &cai, &a.cmd);
+    if (!freeFences_.empty()) {
+        a.fence = freeFences_.back();
+        freeFences_.pop_back();
+    } else {
+        VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        vkCreateFence(device_, &fci, nullptr, &a.fence);
+    }
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(a.cmd, &bi);
+    record(a.cmd, list);
+    vkEndCommandBuffer(a.cmd);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &a.cmd;
+    if (const VkResult r = vkQueueSubmit(queue_, 1, &si, a.fence); r != VK_SUCCESS) {
+        logError("Vulkan: one-off submit failed: {}", resultName(r));
+        checkLost(r, "a background submit");
+        vkFreeCommandBuffers(device_, immediatePool_, 1, &a.cmd);
+        freeFences_.push_back(a.fence);
+        return 0;
+    }
+    a.ticket = nextTicket_++;
+    async_.push_back(a);
+    return a.ticket;
+}
+
+void VulkanContext::retire(size_t index) {
+    AsyncSubmit a = async_[index];
+    async_.erase(async_.begin() + static_cast<std::ptrdiff_t>(index));
+    vkFreeCommandBuffers(device_, immediatePool_, 1, &a.cmd);
+    vkResetFences(device_, 1, &a.fence);
+    freeFences_.push_back(a.fence);
+}
+
+bool VulkanContext::finished(uint64_t ticket) {
+    if (!ticket) return true;
+    // older tickets finish first (one queue): retire every one that is done
+    bool done = true;
+    for (size_t i = 0; i < async_.size();) {
+        const VkResult r = vkGetFenceStatus(device_, async_[i].fence);
+        if (r == VK_SUCCESS || r == VK_ERROR_DEVICE_LOST) {
+            checkLost(r, "a background submit");
+            retire(i);
+            continue;
+        }
+        if (async_[i].ticket == ticket) done = false;
+        ++i;
+    }
+    return done;
+}
+
+void VulkanContext::wait(uint64_t ticket) {
+    for (size_t i = 0; i < async_.size(); ++i)
+        if (async_[i].ticket == ticket) {
+            checkLost(vkWaitForFences(device_, 1, &async_[i].fence, VK_TRUE, UINT64_MAX), "waiting for a background submit");
+            break;
+        }
+    finished(ticket);
+}
+
+void VulkanContext::checkLost(VkResult result, const char* where) {
+    if (result != VK_ERROR_DEVICE_LOST) return;
+    std::string details = std::string("VK_ERROR_DEVICE_LOST ") + where;
+    if (deviceFault_ && vkGetDeviceFaultInfoEXT) {
+        VkDeviceFaultCountsEXT counts{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+        if (vkGetDeviceFaultInfoEXT(device_, &counts, nullptr) == VK_SUCCESS) {
+            std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+            std::vector<VkDeviceFaultVendorInfoEXT> vendor(counts.vendorInfoCount);
+            VkDeviceFaultInfoEXT info{VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT};
+            info.pAddressInfos = addresses.data();
+            info.pVendorInfos = vendor.data();
+            counts.vendorBinarySize = 0;
+            if (const VkResult fr = vkGetDeviceFaultInfoEXT(device_, &counts, &info); fr == VK_SUCCESS || fr == VK_INCOMPLETE) {
+                details += std::string("; driver: ") + info.description;
+                for (const VkDeviceFaultAddressInfoEXT& a : addresses)
+                    details += std::format("; address 0x{:x} (+/- 0x{:x}), type {}", a.reportedAddress, a.addressPrecision, static_cast<int>(a.addressType));
+                for (const VkDeviceFaultVendorInfoEXT& v : vendor) details += std::format("; {} (code {}, data {})", v.description, v.vendorFaultCode, v.vendorFaultData);
+            }
+        }
+    }
+    rhi::diagnostics::deviceLost(details);
+}
+
 void VulkanContext::waitIdle() {
-    if (device_) vkDeviceWaitIdle(device_);
+    if (device_) checkLost(vkDeviceWaitIdle(device_), "waiting for the GPU");
 }
 
 void VulkanContext::flushDeferred() {
@@ -836,6 +958,9 @@ void VulkanContext::shutdown() {
             vkDestroyFence(device_, f.inFlight, nullptr);
             vkDestroySemaphore(device_, f.imageAcquired, nullptr);
         }
+        for (size_t i = async_.size(); i-- > 0;) retire(i);
+        for (VkFence f : freeFences_) vkDestroyFence(device_, f, nullptr);
+        freeFences_.clear();
         vkDestroyCommandPool(device_, immediatePool_, nullptr);
         vkDestroyFence(device_, immediateFence_, nullptr);
         destroySwapchain();

@@ -660,6 +660,22 @@ public:
     virtual void flushDeferred() = 0;
     // Records commands into a one-off list, submits it and waits for it (uploads, setup).
     virtual void immediate(const std::function<void(CommandList&)>& record) = 0;
+    // Records commands into a one-off list and submits it without waiting: a ticket to ask about with
+    // finished() (debugging tools that must not freeze the editor: Frame Debugger replays, pixel
+    // history, readbacks). Not for frame work. Objects the list uses stay alive until it finished
+    // (deferred destruction after it is safe: a later frame's fence covers it). Backends without it
+    // run the list right away and return 0 (always finished).
+    virtual uint64_t submitAsync(const std::function<void(CommandList&)>& record) {
+        immediate(record);
+        return 0;
+    }
+    // Whether the GPU is done with a ticket's work (0, unknown or retired tickets: true).
+    virtual bool finished(uint64_t ticket) {
+        (void)ticket;
+        return true;
+    }
+    // Waits until a ticket's work is done.
+    virtual void wait(uint64_t ticket) { (void)ticket; }
     virtual void waitIdle() = 0;
     // Frames presented so far (a frame slot's resources are reused kFramesInFlight frames later).
     virtual uint64_t frameNumber() const = 0;
@@ -740,5 +756,20 @@ private:
     ResourceSet lastSet_;           // the latest allocateSet: whether it is recorded (updateSet right after skips the registry)
     bool lastSetRecorded_ = false;
 };
+
+// What happened when the GPU was lost (VK_ERROR_DEVICE_LOST, a removed device): the last action of
+// a debugging tool that put work on the GPU (the Frame Debugger's replays, pixel history) and what
+// the backend could find out (VK_EXT_device_fault). Nothing here runs per frame.
+namespace diagnostics {
+/// What a tool is doing on the GPU now, e.g. "Frame Debugger: replay of 'Bloom Down #3' up to
+/// command 12" ("" = nothing). Logged when the device is lost.
+void setToolAction(std::string_view action);
+std::string toolAction();
+/// Backends: the device was lost (logged once with the tool action; the handler runs once).
+void deviceLost(std::string_view backendDetails);
+bool deviceWasLost();
+/// Runs once when the device is lost (the editor keeps a note for its next start).
+void setDeviceLostHandler(std::function<void(const std::string& toolAction, const std::string& details)> handler);
+}  // namespace diagnostics
 
 }  // namespace me::rhi

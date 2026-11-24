@@ -53,7 +53,8 @@ json FrameDebuggerView::summary(int topPasses) const {
             j["dispatches"] = dispatches;
             j["renderPasses"] = p.renderPasses.size();
             json written = json::array();
-            for (uint32_t r : p.written) written.push_back(g.resources[r].name);
+            for (uint32_t r : p.written)
+                if (r < g.resources.size()) written.push_back(g.resources[r].name);
             j["writes"] = written;
             passes.push_back(j);
         }
@@ -93,12 +94,12 @@ json FrameDebuggerView::inspect(const std::string& graphLabel, const std::string
     json written = json::array();
     for (uint32_t snap : p.after) {
         const render::CaptureSnapshot& s = capture_->snapshots[snap];
-        json js{{"resource", graph()->resources[s.resource].name}, {"bytes", s.bytes}};
+        json js{{"resource", s.resource < graph()->resources.size() ? graph()->resources[s.resource].name : std::string()}, {"bytes", s.bytes}};
         if (!s.skipped.empty()) js["skipped"] = s.skipped;
         written.push_back(js);
     }
     out["snapshotsAfter"] = written;
-    if (event_ >= 0) {
+    if (event_ >= 0 && event_ < static_cast<int>(p.events.size())) {
         const render::CaptureState s = capture_->stateAt(p, static_cast<uint32_t>(event_));
         const rhi::Pipeline pipe = p.events[static_cast<size_t>(event_)].kind == CaptureEventKind::Dispatch ? s.computePipeline : s.graphicsPipeline;
         json state{{"command", eventText(p, static_cast<uint32_t>(event_))}};
@@ -115,7 +116,7 @@ json FrameDebuggerView::inspect(const std::string& graphLabel, const std::string
         if (s.inRenderPass) state["renderTarget"] = std::format("{}x{}", s.rendering.width, s.rendering.height);
         out["state"] = state;
     }
-    json preview{{"resource", main_.resource != UINT32_MAX ? graph()->resources[main_.resource].name : std::string()},
+    json preview{{"resource", main_.resource < graph()->resources.size() ? graph()->resources[main_.resource].name : std::string()},
                  {"shown", main_.uiTexture != 0},
                  {"size", std::format("{}x{}", main_.preview.outputWidth(), main_.preview.outputHeight())}};
     if (main_.snapshot < capture_->snapshots.size() && !capture_->snapshots[main_.snapshot].skipped.empty())

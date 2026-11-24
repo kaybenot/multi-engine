@@ -65,16 +65,20 @@ public:
     uint32_t outputWidth() const { return outWidth_; }
     uint32_t outputHeight() const { return outHeight_; }
     rhi::TextureView output() const { return outView_; }
-    /// Forgets the views of a texture about to be destroyed (all: forgetAll).
+    /// Forgets the views of a texture about to be destroyed (all: forgetAll). Views are also kept by
+    /// the texture's identity (rhi::DebugRegistry serial): a texture destroyed without forget() is never
+    /// shown again through its old view, even when a new texture gets the same handle (the stale view
+    /// is dropped at the next record()).
     void forget(rhi::Texture texture);
     void forgetAll();
     /// Views kept for textures (tests, the stress test of the Frame Debugger).
     size_t viewCount() const { return views_.size(); }
-    /// Kept views whose texture is gone (destroyed without forget()): must stay 0.
+    /// Kept views whose texture is gone or is now another object: 0 after every record().
     size_t staleViews() const;
 
 private:
     rhi::TextureView sourceView(rhi::Texture texture, const rhi::TextureDesc& desc, int kind);
+    void dropStaleViews();
 
     rhi::Device* device_ = nullptr;
     rhi::ResourceSetLayout setLayout_;
@@ -94,11 +98,12 @@ private:
     mutable bool probeValid_ = false;
     struct ViewKey {
         uint64_t texture;
+        uint64_t serial;  // the texture's identity (handles are reused)
         int kind;
         bool operator==(const ViewKey&) const = default;
     };
     struct ViewKeyHash {
-        size_t operator()(const ViewKey& k) const { return std::hash<uint64_t>()(k.texture) ^ static_cast<size_t>(k.kind); }
+        size_t operator()(const ViewKey& k) const { return std::hash<uint64_t>()(k.texture ^ (k.serial * 0x9E3779B97F4A7C15ull)) ^ static_cast<size_t>(k.kind); }
     };
     std::unordered_map<ViewKey, rhi::TextureView, ViewKeyHash> views_;
 };

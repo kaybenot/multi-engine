@@ -3,7 +3,9 @@
 // (docs/design/profiler-frame-debugger.md). Everything it shows comes from the capture
 // (me/render/FrameCapture.h): the render graph, the RHI command lists and the RHI objects' debug
 // records. It knows no pass, no feature and no texture by name.
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -54,10 +56,12 @@ private:
         rhi::TextureView uiView;          // the output view uiTexture was made for
         uint32_t resource = UINT32_MAX;   // in the shown graph
         rhi::Texture live;                // a texture outside the graph (materials): shown as it is now
+        uint64_t liveSerial = 0;          // its identity: a newer texture with the same handle is not it
         uint32_t snapshot = UINT32_MAX;   // what is shown (resolved each frame)
         bool autoRange = true;
         bool rangeDone = false;           // auto range measured for the current snapshot / mip / layer
         uint32_t rangeFor = UINT32_MAX;
+        bool rangePending = false;        // a readback for the range / histogram is in flight
         std::vector<float> histogram;     // 64 bins over [min, max] of the shown channels
         float histogramMin = 0, histogramMax = 1;
     };
@@ -92,7 +96,25 @@ private:
     void exportPng(const Preview& p);
     void exportExr(const Preview& p);
     void showBufferBytes(const std::vector<uint8_t>& bytes, uint64_t offset, const rhi::ReflectedField* layout);
+    /// The bytes of a snapshot buffer: read back in the background (null until they arrived).
     const std::vector<uint8_t>* snapshotBytes(uint32_t snapshot);
+    void installCapture(std::shared_ptr<render::FrameCapture> capture);
+    /// A texture of the shown capture or a live one, by identity: false when it is gone.
+    bool textureUsable(rhi::Texture t, uint64_t serial) const;
+
+    // ---- readbacks in the background (no waiting for the GPU while the window draws)
+    struct Readback {
+        rhi::Buffer buffer;
+        uint64_t ticket = 0;
+        uint64_t bytes = 0;
+        std::function<void(const uint8_t*, uint64_t)> done;  // the bytes (null: failed)
+    };
+    std::vector<Readback> readbacks_;
+    /// Copies (texture mip / layer, or a buffer range) into a readback buffer without waiting.
+    bool readTextureAsync(rhi::Texture texture, const rhi::TextureDesc& desc, uint32_t mip, uint32_t layer,
+                          std::function<void(const std::vector<float>& rgba, uint32_t width, uint32_t height)> done);
+    bool readBufferAsync(rhi::Buffer buffer, uint64_t offset, uint64_t bytes, std::function<void(const uint8_t*, uint64_t)> done);
+    void updateReadbacks();
 
     EditorContext& context_;
     std::shared_ptr<render::FrameCapture> capture_;  // the one shown (complete)
@@ -135,16 +157,26 @@ private:
     int bufferRows_ = 64;
     std::map<uint32_t, std::vector<uint8_t>> snapshotCache_;  // read back snapshot buffers
 
-    // replay: the selected command (slot 0) and the one before it (slot 1)
+    // replay: the selected command (slot 0) and the one before it (slot 1), in the background, once the
+    // selection stayed put for a moment (arrow keys move through the tree without replaying each step)
     bool replayOn_ = true;
     int replayGraph_ = -1, replayPass_ = -1, replayEvent_ = -1;
     bool replayBefore_ = false;
+    bool replayBeforePending_ = false;  // slot 1 starts once slot 0 is done
+    bool replayAnyway_ = false;         // the user allowed zeros for unknown content (this pass)
+    std::chrono::steady_clock::time_point selectionTime_{};
     void updateReplay();
+    void startReplay(bool anyway);
     bool replaying() const;  // the shown snapshots come from a replay of the selected command
-    // pixel history
+    bool replayPending() const;
+    // pixel history (in the background: PixelHistoryJob)
+    std::unique_ptr<render::PixelHistoryJob> historyJob_;
     std::vector<render::PixelHistoryEntry> history_;
     int historyX_ = -1, historyY_ = -1;
     uint32_t historyResource_ = UINT32_MAX;
+    // the previous session lost the GPU while this window was replaying (Library/FrameDebugger/device-lost.txt)
+    std::string deviceLostNote_;
+    std::string deviceLostFile_;
 };
 
 }  // namespace me::editor

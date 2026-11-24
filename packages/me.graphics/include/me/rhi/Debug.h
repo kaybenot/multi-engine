@@ -15,6 +15,13 @@
 // Resource sets: the writes of sets from persistent (freeable) pools are always kept; the writes of
 // sets from per-frame pools only while set tracking is on (a frame capture), so that frames
 // without a capture pay nothing for it.
+//
+// Identity: a handle's value may come back for a new object once the old one is destroyed (Vulkan
+// handles and backend records are reused by drivers and allocators). Every record therefore has a
+// serial number (64-bit, increasing, never reused): tools that keep handles across frames (frame
+// captures, texture previews) keep the serial too and check alive(type, handle, serial), which is
+// false for a newer object that got the same handle. Serials cost one increment when an object is
+// created, nothing per frame.
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -102,33 +109,40 @@ struct GraphicsState {
 };
 
 struct TextureInfo {
+    uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
     std::string name;
     TextureDesc desc;  ///< desc.name is not kept (see `name`)
     std::string createdAt;  ///< file:line of the call that created it
 };
 struct BufferInfo {
+    uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
     std::string name;
     BufferDesc desc;
     std::string createdAt;
 };
 struct ViewInfo {
+    uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
     Texture texture;
     ViewDesc desc;
 };
 struct ShaderInfo {
+    uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
     std::string name;
     ShaderReflection reflection;
 };
 struct SetLayoutInfo {
+    uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
     std::string name;
     std::vector<ResourceBinding> bindings;
 };
 struct PipelineLayoutInfo {
+    uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
     std::string name;
     std::vector<ResourceSetLayout> sets;
     std::vector<PushConstantRange> pushConstants;
 };
 struct PipelineInfo {
+    uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
     std::string name;
     BindPoint point = BindPoint::Graphics;
     PipelineLayout layout;
@@ -141,6 +155,7 @@ struct PipelineInfo {
     std::string createdAt;
 };
 struct SetInfo {
+    uint64_t serial = 0;  ///< the object's identity (DebugRegistry: never reused)
     ResourceSetLayout layout;
     ResourceSetPool pool;
     bool persistent = false;  ///< from a freeable pool (kept until freed), else per frame
@@ -195,6 +210,13 @@ public:
     std::optional<PipelineLayoutInfo> pipelineLayout(PipelineLayout l) const;
     std::optional<SetInfo> set(ResourceSet s) const;
     bool alive(ObjectType type, uint64_t handle) const;
+    /// The object `handle` is now, and still the one with this serial (not a newer object that got
+    /// the same handle). serial 0: any object with the handle.
+    bool alive(ObjectType type, uint64_t handle, uint64_t serial) const;
+    /// The serial of the object with this handle now (0: none / not recorded).
+    uint64_t serial(ObjectType type, uint64_t handle) const;
+    uint64_t serial(Texture t) const { return serial(ObjectType::Texture, t.value); }
+    uint64_t serial(Buffer b) const { return serial(ObjectType::Buffer, b.value); }
     /// Every live buffer / texture (coverage checks, memory views).
     std::vector<std::pair<Buffer, BufferInfo>> buffers() const;
     std::vector<std::pair<Texture, TextureInfo>> textures() const;
@@ -216,6 +238,7 @@ private:
     std::array<std::atomic<uint64_t>, 32> freeableFast_{};  // the same, read without the lock (0 = free slot)
     Map<std::vector<uint64_t>> poolSets_;      // pool -> its recorded sets
     size_t others_[16] = {};                   // samplers, pools, query pools: counted only
+    uint64_t serial_ = 0;                      // the last serial given (under mutex_)
     std::atomic<bool> trackFrameSets_{false};
 #ifdef NDEBUG
     bool warnUnnamed_ = false;

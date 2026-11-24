@@ -314,6 +314,21 @@
     "{}: callers and callees": "{}: wywołujący i wywoływani",
     "{}: {} passes, {} culled, GPU {:.2f} ms###rg{}": "{}: passy: {}, pominięte: {}, GPU {:.2f} ms###rg{}",
     "| GPU {:.2f} ms": "| GPU {:.2f} ms",
-    "| {:.2f} ms": "| {:.2f} ms"
+    "| {:.2f} ms": "| {:.2f} ms",
+    "(destroyed since the capture)": "(zniszczony od przechwycenia)",
+    "(replays every command that renders into the texture, up to 256, in the background)": "(odtwarza w tle każde polecenie, które rysuje do tej tekstury, do 256)",
+    "Cancel": "Anuluj",
+    "Dismiss": "Zamknij",
+    "Not replayed: {}": "Nie odtworzono: {}",
+    "Reading the buffer back...": "Odczyt bufora...",
+    "Replay anyway": "Odtwórz mimo to",
+    "Replayed up to command {} ({:.1f} ms)": "Odtworzono do polecenia {} ({:.1f} ms)",
+    "Replaying...": "Odtwarzanie...",
+    "Replaying... (the snapshot after the pass is shown until then)": "Odtwarzanie... (do tego czasu widać migawkę po passie)",
+    "Textures outside the captured frame are not exported (their state is not known).": "Tekstury spoza przechwyconej klatki nie są eksportowane (ich stan jest nieznany).",
+    "The buffers without known content are zeroed: safe, but the result may differ from the frame.": "Bufory bez znanej zawartości zostaną wyzerowane: bezpiecznie, ale wynik może się różnić od klatki.",
+    "The previous session ended with the GPU lost during: {}": "Poprzednia sesja zakończyła się utratą urządzenia GPU podczas: {}",
+    "Turn automatic replay off": "Wyłącz automatyczne odtwarzanie",
+    "{} / {}": "{} / {}"
   }
 }

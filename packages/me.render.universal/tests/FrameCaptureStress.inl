@@ -32,8 +32,8 @@ void previewFrame(AppWindow& app, SceneRenderer& renderer, Scene& s, TexturePrev
             if (preview.record(cmd, frameIndex, t, info->desc, p)) ++st.previews;
             if (n >= 48) break;  // the preview's set pool: 64 a frame
         }
+        if (n > 0) CHECK(preview.staleViews() == 0);  // every kept view belongs to a live texture (the same object)
     });
-    CHECK(preview.staleViews() == 0);  // every kept view belongs to a live texture
 }
 
 void testStress(AppWindow& app, SceneRenderer& renderer, bool full) {
@@ -67,7 +67,9 @@ void testStress(AppWindow& app, SceneRenderer& renderer, bool full) {
         std::shared_ptr<FrameCapture> capture = captureFrame(app, renderer, s, "Scene view");
         CHECK(capture != nullptr);
         if (!capture || capture->graphs.empty()) return;
+        capture->onRelease = [&](rhi::Texture t) { preview.forget(t); };  // as the window does
         const CaptureGraph& g = capture->graphs[0];
+        std::map<std::string, size_t> reasons;
         // ---- every pass, its commands (all with --stress-full, else up to 24 spread over the pass):
         // replay, replay of the command before, previews of what it wrote, a texel of each
         for (uint32_t pi = 0; pi < g.passes.size(); ++pi) {
@@ -98,6 +100,7 @@ void testStress(AppWindow& app, SceneRenderer& renderer, bool full) {
                 st.worstReplayMs = std::max(st.worstReplayMs, r.milliseconds);
                 if (!r.valid()) {
                     ++st.replayFailures;
+                    ++reasons[r.error];
                     continue;
                 }
                 std::vector<rhi::Texture> textures = shown;
@@ -117,6 +120,7 @@ void testStress(AppWindow& app, SceneRenderer& renderer, bool full) {
         }
         std::printf("  %zu replays (%zu could not run), %zu previews, %zu texels; replay %.1f ms on average, %.1f ms at worst\n", st.replays,
                     st.replayFailures, st.previews, st.texels, st.replays ? st.replayMs / static_cast<double>(st.replays) : 0.0, st.worstReplayMs);
+        for (const auto& [why, n] : reasons) std::printf("    not replayed (%zu): %s\n", n, why.c_str());
         // ---- pixel history: a color target, the depth, an array (the cascades), a small mip chain
         if (replay)
             for (const char* name : {"Camera Color", "Camera Depth", "Shadow Cascades", "Bloom Mip 1"}) {
@@ -222,6 +226,41 @@ void testStress(AppWindow& app, SceneRenderer& renderer, bool full) {
             for (const auto& [res, tex] : c->lastReplay(0).textures) preview.forget(tex);
         }
         std::printf("  memory limit 8 MB: %zu of %zu snapshots skipped, %zu passes could not replay\n", skipped, c->snapshots.size(), blocked);
+    }
+    // ---- no buffer copied at all (buffer limit 1 byte): passes whose buffers have no known content
+    // either refuse to replay (indices, vertices, indirect arguments) or replay with zeros when asked
+    {
+        FrameCapture::Settings settings;
+        settings.filter = "Scene view";
+        settings.bufferLimit = 1;
+        auto c = std::make_shared<FrameCapture>(device, settings);
+        frameCaptureHub().request(c);
+        frames(3);
+        frameCaptureHub().update(device, device.frameNumber());
+        CHECK(c->complete());
+        size_t blocked = 0, overridable = 0, anyway = 0;
+        if (c->complete() && !c->graphs.empty() && replay) {
+            c->onRelease = [&](rhi::Texture t) { preview.forget(t); };
+            const CaptureGraph& g = c->graphs[0];
+            for (uint32_t pi = 0; pi < g.passes.size(); ++pi) {
+                if (g.passes[pi].culled) continue;
+                const CaptureReplay& r = c->replay(0, pi, UINT32_MAX, 0);
+                if (!r.valid()) {
+                    ++blocked;
+                    if (!r.overridable) continue;
+                    ++overridable;
+                    ReplayOptions anywayOptions;
+                    anywayOptions.allowUnknownContent = true;
+                    if (!c->replay(0, pi, UINT32_MAX, 0, anywayOptions).valid()) continue;
+                    ++anyway;
+                }
+                std::vector<rhi::Texture> textures;
+                for (const auto& [res, tex] : c->lastReplay(0).textures) textures.push_back(tex);
+                previewFrame(app, renderer, s, preview, textures, st, static_cast<int>(pi));
+            }
+        }
+        std::printf("  buffer limit 1 B: %zu passes did not replay (%zu could with zeros, %zu did)\n", blocked, overridable, anyway);
+        CHECK(anyway == overridable);
     }
     preview.shutdown();
     frames(4);

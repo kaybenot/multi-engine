@@ -95,6 +95,9 @@ public:
     void defer(std::function<void()> fn) override;
     void flushDeferred() override;
     void immediate(const std::function<void(rhi::CommandList&)>& record) override;
+    uint64_t submitAsync(const std::function<void(rhi::CommandList&)>& record) override;
+    bool finished(uint64_t ticket) override;
+    void wait(uint64_t ticket) override;
     void waitIdle() override;
     uint64_t frameNumber() const override { return frameNumber_; }
     double lastTranslateMs() const override { return lastTranslateMs_; }
@@ -189,6 +192,19 @@ private:
 
     VkCommandPool immediatePool_ = VK_NULL_HANDLE;
     VkFence immediateFence_ = VK_NULL_HANDLE;
+    // submitAsync(): one-off lists in flight (command buffer + fence each), fences reused
+    struct AsyncSubmit {
+        uint64_t ticket = 0;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+    };
+    std::vector<AsyncSubmit> async_;
+    std::vector<VkFence> freeFences_;
+    uint64_t nextTicket_ = 1;
+    void retire(size_t index);
+    // A result that may be VK_ERROR_DEVICE_LOST: reported once (rhi::diagnostics, VK_EXT_device_fault).
+    void checkLost(VkResult result, const char* where);
+    bool deviceFault_ = false;  // VK_EXT_device_fault is on
     rhi::CommandList immediateCommands_;
     bool inImmediate_ = false;
     bool useDynamicRendering_ = true, useSync2_ = true;

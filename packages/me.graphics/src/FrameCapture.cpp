@@ -151,6 +151,7 @@ void FrameCaptureHub::update(rhi::Device& device, uint64_t frame) {
 FrameCapture::FrameCapture(rhi::Device& device, const Settings& settings) : device_(device), settings_(settings) {}
 
 FrameCapture::~FrameCapture() {
+    onRelease = nullptr;  // whoever listened may be gone already
     releaseReplay(0);
     releaseReplay(1);
     for (CaptureSnapshot& s : snapshots) {
@@ -338,6 +339,18 @@ uint32_t FrameCapture::snapshotBuffer(rhi::CommandList& cmd, uint32_t resource, 
     return index;
 }
 
+bool FrameCapture::textureAlive(rhi::Texture t) const {
+    if (!t) return false;
+    auto it = textures.find(t.value);
+    return device_.debug().alive(rhi::ObjectType::Texture, t.value, it != textures.end() ? it->second.serial : 0);
+}
+
+bool FrameCapture::bufferAlive(rhi::Buffer b) const {
+    if (!b) return false;
+    auto it = buffers.find(b.value);
+    return device_.debug().alive(rhi::ObjectType::Buffer, b.value, it != buffers.end() ? it->second.serial : 0);
+}
+
 std::string FrameCapture::textureName(rhi::Texture t) const {
     if (auto it = textures.find(t.value); it != textures.end()) return it->second.name;
     return device_.debug().name(t);
@@ -401,10 +414,18 @@ void FrameCapture::buildEvents(CapturePass& pass) {
     for (size_t i = 0; i < pass.renderPasses.size() && i < kept.size(); ++i) pass.renderPasses[i].snapshots = std::move(kept[i]);
 }
 
-CaptureState FrameCapture::stateAt(const CapturePass& pass, uint32_t event) const {
-    CaptureState s;
+CaptureState FrameCapture::stateAt(const CapturePass& pass, uint32_t event) const { return stateAt(pass, event, CaptureState{}, UINT32_MAX); }
+
+CaptureState FrameCapture::stateAt(const CapturePass& pass, uint32_t event, const CaptureState& state, uint32_t from) const {
+    CaptureState s = state;
     const uint32_t last = std::min<uint32_t>(event, pass.events.empty() ? 0 : static_cast<uint32_t>(pass.events.size() - 1));
-    for (uint32_t i = 0; i <= last && i < pass.events.size(); ++i) {
+    uint32_t first = 0;
+    if (from != UINT32_MAX && from < pass.events.size()) {
+        first = from + 1;
+        // the state at an EndRendering still shows its targets; past it they are gone
+        if (from < last && pass.events[from].op == rhi::cmd::Op::EndRendering) s.inRenderPass = false;
+    }
+    for (uint32_t i = first; i <= last && i < pass.events.size(); ++i) {
         const CaptureEvent& e = pass.events[i];
         const uint8_t* d = commandData(pass, e);
         using rhi::cmd::Op;

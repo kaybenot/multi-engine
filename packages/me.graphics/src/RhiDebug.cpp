@@ -254,6 +254,7 @@ void DebugRegistry::addBuffer(Buffer b, const BufferDesc& desc, const std::sourc
     info.createdAt = whereText(where);
     if (warnUnnamed_ && info.name.empty()) logWarn("rhi: buffer of {} bytes created without a name at {}", desc.size, info.createdAt);
     std::lock_guard lock(mutex_);
+    info.serial = ++serial_;
     buffers_[b.value] = std::move(info);
 }
 
@@ -266,12 +267,16 @@ void DebugRegistry::addTexture(Texture t, const TextureDesc& desc, const std::so
     if (warnUnnamed_ && info.name.empty())
         logWarn("rhi: texture {}x{} created without a name at {}", desc.width, desc.height, info.createdAt);
     std::lock_guard lock(mutex_);
+    info.serial = ++serial_;
     textures_[t.value] = std::move(info);
 }
 
 void DebugRegistry::addView(TextureView v, Texture t, const ViewDesc& desc) {
     std::lock_guard lock(mutex_);
-    views_[v.value] = {t, desc};
+    ViewInfo& info = views_[v.value];
+    info.serial = ++serial_;
+    info.texture = t;
+    info.desc = desc;
 }
 
 void DebugRegistry::addShader(ShaderModule m, const ShaderCode& code, const char* name) {
@@ -292,18 +297,25 @@ void DebugRegistry::addShader(ShaderModule m, const ShaderCode& code, const char
         info.name = info.reflection.entryPoints[0];
     if (warnUnnamed_ && info.name.empty()) logWarn("rhi: shader module created without a name");
     std::lock_guard lock(mutex_);
+    info.serial = ++serial_;
     shaders_[m.value] = std::move(info);
 }
 
 void DebugRegistry::addSetLayout(ResourceSetLayout l, std::span<const ResourceBinding> bindings, const char* name) {
     std::lock_guard lock(mutex_);
-    setLayouts_[l.value] = {name ? name : "", std::vector<ResourceBinding>(bindings.begin(), bindings.end())};
+    SetLayoutInfo& info = setLayouts_[l.value];
+    info.serial = ++serial_;
+    info.name = name ? name : "";
+    info.bindings.assign(bindings.begin(), bindings.end());
 }
 
 void DebugRegistry::addPipelineLayout(PipelineLayout l, const PipelineLayoutDesc& desc) {
     std::lock_guard lock(mutex_);
-    pipelineLayouts_[l.value] = {desc.name ? desc.name : "", std::vector<ResourceSetLayout>(desc.sets.begin(), desc.sets.end()),
-                                 std::vector<PushConstantRange>(desc.pushConstants.begin(), desc.pushConstants.end())};
+    PipelineLayoutInfo& info = pipelineLayouts_[l.value];
+    info.serial = ++serial_;
+    info.name = desc.name ? desc.name : "";
+    info.sets.assign(desc.sets.begin(), desc.sets.end());
+    info.pushConstants.assign(desc.pushConstants.begin(), desc.pushConstants.end());
 }
 
 void DebugRegistry::addGraphicsPipeline(Pipeline p, const GraphicsPipelineDesc& desc, const std::source_location& where) {
@@ -326,6 +338,7 @@ void DebugRegistry::addGraphicsPipeline(Pipeline p, const GraphicsPipelineDesc& 
     if (auto it = shaders_.find(desc.vertex.value); it != shaders_.end()) info.vertexShader = it->second;
     if (auto it = shaders_.find(desc.fragment.value); it != shaders_.end()) info.fragmentShader = it->second;
     // Pipelines keep the reflection of their shaders: modules are destroyed right after creation.
+    info.serial = ++serial_;
     pipelines_[p.value] = std::move(info);
 }
 
@@ -342,6 +355,7 @@ void DebugRegistry::addComputePipeline(Pipeline p, const ComputePipelineDesc& de
     if (warnUnnamed_ && info.name.empty()) logWarn("rhi: compute pipeline created without a name at {}", info.createdAt);
     std::lock_guard lock(mutex_);
     if (auto it = shaders_.find(desc.shader.value); it != shaders_.end()) info.computeShader = it->second;
+    info.serial = ++serial_;
     pipelines_[p.value] = std::move(info);
 }
 
@@ -364,6 +378,7 @@ void DebugRegistry::addSet(ResourceSet set, ResourceSetPool pool, ResourceSetLay
     if (!persistent && !trackFrameSets_) return;
     SetInfo& info = sets_[set.value];
     info = {};
+    info.serial = ++serial_;
     info.layout = layout;
     info.pool = pool;
     info.persistent = persistent;
@@ -504,6 +519,40 @@ bool DebugRegistry::alive(ObjectType type, uint64_t handle) const {
         case ObjectType::Pipeline: return pipelines_.contains(handle);
         case ObjectType::ResourceSet: return sets_.contains(handle);
         default: return true;
+    }
+}
+
+uint64_t DebugRegistry::serial(ObjectType type, uint64_t handle) const {
+    std::lock_guard lock(mutex_);
+    auto of = [&](const auto& map) -> uint64_t {
+        auto it = map.find(handle);
+        return it == map.end() ? 0 : it->second.serial;
+    };
+    switch (type) {
+        case ObjectType::Buffer: return of(buffers_);
+        case ObjectType::Texture: return of(textures_);
+        case ObjectType::TextureView: return of(views_);
+        case ObjectType::Shader: return of(shaders_);
+        case ObjectType::SetLayout: return of(setLayouts_);
+        case ObjectType::PipelineLayout: return of(pipelineLayouts_);
+        case ObjectType::Pipeline: return of(pipelines_);
+        case ObjectType::ResourceSet: return of(sets_);
+        default: return 0;
+    }
+}
+
+bool DebugRegistry::alive(ObjectType type, uint64_t handle, uint64_t serialNumber) const {
+    if (!serialNumber) return alive(type, handle);
+    switch (type) {
+        case ObjectType::Buffer:
+        case ObjectType::Texture:
+        case ObjectType::TextureView:
+        case ObjectType::Shader:
+        case ObjectType::SetLayout:
+        case ObjectType::PipelineLayout:
+        case ObjectType::Pipeline:
+        case ObjectType::ResourceSet: return serial(type, handle) == serialNumber;
+        default: return true;  // not recorded (samplers, pools): no identity to compare
     }
 }
 

@@ -1069,6 +1069,7 @@ void RenderGraph::captureStart(const RGExecutionInfo& info) {
         c.size = r.size;
         c.texture = r.texture;
         c.bufferHandle = r.bufferHandle;
+        c.serial = r.buffer ? reg.serial(r.bufferHandle) : reg.serial(r.texture);
         c.firstPass = r.firstPass;
         c.lastPass = r.lastPass;
         c.visualize = r.desc.visualize;
@@ -1165,6 +1166,7 @@ void RenderGraph::captureAfter(rhi::CommandList& cmd, uint32_t pass) {
         if (t) {
             c.texture = t;
             if (auto info = reg.texture(t)) {
+                c.serial = info->serial;
                 c.name = info->name;
                 c.desc = info->desc;
                 c.visualize = info->desc.visualize;
@@ -1174,6 +1176,7 @@ void RenderGraph::captureAfter(rhi::CommandList& cmd, uint32_t pass) {
             c.buffer = true;
             c.bufferHandle = b;
             if (auto info = reg.buffer(b)) {
+                c.serial = info->serial;
                 c.name = info->name;
                 c.size = info->desc.size;
             }

@@ -22,65 +22,18 @@ namespace me::editor {
 
 namespace {
 
-// One mip / layer of a texture (in ShaderReadOnly) as RGBA floats. Multisampled textures cannot be
-// copied to buffers: false.
-bool readTexels(rhi::Device& device, rhi::Texture texture, const rhi::TextureDesc& desc, uint32_t mip, uint32_t layer, std::vector<float>& rgba,
-                uint32_t& width, uint32_t& height) {
-    if (desc.samples > 1) return false;
-    width = std::max(1u, desc.width >> mip);
-    height = std::max(1u, desc.height >> mip);
-    const bool depth = rhi::isDepthFormat(desc.format);
-    // depth + stencil formats: only the depth aspect (4 bytes per texel when copied, 2 for D16)
-    uint32_t bpp = rhi::bytesPerPixel(desc.format);
-    if (desc.format == rhi::Format::D32FloatS8Uint || desc.format == rhi::Format::D24UnormS8Uint) bpp = 4;
-    if (desc.format == rhi::Format::D16UnormS8Uint) bpp = 2;
-    const uint64_t bytes = uint64_t{width} * height * bpp;
-    const rhi::Buffer buffer = device.createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Frame Debugger: texel readback"});
-    if (!buffer) return false;
-    device.waitIdle();
-    const rhi::Aspect aspect = depth ? rhi::aspect::Depth : rhi::aspect::Color;
-    device.immediate([&](rhi::CommandList& cmd) {
-        rhi::TextureBarrier b;
-        b.texture = texture;
-        b.aspect = rhi::aspectOf(desc.format);
-        b.oldLayout = rhi::Layout::ShaderReadOnly;
-        b.newLayout = rhi::Layout::TransferSrc;
-        b.srcStages = rhi::stage::AllCommands;
-        b.dstStages = rhi::stage::Copy;
-        b.dstAccess = rhi::access::TransferRead;
-        b.baseMip = mip;
-        b.mipCount = 1;
-        b.baseLayer = layer;
-        b.layerCount = 1;
-        cmd.barrier(b);
-        rhi::BufferTextureCopy copy;
-        copy.texture.aspect = aspect;
-        copy.texture.mip = mip;
-        copy.texture.baseLayer = desc.type == rhi::TextureType::Tex3D ? 0 : layer;
-        copy.texture.z = desc.type == rhi::TextureType::Tex3D ? static_cast<int32_t>(layer) : 0;
-        copy.texture.width = width;
-        copy.texture.height = height;
-        cmd.copyTextureToBuffer(texture, rhi::Layout::TransferSrc, buffer, std::span<const rhi::BufferTextureCopy>(&copy, 1));
-        std::swap(b.oldLayout, b.newLayout);
-        b.srcStages = rhi::stage::Copy;
-        b.srcAccess = 0;
-        b.dstStages = rhi::stage::AllCommands;
-        b.dstAccess = rhi::access::ShaderSampledRead;
-        cmd.barrier(b);
-    });
-    device.invalidate(buffer, 0, bytes);
-    const auto* p = static_cast<const uint8_t*>(device.mapped(buffer));
-    bool ok = p != nullptr;
-    if (ok) {
-        rgba.resize(size_t{width} * height * 4);
-        rhi::Format decodeAs = desc.format;
-        if (desc.format == rhi::Format::D32FloatS8Uint) decodeAs = rhi::Format::D32Float;
-        if (desc.format == rhi::Format::D24UnormS8Uint) decodeAs = rhi::Format::X8D24Unorm;
-        if (desc.format == rhi::Format::D16UnormS8Uint) decodeAs = rhi::Format::D16Unorm;
-        for (size_t i = 0; i < size_t{width} * height && ok; ++i) ok = rhi::decodeTexel(decodeAs, p + i * bpp, &rgba[i * 4]);
-    }
-    device.destroyBuffer(buffer);
-    return ok;
+// Bytes of one texel of a format as the copy to a buffer writes them (depth + stencil: the depth aspect).
+uint32_t copiedBytesPerTexel(rhi::Format f) {
+    if (f == rhi::Format::D32FloatS8Uint || f == rhi::Format::D24UnormS8Uint) return 4;
+    if (f == rhi::Format::D16UnormS8Uint) return 2;
+    return rhi::bytesPerPixel(f);
+}
+
+rhi::Format decodeFormat(rhi::Format f) {
+    if (f == rhi::Format::D32FloatS8Uint) return rhi::Format::D32Float;
+    if (f == rhi::Format::D24UnormS8Uint) return rhi::Format::X8D24Unorm;
+    if (f == rhi::Format::D16UnormS8Uint) return rhi::Format::D16Unorm;
+    return f;
 }
 
 std::filesystem::path exportPath(EditorContext& context, const std::string& name, const char* extension) {
@@ -230,38 +183,146 @@ bool writeFile(const std::filesystem::path& file, const std::vector<uint8_t>& by
 
 }  // namespace
 
-// The value range of the shown channels (min..max) and a histogram over it.
+// ============================================================================== readbacks
+
+// One mip / layer of a texture of the capture (in ShaderReadOnly: snapshots, replay copies) as RGBA
+// floats, read back without waiting: `done` runs a frame or two later (updateReadbacks). Multisampled
+// textures cannot be copied to buffers: false.
+bool FrameDebuggerView::readTextureAsync(rhi::Texture texture, const rhi::TextureDesc& desc, uint32_t mip, uint32_t layer,
+                                         std::function<void(const std::vector<float>&, uint32_t, uint32_t)> done) {
+    if (desc.samples > 1 || !texture) return false;
+    rhi::Device& device = context_.renderer().device();
+    const uint32_t width = std::max(1u, desc.width >> mip), height = std::max(1u, desc.height >> mip);
+    const uint32_t bpp = copiedBytesPerTexel(desc.format);
+    const uint64_t bytes = uint64_t{width} * height * bpp;
+    Readback r;
+    r.bytes = bytes;
+    r.buffer = device.createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Frame Debugger: texel readback"});
+    if (!r.buffer) return false;
+    const bool depth = rhi::isDepthFormat(desc.format);
+    r.ticket = device.submitAsync([&](rhi::CommandList& cmd) {
+        rhi::TextureBarrier b;
+        b.texture = texture;
+        b.aspect = rhi::aspectOf(desc.format);
+        b.oldLayout = rhi::Layout::ShaderReadOnly;
+        b.newLayout = rhi::Layout::TransferSrc;
+        b.srcStages = rhi::stage::AllCommands;
+        b.dstStages = rhi::stage::Copy;
+        b.dstAccess = rhi::access::TransferRead;
+        b.baseMip = mip;
+        b.mipCount = 1;
+        b.baseLayer = desc.type == rhi::TextureType::Tex3D ? 0 : layer;
+        b.layerCount = 1;
+        cmd.barrier(b);
+        rhi::BufferTextureCopy copy;
+        copy.texture.aspect = depth ? rhi::aspect::Depth : rhi::aspect::Color;
+        copy.texture.mip = mip;
+        copy.texture.baseLayer = desc.type == rhi::TextureType::Tex3D ? 0 : layer;
+        copy.texture.z = desc.type == rhi::TextureType::Tex3D ? static_cast<int32_t>(layer) : 0;
+        copy.texture.width = width;
+        copy.texture.height = height;
+        cmd.copyTextureToBuffer(texture, rhi::Layout::TransferSrc, r.buffer, std::span<const rhi::BufferTextureCopy>(&copy, 1));
+        std::swap(b.oldLayout, b.newLayout);
+        b.srcStages = rhi::stage::Copy;
+        b.srcAccess = 0;
+        b.dstStages = rhi::stage::AllCommands;
+        b.dstAccess = rhi::access::ShaderSampledRead;
+        cmd.barrier(b);
+        cmd.barrier(rhi::MemoryBarrier{rhi::stage::Copy, rhi::access::TransferWrite, rhi::stage::Host, rhi::access::HostRead});
+    });
+    const rhi::Format format = decodeFormat(desc.format);
+    r.done = [done = std::move(done), width, height, bpp, format](const uint8_t* p, uint64_t) {
+        std::vector<float> rgba;
+        if (p) {
+            rgba.resize(size_t{width} * height * 4);
+            for (size_t i = 0; i < size_t{width} * height; ++i)
+                if (!rhi::decodeTexel(format, p + i * bpp, &rgba[i * 4])) {
+                    rgba.clear();
+                    break;
+                }
+        }
+        done(rgba, width, height);
+    };
+    readbacks_.push_back(std::move(r));
+    return true;
+}
+
+bool FrameDebuggerView::readBufferAsync(rhi::Buffer buffer, uint64_t offset, uint64_t bytes, std::function<void(const uint8_t*, uint64_t)> done) {
+    if (!buffer || !bytes) return false;
+    rhi::Device& device = context_.renderer().device();
+    Readback r;
+    r.bytes = bytes;
+    r.buffer = device.createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Frame Debugger: buffer readback"});
+    if (!r.buffer) return false;
+    r.ticket = device.submitAsync([&](rhi::CommandList& cmd) {
+        cmd.barrier(rhi::MemoryBarrier{rhi::stage::AllCommands, rhi::access::MemoryWrite, rhi::stage::Copy, rhi::access::TransferRead});
+        cmd.copyBuffer(buffer, r.buffer, rhi::BufferCopy{offset, 0, bytes});
+        cmd.barrier(rhi::MemoryBarrier{rhi::stage::Copy, rhi::access::TransferWrite, rhi::stage::Host, rhi::access::HostRead});
+    });
+    r.done = std::move(done);
+    readbacks_.push_back(std::move(r));
+    return true;
+}
+
+void FrameDebuggerView::updateReadbacks() {
+    rhi::Device& device = context_.renderer().device();
+    for (size_t i = 0; i < readbacks_.size();) {
+        if (!device.finished(readbacks_[i].ticket)) {
+            ++i;
+            continue;
+        }
+        Readback r = std::move(readbacks_[i]);
+        readbacks_.erase(readbacks_.begin() + static_cast<std::ptrdiff_t>(i));
+        device.invalidate(r.buffer, 0, r.bytes);
+        const auto* m = static_cast<const uint8_t*>(device.mapped(r.buffer));
+        if (r.done) r.done(m, r.bytes);
+        device.destroyBuffer(r.buffer);
+    }
+}
+
+// The value range of the shown channels (min..max) and a histogram over it (read back in the background).
 void FrameDebuggerView::autoRange(Preview& p, rhi::Texture texture, const rhi::TextureDesc& desc) {
     p.rangeDone = true;
-    std::vector<float> rgba;
-    uint32_t w = 0, h = 0;
-    if (!readTexels(context_.renderer().device(), texture, desc, p.params.mip, p.params.layer, rgba, w, h)) return;
-    float lo = FLT_MAX, hi = -FLT_MAX;
+    if (p.live) return;  // a texture outside the capture: its layout is not known, it is not read back
+    const uint32_t mip = p.params.mip, layer = p.params.layer;
     const bool depth = rhi::isDepthFormat(desc.format);
-    for (size_t i = 0; i < rgba.size(); i += 4)
-        for (int c = 0; c < 4; ++c) {
-            if (!p.params.channels[c] && !(depth && c == 0)) continue;
-            const float v = rgba[i + static_cast<size_t>(c)];
-            if (!std::isfinite(v)) continue;
-            if (depth && v >= 1.0f) continue;  // the far plane (sky) would flatten the rest
-            lo = std::min(lo, v);
-            hi = std::max(hi, v);
+    bool channels[4];
+    std::memcpy(channels, p.params.channels, sizeof channels);
+    Preview* target = &p;
+    const uint64_t request = texture.value ^ (uint64_t{mip} << 48) ^ (uint64_t{layer} << 40);
+    p.rangeFor = static_cast<uint32_t>(request);
+    p.rangePending = readTextureAsync(texture, desc, mip, layer, [this, target, request, depth, channels](const std::vector<float>& rgba, uint32_t, uint32_t) {
+        Preview& pv = *target;
+        pv.rangePending = false;
+        if (pv.rangeFor != static_cast<uint32_t>(request) || rgba.empty()) return;  // another texture by now
+        float lo = FLT_MAX, hi = -FLT_MAX;
+        for (size_t i = 0; i < rgba.size(); i += 4)
+            for (int c = 0; c < 4; ++c) {
+                if (!channels[c] && !(depth && c == 0)) continue;
+                const float v = rgba[i + static_cast<size_t>(c)];
+                if (!std::isfinite(v)) continue;
+                if (depth && v >= 1.0f) continue;  // the far plane (sky) would flatten the rest
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+        if (lo > hi) return;
+        if (hi - lo < 1e-6f) hi = lo + 1e-6f;
+        if (pv.autoRange) {
+            pv.params.min = lo;
+            pv.params.max = hi;
         }
-    if (lo > hi) return;
-    if (hi - lo < 1e-6f) hi = lo + 1e-6f;
-    p.params.min = lo;
-    p.params.max = hi;
-    p.histogram.assign(64, 0.0f);
-    p.histogramMin = lo;
-    p.histogramMax = hi;
-    for (size_t i = 0; i < rgba.size(); i += 4)
-        for (int c = 0; c < 4; ++c) {
-            if (!p.params.channels[c] && !(depth && c == 0)) continue;
-            const float v = rgba[i + static_cast<size_t>(c)];
-            if (!std::isfinite(v)) continue;
-            const int bin = std::clamp(static_cast<int>((v - lo) / (hi - lo) * 64.0f), 0, 63);
-            p.histogram[static_cast<size_t>(bin)] += 1.0f;
-        }
+        pv.histogram.assign(64, 0.0f);
+        pv.histogramMin = lo;
+        pv.histogramMax = hi;
+        for (size_t i = 0; i < rgba.size(); i += 4)
+            for (int c = 0; c < 4; ++c) {
+                if (!channels[c] && !(depth && c == 0)) continue;
+                const float v = rgba[i + static_cast<size_t>(c)];
+                if (!std::isfinite(v)) continue;
+                const int bin = std::clamp(static_cast<int>((v - lo) / (hi - lo) * 64.0f), 0, 63);
+                pv.histogram[static_cast<size_t>(bin)] += 1.0f;
+            }
+    });
 }
 
 void FrameDebuggerView::exportPng(const Preview& p) {
@@ -269,29 +330,46 @@ void FrameDebuggerView::exportPng(const Preview& p) {
     rhi::Device& device = context_.renderer().device();
     rhi::Texture out;
     if (auto v = device.debug().view(p.preview.output())) out = v->texture;
-    if (!out) return;
-    const std::vector<uint8_t> rgba = rhi::readTexture(device, out, p.preview.outputWidth(), p.preview.outputHeight());
-    const std::string name = p.resource != UINT32_MAX ? graph()->resources[p.resource].name : std::string("texture");
+    const auto info = device.debug().texture(out);
+    if (!info) return;
+    const std::string name = p.resource != UINT32_MAX && graph() && p.resource < graph()->resources.size() ? graph()->resources[p.resource].name : std::string("texture");
     const std::filesystem::path file = exportPath(context_, name, ".png");
-    status_ = writeFile(file, encodePng(rgba, p.preview.outputWidth(), p.preview.outputHeight())) ? trf("Saved {}", pathToUtf8(file))
-                                                                                                      : trf("Cannot write {}", pathToUtf8(file));
+    // the preview's output (RGBA8, as shown), read back in the background
+    if (!readTextureAsync(out, info->desc, 0, 0, [this, file](const std::vector<float>& rgba, uint32_t w, uint32_t h) {
+            if (rgba.empty()) {
+                status_ = trf("Cannot write {}", pathToUtf8(file));
+                return;
+            }
+            std::vector<uint8_t> bytes(rgba.size());
+            for (size_t i = 0; i < rgba.size(); ++i) bytes[i] = static_cast<uint8_t>(std::clamp(rgba[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+            status_ = writeFile(file, encodePng(bytes, w, h)) ? trf("Saved {}", pathToUtf8(file)) : trf("Cannot write {}", pathToUtf8(file));
+        }))
+        status_ = tr("This texture cannot be read back (multisampled or an unknown format).");
 }
 
 void FrameDebuggerView::exportExr(const Preview& p) {
     rhi::Device& device = context_.renderer().device();
-    rhi::Texture texture = p.live;
+    rhi::Texture texture;
+    if (p.live) {
+        status_ = tr("Textures outside the captured frame are not exported (their state is not known).");
+        return;
+    }
+    // what is shown: the replay of the command, else the snapshot
+    if (replaying())
+        if (const rhi::Texture t = capture_->lastReplay(&p == &other_ && event_ > 0 ? 1 : 0).texture(p.resource)) texture = t;
     if (!texture && p.snapshot < capture_->snapshots.size()) texture = capture_->snapshots[p.snapshot].texture;
     const auto info = device.debug().texture(texture);
     if (!info) return;
-    std::vector<float> rgba;
-    uint32_t w = 0, h = 0;
-    if (!readTexels(device, texture, info->desc, p.params.mip, p.params.layer, rgba, w, h)) {
-        status_ = tr("This texture cannot be read back (multisampled or an unknown format).");
-        return;
-    }
-    const std::string name = p.resource != UINT32_MAX ? graph()->resources[p.resource].name : std::string("texture");
+    const std::string name = p.resource != UINT32_MAX && graph() && p.resource < graph()->resources.size() ? graph()->resources[p.resource].name : std::string("texture");
     const std::filesystem::path file = exportPath(context_, name, ".exr");
-    status_ = writeFile(file, encodeExr(rgba, w, h)) ? trf("Saved {}", pathToUtf8(file)) : trf("Cannot write {}", pathToUtf8(file));
+    if (!readTextureAsync(texture, info->desc, p.params.mip, p.params.layer, [this, file](const std::vector<float>& rgba, uint32_t w, uint32_t h) {
+            if (rgba.empty()) {
+                status_ = tr("This texture cannot be read back (multisampled or an unknown format).");
+                return;
+            }
+            status_ = writeFile(file, encodeExr(rgba, w, h)) ? trf("Saved {}", pathToUtf8(file)) : trf("Cannot write {}", pathToUtf8(file));
+        }))
+        status_ = tr("This texture cannot be read back (multisampled or an unknown format).");
 }
 
 }  // namespace me::editor

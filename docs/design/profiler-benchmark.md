@@ -116,3 +116,13 @@ Czas: od żądania do kompletnego przechwycenia (klatka z kopiami). Cel ≤ 2 s 
 | odtworzenie passa do ostatniego polecenia (42 passy, scena simple, wszystkie efekty) | średnio 32,5 ms, najdłużej 145 ms, z oczekiwaniem na GPU w wątku UI |
 | historia piksela `Camera Color` (320, 180), 8 kroków | 309 ms, w wątku UI |
 | test obciążeniowy (`--stress-only --validation`) | awaria procesu (SIGSEGV) po 67 nieudanych sprawdzeniach `staleViews() == 0` i błędzie walidacji `BoundResourceFreedMemoryAccess` |
+
+### Etap 1: stabilność (to samo środowisko)
+
+| co | przed (262d639) | po |
+|---|---|---|
+| pierwsze odtworzenie passa, synchroniczne (`replay`, 42 passy) | 32,5 ms średnio, 145 ms najdłużej | 31,1 ms średnio, 157 ms najdłużej (kopie dla wszystkich poleceń passa) |
+| kolejne odtworzenia w tym samym passie (test obciążeniowy, 160 odtworzeń) | (każde jak pierwsze) | 13,4 ms średnio, 89 ms najdłużej |
+| czekanie w wątku UI przy zmianie zaznaczenia | cały czas odtworzenia, przy każdym kroku strzałki | 0 (podanie bez czekania po 150 ms spokoju) |
+| historia piksela `Camera Color`, 8 kroków | 309 ms w wątku UI | 222–357 ms w tle (jedno odtworzenie na podanie, postęp, anulowanie) |
+| test obciążeniowy `--stress --validation` | awaria procesu | przechodzi, 0 błędów walidacji, bez wycieków |

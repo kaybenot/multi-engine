@@ -10,7 +10,10 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
@@ -149,12 +152,60 @@ FrameDebuggerView::FrameDebuggerView(EditorContext& context) : context_(context)
 #endif
     if (const auto installed = installedEngineDir(); !installed.empty()) shaderDir_ = pathToUtf8(installed / "bin" / "shaders");
     const auto& s = context.packageSettings("me.profiler");
-    if (s.is_object()) memoryLimitMb_ = s.value("captureMemoryMb", uint64_t{1536});
+    if (s.is_object()) {
+        memoryLimitMb_ = s.value("captureMemoryMb", uint64_t{1536});
+        replayOn_ = s.value("frameDebuggerReplay", true);
+    }
+    // the previous session lost the GPU while this window had work on it: say so once
+    const std::filesystem::path noteFile = context.project().root / "Library" / "FrameDebugger" / "device-lost.txt";
+    deviceLostFile_ = pathToUtf8(noteFile);
+    {
+        std::ifstream in(noteFile);
+        if (in) deviceLostNote_.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    // when the GPU is lost while a replay or a pixel history runs: a note for the next start
+    rhi::diagnostics::setDeviceLostHandler([file = noteFile](const std::string& action, const std::string& details) {
+        if (action.rfind("Frame Debugger", 0) != 0) return;  // not this window's work
+        std::error_code ec;
+        std::filesystem::create_directories(file.parent_path(), ec);
+        std::ofstream out(file, std::ios::trunc);
+        out << action << "\n" << details << "\n";
+    });
 }
 
-FrameDebuggerView::~FrameDebuggerView() { close(); }
+FrameDebuggerView::~FrameDebuggerView() {
+    rhi::diagnostics::setDeviceLostHandler(nullptr);
+    close();
+}
+
+void FrameDebuggerView::installCapture(std::shared_ptr<FrameCapture> capture) {
+    // the old capture's textures go: the previews forget their views first
+    for (Preview* p : {&main_, &other_}) {
+        p->preview.forgetAll();
+        p->snapshot = UINT32_MAX;
+        p->rangeDone = false;
+    }
+    historyJob_.reset();
+    capture_ = std::move(capture);
+    if (capture_)  // replay copies are released while the window may still show them
+        capture_->onRelease = [this](rhi::Texture t) {
+            main_.preview.forget(t);
+            other_.preview.forget(t);
+        };
+    replayGraph_ = replayPass_ = replayEvent_ = -1;
+    replayBeforePending_ = false;
+}
+
+bool FrameDebuggerView::textureUsable(rhi::Texture t, uint64_t serial) const {
+    return t && context_.renderer().device().debug().alive(rhi::ObjectType::Texture, t.value, serial);
+}
 
 void FrameDebuggerView::close() {
+    historyJob_.reset();
+    rhi::Device& device = context_.renderer().device();
+    for (Readback& r : readbacks_) device.destroyBuffer(r.buffer);  // deferred: the GPU may still copy into it
+    readbacks_.clear();
+    rhi::diagnostics::setToolAction("");
     for (Preview* p : {&main_, &other_}) {
         if (p->uiTexture) render::uiRemoveTexture(p->uiTexture);
         p->uiTexture = 0;
@@ -163,10 +214,12 @@ void FrameDebuggerView::close() {
         p->snapshot = UINT32_MAX;
         p->resource = UINT32_MAX;
         p->live = {};
+        p->liveSerial = 0;
+        p->rangePending = false;
     }
     if (pending_) render::frameCaptureHub().cancel(pending_);
     pending_.reset();
-    capture_.reset();
+    installCapture(nullptr);
     snapshotCache_.clear();
     history_.clear();
     pass_ = event_ = -1;
@@ -184,30 +237,80 @@ void FrameDebuggerView::requestCapture(const std::string& filter) {
     status_ = tr("Capturing the next frame...");
 }
 
-// The selected command replayed (and the one before it, for before / after and difference views).
+// The selected command replayed (and the one before it, for before / after and difference views), in
+// the background: started once the selection stayed put for a moment, shown when the GPU is done.
 void FrameDebuggerView::updateReplay() {
-    if (!capture_ || !replayOn_ || !capture_->device().caps().frameCaptureReplay) return;
+    if (!capture_ || !capture_->device().caps().frameCaptureReplay) return;
+    // what is in flight
+    if (capture_->lastReplay(0).pending && capture_->poll(0)) {
+        for (Preview* pr : {&main_, &other_}) pr->rangeDone = false;
+        const render::CaptureReplay& r = capture_->lastReplay(0);
+        status_ = r.valid() ? trf("Replayed up to command {} ({:.1f} ms)", r.event, r.milliseconds) : trf("Replay: {}", r.error);
+    }
+    if (replayBeforePending_ && !capture_->lastReplay(0).pending && !historyJob_) {
+        replayBeforePending_ = false;
+        const render::CaptureReplay& r = capture_->lastReplay(0);
+        if (r.valid() && r.event > 0) {
+            render::ReplayOptions o;
+            o.allowUnknownContent = replayAnyway_;
+            capture_->replayAsync(r.graph, r.pass, r.event - 1, 1, o);
+        }
+    }
+    if (capture_->lastReplay(1).pending && !historyJob_ && capture_->poll(1)) other_.rangeDone = false;
+    if (!capture_->lastReplay(0).pending && !capture_->lastReplay(1).pending && !historyJob_) rhi::diagnostics::setToolAction("");
     const CapturePass* p = pass();
-    if (!p || event_ < 0 || moment_ != Moment::AfterEvent) return;
+    if (!replayOn_ || !p || event_ < 0 || moment_ != Moment::AfterEvent) return;
     const bool before = compare_ == Compare::BeforeAfter || compare_ == Compare::Difference;
     if (replayGraph_ == graph_ && replayPass_ == pass_ && replayEvent_ == event_ && replayBefore_ == before) return;
+    // the selection must stay put for a moment (holding an arrow key does not replay every step)
+    if (std::chrono::steady_clock::now() - selectionTime_ < std::chrono::milliseconds(150)) return;
+    if (capture_->lastReplay(0).pending) return;  // one at a time: the next one when this is done
+    startReplay(replayPass_ == pass_ && replayGraph_ == graph_ && replayAnyway_);
+}
+
+void FrameDebuggerView::startReplay(bool anyway) {
+    const CapturePass* p = pass();
+    if (!capture_ || !p || event_ < 0) return;
+    const bool before = compare_ == Compare::BeforeAfter || compare_ == Compare::Difference;
     replayGraph_ = graph_;
     replayPass_ = pass_;
     replayEvent_ = event_;
     replayBefore_ = before;
-    const render::CaptureReplay& r = capture_->replay(static_cast<uint32_t>(graph_), static_cast<uint32_t>(pass_), static_cast<uint32_t>(event_), 0);
-    if (before && event_ > 0) capture_->replay(static_cast<uint32_t>(graph_), static_cast<uint32_t>(pass_), static_cast<uint32_t>(event_ - 1), 1);
+    replayAnyway_ = anyway;
+    render::ReplayOptions o;
+    o.allowUnknownContent = anyway;
+    rhi::diagnostics::setToolAction(std::format("Frame Debugger: replay of '{}' up to command {}", p->name, event_));
+    const render::CaptureReplay& r = capture_->replayAsync(static_cast<uint32_t>(graph_), static_cast<uint32_t>(pass_), static_cast<uint32_t>(event_), 0, o);
+    replayBeforePending_ = before && event_ > 0 && r.valid() && !historyJob_;
     for (Preview* pr : {&main_, &other_}) pr->rangeDone = false;
-    status_ = r.valid() ? trf("Replayed {} up to command {} ({:.1f} ms)", p->name, event_, r.milliseconds) : trf("Replay: {}", r.error);
+    status_ = !r.valid() ? trf("Replay: {}", r.error) : r.pending ? std::string(tr("Replaying...")) : trf("Replayed up to command {} ({:.1f} ms)", event_, r.milliseconds);
 }
 
 bool FrameDebuggerView::replaying() const {
     if (!capture_ || moment_ != Moment::AfterEvent || event_ < 0) return false;
     const render::CaptureReplay& r = capture_->lastReplay(0);
-    return r.valid() && static_cast<int>(r.graph) == graph_ && static_cast<int>(r.pass) == pass_ && static_cast<int>(r.event) == event_;
+    return r.ready() && static_cast<int>(r.graph) == graph_ && static_cast<int>(r.pass) == pass_ && static_cast<int>(r.event) == event_;
+}
+
+bool FrameDebuggerView::replayPending() const {
+    if (!capture_ || moment_ != Moment::AfterEvent || event_ < 0 || !replayOn_) return false;
+    const render::CaptureReplay& r = capture_->lastReplay(0);
+    const bool selected = replayGraph_ == graph_ && replayPass_ == pass_ && replayEvent_ == event_;
+    return !selected || (r.pending && static_cast<int>(r.pass) == pass_);
 }
 
 void FrameDebuggerView::update() {
+    updateReadbacks();
+    if (historyJob_) {
+        if (historyJob_->step()) {
+            history_ = historyJob_->entries();
+            historyJob_.reset();
+            rhi::diagnostics::setToolAction("");
+            replayGraph_ = replayPass_ = replayEvent_ = -1;  // slot 1 was the history's: the before view replays again
+        } else {
+            history_ = historyJob_->entries();
+        }
+    }
     updateReplay();
     if (!pending_) return;
     rhi::Device& device = context_.renderer().device();
@@ -225,17 +328,12 @@ void FrameDebuggerView::update() {
                                                tr(pendingFilter_.c_str()));
         return;
     }
-    // the new capture replaces the old one: previews forget the old snapshots first
-    for (Preview* p : {&main_, &other_}) {
-        p->preview.forgetAll();
-        p->snapshot = UINT32_MAX;
-        p->rangeDone = false;
-    }
+    // the new capture replaces the old one (the previews forget the old snapshots first)
     snapshotCache_.clear();
     history_.clear();
     std::string keepPass;
     if (const CapturePass* old = pass()) keepPass = old->name;
-    capture_ = std::move(done);
+    installCapture(std::move(done));
     status_ = trf("Captured frame {}: {} graph(s), {} snapshots ({})", capture_->frameNumber, capture_->graphs.size(), capture_->snapshots.size(),
                   bytesText(capture_->snapshotBytes));
     graph_ = std::clamp(graph_, 0, static_cast<int>(capture_->graphs.size()) - 1);
@@ -286,12 +384,14 @@ std::vector<uint32_t> FrameDebuggerView::tagEntities(const CapturePass& p, uint3
 }
 
 void FrameDebuggerView::selectEvent(uint32_t passIndex, uint32_t event) {
+    selectionTime_ = std::chrono::steady_clock::now();
     pass_ = static_cast<int>(passIndex);
     event_ = event == UINT32_MAX ? -1 : static_cast<int>(event);
     const CapturePass* p = pass();
     if (!p) return;
     // the texture to show: the event's render target, else what the pass wrote
     uint32_t resource = UINT32_MAX;
+    if (event_ >= static_cast<int>(p->events.size())) event_ = static_cast<int>(p->events.size()) - 1;
     if (event_ >= 0) {
         const render::CaptureState s = capture_->stateAt(*p, static_cast<uint32_t>(event_));
         if (s.inRenderPass) {
@@ -301,7 +401,7 @@ void FrameDebuggerView::selectEvent(uint32_t passIndex, uint32_t event) {
     }
     if (resource == UINT32_MAX)
         for (uint32_t r : p->written)
-            if (!graph()->resources[r].buffer) {
+            if (r < graph()->resources.size() && !graph()->resources[r].buffer) {
                 resource = r;
                 break;
             }
@@ -316,6 +416,7 @@ void FrameDebuggerView::selectEvent(uint32_t passIndex, uint32_t event) {
 void FrameDebuggerView::choosePreviewResource(Preview& p, uint32_t resource) {
     p.resource = resource;
     p.live = {};
+    p.liveSerial = 0;
     p.rangeDone = false;
     p.params.mip = 0;
     p.params.layer = 0;
@@ -349,7 +450,7 @@ uint32_t FrameDebuggerView::resolveSnapshot(const Preview& p, bool before) const
         return UINT32_MAX;
     }
     if (m == Moment::BeforePass) return capture_->snapshotBefore(*g, p.resource, passIndex);
-    if (m == Moment::AfterEvent && event_ >= 0) {
+    if (m == Moment::AfterEvent && event_ >= 0 && event_ < static_cast<int>(ps->events.size())) {
         // inside a render pass of a Custom pass: the snapshot after that render pass (replay shows
         // the exact event: Replay)
         const CaptureEvent& e = ps->events[static_cast<size_t>(event_)];
@@ -378,7 +479,8 @@ void FrameDebuggerView::renderOffscreen(rhi::CommandList& cmd, uint32_t frameInd
         rhi::Texture texture;
         rhi::TextureDesc desc;
         if (p->live) {
-            if (auto info = device.debug().texture(p->live)) {
+            // a texture outside the graph, as it is now: only while it is still the same object
+            if (auto info = device.debug().texture(p->live); info && info->serial == p->liveSerial) {
                 texture = p->live;
                 desc = info->desc;
             }
@@ -407,7 +509,7 @@ void FrameDebuggerView::renderOffscreen(rhi::CommandList& cmd, uint32_t frameInd
             if (second && compare_ == Compare::BeforeAfter) p->params = main_.params;
         }
         if (!texture) continue;
-        if (p->autoRange && !p->rangeDone && !(second && compare_ == Compare::Difference)) autoRange(*p, texture, desc);
+        if (p->autoRange && !p->rangeDone && !p->rangePending && !(second && compare_ == Compare::Difference)) autoRange(*p, texture, desc);
         render::TexturePreview::Params params = p->params;
         if (second) params.probeX = params.probeY = -1;
         rhi::TextureView out;
@@ -443,6 +545,28 @@ void FrameDebuggerView::draw(bool& open) {
         return;
     }
     undoService().bindNone();  // a view of a captured frame: nothing to undo
+    if (!deviceLostNote_.empty()) {
+        // once: the previous session lost the GPU while this window replayed something
+        const std::string action = deviceLostNote_.substr(0, deviceLostNote_.find('\n'));
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", trf("The previous session ended with the GPU lost during: {}", action).c_str());
+        ImGui::PopTextWrapPos();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", deviceLostNote_.c_str());
+        auto dismiss = [&] {
+            std::error_code ec;
+            std::filesystem::remove(pathFromUtf8(deviceLostFile_), ec);
+            deviceLostNote_.clear();
+        };
+        if (ImGui::SmallButton(tr("Turn automatic replay off"))) {
+            replayOn_ = false;
+            context_.packageSettings("me.profiler")["frameDebuggerReplay"] = false;
+            context_.saveEditorSettings();
+            dismiss();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Dismiss"))) dismiss();
+        ImGui::Separator();
+    }
     drawToolbar();
     if (!capture_ || !graph()) {  // (a capture always has a graph; the views below rely on it)
         drawLastFrame();
@@ -570,6 +694,7 @@ void FrameDebuggerView::drawLastFrame() {
 // ---- tree
 
 std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event) const {
+    if (event >= p.events.size()) return {};
     const CaptureEvent& e = p.events[event];
     const uint8_t* d = capture_->commandData(p, e);
     using rhi::cmd::Op;
@@ -892,7 +1017,7 @@ void FrameDebuggerView::drawTextureTab() {
     const std::string current = main_.live ? capture_->textureName(main_.live) + " " + tr("(not in the graph)") : resourceLabel(main_.resource);
     if (ImGui::BeginCombo("##texture", current.empty() ? tr("(choose a texture)") : current.c_str())) {
         auto item = [&](uint32_t r, const char* why) {
-            if (g.resources[r].buffer) return;
+            if (r >= g.resources.size() || g.resources[r].buffer) return;
             const std::string text = resourceLabel(r) + (why ? std::string("  — ") + why : "");
             if (ImGui::Selectable((text + "##" + std::to_string(r)).c_str(), main_.resource == r)) choosePreviewResource(main_, r);
         };
@@ -912,7 +1037,10 @@ void FrameDebuggerView::drawTextureTab() {
     if (ImGui::Combo("##moment", &m, moments, 4)) moment_ = static_cast<Moment>(m);
     ImGui::SameLine();
     if (capture_->device().caps().frameCaptureReplay) {
-        ImGui::Checkbox(tr("Replay"), &replayOn_);
+        if (ImGui::Checkbox(tr("Replay"), &replayOn_)) {
+            context_.packageSettings("me.profiler")["frameDebuggerReplay"] = replayOn_;
+            context_.saveEditorSettings();
+        }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("After the command: run the pass again up to the selected command (exact). Off: the snapshot after its render pass or pass."));
         ImGui::SameLine();
@@ -931,12 +1059,29 @@ void FrameDebuggerView::drawTextureTab() {
     }
     const uint32_t snap = main_.snapshot;
     const CaptureSnapshot* s = snap < capture_->snapshots.size() ? &capture_->snapshots[snap] : nullptr;
+    const render::CaptureReplay& lr = capture_->lastReplay(0);
     if (replaying()) {
-        const render::CaptureReplay& r = capture_->lastReplay(0);
-        ImGui::TextDisabled("%s", trf("Replayed up to this command ({:.1f} ms){}", r.milliseconds, r.notes.empty() ? "" : ": " + r.notes.front()).c_str());
-        if (compare_ == Compare::Difference && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Red: what this command changed."));
-    } else if (capture_->lastReplay(0).pass != UINT32_MAX && !capture_->lastReplay(0).error.empty() && moment_ == Moment::AfterEvent) {
-        ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", trf("Replay: {}", capture_->lastReplay(0).error).c_str());
+        ImGui::TextDisabled("%s", trf("Replayed up to this command ({:.1f} ms){}", lr.milliseconds, lr.notes.empty() ? "" : ": " + lr.notes.front()).c_str());
+        if (ImGui::IsItemHovered() && (lr.notes.size() > 1 || compare_ == Compare::Difference)) {
+            std::string tip;
+            for (const std::string& n : lr.notes) tip += n + "\n";
+            if (compare_ == Compare::Difference) tip += tr("Red: what this command changed.");
+            ImGui::SetTooltip("%s", tip.c_str());
+        }
+    } else if (replayPending() && replayOn_ && capture_->device().caps().frameCaptureReplay) {
+        ImGui::TextDisabled("%s", tr("Replaying... (the snapshot after the pass is shown until then)"));
+    } else if (lr.pass != UINT32_MAX && !lr.error.empty() && moment_ == Moment::AfterEvent && static_cast<int>(lr.pass) == pass_) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", trf("Not replayed: {}", lr.error).c_str());
+        ImGui::PopTextWrapPos();
+        if (lr.overridable) {
+            if (ImGui::SmallButton(tr("Replay anyway"))) startReplay(true);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The buffers without known content are zeroed: safe, but the result may differ from the frame."));
+        }
+    }
+    if (main_.live && !textureUsable(main_.live, main_.liveSerial)) {
+        ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", tr("(destroyed since the capture)"));
+        return;
     }
     if (!main_.live && !replaying() && (!s || !s->texture)) {
         ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s",
@@ -1251,17 +1396,30 @@ void FrameDebuggerView::drawResourcesTab() {
 
 void FrameDebuggerView::drawPixelHistory() {
     ImGui::TextWrapped("%s", tr("Click a pixel of the texture preview, then list what wrote it."));
-    if (historyX_ < 0 || historyResource_ == UINT32_MAX) return;
+    const CaptureGraph& g = *graph();
+    if (historyX_ < 0 || historyResource_ >= g.resources.size()) return;
     ImGui::Text("%s", trf("{} at {}, {}", resourceLabel(historyResource_), historyX_, historyY_).c_str());
     if (!capture_->device().caps().frameCaptureReplay) {
         ImGui::TextDisabled("%s", tr("Pixel history replays the frame's commands: this device cannot (WebGPU)."));
         return;
     }
-    if (ImGui::Button(tr("List what wrote it")))
-        history_ = capture_->pixelHistory(static_cast<uint32_t>(graph_), historyResource_, static_cast<uint32_t>(historyX_),
-                                          static_cast<uint32_t>(historyY_), main_.params.layer);
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", tr("(replays every command that renders into the texture, up to 256)"));
+    if (historyJob_) {
+        // in the background: one replay at a time, results as they come
+        const float progress = historyJob_->progress();
+        ImGui::ProgressBar(progress, ImVec2(220, 0), trf("{} / {}", historyJob_->completed(), historyJob_->total()).c_str());
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel"))) historyJob_->cancel();
+    } else {
+        if (ImGui::Button(tr("List what wrote it"))) {
+            history_.clear();
+            historyJob_ = std::make_unique<render::PixelHistoryJob>(*capture_, static_cast<uint32_t>(graph_), historyResource_, static_cast<uint32_t>(historyX_),
+                                                                     static_cast<uint32_t>(historyY_), main_.params.layer);
+            rhi::diagnostics::setToolAction(std::format("Frame Debugger: pixel history of '{}' at {}, {}", g.resources[historyResource_].name, historyX_, historyY_));
+            replayBeforePending_ = false;
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", tr("(replays every command that renders into the texture, up to 256, in the background)"));
+    }
     if (history_.empty() || !ImGui::BeginTable("history", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable))
         return;
     ImGui::TableSetupScrollFreeze(0, 1);
@@ -1270,19 +1428,19 @@ void FrameDebuggerView::drawPixelHistory() {
     ImGui::TableSetupColumn(tr("Value after it"), ImGuiTableColumnFlags_WidthFixed, 260);
     ImGui::TableSetupColumn(tr("Note"));
     ImGui::TableHeadersRow();
-    const CaptureGraph& g = *graph();
     for (size_t i = 0; i < history_.size(); ++i) {
         const render::PixelHistoryEntry& h = history_[i];
+        const bool known = h.pass < g.passes.size() && h.event < g.passes[h.pass].events.size();
         ImGui::TableNextRow();
         ImGui::PushID(static_cast<int>(i));
         ImGui::TableNextColumn();
-        const bool start = h.event == UINT32_MAX;
-        if (ImGui::Selectable(start ? tr("(start)") : g.passes[h.pass].name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns) && !start) {
+        const char* passName = known ? g.passes[h.pass].name.c_str() : h.event == UINT32_MAX ? tr("(start)") : "";
+        if (ImGui::Selectable(passName, false, ImGuiSelectableFlags_SpanAllColumns) && known) {
             selectEvent(h.pass, h.event);
             scrollToSelection_ = true;
         }
         ImGui::TableNextColumn();
-        if (!start && h.event < g.passes[h.pass].events.size()) ImGui::TextUnformatted(eventText(g.passes[h.pass], h.event).c_str());
+        if (known) ImGui::TextUnformatted(eventText(g.passes[h.pass], h.event).c_str());
         ImGui::TableNextColumn();
         ImGui::TextColored(h.changed ? ImVec4(0.5f, 1, 0.5f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%.5g %.5g %.5g %.5g", h.value[0], h.value[1],
                            h.value[2], h.value[3]);

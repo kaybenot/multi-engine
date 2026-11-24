@@ -23,6 +23,7 @@
 // image, owned by the capture afterwards. Captures are slow (copies after every pass) and take GPU
 // memory (Settings::memoryLimit); frames without one cost nothing extra.
 #include <atomic>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -99,8 +100,9 @@ struct CaptureResource {
     rhi::TextureDesc desc;         ///< textures (desc.name is not kept)
     rhi::VisualizeHint visualize = rhi::VisualizeHint::None;
     uint64_t size = 0;             ///< buffers: bytes; textures: bytes of every mip and layer
-    rhi::Texture texture;          ///< the live resource (may be destroyed since)
+    rhi::Texture texture;          ///< the live resource (may be destroyed since: check `serial`)
     rhi::Buffer bufferHandle;
+    uint64_t serial = 0;           ///< the live resource's identity (rhi::DebugRegistry), 0 = not recorded
     uint32_t firstPass = UINT32_MAX, lastPass = 0;
     int pooled = -1;               ///< transient in a normal frame: shares memory with others (aliasing)
     /// Snapshots in frame order: (pass index, snapshot); pass UINT32_MAX = the start of the frame.
@@ -115,17 +117,38 @@ struct CaptureGraph {
     uint64_t aliasedBytes = 0;  ///< pooled memory of a normal frame (transient textures share it)
 };
 
+/// How a replay may run (FrameCapture::replay).
+struct ReplayOptions {
+    /// Replay even when a buffer the pass only reads or writes as storage / uniform data has no known
+    /// content before the pass (it is zeroed then). Buffers used as indices, vertices or indirect
+    /// arguments without known content always block the replay: garbage there can hang the GPU.
+    bool allowUnknownContent = false;
+    /// Read one texel of a resource's copy after the command (pixel history): CaptureReplay::probe.
+    uint32_t probeResource = UINT32_MAX;
+    uint32_t probeX = 0, probeY = 0, probeLayer = 0;
+};
+
 /// A pass replayed up to one of its commands (FrameCapture::replay): the textures it uses, as they
 /// are right after that command.
 struct CaptureReplay {
     uint32_t graph = UINT32_MAX, pass = UINT32_MAX, event = UINT32_MAX;
     /// (resource, its copy after the event): readable in shaders (ShaderReadOnly), owned by the
-    /// capture until the next replay into the same slot.
+    /// capture until the replay slot moves to another pass (copies are reused within a pass).
     std::vector<std::pair<uint32_t, rhi::Texture>> textures;
     std::vector<std::string> notes;  ///< what could not be set up exactly (e.g. a resource's content before the pass)
     std::string error;               ///< empty: done
-    double milliseconds = 0;
+    /// The error can be overridden with ReplayOptions::allowUnknownContent ("Replay anyway").
+    bool overridable = false;
+    /// Submitted without waiting (replayAsync): the GPU may still be on it; poll() / wait().
+    bool pending = false;
+    uint64_t ticket = 0;
+    double milliseconds = 0;         ///< CPU time to set it up and record it (+ the GPU wait when synchronous)
+    /// ReplayOptions::probeResource: the texel after the command (valid once not pending).
+    bool probeValid = false;
+    float probe[4] = {};
     bool valid() const { return error.empty() && pass != UINT32_MAX; }
+    /// Done and usable: its copies hold the state after the event.
+    bool ready() const { return valid() && !pending; }
     rhi::Texture texture(uint32_t resource) const {
         for (const auto& [r, t] : textures)
             if (r == resource) return t;
@@ -133,7 +156,7 @@ struct CaptureReplay {
     }
 };
 
-/// One step of a pixel's history (FrameCapture::pixelHistory).
+/// One step of a pixel's history (FrameCapture::pixelHistory, PixelHistoryJob).
 struct PixelHistoryEntry {
     uint32_t pass = 0, event = UINT32_MAX;  ///< event UINT32_MAX: the value at the start of the frame
     float value[4] = {};
@@ -207,20 +230,42 @@ public:
 
     /// The GPU state at an event (walks the pass's commands from its start).
     CaptureState stateAt(const CapturePass& pass, uint32_t event) const;
+    /// The same from a known state at an earlier event `from` (the window keeps checkpoints).
+    CaptureState stateAt(const CapturePass& pass, uint32_t event, const CaptureState& state, uint32_t from) const;
     /// A command's data (after its header).
     const uint8_t* commandData(const CapturePass& pass, const CaptureEvent& e) const { return pass.commands.data() + e.offset; }
     /// Runs pass `pass` of graph `graph` again from its start up to (and including) command `event`,
     /// on copies of what it uses (resources the graph knows come from the snapshots before the pass,
     /// resource sets are made again from their recorded contents, Upload memory from the capture's
-    /// copy): the live renderer is not touched. Waits for the GPU. Devices with
-    /// Caps::frameCaptureReplay only (Vulkan). Two slots: e.g. after a command and before it.
-    const CaptureReplay& replay(uint32_t graph, uint32_t pass, uint32_t event, int slot = 0);
+    /// copy): the live renderer is not touched. Devices with Caps::frameCaptureReplay only (Vulkan).
+    /// Two slots: e.g. after a command and before it. Copies are made once per pass and slot and
+    /// refreshed from the snapshots for every replay of the same pass.
+    ///
+    /// Safety: objects are checked by identity (handle + serial), so a newer object that got a
+    /// destroyed one's handle is never used; content that is not known is zeroed, never garbage;
+    /// buffers used as indices, vertices or indirect arguments without known content block the
+    /// replay; indirect arguments the CPU can read are checked against sane limits first.
+    ///
+    /// replay() waits for the GPU; replayAsync() submits without waiting (CaptureReplay::pending,
+    /// poll()): the editor does not freeze while the GPU replays.
+    const CaptureReplay& replay(uint32_t graph, uint32_t pass, uint32_t event, int slot = 0, const ReplayOptions& options = {});
+    const CaptureReplay& replayAsync(uint32_t graph, uint32_t pass, uint32_t event, int slot = 0, const ReplayOptions& options = {});
+    /// Whether a slot's replay is done now (updates CaptureReplay::pending; reads the probe).
+    bool poll(int slot);
     const CaptureReplay& lastReplay(int slot = 0) const { return replays_[slot & 1]; }
+    /// Releases a slot's copies (deferred: the GPU may still use them). `onRelease` (the window's
+    /// texture previews) hears about every texture before it goes.
+    void releaseReplay(int slot);
+    std::function<void(rhi::Texture)> onRelease;
     /// What wrote texel (x, y) of `resource` during the frame: every draw, dispatch, clear or copy of
     /// the passes that write it, with the value after it (replayed one by one; at most `maxEvents`).
+    /// Waits for the GPU (tests, MCP tools); the window uses PixelHistoryJob.
     std::vector<PixelHistoryEntry> pixelHistory(uint32_t graph, uint32_t resource, uint32_t x, uint32_t y, uint32_t layer, size_t maxEvents = 256);
     /// One texel of a texture in ShaderReadOnly (not multisampled), decoded to floats; waits for the GPU.
     bool readTexel(rhi::Texture texture, const rhi::TextureDesc& desc, uint32_t x, uint32_t y, uint32_t layer, uint32_t mip, float out[4]);
+    /// Every object a capture keeps a record of, checked by identity: true when it still exists.
+    bool textureAlive(rhi::Texture t) const;
+    bool bufferAlive(rhi::Buffer b) const;
 
     /// The latest snapshot of a resource at the start of a pass (before it ran) / after it; UINT32_MAX = none.
     uint32_t snapshotBefore(const CaptureGraph& graph, uint32_t resource, uint32_t pass) const;
@@ -252,22 +297,88 @@ private:
     friend class FrameCaptureHub;
     void buildEvents(CapturePass& pass);
     void collectReferences(const CapturePass& pass);
+    // The copies of one pass in a replay slot (made once, refreshed for each replay of the pass).
     struct ReplayObjects {
+        uint32_t graph = UINT32_MAX, pass = UINT32_MAX;
         std::vector<rhi::Texture> textures;
         std::vector<rhi::TextureView> views;
         std::vector<rhi::Buffer> buffers;
         rhi::ResourceSetPool pool;
+        rhi::Buffer probe;  // Readback: one texel (pixel history)
+        // original -> copy
+        std::unordered_map<uint64_t, rhi::Texture> texMap;
+        std::unordered_map<uint64_t, rhi::Buffer> bufMap;
+        std::unordered_map<uint64_t, rhi::TextureView> viewMap;
+        std::unordered_map<uint64_t, rhi::ResourceSet> setMap;
+        std::unordered_map<uint64_t, rhi::TextureDesc> copyDesc;  // copy -> its description
+        // how each copy is filled before the pass runs
+        struct TextureFill {
+            rhi::Texture copy;
+            uint32_t snapshot = UINT32_MAX;  // the snapshot before the pass, or UINT32_MAX: cleared to zero
+            rhi::Layout before = rhi::Layout::Undefined;  // the layout the pass expects it in
+            uint32_t resource = UINT32_MAX;
+        };
+        struct BufferFill {
+            rhi::Buffer copy;
+            uint32_t snapshot = UINT32_MAX;  // the snapshot before the pass
+            rhi::Buffer live;                // else: the live buffer's current content (outside the graph)
+            const std::vector<uint8_t>* upload = nullptr;  // else: Upload memory as the frame wrote it
+            uint64_t size = 0;
+        };
+        std::vector<TextureFill> textureFills;
+        std::vector<BufferFill> bufferFills;
+        std::vector<std::string> notes;
+        // indirect arguments read back once (buffer -> bytes of the source the copy is filled from)
+        std::unordered_map<uint64_t, std::vector<uint8_t>> indirectBytes;
     };
-    void releaseReplay(int slot);
+    const CaptureReplay& startReplay(uint32_t graph, uint32_t pass, uint32_t event, int slot, const ReplayOptions& options, bool wait);
+    void releaseObjects(int slot);
+    bool prepareCopies(int slot, uint32_t graph, uint32_t pass, CaptureReplay& out, const ReplayOptions& options);
+    bool readBufferRange(rhi::Buffer source, uint64_t offset, uint64_t size, std::vector<uint8_t>& out);
+    friend class PixelHistoryJob;
     rhi::Device& device_;
     Settings settings_;
     CaptureReplay replays_[2];
     ReplayObjects replayObjects_[2];
+    ReplayOptions replayOptions_[2];
     std::atomic<Status> status_{Status::Waiting};
     std::vector<rhi::Texture> ownedTextures_;
     std::vector<rhi::TextureView> ownedViews_;
     std::vector<rhi::Buffer> ownedBuffers_;
     bool memoryWarned_ = false;
+};
+
+/// The pixel history as work in the background (the window): one replay at a time, each submitted
+/// without waiting (a small piece of GPU work: never near the driver's timeout), results as they
+/// come, progress, cancel. Uses replay slot 1.
+class PixelHistoryJob {
+public:
+    PixelHistoryJob(FrameCapture& capture, uint32_t graph, uint32_t resource, uint32_t x, uint32_t y, uint32_t layer, size_t maxEvents = 256);
+    /// Moves on (call every frame): starts the next replay when the previous one is done. True when finished.
+    bool step();
+    void cancel() { cancelled_ = true; }
+    bool done() const { return done_; }
+    float progress() const { return candidates_.empty() ? 1.0f : static_cast<float>(next_) / static_cast<float>(candidates_.size()); }
+    size_t total() const { return candidates_.size(); }
+    size_t completed() const { return next_; }
+    const std::vector<PixelHistoryEntry>& entries() const { return entries_; }
+    uint32_t graph() const { return graph_; }
+    uint32_t resource() const { return resource_; }
+    uint32_t x() const { return x_; }
+    uint32_t y() const { return y_; }
+
+private:
+    void finishEntry();
+    FrameCapture& capture_;
+    uint32_t graph_, resource_, x_, y_, layer_;
+    std::vector<std::pair<uint32_t, uint32_t>> candidates_;  // (pass, event)
+    size_t next_ = 0;
+    bool inFlight_ = false, done_ = false, cancelled_ = false;
+    PixelHistoryEntry stopEntry_;  // "stopped after N commands" (more candidates than allowed)
+    bool hasStop_ = false;
+    float prev_[4] = {};
+    bool havePrev_ = false;
+    std::vector<PixelHistoryEntry> entries_;
 };
 
 /// Where requested captures wait for their frame (one per process; the render graphs ask it).

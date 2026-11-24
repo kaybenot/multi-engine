@@ -77,6 +77,7 @@ void FrameDebuggerView::drawPipelineTab() {
         return;
     }
     const uint32_t ev = static_cast<uint32_t>(event_);
+    if (ev >= p.events.size()) return;
     const CaptureEvent& e = p.events[ev];
     const CaptureState s = capture_->stateAt(p, ev);
     const bool compute = e.kind == CaptureEventKind::Dispatch;
@@ -115,7 +116,7 @@ void FrameDebuggerView::drawPipelineTab() {
         }
         default: ImGui::Text("%s", eventText(p, ev).c_str()); break;
     }
-    if (s.tag != UINT32_MAX) {
+    if (s.tag != UINT32_MAX && s.tag < p.events.size()) {
         const uint8_t* td = capture_->commandData(p, p.events[s.tag]);
         const auto tag = rhi::readCmd<rhi::cmd::ObjectTag>(td);
         const uint32_t* ents = rhi::cmd::tagEntities(td);
@@ -253,7 +254,9 @@ void FrameDebuggerView::drawPipelineTab() {
                         if (r != UINT32_MAX) choosePreviewResource(main_, r);
                         else {
                             main_.resource = UINT32_MAX;
-                            main_.live = tex;  // a texture outside the graph (materials): as it is now
+                            main_.live = tex;  // a texture outside the graph (materials): as it is now, while it is the same object
+                            auto ti = capture_->textures.find(tex.value);
+                            main_.liveSerial = ti != capture_->textures.end() ? ti->second.serial : 0;
                             main_.rangeDone = false;
                         }
                     }
@@ -341,21 +344,19 @@ void FrameDebuggerView::drawPipelineTab() {
     }
 }
 
-// The bytes of a snapshot buffer (read back once, cached).
+// The bytes of a snapshot buffer: read back once in the background, then cached (null until then).
 const std::vector<uint8_t>* FrameDebuggerView::snapshotBytes(uint32_t snapshot) {
-    if (auto it = snapshotCache_.find(snapshot); it != snapshotCache_.end()) return &it->second;
+    if (auto it = snapshotCache_.find(snapshot); it != snapshotCache_.end()) return it->second.empty() ? nullptr : &it->second;
     if (snapshot >= capture_->snapshots.size() || !capture_->snapshots[snapshot].buffer) return nullptr;
     const render::CaptureSnapshot& s = capture_->snapshots[snapshot];
-    rhi::Device& device = context_.renderer().device();
-    const rhi::Buffer rb = device.createBuffer({s.bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Frame Debugger: buffer readback"});
-    if (!rb) return nullptr;
-    device.waitIdle();
-    device.immediate([&](rhi::CommandList& cmd) { cmd.copyBuffer(s.buffer, rb, rhi::BufferCopy{0, 0, s.bytes}); });
-    device.invalidate(rb, 0, s.bytes);
-    std::vector<uint8_t>& out = snapshotCache_[snapshot];
-    if (const auto* m = static_cast<const uint8_t*>(device.mapped(rb))) out.assign(m, m + s.bytes);
-    device.destroyBuffer(rb);
-    return &out;
+    snapshotCache_[snapshot];  // requested (empty until the bytes arrive)
+    std::weak_ptr<render::FrameCapture> owner = capture_;
+    readBufferAsync(s.buffer, 0, s.bytes, [this, snapshot, owner](const uint8_t* m, uint64_t bytes) {
+        if (owner.lock() != capture_) return;  // another capture by now
+        if (m) snapshotCache_[snapshot].assign(m, m + bytes);
+        else snapshotCache_.erase(snapshot);
+    });
+    return nullptr;
 }
 
 void FrameDebuggerView::showBufferBytes(const std::vector<uint8_t>& bytes, uint64_t offset, const rhi::ReflectedField* layout) {
@@ -446,7 +447,8 @@ void FrameDebuggerView::drawBuffersTab() {
             if (!capture_->snapshots[snap].skipped.empty()) ImGui::TextDisabled("%s", capture_->snapshots[snap].skipped.c_str());
             else {
                 bytes = snapshotBytes(snap);
-                ImGui::TextDisabled("%s", tr("After the selected pass."));
+                ImGui::TextDisabled("%s", bytes ? tr("After the selected pass.") : tr("Reading the buffer back..."));
+                if (!bytes) return;
             }
         }
     }
