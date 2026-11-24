@@ -20,7 +20,7 @@ To JSON z kluczami w stałej kolejności, zapisujący tylko to, co różni się 
 
 ## Elementy
 
-`Panel` (pudełko: tło, ramka, cień, dzieci), `Text`, `Image` (rozciągnięty, *Fit*, *Fill* albo **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (jedna linia, hasło, limit znaków, Tab przechodzi dalej), `ScrollView` (kółko myszy, pasek przewijania), `Dropdown`, `Template` (inny dokument wstawiony jako widżet) i `Spacer` (puste miejsce w wierszach i kolumnach).
+`Panel` (pudełko: tło, ramka, cień, dzieci), `Text`, `Image` (rozciągnięty, *Fit*, *Fill* albo **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (jedna linia, hasło, limit znaków, Tab przechodzi dalej), `ScrollView` (kółko myszy, pasek przewijania), `Dropdown`, `Template` (inny dokument wstawiony jako widżet), `Spacer` (puste miejsce w wierszach i kolumnach) i `Chart` (wartości w czasie, zob. *Wykresy*).
 
 Każdy element ma **nazwę**: po niej znajdują go kod, akcje i bindingi (`#Volume.value`). Nazwy powinny być unikalne w dokumencie, a kreator UI ostrzega o powtórzeniach.
 
@@ -103,6 +103,44 @@ public sealed class HudSystem : ClientSystem
 
 Pozostałe: `Ui.Close`, `Show` / `Hide` / `IsShown` (cały dokument), `SetVisible`, `SetEnabled`, `SetValue` / `GetValue`, `SetChecked`, `AddClass` / `RemoveClass` / `ToggleClass` / `Flash`, `Focus`, `SetOptions` (listy rozwijane), `SetVar`, `Destroy`, `Children`, `GetRect`, `Ui.Attach(encja, dokument)` (tabliczka w świecie 3D na encji).
 
+## Wykresy
+
+Element `Chart` rysuje wartości w czasie: **Linia**, **Obszar**, **Słupki** (słupek na wartość, np. czas każdej klatki), **Słupki skumulowane** (części całości: CPU i czekanie), **Histogram** (jak często wypadają wartości z każdego przedziału) i **Mini wykres** (mała linia bez osi, obok tekstu). Ma kotwice, kontenery i klasy jak każdy element i zmienia rozmiar razem z rodzicem.
+
+- **Serie** (do 8): nazwa (legenda, kod) i **źródło**: nazwa statystyki lub metryki wydajności (`Frame time`, `FPS`, `CPU main thread`, `Ping`, `C# heap` albo metryka zarejestrowana przez pakiet lub grę, zob. `Performance` w podręczniku skryptów). Seria ze źródłem wypełnia się sama co klatkę, bez kodu; Kreator UI podpowiada nazwy. Bez źródła wypełnia ją kod.
+- **Zakres**: *Automatyczny* (widoczne wartości), *Stały* (Min .. Max), *Automatyczny, co najmniej* (automatyczny, ale górna granica co najmniej Max: wykres czasu klatki, który zawsze pokazuje 33,3 ms).
+- **Progi**: przerywane linie przy wartościach (16,7 ms = 60 FPS, 33,3 ms = 30 FPS) z podpisami; z **Kolorem według progów** słupki i linie przyjmują kolor najwyższego przekroczonego progu.
+- **Okno** (ile wartości widać; najnowsza po prawej, starsze przesuwają się w lewo), *Przedziały* (histogram), *Siatka*, *Podpisy osi*, *Legenda* (nazwy i najnowsze wartości), *Wartość pod kursorem*, *Jednostka*, *Grubość linii*.
+- **Styl**: tło elementu, `borderColor` (siatka), `color` i `fontSize` (podpisy), `fillColor` (pierwsza seria). Tokeny kolorów `chart1` .. `chart6` (paleta serii) i `chartGood` / `chartWarn` / `chartBad` (według progów) tworzą motyw w `.meuss`; seria i próg mogą mieć własny kolor albo token.
+
+W Kreatorze UI wykres pokazuje przykładowe wartości w seriach wypełnianych przez kod, a w seriach ze źródłem statystyki samego edytora.
+
+Z kodu (bez alokacji przy aktualizacji co klatkę):
+
+```csharp
+var chart = Ui.Chart(_hud, UiDocuments.Hud.Economy);
+var gold = chart.Series("Gold");             // seria z dokumentu albo nowa
+gold.Push(player.Gold);                      // najnowsza wartość
+chart.Series("Prices").SetData(prices);      // cała tablica (ReadOnlySpan<float>)
+chart.SetWindow(600);                        // ile wartości widać
+```
+
+Wykresy rysują się razem z resztą UI w tej samej liście rysowania (linie, czworokąty, tekst czcionką UI): bez własnej tekstury ani passa, na każdym poziomie renderera i każdym API graficznym.
+
+## Nakładka debug
+
+`DebugHud` rysuje teksty, wartości, metryki i wykresy w rogu widoku gry bez dokumentu, do szybkich sprawdzeń. Wywołuj co klatkę z systemu klienta:
+
+```csharp
+DebugHud.Value("Enemies", enemies.Count);
+DebugHud.Metric(ai);                                    // AI 1.2 ms  avg 1.1  p99 2.4
+DebugHud.Graph("Frame", Stat.FrameTime, ChartKind.Bars, max: 33.3f, warn: 16.7f, bad: 33.3f);
+DebugHud.Graph("Ping", Stat.Ping);
+DebugHud.SetCorner(HudCorner.TopRight);
+```
+
+W edytorze jest zawsze. W buildzie gry tylko z **Ustawienia projektu → Player → Nakładka debug w buildach** albo gdy klient startuje z `--debug-hud`; inaczej jej wywołania nic nie robią (`DebugHud.Available`).
+
 ## Dokumenty w świecie 3D
 
 Flaga *W świecie 3D* rysuje dokument nad encją (`worldOffset`, domyślnie 2 m w górę): tabliczki z imionami, paski życia przeciwników, napisy nad NPC. Rozmiar zależy od odległości (`worldScale`: metry na jednostkę dokumentu) albo jest stały (*Stały rozmiar*). Dalej niż `maxDistance` dokument jest ukryty. Bindingi czytają komponenty tej encji, więc jeden plik `NamePlate.meui` z `{Name.text}` i `{Health.current}` obsłuży wszystkich przeciwników.
@@ -128,3 +166,5 @@ UI rysuje się listami rysowania Dear ImGui nad obrazem sceny. Są tam zaokrągl
 ## Przykład
 
 Menedżer pakietów → UI → Przykłady → **Main Menu and HUD**: menu główne z nawigacją padem i panelem ustawień (przełącznik, suwak z etykietą na bindingu, lista, pole tekstowe), HUD z paskiem życia na bindingu do komponentu i reakcją na zdarzenie obrażeń, wspólny arkusz stylów oraz system C#, który to otwiera. Po imporcie zbuduj skrypty (Ctrl+R) i uruchom grę (F5).
+
+**Performance Overlay**: nakładka wydajności do skopiowania i przerobienia. Skrót (akcja wejścia `Debug/PerformanceOverlay`, gracz może ją przypisać po swojemu; bez niej F2) przełącza *wyłączona → FPS → kompaktowa → pełna*, Shift + skrót przenosi ją do następnego rogu. Pełny widok ma słupki czasu klatki kolorowane progami, rozbicie klatki (CPU i czekanie skumulowane), ping, pamięć i ostatnie skoki z przyczynami. Wykresy są powiązane ze statystykami w `PerformancePanel.meui`; `PerformanceOverlaySystem.cs` tylko przełącza poziomy i rogi i wpisuje linie tekstu. Poradnik *Własna nakładka wydajności w grze* buduje mniejszą krok po kroku.

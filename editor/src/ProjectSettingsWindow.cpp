@@ -246,6 +246,10 @@ void EditorApp::drawProjectSettings() {
         help(tr("Off: each player's settings (Prefs in C#) are in their user folder, e.g. %APPDATA%\\Company\\Game\\prefs.json. "
                 "On: in Saved/prefs.json next to the game, for portable games. The game folder may be read-only (Program Files) "
                 "and is replaced by updates, so leave it off unless the game is portable."));
+        ImGui::SeparatorText(tr("Diagnostics"));
+        changed |= ImGui::Checkbox(tr("Debug HUD in builds"), &s.player.debugHudInBuilds);
+        help(tr("The debug HUD (C# DebugHud) and overlays built on it, such as a performance overlay players open with a key to "
+                "report a problem with numbers. The editor always has it; off, a game build shows it only when started with --debug-hud."));
     } else if (settingsPage_ == "Maps") {
         drawMapsSettings();  // writes the .map files and this section itself
     } else if (settingsPage_ == "Input") {

@@ -14,6 +14,8 @@
 #include <nlohmann/json.hpp>
 
 #include "me/core/Input.h"
+#include "me/core/Performance.h"
+#include "me/ui/UiChart.h"
 #include "me/ui/UiExpression.h"
 #include "me/ui/UiInstance.h"
 #include "me/ui/UiModel.h"
@@ -790,6 +792,64 @@ static void testSampleDocuments() {
     CHECK(documents >= 5);  // me.ui's and me.auth's samples
 }
 
+// Charts: the file format, series bound to performance metrics by name (also ones registered later),
+// values pushed or set by code, the window, the element's data in a live document, editor previews.
+static void testCharts() {
+    ElementDesc e = ElementDesc::make(ElementType::Chart, "FrameChart");
+    e.chart.kind = ChartKind::StackedBars;
+    e.chart.series = {{"CPU", "Test UI: cpu", {}}, {"Code", "", {Color{1, 0, 0, 1}, ""}}, {"Themed", "", {{}, "chart3"}}};
+    e.chart.thresholds = {{16.7f, {}, "60 FPS"}, {33.3f, {{}, "bad"}, ""}};
+    e.chart.range = ChartRange::Fixed;
+    e.chart.min = 1;
+    e.chart.max = 40;
+    e.chart.window = 50;
+    e.chart.legend = true;
+    e.chart.unit = "ms";
+    const ojson j = toJson(e);
+    CHECK(j["type"] == "Chart" && j["chart"]["kind"] == "stackedBars" && j["chart"]["series"][2]["color"] == "$chart3");
+    ElementDesc back;
+    std::vector<std::string> warnings;
+    CHECK(fromJson(j, back, &warnings) && warnings.empty() && back == e);
+    ElementDesc bad;
+    CHECK(fromJson(ojson::parse(R"({"type": "Chart", "chart": {"kind": "pie", "window": 99999}})"), bad, &warnings));
+    CHECK(bad.chart.window == 1024 && !warnings.empty());
+    // series data: a ring of `window` values, the newest last
+    ChartData data;
+    data.configure(e.chart);
+    CHECK(data.series.size() == 3 && data.window == 50 && data.series[0].metric == me::perf::kNoMetric);
+    for (int i = 0; i < 60; ++i) data.series[1].push(static_cast<float>(i));
+    CHECK(data.series[1].count == 50 && data.series[1].at(0) == 10.0f && data.series[1].at(49) == 59.0f && data.series[1].last == 59.0f);
+    const float values[] = {1, 2, 3};
+    data.series[2].setData(values);
+    CHECK(data.series[2].count == 3 && data.series[2].at(0) == 1.0f && data.series[2].at(2) == 3.0f);
+    CHECK(data.find("Code") == 1 && data.find("Missing") == -1 && data.find("New", true) == 3);
+    // a metric registered after the document: found on refresh, its newest values copied
+    const auto m = me::perf::metric("Test UI: cpu", me::perf::Unit::Milliseconds, me::perf::Kind::Value, "Tests");
+    for (int i = 0; i < 5; ++i) {
+        me::perf::set(m, i * 2.0);
+        me::perf::frame();
+    }
+    data.refresh();
+    CHECK(data.series[0].metric == m && data.series[0].count == 5 && data.series[0].at(4) == 8.0f && data.series[0].at(0) == 0.0f);
+    // configure again (an edit in the UI Builder): series made by code stay
+    data.configure(e.chart);
+    CHECK(data.series.size() == 4 && data.find("New") == 3);
+    // in a live document
+    auto doc = std::make_shared<DocumentDesc>(DocumentDesc::make());
+    doc->root.children.push_back(e);
+    TestResources res;
+    UiInstance ui;
+    ui.load(doc, res);
+    const int node = ui.find("FrameChart");
+    CHECK(node >= 0 && ui.chart(node) != nullptr && ui.chart(ui.root()) == nullptr);
+    ui.update(0.016f, nullptr);
+    CHECK(ui.chart(node)->series[0].count == 5);  // bound: refreshed by update()
+    CHECK(ui.chart(node)->series[1].count == 0);  // code fills it
+    ui.setPreview(true);
+    ui.update(0.016f, nullptr);
+    CHECK(ui.chart(node)->series[1].count == 50);  // the editor shows sample values
+}
+
 int main() {
     testSampleDocuments();
     testColorsAndJson();
@@ -804,6 +864,7 @@ int main() {
     testTextField();
     testNavigationAndDropdown();
     testTemplatesAndBindings();
+    testCharts();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

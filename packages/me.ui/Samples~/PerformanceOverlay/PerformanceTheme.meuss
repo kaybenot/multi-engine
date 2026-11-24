@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tokens": {
+    "perfPanel": "#0b0e14d9",
+    "perfText": "#e6e9ee",
+    "perfMuted": "#9aa4b2",
+    "chart1": "#4a90e2",
+    "chart2": "#f5a623",
+    "chart3": "#9b59b6",
+    "chart4": "#50e3c2",
+    "chartGood": "#52c41a",
+    "chartWarn": "#faad14",
+    "chartBad": "#f5222d"
+  },
+  "classes": {
+    "perfPanel": {"background": "$perfPanel", "radius": 8},
+    "perfBig": {"fontSize": 22, "color": "$perfText", "wrap": false},
+    "perfLine": {"fontSize": 15, "color": "$perfText", "wrap": false},
+    "perfMuted": {"fontSize": 13, "color": "$perfMuted", "wrap": false},
+    "Chart": {"background": "#ffffff0a", "borderColor": "#ffffff1c", "color": "$perfMuted", "fontSize": 12}
+  }
+}

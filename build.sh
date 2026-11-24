@@ -96,7 +96,7 @@ if [ "$ACTION" = test ]; then
     if [ -x "$BUILDDIR/bin/managed_auth_tests" ]; then "$BUILDDIR/bin/managed_auth_tests"; fi
     # the editor's tool registry and MCP server (only where the editor is built)
     if [ -x "$BUILDDIR/bin/editor_tools_tests" ]; then "$BUILDDIR/bin/editor_tools_tests"; fi
-    for t in animation_tests audio_tests steamaudio_tests ui_tests water_tests terrain_tests terrain_graph_tests modeler_tests navigation_tests; do
+    for t in animation_tests audio_tests steamaudio_tests ui_tests chart_tests water_tests terrain_tests terrain_graph_tests modeler_tests navigation_tests; do
         if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
     done
     if [ -f bin/tests/Engine.Managed.Tests.dll ]; then

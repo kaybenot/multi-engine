@@ -82,6 +82,8 @@ constexpr ManagedOption kManagedOptions[] = {
     {"--auth-providers", "authProviders"},
     {"--allow-dev", "allowDev", false},
     {"--allow-guest", "allowGuest", false},
+    // the debug HUD (C# DebugHud) even when Project Settings > Player > Debug HUD in builds is off
+    {"--debug-hud", "debugHud", false},
 };
 }  // namespace
 

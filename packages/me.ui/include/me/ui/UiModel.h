@@ -77,6 +77,7 @@ enum class ElementType : uint8_t {
     Dropdown,     // one of `options`: `value` is the index, on.change
     Template,     // an instance of another document (`template`): reusable widgets
     Spacer,       // empty room in rows and columns (usually with grow)
+    Chart,        // values over time: lines, areas, bars, stacked bars, a histogram, a sparkline (`chart`)
     Count
 };
 const char* elementTypeName(ElementType type);  // "Button"
@@ -233,6 +234,60 @@ struct BindingDesc {
     bool empty() const { return *this == BindingDesc{}; }
 };
 
+// ============================================================================ charts
+
+enum class ChartKind : uint8_t {
+    Line,         // one line per series
+    Area,         // lines filled down to the axis
+    Bars,         // a bar per value (frame times); colored by thresholds when colorByThreshold
+    StackedBars,  // the series' values on top of each other (CPU / GPU / waiting)
+    Histogram,    // how often each range of values occurs (the first series)
+    Sparkline,    // a small line without axes, to put next to a text
+};
+enum class ChartRange : uint8_t {
+    Auto,         // the visible values
+    Fixed,        // min .. max
+    AutoWithMin,  // the visible values, but at least up to max (a frame-time chart that starts at 33.3 ms)
+};
+
+// One series of values. `source` binds it to a performance statistic or metric by name ("Frame time",
+// "Ping", a game's "AI"): it fills itself every frame, no code needed. Without a source game code
+// gives the values (C#: chart.Series("Gold").Push(v) / SetData).
+struct ChartSeriesDesc {
+    std::string name;    // the legend, and how code finds the series
+    std::string source;  // a statistic / metric name, or empty
+    ColorValue color;    // empty token and alpha 0: the palette ($chart1 .. $chart6, else built-in colors)
+    bool operator==(const ChartSeriesDesc&) const = default;
+};
+
+// A horizontal line at a value (16.7 ms, 33.3 ms). With colorByThreshold, bars over it take its color.
+struct ChartThresholdDesc {
+    float value = 0.0f;
+    ColorValue color;    // empty: $chartGood / $chartWarn / $chartBad by position
+    std::string label;   // shown at the line's end ("30 FPS")
+    bool operator==(const ChartThresholdDesc&) const = default;
+};
+
+struct ChartDesc {
+    ChartKind kind = ChartKind::Line;
+    std::vector<ChartSeriesDesc> series;
+    ChartRange range = ChartRange::Auto;
+    float min = 0.0f, max = 0.0f;  // Fixed: the range; AutoWithMin: max is the least top
+    std::vector<ChartThresholdDesc> thresholds;
+    bool colorByThreshold = false;  // bars (and a line's points) in the color of the highest threshold they pass
+    int window = 120;               // values shown: the newest on the right, older ones slide left
+    int bins = 20;                  // Histogram
+    bool grid = true;               // horizontal lines at the axis labels
+    bool axisLabels = true;         // values on the left
+    bool legend = false;            // series names and their last values, top left
+    bool hoverValue = true;         // the values under the pointer
+    std::string unit;               // after the values ("ms"); empty: the bound metric's unit
+    float lineWidth = 1.5f;
+    bool operator==(const ChartDesc&) const = default;
+};
+const char* chartKindName(ChartKind kind);  // "line"
+bool parseChartKind(std::string_view name, ChartKind& out);
+
 struct ElementDesc {
     ElementType type = ElementType::Panel;
     std::string name;  // unique in the document: how code and actions find it
@@ -251,6 +306,7 @@ struct ElementDesc {
     std::vector<std::string> options;  // Dropdown
     bool scrollHorizontal = false, scrollVertical = true;  // ScrollView
     AssetId templateDocument = 0;     // Template: a .meui
+    ChartDesc chart;                  // Chart
     bool visible = true;
     bool interactable = true;
     bool ignorePointer = false;  // clicks go through to what is below (and to the game)

@@ -134,7 +134,7 @@ if /i "%ACTION%"=="test" (
     rem Frame Debugger coverage: every pass, resource and pipeline of every effect readable by the debugger
     rem ^(names, labels, no native commands, GPU times^). Needs a GPU: ME_TEST_SKIP_GPU=1 skips it.
     if not "%ME_TEST_SKIP_GPU%"=="1" (
-        "%BIN%rame_capture_tests.exe" || ( echo BLAD: pokrycie Frame Debuggera ^(frame_capture_tests^) & exit /b 1 )
+        "%BIN%\frame_capture_tests.exe" || ( echo BLAD: pokrycie Frame Debuggera ^(frame_capture_tests^) & exit /b 1 )
     )
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
@@ -143,6 +143,8 @@ if /i "%ACTION%"=="test" (
     "%BIN%\steamaudio_tests.exe" || exit /b 1
     rem game UI: the document format, layout, styles, input, bindings (no window needed)
     "%BIN%\ui_tests.exe" || exit /b 1
+    rem charts of the game UI: every kind drawn and rasterized on the CPU (image test)
+    "%BIN%\chart_tests.exe" || exit /b 1
     rem water: the wave spectrum, determinism, height queries (the server's simulation)
     "%BIN%\water_tests.exe" || exit /b 1
     rem terrain: data and files, queries, the material's rules, volumes (embankment slopes), brushes

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "me/replication/HostSystem.h"
+#include "me/ui/UiDebugHud.h"
 #include "me/ui/UiComponents.h"
 #include "me/ui/UiInstance.h"
 #include "me/world/EventBus.h"
@@ -138,8 +139,11 @@ public:
 
     // Values of components of an entity, for bindings ("Health.current", "Transform.position.y").
     bool componentValue(EntityId entity, std::string_view reference, Value& out);
+    // The debug HUD of this client's game code (C# DebugHud), drawn over its documents.
+    DebugHud& hud() { return hud_; }
 
 private:
+    DebugHud hud_;
     friend class DocHost;
     void load(Doc& doc, const UiDocument& component);
     void subscribeReactions();

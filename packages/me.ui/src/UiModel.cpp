@@ -96,6 +96,10 @@ constexpr EnumName<Justify> kJustifies[] = {{Justify::Start, "start"}, {Justify:
                                             {Justify::SpaceBetween, "spaceBetween"}, {Justify::SpaceAround, "spaceAround"}};
 constexpr EnumName<ImageMode> kImageModes[] = {{ImageMode::Stretch, "stretch"}, {ImageMode::Sliced, "sliced"}, {ImageMode::Fit, "fit"},
                                                {ImageMode::Fill, "fill"}};
+constexpr EnumName<ChartKind> kChartKinds[] = {{ChartKind::Line, "line"}, {ChartKind::Area, "area"}, {ChartKind::Bars, "bars"},
+                                               {ChartKind::StackedBars, "stackedBars"}, {ChartKind::Histogram, "histogram"},
+                                               {ChartKind::Sparkline, "sparkline"}};
+constexpr EnumName<ChartRange> kChartRanges[] = {{ChartRange::Auto, "auto"}, {ChartRange::Fixed, "fixed"}, {ChartRange::AutoWithMin, "autoWithMin"}};
 constexpr EnumName<TextAlign> kTextAligns[] = {{TextAlign::Left, "left"}, {TextAlign::Center, "center"}, {TextAlign::Right, "right"}};
 constexpr EnumName<VerticalAlign> kVerticalAligns[] = {{VerticalAlign::Top, "top"}, {VerticalAlign::Middle, "middle"},
                                                        {VerticalAlign::Bottom, "bottom"}};
@@ -325,6 +329,90 @@ void tokensFromJson(const ojson& j, std::vector<std::pair<std::string, Color>>& 
 }
 
 // ---------------------------------------------------------------- actions
+
+ojson chartToJson(const ChartDesc& c) {
+    const ChartDesc d;
+    ojson o = ojson::object();
+    o["kind"] = enumName(kChartKinds, c.kind);
+    if (!c.series.empty()) {
+        ojson list = ojson::array();
+        for (const ChartSeriesDesc& s : c.series) {
+            ojson x = ojson::object();
+            x["name"] = s.name;
+            if (!s.source.empty()) x["source"] = s.source;
+            if (!s.color.token.empty() || s.color.color.a > 0) x["color"] = colorValue(s.color);
+            list.push_back(std::move(x));
+        }
+        o["series"] = std::move(list);
+    }
+    if (c.range != d.range) o["range"] = enumName(kChartRanges, c.range);
+    if (c.min != d.min) o["min"] = c.min;
+    if (c.max != d.max) o["max"] = c.max;
+    if (!c.thresholds.empty()) {
+        ojson list = ojson::array();
+        for (const ChartThresholdDesc& t : c.thresholds) {
+            ojson x = ojson::object();
+            x["value"] = t.value;
+            if (!t.color.token.empty() || t.color.color.a > 0) x["color"] = colorValue(t.color);
+            if (!t.label.empty()) x["label"] = t.label;
+            list.push_back(std::move(x));
+        }
+        o["thresholds"] = std::move(list);
+    }
+    if (c.colorByThreshold) o["colorByThreshold"] = true;
+    if (c.window != d.window) o["window"] = c.window;
+    if (c.bins != d.bins) o["bins"] = c.bins;
+    if (c.grid != d.grid) o["grid"] = c.grid;
+    if (c.axisLabels != d.axisLabels) o["axisLabels"] = c.axisLabels;
+    if (c.legend != d.legend) o["legend"] = c.legend;
+    if (c.hoverValue != d.hoverValue) o["hoverValue"] = c.hoverValue;
+    if (!c.unit.empty()) o["unit"] = c.unit;
+    if (c.lineWidth != d.lineWidth) o["lineWidth"] = c.lineWidth;
+    return o;
+}
+
+void chartFromJson(const ojson& j, ChartDesc& c, const Reader& r) {
+    if (!j.is_object()) {
+        r.warn("\"chart\" must be an object");
+        return;
+    }
+    r.with(j, "kind", [&](const ojson& v) { return readEnum(kChartKinds, v, c.kind); });
+    if (auto it = j.find("series"); it != j.end() && it->is_array()) {
+        for (const auto& x : *it) {
+            if (!x.is_object()) continue;
+            ChartSeriesDesc s;
+            r.get(x, "name", s.name);
+            r.get(x, "source", s.source);
+            r.with(x, "color", [&](const ojson& v) { return readColorValue(v, s.color); });
+            if (s.name.empty()) s.name = s.source;
+            c.series.push_back(std::move(s));
+        }
+    }
+    r.with(j, "range", [&](const ojson& v) { return readEnum(kChartRanges, v, c.range); });
+    r.get(j, "min", c.min);
+    r.get(j, "max", c.max);
+    if (auto it = j.find("thresholds"); it != j.end() && it->is_array()) {
+        for (const auto& x : *it) {
+            if (!x.is_object()) continue;
+            ChartThresholdDesc t;
+            r.get(x, "value", t.value);
+            r.with(x, "color", [&](const ojson& v) { return readColorValue(v, t.color); });
+            r.get(x, "label", t.label);
+            c.thresholds.push_back(std::move(t));
+        }
+    }
+    r.get(j, "colorByThreshold", c.colorByThreshold);
+    r.get(j, "window", c.window);
+    c.window = std::clamp(c.window, 2, 1024);
+    r.get(j, "bins", c.bins);
+    c.bins = std::clamp(c.bins, 1, 256);
+    r.get(j, "grid", c.grid);
+    r.get(j, "axisLabels", c.axisLabels);
+    r.get(j, "legend", c.legend);
+    r.get(j, "hoverValue", c.hoverValue);
+    r.get(j, "unit", c.unit);
+    r.get(j, "lineWidth", c.lineWidth);
+}
 
 ojson actionToJson(const ActionDesc& a) {
     ojson o = ojson::object();
@@ -561,7 +649,7 @@ Color lerp(const Color& a, const Color& b, float t) {
 
 namespace {
 constexpr const char* kTypeNames[] = {"Panel",      "Text",       "Image",    "Button",   "Toggle", "Slider",
-                                      "ProgressBar", "InputField", "ScrollView", "Dropdown", "Template", "Spacer"};
+                                      "ProgressBar", "InputField", "ScrollView", "Dropdown", "Template", "Spacer", "Chart"};
 static_assert(std::size(kTypeNames) == static_cast<size_t>(ElementType::Count));
 constexpr const char* kActionNames[] = {"emit",        "show",  "hide",    "toggle", "addClass", "removeClass",
                                         "toggleClass", "flash", "setText", "setVar", "focus",    "close"};
@@ -585,6 +673,16 @@ bool parseElementType(std::string_view name, ElementType& out) {
 const char* actionKindName(ActionKind kind) {
     const auto i = static_cast<size_t>(kind);
     return i < std::size(kActionNames) ? kActionNames[i] : "emit";
+}
+
+const char* chartKindName(ChartKind kind) { return enumName(kChartKinds, kind); }
+bool parseChartKind(std::string_view name, ChartKind& out) {
+    for (const auto& e : kChartKinds)
+        if (name == e.name) {
+            out = e.value;
+            return true;
+        }
+    return false;
 }
 
 bool parseActionKind(std::string_view name, ActionKind& out) {
@@ -747,6 +845,14 @@ StyleRule makeBuiltin(ElementType t) {
             r.disabled.opacity = 0.45f;
             break;
         case ElementType::ScrollView: n.handleColor = c("#ffffff55"); break;
+        case ElementType::Chart:  // the plot's background, the grid (borderColor), labels (color), the first series (fillColor)
+            n.background = c("#10131acc");
+            n.borderColor = c("#ffffff22");
+            n.color = c("#c8ced8");
+            n.fillColor = c("#4a90e2");
+            n.fontSize = 14.0f;
+            n.radius = 4.0f;
+            break;
         default: break;
     }
     return r;
@@ -821,6 +927,16 @@ ElementDesc ElementDesc::make(ElementType type, std::string name) {
             l.size = {16, 16};
             l.grow = 1.0f;
             break;
+        case ElementType::Chart:
+            l.size = {420, 160};
+            l.padding = {6, 6, 6, 6};
+            e.chart.kind = ChartKind::Bars;
+            e.chart.series.push_back({"Frame time", "Frame time", {}});
+            e.chart.range = ChartRange::AutoWithMin;
+            e.chart.max = 33.3f;
+            e.chart.thresholds = {{16.7f, {}, "60 FPS"}, {33.3f, {}, "30 FPS"}};
+            e.chart.colorByThreshold = true;
+            break;
         default: break;
     }
     return e;
@@ -874,6 +990,7 @@ ojson toJson(const ElementDesc& e) {
     if (e.scrollHorizontal != d.scrollHorizontal) o["scrollHorizontal"] = e.scrollHorizontal;
     if (e.scrollVertical != d.scrollVertical) o["scrollVertical"] = e.scrollVertical;
     if (e.templateDocument) o["template"] = assetToString(e.templateDocument);
+    if (e.type == ElementType::Chart) o["chart"] = chartToJson(e.chart);
     if (!e.visible) o["visible"] = false;
     if (!e.interactable) o["interactable"] = false;
     if (e.ignorePointer) o["ignorePointer"] = true;
@@ -951,6 +1068,7 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
     r.get(j, "scrollHorizontal", e.scrollHorizontal);
     r.get(j, "scrollVertical", e.scrollVertical);
     if (auto it = j.find("template"); it != j.end()) e.templateDocument = assetFromJson(*it);
+    if (auto it = j.find("chart"); it != j.end()) chartFromJson(*it, e.chart, r);
     r.get(j, "visible", e.visible);
     r.get(j, "interactable", e.interactable);
     r.get(j, "ignorePointer", e.ignorePointer);

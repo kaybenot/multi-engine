@@ -1,7 +1,9 @@
 // The C functions the package's C# assembly (MultiEngine.UI) calls with [DllImport("me.ui")].
 // host: the ClientHost* of the calling world (isServer == 0); the server has no UI, so its calls do
 // nothing. doc: the entity with the UiDocument. id: an element (name hash or handle, 0 = the root).
+#include <algorithm>
 #include <cstring>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -246,4 +248,96 @@ extern "C" ME_EXPORT int32_t meUiTyping(void* host, int32_t isServer) {
     for (UiWorld::Doc& d : w->docs())
         if (d.visible() && d.ui->focused() >= 0 && d.ui->node(d.ui->focused()).desc.type == ElementType::InputField) return 1;
     return 0;
+}
+
+// ---------------------------------------------------------------- charts (C#: UiChart, ChartSeries)
+
+// A series of a Chart by name: its index; created (filled by code) when `create` and missing. -1 if none.
+extern "C" ME_EXPORT int32_t meUiChartSeries(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name, int32_t create) {
+    ME_UI_NODE(host, isServer, doc, id);
+    ChartData* chart = node >= 0 ? ui->chart(node) : nullptr;
+    if (!chart || !name) return -1;
+    return chart->find(name, create != 0);
+}
+
+extern "C" ME_EXPORT void meUiChartPush(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t series, float value) {
+    ME_UI_NODE(host, isServer, doc, id);
+    ChartData* chart = node >= 0 ? ui->chart(node) : nullptr;
+    if (chart && series >= 0 && static_cast<size_t>(series) < chart->series.size()) chart->series[static_cast<size_t>(series)].push(value);
+}
+
+extern "C" ME_EXPORT void meUiChartSetData(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t series, const float* values, int32_t count) {
+    ME_UI_NODE(host, isServer, doc, id);
+    ChartData* chart = node >= 0 ? ui->chart(node) : nullptr;
+    if (chart && series >= 0 && static_cast<size_t>(series) < chart->series.size() && (values || count == 0))
+        chart->series[static_cast<size_t>(series)].setData(std::span<const float>(values, static_cast<size_t>(std::max(count, 0))));
+}
+
+// series -1: every series
+extern "C" ME_EXPORT void meUiChartClear(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t series) {
+    ME_UI_NODE(host, isServer, doc, id);
+    ChartData* chart = node >= 0 ? ui->chart(node) : nullptr;
+    if (!chart) return;
+    for (size_t k = 0; k < chart->series.size(); ++k)
+        if (series < 0 || static_cast<size_t>(series) == k) chart->series[k].clear();
+}
+
+// How many values the chart shows (2..1024); the series start over.
+extern "C" ME_EXPORT void meUiChartSetWindow(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t window) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node < 0 || !ui->chart(node)) return;
+    ChartDesc desc = ui->node(node).desc.chart;
+    desc.window = std::clamp(window, 2, 1024);
+    ui->node(node).desc.chart.window = desc.window;
+    ui->chart(node)->configure(desc);
+}
+
+// ---------------------------------------------------------------- debug HUD (C#: DebugHud)
+
+namespace {
+DebugHud* hudOf(void* host, int32_t isServer) {
+    UiWorld* w = worldOf(host, isServer);
+    return w ? &w->hud() : nullptr;
+}
+}  // namespace
+
+extern "C" ME_EXPORT void meUiHudText(void* host, int32_t isServer, const char* text) {
+    if (DebugHud* hud = hudOf(host, isServer)) hud->text(text ? text : "");
+}
+
+extern "C" ME_EXPORT void meUiHudValue(void* host, int32_t isServer, const char* label, double value, const char* unit) {
+    if (DebugHud* hud = hudOf(host, isServer)) hud->value(label ? label : "", value, unit ? unit : "");
+}
+
+extern "C" ME_EXPORT void meUiHudMetric(void* host, int32_t isServer, int32_t metric) {
+    if (DebugHud* hud = hudOf(host, isServer); hud && metric >= 0) hud->metric(static_cast<perf::MetricId>(metric));
+}
+
+// A graph: of a metric (metric >= 0) or of `values`. kind: ChartKind; min / max: the range (max <= min:
+// automatic; min 0 and max > 0: automatic, at least up to max); thresholds t1 / t2 (0 = none) color the bars.
+extern "C" ME_EXPORT void meUiHudGraph(void* host, int32_t isServer, const char* label, int32_t metric, const float* values, int32_t count,
+                                       int32_t kind, float min, float max, float t1, float t2) {
+    DebugHud* hud = hudOf(host, isServer);
+    if (!hud) return;
+    ChartDesc look;
+    look.kind = static_cast<ChartKind>(std::clamp(kind, 0, static_cast<int32_t>(ChartKind::Sparkline)));
+    if (max > min) {
+        look.range = min == 0.0f ? ChartRange::AutoWithMin : ChartRange::Fixed;
+        look.min = min;
+        look.max = max;
+    }
+    if (t1 > 0) look.thresholds.push_back({t1, {}, ""});
+    if (t2 > 0) look.thresholds.push_back({t2, {}, ""});
+    look.colorByThreshold = !look.thresholds.empty();
+    look.window = 120;
+    if (metric >= 0) hud->graph(label ? label : "", static_cast<perf::MetricId>(metric), look);
+    else hud->graph(label ? label : "", std::span<const float>(values, values ? static_cast<size_t>(std::max(count, 0)) : 0), look);
+}
+
+// corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right; visible: 0 / 1 (-1: unchanged)
+extern "C" ME_EXPORT void meUiHudSettings(void* host, int32_t isServer, int32_t corner, int32_t visible) {
+    DebugHud* hud = hudOf(host, isServer);
+    if (!hud) return;
+    if (corner >= 0 && corner <= 3) hud->setCorner(static_cast<DebugHud::Corner>(corner));
+    if (visible >= 0) hud->setVisible(visible != 0);
 }

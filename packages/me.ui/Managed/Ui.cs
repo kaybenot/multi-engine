@@ -91,7 +91,7 @@ public static unsafe class Ui
     [DllImport(Lib, EntryPoint = "meUiTyping")] private static extern int NativeTyping(void* host, int isServer);
 
     // The calling client's ClientHost*; null on the server or outside game code (every call then does nothing).
-    private static void* Host => CurrentWorld.Exists && !CurrentWorld.IsServer ? (void*)CurrentWorld.NativeHost : null;
+    internal static void* Host => CurrentWorld.Exists && !CurrentWorld.IsServer ? (void*)CurrentWorld.NativeHost : null;
 
     // A zero-terminated, pinned UTF-8 copy of a string for the native calls.
     private ref struct Utf8
@@ -555,6 +555,12 @@ public static unsafe class Ui
         for (int i = 0; i < n; i++) list[i] = new UiId(NativeChild(h, 0, document.Value, element.Value, i));
         return list;
     }
+
+    /// <summary>A Chart element: its series, to fill from code (<see cref="ChartSeries.Push"/>, <see cref="ChartSeries.SetData"/>).</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The Chart element (a generated constant: <c>UiDocuments.Hud.FrameChart</c>).</param>
+    /// <returns>The chart (calls do nothing when the element is not a chart).</returns>
+    public static UiChart Chart(EntityId document, UiId element) => new(document, element);
 
     /// <summary>Where an element is, in document units (the scaler's reference resolution), after the last layout.</summary>
     /// <param name="document">The document's entity.</param>

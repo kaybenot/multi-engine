@@ -20,5 +20,6 @@
     <InternalsVisibleTo Include="MultiEngine.Rendering.Universal" />
     <InternalsVisibleTo Include="MultiEngine.Database" />
     <InternalsVisibleTo Include="MultiEngine.Auth" />
+    <InternalsVisibleTo Include="MultiEngine.UI" />
   </ItemGroup>
 </Project>

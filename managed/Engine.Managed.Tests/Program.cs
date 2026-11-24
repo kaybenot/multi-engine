@@ -90,6 +90,7 @@ internal static partial class Program
         Test("attachment: keeping place, following the parent", AttachmentPlacement);
         Test("camera: ScreenPointToRay matches the projection (perspective, orthographic, limits)", CameraScreenRay);
         Test("world: queries without allocations, singletons, characters", QueryWithoutAllocations);
+        Test("performance: statistics, history, spikes and metrics without allocations", PerformanceWithoutAllocations);
         Test("Color32: packing, hex, lerp", ColorValues);
         Test("auth: settings, profiles, ${NAME}", AuthSettings);
         Test("auth: session tickets", AuthSessionTickets);

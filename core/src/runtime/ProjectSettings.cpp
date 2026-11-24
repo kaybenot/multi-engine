@@ -39,7 +39,7 @@ namespace {
 json playerJson(const PlayerSettings& s) {
     json j = {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
               {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
-              {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder},
+              {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder}, {"debugHudInBuilds", s.debugHudInBuilds},
               {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)}};
     if (s.playStartModeSet) j["playStartMode"] = startModeName(s.playStartMode);  // absent: as startMode
     return j;
@@ -53,6 +53,7 @@ void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "fullscreen", s.fullscreen);
     jsonRead(j, "vsync", s.vsync);
     jsonRead(j, "prefsInGameFolder", s.prefsInGameFolder);
+    jsonRead(j, "debugHudInBuilds", s.debugHudInBuilds);
     if (auto it = j.find("gameType"); it != j.end() && it->is_string()) gameTypeFromName(it->get<std::string>(), s.gameType);
     if (auto it = j.find("startMode"); it != j.end() && it->is_string()) startModeFromName(it->get<std::string>(), s.startMode);
     if (auto it = j.find("playStartMode"); it != j.end() && it->is_string())

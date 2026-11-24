@@ -50,3 +50,10 @@ Pierwsza wersja rejestru (blokada i mapa przy każdym `allocateSet` / `updateSet
 ### Przechwycenie
 
 `frame_capture_tests`, scena simple ze wszystkimi efektami (SSGI, SSR, GTAO, contact shadows, mgła wolumetryczna, DOF, motion blur), 640×360: 42 passy, 51 zasobów, 79 migawek, 265,9 MB pamięci GPU na migawki (głównie mapy cieni: kaskady 4 × 2048² i atlas 4096² w stanie z początku klatki, po każdej kaskadzie i po passie). Migawka „Camera Output” po ostatnim passie jest identyczna bajt w bajt z obrazem widoku. Po zwolnieniu przechwycenia liczba obiektów RHI wraca do stanu sprzed (tekstury 75 → 75, bufory 150 → 150).
+
+## Etap 8: statystyki w grze i wykresy
+
+- **Zawsze włączone statystyki**: `perf::frame()` z 32 metrykami (wbudowane i jedna testowa) kosztuje **0,12 µs** na klatkę (`engine_tests`, test „performance”, 2000 klatek, Release); zapis metryk przez źródła (`set` / `add`, kilkanaście atomowych zapisów na klatkę) i jedno wywołanie C# (sterta, GC) są poniżej 1 µs. Budżet: 50 µs.
+- **Obserwowane strefy bez obserwacji**: żadnego dodatkowego odbiorcy (`profiling::sink()` zostaje `nullptr`, sprawdzane w teście), koszt strefy bez zmian.
+- **Wykresy**: trzy wykresy pełnej nakładki (słupki 240 wartości z progami, słupki skumulowane 3 × 240 z legendą, linia 240) w 1080p: **0,089 ms CPU** na klatkę na budowanie geometrii (`chart_tests`, 300 klatek). Koszt GPU i całej nakładki w grze: pomiar w etapie 10.
+

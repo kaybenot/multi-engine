@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "me/ui/UiChart.h"
 #include "me/ui/UiExpression.h"
 #include "me/ui/UiModel.h"
 
@@ -148,6 +149,7 @@ public:
         Vec2 scroll;            // ScrollView
         Vec2 contentSize;       // ScrollView: the size of its children
         int64_t tag = 0;        // set by game code (Ui.SetTag): UiClicked.tag
+        std::shared_ptr<ChartData> chart;  // Chart: its series (bound ones refreshed by update())
         Rect rect;              // layout result, document units
         ResolvedStyle target;   // where the style is going (state changes)
         ResolvedStyle shown;    // what is drawn (blends toward target)
@@ -276,6 +278,13 @@ public:
     // Value 0..1 of sliders and progress bars.
     float normalizedValue(int i) const;
     uint64_t version() const { return version_; }  // bumps on every change (editor previews)
+    // Chart: its data (null for other elements).
+    ChartData* chart(int i) { return isAlive(i) ? nodes_[static_cast<size_t>(i)].chart.get() : nullptr; }
+    // Editor previews: charts show sample values in series that have none (code fills them in the game).
+    void setPreview(bool on) { preview_ = on; }
+    bool preview() const { return preview_; }
+    // A color token of the document or its style sheets ("chart1"); false if none has it.
+    bool token(std::string_view name, Color& out) const;
 
 private:
     struct Measured {
@@ -329,6 +338,7 @@ private:
     std::vector<std::string> problems_;
     uint64_t styleVersion_ = 1;
     uint64_t version_ = 1;
+    bool preview_ = false;
     float scale_ = 1.0f;
     Vec2 size_;
     Vec2 view_;

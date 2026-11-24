@@ -34,6 +34,7 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.style = e.style;
     c.text = e.text;
     c.placeholder = e.placeholder;
+    c.chart = e.chart;
     c.password = e.password;
     c.maxLength = e.maxLength;
     c.value = e.value;
@@ -178,6 +179,10 @@ int UiInstance::addNode(const ElementDesc& e, int parent) {
     n.checked = e.checked;
     n.caret = static_cast<int>(n.text.size());
     if (e.type == ElementType::Dropdown) n.value = std::clamp(std::round(n.value), 0.0f, std::max(0.0f, static_cast<float>(e.options.size()) - 1));
+    if (e.type == ElementType::Chart) {
+        n.chart = std::make_shared<ChartData>();
+        n.chart->configure(e.chart);
+    }
     compileBindings(n);
     const int index = static_cast<int>(nodes_.size());
     nodes_.push_back(std::move(n));
@@ -407,6 +412,15 @@ StyleProps UiInstance::cascade(const Node& n, uint32_t state) const {
     return p;
 }
 
+bool UiInstance::token(std::string_view name, Color& out) const {
+    for (auto it = tokens_.rbegin(); it != tokens_.rend(); ++it)
+        if (it->first == name) {
+            out = it->second;
+            return true;
+        }
+    return false;
+}
+
 Color UiInstance::resolveColor(const ColorValue& c) const {
     if (c.token.empty()) return c.color;
     for (auto it = tokens_.rbegin(); it != tokens_.rend(); ++it)
@@ -550,6 +564,19 @@ void UiInstance::update(float dt, ExpressionScope* game) {
                 removeClass(static_cast<int>(idx), cls);
             } else {
                 ++f;
+            }
+        }
+        if (n.chart) {  // bound series follow their metrics; previews get sample values where code would push
+            n.chart->refresh();
+            if (preview_) {
+                bool empty = false;
+                for (const ChartSeriesData& s : n.chart->series) empty |= s.count == 0;
+                if (empty) {
+                    ChartData sample;
+                    sample.fillPreview(n.desc.chart);
+                    for (size_t k = 0; k < n.chart->series.size() && k < sample.series.size(); ++k)
+                        if (n.chart->series[k].count == 0) n.chart->series[k] = sample.series[k];
+                }
             }
         }
         if (!n.hasBindings) continue;

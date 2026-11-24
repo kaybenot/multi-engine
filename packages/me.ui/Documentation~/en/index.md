@@ -20,7 +20,7 @@ They are JSON with keys in a fixed order and only what differs from the defaults
 
 ## Elements
 
-`Panel` (a box: background, border, shadow, children), `Text`, `Image` (stretched, *Fit*, *Fill* or **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (one line, password, length limit, Tab moves on), `ScrollView` (mouse wheel, scrollbar), `Dropdown`, `Template` (another document used as a widget) and `Spacer` (empty room in rows and columns).
+`Panel` (a box: background, border, shadow, children), `Text`, `Image` (stretched, *Fit*, *Fill* or **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (one line, password, length limit, Tab moves on), `ScrollView` (mouse wheel, scrollbar), `Dropdown`, `Template` (another document used as a widget), `Spacer` (empty room in rows and columns) and `Chart` (values over time, see *Charts*).
 
 Every element has a **name**: code, actions and bindings (`#Volume.value`) find it by it. Keep names unique in a document (the UI Builder warns about repeats).
 
@@ -103,6 +103,44 @@ public sealed class HudSystem : ClientSystem
 
 Also: `Ui.Close`, `Show` / `Hide` / `IsShown` (a whole document), `SetVisible`, `SetEnabled`, `SetValue` / `GetValue`, `SetChecked`, `AddClass` / `RemoveClass` / `ToggleClass` / `Flash`, `Focus`, `SetOptions` (dropdowns), `SetVar`, `Destroy`, `Children`, `GetRect`, `Ui.Attach(entity, document)` (a panel at an entity in the 3D world).
 
+## Charts
+
+A `Chart` element draws values over time: **Line**, **Area**, **Bars** (one bar per value, e.g. every frame's time), **Stacked bars** (parts of a whole: CPU and waiting), **Histogram** (how often each range of values occurs) and **Sparkline** (a small line without axes, next to a text). It has anchors, containers and classes like every element and resizes with its parent.
+
+- **Series** (up to 8): a name (legend, code) and a **source**: the name of a performance statistic or metric (`Frame time`, `FPS`, `CPU main thread`, `Ping`, `C# heap`, or a metric a package or the game registered, see `Performance` in the scripting manual). A bound series fills itself every frame, no code needed; the UI Builder lists the names. Without a source, code fills it.
+- **Range**: *Automatic* (the visible values), *Fixed* (Min .. Max), *Automatic, at least* (automatic, but the top at least Max: a frame-time chart that always shows 33.3 ms).
+- **Thresholds**: dashed lines at values (16.7 ms = 60 FPS, 33.3 ms = 30 FPS) with labels; with **Color by threshold** bars and lines take the color of the highest threshold they pass.
+- **Window** (values shown; the newest on the right, older ones slide left), *Bins* (histogram), *Grid*, *Axis labels*, *Legend* (names and newest values), *Value under the pointer*, *Unit*, *Line width*.
+- **Style**: the element's background, `borderColor` (the grid), `color` and `fontSize` (labels), `fillColor` (the first series). Color tokens `chart1` .. `chart6` (the series palette) and `chartGood` / `chartWarn` / `chartBad` (by threshold) make a theme in a `.meuss`; a series or a threshold can have its own color or token.
+
+In the UI Builder a chart shows sample values in series that code fills, and the editor's own statistics in bound ones.
+
+From code (no allocations when updating every frame):
+
+```csharp
+var chart = Ui.Chart(_hud, UiDocuments.Hud.Economy);
+var gold = chart.Series("Gold");             // a series of the document, or a new one
+gold.Push(player.Gold);                      // the newest value
+chart.Series("Prices").SetData(prices);      // a whole array (ReadOnlySpan<float>)
+chart.SetWindow(600);                        // how many values are shown
+```
+
+Charts are drawn with the rest of the UI into the same draw list (lines, quads, text of the UI's font): no texture or pass of their own, on every renderer tier and graphics API.
+
+## Debug HUD
+
+`DebugHud` draws text, values, metrics and graphs in a corner of the game's view without a document, for quick checks. Call it every frame from a client system:
+
+```csharp
+DebugHud.Value("Enemies", enemies.Count);
+DebugHud.Metric(ai);                                    // AI 1.2 ms  avg 1.1  p99 2.4
+DebugHud.Graph("Frame", Stat.FrameTime, ChartKind.Bars, max: 33.3f, warn: 16.7f, bad: 33.3f);
+DebugHud.Graph("Ping", Stat.Ping);
+DebugHud.SetCorner(HudCorner.TopRight);
+```
+
+It is always there in the editor. In a game build only with **Project Settings → Player → Debug HUD in builds**, or when the client starts with `--debug-hud`; otherwise its calls do nothing (`DebugHud.Available`).
+
 ## Documents in the 3D world
 
 *World space* draws the document above its entity (`worldOffset`, 2 m up by default): name plates, enemies' health bars, labels over NPCs. The size follows the distance (`worldScale`: meters per document unit) or stays the same (*Constant size*); beyond `maxDistance` it is hidden. Bindings read the components of that entity, so one `NamePlate.meui` with `{Name.text}` and `{Health.current}` serves every enemy.
@@ -128,3 +166,5 @@ UI is drawn with Dear ImGui's draw lists over the scene image: rounded boxes, bo
 ## Sample
 
 Package Manager → UI → Samples → **Main Menu and HUD**: a main menu with gamepad navigation and a settings panel (a toggle, a slider with a bound label, a dropdown, a text field), a HUD with a health bar bound to a component and a reaction to a damage event, a shared style sheet, and the C# system that opens them. After importing, build the scripts (Ctrl+R) and play (F5).
+
+**Performance Overlay**: an overlay to copy and change. A key (the input action `Debug/PerformanceOverlay`, players can rebind it; without it F2) cycles *off → FPS → compact → full*, Shift + the key moves it to the next corner. The full view has frame-time bars colored by thresholds, where the frame goes (CPU and the waits stacked), ping, memory and the last spikes with what caused them. The charts are bound to statistics in `PerformancePanel.meui`; `PerformanceOverlaySystem.cs` only switches levels and corners and writes the text lines. The tutorial *Your own performance overlay* builds a smaller one step by step.

@@ -1,0 +1,352 @@
+// Image tests of the Chart drawing (UiChartDraw.h): every kind is drawn with ImGui into a draw list,
+// the triangles are rasterized on the CPU (vertex colors times the font atlas, alpha blended) and
+// pixels where the chart must show something are checked: bar colors by thresholds, stacked parts,
+// filled areas, histogram bins, lines and sparklines, theme colors, labels. No GPU: the same image
+// on every machine and backend (the UI renderer only draws ImGui's triangles).
+//
+//   chart_tests [--images DIR]     DIR: writes every image as .ppm (to look at)
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include <imgui.h>
+
+#include "me/core/Performance.h"
+#include "me/ui/UiChartDraw.h"
+
+using namespace me::ui;
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+std::string g_images;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        ++g_checks;                                                          \
+        if (!(cond)) {                                                       \
+            ++g_failures;                                                    \
+            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                                    \
+    } while (0)
+
+constexpr int W = 320, H = 160;
+
+struct Rgba {
+    float r = 0, g = 0, b = 0, a = 0;
+};
+
+struct Image {
+    std::vector<Rgba> px = std::vector<Rgba>(static_cast<size_t>(W * H));
+    Rgba at(int x, int y) const { return px[static_cast<size_t>(std::clamp(y, 0, H - 1) * W + std::clamp(x, 0, W - 1))]; }
+};
+
+Rgba toRgba(ImU32 c) {
+    return {static_cast<float>((c >> IM_COL32_R_SHIFT) & 0xFF) / 255.0f, static_cast<float>((c >> IM_COL32_G_SHIFT) & 0xFF) / 255.0f,
+            static_cast<float>((c >> IM_COL32_B_SHIFT) & 0xFF) / 255.0f, static_cast<float>((c >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f};
+}
+
+float sampleAtlas(const ImTextureData* tex, ImVec2 uv) {
+    if (!tex || !tex->Pixels) return 1.0f;
+    const int x = std::clamp(static_cast<int>(uv.x * tex->Width), 0, tex->Width - 1);
+    const int y = std::clamp(static_cast<int>(uv.y * tex->Height), 0, tex->Height - 1);
+    const unsigned char* p = static_cast<const unsigned char*>(tex->Pixels);
+    if (tex->Format == ImTextureFormat_Alpha8) return p[y * tex->Width + x] / 255.0f;
+    return p[(y * tex->Width + x) * 4 + 3] / 255.0f;  // white glyphs: alpha carries the shape
+}
+
+// What the UI renderer does with ImGui's output: triangles, vertex colors times the texture, "over" blending.
+void rasterize(const ImDrawData* data, Image& img) {
+    for (const ImDrawList* list : data->CmdLists) {
+        for (const ImDrawCmd& cmd : list->CmdBuffer) {
+            if (cmd.UserCallback) continue;
+            const ImTextureData* tex = cmd.TexRef._TexData;
+            for (unsigned int e = 0; e + 2 < cmd.ElemCount; e += 3) {
+                const ImDrawVert& a = list->VtxBuffer[cmd.VtxOffset + list->IdxBuffer[cmd.IdxOffset + e]];
+                const ImDrawVert& b = list->VtxBuffer[cmd.VtxOffset + list->IdxBuffer[cmd.IdxOffset + e + 1]];
+                const ImDrawVert& c = list->VtxBuffer[cmd.VtxOffset + list->IdxBuffer[cmd.IdxOffset + e + 2]];
+                const float area = (b.pos.x - a.pos.x) * (c.pos.y - a.pos.y) - (b.pos.y - a.pos.y) * (c.pos.x - a.pos.x);
+                if (std::fabs(area) < 1e-6f) continue;
+                const int x0 = std::max(0, static_cast<int>(std::floor(std::max(std::min({a.pos.x, b.pos.x, c.pos.x}), cmd.ClipRect.x))));
+                const int y0 = std::max(0, static_cast<int>(std::floor(std::max(std::min({a.pos.y, b.pos.y, c.pos.y}), cmd.ClipRect.y))));
+                const int x1 = std::min(W - 1, static_cast<int>(std::ceil(std::min(std::max({a.pos.x, b.pos.x, c.pos.x}), cmd.ClipRect.z))));
+                const int y1 = std::min(H - 1, static_cast<int>(std::ceil(std::min(std::max({a.pos.y, b.pos.y, c.pos.y}), cmd.ClipRect.w))));
+                const Rgba ca = toRgba(a.col), cb = toRgba(b.col), cc = toRgba(c.col);
+                for (int y = y0; y <= y1; ++y)
+                    for (int x = x0; x <= x1; ++x) {
+                        const float px = x + 0.5f, py = y + 0.5f;
+                        float w0 = ((b.pos.x - px) * (c.pos.y - py) - (b.pos.y - py) * (c.pos.x - px)) / area;
+                        float w1 = ((c.pos.x - px) * (a.pos.y - py) - (c.pos.y - py) * (a.pos.x - px)) / area;
+                        float w2 = 1.0f - w0 - w1;
+                        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                        const ImVec2 uv(a.uv.x * w0 + b.uv.x * w1 + c.uv.x * w2, a.uv.y * w0 + b.uv.y * w1 + c.uv.y * w2);
+                        const float t = sampleAtlas(tex, uv);
+                        Rgba s{ca.r * w0 + cb.r * w1 + cc.r * w2, ca.g * w0 + cb.g * w1 + cc.g * w2, ca.b * w0 + cb.b * w1 + cc.b * w2,
+                               (ca.a * w0 + cb.a * w1 + cc.a * w2) * t};
+                        Rgba& d = img.px[static_cast<size_t>(y * W + x)];
+                        d = {s.r * s.a + d.r * (1 - s.a), s.g * s.a + d.g * (1 - s.a), s.b * s.a + d.b * (1 - s.a), s.a + d.a * (1 - s.a)};
+                    }
+            }
+        }
+    }
+}
+
+void writePpm(const Image& img, const std::string& name) {
+    if (g_images.empty()) return;
+    std::filesystem::create_directories(g_images);
+    std::ofstream out(std::filesystem::path(g_images) / (name + ".ppm"), std::ios::binary);
+    out << "P6\n" << W << " " << H << "\n255\n";
+    for (const Rgba& p : img.px) {
+        const unsigned char rgb[3] = {static_cast<unsigned char>(std::clamp(p.r, 0.0f, 1.0f) * 255), static_cast<unsigned char>(std::clamp(p.g, 0.0f, 1.0f) * 255),
+                                      static_cast<unsigned char>(std::clamp(p.b, 0.0f, 1.0f) * 255)};
+        out.write(reinterpret_cast<const char*>(rgb), 3);
+    }
+}
+
+// Draws one chart over the whole image (a frame of ImGui of its own) and rasterizes it.
+Image render(const char* name, const ChartDesc& desc, const ChartData& data, const ChartStyle& style, const ImVec2* hover = nullptr) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(W, H);
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ChartStyle s = style;
+    if (!s.font) s.font = ImGui::GetFont();
+    drawChart(ImGui::GetBackgroundDrawList(), ImVec2(0, 0), ImVec2(W, H), desc, data, s, hover);
+    ImGui::Render();
+    Image img;
+    rasterize(ImGui::GetDrawData(), img);
+    writePpm(img, name);
+    return img;
+}
+
+bool near(const Rgba& p, ImU32 c, float tolerance = 0.06f) {
+    const Rgba e = toRgba(c);
+    return std::fabs(p.r - e.r) <= tolerance && std::fabs(p.g - e.g) <= tolerance && std::fabs(p.b - e.b) <= tolerance && p.a > 0.9f;
+}
+bool empty(const Rgba& p) { return p.a < 0.02f; }
+
+ChartDesc plain(ChartKind kind, float min, float max) {
+    ChartDesc d;
+    d.kind = kind;
+    d.range = ChartRange::Fixed;
+    d.min = min;
+    d.max = max;
+    d.axisLabels = false;
+    d.grid = false;
+    d.hoverValue = false;
+    return d;
+}
+
+ChartData dataOf(const ChartDesc& desc, std::initializer_list<std::vector<float>> series) {
+    ChartDesc d = desc;
+    d.series.clear();
+    int k = 0;
+    for (const auto& s : series) {
+        (void)s;
+        d.series.push_back({"S" + std::to_string(k++), "", {}});
+    }
+    ChartData data;
+    data.configure(d);
+    k = 0;
+    for (const auto& s : series) data.series[static_cast<size_t>(k++)].setData(s);
+    return data;
+}
+
+// a pixel inside slot j of a window of n slots, at height v of 0..10 (plot = the whole image minus 4 px padding)
+int slotX(int j, int n) { return static_cast<int>(4 + (j + 0.5f) * (W - 8) / n); }
+int valueY(float v, float max) { return static_cast<int>(H - 4 - v / max * (H - 8)); }
+
+void testBarsByThreshold() {
+    ChartDesc d = plain(ChartKind::Bars, 0, 50);
+    d.window = 3;
+    d.thresholds = {{16.7f, {}, ""}, {33.3f, {}, ""}};
+    d.colorByThreshold = true;
+    const ChartData data = dataOf(d, {{10, 20, 40}});
+    ChartStyle st;
+    const Image img = render("bars", d, data, st);
+    CHECK(near(img.at(slotX(0, 3), valueY(5, 50)), st.good));   // under the first threshold
+    CHECK(near(img.at(slotX(1, 3), valueY(15, 50)), st.warn));  // over 16.7
+    CHECK(near(img.at(slotX(2, 3), valueY(35, 50)), st.bad));   // over 33.3
+    CHECK(empty(img.at(slotX(0, 3), valueY(14, 50))));          // above the first bar
+    // the threshold lines are dashed across the plot: some pixels on the 33.3 line have the "bad" color
+    int onLine = 0;
+    const Rgba badColor = toRgba(st.bad);
+    for (int x = 4; x < 60; ++x)
+        for (int dy = -1; dy <= 1; ++dy) {  // a 1 px anti-aliased line: partly covered pixels, red over the empty plot
+            const Rgba p = img.at(x, valueY(33.3f, 50) + dy);
+            onLine += p.a > 0.25f && std::fabs(p.r / p.a - badColor.r) < 0.2f && p.g / p.a < 0.4f ? 1 : 0;
+        }
+    CHECK(onLine >= 10);
+}
+
+void testLineAndArea() {
+    ChartDesc d = plain(ChartKind::Line, 0, 10);
+    d.window = 4;
+    d.lineWidth = 3.0f;
+    const ChartData data = dataOf(d, {{5, 5, 5, 5}});
+    ChartStyle st;
+    const Image line = render("line", d, data, st);
+    CHECK(near(line.at(W / 2, valueY(5, 10)), st.palette[0], 0.1f));
+    CHECK(empty(line.at(W / 2, valueY(2.5f, 10))));  // nothing under a line
+    d.kind = ChartKind::Area;
+    const Image area = render("area", d, data, st);
+    const Rgba under = area.at(W / 2, valueY(2.5f, 10));
+    const Rgba c = toRgba(st.palette[0]);
+    CHECK(std::fabs(under.a - 0.35f) < 0.06f && std::fabs(under.b / under.a - c.b) < 0.1f);  // filled at 35% of the series color
+    CHECK(empty(area.at(W / 2, valueY(8, 10))));
+}
+
+void testStackedBars() {
+    ChartDesc d = plain(ChartKind::StackedBars, 0, 10);
+    d.window = 2;
+    const ChartData data = dataOf(d, {{2, 2}, {3, 3}});
+    ChartStyle st;
+    const Image img = render("stacked", d, data, st);
+    CHECK(near(img.at(slotX(1, 2), valueY(1, 10)), st.palette[0]));  // the first series at the bottom
+    CHECK(near(img.at(slotX(1, 2), valueY(4, 10)), st.palette[1]));  // the second on top of it (2 .. 5)
+    CHECK(empty(img.at(slotX(1, 2), valueY(6, 10))));
+}
+
+void testHistogram() {
+    ChartDesc d = plain(ChartKind::Histogram, 0, 10);
+    d.bins = 10;
+    d.window = 100;
+    std::vector<float> values;
+    for (int i = 0; i < 80; ++i) values.push_back(0.5f);
+    for (int i = 0; i < 20; ++i) values.push_back(9.5f);
+    const ChartData data = dataOf(d, {values});
+    ChartStyle st;
+    const Image img = render("histogram", d, data, st);
+    const int bin0 = static_cast<int>(4 + 0.5f * (W - 8) / 10), bin9 = static_cast<int>(4 + 9.5f * (W - 8) / 10);
+    CHECK(near(img.at(bin0, valueY(78, 80)), st.palette[0]));  // 80 of 80: the full height
+    CHECK(near(img.at(bin9, valueY(18, 80)), st.palette[0]));  // 20
+    CHECK(empty(img.at(bin9, valueY(30, 80))));
+    CHECK(empty(img.at(slotX(5, 10), valueY(1, 80))));         // nothing in the middle bins
+}
+
+void testSparklineAndTheme() {
+    ChartDesc d;
+    d.kind = ChartKind::Sparkline;
+    d.window = 10;
+    d.lineWidth = 3.0f;
+    ChartData data = dataOf(d, {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}});
+    ChartStyle st;
+    st.palette[0] = IM_COL32(255, 0, 255, 255);  // a theme's $chart1
+    const Image img = render("sparkline", d, data, st);
+    // a rising line from bottom left to top right (sparklines use the values' own range, padding 1)
+    CHECK(near(img.at(static_cast<int>(1 + 9.5f * (W - 2) / 10), 1 + 1), st.palette[0], 0.2f) ||
+          near(img.at(static_cast<int>(1 + 9.5f * (W - 2) / 10), 2 + 1), st.palette[0], 0.2f));
+    int colored = 0;
+    for (const Rgba& p : img.px) colored += near(p, st.palette[0], 0.15f) ? 1 : 0;
+    CHECK(colored > W);  // a line across the image
+    // series colors win over the palette
+    st.seriesColors[0] = IM_COL32(0, 255, 0, 255);
+    const Image own = render("sparkline-own", d, data, st);
+    int green = 0;
+    for (const Rgba& p : own.px) green += near(p, st.seriesColors[0], 0.15f) ? 1 : 0;
+    CHECK(green > W);
+}
+
+void testLabelsAndLegend() {
+    ChartDesc d;
+    d.kind = ChartKind::Line;
+    d.window = 20;
+    d.legend = true;
+    d.series = {{"Ping", "", {}}};
+    ChartData data;
+    data.configure(d);
+    for (int i = 0; i < 20; ++i) data.series[0].push(20.0f + static_cast<float>(i));
+    data.unit = "ms";
+    ChartStyle st;
+    st.text = IM_COL32(255, 255, 255, 255);
+    const ImVec2 hover(W * 0.6f, H * 0.5f);
+    const Image img = render("labels", d, data, st, &hover);
+    // axis labels on the left: white pixels in the first 20 columns
+    int text = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < 20; ++x) text += img.at(x, y).a > 0.5f && img.at(x, y).r > 0.8f ? 1 : 0;
+    CHECK(text > 20);
+    char buf[32];
+    formatChartValue(buf, sizeof buf, 16.66f, "ms");
+    CHECK(std::string(buf) == "16.7 ms");
+    formatChartValue(buf, sizeof buf, 3.0f * 1024 * 1024, "B");
+    CHECK(std::string(buf) == "3.0 MB");
+    formatChartValue(buf, sizeof buf, 12.5f, "%");
+    CHECK(std::string(buf) == "12.5%");
+    formatChartValue(buf, sizeof buf, 1234567.0f, "");
+    CHECK(std::string(buf) == "1.23M");
+}
+
+// The CPU cost of drawing what the performance overlay's full level shows: frame-time bars with
+// thresholds (240 values), stacked CPU / GPU / waiting bars (240), a ping line (240), with labels.
+void testCost() {
+    ChartDesc bars;
+    bars.kind = ChartKind::Bars;
+    bars.window = 240;
+    bars.series = {{"Frame time", "", {}}};
+    bars.range = ChartRange::AutoWithMin;
+    bars.max = 33.3f;
+    bars.thresholds = {{16.7f, {}, "60 FPS"}, {33.3f, {}, "30 FPS"}};
+    bars.colorByThreshold = true;
+    ChartDesc stacked = bars;
+    stacked.kind = ChartKind::StackedBars;
+    stacked.series = {{"CPU", "", {}}, {"GPU", "", {}}, {"Wait", "", {}}};
+    stacked.legend = true;
+    ChartDesc line = bars;
+    line.kind = ChartKind::Line;
+    line.series = {{"Ping", "", {}}};
+    line.thresholds.clear();
+    ChartData a, b, c;
+    a.fillPreview(bars);
+    b.fillPreview(stacked);
+    c.fillPreview(line);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    ChartStyle st;
+    constexpr int kFrames = 300;
+    double total = 0;
+    for (int f = 0; f < kFrames; ++f) {
+        ImGui::NewFrame();
+        st.font = ImGui::GetFont();
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        const auto t0 = std::chrono::steady_clock::now();
+        drawChart(dl, ImVec2(20, 20), ImVec2(500, 140), bars, a, st);
+        drawChart(dl, ImVec2(20, 150), ImVec2(500, 270), stacked, b, st);
+        drawChart(dl, ImVec2(20, 280), ImVec2(500, 360), line, c, st);
+        total += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ImGui::Render();
+    }
+    const double ms = total / kFrames;
+    std::printf("  three overlay charts (240 values each): %.3f ms CPU per frame\n", ms);
+#ifdef NDEBUG
+    CHECK(ms < 0.2);  // the budget of the whole overlay (optimized builds; Debug is many times slower)
+#endif
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], "--images") == 0) g_images = argv[i + 1];
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;  // glyphs are baked into the atlas on the CPU
+    io.IniFilename = nullptr;
+    testBarsByThreshold();
+    testLineAndArea();
+    testStackedBars();
+    testHistogram();
+    testSparklineAndTheme();
+    testLabelsAndLegend();
+    testCost();
+    ImGui::DestroyContext();
+    std::printf("%d checks, %d failed\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

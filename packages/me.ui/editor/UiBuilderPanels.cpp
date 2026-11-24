@@ -7,6 +7,7 @@
 #include <imgui_internal.h>
 
 #include "UiBuilder.h"
+#include "me/core/Performance.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
@@ -276,6 +277,96 @@ struct BuilderPanels {
     }
 
     void changed() { b.markChanged(); }
+
+    // ---------------------------------------------------------------- charts
+    bool chartColor(const char* label, ColorValue& value) {
+        std::optional<ColorValue> v;
+        if (!value.token.empty() || value.color.a > 0.0f) v = value;
+        if (!colorProp(label, v, nullptr)) return false;
+        value = v ? *v : ColorValue{};
+        return true;
+    }
+
+    // A Chart: its kind, series (bound to a statistic / metric by name, or filled by code), range,
+    // thresholds and what it shows.
+    bool chartProps(ChartDesc& ch) {
+        static const char* const kKinds[] = {"Line", "Area", "Bars", "Stacked bars", "Histogram", "Sparkline"};
+        static const char* const kRanges[] = {"Automatic", "Fixed", "Automatic, at least"};
+        bool c = enumCombo(tr("Chart"), ch.kind, kKinds, 6, tr("Line, area, a bar per value, stacked bars (parts of a whole), a histogram, a small sparkline"));
+        std::vector<std::string> metrics;
+        for (uint32_t i = 0; i < perf::count(); ++i) metrics.emplace_back(perf::info(static_cast<perf::MetricId>(i)).name);
+        editor::ui::propertyRow(tr("Series"), tr("Each one a line, bars or a part of stacked bars. Source: a performance statistic or a metric "
+                                                 "of the game by name (filled every frame); empty: game code fills it (chart.Series(\"Name\").Push)"));
+        if (ui::button(tr("Add series"), ui::Icon::Plus)) {
+            ch.series.push_back({trf("Series {}", ch.series.size() + 1), "", {}});
+            c = true;
+        }
+        int remove = -1;
+        for (size_t k = 0; k < ch.series.size(); ++k) {
+            ChartSeriesDesc& s = ch.series[k];
+            ImGui::PushID(static_cast<int>(k));
+            editor::ui::propertyRow(trf("Series {}", k + 1).c_str());
+            ImGui::SetNextItemWidth(std::max(30.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - 4));
+            c |= uib::inputText("##name", s.name, tr("Name (legend, code)"));
+            ImGui::SameLine(0, 4);
+            if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0))) remove = static_cast<int>(k);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Remove the series"));
+            editor::ui::propertyRow(tr("Source"), tr("A statistic (Frame time, FPS, Ping, ...) or a metric registered by a package or the game"));
+            c |= nameCombo("##source", s.source, metrics, tr("(from code)"));
+            c |= chartColor(tr("Color"), s.color);
+            ImGui::PopID();
+        }
+        if (remove >= 0) {
+            ch.series.erase(ch.series.begin() + remove);
+            c = true;
+        }
+        c |= enumCombo(tr("Range"), ch.range, kRanges, 3, tr("Automatic: the visible values; Fixed: Min .. Max; at least: automatic but up to Max at least"));
+        if (ch.range != ChartRange::Auto) {
+            c |= dragFloat(tr("Min"), ch.min, 0.1f, -1e9f, 1e9f, "%.2f");
+            c |= dragFloat(tr("Max"), ch.max, 0.1f, -1e9f, 1e9f, "%.2f");
+        }
+        editor::ui::propertyRow(tr("Thresholds"), tr("Lines at values (16.7 ms = 60 FPS); with Color by threshold bars over a line take its color"));
+        if (ui::button(tr("Add threshold"), ui::Icon::Plus)) {
+            ch.thresholds.push_back({ch.thresholds.empty() ? 16.7f : ch.thresholds.back().value * 2.0f, {}, ""});
+            c = true;
+        }
+        remove = -1;
+        for (size_t k = 0; k < ch.thresholds.size(); ++k) {
+            ChartThresholdDesc& t = ch.thresholds[k];
+            ImGui::PushID(1000 + static_cast<int>(k));
+            editor::ui::propertyRow(trf("Threshold {}", k + 1).c_str());
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.4f);
+            c |= ImGui::DragFloat("##v", &t.value, 0.1f, -1e9f, 1e9f, "%.2f");
+            ImGui::SameLine(0, 4);
+            ImGui::SetNextItemWidth(std::max(30.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - 4));
+            c |= uib::inputText("##label", t.label, tr("Label"));
+            ImGui::SameLine(0, 4);
+            if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0))) remove = static_cast<int>(k);
+            c |= chartColor(tr("Color"), t.color);
+            ImGui::PopID();
+        }
+        if (remove >= 0) {
+            ch.thresholds.erase(ch.thresholds.begin() + remove);
+            c = true;
+        }
+        c |= checkbox(tr("Color by threshold"), ch.colorByThreshold, tr("Bars and lines in the color of the highest threshold they pass ($chartGood / $chartWarn / $chartBad)"));
+        editor::ui::propertyRow(tr("Window"), tr("How many values are shown: the newest on the right, older ones slide left"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        c |= ImGui::DragInt("##window", &ch.window, 1.0f, 2, 1024);
+        if (ch.kind == ChartKind::Histogram) {
+            editor::ui::propertyRow(tr("Bins"));
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            c |= ImGui::DragInt("##bins", &ch.bins, 0.2f, 1, 256);
+        }
+        c |= checkbox(tr("Grid"), ch.grid);
+        c |= checkbox(tr("Axis labels"), ch.axisLabels);
+        c |= checkbox(tr("Legend"), ch.legend, tr("Series names and their newest values"));
+        c |= checkbox(tr("Value under the pointer"), ch.hoverValue);
+        editor::ui::propertyRow(tr("Unit"), tr("After the values (ms, B, %); empty: the bound metric's"));
+        c |= uib::inputText("##unit", ch.unit);
+        c |= dragFloat(tr("Line width"), ch.lineWidth, 0.05f, 0.5f, 8.0f, "%.1f");
+        return c;
+    }
 
     // ---------------------------------------------------------------- style
     bool colorProp(const char* label, std::optional<ColorValue>& v, const Color* inherited) {
@@ -787,6 +878,7 @@ struct BuilderPanels {
                         c = true;
                     }
                 }
+                if (t == ElementType::Chart) c |= chartProps(e->chart);
                 if (t == ElementType::ScrollView) {
                     c |= checkbox(tr("Scroll vertically"), e->scrollVertical);
                     c |= checkbox(tr("Scroll horizontally"), e->scrollHorizontal);

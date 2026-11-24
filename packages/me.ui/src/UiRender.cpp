@@ -10,6 +10,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
+#include "me/ui/UiChartDraw.h"
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/ViewOverlay.h"
@@ -262,6 +263,7 @@ private:
             case ElementType::ProgressBar: progress(i, n, s, opacity); break;
             case ElementType::InputField: input(i, n, s, opacity); break;
             case ElementType::Dropdown: dropdown(i, n, s, opacity); break;
+            case ElementType::Chart: chart(n, s, opacity); break;
             default:
                 box(r, s, opacity);
                 if (s.image && n.desc.type != ElementType::ScrollView) image(content(n), s, opacity);
@@ -291,6 +293,45 @@ private:
         p_.draw->PopClipRect();
         p_.clip = clips_.back();
         clips_.pop_back();
+    }
+
+    // The chart's colors: the element's style (background, grid = borderColor, labels = color, the first
+    // series = fillColor) and the document's tokens chart1..chart6, chartGood / chartWarn / chartBad.
+    void chart(const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        if (!n.chart) return;
+        ChartStyle cs;
+        cs.font = res_.font(s.font);
+        cs.fontSize = s.fontSize * p_.scale;
+        cs.scale = p_.scale;
+        cs.background = toU32(s.background, opacity);
+        cs.radius = s.radius * p_.scale;
+        cs.grid = toU32(s.borderColor, opacity);
+        cs.text = toU32(s.color, opacity);
+        cs.palette[0] = toU32(s.fillColor, 1.0f);
+        Color c;
+        static const char* kPalette[] = {"chart1", "chart2", "chart3", "chart4", "chart5", "chart6"};
+        for (int k = 0; k < 6; ++k)
+            if (ui_.token(kPalette[k], c)) cs.palette[k] = toU32(c, 1.0f);
+        if (ui_.token("chartGood", c)) cs.good = toU32(c, 1.0f);
+        if (ui_.token("chartWarn", c)) cs.warn = toU32(c, 1.0f);
+        if (ui_.token("chartBad", c)) cs.bad = toU32(c, 1.0f);
+        const ChartDesc& d = n.desc.chart;
+        for (size_t k = 0; k < d.series.size() && k < 8; ++k) cs.seriesColors[k] = colorOf(d.series[k].color);
+        for (size_t k = 0; k < d.thresholds.size() && k < 8; ++k) cs.thresholdColors[k] = colorOf(d.thresholds[k].color);
+        cs.opacity = opacity;
+        const Rect r = content(n);
+        if (s.background.a > 0.0f) p_.draw->AddRectFilled(pmin(n.rect), pmax(n.rect), cs.background, cs.radius);
+        cs.background = 0;
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const bool over = ui_.hovered() >= 0 && &ui_.node(ui_.hovered()) == &n;
+        drawChart(p_.draw, pmin(r), pmax(r), d, *n.chart, cs, over || p_.hoverCharts ? &mouse : nullptr);
+    }
+
+    // a series' / threshold's own color (0: from the palette)
+    ImU32 colorOf(const ColorValue& v) const {
+        Color c;
+        if (!v.token.empty()) return ui_.token(v.token, c) ? toU32(c, 1.0f) : 0u;
+        return v.color.a > 0.0f ? toU32(v.color, 1.0f) : 0u;
     }
 
     void toggle(int /*i*/, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
@@ -495,6 +536,8 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
         drawInstance(ui, p);
         d.drawn = true;
     }
+    // the debug HUD of game code (C# DebugHud) over the documents
+    world.hud().draw(view.draw, view.x, view.y, view.width, view.height, 1.0f);
     world.resources().fonts = nullptr;
 }
 

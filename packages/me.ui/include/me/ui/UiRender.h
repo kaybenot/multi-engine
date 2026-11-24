@@ -48,6 +48,7 @@ struct DrawParams {
     float scale = 1.0f;   // screen units per document unit
     float opacity = 1.0f;
     ImVec4 clip{-1e9f, -1e9f, 1e9f, 1e9f};  // nothing is drawn outside (screen)
+    bool hoverCharts = false;  // charts show the values under the mouse even when the document takes no pointer (previews)
 };
 
 // Lays out (if needed) and draws one document.

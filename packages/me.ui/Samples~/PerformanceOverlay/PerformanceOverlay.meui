@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "styleSheets": ["7c3e5a90d1f2b403"],
+  "root": {
+    "type": "Panel",
+    "name": "Root",
+    "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]},
+    "ignorePointer": true,
+    "children": [
+      {"type": "Panel", "name": "TopLeft", "layout": {"anchorMin": [0, 1], "anchorMax": [0, 1], "pivot": [0, 1], "position": [16, -16], "size": ["auto", "auto"]}, "ignorePointer": true},
+      {"type": "Panel", "name": "TopRight", "layout": {"anchorMin": [1, 1], "anchorMax": [1, 1], "pivot": [1, 1], "position": [-16, -16], "size": ["auto", "auto"]}, "ignorePointer": true},
+      {"type": "Panel", "name": "BottomLeft", "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "position": [16, 16], "size": ["auto", "auto"]}, "ignorePointer": true},
+      {"type": "Panel", "name": "BottomRight", "layout": {"anchorMin": [1, 0], "anchorMax": [1, 0], "pivot": [1, 0], "position": [-16, 16], "size": ["auto", "auto"]}, "ignorePointer": true}
+    ]
+  }
+}

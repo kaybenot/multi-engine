@@ -60,6 +60,10 @@ struct PlayerSettings {
     // Where game clients keep Prefs (C#): false = the player's user folder (%APPDATA%\Company\Game),
     // true = Saved/ next to the executable (portable games, USB sticks).
     bool prefsInGameFolder = false;
+    // Diagnostics in game builds (the editor always has them): the debug HUD (C# DebugHud) and what is
+    // built on it, e.g. a performance overlay players open with a key to report a problem with numbers.
+    // Off: only a client started with --debug-hud shows it.
+    bool debugHudInBuilds = false;
     GameType gameType = GameType::Multiplayer;  // existing projects stay networked games
     StartMode startMode = StartMode::Auto;
     // Play mode in the editor (F5) only: unset = startMode. E.g. builds open the game's main menu (menu) while

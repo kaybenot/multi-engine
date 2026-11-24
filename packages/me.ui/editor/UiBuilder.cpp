@@ -51,6 +51,7 @@ ImU32 typeColor(ElementType t) {
         case ElementType::ProgressBar: return IM_COL32(255, 190, 110, 255);
         case ElementType::ScrollView: return IM_COL32(200, 160, 255, 255);
         case ElementType::Template: return IM_COL32(90, 200, 220, 255);
+        case ElementType::Chart: return IM_COL32(255, 150, 190, 255);
         default: return IM_COL32(170, 170, 170, 255);
     }
 }
@@ -69,6 +70,7 @@ const char* typeLetter(ElementType t) {
         case ElementType::Dropdown: return "D";
         case ElementType::Template: return "@";
         case ElementType::Spacer: return "_";
+        case ElementType::Chart: return "~";
         default: return "?";
     }
 }
@@ -371,6 +373,7 @@ void UiBuilder::rebuildPreview() {
     } else {
         preview_.load(std::make_shared<DocumentDesc>(doc_), *resources_);
     }
+    preview_.setPreview(true);  // charts: sample values where game code would push them
     // which element each preview node shows (the insides of templates select the Template)
     nodePaths_.assign(preview_.nodeCount(), {});
     if (mode_ != Mode::Document || preview_.root() < 0) return;
@@ -582,7 +585,8 @@ void UiBuilder::drawProblems() {
 void UiBuilder::drawAddMenu(const std::vector<int>& parentPath) {
     static const ElementType kTypes[] = {ElementType::Panel,      ElementType::Text,       ElementType::Image,    ElementType::Button,
                                          ElementType::Toggle,     ElementType::Slider,     ElementType::ProgressBar, ElementType::InputField,
-                                         ElementType::ScrollView, ElementType::Dropdown,   ElementType::Template, ElementType::Spacer};
+                                         ElementType::ScrollView, ElementType::Dropdown,   ElementType::Template, ElementType::Spacer,
+                                         ElementType::Chart};
     for (ElementType t : kTypes) {
         ImGui::PushStyleColor(ImGuiCol_Text, typeColor(t));
         ImGui::TextUnformatted(typeLetter(t));
@@ -768,6 +772,7 @@ void UiBuilder::drawCanvas() {
     p.draw = d;
     p.origin = origin;
     p.scale = unit;
+    p.hoverCharts = ImGui::IsWindowHovered();
     p.clip = ImVec4(std::max(origin.x, start.x), std::max(origin.y, start.y), std::min(origin.x + frame.x, start.x + avail.x),
                     std::min(origin.y + frame.y, start.y + avail.y));
     d->PushClipRect(start, start + avail, true);

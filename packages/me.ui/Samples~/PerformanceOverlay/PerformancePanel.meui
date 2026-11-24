@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "styleSheets": ["7c3e5a90d1f2b403"],
+  "root": {
+    "type": "Panel",
+    "name": "Panel",
+    "classes": ["perfPanel"],
+    "layout": {"size": [420, "auto"], "padding": 10, "container": "column", "gap": 6},
+    "ignorePointer": true,
+    "children": [
+      {
+        "type": "Panel",
+        "name": "FpsRow",
+        "layout": {"size": [0, 28], "container": "row", "gap": 10, "align": "center"},
+        "children": [
+          {"type": "Text", "name": "Fps", "classes": ["perfBig"], "layout": {"size": [190, 28]}, "text": "-- FPS"},
+          {
+            "type": "Chart",
+            "name": "FpsSpark",
+            "layout": {"size": [0, 24], "grow": 1},
+            "style": {"background": "#00000000"},
+            "chart": {"kind": "sparkline", "series": [{"name": "Frame time", "source": "Frame time"}], "thresholds": [{"value": 16.7}, {"value": 33.3}], "colorByThreshold": true, "window": 90, "grid": false, "axisLabels": false, "hoverValue": false}
+          }
+        ]
+      },
+      {
+        "type": "Panel",
+        "name": "Compact",
+        "layout": {"size": [0, "auto"], "container": "column", "gap": 2},
+        "children": [
+          {"type": "Text", "name": "Frame", "classes": ["perfLine"], "layout": {"size": [0, 20]}, "text": "frame"},
+          {"type": "Text", "name": "Network", "classes": ["perfLine"], "layout": {"size": [0, 20]}, "text": "network"},
+          {"type": "Text", "name": "Memory", "classes": ["perfMuted"], "layout": {"size": [0, 18]}, "text": "memory"}
+        ]
+      },
+      {
+        "type": "Panel",
+        "name": "Full",
+        "layout": {"size": [0, "auto"], "container": "column", "gap": 6},
+        "children": [
+          {"type": "Text", "name": "FrameTitle", "classes": ["perfMuted"], "layout": {"size": [0, 16]}, "text": "Frame time (each bar one frame)"},
+          {
+            "type": "Chart",
+            "name": "FrameBars",
+            "layout": {"size": [0, 110], "padding": 4},
+            "chart": {"kind": "bars", "series": [{"name": "Frame time", "source": "Frame time"}], "range": "autoWithMin", "max": 33.3, "thresholds": [{"value": 16.7, "label": "60 FPS"}, {"value": 33.3, "label": "30 FPS"}], "colorByThreshold": true, "window": 240}
+          },
+          {"type": "Text", "name": "BreakdownTitle", "classes": ["perfMuted"], "layout": {"size": [0, 16]}, "text": "Where the frame goes"},
+          {
+            "type": "Chart",
+            "name": "Breakdown",
+            "layout": {"size": [0, 90], "padding": 4},
+            "chart": {"kind": "stackedBars", "series": [{"name": "CPU", "source": "CPU main thread"}, {"name": "Wait GPU", "source": "Wait: GPU"}, {"name": "Wait swapchain", "source": "Wait: swapchain"}, {"name": "Wait present", "source": "Wait: present"}], "range": "autoWithMin", "max": 16.7, "window": 240, "legend": true}
+          },
+          {
+            "type": "Chart",
+            "name": "PingChart",
+            "layout": {"size": [0, 60], "padding": 4},
+            "chart": {"kind": "area", "series": [{"name": "Ping", "source": "Ping"}], "range": "autoWithMin", "max": 50, "window": 240, "legend": true}
+          },
+          {"type": "Text", "name": "Spikes", "classes": ["perfMuted"], "layout": {"size": [0, "auto"]}, "style": {"wrap": true}, "text": "No spikes yet"}
+        ]
+      }
+    ]
+  }
+}
