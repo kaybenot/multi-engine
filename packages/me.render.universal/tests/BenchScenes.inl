@@ -325,7 +325,7 @@ Scene crowdScene(SceneRenderer& renderer, int kCharacters = 200) {  // (more cha
         it.boundsMax = {0.6f, 2.0f, 0.6f};
         s.items.push_back(it);
     }
-    s.palettes.assign(size_t{kCharacters} * 3 * 12, 0.0f);
+    s.palettes.assign(static_cast<size_t>(kCharacters) * 3 * 12, 0.0f);
     std::vector<float> radius(kCharacters), phase(kCharacters), speed(kCharacters);
     for (int i = 0; i < kCharacters; ++i) {
         radius[i] = rng.range(2, 22);

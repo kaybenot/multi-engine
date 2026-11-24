@@ -405,7 +405,7 @@ void FrameDebuggerView::drawTreeRow(uint32_t row) {
     if (nodeMatch_.size() == tree_.size() && nodeMatch_[node]) {
         // a search match: a frame around the row
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_NavCursor), 2.0f);
+        ImGui::GetWindowDrawList()->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_NavCursor), ImGui::GetStyle().FrameRounding);
     }
     if (ImGui::BeginPopupContextItem("menu")) {
         selectNode(node, true);
