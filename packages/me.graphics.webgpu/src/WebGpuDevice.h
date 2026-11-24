@@ -14,9 +14,12 @@
 //  - Barriers and image layouts: nothing (WebGPU tracks them). Clears outside passes: clear passes.
 #include <atomic>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <source_location>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -26,6 +29,7 @@
 #include "WgslFixup.h"
 #include "me/render/WindowBackend.h"
 #include "me/rhi/CommandList.h"
+#include "me/rhi/PipelineCacheFile.h"
 #include "me/rhi/Rhi.h"
 
 struct SDL_Window;
@@ -109,8 +113,11 @@ struct PipelineResource {
 
 struct SetRec;
 
-struct PipelineRec : rhi::PipelineRecordBase {  // always Ready: native pipelines are made when first drawn
+// Ready, or Pending while the native pipeline of its predicted bind group layouts compiles (made inside
+// rhi::AsyncPipelines: docs/design/pipeline-cache.md, "WebGPU"); other layouts are made when first drawn.
+struct PipelineRec : rhi::PipelineRecordBase {
     bool compute = false;
+    uint64_t job = 0;  // the background compile (rhi::Device::queuePipelineJob) while Pending
     std::string name;
     // copied from the layout (pipelines are made when first drawn, the layout may be gone by then)
     std::vector<SetLayoutRec> setLayouts;
@@ -218,6 +225,10 @@ public:
     void destroyPipelineLayoutImpl(rhi::PipelineLayout layout) override;
     rhi::Pipeline createGraphicsPipelineImpl(const rhi::GraphicsPipelineDesc& desc) override;
     rhi::Pipeline createComputePipelineImpl(const rhi::ComputePipelineDesc& desc) override;
+#ifndef __EMSCRIPTEN__
+    rhi::Pipeline createGraphicsPipelineAsyncImpl(const rhi::GraphicsPipelineDesc& desc) override;
+    rhi::Pipeline createComputePipelineAsyncImpl(const rhi::ComputePipelineDesc& desc) override;
+#endif
     void destroyPipelineImpl(rhi::Pipeline pipeline) override;
     rhi::ResourceSetPool createSetPoolImpl(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) override;
     void destroySetPoolImpl(rhi::ResourceSetPool pool) override;
@@ -235,6 +246,13 @@ public:
     uint64_t frameNumber() const override { return frameNumber_; }
     double lastTranslateMs() const override { return lastTranslateMs_; }
     MemoryInfo memoryInfo() const override { return {memoryBytes_.load(std::memory_order_relaxed), 0}; }
+#ifndef __EMSCRIPTEN__  // (a browser keeps its own cache)
+    // the persistent pipeline cache: Dawn's blobs in a file (WebGpuPipelineCache.cpp)
+    bool savePipelineCache() override;
+    void clearPipelineCache() override;
+    rhi::PipelineCacheInfo pipelineCacheInfo() const override;
+    void setPipelineCacheDirectory(const std::string& directory, const std::string& contentVersion) override;
+#endif
 
     /// WebGPU errors so far (validation, out of memory): logged as "[webgpu] ...".
     uint32_t errorCount() const { return errors_; }
@@ -268,6 +286,33 @@ private:
     WGPUBuffer aliasDummy(size_t index);
     std::vector<WGPUBuffer> aliasDummies_;
     const PipelineRec::Variant* variant(PipelineRec& p, const std::array<WGPUBindGroupLayout, 4>& layouts, const std::array<uint64_t, 4>& promote = {});
+    // The native description of a pipeline for one pipeline layout (it points into itself: not copied).
+    struct NativeDesc {
+        std::vector<std::vector<WGPUVertexAttribute>> attributes;
+        std::vector<WGPUVertexBufferLayout> buffers;
+        std::vector<WGPUColorTargetState> targets;
+        std::vector<WGPUBlendState> blends;
+        WGPUDepthStencilState ds{};
+        WGPUFragmentState fs{};
+        WGPURenderPipelineDescriptor render{};
+        WGPUComputePipelineDescriptor compute{};
+    };
+    WGPUPipelineLayout nativeLayout(const PipelineRec& p, const std::array<WGPUBindGroupLayout, 4>& layouts);
+    void describe(PipelineRec& p, WGPUPipelineLayout layout, const std::array<uint64_t, 4>& promote, NativeDesc& out);
+#ifndef __EMSCRIPTEN__
+    // Background compile of a new record (WebGpuDevice.cpp): the variant of the bind group layouts its
+    // resources have when nothing special is bound (filterable textures, filtering samplers, no
+    // promoted buffers), made by Dawn's compile threads (wgpuDeviceCreate*PipelineAsync).
+    rhi::Pipeline startBackground(rhi::Pipeline pipeline);
+    bool threadSafe_ = false;  // the device was made with ImplicitDeviceSynchronization
+#endif
+    // a native pipeline made now: its time and what the persistent cache did, for the statistics
+    struct PipelineTiming {
+        std::chrono::steady_clock::time_point start;
+        uint64_t hits = 0, stores = 0;
+    };
+    PipelineTiming startPipelineTiming() const;
+    void finishPipelineTiming(const char* name, const PipelineTiming& timing, std::source_location where = std::source_location::current());
     // the module of s with the promoted bindings of p read_write (the module itself when none are its)
     WGPUShaderModule writableModule(ShaderRec* s, const PipelineRec& p, const std::array<uint64_t, 4>& promote);
 
@@ -366,6 +411,38 @@ private:
     WGPUShaderModule clearShader_ = nullptr;
     WGPURenderPipeline clearPipeline(WGPUTextureFormat format, uint32_t samples);
     std::vector<std::function<void()>> immediateDeletions_;
+
+#ifndef __EMSCRIPTEN__
+    // ---- the persistent pipeline cache (WebGpuPipelineCache.cpp; docs/design/pipeline-cache.md)
+    struct Blob {
+        std::vector<uint8_t> data;
+        bool used = false;  // loaded or stored in this run (kept first when the file is over its limit)
+    };
+    // the file's identity and Dawn's isolation key, from the adapter (before the device is made)
+    void setCacheIdentity(uint32_t vendorId, uint32_t deviceId, const std::string& device, const std::string& driver,
+                          const std::string& architecture, int backendType);
+    // puts WGPUDawnCacheDeviceDescriptor in front of the device descriptor's chain
+    void chainCacheDescriptor(WGPUDeviceDescriptor& dd, WGPUDawnCacheDeviceDescriptor& cache);
+    static size_t loadBlob(size_t keySize, const uint8_t* key, size_t valueSize, uint8_t* value, void* userdata);
+    static void storeBlob(size_t keySize, const uint8_t* key, size_t valueSize, const uint8_t* value, void* userdata);
+    // what one pipeline creation did with the cache (counters read before it): 1 hit, 0 miss, -1 unknown
+    int8_t blobOutcome(uint64_t hitsBefore, uint64_t storesBefore) const;
+    void loadPipelineCache();
+    bool writePipelineCache();
+    void maybeSavePipelineCache();  // endFrame: in the background when Dawn stored new blobs
+    void closePipelineCache();      // shutdown: the last write
+    render::ContextSettings::PipelineCache cacheSettings_;
+    mutable std::mutex cacheMutex_;  // Dawn calls loadBlob / storeBlob from its own threads too
+    std::unordered_map<std::string, Blob> cacheBlobs_;
+    rhi::pipeline_cache::Identity cacheIdentity_;
+    std::string cacheIsolationKey_;
+    std::string cachePath_;
+    rhi::PipelineCacheInfo cacheInfo_;
+    uint64_t blobsSinceSave_ = 0;
+    std::chrono::steady_clock::time_point lastCacheSave_{};
+    std::atomic<bool> cacheSaveQueued_{false};
+    std::atomic<uint64_t> blobHits_{0}, blobMisses_{0}, blobStores_{0};
+#endif
 };
 
 // Formats and enums (WebGpuDevice.cpp).

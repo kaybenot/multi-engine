@@ -183,8 +183,8 @@ void Device::notePipeline(Pipeline p, uint64_t key, const char* name, bool backg
     lib.addEvent(std::move(e));
 }
 
-void Device::noteLatePipeline(const char* name, double ms, std::source_location where) {
-    notePipeline(Pipeline{1}, 0, name, false, ms, -1, where);  // any non-zero handle: counted
+void Device::noteLatePipeline(const char* name, double ms, int8_t cacheHit, std::source_location where) {
+    notePipeline(Pipeline{1}, 0, name, false, ms, cacheHit, where);  // any non-zero handle: counted
 }
 
 void Device::beginPipelineFrame() {
@@ -279,7 +279,7 @@ void Device::PipelineLibrary::run(Device& dev, const std::shared_ptr<Job>& job, 
         const bool anyWait = waited || job->event.waited;
         e.waited = anyWait;
         e.background = true;
-        std::lock_guard stats(statsMutex);
+        std::lock_guard statsLock(statsMutex);
         this->stats.compileMs += result.ms;
         if (result.cacheHit == 1) ++this->stats.cacheHits;
         if (result.cacheHit == 0) ++this->stats.cacheMisses;

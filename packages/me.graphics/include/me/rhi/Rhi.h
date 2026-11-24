@@ -878,7 +878,8 @@ protected:
     /// Backends: before destroying the device — finishes every job.
     void stopPipelineThreads();
     /// Backends that make native pipelines when they are first drawn (WebGPU): one was compiled now.
-    void noteLatePipeline(const char* name, double ms, std::source_location where = std::source_location::current());
+    /// cacheHit: whether it came from the persistent cache (1 / 0 / -1 unknown).
+    void noteLatePipeline(const char* name, double ms, int8_t cacheHit = -1, std::source_location where = std::source_location::current());
     /// Pipelines made since the cache was last written (the backend writes it when there are new ones).
     uint64_t pipelinesSinceSave() const;
     void markPipelineCacheSaved();

@@ -8,6 +8,7 @@ me_add_package(
     TARGET me_graphics_webgpu
     SOURCES
         src/WebGpuDevice.cpp
+        src/WebGpuPipelineCache.cpp
         src/WebGpuCommands.cpp
         src/WebGpuWindow.cpp
         src/WgslFixup.cpp

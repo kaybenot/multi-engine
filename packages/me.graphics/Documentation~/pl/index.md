@@ -86,7 +86,7 @@ while (device.pendingPipelines() > 0) drawLoadingScreen();
 device.setPipelinePhase(rhi::PipelinePhase::Gameplay);
 ```
 
-WebGPU tworzy natywne pipeline'y przy pierwszym rysowaniu (zależą od powiązanych zestawów), więc tam kompiluje je dopiero klatka; są liczone tak samo (`noteLatePipeline`). Trwały cache i kompilacja w tle dla Dawn: otwarte sprawy w dokumencie projektowym. W przeglądarce pamięcią shaderów zarządza przeglądarka.
+**WebGPU (Dawn).** Natywny pipeline zależy też od tego, co jest powiązane (tekstury bez filtrowania, samplery bez filtrowania), więc backend robi warianty przy rysowaniu; są liczone tak samo (`noteLatePipeline`). Pipeline utworzony w zakresie `rhi::AsyncPipelines` od razu kompiluje wariant najczęstszy (nic szczególnego nie jest powiązane) na wątkach Dawn (`wgpuDeviceCreateRenderPipelineAsync`); klatka, która go użyje wcześniej, czeka na niego jak na Vulkanie, a inne warianty powstają przy rysowaniu. Trwała pamięć podręczna: Dawn oddaje skompilowane dane (shadery przetłumaczone i skompilowane dla D3D / Vulkana) silnikowi, który trzyma je w jednym pliku `webgpu-….pcache` na kartę i API obok pliku Vulkana (ten sam nagłówek, zapis atomowy, te same zasady pierwszego uruchomienia i limitu: ponad limitem odpadają najpierw dane nieużyte w tym uruchomieniu). Na D3D12 drugi start testu `pipeline_cache_tests` trwa ~0,1 s zamiast ~4,5 s. W przeglądarce pamięcią shaderów zarządza przeglądarka.
 
 ## Kod tylko dla Vulkana
 

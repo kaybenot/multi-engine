@@ -245,6 +245,9 @@ WebGpuDevice::~WebGpuDevice() { shutdown(); }
 
 bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& settings, std::string* error) {
     window_ = window;
+#ifndef __EMSCRIPTEN__
+    cacheSettings_ = settings.pipelineCache;
+#endif
     auto fail = [&](const std::string& why) {
         if (error) *error = why;
         return false;
@@ -365,6 +368,11 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         rg11b10Renderable_ = optional(WGPUFeatureName_RG11B10UfloatRenderable);
         optional(WGPUFeatureName_TextureCompressionBC);
         optional(WGPUFeatureName_Depth32FloatStencil8);
+#ifndef __EMSCRIPTEN__
+        // background compiles (rhi::AsyncPipelines): Dawn compiles on its threads and the pipeline
+        // threads wait for the results, so the device is used from more than one thread
+        threadSafe_ = optional(WGPUFeatureName_ImplicitDeviceSynchronization);
+#endif
         adapterLimits.maxImmediateSize = WGPU_LIMIT_U32_UNDEFINED;  // push constants are uniform blocks (WgslFixup.h)
         WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
 #ifndef __EMSCRIPTEN__  // (in a browser the browser compiles shaders itself)
@@ -374,6 +382,19 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         toggles.disabledToggleCount = 1;
         toggles.disabledToggles = disabledToggles;
         dd.nextInChain = &toggles.chain;
+#endif
+#ifndef __EMSCRIPTEN__
+        // the persistent pipeline cache: Dawn loads and stores what it compiles through us (one file per
+        // adapter, read before the device exists: Dawn may ask for blobs while it is made)
+        {
+            std::lock_guard lock(cacheMutex_);
+            cacheBlobs_.clear();  // (an adapter tried before this one)
+        }
+        setCacheIdentity(found.vendorID, found.deviceID, text(found.device), text(found.description), text(found.architecture),
+                         static_cast<int>(found.backendType));
+        loadPipelineCache();
+        WGPUDawnCacheDeviceDescriptor cacheDescriptor;
+        if (!cacheSettings_.directory.empty()) chainCacheDescriptor(dd, cacheDescriptor);
 #endif
         dd.label = sv("Multi Engine");
         dd.requiredFeatureCount = features.size();
@@ -462,6 +483,12 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     // cannot be replayed with the sets it had: docs/design/profiler-frame-debugger.md §5.5)
     caps_.frameCapture = settings.frameCapture;
     caps_.frameCaptureReplay = false;
+#ifndef __EMSCRIPTEN__
+    // Dawn's blobs say whether a pipeline came from the persistent cache (WebGpuPipelineCache.cpp)
+    caps_.pipelineFeedback = !cachePath_.empty();
+    // pipelines made inside rhi::AsyncPipelines compile on Dawn's threads (startBackground)
+    caps_.backgroundPipelines = threadSafe_;
+#endif
     wgpuAdapterInfoFreeMembers(info);
 
     // ---- internal resources
@@ -511,6 +538,9 @@ void WebGpuDevice::shutdown() {
         return;
     }
     flushDeferred();
+#ifndef __EMSCRIPTEN__
+    closePipelineCache();  // the last write of Dawn's blobs
+#endif
     destroyTranslator();
     for (auto& [key, layout] : layouts_) wgpuBindGroupLayoutRelease(layout);
     layouts_.clear();
@@ -985,7 +1015,13 @@ rhi::Pipeline WebGpuDevice::createComputePipelineImpl(const rhi::ComputePipeline
 void WebGpuDevice::destroyPipelineImpl(rhi::Pipeline pipeline) {
     PipelineRec* p = rec<PipelineRec>(pipeline.value);
     if (!p) return;
-    defer([p] {
+    defer([this, p] {
+#ifndef __EMSCRIPTEN__
+        // still compiling in the background: its job writes into the record until it is done
+        if (p->status.load(std::memory_order_acquire) == rhi::PipelineRecordBase::Pending) waitPipelineJob(p->job);
+#else
+        (void)this;
+#endif
         for (auto& v : p->variants) {
             if (v.render) wgpuRenderPipelineRelease(v.render);
             if (v.compute) wgpuComputePipelineRelease(v.compute);
@@ -995,6 +1031,98 @@ void WebGpuDevice::destroyPipelineImpl(rhi::Pipeline pipeline) {
         delete p;
     });
 }
+
+#ifndef __EMSCRIPTEN__
+rhi::Pipeline WebGpuDevice::createGraphicsPipelineAsyncImpl(const rhi::GraphicsPipelineDesc& desc) {
+    return startBackground(createGraphicsPipelineImpl(desc));
+}
+
+rhi::Pipeline WebGpuDevice::createComputePipelineAsyncImpl(const rhi::ComputePipelineDesc& desc) {
+    return startBackground(createComputePipelineImpl(desc));
+}
+
+rhi::Pipeline WebGpuDevice::startBackground(rhi::Pipeline handle) {
+    PipelineRec* p = rec<PipelineRec>(handle.value);
+    if (!p) return handle;
+    // The bind group layouts of the pipeline's resources with nothing special bound: what most draws
+    // use. Draws that bind unfilterable textures, non-filtering samplers or a buffer the pipeline also
+    // writes need other layouts; those variants are made when first drawn, as without a background compile.
+    struct Compile {
+        PipelineRec* p = nullptr;
+        std::array<WGPUBindGroupLayout, 4> layouts{};
+        WGPUFuture future{};
+        std::chrono::steady_clock::time_point start;
+        WGPURenderPipeline render = nullptr;
+        WGPUComputePipeline compute = nullptr;
+        bool ok = false;
+        double ms = 0;
+        std::string message;
+    };
+    auto c = std::make_shared<Compile>();
+    c->p = p;
+    for (uint32_t g = 0; g < p->groupCount; ++g)
+        if (!p->groups[g].empty()) c->layouts[g] = groupLayout(*p, g, nullptr, 0);
+    WGPUPipelineLayout layout = nativeLayout(*p, c->layouts);
+    NativeDesc nd;
+    describe(*p, layout, {}, nd);
+    p->status.store(rhi::PipelineRecordBase::Pending, std::memory_order_relaxed);
+    c->start = std::chrono::steady_clock::now();
+    // Dawn compiles on its own threads; the callback runs inside the wait below (WaitAnyOnly)
+    if (p->compute) {
+        WGPUCreateComputePipelineAsyncCallbackInfo cb = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+        cb.mode = WGPUCallbackMode_WaitAnyOnly;
+        cb.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView message, void* u, void*) {
+            auto* c = static_cast<Compile*>(u);
+            c->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c->start).count();
+            c->ok = status == WGPUCreatePipelineAsyncStatus_Success && pipeline;
+            if (c->ok) c->compute = pipeline;
+            else {
+                if (pipeline) wgpuComputePipelineRelease(pipeline);
+                c->message = text(message);
+            }
+        };
+        cb.userdata1 = c.get();
+        c->future = wgpuDeviceCreateComputePipelineAsync(device_, &nd.compute, cb);
+    } else {
+        WGPUCreateRenderPipelineAsyncCallbackInfo cb = WGPU_CREATE_RENDER_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+        cb.mode = WGPUCallbackMode_WaitAnyOnly;
+        cb.callback = [](WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline pipeline, WGPUStringView message, void* u, void*) {
+            auto* c = static_cast<Compile*>(u);
+            c->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c->start).count();
+            c->ok = status == WGPUCreatePipelineAsyncStatus_Success && pipeline;
+            if (c->ok) c->render = pipeline;
+            else {
+                if (pipeline) wgpuRenderPipelineRelease(pipeline);
+                c->message = text(message);
+            }
+        };
+        cb.userdata1 = c.get();
+        c->future = wgpuDeviceCreateRenderPipelineAsync(device_, &nd.render, cb);
+    }
+    wgpuPipelineLayoutRelease(layout);  // (the pipeline keeps it)
+    p->job = queuePipelineJob([this, c]() {
+        WGPUFutureWaitInfo w{c->future, false};
+        wgpuInstanceWaitAny(instance_, 1, &w, UINT64_MAX);
+        PipelineJobResult r;
+        r.ms = c->ms;
+        r.ok = c->ok;
+        PipelineRec* p = c->p;
+        if (c->ok) {
+            PipelineRec::Variant v;
+            v.layouts = c->layouts;
+            v.render = c->render;
+            v.compute = c->compute;
+            p->variants.push_back(v);
+        } else {
+            // a predicted layout Dawn refused: the draw makes the variant it needs (and reports its error)
+            logInfo("WebGPU: background compile of '{}' left to the first draw: {}", p->name, c->message);
+        }
+        p->status.store(rhi::PipelineRecordBase::Ready, std::memory_order_release);  // (the last use of p here)
+        return r;
+    });
+    return handle;
+}
+#endif
 
 WGPUBindGroupLayout WebGpuDevice::internLayout(const std::vector<WGPUBindGroupLayoutEntry>& entries) {
     // equal descriptions share one layout object (bind groups are cached per layout)
@@ -1313,12 +1441,26 @@ WGPUShaderModule WebGpuDevice::writableModule(ShaderRec* s, const PipelineRec& p
     return m;
 }
 
-const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::array<WGPUBindGroupLayout, 4>& layouts,
-                                                  const std::array<uint64_t, 4>& promote) {
-    for (const PipelineRec::Variant& v : p.variants)
-        if (v.layouts == layouts) return &v;
-    PipelineRec::Variant v;
-    v.layouts = layouts;
+WebGpuDevice::PipelineTiming WebGpuDevice::startPipelineTiming() const {
+    PipelineTiming t;
+    t.start = std::chrono::steady_clock::now();
+#ifndef __EMSCRIPTEN__
+    t.hits = blobHits_.load(std::memory_order_relaxed);
+    t.stores = blobStores_.load(std::memory_order_relaxed);
+#endif
+    return t;
+}
+
+void WebGpuDevice::finishPipelineTiming(const char* name, const PipelineTiming& t, std::source_location where) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t.start).count();
+#ifndef __EMSCRIPTEN__
+    noteLatePipeline(name, ms, blobOutcome(t.hits, t.stores), where);
+#else
+    noteLatePipeline(name, ms, -1, where);
+#endif
+}
+
+WGPUPipelineLayout WebGpuDevice::nativeLayout(const PipelineRec& p, const std::array<WGPUBindGroupLayout, 4>& layouts) {
     // groups without resources: empty layouts (WebGPU wants a layout for every group up to the last)
     std::array<WGPUBindGroupLayout, 4> all = layouts;
     for (uint32_t g = 0; g < p.groupCount; ++g)
@@ -1326,86 +1468,107 @@ const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::arr
     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pld.bindGroupLayoutCount = p.groupCount;
     pld.bindGroupLayouts = all.data();
-    WGPUPipelineLayout layout = wgpuDeviceCreatePipelineLayout(device_, &pld);
-    wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
+    return wgpuDeviceCreatePipelineLayout(device_, &pld);
+}
+
+void WebGpuDevice::describe(PipelineRec& p, WGPUPipelineLayout layout, const std::array<uint64_t, 4>& promote, NativeDesc& out) {
     if (p.compute) {
-        WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        WGPUComputePipelineDescriptor& cd = out.compute;
+        cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.label = sv(p.name);
         cd.layout = layout;
         cd.compute.module = writableModule(p.fragment, p, promote);
         cd.compute.entryPoint = sv(p.fragmentEntry);
-        const auto start = std::chrono::steady_clock::now();
-        v.compute = wgpuDeviceCreateComputePipeline(device_, &cd);
-        noteLatePipeline(p.name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-    } else {
-        // vertex buffers: slot = the RHI binding
-        uint32_t slots = 0;
-        for (const rhi::VertexBufferLayout& b : p.vertexBuffers) slots = std::max(slots, b.binding + 1);
-        std::vector<std::vector<WGPUVertexAttribute>> attributes(slots);
-        for (const rhi::VertexAttribute& a : p.vertexAttributes)
-            if (a.binding < slots) attributes[a.binding].push_back({nullptr, vertexFormat(a.format), a.offset, a.location});
-        std::vector<WGPUVertexBufferLayout> buffers(slots, WGPU_VERTEX_BUFFER_LAYOUT_INIT);
-        for (const rhi::VertexBufferLayout& b : p.vertexBuffers) {
-            WGPUVertexBufferLayout& l = buffers[b.binding];
-            l.stepMode = b.rate == rhi::VertexRate::Instance ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex;
-            l.arrayStride = b.stride;
-            l.attributeCount = attributes[b.binding].size();
-            l.attributes = attributes[b.binding].data();
+        return;
+    }
+    // vertex buffers: slot = the RHI binding
+    uint32_t slots = 0;
+    for (const rhi::VertexBufferLayout& b : p.vertexBuffers) slots = std::max(slots, b.binding + 1);
+    out.attributes.assign(slots, {});
+    for (const rhi::VertexAttribute& a : p.vertexAttributes)
+        if (a.binding < slots) out.attributes[a.binding].push_back({nullptr, vertexFormat(a.format), a.offset, a.location});
+    out.buffers.assign(slots, WGPU_VERTEX_BUFFER_LAYOUT_INIT);
+    for (const rhi::VertexBufferLayout& b : p.vertexBuffers) {
+        WGPUVertexBufferLayout& l = out.buffers[b.binding];
+        l.stepMode = b.rate == rhi::VertexRate::Instance ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex;
+        l.arrayStride = b.stride;
+        l.attributeCount = out.attributes[b.binding].size();
+        l.attributes = out.attributes[b.binding].data();
+    }
+    const rhi::GraphicsPipelineDesc& d = p.desc;
+    WGPURenderPipelineDescriptor& rd = out.render;
+    rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    rd.label = sv(p.name);
+    rd.layout = layout;
+    rd.vertex.module = writableModule(p.vertex, p, promote);
+    rd.vertex.entryPoint = sv(p.vertexEntry);
+    rd.vertex.bufferCount = out.buffers.size();
+    rd.vertex.buffers = out.buffers.data();
+    switch (d.topology) {
+        case rhi::Topology::PointList: rd.primitive.topology = WGPUPrimitiveTopology_PointList; break;
+        case rhi::Topology::LineList: rd.primitive.topology = WGPUPrimitiveTopology_LineList; break;
+        case rhi::Topology::LineStrip: rd.primitive.topology = WGPUPrimitiveTopology_LineStrip; break;
+        case rhi::Topology::TriangleStrip: rd.primitive.topology = WGPUPrimitiveTopology_TriangleStrip; break;
+        default: rd.primitive.topology = WGPUPrimitiveTopology_TriangleList; break;
+    }
+    rd.primitive.frontFace = d.frontFace == rhi::FrontFace::Clockwise ? WGPUFrontFace_CW : WGPUFrontFace_CCW;
+    rd.primitive.cullMode = d.cull == rhi::CullMode::Front ? WGPUCullMode_Front : d.cull == rhi::CullMode::Back ? WGPUCullMode_Back : WGPUCullMode_None;
+    rd.primitive.unclippedDepth = d.depthClamp && depthClip_;
+    out.ds = WGPU_DEPTH_STENCIL_STATE_INIT;
+    if (d.depthFormat != rhi::Format::Undefined) {
+        out.ds.format = toWgpu(d.depthFormat);
+        out.ds.depthWriteEnabled = d.depthWrite ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+        out.ds.depthCompare = d.depthTest ? compare(d.depthCompare) : WGPUCompareFunction_Always;
+        if (d.depthBias) {
+            out.ds.depthBias = static_cast<int32_t>(d.depthBiasConstant);
+            out.ds.depthBiasSlopeScale = d.depthBiasSlope;
+            out.ds.depthBiasClamp = d.depthBiasClamp;
         }
-        const rhi::GraphicsPipelineDesc& d = p.desc;
-        WGPURenderPipelineDescriptor rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        rd.label = sv(p.name);
-        rd.layout = layout;
-        rd.vertex.module = writableModule(p.vertex, p, promote);
-        rd.vertex.entryPoint = sv(p.vertexEntry);
-        rd.vertex.bufferCount = buffers.size();
-        rd.vertex.buffers = buffers.data();
-        switch (d.topology) {
-            case rhi::Topology::PointList: rd.primitive.topology = WGPUPrimitiveTopology_PointList; break;
-            case rhi::Topology::LineList: rd.primitive.topology = WGPUPrimitiveTopology_LineList; break;
-            case rhi::Topology::LineStrip: rd.primitive.topology = WGPUPrimitiveTopology_LineStrip; break;
-            case rhi::Topology::TriangleStrip: rd.primitive.topology = WGPUPrimitiveTopology_TriangleStrip; break;
-            default: rd.primitive.topology = WGPUPrimitiveTopology_TriangleList; break;
+        rd.depthStencil = &out.ds;
+    }
+    rd.multisample.count = std::max(d.samples, 1u);
+    out.targets.assign(p.colorFormats.size(), WGPU_COLOR_TARGET_STATE_INIT);
+    out.blends.assign(p.colorFormats.size(), WGPUBlendState{});
+    for (size_t i = 0; i < p.colorFormats.size(); ++i) {
+        out.targets[i].format = toWgpu(p.colorFormats[i]);
+        const rhi::BlendState b = i < p.blend.size() ? p.blend[i] : rhi::BlendState{};
+        out.targets[i].writeMask = b.writeMask;
+        if (b.enable) {
+            out.blends[i].color = {blendOp(b.colorOp), blendFactor(b.srcColor), blendFactor(b.dstColor)};
+            out.blends[i].alpha = {blendOp(b.alphaOp), blendFactor(b.srcAlpha), blendFactor(b.dstAlpha)};
+            out.targets[i].blend = &out.blends[i];
         }
-        rd.primitive.frontFace = d.frontFace == rhi::FrontFace::Clockwise ? WGPUFrontFace_CW : WGPUFrontFace_CCW;
-        rd.primitive.cullMode = d.cull == rhi::CullMode::Front ? WGPUCullMode_Front : d.cull == rhi::CullMode::Back ? WGPUCullMode_Back : WGPUCullMode_None;
-        rd.primitive.unclippedDepth = d.depthClamp && depthClip_;
-        WGPUDepthStencilState ds = WGPU_DEPTH_STENCIL_STATE_INIT;
-        if (d.depthFormat != rhi::Format::Undefined) {
-            ds.format = toWgpu(d.depthFormat);
-            ds.depthWriteEnabled = d.depthWrite ? WGPUOptionalBool_True : WGPUOptionalBool_False;
-            ds.depthCompare = d.depthTest ? compare(d.depthCompare) : WGPUCompareFunction_Always;
-            if (d.depthBias) {
-                ds.depthBias = static_cast<int32_t>(d.depthBiasConstant);
-                ds.depthBiasSlopeScale = d.depthBiasSlope;
-                ds.depthBiasClamp = d.depthBiasClamp;
-            }
-            rd.depthStencil = &ds;
-        }
-        rd.multisample.count = std::max(d.samples, 1u);
-        std::vector<WGPUColorTargetState> targets(p.colorFormats.size(), WGPU_COLOR_TARGET_STATE_INIT);
-        std::vector<WGPUBlendState> blends(p.colorFormats.size());
-        for (size_t i = 0; i < p.colorFormats.size(); ++i) {
-            targets[i].format = toWgpu(p.colorFormats[i]);
-            const rhi::BlendState b = i < p.blend.size() ? p.blend[i] : rhi::BlendState{};
-            targets[i].writeMask = b.writeMask;
-            if (b.enable) {
-                blends[i].color = {blendOp(b.colorOp), blendFactor(b.srcColor), blendFactor(b.dstColor)};
-                blends[i].alpha = {blendOp(b.alphaOp), blendFactor(b.srcAlpha), blendFactor(b.dstAlpha)};
-                targets[i].blend = &blends[i];
-            }
-        }
-        WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
-        if (p.fragment) {
-            fs.module = writableModule(p.fragment, p, promote);
-            fs.entryPoint = sv(p.fragmentEntry);
-            fs.targetCount = targets.size();
-            fs.targets = targets.data();
-            rd.fragment = &fs;
-        }
-        const auto start = std::chrono::steady_clock::now();
-        v.render = wgpuDeviceCreateRenderPipeline(device_, &rd);
-        noteLatePipeline(p.name.c_str(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+    out.fs = WGPU_FRAGMENT_STATE_INIT;
+    if (p.fragment) {
+        out.fs.module = writableModule(p.fragment, p, promote);
+        out.fs.entryPoint = sv(p.fragmentEntry);
+        out.fs.targetCount = out.targets.size();
+        out.fs.targets = out.targets.data();
+        rd.fragment = &out.fs;
+    }
+}
+
+const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::array<WGPUBindGroupLayout, 4>& layouts,
+                                                  const std::array<uint64_t, 4>& promote) {
+#ifndef __EMSCRIPTEN__
+    // compiling in the background (made inside rhi::AsyncPipelines): the frame waits for it (one atomic
+    // load when it is ready)
+    if (p.status.load(std::memory_order_acquire) == rhi::PipelineRecordBase::Pending) waitPipelineJob(p.job);
+#endif
+    for (const PipelineRec::Variant& v : p.variants)
+        if (v.layouts == layouts) return &v;
+    PipelineRec::Variant v;
+    v.layouts = layouts;
+    WGPUPipelineLayout layout = nativeLayout(p, layouts);
+    wgpuDevicePushErrorScope(device_, WGPUErrorFilter_Validation);
+    {
+        NativeDesc nd;
+        describe(p, layout, promote, nd);
+        const PipelineTiming timing = startPipelineTiming();
+        if (p.compute) v.compute = wgpuDeviceCreateComputePipeline(device_, &nd.compute);
+        else v.render = wgpuDeviceCreateRenderPipeline(device_, &nd.render);
+        finishPipelineTiming(p.name.c_str(), timing);
     }
     struct Scope {
         std::string message;
@@ -1820,6 +1983,9 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
     frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
     inFrame_ = false;
     beginPipelineFrame();  // the frame's pipeline counters (performance statistics, profiler)
+#ifndef __EMSCRIPTEN__
+    maybeSavePipelineCache();
+#endif
 }
 
 // ================================================================================ internal pipelines

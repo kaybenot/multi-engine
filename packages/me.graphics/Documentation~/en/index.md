@@ -86,7 +86,7 @@ while (device.pendingPipelines() > 0) drawLoadingScreen();
 device.setPipelinePhase(rhi::PipelinePhase::Gameplay);
 ```
 
-WebGPU makes its native pipelines when they are first drawn (they depend on the bound sets), so there a frame compiles them; they are counted the same way (`noteLatePipeline`). A persistent cache and background compiles for Dawn: open issues in the design document. In a browser the browser manages the shader cache.
+**WebGPU (Dawn).** A native pipeline also depends on what is bound (unfilterable textures, non-filtering samplers), so the backend makes variants when they are drawn; they are counted the same way (`noteLatePipeline`). A pipeline made inside an `rhi::AsyncPipelines` scope compiles its most common variant (nothing special bound) at once on Dawn's threads (`wgpuDeviceCreateRenderPipelineAsync`); a frame that uses it earlier waits for it as on Vulkan, and other variants are made when drawn. The persistent cache: Dawn hands what it compiled (shaders translated and compiled for D3D / Vulkan) to the engine, which keeps it in one `webgpu-….pcache` file per graphics card and API next to the Vulkan file (the same header, atomic writes, the same first-launch and size-limit rules: over the limit, data not used in this run goes first). On D3D12 the second start of the `pipeline_cache_tests` test takes ~0.1 s instead of ~4.5 s. In a browser the browser manages the shader cache.
 
 ## Vulkan-only code
 
