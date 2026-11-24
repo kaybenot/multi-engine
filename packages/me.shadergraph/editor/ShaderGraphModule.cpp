@@ -333,6 +333,19 @@ private:
             ImGui::SameLine();
             if (ImGui::SmallButton(tr("Edit"))) openGraph(material_.shader);
         }
+        // when its pipeline is not compiled yet during gameplay (docs/design/pipeline-cache.md)
+        {
+            const char* policies[] = {tr("Project default"), tr("Wait (compile at once)"), tr("Skip until ready")};
+            int policy = material_.missingPipeline;
+            if (ImGui::Combo(tr("Missing pipeline"), &policy, policies, 3)) {
+                material_.missingPipeline = static_cast<uint8_t>(policy);
+                write = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("What happens when this material's pipeline is not compiled yet during gameplay (a new graphics card or "
+                                           "driver after the shader warm-up missed it): wait for it (a possible stutter) or skip drawing it for a "
+                                           "few frames. Project Settings > Rendering > Shader Warmup has the default."));
+        }
 
         const CompiledShader* shader = material_.shader ? shaderOf(material_.shader) : nullptr;
         if (!material_.shader) {

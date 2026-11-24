@@ -506,6 +506,9 @@
     "group of passes": "grupa passów",
     "label inside a pass": "etykieta w passie",
     "pass": "pass",
-    "{}  ({:.1f} % of the frame), thread {}": "{}  ({:.1f} % klatki), wątek {}"
+    "{}  ({:.1f} % of the frame), thread {}": "{}  ({:.1f} % klatki), wątek {}",
+    "Created in this frame ({:.1f} ms): a stutter the shader warm-up should prevent": "Utworzony w tej klatce ({:.1f} ms): przycinka, której rozgrzewanie shaderów powinno zapobiec",
+    "Created in frame {} ({:.1f} ms, {}), key {:016x}": "Utworzony w klatce {} ({:.1f} ms, {}), klucz {:016x}",
+    "Compiled in the background (frame {}), key {:016x}": "Skompilowany w tle (klatka {}), klucz {:016x}"
   }
 }

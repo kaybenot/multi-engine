@@ -138,6 +138,9 @@ if /i "%ACTION%"=="test" (
     if not "%ME_TEST_SKIP_GPU%"=="1" (
         "%BIN%\frame_capture_tests.exe" --stress || ( echo BLAD: pokrycie Frame Debuggera ^(frame_capture_tests^) & exit /b 1 )
     )
+    rem shader warm-up and the pipeline cache ^(docs\design\pipeline-cache.md^): the cache file always; with a GPU the cache
+    rem between runs and the coverage test: after the warm-up no pipeline is made while render_bench's scenes are drawn
+    "%BIN%\pipeline_cache_tests.exe" || ( echo BLAD: rozgrzewanie shaderow ^(pipeline_cache_tests^) & exit /b 1 )
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
     rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio

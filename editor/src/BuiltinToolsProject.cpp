@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -778,6 +779,47 @@ void EditorApp::applyNetworkArgs(const ToolArgs& args) {
 }
 
 void EditorApp::registerPlayTools() {
+    tools_.add({
+        .name = "shader_warmup_status",
+        .title = "Shader warm-up status",
+        .description =
+            "The pipeline cache and the shader warm-up (docs/design/pipeline-cache.md): whether a warm-up runs and how far, the "
+            "persistent cache (Library/ShaderCache: status, size), pipeline statistics (made, during gameplay, compiling, cache "
+            "hits) and the latest pipelines compiled while the game was played (name, key, ms, the code that asked) - each is a "
+            "possible stutter that the warm-up does not cover yet. Also the number of keys recorded in ProjectSettings/PipelineKeys.txt.",
+        .input = ToolSchema().boolean("all", "List the latest pipelines of any phase, not only those made during gameplay"),
+        .readOnly = true,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                if (!scene_) throw ToolError("No renderer.");
+                rhi::Device& device = scene_->device();
+                const rhi::PipelineStats st = device.pipelineStats();
+                const rhi::PipelineCacheInfo cache = device.pipelineCacheInfo();
+                json recent = json::array();
+                for (const rhi::PipelineEvent& e : device.recentPipelines(!args.boolean("all", false)))
+                    recent.push_back({{"name", e.name},
+                                      {"key", std::format("{:016x}", e.key)},
+                                      {"ms", std::round(e.ms * 100.0) / 100.0},
+                                      {"frame", e.frame},
+                                      {"phase", rhi::pipelinePhaseName(e.phase)},
+                                      {"background", e.background},
+                                      {"waited", e.waited},
+                                      {"cacheHit", e.cacheHit},
+                                      {"createdAt", e.createdAt}});
+                const render::ShaderWarmup* w = playWarmup_ ? playWarmup_->warmup() : toolWarmup_ ? toolWarmup_->warmup() : nullptr;
+                const size_t keys = projectOpen_ ? render::readPipelineKeys(project_.settingsDir() / "PipelineKeys.txt").size() : 0;
+                return ToolResult::json({{"warmup", {{"running", w && w->running()}, {"progress", w ? w->progress() : 1.0f}, {"status", w ? w->status() : ""}}},
+                                         {"phase", rhi::pipelinePhaseName(device.pipelinePhase())},
+                                         {"cache", {{"enabled", cache.enabled}, {"loaded", cache.loaded}, {"firstLaunch", cache.firstLaunch},
+                                                    {"status", cache.status}, {"path", cache.path}, {"loadedBytes", cache.loadedBytes},
+                                                    {"savedBytes", cache.savedBytes}}},
+                                         {"pipelines", {{"created", st.created}, {"background", st.background}, {"duringGameplay", st.duringGameplay},
+                                                        {"pending", st.pending}, {"waits", st.waits}, {"cacheHits", st.cacheHits},
+                                                        {"cacheMisses", st.cacheMisses}, {"compileMs", std::round(st.compileMs)}}},
+                                         {"recordedKeys", keys},
+                                         {"recent", recent}});
+            },
+    });
     tools_.add({
         .name = "scripts_create",
         .title = "Create C# script",

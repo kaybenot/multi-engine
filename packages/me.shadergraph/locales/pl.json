@@ -165,6 +165,11 @@
     "{} errors": "błędy: {}",
     "{} is saved but has errors: materials using it keep the last working version.": "{} zapisany, ale ma błędy: materiały go używające zostają przy ostatniej działającej wersji.",
     "{} x {}": "{} x {}",
-    "{}, {}": "{}, {}"
+    "{}, {}": "{}, {}",
+    "Project default": "Domyślne projektu",
+    "Wait (compile at once)": "Czekaj (kompiluj od razu)",
+    "Skip until ready": "Pomiń do czasu gotowości",
+    "Missing pipeline": "Brakujący pipeline",
+    "What happens when this material's pipeline is not compiled yet during gameplay (a new graphics card or driver after the shader warm-up missed it): wait for it (a possible stutter) or skip drawing it for a few frames. Project Settings > Rendering > Shader Warmup has the default.": "Co się dzieje, gdy pipeline tego materiału nie jest jeszcze skompilowany w trakcie gry (nowa karta lub sterownik, a rozgrzewanie go pominęło): czekaj na niego (możliwa przycinka) albo nie rysuj go przez kilka klatek. Domyślne ustawienie jest w Project Settings > Rendering > Shader Warmup."
   }
 }

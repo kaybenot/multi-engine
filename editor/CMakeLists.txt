@@ -41,6 +41,7 @@ add_library(me_editor SHARED
     src/ProjectMaps.cpp
     src/InstancesWindow.cpp
     src/RendererFeaturesUi.cpp
+    src/ShaderWarmupUi.cpp
     src/EditScene.cpp
     src/EditorSettings.cpp
     src/I18n.cpp

@@ -63,6 +63,34 @@ public static class Graphics
     /// <summary>The API version the device runs (e.g. "Vulkan 1.3.0").</summary>
     public static string ApiVersion => Text(2);
 
+    [DllImport("me.rendering", EntryPoint = "meRenderingGetMissingPipelinePolicy")]
+    private static extern int NativeGetMissingPipelinePolicy();
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingSetMissingPipelinePolicy")]
+    private static extern void NativeSetMissingPipelinePolicy(int policy);
+
+    /// <summary>
+    /// What happens when a material's pipeline is not ready during gameplay (starts as set in Project Settings &gt;
+    /// Rendering &gt; Shader Warmup; a material can override it in its inspector). Visual effects always wait in the
+    /// background (they appear when ready). See <see cref="ShaderWarmup"/>.
+    /// </summary>
+    public static MissingPipelinePolicy MissingPipelinePolicy
+    {
+        get => (MissingPipelinePolicy)NativeGetMissingPipelinePolicy();
+        set => NativeSetMissingPipelinePolicy((int)value);
+    }
+
+    /// <summary>The pipelines this client has made: how many, how many during gameplay, cache hits (a debug overlay).</summary>
+    public static PipelineStatistics PipelineStats
+    {
+        get
+        {
+            ShaderWarmup.Status s = ShaderWarmup.Read();
+            return new PipelineStatistics(s.Created, s.DuringGameplay, s.CacheHits, s.CacheMisses, (int)s.CreatedLastFrame, s.CreatedLastFrameMs,
+                                          (int)s.Pending, s.CacheBytes);
+        }
+    }
+
     private static unsafe string Text(int which)
     {
         int length = NativeText(which, null, 0);

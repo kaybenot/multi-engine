@@ -24,6 +24,16 @@ Kodu maszynowego GPU nie da się zrobić przy budowaniu gry (zależy od GPU i st
 8. **Nie ma flagi „build deweloperski”.** Ostrzeżenia o pipeline'ach tworzonych w trakcie gry: zawsze w edytorze; w kliencie, gdy włączony jest `debugHudInBuilds` albo podano `--pipeline-warnings`.
 9. **Katalog danych gracza** to dziś `%APPDATA%/<firma>/<gra>` (Windows) i `$XDG_CONFIG_HOME` / `~/.config` (Linux), liczony w C# (`PrefsLocation.UserFolder`) i w kliencie C++ (`playerPrefsFile`). Pamięć podręczna pipeline'ów to dane do wyrzucenia, więc idzie do katalogu cache: `%LOCALAPPDATA%/<firma>/<gra>/ShaderCache` (Windows), `$XDG_CACHE_HOME` / `~/.cache/<firma>/<gra>/ShaderCache` (Linux), `~/Library/Caches/<firma>/<gra>/ShaderCache` (macOS). `--user-data <dir>` i `prefsInGameFolder` przenoszą ją do `<dir>/ShaderCache` / `Saved/ShaderCache`.
 
+### 2.1. Decyzje w trakcie prac
+
+10. **Moduły zgłaszają pipeline'y, wołając własne gettery w zakresie `rhi::AsyncPipelines`.** Nie było potrzeby rozdzielać kodu modułów na „opis” i „utworzenie”: getter wkłada do swojej mapy uchwyt z kompilacji w tle. `prewarm` mają: `PostProcess`, `Sky`, `Fog`, `Clouds`, `ScreenEffects` (+ MSAA), materiały wbudowane i każdy załadowany shader (MSAA, prepass, cienie), rozszerzenia (`RendererExtension::prewarm`: teren, woda). Jądra wołane w `init()` (`Fog`, `Clouds`, `ScreenSpaceGI`, `Vfx`, skinning, motion) kompilują się obok siebie, bo cały `SceneRenderer::init` jest w zakresie asynchronicznym.
+11. **Polityka `SkipUntilReady` jest po stronie renderera, nie w tłumaczeniu poleceń.** `SceneRenderer` pomija partię materiału, którego pipeline nie jest gotowy (`rhi::pipelineReady`, tylko dla materiałów z tą polityką), VFX pomija cały efekt do gotowości wszystkich jego pipeline'ów. Tłumaczenie listy poleceń zawsze czeka na pipeline w kompilacji (jedyna poprawna semantyka dla passów piszących pośrednie cele), a pomija rysowania tylko pipeline'u, którego kompilacja się nie udała.
+12. **Klucz haszuje pola, nie struktury.** `BlendState` ma bajty wyrównania; haszowanie surowej pamięci dawało inne klucze w każdym uruchomieniu (wyłapał to test stabilności kluczy).
+13. **Edytor zmienia katalog cache w locie** (`Device::setPipelineCacheDirectory`): urządzenie powstaje przed otwarciem projektu; po otwarciu dotychczasowy cache jest zapisywany do starego katalogu, a plik projektu jest wczytywany i scalany (`vkMergePipelineCaches`).
+14. **C# API w pakiecie `me.rendering`** (jest też na serwerze): eksporty idą przez most (`ShaderWarmupBridge`), który wypełnia proces z rendererem (`GameWarmup`). Bez mostu wszystko jest no-opem. `WarmupScope` to struktura (`WarmupScope.Map("Crypt")` niesie nazwę mapy), `Graphics.PipelineStats` zwraca `PipelineStatistics`.
+15. **Rozgrzewanie mapy nie potrzebuje kamery do kroku materiałów**; klatka rozgrzewająca czeka na pierwszy stan mapy i kamerę najwyżej 5 s, potem jest pomijana.
+16. **WebGPU / Dawn nie jest budowany na Linuksie** (gotowe binaria Dawn tylko dla Windows), więc zmiany backendu WebGPU (rekord pipeline'u ze statusem, liczenie pipeline'ów tworzonych przy rysowaniu) nie zostały skompilowane w tym środowisku — do sprawdzenia `build.bat` na Windows.
+
 ## 3. Architektura
 
 ```
@@ -137,23 +147,88 @@ Domyślne per moduł: materiały — polityka projektu; VFX — `SkipUntilReady`
 
 | etap | zakres | stan |
 |---|---|---|
-| 0 | rozpoznanie, ten dokument, pomiar wyjściowy | dokument: tak; pomiar: patrz §11 |
-| 1 | trwały `VkPipelineCache`, format pliku, katalogi | |
-| 2 | klucze, rejestr, statystyki, ostrzeżenia, kompilacja w tle | |
-| 3 | rozgrzewanie: moduły, materiały mapy, render rozgrzewający, tryby | |
-| 4 | polityki brakujących pipeline'ów, zapis kluczy | |
-| 5 | C# API, edytor, MCP, test pokrycia, dokumentacja | |
+| 0 | rozpoznanie, ten dokument, pomiar wyjściowy | zrobione (pomiar: §11) |
+| 1 | trwały `VkPipelineCache`, format pliku, katalogi gry i edytora, test pliku | zrobione; Dawn: otwarta sprawa 2 |
+| 2 | klucze, rejestr, statystyki, ostrzeżenia, strefa profilera, kompilacja w tle | zrobione |
+| 3 | rozgrzewanie: moduły, materiały mapy, klatka rozgrzewająca, tryby, ekran, zmiana jakości | zrobione |
+| 4 | polityki brakujących pipeline'ów (globalna, per materiał, VFX), zapis kluczy w Play i `--record-pipelines`, `Content/PipelineKeys.txt` | zrobione |
+| 5 | C# API, Project Settings, inspektor materiału, Frame Debugger, MCP, test pokrycia, dokumentacja | zrobione |
+
+Testy: `pipeline_cache_tests` (w `build.bat test` / `build.sh test`): plik cache (poprawny, uszkodzony, ucięty, inny GPU / sterownik / wersja / poziom), zapis atomowy, przepisy, ustawienia; z GPU: cache między uruchomieniami (pierwsze uruchomienie, wczytanie, uszkodzony plik, inny sterownik, wyczyszczenie), stabilność kluczy, kompilacja w tle i niszczenie w trakcie, kroki `ShaderWarmup` (postęp, klatka rozgrzewająca, anulowanie), **pokrycie**: sceny simple, many, outdoor, interior, crowd × domyślna jakość, MSAA 4x, FXAA bez post-processingu, SMAA + GI + contact shadows — po rozgrzaniu 12 klatek gry bez ani jednego pipeline'u, a samo jawne rozgrzewanie (bez klatki rozgrzewającej) pokrywa wszystko (moduł bez `prewarm` oblewa test), plus kontrola: bez rozgrzewania te same klatki tworzą pipeline'y.
 
 ## 11. Pomiary
 
 Środowisko tej pracy: kontener Linux bez karty graficznej — Vulkan przez Mesa llvmpipe (CPU, LLVM). Kompilacja pipeline'u na llvmpipe to JIT LLVM, więc czasy są wyższe niż na prawdziwej karcie, ale proporcje zimno / ciepło i liczby pipeline'ów są miarodajne. Pamięć sterownika Mesa wyłącza `MESA_SHADER_CACHE_DISABLE=true`; NVIDIA: `__GL_SHADER_DISK_CACHE=0` (Vulkan na Windows: `__GL_SHADER_DISK_CACHE=0` działa też dla Vulkana w sterownikach 5xx+); AMD (Windows): brak udokumentowanej zmiennej — trzeba wyczyścić `%LOCALAPPDATA%\AMD\VkCache`.
 
-(wyniki w kolejnych etapach)
+Kontener: 4 rdzenie, Mesa 25.2.8 llvmpipe (LLVM 20.1.2), Vulkan 1.3 (poziom Full), Release, Xvfb. Rozdzielczość testu: 320×180 (`pipeline_cache_tests --measure`: 60 klatek na scenę, świeży `SceneRenderer`; czas ściany na klatkę — na llvmpipe „GPU” to też CPU, więc pierwsza klatka zawiera i kompilację, i rasteryzację). Wątki pipeline'ów: automatycznie (2 przy 4 rdzeniach).
+
+### 11.1. Punkt wyjścia (etap 0) i zimny start (`MESA_SHADER_CACHE_DISABLE=true`)
+
+Wiersze „bez rozgrzewania” to zachowanie sprzed zmian: pipeline'y powstają leniwie w pierwszej klatce, na jej wątku. Liczba pipeline'ów na scenę: 15–27 w pierwszej klatce (po starcie renderera, który sam tworzy ~110 jąder i pipeline'ów wbudowanych).
+
+| scena | rozgrzewanie | czas rozgrzewania (ms) | pipeline'y rozgrzewania | pierwsza klatka (ms) | najdłuższa klatka (ms) | pipeline'y w trakcie gry |
+|---|---|---|---|---|---|---|
+| simple | nie | — | — | 2479 | 2479 | 15 |
+| simple | tak | 2270 | 35 | 45 | 59 | 0 |
+| many | nie | — | — | 5296 | 5296 | 17 |
+| many | tak | 4867 | 35 | 2370 | 2678 | 0 |
+| outdoor | nie | — | — | 6358 | 6358 | 27 |
+| outdoor | tak | 5772 | 35 | 330 | 330 | 0 |
+| interior | nie | — | — | 2211 | 2211 | 17 |
+| interior | tak | 2419 | 35 | 70 | 70 | 0 |
+| crowd | nie | — | — | 2715 | 2715 | 17 |
+| crowd | tak | 2919 | 35 | 453 | 732 | 0 |
+
+Rozgrzewanie przenosi kompilację z pierwszej klatki gry pod ekran ładowania: najdłuższa klatka gry spada z 2,2–6,4 s do kosztu samego rysowania (w „many” i „crowd” to koszt sceny na llvmpipe: 6000 obiektów i 400 świateł, skinning — ani jednego pipeline'u w tych klatkach). Rozgrzewanie robi więcej pipeline'ów (35: wszystkie warianty, na które pozwalają ustawienia), niż scena używa (15–27), stąd czas podobny do zimnej pierwszej klatki; na prawdziwej karcie kompilacja jest kilka razy szybsza, a 6+ wątków robi różnicę (tu 2).
+
+### 11.2. Ciepły start (pamięć sterownika włączona)
+
+| scena | rozgrzewanie | czas rozgrzewania (ms) | pierwsza klatka (ms) | najdłuższa klatka (ms) | pipeline'y w trakcie gry |
+|---|---|---|---|---|---|
+| simple | nie | — | 240 | 240 | 15 |
+| simple | tak | 445 | 49 | 53 | 0 |
+| many | nie | — | 2937 | 3197 | 17 |
+| many | tak | 3096 | 2481 | 2737 | 0 |
+| outdoor | nie | — | 734 | 734 | 27 |
+| outdoor | tak | 624 | 201 | 215 | 0 |
+| interior | nie | — | 243 | 243 | 17 |
+| interior | tak | 467 | 83 | 83 | 0 |
+| crowd | nie | — | 677 | 718 | 17 |
+| crowd | tak | 975 | 580 | 773 | 0 |
+
+Z ciepłą pamięcią utworzenie pipeline'u to kilka–kilkanaście ms zamiast ~150 ms, ale wciąż w klatce, jeśli nie ma rozgrzewania.
+
+### 11.3. Własny cache na llvmpipe
+
+llvmpipe zapisuje w `VkPipelineCache` tylko 32-bajtowy nagłówek (kod trzyma we własnej pamięci dyskowej Mesy), więc „drugie uruchomienie z zimną pamięcią sterownika, ale ciepłym własnym cache” nie da się tu pokazać: `pipeline_cache_tests` sprawdza wczytanie pliku, wykrycie pierwszego uruchomienia, uszkodzenia i innego sterownika, a trafienia (`VkPipelineCreationFeedback`) sprawdza tylko wtedy, gdy sterownik coś w cache trzyma (NVIDIA, AMD, Intel — tak). Pomiar na prawdziwej karcie: otwarta sprawa 9.
+
+### 11.4. Czas klatki: A/B
+
+`render_bench` (1920×1080, 10 klatek rozgrzania + 30 mierzonych), wersja odniesienia (A: commit 820ece1, sprzed zmian) i nowa (B, bez rozgrzewania i bez cache na dysku — tak jak `render_bench` tworzy urządzenie), na przemian A, B w trzech rundach; najlepszy wynik z trzech. CPU = nagranie klatki (`SceneRenderer::render`), p10 jak w [profiler-benchmark.md](profiler-benchmark.md); „klatka” = czas passów GPU (na llvmpipe: CPU, bardzo szumny).
+
+| scena | CPU A (ms) | CPU B | Δ | CPU p10 A | CPU p10 B | Δ | klatka A (ms) | klatka B | Δ |
+|---|---|---|---|---|---|---|---|---|---|
+| simple | 0.609 | 0.596 | −2.1% | 0.585 | 0.555 | −5.1% | 98.5 | 94.2 | −4.4% |
+| interior | 0.710 | 0.690 | −2.8% | 0.675 | 0.642 | −4.9% | 70.4 | 73.7 | +4.7% |
+| outdoor | 1.374 | 1.300 | −5.4% | 1.217 | 1.206 | −0.9% | 440.5 | 434.0 | −1.5% |
+| crowd | 1.877 | 1.837 | −2.1% | 1.724 | 1.697 | −1.6% | 570.1 | 579.3 | +1.6% |
+| many | 4.385 | 4.330 | −1.3% | 4.234 | 3.984 | −5.9% | 2342.1 | 2219.4 | −5.2% |
+
+Bez regresji nagrywania (różnice w granicach szumu, raczej na korzyść B); gorąca ścieżka zyskała tylko odczyt statusu przy tłumaczeniu `bindPipeline`, flagę przy draw / dispatch i sprawdzenie polityki materiału (tylko dla materiałów `SkipUntilReady`). Pomiar na Vulkanie 1.3 z prawdziwą kartą: otwarta sprawa 9.
+
+### 11.5. Edytor
+
+Krok otwierania projektu „Preparing shaders”: 511 ms (Release, llvmpipe, nowy projekt), najdłuższy kawałek na wątku głównym 95 ms; 146 pipeline'ów edytora kompiluje się w tle, 0 w trakcie Play (narzędzie MCP `shader_warmup_status` po `play_run`).
 
 ## 12. Otwarte sprawy
 
 1. **WebGPU (Dawn): kompilacja w tle** — `wgpuDeviceCreateRenderPipelineAsync` z wywołaniem zwrotnym; wymaga przeniesienia tworzenia wariantów z tłumaczenia listy poleceń do chwili, gdy znane są układy grup (dziś zależą od zestawów powiązanych przy rysowaniu). Zysk: rozgrzewanie WebGPU bez blokowania klatki.
-2. **WebGPU (Dawn): trwały cache** — Dawn ma `DawnCacheDeviceDescriptor` (klucz izolacji + funkcje load/store blobów); podłączenie do tego samego katalogu `ShaderCache`. Do sprawdzenia na wersji Dawn z `cmake/Dependencies.cmake` (budowana tylko na Windows).
+2. **WebGPU (Dawn): trwały cache.** Sprawdzone w źródłach Dawn z `cmake/Dependencies.cmake` (commit 7daf3b0, `src/dawn/dawn.json`): C API ma `WGPUDawnCacheDeviceDescriptor` (łańcuch `WGPUDeviceDescriptor`) z `isolationKey` i wywołaniami `WGPUDawnLoadCacheDataCallbackInfo` / `WGPUDawnStoreCacheDataCallbackInfo` (klucz → blob). Plan: `WebGpuDevice` dokłada deskryptor przy `RequestDevice`, klucz izolacji = adapter + wersja silnika + `contentVersion`, bloby w jednym pliku `webgpu-<adapter>.pcache` (ten sam nagłówek co Vulkan, mapa klucz → dane, zapis atomowy jak w `VulkanPipelineCache.cpp`). Nie zrobione tutaj: backend WebGPU buduje się tylko na Windows (gotowe binaria Dawn), a w tym środowisku nie dało się go skompilować ani uruchomić — wpięcie bez sprawdzenia byłoby zgadywaniem nazw pól generowanego nagłówka.
 3. **`VK_EXT_graphics_pipeline_library`** — warianty (formaty, MSAA, cull) łączone z gotowych części (vertex input, shadery, fragment output) w ułamku czasu pełnej kompilacji. Zysk: duży dla wariantów materiałów i przy zmianie MSAA; koszt: drugi tor tworzenia w backendzie, nie wszędzie dostępne (brak na części mobilnych / starszych sterownikach).
 4. **`VK_EXT_shader_object`** — bez pipeline'ów, stan dynamiczny. Zysk: koniec wariantów stanu; koszt: inne wiązanie w całym backendzie, słabsze wsparcie sterowników, czasem wolniejsze GPU. Niezalecane teraz.
 5. **Gotowe cache dla popularnych GPU w paczce gry** — dane `VkPipelineCache` są ważne tylko dla dokładnie tego samego sterownika (UUID), więc przy częstych aktualizacjach sterowników zysk jest mały; lepiej rozgrzewanie przy pierwszym uruchomieniu.
+6. **Prefaby tworzone w trakcie gry z kodu** (spawn przez serwer, nie z plików mapy) nie są w zbiorze „materiały mapy”: pokrywa je klatka rozgrzewająca tylko wtedy, gdy są już w świecie. Propozycja: pakiet `me.netcode` zbiera prefaby, które serwer może spawnować (lista w ustawieniach mapy albo zapis spawnów z sesji testowych, jak klucze pipeline'ów).
+7. **Warianty renderer features** (`pipelineFor` z nadpisanym depth / cull / formatem) nie wynikają z ustawień: rozgrzewa je klatka rozgrzewająca i zapisane klucze. Propozycja: `RendererFeature::prewarm()` z deklaracją używanych wariantów.
+8. **Postęp rozgrzewania może się chwilowo cofnąć**, gdy krok dokłada nowe pipeline'y do kompilacji (mianownik rośnie). Wbudowany ekran tego nie maskuje; gra może pokazywać maksimum z dotychczasowych wartości.
+9. **Pomiar na prawdziwej karcie (NVIDIA / AMD, Vulkan 1.3, Windows)** — zimny start bez i z rozgrzewaniem, ciepły start z własnym cache przy wyłączonej pamięci sterownika (`__GL_SHADER_DISK_CACHE=0`), A/B czasu klatki według [profiler-benchmark.md](profiler-benchmark.md) — do zrobienia `build.bat release` + `pipeline_cache_tests --measure` i `render_bench`. Tu był tylko llvmpipe, którego `VkPipelineCache` jest pusty (§11).
+

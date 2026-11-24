@@ -446,6 +446,7 @@ void EditorApp::drawProjectSettings() {
         changed |= ImGui::Checkbox(tr("Full tier"), &r.fullTier);
         help(tr("Off: game clients use the Compat tier on every computer (simpler clouds, water and fog, no GTAO or SSR, at most 2 shadow "
                 "cascades), to test how the game looks on older graphics cards. The editor: Preferences > Graphics > Compat tier preview."));
+        changed |= drawShaderWarmup(r.shaderWarmup);
         if (changed) s.set(r);
     } else if (settingsPage_ == "Packages") {
         ImGui::TextWrapped("%s", tr("Packages used by this project are managed in the Package Manager."));

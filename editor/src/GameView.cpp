@@ -153,6 +153,7 @@ void EditorApp::drawGameView() {
         }
         // play mode starting, another map: the picture starts over (exposure at once, no TAA history)
         gameView_.cut = gameCuts_.update(client, gameHasCamera_);
+        if (playWarmup_) playWarmup_->update(client, gameHasCamera_);  // the map's shader warm-up (docs/design/pipeline-cache.md)
     }
     // --- the game's UI (package me.ui) and other overlays of packages, over the image
     if (World* world = gameWorld()) {

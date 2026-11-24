@@ -887,7 +887,20 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         if (session_) scene_->setShadowSettings(withShadowOverrides(rs.shadows));  // the player's shadow options (C#), as in a build
         scene_->setTarget(gameTarget_);
         scene_->setLabel("Game view");
-        scene_->render(cmd, frameIndex, game, gameItems_);
+        // pipelines made while the game is played count as gameplay (warnings, recorded keys); the
+        // warm-up frame of a map compiles everything it needs side by side (docs/design/pipeline-cache.md)
+        rhi::Device& device = scene_->device();
+        device.setPipelinePhase(playWarmup_ ? playWarmup_->phase() : rhi::PipelinePhase::Editing);
+        if (playWarmup_ && playWarmup_->wantsWarmupFrame()) {
+            {
+                rhi::AsyncPipelines async(device);
+                scene_->render(cmd, frameIndex, game, gameItems_);
+            }
+            playWarmup_->warmupFrameDone();
+        } else {
+            scene_->render(cmd, frameIndex, game, gameItems_);
+        }
+        device.setPipelinePhase(rhi::PipelinePhase::Editing);
         scene_->setTarget(0);
         if (gameQuality) scene_->setQuality(rs.quality(rs.defaultQuality));
         if (session_) scene_->setShadowSettings(rs.shadows);

@@ -1178,6 +1178,18 @@ void EditorApp::startPlay() {
     std::fill(std::begin(reliableKBs_), std::end(reliableKBs_), 0.0f);
     std::fill(std::begin(unreliableKBs_), std::end(unreliableKBs_), 0.0f);
     logInfo("{}", trf("Play: server + {} client(s)", playSettings_.clientCount));
+    // the shader warm-up of the Game view (its map's materials) and the pipelines made while playing
+    // (docs/design/pipeline-cache.md): recorded for the warm-up of game builds
+    {
+        const ShaderWarmupSettings& warm = project_.settings.get<RenderingSettings>().shaderWarmup;
+        playWarmup_ = std::make_unique<render::GameWarmup>();
+        playWarmup_->init({scene_, &projectMaps(), &assets_, project_.root, {}, warm, true});
+        playRecipes_.clear();
+        if (warm.recordKeys)
+            scene_->setRecipeRecorder([this](const render::SceneRenderer::PipelineRecipe& r) {
+                if (std::find(playRecipes_.begin(), playRecipes_.end(), r) == playRecipes_.end()) playRecipes_.push_back(r);
+            });
+    }
     forEachPackage("onPlayStarted", [](EditorPackage& m) { m.onPlayStarted(); });
 #else
     logError("{}", tr("This editor was built without .NET - C# gameplay is not available."));
@@ -1202,6 +1214,17 @@ void EditorApp::stopPlay() {
     setSessionControl(nullptr);
     guard("Stop", [this] { session_.reset(); });
     session_.reset();
+    // the pipelines the game made while it was played: the warm-up of builds replays them
+    scene_->setRecipeRecorder({});
+    if (!playRecipes_.empty()) {
+        if (std::string err; render::appendPipelineKeys(project_.settingsDir() / "PipelineKeys.txt", playRecipes_, &err))
+            logInfo("{}", trf("Shader warm-up: {} pipeline(s) made during play recorded (ProjectSettings/PipelineKeys.txt)", playRecipes_.size()));
+        else
+            logWarn("{}", err);
+        playRecipes_.clear();
+    }
+    playWarmup_.reset();
+    scene_->device().setPipelinePhase(rhi::PipelinePhase::Editing);
     forEachPackage("onPlayStopped", [](EditorPackage& m) { m.onPlayStopped(); });
     if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
     logInfo("{}", tr("Stop"));
@@ -1236,6 +1259,14 @@ World* EditorApp::viewedWorld() {
 }
 
 void EditorApp::update(float dt) {
+    if (toolWarmup_ && toolWarmup_->warmup()) {  // Project Settings > Rendering > Shader Warmup: Warm up now
+        toolWarmup_->update(nullptr, false);
+        if (!toolWarmup_->warmup()->running()) {
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - toolWarmupStart_).count();
+            logInfo("{}", trf("Shader warm-up done in {:.2f} s", s));
+            toolWarmup_.reset();
+        }
+    }
     if (loadTask_) {
         // a project is opening: only its task runs (tool calls and dialogs wait until it is open); in its
         // last step the editor is drawn under the progress screen, so packages update as usual

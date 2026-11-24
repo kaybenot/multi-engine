@@ -173,6 +173,10 @@ Na starszych kartach (Vulkan 1.1, poziom Compat z [Grafiki](package:me.graphics)
 
 Rozszerzenia (teren, woda, VFX) i typy renderer features mówią, od jakiego poziomu działają: `ExtensionType::tier` / `FeatureType::tier` (`rhi::Tier::Compat`: wszędzie; `rhi::Tier::Full`: na Compat pomijany, z komunikatem). Wszystkie wbudowane działają na Compat; renderer features z C# też.
 
+## Rozgrzewanie shaderów
+
+Pipeline'y (shader skompilowany przez sterownik dla celów i stanu) powstają przed pierwszym użyciem: przy pierwszym uruchomieniu, pod ekranem ładowania mapy albo w tle, na kilku wątkach, a wynik zostaje na dysku gracza. Ustawienia: Project Settings → Rendering → **Shader Warmup**; C#: `ShaderWarmup`, `Graphics.MissingPipelinePolicy`. Opis, poradnik ekranu przygotowania i dlaczego przycinki zdarzają się na nowym sprzęcie: [Rozgrzewanie shaderów](shader-warmup.md).
+
 ## Renderer features
 
 Ustawienia projektu → Rendering → **Renderer Features** to lista dodatkowych passów pipeline'u: dodajesz feature, ustawiasz punkt wstrzyknięcia i pola, zmieniasz kolejność albo go wyłączasz. Dwa są wbudowane:

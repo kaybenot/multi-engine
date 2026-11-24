@@ -597,6 +597,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     }
     log("build:   " + std::to_string(meshes) + " meshes, " + std::to_string(textures) + " textures, " + std::to_string(materials) +
         " shader graphs, " + std::to_string(effects) + " visual effects, " + std::to_string(shaders) + " engine shaders");
+    // the pipelines recorded in Play: the shader warm-up of the build replays them (docs/design/pipeline-cache.md)
+    if (const fs::path keys = p.settingsDir() / "PipelineKeys.txt"; fs::exists(keys, ec)) {
+        if (!copyFile(keys, clientDir / "Content" / "PipelineKeys.txt", error)) return false;
+        log("build:   recorded pipeline keys (ProjectSettings/PipelineKeys.txt)");
+    }
     return true;
 }
 

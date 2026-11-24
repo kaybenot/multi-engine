@@ -606,10 +606,13 @@ undo: 0.
    (`EditorTask`, krok `Worker`) i podmiana indeksu na wątku głównym; importery w tle przy żywym
    edytorze wymagałyby od pakietów jawnej deklaracji, że ich `importAssetsWork` nie dzieli stanu z UI
    (np. kolejka importu z blokadą na pakiet).
-2. **Pierwsza klatka renderera** (140 ms w Debug: cele, pipeline'y wszystkich przejść, tablice nieba)
-   jest pod ekranem ładowania, ale to wciąż jedna długa klatka. Propozycja: rozgrzewanie renderera
-   krokami (`EditorTask`) i trwała pamięć podręczna pipeline'ów (`VkPipelineCache` / Dawn) zapisywana
-   w `Library/`.
+2. ~~**Pierwsza klatka renderera** (140 ms w Debug: cele, pipeline'y wszystkich przejść, tablice nieba)
+   jest pod ekranem ładowania, ale to wciąż jedna długa klatka.~~ Zamknięte w
+   [pipeline-cache.md](pipeline-cache.md): krok otwierania projektu „Preparing shaders” (`EditorTask`)
+   rozgrzewa pipeline'y silnika na wątkach pipeline'ów, a `VkPipelineCache` projektu jest w
+   `Library/ShaderCache` (zapis po rozgrzaniu, w tle i przy wyjściu). Pipeline'y tworzone przy starcie
+   renderera kompilują się obok siebie (`rhi::AsyncPipelines`). Zostaje: trwały cache Dawn (otwarta
+   sprawa w pipeline-cache.md).
 3. `rebuildTypes` (79 ms w Debug) i pojedyncza biblioteka pakietu (do 42 ms) to najdłuższe niepodzielne
    kawałki. Rozbicie `rebuildTypes` wymaga przebudowy rejestru typów w tle i podmiany.
 4. `me.navigation`: `update` co 700 ms czyta mapy projektu (`MapRegistry::load`), ok. 30 ms w Debug.

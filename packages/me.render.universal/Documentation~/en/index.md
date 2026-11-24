@@ -173,6 +173,10 @@ On older graphics cards (Vulkan 1.1, the Compat tier of [Graphics](package:me.gr
 
 Extensions (terrain, water, VFX) and renderer feature types say from which tier they work: `ExtensionType::tier` / `FeatureType::tier` (`rhi::Tier::Compat`: everywhere; `rhi::Tier::Full`: skipped on Compat, with a message). All built-in ones work on Compat; so do renderer features written in C#.
 
+## Shader warm-up
+
+Pipelines (a shader compiled by the driver for some targets and state) are made before they are first used: at the first launch, under a map's loading screen or in the background, on several threads, and the result stays on the player's disk. Settings: Project Settings → Rendering → **Shader Warmup**; C#: `ShaderWarmup`, `Graphics.MissingPipelinePolicy`. The details, a tutorial for a "preparing shaders" screen and why new hardware stutters: [Shader warm-up](shader-warmup.md).
+
 ## Renderer features
 
 Project Settings → Rendering → **Renderer Features** is the pipeline's list of extra passes: add a feature, place it at an injection point, set its fields, reorder or switch it off. Two are built in:

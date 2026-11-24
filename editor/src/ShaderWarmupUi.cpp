@@ -1,0 +1,149 @@
+// Project Settings > Rendering > Shader Warmup (docs/design/pipeline-cache.md): when game builds make
+// their pipelines ahead of time, this project's pipeline cache (Library/ShaderCache) and the tools to
+// try the warm-up in the editor.
+#include <cstdio>
+#include <format>
+
+#include "EditorApp.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/Widgets.h"
+#include "me/render/GameWarmup.h"
+#include "me/render/SceneRenderer.h"
+
+namespace me::editor {
+
+namespace {
+void help(const char* text) {  // as the other pages of Project Settings: a tooltip of the item above
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
+}
+}  // namespace
+
+bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
+    namespace fs = std::filesystem;
+    bool changed = false;
+    ImGui::SeparatorText(tr("Shader Warmup"));
+    ui::hint(tr("Graphics drivers turn shaders into code for the player's GPU the first time they are used, which can stutter. "
+                "The warm-up does it ahead of time, and the pipeline cache keeps the result on the player's disk."));
+    changed |= ImGui::Checkbox(tr("At first launch"), &w.firstLaunch);
+    help(tr("A \"Preparing shaders\" screen at start when the pipeline cache is empty or cannot be used (the first launch, a new graphics "
+            "card or driver, a new version of the game): the engine's pipelines, the recorded keys and Always Warm. Later starts only "
+            "read the cache."));
+    changed |= ImGui::Checkbox(tr("On map load"), &w.onMapLoad);
+    help(tr("Under every map's loading screen: the materials, shader graphs and visual effects of its scenes, cells and prefabs, then "
+            "one frame drawn from the player's camera that compiles whatever else it needs."));
+    changed |= ImGui::Checkbox(tr("In the background"), &w.background);
+    help(tr("After start, while the game runs (no screen): the same as at first launch, on every start. A pipeline needed before it "
+            "is ready is compiled at once."));
+    const char* policies[] = {tr("Wait (compile at once)"), tr("Skip until ready")};
+    int policy = static_cast<int>(w.missingPipeline);
+    if (ImGui::Combo(tr("Missing pipeline"), &policy, policies, 2)) {
+        w.missingPipeline = static_cast<MissingPipelinePolicy>(policy);
+        changed = true;
+    }
+    help(tr("A material whose pipeline is not ready during gameplay: Wait compiles it at once (a correct picture, maybe a stutter), "
+            "Skip until ready compiles it in the background and does not draw what uses it for a few frames. A material can override "
+            "it (.mat \"missingPipeline\"); C#: Graphics.MissingPipelinePolicy. Visual effects always appear when ready."));
+    changed |= ImGui::Checkbox(tr("Record keys in Play"), &w.recordKeys);
+    help(tr("Play mode writes the material pipelines made while the game is played into ProjectSettings/PipelineKeys.txt. Game builds "
+            "warm them up too (variants that cannot be known from the settings: renderer features, depth and cull overrides)."));
+    const fs::path keysFile = project_.settingsDir() / "PipelineKeys.txt";
+    const size_t keys = render::readPipelineKeys(keysFile).size();
+    ImGui::TextDisabled("%s", trf("Recorded keys: {}", keys).c_str());
+    if (keys) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Forget recorded keys"))) {
+            std::error_code ec;
+            fs::remove(keysFile, ec);
+        }
+    }
+    // Always Warm: assets and folders outside maps
+    ImGui::TextUnformatted(tr("Always warm"));
+    help(tr("Materials, shader graphs and visual effects no map refers to (UI, ones only scripts create), or folders of them, e.g. "
+            "Assets/UI. Warmed up at first launch."));
+    int remove = -1;
+    for (size_t i = 0; i < w.alwaysWarm.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        char buffer[260];
+        std::snprintf(buffer, sizeof buffer, "%s", w.alwaysWarm[i].c_str());
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() * 2.0f);
+        if (ImGui::InputText("##path", buffer, sizeof buffer)) {
+            w.alwaysWarm[i] = buffer;
+            changed = true;
+        }
+        if (ImGui::BeginDragDropTarget()) {  // an asset from the Project window
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ME_ASSET")) {
+                if (const AssetInfo* info = assets_.find(*static_cast<const AssetId*>(payload->Data))) {
+                    w.alwaysWarm[i] = info->relative;
+                    changed = true;
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        ImGui::PopID();
+    }
+    if (remove >= 0) {
+        w.alwaysWarm.erase(w.alwaysWarm.begin() + remove);
+        changed = true;
+    }
+    if (ImGui::SmallButton(tr("Add path"))) {
+        w.alwaysWarm.push_back("Assets/");
+        changed = true;
+    }
+    int threads = static_cast<int>(w.threads);
+    if (ui::sliderInt(tr("Compile threads"), &threads, 0, 16, threads == 0 ? tr("automatic") : "%d", 0, 64)) {
+        w.threads = static_cast<uint32_t>(threads);
+        changed = true;
+    }
+    help(tr("Threads compiling pipelines in the background (0: the processor's threads less two, at most 8)."));
+    int limit = static_cast<int>(w.cacheLimitMB);
+    if (ui::sliderInt(tr("Cache size limit (MB)"), &limit, 16, 1024, "%d", 16, 4096)) {
+        w.cacheLimitMB = static_cast<uint32_t>(limit);
+        changed = true;
+    }
+    help(tr("A larger pipeline cache is not written: the next start begins a new one with only what it uses."));
+    changed |= ImGui::Checkbox(tr("Built-in screen"), &w.builtInScreen);
+    help(tr("The engine's \"Preparing shaders\" screen with a progress bar. Off: the game draws its own (C#: ShaderWarmup.IsRunning, "
+            "ShaderWarmup.Progress)."));
+
+    // this editor's cache (Library/ShaderCache) and pipelines
+    if (!scene_) return changed;
+    rhi::Device& device = scene_->device();
+    const rhi::PipelineCacheInfo cache = device.pipelineCacheInfo();
+    const rhi::PipelineStats st = device.pipelineStats();
+    ImGui::Spacing();
+    const double mb = static_cast<double>(cache.savedBytes ? cache.savedBytes : cache.loadedBytes) / 1048576.0;
+    ImGui::TextDisabled("%s", trf("Editor cache: {} ({:.1f} MB)", cache.status, mb).c_str());
+    ImGui::TextDisabled("%s", trf("Pipelines: {} made, {} during play, {} compiling; cache hits {}, misses {}", st.created, st.duringGameplay,
+                                  st.pending, st.cacheHits, st.cacheMisses)
+                                  .c_str());
+    ImGui::BeginDisabled(session_ != nullptr || toolWarmup_ != nullptr);
+    auto startWarmup = [&](uint32_t scope, const char* label) {
+        toolWarmup_ = std::make_unique<render::GameWarmup>();
+        ShaderWarmupSettings tool = w;
+        tool.firstLaunch = tool.background = tool.onMapLoad = false;
+        toolWarmup_->init({scene_, &projectMaps(), &assets_, project_.root, keysFile, tool, true});
+        toolWarmupStart_ = std::chrono::steady_clock::now();
+        toolWarmup_->begin(scope, "", label);
+    };
+    using render::ShaderWarmup;
+    if (ImGui::Button(tr("Clear cache"))) device.clearPipelineCache();
+    help(tr("Deletes this project's pipeline cache (Library/ShaderCache). Shaders compiled in this session stay until the editor restarts."));
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Warm up now")))
+        startWarmup(ShaderWarmup::kEngine | ShaderWarmup::kRecorded | ShaderWarmup::kAlwaysWarm | ShaderWarmup::kLoaded, "editor");
+    help(tr("Runs the warm-up of a game's first launch here (the time it takes is in the log)."));
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Simulate first launch"))) {
+        device.clearPipelineCache();
+        startWarmup(ShaderWarmup::kEngine | ShaderWarmup::kRecorded | ShaderWarmup::kAlwaysWarm, "first launch (simulated)");
+    }
+    help(tr("Clears the cache, then warms up as a game's first launch does. Pipelines this editor already made are not made again; "
+            "restart the editor after clearing for a true cold start."));
+    ImGui::EndDisabled();
+    if (toolWarmup_) ImGui::ProgressBar(toolWarmup_->progress(), ImVec2(-1, 0), toolWarmup_->warmup() ? toolWarmup_->warmup()->status().c_str() : "");
+    return changed;
+}
+
+}  // namespace me::editor

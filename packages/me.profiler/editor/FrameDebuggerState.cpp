@@ -182,6 +182,17 @@ void FrameDebuggerView::drawPipelineTab() {
         put(info.name + (pipelineAlive ? "" : std::string("  ") + tr("(destroyed since the capture)")));
         ImGui::SameLine();
         ImGui::TextDisabled("%s", info.createdAt.c_str());
+        // made in the captured frame on its thread: the frame paid for compiling it (docs/design/pipeline-cache.md)
+        if (info.createdFrame == capture_->frameNumber && info.compileMs >= 0.0) {
+            const std::string text = trf("Created in this frame ({:.1f} ms): a stutter the shader warm-up should prevent", info.compileMs);
+            ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "%s", text.c_str());
+            clip += text + "\n";
+        } else if (info.compileMs >= 0.0) {
+            ImGui::TextDisabled("%s", trf("Created in frame {} ({:.1f} ms, {}), key {:016x}", info.createdFrame, info.compileMs,
+                                          rhi::pipelinePhaseName(info.phase), info.key).c_str());
+        } else {
+            ImGui::TextDisabled("%s", trf("Compiled in the background (frame {}), key {:016x}", info.createdFrame, info.key).c_str());
+        }
         if (info.asset) {
             ImGui::SameLine();
             if (ImGui::SmallButton(trf("Open {}", assetName(info.asset)).c_str()))

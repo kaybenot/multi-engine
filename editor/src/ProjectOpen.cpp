@@ -289,7 +289,35 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
         },
         0.5f, false);
 
-    // 8. the editor is drawn under the progress screen until the scene view has its first pictures
+    // 8. the shader warm-up (docs/design/pipeline-cache.md): the project's pipeline cache (Library/ShaderCache)
+    // and the engine's pipelines for the editor's quality level, compiled side by side on the pipeline threads
+    task.add(
+        tr("Preparing shaders"), Where::Main,
+        [this, started = false, since = std::chrono::steady_clock::time_point{}, total = uint32_t{0}](EditorTask& t) mutable {
+            rhi::Device& device = scene_->device();
+            if (!started) {
+                started = true;
+                since = std::chrono::steady_clock::now();
+                device.setPipelineCacheDirectory(pathToUtf8(project_.libraryDir() / "ShaderCache"), "editor");
+                device.setPipelinePhase(rhi::PipelinePhase::Editing);
+                const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
+                scene_->setQuality(rs.quality(rs.defaultQuality));
+                scene_->setShadowSettings(rs.shadows);
+                scene_->prewarmEngine();
+                total = std::max(device.pendingPipelines(), 1u);
+                return Step::Wait;
+            }
+            const uint32_t pending = device.pendingPipelines();
+            t.setStepProgress(1.0f - static_cast<float>(pending) / static_cast<float>(total));
+            if (pending == 0 || std::chrono::steady_clock::now() - since > std::chrono::seconds(60)) {
+                device.savePipelineCache();
+                return Step::Done;
+            }
+            return Step::Wait;
+        },
+        1.0f);
+
+    // 9. the editor is drawn under the progress screen until the scene view has its first pictures
     // (meshes, textures and materials load in the background: SceneRenderer::loadingAssets())
     task.add(
         tr("Preparing the scene view"), Where::Main,

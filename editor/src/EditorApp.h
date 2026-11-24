@@ -39,6 +39,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
+#include "me/render/GameWarmup.h"
 #include "me/render/InputCollector.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/render/WorldView.h"
@@ -635,6 +636,10 @@ private:
     // Every cell's static models merged into one simplified mesh (Library/Imported), for far away.
     bool buildHlods(const MapDefinition& map);
     bool drawRendererFeatures(std::vector<RendererFeatureEntry>& list);  // Project Settings > Rendering
+    bool drawShaderWarmup(ShaderWarmupSettings& s);  // Project Settings > Rendering > Shader Warmup
+    // "Warm up now" / "Simulate first launch" of Shader Warmup (outside Play): runs in update()
+    std::unique_ptr<render::GameWarmup> toolWarmup_;
+    std::chrono::steady_clock::time_point toolWarmupStart_{};
     bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
     void drawPackageManager();
     void drawPackageDetails();
@@ -824,6 +829,10 @@ private:
     render::SceneView gameView_;
     render::ViewCuts gameCuts_;  // when the Game view's picture starts over (SceneView::cut)
     bool gameHasCamera_ = false;
+    // Play: the shader warm-up of the Game view (its map's materials, docs/design/pipeline-cache.md) and the
+    // material pipelines made during gameplay (Shader Warmup > Record Keys: ProjectSettings/PipelineKeys.txt at Stop)
+    std::unique_ptr<render::GameWarmup> playWarmup_;
+    std::vector<render::SceneRenderer::PipelineRecipe> playRecipes_;
     std::vector<render::DrawItem> gameItems_;
     ImGuiID sceneDockId_ = 0;  // the Game view opens as a tab next to the Scene view
 
