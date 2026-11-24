@@ -111,6 +111,10 @@ public:
     virtual bool paused() const { return false; }
     virtual void setPaused(bool /*paused*/) {}
     virtual float timeScale() const { return 1.0f; }
+    // Sends the server's performance statistics (tick time, tick rate, entities, players) to a player
+    // every `interval` seconds (0 = stop): the client reads them as Stat.ServerTickTime and the others.
+    // Off for everyone by default; the game decides who gets them (everyone, administrators).
+    virtual void sendServerStats(ClientId /*client*/, float /*interval*/) {}
     virtual void setTimeScale(float /*scale*/) {}
     // Saved games (me/runtime/SaveGames.h, C# SaveGames.SaveAsync / LoadAsync): a request carried out between
     // ticks; 0 = refused. requestStatus: 0 pending, 1 done, -1 failed (error set).

@@ -98,6 +98,7 @@ public:
     void waitIdle() override;
     uint64_t frameNumber() const override { return frameNumber_; }
     double lastTranslateMs() const override { return lastTranslateMs_; }
+    MemoryInfo memoryInfo() const override;
 
     // Translates a command list into a Vulkan command buffer (recording).
     void record(VkCommandBuffer cmd, const rhi::CommandList& list);
@@ -189,6 +190,8 @@ private:
     rhi::CommandList immediateCommands_;
     bool inImmediate_ = false;
     bool useDynamicRendering_ = true, useSync2_ = true;
+    bool memoryBudget_ = false;          // VK_EXT_memory_budget
+    bool calibratedTimestamps_ = false;  // VK_KHR / EXT_calibrated_timestamps
     bool debugUtils_ = false;  // VK_EXT_debug_utils is on: labels and object names reach the driver
     std::vector<std::pair<PassKey, VkRenderPass>> renderPasses_;
     struct FramebufferEntry {

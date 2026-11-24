@@ -97,6 +97,9 @@ enum class Format : uint32_t {
 bool isDepthFormat(Format f);
 bool hasStencil(Format f);
 uint32_t bytesPerPixel(Format f);  // uncompressed formats (4 for unknown ones)
+struct TextureDesc;
+/// About how much memory a texture takes: every mip, layer, slice and sample (no alignment or padding).
+uint64_t textureBytes(const TextureDesc& desc);
 
 // Image layouts (what a texture is ready for).
 enum class Layout : uint32_t {
@@ -670,6 +673,13 @@ public:
         double waitGpuMs = 0, acquireMs = 0, translateMs = 0, submitMs = 0, presentMs = 0;
     };
     const FrameTimes& frameTimes() const { return frameTimes_; }
+    /// GPU memory of the process (bytes): in use, and what the driver lets it use (0 = unknown). On
+    /// Vulkan from the allocator's heap budgets (exact with VK_EXT_memory_budget), on WebGPU the sum of
+    /// the buffers and textures the device made (the API has no budget).
+    struct MemoryInfo {
+        uint64_t used = 0, budget = 0;
+    };
+    virtual MemoryInfo memoryInfo() const { return {}; }
 
 protected:
     virtual Buffer createBufferImpl(const BufferDesc& desc) = 0;

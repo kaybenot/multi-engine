@@ -442,6 +442,11 @@ public:
     void setPrepassAlphaClip(bool on) { prepassAlphaClipForced_ = on; }
 
     const RenderStats& stats() const { return stats_; }
+    /// Puts the last frame into the performance statistics (me/core/Performance.h): draw calls,
+    /// triangles, render passes, the GPU time of every execution of the graph, shadows, the graph's
+    /// barriers and transient textures. The game client calls it after each frame (one view); the
+    /// editor for the view the player looks at.
+    void reportPerformance() const;
     // Visual effects (package me.vfx): what the last render() drew, why an effect cannot be shown.
     struct EffectStats {
         uint32_t effects = 0, systems = 0, particles = 0, lights = 0;

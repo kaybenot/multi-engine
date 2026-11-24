@@ -65,9 +65,13 @@ public:
     // editor before load(). Null in games and servers.
     static void setEditorApi(const void* api);
 
+    ~ManagedModule() override;
+
 private:
     ManagedModule() = default;
+    static void samplePerformance(void* user);  // perf::Sampler: the C# heap and garbage collections
     abi::ManagedExports exports_{};
+    double gcCount_ = -1, gcPauseMs_ = 0;
 };
 
 }  // namespace me

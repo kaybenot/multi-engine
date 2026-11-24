@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 20;
+inline constexpr uint32_t kApiVersion = 21;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -190,6 +190,33 @@ struct NativeApi {
     void (*profileArgValue)(double value);
     void (*profileEndAlloc)(int64_t bytes);       // ends the innermost zone with the managed bytes it allocated
     void (*profileCounter)(const char* name, double value);  // name from profileName
+    // v21: performance statistics (me/core/Performance.h, C# MultiEngine.Performance). Metric ids are
+    // perf::MetricId; -1 = none. Texts returned are kept for the whole process.
+    int32_t (*perfMetric)(const char* name, int32_t unit, int32_t kind, const char* group);
+    int32_t (*perfFind)(const char* name);
+    int32_t (*perfCount)();
+    const char* (*perfName)(int32_t id);
+    const char* (*perfGroup)(int32_t id);
+    int32_t (*perfInfo)(int32_t id);  // unit | kind << 8 | watch << 16
+    void (*perfSet)(int32_t id, double value);
+    void (*perfAdd)(int32_t id, double value);
+    float (*perfValue)(int32_t id);
+    double (*perfCurrent)(int32_t id);
+    int32_t (*perfStats)(int32_t id, uint32_t frames, float* out);  // average, min, max, median, p95, p99, low1, high1, samples
+    uint32_t (*perfHistory)(int32_t id, float* out, uint32_t capacity);
+    uint32_t (*perfFramesIn)(double seconds);
+    uint64_t (*perfFrames)();
+    int32_t (*perfWatch)(const char* zone);
+    void (*perfUnwatch)(const char* zone);
+    void (*perfSetSpikeThreshold)(float ms);
+    float (*perfSpikeThreshold)();
+    uint64_t (*perfSpikeCount)();
+    uint32_t (*perfSpikes)(void* out, uint32_t capacity);  // perf::Spike[]
+    uint32_t (*perfSummary)(char* buffer, uint32_t capacity, uint32_t frames);
+    int32_t (*perfWriteCsv)(const char* file, uint32_t frames);
+    void (*perfStartBenchmark)(double seconds, const char* file);
+    int32_t (*perfBenchmarkState)();  // 0 none, 1 running, 2 finished
+    void (*processSendServerStats)(void* process, uint32_t client, float interval);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
@@ -227,6 +254,9 @@ struct ManagedExports {
     int32_t (*pauseRequested)(int64_t handle, uint32_t client, int32_t pause);
     // v17: a paused server: code waiting after an await may go on (no tick).
     void (*idle)(int64_t handle);
+    // v21: once per frame (main thread, perf::frame): out[0] the C# heap in bytes, out[1] garbage
+    // collections so far, out[2] their total pause in ms. C# raises Performance.Spike here too.
+    void (*perfSample)(double* out);
 };
 
 // int Init(NativeApi* api, const char* gameAssemblyDirUtf8, ManagedExports* exports) — returns 0 on success.

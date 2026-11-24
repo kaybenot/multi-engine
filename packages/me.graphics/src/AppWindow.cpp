@@ -1,6 +1,7 @@
 #include "me/render/AppWindow.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -13,6 +14,7 @@
 
 #include "VulkanWindow.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/rendering/RenderingSettings.h"
 
 namespace me::render {
@@ -331,8 +333,22 @@ void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>&
     rhi::CommandList* commands = nullptr;
     uint32_t frameIndex = 0;
     if (!backend_->beginFrame(commands, frameIndex)) return;
+    const auto recordStart = std::chrono::steady_clock::now();
     if (renderScene) renderScene(*commands, frameIndex);
+    const double recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - recordStart).count();
     backend_->endFrame(ImGui::GetDrawData());
+    // performance statistics (me/core/Performance.h): where the frame's CPU time went in the backend
+    const rhi::Device::FrameTimes& ft = device().frameTimes();
+    perf::add(perf::Stat::WaitGpu, ft.waitGpuMs);
+    perf::add(perf::Stat::WaitSwapchain, ft.acquireMs);
+    perf::add(perf::Stat::WaitPresent, ft.presentMs);
+    perf::add(perf::Stat::CpuRender, recordMs + ft.translateMs + ft.submitMs);
+    if (memorySampleIn_-- <= 0) {  // twice a second at 60 FPS: the allocator's budgets are not free to read
+        memorySampleIn_ = 30;
+        const rhi::Device::MemoryInfo memory = device().memoryInfo();
+        perf::set(perf::Stat::GpuMemory, static_cast<double>(memory.used));
+        perf::set(perf::Stat::GpuBudget, static_cast<double>(memory.budget));
+    }
 }
 
 }  // namespace me::render

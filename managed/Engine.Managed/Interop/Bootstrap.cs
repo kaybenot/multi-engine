@@ -73,6 +73,7 @@ public static unsafe class Bootstrap
             exports->PlayerMoved = &PlayerMoved;
             exports->PauseRequested = &PauseRequested;
             exports->Idle = &Idle;
+            exports->PerfSample = &PerfSample;
 
             Log.Info($"C# ready ({RuntimeInformation.FrameworkDescription}): " +
                      string.Join(", ", s_game.Assemblies.Select(a => a.GetName().Name)));
@@ -82,6 +83,23 @@ public static unsafe class Bootstrap
         {
             Fail("Init", ex);
             return 1;
+        }
+    }
+
+    // Once per frame (perf::frame): the C# heap and garbage collections for the performance statistics.
+    [UnmanagedCallersOnly]
+    private static void PerfSample(double* values)
+    {
+        try
+        {
+            values[0] = GC.GetTotalMemory(false);
+            values[1] = GC.CollectionCount(0);  // every collection counts generation 0 too
+            values[2] = GC.GetTotalPauseDuration().TotalMilliseconds;
+            Performance.RaiseSpikes();
+        }
+        catch (Exception ex)
+        {
+            Fail("PerfSample", ex);
         }
     }
 

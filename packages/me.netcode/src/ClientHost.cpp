@@ -1,11 +1,13 @@
 #include "me/replication/ClientHost.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/ServerHost.h"  // combinedSchemaHash
@@ -38,8 +40,51 @@ ClientHost::ClientHost(TransportFactory connect, const ComponentRegistry& compon
     phase_ = Phase::Offline;
 }
 
+namespace {
+// The client that reports the performance statistics (the editor may run several clients).
+std::atomic<ClientHost*> g_perfClient{nullptr};
+}  // namespace
+
 ClientHost::~ClientHost() {
     listener_.reset();  // gameplay goes first: it may still look at the world / physics
+    ClientHost* self = this;
+    g_perfClient.compare_exchange_strong(self, nullptr);
+}
+
+void ClientHost::reportPerformance() {
+    ClientHost* none = nullptr;
+    if (g_perfClient.load(std::memory_order_relaxed) != this && !g_perfClient.compare_exchange_strong(none, this)) return;
+    perf::set(perf::Stat::Entities, static_cast<double>(world_.entityCount()));
+    TransportStats ts;
+    const bool connected = transport_ && transportUp_ && !closed_ && transport_->stats(1, ts);
+    if (!connected) {
+        for (perf::Stat s : {perf::Stat::Ping, perf::Stat::Jitter, perf::Stat::PacketLoss, perf::Stat::BytesIn, perf::Stat::BytesOut,
+                             perf::Stat::SnapshotAge, perf::Stat::InterpolationDelay})
+            perf::set(s, 0.0);
+        perfRate_ = {};
+        return;
+    }
+    // ping: commands confirmed by the server (what the player feels), else the transport's round trip
+    perf::set(perf::Stat::Ping, predictionStats_.roundTripMs > 0 ? predictionStats_.roundTripMs : ts.roundTripMs);
+    perf::set(perf::Stat::Jitter, ts.jitterMs);
+    perf::set(perf::Stat::PacketLoss, ts.lossPercent);
+    PerfRate& r = perfRate_;
+    if (r.start < 0) {
+        r.start = time_;
+        r.in = ts.bytesIn;
+        r.out = ts.bytesOut;
+    } else if (const double span = time_ - r.start; span >= 0.5) {
+        r.inRate = static_cast<float>(static_cast<double>(ts.bytesIn - std::min(ts.bytesIn, r.in)) / span);
+        r.outRate = static_cast<float>(static_cast<double>(ts.bytesOut - std::min(ts.bytesOut, r.out)) / span);
+        r.start = time_;
+        r.in = ts.bytesIn;
+        r.out = ts.bytesOut;
+    }
+    perf::set(perf::Stat::BytesIn, r.inRate);
+    perf::set(perf::Stat::BytesOut, r.outRate);
+    perf::set(perf::Stat::SnapshotAge, lastSnapshotAt_ >= 0 ? (time_ - lastSnapshotAt_) * 1000.0 : 0.0);
+    perf::set(perf::Stat::InterpolationDelay,
+              tickRate_ && latestTick_ ? std::max(0.0, (static_cast<double>(latestTick_) - renderTick_) * 1000.0 / tickRate_) : 0.0);
 }
 
 void ClientHost::setListener(std::unique_ptr<IClientListener> listener) { listener_ = std::move(listener); }
@@ -168,6 +213,10 @@ void ClientHost::releaseSimulated(const std::string& action) {
 
 void ClientHost::update(float dt) {
     time_ += dt;
+    struct Report {  // on every path out
+        ClientHost& host;
+        ~Report() { host.reportPerformance(); }
+    } report{*this};
     // timed holds end once game code has seen them (a short press is never lost on a slow frame)
     std::erase_if(simulated_, [&](const SimulatedHold& h) { return h.until > 0.0 && h.seen && time_ >= h.until; });
     // Local events: whatever is still queued is delivered and the frame ends, on every path out.
@@ -327,6 +376,19 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
                 // the clock goes on from where the server stopped (it did not tick meanwhile)
                 if (tick > latestTick_) latestTick_ = tick;
                 serverTickEstimate_ = std::max(serverTickEstimate_, static_cast<double>(tick));
+                break;
+            }
+            case Msg::ServerStats: {  // the server chose to send its statistics (IInstanceHost::sendServerStats)
+                const float tickMs = r.readFloat(), rate = r.readFloat(), target = r.readFloat();
+                const uint32_t entities = r.readU32(), players = r.readU32();
+                const float bytesPerClient = r.readFloat();
+                if (!r.ok() || g_perfClient.load(std::memory_order_relaxed) != this) break;
+                perf::set(perf::Stat::ServerTickTime, tickMs);
+                perf::set(perf::Stat::ServerTickRate, rate);
+                perf::set(perf::Stat::ServerTargetRate, target);
+                perf::set(perf::Stat::ServerEntities, entities);
+                perf::set(perf::Stat::ServerPlayers, players);
+                perf::set(perf::Stat::ServerBytesPerClient, bytesPerClient);
                 break;
             }
             case Msg::Reject: {
@@ -637,6 +699,7 @@ bool ClientHost::applySnapshot(BitReader& r) {
     ackDirty_ = true;
     mapReady_ = true;
     ++stats_.snapshotsApplied;
+    lastSnapshotAt_ = time_;
 
     for (EntityId e : moved) recordTransform(e, tick);
     if (listener_)

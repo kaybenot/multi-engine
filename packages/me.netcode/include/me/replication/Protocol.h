@@ -49,6 +49,8 @@ enum class Msg : uint8_t {
     CharacterAck = 25,     // unreliable: state of your character after your last processed command
     ChangeMap = 26,        // reliable: epoch, map name, map asset id, instance id, the instance's tick
     SimulationState = 27,  // reliable: u8 paused, f32 time scale, u32 the server's tick (on change and after Welcome)
+    ServerStats = 28,      // reliable: f32 tick ms, f32 ticks in the last second, f32 target rate, u32 entities, u32 players,
+                           // f32 bytes per second per client (only to clients the game chose: IInstanceHost::sendServerStats)
 };
 
 // One step of player movement (kCommandRate per second). Quantized the same way on both

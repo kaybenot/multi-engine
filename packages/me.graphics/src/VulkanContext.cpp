@@ -312,6 +312,30 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     qci.pQueuePriorities = &priority;
 
     std::vector<const char*> deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    {
+        // optional: memory budgets (performance statistics, the profiler's memory) and timestamps
+        // calibrated against the CPU clock (the profiler's GPU track)
+        uint32_t count = 0;
+        vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &count, nullptr);
+        std::vector<VkExtensionProperties> available(count);
+        vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &count, available.data());
+        auto has = [&](const char* name) {
+            for (const VkExtensionProperties& e : available)
+                if (std::strcmp(e.extensionName, name) == 0) return true;
+            return false;
+        };
+        if (apiVersion_ >= VK_API_VERSION_1_1 && has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+            deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            memoryBudget_ = true;
+        }
+        if (has(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
+            deviceExtensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+            calibratedTimestamps_ = true;
+        } else if (has(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
+            deviceExtensions.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+            calibratedTimestamps_ = true;
+        }
+    }
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = useDynamicRendering_ ? VK_TRUE : VK_FALSE;
     f13.synchronization2 = useSync2_ ? VK_TRUE : VK_FALSE;
@@ -365,6 +389,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     vmaFns.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
     VmaAllocatorCreateInfo aci{};
     if (caps_.tier == rhi::Tier::Full) aci.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    if (memoryBudget_) aci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     aci.vulkanApiVersion = apiVersion_;
     aci.physicalDevice = gpu_;
     aci.device = device_;
@@ -817,6 +842,21 @@ void VulkanContext::shutdown() {
     vkDestroyInstance(instance_, nullptr);
     instance_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
+}
+
+rhi::Device::MemoryInfo VulkanContext::memoryInfo() const {
+    MemoryInfo info;
+    if (!allocator_) return info;
+    const VkPhysicalDeviceMemoryProperties* props = nullptr;
+    vmaGetMemoryProperties(allocator_, &props);
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+    vmaGetHeapBudgets(allocator_, budgets);
+    for (uint32_t i = 0; i < props->memoryHeapCount; ++i) {
+        if (!(props->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+        info.used += budgets[i].usage;
+        info.budget += budgets[i].budget;
+    }
+    return info;
 }
 
 }  // namespace me::render

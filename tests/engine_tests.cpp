@@ -29,6 +29,7 @@
 #include "me/core/Input.h"
 #include "me/core/InputControls.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
 #include "me/maps/CellStreamer.h"
@@ -2465,6 +2466,157 @@ static void testProfilerDetails() {
     fs::remove(old);
 }
 
+// Performance statistics (me/core/Performance.h, docs/design/profiler-frame-debugger.md §7): metrics,
+// statistics and percentiles on known data, watched zones, spikes, CSV and benchmark files.
+namespace {
+void busyWait(double ms) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(ms);
+    while (std::chrono::steady_clock::now() < end) {}
+}
+}  // namespace
+
+static void testPerformance() {
+    namespace fs = std::filesystem;
+    // built-in statistics have their fixed ids and names
+    CHECK(perf::find("Frame time") == perf::id(perf::Stat::FrameTime));
+    CHECK(perf::find("Ping") == perf::id(perf::Stat::Ping));
+    CHECK(perf::info(perf::id(perf::Stat::ServerTickTime)).group == std::string("Server"));
+    // a metric: the same name gives the same id
+    const perf::MetricId m = perf::metric("Test: values", perf::Unit::Count, perf::Kind::Value, "Tests");
+    CHECK(m != perf::kNoMetric && perf::metric("Test: values") == m && perf::find("Test: values") == m);
+    perf::Stats s;
+    CHECK(!perf::stats(m, 0, s));  // no frames yet
+    for (int i = 1; i <= 100; ++i) {  // values 1..100, shuffled order must not matter
+        perf::set(m, static_cast<double>((i * 37) % 100 + 1));
+        perf::frame();
+    }
+    CHECK(perf::value(m) == static_cast<float>((100 * 37) % 100 + 1));
+    CHECK(perf::stats(m, 0, s) && s.samples == 100);
+    auto near = [](float a, double b) { return std::abs(a - b) < 1e-3; };
+    CHECK(near(s.average, 50.5) && near(s.min, 1) && near(s.max, 100));
+    CHECK(near(s.median, 50.5));   // between 50 and 51
+    CHECK(near(s.p95, 95.05));     // position 0.95 * 99 = 94.05: 95 + 0.05
+    CHECK(near(s.p99, 99.01));
+    CHECK(near(s.low1, 1) && near(s.high1, 100));  // 1% of 100 values: one each
+    // a window of the last 10 frames: values of i = 91..100
+    double sum = 0;
+    for (int i = 91; i <= 100; ++i) sum += (i * 37) % 100 + 1;
+    CHECK(perf::stats(m, 10, s) && s.samples == 10 && near(s.average, sum / 10));
+    float hist[8];
+    CHECK(perf::history(m, hist) == 8 && hist[7] == perf::value(m) && hist[6] == static_cast<float>((99 * 37) % 100 + 1));
+    // 1% low of 1000 values: the 10 lowest
+    for (int i = 0; i < 1000; ++i) {
+        perf::set(m, i < 10 ? 5.0 : 100.0);
+        perf::frame();
+    }
+    CHECK(perf::stats(m, 1000, s) && s.samples == 1000 && near(s.low1, 5) && near(s.high1, 100));
+    // the cost of the always-on part (budget: 0.05 ms per frame, docs/design/profiler-benchmark.md)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 2000; ++i) {
+            perf::set(perf::Stat::DrawCalls, i);
+            perf::add(perf::Stat::CpuRender, 0.1);
+            perf::frame();
+        }
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 2000.0;
+        std::printf("  perf::frame() with %u metrics: %.2f us\n", perf::count(), us);
+        CHECK(us < 50.0);
+    }
+    // per-frame sums and times
+    const perf::MetricId spawned = perf::metric("Test: spawned", perf::Unit::Count, perf::Kind::PerFrame, "Tests");
+    const perf::MetricId timed = perf::metric("Test: timed", perf::Unit::Milliseconds, perf::Kind::Time, "Tests");
+    perf::add(spawned, 2);
+    perf::add(spawned, 3);
+    { perf::Measure t(timed); busyWait(1.0); }
+    perf::frame();
+    CHECK(perf::value(spawned) == 5.0f && perf::value(timed) >= 0.9f);
+    perf::frame();
+    CHECK(perf::value(spawned) == 0.0f && perf::value(timed) == 0.0f);  // nothing added: 0
+    // watched zones: the time of a zone each frame without recording, nested ones counted once
+    CHECK(profiling::sink() == nullptr);
+    const perf::MetricId watched = perf::watch("Test watched zone");
+    CHECK(watched != perf::kNoMetric && profiling::sink() != nullptr);
+    {
+        ME_PROFILE_SCOPE("Test watched zone");
+        busyWait(1.0);
+        { ME_PROFILE_SCOPE("Test watched zone"); busyWait(1.0); }
+        { ME_PROFILE_SCOPE("Not watched"); busyWait(0.5); }
+    }
+    std::thread other([] {
+        ME_PROFILE_SCOPE("Test watched zone");
+        busyWait(1.0);
+    });
+    other.join();
+    perf::frame();
+    const float watchedMs = perf::value(watched);
+    CHECK(watchedMs >= 3.4f && watchedMs < 10.0f);  // 2.5 ms on this thread + 1 ms on the other
+    // spikes: a frame over the threshold, with the watched zone that made it long
+    perf::setSpikeThreshold(20.0f);
+    const uint64_t spikesBefore = perf::spikeCount();
+    perf::frame();
+    {
+        ME_PROFILE_SCOPE("Test watched zone");
+        busyWait(25.0);
+    }
+    perf::frame();
+    CHECK(perf::spikeCount() == spikesBefore + 1);
+    perf::Spike spike[1];
+    CHECK(perf::spikes(spike) == 1 && spike[0].frameMs > 20.0f && spike[0].zoneCount >= 1);
+    bool cause = false;
+    for (uint32_t i = 0; i < spike[0].zoneCount; ++i) cause |= spike[0].zones[i].metric == watched && spike[0].zones[i].ms >= 24.0f;
+    CHECK(cause);
+    perf::setSpikeThreshold(0);
+    perf::unwatch("Test watched zone");
+    CHECK(profiling::sink() == nullptr);  // no receiver left: zones cost one branch again
+    perf::frame();
+    CHECK(perf::value(watched) == 0.0f);
+    // text and files
+    const std::string line = perf::summary(100);
+    CHECK(line.find("FPS") != std::string::npos && line.find("frame") != std::string::npos);
+    const fs::path csv = fs::temp_directory_path() / "me_perf_test.csv";
+    std::string error;
+    CHECK(perf::writeCsv(csv, 20, &error));
+    {
+        std::ifstream in(csv);
+        std::string header, row;
+        std::getline(in, header);
+        int rows = 0;
+        while (std::getline(in, row)) ++rows;
+        CHECK(header.find("\"Frame time (ms)\"") != std::string::npos && header.find("\"Test: values\"") != std::string::npos && rows == 20);
+    }
+    fs::remove(csv);
+    // benchmark mode: every frame for a time, then the files
+    const fs::path bench = fs::temp_directory_path() / "me_perf_bench.csv";
+    fs::path benchSummary = bench;
+    benchSummary.replace_extension(".summary.csv");
+    perf::startBenchmark(0.05, bench);
+    CHECK(perf::benchmarkRunning() && !perf::benchmarkFinished());
+    int frames = 0;
+    while (!perf::benchmarkFinished() && frames < 10000) {
+        perf::set(m, frames);
+        busyWait(1.0);
+        perf::frame();
+        ++frames;
+    }
+    CHECK(perf::benchmarkFinished() && frames >= 20);
+    {
+        std::ifstream in(bench);
+        std::string header, row;
+        std::getline(in, header);
+        int rows = 0;
+        while (std::getline(in, row)) ++rows;
+        CHECK(rows >= frames - 2 && rows <= frames);  // the first frame starts it
+        std::ifstream sumFile(benchSummary);
+        std::string first, values;
+        std::getline(sumFile, first);
+        bool found = false;
+        while (std::getline(sumFile, values)) found |= values.rfind("\"Test: values\"", 0) == 0;
+        CHECK(first.rfind("metric,unit,group,average", 0) == 0 && found);
+    }
+    fs::remove(bench);
+    fs::remove(benchSummary);
+}
+
 // ---------------------------------------------------------------- events
 
 struct TestDamage {
@@ -4038,6 +4190,7 @@ int main(int argc, char** argv) {
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
         {"profiler details", testProfilerDetails},
+        {"performance", testPerformance},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},

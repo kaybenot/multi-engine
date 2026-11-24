@@ -12,6 +12,7 @@
 //    are known only then, so a pipeline is made (and cached) per combination it meets.
 //  - Push constants: a uniform block in group 0 with a dynamic offset into a per-frame ring.
 //  - Barriers and image layouts: nothing (WebGPU tracks them). Clears outside passes: clear passes.
+#include <atomic>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -233,6 +234,7 @@ public:
     void waitIdle() override;
     uint64_t frameNumber() const override { return frameNumber_; }
     double lastTranslateMs() const override { return lastTranslateMs_; }
+    MemoryInfo memoryInfo() const override { return {memoryBytes_.load(std::memory_order_relaxed), 0}; }
 
     /// WebGPU errors so far (validation, out of memory): logged as "[webgpu] ...".
     uint32_t errorCount() const { return errors_; }
@@ -308,6 +310,7 @@ private:
     uint64_t submits_ = 0;          // submits made so far
     uint64_t finishedSubmits_ = 0;  // the newest submit known done
     double lastTranslateMs_ = 0.0;
+    std::atomic<uint64_t> memoryBytes_{0};  // buffers and textures made (memoryInfo)
     uint32_t errors_ = 0;
     bool inFrame_ = false;
 

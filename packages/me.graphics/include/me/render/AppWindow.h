@@ -76,6 +76,7 @@ public:
     WindowBackend* backend() { return backend_.get(); }
 
 private:
+    int memorySampleIn_ = 0;
     SDL_Window* window_ = nullptr;
     std::unique_ptr<WindowBackend> backend_;
     std::string shaderDirectory_;

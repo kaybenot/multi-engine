@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/maps/Maps.h"
 #include "me/replication/ServerHost.h"
 
@@ -98,6 +99,7 @@ const std::vector<AdminCommandInfo>& adminCommands() {
         {"ban", "ban <player | account> [30m | 12h | 7d] [reason]", "Bans an account (forever without a duration) and kicks it where it plays (package me.auth)."},
         {"unban", "unban <account>", "Lifts a ban (package me.auth)."},
         {"bans", "bans", "Every ban (package me.auth)."},
+        {"performance", "perf", "Performance statistics: tick time and rate, entities, players, memory (the last 5 seconds)."},
         {"help", "help", "This list."},
         {"quit", "quit", "Stops the server (console only)."},
     };
@@ -108,6 +110,18 @@ json runAdminCommand(ServerHost& server, const json& command) {
     if (!command.is_object()) return fail("a command is a JSON object: {\"command\": \"status\"}");
     const std::string name = stringArgument(command, "command");
     if (name == "status" || name == "list_instances") return status(server);
+    if (name == "performance") {
+        const uint32_t frames = perf::framesIn(5.0);
+        json stats = json::object();
+        for (uint32_t i = 0; i < perf::count(); ++i) {
+            perf::Stats s;
+            const perf::MetricInfo& info = perf::info(static_cast<perf::MetricId>(i));
+            if (!perf::stats(static_cast<perf::MetricId>(i), frames, s) || (s.max == 0 && s.min == 0)) continue;
+            stats[info.name] = {{"unit", perf::unitName(info.unit)}, {"group", info.group}, {"average", s.average}, {"p95", s.p95},
+                                {"p99", s.p99}, {"max", s.max}};
+        }
+        return {{"ok", true}, {"summary", perf::summary(frames)}, {"stats", std::move(stats)}};
+    }
     if (name == "help") {
         json list = json::array();
         for (const AdminCommandInfo& c : adminCommands()) list.push_back({{"command", c.name}, {"console", c.usage}, {"description", c.description}});
@@ -190,6 +204,7 @@ std::optional<json> parseAdminCommand(std::string_view line, std::string* error)
     if (verb == "help" || verb == "?") return json{{"command", "help"}};
     if (verb == "quit" || verb == "exit" || verb == "stop") return json{{"command", "quit"}};
     if (verb == "status") return json{{"command", "status"}};
+    if (verb == "perf" || verb == "performance") return json{{"command", "performance"}};
     if (verb == "instances" || verb == "list_instances") return json{{"command", "list_instances"}};
     if (verb == "transfer" || verb == "transfer_player") {
         if (words.size() < 3) return usage("transfer_player");
@@ -250,6 +265,13 @@ std::string formatAdminAnswer(const json& command, const json& answer) {
         std::string out;
         for (const auto& c : answer["commands"])
             out += std::format("  {:<46} {}\n", c.value("console", std::string()), c.value("description", std::string()));
+        return out;
+    }
+    if (name == "performance") {
+        std::string out = answer.value("summary", std::string()) + "\n";
+        for (const auto& [metric, s] : answer["stats"].items())
+            out += std::format("  {:<28} avg {:>10.2f}  p95 {:>10.2f}  p99 {:>10.2f}  max {:>10.2f} {}\n", metric, s.value("average", 0.0),
+                               s.value("p95", 0.0), s.value("p99", 0.0), s.value("max", 0.0), s.value("unit", std::string()));
         return out;
     }
     if (name == "status" || name == "list_instances") {

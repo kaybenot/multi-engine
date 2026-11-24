@@ -2,6 +2,7 @@
 #include "me/runtime/SaveGames.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <format>
@@ -11,6 +12,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/replication/Protocol.h"
 #include "me/world/Builtins.h"
@@ -334,6 +336,12 @@ uint32_t ServerHost::epochOf(ClientId client) const {
 
 void ServerHost::tick() {
     ME_PROFILE_FRAME("Server");
+    const auto tickStart = std::chrono::steady_clock::now();
+    struct Report {  // on every path out
+        ServerHost& host;
+        std::chrono::steady_clock::time_point start;
+        ~Report() { host.reportPerformance(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()); }
+    } report{*this, tickStart};
     {
         ME_PROFILE_SCOPE("Network: receive");
         transport_.update();
@@ -373,6 +381,59 @@ void ServerHost::tick() {
         transport_.flush();
     }
     ME_PROFILE_COUNTER("Clients", connections_.size());
+}
+
+void ServerHost::reportPerformance(double tickMs) {
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    uint64_t bytes = 0;
+    size_t entities = 0;
+    for (const auto& i : instances_) {
+        bytes += i->stats().reliableBytes + i->stats().unreliableBytes;
+        entities += i->world().entityCount();
+    }
+    uint32_t players = 0;
+    for (const auto& [connection, c] : connections_) players += c.welcomed && !c.rejected ? 1 : 0;
+    PerfWindow& w = perfWindow_;
+    if (w.start < 0) {
+        w.start = now;
+        w.bytes = bytes;
+    }
+    ++w.ticks;
+    if (const double span = now - w.start; span >= 1.0) {
+        w.tickRate = static_cast<float>(w.ticks / span);
+        w.bytesPerClient = players ? static_cast<float>(static_cast<double>(bytes - std::min(bytes, w.bytes)) / span / players) : 0.0f;
+        w.start = now;
+        w.ticks = 0;
+        w.bytes = bytes;
+    }
+    perf::set(perf::Stat::ServerTickTime, tickMs);
+    perf::set(perf::Stat::ServerTickRate, w.tickRate);
+    perf::set(perf::Stat::ServerTargetRate, settings_.tickRate);
+    perf::set(perf::Stat::ServerEntities, static_cast<double>(entities));
+    perf::set(perf::Stat::ServerPlayers, players);
+    perf::set(perf::Stat::ServerBytesPerClient, w.bytesPerClient);
+    // the players the game chose get them too (a small reliable message)
+    for (auto& [connection, c] : connections_) {
+        if (c.statsInterval <= 0 || !c.welcomed || c.rejected || now < c.statsNext) continue;
+        c.statsNext = now + c.statsInterval;
+        BitWriter msg;
+        proto::writeMsg(msg, Msg::ServerStats);
+        msg.writeFloat(static_cast<float>(tickMs));
+        msg.writeFloat(w.tickRate);
+        msg.writeFloat(static_cast<float>(settings_.tickRate));
+        msg.writeU32(static_cast<uint32_t>(entities));
+        msg.writeU32(players);
+        msg.writeFloat(w.bytesPerClient);
+        proto::writeMsg(msg, Msg::End);
+        transport_.send(connection, Channel::Reliable, msg.bytes());
+    }
+}
+
+void ServerHost::sendServerStats(ClientId client, float interval) {
+    if (Connection* c = connectionOf(client)) {
+        c->statsInterval = std::max(interval, 0.0f) > 0 ? std::max(interval, 0.1f) : 0.0f;  // at most 10 a second
+        c->statsNext = 0;
+    }
 }
 
 void ServerHost::tickInstances() {

@@ -2,10 +2,12 @@
 //
 //   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--user-data FOLDER]
 //              [--rhi=vulkan|webgpu|webgpu-d3d11|webgpu-vulkan|webgpu-warp] [--tier=auto|full|compat]
-//              [--debug-markers] [--frame-capture]
+//              [--debug-markers] [--frame-capture] [--benchmark SECONDS FILE.csv]
 //
 // --debug-markers: pass names and object names reach the graphics API (graphics debuggers).
 // --frame-capture: frames can be captured for the Frame Debugger (every texture copyable).
+// --benchmark: keeps the performance statistics of every frame for SECONDS from the first frame,
+// writes them to FILE.csv (and the statistics of each metric to FILE.summary.csv) and quits.
 //
 // --connect: play on that server (a game with a dedicated server: Player > Game type multiplayer
 // or both), whatever Player > Start mode says.
@@ -57,6 +59,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Input.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
 #include "me/netcode/NetworkSettings.h"
@@ -198,6 +201,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
         else if (std::strcmp(argv[i], "--debug-markers") == 0) settings.context.debugMarkers = true;
         else if (std::strcmp(argv[i], "--frame-capture") == 0) settings.context.frameCapture = settings.context.debugMarkers = true;
+        else if (const int used = perf::benchmarkArgument(argc, argv, i)) i += used - 1;
         else if (std::string flagError; render::parseGraphicsFlag(argv[i], settings.context, &flagError) && !flagError.empty())
             logWarn("{}", flagError);
     }
@@ -310,7 +314,8 @@ int main(int argc, char** argv) {
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = !debugOverlay;
     })) {
-        if (session.quitRequested()) app.requestQuit();  // the game's menu: Session.Quit (ends after this frame)
+        if (session.quitRequested() || perf::benchmarkFinished()) app.requestQuit();  // Session.Quit, --benchmark done
+        perf::frame();  // performance statistics: the frame that ended goes into the ring
         ME_PROFILE_FRAME("Client");
         auto now = std::chrono::steady_clock::now();
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
@@ -453,9 +458,7 @@ int main(int argc, char** argv) {
         renderer.setShadowSettings(withShadowOverrides(rendering.shadows));  // C#: GraphicsSettings.ContactShadows, ...
         app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
         const render::RenderStats& rs = renderer.stats();
-        ME_PROFILE_COUNTER("Draw calls", rs.drawCalls);
-        ME_PROFILE_COUNTER("Triangles", rs.triangles);
-        if (rs.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", rs.gpuMs);
+        renderer.reportPerformance();  // draw calls, triangles, GPU time: statistics and profiler counters
         setLastFrameStats({rs.gpuMs, rs.drawCalls, rs.triangles});  // C#: GraphicsSettings.LastFrame
     }
 

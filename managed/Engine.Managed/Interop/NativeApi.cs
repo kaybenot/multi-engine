@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 20;
+    public const uint CurrentVersion = 21;
 
     public uint StructSize;
     public uint Version;
@@ -139,6 +139,57 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<double, void> ProfileArgValue;
     public delegate* unmanaged<long, void> ProfileEndAlloc;
     public delegate* unmanaged<byte*, double, void> ProfileCounter;
+    // v21: performance statistics (MultiEngine.Performance)
+    public delegate* unmanaged<byte*, int, int, byte*, int> PerfMetric;
+    public delegate* unmanaged<byte*, int> PerfFind;
+    public delegate* unmanaged<int> PerfCount;
+    public delegate* unmanaged<int, byte*> PerfName;
+    public delegate* unmanaged<int, byte*> PerfGroup;
+    public delegate* unmanaged<int, int> PerfInfo;
+    public delegate* unmanaged<int, double, void> PerfSet;
+    public delegate* unmanaged<int, double, void> PerfAdd;
+    public delegate* unmanaged<int, float> PerfValue;
+    public delegate* unmanaged<int, double> PerfCurrent;
+    public delegate* unmanaged<int, uint, float*, int> PerfStats;
+    public delegate* unmanaged<int, float*, uint, uint> PerfHistory;
+    public delegate* unmanaged<double, uint> PerfFramesIn;
+    public delegate* unmanaged<ulong> PerfFrames;
+    public delegate* unmanaged<byte*, int> PerfWatch;
+    public delegate* unmanaged<byte*, void> PerfUnwatch;
+    public delegate* unmanaged<float, void> PerfSetSpikeThreshold;
+    public delegate* unmanaged<float> PerfSpikeThreshold;
+    public delegate* unmanaged<ulong> PerfSpikeCount;
+    public delegate* unmanaged<NativeSpike*, uint, uint> PerfSpikes;
+    public delegate* unmanaged<byte*, uint, uint, uint> PerfSummary;
+    public delegate* unmanaged<byte*, uint, int> PerfWriteCsv;
+    public delegate* unmanaged<double, byte*, void> PerfStartBenchmark;
+    public delegate* unmanaged<int> PerfBenchmarkState;
+    public delegate* unmanaged<void*, uint, float, void> ProcessSendServerStats;
+}
+
+/// <summary>Mirrors me::perf::SpikeZone.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeSpikeZone
+{
+    public ushort Metric;
+    public float Ms;
+}
+
+[System.Runtime.CompilerServices.InlineArray(8)]
+internal struct NativeSpikeZones
+{
+    private NativeSpikeZone _first;
+}
+
+/// <summary>Mirrors me::perf::Spike.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeSpike
+{
+    public ulong Frame;
+    public float FrameMs;
+    public float ThresholdMs;
+    public uint ZoneCount;
+    public NativeSpikeZones Zones;
 }
 
 /// <summary>Mirrors me::EventChannelView: the still readable events of one type, oldest first.</summary>
@@ -176,6 +227,7 @@ internal unsafe struct ManagedExports
     public delegate* unmanaged<long, uint, uint, int, void> PlayerMoved;
     public delegate* unmanaged<long, uint, int, int> PauseRequested;
     public delegate* unmanaged<long, void> Idle;
+    public delegate* unmanaged<double*, void> PerfSample;
 }
 
 /// <summary>Mirrors me::abi::NativeInstanceInfo: one map instance of a server.</summary>

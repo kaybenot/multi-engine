@@ -5,6 +5,7 @@ add_library(me_core SHARED
     src/core/Log.cpp
     src/core/InputControls.cpp
     src/core/Profiler.cpp
+    src/core/Performance.cpp
     src/world/ComponentRegistry.cpp
     src/world/World.cpp
     src/world/EventBus.cpp

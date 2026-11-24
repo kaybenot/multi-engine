@@ -21,6 +21,11 @@ public:
         return true;
     }
     void disconnect(ConnectionId c) override { net_.closeFromServer(c); }
+    bool stats(ConnectionId c, TransportStats& out) const override {
+        if (!net_.linkStats(c, out)) return false;
+        std::swap(out.bytesIn, out.bytesOut);  // the server's side of the link
+        return true;
+    }
 
     std::deque<NetEvent> inbox_;
 
@@ -44,6 +49,7 @@ public:
         return true;
     }
     void disconnect(ConnectionId) override { net_.closeFromClient(link_); }
+    bool stats(ConnectionId, TransportStats& out) const override { return net_.linkStats(link_, out); }
 
     std::deque<NetEvent> inbox_;
 
@@ -95,6 +101,7 @@ void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel chann
 
     ++stats_.packetsSent;
     (toServer ? stats_.bytesToServer : stats_.bytesToClients) += data.size();
+    (toServer ? link.bytesToServer : link.bytesToClient) += data.size();
 
     double deliverAt;
     if (channel == Channel::Unreliable) {
@@ -118,6 +125,18 @@ void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel chann
     ev.channel = channel;
     ev.data.assign(data.begin(), data.end());
     inFlight_.push(InFlight{deliverAt, seq_++, linkId, toServer, std::move(ev)});
+}
+
+bool LoopbackNetwork::linkStats(ConnectionId linkId, TransportStats& out) const {
+    auto it = links_.find(linkId);
+    if (it == links_.end() || !it->second.open) return false;
+    // the simulated conditions are what a real network would measure
+    out.roundTripMs = static_cast<float>(conditions_.latencyMs * 2.0);
+    out.jitterMs = static_cast<float>(conditions_.jitterMs);
+    out.lossPercent = static_cast<float>(conditions_.lossPercent);
+    out.bytesIn = it->second.bytesToClient;
+    out.bytesOut = it->second.bytesToServer;
+    return true;
 }
 
 void LoopbackNetwork::transmitControl(ConnectionId linkId, bool toServer, NetEvent::Type type, double delay) {

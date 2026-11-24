@@ -22,6 +22,15 @@ struct NetEvent {
     std::vector<uint8_t> data;
 };
 
+// What a transport knows about a connection's quality (performance statistics: ping, jitter, loss).
+struct TransportStats {
+    float roundTripMs = 0;  // smoothed round trip (0 = not known)
+    float jitterMs = 0;     // variation of the round trip
+    float lossPercent = 0;  // packets lost (0..100)
+    uint64_t bytesIn = 0;   // received since the connection started (all connections for a client)
+    uint64_t bytesOut = 0;  // sent
+};
+
 // The only thing the engine knows about networking. Implementations:
 //  - LoopbackNetwork (in-memory, used by editor play mode and tests, with simulated lag/loss)
 //  - EnetServerTransport / EnetClientTransport (UDP, used by the game server and client)
@@ -37,6 +46,12 @@ public:
     virtual void update() {}
     // Push out everything queued by send(). Called at the end of every host update.
     virtual void flush() {}
+    // The quality of a connection (a client transport: its one connection). False when unknown.
+    virtual bool stats(ConnectionId connection, TransportStats& out) const {
+        (void)connection;
+        (void)out;
+        return false;
+    }
 };
 
 }  // namespace me

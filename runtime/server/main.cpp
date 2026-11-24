@@ -1,7 +1,7 @@
 // Dedicated game server (headless). Runs from a game build made by the editor:
 //
 //   <Game>Server.exe [--port 7777] [--bind 127.0.0.1] [--map Dungeon | --scene Assets/Scenes/X.scene]
-//                    [--profile [seconds]] [--db "<connection string>"] [--db-provider postgres]
+//                    [--profile [seconds]] [--benchmark SECONDS FILE.csv] [--db "<connection string>"] [--db-provider postgres]
 //                    [--auth-providers steam,ticket] [--allow-dev] [--allow-guest]
 //
 // --auth-providers: who may play (package me.auth) instead of Project Settings → Auth → build
@@ -15,6 +15,10 @@
 // --profile records what every tick does (package me.profiler) and writes Profiles/server-*.meprof
 // after the given number of seconds, or when the server stops. Open it in the editor
 // (Window > Analysis > Profiler).
+//
+// --benchmark keeps the performance statistics of every tick (tick time, tick rate, entities, players,
+// memory) for SECONDS, writes them to FILE.csv (and each statistic's average and percentiles to
+// FILE.summary.csv) and stops the server.
 //
 // --map: the map players start in (default: Project Settings > Maps); --scene: run one scene as a map.
 //
@@ -50,6 +54,7 @@
 
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
 #include "me/replication/ServerAdmin.h"
@@ -122,11 +127,12 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--admin-port") == 0 && i + 1 < argc) admin.port = static_cast<uint16_t>(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--admin-bind") == 0 && i + 1 < argc) admin.bindAddress = argv[++i];
         else if (std::strcmp(argv[i], "--admin-token-file") == 0 && i + 1 < argc) adminTokenFile = argv[++i];
+        else if (const int used = perf::benchmarkArgument(argc, argv, i)) i += used - 1;
         else if (std::strcmp(argv[i], "--profile") == 0) {
             profileSeconds = 0;
             if (i + 1 < argc && argv[i + 1][0] != '-') profileSeconds = std::atof(argv[++i]);
         } else {
-            std::printf("usage: %s [--port N] [--bind ADDRESS] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--verbose]\n"
+            std::printf("usage: %s [--port N] [--bind ADDRESS] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--benchmark SECONDS FILE.csv] [--verbose]\n"
                         "          [--admin-port N] [--admin-bind ADDRESS] [--admin-token-file FILE]\n"
                         "          [--db \"<connection string>\"] [--db-provider sqlite|postgres|mysql] [--user-data FOLDER]\n"
                         "          [--auth-providers LIST] [--allow-dev] [--allow-guest]\n", argv[0]);
@@ -257,7 +263,9 @@ int main(int argc, char** argv) {
     while (!g_stop) {
         runConsole();
         adminChannel.poll(server);
+        perf::frame();  // performance statistics: one frame per tick
         server.tick();
+        if (perf::benchmarkFinished()) g_stop = true;
         auto now = std::chrono::steady_clock::now();
         size_t players = server.clients().size();
         if (players != lastPlayers || now - lastReport > std::chrono::seconds(30)) {

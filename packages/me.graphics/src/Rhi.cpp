@@ -42,6 +42,16 @@ uint32_t bytesPerPixel(Format f) {
     }
 }
 
+uint64_t textureBytes(const TextureDesc& desc) {
+    uint64_t total = 0;
+    for (uint32_t m = 0; m < std::max(desc.mips, 1u); ++m) {
+        const uint64_t w = std::max(desc.width >> m, 1u), h = std::max(desc.height >> m, 1u);
+        const uint64_t d = desc.type == TextureType::Tex3D ? std::max(desc.depth >> m, 1u) : 1u;
+        total += w * h * d;
+    }
+    return total * std::max(desc.layers, 1u) * std::max(desc.samples, 1u) * bytesPerPixel(desc.format);
+}
+
 std::vector<uint8_t> readTexture(Device& device, Texture texture, uint32_t width, uint32_t height, Layout layout, Stages stages) {
     std::vector<uint8_t> out;
     const uint64_t bytes = uint64_t{width} * height * 4;

@@ -20,6 +20,7 @@
 #include "EditorApp.h"
 #include "EditorSettings.h"
 #include "LogBuffer.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/editor/Platform.h"
 #include "me/core/Log.h"
@@ -137,6 +138,7 @@ int main(int argc, char** argv) {
             SDL_SetWindowTitle(window.window(), title.c_str());
         }
 
+        perf::frame();  // performance statistics: the frame that ended goes into the ring
         ME_PROFILE_FRAME("Editor");
         auto now = std::chrono::steady_clock::now();
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);

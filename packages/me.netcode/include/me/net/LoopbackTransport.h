@@ -70,7 +70,9 @@ private:
         bool open = true;
         double lastReliableToServer = 0.0;
         double lastReliableToClient = 0.0;
+        uint64_t bytesToServer = 0, bytesToClient = 0;
     };
+    bool linkStats(ConnectionId link, TransportStats& out) const;
 
     void transmit(ConnectionId link, bool toServer, Channel channel, std::span<const uint8_t> data);
     void transmitControl(ConnectionId link, bool toServer, NetEvent::Type type, double delay);

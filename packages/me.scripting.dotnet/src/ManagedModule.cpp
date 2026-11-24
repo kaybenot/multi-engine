@@ -8,6 +8,7 @@
 
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/runtime/SaveGames.h"
@@ -354,6 +355,59 @@ const abi::NativeApi& nativeApi() {
         a.profileCounter = [](const char* name, double value) {
             if (profiling::Sink* s = profiling::sink()) s->counter(name, value);
         };
+        a.perfMetric = [](const char* name, int32_t unit, int32_t kind, const char* group) -> int32_t {
+            const perf::MetricId id = perf::metric(name ? name : "", static_cast<perf::Unit>(std::clamp(unit, 0, 5)),
+                                                   static_cast<perf::Kind>(std::clamp(kind, 0, 2)), group && *group ? group : "Game");
+            return id == perf::kNoMetric ? -1 : id;
+        };
+        a.perfFind = [](const char* name) -> int32_t {
+            const perf::MetricId id = perf::find(name ? name : "");
+            return id == perf::kNoMetric ? -1 : id;
+        };
+        a.perfCount = []() -> int32_t { return static_cast<int32_t>(perf::count()); };
+        a.perfName = [](int32_t id) { return perf::info(static_cast<perf::MetricId>(id)).name; };
+        a.perfGroup = [](int32_t id) { return perf::info(static_cast<perf::MetricId>(id)).group; };
+        a.perfInfo = [](int32_t id) -> int32_t {
+            const perf::MetricInfo& i = perf::info(static_cast<perf::MetricId>(id));
+            return static_cast<int32_t>(i.unit) | static_cast<int32_t>(i.kind) << 8 | (i.watch ? 1 << 16 : 0);
+        };
+        a.perfSet = [](int32_t id, double value) { perf::set(static_cast<perf::MetricId>(id), value); };
+        a.perfAdd = [](int32_t id, double value) { perf::add(static_cast<perf::MetricId>(id), value); };
+        a.perfValue = [](int32_t id) { return perf::value(static_cast<perf::MetricId>(id)); };
+        a.perfCurrent = [](int32_t id) { return perf::current(static_cast<perf::MetricId>(id)); };
+        a.perfStats = [](int32_t id, uint32_t frames, float* out) -> int32_t {
+            perf::Stats s;
+            const bool ok = perf::stats(static_cast<perf::MetricId>(id), frames, s);
+            const float values[] = {s.average, s.min, s.max, s.median, s.p95, s.p99, s.low1, s.high1, static_cast<float>(s.samples)};
+            std::memcpy(out, values, sizeof values);
+            return ok ? 1 : 0;
+        };
+        a.perfHistory = [](int32_t id, float* out, uint32_t capacity) {
+            return perf::history(static_cast<perf::MetricId>(id), std::span<float>(out, capacity));
+        };
+        a.perfFramesIn = [](double seconds) { return perf::framesIn(seconds); };
+        a.perfFrames = []() { return perf::frames(); };
+        a.perfWatch = [](const char* zone) -> int32_t {
+            const perf::MetricId id = perf::watch(zone ? zone : "");
+            return id == perf::kNoMetric ? -1 : id;
+        };
+        a.perfUnwatch = [](const char* zone) { perf::unwatch(zone ? zone : ""); };
+        a.perfSetSpikeThreshold = [](float ms) { perf::setSpikeThreshold(ms); };
+        a.perfSpikeThreshold = []() { return perf::spikeThreshold(); };
+        a.perfSpikeCount = []() { return perf::spikeCount(); };
+        a.perfSpikes = [](void* out, uint32_t capacity) { return perf::spikes(std::span<perf::Spike>(static_cast<perf::Spike*>(out), capacity)); };
+        a.perfSummary = [](char* buffer, uint32_t capacity, uint32_t frames) {
+            return static_cast<uint32_t>(perf::summary(buffer, capacity, frames));
+        };
+        a.perfWriteCsv = [](const char* file, uint32_t frames) -> int32_t {
+            std::string error;
+            if (perf::writeCsv(std::filesystem::path(reinterpret_cast<const char8_t*>(file ? file : "performance.csv")), frames, &error)) return 1;
+            logError("Performance.WriteCsv: {}", error);
+            return 0;
+        };
+        a.perfStartBenchmark = [](double seconds, const char* file) { perf::startBenchmark(seconds, std::filesystem::path(reinterpret_cast<const char8_t*>(file ? file : "benchmark.csv"))); };
+        a.perfBenchmarkState = []() -> int32_t { return perf::benchmarkFinished() ? 2 : perf::benchmarkRunning() ? 1 : 0; };
+        a.processSendServerStats = [](void* p, uint32_t client, float interval) { static_cast<IInstanceHost*>(p)->sendServerStats(client, interval); };
         a.componentSetCategory = [](void* reg, const char* name, const char* category) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setCategory(name ? name : "", category ? category : "") ? 1 : 0;
         };
@@ -499,7 +553,24 @@ std::unique_ptr<ManagedModule> ManagedModule::load(const std::filesystem::path& 
         if (error) *error = "managed Init failed (code " + std::to_string(rc) + "), see log above";
         return nullptr;
     }
+    perf::addSampler(&ManagedModule::samplePerformance, module.get());
     return module;
+}
+
+ManagedModule::~ManagedModule() { perf::removeSampler(&ManagedModule::samplePerformance, this); }
+
+void ManagedModule::samplePerformance(void* user) {
+    auto* m = static_cast<ManagedModule*>(user);
+    if (!m->exports_.perfSample) return;
+    double v[3] = {};
+    m->exports_.perfSample(v);
+    perf::set(perf::Stat::ManagedHeap, v[0]);
+    if (m->gcCount_ >= 0) {
+        perf::add(perf::Stat::GcCount, std::max(0.0, v[1] - m->gcCount_));
+        perf::add(perf::Stat::GcPause, std::max(0.0, v[2] - m->gcPauseMs_));
+    }
+    m->gcCount_ = v[1];
+    m->gcPauseMs_ = v[2];
 }
 
 bool ManagedModule::registerTypes(ComponentRegistry& components, RpcRegistry& rpcs) {

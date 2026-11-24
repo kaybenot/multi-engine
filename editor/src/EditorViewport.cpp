@@ -894,13 +894,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     }
     const render::RenderStats& stats = scene_->stats();
     setLastFrameStats({stats.gpuMs, stats.drawCalls, static_cast<uint64_t>(stats.triangles)});  // C#: GraphicsSettings.LastFrame (both views)
-    ME_PROFILE_COUNTER("Draw calls", stats.drawCalls);
-    ME_PROFILE_COUNTER("Triangles", stats.triangles);
-    ME_PROFILE_COUNTER("Instances", stats.instances);
-    ME_PROFILE_COUNTER("Shadow draw calls", stats.shadowDrawCalls);
-    ME_PROFILE_COUNTER("Shadow tiles rendered", stats.shadowViews);
-    if (stats.gpuMs >= 0) ME_PROFILE_COUNTER("GPU ms", stats.gpuMs);
-    if (stats.shadowGpuMs >= 0) ME_PROFILE_COUNTER("Shadow GPU ms", stats.shadowGpuMs);
+    scene_->reportPerformance();  // performance statistics and the profiler's counters (both views)
 }
 
 }  // namespace me::editor

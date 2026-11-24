@@ -141,6 +141,16 @@ public:
     void flush() override { enet_host_flush(host_); }
 
 private:
+    bool stats(ConnectionId connection, TransportStats& out) const override {
+        auto it = peers_.find(connection);
+        if (it == peers_.end()) return false;
+        const ENetPeer* peer = it->second;
+        out.roundTripMs = static_cast<float>(peer->roundTripTime);
+        out.jitterMs = static_cast<float>(peer->roundTripTimeVariance);
+        out.lossPercent = 100.0f * static_cast<float>(peer->packetLoss) / static_cast<float>(ENET_PEER_PACKET_LOSS_SCALE);
+        return true;
+    }
+
     static ConnectionId idOf(ENetPeer* peer) {
         return static_cast<ConnectionId>(reinterpret_cast<uintptr_t>(peer->data));
     }
@@ -231,6 +241,16 @@ public:
 
     void flush() override {
         if (host_) enet_host_flush(host_);
+    }
+
+    bool stats(ConnectionId, TransportStats& out) const override {
+        if (!host_ || !peer_ || !connected_) return false;
+        out.roundTripMs = static_cast<float>(peer_->roundTripTime);
+        out.jitterMs = static_cast<float>(peer_->roundTripTimeVariance);
+        out.lossPercent = 100.0f * static_cast<float>(peer_->packetLoss) / static_cast<float>(ENET_PEER_PACKET_LOSS_SCALE);
+        out.bytesIn = host_->totalReceivedData;
+        out.bytesOut = host_->totalSentData;
+        return true;
     }
 
 private:

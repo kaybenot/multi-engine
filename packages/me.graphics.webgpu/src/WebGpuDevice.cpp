@@ -13,6 +13,7 @@
 #include <windows.h>
 #endif
 
+#include "me/core/Profiler.h"
 #include "me/core/Log.h"
 
 namespace me::webgpu {
@@ -559,6 +560,7 @@ rhi::Buffer WebGpuDevice::createBufferImpl(const rhi::BufferDesc& desc) {
     auto* b = new BufferRec;
     b->size = desc.size;
     b->gpuSize = alignUp(std::max<uint64_t>(desc.size, 16), 16);
+    memoryBytes_.fetch_add(b->gpuSize, std::memory_order_relaxed);
     b->memory = desc.memory;
     b->usage = desc.usage;
     WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
@@ -591,6 +593,7 @@ rhi::Buffer WebGpuDevice::createBufferImpl(const rhi::BufferDesc& desc) {
 void WebGpuDevice::destroyBufferImpl(rhi::Buffer buffer) {
     BufferRec* b = rec<BufferRec>(buffer.value);
     if (!b) return;
+    memoryBytes_.fetch_sub(b->gpuSize, std::memory_order_relaxed);
     defer([this, b] {
         uploadBuffers_.erase(std::remove(uploadBuffers_.begin(), uploadBuffers_.end(), b), uploadBuffers_.end());
         readbackPending_.erase(std::remove(readbackPending_.begin(), readbackPending_.end(), b), readbackPending_.end());
@@ -657,6 +660,7 @@ rhi::Texture WebGpuDevice::createTextureImpl(const rhi::TextureDesc& desc) {
     auto* t = new TextureRec;
     t->desc = desc;
     t->desc.name = nullptr;
+    memoryBytes_.fetch_add(rhi::textureBytes(desc), std::memory_order_relaxed);
     t->format = toWgpu(desc.format);
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.label = sv(desc.name);
@@ -688,6 +692,7 @@ rhi::Texture WebGpuDevice::createTextureImpl(const rhi::TextureDesc& desc) {
 void WebGpuDevice::destroyTextureImpl(rhi::Texture texture) {
     TextureRec* t = rec<TextureRec>(texture.value);
     if (!t) return;
+    if (!t->external) memoryBytes_.fetch_sub(rhi::textureBytes(t->desc), std::memory_order_relaxed);
     defer([t] {
         if (!t->external) wgpuTextureDestroy(t->texture);
         wgpuTextureRelease(t->texture);
@@ -1704,9 +1709,14 @@ void WebGpuDevice::immediate(const std::function<void(rhi::CommandList&)>& recor
 // ================================================================================ frames
 
 bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) {
+    using Clock = std::chrono::steady_clock;
     FrameData& f = frames_[frameIndex_];
+    frameTimes_ = {};
     if (f.submitted) {
+        ME_PROFILE_WAIT("Wait for GPU");  // the frame that used this slot (kFramesInFlight ago)
+        const auto t0 = Clock::now();
         waitSubmit(f.done);
+        frameTimes_.waitGpuMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         finishSubmit(f.submit);
         f.submitted = false;
     }
@@ -1736,7 +1746,12 @@ bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex)
         surfaceDirty_ = false;
     }
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
-    wgpuSurfaceGetCurrentTexture(surface_, &st);
+    {
+        ME_PROFILE_WAIT("Acquire swapchain image");
+        const auto t0 = Clock::now();
+        wgpuSurfaceGetCurrentTexture(surface_, &st);
+        frameTimes_.acquireMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    }
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
         if (st.texture) wgpuTextureRelease(st.texture);
         surfaceDirty_ = true;
@@ -1755,8 +1770,12 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
     FrameData& f = frames_[frameIndex_];
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
     const auto t0 = std::chrono::steady_clock::now();
-    translate(f.commands, encoder, frameIndex_);
+    {
+        ME_PROFILE_SCOPE("Translate commands (WebGPU)");
+        translate(f.commands, encoder, frameIndex_);
+    }
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    frameTimes_.translateMs = lastTranslateMs_;
     // the UI on the swapchain image
     WGPUTextureView target = wgpuTextureCreateView(frameTexture_, nullptr);
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -1773,14 +1792,21 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
     wgpuRenderPassEncoderRelease(pass);
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, nullptr);
     wgpuCommandEncoderRelease(encoder);
+    const auto submitStart = std::chrono::steady_clock::now();
     f.submit = submit(commands);
+    frameTimes_.submitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();
     WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_WaitAnyOnly;
     cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
     f.done = wgpuQueueOnSubmittedWorkDone(queue_, cb);
     f.submitted = true;
 #ifndef __EMSCRIPTEN__
-    wgpuSurfacePresent(surface_);  // the browser presents the canvas when the frame's callback returns
+    {
+        ME_PROFILE_WAIT("Present");  // with vsync: may wait for the display
+        const auto presentStart = std::chrono::steady_clock::now();
+        wgpuSurfacePresent(surface_);  // the browser presents the canvas when the frame's callback returns
+        frameTimes_.presentMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count();
+    }
 #endif
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(frameTexture_);

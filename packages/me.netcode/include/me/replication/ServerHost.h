@@ -139,6 +139,7 @@ public:
     // the tick rate stays (clients interpolate as usual), players' own characters keep their speed.
     void setTimeScale(float scale) override;
     float timeScale() const override { return timeScale_; }
+    void sendServerStats(ClientId client, float interval) override;
 
     // ---- saved games (me/runtime/SaveGames.h)
     // The whole game, between ticks: every map instance (its world with entity ids, without what is
@@ -198,7 +199,17 @@ private:
         nlohmann::json carried;  // the player's entity on its way (saveEntity), null if none
         std::string spawn;       // where it appears
         bool restoring = false;  // going to its place in a loaded saved game (restores_)
+        float statsInterval = 0;  // sendServerStats: seconds between two, 0 = none
+        double statsNext = 0;
     };
+    // performance statistics (me/core/Performance.h) after each tick; the chosen clients get them too
+    void reportPerformance(double tickMs);
+    struct PerfWindow {
+        double start = -1;  // seconds (steady clock)
+        uint32_t ticks = 0;
+        uint64_t bytes = 0;
+        float tickRate = 0, bytesPerClient = 0;
+    } perfWindow_;
 
     void arrive(Connection& c);  // Ready: the player enters its instance
     // While instances tick: the queue of the instance this thread ticks (null otherwise: act now).

@@ -301,6 +301,14 @@ private:
     BitWriter outReliable_;
     BitWriter outUnreliable_;
     Stats stats_;
+    // performance statistics (me/core/Performance.h): the first client of the process reports them
+    void reportPerformance();
+    double lastSnapshotAt_ = -1;  // time_ when the newest state arrived
+    struct PerfRate {
+        double start = -1;
+        uint64_t in = 0, out = 0;
+        float inRate = 0, outRate = 0;
+    } perfRate_;
 
     // ---- prediction
     struct PredictedStep {

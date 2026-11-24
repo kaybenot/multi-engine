@@ -25,6 +25,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
 namespace me::render {
@@ -1836,6 +1837,45 @@ MaterialHandle SceneRenderer::builtinEffect(BuiltinEffect effect) const {
 // history like a camera cut, so it should be rare, and its size keeps the editor grid's lines in place.
 // Visual effects keep their particles in world space (they live across steps); their shaders and the
 // noise of terrain, water, clouds and fog add the origin back where world positions matter.
+void SceneRenderer::reportPerformance() const {
+    using perf::Kind;
+    using perf::Unit;
+    static const perf::MetricId instances = perf::metric("Instances", Unit::Count, Kind::Value, "Rendering");
+    static const perf::MetricId shadowDraws = perf::metric("Shadow draw calls", Unit::Count, Kind::Value, "Rendering");
+    static const perf::MetricId shadowTiles = perf::metric("Shadow tiles rendered", Unit::Count, Kind::Value, "Rendering");
+    static const perf::MetricId shadowGpu = perf::metric("Shadows GPU", Unit::Milliseconds, Kind::Value, "Rendering");
+    static const perf::MetricId barriers = perf::metric("Barriers", Unit::Count, Kind::Value, "Rendering");
+    static const perf::MetricId transient = perf::metric("Transient textures", Unit::Count, Kind::Value, "Rendering");
+    static const perf::MetricId pool = perf::metric("Render graph pool", Unit::Bytes, Kind::Value, "Memory");
+    perf::set(perf::Stat::DrawCalls, stats_.drawCalls);
+    perf::set(perf::Stat::Triangles, static_cast<double>(stats_.triangles));
+    perf::set(instances, stats_.instances);
+    perf::set(shadowDraws, stats_.shadowDrawCalls);
+    perf::set(shadowTiles, stats_.shadowViews);
+    perf::set(shadowGpu, std::max(stats_.shadowGpuMs, 0.0f));
+    // the GPU time of the frame: every execution of the graph, from its first pass to its last
+    double gpuMs = 0;
+    uint32_t passes = 0;
+    for (const RGExecutionInfo& e : graph_.lastFrame()) {
+        uint64_t first = UINT64_MAX, last = 0;
+        for (const RGPassInfo& p : e.passes) {
+            if (p.culled) continue;
+            ++passes;
+            if (p.gpuEndNs > p.gpuBeginNs) {
+                first = std::min(first, p.gpuBeginNs);
+                last = std::max(last, p.gpuEndNs);
+            }
+        }
+        if (last > first) gpuMs += static_cast<double>(last - first) * 1e-6;
+    }
+    perf::set(perf::Stat::GpuFrame, gpuMs);
+    perf::set(perf::Stat::RenderPasses, passes);
+    const RGStats& g = graph_.stats();
+    perf::set(barriers, g.barriers);
+    perf::set(transient, g.textures);
+    perf::set(pool, static_cast<double>(g.pooledBytes));
+}
+
 void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {
     applyAsyncLoads();
     // items whose mesh is still being read, or that have none, are left out; a mesh that could not be loaded is
