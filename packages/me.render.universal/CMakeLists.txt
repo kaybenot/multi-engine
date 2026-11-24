@@ -8,6 +8,9 @@ me_add_package(
     TARGET me_render
     SOURCES
         src/SceneRenderer.cpp
+        src/SceneRendererWarmup.cpp
+        src/ShaderWarmup.cpp
+        src/GameWarmup.cpp
         src/ClusteredForward.cpp
         src/Shadows.cpp
         src/WorldView.cpp
@@ -89,9 +92,19 @@ if(ME_BUILD_TESTS)
     add_dependencies(frame_capture_tests me_shaders)
     me_warnings(frame_capture_tests)
 
+    # The pipeline cache and the shader warm-up (docs/design/pipeline-cache.md): the cache file without
+    # a GPU; with one, the cache between runs and the warm-up's coverage of render_bench's scenes.
+    add_executable(pipeline_cache_tests tests/PipelineCacheTests.cpp)
+    target_include_directories(pipeline_cache_tests PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.terrain/render ${PROJECT_SOURCE_DIR}/packages/me.water/render
+                                                      ${PROJECT_SOURCE_DIR}/packages/me.vfx/render)
+    target_link_libraries(pipeline_cache_tests PRIVATE me_render me_terrain me_water me_vfx)
+    target_compile_definitions(pipeline_cache_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    add_dependencies(pipeline_cache_tests me_shaders)
+    me_warnings(pipeline_cache_tests)
+
     # --rhi=webgpu: the WebGPU backend (package me.graphics.webgpu) when it is built
     if(TARGET me_graphics_webgpu)
-        foreach(t render_tests render_bench frame_capture_tests)
+        foreach(t render_tests render_bench frame_capture_tests pipeline_cache_tests)
             target_link_libraries(${t} PRIVATE me_graphics_webgpu)
             target_compile_definitions(${t} PRIVATE ME_WEBGPU_BACKEND)
         endforeach()

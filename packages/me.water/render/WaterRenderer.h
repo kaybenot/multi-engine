@@ -63,6 +63,11 @@ public:
     void recordSurfaces(RenderGraph& graph, RGTexture color, RGTexture depth);
     // The camera under water: the water in front of everything (after recordSurfaces()).
     void recordUnderwater(RenderGraph& graph, RGTexture color, RGTexture depth);
+    // The shader warm-up (inside rhi::AsyncPipelines): the surface pipelines of these targets.
+    void prewarm(rhi::Format color, rhi::Format depth) {
+        surfacePipeline(color, depth);
+        underwaterPipeline(color);
+    }
 
 private:
     struct Buffer {

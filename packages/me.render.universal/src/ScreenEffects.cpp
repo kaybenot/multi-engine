@@ -75,6 +75,21 @@ bool ScreenEffects::createPlaceholder(Image& image, const char* name, float valu
     return true;
 }
 
+void ScreenEffects::prewarm(rhi::Format color, rhi::Format depth, uint32_t samples) {
+    if (!post_) return;
+    for (const char* e : {"screenpyramid.csDepthPyramid0", "screenpyramid.csDepthPyramid1", "screenhistory.csColorHistory0", "screenhistory.csColorHistory1"})
+        screenPipeline(e);
+    for (const char* e : {"screenfx.csGTAO", "screenfx.csAOBlur", "screenfx.csSSR", "shadowfx.csDepthRange", "shadowfx.csContactShadows"})
+        post_->computePipeline(e);
+    post_->graphicsPipeline("screenfx.psDepthOfField", color);
+    post_->graphicsPipeline("screenfx.psMotionBlur", color);
+    if (samples > 1) {
+        post_->graphicsPipeline("msaa.psResolvePrepass", kNormalFormat, depth);
+        post_->graphicsPipeline("msaa.psFarDepth", color, depth, false);
+        post_->graphicsPipeline("msaa.psResolve", color, depth);
+    }
+}
+
 bool ScreenEffects::init(rhi::Device& context, PostProcess* post, std::string* error) {
     ctx_ = &context;
     post_ = post;

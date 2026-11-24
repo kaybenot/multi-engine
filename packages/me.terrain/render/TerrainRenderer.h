@@ -69,6 +69,8 @@ public:
                      bool depthClamp);
 
     void invalidateTexture(uint64_t asset);  // a texture changed: rebuild the materials using it
+    // The shader warm-up (inside rhi::AsyncPipelines): the pipelines of these targets.
+    void prewarm(const ExtensionPrewarm& p);
 
     struct Stats {
         uint32_t terrains = 0, patches = 0, drawCalls = 0, shadowDrawCalls = 0;

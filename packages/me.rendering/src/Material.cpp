@@ -294,6 +294,8 @@ bool readMaterialFile(const fs::path& path, MaterialFile& out, std::string* erro
     const json texturesJson = j.value("textures", json::object());
     for (const auto& [key, value] : texturesJson.items())
         if (value.is_string()) out.textures[key] = AssetDatabase::idFromString(value.get<std::string>());
+    const std::string missing = j.value("missingPipeline", "");
+    out.missingPipeline = missing == "wait" ? 1 : missing == "skip" ? 2 : 0;
     return true;
 }
 
@@ -306,6 +308,7 @@ bool writeMaterialFile(const fs::path& path, const MaterialFile& material, std::
     for (const auto& [key, id] : material.textures) textures[key] = AssetDatabase::idToString(id);
     j["values"] = std::move(values);
     j["textures"] = std::move(textures);
+    if (material.missingPipeline) j["missingPipeline"] = material.missingPipeline == 2 ? "skip" : "wait";
     std::ofstream out(path, std::ios::trunc);
     if (!out) {
         if (error) *error = "cannot write " + path.string();

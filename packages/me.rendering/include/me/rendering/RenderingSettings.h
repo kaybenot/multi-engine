@@ -138,6 +138,40 @@ struct QualityLevel {
     nlohmann::json write() const;
 };
 
+/// What happens when a pipeline (a compiled shader for some targets and state) is needed during
+/// gameplay and has not been made yet (docs/design/pipeline-cache.md). Project default, C#
+/// Graphics.MissingPipelinePolicy, per material (.mat "missingPipeline").
+enum class MissingPipelinePolicy : uint8_t {
+    Wait,            ///< compile it now: correct picture, the frame may stutter
+    SkipUntilReady,  ///< compile it in the background; what uses it is not drawn until it is ready
+};
+
+/// Project Settings > Rendering > Shader Warmup: when the game makes its pipelines ahead of time.
+struct ShaderWarmupSettings {
+    /// A "preparing shaders" screen at start when the pipeline cache is empty or invalid (new GPU,
+    /// new driver, new game version): the engine's pipelines, the recorded keys, Always Warm.
+    bool firstLaunch = true;
+    /// Under the loading screen of every map: its materials, effects and one warm-up frame.
+    bool onMapLoad = true;
+    /// After start, in the background (the game runs meanwhile).
+    bool background = false;
+    MissingPipelinePolicy missingPipeline = MissingPipelinePolicy::Wait;
+    /// The editor's Play mode records the material pipelines made during gameplay into
+    /// ProjectSettings/PipelineKeys.txt; game builds warm them up (Content/PipelineKeys.txt).
+    bool recordKeys = true;
+    /// Shaders, materials and effects outside maps (UI, script-only), or folders of them
+    /// ("Assets/UI"): warmed up at first launch.
+    std::vector<std::string> alwaysWarm;
+    uint32_t threads = 0;          ///< threads compiling pipelines (0 = automatic)
+    uint32_t cacheLimitMB = 256;   ///< the pipeline cache file's size limit
+    /// The engine's own "Preparing shaders" screen (progress bar); off: the game draws its own (C# ShaderWarmup).
+    bool builtInScreen = true;
+
+    void read(const nlohmann::json& j);
+    nlohmann::json write() const;
+};
+const char* missingPipelinePolicyName(MissingPipelinePolicy policy);  // "wait", "skip"
+
 struct RenderingSettings {
     static constexpr const char* kSection = "Rendering";
     RenderPath renderPath = RenderPath::ClusteredForward;
@@ -153,6 +187,7 @@ struct RenderingSettings {
     // test how the game looks there).
     GraphicsApi graphicsApi = GraphicsApi::Auto;
     bool fullTier = true;
+    ShaderWarmupSettings shaderWarmup;
 
     RenderingSettings() : qualityLevels(defaultQualityLevels()) {}
     static std::vector<QualityLevel> defaultQualityLevels();  // Low, Medium, High, Ultra
@@ -208,6 +243,47 @@ struct GraphicsInfo {
 };
 void setGraphicsInfo(const GraphicsInfo& info);
 const GraphicsInfo& graphicsInfo();
+
+/// The shader warm-up and pipeline statistics as C# sees them (MultiEngine.ShaderWarmup,
+/// Graphics.PipelineStats; docs/design/pipeline-cache.md). Field for field in C# (ShaderWarmup.cs).
+struct ShaderWarmupStatus {
+    int32_t running = 0;          ///< a warm-up is in progress
+    float progress = 1.0f;        ///< 0..1 of the queued warm-ups
+    int32_t firstLaunch = 0;      ///< the pipeline cache was empty or invalid at start
+    uint32_t pending = 0;         ///< pipelines compiling now
+    uint64_t created = 0;         ///< pipelines made since start
+    uint64_t duringGameplay = 0;  ///< of them on the frame's thread while the game was played (stutters)
+    uint64_t cacheHits = 0, cacheMisses = 0;
+    uint32_t createdLastFrame = 0;
+    float createdLastFrameMs = 0;
+    uint64_t cacheBytes = 0;      ///< size of the pipeline cache on disk
+};
+/// What renders this process (the game client, the editor) fills in; a process without a renderer
+/// (the dedicated server) has none and the C# API does nothing.
+struct ShaderWarmupBridge {
+    void (*status)(ShaderWarmupStatus* out) = nullptr;
+    /// scope: 1 engine, 2 map (`map` = its name; "" the current one), 4 recorded keys, 8 Always Warm, 16 loaded materials.
+    uint64_t (*begin)(uint32_t scope, const char* map) = nullptr;
+    float (*progress)(uint64_t id) = nullptr;  ///< 1 when done
+    void (*cancel)(uint64_t id) = nullptr;
+    int32_t (*prewarm)(uint64_t asset) = nullptr;  ///< a material, shader graph or visual effect; 1 = queued
+    void (*clearCache)() = nullptr;
+    void (*setPolicy)(int32_t policy) = nullptr;   ///< MissingPipelinePolicy
+    int32_t (*policy)() = nullptr;
+};
+void setShaderWarmupBridge(const ShaderWarmupBridge* bridge);  ///< null: none (the bridge must outlive its use)
+const ShaderWarmupBridge* shaderWarmupBridge();
+
+/// Emitted into the game world when a warm-up has finished (C#: ShaderWarmupCompleted).
+struct ShaderWarmupCompleted {
+    uint32_t pipelines = 0;   ///< made while it ran
+    float seconds = 0;
+    uint32_t firstLaunch = 0; ///< it was the first-launch warm-up
+    uint32_t cancelled = 0;
+};
+inline constexpr const char* kShaderWarmupCompletedName = "MultiEngine.ShaderWarmupCompleted";
+class World;
+int32_t registerShaderWarmupEvent(World& world);  ///< the event type's id in that world
 
 const char* renderPathName(RenderPath path);        // "clusteredForward" (as saved)
 const char* shadowFilterName(ShadowFilter filter);  // "hardwarePCF" / "pcss" (as saved)

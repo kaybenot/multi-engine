@@ -270,6 +270,21 @@ void PostProcess::dropTarget(uint32_t target) {
     targets_.erase(it);
 }
 
+void PostProcess::prewarm(AntiAliasing aa, rhi::Format output, rhi::Format hdr) {
+    graphicsPipeline("post.psUber", output);
+    graphicsPipeline("post.psUber", hdr);  // into an intermediate image before FXAA / SMAA
+    graphicsPipeline("post.psEncode", output);
+    if (aa == AntiAliasing::FXAA) graphicsPipeline("post.psFxaa", output);
+    if (aa == AntiAliasing::SMAA) {
+        graphicsPipeline("post.psSmaaEdges", rhi::Format::RG8Unorm);
+        graphicsPipeline("post.psSmaaWeights", rhi::Format::RGBA8Unorm);
+        graphicsPipeline("post.psSmaaBlend", output);
+    }
+    for (const char* e : {"taa.csCameraMotion", "taa.csTaa", "sky.csTransmittance", "sky.csMultiScattering", "sky.csSkyView", "skycube.csSkyFaces",
+                          "skycube.csSkyPrefilter", "skycube.csSkyHarmonics", "skycube.csAerialPerspective"})
+        computePipeline(e);
+}
+
 rhi::ShaderModule PostProcess::module(const std::string& entry) {
     if (auto it = modules_.find(entry); it != modules_.end()) return it->second;
     const std::vector<uint32_t> code = readSpirv(shaderDirectory_ + "/" + entry + rhi::shaderFileSuffix(ctx_->caps()));

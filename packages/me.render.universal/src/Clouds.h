@@ -20,6 +20,8 @@ namespace me::render {
 
 class Clouds {
 public:
+    // The shader warm-up (inside rhi::AsyncPipelines, docs/design/pipeline-cache.md).
+    void prewarm(rhi::Format color) { applyPipeline(color); }
     static constexpr uint32_t kShapeSize = 64, kDetailSize = 32;
     static constexpr uint32_t kShadowSize = 256;
     static constexpr float kShadowExtent = 8000.0f;  // meters covered by the cloud shadow map

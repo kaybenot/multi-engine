@@ -93,6 +93,11 @@ public:
     };
 private:
     friend class Sky;
+public:
+    // The shader warm-up (inside rhi::AsyncPipelines, docs/design/pipeline-cache.md): the uber and
+    // anti-aliasing passes into `output`, temporal AA, the sky's tables (shared kernels).
+    void prewarm(AntiAliasing aa, rhi::Format output, rhi::Format hdr);
+private:
     friend class Fog;
     friend class Clouds;
     friend class Water;

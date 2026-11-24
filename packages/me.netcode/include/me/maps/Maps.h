@@ -17,6 +17,7 @@
 // it, in memory only (nothing is written until the maps are saved from the editor).
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -125,5 +126,11 @@ private:
 // cells: false for clients of a streaming map: only the cells' global part (the rest is streamed).
 std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const std::filesystem::path& root,
                                           std::vector<std::string>* warnings = nullptr, bool cells = true);
+
+// The assets of the given types that a map's scenes and cells refer to, following the prefabs they
+// place (once each). The shader warm-up asks for materials, shader graphs and visual effects
+// (docs/design/pipeline-cache.md). Ids the database does not know are skipped.
+std::vector<AssetId> mapAssetReferences(const MapDefinition& map, const std::filesystem::path& root, const AssetDatabase& assets,
+                                        std::initializer_list<AssetType> types);
 
 }  // namespace me

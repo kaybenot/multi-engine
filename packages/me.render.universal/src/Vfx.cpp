@@ -285,9 +285,30 @@ rhi::ResourceSet Vfx::allocateSet(rhi::ResourceSetPool* poolOut) {
 
 // ================================================================================== effects
 
+bool Vfx::effectReady(Effect& e) {
+    if (e.ready) return true;
+    for (size_t i = 0; i < e.init.size(); ++i)
+        if (!rhi::pipelineReady(e.init[i]) || !rhi::pipelineReady(e.update[i])) return false;
+    auto shaderReady = [&](ShaderHandle h) { return h == 0 || h >= renderer_->shaders_.size() || rhi::pipelineReady(renderer_->shaders_[h].pipeline); };
+    if (!shaderReady(e.propertyShader)) return false;
+    for (const auto& system : e.outputShaders)
+        for (ShaderHandle h : system)
+            if (!shaderReady(h)) return false;
+    e.ready = true;
+    return true;
+}
+
+bool Vfx::prewarm(uint64_t asset) {
+    rhi::AsyncPipelines async(*ctx_);
+    return effectFor(asset) != nullptr;
+}
+
 Vfx::Effect* Vfx::effectFor(uint64_t asset) {
     for (auto& e : effects_)
         if (e->asset == asset) return e->ok ? e.get() : nullptr;
+    // Visual effects never stall a frame: their pipelines compile in the background and the effect
+    // shows up when they are ready (effectReady). A warm-up made them ahead of time.
+    rhi::AsyncPipelines async(*ctx_);
     auto e = std::make_unique<Effect>();
     e->asset = asset;
     e->version = ++effectVersion_;
@@ -675,8 +696,9 @@ void Vfx::begin(const SceneView& view, uint32_t frameIndex, uint32_t target, con
         inst->entity = se.entity;
         inst->lastSeen = frame;
         if (!inst->effect) {
-            inst->effect = effectFor(se.asset);
-            if (!inst->effect) continue;
+            Effect* effect = effectFor(se.asset);
+            if (!effect || !effectReady(*effect)) continue;  // missing, or still compiling (shown when ready)
+            inst->effect = effect;
             if (!createInstance(*inst, se)) {
                 destroyInstance(*inst);
                 inst->effect = nullptr;

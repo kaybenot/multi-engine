@@ -214,6 +214,9 @@ SceneRenderer::~SceneRenderer() = default;
 bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirectory, std::string* error, uint32_t maxMaterials) {
     ctx_ = &context;
     rhi::Device& device = *ctx_;
+    // the start-up pipelines (built-in shaders, the modules' kernels) compile side by side on the
+    // pipeline threads; what init() runs right away (sky tables, noise) waits only for its own
+    rhi::AsyncPipelines async(device);
     const rhi::Caps& caps = device.caps();
     // the defaults within the tier too (setQuality / setShadowSettings limit what is set later)
     quality_ = tierLimits(quality_, caps.tier);
@@ -681,10 +684,11 @@ rhi::Pipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
     if (source != ShaderVertexSource::Mesh && !vfx_) return {};
     p.name = desc.name.empty() ? nullptr : desc.name.c_str();
     p.asset = desc.asset;
+    p.mode = desc.mode;
     return ctx_->createGraphicsPipeline(p);
 }
 
-rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle, uint64_t asset) {
+rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle, uint64_t asset, bool background) {
     rhi::Device& device = *ctx_;
     rhi::ShaderModule vs = createModule(device, shader.vertexSpirv, shader.name + " (vertex)");
     rhi::ShaderModule ps = createModule(device, shader.fragmentSpirv, shader.name + " (fragment)");
@@ -700,6 +704,7 @@ rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, 
     }
     d.state = shader.state;
     d.vertexSource = shader.state.vertexSource;
+    if (background) d.mode = rhi::PipelineMode::Background;
     if (shader.state.fullScreen) {
         d.meshes = false;
         d.depth = rhi::Format::Undefined;
@@ -712,9 +717,32 @@ rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, 
 }
 
 rhi::Pipeline SceneRenderer::pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples) {
-    samples = std::max(1u, samples);
     if (material >= materials_.size() || !materials_[material].alive) material = 0;
-    const ShaderHandle handle = materials_[material].shader;
+    return variantFor(materials_[material].shader, color, depth, depthTest, depthWrite, cull, samples, backgroundFor(material));
+}
+
+bool SceneRenderer::backgroundFor(MaterialHandle material) const {
+    return ctx_->pipelinePhase() == rhi::PipelinePhase::Gameplay && material < materials_.size() && skipsMissing(material);
+}
+
+void SceneRenderer::recordRecipe(const GpuShader& s, PipelineRecipe::Kind kind, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite,
+                                 int cull, uint32_t samples) {
+    if (!recipeRecorder_ || !s.asset || ctx_->pipelinePhase() != rhi::PipelinePhase::Gameplay) return;
+    PipelineRecipe r;
+    r.shader = s.asset;
+    r.kind = kind;
+    r.color = color;
+    r.depth = depth;
+    r.depthTest = depthTest;
+    r.depthWrite = depthWrite;
+    r.cull = cull;
+    r.samples = samples;
+    recipeRecorder_(r);
+}
+
+rhi::Pipeline SceneRenderer::variantFor(ShaderHandle handle, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
+                                        bool background) {
+    samples = std::max(1u, samples);
     if (handle >= shaders_.size() || !shaders_[handle].alive) return {};
     GpuShader& s = shaders_[handle];
     const bool fullScreen = s.meta->state.fullScreen;
@@ -750,17 +778,19 @@ rhi::Pipeline SceneRenderer::pipelineFor(MaterialHandle material, rhi::Format co
         d.depthWrite = depthWrite;
         d.cull = cull;
         d.samples = samples;
+        if (background) d.mode = rhi::PipelineMode::Background;
         v.pipeline = createPipeline(d);
     }
     device.destroyShader(vs);
     device.destroyShader(ps);
     v.failed = !v.pipeline;
     if (v.failed) logWarn("shader '{}': no pipeline for these targets", s.meta->name);
+    else recordRecipe(s, PipelineRecipe::Kind::Variant, color, depth, depthTest, depthWrite, cull, samples);
     s.variants.push_back(v);
     return v.pipeline;
 }
 
-rhi::Pipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle) {
+rhi::Pipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive) return {};
     GpuShader& s = shaders_[handle];
     // particles: only mesh particles cast shadows (quads and trails do not)
@@ -793,11 +823,13 @@ rhi::Pipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle) {
     d.depth = format;
     d.shadow = true;
     d.vertexSource = source;
+    if (background) d.mode = rhi::PipelineMode::Background;
     if (vs && (ps || !clip)) s.shadowPipeline = createPipeline(d);
     device.destroyShader(vs);
     device.destroyShader(ps);
     s.shadowFailed = !s.shadowPipeline;
     if (s.shadowFailed) logWarn("shader '{}': no shadow pipeline (it casts no shadows)", meta.name);
+    else recordRecipe(s, PipelineRecipe::Kind::Shadow, rhi::Format::Undefined, format, -1, -1, -1, 1);
     return s.shadowPipeline;
 }
 
@@ -814,7 +846,7 @@ uint32_t SceneRenderer::msaaSamples() const {
     return 1;
 }
 
-rhi::Pipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t samples) {
+rhi::Pipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || prepassSpirv_.empty()) return {};
     GpuShader& s = shaders_[handle];
     // alpha-clipped shaders only when screen-space global illumination asks for them (docs/design/ssgi.md
@@ -846,11 +878,13 @@ rhi::Pipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t sa
         d.depth = kDepthFormat;
         d.depthWrite = 1;
         d.samples = 1u << slot;
+        if (background) d.mode = rhi::PipelineMode::Background;
         s.prepassPipeline[slot] = createPipeline(d);
     }
     device.destroyShader(vs);
     device.destroyShader(ps);
     s.prepassFailed[slot] = !s.prepassPipeline[slot];
+    if (s.prepassPipeline[slot]) recordRecipe(s, PipelineRecipe::Kind::Prepass, ScreenEffects::kNormalFormat, kDepthFormat, -1, 1, -1, 1u << slot);
     return s.prepassPipeline[slot];
 }
 
@@ -875,8 +909,8 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {
         const DrawItem& head = sorted_[first];
         const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
         const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
-        const rhi::Pipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader, c.samples) : rhi::Pipeline{};
-        if (pipeline) {
+        const rhi::Pipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
+        if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
             if (pipeline != boundPipeline) {
                 cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
                 boundPipeline = pipeline;
@@ -1314,7 +1348,7 @@ rhi::Sampler SceneRenderer::samplerFor(SamplerFilter filter, SamplerWrap wrap) c
 
 // ================================================================================== shaders & materials
 
-ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error) {
+ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error, bool background) {
     auto it = shadersByAsset_.find(assetId);
     if (it != shadersByAsset_.end()) return it->second;
     auto meta = std::make_shared<CompiledShader>();
@@ -1325,12 +1359,13 @@ ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error) {
         if (error) *error = "the shader graph was compiled without its WebGPU stages (reimport it)";
     } else if (ctx_->caps().backend != rhi::Backend::WebGPU && ctx_->caps().tier == rhi::Tier::Compat && !meta->useCompatStages()) {
         if (error) *error = "the shader graph was compiled without the Compat tier's stages (reimport it)";
-    } else if (rhi::Pipeline pipeline = createShaderPipeline(*meta, error, kNoShader, assetId)) {
+    } else if (rhi::Pipeline pipeline = createShaderPipeline(*meta, error, kNoShader, assetId, background)) {
         GpuShader s;
         s.meta = meta;
         s.pipeline = pipeline;
         s.asset = assetId;
         s.alive = true;
+        recordRecipe(s, PipelineRecipe::Kind::Main, kHdrFormat, kDepthFormat, -1, -1, -1, 1);
         handle = static_cast<ShaderHandle>(shaders_.size());
         for (ShaderHandle i = 1; i < shaders_.size(); ++i)
             if (!shaders_[i].alive && !shaders_[i].pipeline) {
@@ -1408,11 +1443,14 @@ MaterialHandle SceneRenderer::materialFor(uint64_t assetId) {
         error = "not a material or shader graph";
     } else if (file.shader == 0) {
         error = "the material has no shader graph";
-    } else if (ShaderHandle shader = shaderFor(file.shader, &error)) {
+    } else if (ShaderHandle shader = shaderFor(file.shader, &error,
+                                              ctx_->pipelinePhase() == rhi::PipelinePhase::Gameplay &&
+                                                  (file.missingPipeline == 2 || (file.missingPipeline == 0 && missingPolicy_ == MissingPipelinePolicy::SkipUntilReady)))) {
         handle = allocMaterial();
         GpuMaterial& m = materials_[handle];
         m = GpuMaterial{};
         m.shader = shader;
+        m.missingPipeline = file.missingPipeline;
         m.values = std::move(file);
         m.asset = assetId;
         m.alive = true;
@@ -3300,7 +3338,8 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
         (void)transparentPass;
         if (materials_[mat].textures) {
             const rhi::Pipeline pipeline = pipelineFor(mat, colorFormat, c.depthFormat, -1, -1, -1, c.samples);
-            if (pipeline) {
+            // SkipUntilReady: not drawn while its pipeline compiles (one atomic load, only for such materials)
+            if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
                 if (pipeline != boundPipeline) {
                     cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
                     boundPipeline = pipeline;
@@ -3678,8 +3717,8 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
             while (!skinnedItem(shadowCasters_[k]) && last < end && sameDraw(shadowCasters_[k], shadowCasters_[last])) ++last;
             const MaterialHandle mat = head.material;
             const GpuMaterial& material = materials_[mat];
-            const rhi::Pipeline pipeline = material.textures ? shadowPipelineFor(material.shader) : rhi::Pipeline{};
-            if (pipeline) {
+            const rhi::Pipeline pipeline = material.textures ? shadowPipelineFor(material.shader, backgroundFor(mat)) : rhi::Pipeline{};
+            if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
                 if (pipeline != bound) {
                     cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
                     bound = pipeline;

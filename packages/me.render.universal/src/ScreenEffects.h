@@ -20,6 +20,9 @@ namespace me::render {
 
 class ScreenEffects {
 public:
+    // The shader warm-up (inside rhi::AsyncPipelines, docs/design/pipeline-cache.md): the effects'
+    // pipelines for these targets (MSAA resolves only with samples > 1).
+    void prewarm(rhi::Format color, rhi::Format depth, uint32_t samples);
     static constexpr rhi::Format kNormalFormat = rhi::Format::RGBA16Float;
 
     // Placeholders (no occlusion, no reflections) are made even without post-processing.

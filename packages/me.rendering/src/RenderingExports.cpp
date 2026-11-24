@@ -84,3 +84,35 @@ extern "C" ME_EXPORT void meRenderingLastFrame(float* out3) {
     out3[1] = static_cast<float>(s.drawCalls);
     out3[2] = static_cast<float>(s.triangles);
 }
+
+// The shader warm-up (ShaderWarmupBridge, docs/design/pipeline-cache.md): no-ops without a renderer.
+extern "C" ME_EXPORT void meShaderWarmupStatus(ShaderWarmupStatus* out) {
+    if (!out) return;
+    *out = ShaderWarmupStatus{};
+    if (const ShaderWarmupBridge* b = shaderWarmupBridge(); b && b->status) b->status(out);
+}
+extern "C" ME_EXPORT uint64_t meShaderWarmupBegin(uint32_t scope, const char* map) {
+    const ShaderWarmupBridge* b = shaderWarmupBridge();
+    return b && b->begin ? b->begin(scope, map ? map : "") : 0;
+}
+extern "C" ME_EXPORT float meShaderWarmupProgress(uint64_t id) {
+    const ShaderWarmupBridge* b = shaderWarmupBridge();
+    return b && b->progress && id ? b->progress(id) : 1.0f;
+}
+extern "C" ME_EXPORT void meShaderWarmupCancel(uint64_t id) {
+    if (const ShaderWarmupBridge* b = shaderWarmupBridge(); b && b->cancel && id) b->cancel(id);
+}
+extern "C" ME_EXPORT int32_t meShaderWarmupPrewarm(uint64_t asset) {
+    const ShaderWarmupBridge* b = shaderWarmupBridge();
+    return b && b->prewarm ? b->prewarm(asset) : 0;
+}
+extern "C" ME_EXPORT void meShaderWarmupClearCache() {
+    if (const ShaderWarmupBridge* b = shaderWarmupBridge(); b && b->clearCache) b->clearCache();
+}
+extern "C" ME_EXPORT int32_t meRenderingGetMissingPipelinePolicy() {
+    const ShaderWarmupBridge* b = shaderWarmupBridge();
+    return b && b->policy ? b->policy() : 0;
+}
+extern "C" ME_EXPORT void meRenderingSetMissingPipelinePolicy(int32_t policy) {
+    if (const ShaderWarmupBridge* b = shaderWarmupBridge(); b && b->setPolicy) b->setPolicy(policy == 1 ? 1 : 0);
+}

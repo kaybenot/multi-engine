@@ -146,6 +146,9 @@ struct MaterialFile {
     AssetId shader = 0;
     std::map<std::string, std::array<float, 4>> values;
     std::map<std::string, AssetId> textures;
+    /// When its pipeline is not compiled yet during gameplay (docs/design/pipeline-cache.md): 0 the
+    /// project's policy, 1 wait (compile now), 2 skip (not drawn until compiled). .mat "missingPipeline".
+    uint8_t missingPipeline = 0;
 };
 
 // Built-in materials: reserved asset ids (never files), shown in material pickers like read-only assets.

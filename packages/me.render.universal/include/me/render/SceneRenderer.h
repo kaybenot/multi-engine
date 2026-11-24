@@ -72,6 +72,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -299,6 +300,7 @@ public:
     void setMeshLoader(MeshLoader loader) { loader_ = std::move(loader); }
     void setAssetLoader(AssetLoader loader) { assetLoader_ = std::move(loader); }
     rhi::Device& device() { return *ctx_; }
+    rhi::Device* devicePtr() const { return ctx_; }  // null before init()
     // Meshes and textures read on a worker thread instead of inside the frame (the editor turns it
     // on; the loaders must then be safe to call from that thread). Until a mesh is there, meshFor()
     // returns kMeshLoading and items with it are not drawn (the scene appears object by object
@@ -441,6 +443,48 @@ public:
     /// them on by itself; docs/design/ssgi.md §2.2).
     void setPrepassAlphaClip(bool on) { prepassAlphaClipForced_ = on; }
 
+    // ---- shader warm-up (docs/design/pipeline-cache.md): pipelines made before they are needed.
+    // Every prewarm* call returns at once; the pipelines compile on the pipeline threads
+    // (rhi::Device::pendingPipelines()). A frame that needs one earlier waits for it at submit.
+    /// The engine's pipelines for the current quality level, shadow settings and MSAA: sky, fog,
+    /// clouds, post-processing, screen effects, GI, extensions (terrain, water).
+    void prewarmEngine();
+    /// A material or shader graph asset: the pipelines that draw it with the current settings (main,
+    /// MSAA variant, prepass, shadow casters). False when it cannot be loaded.
+    bool prewarmMaterial(uint64_t assetId);
+    /// A visual effect asset: its kernels and the shaders of its outputs. False when it cannot be loaded.
+    bool prewarmEffect(uint64_t assetId);
+    /// Every material loaded so far, again (after the settings changed: new MSAA, shadows, effects).
+    void prewarmLoadedMaterials();
+    /// What in the current settings decides which pipelines exist (MSAA, shadows, prepass effects,
+    /// quality): when it changes, the warm-up runs again for the new variants.
+    uint64_t pipelineSettingsHash() const;
+
+    /// A pipeline of a shader asset in a form that survives restarts (ProjectSettings/PipelineKeys.txt):
+    /// what the warm-up replays for variants that cannot be known from the settings alone.
+    struct PipelineRecipe {
+        enum class Kind : uint8_t { Main, Variant, Prepass, Shadow };
+        uint64_t shader = 0;  ///< the shader graph asset
+        Kind kind = Kind::Main;
+        rhi::Format color = rhi::Format::Undefined, depth = rhi::Format::Undefined;
+        int depthTest = -1, depthWrite = -1, cull = -1;
+        uint32_t samples = 1;
+        bool operator==(const PipelineRecipe&) const = default;
+    };
+    /// One line: "<shader id> main|variant|prepass|shadow <color> <depth> <depthTest> <depthWrite> <cull> <samples>".
+    static std::string recipeText(const PipelineRecipe& recipe);
+    static bool parseRecipe(std::string_view line, PipelineRecipe& out);
+    /// Makes the pipeline of a recipe (false: the shader is gone or cannot be loaded; skipped quietly).
+    bool prewarmRecipe(const PipelineRecipe& recipe);
+    /// Called with the recipe of every material pipeline made while the device is in
+    /// rhi::PipelinePhase::Gameplay (the editor's Play mode records them for the warm-up).
+    void setRecipeRecorder(std::function<void(const PipelineRecipe&)> recorder) { recipeRecorder_ = std::move(recorder); }
+
+    /// What happens when a material's pipeline is missing during gameplay (the project's default;
+    /// materials can override it, .mat "missingPipeline"). Visual effects always skip until ready.
+    void setMissingPipelinePolicy(MissingPipelinePolicy policy) { missingPolicy_ = policy; }
+    MissingPipelinePolicy missingPipelinePolicy() const { return missingPolicy_; }
+
     const RenderStats& stats() const { return stats_; }
     /// Puts the last frame into the performance statistics (me/core/Performance.h): draw calls,
     /// triangles, render passes, the GPU time of every execution of the graph, shadows, the graph's
@@ -526,6 +570,7 @@ private:
     };
     struct GpuMaterial {
         ShaderHandle shader = 0;
+        uint8_t missingPipeline = 0;      // MaterialFile::missingPipeline (0: the renderer's policy)
         MaterialFile values;
         std::vector<uint8_t> block;       // property values (texel sizes filled in)
         rhi::ResourceSet textures = {};
@@ -584,6 +629,7 @@ private:
         bool writeColor = true;                   // false: the color target is kept (a depth-only fragment stage)
         std::string name;                         // debugging tools
         uint64_t asset = 0;                       // the shader asset it comes from
+        rhi::PipelineMode mode = rhi::PipelineMode::Default;  // Background: compiled on the pipeline threads
     };
     // The frame being built by render() (what features and passes need from it).
     struct FrameBuild {
@@ -663,9 +709,26 @@ private:
     // shadowFormat != UNDEFINED: a depth-only shadow caster pipeline (ps may be null).
     static constexpr ShaderHandle kNoShader = UINT32_MAX;
     // handle: the shader the pipeline is for (its entry point names), kNoShader = vsMain / psMain
-    rhi::Pipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader, uint64_t asset = 0);
-    rhi::Pipeline shadowPipelineFor(ShaderHandle shader);
-    rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1);
+    rhi::Pipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader, uint64_t asset = 0,
+                                       bool background = false);
+    rhi::Pipeline shadowPipelineFor(ShaderHandle shader, bool background = false);
+    rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
+    // The warm-up of one shader: MSAA variant, prepass, shadow casters for the current settings.
+    void prewarmShader(ShaderHandle shader);
+    // pipelineFor() of a shader (variants)
+    rhi::Pipeline variantFor(ShaderHandle shader, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
+                             bool background = false);
+    // Material pipelines: skipped while compiling (MissingPipelinePolicy::SkipUntilReady)?
+    bool skipsMissing(MaterialHandle material) const {
+        const uint8_t m = materials_[material].missingPipeline;
+        return m == 2 || (m == 0 && missingPolicy_ == MissingPipelinePolicy::SkipUntilReady);
+    }
+    // A material pipeline is about to be made during gameplay: compiled in the background (skip policy)?
+    bool backgroundFor(MaterialHandle material) const;
+    void recordRecipe(const GpuShader& shader, PipelineRecipe::Kind kind, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull,
+                      uint32_t samples);
+    std::function<void(const PipelineRecipe&)> recipeRecorder_;
+    MissingPipelinePolicy missingPolicy_ = MissingPipelinePolicy::Wait;
     bool prepassAlphaClip_ = false;  // this frame's prepass also draws alpha-clipped shaders (screen-space GI)
     bool prepassAlphaClipForced_ = false;
     // MSAA samples this frame may use (the quality level clamped to what the device supports), 1 = off.
@@ -683,7 +746,7 @@ private:
     TextureHandle textureFor(uint64_t assetId);
     TextureHandle uploadTexture(const TextureData& data, uint64_t asset);
     void destroyTexture(GpuTexture& texture);
-    ShaderHandle shaderFor(uint64_t assetId, std::string* error);
+    ShaderHandle shaderFor(uint64_t assetId, std::string* error, bool background = false);
     MaterialHandle allocMaterial();
     void prepareMaterial(GpuMaterial& material);
     rhi::Sampler samplerFor(SamplerFilter filter, SamplerWrap wrap) const;

@@ -79,6 +79,19 @@ struct ExtensionDraw {
     uint32_t materialOffset = 0;  // the default material's block (set 0 binding of the material)
 };
 
+/// What the shader warm-up asks an extension for (SceneRenderer::prewarmEngine, docs/design/pipeline-cache.md):
+/// the pipelines it will need with these targets. Called inside an rhi::AsyncPipelines scope, so the
+/// extension just calls its own (cached) pipeline getters and they compile on the pipeline threads.
+struct ExtensionPrewarm {
+    rhi::Format color = rhi::Format::Undefined;   // the camera's color while drawing
+    rhi::Format depth = rhi::Format::Undefined;   // the camera's depth
+    uint32_t samples = 1;                         // MSAA of the camera targets
+    bool prepass = false;                         // the depth + normals prepass is drawn
+    rhi::Format shadowFormat = rhi::Format::Undefined;  // Undefined: no shadows
+    bool depthClamp = false;                      // shadow casters are clamped to the near plane
+    const QualityLevel* quality = nullptr;
+};
+
 struct ExtensionShadowDraw {
     rhi::CommandList* cmd = nullptr;
     rhi::ResourceSet casterSet = {};
@@ -104,6 +117,10 @@ public:
     virtual void recordCameraInside(RenderGraph& /*graph*/, RGTexture /*color*/, RGTexture /*depth*/) {}
     virtual void invalidateTexture(uint64_t /*asset*/) {}  // a texture changed (0: all of them)
     virtual void addStats(RenderStats& /*stats*/) const {}
+    /// The shader warm-up: ask for every pipeline this extension draws with (see ExtensionPrewarm).
+    /// An extension without it still works; its pipelines are then made by the warm-up render or,
+    /// failing that, during gameplay (the coverage test reports them).
+    virtual void prewarm(const ExtensionPrewarm& /*p*/) {}
 };
 
 struct ExtensionType {

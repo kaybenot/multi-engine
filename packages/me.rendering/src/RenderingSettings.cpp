@@ -1,6 +1,8 @@
 #include "me/rendering/RenderingSettings.h"
+#include "me/world/World.h"
 
 #include <algorithm>
+#include <atomic>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Json.h"
@@ -301,6 +303,54 @@ json featuresJson(const std::vector<RendererFeatureEntry>& features) {
 }
 }  // namespace
 
+namespace {
+std::atomic<const ShaderWarmupBridge*> g_warmupBridge{nullptr};
+}
+void setShaderWarmupBridge(const ShaderWarmupBridge* bridge) { g_warmupBridge.store(bridge); }
+const ShaderWarmupBridge* shaderWarmupBridge() { return g_warmupBridge.load(); }
+
+int32_t registerShaderWarmupEvent(World& world) {
+    return world.events().registerType<ShaderWarmupCompleted>(kShaderWarmupCompletedName, {
+                                                                                         ME_FIELD(ShaderWarmupCompleted, pipelines, UInt, None),
+                                                                                         ME_FIELD(ShaderWarmupCompleted, seconds, Float, None),
+                                                                                         ME_FIELD(ShaderWarmupCompleted, firstLaunch, UInt, None),
+                                                                                         ME_FIELD(ShaderWarmupCompleted, cancelled, UInt, None),
+                                                                                     });
+}
+
+const char* missingPipelinePolicyName(MissingPipelinePolicy policy) { return policy == MissingPipelinePolicy::SkipUntilReady ? "skip" : "wait"; }
+
+json ShaderWarmupSettings::write() const {
+    return {{"firstLaunch", firstLaunch},
+            {"onMapLoad", onMapLoad},
+            {"background", background},
+            {"missingPipeline", missingPipelinePolicyName(missingPipeline)},
+            {"recordKeys", recordKeys},
+            {"alwaysWarm", alwaysWarm},
+            {"threads", threads},
+            {"cacheLimitMB", cacheLimitMB},
+            {"builtInScreen", builtInScreen}};
+}
+void ShaderWarmupSettings::read(const json& j) {
+    if (!j.is_object()) return;
+    jsonRead(j, "firstLaunch", firstLaunch);
+    jsonRead(j, "onMapLoad", onMapLoad);
+    jsonRead(j, "background", background);
+    std::string policy;
+    jsonRead(j, "missingPipeline", policy);
+    missingPipeline = policy == "skip" ? MissingPipelinePolicy::SkipUntilReady : MissingPipelinePolicy::Wait;
+    jsonRead(j, "recordKeys", recordKeys);
+    alwaysWarm.clear();
+    if (j.contains("alwaysWarm") && j["alwaysWarm"].is_array())
+        for (const json& e : j["alwaysWarm"])
+            if (e.is_string() && !e.get<std::string>().empty()) alwaysWarm.push_back(e.get<std::string>());
+    jsonRead(j, "threads", threads);
+    jsonRead(j, "cacheLimitMB", cacheLimitMB);
+    jsonRead(j, "builtInScreen", builtInScreen);
+    threads = std::min<uint32_t>(threads, 64);
+    cacheLimitMB = std::clamp<uint32_t>(cacheLimitMB, 16, 4096);
+}
+
 json RenderingSettings::write() const {
     const RenderingSettings& s = *this;
     return {{"renderPath", renderPathName(s.renderPath)},
@@ -315,7 +365,8 @@ json RenderingSettings::write() const {
              }()},
             {"defaultQuality", s.defaultQuality},
             {"graphicsApi", graphicsApiName(s.graphicsApi)},
-            {"fullTier", s.fullTier}};
+            {"fullTier", s.fullTier},
+            {"shaderWarmup", s.shaderWarmup.write()}};
 }
 void RenderingSettings::read(const json& j) {
     RenderingSettings& s = *this;
@@ -349,6 +400,8 @@ void RenderingSettings::read(const json& j) {
     jsonRead(j, "graphicsApi", api);
     if (!graphicsApiFromName(api, s.graphicsApi)) s.graphicsApi = GraphicsApi::Auto;
     jsonRead(j, "fullTier", s.fullTier);
+    s.shaderWarmup = ShaderWarmupSettings{};
+    if (j.is_object() && j.contains("shaderWarmup")) s.shaderWarmup.read(j["shaderWarmup"]);
     if (s.qualityLevels.empty()) s.qualityLevels = defaultQualityLevels();
     s.defaultQuality = std::min<uint32_t>(s.defaultQuality, static_cast<uint32_t>(s.qualityLevels.size() - 1));
     s.maxLights = std::clamp<uint32_t>(s.maxLights, 1, 65536);

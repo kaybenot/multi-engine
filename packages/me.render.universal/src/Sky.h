@@ -20,6 +20,11 @@ namespace me::render {
 
 class Sky {
 public:
+    // The shader warm-up (inside rhi::AsyncPipelines, docs/design/pipeline-cache.md).
+    void prewarm(rhi::Format color, rhi::Format depth) {
+        backgroundPipeline(color, depth);
+        compositePipeline(color);
+    }
     static constexpr uint32_t kCubeSize = 128;
     static constexpr uint32_t kCubeMips = 8;      // 128 .. 1
     static constexpr uint32_t kReflectionMips = 6; // roughness 0 .. 1 over mips 0 .. 5

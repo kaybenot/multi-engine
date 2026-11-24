@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iterator>
+#include <unordered_set>
 
 #include <nlohmann/json.hpp>
 
@@ -225,6 +227,41 @@ std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const fs::pa
         else out.push_back(loadGlobalCell(root / utf8Path(map.cells)));                                // a client streams the rest
     }
     return out;
+}
+
+namespace {
+
+// Every string in the JSON that is an asset id (16 hex digits) the database knows.
+void collectIds(const nlohmann::json& j, const AssetDatabase& assets, std::vector<AssetId>& out) {
+    if (j.is_string()) {
+        const std::string& text = j.get_ref<const std::string&>();
+        if (text.size() != 16) return;
+        if (const AssetId id = AssetDatabase::idFromString(text); id && assets.find(id)) out.push_back(id);
+    } else if (j.is_array() || j.is_object()) {
+        for (const nlohmann::json& v : j) collectIds(v, assets, out);
+    }
+}
+
+}  // namespace
+
+std::vector<AssetId> mapAssetReferences(const MapDefinition& map, const fs::path& root, const AssetDatabase& assets,
+                                        std::initializer_list<AssetType> types) {
+    std::vector<AssetId> found, result;
+    for (const nlohmann::json& scene : loadMapScenes(map, root, nullptr, true)) collectIds(scene, assets, found);
+    std::unordered_set<AssetId> seen;
+    for (size_t i = 0; i < found.size(); ++i) {  // grows while prefabs are followed
+        const AssetId id = found[i];
+        if (!seen.insert(id).second) continue;
+        const AssetInfo* info = assets.find(id);
+        if (!info) continue;
+        if (info->type == AssetType::Prefab) {
+            std::ifstream in(info->path);
+            const nlohmann::json prefab = nlohmann::json::parse(in, nullptr, false);
+            if (!prefab.is_discarded()) collectIds(prefab, assets, found);
+        }
+        if (std::find(types.begin(), types.end(), info->type) != types.end()) result.push_back(id);
+    }
+    return result;
 }
 
 }  // namespace me

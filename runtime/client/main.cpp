@@ -4,6 +4,7 @@
 //              [--rhi=vulkan|webgpu|webgpu-d3d11|webgpu-vulkan|webgpu-warp] [--tier=auto|full|compat]
 //              [--debug-markers] [--frame-capture] [--benchmark SECONDS FILE.csv]
 //              [--remote-profiler [PORT]] [--remote-profiler-bind ADDRESS]
+//              [--pipeline-warnings] [--record-pipelines FILE]
 //
 // --debug-markers: pass names and object names reach the graphics API (graphics debuggers).
 // --frame-capture: frames can be captured for the Frame Debugger (every texture copyable).
@@ -15,6 +16,15 @@
 //
 // --connect: play on that server (a game with a dedicated server: Player > Game type multiplayer
 // or both), whatever Player > Start mode says.
+//
+// --pipeline-warnings: a warning in client.log for every pipeline compiled while the game is played
+// (also on with Project Settings > Player > Debug HUD in builds). --record-pipelines: appends the
+// material pipelines made during gameplay to FILE (the format of ProjectSettings/PipelineKeys.txt), for
+// the shader warm-up of the next build (docs/design/pipeline-cache.md).
+//
+// The persistent pipeline cache (compiled shaders of this GPU and driver) is kept in the player's cache
+// folder (%LOCALAPPDATA%\Company\Game\ShaderCache), or <--user-data>/ShaderCache, or Saved/ShaderCache
+// with Player > Prefs in the game folder. Shader warm-ups: Project Settings > Rendering > Shader Warmup.
 //
 // --user-data: where Prefs (C#) are stored instead of the player's user folder, e.g. to run
 // several clients on one machine with different settings.
@@ -71,10 +81,12 @@
 #include "me/netcode/NetworkSettings.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
+#include "me/render/GameWarmup.h"
 #include "me/render/InputCollector.h"
 #include "me/render/StreamingOverlay.h"
 #include "me/render/ViewOverlay.h"
 #include "me/rendering/RenderingSettings.h"
+#include "me/rhi/PipelineCacheFile.h"
 #include "me/render/WorldView.h"
 #include "me/replication/ClientHost.h"
 #include "me/netcode/NetcodeHooks.h"
@@ -186,6 +198,9 @@ int main(int argc, char** argv) {
     std::string serverHost = connection.host;
     uint16_t serverPort = connection.port;
     bool connectArg = false;
+    std::string userData;  // --user-data
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], "--user-data") == 0) userData = argv[i + 1];
     render::AppWindowSettings settings;
     settings.title = game.config().productName();
     settings.width = project.player.windowWidth;
@@ -208,14 +223,27 @@ int main(int argc, char** argv) {
             settings.context.tier = rhi::TierChoice::Compat;
             settings.context.tierSource = "Project Settings > Rendering > Full tier off";
         }
-        std::string userData;
-        for (int i = 1; i + 1 < argc; ++i)
-            if (std::strcmp(argv[i], "--user-data") == 0) userData = argv[i + 1];
         if (GraphicsApi api; playerGraphicsApi(playerPrefsFile(game, userData), api))
             apply(api, std::string("the player's setting (graphics.api = ") + graphicsApiName(api) + ")");
     }
+    // the persistent pipeline cache: the player's cache folder, never the game's (docs/design/pipeline-cache.md)
+    {
+        const ShaderWarmupSettings& warm = project.get<RenderingSettings>().shaderWarmup;
+        const std::filesystem::path dir = project.player.prefsInGameFolder && userData.empty()
+                                              ? game.directory() / "Saved" / "ShaderCache"
+                                              : render::gameShaderCacheDir(project.player.company, game.config().productName(),
+                                                                           userData.empty() ? std::filesystem::path() : rhi::pipeline_cache::utf8Path(userData));
+        settings.context.pipelineCache.directory = rhi::pipeline_cache::pathText(dir);
+        settings.context.pipelineCache.contentVersion = project.player.version + "|" + game.config().engineVersion;
+        settings.context.pipelineCache.maxBytes = uint64_t{warm.cacheLimitMB} << 20;
+        settings.context.pipelineCache.threads = warm.threads;
+    }
+    bool pipelineWarnings = project.player.debugHudInBuilds;
+    std::filesystem::path recordPipelines;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) {
+        if (std::strcmp(argv[i], "--pipeline-warnings") == 0) pipelineWarnings = true;
+        else if (std::strcmp(argv[i], "--record-pipelines") == 0 && i + 1 < argc) recordPipelines = rhi::pipeline_cache::utf8Path(argv[++i]);
+        else if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) {
             parseAddress(argv[++i], serverHost, serverPort);
             connectArg = true;
         }
@@ -245,6 +273,14 @@ int main(int argc, char** argv) {
     renderer.setMaxLights(rendering.maxLights);
     renderer.setShadowSettings(rendering.shadows);
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features
+    // pipelines compiled while the game is played: a warning in development builds, recorded on request
+    app.device().setPipelineWarnings(pipelineWarnings);
+    std::vector<render::SceneRenderer::PipelineRecipe> recorded;
+    if (!recordPipelines.empty()) renderer.setRecipeRecorder([&recorded](const render::SceneRenderer::PipelineRecipe& r) { recorded.push_back(r); });
+    // the shader warm-up: at the first launch, under every map's loading screen (Project Settings > Rendering > Shader Warmup)
+    render::GameWarmup warmup;
+    warmup.init({&renderer, &game.maps(), &game.assets(), game.directory() / "Content", game.directory() / "Content" / "PipelineKeys.txt",
+                 rendering.shaderWarmup, false});
     app.show();
 
     // The client part of a map (its ClientOnly and Static entities: the camera, the level): the map
@@ -423,8 +459,11 @@ int main(int argc, char** argv) {
         if (debugOverlay && host && host->cellStreamer())
             render::drawStreamingOverlay(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y), *host->cellStreamer(),
                                          host->streamingCenter());
-        // Loading screen: between a map change and the first state of the new map instance.
-        if (host && host->connected() && !host->map().empty() && !host->mapReady()) {
+        // Loading screen: between a map change and the first state of the new map instance (and while
+        // the shader warm-up runs, Project Settings > Rendering > Shader Warmup).
+        if (warmup.blocking() && warmup.builtInScreen()) {
+            warmup.drawScreen(ImGui::GetForegroundDrawList(), vp->Pos, vp->Size);
+        } else if (host && host->connected() && !host->map().empty() && !host->mapReady()) {
             ImDrawList* fg = ImGui::GetForegroundDrawList();
             fg->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(8, 10, 14, 235));
             const std::string text = "Loading " + host->map() + "...";
@@ -478,12 +517,32 @@ int main(int argc, char** argv) {
         // graphics options: the game picks a quality level (C#: GraphicsSettings.QualityLevel)
         renderer.setQuality(withQualityOverrides(rendering.quality(activeQualityLevel() >= 0 ? static_cast<uint32_t>(activeQualityLevel()) : rendering.defaultQuality)));
         renderer.setShadowSettings(withShadowOverrides(rendering.shadows));  // C#: GraphicsSettings.ContactShadows, ...
-        app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
+        // the shader warm-up: steps within a time budget; while it blocks, the scene is not drawn except for its
+        // warm-up frame (every pipeline that frame needs compiles side by side, docs/design/pipeline-cache.md)
+        warmup.update(host, hasCamera);
+        const bool warmupFrame = warmup.wantsWarmupFrame();
+        const bool drawScene = !warmup.blocking() || warmupFrame;
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) {
+            if (!drawScene) return;
+            if (warmupFrame) {
+                rhi::AsyncPipelines async(app.device());
+                renderer.render(cmd, frame, view, items);
+            } else {
+                renderer.render(cmd, frame, view, items);
+            }
+        });
+        if (warmupFrame) warmup.warmupFrameDone();
+        if (!recorded.empty() && perf::frames() % 600 == 0) {  // about every 10 s
+            if (std::string err; !render::appendPipelineKeys(recordPipelines, recorded, &err)) logWarn("--record-pipelines: {}", err);
+            recorded.clear();
+        }
         const render::RenderStats& rs = renderer.stats();
         renderer.reportPerformance();  // draw calls, triangles, GPU time: statistics and profiler counters
         setLastFrameStats({rs.gpuMs, rs.drawCalls, rs.triangles});  // C#: GraphicsSettings.LastFrame
     }
 
+    if (!recorded.empty()) render::appendPipelineKeys(recordPipelines, recorded);
+    warmup.shutdown();
     setSessionControl(nullptr);
     session.end();  // the client, then the local server: before the C# runtime and the window go away
     app.device().waitIdle();

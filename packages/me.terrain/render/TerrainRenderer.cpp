@@ -849,6 +849,12 @@ bool TerrainRenderer::prepare(const Inputs& in) {
 
 // ================================================================================ drawing
 
+void TerrainRenderer::prewarm(const ExtensionPrewarm& p) {
+    if (p.color != rhi::Format::Undefined) pipeline(0, p.color, p.depth, p.samples, false);
+    if (p.prepass) pipeline(1, ScreenEffects::kNormalFormat, p.depth, p.samples, false);
+    if (p.shadowFormat != rhi::Format::Undefined) pipeline(2, rhi::Format::Undefined, p.shadowFormat, 1, p.depthClamp);
+}
+
 rhi::Pipeline TerrainRenderer::pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp) {
     const uint64_t key = (uint64_t(kind) << 60) | (uint64_t(depthClamp) << 59) | (uint64_t(samples & 15) << 52) | (uint64_t(static_cast<uint32_t>(color)) << 24) |
                          static_cast<uint32_t>(depth);

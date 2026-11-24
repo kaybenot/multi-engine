@@ -45,6 +45,9 @@ public:
     }
     void recordAfterSky(RenderGraph& graph, RGTexture color, RGTexture depth) override { water_.recordSurfaces(graph, color, depth); }
     bool cameraInside() const override { return water_.cameraUnderwater(); }
+    void prewarm(const ExtensionPrewarm& p) override {
+        if (p.color != rhi::Format::Undefined) water_.prewarm(p.color, p.depth);
+    }
     void recordCameraInside(RenderGraph& graph, RGTexture color, RGTexture depth) override { water_.recordUnderwater(graph, color, depth); }
 
 private:

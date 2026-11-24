@@ -115,6 +115,7 @@ private:
         ShaderHandle propertyShader = 0;
         std::vector<std::vector<ShaderHandle>> outputShaders;  // [system][output]
         std::vector<rhi::Pipeline> init, update;                  // per system
+        bool ready = false;  // every pipeline compiled (effects compile in the background: SkipUntilReady)
         uint64_t version = 0;
         bool ok = false;
         std::string error;
@@ -192,6 +193,13 @@ private:
     };
 
     Effect* effectFor(uint64_t asset);
+    // Whether every pipeline of the effect is compiled: an effect is not simulated or drawn before
+    // (MissingPipelinePolicy::SkipUntilReady, docs/design/pipeline-cache.md). Cached once true.
+    bool effectReady(Effect& effect);
+public:
+    // The shader warm-up: loads an effect (its pipelines compile on the pipeline threads). False when it cannot be loaded.
+    bool prewarm(uint64_t asset);
+private:
     void destroyEffect(Effect& e);
     bool createInstance(Instance& inst, const SceneEffect& se);
     void destroyInstance(Instance& inst);

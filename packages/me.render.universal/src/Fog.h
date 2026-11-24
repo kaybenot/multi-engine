@@ -23,6 +23,8 @@ namespace me::render {
 
 class Fog {
 public:
+    // The shader warm-up (inside rhi::AsyncPipelines, docs/design/pipeline-cache.md).
+    void prewarm(rhi::Format color) { applyPipeline(color); }
     static constexpr uint32_t kMaxVolumes = 64;
 
     // The placeholder volume is made even without post-processing (volumeView() always has
