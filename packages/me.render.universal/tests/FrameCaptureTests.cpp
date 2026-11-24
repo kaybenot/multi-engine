@@ -655,13 +655,55 @@ void testFutureFeature(AppWindow& app, SceneRenderer& renderer) {
     RendererFeatureRegistry::instance().remove("Tests.Future");
 }
 
+// What a capture costs at 1920x1080 with every effect (docs/design/profiler-benchmark.md): the time from the
+// request to the complete capture (the captured frame and its copies) and the snapshots' GPU memory.
+void testCaptureCost(AppWindow& app, SceneRenderer& renderer) {
+    for (const bool msaa : {false, true}) {
+        Scene s = simpleScene();
+        everything(s);
+        s.quality.antiAliasing = msaa ? AntiAliasing::MSAA4 : AntiAliasing::TAA;
+        renderer.setQuality(s.quality);
+        renderer.setShadowSettings(s.shadows);
+        renderer.setLabel("Scene view");
+        renderer.ensureTarget(1920, 1080);
+        for (int f = 0; f < 20; ++f) {
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+        }
+        app.device().waitIdle();
+        const auto t0 = std::chrono::steady_clock::now();
+        std::shared_ptr<FrameCapture> capture = captureFrame(app, renderer, s, "Scene view");
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(capture != nullptr);
+        if (!capture) continue;
+        uint64_t bytes = 0;
+        size_t skipped = 0;
+        std::set<std::string> reasons;
+        for (const CaptureSnapshot& sn : capture->snapshots) {
+            bytes += sn.bytes;
+            skipped += sn.skipped.empty() ? 0 : 1;
+            if (!sn.skipped.empty()) reasons.insert(sn.skipped);
+        }
+        std::string why;
+        for (const std::string& r : reasons) why += (why.empty() ? "" : "; ") + r;
+        std::printf("capture cost, 1920x1080, %s: %.2f s, %zu snapshots, %.0f MB, %zu not copied (%s)\n", msaa ? "MSAA 4x" : "TAA", seconds,
+                    capture->snapshots.size(), static_cast<double>(bytes) / (1024.0 * 1024.0), skipped, why.c_str());
+        capture.reset();
+        app.device().waitIdle();
+        app.device().flushDeferred();
+    }
+    renderer.ensureTarget(W, H);
+}
+
 int main(int argc, char** argv) {
     std::string vfxDir;
     ContextSettings graphics;
-    bool validation = false;
+    bool validation = false, costs = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
+        else if (std::strcmp(argv[i], "--costs") == 0) costs = true;  // the capture's time and memory at 1080p
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         }
@@ -729,6 +771,7 @@ int main(int argc, char** argv) {
     testCapture(app, renderer);
     testGpuTimeline(app, renderer);
     testFutureFeature(app, renderer);
+    if (costs) testCaptureCost(app, renderer);
 
     app.device().waitIdle();
     renderer.shutdown();

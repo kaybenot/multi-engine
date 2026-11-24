@@ -2421,6 +2421,18 @@ static void testProfilerDetails() {
     CHECK(other.begins > 0 && other.begins == other.ends);
     const profiler::Capture c = recorder.snapshot();
     CHECK(c.frames.size() >= 4);
+    {  // the cost of a zone: nobody listening, and recording (docs/design/profiler-benchmark.md)
+        auto timeZones = [] {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < 200000; ++i) { ME_PROFILE_SCOPE("Cost zone"); }
+            return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / 200000.0;
+        };
+        const double idle = timeZones();
+        recorder.start("Cost", 10);
+        const double recording = timeZones();
+        recorder.stop();
+        std::printf("  a zone costs %.1f ns without a receiver, %.1f ns while recording\n", idle, recording);
+    }
     const int work = c.findName("Work"), load = c.findName("Load"), wait = c.findName("Wait for it"), cs = c.findName("CSharpZone");
     int leaf = -1;
     for (size_t i = 0; i < c.names.size(); ++i)

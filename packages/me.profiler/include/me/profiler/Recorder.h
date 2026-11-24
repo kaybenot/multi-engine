@@ -39,7 +39,7 @@ public:
     // `withSamples`: also the C++ samples with their symbols (slower: the live view leaves them out).
     Capture snapshot(bool withSamples = true) const;
     /// C++ sampling (Windows x64): the engine's named threads' call stacks `hz` times a second while
-    /// recording, shown as functions with the time they took (PDB symbols). Costs ~3-5% CPU at 1 kHz.
+    /// recording, shown as functions with the time they took (PDB symbols). Costs the sampled threads about 30-90 us per frame at 1 kHz (up to ~12% in CPU-heavy frames: docs/design/profiler-benchmark.md).
     void setSampling(bool on, uint32_t hz = 1000);
     bool sampling() const { return samplingWanted_; }
     static bool samplingAvailable();

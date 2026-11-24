@@ -254,7 +254,7 @@ void ProfilerEditor::drawToolbar() {
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", profiler::Recorder::samplingAvailable()
-                                    ? tr("While recording, the call stacks of the engine's threads 1000 times a second: the Functions view shows every C++ function by the time it took, without zones (names from the PDB files; about 3-5% more CPU)")
+                                    ? tr("While recording, the call stacks of the engine's threads 1000 times a second: the Functions view shows every C++ function by the time it took, without zones (names from the PDB files; the main thread gets about 5-12% slower while it runs)")
                                     : tr("Sampling is only available on Windows x64"));
     ImGui::SameLine();
     // deep profiling: the project's scripts rebuilt with a zone in every method (Library/DeepProfile.props)

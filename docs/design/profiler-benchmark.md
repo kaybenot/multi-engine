@@ -57,3 +57,50 @@ Pierwsza wersja rejestru (blokada i mapa przy każdym `allocateSet` / `updateSet
 - **Obserwowane strefy bez obserwacji**: żadnego dodatkowego odbiorcy (`profiling::sink()` zostaje `nullptr`, sprawdzane w teście), koszt strefy bez zmian.
 - **Wykresy**: trzy wykresy pełnej nakładki (słupki 240 wartości z progami, słupki skumulowane 3 × 240 z legendą, linia 240) w 1080p: **0,089 ms CPU** na klatkę na budowanie geometrii (`chart_tests`, 300 klatek). Koszt GPU i całej nakładki w grze: pomiar w etapie 10.
 
+
+## Etap 10: pomiar końcowy
+
+Ta sama maszyna i metoda co w punkcie odniesienia (`render_bench`, sceny simple … crowd z MultiShowcase, 2 przebiegi × 300 klatek, **trzy rundy na przemian** A / B / P / R / S, mediana z rund wartości p10). CPU = nagranie klatki przez renderer + tłumaczenie listy poleceń (i dla P / R / S: `perf::frame()` + `SceneRenderer::reportPerformance`). Wersje:
+
+- **A**: punkt odniesienia (commit 37db309, `build/prof-baseline`),
+- **B**: obecna wersja, jak gra bez profilera i bez przechwytywania,
+- **P**: B + statystyki zawsze włączone tak jak w kliencie (`--perf`),
+- **R**: P + nagrywanie profilera (strefy, liczniki, tor GPU z grupami etykiet; `--profile`),
+- **S**: R + próbkowanie C++ 1 kHz (`--sample`).
+
+| scena | CPU A | CPU B | Δ B | CPU P | Δ P−B | CPU R | Δ R−B | CPU S | Δ S−B | GPU A | GPU B | Δ B | GPU R | Δ R−B |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| simple | 0.171 | 0.169 | −1.2% | 0.169 | +0 µs | 0.177 | +8 µs | 0.180 | +11 µs | 0.921 | 0.850 | −7.7% | 0.848 | −0.2% |
+| many | 2.494 | 2.472 | −0.9% | 2.466 | −6 µs | 2.500 | +28 µs | 2.556 | +84 µs | 5.853 | 5.764 | −1.5% | 5.714 | −0.9% |
+| outdoor | 0.492 | 0.490 | −0.4% | 0.497 | +7 µs | 0.529 | +39 µs | 0.533 | +43 µs | 5.002 | 4.980 | −0.4% | 4.847 | −2.7% |
+| vfx | 0.531 | 0.525 | −1.1% | 0.531 | +6 µs | 0.575 | +50 µs | 0.571 | +46 µs | 5.384 | 5.139 | −4.6% | 5.066 | −1.4% |
+| interior | 0.267 | 0.264 | −1.1% | 0.265 | +1 µs | 0.291 | +27 µs | 0.294 | +30 µs | 5.670 | 5.422 | −4.4% | 5.381 | −0.8% |
+| forest | 4.503 | 4.534 | +0.7% | 4.509 | −25 µs | 4.577 | +43 µs | 5.105 | +571 µs | 4.032 | 4.036 | +0.1% | 3.783 | −6.3% |
+| crowd | 0.800 | 0.787 | −1.6% | 0.799 | +12 µs | 0.851 | +64 µs | 0.855 | +68 µs | 4.024 | 4.066 | +1.0% | 3.768 | −7.3% |
+
+(GPU tej maszyny w tej sesji pracował wolniej niż przy pomiarze odniesienia — wyższe wartości bezwzględne w obu wersjach; porównanie jest między rundami na przemian.)
+
+Wnioski:
+
+- **Bez nagrywania i bez przechwytywania** CPU −1,6…+0,7%, GPU −7,7…+1,0% względem punktu odniesienia: w granicach szumu (±3% CPU, ±2% GPU, a zmiany w dół to szum). Wynik +3,7% CPU w scenie crowd z pomiaru po etapie 2 się nie powtórzył (−1,6%).
+- **Statystyki zawsze włączone** (`perf::frame()` i raport renderera): różnica P−B od −25 do +12 µs, czyli w szumie pomiaru; osobny pomiar w `engine_tests` daje **0,12 µs** na `perf::frame()` przy 32 metrykach. Budżet 50 µs spełniony z dużym zapasem.
+- **Strefa** (`engine_tests`, 200 tys. stref): **2,0 ns** bez odbiorcy, **102 ns** podczas nagrywania.
+- **Nagrywanie** (R−B): **+8…+64 µs na klatkę**, czyli 0,9–10% samego nagrywania renderingu w tych scenach (najwięcej przy wielu małych passach: interior, vfx). Względem całej klatki CPU edytora w MultiShowcase (CPU głównego wątku 2,8 ms w trybie gry, `profiler_record` z etapu 6) to ≤ 2,3%: w budżecie 5%. Tor GPU nie zmienia czasu GPU (R−B od −7,3 do −0,2%: szum).
+- **Próbkowanie C++** (S−R): +3…+46 µs w lekkich scenach, **+528 µs (12%) w scenie forest** (4,5 ms CPU na klatkę, 4–5 próbek wątku głównego na klatkę). Wstrzymanie wątku i odczyt kontekstu kosztują w Windows dziesiątki do setek µs, gdy wątek mocno pracuje; dlatego próbkowanie jest opcją do włączenia na czas szukania problemu (opis w oknie podaje 5–12%).
+- **Głębokie profilowanie C#**: każda metoda skryptu kosztuje bez nagrywania jedno wywołanie `ProfileActive` (wskaźnik funkcji, kilka ns), a podczas nagrywania strefę (~100 ns) i odczyt `GC.GetAllocatedBytesForCurrentThread`; skrypt z 10 tys. wywołań metod na klatkę zwalnia więc o ok. 1 ms tylko podczas nagrywania. Nigdy nie trafia do buildu gry.
+- **Wykresy nakładki**: 3 wykresy pełnej nakładki (240 wartości) **0,089 ms CPU** na klatkę (`chart_tests`); budżet 0,2 ms. Koszt GPU (kilka tysięcy trójkątów w passie UI) nie jest mierzony: pass UI nie ma znaczników czasu (Otwarte sprawy).
+
+### Przechwycenie klatki (1920×1080, wszystkie efekty, `frame_capture_tests --costs`)
+
+| backend | AA | czas | migawki | pamięć GPU migawek |
+|---|---|---|---|---|
+| Vulkan Full | TAA | 0,07 s | 84 | 692 MB |
+| Vulkan Full | MSAA 4× | 0,09 s | 87 | 859 MB |
+| Vulkan Compat | TAA | 0,06 s | 81 | 535 MB |
+| Vulkan Compat | MSAA 4× | 0,08 s | 85 | 717 MB |
+| WebGPU (D3D12) | TAA | 0,05 s | 78 | 448 MB |
+| WebGPU (D3D12) | MSAA 4× | 0,06 s | 82 | 622 MB |
+| WebGPU (D3D11) | TAA | 0,04 s | 78 | 448 MB |
+| WebGPU (D3D11) | MSAA 4× | 0,05 s | 82 | 622 MB |
+
+Czas: od żądania do kompletnego przechwycenia (klatka z kopiami). Cel ≤ 2 s spełniony; limit pamięci (1,5 GB) nie został przekroczony w żadnej konfiguracji. Migawki bez kopii (12–15) to zasoby bez zawartości na początku klatki i bufory odczytu CPU; na WebGPU dodatkowo tekstury MSAA, których WebGPU nie kopiuje (podgląd po resolve).

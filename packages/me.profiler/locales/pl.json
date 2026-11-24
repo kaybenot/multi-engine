@@ -291,7 +291,7 @@
     "What": "Co",
     "What the driver counts for this process (VK_EXT_memory_budget when the driver has it)": "Co sterownik liczy temu procesowi (VK_EXT_memory_budget, gdy sterownik je ma)",
     "Wheel: zoom   drag: move   double-click: whole frame": "Kółko: zoom   przeciąganie: przesuwanie   dwuklik: cała klatka",
-    "While recording, the call stacks of the engine's threads 1000 times a second: the Functions view shows every C++ function by the time it took, without zones (names from the PDB files; about 3-5% more CPU)": "Podczas nagrywania stosy wywołań wątków silnika 1000 razy na sekundę: widok Funkcje pokazuje każdą funkcję C++ według zajętego czasu, bez stref (nazwy z plików PDB; ok. 3-5% więcej CPU)",
+    "While recording, the call stacks of the engine's threads 1000 times a second: the Functions view shows every C++ function by the time it took, without zones (names from the PDB files; the main thread gets about 5-12% slower while it runs)": "Podczas nagrywania stosy wywołań wątków silnika 1000 razy na sekundę: widok Funkcje pokazuje każdą funkcję C++ według zajętego czasu, bez stref (nazwy z plików PDB; główny wątek zwalnia przy tym o ok. 5-12%)",
     "Working set: everything of the editor in system memory": "Zestaw roboczy: wszystko, co edytor ma w pamięci systemowej",
     "World": "Świat",
     "Writers": "Zapisujący",
