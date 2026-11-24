@@ -21,6 +21,7 @@ double round3(double v) { return std::round(v * 1000.0) / 1000.0; }
 
 json FrameDebuggerView::summary(int topPasses) const {
     json out;
+    if (!captureError_.empty()) return json{{"error", "nothing was captured: " + captureError_}};
     if (!capture_) return json{{"error", "no capture"}};
     out["frame"] = capture_->frameNumber;
     out["backend"] = capture_->backend + " " + capture_->tier;

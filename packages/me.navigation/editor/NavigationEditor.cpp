@@ -494,6 +494,9 @@ private:
         std::vector<std::vector<nav::TileHash>> hashes;  // per agent type
         std::vector<std::string> notes;
         std::atomic<bool> done{false};
+        ~HashJob() {  // closing the editor (or the project) while it runs: wait for it
+            if (thread.joinable()) thread.join();
+        }
     };
     void startHashCheck() {
         auto job = std::make_unique<HashJob>();

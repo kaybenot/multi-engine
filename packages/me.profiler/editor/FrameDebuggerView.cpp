@@ -178,6 +178,8 @@ void FrameDebuggerView::requestCapture(const std::string& filter) {
     settings.filter = filter;
     settings.memoryLimit = memoryLimitMb_ << 20;
     pending_ = std::make_shared<FrameCapture>(device, settings);
+    pendingFilter_ = filter;
+    captureError_.clear();
     render::frameCaptureHub().request(pending_);
     status_ = tr("Capturing the next frame...");
 }
@@ -211,6 +213,18 @@ void FrameDebuggerView::update() {
     rhi::Device& device = context_.renderer().device();
     render::frameCaptureHub().update(device, device.frameNumber());
     if (!pending_->complete()) return;
+    std::shared_ptr<FrameCapture> done = std::move(pending_);
+    pending_.reset();
+    // nothing of the chosen view was drawn in that frame (hidden behind another tab, minimized):
+    // the previous capture, if any, stays shown
+    if (done->graphs.empty()) {
+        captureError_ = pendingFilter_.empty() ? "no render graph ran in that frame"
+                                               : pendingFilter_ + " was not drawn in that frame (is it on screen, not behind another tab?)";
+        status_ = pendingFilter_.empty() ? std::string(tr("Nothing was captured: no render graph ran in that frame."))
+                                         : trf("Nothing was captured: {} was not drawn in that frame (is it on screen, not behind another tab?).",
+                                               tr(pendingFilter_.c_str()));
+        return;
+    }
     // the new capture replaces the old one: previews forget the old snapshots first
     for (Preview* p : {&main_, &other_}) {
         p->preview.forgetAll();
@@ -221,12 +235,7 @@ void FrameDebuggerView::update() {
     history_.clear();
     std::string keepPass;
     if (const CapturePass* old = pass()) keepPass = old->name;
-    capture_ = std::move(pending_);
-    pending_.reset();
-    if (capture_->graphs.empty()) {
-        status_ = tr("Nothing was captured: no render graph matched (is the view visible?).");
-        return;
-    }
+    capture_ = std::move(done);
     status_ = trf("Captured frame {}: {} graph(s), {} snapshots ({})", capture_->frameNumber, capture_->graphs.size(), capture_->snapshots.size(),
                   bytesText(capture_->snapshotBytes));
     graph_ = std::clamp(graph_, 0, static_cast<int>(capture_->graphs.size()) - 1);
@@ -435,7 +444,7 @@ void FrameDebuggerView::draw(bool& open) {
     }
     undoService().bindNone();  // a view of a captured frame: nothing to undo
     drawToolbar();
-    if (!capture_) {
+    if (!capture_ || !graph()) {  // (a capture always has a graph; the views below rely on it)
         drawLastFrame();
         ImGui::End();
         return;

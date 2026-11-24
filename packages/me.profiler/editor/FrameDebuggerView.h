@@ -97,6 +97,8 @@ private:
     EditorContext& context_;
     std::shared_ptr<render::FrameCapture> capture_;  // the one shown (complete)
     std::shared_ptr<render::FrameCapture> pending_;  // requested, not complete yet
+    std::string pendingFilter_;                       // the graph label it waits for ("" = every graph)
+    std::string captureError_;                        // why the last request captured nothing (MCP)
     int target_ = 0;                                  // 0 Scene view, 1 Game view, 2 every graph
     uint64_t memoryLimitMb_ = 1536;
     std::string status_;
