@@ -1,6 +1,7 @@
 #include "me/assets/Scene.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -354,6 +355,12 @@ std::vector<EntityId> loadPrefabEntities(World& world, const json& prefab, std::
     return created;
 }
 
+namespace {
+std::atomic<PrefabSpawnObserver> g_spawnObserver{nullptr};
+}  // namespace
+
+void setPrefabSpawnObserver(PrefabSpawnObserver observer) { g_spawnObserver.store(observer); }
+
 EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation, std::string* error) {
     struct Cached {
         fs::file_time_type stamp;
@@ -391,6 +398,7 @@ EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, 
     t->position = position;
     t->rotation = normalize(rotation);
     if (created.size() > 1) updateAttachments(world);  // the parts take their places around the root
+    if (const PrefabSpawnObserver observer = g_spawnObserver.load(std::memory_order_relaxed)) observer(world, prefab);
     return e;
 }
 

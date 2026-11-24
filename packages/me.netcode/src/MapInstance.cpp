@@ -5,8 +5,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
 #include "me/core/Log.h"
+#include "me/maps/Maps.h"
 #include "me/core/Profiler.h"
 #include "me/netcode/NetComponents.h"
 #include "me/physics/PhysicsComponents.h"
@@ -16,6 +19,23 @@
 namespace me {
 
 using proto::Msg;
+
+namespace {
+
+// world -> map name of every map instance in this process (mapOfWorld)
+std::mutex g_worldMapsMutex;
+std::unordered_map<const World*, std::string>& worldMaps() {
+    static std::unordered_map<const World*, std::string> maps;
+    return maps;
+}
+
+}  // namespace
+
+std::string mapOfWorld(const World& world) {
+    std::lock_guard lock(g_worldMapsMutex);
+    const auto it = worldMaps().find(&world);
+    return it != worldMaps().end() ? it->second : std::string();
+}
 
 MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map, const ComponentRegistry& components, const ServerSettings& settings)
     : host_(host),
@@ -55,10 +75,14 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
         FieldDesc{"Player", offsetof(PlayerLeft, player), sizeof(uint32_t), FieldKind::Raw},
         FieldDesc{"Disconnected", offsetof(PlayerLeft, disconnected), sizeof(bool), FieldKind::Bool},
     });
+    std::lock_guard lock(g_worldMapsMutex);
+    worldMaps()[&world_] = map_;
 }
 
 MapInstance::~MapInstance() {
     listener_.reset();  // gameplay goes first: it may still look at the world / physics
+    std::lock_guard lock(g_worldMapsMutex);
+    worldMaps().erase(&world_);
 }
 
 std::string MapInstance::name() const { return (map_.empty() ? std::string("Instance") : map_) + "#" + std::to_string(id_); }

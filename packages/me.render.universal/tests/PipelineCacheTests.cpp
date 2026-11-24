@@ -176,6 +176,14 @@ void testRecipes() {
     CHECK(appendPipelineKeys(file, {s}));  // already there: nothing added
     const std::vector<SceneRenderer::PipelineRecipe> read = readPipelineKeys(file);
     CHECK(read.size() == 2 && read[0] == r && read[1] == s);
+    // prefabs spawned from code, per map (a map name may have spaces)
+    const fs::path spawnedFile = dir / "SpawnedPrefabs.txt";
+    const SpawnedPrefab a{"Crypt", 0x1111'2222'3333'4444ull}, b{"Old Town", 0x5555'6666'7777'8888ull};
+    CHECK(appendSpawnedPrefabs(spawnedFile, {a, b, a}));
+    CHECK(appendSpawnedPrefabs(spawnedFile, {b, SpawnedPrefab{"", 1}, SpawnedPrefab{"Crypt", 0}}));  // known or incomplete: nothing added
+    const std::vector<SpawnedPrefab> spawned = readSpawnedPrefabs(spawnedFile);
+    CHECK(spawned.size() == 2 && spawned[0] == a && spawned[1] == b);
+    CHECK(readSpawnedPrefabs(dir / "missing.txt").empty());
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

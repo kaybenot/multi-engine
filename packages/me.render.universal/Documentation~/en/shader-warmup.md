@@ -14,10 +14,10 @@ Game developers rarely see it: their driver has its own cache of compiled shader
 | Setting | What it does |
 |---|---|
 | **At first launch** | a "Preparing shaders" screen at start when the cache is empty or invalid (the first launch, a new card, driver, game version): the engine's pipelines for the current quality, the recorded keys and Always warm |
-| **On map load** | under every map's loading screen: the materials, shader graphs and visual effects of its scenes, streaming cells and prefabs, then one frame from the player's camera that compiles the rest |
+| **On map load** | under every map's loading screen: the materials, shader graphs and visual effects of its scenes, streaming cells and prefabs (also those the game spawns from code: recorded in Play), then one frame from the player's camera that compiles the rest |
 | **In the background** | the same as at the first launch, on every start, without a screen (the game runs) |
 | **Missing pipeline** | what happens when a pipeline is missing during gameplay after all: *Wait* — compile at once (a correct picture, maybe a stutter); *Skip until ready* — compile in the background, the object is not drawn for a few frames. A material can override it (`"missingPipeline": "wait" \| "skip"` in its `.mat` file). Visual effects always appear only when ready |
-| **Record keys in Play** | Play mode writes the material pipelines made during gameplay into `ProjectSettings/PipelineKeys.txt`; a game build copies the file into `Content/` and warms them up at the first launch (variants the settings cannot tell, e.g. those of renderer features) |
+| **Record keys in Play** | Play mode writes the material pipelines made during gameplay into `ProjectSettings/PipelineKeys.txt` (variants the settings cannot tell), and the prefabs the server spawns from code (`World.Instantiate`) into `ProjectSettings/SpawnedPrefabs.txt` — per map, one `<prefab> <map>` line each, lines can be added by hand. A game build copies both files into `Content/`: the keys are warmed up at the first launch, the prefabs' materials and effects with their map |
 | **Always warm** | materials, shader graphs, effects or folders (e.g. `Assets/UI`) no map refers to |
 | **Compile threads**, **Cache size limit** | the compile threads (0 = automatic), the cache file's size limit |
 | **Built-in screen** | the built-in screen with a progress bar (English or Polish, as the system's language); off: the game draws its own |

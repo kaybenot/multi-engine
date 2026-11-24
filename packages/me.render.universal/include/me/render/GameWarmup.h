@@ -7,7 +7,8 @@
 // mode use it; one per process is the C# API's.
 //
 //   GameWarmup warmup;
-//   warmup.init({&renderer, &game.maps(), &game.assets(), content, content / "PipelineKeys.txt", rendering.shaderWarmup});
+//   warmup.init({&renderer, &game.maps(), &game.assets(), content, content / "PipelineKeys.txt", rendering.shaderWarmup, false,
+//                content / "SpawnedPrefabs.txt"});
 //   // every frame, before rendering:
 //   warmup.update(host, hasCamera);
 //   if (warmup.blocking()) warmup.drawScreen(ImGui::GetForegroundDrawList(), pos, size);
@@ -43,6 +44,9 @@ public:
         std::filesystem::path recordedKeys;  ///< PipelineKeys.txt to replay (missing: none)
         ShaderWarmupSettings settings;
         bool editor = false;                 ///< the editor's Play mode: phase Editing outside play, no first-launch screen
+        /// SpawnedPrefabs.txt: prefabs the game spawns from code, per map (missing: none). A map's
+        /// warm-up prepares their materials and effects as well as those of the map's files.
+        std::filesystem::path spawnedPrefabs;
     };
     GameWarmup() = default;
     ~GameWarmup();
@@ -105,6 +109,17 @@ private:
 /// adds the recipes in `add` that are not there yet. Thread: the caller's.
 bool appendPipelineKeys(const std::filesystem::path& file, const std::vector<SceneRenderer::PipelineRecipe>& add, std::string* error = nullptr);
 std::vector<SceneRenderer::PipelineRecipe> readPipelineKeys(const std::filesystem::path& file);
+
+/// A prefab the game spawned from code into a map (scene::instantiatePrefab while the editor plays it).
+struct SpawnedPrefab {
+    std::string map;
+    uint64_t prefab = 0;
+    bool operator==(const SpawnedPrefab&) const = default;
+};
+/// The file of spawned prefabs (ProjectSettings/SpawnedPrefabs.txt, Content/SpawnedPrefabs.txt), one
+/// "<prefab asset> <map>" per line: adds the ones not there yet.
+bool appendSpawnedPrefabs(const std::filesystem::path& file, const std::vector<SpawnedPrefab>& add, std::string* error = nullptr);
+std::vector<SpawnedPrefab> readSpawnedPrefabs(const std::filesystem::path& file);
 
 /// The persistent pipeline cache folder of a game: the player's cache folder (Windows
 /// %LOCALAPPDATA%\<company>\<game>\ShaderCache, Linux $XDG_CACHE_HOME or ~/.cache/<company>/<game>/ShaderCache,

@@ -28,6 +28,7 @@
 #include "me/editor/Platform.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
+#include "me/maps/Maps.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/netcode/NetComponents.h"
@@ -1183,12 +1184,18 @@ void EditorApp::startPlay() {
     {
         const ShaderWarmupSettings& warm = project_.settings.get<RenderingSettings>().shaderWarmup;
         playWarmup_ = std::make_unique<render::GameWarmup>();
-        playWarmup_->init({scene_, &projectMaps(), &assets_, project_.root, {}, warm, true});
+        playWarmup_->init({scene_, &projectMaps(), &assets_, project_.root, {}, warm, true, project_.settingsDir() / "SpawnedPrefabs.txt"});
         playRecipes_.clear();
-        if (warm.recordKeys)
+        {
+            std::lock_guard lock(playSpawnsMutex_);
+            playSpawns_.clear();
+        }
+        if (warm.recordKeys) {
             scene_->setRecipeRecorder([this](const render::SceneRenderer::PipelineRecipe& r) {
                 if (std::find(playRecipes_.begin(), playRecipes_.end(), r) == playRecipes_.end()) playRecipes_.push_back(r);
             });
+            scene::setPrefabSpawnObserver(&EditorApp::recordSpawn);
+        }
     }
     forEachPackage("onPlayStarted", [](EditorPackage& m) { m.onPlayStarted(); });
 #else
@@ -1200,6 +1207,18 @@ void EditorApp::playDefaultsForGameType() {
     if (project_.settings.player.gameType != GameType::Singleplayer) return;
     playSettings_.clientCount = 1;  // the player
     playSettings_.network = {};     // an in-memory network: no lag, no loss
+}
+
+std::mutex EditorApp::playSpawnsMutex_;
+std::vector<render::SpawnedPrefab> EditorApp::playSpawns_;
+
+void EditorApp::recordSpawn(const World& world, AssetId prefab) {
+    // the server's threads: only the map instances of this process are known (a client's world is not one)
+    std::string map = mapOfWorld(world);
+    if (map.empty()) return;
+    render::SpawnedPrefab p{std::move(map), prefab};
+    std::lock_guard lock(playSpawnsMutex_);
+    if (std::find(playSpawns_.begin(), playSpawns_.end(), p) == playSpawns_.end()) playSpawns_.push_back(std::move(p));
 }
 
 void EditorApp::stopPlay() {
@@ -1222,6 +1241,21 @@ void EditorApp::stopPlay() {
         else
             logWarn("{}", err);
         playRecipes_.clear();
+    }
+    // the prefabs it spawned from code: a map's warm-up prepares their materials (the server is gone: no more spawns)
+    scene::setPrefabSpawnObserver(nullptr);
+    {
+        std::lock_guard lock(playSpawnsMutex_);
+        if (!playSpawns_.empty()) {
+            const size_t before = render::readSpawnedPrefabs(project_.settingsDir() / "SpawnedPrefabs.txt").size();
+            if (std::string err; render::appendSpawnedPrefabs(project_.settingsDir() / "SpawnedPrefabs.txt", playSpawns_, &err)) {
+                const size_t added = render::readSpawnedPrefabs(project_.settingsDir() / "SpawnedPrefabs.txt").size() - before;
+                if (added) logInfo("{}", trf("Shader warm-up: {} prefab(s) spawned from code recorded for their maps (ProjectSettings/SpawnedPrefabs.txt)", added));
+            } else {
+                logWarn("{}", err);
+            }
+            playSpawns_.clear();
+        }
     }
     playWarmup_.reset();
     scene_->device().setPipelinePhase(rhi::PipelinePhase::Editing);

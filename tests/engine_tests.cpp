@@ -1762,6 +1762,18 @@ static void testScenesAndAssets() {
     if (goblin) {
         EntityId g = scene::instantiatePrefab(loaded, db, goblin->id, {10, 0, -4}, quatFromYawPitchRoll(1.0f));
         CHECK(g != kInvalidEntity && loaded.get<Transform>(g)->position.x == 10.0f && loaded.get<Stats>(g)->hp == 7);
+        // spawns are told to the observer (the editor's Play mode records them for the shader warm-up of their map)
+        static std::vector<std::pair<const World*, AssetId>> spawns;
+        spawns.clear();
+        scene::setPrefabSpawnObserver([](const World& w, AssetId p) { spawns.emplace_back(&w, p); });
+        scene::instantiatePrefab(loaded, db, goblin->id, {0, 0, 0}, Quat{});
+        scene::setPrefabSpawnObserver(nullptr);
+        scene::instantiatePrefab(loaded, db, goblin->id, {0, 0, 0}, Quat{});  // nobody told
+        CHECK(spawns.size() == 1 && spawns[0].first == &loaded && spawns[0].second == goblin->id);
+        // what a spawned prefab needs: the assets it refers to (the warm-up asks for materials and effects)
+        const std::vector<AssetId> refs = prefabAssetReferences({goblin->id, rockId}, db, {AssetType::Model, AssetType::Prefab});
+        CHECK(refs.size() == 2 && std::count(refs.begin(), refs.end(), rockId) == 1 && std::count(refs.begin(), refs.end(), goblin->id) == 1);
+        CHECK(prefabAssetReferences({rockId}, db, {AssetType::Model}).empty());  // not a prefab: nothing followed
     }
 
     // Mesh files.
@@ -1776,6 +1788,7 @@ static void testScenesAndAssets() {
         RpcRegistry rpcs;
         ServerHost server(net.server(), reg, rpcs);
         MapInstance& main = server.createInstance("Main");
+        CHECK(mapOfWorld(main.world()) == "Main" && mapOfWorld(loaded).empty());  // which map a spawn went to
         ClientHost client(net.connect(), reg, rpcs);
         EntityId se = main.world().create();
         auto* s = main.world().add<Stats>(se);

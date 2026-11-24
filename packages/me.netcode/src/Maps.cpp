@@ -244,10 +244,11 @@ void collectIds(const nlohmann::json& j, const AssetDatabase& assets, std::vecto
 
 }  // namespace
 
-std::vector<AssetId> mapAssetReferences(const MapDefinition& map, const fs::path& root, const AssetDatabase& assets,
-                                        std::initializer_list<AssetType> types) {
-    std::vector<AssetId> found, result;
-    for (const nlohmann::json& scene : loadMapScenes(map, root, nullptr, true)) collectIds(scene, assets, found);
+namespace {
+
+// The assets of `types` among `found`, following the prefabs (their files add to `found`).
+std::vector<AssetId> followReferences(std::vector<AssetId>& found, const AssetDatabase& assets, std::initializer_list<AssetType> types) {
+    std::vector<AssetId> result;
     std::unordered_set<AssetId> seen;
     for (size_t i = 0; i < found.size(); ++i) {  // grows while prefabs are followed
         const AssetId id = found[i];
@@ -262,6 +263,22 @@ std::vector<AssetId> mapAssetReferences(const MapDefinition& map, const fs::path
         if (std::find(types.begin(), types.end(), info->type) != types.end()) result.push_back(id);
     }
     return result;
+}
+
+}  // namespace
+
+std::vector<AssetId> mapAssetReferences(const MapDefinition& map, const fs::path& root, const AssetDatabase& assets,
+                                        std::initializer_list<AssetType> types) {
+    std::vector<AssetId> found;
+    for (const nlohmann::json& scene : loadMapScenes(map, root, nullptr, true)) collectIds(scene, assets, found);
+    return followReferences(found, assets, types);
+}
+
+std::vector<AssetId> prefabAssetReferences(const std::vector<AssetId>& prefabs, const AssetDatabase& assets, std::initializer_list<AssetType> types) {
+    std::vector<AssetId> found;
+    for (const AssetId id : prefabs)
+        if (const AssetInfo* info = assets.find(id); info && info->type == AssetType::Prefab) found.push_back(id);
+    return followReferences(found, assets, types);
 }
 
 }  // namespace me

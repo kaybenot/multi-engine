@@ -113,6 +113,48 @@ bool appendPipelineKeys(const fs::path& file, const std::vector<SceneRenderer::P
     return static_cast<bool>(out);
 }
 
+std::vector<SpawnedPrefab> readSpawnedPrefabs(const fs::path& file) {
+    std::vector<SpawnedPrefab> out;
+    std::ifstream in(file);
+    std::string line;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        const size_t space = line.find(' ');
+        if (space == std::string::npos || space + 1 >= line.size()) continue;
+        SpawnedPrefab p;
+        p.prefab = AssetDatabase::idFromString(line.substr(0, space));
+        p.map = line.substr(space + 1);
+        if (p.prefab && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(std::move(p));
+    }
+    return out;
+}
+
+bool appendSpawnedPrefabs(const fs::path& file, const std::vector<SpawnedPrefab>& add, std::string* error) {
+    std::vector<SpawnedPrefab> have = readSpawnedPrefabs(file);
+    std::string text;
+    for (const SpawnedPrefab& p : add)
+        if (p.prefab && !p.map.empty() && std::find(have.begin(), have.end(), p) == have.end()) {
+            have.push_back(p);
+            text += AssetDatabase::idToString(p.prefab) + " " + p.map + "\n";
+        }
+    if (text.empty()) return true;
+    std::error_code ec;
+    if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
+    const bool fresh = !fs::exists(file, ec);
+    std::ofstream out(file, std::ios::app);
+    if (!out) {
+        if (error) *error = "cannot write " + rhi::pipeline_cache::pathText(file);
+        return false;
+    }
+    if (fresh)
+        out << "# Prefabs the game spawned from code while it was played in the editor (Project Settings > Rendering > Shader Warmup >\n"
+               "# Record Keys). The warm-up of a map also prepares their materials and effects (docs/design/pipeline-cache.md).\n"
+               "# One per line: <prefab asset> <map>. Lines can be added by hand.\n";
+    out << text;
+    return static_cast<bool>(out);
+}
+
 fs::path gameShaderCacheDir(const std::string& company, const std::string& product, const fs::path& userData) {
     if (!userData.empty()) return userData / "ShaderCache";
     auto safe = [](const std::string& name) {  // as the prefs folder's names (invalid characters become _)
@@ -220,7 +262,17 @@ ShaderWarmup::Request GameWarmup::mapRequest(const std::string& name) const {
     if (!setup_.maps || !setup_.assets) return r;
     const MapDefinition* map = setup_.maps->find(name);
     if (!map) return r;
-    for (AssetId id : mapAssetReferences(*map, setup_.content, *setup_.assets, {AssetType::Material, AssetType::ShaderGraph, AssetType::VisualEffect})) {
+    const std::initializer_list<AssetType> types = {AssetType::Material, AssetType::ShaderGraph, AssetType::VisualEffect};
+    std::vector<AssetId> assets = mapAssetReferences(*map, setup_.content, *setup_.assets, types);
+    // what the game spawns into this map from code (recorded in the editor's Play mode)
+    if (!setup_.spawnedPrefabs.empty()) {
+        std::vector<AssetId> prefabs;
+        for (const SpawnedPrefab& p : readSpawnedPrefabs(setup_.spawnedPrefabs))
+            if (p.map == name) prefabs.push_back(p.prefab);
+        for (const AssetId id : prefabAssetReferences(prefabs, *setup_.assets, types))
+            if (std::find(assets.begin(), assets.end(), id) == assets.end()) assets.push_back(id);
+    }
+    for (AssetId id : assets) {
         const AssetInfo* info = setup_.assets->find(id);
         if (info && info->type == AssetType::VisualEffect) r.effects.push_back(id);
         else r.materials.push_back(id);

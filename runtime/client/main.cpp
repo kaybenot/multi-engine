@@ -280,7 +280,7 @@ int main(int argc, char** argv) {
     // the shader warm-up: at the first launch, under every map's loading screen (Project Settings > Rendering > Shader Warmup)
     render::GameWarmup warmup;
     warmup.init({&renderer, &game.maps(), &game.assets(), game.directory() / "Content", game.directory() / "Content" / "PipelineKeys.txt",
-                 rendering.shaderWarmup, false});
+                 rendering.shaderWarmup, false, game.directory() / "Content" / "SpawnedPrefabs.txt"});
     app.show();
 
     // The client part of a map (its ClientOnly and Static entities: the camera, the level): the map

@@ -44,8 +44,10 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
             "Skip until ready compiles it in the background and does not draw what uses it for a few frames. A material can override "
             "it (.mat \"missingPipeline\"); C#: Graphics.MissingPipelinePolicy. Visual effects always appear when ready."));
     changed |= ImGui::Checkbox(tr("Record keys in Play"), &w.recordKeys);
-    help(tr("Play mode writes the material pipelines made while the game is played into ProjectSettings/PipelineKeys.txt. Game builds "
-            "warm them up too (variants that cannot be known from the settings: renderer features, depth and cull overrides)."));
+    help(tr("Play mode writes the material pipelines made while the game is played into ProjectSettings/PipelineKeys.txt, and the "
+            "prefabs the game spawns from code into ProjectSettings/SpawnedPrefabs.txt (per map). Game builds warm them up too: the "
+            "variants that cannot be known from the settings (depth and cull overrides), and the materials of the spawned prefabs with "
+            "their maps."));
     const fs::path keysFile = project_.settingsDir() / "PipelineKeys.txt";
     const size_t keys = render::readPipelineKeys(keysFile).size();
     ImGui::TextDisabled("%s", trf("Recorded keys: {}", keys).c_str());
@@ -54,6 +56,16 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
         if (ImGui::SmallButton(tr("Forget recorded keys"))) {
             std::error_code ec;
             fs::remove(keysFile, ec);
+        }
+    }
+    const fs::path spawnedFile = project_.settingsDir() / "SpawnedPrefabs.txt";
+    const size_t spawned = render::readSpawnedPrefabs(spawnedFile).size();
+    ImGui::TextDisabled("%s", trf("Recorded spawned prefabs: {}", spawned).c_str());
+    if (spawned) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Forget recorded prefabs"))) {
+            std::error_code ec;
+            fs::remove(spawnedFile, ec);
         }
     }
     // Always Warm: assets and folders outside maps

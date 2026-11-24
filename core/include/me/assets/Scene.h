@@ -82,4 +82,10 @@ void remapAttachments(World& world, const std::vector<EntityId>& created, const 
 EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation,
                            std::string* error = nullptr);
 
+// Told about every prefab instantiatePrefab() placed (on the thread that placed it, any of the server's):
+// the editor's Play mode records which prefabs the game spawns into which map, for the shader warm-up
+// of that map in game builds (docs/design/pipeline-cache.md). nullptr: nobody is told.
+using PrefabSpawnObserver = void (*)(const World& world, AssetId prefab);
+void setPrefabSpawnObserver(PrefabSpawnObserver observer);
+
 }  // namespace me::scene

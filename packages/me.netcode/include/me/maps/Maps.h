@@ -29,6 +29,8 @@
 
 namespace me {
 
+class World;
+
 struct ProjectSettings;
 
 // How a server runs copies (instances) of a map.
@@ -132,5 +134,12 @@ std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const std::f
 // (docs/design/pipeline-cache.md). Ids the database does not know are skipped.
 std::vector<AssetId> mapAssetReferences(const MapDefinition& map, const std::filesystem::path& root, const AssetDatabase& assets,
                                         std::initializer_list<AssetType> types);
+// The same for prefabs (and the prefabs they place): what the game spawns from code (recorded in Play,
+// docs/design/pipeline-cache.md). The prefabs themselves are in the result when Prefab is one of `types`.
+std::vector<AssetId> prefabAssetReferences(const std::vector<AssetId>& prefabs, const AssetDatabase& assets, std::initializer_list<AssetType> types);
+
+// The name of the map whose instance runs `world` ("" when no map instance of this process owns it).
+// Thread-safe: the editor's Play mode asks it from the server's threads (scene::setPrefabSpawnObserver).
+std::string mapOfWorld(const World& world);
 
 }  // namespace me

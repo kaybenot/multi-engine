@@ -833,6 +833,10 @@ private:
     // material pipelines made during gameplay (Shader Warmup > Record Keys: ProjectSettings/PipelineKeys.txt at Stop)
     std::unique_ptr<render::GameWarmup> playWarmup_;
     std::vector<render::SceneRenderer::PipelineRecipe> playRecipes_;
+    // ... and the prefabs the game spawned from code, per map (ProjectSettings/SpawnedPrefabs.txt at Stop)
+    static void recordSpawn(const World& world, AssetId prefab);  // scene::setPrefabSpawnObserver (the server's threads)
+    static std::mutex playSpawnsMutex_;
+    static std::vector<render::SpawnedPrefab> playSpawns_;
     std::vector<render::DrawItem> gameItems_;
     ImGuiID sceneDockId_ = 0;  // the Game view opens as a tab next to the Scene view
 

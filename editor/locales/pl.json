@@ -1337,7 +1337,9 @@
     "Missing pipeline": "Brakujący pipeline",
     "A material whose pipeline is not ready during gameplay: Wait compiles it at once (a correct picture, maybe a stutter), Skip until ready compiles it in the background and does not draw what uses it for a few frames. A material can override it (.mat \"missingPipeline\"); C#: Graphics.MissingPipelinePolicy. Visual effects always appear when ready.": "Materiał, którego pipeline nie jest gotowy w trakcie gry: „Czekaj” kompiluje go od razu (poprawny obraz, możliwa przycinka), „Pomiń do czasu gotowości” kompiluje w tle i przez kilka klatek nie rysuje tego, co go używa. Materiał może to nadpisać (.mat „missingPipeline”); C#: Graphics.MissingPipelinePolicy. Efekty wizualne zawsze pojawiają się, gdy są gotowe.",
     "Record keys in Play": "Zapisuj klucze w trybie Play",
-    "Play mode writes the material pipelines made while the game is played into ProjectSettings/PipelineKeys.txt. Game builds warm them up too (variants that cannot be known from the settings: renderer features, depth and cull overrides).": "Tryb Play zapisuje pipeline'y materiałów utworzone w trakcie gry do ProjectSettings/PipelineKeys.txt. Buildy gry też je rozgrzewają (warianty, których nie da się ustalić z ustawień: funkcje renderera, nadpisania głębi i cull).",
+    "Play mode writes the material pipelines made while the game is played into ProjectSettings/PipelineKeys.txt, and the prefabs the game spawns from code into ProjectSettings/SpawnedPrefabs.txt (per map). Game builds warm them up too: the variants that cannot be known from the settings (depth and cull overrides), and the materials of the spawned prefabs with their maps.": "Tryb Play zapisuje pipeline'y materiałów utworzone w trakcie gry do ProjectSettings/PipelineKeys.txt, a prefaby, które gra tworzy z kodu, do ProjectSettings/SpawnedPrefabs.txt (osobno dla każdej mapy). Buildy gry też je rozgrzewają: warianty, których nie da się ustalić z ustawień (nadpisania głębi i cull), oraz materiały tworzonych prefabów razem z ich mapami.",
+    "Recorded spawned prefabs: {}": "Zapisane prefaby tworzone z kodu: {}",
+    "Forget recorded prefabs": "Zapomnij zapisane prefaby",
     "Recorded keys: {}": "Zapisane klucze: {}",
     "Forget recorded keys": "Zapomnij zapisane klucze",
     "Always warm": "Zawsze rozgrzewaj",
@@ -1360,6 +1362,7 @@
     "Clears the cache, then warms up as a game's first launch does. Pipelines this editor already made are not made again; restart the editor after clearing for a true cold start.": "Czyści pamięć podręczną, a potem rozgrzewa jak pierwsze uruchomienie gry. Pipeline'y, które edytor już utworzył, nie powstają ponownie; dla prawdziwie zimnego startu uruchom edytor ponownie po wyczyszczeniu.",
     "Preparing shaders": "Przygotowywanie shaderów",
     "Shader warm-up done in {:.2f} s": "Rozgrzewanie shaderów zakończone w {:.2f} s",
-    "Shader warm-up: {} pipeline(s) made during play recorded (ProjectSettings/PipelineKeys.txt)": "Rozgrzewanie shaderów: zapisano {} pipeline(ów) utworzonych w trakcie gry (ProjectSettings/PipelineKeys.txt)"
+    "Shader warm-up: {} pipeline(s) made during play recorded (ProjectSettings/PipelineKeys.txt)": "Rozgrzewanie shaderów: zapisano {} pipeline(ów) utworzonych w trakcie gry (ProjectSettings/PipelineKeys.txt)",
+    "Shader warm-up: {} prefab(s) spawned from code recorded for their maps (ProjectSettings/SpawnedPrefabs.txt)": "Rozgrzewanie shaderów: zapisano {} prefab(ów) tworzonych z kodu dla ich map (ProjectSettings/SpawnedPrefabs.txt)"
   }
 }

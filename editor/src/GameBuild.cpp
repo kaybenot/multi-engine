@@ -602,6 +602,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (!copyFile(keys, clientDir / "Content" / "PipelineKeys.txt", error)) return false;
         log("build:   recorded pipeline keys (ProjectSettings/PipelineKeys.txt)");
     }
+    // the prefabs the game spawned in Play, per map: a map's warm-up prepares their materials and effects
+    if (const fs::path spawned = p.settingsDir() / "SpawnedPrefabs.txt"; fs::exists(spawned, ec)) {
+        if (!copyFile(spawned, clientDir / "Content" / "SpawnedPrefabs.txt", error)) return false;
+        log("build:   prefabs spawned from code (ProjectSettings/SpawnedPrefabs.txt)");
+    }
     return true;
 }
 
