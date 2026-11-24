@@ -9,6 +9,7 @@ me_add_package(
     SOURCES
         src/Rhi.cpp
         src/RhiDebug.cpp
+        src/ExternalCapture.cpp
         src/FrameCapture.cpp
         src/FrameCaptureReplay.cpp
         src/VulkanContext.cpp

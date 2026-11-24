@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,18 @@ private:
     int selectedFunction_ = -1;
     void drawMemory();
     void takeMemorySnapshot();
+    // Remote: a game client or dedicated server started with --remote-profiler (ProfilerViews.cpp)
+    void drawRemote();
+    void updateRemote();
+    char remoteHost_[64] = "127.0.0.1";
+    int remotePort_ = 7790;
+    char remoteToken_[96] = {};
+    float remoteSeconds_ = 5.0f;
+    std::thread remoteThread_;
+    std::mutex remoteMutex_;
+    std::string remoteText_;       // the last answer (status, statistics, an error)
+    std::string remoteCapture_;    // a finished recording (.meprof JSON), loaded on the main thread
+    bool remoteBusy_ = false;
     std::set<std::string> hiddenModules_;
     struct MemorySnapshot {
         std::string time;

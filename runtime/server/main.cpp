@@ -16,6 +16,10 @@
 // after the given number of seconds, or when the server stops. Open it in the editor
 // (Window > Analysis > Profiler).
 //
+// --remote-profiler [port] lets the editor's Profiler (Remote) record the server and read its statistics (also on
+// with Project Settings > Player > Remote profiler): this computer only unless --remote-profiler-bind ADDRESS, with a
+// token printed at start and written to Saved/remote-profiler.token.
+//
 // --benchmark keeps the performance statistics of every tick (tick time, tick rate, entities, players,
 // memory) for SECONDS, writes them to FILE.csv (and each statistic's average and percentiles to
 // FILE.summary.csv) and stops the server.
@@ -34,6 +38,7 @@
 //
 // Loads game.json, the maps and the C# server code, then simulates at a fixed tick
 // rate and replicates to clients over UDP (ENet). Ctrl+C stops it.
+#include <fstream>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -55,6 +60,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
+#include "me/runtime/RemoteProfiler.h"
 #include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
 #include "me/replication/ServerAdmin.h"
@@ -128,11 +134,12 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--admin-bind") == 0 && i + 1 < argc) admin.bindAddress = argv[++i];
         else if (std::strcmp(argv[i], "--admin-token-file") == 0 && i + 1 < argc) adminTokenFile = argv[++i];
         else if (const int used = perf::benchmarkArgument(argc, argv, i)) i += used - 1;
+        else if (const int remote = RemoteProfiler::argumentCount(argc, argv, i)) i += remote - 1;
         else if (std::strcmp(argv[i], "--profile") == 0) {
             profileSeconds = 0;
             if (i + 1 < argc && argv[i + 1][0] != '-') profileSeconds = std::atof(argv[++i]);
         } else {
-            std::printf("usage: %s [--port N] [--bind ADDRESS] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--benchmark SECONDS FILE.csv] [--verbose]\n"
+            std::printf("usage: %s [--port N] [--bind ADDRESS] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--benchmark SECONDS FILE.csv] [--remote-profiler [PORT]] [--verbose]\n"
                         "          [--admin-port N] [--admin-bind ADDRESS] [--admin-token-file FILE]\n"
                         "          [--db \"<connection string>\"] [--db-provider sqlite|postgres|mysql] [--user-data FOLDER]\n"
                         "          [--auth-providers LIST] [--allow-dev] [--allow-guest]\n", argv[0]);
@@ -146,6 +153,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // the editor's Profiler > Remote (Project Settings > Player > Remote profiler, or --remote-profiler)
+    RemoteProfiler remoteProfiler;
+    {
+        uint16_t port = static_cast<uint16_t>(config.settings.player.remoteProfilerPort);
+        std::string bind = "127.0.0.1";
+        if (RemoteProfiler::wanted(argc, argv, config.settings.player.remoteProfiler, port, bind)) {
+            std::string remoteError;
+            if (remoteProfiler.start(port, bind, "", "Server", &remoteError)) {
+                std::error_code ec;
+                std::filesystem::create_directories(game.directory() / "Saved", ec);
+                std::ofstream(game.directory() / "Saved" / "remote-profiler.token", std::ios::binary | std::ios::trunc) << remoteProfiler.token() << "\n";
+            } else {
+                logWarn("remote profiler: {}", remoteError);
+            }
+        }
+    }
     ServerSettings settings = serverSettings(config.settings);
     ServerHost server(*transport, game.components(), game.rpcs(), settings);
     notifyServerCreated(&game.packages(), server);

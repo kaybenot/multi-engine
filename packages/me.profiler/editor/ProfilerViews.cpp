@@ -5,7 +5,12 @@
 #include <cmath>
 #include <ctime>
 #include <format>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include <map>
+#include <thread>
 
 #include "ProfilerEditor.h"
 #include "me/core/Performance.h"
@@ -13,6 +18,8 @@
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 #include "me/profiler/Recorder.h"
+#include "me/runtime/RemoteProfiler.h"
+#include "me/editor/Platform.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rhi/Debug.h"
 
@@ -166,6 +173,105 @@ void ProfilerEditor::drawModules() {
         ImGui::PopID();
     }
     ImGui::EndChild();
+}
+
+// ============================================================================ remote
+
+void ProfilerEditor::drawRemote() {
+    ImGui::TextUnformatted(tr("A game client or dedicated server on this computer (or on the network with --remote-profiler-bind)"));
+    ImGui::SetNextItemWidth(160);
+    ImGui::InputText(tr("Address"), remoteHost_, sizeof remoteHost_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90);
+    ImGui::InputInt(tr("Port"), &remotePort_, 0);
+    ImGui::SetNextItemWidth(320);
+    ImGui::InputText(tr("Token"), remoteToken_, sizeof remoteToken_, ImGuiInputTextFlags_Password);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The game prints it when it starts and writes it to Saved/remote-profiler.token"));
+    const bool busy = [&] {
+        std::lock_guard lock(remoteMutex_);
+        return remoteBusy_;
+    }();
+    ImGui::BeginDisabled(busy);
+    auto launch = [&](std::function<void()> work) {
+        if (remoteThread_.joinable()) remoteThread_.join();
+        {
+            std::lock_guard lock(remoteMutex_);
+            remoteBusy_ = true;
+            remoteText_ = tr("Waiting for the game...");
+        }
+        remoteThread_ = std::thread([this, work] {
+            work();
+            std::lock_guard lock(remoteMutex_);
+            remoteBusy_ = false;
+        });
+    };
+    const std::string host = remoteHost_, token = remoteToken_;
+    const uint16_t port = static_cast<uint16_t>(std::clamp(remotePort_, 1, 65535));
+    if (ImGui::Button(tr("Statistics"))) {
+        launch([this, host, port, token] {
+            const nlohmann::json r = remoteProfilerRequest(host, port, token, {{"command", "stats"}, {"seconds", 5}});
+            std::string text = r.value("ok", false) ? r.value("summary", std::string()) : r.value("error", std::string("?"));
+            if (r.contains("stats"))
+                for (const auto& [name, s] : r["stats"].items())
+                    text += std::format("\n{:<28} avg {:>10.2f}  p99 {:>10.2f}  max {:>10.2f} {}", name, s.value("average", 0.0), s.value("p99", 0.0),
+                                        s.value("max", 0.0), s.value("unit", std::string()));
+            std::lock_guard lock(remoteMutex_);
+            remoteText_ = std::move(text);
+        });
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90);
+    ImGui::DragFloat("##seconds", &remoteSeconds_, 0.1f, 1.0f, 60.0f, tr("%.0f s"));
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Record"))) {
+        const float seconds = remoteSeconds_;
+        launch([this, host, port, token, seconds] {
+            nlohmann::json r = remoteProfilerRequest(host, port, token, {{"command", "start"}});
+            if (r.value("ok", false)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(seconds * 1000)));
+                r = remoteProfilerRequest(host, port, token, {{"command", "stop"}}, 30000);
+            }
+            std::lock_guard lock(remoteMutex_);
+            if (r.value("ok", false) && r.contains("capture")) {
+                remoteCapture_ = r["capture"].dump();
+                remoteText_ = tr("Recorded: shown in the window.");
+            } else {
+                remoteText_ = r.value("error", std::string("?"));
+            }
+        });
+    }
+    ImGui::EndDisabled();
+    std::lock_guard lock(remoteMutex_);
+    if (!remoteText_.empty()) {
+        ImGui::Separator();
+        ImGui::TextUnformatted(remoteText_.c_str());
+    }
+}
+
+void ProfilerEditor::updateRemote() {
+    std::string captureJson;
+    {
+        std::lock_guard lock(remoteMutex_);
+        captureJson.swap(remoteCapture_);
+    }
+    if (captureJson.empty()) return;
+    // through a file: Capture::load reads and checks every version of the format
+    const std::filesystem::path file = context_->project().root / "Library" / "Profiles" / ("remote-" + profiler::localTimeText(true) + ".meprof");
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << captureJson;
+    profiler::Capture loaded;
+    std::string error;
+    if (!profiler::Capture::load(file, loaded, &error)) {
+        std::lock_guard lock(remoteMutex_);
+        remoteText_ = error;
+        return;
+    }
+    if (profiler::Recorder::instance().recording()) stopRecording();
+    capture_ = std::move(loaded);
+    live_ = false;
+    loadedFile_ = pathToUtf8(file.filename());
+    selected_ = static_cast<int>(capture_.frames.size()) - 1;
 }
 
 // ============================================================================ samples

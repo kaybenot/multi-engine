@@ -3,6 +3,8 @@
 // the GPU state of an event, buffers and the graph's resources.
 #include "FrameDebuggerView.h"
 
+#include "me/render/ExternalCapture.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
@@ -460,6 +462,19 @@ void FrameDebuggerView::drawToolbar() {
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Captures the next frame of the chosen view: every pass, every command, textures before and after each step (F11 in this window)."));
+    // a graphics debugger the editor was started from (RenderDoc): the same frame there, with the engine's labels
+    if (const std::string tool = render::ExternalCapture::tool(); !tool.empty()) {
+        ImGui::SameLine();
+        if (ImGui::Button(trf("Capture in {}", tool).c_str())) render::ExternalCapture::trigger();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", trf("The next frame in {} (the pass labels and object names of the engine are there too). Captures so far: {}", tool,
+                                        render::ExternalCapture::captureCount())
+                                        .c_str());
+        if (render::ExternalCapture::captureCount() > 0) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(trf("Open {}", tool).c_str())) render::ExternalCapture::openTool();
+        }
+    }
     if (capture_) {
         ImGui::SameLine();
         if (ImGui::Button(tr("Close capture"))) {

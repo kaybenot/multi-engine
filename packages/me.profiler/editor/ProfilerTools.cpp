@@ -9,6 +9,7 @@
 
 #include "ProfilerEditor.h"
 #include "me/editor/EditorContext.h"
+#include "me/core/Performance.h"
 #include "me/profiler/Recorder.h"
 
 namespace me::editor {
@@ -159,6 +160,78 @@ void ProfilerEditor::registerTools(ToolRegistry& tools) {
                 r.reply = call.defer();
                 toolRecordings_.push_back(std::move(r));
                 return ToolResult{};
+            },
+    });
+    tools.add({
+        .name = "profiler_start",
+        .title = "Start a profiler recording",
+        .description =
+            "Starts recording the editor (and play mode) in the Profiler window, for as long as needed: use profiler_stop to end it "
+            "and get the summary. Options: C++ sampling (every C++ function by time, Windows) for the next recording.",
+        .input = ToolSchema().boolean("sampling", "Also sample C++ call stacks (default: as set in the window)"),
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                auto& recorder = profiler::Recorder::instance();
+                if (args.has("sampling")) recorder.setSampling(args.boolean("sampling", false));
+                if (!recorder.recording()) startRecording();
+                return ToolResult::json({{"recording", true}, {"sampling", recorder.sampling()}});
+            },
+    });
+    tools.add({
+        .name = "profiler_stop",
+        .title = "Stop the profiler recording",
+        .description =
+            "Stops the recording started by profiler_start (or in the window) and returns its summary: frame times, the most "
+            "expensive zones, GPU passes and label groups, counters by module, and with C++ sampling the functions that took "
+            "the most time.",
+        .input = ToolSchema().integer("top", "How many zones, passes and functions to list (default 25)"),
+        .readOnly = true,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                if (profiler::Recorder::instance().recording()) stopRecording();
+                const int top = static_cast<int>(std::clamp<int64_t>(args.integer("top", 25), 1, 200));
+                json out = summarizeCapture(capture_, top);
+                if (!capture_.samples.empty()) {
+                    auto stats = profiler::sampledFunctions(capture_, 0, capture_.frames.size());
+                    std::sort(stats.begin(), stats.end(), [](const auto& a, const auto& b) { return a.selfSamples > b.selfSamples; });
+                    const double frames = static_cast<double>(std::max<size_t>(capture_.frames.size(), 1));
+                    json fns = json::array();
+                    for (size_t i = 0; i < stats.size() && static_cast<int>(i) < top; ++i) {
+                        const auto& f = capture_.functions[stats[i].function];
+                        fns.push_back({{"function", f.name},
+                                       {"module", f.module},
+                                       {"selfMsPerFrame", round2(stats[i].selfSamples * capture_.sampleIntervalMs / frames)},
+                                       {"totalMsPerFrame", round2(stats[i].totalSamples * capture_.sampleIntervalMs / frames)},
+                                       {"zone", stats[i].zone != UINT32_MAX ? capture_.names[stats[i].zone] : std::string()}});
+                    }
+                    out["functions"] = std::move(fns);
+                }
+                return ToolResult::json(out);
+            },
+    });
+    tools.add({
+        .name = "performance_stats",
+        .title = "Performance statistics now",
+        .description =
+            "The always-on performance statistics of the editor process (MultiEngine.Performance; in play mode the client's and "
+            "the local server's): a summary line and, for every statistic and metric with values, its average, p95, p99 and max over "
+            "the last seconds, with its unit and module. No recording needed.",
+        .input = ToolSchema().number("seconds", "Over how many of the last seconds (default 5)").string("module", "Only this module (Frame, Rendering, Network, ...)"),
+        .readOnly = true,
+        .handler =
+            [](const ToolArgs& args, ToolCall&) {
+                const uint32_t frames = perf::framesIn(std::clamp(args.number("seconds", 5.0), 0.1, 17.0));
+                const std::string module = args.string("module", "");
+                json stats = json::object();
+                for (uint32_t i = 0; i < perf::count(); ++i) {
+                    const perf::MetricInfo& info = perf::info(static_cast<perf::MetricId>(i));
+                    if (!module.empty() && module != info.group) continue;
+                    perf::Stats st;
+                    if (!perf::stats(static_cast<perf::MetricId>(i), frames, st) || (st.max == 0 && st.min == 0)) continue;
+                    stats[info.name] = {{"module", info.group}, {"unit", perf::unitName(info.unit)}, {"average", round2(st.average)},
+                                        {"p95", round2(st.p95)}, {"p99", round2(st.p99)}, {"max", round2(st.max)}};
+                }
+                return ToolResult::json({{"frames", frames}, {"summary", perf::summary(frames)}, {"stats", std::move(stats)}});
             },
     });
     registerFrameDebuggerTools(*this, tools, [this]() -> FrameDebuggerView& {

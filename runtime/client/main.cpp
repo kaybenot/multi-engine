@@ -3,9 +3,13 @@
 //   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--user-data FOLDER]
 //              [--rhi=vulkan|webgpu|webgpu-d3d11|webgpu-vulkan|webgpu-warp] [--tier=auto|full|compat]
 //              [--debug-markers] [--frame-capture] [--benchmark SECONDS FILE.csv]
+//              [--remote-profiler [PORT]] [--remote-profiler-bind ADDRESS]
 //
 // --debug-markers: pass names and object names reach the graphics API (graphics debuggers).
 // --frame-capture: frames can be captured for the Frame Debugger (every texture copyable).
+// --remote-profiler: the editor's Profiler (Remote) may record this client and read its performance
+// statistics (also on with Project Settings > Player > Remote profiler): this computer only unless
+// --remote-profiler-bind, with a token printed at start and written to Saved/remote-profiler.token.
 // --benchmark: keeps the performance statistics of every frame for SECONDS from the first frame,
 // writes them to FILE.csv (and the statistics of each metric to FILE.summary.csv) and quits.
 //
@@ -39,6 +43,7 @@
 // camera entity sees and passes keyboard, mouse and gamepad to the C# client systems
 // (ClientSystem.Input, which evaluates the input actions). Reconnects automatically if the server
 // is not there (yet).
+#include <fstream>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -60,6 +65,7 @@
 #include "me/core/Input.h"
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
+#include "me/runtime/RemoteProfiler.h"
 #include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
 #include "me/netcode/NetworkSettings.h"
@@ -154,6 +160,22 @@ int main(int argc, char** argv) {
     }
 
     const ProjectSettings& project = game.config().settings;
+    // the editor's Profiler > Remote (Project Settings > Player > Remote profiler, or --remote-profiler)
+    RemoteProfiler remoteProfiler;
+    {
+        uint16_t port = static_cast<uint16_t>(project.player.remoteProfilerPort);
+        std::string bind = "127.0.0.1";
+        if (RemoteProfiler::wanted(argc, argv, project.player.remoteProfiler, port, bind)) {
+            std::string remoteError;
+            if (remoteProfiler.start(port, bind, "", "Client", &remoteError)) {
+                std::error_code ec;
+                std::filesystem::create_directories(game.directory() / "Saved", ec);
+                std::ofstream(game.directory() / "Saved" / "remote-profiler.token", std::ios::binary | std::ios::trunc) << remoteProfiler.token() << "\n";
+            } else {
+                logWarn("remote profiler: {}", remoteError);
+            }
+        }
+    }
     // the server to join: client.json next to the game (players may edit it), then --connect
     ClientConnectionFile connection;
     connection.port = project.get<NetworkSettings>().port;

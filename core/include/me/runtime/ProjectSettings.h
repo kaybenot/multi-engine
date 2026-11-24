@@ -64,6 +64,10 @@ struct PlayerSettings {
     // built on it, e.g. a performance overlay players open with a key to report a problem with numbers.
     // Off: only a client started with --debug-hud shows it.
     bool debugHudInBuilds = false;
+    // The editor's Profiler > Remote may record game builds (client and dedicated server) on this computer:
+    // HTTP on remoteProfilerPort with a token printed at start. Off: only with --remote-profiler.
+    bool remoteProfiler = false;
+    int remoteProfilerPort = 7790;
     GameType gameType = GameType::Multiplayer;  // existing projects stay networked games
     StartMode startMode = StartMode::Auto;
     // Play mode in the editor (F5) only: unset = startMode. E.g. builds open the game's main menu (menu) while

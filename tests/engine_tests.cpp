@@ -32,6 +32,7 @@
 #include "me/core/Performance.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
+#include "me/runtime/RemoteProfiler.h"
 #include "me/maps/CellStreamer.h"
 #include "me/maps/MapCells.h"
 #include "me/maps/Maps.h"
@@ -2552,6 +2553,40 @@ static void testSampling() {
     fs::remove(file);
 }
 
+// The remote profiler of game builds (me/runtime/RemoteProfiler.h): the token, statistics and a recording over HTTP.
+static void testRemoteProfiler() {
+    auto& recorder = profiler::Recorder::instance();
+    profiling::Controller* saved = profiling::controller();
+    if (!saved) profiling::setController(&recorder);
+    RemoteProfiler remote;
+    std::string error;
+    CHECK(remote.start(0, "127.0.0.1", "", "Test", &error));
+    const uint16_t port = remote.port();
+    CHECK(port != 0 && remote.token().size() >= 16);
+    CHECK(!remoteProfilerRequest("127.0.0.1", port, "wrong", {{"command", "status"}}).value("ok", true));  // the token is required
+    nlohmann::json r = remoteProfilerRequest("127.0.0.1", port, remote.token(), {{"command", "status"}});
+    CHECK(r.value("ok", false) && r.value("profiler", false) && !r.value("recording", true));
+    for (int i = 0; i < 5; ++i) perf::frame();
+    r = remoteProfilerRequest("127.0.0.1", port, remote.token(), {{"command", "stats"}, {"seconds", 1}});
+    CHECK(r.value("ok", false) && r["stats"].contains("Frame time"));
+    r = remoteProfilerRequest("127.0.0.1", port, remote.token(), {{"command", "start"}});
+    CHECK(r.value("ok", false) && recorder.recording());
+    for (int f = 0; f < 6; ++f) {
+        ME_PROFILE_FRAME("Test");
+        ME_PROFILE_SCOPE("Remote test zone");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ME_PROFILE_FRAME("Test");
+    r = remoteProfilerRequest("127.0.0.1", port, remote.token(), {{"command", "stop"}}, 10000);
+    CHECK(r.value("ok", false) && r.contains("capture") && !recorder.recording());
+    if (r.contains("capture")) {
+        const auto& names = r["capture"]["names"];
+        CHECK(r["capture"]["frames"].size() >= 4 && std::find(names.begin(), names.end(), "Remote test zone") != names.end());
+    }
+    remote.stop();
+    if (!saved) profiling::setController(nullptr);
+}
+
 static void testPerformance() {
     namespace fs = std::filesystem;
     // built-in statistics have their fixed ids and names
@@ -4269,6 +4304,7 @@ int main(int argc, char** argv) {
         {"profiler details", testProfilerDetails},
         {"performance", testPerformance},
         {"C++ sampling", testSampling},
+        {"remote profiler", testRemoteProfiler},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},

@@ -248,6 +248,10 @@ void EditorApp::drawProjectSettings() {
                 "and is replaced by updates, so leave it off unless the game is portable."));
         ImGui::SeparatorText(tr("Diagnostics"));
         changed |= ImGui::Checkbox(tr("Debug HUD in builds"), &s.player.debugHudInBuilds);
+        changed |= ImGui::Checkbox(tr("Remote profiler in builds"), &s.player.remoteProfiler);
+        help(tr("The editor's Profiler (Remote) can record a running game client or dedicated server and read its performance "
+                "statistics: HTTP on this computer only, with a token the game prints at start. Off: only with --remote-profiler."));
+        if (s.player.remoteProfiler) changed |= ImGui::DragInt(tr("Remote profiler port"), &s.player.remoteProfilerPort, 1.0f, 1024, 65535);
         help(tr("The debug HUD (C# DebugHud) and overlays built on it, such as a performance overlay players open with a key to "
                 "report a problem with numbers. The editor always has it; off, a game build shows it only when started with --debug-hud."));
     } else if (settingsPage_ == "Maps") {

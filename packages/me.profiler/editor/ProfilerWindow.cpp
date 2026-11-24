@@ -228,6 +228,14 @@ void ProfilerEditor::drawToolbar() {
     ImGui::SameLine();
     if (ImGui::Button(tr("Open..."))) openFileDialog(false, false);
     ImGui::SameLine();
+    if (ImGui::Button(tr("Remote..."))) ImGui::OpenPopup("remote");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Record a running game client or dedicated server (started with --remote-profiler, or with Project Settings > Player > Remote profiler) and read its performance statistics"));
+    if (ImGui::BeginPopup("remote")) {
+        drawRemote();
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
     ImGui::BeginDisabled(capture_.frames.empty());
     if (ImGui::Button(tr("Save..."))) openFileDialog(true, false);
     ImGui::SameLine();

@@ -22,6 +22,7 @@ void ProfilerEditor::attach(EditorContext& context) {
 }
 
 void ProfilerEditor::detach() {
+    if (remoteThread_.joinable()) remoteThread_.join();
     for (auto& r : toolRecordings_) r.reply.finish(ToolResult::error("The profiler was switched off."));
     toolRecordings_.clear();
     profiler::Recorder::instance().stop();
@@ -52,6 +53,7 @@ void ProfilerEditor::update(float dt) {
         toolCaptures_.clear();
     }
     handleDialogResults();
+    updateRemote();
     updateToolRecordings(dt);
     if (!live_ || !profiler::Recorder::instance().recording()) return;
     refreshTimer_ += dt;
