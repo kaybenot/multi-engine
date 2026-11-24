@@ -265,6 +265,40 @@ Limit (Preferencje → Profiler → „Pamięć przechwycenia”, domyślnie 1,5
 - **RenderDoc**: gdy edytor albo gra działa pod RenderDoc (jego API in-app jest w procesie), Frame Debugger ma *Capture in RenderDoc* i *Open RenderDoc*; etykiety passów i nazwy obiektów z etapu 1 są tam widoczne.
 - **Przechwycenie klatki w buildzie klienta do pliku**: nie zrobione, zob. Otwarte sprawy.
 
+## 7b. Stabilność Frame Debuggera
+
+### Etap 0: reprodukcja i pomiar
+
+**Test obciążeniowy**: `frame_capture_tests --stress` (próbka zdarzeń: do 24 na pass, 20 przechwyceń z rzędu), `--stress-full` (każde zdarzenie, 100 przechwyceń), `--stress-only` (bez reszty testów pokrycia); z `--validation`, a walidacja synchronizacji i GPU-assisted przez zmienną `VK_LAYER_ENABLES` (np. `VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT`). Robi to, co okno, na każdym passie sceny ze wszystkimi efektami (`FrameCaptureStress.inl`):
+
+- odtworzenie każdego (próbkowanego) zdarzenia i zdarzenia przed nim (dwa sloty, jak widok „przed / po”), podgląd każdej zapisanej tekstury i kopii odtworzenia w kolejnych trybach podglądu (`TexturePreview`, wszystkie 11 trybów w ciągu testu, ostatni mip i ostatnia warstwa), odczyt piksela (`readTexel`) i sonda podglądu,
+- historia piksela dla koloru, głębi, tablicy kaskad i małej tekstury łańcucha bloom,
+- zmiana rozmiaru widoku w trakcie oglądania odtworzenia, porzucenie przechwycenia w trakcie odtwarzania,
+- przechwycenia seriami (co drugie „Every graph” z dwoma widokami w klatce), anulowanie oczekującego przechwycenia i przechwycenia w połowie jego klatki,
+- przekroczenie limitu pamięci migawek (8 MB) i odtwarzanie mimo pominiętych migawek,
+- liczniki obiektów RHI (tekstury, bufory, widoki) przed i po oraz liczba widoków podglądu wskazujących zniszczone tekstury (`TexturePreview::staleViews`).
+
+**Wynik na kodzie wyjściowym** (`262d639`, Vulkan, llvmpipe z warstwą walidacji, 640×360): test **wywraca proces** (SIGSEGV w sterowniku) już w pierwszym przejściu po passach. Przed awarią 67 sprawdzeń `staleViews() == 0` nie przechodzi, a potem walidacja zgłasza:
+
+```
+UNASSIGNED-VkDescriptorImageInfo-BoundResourceFreedMemoryAccess: vkUpdateDescriptorSets():
+pDescriptorWrites[0].pImageInfo[0].image (VkImage [Replay: Shadow Cascades]) used with no memory
+bound and previously bound memory was freed.
+```
+
+To dokładnie mechanizm z punktu A.1: `TexturePreview` trzyma widoki w mapie kluczowanej wartością uchwytu tekstury, `FrameCapture::replay` przy każdym odtworzeniu niszczy kopie poprzedniego (`releaseReplay`), nikt nie woła `forget`, a uchwyt tekstury na Vulkanie to adres rekordu backendu (`new` w `VulkanDevice.cpp`), który alokator oddaje następnej kopii. Podgląd dostaje z pamięci podręcznej widok zniszczonego obrazu i próbkuje zwolnioną pamięć — na prawdziwym GPU to odczyt spod nieprzydzielonego adresu, czyli utrata urządzenia albo awaria w sterowniku. Ten sam problem dotyczy porównania „przed / po” i różnicy (slot 1, przy każdym kliknięciu w drzewie) i historii piksela (do 256 odtworzeń w slocie 1).
+
+Potwierdzone w kodzie bez osobnej reprodukcji (dalsze punkty z A):
+
+- `reg.alive(type, value)` w `FrameCaptureReplay.cpp` (potoki, tekstury i bufory spoza grafu, widoki, zestawy, układy zestawów) — nowy obiekt z tym samym uchwytem wygląda na żywy; układy potoków (`BindSets` / `PushConstants`) i samplery w zestawach nie są sprawdzane wcale,
+- `main_.live` (tekstura spoza grafu pokazana przyciskiem „Show” w stanie potoku) czytane co klatkę przez `device.debug().texture(...)` — po zniszczeniu i ponownym użyciu uchwytu podgląd pokazuje inny obiekt, a widok z pamięci podręcznej wskazuje zniszczony,
+- bufor bez migawki przed passem dostaje w odtworzeniu kopię bez zawartości (tylko notatka); tekstura bez migawki — kopię w układzie docelowym bez czyszczenia (śmieci); argumenty draw / dispatch pośrednich nie są sprawdzane,
+- praca synchroniczna w wątku UI: odtworzenie przy każdej zmianie zaznaczenia (także przytrzymanej strzałce), `snapshotBytes` i `readTexels` (automatyczny zakres, histogram, eksport EXR) z `waitIdle` w trakcie rysowania okna, historia piksela do 256 odtworzeń z oczekiwaniem na GPU po każdym,
+- odczyt teksel / automatyczny zakres dla tekstur spoza grafu (`main_.live`) zakłada układ `ShaderReadOnly`, którego taki obiekt nie musi mieć (np. tekstura storage w `General`),
+- brak informacji, co narzędzie robiło, gdy urządzenie padło.
+
+**Pomiar odniesienia** (to samo środowisko, `frame_capture_tests --validation`, scena simple ze wszystkimi efektami, 42 passy): odtworzenie passa do ostatniego polecenia średnio **32,5 ms**, najdłużej **145 ms** (z oczekiwaniem na GPU w wątku UI); historia piksela `Camera Color` (8 kroków) **309 ms**. Czas klatki bez przechwytywania i czas reakcji okna: [profiler-benchmark.md](profiler-benchmark.md), sekcja „Stabilność i okna”.
+
 ## 8. Otwarte sprawy
 
 - **Istniejące porażki `render_tests --gpu`** (sprawdzone na czystym HEAD przed tymi pracami, te same wartości): test GTAO przy krawędzi bryły (kontakt 0.176 przy 0.175 bez AO, znany z [rhi.md](rhi.md)) i test SSGI „sealed room” (`ssgi_test.inl`: podłoga 0.481 przy 0.463 samego nieba, test oczekuje < 0.75 ×). `build.bat test` nie uruchamia `render_tests --gpu`.

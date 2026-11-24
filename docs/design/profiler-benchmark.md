@@ -104,3 +104,15 @@ Wnioski:
 | WebGPU (D3D11) | MSAA 4× | 0,05 s | 82 | 622 MB |
 
 Czas: od żądania do kompletnego przechwycenia (klatka z kopiami). Cel ≤ 2 s spełniony; limit pamięci (1,5 GB) nie został przekroczony w żadnej konfiguracji. Migawki bez kopii (12–15) to zasoby bez zawartości na początku klatki i bufory odczytu CPU; na WebGPU dodatkowo tekstury MSAA, których WebGPU nie kopiuje (podgląd po resolve).
+
+## Stabilność i okna (zadanie „Frame Debugger i Profiler: stabilność, struktura, wygoda”)
+
+Środowisko tych pomiarów: kontener Linux bez GPU — Vulkan przez llvmpipe (Mesa 25.2, LLVM 20, 4 rdzenie), warstwa walidacji Khronos, build Debug, `frame_capture_tests` w oknie 640×360 (Xvfb). Wartości bezwzględne nie są porównywalne z RTX 3070 z punktu odniesienia; porównania przed / po są robione w tym samym środowisku. Pomiar czasu klatki na maszynie odniesienia (Windows, `render_bench`, A/B na przemian) trzeba powtórzyć tam: procedura jak w „Etap 10”.
+
+### Etap 0: odniesienie (commit 262d639)
+
+| co | wynik |
+|---|---|
+| odtworzenie passa do ostatniego polecenia (42 passy, scena simple, wszystkie efekty) | średnio 32,5 ms, najdłużej 145 ms, z oczekiwaniem na GPU w wątku UI |
+| historia piksela `Camera Color` (320, 180), 8 kroków | 309 ms, w wątku UI |
+| test obciążeniowy (`--stress-only --validation`) | awaria procesu (SIGSEGV) po 67 nieudanych sprawdzeniach `staleViews() == 0` i błędzie walidacji `BoundResourceFreedMemoryAccess` |

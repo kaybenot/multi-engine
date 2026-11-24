@@ -37,6 +37,7 @@
 #include "me/render/FrameCapture.h"
 #include "me/render/RendererFeature.h"
 #include "me/render/SceneRenderer.h"
+#include "me/render/TexturePreview.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/rhi/Debug.h"
 #include "me/terrain/TerrainStore.h"
@@ -394,6 +395,7 @@ void testCapture(AppWindow& app, SceneRenderer& renderer) {
         // opens a pass (before anything wrote) gives the snapshot before it
         if (device.caps().frameCaptureReplay) {
             uint32_t passes = 0, compared = 0, differing = 0, beforeCompared = 0, beforeDiffering = 0;
+            double replayMs = 0, worstMs = 0;
             for (uint32_t pi = 0; pi < g.passes.size(); ++pi) {
                 const CapturePass& p = g.passes[pi];
                 if (p.culled || p.events.empty()) continue;
@@ -404,6 +406,8 @@ void testCapture(AppWindow& app, SceneRenderer& renderer) {
                     continue;
                 }
                 ++passes;
+                replayMs += r.milliseconds;
+                worstMs = std::max(worstMs, r.milliseconds);
                 for (const auto& [res, tex] : r.textures) {
                     const uint32_t snap = capture->snapshotAfter(g, res, pi);
                     if (snap >= capture->snapshots.size() || !capture->snapshots[snap].texture) continue;
@@ -444,8 +448,8 @@ void testCapture(AppWindow& app, SceneRenderer& renderer) {
                     break;
                 }
             }
-            std::printf("  replay: %u passes, after: %u textures compared, %u differ; before: %u compared, %u differ\n", passes, compared, differing,
-                        beforeCompared, beforeDiffering);
+            std::printf("  replay: %u passes (%.1f ms on average, %.1f ms at worst), after: %u textures compared, %u differ; before: %u compared, %u differ\n",
+                        passes, passes ? replayMs / passes : 0.0, worstMs, compared, differing, beforeCompared, beforeDiffering);
             CHECK(passes > 0 && compared > 0);
             CHECK(differing == 0);
             CHECK(beforeDiffering == 0);
@@ -454,10 +458,12 @@ void testCapture(AppWindow& app, SceneRenderer& renderer) {
             for (uint32_t r = 0; r < g.resources.size(); ++r)
                 if (g.resources[r].name == "Camera Color") out = r;
             if (out != UINT32_MAX) {
+                const auto t0 = std::chrono::steady_clock::now();
                 const std::vector<PixelHistoryEntry> h = capture->pixelHistory(0, out, W / 2, H / 2, 0);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 uint32_t changed = 0;
                 for (const PixelHistoryEntry& e : h) changed += e.changed;
-                std::printf("  pixel history of Camera Color (%u, %u): %zu steps, %u changed it\n", W / 2, H / 2, h.size(), changed);
+                std::printf("  pixel history of Camera Color (%u, %u): %zu steps, %u changed it, %.0f ms\n", W / 2, H / 2, h.size(), changed, ms);
                 CHECK(!h.empty());
                 CHECK(changed > 0);
             }
@@ -490,6 +496,8 @@ void testCapture(AppWindow& app, SceneRenderer& renderer) {
         CHECK(false);
     }
 }
+
+#include "FrameCaptureStress.inl"
 
 }  // namespace
 
@@ -699,11 +707,14 @@ void testCaptureCost(AppWindow& app, SceneRenderer& renderer) {
 int main(int argc, char** argv) {
     std::string vfxDir;
     ContextSettings graphics;
-    bool validation = false, costs = false;
+    bool validation = false, costs = false, stress = false, stressFull = false, stressOnly = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
         else if (std::strcmp(argv[i], "--costs") == 0) costs = true;  // the capture's time and memory at 1080p
+        else if (std::strcmp(argv[i], "--stress") == 0) stress = true;  // the Frame Debugger's stress test (sampled commands)
+        else if (std::strcmp(argv[i], "--stress-full") == 0) stress = stressFull = true;  // every command, 100 captures
+        else if (std::strcmp(argv[i], "--stress-only") == 0) stress = stressOnly = true;
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         }
@@ -759,19 +770,22 @@ int main(int argc, char** argv) {
     scenes.push_back(interiorScene());
     scenes.push_back(crowdScene(renderer));
     if (!effects.empty()) scenes.push_back(vfxScene(effects.size()));
-    for (Scene& s : scenes) {
-        everything(s);
-        runScene(app, renderer, s, "");
+    if (!stressOnly) {
+        for (Scene& s : scenes) {
+            everything(s);
+            runScene(app, renderer, s, "");
+        }
+        // MSAA instead of TAA (its own resolve passes)
+        Scene msaa = simpleScene();
+        everything(msaa);
+        msaa.quality.antiAliasing = AntiAliasing::MSAA4;
+        runScene(app, renderer, msaa, " (MSAA 4x)");
+        testCapture(app, renderer);
+        testGpuTimeline(app, renderer);
+        testFutureFeature(app, renderer);
+        if (costs) testCaptureCost(app, renderer);
     }
-    // MSAA instead of TAA (its own resolve passes)
-    Scene msaa = simpleScene();
-    everything(msaa);
-    msaa.quality.antiAliasing = AntiAliasing::MSAA4;
-    runScene(app, renderer, msaa, " (MSAA 4x)");
-    testCapture(app, renderer);
-    testGpuTimeline(app, renderer);
-    testFutureFeature(app, renderer);
-    if (costs) testCaptureCost(app, renderer);
+    if (stress) testStress(app, renderer, stressFull);
 
     app.device().waitIdle();
     renderer.shutdown();

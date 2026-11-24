@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "me/core/Log.h"
+#include "me/rhi/Debug.h"
 
 namespace me::render {
 
@@ -128,6 +129,14 @@ void TexturePreview::forget(rhi::Texture texture) {
             ++it;
         }
     }
+}
+
+size_t TexturePreview::staleViews() const {
+    if (!device_) return 0;
+    size_t n = 0;
+    for (const auto& [key, v] : views_)
+        if (!device_->debug().alive(rhi::ObjectType::Texture, key.texture)) ++n;
+    return n;
 }
 
 void TexturePreview::forgetAll() {

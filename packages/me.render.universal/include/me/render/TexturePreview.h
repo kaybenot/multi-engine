@@ -68,6 +68,10 @@ public:
     /// Forgets the views of a texture about to be destroyed (all: forgetAll).
     void forget(rhi::Texture texture);
     void forgetAll();
+    /// Views kept for textures (tests, the stress test of the Frame Debugger).
+    size_t viewCount() const { return views_.size(); }
+    /// Kept views whose texture is gone (destroyed without forget()): must stay 0.
+    size_t staleViews() const;
 
 private:
     rhi::TextureView sourceView(rhi::Texture texture, const rhi::TextureDesc& desc, int kind);
