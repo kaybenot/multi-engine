@@ -31,7 +31,10 @@ public:
     static constexpr uint32_t kRecorded = 4;     ///< Request::recipes (ProjectSettings / Content PipelineKeys.txt)
     static constexpr uint32_t kAlwaysWarm = 8;   ///< (assets the caller resolved into materials / effects)
     static constexpr uint32_t kLoaded = 16;      ///< every material already loaded (after a settings change)
-    static constexpr uint32_t kWarmupFrame = 32; ///< one frame rendered inside rhi::AsyncPipelines at the end
+    static constexpr uint32_t kWarmupFrame = 32; ///< frames rendered inside rhi::AsyncPipelines at the end (kWarmupFrames)
+    /// The warm-up frames: the first after a camera cut, the second continuing it, so passes that need a
+    /// previous frame (object motion vectors, temporal history) are drawn too.
+    static constexpr uint32_t kWarmupFrames = 2;
 
     struct Request {
         uint32_t scope = kEngine;
@@ -91,6 +94,7 @@ private:
         double startTime = 0;
         bool cancelled = false;
         bool frameWanted = false;
+        uint32_t framesDone = 0;
         mutable float shown = 0;   // the highest progress reported so far (progress never goes back)
     };
     void advance(Job& job);  // to the next step that has work

@@ -113,11 +113,10 @@ struct PipelineResource {
 
 struct SetRec;
 
-// Ready, or Pending while the native pipeline of its predicted bind group layouts compiles (made inside
-// rhi::AsyncPipelines: docs/design/pipeline-cache.md, "WebGPU"); other layouts are made when first drawn.
+// Always Ready: the native pipelines are made when first drawn, one per combination of bind group layouts
+// (docs/design/pipeline-cache.md, "WebGPU").
 struct PipelineRec : rhi::PipelineRecordBase {
     bool compute = false;
-    uint64_t job = 0;  // the background compile (rhi::Device::queuePipelineJob) while Pending
     std::string name;
     // copied from the layout (pipelines are made when first drawn, the layout may be gone by then)
     std::vector<SetLayoutRec> setLayouts;
@@ -225,10 +224,6 @@ public:
     void destroyPipelineLayoutImpl(rhi::PipelineLayout layout) override;
     rhi::Pipeline createGraphicsPipelineImpl(const rhi::GraphicsPipelineDesc& desc) override;
     rhi::Pipeline createComputePipelineImpl(const rhi::ComputePipelineDesc& desc) override;
-#ifndef __EMSCRIPTEN__
-    rhi::Pipeline createGraphicsPipelineAsyncImpl(const rhi::GraphicsPipelineDesc& desc) override;
-    rhi::Pipeline createComputePipelineAsyncImpl(const rhi::ComputePipelineDesc& desc) override;
-#endif
     void destroyPipelineImpl(rhi::Pipeline pipeline) override;
     rhi::ResourceSetPool createSetPoolImpl(uint32_t maxSets, std::span<const rhi::PoolSize> sizes, bool freeable) override;
     void destroySetPoolImpl(rhi::ResourceSetPool pool) override;
@@ -299,13 +294,9 @@ private:
     };
     WGPUPipelineLayout nativeLayout(const PipelineRec& p, const std::array<WGPUBindGroupLayout, 4>& layouts);
     void describe(PipelineRec& p, WGPUPipelineLayout layout, const std::array<uint64_t, 4>& promote, NativeDesc& out);
-#ifndef __EMSCRIPTEN__
-    // Background compile of a new record (WebGpuDevice.cpp): the variant of the bind group layouts its
-    // resources have when nothing special is bound (filterable textures, filtering samplers, no
-    // promoted buffers), made by Dawn's compile threads (wgpuDeviceCreate*PipelineAsync).
-    rhi::Pipeline startBackground(rhi::Pipeline pipeline);
-    bool threadSafe_ = false;  // the device was made with ImplicitDeviceSynchronization
-#endif
+    // The bind group layouts of p's resources with nothing special bound (filterable textures, filtering
+    // samplers, no buffer promoted to read_write): what most draws use.
+    std::array<WGPUBindGroupLayout, 4> predictedLayouts(PipelineRec& p);
     // a native pipeline made now: its time and what the persistent cache did, for the statistics
     struct PipelineTiming {
         std::chrono::steady_clock::time_point start;

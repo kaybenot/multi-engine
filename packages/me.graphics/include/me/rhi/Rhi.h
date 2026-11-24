@@ -877,6 +877,8 @@ protected:
     void queuePipelineTask(std::function<void()> task);
     /// Backends: before destroying the device — finishes every job.
     void stopPipelineThreads();
+    /// Pipelines are being made inside an rhi::AsyncPipelines scope (a warm-up, a warm-up frame).
+    bool inAsyncScope() const { return asyncScopes_ > 0; }
     /// Backends that make native pipelines when they are first drawn (WebGPU): one was compiled now.
     /// cacheHit: whether it came from the persistent cache (1 / 0 / -1 unknown).
     void noteLatePipeline(const char* name, double ms, int8_t cacheHit = -1, std::source_location where = std::source_location::current());

@@ -32,7 +32,7 @@ uint64_t ShaderWarmup::begin(Request request) {
     job.id = nextId_++;
     job.request = std::move(request);
     const Request& r = job.request;
-    job.total = ((r.scope & kEngine) ? 1 : 0) + ((r.scope & kLoaded) ? 1 : 0) + ((r.scope & kWarmupFrame) ? 1 : 0);
+    job.total = ((r.scope & kEngine) ? 1 : 0) + ((r.scope & kLoaded) ? 1 : 0) + ((r.scope & kWarmupFrame) ? kWarmupFrames : 0);
     if (r.scope & (kMaterials | kAlwaysWarm)) job.total += r.materials.size() + r.effects.size();
     if (r.scope & kRecorded) job.total += r.recipes.size();
     job.step = Job::Step::Engine;
@@ -56,7 +56,8 @@ void ShaderWarmup::warmupFrameDone() {
     Job& job = queue_.front();
     job.frameWanted = false;
     ++job.completed;
-    job.step = Job::Step::Compile;
+    // the second frame continues the first (no camera cut): passes that need a previous frame run in it
+    if (++job.framesDone >= kWarmupFrames) job.step = Job::Step::Compile;
 }
 
 void ShaderWarmup::advance(Job& job) {

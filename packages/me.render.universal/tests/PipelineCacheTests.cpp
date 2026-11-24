@@ -1,6 +1,6 @@
 // Tests of the pipeline cache and the shader warm-up (docs/design/pipeline-cache.md).
 //
-//   pipeline_cache_tests [--validation] [--rhi=...] [--tier=compat] [--scenes simple,many,...] [--measure]
+//   pipeline_cache_tests [--validation] [--rhi=...] [--tier=compat] [--scenes simple,many,...] [--measure] [--measure-mode no-warmup|warmup]
 //
 // Without a GPU (always): the cache file's format (valid, damaged, cut short, another GPU, driver,
 // game version), atomic writes, recorded pipeline keys, the settings.
@@ -374,9 +374,13 @@ void testPersistentCache(const std::vector<std::string>& sceneNames) {
     size_t common = 0;
     for (uint64_t k : keysB) common += keysA.count(k);
     std::printf("  keys: %zu, %zu in both runs\n", keysB.size(), common);
+    // recentPipelines() keeps the latest 64: with more, the two runs' lists are cut at different places (background
+    // compiles finish in any order), so only runs that kept every event are compared key by key
+    const bool complete = stats.created <= 64 && warm.created <= 64;
+    if (!complete) std::printf("  (over 64 pipelines: the latest 64 of each run compared, 90%% must be in both)\n");
     for (uint64_t k : keysB)
-        if (!keysA.count(k)) std::printf("    only in the second run: %016llx\n", static_cast<unsigned long long>(k));
-    CHECK(!keysB.empty() && common == keysB.size());
+        if (!keysA.count(k) && complete) std::printf("    only in the second run: %016llx\n", static_cast<unsigned long long>(k));
+    CHECK(!keysB.empty() && (complete ? common == keysB.size() : common * 10 >= keysB.size() * 9));
     // a damaged file: an empty cache, no error, and it is written again
     {
         std::vector<uint8_t> bytes = pc::readFile(file);
@@ -472,25 +476,23 @@ void testCoverage(AppWindow& app, const std::vector<std::string>& sceneNames) {
             renderer.prewarmEngine();
             device.waitPipelines();
             const uint64_t explicitCount = device.pipelineStats().created - created0;
-            std::set<std::string> explicitNames;
-            {
-                const std::vector<rhi::PipelineEvent> recent = device.recentPipelines();
-                for (size_t i = recent.size() - std::min<size_t>(recent.size(), explicitCount); i < recent.size(); ++i) explicitNames.insert(recent[i].name);
-            }
             const uint64_t frame0 = device.pipelineStats().created;
             s.view.cut = true;
-            renderFrames(app, renderer, s, 1, true);
+            renderFrames(app, renderer, s, ShaderWarmup::kWarmupFrames, true);  // (the first after a cut, the second continuing it)
             device.waitPipelines();
             const uint64_t frameCount = device.pipelineStats().created - frame0;
-            uint64_t unasked = 0;  // made in the warm-up frame for a pipeline the explicit warm-up did not ask for
+            // pipelines the frame asked the device for (they have a key): nobody asked for them before. A native
+            // variant of a pipeline made earlier (WebGPU: no key, Device::noteLatePipeline) is not one of them.
+            uint64_t unasked = 0;
             if (frameCount) {  // what the explicit warm-up missed (the warm-up frame made it)
                 const std::vector<rhi::PipelineEvent> recent = device.recentPipelines();
-                for (size_t i = recent.size() - std::min<size_t>(recent.size(), frameCount); i < recent.size(); ++i) {
-                    const bool asked = explicitNames.count(recent[i].name) > 0;
-                    unasked += asked ? 0 : 1;
-                    std::printf("    in the warm-up frame: '%s' at %s%s\n", recent[i].name.c_str(), recent[i].createdAt.c_str(),
-                                asked ? " (another bind group layout of a warmed pipeline)" : "");
+                const size_t listed = std::min<size_t>(recent.size(), frameCount);
+                for (size_t i = recent.size() - listed; i < recent.size(); ++i) {
+                    if (recent[i].key == 0) continue;
+                    ++unasked;
+                    std::printf("    in the warm-up frame: '%s' at %s\n", recent[i].name.c_str(), recent[i].createdAt.c_str());
                 }
+                unasked += frameCount - listed;  // (past the latest 64: counted as unasked)
             }
             // the game: no pipeline may be made now
             device.setPipelinePhase(rhi::PipelinePhase::Gameplay);
@@ -508,8 +510,8 @@ void testCoverage(AppWindow& app, const std::vector<std::string>& sceneNames) {
             CHECK(during == 0);
             // the modules' own warm-up (prewarmEngine, RendererExtension::prewarm) covers the frame: a module that
             // only the warm-up frame catches has no prewarm() (its pipelines are missing at a first launch's warm-up).
-            // WebGPU: a pipeline's native variants depend on what is bound (unfilterable textures, non-filtering
-            // samplers), so the frame may still make other variants of warmed pipelines, never unasked ones.
+            // WebGPU makes native pipelines when they are first drawn (they depend on what is bound), so there the
+            // frame compiles natives of pipelines asked for earlier, never pipelines nobody asked for.
             if (device.caps().backend == rhi::Backend::WebGPU) CHECK(unasked == 0);
             else CHECK(frameCount == 0);
             device.setPipelinePhase(rhi::PipelinePhase::Loading);
@@ -605,34 +607,49 @@ void testShaderWarmup(AppWindow& app) {
 }
 
 // --measure: the first frames of every scene without and with the warm-up (docs/design/pipeline-cache.md §11).
-// Wall time per frame (on llvmpipe the "GPU" is the CPU too); run with MESA_SHADER_CACHE_DISABLE=true for a cold driver.
-void measure(AppWindow& app, const std::vector<std::string>& sceneNames, int frames) {
+// Wall time per frame (on llvmpipe the "GPU" is the CPU too). A cold driver: MESA_SHADER_CACHE_DISABLE=true (Mesa),
+// __GL_SHADER_DISK_CACHE=0 (NVIDIA), an empty %LOCALAPPDATA%\AMD\VkCache (AMD).
+// Columns: the renderer's start (its ~110 built-in pipelines, side by side), the warm-up (prewarmEngine + the warm-up frame),
+// the average compile time of one pipeline on a pipeline thread, the first and longest of `frames` frames of gameplay; then
+// the variants a switch to MSAA 4x needs (prewarmEngine + every loaded material again): what VK_EXT_graphics_pipeline_library
+// would make cheaper.
+// modes: 1 without the warm-up, 2 with it, 3 both. The driver keeps what it compiled in memory for the rest of the
+// process (also with its disk cache off), so a truly cold number is the first scene of a process: one mode and one
+// scene per run (--measure-mode no-warmup|warmup --scenes <one>).
+void measure(AppWindow& app, const std::vector<std::string>& sceneNames, int frames, int modes) {
     std::printf("measure (%d frames per scene)\n", frames);
     rhi::Device& device = app.device();
-    std::printf("| scene | warm-up | warm-up time (ms) | pipelines in the warm-up | first frame (ms) | longest frame (ms) | pipelines during gameplay |\n|---|---|---|---|---|---|---|\n");
+    std::printf("| scene | warm-up | renderer start (ms) | warm-up time (ms) | pipelines in the warm-up | ms per pipeline | first frame (ms) | "
+                "longest frame (ms) | pipelines during gameplay | MSAA 4x: pipelines | ms | ms per pipeline |\n"
+                "|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for (const std::string& name : sceneNames)
         for (const bool warm : {false, true}) {
+            if (!(modes & (warm ? 2 : 1))) continue;
             SceneRenderer renderer;
             std::string error;
+            const auto i0 = std::chrono::steady_clock::now();
             if (!renderer.init(device, ME_SHADER_DIR, &error)) return;
             device.waitPipelines();
+            const double initMs = msSince(i0);
             renderer.ensureTarget(W, H);
             Scene s = makeScene(name, renderer);
             renderer.setQuality(s.quality);
             renderer.setShadowSettings(s.shadows);
             device.setPipelinePhase(rhi::PipelinePhase::Loading);
-            double warmMs = 0;
+            double warmMs = 0, perPipeline = 0;
             uint64_t warmPipelines = 0;
             if (warm) {
-                const uint64_t c0 = device.pipelineStats().created;
+                const rhi::PipelineStats before = device.pipelineStats();
                 const auto t0 = std::chrono::steady_clock::now();
                 renderer.prewarmEngine();
                 device.waitPipelines();
                 s.view.cut = true;
-                renderFrames(app, renderer, s, 1, true);
+                renderFrames(app, renderer, s, ShaderWarmup::kWarmupFrames, true);
                 device.waitIdle();
                 warmMs = msSince(t0);
-                warmPipelines = device.pipelineStats().created - c0;
+                const rhi::PipelineStats after = device.pipelineStats();
+                warmPipelines = after.created - before.created;
+                perPipeline = warmPipelines ? (after.compileMs - before.compileMs) / static_cast<double>(warmPipelines) : 0.0;
             }
             device.setPipelinePhase(rhi::PipelinePhase::Gameplay);
             const uint64_t d0 = device.pipelineStats().duringGameplay;
@@ -646,10 +663,29 @@ void measure(AppWindow& app, const std::vector<std::string>& sceneNames, int fra
                 longest = std::max(longest, ms);
             }
             device.waitIdle();
-            std::printf("| %s | %s | %.0f | %llu | %.1f | %.1f | %llu |\n", name.c_str(), warm ? "yes" : "no", warmMs,
-                        static_cast<unsigned long long>(warmPipelines), first, longest,
-                        static_cast<unsigned long long>(device.pipelineStats().duringGameplay - d0));
+            const uint64_t during = device.pipelineStats().duringGameplay - d0;
             device.setPipelinePhase(rhi::PipelinePhase::Loading);
+            // the switch to MSAA 4x (after a warm-up only: what the settings change asks for)
+            uint64_t msaaPipelines = 0;
+            double msaaMs = 0, msaaPer = 0;
+            if (warm) {
+                QualityLevel q = s.quality;
+                q.antiAliasing = AntiAliasing::MSAA4;
+                renderer.setQuality(q);
+                const rhi::PipelineStats before = device.pipelineStats();
+                const auto t0 = std::chrono::steady_clock::now();
+                renderer.prewarmEngine();
+                renderer.prewarmLoadedMaterials();
+                device.waitPipelines();
+                msaaMs = msSince(t0);
+                const rhi::PipelineStats after = device.pipelineStats();
+                msaaPipelines = after.created - before.created;
+                msaaPer = msaaPipelines ? (after.compileMs - before.compileMs) / static_cast<double>(msaaPipelines) : 0.0;
+            }
+            std::printf("| %s | %s | %.0f | %.0f | %llu | %.1f | %.1f | %.1f | %llu | %llu | %.0f | %.1f |\n", name.c_str(), warm ? "yes" : "no", initMs,
+                        warmMs, static_cast<unsigned long long>(warmPipelines), perPipeline, first, longest, static_cast<unsigned long long>(during),
+                        static_cast<unsigned long long>(msaaPipelines), msaaMs, msaaPer);
+            device.waitIdle();
             renderer.shutdown();
         }
 }
@@ -658,10 +694,15 @@ void measure(AppWindow& app, const std::vector<std::string>& sceneNames, int fra
 
 int main(int argc, char** argv) {
     std::vector<std::string> scenes = {"simple", "many", "outdoor", "interior", "crowd"};
-    int measureFrames = 0;
+    int measureFrames = 0, measureModes = 3;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--validation") == 0) g_validation = true;
         else if (std::strcmp(argv[i], "--measure") == 0) measureFrames = 60;
+        else if (std::strcmp(argv[i], "--measure-mode") == 0 && i + 1 < argc) {
+            const std::string m = argv[++i];
+            measureFrames = 60;
+            measureModes = m == "no-warmup" ? 1 : m == "warmup" ? 2 : 3;
+        }
         else if (std::strcmp(argv[i], "--scenes") == 0 && i + 1 < argc) {
             scenes.clear();
             std::string list = argv[++i];
@@ -687,7 +728,7 @@ int main(int argc, char** argv) {
 #endif
         if (measureFrames) {  // only the measurement
             Gpu gpu({});
-            if (gpu.ok) measure(gpu.app, scenes, measureFrames);
+            if (gpu.ok) measure(gpu.app, scenes, measureFrames, measureModes);
             setLogSink(nullptr);
             return 0;
         }

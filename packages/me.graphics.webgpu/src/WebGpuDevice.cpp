@@ -368,11 +368,6 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         rg11b10Renderable_ = optional(WGPUFeatureName_RG11B10UfloatRenderable);
         optional(WGPUFeatureName_TextureCompressionBC);
         optional(WGPUFeatureName_Depth32FloatStencil8);
-#ifndef __EMSCRIPTEN__
-        // background compiles (rhi::AsyncPipelines): Dawn compiles on its threads and the pipeline
-        // threads wait for the results, so the device is used from more than one thread
-        threadSafe_ = optional(WGPUFeatureName_ImplicitDeviceSynchronization);
-#endif
         adapterLimits.maxImmediateSize = WGPU_LIMIT_U32_UNDEFINED;  // push constants are uniform blocks (WgslFixup.h)
         WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
 #ifndef __EMSCRIPTEN__  // (in a browser the browser compiles shaders itself)
@@ -486,8 +481,6 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
 #ifndef __EMSCRIPTEN__
     // Dawn's blobs say whether a pipeline came from the persistent cache (WebGpuPipelineCache.cpp)
     caps_.pipelineFeedback = !cachePath_.empty();
-    // pipelines made inside rhi::AsyncPipelines compile on Dawn's threads (startBackground)
-    caps_.backgroundPipelines = threadSafe_;
 #endif
     wgpuAdapterInfoFreeMembers(info);
 
@@ -1015,13 +1008,7 @@ rhi::Pipeline WebGpuDevice::createComputePipelineImpl(const rhi::ComputePipeline
 void WebGpuDevice::destroyPipelineImpl(rhi::Pipeline pipeline) {
     PipelineRec* p = rec<PipelineRec>(pipeline.value);
     if (!p) return;
-    defer([this, p] {
-#ifndef __EMSCRIPTEN__
-        // still compiling in the background: its job writes into the record until it is done
-        if (p->status.load(std::memory_order_acquire) == rhi::PipelineRecordBase::Pending) waitPipelineJob(p->job);
-#else
-        (void)this;
-#endif
+    defer([p] {
         for (auto& v : p->variants) {
             if (v.render) wgpuRenderPipelineRelease(v.render);
             if (v.compute) wgpuComputePipelineRelease(v.compute);
@@ -1031,98 +1018,6 @@ void WebGpuDevice::destroyPipelineImpl(rhi::Pipeline pipeline) {
         delete p;
     });
 }
-
-#ifndef __EMSCRIPTEN__
-rhi::Pipeline WebGpuDevice::createGraphicsPipelineAsyncImpl(const rhi::GraphicsPipelineDesc& desc) {
-    return startBackground(createGraphicsPipelineImpl(desc));
-}
-
-rhi::Pipeline WebGpuDevice::createComputePipelineAsyncImpl(const rhi::ComputePipelineDesc& desc) {
-    return startBackground(createComputePipelineImpl(desc));
-}
-
-rhi::Pipeline WebGpuDevice::startBackground(rhi::Pipeline handle) {
-    PipelineRec* p = rec<PipelineRec>(handle.value);
-    if (!p) return handle;
-    // The bind group layouts of the pipeline's resources with nothing special bound: what most draws
-    // use. Draws that bind unfilterable textures, non-filtering samplers or a buffer the pipeline also
-    // writes need other layouts; those variants are made when first drawn, as without a background compile.
-    struct Compile {
-        PipelineRec* p = nullptr;
-        std::array<WGPUBindGroupLayout, 4> layouts{};
-        WGPUFuture future{};
-        std::chrono::steady_clock::time_point start;
-        WGPURenderPipeline render = nullptr;
-        WGPUComputePipeline compute = nullptr;
-        bool ok = false;
-        double ms = 0;
-        std::string message;
-    };
-    auto c = std::make_shared<Compile>();
-    c->p = p;
-    for (uint32_t g = 0; g < p->groupCount; ++g)
-        if (!p->groups[g].empty()) c->layouts[g] = groupLayout(*p, g, nullptr, 0);
-    WGPUPipelineLayout layout = nativeLayout(*p, c->layouts);
-    NativeDesc nd;
-    describe(*p, layout, {}, nd);
-    p->status.store(rhi::PipelineRecordBase::Pending, std::memory_order_relaxed);
-    c->start = std::chrono::steady_clock::now();
-    // Dawn compiles on its own threads; the callback runs inside the wait below (WaitAnyOnly)
-    if (p->compute) {
-        WGPUCreateComputePipelineAsyncCallbackInfo cb = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_WaitAnyOnly;
-        cb.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView message, void* u, void*) {
-            auto* c = static_cast<Compile*>(u);
-            c->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c->start).count();
-            c->ok = status == WGPUCreatePipelineAsyncStatus_Success && pipeline;
-            if (c->ok) c->compute = pipeline;
-            else {
-                if (pipeline) wgpuComputePipelineRelease(pipeline);
-                c->message = text(message);
-            }
-        };
-        cb.userdata1 = c.get();
-        c->future = wgpuDeviceCreateComputePipelineAsync(device_, &nd.compute, cb);
-    } else {
-        WGPUCreateRenderPipelineAsyncCallbackInfo cb = WGPU_CREATE_RENDER_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_WaitAnyOnly;
-        cb.callback = [](WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline pipeline, WGPUStringView message, void* u, void*) {
-            auto* c = static_cast<Compile*>(u);
-            c->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c->start).count();
-            c->ok = status == WGPUCreatePipelineAsyncStatus_Success && pipeline;
-            if (c->ok) c->render = pipeline;
-            else {
-                if (pipeline) wgpuRenderPipelineRelease(pipeline);
-                c->message = text(message);
-            }
-        };
-        cb.userdata1 = c.get();
-        c->future = wgpuDeviceCreateRenderPipelineAsync(device_, &nd.render, cb);
-    }
-    wgpuPipelineLayoutRelease(layout);  // (the pipeline keeps it)
-    p->job = queuePipelineJob([this, c]() {
-        WGPUFutureWaitInfo w{c->future, false};
-        wgpuInstanceWaitAny(instance_, 1, &w, UINT64_MAX);
-        PipelineJobResult r;
-        r.ms = c->ms;
-        r.ok = c->ok;
-        PipelineRec* p = c->p;
-        if (c->ok) {
-            PipelineRec::Variant v;
-            v.layouts = c->layouts;
-            v.render = c->render;
-            v.compute = c->compute;
-            p->variants.push_back(v);
-        } else {
-            // a predicted layout Dawn refused: the draw makes the variant it needs (and reports its error)
-            logInfo("WebGPU: background compile of '{}' left to the first draw: {}", p->name, c->message);
-        }
-        p->status.store(rhi::PipelineRecordBase::Ready, std::memory_order_release);  // (the last use of p here)
-        return r;
-    });
-    return handle;
-}
-#endif
 
 WGPUBindGroupLayout WebGpuDevice::internLayout(const std::vector<WGPUBindGroupLayoutEntry>& entries) {
     // equal descriptions share one layout object (bind groups are cached per layout)
@@ -1551,11 +1446,6 @@ void WebGpuDevice::describe(PipelineRec& p, WGPUPipelineLayout layout, const std
 
 const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::array<WGPUBindGroupLayout, 4>& layouts,
                                                   const std::array<uint64_t, 4>& promote) {
-#ifndef __EMSCRIPTEN__
-    // compiling in the background (made inside rhi::AsyncPipelines): the frame waits for it (one atomic
-    // load when it is ready)
-    if (p.status.load(std::memory_order_acquire) == rhi::PipelineRecordBase::Pending) waitPipelineJob(p.job);
-#endif
     for (const PipelineRec::Variant& v : p.variants)
         if (v.layouts == layouts) return &v;
     PipelineRec::Variant v;
@@ -1591,7 +1481,22 @@ const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::arr
         logError("[webgpu] pipeline {}: {}", p.name, scope.message);
     }
     p.variants.push_back(v);
-    return &p.variants.back();
+    const size_t made = p.variants.size() - 1;
+    // The warm-up frame (inside rhi::AsyncPipelines) draws with what is bound in that one frame; later frames
+    // usually bind ordinary resources (a history buffer instead of the first frame's dummy, ...). Making the
+    // variant of the predicted layouts now as well keeps it out of the game (docs/design/pipeline-cache.md §5).
+    if (inAsyncScope()) {
+        const std::array<WGPUBindGroupLayout, 4> predicted = predictedLayouts(p);
+        if (predicted != layouts) variant(p, predicted);  // (that call's own check stops here: its layouts are the predicted ones)
+    }
+    return &p.variants[made];
+}
+
+std::array<WGPUBindGroupLayout, 4> WebGpuDevice::predictedLayouts(PipelineRec& p) {
+    std::array<WGPUBindGroupLayout, 4> layouts{};
+    for (uint32_t g = 0; g < p.groupCount; ++g)
+        if (!p.groups[g].empty()) layouts[g] = groupLayout(p, g, nullptr, 0);
+    return layouts;
 }
 
 // ================================================================================ resource sets
