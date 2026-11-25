@@ -98,6 +98,16 @@ public:
                 ImGui::SetTooltip("%s", tr("In place: walks and runs stay on their entity (game code moves it); how fast they moved is kept "
                                            "as the clip's root speed (Animation.ClipVelocity)."));
         }
+        if (info.path.extension() == ".bvh" || info.path.extension() == ".BVH") {  // motion capture: which frame is the rest pose
+            int rest = settings.restFrame;
+            ImGui::SetNextItemWidth(120);
+            if (ImGui::InputInt(tr("Rest frame"), &rest) && rest >= -1) {
+                settings.restFrame = rest;
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("-1: the file's offsets without rotation. A frame of the motion (often 0, a T-pose) makes the rest pose retargeting compares against."));
+        }
         // nodes left out: "Sword_*, Shield_Spikes" (packs with every variant in one file)
         std::string joined;
         for (const std::string& name : settings.excludeNodes) joined += (joined.empty() ? "" : ", ") + name;

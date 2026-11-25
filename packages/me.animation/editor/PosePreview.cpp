@@ -215,6 +215,7 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
         render::DrawItem item;
         item.entity = static_cast<uint32_t>(i + 1);  // its own skinning and motion vectors
         item.mesh = renderer_->meshFor(f.model);
+        if (renderer_->isErrorMesh(item.mesh)) continue;  // an animation-only file (BVH): its bones are drawn on top instead
         item.instance.position[0] = f.offset.x;
         item.instance.position[1] = f.offset.y;
         item.instance.position[2] = f.offset.z;

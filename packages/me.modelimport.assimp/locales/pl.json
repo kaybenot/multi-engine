@@ -3,10 +3,12 @@
   "name": "Polski",
   "englishName": "Polish",
   "strings": {
+    "-1: the file's offsets without rotation. A frame of the motion (often 0, a T-pose) makes the rest pose retargeting compares against.": "-1: przesunięcia z pliku bez obrotu. Klatka ruchu (często 0, T-pose) staje się pozą spoczynkową, z którą porównuje retargeting.",
     "Animation": "Animacja",
     "Animations downloaded one per file (Mixamo) need the same unit, rotation and root motion as their character.": "Animacje pobierane po jednej w pliku (Mixamo) potrzebują tej samej jednostki, obrotu i ruchu korzenia co ich postać.",
     "Clip": "Klip",
     "Convert units to meters": "Zamień jednostki na metry",
+    "Exclude nodes": "Pomiń węzły",
     "Files store their unit (FBX from Mixamo or Maya: centimeters). On: the model gets its real size in meters.": "Pliki zapisują swoją jednostkę (FBX z Mixamo albo Mayi: centymetry). Włączone: model dostaje prawdziwy rozmiar w metrach.",
     "Import": "Import",
     "Import failed: {}": "Import nie powiódł się: {}",
@@ -16,8 +18,11 @@
     "In place: walks and runs stay on their entity (game code moves it); how fast they moved is kept as the clip's root speed (Animation.ClipVelocity).": "W miejscu: chód i bieg zostają na swojej encji (rusza nią kod gry); to, jak szybko się przesuwały, zostaje zapisane jako prędkość korzenia klipu (Animation.ClipVelocity).",
     "Keep (moves away from the entity)": "Zachowaj (oddala się od encji)",
     "Length": "Długość",
+    "Meshes of these nodes (and their children) are left out: packs often put every weapon or helmet variant in one file. * matches any text, ? one character.": "Siatki tych węzłów (i ich dzieci) są pomijane: paczki często trzymają w jednym pliku każdy wariant broni albo hełmu. * pasuje do dowolnego tekstu, ? do jednego znaku.",
+    "names, * ? (comma separated)": "nazwy, * ? (po przecinku)",
     "No clips in this file.": "Ten plik nie ma klipów.",
     "Reimported {} ({} triangles)": "Ponownie zaimportowano {} (trójkątów: {})",
+    "Rest frame": "Klatka spoczynkowa",
     "Root motion": "Ruch korzenia",
     "Root speed": "Prędkość korzenia",
     "Rotate Y (degrees)": "Obrót Y (stopnie)",
@@ -25,9 +30,6 @@
     "Skeleton: {} bones": "Szkielet: {} kości",
     "The engine's forward is -Z. Characters from Mixamo and glTF files face +Z: use 180.": "Przód w silniku to -Z. Postacie z Mixamo i plików glTF patrzą w +Z: ustaw 180.",
     "The name to use in AnimationPlayer.Clip / Animation.Play": "Nazwa do użycia w AnimationPlayer.Clip / Animation.Play",
-    "Use these settings for every model in this folder": "Użyj tych ustawień dla każdego modelu w tym folderze",
-    "Exclude nodes": "Pomiń węzły",
-    "names, * ? (comma separated)": "nazwy, * ? (po przecinku)",
-    "Meshes of these nodes (and their children) are left out: packs often put every weapon or helmet variant in one file. * matches any text, ? one character.": "Siatki tych węzłów (i ich dzieci) są pomijane: paczki często trzymają w jednym pliku każdy wariant broni albo hełmu. * pasuje do dowolnego tekstu, ? do jednego znaku."
+    "Use these settings for every model in this folder": "Użyj tych ustawień dla każdego modelu w tym folderze"
   }
 }

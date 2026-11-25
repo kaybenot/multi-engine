@@ -12,9 +12,11 @@
 #include "AnimatorWindow.h"
 #include "InspectorPreview.h"
 #include "PreviewWindow.h"
+#include "RetargetWindow.h"
 #include "ClipTool.h"
 #include "me/animation/ClipSource.h"
 #include "me/animation/ClipTools.h"
+#include "me/animation/Retarget.h"
 #include "me/editor/EditorUi.h"
 #include "me/animation/AnimationSystem.h"
 #include "me/animation/AnimatorController.h"
@@ -115,16 +117,19 @@ public:
         animation_ = std::make_unique<AnimationWindow>(context);
         previewWindow_ = std::make_unique<PreviewWindow>(context);
         inspectorPreview_ = std::make_unique<InspectorPreview>(context);
+        retarget_ = std::make_unique<RetargetWindow>(context);
     }
     void detach() override {  // the edit world gets its own values back
         animation_.reset();
         previewWindow_.reset();
         inspectorPreview_.reset();
+        retarget_.reset();
     }
     // the previews render only when they were drawn this frame (a hidden window costs nothing)
     void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override {
         previewWindow_->renderOffscreen(cmd, frameIndex);
         inspectorPreview_->renderOffscreen(cmd, frameIndex);
+        retarget_->renderOffscreen(cmd, frameIndex);
     }
     void drawAssetInspectorExtras(const AssetInfo& asset) override {
         if (asset.type != AssetType::Model) return;
@@ -184,6 +189,12 @@ public:
             openClip(asset.path);
             return true;
         }
+        if (asset.path.extension() == ".retarget") {
+            retarget_->openProfile(asset.path);
+            context_->windowOpen("Retarget") = true;
+            context_->focusWindow("Retarget");
+            return true;
+        }
         if (asset.path.extension() != ".animator") return false;
         openController(asset.path);
         return true;
@@ -213,10 +224,13 @@ public:
         out.push_back({"Animator", tr("Animation"), tr("Animator")});
         out.push_back({"Animation", tr("Animation"), tr("Animation")});
         out.push_back({"AnimationPreview", tr("Animation"), tr("Animation Preview")});
+        out.push_back({"Retarget", tr("Animation"), tr("Retarget")});
     }
     void drawWindows() override {
         bool& open = context_->windowOpen("Animator");
         if (open) animator_.drawWindow(*context_, open);
+        bool& retarget = context_->windowOpen("Retarget");
+        if (retarget) retarget_->drawWindow(retarget);
         bool& preview = context_->windowOpen("AnimationPreview");
         if (preview) previewWindow_->drawWindow(preview);
         bool& clips = context_->windowOpen("Animation");
@@ -284,6 +298,37 @@ public:
 
     void registerTools(ToolRegistry& tools) override {
         tools.add(clipTool(context_));
+        tools.add({
+            .name = "animation_retarget",
+            .title = "Retarget clips onto another skeleton",
+            .description =
+                "Makes clips of one skeleton into .clip files of another (offline: the game plays ordinary clips). source: a model file "
+                "with clips (FBX, glTF, BVH motion capture, ...); target: the model to animate; mode 'humanoid' (people: bones found by name "
+                "on Mixamo, UE Mannequin, Rigify, VRM, CMU BVH skeletons, rest poses aligned so T- and A-poses agree, hips scaled by leg "
+                "length, footIk keeps feet planted), 'names' (a source -> target bone table, filled in from normalized names when omitted) or "
+                "'chains' (any creature: sourceChains / targetChains [{name, start, end}] and chains [{source, target, rotation: "
+                "relative|copy|off, translation: none|scaled|absolute, ik}]). profile: a .retarget file with all of it. clips: the names "
+                "to retarget (default all). output: the folder (default Assets/Animations/Retargeted). detect: true only returns the "
+                "humanoid bones found on both. The humanoid / chains given are also saved into the models' .meta when saveRig is true.",
+            .input = ToolSchema()
+                         .string("source", "The model file whose clips are retargeted, e.g. 'Assets/Mocap/walk.bvh'")
+                         .string("target", "The model the clips are for, e.g. 'Assets/Characters/Hero.fbx'")
+                         .choice("mode", "humanoid (default), names or chains", {"humanoid", "names", "chains"})
+                         .string("profile", "A .retarget file (its settings are used; the others given here override them)")
+                         .stringArray("clips", "Clip names (default every clip of the source)")
+                         .string("output", "Folder for the .clip files")
+                         .property("names", {{"type", "array"}, {"description", "names mode: [[sourceBone, targetBone], ...]"}, {"items", {{"type", "array"}}}})
+                         .object("sourceHumanoid", "humanoid mode: {\"Hips\": \"bone\", \"LeftUpperArm\": ...} (default: found by name)")
+                         .object("targetHumanoid", "humanoid mode: the target's bones")
+                         .property("sourceChains", {{"type", "array"}, {"items", {{"type", "object"}}}})
+                         .property("targetChains", {{"type", "array"}, {"items", {{"type", "object"}}}})
+                         .property("chains", {{"type", "array"}, {"items", {{"type", "object"}}}})
+                         .boolean("scaleHips", "Scale the hips' movement (default true)")
+                         .boolean("footIk", "humanoid: feet where the source's are")
+                         .boolean("saveRig", "Save the humanoid descriptions / chains into the models' .meta")
+                         .boolean("detect", "Only return the humanoid bones found on both models"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runRetargetTool(args); },
+        });
         tools.add({
             .name = "animation_preview",
             .title = "Preview a clip on an entity",
@@ -354,6 +399,58 @@ private:
         fs::path path = pathFromUtf8(p);
         if (path.is_relative()) path = context_->project().root / path;
         return path.lexically_normal();
+    }
+
+    ToolResult runRetargetTool(const ToolArgs& args) {
+        AssetDatabase& assets = context_->assets();
+        auto modelOf = [&](const std::string& ref) -> const AssetInfo* {
+            if (ref.empty()) return nullptr;
+            if (const AssetInfo* i = assets.find(AssetDatabase::idFromString(ref))) return i;
+            const AssetInfo* i = assets.findByPath(resolvePath(ref));
+            if (!i || i->type != AssetType::Model) throw ToolError("'" + ref + "' is not a model file");
+            return i;
+        };
+        anim::RetargetProfile profile;
+        if (args.has("profile")) {
+            std::string error;
+            if (!anim::readRetargetProfile(resolvePath(args.string("profile")), profile, &error)) throw ToolError(error);
+        }
+        if (const AssetInfo* s = modelOf(args.string("source", ""))) profile.source = s->id;
+        if (const AssetInfo* t = modelOf(args.string("target", ""))) profile.target = t->id;
+        if (!profile.source || !profile.target) throw ToolError("source and target are needed (or a profile with them)");
+        auto src = anim::AnimationAssets::instance().skeleton(profile.source), dst = anim::AnimationAssets::instance().skeleton(profile.target);
+        if (!src || !dst) throw ToolError("the source or the target has no skeleton (import them first)");
+        const AssetInfo* sourceInfo = assets.find(profile.source);
+        const AssetInfo* targetInfo = assets.find(profile.target);
+        const ModelRig sourceRig = readModelRig(sourceInfo->path), targetRig = readModelRig(targetInfo->path);
+        if (!profile.sourceHumanoid.mapped()) profile.sourceHumanoid = sourceRig.humanoid.mapped() ? sourceRig.humanoid : anim::detectHumanoid(*src);
+        if (!profile.targetHumanoid.mapped()) profile.targetHumanoid = targetRig.humanoid.mapped() ? targetRig.humanoid : anim::detectHumanoid(*dst);
+        if (profile.sourceChains.empty()) profile.sourceChains = sourceRig.chains;
+        if (profile.targetChains.empty()) profile.targetChains = targetRig.chains;
+        if (args.boolean("detect", false))
+            return ToolResult::json(nlohmann::json{{"sourceHumanoid", profile.sourceHumanoid.toJson()}, {"sourceComplete", profile.sourceHumanoid.complete()},
+                                                   {"targetHumanoid", profile.targetHumanoid.toJson()}, {"targetComplete", profile.targetHumanoid.complete()}});
+        // what the call gives overrides the profile
+        nlohmann::json j = profile.toJson();
+        for (const char* key : {"mode", "names", "sourceChains", "targetChains", "chains", "scaleHips", "footIk"})
+            if (args.has(key)) j[key] = args.get(key);
+        if (args.has("sourceHumanoid")) j["sourceHumanoid"] = args.get("sourceHumanoid");
+        if (args.has("targetHumanoid")) j["targetHumanoid"] = args.get("targetHumanoid");
+        std::string error;
+        if (!anim::RetargetProfile::fromJson(j, profile, &error)) throw ToolError(error);
+        if (args.boolean("saveRig", false)) {
+            writeModelRig(sourceInfo->path, {profile.sourceHumanoid, profile.sourceChains});
+            writeModelRig(targetInfo->path, {profile.targetHumanoid, profile.targetChains});
+        }
+        fs::path folder = resolvePath(args.string("output", "Assets/Animations/Retargeted"));
+        std::vector<std::string> errors;
+        const std::vector<fs::path> files = retargetToFiles(*context_, profile, args.strings("clips"), folder, errors);
+        nlohmann::json written = nlohmann::json::array();
+        for (const fs::path& f : files) written.push_back(pathToUtf8(f.lexically_relative(context_->project().root).generic_u8string()));
+        nlohmann::json out{{"written", written}, {"mode", anim::retargetModeName(profile.mode)}};
+        if (!errors.empty()) out["problems"] = errors;
+        if (files.empty() && !errors.empty()) throw ToolError(errors.front());
+        return ToolResult::json(out);
     }
 
     ToolResult runPreviewTool(const ToolArgs& args) {
@@ -790,6 +887,7 @@ private:
     std::unique_ptr<AnimationWindow> animation_;
     std::unique_ptr<PreviewWindow> previewWindow_;
     std::unique_ptr<InspectorPreview> inspectorPreview_;
+    std::unique_ptr<RetargetWindow> retarget_;
     fs::path controllerPath_;
     fs::file_time_type controllerStamp_{};
     anim::AnimatorController controller_;

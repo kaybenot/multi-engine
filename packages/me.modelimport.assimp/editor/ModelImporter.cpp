@@ -1,5 +1,7 @@
 #include "ModelImporter.h"
 
+#include "me/animation/Bvh.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -565,6 +567,7 @@ ImportSettings readImportSettings(const fs::path& modelFile) {
         s.convertUnits = j.value("convertUnits", !j.contains("importScale"));
         s.rotateY = j.value("rotateY", 0.0f);
         s.rootMotion = j.value("rootMotion", std::string("inPlace")) == "keep" ? RootMotion::Keep : RootMotion::InPlace;
+        s.restFrame = j.value("restFrame", -1);
         if (const auto it = j.find("excludeNodes"); it != j.end() && it->is_array())
             for (const auto& name : *it)
                 if (name.is_string() && !name.get<std::string>().empty()) s.excludeNodes.push_back(name.get<std::string>());
@@ -580,6 +583,8 @@ void writeImportSettings(const fs::path& modelFile, const ImportSettings& settin
     j["convertUnits"] = settings.convertUnits;
     j["rotateY"] = settings.rotateY;
     j["rootMotion"] = settings.rootMotion == RootMotion::Keep ? "keep" : "inPlace";
+    if (settings.restFrame >= 0) j["restFrame"] = settings.restFrame;
+    else j.erase("restFrame");
     if (settings.excludeNodes.empty()) j.erase("excludeNodes");
     else j["excludeNodes"] = settings.excludeNodes;
     scene::writeJson(metaOf(modelFile), j);
@@ -617,7 +622,42 @@ std::vector<bool> excludeNodes(const aiScene* scene, const ImportSettings& setti
 
 }  // namespace
 
+// BVH motion capture: the engine's own parser (channel order as in the file, units, a rest frame), an
+// animation-only model: a skeleton and one clip.
+bool importBvh(const fs::path& source, const ImportSettings& settings, ModelImport& out, std::string* error) {
+    anim::BvhSettings bs;
+    bs.scale = settings.scale * (settings.convertUnits ? 0.01f : 1.0f);  // BVH is in centimeters
+    bs.restFrame = settings.restFrame;
+    anim::BvhResult r;
+    if (!anim::readBvh(source, bs, r, error)) return false;
+    out = ModelImport{};
+    out.skeleton = std::move(r.skeleton);
+    out.fileScale = 0.01f;
+    // the import's rotation goes on the roots (bones, and their keys)
+    RootTransform root;
+    root.rotation = anim::axisAngle({0, 1, 0}, settings.rotateY * 3.14159265f / 180.0f);
+    for (anim::Bone& b : out.skeleton.bones)
+        if (b.parent < 0) b.rest = root.apply(b.rest);
+    for (anim::AnimationTrack& t : r.clip.tracks) {
+        const int bone = out.skeleton.findHash(t.boneHash);
+        if (bone < 0 || out.skeleton.bones[static_cast<size_t>(bone)].parent >= 0) continue;
+        for (Vec3& p : t.translations) p = anim::rotate(root.rotation, p);
+        for (Quat& q : t.rotations) q = anim::normalize(root.rotation * q);
+    }
+    std::vector<BoneTransform> rest(out.skeleton.bones.size());
+    for (size_t i = 0; i < rest.size(); ++i) rest[i] = out.skeleton.bones[i].rest;
+    std::vector<Mat34> model;
+    anim::localToModel(out.skeleton, rest, model);
+    for (size_t i = 0; i < model.size(); ++i) out.skeleton.bones[i].inverseBind = anim::inverse(model[i]);
+    if (settings.rootMotion == RootMotion::InPlace) makeInPlace(out.skeleton, r.clip);
+    out.clips.clips.push_back(std::move(r.clip));
+    return true;
+}
+
 bool importModel(const fs::path& source, const ImportSettings& settings, ModelImport& out, std::string* error) {
+    std::string ext = pathToUtf8(source.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (ext == ".bvh") return importBvh(source, settings, out, error);
     Assimp::Importer importer;
     importer.SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
     importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);  // no $AssimpFbx$ helper nodes in skeletons

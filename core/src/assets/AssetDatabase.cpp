@@ -40,7 +40,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     std::string ext = path.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (ext == ".fbx" || ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".dae" || ext == ".3ds" || ext == ".ply" ||
-        ext == ".stl" || ext == ".polymesh")  // .polymesh: an editable mesh of the modeler (package me.modeler)
+        ext == ".stl" || ext == ".polymesh" || ext == ".bvh")  // .polymesh: an editable mesh of the modeler (package me.modeler)
         return AssetType::Model;
     if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".dds")
         return AssetType::Texture;

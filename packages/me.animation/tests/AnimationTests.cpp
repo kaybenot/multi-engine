@@ -1,5 +1,6 @@
 // Animation tests (no GPU): pose math, .skel / .anim / .mesh (skin) files, clip sampling, bounds.
 #include <cmath>
+#include <functional>
 #include <cstdio>
 #include <filesystem>
 #include <utility>
@@ -321,6 +322,7 @@ void testStateMachine() {
 
 #include "PropertyTests.cpp"
 #include "ToolTests.cpp"
+#include "RetargetTests.cpp"
 
 int main() {
     testBlendTrees();
@@ -330,6 +332,7 @@ int main() {
     testFiles();
     props::run();
     tools::run();
+    retarget::run();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

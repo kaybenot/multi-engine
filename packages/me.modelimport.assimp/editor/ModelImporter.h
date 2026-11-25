@@ -30,6 +30,9 @@ struct ImportSettings {
     // "excludeNodes": nodes whose meshes are left out (and their children's), by name, * and ? match any text /
     // one character. Packs often put every variant in one file (all weapons in the hand, all helmets): keep one.
     std::vector<std::string> excludeNodes;
+    // "restFrame", BVH motion capture: the frame of the motion that is the skeleton's rest pose (-1: the file's
+    // offsets without rotation; many captures stand in a T-pose at frame 0)
+    int restFrame = -1;
 };
 
 // A model file this package imports: AssetType::Model but not the modeler's .polymesh.

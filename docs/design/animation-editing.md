@@ -239,6 +239,12 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
 * Synchronizacja faz blend trees po markerach (`FootL` / `FootR`): markery są w klipach i w metadanych `.anim`, ale
   fazy klipów drzewa nadal dzieli tylko znormalizowany czas. Propozycja: przy wiązaniu drzewa mapa faza → faza między
   klipami z kolejnych par markerów (odcinkami liniowa), liczona raz na drzewo.
+* Pliki testowe z licencją pozwalającą na dołączenie (postacie Quaternius CC0, mocap CMU) nie zostały pobrane: sieć z
+  tej sesji nie była używana do pobierania assetów. Testy retargetu i BVH używają szkieletów i plików generowanych w
+  kodzie. Propozycja: dodać do `Samples~` jedną postać CC0 i kilka plików CMU (z adnotacją licencji) i test regresji
+  wykrywania humanoida na nich.
+* Retargeting w runtime (pakiet, który przenosi pozę na inny szkielet w trakcie gry) — poza zakresem; solvery IK są
+  wspólne (`IkSolvers.h`).
 * Porównanie „nałożone” w oknie Preview: druga siatka półprzezroczysta wymaga materiału przezroczystego w rendererze
   dla siatek ze skinningiem (dziś: szkielet drugiego ruchu). Propozycja: tryb „ghost” w `DrawItem` (alfa + brak zapisu
   głębi) w me.render.universal, przydatny też dla onion skin.
@@ -318,3 +324,20 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
   Decyzje: kość warstwy, której baza nie rusza, warstwa ustawia bezwzględnie (pozy spoczynkowej nie ma w klipie);
   redukcja kluczy jest na krzywą (tolerancja na składową), sprawdzana co pół klatki; synchronizacja faz blend trees
   po markerach — nie zrobiona („Otwarte sprawy”).
+* Etap 5: zrobiony — `IkSolvers.h` (two-bone z biegunem, FABRIK, CCD, `rotationBetween`, `boneChain`), `Retarget.h`:
+  A mapa nazw (normalizacja: prefiksy `mixamorig:`, `DEF-`, `ORG-`, `Bip01`, `J_Bip_`, strona `Left`/`_l`/`.L`),
+  B humanoid (22 kości, wykrywanie dla Mixamo, UE Mannequin, Rigify, VRM, CMU BVH; pozy spoczynkowe wyrównane kość po
+  kości kierunkiem do następnej kości humanoida; translacja bioder skalowana długością nóg; opcjonalne IK stóp),
+  C łańcuchy (obrót łańcucha rozkładany po długości przy innej liczbie kości, tryby obrotu i translacji, IK końca
+  FABRIK-iem, kości poza łańcuchami po nazwach). Profil `.retarget`; opis humanoida i łańcuchy modelu w jego `.meta`
+  (`"humanoid"`, `"chains"`). Okno Retarget (źródło z klipami, cel, tryb i tabele, zapis do modeli, podgląd obok
+  siebie, „Retargetuj” → pliki `.clip` ze zredukowanymi kluczami). BVH: własny parser (`Bvh.h`; kanały Eulera w
+  kolejności z pliku, `End Site` jako kości, centymetry → metry, klatka spoczynkowa `restFrame` w `.meta`), `.bvh`
+  jako model w `AssetDatabase`, import przez pakiet me.modelimport.assimp. MCP `animation_retarget`. Testy (szkielety
+  proceduralne): A-pose ↔ T-pose (ręce w tej samej pozie w świecie), biodra przy nogach 2× krótszych, IK stóp,
+  two-bone / FABRIK / CCD, łańcuch macki 6 → 9 (koniec obrócony o te same 60°, z IK w miejscu końca źródła), BVH
+  (jednostki, kolejność kanałów, klatka spoczynkowa, błędy). Sprawdzone w edytorze: BVH → import → retarget łańcuchem
+  na mackę z Waving Tentacles → podgląd.
+  Decyzje: wynik retargetu to pliki `.clip` (nie ustawienie importu pliku źródłowego) — prostsze, edytowalne w oknie
+  Animation, działa także dla folderów klipów; BVH własnym parserem zamiast assimp — pełna kontrola kolejności kanałów
+  i jednostek, testowalny bez plików z sieci.
