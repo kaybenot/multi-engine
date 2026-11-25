@@ -1,5 +1,9 @@
 #include "me/animation/AnimationClip.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <iterator>
 #include <limits>
 
 #include "BinaryIO.h"
@@ -10,14 +14,36 @@ namespace {
 constexpr uint32_t kMagic = 0x4E41454D;  // "MEAN"
 constexpr uint32_t kMaxFrames = 1u << 20;
 
-enum TrackBits : uint8_t { kAnimatedT = 1, kAnimatedR = 2, kAnimatedS = 4 };
+// bone track channels: animated (one key per frame) / absent (version 3: the clip leaves it alone)
+enum TrackBits : uint8_t { kAnimatedT = 1, kAnimatedR = 2, kAnimatedS = 4, kAbsentT = 8, kAbsentR = 16, kAbsentS = 32 };
+
+const char* const kTypeNames[] = {"float", "axis", "vec3", "quat", "bool", "int", "uint", "asset"};
+const char* const kSideNames[] = {"auto", "client", "server", "both"};
 
 // Key i of a channel that has either one key or one per frame.
 template <class T>
 const T& key(const std::vector<T>& keys, uint32_t i) {
     return keys.size() == 1 ? keys[0] : keys[i];
 }
+
+bool channelSizeOk(size_t n, uint32_t frames) { return n <= 1 || n == frames; }
 }  // namespace
+
+const char* propertyTypeName(PropertyType t) { return kTypeNames[static_cast<size_t>(t)]; }
+bool propertyTypeFrom(std::string_view name, PropertyType& out) {
+    for (size_t i = 0; i < std::size(kTypeNames); ++i)
+        if (name == kTypeNames[i]) {
+            out = static_cast<PropertyType>(i);
+            return true;
+        }
+    return false;
+}
+const char* trackSideName(TrackSide s) { return kSideNames[static_cast<size_t>(s)]; }
+TrackSide trackSideFrom(std::string_view name) {
+    for (size_t i = 0; i < std::size(kSideNames); ++i)
+        if (name == kSideNames[i]) return static_cast<TrackSide>(i);
+    return TrackSide::Auto;
+}
 
 const AnimationClip* AnimationClipSet::find(std::string_view name) const {
     const uint32_t h = nameHash(name);
@@ -27,11 +53,15 @@ const AnimationClip* AnimationClipSet::find(std::string_view name) const {
 }
 
 bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error) {
+    auto fail = [&](const AnimationClip& c, const std::string& what) {
+        if (error) *error = "clip '" + c.name + "': " + what;
+        return false;
+    };
     Writer w;
     w.u32(kMagic);
     w.u32(kClipFileVersion);
     w.u32(static_cast<uint32_t>(set.clips.size()));
-    std::vector<size_t> offsetAt;
+    std::vector<size_t> boneOffsetAt, propertyOffsetAt;
     for (const AnimationClip& c : set.clips) {
         w.str(c.name);
         w.f32(c.duration);
@@ -40,21 +70,68 @@ bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, 
         w.u32(c.flags);
         w.vec3(c.rootVelocity);
         w.u32(static_cast<uint32_t>(c.tracks.size()));
-        offsetAt.push_back(w.size());
-        w.u64(0);  // where its keys start (patched below)
+        boneOffsetAt.push_back(w.size());
+        w.u64(0);  // where its bone keys start (patched below)
+        w.f32(c.eventWeight);
+        w.u32(static_cast<uint32_t>(c.events.size()));
+        for (const ClipEvent& e : c.events) {
+            w.f32(e.time);
+            w.str(e.name);
+            w.u8(e.server ? 1 : 0);
+            w.f32(e.value);
+            w.str(e.text);
+        }
+        w.u32(static_cast<uint32_t>(c.markers.size()));
+        for (const ClipMarker& m : c.markers) {
+            w.f32(m.time);
+            w.str(m.name);
+        }
+        w.u32(static_cast<uint32_t>(c.properties.size()));
+        for (const PropertyTrack& p : c.properties) {
+            w.u64(p.target);
+            w.str(p.label);
+            w.str(p.component);
+            w.str(p.field);
+            w.u8(static_cast<uint8_t>(p.axis));
+            w.u8(static_cast<uint8_t>(p.side));
+            w.u8(static_cast<uint8_t>(p.type));
+        }
+        propertyOffsetAt.push_back(w.size());
+        w.u64(0);  // where its property keys start
     }
+    // property keys: what the server reads
     for (size_t i = 0; i < set.clips.size(); ++i) {
-        w.patchU64(offsetAt[i], w.size());
+        w.patchU64(propertyOffsetAt[i], w.size());
+        const AnimationClip& c = set.clips[i];
+        for (const PropertyTrack& p : c.properties) {
+            if (steppedType(p.type)) {
+                if (p.stepTimes.size() != p.stepValues.size() || p.stepTimes.empty()) return fail(c, "property '" + p.field + "' has no keys");
+                w.u32(static_cast<uint32_t>(p.stepTimes.size()));
+                for (size_t k = 0; k < p.stepTimes.size(); ++k) {
+                    w.f32(p.stepTimes[k]);
+                    w.u64(p.stepValues[k]);
+                }
+            } else {
+                const uint32_t n = floatsOf(p.type);
+                const bool constant = p.samples.size() == n;
+                if (!constant && p.samples.size() != size_t{n} * c.frameCount) return fail(c, "property '" + p.field + "' has a wrong number of samples");
+                w.u8(constant ? 1 : 0);
+                w.raw(p.samples.data(), p.samples.size() * sizeof(float));
+            }
+        }
+    }
+    // bone keys: clients and the editor
+    for (size_t i = 0; i < set.clips.size(); ++i) {
+        w.patchU64(boneOffsetAt[i], w.size());
         const AnimationClip& c = set.clips[i];
         for (const AnimationTrack& t : c.tracks) {
+            if (!channelSizeOk(t.translations.size(), c.frameCount) || !channelSizeOk(t.rotations.size(), c.frameCount) ||
+                !channelSizeOk(t.scales.size(), c.frameCount))
+                return fail(c, "track '" + t.bone + "' has a wrong number of keys");
             const bool at = t.translations.size() > 1, ar = t.rotations.size() > 1, as = t.scales.size() > 1;
-            if ((at && t.translations.size() != c.frameCount) || (ar && t.rotations.size() != c.frameCount) ||
-                (as && t.scales.size() != c.frameCount) || t.translations.empty() || t.rotations.empty() || t.scales.empty()) {
-                if (error) *error = "clip '" + c.name + "': track '" + t.bone + "' has a wrong number of keys";
-                return false;
-            }
             w.str(t.bone);
-            w.u8(static_cast<uint8_t>((at ? kAnimatedT : 0) | (ar ? kAnimatedR : 0) | (as ? kAnimatedS : 0)));
+            w.u8(static_cast<uint8_t>((at ? kAnimatedT : 0) | (ar ? kAnimatedR : 0) | (as ? kAnimatedS : 0) | (t.translations.empty() ? kAbsentT : 0) |
+                                      (t.rotations.empty() ? kAbsentR : 0) | (t.scales.empty() ? kAbsentS : 0)));
             for (Vec3 v : t.translations) w.vec3(v);
             for (Quat q : t.rotations) w.quat(q);
             for (Vec3 v : t.scales) w.vec3(v);
@@ -70,14 +147,14 @@ uint32_t clipFileVersion(const std::filesystem::path& path) {
     return r.ok() && magic == kMagic ? version : 0;
 }
 
-bool readClips(const std::filesystem::path& path, AnimationClipSet& set, bool metadataOnly, std::string* error) {
+bool readClips(const std::filesystem::path& path, AnimationClipSet& set, ClipLoad load, std::string* error) {
     Reader r;
     if (!r.load(path, error)) return false;
     set = AnimationClipSet{};
     uint32_t count = 0;
     const uint32_t magic = r.u32(), version = r.u32();
     if (magic != kMagic || version < 1 || version > kClipFileVersion || !r.u32(count) || count > 65535) return r.fail("not a valid .anim file: ", path, error);
-    std::vector<uint64_t> offsets(count);
+    std::vector<uint64_t> boneOffsets(count), propertyOffsets(count, 0);
     std::vector<uint32_t> trackCounts(count);
     set.clips.resize(count);
     for (uint32_t i = 0; i < count; ++i) {
@@ -90,23 +167,82 @@ bool readClips(const std::filesystem::path& path, AnimationClipSet& set, bool me
         c.flags = r.u32();
         if (version >= 2) c.rootVelocity = r.vec3();
         trackCounts[i] = r.u32();
-        offsets[i] = r.u64();
+        boneOffsets[i] = r.u64();
+        if (version >= 3) {
+            c.eventWeight = r.f32();
+            const uint32_t events = r.u32();
+            if (!r.ok() || events > 65535) return r.fail("not a valid .anim file: ", path, error);
+            c.events.resize(events);
+            for (ClipEvent& e : c.events) {
+                e.time = r.f32();
+                e.name = r.str();
+                e.nameHash = nameHash(e.name);
+                e.server = r.u8() != 0;
+                e.value = r.f32();
+                e.text = r.str();
+            }
+            const uint32_t markers = r.u32();
+            if (!r.ok() || markers > 65535) return r.fail("not a valid .anim file: ", path, error);
+            c.markers.resize(markers);
+            for (ClipMarker& m : c.markers) {
+                m.time = r.f32();
+                m.name = r.str();
+                m.nameHash = nameHash(m.name);
+            }
+            const uint32_t properties = r.u32();
+            if (!r.ok() || properties > 65535) return r.fail("not a valid .anim file: ", path, error);
+            c.properties.resize(properties);
+            for (PropertyTrack& p : c.properties) {
+                p.target = r.u64();
+                p.label = r.str();
+                p.component = r.str();
+                p.field = r.str();
+                p.axis = static_cast<int8_t>(r.u8());
+                p.side = static_cast<TrackSide>(std::min<uint8_t>(r.u8(), 3));
+                const uint8_t type = r.u8();
+                if (type > static_cast<uint8_t>(PropertyType::Asset)) return r.fail("unknown property type in ", path, error);
+                p.type = static_cast<PropertyType>(type);
+            }
+            propertyOffsets[i] = r.u64();
+        }
         if (!r.ok() || c.frameCount == 0 || c.frameCount > kMaxFrames || trackCounts[i] > 65535 || !(c.sampleRate > 0))
             return r.fail("not a valid .anim file: ", path, error);
     }
-    if (metadataOnly) return true;
+    if (load == ClipLoad::Metadata) return true;
+    for (uint32_t i = 0; i < count && version >= 3; ++i) {
+        AnimationClip& c = set.clips[i];
+        r.seek(static_cast<size_t>(propertyOffsets[i]));
+        for (PropertyTrack& p : c.properties) {
+            if (steppedType(p.type)) {
+                const uint32_t n = r.u32();
+                if (!r.ok() || n == 0 || n > kMaxFrames) return r.fail("truncated .anim file: ", path, error);
+                p.stepTimes.resize(n);
+                p.stepValues.resize(n);
+                for (uint32_t k = 0; k < n; ++k) {
+                    p.stepTimes[k] = r.f32();
+                    p.stepValues[k] = r.u64();
+                }
+            } else {
+                const bool constant = r.u8() != 0;
+                p.samples.resize(size_t{floatsOf(p.type)} * (constant ? 1 : c.frameCount));
+                r.raw(p.samples.data(), p.samples.size() * sizeof(float));
+            }
+            if (!r.ok()) return r.fail("truncated .anim file: ", path, error);
+        }
+    }
+    if (load == ClipLoad::Properties) return true;
     for (uint32_t i = 0; i < count; ++i) {
         AnimationClip& c = set.clips[i];
-        r.seek(static_cast<size_t>(offsets[i]));
+        r.seek(static_cast<size_t>(boneOffsets[i]));
         c.tracks.resize(trackCounts[i]);
         for (AnimationTrack& t : c.tracks) {
             t.bone = r.str();
             t.boneHash = nameHash(t.bone);
             const uint8_t bits = r.u8();
             if (!r.ok()) break;
-            t.translations.resize((bits & kAnimatedT) ? c.frameCount : 1);
-            t.rotations.resize((bits & kAnimatedR) ? c.frameCount : 1);
-            t.scales.resize((bits & kAnimatedS) ? c.frameCount : 1);
+            t.translations.resize((bits & kAbsentT) ? 0 : (bits & kAnimatedT) ? c.frameCount : 1);
+            t.rotations.resize((bits & kAbsentR) ? 0 : (bits & kAnimatedR) ? c.frameCount : 1);
+            t.scales.resize((bits & kAbsentS) ? 0 : (bits & kAnimatedS) ? c.frameCount : 1);
             r.raw(t.translations.data(), t.translations.size() * sizeof(Vec3));
             r.raw(t.rotations.data(), t.rotations.size() * sizeof(Quat));
             r.raw(t.scales.data(), t.scales.size() * sizeof(Vec3));
@@ -122,41 +258,77 @@ std::vector<int> mapTracks(const AnimationClip& clip, const Skeleton& skeleton) 
     return map;
 }
 
-void sampleClip(const AnimationClip& clip, const std::vector<int>& trackToBone, const Skeleton& skeleton, float time, bool loop,
-                std::vector<BoneTransform>& pose) {
-    const size_t n = skeleton.bones.size();
-    pose.resize(n);
-    for (size_t i = 0; i < n; ++i) pose[i] = skeleton.bones[i].rest;
-    if (clip.frameCount == 0) return;
-
+ClipFrame clipFrame(const AnimationClip& clip, float time, bool loop) {
+    ClipFrame f;
     float t = time;
     if (clip.duration > 0.0f) {
         if (loop) {
-            t = std::fmod(t, clip.duration);
-            if (t < 0.0f) t += clip.duration;
+            if (t < 0.0f || t >= clip.duration) {
+                t -= std::floor(t / clip.duration) * clip.duration;
+                if (t >= clip.duration) t = 0.0f;  // rounding at the very end
+            }
         } else {
             t = std::clamp(t, 0.0f, clip.duration);
         }
     } else {
         t = 0.0f;
     }
-    const float f = t * clip.sampleRate;
-    uint32_t i0 = static_cast<uint32_t>(f);
+    f.time = t;
+    if (clip.frameCount == 0) return f;
+    const float x = t * clip.sampleRate;
+    uint32_t i0 = static_cast<uint32_t>(x);
     if (i0 >= clip.frameCount) i0 = clip.frameCount - 1;
-    const uint32_t i1 = std::min(i0 + 1, clip.frameCount - 1);
-    const float a = std::clamp(f - static_cast<float>(i0), 0.0f, 1.0f);
+    f.i0 = i0;
+    f.i1 = std::min(i0 + 1, clip.frameCount - 1);
+    f.a = std::clamp(x - static_cast<float>(i0), 0.0f, 1.0f);
+    return f;
+}
+
+void sampleClip(const AnimationClip& clip, const std::vector<int>& trackToBone, const Skeleton& skeleton, float time, bool loop,
+                std::vector<BoneTransform>& pose) {
+    const size_t n = skeleton.bones.size();
+    pose.resize(n);
+    for (size_t i = 0; i < n; ++i) pose[i] = skeleton.bones[i].rest;
+    if (clip.frameCount == 0) return;
+    const ClipFrame f = clipFrame(clip, time, loop);
+    const uint32_t i0 = f.i0, i1 = f.i1;
+    const float a = f.a;
 
     const size_t tracks = std::min(clip.tracks.size(), trackToBone.size());
     for (size_t k = 0; k < tracks; ++k) {
         const int bone = trackToBone[k];
         if (bone < 0 || static_cast<size_t>(bone) >= n) continue;
         const AnimationTrack& tr = clip.tracks[k];
-        if (tr.translations.empty() || tr.rotations.empty() || tr.scales.empty()) continue;
         BoneTransform& out = pose[static_cast<size_t>(bone)];
-        out.translation = lerp(key(tr.translations, i0), key(tr.translations, i1), a);
-        out.rotation = nlerp(key(tr.rotations, i0), key(tr.rotations, i1), a);
-        out.scale = lerp(key(tr.scales, i0), key(tr.scales, i1), a);
+        if (!tr.translations.empty()) out.translation = lerp(key(tr.translations, i0), key(tr.translations, i1), a);
+        if (!tr.rotations.empty()) out.rotation = nlerp(key(tr.rotations, i0), key(tr.rotations, i1), a);
+        if (!tr.scales.empty()) out.scale = lerp(key(tr.scales, i0), key(tr.scales, i1), a);
     }
+}
+
+void sampleProperty(const PropertyTrack& track, const ClipFrame& f, float* out) {
+    const uint32_t n = floatsOf(track.type);
+    if (track.samples.size() <= n) {  // constant (or empty: zeros)
+        for (uint32_t c = 0; c < n; ++c) out[c] = c < track.samples.size() ? track.samples[c] : 0.0f;
+        if (track.type == PropertyType::Quat && track.samples.size() < 4) out[3] = 1.0f;
+        return;
+    }
+    const float* a = track.samples.data() + size_t{f.i0} * n;
+    const float* b = track.samples.data() + size_t{f.i1} * n;
+    if (track.type == PropertyType::Quat) {
+        const Quat q = nlerp(Quat{a[0], a[1], a[2], a[3]}, Quat{b[0], b[1], b[2], b[3]}, f.a);
+        out[0] = q.x, out[1] = q.y, out[2] = q.z, out[3] = q.w;
+        return;
+    }
+    for (uint32_t c = 0; c < n; ++c) out[c] = a[c] + (b[c] - a[c]) * f.a;
+}
+
+uint64_t sampleStepped(const PropertyTrack& track, float time) {
+    if (track.stepValues.empty()) return 0;
+    // keys are few: a linear scan from the end is as fast as a binary search
+    size_t k = track.stepTimes.size();
+    while (k > 1 && track.stepTimes[k - 1] > time) --k;
+    return track.stepValues[k - 1];
 }
 
 void localToModel(const Skeleton& skeleton, const std::vector<BoneTransform>& local, std::vector<Mat34>& model) {

@@ -236,6 +236,13 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
 
 ## 9. Otwarte sprawy
 
+* Pola `double`: ścieżka `Float` pisze `double`, gdy pole ma 8 bajtów; mieszanie liczy w
+  `float` (precyzja wystarcza dla animacji, nie dla pozycji w dużych światach — tych silnik i tak nie trzyma w double).
+* Długie klipy właściwości z rzadkimi kluczami zajmują w próbkach więcej niż w segmentach (benchmark): propozycja —
+  przy kompilacji wybór reprezentacji per ścieżka (segmenty, gdy kluczy < 1/8 klatek), razem z kompresją klipów.
+* Ścieżka dochodząca do slotu o innym typie (dwa klipy zapisują to samo pole jako `float` i `vec3`) jest pomijana
+  w tej encji; edytor powinien to wykrywać przy zapisie (etap 2).
+
 * Skala czasu serwera (`Simulation.TimeScale ≠ 1`): czas klipu liczony z ticków nie uwzględnia skali (obie
   strony liczą tak samo, więc są zgodne, ale klip nie zwalnia razem z symulacją). Propozycja: `startTick`
   w czasie symulacji (`simulationTime`) i przesyłanie skali do klientów (już jest `serverTimeScale`).
@@ -246,3 +253,14 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
 ## 10. Postęp
 
 * Etap 0: zrobiony — ten dokument, benchmark (`animation_bench`) i pomiar bazowy kości.
+* Etap 1: zrobiony — `.clip` (`ClipSource.h`: krzywe, styczne, Euler z rozwijaniem, walidacja, kompilacja),
+  `.anim` v3, `AnimationTarget` + `kFieldUniqueOnCopy`, `PropertyAnimation.h` (sloty, binding, mieszanie,
+  `writeDirect`), przebudowany `AnimationSystem` (gęste instancje, `startTick`, eventy klipów) i
+  `AnimationServerSystem`, maska pól sterowanych (`MapInstance::setDrivenFields`, `ClientHost::setTransformDriven`),
+  C# (`Animation.Play(e, clip)`, `ClipLength(clip)`, `ClipEventTime`, `ClipLoops`, `AnimationTarget`, pola
+  `AnimationEvent`), MCP `animation_clip`, testy (krzywe, pliki, mieszanie, adresy, kto liczy, sieć z drzwiami i
+  spóźnionym graczem, eventy bez duplikatów w pętli). Pomiary: cel 1 ms osiągnięty (0,86 ms).
+  Zmiany względem planu: `AnimationPlayer.startTime` (obok ticku startu) — przesunięcie bazy przy zmianie prędkości i
+  pauzie; pola startu są `Transient` (zapis gry zaczyna klipy od nowa); kolejność krzywych Eulera `x pitch, y yaw,
+  z roll`; pusta krzywa kanału kości = wartość 0 (pozycja, Euler) albo 1 (skala) — okno Animation zawsze wypełnia
+  wszystkie krzywe kanału kluczami z pozy spoczynkowej.

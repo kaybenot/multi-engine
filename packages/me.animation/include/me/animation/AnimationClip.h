@@ -1,11 +1,15 @@
 #pragma once
 // Animation clips: Library/Imported/<id>.anim holds every clip of a model file (an FBX / glTF
-// may contain several takes). Clips are resampled on import at a fixed rate, so sampling is two
-// key lookups and a blend per bone. A track belongs to a bone by name: a clip plays on every
-// skeleton that uses the same bone names (e.g. animations exported separately from the model).
+// may contain several takes), or the one clip of a .clip file (ClipSource.h) compiled by the editor.
+// Clips are resampled at a fixed rate, so sampling is two key lookups and a blend per channel. A
+// bone track belongs to a bone by name: a clip plays on every skeleton that uses the same bone names
+// (e.g. animations exported separately from the model). A property track drives a field of a
+// component (a door's Transform, a light's intensity) of the entity that plays the clip or of one of
+// its parts (Attachment), found by its AnimationTarget id (docs/design/animation-editing.md).
 //
-// The file starts with the clips' metadata (names, lengths, flags); the key data follows, so a
-// process that only needs timing (the server) can read the metadata alone.
+// The file starts with the clips' metadata (names, lengths, flags, events, markers, the addresses of
+// property tracks); the property keys follow, then the bone keys. A process that only needs timing
+// reads the metadata alone; the server reads the property keys too, never the bones.
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -20,14 +24,75 @@ namespace me::anim {
 struct AnimationTrack {
     std::string bone;
     uint32_t boneHash = 0;
-    // Either one key (the channel does not change) or one per frame.
+    // Each channel: one key (the channel does not change), one per frame, or none (clips made in the
+    // editor: the channel is not animated and the bone keeps its rest value for it).
     std::vector<Vec3> translations;
     std::vector<Quat> rotations;
     std::vector<Vec3> scales;
 };
 
 enum ClipFlags : uint32_t {
-    kClipLoop = 1u << 0,  // the take is meant to repeat (default for imported clips)
+    kClipLoop = 1u << 0,          // the take is meant to repeat (default for imported clips)
+    kClipAdditive = 1u << 1,      // adds to what plays under it (layers; etap 7)
+    kClipRestoreAfter = 1u << 2,  // fields it drives go back to their value from before the clip when it stops
+};
+
+// What a property track writes into its field.
+enum class PropertyType : uint8_t {
+    Float,  // a Float field (4 or 8 bytes)
+    Axis,   // one axis of a Vec3 field (PropertyTrack::axis)
+    Vec3,
+    Quat,
+    Bool,   // stepped from here on
+    Int,
+    UInt,
+    Asset,
+};
+inline bool steppedType(PropertyType t) { return t >= PropertyType::Bool; }
+inline uint32_t floatsOf(PropertyType t) { return t == PropertyType::Vec3 ? 3 : t == PropertyType::Quat ? 4 : 1; }
+const char* propertyTypeName(PropertyType t);  // "float", "axis", "vec3", "quat", "bool", "int", "uint", "asset"
+bool propertyTypeFrom(std::string_view name, PropertyType& out);
+
+// Who computes a field (docs/design/animation-editing.md, "Kto liczy pole").
+enum class TrackSide : uint8_t {
+    Auto,    // by the field's SyncMode: replicated fields both sides (not sent while driven), others clients
+    Client,  // clients only (cosmetic)
+    Server,  // the server only (it replicates the result like any change)
+    Both,    // both sides
+};
+const char* trackSideName(TrackSide s);  // "auto", "client", "server", "both"
+TrackSide trackSideFrom(std::string_view name);
+
+struct PropertyTrack {
+    uint64_t target = 0;    // AnimationTarget::id of the part it drives; 0 = the entity that plays the clip
+    std::string label;      // the part's name when the clip was made (editor, logs)
+    std::string component;  // "MultiEngine.Transform"
+    std::string field;      // "rotation"
+    int8_t axis = -1;       // PropertyType::Axis: 0 x, 1 y, 2 z
+    TrackSide side = TrackSide::Auto;
+    PropertyType type = PropertyType::Float;
+    // continuous types: floatsOf(type) floats per frame, frameCount frames (or one: the value does not change)
+    std::vector<float> samples;
+    // stepped types: the value from each key's time on (times ascending; before the first key: the first value)
+    std::vector<float> stepTimes;
+    std::vector<uint64_t> stepValues;  // Bool 0/1, Int as int64 bits, UInt, Asset id
+};
+
+// An event of a clip ("Opened" at 1.4 s): emitted as AnimationEvent when playback passes it.
+struct ClipEvent {
+    float time = 0.0f;  // seconds
+    std::string name;
+    uint32_t nameHash = 0;
+    bool server = true;  // gameplay (the server's world) or cosmetic (each client's world)
+    float value = 0.0f;  // AnimationEvent::value
+    std::string text;    // AnimationEvent::text (short)
+};
+
+// A named moment of a clip (FootL / FootR contacts): data for tools and phase matching, never emitted.
+struct ClipMarker {
+    float time = 0.0f;
+    std::string name;
+    uint32_t nameHash = 0;
 };
 
 struct AnimationClip {
@@ -41,7 +106,12 @@ struct AnimationClip {
     // clip on import ("in place"). Game code moves the character; speed / |rootVelocity| is the
     // playback speed at which the feet do not slide.
     Vec3 rootVelocity;
-    std::vector<AnimationTrack> tracks;  // empty when only the metadata was read
+    float eventWeight = 0.5f;  // blending: events come from motions with at least this weight
+    std::vector<ClipEvent> events;    // by time
+    std::vector<ClipMarker> markers;  // by time
+    std::vector<PropertyTrack> properties;  // addresses always; samples unless only the metadata was read
+    std::vector<AnimationTrack> tracks;     // bones; empty unless everything was read
+    bool loops() const { return (flags & kClipLoop) != 0; }
 };
 
 struct AnimationClipSet {
@@ -49,21 +119,46 @@ struct AnimationClipSet {
     const AnimationClip* find(std::string_view name) const;
 };
 
-inline constexpr uint32_t kClipFileVersion = 2;  // 2: rootVelocity (version 1 files are still read)
+// What readClips() reads of an .anim file.
+enum class ClipLoad : uint8_t {
+    Metadata,    // names, lengths, flags, events, markers, property addresses (no keys)
+    Properties,  // + property keys (the server: fields it computes)
+    All,         // + bone keys (clients, the editor)
+};
+
+// 2: rootVelocity. 3: events, markers, property tracks, channels a clip leaves alone (versions 1 and 2 are still read).
+inline constexpr uint32_t kClipFileVersion = 3;
 bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error = nullptr);
-// metadataOnly: names, durations and flags without key data (tracks stay empty).
 // Format version of an .anim file (0 if it is not one): importers redo older files.
 uint32_t clipFileVersion(const std::filesystem::path& path);
-bool readClips(const std::filesystem::path& path, AnimationClipSet& set, bool metadataOnly = false, std::string* error = nullptr);
+bool readClips(const std::filesystem::path& path, AnimationClipSet& set, ClipLoad load, std::string* error = nullptr);
+// metadataOnly: names, durations and flags without key data (tracks stay empty).
+inline bool readClips(const std::filesystem::path& path, AnimationClipSet& set, bool metadataOnly = false, std::string* error = nullptr) {
+    return readClips(path, set, metadataOnly ? ClipLoad::Metadata : ClipLoad::All, error);
+}
 
 // Which bone each track of a clip drives on a skeleton (-1: no such bone): computed once per
 // (clip, skeleton) pair.
 std::vector<int> mapTracks(const AnimationClip& clip, const Skeleton& skeleton);
 
+// Where `time` falls between the clip's frames: frames i0, i1 and the blend a between them (time
+// wrapped for looping, clamped otherwise).
+struct ClipFrame {
+    uint32_t i0 = 0, i1 = 0;
+    float a = 0.0f;
+    float time = 0.0f;  // the wrapped / clamped time
+};
+ClipFrame clipFrame(const AnimationClip& clip, float time, bool loop);
+
 // The local pose of a clip at `time` (seconds; wrapped for looping, clamped otherwise). Bones the
 // clip does not drive get the skeleton's rest transform. `pose` is resized to the bone count.
 void sampleClip(const AnimationClip& clip, const std::vector<int>& trackToBone, const Skeleton& skeleton, float time, bool loop,
                 std::vector<BoneTransform>& pose);
+
+// A continuous property track at a frame position: floatsOf(type) floats into `out` (Quat: normalized).
+void sampleProperty(const PropertyTrack& track, const ClipFrame& frame, float* out);
+// A stepped property track at a time (seconds, already wrapped / clamped).
+uint64_t sampleStepped(const PropertyTrack& track, float time);
 
 // Local poses -> model-space bone matrices (parents first).
 void localToModel(const Skeleton& skeleton, const std::vector<BoneTransform>& local, std::vector<Mat34>& model);

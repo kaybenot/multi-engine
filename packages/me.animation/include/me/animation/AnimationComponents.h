@@ -11,18 +11,25 @@ namespace me {
 // server (or with Animation.Play in C#): it replicates like any component, and every client
 // poses the model on its own - poses never travel over the network.
 struct AnimationPlayer {
-    char clip[64] = {};       // clip name ("Run"); empty = the bind pose
+    char clip[64] = {};       // clip name ("Run"); empty = the bind pose (a .clip asset: its clip)
     uint64_t clips = 0;       // AssetId of the model file whose clips are used (0 = the Model's own),
-                              // or of a .blendtree, which then plays (clip is ignored)
+                              // of a .clip (its one clip plays), or of a .blendtree, which then plays (clip is ignored)
     float speed = 1.0f;       // 1 = normal, negative plays backwards
     float fade = 0.2f;        // seconds of cross-fade from the previous clip
     uint32_t flags = 0;       // AnimationPlayerFlags
     uint32_t sequence = 0;    // bumped by Animation.Play to restart the same clip
+    // When the clip started, written by the server's animation system (game code leaves them alone):
+    // the clip's time is startTime + (tick - startTick) / tickRate * speed (paused: startTime). Clients
+    // count from it on their interpolation time, so animated fields match the rest of the world and a
+    // player who joins late sees the right phase. 0 = not started by a server (local entities: from dt).
+    uint32_t startTick = 0;
+    float startTime = 0.0f;
 };
 
 enum AnimationPlayerFlags : uint32_t {
-    kAnimationOnce = 1u << 0,    // play once and hold the last frame (default: loop)
-    kAnimationPaused = 1u << 1,  // keep the current frame
+    kAnimationOnce = 1u << 0,          // play once and hold the last frame (default: loop)
+    kAnimationPaused = 1u << 1,        // keep the current frame
+    kAnimationLoopFromClip = 1u << 2,  // loop as the clip says (a .clip's Loop setting), not by kAnimationOnce
 };
 
 // Named float values blend trees read ("Speed", "X", "Y"): set on the server with
@@ -51,21 +58,35 @@ struct Animator {
     uint32_t state = 0;       // nameHash of the state the server entered last (0 = not started)
     uint32_t sequence = 0;    // bumped on every state entry (re-entering the same state counts)
     float speed = 1.0f;       // playback speed of the whole machine
+    uint32_t startTick = 0;   // the server tick the state was entered at (clients start it on that tick)
 };
 
-// An event of an animator state ("Hit" at 40% of "Attack"), emitted into the world's EventBus:
-// gameplay events on the server, cosmetic ones on every client. C#: MultiEngine.AnimationEvent.
+// Marks a part of an entity tree (Attachment) that clips address: a door's leaf, a lamp's bulb. The
+// id is random, given once by the editor, kept in scenes and prefabs; a duplicated entity gets a new
+// one (kFieldUniqueOnCopy), the parts of every instance of a prefab keep theirs, so one clip plays
+// on all of them. Only targets of clip tracks have it. C#: MultiEngine.AnimationTarget.
+struct AnimationTarget {
+    uint64_t id = 0;
+};
+
+// An event of an animator state ("Hit" at 40% of "Attack") or of a clip ("Opened" at 1.4 s), emitted
+// into the world's EventBus: gameplay events on the server, cosmetic ones on every client.
+// C#: MultiEngine.AnimationEvent.
 struct AnimationEvent {
     uint32_t entity = 0;
     uint32_t nameHash = 0;
     char name[64] = {};
-    char state[64] = {};
+    char state[64] = {};  // the animator state (empty for a clip played by AnimationPlayer)
+    float value = 0.0f;   // the clip event's number
+    char text[64] = {};   // the clip event's text
+    char clip[64] = {};   // the clip it belongs to (empty for events of animator states)
 };
 
 inline constexpr const char* kAnimatorName = "MultiEngine.Animator";
 inline constexpr const char* kAnimationEventName = "MultiEngine.AnimationEvent";
 inline constexpr const char* kAnimationPlayerName = "MultiEngine.AnimationPlayer";
 inline constexpr const char* kAnimationParametersName = "MultiEngine.AnimationParameters";
+inline constexpr const char* kAnimationTargetName = "MultiEngine.AnimationTarget";
 
 void registerAnimationComponents(ComponentRegistry& registry);
 

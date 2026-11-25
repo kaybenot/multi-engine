@@ -61,24 +61,51 @@ extern "C" ME_EXPORT uint32_t meAnimationState(void* host, int32_t isServer, uin
     return c->states[static_cast<size_t>(m->state)].hash;
 }
 
+namespace {
+// A clip of a file by name; an empty name: the first clip (a .clip file has one).
+const AnimationClip* findClip(const AnimationClipSet* set, const char* name) {
+    if (!set) return nullptr;
+    if (!name || !name[0]) return set->clips.empty() ? nullptr : &set->clips.front();
+    return set->find(name);
+}
+}  // namespace
+
 // Length of a clip in seconds (-1: no such clip). Works everywhere, the server included: only the
-// clip's metadata is read.
+// clip's metadata is read. clipUtf8 empty: the clip of a .clip file.
 extern "C" ME_EXPORT float meAnimationClipLength(uint64_t modelAsset, const char* clipUtf8) {
-    if (!clipUtf8) return -1.0f;
-    auto set = AnimationAssets::instance().clips(modelAsset, true);
-    const AnimationClip* clip = set ? set->find(clipUtf8) : nullptr;
+    auto set = AnimationAssets::instance().clips(modelAsset, ClipLoad::Metadata);
+    const AnimationClip* clip = findClip(set.get(), clipUtf8);
     return clip ? clip->duration : -1.0f;
 }
 
 // How fast a clip moved its character before it was made "in place" on import (model space, m/s,
 // out3). 1 = found.
 extern "C" ME_EXPORT int32_t meAnimationClipVelocity(uint64_t modelAsset, const char* clipUtf8, float* out3) {
-    if (!clipUtf8) return 0;
-    auto set = AnimationAssets::instance().clips(modelAsset, true);
-    const AnimationClip* clip = set ? set->find(clipUtf8) : nullptr;
+    auto set = AnimationAssets::instance().clips(modelAsset, ClipLoad::Metadata);
+    const AnimationClip* clip = findClip(set.get(), clipUtf8);
     if (!clip) return 0;
     out3[0] = clip->rootVelocity.x;
     out3[1] = clip->rootVelocity.y;
     out3[2] = clip->rootVelocity.z;
     return 1;
+}
+
+// When an event of a clip happens (seconds from the clip's start; -1: no such clip or event). The
+// server knows clip events from the metadata (no keys needed).
+extern "C" ME_EXPORT float meAnimationClipEventTime(uint64_t asset, const char* clipUtf8, const char* eventUtf8) {
+    if (!eventUtf8) return -1.0f;
+    auto set = AnimationAssets::instance().clips(asset, ClipLoad::Metadata);
+    const AnimationClip* clip = findClip(set.get(), clipUtf8);
+    if (!clip) return -1.0f;
+    const uint32_t hash = nameHash(eventUtf8);
+    for (const ClipEvent& e : clip->events)
+        if (e.nameHash == hash) return e.time;
+    return -1.0f;
+}
+
+// Whether a clip loops (1), plays once (0), or does not exist (-1).
+extern "C" ME_EXPORT int32_t meAnimationClipLoops(uint64_t asset, const char* clipUtf8) {
+    auto set = AnimationAssets::instance().clips(asset, ClipLoad::Metadata);
+    const AnimationClip* clip = findClip(set.get(), clipUtf8);
+    return clip ? (clip->loops() ? 1 : 0) : -1;
 }

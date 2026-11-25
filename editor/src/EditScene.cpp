@@ -329,7 +329,21 @@ EntityId EditScene::instantiate(const json& entityData, std::vector<std::string>
 EntityId EditScene::duplicate(EntityId e) {
     nameStep(tr("Duplicate Entity"));
     if (!world_->alive(e)) return kInvalidEntity;
-    return instantiate(saveEntity(e));
+    const EntityId copy = instantiate(saveEntity(e));
+    // identifiers of parts (kFieldUniqueOnCopy, e.g. AnimationTarget): the copy is another part, with an id of its own
+    if (const auto* comps = copy != kInvalidEntity ? world_->componentsOf(copy) : nullptr)
+        for (ComponentId c : std::vector<ComponentId>(*comps))
+            for (const FieldDesc& f : registry_->get(c).fields) {
+                if (!(f.flags & kFieldUniqueOnCopy) || f.size != 8) continue;
+                auto* data = static_cast<uint8_t*>(world_->get(c, copy)) + f.offset;
+                uint64_t value = 0;
+                std::memcpy(&value, data, 8);
+                if (value == 0) continue;
+                do value = AssetDatabase::newId();
+                while (value == 0);
+                std::memcpy(data, &value, 8);
+            }
+    return copy;
 }
 
 void EditScene::destroy(EntityId e) {

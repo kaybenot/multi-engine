@@ -516,8 +516,26 @@ void MapInstance::flushMessages() {
     }
 }
 
+void MapInstance::setDrivenFields(EntityId entity, ComponentId component, uint64_t mask) {
+    const uint64_t key = (uint64_t{entity} << 16) | component;
+    if (mask) driven_[key] = mask;
+    else driven_.erase(key);
+}
+
+uint64_t MapInstance::drivenFields(EntityId entity, ComponentId component) const {
+    if (driven_.empty()) return 0;
+    auto it = driven_.find((uint64_t{entity} << 16) | component);
+    return it == driven_.end() ? 0 : it->second;
+}
+
 void MapInstance::replicate() {
     syncInterest();
+    // driven fields of entities that are gone
+    if (!driven_.empty())
+        for (auto it = driven_.begin(); it != driven_.end();) {
+            if (!world_.has(static_cast<ComponentId>(it->first & 0xFFFF), static_cast<EntityId>(it->first >> 16))) it = driven_.erase(it);
+            else ++it;
+        }
 
     for (auto& [cid, c] : members_) {
 
@@ -613,7 +631,8 @@ void MapInstance::replicate() {
                     continue;
                 }
                 CompShadow& shadow = shadowIt->second;
-                uint64_t reliableFields = desc.reliableMask | (isOwner ? desc.ownerOnlyMask : 0);
+                const uint64_t driven = drivenFields(e, id);  // computed by both sides: not sent
+                uint64_t reliableFields = (desc.reliableMask | (isOwner ? desc.ownerOnlyMask : 0)) & ~driven;
                 if (uint64_t mask = proto::diffFields(desc, data, shadow.reliableSent.data(), reliableFields)) {
                     proto::writeMsg(reliable, Msg::ReliableUpdate);
                     reliable.writeVarUInt(e);
@@ -622,7 +641,7 @@ void MapInstance::replicate() {
                     proto::writeFields(reliable, desc, data, mask);
                     proto::copyFields(desc, shadow.reliableSent.data(), data, mask);
                 }
-                if (uint64_t mask = proto::diffFields(desc, data, shadow.acked.data(), desc.unreliableMask))
+                if (uint64_t mask = proto::diffFields(desc, data, shadow.acked.data(), desc.unreliableMask & ~driven))
                     cand.comps.emplace_back(id, mask);
             }
             if (!cand.comps.empty()) candidates.push_back(std::move(cand));

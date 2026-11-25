@@ -148,6 +148,11 @@ public:
     // An attached entity (Attachment) is placed from its parent's interpolated transform (or the
     // parent's bone, when package me.animation poses it), so the two move as one.
     bool sampleTransform(EntityId e, Transform& out) const;
+    // Parts of an entity's Transform this client computes itself at renderTick() (package me.animation: a clip
+    // drives them and the server does not send them): bits 1 position, 2 rotation, 4 scale (0 = none).
+    // sampleTransform() takes those parts from the component, the rest is interpolated as usual.
+    void setTransformDriven(EntityId e, uint8_t parts);
+    uint8_t transformDriven(EntityId e) const;
     Tick latestServerTick() const { return latestTick_; }
     double renderTick() const { return renderTick_; }
     uint32_t tickRate() const { return tickRate_; }
@@ -267,6 +272,7 @@ private:
     ComponentId transformId_ = kInvalidComponent;
     ComponentId attachmentId_ = kInvalidComponent;
     bool sampleTransform(EntityId e, Transform& out, int depth) const;
+    void applyDrivenTransform(EntityId e, Transform& out) const;
 
     TransportFactory connect_;
     std::unique_ptr<ICredentialSource> credentials_;
@@ -296,6 +302,7 @@ private:
     std::unordered_map<uint64_t, Tick> baseline_;  // (entity, component) -> tick of spawn/add
     std::unordered_map<uint64_t, PendingComp> pending_;
     std::unordered_map<EntityId, std::deque<Sample>> history_;
+    std::unordered_map<EntityId, uint8_t> drivenTransform_;  // setTransformDriven
     std::vector<uint8_t> scratch_;
 
     BitWriter outReliable_;

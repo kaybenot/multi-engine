@@ -737,6 +737,26 @@ void ClientHost::recordTransform(EntityId e, Tick tick) {
 
 bool ClientHost::sampleTransform(EntityId e, Transform& out) const { return sampleTransform(e, out, 0); }
 
+void ClientHost::applyDrivenTransform(EntityId e, Transform& out) const {
+    if (drivenTransform_.empty()) return;
+    auto it = drivenTransform_.find(e);  // parts a clip drives here: as the component holds them now
+    const auto* t = it != drivenTransform_.end() ? static_cast<const Transform*>(world_.get(transformId_, e)) : nullptr;
+    if (!t) return;
+    if (it->second & 1) out.position = t->position;
+    if (it->second & 2) out.rotation = t->rotation;
+    if (it->second & 4) out.scale = t->scale;
+}
+
+void ClientHost::setTransformDriven(EntityId e, uint8_t parts) {
+    if (parts) drivenTransform_[e] = parts;
+    else drivenTransform_.erase(e);
+}
+
+uint8_t ClientHost::transformDriven(EntityId e) const {
+    auto it = drivenTransform_.find(e);
+    return it == drivenTransform_.end() ? 0 : it->second;
+}
+
 bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {
     if (e == predicted_ && hasPredictedPose_) {  // own character: predicted, not interpolated
         out = predictedPose_;
@@ -770,6 +790,7 @@ bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {
     const double rt = renderTick_;
     if (rt <= h.front().tick) {
         out = h.front().transform;
+        applyDrivenTransform(e, out);
         return true;
     }
     for (size_t i = 0; i + 1 < h.size(); ++i) {
@@ -783,15 +804,18 @@ bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {
             out.position = lerp(a.position, b.position, t);
             out.rotation = slerp(a.rotation, b.rotation, t);
             out.scale = lerp(a.scale, b.scale, t);
+            applyDrivenTransform(e, out);
             return true;
         }
     }
     out = h.back().transform;
+    applyDrivenTransform(e, out);
     return true;
 }
 
 void ClientHost::forgetEntity(EntityId e) {
     history_.erase(e);
+    drivenTransform_.erase(e);
     for (ComponentId c = 0; c < components_.count(); ++c) {
         baseline_.erase(key(e, c));
         pending_.erase(key(e, c));

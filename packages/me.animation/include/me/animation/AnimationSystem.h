@@ -1,15 +1,23 @@
 #pragma once
-// Poses skinned models in a client world (one system per ClientHost, added by the package).
+// The systems that play animations: AnimationSystem in every client world (poses skinned models,
+// drives the fields of clips with property tracks, emits cosmetic events) and AnimationServerSystem
+// in every server world (animator state machines, when clips start, the fields the server computes,
+// gameplay events). Both play the AnimationPlayer and Animator components.
 //
-// Every frame, for each entity with a Model whose mesh has a skeleton: plays its AnimationPlayer
-// clip (cross-fading from the previous one), turns the local pose into model-space bone matrices,
-// the GPU skinning palette (bone x inverse bind) and the posed bounds (from per-bone boxes). The
-// renderer reads the palette through me::skinPoseSource(); game code reads bones through
-// boneMatrix() (C#: Animation.TryGetBone).
+// A clip's time comes from the tick it started on (AnimationPlayer::startTick, written by the server):
+// clients count it on their interpolation time (ClientHost::renderTick), so what a clip moves matches
+// the interpolated world and a late player sees the right phase. Entities no server knows (a
+// client's local entities, worlds without a host) count it from dt.
+//
+// Every frame, for each entity with a Model whose mesh has a skeleton: the local pose of what plays
+// (cross-fading from the previous motion), model-space bone matrices, the GPU skinning palette (bone x
+// inverse bind) and the posed bounds (from per-bone boxes). The renderer reads the palette through
+// me::skinPoseSource(); game code reads bones through boneMatrix() (C#: Animation.TryGetBone).
 //
 // Poses are data the system owns (not components): they are rebuilt every frame, never replicated
 // and do not survive a hot reload of the world - like GPU buffers.
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,72 +26,122 @@
 #include "me/animation/AnimationClip.h"
 #include "me/animation/AnimationComponents.h"
 #include "me/animation/BlendTree.h"
+#include "me/animation/PropertyAnimation.h"
 #include "me/animation/StateMachine.h"
 #include "me/animation/Skeleton.h"
 #include "me/rendering/SkinnedPose.h"
 #include "me/replication/HostSystem.h"
 
+namespace me {
+class ClientHost;
+class MapInstance;
+}  // namespace me
+
 namespace me::anim {
 
-// Skeletons and clips of imported models (Library/Imported/<id>.skel / .anim of the active
-// project), loaded on first use and shared by every world. Re-imported files are picked up.
+// Skeletons and clips of imported models and compiled .clip files (Library/Imported/<id>.skel /
+// .anim of the active project), blend trees and animator controllers (Assets/), loaded on first use
+// and shared by every world of the process (thread-safe: server instances tick side by side).
+// poll() re-checks every loaded file about once a second and reloads what changed (a re-import, a
+// .clip saved in the editor); generation() then grows, so systems know to look their assets up again.
 class AnimationAssets {
 public:
     static AnimationAssets& instance();
     std::shared_ptr<const Skeleton> skeleton(uint64_t asset);
-    std::shared_ptr<const AnimationClipSet> clips(uint64_t asset, bool metadataOnly = false);
-    // A .blendtree under Assets/ (null when missing or broken). Edited files are reloaded.
+    std::shared_ptr<const AnimationClipSet> clips(uint64_t asset, ClipLoad load = ClipLoad::All);
+    std::shared_ptr<const AnimationClipSet> clips(uint64_t asset, bool metadataOnly) {
+        return clips(asset, metadataOnly ? ClipLoad::Metadata : ClipLoad::All);
+    }
+    // A .blendtree under Assets/ (null when missing or broken).
     std::shared_ptr<const BlendTree> blendTree(uint64_t asset);
-    // An .animator under Assets/ (null when missing or broken). Edited files are reloaded.
+    // An .animator under Assets/ (null when missing or broken).
     std::shared_ptr<const AnimatorController> controller(uint64_t asset);
+    // Whether an asset is a .clip file (its clip plays without a name).
+    bool isClipFile(uint64_t asset);
+    void poll();
+    uint64_t generation() const { return generation_; }
     void clear();
 
 private:
     template <class T>
     struct Entry {
         std::shared_ptr<const T> value;  // null: the asset has none
+        std::filesystem::path path;
         std::filesystem::file_time_type stamp{};
-        double checkedAt = -1e9;
+        bool loaded = false;
     };
+    template <class T, class Read>
+    std::shared_ptr<const T> load(std::unordered_map<uint64_t, Entry<T>>& map, uint64_t asset, bool imported, const char* extension, Read read);
+    template <class T, class Read>
+    void recheck(std::unordered_map<uint64_t, Entry<T>>& map, Read read);
+    std::mutex mutex_;
     std::unordered_map<uint64_t, Entry<Skeleton>> skeletons_;
-    std::unordered_map<uint64_t, Entry<AnimationClipSet>> clips_, metadata_;
+    std::unordered_map<uint64_t, Entry<AnimationClipSet>> clips_, properties_, metadata_;
     std::unordered_map<uint64_t, Entry<BlendTree>> trees_;
     std::unordered_map<uint64_t, Entry<AnimatorController>> controllers_;
+    double polledAt_ = -1e9;
+    uint64_t generation_ = 1;
+};
+
+// Explicit poses of entities in worlds no system poses (the editor's edit world while the Animation
+// window previews a clip, preview worlds): the renderer gets them through the package's pose source.
+// Main thread only.
+class PoseOverrides {
+public:
+    static PoseOverrides& instance();
+    // Sets the local pose of an entity's skeleton (palette and bounds computed here).
+    void set(const World& world, EntityId entity, std::shared_ptr<const Skeleton> skeleton, const std::vector<BoneTransform>& local);
+    void remove(const World& world, EntityId entity);
+    void clear(const World& world);
+    bool pose(const World& world, EntityId entity, SkinPose& out) const;
+    // A bone of an overridden pose in model space (false: none).
+    bool boneMatrix(const World& world, EntityId entity, int bone, Mat34& out) const;
+
+private:
+    struct Pose {
+        std::shared_ptr<const Skeleton> skeleton;
+        std::vector<Mat34> model;
+        std::vector<float> palette;
+        Vec3 boundsMin, boundsMax;
+    };
+    std::unordered_map<const World*, std::unordered_map<EntityId, Pose>> poses_;
 };
 
 // Seconds of one cycle of an animator state at speed 1: its clip's length, or its blend tree's
 // clips weighted by the parameters (clip metadata only: works on the server).
 float animatorStateLength(const AnimatorController& controller, int state, const me::AnimationParameters* params);
 
-// Runs the animator state machines of a server world: writes Animator.state / sequence when an
-// entity enters a state (they replicate) and emits the states' gameplay events (AnimationEvent).
-class AnimatorServerSystem final : public HostSystem {
-public:
-    explicit AnimatorServerSystem(World& world);
-    void update(World& world, float dt) override;
-    // The machine of an entity (null when it has no Animator or it has not run yet).
-    const MachineState* machine(EntityId entity) const;
-    const AnimatorController* controller(EntityId entity) const;
-
-private:
-    struct Entry {
-        std::shared_ptr<const AnimatorController> controller;
-        uint64_t asset = 0;
-        MachineState machine;
-        uint64_t seen = 0;
-    };
-    std::unordered_map<EntityId, Entry> entries_;
-    int32_t eventType_ = -1;
-    uint64_t frame_ = 0;
-};
-
 // Registers AnimationEvent on a world's event bus (the same layout as the C# struct).
 int32_t registerAnimationEvent(World& world);
 void emitAnimationEvent(World& world, int32_t type, EntityId entity, const AnimatorController& controller, int state, int event);
+void emitClipEvent(World& world, int32_t type, EntityId entity, const AnimationClip& clip, const ClipEvent& event, const char* state = nullptr);
 
+// What plays on an entity: one clip, or a blend tree (its clips in step). Shared by both systems.
+struct ClipRef {
+    std::shared_ptr<const AnimationClipSet> set;
+    const AnimationClip* clip = nullptr;
+    std::vector<int> map;  // track -> bone (empty without a skeleton)
+};
+struct Motion {
+    ClipRef single;
+    std::shared_ptr<const BlendTree> tree;
+    uint64_t asset = 0;          // the .blendtree, or the clip's file
+    std::vector<ClipRef> parts;  // per tree motion
+    std::vector<float> weights;
+    double time = 0.0;  // single clip: seconds, counting up past the end when looping; tree: cycles (phase)
+    float speed = 1.0f;  // what it advances with while it fades out
+    bool loop = true;
+    bool properties = false;  // any of its clips has property tracks
+    bool events = false;      // any of its clips has events
+    double eventsAt = 0.0;    // `time` events were emitted up to
+    bool eventsStarted = false;
+    bool valid() const { return single.clip || tree; }
+};
+
+// The client's system (one per ClientHost, added by the package).
 class AnimationSystem final : public HostSystem {
 public:
-    explicit AnimationSystem(World& world);
+    explicit AnimationSystem(World& world, ClientHost* client = nullptr);
     ~AnimationSystem() override;
 
     void update(World& world, float dt) override;
@@ -99,66 +157,133 @@ public:
     // The animator machine of an entity as this client runs it (null: no Animator).
     const MachineState* machine(EntityId entity) const;
     size_t posedCount() const;
+    // What plays on an entity now (the editor's read-only view in play mode): clip / tree, its time, the
+    // fade's weight (1 = no fade). False: nothing.
+    struct Playing {
+        std::string current, previous;  // names ("Run", "Locomotion (tree)")
+        float time = 0.0f, length = 0.0f, weight = 1.0f;
+        std::vector<std::pair<std::string, float>> parts;  // blend tree clips and their weights
+    };
+    bool playing(EntityId entity, Playing& out) const;
 
 private:
-    // A clip of a model, mapped to the instance's skeleton.
-    struct ClipRef {
-        std::shared_ptr<const AnimationClipSet> set;
-        const AnimationClip* clip = nullptr;
-        std::vector<int> map;  // track -> bone
-    };
-    // What plays: a clip, or a blend tree (its clips in step: `time` is then the normalized phase).
-    struct Playing {
-        ClipRef single;
-        std::shared_ptr<const BlendTree> tree;
-        uint64_t treeAsset = 0;
-        std::vector<ClipRef> parts;  // per tree motion
-        std::vector<float> weights;
-        float time = 0.0f;
-        bool loop = true;
-        bool valid() const { return single.clip || tree; }
+    struct DenseRef {
+        int64_t index = -1;
+        size_t absentSize = SIZE_MAX;
+        uint32_t absentFrames = 0;
     };
     struct Instance {
+        EntityId entity = kInvalidEntity;
+        uint64_t seen = 0;
+        uint64_t generation = 0;  // AnimationAssets::generation() its assets were looked up with
+        DenseRef modelRef, animatorRef, paramsRef;
+        // the model
         uint64_t mesh = 0;
         std::shared_ptr<const Skeleton> skeleton;
-        std::string clipName;
+        // AnimationPlayer: what it was told to play
+        char clipName[64] = {};
         uint64_t clipsAsset = 0;
         uint32_t sequence = 0;
         bool started = false;
-        Playing current, previous;
+        Motion current, previous;
         float fadeElapsed = 0.0f, fadeDuration = 0.0f;
+        bool deferred = false;  // told to play something new that starts at a later tick: the old one goes on
+        // poses
         std::vector<BoneTransform> local, blendFrom, scratch;
         std::vector<Mat34> model;
         std::vector<float> palette;  // 12 floats per bone
         Vec3 boundsMin, boundsMax;
         bool posed = false;
         bool warned = false;
-        uint64_t seen = 0;
         // animator controller
         std::shared_ptr<const AnimatorController> controller;
         uint64_t controllerAsset = 0;
         MachineState machine;
         uint32_t seenSequence = 0;
-        std::vector<Playing> stateMotions;  // per state: its clip / tree, resolved on first use
+        std::vector<Motion> stateMotions;  // per state: its clip / tree, resolved on first use
+        // property tracks
+        EntityProperties properties;
     };
-    void start(Instance& inst, const char* clip, uint64_t clipsAsset, uint64_t meshAsset, float fade, uint32_t flags);
-    // Animator: steps / follows the machine and writes inst.local. False: nothing to pose.
-    bool updateAnimator(World& world, EntityId e, Instance& inst, const Animator& animator, const me::AnimationParameters* params, float dt);
-    Playing& stateMotion(Instance& inst, int state, uint64_t meshAsset);
-    // A motion at a normalized time (no advancing): clip time = t x length, tree phase = t.
-    void sampleAt(Playing& p, float normalizedTime, bool loop, const me::AnimationParameters* params, const Skeleton& skeleton,
-                  std::vector<BoneTransform>& pose, std::vector<BoneTransform>& scratch);
-    void finishPose(Instance& inst, uint64_t meshAsset);
-    ClipRef resolve(uint64_t model, const std::string& clip, const Skeleton& skeleton) const;
-    void bindTree(Playing& p, std::shared_ptr<const BlendTree> tree, const Skeleton& skeleton) const;
-    // Advances by `step` seconds of clip time and writes the local pose.
-    void advanceAndSample(Playing& p, float step, const me::AnimationParameters* params, const Skeleton& skeleton, std::vector<BoneTransform>& pose,
-                          std::vector<BoneTransform>& scratch);
+    Instance& instanceAt(std::vector<uint32_t>& cache, size_t i, EntityId e);
+    template <class T>
+    const T* lookup(World& world, ComponentId c, EntityId e, DenseRef& ref) const;
+    void updatePlayer(World& world, Instance& inst, const AnimationPlayer& player, float dt);
+    bool updateAnimator(World& world, Instance& inst, const Animator& animator, float dt);
+    void start(Instance& inst, const AnimationPlayer& player, double initialTime);
+    Motion& stateMotion(Instance& inst, int state);
+    bool refreshModel(World& world, Instance& inst);
+    void finishPose(Instance& inst);
+    void applyProperties(World& world, Instance& inst, const Motion* a, float wa, const Motion* b, float wb, const me::AnimationParameters* params);
+    void release(World& world, Instance& inst);
+    void removeInstance(size_t index);
 
     World& world_;
-    std::unordered_map<EntityId, Instance> instances_;
+    ClientHost* client_ = nullptr;
+    std::vector<Instance> instances_;
+    std::unordered_map<EntityId, uint32_t> index_;
+    std::vector<uint32_t> playerSlots_, animatorSlots_;  // per position in the pools: the instance
     uint64_t frame_ = 0;
+    uint64_t generation_ = 0;
     int32_t eventType_ = -1;
+    ComponentId modelId_ = kInvalidComponent, playerId_ = kInvalidComponent, animatorId_ = kInvalidComponent, paramsId_ = kInvalidComponent,
+                transformId_ = kInvalidComponent;
+    AttachmentIndex tree_;
+    EntityProperties::DrivenChanged driven_;
 };
+
+// The server's system (one per map instance, added by the package): animator state machines (the
+// replicated state, gameplay events of states), AnimationPlayer start ticks, gameplay events of clips,
+// the fields of property tracks the server computes (and which of them it does not send).
+class AnimationServerSystem final : public HostSystem {
+public:
+    explicit AnimationServerSystem(World& world, MapInstance* instance = nullptr);
+    ~AnimationServerSystem() override;
+    void update(World& world, float dt) override;
+    // The machine of an entity (null when it has no Animator or it has not run yet).
+    const MachineState* machine(EntityId entity) const;
+    const AnimatorController* controller(EntityId entity) const;
+    // The time of the clip an entity's AnimationPlayer plays, as the server counts it (-1: none).
+    double clipTime(EntityId entity) const;
+
+private:
+    struct Entry {
+        EntityId entity = kInvalidEntity;
+        uint64_t seen = 0;
+        uint64_t generation = 0;
+        // Animator
+        std::shared_ptr<const AnimatorController> controller;
+        uint64_t asset = 0;
+        MachineState machine;
+        std::vector<Motion> stateMotions;
+        // AnimationPlayer
+        char clipName[64] = {};
+        uint64_t clipsAsset = 0;
+        uint32_t sequence = 0;
+        float speed = 1.0f;
+        bool paused = false;
+        bool started = false;
+        Motion current, previous;
+        float fadeElapsed = 0.0f, fadeDuration = 0.0f;
+        EntityProperties properties;
+    };
+    Entry& entryAt(std::vector<uint32_t>& cache, size_t i, EntityId e);
+    void updatePlayer(World& world, Entry& entry, AnimationPlayer& player, float dt);
+    void updateAnimator(World& world, Entry& entry, Animator& animator, float dt);
+    Motion& stateMotion(Entry& entry, int state);
+    void removeEntry(World& world, size_t index);
+
+    World& world_;
+    MapInstance* instance_ = nullptr;
+    std::vector<Entry> entries_;
+    std::unordered_map<EntityId, uint32_t> index_;
+    std::vector<uint32_t> playerSlots_, animatorSlots_;
+    int32_t eventType_ = -1;
+    uint64_t frame_ = 0;
+    uint64_t generation_ = 0;
+    ComponentId playerId_ = kInvalidComponent, animatorId_ = kInvalidComponent, paramsId_ = kInvalidComponent;
+    AttachmentIndex tree_;
+    EntityProperties::DrivenChanged driven_;
+};
+using AnimatorServerSystem = AnimationServerSystem;  // the name before property tracks (C++ API of 0.4)
 
 }  // namespace me::anim

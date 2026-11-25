@@ -1,0 +1,136 @@
+#pragma once
+// The source of a clip made in the editor: Assets/**/<name>.clip, readable JSON (good diffs in git).
+// Curves of keys (time, value, tangents, interpolation) for bone channels and component fields,
+// events and markers. The editor compiles it into Library/Imported/<id>.anim (compileClip), which is
+// what every process plays; the source is only read by the editor and tools.
+// Format: docs/design/animation-editing.md, "Źródło .clip".
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json_fwd.hpp>
+
+#include "me/animation/AnimationClip.h"
+#include "me/assets/AssetDatabase.h"
+#include "me/world/ComponentRegistry.h"
+
+namespace me::anim {
+
+enum class Interpolation : uint8_t { Constant, Linear, Cubic };
+// How a key's tangents are set: Clamped (default: smooth, no overshoot, flat at extremes and at the
+// ends), Auto (smooth through the neighbours), Free (one tangent, set by hand), Broken (in and out
+// set separately).
+enum class TangentMode : uint8_t { Clamped, Auto, Free, Broken };
+const char* interpolationName(Interpolation i);
+const char* tangentModeName(TangentMode m);
+
+struct CurveKey {
+    float time = 0.0f;   // seconds
+    float value = 0.0f;  // stepped curves: Bool 0 / 1, Int / UInt whole numbers
+    float inTangent = 0.0f, outTangent = 0.0f;  // value units per second
+    // How far the handles reach into the segment (share of its length, 0..1). 1/3 each: a plain
+    // Hermite curve; other values bend it (weighted tangents).
+    float inWeight = 1.0f / 3.0f, outWeight = 1.0f / 3.0f;
+    Interpolation interpolation = Interpolation::Cubic;  // of the segment that starts at this key
+    TangentMode tangent = TangentMode::Clamped;
+    uint64_t asset = 0;  // Asset curves: the asset id (value unused)
+};
+
+struct Curve {
+    std::vector<CurveKey> keys;  // by time
+
+    bool empty() const { return keys.empty(); }
+    // The value at a time (before the first key: its value; after the last: the last value).
+    float evaluate(float time) const;
+    // Asset / stepped curves: the key in effect at a time (-1: none).
+    int keyAt(float time) const;
+    // Auto / Clamped keys take their tangents from their neighbours (call after keys change).
+    void updateTangents();
+    // Adds a key or replaces the one at (almost) the same time; returns its index. Tangents updated.
+    int setKey(float time, float value, float snap = 1e-4f);
+    void sort();
+};
+
+enum class BoneChannel : uint8_t { Position, Rotation, Scale };
+enum class RotationMode : uint8_t { Euler, Quaternion };
+const char* boneChannelName(BoneChannel c);  // "position", "rotation", "scale"
+
+struct SourceTrack {
+    // a bone channel...
+    std::string bone;  // not empty: a bone track
+    BoneChannel channel = BoneChannel::Rotation;
+    // ...or a field of a component
+    uint64_t target = 0;    // AnimationTarget id; 0 = the entity that plays the clip ("self")
+    std::string label;      // the target's name (editor, readable diffs)
+    std::string component;  // "MultiEngine.Transform"
+    std::string field;      // "rotation"
+    int8_t axis = -1;       // one axis of a Vec3 (type Axis)
+    PropertyType type = PropertyType::Float;
+    TrackSide side = TrackSide::Auto;
+    // Rotations (bone rotations, Quat fields): Euler = 3 curves in degrees (x pitch, y yaw, z roll, the
+    // engine's order: quatFromYawPitchRoll), unwrapped so they never jump by 360; Quaternion = 4 curves
+    // x, y, z, w (motion capture).
+    RotationMode rotation = RotationMode::Euler;
+    std::vector<Curve> curves;  // curveCount() of them; an empty curve is not animated (0, scale 1)
+    bool muted = false;   // left out when compiled (the editor's mute)
+    bool locked = false;  // the editor does not change its keys
+    bool hidden = false;  // the editor does not show it
+
+    bool isBone() const { return !bone.empty(); }
+    bool isRotation() const { return isBone() ? channel == BoneChannel::Rotation : type == PropertyType::Quat; }
+    uint32_t curveCount() const;
+    std::string displayName() const;  // "Hips.rotation", "Door/Transform.rotation", "Lamp/PointLight.intensity"
+};
+
+struct ClipSource {
+    std::string name;
+    float length = 1.0f;      // seconds
+    float sampleRate = 30.0f; // what the compiled clip is sampled at: 30 or 60
+    bool loop = true;
+    bool additive = false;
+    bool restoreAfter = false;  // "afterEnd": "restore" (default "keep")
+    float eventWeight = 0.5f;
+    std::vector<SourceTrack> tracks;
+    std::vector<ClipEvent> events;    // by time
+    std::vector<ClipMarker> markers;  // by time
+
+    nlohmann::json toJson() const;
+    static bool fromJson(const nlohmann::json& j, ClipSource& out, std::string* error = nullptr);
+    // Problems that keep it from compiling or playing as meant (empty: none).
+    std::vector<std::string> validate() const;
+    // A track by its address (-1: none).
+    int findBone(std::string_view bone, BoneChannel channel) const;
+    int findField(uint64_t target, std::string_view component, std::string_view field, int axis = -1) const;
+    // The time of the last key of any track / event (0: none).
+    float lastKeyTime() const;
+};
+
+bool readClipSource(const std::filesystem::path& path, ClipSource& out, std::string* error = nullptr);
+bool writeClipSource(const std::filesystem::path& path, const ClipSource& clip, std::string* error = nullptr);
+
+// The clip every process plays: curves sampled at sampleRate, rotations as quaternions, stepped keys.
+// Muted tracks are left out. False (and why) when it cannot be compiled.
+bool compileClip(const ClipSource& source, AnimationClip& out, std::string* error = nullptr);
+// Reads a .clip and writes its compiled .anim (one clip).
+bool compileClipFile(const std::filesystem::path& source, const std::filesystem::path& anim, std::string* error = nullptr);
+// Compiles every .clip of a project whose .anim is missing, older than the .clip or of an older format
+// (force: all of them). Returns the ids that were compiled; problems go to the log.
+std::vector<uint64_t> importOutdatedClips(AssetDatabase& assets, bool force = false);
+
+// Euler angles in degrees (x pitch, y yaw, z roll) <-> rotation. quatToEuler returns the angles of q
+// closest to `near` (the previous key), so curves never jump by 360 degrees.
+Quat eulerToQuat(Vec3 degrees);
+Vec3 quatToEuler(Quat q, Vec3 near = {});
+
+// Whether a component may be animated at all (not AnimationPlayer, Animator, network markers, ...)
+// and what a field animates as (Raw and String fields do not). One list: ClipSource.cpp.
+bool animatableComponent(std::string_view component);
+bool animatableField(std::string_view component, const FieldDesc& field, PropertyType& type);
+
+// AnimationTarget ids as written in .clip files: 16 hex digits; "self" is 0.
+std::string targetToString(uint64_t target);
+uint64_t targetFromString(std::string_view text);
+
+}  // namespace me::anim

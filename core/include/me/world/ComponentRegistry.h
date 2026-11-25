@@ -40,6 +40,10 @@ inline constexpr uint8_t kFieldAngle = 1;
 // Not part of a saved game (C# [Transient]: momentary state, caches): saved games skip it and a loaded
 // one leaves its default value. Scene files keep it (they are authoring data).
 inline constexpr uint8_t kFieldTransient = 2;
+// An identifier of a part that must stay unique where the entity is copied (package me.animation's
+// AnimationTarget): the editor gives a duplicated entity a new random value in such a field (when it is not 0).
+// Loading a scene or instantiating a prefab keeps the stored value. 8-byte UInt fields only.
+inline constexpr uint8_t kFieldUniqueOnCopy = 4;
 
 struct FieldDesc {
     std::string name;

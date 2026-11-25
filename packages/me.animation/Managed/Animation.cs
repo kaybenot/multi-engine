@@ -8,7 +8,7 @@ namespace MultiEngine;
 /// Skeletal animation for game code. Clips are played through the <see cref="AnimationPlayer"/>
 /// component (on the server it replicates to every client); clients pose the models and draw them
 /// deformed on the GPU. <see cref="TryGetBone"/> reads a bone of the pose a client shows (to put a
-/// sword in a hand or a camera on a head); <see cref="ClipLength"/> works everywhere, the server
+/// sword in a hand or a camera on a head); <see cref="ClipLength(AssetRef, string)"/> works everywhere, the server
 /// included, because it only reads the clip's metadata.
 /// </summary>
 /// <example>
@@ -33,6 +33,12 @@ public static unsafe class Animation
     [DllImport("me.animation", EntryPoint = "meAnimationClipVelocity")]
     private static extern int NativeClipVelocity(ulong model, byte* clip, float* out3);
 
+    [DllImport("me.animation", EntryPoint = "meAnimationClipEventTime")]
+    private static extern float NativeClipEventTime(ulong asset, byte* clip, byte* evt);
+
+    [DllImport("me.animation", EntryPoint = "meAnimationClipLoops")]
+    private static extern int NativeClipLoops(ulong asset, byte* clip);
+
     /// <summary>Plays a clip on an entity's skinned model (adds an <see cref="AnimationPlayer"/> if needed).
     /// Playing the clip that is already playing restarts it.</summary>
     /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
@@ -54,28 +60,51 @@ public static unsafe class Animation
         player.Sequence++;
     }
 
-    /// <summary>Plays a blend tree (a .blendtree asset: clips mixed by parameters set with <see cref="SetFloat"/>),
-    /// cross-fading from what played before.</summary>
-    /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
-    /// <param name="blendTree">The .blendtree asset.</param>
+    /// <summary>Plays a clip file (a .clip made in the Animation window: bones and / or fields of components such as a
+    /// door's Transform or a light's intensity) or a blend tree (a .blendtree asset: clips mixed by parameters set with
+    /// <see cref="SetFloat"/>), cross-fading from what played before. A .clip loops as its Loop setting says. Works on
+    /// entities without a skeleton too (a clip that only moves fields). On the server, fields both sides compute are
+    /// not sent while the clip plays: clients compute them from the tick the clip started on.</summary>
+    /// <param name="entity">The entity that plays it (the clip's "self"; its parts hang on it through Attachment).</param>
+    /// <param name="motion">The .clip or .blendtree asset.</param>
     /// <param name="fade">Seconds of cross-fade.</param>
     /// <param name="speed">Playback speed (1 = normal).</param>
     /// <example>
     /// <code>
-    /// Animation.Play(player, World.Get&lt;Hero&gt;(player).Locomotion);   // an AssetRef field set in the Inspector
+    /// Animation.Play(door, World.Get&lt;Door&gt;(door).OpenClip);          // an AssetRef field set in the Inspector
+    /// Animation.Play(player, World.Get&lt;Hero&gt;(player).Locomotion);   // a blend tree
     /// Animation.SetFloat(player, "Speed", horizontalVelocity.Length());
     /// </code>
     /// </example>
-    public static void Play(EntityId entity, AssetRef blendTree, float fade = 0.2f, float speed = 1f)
+    public static void Play(EntityId entity, AssetRef motion, float fade = 0.2f, float speed = 1f)
     {
         var world = CurrentWorld.World;
         ref var player = ref world.Has<AnimationPlayer>(entity) ? ref world.Get<AnimationPlayer>(entity) : ref world.Add(entity, new AnimationPlayer());
         player.Clip = default;
-        player.Clips = blendTree;
+        player.Clips = motion;
         player.Fade = fade;
         player.Speed = speed;
-        player.Flags &= ~(AnimationPlayer.FlagOnce | AnimationPlayer.FlagPaused);
+        player.Flags = (player.Flags & ~(AnimationPlayer.FlagOnce | AnimationPlayer.FlagPaused)) | AnimationPlayer.FlagLoopFromClip;
         player.Sequence++;
+    }
+
+    /// <summary>Plays a clip file (.clip) and says whether it loops, whatever the clip's own setting.</summary>
+    /// <param name="entity">The entity that plays it.</param>
+    /// <param name="clip">The .clip asset.</param>
+    /// <param name="fade">Seconds of cross-fade.</param>
+    /// <param name="speed">Playback speed (1 = normal).</param>
+    /// <param name="loop">False: play once and hold the last frame.</param>
+    /// <example>
+    /// <code>
+    /// Animation.Play(door, openClip, 0f, 1f, loop: false);
+    /// </code>
+    /// </example>
+    public static void Play(EntityId entity, AssetRef clip, float fade, float speed, bool loop)
+    {
+        Play(entity, clip, fade, speed);
+        ref var player = ref CurrentWorld.World.Get<AnimationPlayer>(entity);
+        player.Flags &= ~AnimationPlayer.FlagLoopFromClip;
+        if (!loop) player.Flags |= AnimationPlayer.FlagOnce;
     }
 
     /// <summary>Sets a parameter blend trees read (adds <see cref="AnimationParameters"/> if needed). Up to
@@ -157,7 +186,8 @@ public static unsafe class Animation
         return NativeState((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, entity.Value, &t) != 0 ? t : -1f;
     }
 
-    /// <summary>Back to the bind pose (cross-fading for the player's <see cref="AnimationPlayer.Fade"/>).</summary>
+    /// <summary>Back to the bind pose (cross-fading for the player's <see cref="AnimationPlayer.Fade"/>). Fields a clip drove
+    /// keep their last values, or go back to their values from before it when the clip's After end setting is Restore.</summary>
     /// <param name="entity">The animated entity.</param>
     public static void Stop(EntityId entity)
     {
@@ -165,6 +195,7 @@ public static unsafe class Animation
         if (!world.Has<AnimationPlayer>(entity)) return;
         ref var player = ref world.Get<AnimationPlayer>(entity);
         player.Clip = default;
+        player.Clips = default;
         player.Sequence++;
     }
 
@@ -214,6 +245,33 @@ public static unsafe class Animation
         name[n] = 0;
         return NativeClipLength(model.Id, name);
     }
+
+    /// <summary>Length of a clip file (.clip) in seconds, or -1 if it is not one. Works on the server too.</summary>
+    /// <param name="clip">The .clip asset.</param>
+    public static float ClipLength(AssetRef clip) => NativeClipLength(clip.Id, null);
+
+    /// <summary>When an event of a clip happens, in seconds from the clip's start (-1: no such clip or event). The
+    /// server knows a clip's events without its keys, so gameplay can be timed to them.</summary>
+    /// <param name="clip">The .clip asset (or a model file, with <paramref name="clipName"/>).</param>
+    /// <param name="eventName">The event's name, as in the Animation window.</param>
+    /// <param name="clipName">The clip's name in a model file; null for a .clip.</param>
+    public static float ClipEventTime(AssetRef clip, string eventName, string? clipName = null)
+    {
+        int n = Encoding.UTF8.GetByteCount(eventName);
+        byte* evt = stackalloc byte[n + 1];
+        Encoding.UTF8.GetBytes(eventName, new Span<byte>(evt, n));
+        evt[n] = 0;
+        if (clipName == null) return NativeClipEventTime(clip.Id, null, evt);
+        int m = Encoding.UTF8.GetByteCount(clipName);
+        byte* name = stackalloc byte[m + 1];
+        Encoding.UTF8.GetBytes(clipName, new Span<byte>(name, m));
+        name[m] = 0;
+        return NativeClipEventTime(clip.Id, name, evt);
+    }
+
+    /// <summary>Whether a clip file (.clip) is set to loop (false also when it is not a clip).</summary>
+    /// <param name="clip">The .clip asset.</param>
+    public static bool ClipLoops(AssetRef clip) => NativeClipLoops(clip.Id, null) == 1;
 
     /// <summary>How fast a clip moved its character, in m/s in the model's space (e.g. (0, 0, -1.4) for a
     /// walk towards the model's front). Walks and runs are made "in place" on import (the model's import

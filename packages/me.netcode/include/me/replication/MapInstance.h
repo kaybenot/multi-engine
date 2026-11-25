@@ -230,6 +230,14 @@ public:
     // Interest management index (replicated entities with a position).
     const InterestGrid& interest() const { return grid_; }
 
+    // Fields that both sides compute the same way (package me.animation: a clip drives them from a tick both
+    // know) are not sent while they are driven: `mask` = the component's field bits (0 = none, sent again). When
+    // a mask is cleared, the fields differ from what the players last got, so their final values go out once.
+    // A new player (spawn) still gets the whole component.
+    void setDrivenFields(EntityId entity, ComponentId component, uint64_t mask);
+    uint64_t drivenFields(EntityId entity, ComponentId component) const;
+    size_t drivenCount() const { return driven_.size(); }
+
     struct Stats {
         uint64_t reliableBytes = 0;
         uint64_t unreliableBytes = 0;
@@ -333,6 +341,8 @@ private:
     ComponentId characterId_ = kInvalidComponent;
 
     Tick tick_ = 0;
+    // setDrivenFields: (entity << 16 | component) -> field bits not sent
+    std::unordered_map<uint64_t, uint64_t> driven_;
     std::unordered_map<ClientId, Member> members_;
     Stats stats_;
 };

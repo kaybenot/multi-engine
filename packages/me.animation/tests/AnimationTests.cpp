@@ -319,12 +319,15 @@ void testStateMachine() {
 }
 }  // namespace
 
+#include "PropertyTests.cpp"
+
 int main() {
     testBlendTrees();
     testStateMachine();
     testMath();
     testSampling();
     testFiles();
+    props::run();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

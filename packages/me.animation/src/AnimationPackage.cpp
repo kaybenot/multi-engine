@@ -1,5 +1,6 @@
-// Package me.animation: the AnimationPlayer component (all processes, so it replicates), and on
-// clients the system that poses skinned models and hands the poses to the renderer.
+// Package me.animation: the components (all processes, so they replicate), the server's animation
+// system in every map instance (state machines, clip start ticks, fields, gameplay events) and the
+// client's in every client world (poses for the renderer, fields, cosmetic events).
 #include <cmath>
 
 #include "me/animation/AnimationComponents.h"
@@ -31,8 +32,10 @@ public:
 
     // Clients pose what they draw. The server poses nothing: it runs the animator state machines
     // (states, gameplay events), which need no poses.
-    void onClientCreated(ClientHost& client) override { client.addSystem(std::make_unique<anim::AnimationSystem>(client.world())); }
-    void onInstanceCreated(MapInstance& instance) override { instance.addSystem(std::make_unique<anim::AnimatorServerSystem>(instance.world())); }
+    void onClientCreated(ClientHost& client) override { client.addSystem(std::make_unique<anim::AnimationSystem>(client.world(), &client)); }
+    void onInstanceCreated(MapInstance& instance) override {
+        instance.addSystem(std::make_unique<anim::AnimationServerSystem>(instance.world(), &instance));
+    }
 
     static bool locateBone(const World& world, EntityId entity, const char* bone, Vec3& position, Quat& rotation) {
         const anim::AnimationSystem* system = anim::AnimationSystem::forWorld(world);
@@ -50,7 +53,8 @@ public:
 
     bool pose(const World& world, EntityId entity, SkinPose& out) const override {
         const anim::AnimationSystem* system = anim::AnimationSystem::forWorld(world);
-        return system && system->pose(entity, out);
+        if (system && system->pose(entity, out)) return true;
+        return anim::PoseOverrides::instance().pose(world, entity, out);  // the editor's previews
     }
 };
 

@@ -5,6 +5,8 @@ me_add_package(
     SOURCES
         src/Skeleton.cpp
         src/AnimationClip.cpp
+        src/ClipSource.cpp
+        src/PropertyAnimation.cpp
         src/BlendTree.cpp
         src/AnimatorController.cpp
         src/StateMachine.cpp
@@ -14,13 +16,13 @@ me_add_package(
         src/AnimationPackage.cpp
     RUNTIME_FACTORY createAnimationPackage
     EDITOR_TARGET me_animation_editor
-    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp
+    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/ClipTool.cpp
     EDITOR_FACTORY createAnimationEditor)
 
 if(ME_BUILD_TESTS)
     add_executable(animation_tests tests/AnimationTests.cpp)
     target_include_directories(animation_tests PRIVATE src)
-    target_link_libraries(animation_tests PRIVATE me_animation)
+    target_link_libraries(animation_tests PRIVATE me_animation me_netcode me_rendering)
     me_warnings(animation_tests)
     add_test(NAME animation_tests COMMAND animation_tests)
     # what animation costs per frame / tick (docs/design/animation-editing-benchmark.md); run it in Release

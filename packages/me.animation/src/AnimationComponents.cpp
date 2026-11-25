@@ -7,6 +7,15 @@
 
 namespace me {
 
+namespace {
+// Written by the server's animation system while a game runs: saved games leave them out (a loaded game
+// starts its clips again), scene files keep their zeros.
+FieldDesc transient(FieldDesc f) {
+    f.flags |= kFieldTransient;
+    return f;
+}
+}  // namespace
+
 void registerAnimationComponents(ComponentRegistry& registry) {
     registry.add<AnimationPlayer>(kAnimationPlayerName, {
                                                             ME_FIELD(AnimationPlayer, clip, String, Reliable),
@@ -15,6 +24,8 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                                             ME_FIELD(AnimationPlayer, fade, Float, Reliable),
                                                             ME_FIELD(AnimationPlayer, flags, UInt, Reliable),
                                                             ME_FIELD(AnimationPlayer, sequence, UInt, Reliable),
+                                                            transient(ME_FIELD(AnimationPlayer, startTick, UInt, Reliable)),
+                                                            transient(ME_FIELD(AnimationPlayer, startTime, Float, Reliable)),
                                                         });
     std::vector<FieldDesc> parameters;
     for (int i = 0; i < AnimationParameters::kSlots; ++i)
@@ -29,11 +40,16 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Animator, state, UInt, Reliable),
                                               ME_FIELD(Animator, sequence, UInt, Reliable),
                                               ME_FIELD(Animator, speed, Float, Reliable),
+                                              transient(ME_FIELD(Animator, startTick, UInt, Reliable)),
                                           });
+    FieldDesc target = ME_FIELD(AnimationTarget, id, UInt, Reliable);
+    target.flags = kFieldUniqueOnCopy;  // a duplicated part is another part
+    registry.add<AnimationTarget>(kAnimationTargetName, {target});
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAnimationPlayerName, "Animation");
     registry.setCategory(kAnimationParametersName, "Animation");
     registry.setCategory(kAnimatorName, "Animation");
+    registry.setCategory(kAnimationTargetName, "Animation");
 }
 
 }  // namespace me

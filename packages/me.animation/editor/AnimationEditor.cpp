@@ -9,6 +9,8 @@
 #include <nlohmann/json.hpp>
 
 #include "AnimatorWindow.h"
+#include "ClipTool.h"
+#include "me/animation/ClipSource.h"
 #include "me/editor/EditorUi.h"
 #include "me/animation/AnimationSystem.h"
 #include "me/animation/AnimatorController.h"
@@ -95,9 +97,14 @@ public:
             if (ImGui::MenuItem(tr("Blend Tree (1D)"))) create(folder, BlendTreeType::Simple1D);
             if (ImGui::MenuItem(tr("Blend Tree (2D)"))) create(folder, BlendTreeType::Freeform2D);
             if (ImGui::MenuItem(tr("Animator Controller"))) createController(folder);
+            if (ImGui::MenuItem(tr("Animation Clip"))) createClip(folder);
             ImGui::EndMenu();
         }
     }
+
+    // .clip files compile into Library/Imported/<id>.anim (what every process plays)
+    bool importsFile(const fs::path& file) const override { return file.extension() == ".clip"; }
+    std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override { return anim::importOutdatedClips(assets, force); }
 
     bool openAsset(const AssetInfo& asset) override {
         if (asset.type != AssetType::Animation || asset.path.extension() != ".animator") return false;
@@ -107,6 +114,21 @@ public:
 
     void drawFileContextMenu(const AssetInfo& asset) override {
         if (asset.type == AssetType::Animation && asset.path.extension() == ".animator" && ImGui::MenuItem(tr("Open Animator"))) openController(asset.path);
+    }
+
+    // the start ticks are the engine's (written while a game runs): not edited in the Inspector
+    bool customizeField(const ComponentDesc& component, const FieldDesc& field, const uint8_t*, FieldWidget& out) override {
+        if ((component.name == kAnimationPlayerName && (field.name == "startTick" || field.name == "startTime")) ||
+            (component.name == kAnimatorName && field.name == "startTick")) {
+            out.kind = FieldWidget::Kind::Hidden;
+            return true;
+        }
+        if (component.name == kAnimationTargetName && field.name == "id") {
+            out.readOnly = true;
+            out.tooltip = "Given by the Animation window: clips name this part by it.";
+            return true;
+        }
+        return false;
     }
 
     void windows(std::vector<WindowEntry>& out) const override { out.push_back({"Animator", tr("Animation"), tr("Animator")}); }
@@ -167,6 +189,7 @@ public:
     }
 
     void registerTools(ToolRegistry& tools) override {
+        tools.add(clipTool(context_));
         tools.add({
             .name = "animation_blendtree",
             .title = "Create / change a blend tree",
@@ -292,6 +315,19 @@ private:
         if (animator_.file() != path) animator_.open(path);
         context_->windowOpen("Animator") = true;
         context_->focusWindow("Animator");
+    }
+
+    void createClip(const fs::path& folder) {
+        anim::ClipSource clip;
+        const fs::path file = uniqueFile(folder, "New Clip", ".clip");
+        clip.name = pathToUtf8(file.stem());
+        std::string error;
+        if (!anim::writeClipSource(file, clip, &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        context_->selectFile(file);
     }
 
     void createController(const fs::path& folder) {
