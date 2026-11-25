@@ -11,9 +11,11 @@
 //       app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, ...); });
 //   }
 //   app.shutdown();
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "me/render/WindowBackend.h"
 #include "me/rhi/CommandList.h"
@@ -21,6 +23,7 @@
 
 union SDL_Event;
 struct SDL_Window;
+struct ImGuiContext;
 
 namespace me::render {
 
@@ -53,8 +56,40 @@ public:
     // Processes pending SDL events (ImGui sees them first). Returns false once the app should
     // quit (requestQuit() was called). handler may be empty.
     bool pollEvents(const std::function<void(const SDL_Event&)>& handler);
+    // Waits up to `milliseconds` for an SDL event (left in the queue for pollEvents). Another thread
+    // ends the wait early with SDL_PushEvent. A frame limiter's sleep that still answers at once.
+    void waitEvents(int milliseconds);
+    // Decides which events reach ImGui (false: ImGui does not see it; pollEvents' handler still does).
+    // Empty: all. An agent driving the UI with virtual input keeps the real mouse and keyboard out.
+    void setUiEventFilter(std::function<bool(const SDL_Event&)> filter) { uiFilter_ = std::move(filter); }
     void requestQuit() { quit_ = true; }
     bool minimized() const;
+    bool hidden() const;
+
+    // ---- offscreen frames (docs/design/agent-mode.md)
+    // While on, frames are drawn into an image instead of the window and nothing is presented: the UI
+    // and the views keep working while the window is hidden or minimized, and the frame can be read
+    // back (readFrame). ImGui lays out for width x height (UI units) and the image has width * scale x
+    // height * scale pixels (scale: the window's pixel density, 1 in the background). False when the
+    // graphics API cannot draw offscreen (frames go to the window as before).
+    bool setOffscreen(bool on, int width = 0, int height = 0, float scale = 1.0f);
+    bool offscreen() const { return offscreen_; }
+    int offscreenWidth() const { return offscreenW_; }
+    int offscreenHeight() const { return offscreenH_; }
+    // The window's size in UI units and its pixel density (what an offscreen frame of the visible
+    // window's size uses), even while minimized: the last size it had.
+    void windowSize(int& width, int& height, float& scale) const;
+    // The last offscreen frame as RGBA8 rows (waits for the GPU).
+    bool readFrame(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
+
+    // Shows the window; activate = false: without taking the focus from the program in front (SDL hint
+    // SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN), which a full-screen game keeps.
+    void show(bool activate);
+    void hide();
+    // ImGui's copy / paste use a buffer of their own instead of the system clipboard (an agent
+    // working the UI must not overwrite what the user copied). Off: the system clipboard again.
+    void setPrivateClipboard(bool on);
+    bool privateClipboard() const { return privateClipboard_; }
 
     void beginUi();
     // Records the scene (callback), then the UI on top, and presents.
@@ -70,13 +105,21 @@ public:
     // The Vulkan backend itself (places marked Vulkan-only); nullptr on another API.
     VulkanContext* vulkan();
     const std::string& shaderDirectory() const { return shaderDirectory_; }
-    void show();
+    void show() { show(true); }
 
     // The backend (UI textures of the free functions below).
     WindowBackend* backend() { return backend_.get(); }
 
 private:
     int memorySampleIn_ = 0;
+    std::function<bool(const SDL_Event&)> uiFilter_;
+    bool offscreen_ = false;
+    int offscreenW_ = 0, offscreenH_ = 0;
+    float offscreenScale_ = 1.0f;
+    bool privateClipboard_ = false;
+    std::string clipboard_;  // the private clipboard
+    const char* (*systemGetClipboard_)(::ImGuiContext*) = nullptr;
+    void (*systemSetClipboard_)(::ImGuiContext*, const char*) = nullptr;
     SDL_Window* window_ = nullptr;
     std::unique_ptr<WindowBackend> backend_;
     std::string shaderDirectory_;

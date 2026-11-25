@@ -1,5 +1,6 @@
 #include "me/editor/Platform.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -17,14 +18,36 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <crtdbg.h>
 #else
 #include <csignal>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
 
 namespace me::editor {
 namespace fs = std::filesystem;
+
+namespace {
+bool g_externalBlocked = false;
+std::function<void(const std::string&)> g_externalReport;
+// false (and the report) when windows of other programs may not open now
+bool allowExternalWindow(const std::string& what) {
+    if (!g_externalBlocked) return true;
+    logInfo("background mode: not opened: {}", what);
+    if (g_externalReport) g_externalReport(what);
+    return false;
+}
+}  // namespace
+
+void setExternalWindowsBlocked(bool blocked, std::function<void(const std::string& what)> report) {
+    g_externalBlocked = blocked;
+    g_externalReport = std::move(report);
+}
+
+bool externalWindowsBlocked() { return g_externalBlocked; }
 
 std::string quoted(const fs::path& path) {
     const std::u8string u8 = path.u8string();
@@ -57,12 +80,16 @@ void launchDetached(const std::string& commandLine) {
 }
 
 void revealInFileManager(const fs::path& path) {
+    if (!allowExternalWindow("Explorer at " + pathToUtf8(path))) return;
     std::error_code ec;
     if (fs::is_directory(path, ec)) launchDetached("explorer " + quoted(path.lexically_normal().make_preferred()));
     else launchDetached("explorer /select," + quoted(path.lexically_normal().make_preferred()));
 }
 
-void openWithDefaultApp(const fs::path& path) { launchDetached("start \"\" " + quoted(path.lexically_normal().make_preferred())); }
+void openWithDefaultApp(const fs::path& path) {
+    if (!allowExternalWindow("the default program for " + pathToUtf8(path))) return;
+    launchDetached("start \"\" " + quoted(path.lexically_normal().make_preferred()));
+}
 
 bool moveToTrash(const fs::path& path, std::string* error) {
     // SHFileOperation wants a double-null-terminated list of absolute paths.
@@ -292,6 +319,7 @@ void PipeProcess::terminate() {
 }
 
 void openUrl(const std::string& url) {
+    if (!allowExternalWindow("the browser at " + url)) return;
     std::string target = url;
     // ShellExecute drops "#anchor" from file URLs: go through a tiny page that redirects
     if (url.rfind("file:", 0) == 0 && url.find('#') != std::string::npos) {
@@ -317,6 +345,7 @@ void launchDetached(const std::string& commandLine) {
 }
 
 void revealInFileManager(const fs::path& path) {
+    if (!allowExternalWindow("the file manager at " + pathToUtf8(path))) return;
 #ifdef __APPLE__
     launchDetached("open -R " + quoted(path));
 #else
@@ -326,6 +355,7 @@ void revealInFileManager(const fs::path& path) {
 }
 
 void openWithDefaultApp(const fs::path& path) {
+    if (!allowExternalWindow("the default program for " + pathToUtf8(path))) return;
 #ifdef __APPLE__
     launchDetached("open " + quoted(path));
 #else
@@ -501,6 +531,7 @@ void PipeProcess::terminate() {
 }
 
 void openUrl(const std::string& url) {
+    if (!allowExternalWindow("the browser at " + url)) return;
 #ifdef __APPLE__
     launchDetached("open \"" + url + "\"");
 #else
@@ -539,6 +570,7 @@ fs::file_time_type projectLastChange(const fs::path& projectFile) {
 
 void openInScriptEditor(const std::string& editorCommand, const fs::path& projectRoot, const fs::path& file, int line,
                         int column) {
+    if (!allowExternalWindow("the code editor at " + pathToUtf8(file) + (line > 0 ? ":" + std::to_string(line) : ""))) return;
     if (editorCommand.empty()) {
         openWithDefaultApp(file);
         return;
@@ -552,6 +584,142 @@ void openInScriptEditor(const std::string& editorCommand, const fs::path& projec
     }
     launchDetached(editorCommand + " " + quoted(projectRoot) + " -g " + target);
 }
+
+#ifdef _WIN32
+void lowerProcessPriority(bool eco) {
+    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+    if (!eco) return;
+    // EcoQoS (Windows 11): the scheduler prefers efficient cores and lower clocks for this process
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    state.StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state)))
+        logWarn("EcoQoS is not available here (error {})", GetLastError());
+}
+
+void setEnvironment(const char* name, const char* value) { _putenv_s(name, value ? value : ""); }
+
+void suppressErrorDialogs() {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);  // inherited by child processes
+    _set_error_mode(_OUT_TO_STDERR);                                                     // assert(): stderr, no box
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#ifdef _DEBUG
+    for (int type : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
+        _CrtSetReportMode(type, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile(type, _CRTDBG_FILE_STDERR);
+    }
+#endif
+}
+
+int currentProcessId() { return static_cast<int>(GetCurrentProcessId()); }
+
+bool processRunning(int pid) {
+    if (pid <= 0) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (!h) return GetLastError() == ERROR_ACCESS_DENIED;  // there, but not ours to open
+    const bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    CloseHandle(h);
+    return alive;
+}
+#else
+void lowerProcessPriority(bool) {
+    errno = 0;
+    if (nice(5) == -1 && errno != 0) logWarn("could not lower the process priority");
+}
+
+void setEnvironment(const char* name, const char* value) { setenv(name, value ? value : "", 1); }
+
+void suppressErrorDialogs() {}
+
+int currentProcessId() { return static_cast<int>(getpid()); }
+
+bool processRunning(int pid) { return pid > 0 && (kill(pid, 0) == 0 || errno == EPERM); }
+#endif
+
+// ---------------------------------------------------------------- FileLock
+
+namespace {
+std::string readSmallFile(const fs::path& file) {
+    std::string text;
+    char buffer[2048];
+#ifdef _WIN32
+    // the holder opened it with FILE_FLAG_DELETE_ON_CLOSE: readers must share delete too
+    HANDLE h = CreateFileW(file.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD n = 0;
+        if (ReadFile(h, buffer, sizeof(buffer), &n, nullptr)) text.assign(buffer, n);
+        CloseHandle(h);
+    }
+#else
+    if (FILE* f = std::fopen(file.c_str(), "rb")) {
+        const size_t n = std::fread(buffer, 1, sizeof(buffer), f);
+        text.assign(buffer, n);
+        std::fclose(f);
+    }
+#endif
+    return text;
+}
+}  // namespace
+
+#ifdef _WIN32
+bool FileLock::acquire(const fs::path& file, const std::string& contents, std::string* holder) {
+    release();
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    // only we write; others may read who holds it (and must share delete: it goes away with our handle)
+    HANDLE h = CreateFileW(file.wstring().c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (holder) *holder = readSmallFile(file);
+        return false;
+    }
+    DWORD written = 0;
+    WriteFile(h, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr);
+    FlushFileBuffers(h);
+    handle_ = h;
+    file_ = file;
+    return true;
+}
+
+void FileLock::release() {
+    if (handle_) CloseHandle(static_cast<HANDLE>(handle_));  // FILE_FLAG_DELETE_ON_CLOSE removes the file
+    handle_ = nullptr;
+    file_.clear();
+}
+
+bool FileLock::held() const { return handle_ != nullptr; }
+#else
+bool FileLock::acquire(const fs::path& file, const std::string& contents, std::string* holder) {
+    release();
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    const int fd = open(file.c_str(), O_RDWR | O_CREAT, 0644);
+    if (fd < 0) return false;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        if (holder) *holder = readSmallFile(file);
+        return false;
+    }
+    if (ftruncate(fd, 0) == 0 && write(fd, contents.data(), contents.size()) < 0) logWarn("lock file {}: write failed", file.string());
+    fd_ = fd;
+    file_ = file;
+    return true;
+}
+
+void FileLock::release() {
+    if (fd_ >= 0) {
+        std::error_code ec;
+        fs::remove(file_, ec);
+        close(fd_);  // the lock goes with the descriptor
+    }
+    fd_ = -1;
+    file_.clear();
+}
+
+bool FileLock::held() const { return fd_ >= 0; }
+#endif
 
 fs::path installedEngineDir() {
     static const fs::path dir = [] {

@@ -10,6 +10,7 @@
 #include <imgui.h>
 
 #include "EditorApp.h"
+#include "mcp/McpServer.h"
 #include "EditorHelpers.h"
 #include "LogBuffer.h"
 #include "me/assets/Scene.h"
@@ -60,10 +61,37 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
     }
     Project project;
     std::string error;
+    lastOpenError_.clear();
     if (!Project::load(folder, project, &error)) {
+        lastOpenError_ = error;
         logError("{}", trf("Cannot open project: {}", error));
         if (then) then(false);
         return false;
+    }
+    // one editor per project (docs/design/agent-mode.md): the lock is taken before anything of the project is touched
+    auto lock = std::make_shared<FileLock>();
+    std::error_code sameEc;
+    const bool reopening = projectOpen_ && fs::equivalent(project.root, project_.root, sameEc);
+    const std::string who = json{{"pid", currentProcessId()},
+                                 {"background", options_.background},
+                                 {"userDir", pathToUtf8(options_.userDir)},
+                                 {"mcp", mcp_ && mcp_->running() ? mcp_->url() : std::string()}}
+                                .dump();
+    if (!reopening) {
+        std::string holder;
+        if (!lock->acquire(project.libraryDir() / "editor.lock", who, &holder)) {
+            const json other = json::parse(holder, nullptr, false);
+            std::string by = tr("another editor");
+            if (other.is_object()) {
+                by = trf("another editor (process {}{})", other.value("pid", 0),
+                         other.value("background", false) ? std::string(", ") + tr("in the background for an AI assistant") : std::string());
+                if (!other.value("mcp", std::string()).empty()) by += ", MCP " + other.value("mcp", std::string());
+            }
+            lastOpenError_ = trf("The project {} is already open in {}: close it there first (File > Exit, or the tool editor_quit).", project.name, by);
+            logError("{}", lastOpenError_);
+            if (then) then(false);
+            return false;
+        }
     }
     loadTask_ = std::make_unique<EditorTask>(project.name);
     loadState_ = std::make_shared<ProjectLoad>();
@@ -77,8 +105,14 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
     // 1. the previous project closes, the new one's files are checked
     task.add(
         tr("Closing the previous project"), Where::Main,
-        [this, project](EditorTask&) {
-            closeProject();
+        [this, project, lock, reopening, who](EditorTask& t) {
+            closeProject();  // (releases the previous project's lock)
+            // the same project again: its lock is taken again at once
+            if (reopening && !lock->acquire(project.libraryDir() / "editor.lock", who)) {
+                t.fail(tr("Another editor opened the project meanwhile."));
+                return Step::Failed;
+            }
+            projectLock_.swap(*lock);  // ours from now on
             project_ = project;
             if (project_.engineVersion != kEngineVersion) {
                 logInfo("{}", trf("Project upgraded to engine version {}", kEngineVersion));
@@ -356,6 +390,7 @@ void EditorApp::pumpProjectLoad() {
     if (loadTask_->succeeded()) {
         logInfo("{}", trf("Project opened: {} ({})", project_.name, pathToUtf8(project_.root)));
         loadTask_.reset();
+        updateMcpDiscovery();  // assistants find this editor by its project
         checkRecovery();
         if (then) then(true);
         return;
@@ -364,7 +399,10 @@ void EditorApp::pumpProjectLoad() {
     const bool cancelled = loadTask_->cancelled();
     if (!cancelled) logError("{}", trf("Cannot open project: {}", loadTask_->error()));
     closeProject();
+    projectLock_.release();
     project_ = Project{};
+    updateMcpDiscovery();
+    if (!cancelled) lastOpenError_ = loadTask_->error();
     if (cancelled) loadTask_.reset();
     if (then) then(false);
 }

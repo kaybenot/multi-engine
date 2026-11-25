@@ -474,7 +474,8 @@ void EditorApp::registerProjectTools() {
                 ToolReply reply = call.defer();
                 openProject(folder, [this, reply](bool ok) {
                         if (ok) reply.finish(ToolResult::json({{"project", project_.name}, {"folder", pathToUtf8(project_.root)}}));
-                        else reply.finish(ToolResult::error("The project could not be opened (see console_read)."));
+                        else reply.finish(ToolResult::error(lastOpenError_.empty() ? std::string("The project could not be opened (see console_read).")
+                                                                                   : "The project could not be opened: " + lastOpenError_));
                     });  // answers through reply (also when it cannot start)
                 return ToolResult::text("");
             },
@@ -1457,8 +1458,7 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
                 requireProject();
-                if (!window_ || (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED))
-                    throw ToolError("The editor window is minimized: nothing is rendered.");
+                // a minimized or hidden window (the background) draws offscreen while the screenshot waits
                 ScreenshotJob job;
                 job.maxWidth = static_cast<uint32_t>(std::clamp<int64_t>(args.integer("maxWidth", 1024), 64, 4096));
                 job.game = args.string("view", "scene") == "game";

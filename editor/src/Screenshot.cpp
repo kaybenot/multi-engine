@@ -21,7 +21,8 @@ namespace me::editor {
 
 void EditorApp::updateScreenshots() {
     if (screenshots_.empty()) return;
-    if (window_ && (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) return;  // nothing is rendered: the timeout answers
+    // a hidden or minimized window draws offscreen while a screenshot waits (AgentMode.cpp: framesWanted)
+    if (app_ && !app_->offscreen() && (SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN))) return;
     for (auto it = screenshots_.begin(); it != screenshots_.end();) {
         if (it->reply.finished()) {  // timed out
             if (it->restoreCamera) camera_ = it->savedCamera;

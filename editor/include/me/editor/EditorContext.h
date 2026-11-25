@@ -112,6 +112,15 @@ public:
     // ---- windows
     // Open / closed state of a window, remembered across sessions (id = the ImGui id after ###).
     virtual bool& windowOpen(const std::string& id, bool openByDefault = false) = 0;
+    // ---- the agent mode (docs/design/agent-mode.md): the editor works in the background for an AI assistant
+    // Sound of play mode and previews is off (the editor in the background, unless the agent turned it on).
+    virtual bool audioMuted() const { return false; }
+    // Native windows of the OS (file dialogs, message boxes, a browser, Explorer) may open. False in the background:
+    // a package asks first and, when not allowed, says what the user (or the agent's tool) should give instead
+    // through blockedAction().
+    virtual bool nativeDialogsAllowed() const { return true; }
+    // Something that would open a native window was not done (the agent's tool call reports it).
+    virtual void blockedAction(const std::string& /*what*/) {}
     virtual void focusWindow(const std::string& id) = 0;
 };
 

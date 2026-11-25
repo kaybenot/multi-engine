@@ -1363,6 +1363,17 @@
     "Preparing shaders": "Przygotowywanie shaderów",
     "Shader warm-up done in {:.2f} s": "Rozgrzewanie shaderów zakończone w {:.2f} s",
     "Shader warm-up: {} pipeline(s) made during play recorded (ProjectSettings/PipelineKeys.txt)": "Rozgrzewanie shaderów: zapisano {} pipeline(ów) utworzonych w trakcie gry (ProjectSettings/PipelineKeys.txt)",
-    "Shader warm-up: {} prefab(s) spawned from code recorded for their maps (ProjectSettings/SpawnedPrefabs.txt)": "Rozgrzewanie shaderów: zapisano {} prefab(ów) tworzonych z kodu dla ich map (ProjectSettings/SpawnedPrefabs.txt)"
+    "Shader warm-up: {} prefab(s) spawned from code recorded for their maps (ProjectSettings/SpawnedPrefabs.txt)": "Rozgrzewanie shaderów: zapisano {} prefab(ów) tworzonych z kodu dla ich map (ProjectSettings/SpawnedPrefabs.txt)",
+    "Background mode": "Tryb w tle",
+    "An assistant can start its own editor in the background (editor.exe --background, or the tool editor_start of Engine.Tools mcp): no window, no focus taken, no sound, offscreen frames at a limited rate and a lower process priority, so you can keep working or playing meanwhile.": "Asystent może uruchomić własny edytor w tle (editor.exe --background albo narzędzie editor_start w Engine.Tools mcp): bez okna, bez zabierania fokusu, bez dźwięku, z klatkami rysowanymi poza ekranem w ograniczonym tempie i z niższym priorytetem procesu, więc w tym czasie możesz dalej pracować albo grać.",
+    "This editor runs in the background.": "Ten edytor działa w tle.",
+    "Hide the window": "Ukryj okno",
+    "Frames per second while busy": "Klatki na sekundę przy pracy",
+    "Background: while play mode runs, a task works or the assistant calls tools.": "W tle: gdy działa tryb Play, trwa zadanie albo asystent wywołuje narzędzia.",
+    "Frames per second while idle": "Klatki na sekundę w bezczynności",
+    "Silent in the background": "Bez dźwięku w tle",
+    "Limit while this window has no focus": "Limit, gdy to okno nie ma fokusu",
+    "no limit": "bez limitu",
+    "A normal editor too: fewer frames while you work in another program (0 = as many as the display shows).": "Także zwykły edytor: mniej klatek, gdy pracujesz w innym programie (0 = tyle, ile pokazuje ekran)."
   }
 }

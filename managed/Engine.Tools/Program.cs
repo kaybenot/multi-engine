@@ -37,10 +37,18 @@ internal static class Program
           Engine.Tools docs read <id> [--language en|pl]
               The documentation as Markdown: tutorials, manual, packages' manuals, README.
 
-          Engine.Tools mcp [--url <http://127.0.0.1:port/mcp>]
+          Engine.Tools mcp [--url <http://127.0.0.1:port/mcp>] [--project <folder>]
               MCP server on stdin/stdout for AI assistants that start servers as programs (Claude
-              Desktop, ...): forwards everything to the running editor (Window > AI Assistants (MCP)),
-              which it finds through <user data>/MultiEngine/Editor/mcp.json.
+              Desktop, Claude Code, ...): forwards everything to a running editor (Window > AI Assistants
+              (MCP)): the one with --project open, else the user's (<user data>/MultiEngine/Editor/mcp.json),
+              else the newest running one. Its tool editor_start starts an editor in the background (no
+              window, no focus taken, no sound) when none runs, and connects to it.
+
+          Engine.Tools editor start --project <folder> [--visible] [--user-dir <dir>] [--timeout <s>]
+          Engine.Tools editor list
+              start: an editor with the project, in the background (--visible: with its window), waiting
+              until its MCP server is up; prints its pid, MCP address and settings folder as JSON. An editor
+              that already has the project open is reused. list: the running editors as JSON.
 
         <dir> of the engine defaults to the folder this tool was built into (bin/tools -> engine root); api, api-overview
         and docs take it from the project (Library/Engine.props, written by the editor) when there is one. The project is
@@ -78,8 +86,10 @@ internal static class Program
                 {
                     var protocolOut = Console.OpenStandardOutput();
                     Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
-                    return await new StdioBridge(protocolOut, Option("--url")).RunAsync(Console.OpenStandardInput());
+                    return await new StdioBridge(protocolOut, Option("--url"), Option("--project"), engineDir).RunAsync(Console.OpenStandardInput());
                 }
+                case "editor":
+                    return await EditorInstances.CommandAsync(args, Option, engineDir);
                 case "api":
                     return AiCommands.Api(args, Option);
                 case "api-overview":

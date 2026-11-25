@@ -138,11 +138,14 @@ void EditorToolRegistry::call(const std::string& name, json arguments, std::stri
         done(std::move(result));
     });
 
-    std::lock_guard lock(mutex_);
+    lastCall_ = started;
+    std::unique_lock lock(mutex_);
     const float timeout = std::max(tool->timeoutSeconds, 1.0f);
     deadlines_.push_back({reply, started + std::chrono::milliseconds(static_cast<int64_t>(timeout * 1000.0f)), name});
     if (tool->thread == ToolThread::Main) {
         queue_.push_back({tool, std::move(arguments), std::move(caller), reply});
+        lock.unlock();
+        if (wake_) wake_();  // a main loop waiting between frames runs it now
         return;
     }
     auto finished = std::make_shared<std::atomic<bool>>(false);
@@ -258,6 +261,13 @@ void EditorToolRegistry::record(ToolCallRecord r) {
     r.id = nextRecord_++;
     records_.push_back(std::move(r));
     while (records_.size() > kMaxRecords) records_.pop_front();
+}
+
+size_t EditorToolRegistry::pendingCalls() const {
+    std::lock_guard lock(mutex_);
+    size_t open = 0;  // every call keeps its deadline until pump() sees it answered
+    for (const Deadline& d : deadlines_) open += d.reply.finished() ? 0 : 1;
+    return open;
 }
 
 std::vector<ToolCallRecord> EditorToolRegistry::recentCalls() const {

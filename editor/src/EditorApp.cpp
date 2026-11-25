@@ -137,8 +137,10 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     tools_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
     setupUndo();
     registerBuiltinTools();
+    registerAgentTools();
     settingsFile_ = options_.userDir / "settings.json";
     settings_.load(settingsFile_);
+    initAgentMode();  // the background (docs/design/agent-mode.md): frame limits, sound, no native windows
     initManagedEditor();
     // the look: a theme (Preferences > Appearance); the monitor's scale was set by the window
     dpiScale_ = ImGui::GetStyle().FontScaleDpi > 0 ? ImGui::GetStyle().FontScaleDpi : 1.0f;
@@ -207,7 +209,8 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
             openPath(file);
         });
     }
-    else if (settings_.openLastProject && !settings_.recentProjects.empty()) openProject(pathFromUtf8(settings_.recentProjects.front()));
+    // (the background opens only the project it was started with: the last one may be open in the user's editor)
+    else if (settings_.openLastProject && !options_.background && !settings_.recentProjects.empty()) openProject(pathFromUtf8(settings_.recentProjects.front()));
     return true;
 }
 
@@ -355,6 +358,8 @@ void EditorApp::closeProject() {
     assets_.close();
     if (thumbnails_) thumbnails_->setAssets(nullptr);
     projectOpen_ = false;
+    projectLock_.release();  // another editor may open it now
+    updateMcpDiscovery();
 }
 
 void EditorApp::loadManagedModule() {
@@ -1036,6 +1041,15 @@ void EditorApp::dialogCallback(void* userdata, const char* const* files, int) {
 }
 
 void EditorApp::showOpenDialog(DialogKind kind) {
+    if (!nativeDialogsAllowed()) {  // the editor in the background: a native dialog would pop up over the user's work
+        static const char* instead[] = {"the native 'open project' folder dialog: use the tool project_open with the folder",
+                                        "the native 'project location' folder dialog: use the tool project_create with the folder",
+                                        "the native 'import files' dialog: copy the files with file tools, then assets_refresh",
+                                        "the native 'open scene' dialog: use the tool scene_open with the path",
+                                        "the native 'package folder' dialog: type the folder into the field instead"};
+        blockedAction(instead[static_cast<int>(kind)]);
+        return;
+    }
     DialogRequest* request = &dialogRequests_[static_cast<int>(kind)];
     switch (kind) {
         case DialogKind::OpenProject:

@@ -226,6 +226,10 @@ void EditorApp::stopGame() {
 }
 
 void EditorApp::rebuildEditorFromSource() {
+    if (options_.background) {  // a console window would pop up, and the agent's editor would close
+        blockedAction("Rebuild the editor from source (it opens a console window): close the editor with editor_quit, then run build.bat");
+        return;
+    }
     // The running editor.exe cannot be overwritten, so: write a small script that waits for
     // this editor to close, runs build.bat (engine + editor) and starts the new editor with
     // the same project; then quit.
@@ -238,7 +242,9 @@ void EditorApp::rebuildEditorFromSource() {
         out << "@echo off\r\n"
             << "title Multi Engine - rebuilding the editor\r\n"
             << "cd /d " << quoted(options_.engineDir) << "\r\n"
-            << "echo Waiting for the editor to close...\r\n"
+            // every editor.exe: the build overwrites the editor's files, which another editor (e.g. one an AI assistant
+            // runs in the background) keeps open too
+            << "echo Waiting for every editor to close (also one in the background: editor_quit)...\r\n"
             << ":wait\r\n"
             << "tasklist /FI \"IMAGENAME eq editor.exe\" 2>nul | find /I \"editor.exe\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n"
             << "call build.bat editor" << (projectOpen_ ? " --project " + quoted(project_.root) : std::string()) << "\r\n"

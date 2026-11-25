@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
@@ -38,6 +39,10 @@ struct ContextSettings {
     /// What chose backend and tier, for the log and the F3 overlay (e.g. "--rhi=webgpu",
     /// "the player's setting"); empty = the defaults.
     std::string choiceSource;
+    /// Which graphics card when there are several (--gpu=auto|integrated|discrete): auto takes the one
+    /// with the Full tier, a discrete card before an integrated one; integrated prefers the card built
+    /// into the CPU (an editor in the background leaves the discrete card to the user's game).
+    enum class GpuPreference : uint8_t { Auto, Integrated, Discrete } gpuPreference = GpuPreference::Auto;
     /// Debug labels and object names reach the graphics API (graphics debuggers, validation
     /// messages; Vulkan: VK_EXT_debug_utils, WebGPU: debug groups and labels). The editor turns it
     /// on; game builds with --debug-markers. Without it label commands cost one skipped command.
@@ -88,6 +93,13 @@ public:
     virtual bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) = 0;
     /// Draws the UI over the frame on the swapchain image, submits and presents.
     virtual void endFrame(ImDrawData* ui) = 0;
+
+    /// Offscreen frames (docs/design/agent-mode.md): while on, frames are drawn into an image of
+    /// width x height instead of the window and nothing is presented, so they can be drawn while the
+    /// window is hidden or minimized. False: this API cannot (frames go to the window as before).
+    virtual bool setOffscreen(bool on, uint32_t /*width*/, uint32_t /*height*/) { return !on; }
+    /// The last frame drawn offscreen as RGBA8 rows (waits for the GPU). False when there is none.
+    virtual bool readOffscreen(std::vector<uint8_t>& /*rgba*/, uint32_t& /*width*/, uint32_t& /*height*/) { return false; }
 };
 
 using WindowBackendFactory = std::function<std::unique_ptr<WindowBackend>()>;
@@ -101,6 +113,7 @@ WindowBackendFactory findWindowBackend(rhi::Backend backend);
 /// Reads a graphics command-line flag into settings:
 ///   --rhi=auto|vulkan|webgpu|webgpu-d3d12|webgpu-d3d11|webgpu-vulkan|webgpu-warp
 ///   --tier=auto|full|compat
+///   --gpu=auto|integrated|discrete
 /// An API named here is strict (backendFallback off); --rhi=auto keeps the fallback. True when
 /// `arg` was one of them; `error` says what was wrong with its value (settings unchanged then).
 bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* error);

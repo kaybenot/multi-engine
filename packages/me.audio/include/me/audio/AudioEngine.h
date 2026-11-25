@@ -116,6 +116,11 @@ public:
     void setFocus(Owner owner);
     Owner focus() const;
 
+    // Silences the whole output (the device keeps running, sounds keep their timing): the editor in the
+    // background (docs/design/agent-mode.md). Kept across start() / shutdown().
+    void setMuted(bool muted);
+    bool muted() const;
+
     // Mixer: volumes of the buses of Mixer.json (linear, 1 = as designed). "" or "Master" = master.
     void setBusVolume(std::string_view bus, float volume);
     float busVolume(std::string_view bus) const;

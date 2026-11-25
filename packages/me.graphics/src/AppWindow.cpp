@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -71,6 +72,14 @@ bool parseGraphicsFlag(const char* arg, ContextSettings& settings, std::string* 
             return true;
         }
         settings.choiceSource = std::string(a);
+        return true;
+    }
+    if (a.rfind("--gpu=", 0) == 0) {
+        const std::string_view v = a.substr(6);
+        if (v == "auto") settings.gpuPreference = ContextSettings::GpuPreference::Auto;
+        else if (v == "integrated") settings.gpuPreference = ContextSettings::GpuPreference::Integrated;
+        else if (v == "discrete") settings.gpuPreference = ContextSettings::GpuPreference::Discrete;
+        else if (error) *error = "--gpu=" + std::string(v) + ": expected auto, integrated or discrete";
         return true;
     }
     if (a.rfind("--tier=", 0) == 0) {
@@ -260,8 +269,78 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     return true;
 }
 
-void AppWindow::show() {
-    if (window_) SDL_ShowWindow(window_);
+void AppWindow::show(bool activate) {
+    if (!window_) return;
+    // SDL3: a window shown without activation does not take the focus (Windows: SW_SHOWNA)
+    SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, activate ? "1" : "0");
+    SDL_ShowWindow(window_);
+    SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "1");
+}
+
+void AppWindow::hide() {
+    if (window_) SDL_HideWindow(window_);
+}
+
+bool AppWindow::hidden() const { return !window_ || (SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN) != 0; }
+
+void AppWindow::waitEvents(int milliseconds) {
+    if (milliseconds > 0) SDL_WaitEventTimeout(nullptr, milliseconds);
+}
+
+bool AppWindow::setOffscreen(bool on, int width, int height, float scale) {
+    if (!backend_) return false;
+    if (on) {
+        width = std::max(width, 64);
+        height = std::max(height, 64);
+        scale = std::clamp(scale, 0.5f, 4.0f);
+    }
+    const auto pw = static_cast<uint32_t>(std::max(1.0f, std::round(static_cast<float>(width) * scale)));
+    const auto ph = static_cast<uint32_t>(std::max(1.0f, std::round(static_cast<float>(height) * scale)));
+    if (!backend_->setOffscreen(on, pw, ph)) return false;
+    offscreen_ = on;
+    if (on) {
+        offscreenW_ = width;
+        offscreenH_ = height;
+        offscreenScale_ = scale;
+    }
+    return true;
+}
+
+void AppWindow::windowSize(int& width, int& height, float& scale) const {
+    width = height = 0;
+    scale = 1.0f;
+    if (!window_) return;
+    int pw = 0, ph = 0;
+    SDL_GetWindowSize(window_, &width, &height);  // minimized: still the size it is restored to
+    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+    if (width > 0 && pw > 0) scale = static_cast<float>(pw) / static_cast<float>(width);
+}
+
+bool AppWindow::readFrame(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
+    return backend_ && backend_->readOffscreen(rgba, width, height);
+}
+
+namespace {
+AppWindow* g_clipboardOwner = nullptr;  // the window whose private clipboard ImGui uses
+}
+
+void AppWindow::setPrivateClipboard(bool on) {
+    if (!imgui_ || on == privateClipboard_) return;
+    ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+    if (on) {
+        systemGetClipboard_ = pio.Platform_GetClipboardTextFn;
+        systemSetClipboard_ = pio.Platform_SetClipboardTextFn;
+        g_clipboardOwner = this;
+        pio.Platform_GetClipboardTextFn = [](ImGuiContext*) -> const char* { return g_clipboardOwner ? g_clipboardOwner->clipboard_.c_str() : ""; };
+        pio.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+            if (g_clipboardOwner) g_clipboardOwner->clipboard_ = text ? text : "";
+        };
+    } else {
+        pio.Platform_GetClipboardTextFn = systemGetClipboard_;
+        pio.Platform_SetClipboardTextFn = systemSetClipboard_;
+        if (g_clipboardOwner == this) g_clipboardOwner = nullptr;
+    }
+    privateClipboard_ = on;
 }
 
 void AppWindow::shutdown() {
@@ -292,7 +371,7 @@ void AppWindow::shutdown() {
 bool AppWindow::pollEvents(const std::function<void(const SDL_Event&)>& handler) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-        ImGui_ImplSDL3_ProcessEvent(&event);
+        if (!uiFilter_ || uiFilter_(event)) ImGui_ImplSDL3_ProcessEvent(&event);
         if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && backend_) backend_->resized();
         if (handler) handler(event);
     }
@@ -325,6 +404,11 @@ bool AppWindow::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WI
 void AppWindow::beginUi() {
     backend_->newUiFrame();
     ImGui_ImplSDL3_NewFrame();
+    if (offscreen_) {  // the offscreen image's size, whatever the (hidden / minimized) window is
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(static_cast<float>(offscreenW_), static_cast<float>(offscreenH_));
+        io.DisplayFramebufferScale = ImVec2(offscreenScale_, offscreenScale_);
+    }
     ImGui::NewFrame();
 }
 

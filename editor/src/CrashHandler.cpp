@@ -34,6 +34,7 @@ namespace {
 fs::path g_reportDir;
 std::function<void()> g_emergency;
 fs::path g_lastReport;
+std::atomic<bool> g_quiet{false};
 std::atomic<bool> g_crashing{false};
 
 std::string stamp() {
@@ -156,6 +157,7 @@ fs::path writeReport(EXCEPTION_POINTERS* ep, const std::string& what) {
 }
 
 void showCrashMessage(const fs::path& report) {
+    if (g_quiet) return;  // the editor in the background: the report file only
     std::wstring text = L"The Multi Engine editor crashed.\n\nA copy of the open scene with unsaved changes was kept: the editor offers to restore it at the next start.\n\nReport: " +
                         report.wstring();
     MessageBoxW(nullptr, text.c_str(), L"Multi Engine", MB_ICONERROR | MB_OK | MB_TOPMOST);
@@ -226,6 +228,8 @@ void onTerminate() {
 }
 
 }  // namespace
+
+void setCrashMessageQuiet(bool quiet) { g_quiet = quiet; }
 
 void installCrashHandler(const fs::path& reportDir, std::function<void()> emergency) {
     g_reportDir = reportDir;

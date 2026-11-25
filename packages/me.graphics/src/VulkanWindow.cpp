@@ -86,6 +86,14 @@ public:
         context_.endFrame(frame_);
     }
 
+    bool setOffscreen(bool on, uint32_t width, uint32_t height) override {
+        context_.setOffscreen(on, width, height);
+        return true;
+    }
+    bool readOffscreen(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) override {
+        return context_.readOffscreen(rgba, width, height);
+    }
+
     VulkanContext context_;
 
 private:

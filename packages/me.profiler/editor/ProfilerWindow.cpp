@@ -87,6 +87,11 @@ void ProfilerEditor::stopRecording() {
 void ProfilerEditor::openFileDialog(bool save, bool chromeTrace) {
     static const SDL_DialogFileFilter meprof{"Profiler capture", "meprof"};
     static const SDL_DialogFileFilter trace{"Chrome trace", "json"};
+    if (!context_->nativeDialogsAllowed()) {  // the editor in the background: no native window
+        context_->blockedAction(save ? "Profiler: the native 'save capture' file dialog (use the profiler's tools with a path)"
+                                     : "Profiler: the native 'open capture' file dialog (use the profiler's tools with a path)");
+        return;
+    }
     pendingDialogKind_ = !save ? 0 : chromeTrace ? 2 : 1;
     auto callback = [](void* userdata, const char* const* files, int) {
         auto* self = static_cast<ProfilerEditor*>(userdata);

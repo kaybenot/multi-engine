@@ -1,11 +1,20 @@
 // Multi Engine editor.
 //   editor.exe [--project <folder>] [--open <file>] [--user-dir <folder>] [--validation] [--no-vsync]
 //              [--self-test undo [--report <file.json>]]
+//              [--background [--background-size WxH] [--background-fps ACTIVE[:IDLE]] [--eco]] [--gpu=auto|integrated|discrete]
+//   --background: for an AI assistant working while the user does something else (docs/design/agent-mode.md): the
+//   window is never shown or activated, frames are drawn offscreen (default 1920x1080), at most ACTIVE frames per
+//   second while something happens and IDLE while nothing does, below-normal process priority (--eco: also EcoQoS),
+//   play mode is silent and no native dialog, browser or Explorer window opens. Tools work as usual over MCP;
+//   editor_window shows the window on request.
 //   --user-dir: the per-user settings (preferences, themes, layout, MCP address) in this folder instead of
 //   %APPDATA%/MultiEngine/Editor (tests, a second editor with its own settings)
 //   --open: a file of the project to open at start (scene, shader graph, ...), as a double-click would
 // Without --project the project hub opens (pick, create or clone a project).
+#include <cctype>
 #include <chrono>
+#include <csignal>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -57,6 +66,38 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--user-dir") == 0 && i + 1 < argc) userDirFlag = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--self-test") == 0 && i + 1 < argc) options.selfTest = argv[++i];
         else if (std::strcmp(argv[i], "--report") == 0 && i + 1 < argc) options.selfTestReport = editor::pathFromUtf8(argv[++i]);
+        else if (std::strcmp(argv[i], "--background") == 0) options.background = true;
+        else if (std::strcmp(argv[i], "--eco") == 0) options.eco = true;
+        else if (std::strcmp(argv[i], "--background-size") == 0 && i + 1 < argc) {
+            int w = 0, h = 0;
+            if (std::sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w >= 320 && h >= 240 && w <= 8192 && h <= 8192) {
+                options.backgroundWidth = w;
+                options.backgroundHeight = h;
+            } else {
+                logWarn("--background-size {}: expected WIDTHxHEIGHT, e.g. 1920x1080", argv[i]);
+            }
+        } else if (std::strcmp(argv[i], "--background-fps") == 0 && i + 1 < argc) {
+            int active = 0, idle = 0;
+            const int n = std::sscanf(argv[++i], "%d:%d", &active, &idle);
+            if (n >= 1) options.activeFps = active;
+            if (n == 2) options.idleFps = idle;
+        }
+    }
+    if (options.background) {
+        // nothing of this process may disturb the user: lower priority (inherited by script builds, shader compilers,
+        // game servers and clients), no credential windows of git, and child processes know it (ME_BACKGROUND)
+        editor::lowerProcessPriority(options.eco);
+        editor::suppressErrorDialogs();
+#ifndef _WIN32
+        std::signal(SIGPIPE, SIG_IGN);  // started with its log on a pipe (Engine.Tools editor start): the reader may go away
+#endif
+        editor::setEnvironment("ME_BACKGROUND", "1");
+        editor::setEnvironment("GIT_TERMINAL_PROMPT", "0");
+        editor::setEnvironment("GCM_INTERACTIVE", "Never");
+        settings.maximized = false;
+        settings.width = options.backgroundWidth;
+        settings.height = options.backgroundHeight;
+        settings.errorDialogs = false;  // a graphics failure: the log and the exit code, no message box
     }
     // a self-test changes preferences on purpose: never the user's own
     if (!options.selfTest.empty() && userDirFlag.empty()) {
@@ -70,6 +111,23 @@ int main(int argc, char** argv) {
         SDL_free(pref);
     } else {
         options.userDir = std::filesystem::temp_directory_path() / "MultiEngine";
+    }
+    options.sharedUserDir = options.userDir;  // the list of running editors is shared by all of them
+    // The background (an AI assistant's editor) keeps its own settings and window layout: the user's are left alone.
+    // One folder per project, so two assistants on two projects do not share a layout either.
+    if (options.background && userDirFlag.empty()) {
+        std::string key = options.project.empty() ? std::string("hub") : editor::pathToUtf8(std::filesystem::absolute(options.project).lexically_normal());
+        uint32_t hash = 2166136261u;  // FNV-1a of the folder (case-insensitive on Windows)
+        for (char c : key) hash = (hash ^ static_cast<uint8_t>(std::tolower(static_cast<unsigned char>(c)))) * 16777619u;
+        char name[16];
+        std::snprintf(name, sizeof(name), "%08x", hash);
+        userDirFlag = options.userDir / "agent" / editor::pathFromUtf8(options.project.empty() ? std::string("hub") : editor::pathToUtf8(options.project.filename()) + "-" + name);
+        std::error_code ec;
+        // the first time: the user's preferences (language, code editor, ...) as a start, not their layout
+        if (!std::filesystem::exists(userDirFlag / "settings.json", ec)) {
+            std::filesystem::create_directories(userDirFlag, ec);
+            std::filesystem::copy_file(options.userDir / "settings.json", userDirFlag / "settings.json", ec);
+        }
     }
     if (!userDirFlag.empty()) {
         std::error_code ec;
@@ -116,7 +174,7 @@ int main(int argc, char** argv) {
     // A crash anywhere: report in the user folder + an emergency copy of the unsaved scene.
     editor::installCrashHandler(options.userDir / "CrashReports", [&app] { app.writeRecoveryCopy(); });
     app.init(window, options);
-    window.show();
+    if (!options.background) window.show();  // the background: hidden until a tool asks (editor_window)
     std::string title;
 
     auto last = std::chrono::steady_clock::now();
@@ -148,18 +206,25 @@ int main(int argc, char** argv) {
             app.update(dt);
         }
 
-        if (window.minimized()) {
-            SDL_Delay(16);
-            continue;
+        // the window, or offscreen frames (hidden / minimized while a tool needs them), and the frame limit
+        const editor::EditorApp::FramePlan plan = app.planFrame();
+        if (plan.draw) {
+            {
+                ME_PROFILE_SCOPE("Editor: UI");
+                window.beginUi();
+                app.beginUiFrame();
+                app.drawUi();
+            }
+            {
+                ME_PROFILE_SCOPE("Editor: render + present");
+                window.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { app.renderScene(cmd, frameIndex); });
+            }
+            app.afterFrame();
         }
-        {
-            ME_PROFILE_SCOPE("Editor: UI");
-            window.beginUi();
-            app.beginUiFrame();
-            app.drawUi();
+        if (plan.minFrameMs > 0) {
+            ME_PROFILE_WAIT("Frame limit");
+            app.waitForWork(plan.minFrameMs);  // a tool call coming in ends the wait
         }
-        ME_PROFILE_SCOPE("Editor: render + present");
-        window.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { app.renderScene(cmd, frameIndex); });
     }
 
     SDL_HideWindow(window.window());  // closed at once for the user; saving and stopping servers follow

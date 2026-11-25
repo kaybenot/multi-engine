@@ -20,6 +20,8 @@ namespace me::editor {
 
 // `emergency` runs when the process is about to die (best effort: keep it simple).
 void installCrashHandler(const std::filesystem::path& reportDir, std::function<void()> emergency);
+// quiet: no message box after a crash, only the report file (the editor in the background, docs/design/agent-mode.md).
+void setCrashMessageQuiet(bool quiet);
 
 // Runs fn(context). Returns false if it hit a hardware fault (Windows; elsewhere it just runs
 // fn) and describes it in `fault`. C++ exceptions pass through to the caller.

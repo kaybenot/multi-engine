@@ -1,0 +1,234 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using MultiEngine.Tools.Workspace;
+
+namespace MultiEngine.Tools.Mcp;
+
+/// <summary>
+/// The editors running on this computer and how to start one (docs/design/agent-mode.md). Every editor with its MCP
+/// server on writes &lt;user data&gt;/MultiEngine/Editor/instances/&lt;pid&gt;.json (url, pid, project, background,
+/// userDir); the user's own editor also writes mcp.json next to it. An AI assistant's editor runs in the background
+/// (editor.exe --background) with its own user folder, on any free port.
+/// </summary>
+internal static class EditorInstances
+{
+    public sealed record Instance(string Url, int Pid, string Project, string ProjectName, bool Background, string UserDir, DateTime Written);
+
+    public static string EditorDataDir()
+    {
+        string baseDir;
+        if (OperatingSystem.IsWindows()) baseDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        else if (OperatingSystem.IsMacOS()) baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support");
+        else baseDir = Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } xdg ? xdg
+             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        return Path.Combine(baseDir, "MultiEngine", "Editor");
+    }
+
+    /// <summary>The user's editor (the default user folder's mcp.json).</summary>
+    public static string DiscoveryFile() => Path.Combine(EditorDataDir(), "mcp.json");
+
+    /// <summary>Every running editor, newest first. Files of editors that are gone are removed.</summary>
+    public static List<Instance> List()
+    {
+        var list = new List<Instance>();
+        string dir = Path.Combine(EditorDataDir(), "instances");
+        if (!Directory.Exists(dir)) return list;
+        foreach (string file in Directory.GetFiles(dir, "*.json"))
+        {
+            Instance? instance = Read(file);
+            if (instance is null) continue;
+            if (!ProcessRunning(instance.Pid))
+            {
+                try { File.Delete(file); } catch { }  // a crashed editor's file
+                continue;
+            }
+            list.Add(instance);
+        }
+        list.Sort((a, b) => b.Written.CompareTo(a.Written));
+        return list;
+    }
+
+    public static Instance? Read(string file)
+    {
+        try
+        {
+            var j = JsonNode.Parse(File.ReadAllText(file));
+            string? url = j?["url"]?.GetValue<string>();
+            if (url is null) return null;
+            return new Instance(url, j?["pid"]?.GetValue<int>() ?? 0, j?["project"]?.GetValue<string>() ?? "", j?["projectName"]?.GetValue<string>() ?? "",
+                j?["background"]?.GetValue<bool>() ?? false, j?["userDir"]?.GetValue<string>() ?? "", File.GetLastWriteTimeUtc(file));
+        }
+        catch { return null; }
+    }
+
+    /// <summary>The editor that has `project` open (null when none does).</summary>
+    public static Instance? WithProject(string project)
+    {
+        string want = Normalize(project);
+        return List().FirstOrDefault(i => i.Project.Length > 0 && string.Equals(Normalize(i.Project), want, PathComparison));
+    }
+
+    public static string Normalize(string folder)
+    {
+        try { folder = Path.GetFullPath(folder); } catch { }
+        return folder.Replace('\\', '/').TrimEnd('/');
+    }
+
+    private static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    public static bool ProcessRunning(int pid)
+    {
+        if (pid <= 0) return false;
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// editor.exe of this engine: an installed engine has it in bin/, a source checkout in build/&lt;Config&gt;/bin (the
+    /// newest build when there are several).
+    /// </summary>
+    public static string? FindEditor(string engineDir)
+    {
+        string exe = OperatingSystem.IsWindows() ? "editor.exe" : "editor";
+        var candidates = new[]
+        {
+            Path.Combine(engineDir, "bin", exe),
+            Path.Combine(engineDir, "build", "Release", "bin", exe),
+            Path.Combine(engineDir, "build", "Debug", "bin", exe),
+            Path.Combine(engineDir, "build", "Release", "bin", "Release", exe),
+            Path.Combine(engineDir, "build", "Debug", "bin", "Debug", exe),
+        };
+        return candidates.Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+    }
+
+    public sealed record StartResult(Instance? Instance, string? Error, int Pid, double Seconds);
+
+    /// <summary>
+    /// Starts an editor with `project` and waits until its MCP server is up (its instance file names the project).
+    /// background: --background (no window, no focus taken, no sound; its own user folder unless userDir is given).
+    /// An editor that already has the project open is returned as it is.
+    /// </summary>
+    public static async Task<StartResult> StartAsync(string engineDir, string project, bool background, string? userDir, TimeSpan timeout,
+                                                     CancellationToken cancel = default)
+    {
+        project = Path.GetFullPath(project);
+        if (!Directory.Exists(project)) return new StartResult(null, $"The project folder does not exist: {project}", 0, 0);
+        if (!Directory.EnumerateFiles(project, "*.meproject").Any())
+            return new StartResult(null, $"{project} is not a Multi Engine project (no .meproject file in it).", 0, 0);
+        if (WithProject(project) is { } running) return new StartResult(running, null, running.Pid, 0);
+        string? exe = FindEditor(engineDir);
+        if (exe is null)
+            return new StartResult(null, $"editor.exe was not found under {engineDir} (bin/ or build/<Config>/bin/): build the engine first (build.bat).", 0, 0);
+
+        var start = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,  // no console window either
+            WorkingDirectory = Path.GetDirectoryName(exe)!,
+            RedirectStandardOutput = true,  // its log: drained below (a full pipe would stall the editor)
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add("--project");
+        start.ArgumentList.Add(project);
+        if (background) start.ArgumentList.Add("--background");
+        if (!string.IsNullOrEmpty(userDir))
+        {
+            start.ArgumentList.Add("--user-dir");
+            start.ArgumentList.Add(Path.GetFullPath(userDir));
+        }
+        var watch = Stopwatch.StartNew();
+        var lastLines = new Queue<string>();
+        void Keep(string? line)
+        {
+            if (line is null) return;
+            lock (lastLines)
+            {
+                lastLines.Enqueue(line);
+                while (lastLines.Count > 20) lastLines.Dequeue();
+            }
+        }
+        Process process;
+        try
+        {
+            process = Process.Start(start) ?? throw new InvalidOperationException("Process.Start returned nothing");
+        }
+        catch (Exception e)
+        {
+            return new StartResult(null, $"{exe} could not be started: {e.Message}", 0, 0);
+        }
+        process.OutputDataReceived += (_, e) => Keep(e.Data);
+        process.ErrorDataReceived += (_, e) => Keep(e.Data);
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        while (watch.Elapsed < timeout && !cancel.IsCancellationRequested)
+        {
+            if (process.HasExited)
+            {
+                string tail;
+                lock (lastLines) tail = string.Join("\n", lastLines.Where(l => l.Contains("error", StringComparison.OrdinalIgnoreCase) || l.StartsWith("[warn")));
+                return new StartResult(null, $"The editor exited (code {process.ExitCode}) before it was ready.{(tail.Length > 0 ? "\n" + tail : "")}",
+                                       process.Id, watch.Elapsed.TotalSeconds);
+            }
+            if (WithProject(project) is { } ready && ready.Pid == process.Id) return new StartResult(ready, null, process.Id, watch.Elapsed.TotalSeconds);
+            await Task.Delay(300, cancel).ConfigureAwait(false);
+        }
+        string lines;
+        lock (lastLines) lines = string.Join("\n", lastLines);
+        return new StartResult(null, $"The editor (process {process.Id}) did not open the project within {timeout.TotalSeconds:0} s. Its last log lines:\n{lines}",
+                               process.Id, watch.Elapsed.TotalSeconds);
+    }
+
+    /// <summary>`Engine.Tools editor start|list ...`</summary>
+    public static async Task<int> CommandAsync(string[] args, Func<string, string?> option, string engineDir)
+    {
+        string verb = args.Length > 1 ? args[1] : "list";
+        switch (verb)
+        {
+            case "list":
+            {
+                var all = new JsonArray();
+                foreach (var i in List())
+                    all.Add(new JsonObject { ["pid"] = i.Pid, ["url"] = i.Url, ["project"] = i.Project, ["background"] = i.Background, ["userDir"] = i.UserDir });
+                Console.WriteLine(all.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                return 0;
+            }
+            case "start":
+            {
+                string? project = option("--project") ?? (args.Length > 2 && !args[2].StartsWith("--") ? args[2] : null);
+                if (project is null)
+                {
+                    Console.Error.WriteLine("editor start: --project <folder> is missing");
+                    return 2;
+                }
+                bool background = args.Contains("--background") || !args.Contains("--visible");
+                var result = await StartAsync(engineDir, project, background, option("--user-dir"), TimeSpan.FromSeconds(double.TryParse(option("--timeout"), out double t) ? t : 180));
+                if (result.Instance is null)
+                {
+                    Console.Error.WriteLine(result.Error);
+                    return 1;
+                }
+                Console.WriteLine(new JsonObject
+                {
+                    ["pid"] = result.Instance.Pid,
+                    ["url"] = result.Instance.Url,
+                    ["project"] = result.Instance.Project,
+                    ["background"] = result.Instance.Background,
+                    ["userDir"] = result.Instance.UserDir,
+                    ["seconds"] = Math.Round(result.Seconds, 1),
+                }.ToJsonString());
+                return 0;
+            }
+            default:
+                Console.Error.WriteLine($"editor: unknown '{verb}' (start, list)");
+                return 2;
+        }
+    }
+
+    // keeps EngineLocator referenced for the default engine folder of the bridge
+    public static string DefaultEngineDir() => EngineLocator.DefaultEngineDir();
+}

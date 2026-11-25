@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -114,6 +115,9 @@ struct EditorOptions {
     std::filesystem::path shaderDir;   // compiled shaders
     std::filesystem::path binDir;      // folder of editor.exe (GameServer / GameClient are next to it)
     std::filesystem::path userDir;     // per-user settings (AppData)
+    // the default per-user folder, also when --user-dir chose another one: the list of running editors
+    // (instances/<pid>.json, for Engine.Tools mcp) is shared by all of them
+    std::filesystem::path sharedUserDir;
     std::filesystem::path project;     // project to open at start (optional; else the hub)
     std::filesystem::path open;        // then a file of it to open (optional)
     // --self-test undo: opens every window, edits a value in each and checks Ctrl+Z / Ctrl+Y (UndoSelfTest.cpp); without
@@ -121,6 +125,15 @@ struct EditorOptions {
     // with exit code 0 (passed) or 1.
     std::string selfTest;
     std::filesystem::path selfTestReport;
+    // --background (docs/design/agent-mode.md): an AI assistant works with the editor while the user does something
+    // else. The window is never shown or activated (unless a tool asks), frames are drawn offscreen at
+    // backgroundWidth x backgroundHeight, at most activeFps / idleFps frames per second, the process runs at a lower
+    // priority, play mode is silent, no native dialog, browser or Explorer window opens, and ImGui copies and pastes
+    // through a clipboard of its own. 0 fps: from Preferences (AI Assistants window).
+    bool background = false;
+    int backgroundWidth = 1920, backgroundHeight = 1080;
+    int activeFps = 0, idleFps = 0;
+    bool eco = false;  // --eco: EcoQoS on top of the lower priority
 };
 
 // The editor. ECS workflow: entities are ids with components (pure data, defined in C# as
@@ -160,6 +173,19 @@ public:
     // Crash handler: writes an emergency copy of the unsaved scene (best effort).
     void writeRecoveryCopy() noexcept;
 
+    // ---- agent mode (AgentMode.cpp, docs/design/agent-mode.md): the main loop asks before every frame
+    struct FramePlan {
+        bool draw = true;     // false: nothing to draw now (a minimized window that no tool call needs)
+        int minFrameMs = 0;   // the frame limit: the frame takes at least this long (0: vsync only)
+    };
+    // Where the next frame goes (the window, or offscreen while it is hidden / minimized and something needs
+    // frames) and how long it should take.
+    FramePlan planFrame();
+    // After the frame was submitted: tool calls that read it (editor_screenshot).
+    void afterFrame();
+    // The frame limiter's wait: returns early when a tool call comes in.
+    void waitForWork(int milliseconds);
+    bool background() const { return options_.background; }
     // ---- EditorContext
     const Project& project() const override { return project_; }
     ProjectSettings& projectSettings() override { return project_.settings; }
@@ -221,6 +247,9 @@ public:
     const std::string& gpuName() const override;
     bool& windowOpen(const std::string& id, bool openByDefault = false) override;
     void focusWindow(const std::string& id) override;
+    bool audioMuted() const override { return agent_.muted; }
+    bool nativeDialogsAllowed() const override;
+    void blockedAction(const std::string& what) override;
     std::string databaseRequest(const std::string& json) override;
     std::string packageRequest(const std::string& package, const std::string& json) override;
     void buildScripts() override { startScriptBuild(); }
@@ -236,6 +265,31 @@ private:
     int exitCode_ = 0;
     bool prepareUndoSelfTest();  // in init(): the project to test
     void undoSelfTestFrame();    // at the end of every frame
+    // One editor per project: Library/editor.lock while it is open (a second editor, e.g. an assistant's in the
+    // background, is told who has it instead of both writing Library/ and the scene).
+    FileLock projectLock_;
+    std::string lastOpenError_;  // why the last openProject() failed (project_open says it)
+
+    // ---- agent mode (AgentMode.cpp, AgentTools.cpp; docs/design/agent-mode.md)
+    struct AgentState {
+        bool muted = false;           // play mode and previews are silent (the background: on unless a tool turned it off)
+        int activeFps = 30, idleFps = 8;
+        int unfocusedFps = 0;         // normal mode, opt-in (Preferences): a limit while the window has no focus; 0 = none
+        bool frameNeeded = false;     // a tool call needs a frame drawn even though the window is minimized
+        std::vector<std::string> blocked;  // what was not opened since the last tool answer (dialogs, browser, ...)
+        std::chrono::steady_clock::time_point frameStart{};
+        std::mutex wakeMutex;
+        std::condition_variable wakeCv;
+        bool woken = false;
+    } agent_;
+    void initAgentMode();       // init(): the background's process settings, the wake-up of tool calls, the blocks
+    void registerAgentTools();  // editor_window (and the agent's tools of later stages)
+    bool agentBusy() const;     // play mode, a task, a tool call: the background's active frame rate
+    bool framesWanted() const;  // a pending tool call needs frames (screenshots, ...)
+    nlohmann::json windowStatus() const;
+    // The blocked actions since the last call, for a tool's answer (and cleared).
+    std::vector<std::string> takeBlocked();
+
     // ---- undo (EditorUndo.cpp)
     void setupUndo();
     bool undoScene();
@@ -601,6 +655,8 @@ private:
     std::vector<std::string> managedTools_;   // names of the registered C# tools
     // the MCP server for AI assistants and its window (McpWindow.cpp)
     void startMcpServer();  // (re)starts with the settings (or stops when switched off)
+    void updateMcpDiscovery();  // the project, mode, ... in the discovery files (project opened / closed)
+    nlohmann::json discoveryInfo() const;
     void stopMcpServer();
     void applyMcpOptions();  // read-only mode, switched-off tools
     void drawMcpWindow();

@@ -5,12 +5,33 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace me::editor {
 
 // Runs a shell command line without waiting (Windows: through cmd.exe, no console window).
 void launchDetached(const std::string& commandLine);
+
+// ---- the editor in the background (docs/design/agent-mode.md)
+// While blocked, programs with a window of their own are not started: the browser (openUrl), Explorer
+// (revealInFileManager), the default app (openWithDefaultApp) and the external code editor (openInScriptEditor).
+// `report` hears what was not opened (the agent's tool answer says it), on the calling thread.
+void setExternalWindowsBlocked(bool blocked, std::function<void(const std::string& what)> report = {});
+bool externalWindowsBlocked();
+// The process works in the background: below-normal priority (child processes started from now on inherit it:
+// script builds, shader compilers, game servers and clients) and, with eco, EcoQoS (Windows 11: efficient cores,
+// lower clocks). No-op elsewhere.
+void lowerProcessPriority(bool eco);
+// No error message boxes of the OS or the C runtime (a failed assert, a crash, a missing drive): they go to stderr and
+// the crash report instead of waiting for a click nobody makes (the background). No-op elsewhere.
+void suppressErrorDialogs();
+// Sets an environment variable of this process (inherited by every child process).
+void setEnvironment(const char* name, const char* value);
+// The id of this process.
+int currentProcessId();
+// Whether a process with this id runs (a stale lock or discovery file).
+bool processRunning(int pid);
 
 // Opens Explorer / Finder / the file manager with the item selected.
 void revealInFileManager(const std::filesystem::path& path);
@@ -86,6 +107,39 @@ private:
 #else
     int pid_ = 0;
     int input_ = -1, output_ = -1, error_ = -1;
+#endif
+};
+
+// An exclusive lock on a file while it is held (an editor's open project: Library/editor.lock). The OS releases it when
+// the process ends, also after a crash, so a stale file never blocks. The file holds `contents` (who has it) for the
+// next one who tries.
+class FileLock {
+public:
+    FileLock() = default;
+    ~FileLock() { release(); }
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+
+    // False when another process holds it: `holder` gets what that one wrote (may be empty while it writes).
+    bool acquire(const std::filesystem::path& file, const std::string& contents, std::string* holder = nullptr);
+    void release();
+    bool held() const;
+    const std::filesystem::path& file() const { return file_; }
+    void swap(FileLock& other) noexcept {
+        std::swap(file_, other.file_);
+#ifdef _WIN32
+        std::swap(handle_, other.handle_);
+#else
+        std::swap(fd_, other.fd_);
+#endif
+    }
+
+private:
+    std::filesystem::path file_;
+#ifdef _WIN32
+    void* handle_ = nullptr;
+#else
+    int fd_ = -1;
 #endif
 };
 

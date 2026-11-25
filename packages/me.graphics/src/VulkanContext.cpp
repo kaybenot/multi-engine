@@ -274,7 +274,10 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         }
         const bool full = allowFull && s.missingFull.empty();
         if (settings_.tier == rhi::TierChoice::Full && !full) continue;
-        const int score = (full ? 4 : 0) + (s.discrete ? 2 : 1);
+        // --gpu=integrated: the card built into the CPU first (an editor in the background leaves the discrete one to
+        // the user's game); the Full tier still counts most
+        const bool preferred = settings_.gpuPreference == ContextSettings::GpuPreference::Integrated ? !s.discrete : s.discrete;
+        const int score = (full ? 4 : 0) + (preferred ? 2 : 1);
         if (score > bestScore) {
             bestScore = score;
             gpu_ = candidate;
@@ -581,13 +584,13 @@ bool VulkanContext::createSwapchain(std::string* error) {
 void VulkanContext::beginSwapchainPass(VkCommandBuffer cmd, const float clear[4]) {
     if (useDynamicRendering_) {
         VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        color.imageView = swapchainViews_[imageIndex_];
+        color.imageView = targetView_;
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         std::memcpy(color.clearValue.color.float32, clear, sizeof(float) * 4);
         VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        ri.renderArea = {{0, 0}, swapchainExtent_};
+        ri.renderArea = {{0, 0}, targetExtent_};
         ri.layerCount = 1;
         ri.colorAttachmentCount = 1;
         ri.pColorAttachments = &color;
@@ -598,8 +601,8 @@ void VulkanContext::beginSwapchainPass(VkCommandBuffer cmd, const float clear[4]
     std::memcpy(value.color.float32, clear, sizeof(float) * 4);
     VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     bi.renderPass = swapchainPass_;
-    bi.framebuffer = swapchainFramebuffers_[imageIndex_];
-    bi.renderArea = {{0, 0}, swapchainExtent_};
+    bi.framebuffer = targetFramebuffer_;
+    bi.renderArea = {{0, 0}, targetExtent_};
     bi.clearValueCount = 1;
     bi.pClearValues = &value;
     vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
@@ -635,7 +638,8 @@ bool VulkanContext::rebuildSwapchain() {
 }
 
 bool VulkanContext::beginFrame(Frame& out) {
-    if (swapchainDirty_ || !swapchain_) {
+    if (offscreen_ && !ensureOffscreenTarget()) return false;
+    if (!offscreen_ && (swapchainDirty_ || !swapchain_)) {
         if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) return false;
         if (!rebuildSwapchain()) return false;
     }
@@ -659,6 +663,21 @@ bool VulkanContext::beginFrame(Frame& out) {
     f.deletions.clear();
     for (auto& fn : deletions) fn();
 
+    if (offscreen_) {  // no swapchain image: the offscreen image, nothing to wait for
+        frameTimes_.acquireMs = 0;
+        vkResetFences(device_, 1, &f.inFlight);
+        f.commands.reset();
+        targetView_ = reinterpret_cast<VkImageView>(static_cast<uintptr_t>(offscreenView_.value));
+        targetFramebuffer_ = offscreenFramebuffer_;
+        targetExtent_ = offscreenExtent_;
+        out.commands = &f.commands;
+        out.frameIndex = slot;
+        out.swapchainImage = nativeImage(offscreenTexture_);
+        out.swapchainView = targetView_;
+        out.extent = offscreenExtent_;
+        return true;
+    }
+
     VkResult r;
     {
         ME_PROFILE_WAIT("Acquire swapchain image");
@@ -679,6 +698,9 @@ bool VulkanContext::beginFrame(Frame& out) {
     out.swapchainImage = swapchainImages_[imageIndex_];
     out.swapchainView = swapchainViews_[imageIndex_];
     out.extent = swapchainExtent_;
+    targetView_ = swapchainViews_[imageIndex_];
+    targetFramebuffer_ = useDynamicRendering_ ? VK_NULL_HANDLE : swapchainFramebuffers_[imageIndex_];
+    targetExtent_ = swapchainExtent_;
     return true;
 }
 
@@ -736,6 +758,27 @@ void VulkanContext::endFrame(const Frame& frame) {
     const auto submitStart = std::chrono::steady_clock::now();
     submitTimes_[frame.frameIndex % kFramesInFlight] = std::chrono::duration_cast<std::chrono::nanoseconds>(submitStart.time_since_epoch()).count();
     ME_PROFILE_SCOPE("Submit");
+    if (offscreen_) {
+        // kept for readOffscreen(): ready to be copied
+        swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                         VK_ACCESS_2_TRANSFER_READ_BIT);
+        vkEndCommandBuffer(f.cmd);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};  // nothing acquired, nothing presented: no semaphores
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &f.cmd;
+        if (const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight); s != VK_SUCCESS) {
+            logError("Vulkan: frame submit failed: {}", resultName(s));
+            checkLost(s, "submitting a frame");
+        }
+        frameTimes_.submitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();
+        frameTimes_.presentMs = 0;
+        offscreenDrawn_ = true;
+        ++frameNumber_;
+        beginPipelineFrame();
+        maybeSavePipelineCache();
+        return;
+    }
     swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
     vkEndCommandBuffer(f.cmd);
@@ -794,6 +837,98 @@ void VulkanContext::endFrame(const Frame& frame) {
     ++frameNumber_;
     beginPipelineFrame();      // the frame's pipeline counters (performance statistics, profiler)
     maybeSavePipelineCache();  // new pipelines: written in the background every 30 s at most
+}
+
+// ---------------------------------------------------------------- offscreen frames
+
+void VulkanContext::setOffscreen(bool on, uint32_t width, uint32_t height) {
+    width = std::max(width, 1u);
+    height = std::max(height, 1u);
+    if (on == offscreen_ && (!on || (width == offscreenExtent_.width && height == offscreenExtent_.height))) return;
+    if (on && (width != offscreenExtent_.width || height != offscreenExtent_.height)) {
+        offscreenExtent_ = {width, height};
+        offscreenDrawn_ = false;  // made again at the new size in the next beginFrame
+    }
+    if (!on) swapchainDirty_ = true;  // the window may have changed while nothing was presented
+    offscreen_ = on;
+}
+
+bool VulkanContext::ensureOffscreenTarget() {
+    if (offscreenTexture_) {
+        const rhi::TextureDesc& d = textureDesc(offscreenTexture_);
+        if (d.width == offscreenExtent_.width && d.height == offscreenExtent_.height) return true;
+        vkDeviceWaitIdle(device_);
+        destroyOffscreenTarget();
+    }
+    if (swapchainFormat_ == VK_FORMAT_UNDEFINED) swapchainFormat_ = VK_FORMAT_B8G8R8A8_UNORM;
+    rhi::TextureDesc desc;
+    desc.format = static_cast<rhi::Format>(swapchainFormat_);  // rhi::Format values are VkFormat values
+    desc.width = offscreenExtent_.width;
+    desc.height = offscreenExtent_.height;
+    desc.usage = rhi::texture_usage::ColorAttachment | rhi::texture_usage::TransferSrc | rhi::texture_usage::Sampled;
+    desc.dedicated = true;
+    desc.name = "Offscreen frame";
+    offscreenTexture_ = createTexture(desc);
+    if (!offscreenTexture_) {
+        logError("Vulkan: the offscreen frame ({}x{}) could not be made", offscreenExtent_.width, offscreenExtent_.height);
+        return false;
+    }
+    offscreenView_ = createView(offscreenTexture_, {});
+    if (!useDynamicRendering_ && swapchainPass_) {
+        VkImageView view = reinterpret_cast<VkImageView>(static_cast<uintptr_t>(offscreenView_.value));
+        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fb.renderPass = swapchainPass_;
+        fb.attachmentCount = 1;
+        fb.pAttachments = &view;
+        fb.width = offscreenExtent_.width;
+        fb.height = offscreenExtent_.height;
+        fb.layers = 1;
+        vkCreateFramebuffer(device_, &fb, nullptr, &offscreenFramebuffer_);
+    }
+    offscreenDrawn_ = false;
+    return true;
+}
+
+void VulkanContext::destroyOffscreenTarget() {
+    if (!device_) return;
+    if (offscreenFramebuffer_) vkDestroyFramebuffer(device_, offscreenFramebuffer_, nullptr);
+    offscreenFramebuffer_ = VK_NULL_HANDLE;
+    if (offscreenView_) destroyViewImpl(offscreenView_);
+    offscreenView_ = {};
+    if (offscreenTexture_) destroyTextureImpl(offscreenTexture_);
+    offscreenTexture_ = {};
+    offscreenDrawn_ = false;
+}
+
+bool VulkanContext::readOffscreen(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
+    if (!offscreenTexture_ || !offscreenDrawn_) return false;
+    vkDeviceWaitIdle(device_);  // the frame that drew it is done
+    width = offscreenExtent_.width;
+    height = offscreenExtent_.height;
+    const uint64_t bytes = uint64_t{width} * height * 4;
+    const rhi::Buffer buffer = createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Offscreen readback"});
+    if (!buffer) return false;
+    const rhi::Texture image = offscreenTexture_;
+    const uint32_t w = width, h = height;
+    immediate([&](rhi::CommandList& cmd) {
+        rhi::BufferTextureCopy copy{};
+        copy.texture.aspect = rhi::aspect::Color;
+        copy.texture.layerCount = 1;
+        copy.texture.width = w;
+        copy.texture.height = h;
+        copy.texture.depth = 1;
+        cmd.copyTextureToBuffer(image, rhi::Layout::TransferSrc, buffer, std::span<const rhi::BufferTextureCopy>(&copy, 1));
+    });
+    invalidate(buffer, 0, bytes);
+    const auto* pixels = static_cast<const uint8_t*>(mapped(buffer));
+    rgba.assign(pixels, pixels + bytes);
+    destroyBuffer(buffer);
+    const bool bgra = swapchainFormat_ == VK_FORMAT_B8G8R8A8_UNORM || swapchainFormat_ == VK_FORMAT_B8G8R8A8_SRGB;
+    for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
+        if (bgra) std::swap(rgba[i], rgba[i + 2]);
+        rgba[i + 3] = 255;  // opaque picture
+    }
+    return true;
 }
 
 void VulkanContext::defer(std::function<void()> fn) { frames_[frameIndex_].deletions.push_back(std::move(fn)); }
@@ -956,6 +1091,7 @@ void VulkanContext::shutdown() {
     if (device_) {
         stopPipelineThreads();  // background compiles finish (they use the device and the cache)
         vkDeviceWaitIdle(device_);
+        destroyOffscreenTarget();  // its image is freed with the deletions below
         for (int pass = 0; pass < 2; ++pass)  // a deletion may defer more work
             for (FrameData& f : frames_) {
                 auto deletions = std::move(f.deletions);

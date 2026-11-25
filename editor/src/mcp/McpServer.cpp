@@ -209,32 +209,49 @@ McpServer::Options McpServer::options() const {
     return options_;
 }
 
-void McpServer::setDiscoveryFile(fs::path file, json extra) {
-    discoveryFile_ = std::move(file);
+void McpServer::setDiscoveryFiles(std::vector<fs::path> files, json extra) {
+    if (running()) removeDiscovery();
+    discoveryFiles_ = std::move(files);
+    discoveryExtra_ = std::move(extra);
+    if (running()) writeDiscovery();
+}
+
+void McpServer::setDiscoveryExtra(json extra) {
     discoveryExtra_ = std::move(extra);
     if (running()) writeDiscovery();
 }
 
 void McpServer::writeDiscovery() {
-    if (discoveryFile_.empty()) return;
     json j = discoveryExtra_.is_object() ? discoveryExtra_ : json::object();
     j["url"] = url();
     j["port"] = port();
     j["pid"] = ME_GETPID();
-    std::error_code ec;
-    fs::create_directories(discoveryFile_.parent_path(), ec);
-    std::ofstream out(discoveryFile_, std::ios::binary | std::ios::trunc);
-    out << j.dump(2);
+    const std::string text = j.dump(2);
+    for (const fs::path& file : discoveryFiles_) {
+        if (file.empty()) continue;
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        // written next to it and renamed: a reader never sees half a file
+        const fs::path temp = file.parent_path() / (file.filename().string() + ".tmp" + std::to_string(ME_GETPID()));
+        {
+            std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+            out << text;
+        }
+        fs::rename(temp, file, ec);
+        if (ec) fs::remove(temp, ec);
+    }
 }
 
 void McpServer::removeDiscovery() {
-    if (discoveryFile_.empty()) return;
-    // another editor may have written it since: only ours is removed
-    std::ifstream in(discoveryFile_);
-    const json j = json::parse(in, nullptr, false);
-    in.close();
-    std::error_code ec;
-    if (j.is_object() && j.value("port", 0) == port()) fs::remove(discoveryFile_, ec);
+    for (const fs::path& file : discoveryFiles_) {
+        if (file.empty()) continue;
+        // another editor may have written it since: only ours is removed
+        std::ifstream in(file);
+        const json j = json::parse(in, nullptr, false);
+        in.close();
+        std::error_code ec;
+        if (j.is_object() && j.value("port", 0) == port() && j.value("pid", 0) == static_cast<int>(ME_GETPID())) fs::remove(file, ec);
+    }
 }
 
 void McpServer::update() {

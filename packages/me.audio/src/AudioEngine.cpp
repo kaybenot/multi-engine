@@ -172,6 +172,7 @@ std::string toUtf8(const fs::path& p) {
 
 struct AudioEngine::Impl {
     bool running = false;
+    bool muted = false;  // setMuted: the engine's output volume is 0
     bool noDevice = false;
     ma_engine engine{};
     ma_uint32 rate = 48000;
@@ -683,6 +684,7 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
     }
     m.running = true;
     m.noDevice = options.noDevice;
+    if (m.muted) ma_engine_set_volume(&m.engine, 0.0f);
     m.rate = ma_engine_get_sample_rate(&m.engine);
     m.device = "-";
     if (!options.noDevice)
@@ -694,6 +696,15 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
     logInfo("audio: {} Hz, blocks of {} samples, device '{}'", m.rate, m.settings.frameSize, m.device);
     return true;
 }
+
+void AudioEngine::setMuted(bool muted) {
+    Impl& m = *impl_;
+    if (m.muted == muted) return;
+    m.muted = muted;
+    if (m.running) ma_engine_set_volume(&m.engine, muted ? 0.0f : 1.0f);
+}
+
+bool AudioEngine::muted() const { return impl_->muted; }
 
 void AudioEngine::shutdown() {
     Impl& m = *impl_;

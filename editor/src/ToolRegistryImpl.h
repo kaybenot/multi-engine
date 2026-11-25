@@ -26,6 +26,12 @@ public:
     ~EditorToolRegistry() override;
 
     void setGuard(Guard guard) { guard_ = std::move(guard); }
+    // Called (on the caller's thread) when a call was queued for the main thread: wakes a main loop that
+    // waits between frames (the editor in the background, docs/design/agent-mode.md).
+    void setWake(std::function<void()> wake) { wake_ = std::move(wake); }
+    // When the last call came in (any tool), and how many are queued or running now.
+    std::chrono::steady_clock::time_point lastCallTime() const { return lastCall_.load(); }
+    size_t pendingCalls() const;
     // Tools added from now on belong to `owner` (a package id; "editor" by default).
     void setOwner(std::string owner);
     // Removes every tool of `owner` (package switched off): fails its queued calls and waits for
@@ -85,6 +91,8 @@ private:
     uint64_t nextRecord_ = 1;
     bool closed_ = false;
     Guard guard_;
+    std::function<void()> wake_;
+    std::atomic<Clock::time_point> lastCall_{Clock::time_point{}};
 };
 
 }  // namespace me::editor

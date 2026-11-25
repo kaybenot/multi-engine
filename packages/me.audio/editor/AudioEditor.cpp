@@ -61,6 +61,8 @@ public:
 
     void update(float /*dt*/) override {
         AudioEngine& engine = AudioEngine::instance();
+        // the editor in the background (an AI assistant working while the user does something else) is silent
+        engine.setMuted(context_->audioMuted());
         // In play mode only the client in the Game view is heard; previews always are.
         ClientHost* client = context_->playSession() ? context_->viewedClient() : nullptr;
         engine.setFocus(client ? static_cast<Owner>(&client->world()) : nullptr);

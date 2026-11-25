@@ -98,14 +98,31 @@ void EditorApp::startMcpServer() {
     mcp_->stop();
     mcpError_.clear();
     applyMcpOptions();
-    mcp_->setDiscoveryFile(options_.userDir / "mcp.json", {{"engine", pathToUtf8(options_.engineDir)}});
-    if (!s.value("enabled", true)) return;
-    const int port = std::clamp(s.value("port", static_cast<int>(mcp::kDefaultPort)), 1, 65535);
-    if (!mcp_->start(static_cast<uint16_t>(port), true, &mcpError_)) {
+    // the editor's own folder (mcp.json: the bridge's default) and the list of running editors (the bridge picks the one
+    // with a given project, docs/design/agent-mode.md)
+    std::vector<fs::path> files{options_.userDir / "mcp.json"};
+    if (!options_.sharedUserDir.empty()) files.push_back(options_.sharedUserDir / "instances" / (std::to_string(currentProcessId()) + ".json"));
+    mcp_->setDiscoveryFiles(std::move(files), discoveryInfo());
+    if (!s.value("enabled", true) && !options_.background) return;  // an editor in the background is there for its assistant
+    // the background: any free port (several editors may run), never the user's editor's
+    const int port = options_.background ? 0 : std::clamp(s.value("port", static_cast<int>(mcp::kDefaultPort)), 1, 65535);
+    if (!mcp_->start(static_cast<uint16_t>(port), !options_.background, &mcpError_)) {
         logWarn("{}", trf("AI assistants (MCP): the server could not start: {}", mcpError_));
         return;
     }
     logInfo("{}", trf("AI assistants (MCP): {}", mcp_->url()));
+}
+
+json EditorApp::discoveryInfo() const {
+    return {{"engine", pathToUtf8(options_.engineDir)},
+            {"project", projectOpen_ ? pathToUtf8(project_.root) : std::string()},
+            {"projectName", projectOpen_ ? project_.name : std::string()},
+            {"background", options_.background},
+            {"userDir", pathToUtf8(options_.userDir)}};
+}
+
+void EditorApp::updateMcpDiscovery() {
+    if (mcp_) mcp_->setDiscoveryExtra(discoveryInfo());
 }
 
 void EditorApp::applyMcpOptions() {
@@ -174,6 +191,38 @@ void EditorApp::drawMcpWindow() {
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Assistants may look at everything but change nothing (only tools marked read-only are offered)."));
+
+    // ---- the background mode (docs/design/agent-mode.md)
+    if (ImGui::CollapsingHeader(tr("Background mode"))) {
+        ImGui::TextWrapped("%s", tr("An assistant can start its own editor in the background (editor.exe --background, or the tool editor_start of "
+                                    "Engine.Tools mcp): no window, no focus taken, no sound, offscreen frames at a limited rate and a lower "
+                                    "process priority, so you can keep working or playing meanwhile."));
+        if (options_.background) {
+            ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("This editor runs in the background."));
+            ImGui::SameLine();
+            if (ImGui::SmallButton(tr("Hide the window"))) app_->hide();
+        }
+        bool changed = false;
+        int active = s.value("backgroundActiveFps", 30), idle = s.value("backgroundIdleFps", 8), unfocused = s.value("unfocusedFps", 0);
+        bool muted = s.value("backgroundMuted", true);
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::SliderInt(tr("Frames per second while busy"), &active, 5, 120)) s["backgroundActiveFps"] = active, changed = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Background: while play mode runs, a task works or the assistant calls tools."));
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::SliderInt(tr("Frames per second while idle"), &idle, 1, 30)) s["backgroundIdleFps"] = idle, changed = true;
+        if (ImGui::Checkbox(tr("Silent in the background"), &muted)) s["backgroundMuted"] = muted, changed = true;
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::SliderInt(tr("Limit while this window has no focus"), &unfocused, 0, 60, unfocused == 0 ? tr("no limit") : "%d fps"))
+            s["unfocusedFps"] = unfocused, changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("A normal editor too: fewer frames while you work in another program (0 = as many as the display shows)."));
+        if (changed) {
+            saveSettings();
+            agent_.unfocusedFps = std::clamp(s.value("unfocusedFps", 0), 0, 240);
+            if (options_.background && options_.activeFps <= 0) agent_.activeFps = std::clamp(s.value("backgroundActiveFps", 30), 5, 240);
+            if (options_.background && options_.idleFps <= 0) agent_.idleFps = std::clamp(s.value("backgroundIdleFps", 8), 1, 60);
+        }
+    }
 
     if (ImGui::BeginTabBar("##mcpTabs")) {
         // ---- connecting

@@ -233,10 +233,46 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
 
 (etap 7)
 
+## 6. Jak to jest zrobione (etapy 1–2)
+
+- `VulkanContext::setOffscreen(on, w, h)`: obraz `rhi::Texture` w formacie swapchaina (`ColorAttachment |
+  TransferSrc | Sampled`), `beginFrame` bez acquire, `endFrame` z barierą do `TRANSFER_SRC` i `vkQueueSubmit` bez
+  semaforów; `readOffscreen` kopiuje go do RGBA8. Interfejs `WindowBackend::setOffscreen/readOffscreen` (WebGPU:
+  domyślnie „nie umiem”). `AppWindow::setOffscreen(on, w, h, scale)` nadpisuje `io.DisplaySize` po
+  `ImGui_ImplSDL3_NewFrame`, więc ImGui układa UI dla rozmiaru tła także przy ukrytym oknie.
+- `EditorApp::planFrame()` (AgentMode.cpp) przed każdą klatką: okno czy offscreen, blokady (dialogi, programy
+  zewnętrzne, schowek) i limit klatek; `waitForWork()` czeka na `condition_variable`, którą budzi
+  `EditorToolRegistry::setWake` przy każdym wywołaniu narzędzia na wątek główny.
+- `--background`: `lowerProcessPriority` (BELOW_NORMAL, `--eco`: EcoQoS), `suppressErrorDialogs` (`SetErrorMode`,
+  asserty CRT na stderr — w Debug assert VMA otwierał okno i wieszał zamykanie), `ME_BACKGROUND=1`,
+  `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=Never`; `AppWindowSettings::errorDialogs = false`;
+  `setCrashMessageQuiet(true)`; `ImGuiConfigFlags_NoMouseCursorChange`.
+- Dźwięk: `AudioEngine::setMuted` (głośność silnika miniaudio 0, urządzenie działa dalej), pakiet me.audio pyta
+  `EditorContext::audioMuted()` co klatkę.
+- Dialogi: `EditorContext::nativeDialogsAllowed()` / `blockedAction()`; `showOpenDialog` edytora i dialog Profilera
+  zamiast okna zapisują, czego nie otwarto i czym to zastąpić (narzędzie z argumentem ścieżki). `openUrl`,
+  `revealInFileManager`, `openWithDefaultApp`, `openInScriptEditor`: `setExternalWindowsBlocked`.
+- Etap 2: `FileLock` (`Library/editor.lock`, `FILE_FLAG_DELETE_ON_CLOSE` / `flock`) przed otwarciem projektu;
+  `McpServer::setDiscoveryFiles` zapisuje `mcp.json` i `instances/<pid>.json` (z projektem, trybem, katalogiem
+  użytkownika; podmiana pliku przez rename); w tle port 0. `Engine.Tools`: `EditorInstances` (lista, wybór po
+  projekcie, start z czekaniem na plik instancji, log edytora czytany asynchronicznie, żeby pełny potok go nie
+  zatrzymał), `StdioBridge` (`--project`, `editor_start` zawsze na liście), `editor start|list`.
+
 ## 8. Otwarte sprawy
 
-(uzupełniane w kolejnych etapach)
-
+- **WebGPU bez offscreen.** `WindowBackend::setOffscreen` jest tylko w backendzie Vulkan. Klient gry na WebGPU z
+  `--background` (etap 6) pokazuje okno bez aktywacji zamiast rysować poza ekranem. Propozycja: tekstura docelowa
+  w `me.graphics.webgpu` analogicznie do Vulkan (Dawn ma `wgpu::Texture` z `RenderAttachment | CopySrc`).
+- **Zrzut UI przy widocznym oknie** (`editor_screenshot`, etap 3) rysuje jedną klatkę offscreen w rozmiarze okna —
+  ta klatka nie trafia na ekran (na ekranie zostaje poprzednia). Niewidoczne dla użytkownika przy 60 FPS.
+- **„Przebuduj edytor ze źródeł”** czeka na zamknięcie każdego `editor.exe`, bo build nadpisuje pliki, które trzyma
+  też edytor agenta. W tle opcja jest zablokowana. Propozycja: build do osobnego katalogu i podmiana po zamknięciu.
+- **Katalog użytkownika agenta** dostaje kopię `settings.json` użytkownika przy pierwszym starcie (język, edytor
+  kodu); później się rozjeżdżają. Układ okien jest zawsze osobny.
+- **Limit klatek bez fokusu w trybie zwykłym** (Preferences > AI Assistants > Tryb w tle) jest opcją, domyślnie
+  wyłączoną — tryb zwykły bez zmian.
+- **Klient OIDC** (`me.auth.oidc`) w trybie Play w tle: proces gry dziedziczy `ME_BACKGROUND=1`; dostawca loguje
+  adres zamiast otwierać przeglądarkę (etap 6).
 - Poza zakresem: nagrywanie makr/testów UI z ręcznych działań użytkownika i odtwarzanie ich jako testów regresji;
   edytor całkowicie bez okna SDL; sterowanie innymi programami poza silnikiem.
 
@@ -245,3 +281,5 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
 | Etap | Stan |
 |---|---|
 | 0 | gotowe |
+| 1 | gotowe: `--background`, offscreen, limit klatek (zmierzone w Debug: 7,9 FPS bezczynnie przy limicie 8, GPU 0,8 ms/klatkę), priorytet BelowNormal, `--eco`, `--gpu`, cisza, blokady okien, prywatny schowek, `editor_window` |
+| 2 | gotowe: `editor_start` w moście, `Engine.Tools editor start/list`, katalog użytkownika agenta per projekt, port automatyczny, pliki instancji, blokada projektu z PID-em i adresem MCP właściciela |

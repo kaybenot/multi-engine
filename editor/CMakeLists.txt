@@ -15,6 +15,8 @@ add_library(me_editor SHARED
     src/BuiltinTools.cpp
     src/BuiltinToolsProject.cpp
     src/Screenshot.cpp
+    src/AgentMode.cpp
+    src/AgentTools.cpp
     src/McpWindow.cpp
     src/mcp/McpServer.cpp
     src/EditorPanels.cpp

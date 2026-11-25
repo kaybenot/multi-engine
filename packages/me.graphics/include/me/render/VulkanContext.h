@@ -64,6 +64,16 @@ public:
 
     void requestSwapchainRebuild() { swapchainDirty_ = true; }
 
+    // Offscreen frames (an editor without a visible window, docs/design/agent-mode.md): while on,
+    // beginFrame / endFrame draw into an image of the swapchain's format at width x height instead
+    // of the swapchain, and nothing is presented (no acquire, no present: works while the window is
+    // hidden or minimized). Off again: the swapchain is made again before the next frame.
+    void setOffscreen(bool on, uint32_t width, uint32_t height);
+    bool offscreen() const { return offscreen_; }
+    // Copies the last frame drawn offscreen into RGBA8 rows (waits for the GPU). False when no frame
+    // was drawn offscreen at the current size.
+    bool readOffscreen(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
+
     // ---- rhi::Device
     rhi::Buffer createBufferImpl(const rhi::BufferDesc& desc) override;
     void destroyBufferImpl(rhi::Buffer buffer) override;
@@ -223,6 +233,20 @@ private:
     std::vector<VkImageView> swapchainViews_;
     std::vector<VkSemaphore> renderFinished_;  // per swapchain image (safe reuse with present)
     bool swapchainDirty_ = false;
+
+    // offscreen frames (setOffscreen)
+    bool ensureOffscreenTarget();
+    void destroyOffscreenTarget();
+    bool offscreen_ = false;
+    bool offscreenDrawn_ = false;  // a frame was drawn into the image at its current size
+    VkExtent2D offscreenExtent_{};
+    rhi::Texture offscreenTexture_;
+    rhi::TextureView offscreenView_;
+    VkFramebuffer offscreenFramebuffer_ = VK_NULL_HANDLE;  // without dynamic rendering
+    // what the UI pass of the current frame draws into (a swapchain image or the offscreen image)
+    VkImageView targetView_ = VK_NULL_HANDLE;
+    VkFramebuffer targetFramebuffer_ = VK_NULL_HANDLE;
+    VkExtent2D targetExtent_{};
 
     FrameData frames_[kFramesInFlight];
     uint32_t frameIndex_ = 0;

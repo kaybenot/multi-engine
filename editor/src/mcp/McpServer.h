@@ -80,8 +80,12 @@ public:
     // "description:" and one "arg <name>: <description>" line per argument ("(required)" at the
     // end makes it required), then the text. The file name is the prompt's name.
     static std::vector<Prompt> loadPrompts(const std::filesystem::path& folder);
-    // Where the running server is written for the stdio bridge (and removed on stop).
-    void setDiscoveryFile(std::filesystem::path file, nlohmann::json extra);
+    // Where the running server is written for the stdio bridge (and removed on stop): the editor's user folder
+    // (mcp.json) and its file in the list of running editors (instances/<pid>.json, docs/design/agent-mode.md).
+    // `extra` goes into every file (engine, project, background, ...); setDiscoveryExtra rewrites them.
+    void setDiscoveryFile(std::filesystem::path file, nlohmann::json extra) { setDiscoveryFiles({std::move(file)}, std::move(extra)); }
+    void setDiscoveryFiles(std::vector<std::filesystem::path> files, nlohmann::json extra);
+    void setDiscoveryExtra(nlohmann::json extra);
 
     // Main thread, every frame: tells connected clients when the tool list changed.
     void update();
@@ -115,7 +119,7 @@ private:
     std::atomic<uint64_t> listVersion_{0};  // tools_.version() + options changes, as last announced
     uint64_t optionsVersion_ = 0;
     uint64_t seenToolsVersion_ = 0;
-    std::filesystem::path discoveryFile_;
+    std::vector<std::filesystem::path> discoveryFiles_;
     nlohmann::json discoveryExtra_;
 };
 
