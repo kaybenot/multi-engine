@@ -45,7 +45,9 @@ The assistant gets the list of tools with their descriptions. The editor's tools
 | C# scripts | `scripts_create` (from the templates), `csharp_check` (errors and the engine's rules in a second, without building), `csharp_outline` (types and members with line numbers), `csharp_find` (where something is declared and used), `scripts_build` (waits and returns the errors with file and line), `api_overview` (a map of the API of the project's packages, one line per type), `csharp_api_search` (a type with its members and examples, or a search; only the project's packages, the others on request and marked) |
 | Play mode | `play_run` (runs play mode for a while and reports errors, log and what changed; with `inputs` it plays the player from a timed sequence), `play_input` (presses, holds or releases an input action or sets an axis for a chosen client), `play_start` (with `latencyMs`, `jitterMs`, `lossPercent`: the simulated network), `play_stop`, `play_status`, `play_control` (pause, step, speed, the simulated network, which world is shown, `instance`: which map instance `server` is); the world `server` / `client0` in the scene tools |
 | View and diagnostics | `view_screenshot` (PNG of the Scene or Game view), `view_camera`, `console_read` |
-| Build | `game_build` (optionally starting the server and clients), `game_stop` |
+| The editor as data | `editor_state` (windows, dialogs with their text and buttons, tasks, new errors), `editor_ui_tree` (a window's widgets with paths), `editor_ui_action` (click, type, keys, choose, set a value — with a virtual mouse and keyboard, without the window's focus), `editor_wait`, `editor_screenshot`, `editor_window` ([Working with an AI assistant in the background](ai-in-background.md)) |
+| Input in play mode | `play_pointer` (the mouse in the Game view), `ui_interact` (an element of the game's UI by name), `pointer` steps in `play_run.inputs` |
+| Build | `game_build` (optionally starting the server and clients, `background`: without windows), `game_stop`, `game_log`, `build_client_status` / `_input` / `_ui` / `_screenshot` (clients of the built game started in the background) |
 | Server | `list_instances`, `transfer_player`, `create_instance`, `close_instance`: the map instances of play mode, or of a dedicated server the Instances window is connected to ([Servers](08-editor.md#servers-maps-and-instances)) |
 | Accounts | `list_sessions`, `ban_account`, `unban_account`, `list_bans`: who plays as which account and the bans of the same server (package me.auth) |
 | Documentation | `docs_list`, `docs_read` (this manual and the package pages); the same pages are MCP resources too (`multi-engine://docs/...`) |
@@ -69,6 +71,10 @@ The tools are made so that an assistant needs few calls and reads little:
 - **Ready-made prompts**: the server offers MCP prompts, which Claude Code shows as commands: `/mcp__multi-engine__new_feature` (a feature from plan to test), `fix_errors`, `review_scene`, `test_play`. They are Markdown files in `templates/prompts` of the engine: add your own the same way (a `---` header with `title:`, `description:` and `arg name: description (required)` lines, then the text with `{{name}}`).
 
 Every scene change made by a tool is one undo step named after the tool (Ctrl+Z in the editor, or `scene_undo`); files written, edited, moved or deleted by `file_write`, `file_edit`, `file_move` and `file_delete` are undo steps of the Project window (Ctrl+Z there, or `scene_undo` with `history` "files"; a deleted file waits in the project's trash until the project closes). The status bar briefly shows "AI: tool_name" while an assistant uses something. Clicking it opens the AI window.
+
+## Working in the background
+
+The assistant can work while you do something else: the bridge's tool `editor_start` (`Engine.Tools mcp`) starts an editor without a window, without taking the focus and without sound; the assistant reads the editor's state and UI as data and uses it with a virtual mouse. Details, taking the editor over and the limits: [Working with an AI assistant in the background](ai-in-background.md).
 
 ## Without the editor
 

@@ -1,6 +1,6 @@
 // Multi Engine editor.
 //   editor.exe [--project <folder>] [--open <file>] [--user-dir <folder>] [--validation] [--no-vsync]
-//              [--self-test undo [--report <file.json>]]
+//              [--self-test undo|agent [--report <file.json>]]
 //              [--background [--background-size WxH] [--background-fps ACTIVE[:IDLE]] [--eco]] [--gpu=auto|integrated|discrete]
 //   --background: for an AI assistant working while the user does something else (docs/design/agent-mode.md): the
 //   window is never shown or activated, frames are drawn offscreen (default 1920x1080), at most ACTIVE frames per
@@ -102,8 +102,10 @@ int main(int argc, char** argv) {
     // a self-test changes preferences on purpose: never the user's own
     if (!options.selfTest.empty() && userDirFlag.empty()) {
         std::error_code ec;
-        userDirFlag = std::filesystem::temp_directory_path(ec) / "me-undo-selftest-user";
+        userDirFlag = std::filesystem::temp_directory_path(ec) / (options.selfTest == "agent" ? "me-agent-selftest-user" : "me-undo-selftest-user");
+        if (options.selfTest == "agent") std::filesystem::remove_all(userDirFlag, ec);  // a fresh layout every time
     }
+    if (options.selfTest == "agent") options.background = true;  // the agent's self-test runs in the background
 
     // Per-user settings (%APPDATA%\MultiEngine\Editor on Windows), never inside the engine or a project.
     if (char* pref = SDL_GetPrefPath("MultiEngine", "Editor")) {

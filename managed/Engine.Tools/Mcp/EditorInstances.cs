@@ -228,9 +228,60 @@ internal static class EditorInstances
                 }.ToJsonString());
                 return 0;
             }
+            case "show":
+            case "quit":
+            {
+                // the user takes the editor back: its window on screen and in front (show), or it closes (quit)
+                string? project = option("--project");
+                var target = project is not null ? WithProject(project) : List().FirstOrDefault(i => i.Background);
+                if (target is null)
+                {
+                    Console.Error.WriteLine(project is not null ? $"No running editor has {project} open." : "No editor runs in the background.");
+                    return 1;
+                }
+                var (ok, text) = await CallToolAsync(target.Url, verb == "show" ? "editor_window" : "editor_quit",
+                    verb == "show" ? new JsonObject { ["action"] = "show", ["activate"] = true } : new JsonObject { ["unsaved"] = args.Contains("--discard") ? "discard" : "save" });
+                Console.WriteLine(text);
+                return ok ? 0 : 1;
+            }
             default:
-                Console.Error.WriteLine($"editor: unknown '{verb}' (start, list)");
+                Console.Error.WriteLine($"editor: unknown '{verb}' (start, list, show, quit)");
                 return 2;
+        }
+    }
+
+    /// <summary>One tool call on an editor's MCP endpoint (a session of its own).</summary>
+    public static async Task<(bool ok, string text)> CallToolAsync(string url, string tool, JsonObject arguments)
+    {
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(60) };
+        async Task<(HttpResponseMessage, string)> Post(JsonObject body, string? session)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json") };
+            req.Headers.Accept.ParseAdd("application/json");
+            req.Headers.Accept.ParseAdd("text/event-stream");
+            if (session is not null) req.Headers.TryAddWithoutValidation("Mcp-Session-Id", session);
+            var res = await http.SendAsync(req);
+            return (res, await res.Content.ReadAsStringAsync());
+        }
+        try
+        {
+            var (init, _) = await Post(new JsonObject
+            {
+                ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "initialize",
+                ["params"] = new JsonObject { ["protocolVersion"] = "2025-06-18", ["capabilities"] = new JsonObject(), ["clientInfo"] = new JsonObject { ["name"] = "Engine.Tools", ["version"] = "1" } },
+            }, null);
+            string? session = init.Headers.TryGetValues("Mcp-Session-Id", out var ids) ? ids.FirstOrDefault() : null;
+            await Post(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/initialized" }, session);
+            var (_, text) = await Post(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "tools/call", ["params"] = new JsonObject { ["name"] = tool, ["arguments"] = arguments } }, session);
+            var answer = JsonNode.Parse(text);
+            var result = answer?["result"];
+            string content = string.Join("\n", (result?["content"] as JsonArray ?? new JsonArray()).Select(c => c?["text"]?.GetValue<string>() ?? ""));
+            bool error = result?["isError"]?.GetValue<bool>() ?? answer?["error"] is not null;
+            return (!error, content.Length > 0 ? content : text);
+        }
+        catch (Exception e)
+        {
+            return (false, $"The editor at {url} did not answer: {e.Message}");
         }
     }
 

@@ -130,6 +130,10 @@ if /i "%ACTION%"=="test" (
         start "" /wait "%BIN%\editor.exe" --self-test undo --report "%CD%\%BUILDDIR%\undo-selftest.json"
         if errorlevel 1 ( echo BLAD: undo w oknach edytora, raport: %BUILDDIR%\undo-selftest.json & exit /b 1 )
         echo Undo w oknach edytora: OK
+        rem the agent mode: the editor in the background ^(no window^) driven through MCP ^(docs\design\agent-mode.md^)
+        start "" /wait "%BIN%\editor.exe" --self-test agent --report "%CD%\%BUILDDIR%\agent-selftest.json"
+        if errorlevel 1 ( echo BLAD: tryb agenta w tle, raport: %BUILDDIR%\agent-selftest.json & exit /b 1 )
+        echo Tryb agenta w tle: OK
     )
     rem Frame Debugger coverage: every pass, resource and pipeline of every effect readable by the debugger
     rem ^(names, labels, no native commands, GPU times^), pass groups and the tree, and the stress test of the

@@ -220,6 +220,7 @@ void EditorApp::shutdown() {
     // pending tool calls fail first (an MCP request waiting for one would hold up stopping the server)
     tools_.shutdown();
     stopMcpServer();  // no new requests
+    agentTest_.reset();  // (its thread was joined when it finished)
     screenshots_.clear();
     settings_.modules["codeEditor"] = codeEditor_.settings();
     if (projectOpen_) saveManagedWindows();  // C# windows reopen next time

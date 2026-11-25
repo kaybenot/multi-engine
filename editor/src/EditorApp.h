@@ -269,8 +269,14 @@ private:
     struct UndoSelfTest;
     std::shared_ptr<UndoSelfTest> selfTest_;  // (shared_ptr: the type is complete only in UndoSelfTest.cpp)
     int exitCode_ = 0;
-    bool prepareUndoSelfTest();  // in init(): the project to test
+    bool prepareUndoSelfTest();  // in init(): the project to test (--self-test agent: prepareAgentSelfTest)
     void undoSelfTestFrame();    // at the end of every frame
+    // ---- --self-test agent (AgentSelfTest.cpp): the background mode and the agent's tools, through MCP
+    struct AgentSelfTest;
+    std::shared_ptr<AgentSelfTest> agentTest_;
+    bool prepareAgentSelfTest();
+    void agentSelfTestFrame();  // after every frame: the report and the exit once the test thread is done
+    std::atomic<int> framesDrawn_{0};  // frames drawn so far (the self-test checks the frame limit)
     // One editor per project: Library/editor.lock while it is open (a second editor, e.g. an assistant's in the
     // background, is told who has it instead of both writing Library/ and the scene).
     FileLock projectLock_;

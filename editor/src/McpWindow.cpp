@@ -48,6 +48,12 @@ const char* kInstructions =
     "- Every scene change is one undo step (scene_undo). Save with scene_save when the user wants it kept. File tools "
     "(file_write, file_edit, file_move, file_delete) are undo steps of the Project window (scene_undo with history 'files').\n"
     "- Check your work: play_run, view_screenshot (the Scene view; view='game' for what the player sees), console_read.\n"
+    "- The user may be doing something else (even playing a full-screen game): work without their screen, mouse or keyboard. "
+    "editor_start (Engine.Tools mcp) runs an editor in the background - no window, no focus, no sound. Read the editor as data "
+    "first: editor_state (windows, dialogs with their buttons, tasks, new errors), editor_ui_tree (the widgets of a window, with "
+    "paths), then act with editor_ui_action (click, setValue, select, key ... by path); wait with editor_wait instead of polling. "
+    "Screenshots (editor_screenshot, view_screenshot) only to judge how something looks. In play mode: play_run with inputs, "
+    "play_pointer for the mouse, ui_interact for the game's UI; a built game: game_build(run, background) and build_client_*.\n"
     "- Units: metres, Y is up, angles in radians. Asset references accept project paths like 'Assets/Models/Tree.fbx'.\n"
     "- Packages (physics, rendering, database, version control, profiler, ...) add tools with their own prefixes.";
 

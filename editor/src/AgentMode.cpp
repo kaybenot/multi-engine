@@ -172,6 +172,8 @@ void EditorApp::endUiFrame() {
 }
 
 void EditorApp::afterFrame() {
+    ++framesDrawn_;
+    if (agentTest_) agentSelfTestFrame();
     if (!editorShots_.empty()) {
         std::vector<uint8_t> rgba;
         uint32_t width = 0, height = 0;

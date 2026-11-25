@@ -18,6 +18,7 @@ add_library(me_editor SHARED
     src/AgentMode.cpp
     src/AgentTools.cpp
     src/AgentInput.cpp
+    src/AgentSelfTest.cpp
     src/UiRecorder.cpp
     src/McpWindow.cpp
     src/mcp/McpServer.cpp

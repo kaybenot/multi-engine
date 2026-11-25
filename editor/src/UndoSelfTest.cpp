@@ -131,8 +131,9 @@ struct EditorApp::UndoSelfTest {
 };
 
 bool EditorApp::prepareUndoSelfTest() {
+    if (options_.selfTest == "agent") return prepareAgentSelfTest();  // AgentSelfTest.cpp
     if (options_.selfTest != "undo") {
-        logError("unknown self-test '{}' (known: undo)", options_.selfTest);
+        logError("unknown self-test '{}' (known: undo, agent)", options_.selfTest);
         return false;
     }
     selfTest_ = std::make_shared<UndoSelfTest>();

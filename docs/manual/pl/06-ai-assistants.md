@@ -45,7 +45,9 @@ Asystent dostaje listę narzędzi z opisami. Narzędzia edytora:
 | Skrypty C# | `scripts_create` (z szablonów), `csharp_check` (błędy i reguły silnika w sekundę, bez budowania), `csharp_outline` (typy i składowe z numerami linii), `csharp_find` (gdzie coś jest zadeklarowane i użyte), `scripts_build` (czeka na wynik i zwraca błędy z plikiem i linią), `api_overview` (mapa API pakietów projektu, jedna linia na typ), `csharp_api_search` (typ ze składowymi i przykładami albo wyszukiwanie; tylko pakiety projektu, reszta na żądanie, oznaczona) |
 | Tryb gry | `play_run` (uruchamia tryb gry na chwilę i zwraca błędy, log i to, co się zmieniło; z `inputs` gra za gracza według sekwencji), `play_input` (wciska, przytrzymuje, puszcza akcję wejścia albo ustawia oś wybranemu klientowi), `play_start` (z `latencyMs`, `jitterMs`, `lossPercent`: symulowana sieć), `play_stop`, `play_status`, `play_control` (pauza, krok, prędkość, symulowana sieć, który świat widać, `instance`: którą instancją mapy jest `server`); świat `server` / `client0` w narzędziach sceny |
 | Widok i diagnostyka | `view_screenshot` (PNG okna Scena albo Gra), `view_camera`, `console_read` |
-| Build | `game_build` (opcjonalnie z uruchomieniem serwera i klientów), `game_stop` |
+| Edytor jako dane | `editor_state` (okna, dialogi z treścią i przyciskami, zadania, nowe błędy), `editor_ui_tree` (widżety okna ze ścieżkami), `editor_ui_action` (klik, wpisanie, klawisze, wybór, wartość — wirtualną myszą i klawiaturą, bez fokusu okna), `editor_wait`, `editor_screenshot`, `editor_window` ([Praca z asystentem AI w tle](ai-in-background.md)) |
+| Wejście w trybie gry | `play_pointer` (mysz w widoku Gra), `ui_interact` (element interfejsu gry po nazwie), kroki `pointer` w `play_run.inputs` |
+| Build | `game_build` (opcjonalnie z uruchomieniem serwera i klientów, `background`: bez okien), `game_stop`, `game_log`, `build_client_status` / `_input` / `_ui` / `_screenshot` (klienci zbudowanej gry uruchomieni w tle) |
 | Serwer | `list_instances`, `transfer_player`, `create_instance`, `close_instance`: instancje map trybu gry albo serwera dedykowanego, z którym połączone jest okno Instances ([Serwery](08-editor.md#serwery-mapy-i-instancje)) |
 | Konta | `list_sessions`, `ban_account`, `unban_account`, `list_bans`: kto gra jakim kontem i bany tego samego serwera (pakiet me.auth) |
 | Dokumentacja | `docs_list`, `docs_read` (ten podręcznik i strony pakietów); te same strony są też zasobami MCP (`multi-engine://docs/...`) |
@@ -69,6 +71,10 @@ Narzędzia są zrobione tak, żeby asystent potrzebował mało wywołań i mało
 - **Gotowe prompty**: serwer udostępnia prompty MCP, które Claude Code pokazuje jako komendy: `/mcp__multi-engine__new_feature` (funkcja od planu do testu), `fix_errors`, `review_scene`, `test_play`. To pliki Markdown w `templates/prompts` silnika: własne dodasz tak samo (nagłówek `---` z liniami `title:`, `description:` i `arg nazwa: opis (required)`, potem tekst z `{{nazwa}}`).
 
 Każda zmiana sceny z narzędzia to jeden krok cofania nazwany od narzędzia (Ctrl+Z w edytorze albo `scene_undo`); pliki zapisane, zmienione, przeniesione albo usunięte przez `file_write`, `file_edit`, `file_move` i `file_delete` to kroki okna Project (Ctrl+Z w nim albo `scene_undo` z `history` "files"; usunięty plik czeka w koszu projektu do jego zamknięcia). Pasek stanu pokazuje na chwilę „AI: nazwa_narzędzia”, gdy asystent czegoś używa. Kliknięcie otwiera okno AI.
+
+## Praca w tle
+
+Asystent może pracować, gdy Ty robisz coś innego: narzędzie `editor_start` mostu (`Engine.Tools mcp`) uruchamia edytor bez okna, bez fokusu i bez dźwięku, a stan edytora i jego interfejs asystent czyta jako dane i obsługuje wirtualną myszą. Szczegóły, przejmowanie edytora i ograniczenia: [Praca z asystentem AI w tle](ai-in-background.md).
 
 ## Bez edytora
 

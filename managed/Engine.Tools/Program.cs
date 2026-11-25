@@ -46,9 +46,13 @@ internal static class Program
 
           Engine.Tools editor start --project <folder> [--visible] [--user-dir <dir>] [--timeout <s>]
           Engine.Tools editor list
+          Engine.Tools editor show [--project <folder>]
+          Engine.Tools editor quit [--project <folder>] [--discard]
               start: an editor with the project, in the background (--visible: with its window), waiting
               until its MCP server is up; prints its pid, MCP address and settings folder as JSON. An editor
-              that already has the project open is reused. list: the running editors as JSON.
+              that already has the project open is reused. list: the running editors as JSON. show: an editor
+              in the background (the one with --project) comes onto the screen and to the front - the user takes
+              it over. quit: it closes (unsaved changes saved, --discard: dropped).
 
         <dir> of the engine defaults to the folder this tool was built into (bin/tools -> engine root); api, api-overview
         and docs take it from the project (Library/Engine.props, written by the editor) when there is one. The project is

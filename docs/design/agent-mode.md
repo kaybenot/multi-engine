@@ -231,7 +231,24 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
 
 ## 5. Pomiary
 
-(etap 7)
+Windows 11, RTX 3070, build Debug, projekt z szablonu (scena z kamerą i dokumentem UI), 10 s na pomiar; CPU to procent
+jednego rdzenia procesu edytora (`TotalProcessorTime`), FPS i czasy z `performance_stats`.
+
+| Edytor | FPS | CPU (1 rdzeń) | CPU wątku głównego / klatkę | GPU / klatkę |
+|---|---|---|---|---|
+| zwykły, okno na ekranie z fokusem, bezczynny (2560×1369) | 196 | 84,7% | 3,9 ms | 0,55 ms |
+| w tle, bezczynny (1920×1080 offscreen) | 8,1 | 7,3% | (czeka) | 2,3 ms |
+| w tle, tryb Play, 1 klient | 29,3 | 17,8% | (czeka) | 2,3 ms |
+| zbudowany klient `--background` | 29 (limit 30) | — | — | — |
+
+- Edytor w tle zużywa około 12× mniej CPU niż zwykły w bezczynności; w trybie Play limit 30 klatek trzyma grę płynną dla
+  narzędzi. Czas GPU jednej klatki w tle jest większy niż na ekranie, bo przy 8 klatkach na sekundę karta schodzi
+  z zegarami (mniej klatek, każda wolniej) — łączny czas GPU na sekundę jest ok. 5× mniejszy.
+- Self-test (`--self-test agent`) sprawdza limit: 16 klatek w 2 s bezczynności przy limicie 8 FPS.
+- Tryb zwykły: wszystkie nowe rzeczy na klatkę są stałe i tanie (`planFrame`: kilka flag okna; hooki ImGui: jeden
+  dodatkowy test wskaźnika obserwatora na element, który i tak przechodził przez hook undo; `ui::logItemText`: jeden
+  test `LogEnabled`; `UiRecorder::beginFrame`: test pustej kolejki). Pomiar A/B ze stanem sprzed zmian w Release
+  nie został zrobiony (otwarte sprawy).
 
 ## 6. Jak to jest zrobione (etapy 1–2)
 
@@ -345,6 +362,9 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
 - **Combo bez etykiety ImGui** (`BeginCombo` nie raportuje etykiety) dostaje ją z tekstu albo z wiersza właściwości.
 - **Okna pływające zasłaniające cel**: akcja kliknie w okno na wierzchu; odpowiedź mówi to (`hovered: false`,
   `mouseWasOver`). Agent może przesunąć je (`drag` paska tytułu) albo zamknąć.
+- **Pomiar A/B czasu klatki trybu zwykłego** (przed / po tych zmianach, Release, ta sama scena) nie został zrobiony: wymaga
+  drugiego pełnego builda starszej wersji. Uzasadnienie braku regresji jest analityczne (sekcja 5); do potwierdzenia
+  przy następnym pomiarze wydajności edytora.
 - Poza zakresem: nagrywanie makr/testów UI z ręcznych działań użytkownika i odtwarzanie ich jako testów regresji;
   edytor całkowicie bez okna SDL; sterowanie innymi programami poza silnikiem.
 
@@ -359,3 +379,4 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
 | 4 | gotowe: `editor_ui_action` (click, doubleClick, rightClick, hover z tooltipem, drag, scroll, type, key, select, setValue), filtr wejścia użytkownika, pasek agenta |
 | 5 | gotowe: `InputState::simulatedDevices`, `ClientHost::queueSimulated`, `play_pointer`, wskaźnik w `play_run.inputs`, `ui_interact` (click, toggle, setValue z korektą, setText, select, focus, navigate), błąd zamiast cichego wypchnięcia przy 8 akcjach |
 | 6 | gotowe: serwer bez konsoli z logiem (`game_log`), klient `--background --automation --log-file`, `build_client_status/input/ui/screenshot`, `game_build(background)`, `game_stop` |
+| 7 | gotowe: `--self-test agent` w `build.bat test` (12 sprawdzeń przez `McpServer::handleMessage`), pomiary, instrukcje MCP i prompt `work_in_background`, `Engine.Tools editor show/quit`, dokumentacja PL/EN „Praca z asystentem AI w tle” |
