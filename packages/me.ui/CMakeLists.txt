@@ -39,6 +39,7 @@ me_add_package(
         src/UiDebugHud.cpp
         src/UiExports.cpp
         src/UiPackage.cpp
+        src/UiAutomation.cpp
     RUNTIME_FACTORY createUiPackage
     EDITOR_TARGET me_ui_editor
     EDITOR_SOURCES editor/UiEditor.cpp editor/UiBuilder.cpp editor/UiBuilderPanels.cpp

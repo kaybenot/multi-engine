@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <ctime>
 #include <cstdlib>
@@ -158,19 +159,53 @@ ChildProcess::~ChildProcess() {
 }
 
 bool ChildProcess::start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& workingDir, bool newConsole,
-                         std::string* error) {
+                         std::string* error, std::function<void(std::string_view)> onLine) {
     std::wstring cmd = L"\"" + exe.wstring() + L"\"";
     for (const auto& a : args) cmd += L" \"" + widen(a) + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     std::wstring dir = workingDir.wstring();
-    if (!CreateProcessW(exe.wstring().c_str(), cmd.data(), nullptr, nullptr, FALSE, newConsole ? CREATE_NEW_CONSOLE : 0, nullptr,
-                        dir.c_str(), &si, &pi)) {
+    HANDLE readPipe = nullptr, writePipe = nullptr;
+    DWORD flags = newConsole ? CREATE_NEW_CONSOLE : 0;
+    if (onLine) {  // its output to us, no window
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) {
+            if (error) *error = "CreatePipe failed";
+            return false;
+        }
+        SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = writePipe;
+        si.hStdError = writePipe;
+        si.hStdInput = nullptr;
+        flags = CREATE_NO_WINDOW;
+    }
+    if (!CreateProcessW(exe.wstring().c_str(), cmd.data(), nullptr, nullptr, onLine ? TRUE : FALSE, flags, nullptr, dir.c_str(), &si, &pi)) {
         if (error) *error = "CreateProcess failed (" + std::to_string(GetLastError()) + ")";
+        if (readPipe) CloseHandle(readPipe), CloseHandle(writePipe);
         return false;
     }
     CloseHandle(pi.hThread);
+    if (onLine) {
+        CloseHandle(writePipe);
+        std::thread([readPipe, onLine = std::move(onLine)] {  // until the process (and every handle to the pipe) is gone
+            std::string pending;
+            char buffer[4096];
+            DWORD got = 0;
+            while (ReadFile(readPipe, buffer, sizeof(buffer), &got, nullptr) && got > 0) {
+                pending.append(buffer, got);
+                for (size_t nl; (nl = pending.find('\n')) != std::string::npos;) {
+                    std::string_view line(pending.data(), nl);
+                    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+                    onLine(line);
+                    pending.erase(0, nl + 1);
+                }
+            }
+            if (!pending.empty()) onLine(pending);
+            CloseHandle(readPipe);
+        }).detach();
+    }
     if (handle_) CloseHandle(static_cast<HANDLE>(handle_));
     handle_ = pi.hProcess;
     return true;
@@ -390,13 +425,24 @@ int runCaptured(const std::string& commandLine, const std::function<void(std::st
 ChildProcess::~ChildProcess() = default;
 
 bool ChildProcess::start(const fs::path& exe, const std::vector<std::string>& args, const fs::path& workingDir, bool,
-                         std::string* error) {
+                         std::string* error, std::function<void(std::string_view)> onLine) {
+    int out[2] = {-1, -1};
+    if (onLine && pipe(out) != 0) {
+        if (error) *error = "pipe failed";
+        return false;
+    }
     pid_t pid = fork();
     if (pid < 0) {
         if (error) *error = "fork failed";
         return false;
     }
     if (pid == 0) {
+        if (out[1] >= 0) {
+            dup2(out[1], 1);
+            dup2(out[1], 2);
+            close(out[0]);
+            close(out[1]);
+        }
         if (chdir(workingDir.c_str()) != 0) _exit(127);
         std::vector<char*> argv;
         std::string program = exe.string();
@@ -408,6 +454,23 @@ bool ChildProcess::start(const fs::path& exe, const std::vector<std::string>& ar
         _exit(127);
     }
     handle_ = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
+    if (out[1] >= 0) {
+        close(out[1]);
+        std::thread([fd = out[0], onLine = std::move(onLine)] {
+            std::string pending;
+            char buffer[4096];
+            ssize_t got = 0;
+            while ((got = read(fd, buffer, sizeof(buffer))) > 0) {
+                pending.append(buffer, static_cast<size_t>(got));
+                for (size_t nl; (nl = pending.find('\n')) != std::string::npos;) {
+                    onLine(std::string_view(pending.data(), nl));
+                    pending.erase(0, nl + 1);
+                }
+            }
+            if (!pending.empty()) onLine(pending);
+            close(fd);
+        }).detach();
+    }
     return true;
 }
 

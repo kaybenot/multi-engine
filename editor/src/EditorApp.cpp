@@ -1374,6 +1374,10 @@ void EditorApp::update(float dt) {
             continue;
         }
         logInfo("{}", trf("{} exited (code {})", it->label, it->process->exitCode()));
+        if (it->clientIndex >= 0) {
+            std::lock_guard lock(clientEndpointsMutex_);
+            clientEndpoints_.erase(it->clientIndex);
+        }
         it = running_.erase(it);
     }
 

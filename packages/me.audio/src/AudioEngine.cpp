@@ -18,6 +18,7 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <random>
@@ -172,7 +173,12 @@ std::string toUtf8(const fs::path& p) {
 
 struct AudioEngine::Impl {
     bool running = false;
-    bool muted = false;  // setMuted: the engine's output volume is 0
+    // setMuted: the engine's output volume is 0. A process started for an AI assistant in the background (ME_BACKGROUND=1:
+    // the editor with --background and the games it starts) begins silent.
+    bool muted = [] {
+        const char* background = std::getenv("ME_BACKGROUND");
+        return background && background[0] == '1';
+    }();
     bool noDevice = false;
     ma_engine engine{};
     ma_uint32 rate = 48000;

@@ -1311,11 +1311,15 @@ void EditorApp::registerPlayTools() {
             "Builds the game like File > Build: scripts, then a dedicated server folder and a client folder under Builds/<Platform>/ "
             "(Project Settings > Player > Game type: singleplayer builds only the client, which runs the server itself; both builds the "
             "client with a local server and the dedicated server). Waits for the result. With run = true it then starts the server "
-            "(if the game has one) and the clients (separate processes).",
+            "(if the game has one) and the clients (separate processes). background (default: true when the editor itself runs in "
+            "the background): no windows at all - the server without a console (its output: game_log), the clients hidden, drawing "
+            "offscreen, silent, at a lower priority, each with an automation endpoint the build_client_* tools use (status, input, "
+            "pointer, UI, screenshots). game_stop ends them.",
         .input = ToolSchema()
                      .boolean("run", "Start the server and clients afterwards (default false)")
                      .choice("platform", "Target platform (default: as set in Build Settings)", {"Windows", "Linux", "macOS"})
-                     .boolean("serverOnly", "Only the dedicated server"),
+                     .boolean("serverOnly", "Only the dedicated server")
+                     .boolean("background", "run: without windows, for testing (default: as the editor runs)"),
         .timeoutSeconds = 1800,
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
@@ -1337,6 +1341,7 @@ void EditorApp::registerPlayTools() {
                     if (edit_.file().empty()) throw ToolError("The scene is unsaved and has no file: scene_save with a path first.");
                     if (!saveScene()) throw ToolError("The scene could not be saved.");
                 }
+                gameInBackground_ = args.boolean("background", options_.background);
                 startGameBuild(args.boolean("run", false));
                 if (gameBuildState_.load() != 1 && !buildAfterScripts_) throw ToolError("The build did not start (see console_read).");
                 ToolReply reply = call.defer();
@@ -1354,7 +1359,8 @@ void EditorApp::registerPlayTools() {
     tools_.add({
         .name = "game_stop",
         .title = "Stop running game",
-        .description = "Stops the game server and clients started by game_build(run = true) or Build And Run.",
+        .description = "Stops the game server and clients started by game_build(run = true) or Build And Run (also those running in the "
+                       "background).",
         .handler =
             [this](const ToolArgs&, ToolCall&) {
                 const size_t count = running_.size();

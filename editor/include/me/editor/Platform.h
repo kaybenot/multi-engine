@@ -63,8 +63,10 @@ public:
     ChildProcess& operator=(const ChildProcess&) = delete;
 
     // newConsole: give it its own console window (the server prints its log there).
+    // onLine (not empty): no window at all; stdout + stderr come line by line to onLine, on a thread of their own, until
+    // the process ends (the background, docs/design/agent-mode.md).
     bool start(const std::filesystem::path& exe, const std::vector<std::string>& args, const std::filesystem::path& workingDir,
-               bool newConsole, std::string* error = nullptr);
+               bool newConsole, std::string* error = nullptr, std::function<void(std::string_view)> onLine = {});
     bool running();
     int exitCode() const { return exitCode_; }
     void terminate();

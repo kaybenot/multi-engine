@@ -180,7 +180,17 @@ void EditorApp::runServer() {
     game.server = true;
     game.process = std::make_unique<ChildProcess>();
     std::string error;
-    if (!game.process->start(out.serverExe, {}, out.serverExe.parent_path(), true, &error)) {
+    // the background: no console window, its output kept for game_log (docs/design/agent-mode.md)
+    std::function<void(std::string_view)> capture;
+    if (gameInBackground_ || options_.background) {
+        game.log = std::make_shared<GameLog>();
+        capture = [log = game.log](std::string_view line) {
+            std::lock_guard lock(log->mutex);
+            log->lines.emplace_back(line);
+            while (log->lines.size() > 4000) log->lines.pop_front();
+        };
+    }
+    if (!game.process->start(out.serverExe, {}, out.serverExe.parent_path(), !capture, &error, capture)) {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.serverExe.filename()), error));
         return;
     }
@@ -213,9 +223,32 @@ void EditorApp::runClient(const std::string& graphics) {
         if (space == std::string::npos) break;
         from = space + 1;
     }
-    if (!game.process->start(out.clientExe, args, out.clientExe.parent_path(), false, &error)) {
+    // the background: no window (offscreen frames), silent, an automation endpoint for build_client_*, its own log file
+    if (gameInBackground_ || options_.background) {
+        const fs::path folder = project_.libraryDir() / "Automation" / "clients";
+        std::error_code mk;
+        fs::create_directories(folder, mk);
+        game.clientIndex = clients;
+        game.automationFile = folder / ("client" + std::to_string(clients) + ".json");
+        game.logFile = folder / ("client" + std::to_string(clients) + ".log");
+        fs::remove(game.automationFile, mk);
+        args.insert(args.end(), {"--background", "--automation", pathToUtf8(game.automationFile), "--log-file", pathToUtf8(game.logFile)});
+        game.log = std::make_shared<GameLog>();
+    }
+    std::function<void(std::string_view)> capture;
+    if (game.log)
+        capture = [log = game.log](std::string_view line) {
+            std::lock_guard lock(log->mutex);
+            log->lines.emplace_back(line);
+            while (log->lines.size() > 4000) log->lines.pop_front();
+        };
+    if (!game.process->start(out.clientExe, args, out.clientExe.parent_path(), false, &error, capture)) {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.clientExe.filename()), error));
         return;
+    }
+    if (game.clientIndex >= 0) {
+        std::lock_guard lock(clientEndpointsMutex_);
+        clientEndpoints_[game.clientIndex] = game.automationFile;
     }
     running_.push_back(std::move(game));
 }
@@ -223,6 +256,8 @@ void EditorApp::runClient(const std::string& graphics) {
 void EditorApp::stopGame() {
     for (RunningGame& g : running_) g.process->terminate();
     running_.clear();
+    std::lock_guard lock(clientEndpointsMutex_);
+    clientEndpoints_.clear();
 }
 
 void EditorApp::rebuildEditorFromSource() {

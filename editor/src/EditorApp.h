@@ -373,11 +373,25 @@ private:
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };
     static constexpr int kDialogKinds = 5;
+    struct GameLog {  // the captured output of a game process started in the background
+        std::mutex mutex;
+        std::deque<std::string> lines;
+    };
     struct RunningGame {  // server / client started from the editor
         std::string label;
         std::unique_ptr<ChildProcess> process;
         bool server = false;
+        // the background (docs/design/agent-mode.md): no windows; the server's output captured, a client's log file and
+        // its automation endpoint (build_client_* tools)
+        std::shared_ptr<GameLog> log;
+        std::filesystem::path logFile, automationFile;
+        int clientIndex = -1;
     };
+    bool gameInBackground_ = false;  // game_build(background): the next Run starts the game without windows
+    // build_client_* (worker threads): the automation files of the running clients, by client index
+    std::mutex clientEndpointsMutex_;
+    std::map<int, std::filesystem::path> clientEndpoints_;
+    void registerBuiltClientTools();  // AgentTools.cpp
     struct DialogRequest {
         EditorApp* app;
         DialogKind kind;

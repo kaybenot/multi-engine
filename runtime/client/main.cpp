@@ -29,6 +29,12 @@
 // --user-data: where Prefs (C#) are stored instead of the player's user folder, e.g. to run
 // several clients on one machine with different settings.
 //
+// --background [--background-size WxH] [--background-fps N]: for an AI assistant testing the game while the user does
+// something else (docs/design/agent-mode.md): the window is never shown or activated, frames are drawn offscreen (Vulkan;
+// WebGPU shows the window without activating it), at most N frames per second (default 30), below-normal priority,
+// silent. --automation FILE: tools drive the client through a local endpoint whose port and token go into FILE
+// (Automation.h); without it nothing listens.
+//
 // --tier: the renderer tier (docs/design/rhi.md). auto (default): Full when the graphics card has
 // everything for it, else Compat; compat: the Compat tier on any card (testing how the game looks
 // there); full: only Full (fails on cards without it). --rhi: the graphics API: Vulkan, or WebGPU through
@@ -55,6 +61,11 @@
 // is not there (yet).
 #include <fstream>
 #include <chrono>
+#include <thread>
+#include <algorithm>
+#include <cstdio>
+
+#include "Automation.h"
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -155,19 +166,33 @@ void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
 int main(int argc, char** argv) {
     me::profiling::setThreadName("Main");
     SDL_SetMainReady();
+    // --background / --automation / --log-file (an AI assistant's tools, docs/design/agent-mode.md): read first, the
+    // process and the log are set up before anything else
+    bool background = false;
+    int backgroundWidth = 1280, backgroundHeight = 720, backgroundFps = 30;
+    std::filesystem::path automationFile, logFileArg;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--background") == 0) background = true;
+        else if (std::strcmp(argv[i], "--background-size") == 0 && i + 1 < argc) std::sscanf(argv[++i], "%dx%d", &backgroundWidth, &backgroundHeight);
+        else if (std::strcmp(argv[i], "--background-fps") == 0 && i + 1 < argc) backgroundFps = std::clamp(std::atoi(argv[++i]), 1, 240);
+        else if (std::strcmp(argv[i], "--automation") == 0 && i + 1 < argc) automationFile = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[++i])));
+        else if (std::strcmp(argv[i], "--log-file") == 0 && i + 1 < argc) logFileArg = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[++i])));
+    }
+    if (background) prepareBackgroundProcess();
     // a game client has no console: its log goes into client.log next to the game (or the temp folder when the
-    // game's folder is read-only), so a player can send it when something goes wrong
+    // game's folder is read-only), so a player can send it when something goes wrong; --log-file: there instead
     {
         auto utf8 = [](const std::filesystem::path& p) { const std::u8string s = p.u8string(); return std::string(s.begin(), s.end()); };
         std::error_code ec;
-        if (!setLogFile(utf8(executableDirectory() / "client.log").c_str()))
-            setLogFile(utf8(std::filesystem::temp_directory_path(ec) / "client.log").c_str());
+        if (logFileArg.empty() || !setLogFile(utf8(logFileArg).c_str()))
+            if (!setLogFile(utf8(executableDirectory() / "client.log").c_str()))
+                setLogFile(utf8(std::filesystem::temp_directory_path(ec) / "client.log").c_str());
     }
     GameRuntime game;
     std::string error;
     if (!game.load(executableDirectory(), kContextClient, &error, GameRuntime::managedArgs(argc, argv))) {
         logError("cannot start: {}", error);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game", error.c_str(), nullptr);
+        if (!background) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game", error.c_str(), nullptr);
         return 1;
     }
 
@@ -257,6 +282,12 @@ int main(int argc, char** argv) {
     }
 
     render::AppWindow app;
+    if (background) {  // nothing shows: the size of the offscreen frames, no message boxes
+        settings.fullscreen = false;
+        settings.width = std::clamp(backgroundWidth, 320, 8192);
+        settings.height = std::clamp(backgroundHeight, 240, 8192);
+        settings.errorDialogs = false;
+    }
     if (!app.init(settings, &error)) return 1;  // logged and shown to the player
     render::SceneRenderer renderer;
     if (!renderer.init(app.device(), settings.shaderDirectory, &error)) {
@@ -281,7 +312,17 @@ int main(int argc, char** argv) {
     render::GameWarmup warmup;
     warmup.init({&renderer, &game.maps(), &game.assets(), game.directory() / "Content", game.directory() / "Content" / "PipelineKeys.txt",
                  rendering.shaderWarmup, false, game.directory() / "Content" / "SpawnedPrefabs.txt"});
-    app.show();
+    if (!background) {
+        app.show();
+    } else if (!app.setOffscreen(true, settings.width, settings.height, 1.0f)) {
+        logWarn("--background: this graphics API cannot draw offscreen: the window is shown without taking the focus");
+        app.show(false);
+    }
+    ClientAutomation automation;  // --automation: the tools' endpoint (nothing without the flag)
+    if (!automationFile.empty())
+        if (std::string automationError; !automation.start(automationFile, background, &automationError))
+            logError("--automation: {}", automationError);
+    float viewPixelsW = static_cast<float>(settings.width), viewPixelsH = static_cast<float>(settings.height);
 
     // The client part of a map (its ClientOnly and Static entities: the camera, the level): the map
     // players start in right away, others when the server moves the player there.
@@ -307,7 +348,7 @@ int main(int argc, char** argv) {
 
     InputState input;
     input.clear();
-    input.focused = 1;
+    input.focused = background ? 0 : 1;  // the background: the player's devices never reach it (tools simulate theirs)
     render::InputCollector inputCollector;
     std::vector<render::DrawItem> items;
     double time = 0;
@@ -364,7 +405,7 @@ int main(int argc, char** argv) {
     while (app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
         inputCollector.handleEvent(e, input);
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) input.focused = 1;
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED && !background) input.focused = 1;
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {  // everything held goes up: no stuck keys
             input.releaseAll();
             input.focused = 0;
@@ -396,9 +437,11 @@ int main(int argc, char** argv) {
             }
         }
 
+        const auto frameStart = std::chrono::steady_clock::now();
+        if (automation.running()) automation.pump(session.client(), viewPixelsW, viewPixelsH, ImGui::GetIO().Framerate);  // before the game: input
         {  // --- network + game code
             ME_PROFILE_SCOPE("Game update");
-            {
+            if (!background) {
                 float mx = 0, my = 0;
                 int pw = 0, ph = 0;
                 SDL_GetMouseState(&mx, &my);
@@ -412,8 +455,10 @@ int main(int argc, char** argv) {
                 input.cursorLocked = 0;
                 input.textInput = 0;
             }
-            inputCollector.applyCursor(app.window(), input);  // the game asked for mouse look (Input.CursorLocked)
-            inputCollector.applyTextInput(app.window(), input);  // a text field of the game's UI has focus
+            if (!background) {  // never the user's cursor or IME from the background
+                inputCollector.applyCursor(app.window(), input);  // the game asked for mouse look (Input.CursorLocked)
+                inputCollector.applyTextInput(app.window(), input);  // a text field of the game's UI has focus
+            }
             input.endFrame();
         }
 
@@ -429,6 +474,8 @@ int main(int argc, char** argv) {
         ImGuiViewport* vp = ImGui::GetMainViewport();
         uint32_t width = static_cast<uint32_t>(vp->Size.x * vp->FramebufferScale.x);
         uint32_t height = static_cast<uint32_t>(vp->Size.y * vp->FramebufferScale.y);
+        viewPixelsW = static_cast<float>(width);  // the simulated pointer's units (InputState::mouseX)
+        viewPixelsH = static_cast<float>(height);
         renderer.ensureTarget(std::max(width, 1u), std::max(height, 1u));
         const uint64_t texture = app.sceneTexture(renderer.colorView());
         ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(static_cast<ImTextureID>(texture)), vp->Pos,
@@ -532,6 +579,12 @@ int main(int argc, char** argv) {
             }
         });
         if (warmupFrame) warmup.warmupFrameDone();
+        if (automation.running()) automation.afterFrame(app);  // screenshots read this frame
+        if (background) {  // the frame limit: the user's own programs keep the machine
+            const auto budget = std::chrono::microseconds(1000000 / backgroundFps);
+            const auto spent = std::chrono::steady_clock::now() - frameStart;
+            if (spent < budget) std::this_thread::sleep_for(budget - spent);
+        }
         if (!recorded.empty() && perf::frames() % 600 == 0) {  // about every 10 s
             if (std::string err; !render::appendPipelineKeys(recordPipelines, recorded, &err)) logWarn("--record-pipelines: {}", err);
             recorded.clear();
@@ -541,6 +594,7 @@ int main(int argc, char** argv) {
         setLastFrameStats({rs.gpuMs, rs.drawCalls, rs.triangles});  // C#: GraphicsSettings.LastFrame
     }
 
+    automation.stop();
     if (!recorded.empty()) render::appendPipelineKeys(recordPipelines, recorded);
     warmup.shutdown();
     setSessionControl(nullptr);

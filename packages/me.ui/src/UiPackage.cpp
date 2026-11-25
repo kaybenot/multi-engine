@@ -15,11 +15,18 @@
 
 namespace me {
 
+namespace ui {
+void registerUiAutomation();  // UiAutomation.cpp: ui_status / ui_interact of a game client with --automation
+void unregisterUiAutomation();
+}  // namespace ui
+
 namespace {
 
 class UiPackage final : public Package, public NetcodeHooks, public render::ViewOverlayHooks {
 public:
+    UiPackage() { ui::registerUiAutomation(); }
     ~UiPackage() override {
+        ui::unregisterUiAutomation();
         previews_.clear();
         ui::UiAssets::instance().clear();
     }

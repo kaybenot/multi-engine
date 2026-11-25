@@ -33,9 +33,16 @@ public sealed class OidcProvider : IAuthProvider
     public const string ProviderId = "oidc";
     private const string RefreshKey = "refresh";
 
-    /// <summary>Opens a URL in the player's browser (tests replace it).</summary>
+    /// <summary>Opens a URL in the player's browser (tests replace it). A process started for an AI assistant in the
+    /// background (ME_BACKGROUND=1: the editor's --background and the games it starts) only logs the address: no
+    /// browser window pops up over what the user is doing.</summary>
     public static Func<Uri, Task> OpenBrowser { get; set; } = uri =>
     {
+        if (Environment.GetEnvironmentVariable("ME_BACKGROUND") == "1")
+        {
+            Log.Info($"oidc: sign in at {uri} (not opened: the game runs in the background)");
+            return Task.CompletedTask;
+        }
         Process.Start(new ProcessStartInfo(uri.ToString()) { UseShellExecute = true })?.Dispose();
         return Task.CompletedTask;
     };

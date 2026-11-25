@@ -15,6 +15,7 @@ me_add_package(
         src/WorkerPool.cpp
         src/SimulationCells.cpp
         src/ClientHost.cpp
+        src/ClientAutomation.cpp
         src/ClientPrediction.cpp
         src/LocalServer.cpp
         src/GameSession.cpp

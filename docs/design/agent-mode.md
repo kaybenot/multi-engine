@@ -288,6 +288,31 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
 - W czasie akcji: prywatny schowek i blokada natywnych dialogów także w trybie zwykłym (agent nie obsłuży dialogu
   systemowego; odpowiedź mówi, czego nie otwarto i czym to zastąpić).
 
+## 7a. Jak to jest zrobione (etapy 5–6)
+
+- `InputState::simulatedDevices` (bity `kSimulatedPointer`, `kSimulatedKeyboard`; rozmiar 2236 → 2240, lustro C#
+  `NativeInput.SimulatedDevices`). `ClientHost::queueSimulated` trzyma kolejkę kroków (`Move`, `Button`, `Wheel`, `Key`,
+  `Text`, `Wait`, `Release`), `update()` wykonuje jeden na klatkę, `writeSimulated` (przy każdym `input()`) nadpisuje pola
+  myszy / klawiszy wartościami symulowanymi; `Release` daje zbocza puszczenia, a klatkę później oddaje urządzenia graczowi.
+- Odbiorcy: C# `Input.Update` traktuje `simulatedDevices != 0` jak fokus (urządzenia mają wtedy tylko wartości
+  symulowane), `UiWorld::processInput` czyta wskaźnik przy `focused || bit wskaźnika`, klawisze przy `focused || bit
+  klawiatury`.
+- `play_pointer` / `play_run.inputs[].pointer` (editor), `ui_interact` (me.ui editor): punkt elementu = `Doc::origin +
+  rect * Doc::scale` razy `UiWorld::inputScale()`. Suwak: jedno wciśnięcie, potem do dwóch korekt, gdy wartość odbiega
+  o więcej niż 1% zakresu (uchwyt suwaka przesuwa trafienie). `UiWorld::signalLog` (ostatnie 64 sygnały) mówi, jakie
+  zdarzenia UI poszły do gry.
+- Zbudowana gra: `ChildProcess::start(..., onLine)` — bez okna (`CREATE_NO_WINDOW`), stdout/stderr linia po linii do
+  bufora (serwer: `game_log`). Klient: `--background` (`prepareBackgroundProcess`: BELOW_NORMAL, `SetErrorMode`,
+  `ME_BACKGROUND=1`; okno nie jest pokazywane, `AppWindow::setOffscreen`, limit klatek, `input.focused = 0`, bez kursora i IME
+  systemu), `--log-file`, `--automation <plik>` (`runtime/client/Automation.*`: `HttpServer` na `127.0.0.1:0`, token z
+  pliku, żądania wykonywane na wątku głównym między klatkami, zrzut po klatce). Operacje pakietów:
+  `ClientAutomation.h` (me.netcode) — me.ui rejestruje `ui_status`, `ui_interact`, `ui_events`.
+- `AudioEngine` startuje wyciszony, gdy `ME_BACKGROUND=1` (edytor i tak ustawia wyciszenie co klatkę). OIDC w tle loguje
+  adres logowania zamiast otwierać przeglądarkę.
+- Decyzja o kanale automatyzacji: jest w każdym buildzie klienta, ale bez `--automation` nie ma gniazda ani wątku (jedno
+  porównanie argumentu przy starcie). Silnik nie ma dziś osobnego wariantu „development build”; gdy powstanie, kanał
+  powinien przejść tylko tam (otwarte sprawy).
+
 ## 8. Otwarte sprawy
 
 - **WebGPU bez offscreen.** `WindowBackend::setOffscreen` jest tylko w backendzie Vulkan. Klient gry na WebGPU z
@@ -301,8 +326,15 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
   kodu); później się rozjeżdżają. Układ okien jest zawsze osobny.
 - **Limit klatek bez fokusu w trybie zwykłym** (Preferences > AI Assistants > Tryb w tle) jest opcją, domyślnie
   wyłączoną — tryb zwykły bez zmian.
-- **Klient OIDC** (`me.auth.oidc`) w trybie Play w tle: proces gry dziedziczy `ME_BACKGROUND=1`; dostawca loguje
-  adres zamiast otwierać przeglądarkę (etap 6).
+- **Kanał automatyzacji w buildach wydaniowych.** Bez flagi nic nie słucha, ale kod jest w każdym kliencie. Propozycja:
+  wariant „development build” w Build Settings (jak `--frame-capture` / remote profiler) i kanał tylko tam.
+- **`select` w zbudowanym kliencie** to dwa wywołania endpointu (otwarcie listy, potem opcja), bo prostokąt listy jest
+  znany dopiero po jej otwarciu; `build_client_ui` robi to sam. W edytorze `ui_interact` czeka na otwarcie w jednej akcji.
+- **Fokus Game view w edytorze w tle**: po `play_start` karta Game ma fokus ImGui (`gameFocused_`), więc gra widzi
+  `HasFocus = true`; prawdziwe zdarzenia i tak nie przychodzą do ukrytego okna. Narzędzia nie zależą od tego (bity
+  symulacji).
+- **Log klienta** bez `--log-file` idzie do wspólnego `client.log` w folderze builda (dwa klienty piszą do jednego
+  pliku — stan sprzed tej zmiany). Klienci uruchamiani z edytora w tle dostają osobne pliki.
 - **Granice sekcji w drzewie widżetów** są heurystyką (ImGui nie zna końca treści nagłówka bez `TreePush`): element
   narysowany po ostatniej sekcji okna na tym samym poziomie stosu id dostaje ją w ścieżce (np. `Inspector/Camera/Add
   Component`). Akcje działają (cel jest jednoznaczny), myli się tylko opis. Propozycja: `ui::endSection()` w miejscach,
@@ -325,3 +357,5 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
 | 2 | gotowe: `editor_start` w moście, `Engine.Tools editor start/list`, katalog użytkownika agenta per projekt, port automatyczny, pliki instancji, blokada projektu z PID-em i adresem MCP właściciela |
 | 3 | gotowe: `editor_state`, `editor_ui_tree`, `editor_screenshot` (całe UI / okno, offscreen), `editor_wait`, `writeTo` |
 | 4 | gotowe: `editor_ui_action` (click, doubleClick, rightClick, hover z tooltipem, drag, scroll, type, key, select, setValue), filtr wejścia użytkownika, pasek agenta |
+| 5 | gotowe: `InputState::simulatedDevices`, `ClientHost::queueSimulated`, `play_pointer`, wskaźnik w `play_run.inputs`, `ui_interact` (click, toggle, setValue z korektą, setText, select, focus, navigate), błąd zamiast cichego wypchnięcia przy 8 akcjach |
+| 6 | gotowe: serwer bez konsoli z logiem (`game_log`), klient `--background --automation --log-file`, `build_client_status/input/ui/screenshot`, `game_build(background)`, `game_stop` |

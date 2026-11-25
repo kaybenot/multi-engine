@@ -3,6 +3,7 @@
 // (editor_screenshot), waiting on the editor's side (editor_wait).
 #include <algorithm>
 #include <fstream>
+#include <thread>
 
 #include <SDL3/SDL_video.h>
 #include <imgui.h>
@@ -11,6 +12,7 @@
 #include "EditorApp.h"
 #include "LogBuffer.h"
 #include "me/core/Log.h"
+#include "me/net/HttpServer.h"
 
 namespace me::editor {
 
@@ -525,6 +527,195 @@ void EditorApp::registerAgentTools() {
     });
 
     registerAgentActionTool();  // editor_ui_action (AgentInput.cpp)
+    registerBuiltClientTools();
+}
+
+namespace {
+
+// One request to a built client's automation endpoint (runtime/client/Automation.h). Throws ToolError.
+json askClient(const fs::path& file, json body, int timeoutMs = 25000) {
+    std::ifstream in(file);
+    const json info = json::parse(in, nullptr, false);
+    if (!info.is_object() || !info.contains("port"))
+        throw ToolError("The client's automation endpoint is not up yet (it starts with the game): try again in a moment.");
+    HttpRequest req;
+    req.method = "POST";
+    req.path = "/";
+    req.headers["authorization"] = "Bearer " + info.value("token", std::string());
+    req.headers["content-type"] = "application/json";
+    req.body = body.dump();
+    HttpResponse res;
+    std::string error;
+    if (!httpRequest("127.0.0.1", static_cast<uint16_t>(info.value("port", 0)), req, res, timeoutMs, &error))
+        throw ToolError("The client did not answer (" + error + "): has it exited? build_client_status / game_log.");
+    const json answer = json::parse(res.body, nullptr, false);
+    if (res.status != 200) throw ToolError(answer.is_object() ? answer.value("error", res.body) : res.body);
+    return answer;
+}
+
+}  // namespace
+
+void EditorApp::registerBuiltClientTools() {
+    // the endpoint file of a client (any thread)
+    auto endpoint = [this](const ToolArgs& args) {
+        const int client = static_cast<int>(args.integer("client", 0));
+        std::lock_guard lock(clientEndpointsMutex_);
+        auto it = clientEndpoints_.find(client);
+        if (it == clientEndpoints_.end()) {
+            std::string known;
+            for (const auto& [index, file] : clientEndpoints_) known += (known.empty() ? "" : ", ") + std::to_string(index);
+            throw ToolError(clientEndpoints_.empty()
+                                ? "No built client runs in the background: game_build with run = true and background = true starts them."
+                                : "No client " + std::to_string(client) + " (running: " + known + ").");
+        }
+        return it->second;
+    };
+    const char* clientArg = "Which client (0, 1, ... in the order they were started; default 0)";
+
+    tools_.add({
+        .name = "game_log",
+        .title = "Log of the built game",
+        .description = "The last lines a built game's processes wrote: the dedicated server ('server') and the clients ('client0', ...) "
+                       "started by game_build with run = true and background = true (a client also writes its own log file, read "
+                       "here). Use it to see why a client did not connect or what the server logged.",
+        .input = ToolSchema().string("process", "'server' or 'client0', 'client1', ... (default: all)").integer("lines", "How many last lines (default 60)"),
+        .readOnly = true,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                const std::string want = args.string("process", "");
+                const size_t lines = static_cast<size_t>(std::clamp<int64_t>(args.integer("lines", 60), 1, 2000));
+                json out = json::object();
+                for (const RunningGame& g : running_) {
+                    const std::string name = g.server ? "server" : g.clientIndex >= 0 ? "client" + std::to_string(g.clientIndex) : g.label;
+                    if (!want.empty() && want != name) continue;
+                    std::vector<std::string> text;
+                    if (!g.logFile.empty()) {  // a client: its log file
+                        std::ifstream in(g.logFile);
+                        for (std::string line; std::getline(in, line);) text.push_back(line);
+                    } else if (g.log) {
+                        std::lock_guard lock(g.log->mutex);
+                        text.assign(g.log->lines.begin(), g.log->lines.end());
+                    }
+                    if (text.size() > lines) text.erase(text.begin(), text.end() - static_cast<std::ptrdiff_t>(lines));
+                    out[name] = {{"running", true}, {"lines", text}};
+                    if (!g.log && g.logFile.empty()) out[name]["note"] = "started with a window (not in the background): its output is not captured";
+                }
+                if (out.empty()) throw ToolError(want.empty() ? "No game process runs (game_build with run = true)." : "No process '" + want + "'.");
+                return ToolResult::json(out);
+            },
+    });
+
+    tools_.add({
+        .name = "build_client_status",
+        .title = "Status of a built client",
+        .description = "Whether a client of the built game (started in the background by game_build) runs, is connected, which map, its "
+                       "frame rate and view size, held input actions, and the operations its automation endpoint offers.",
+        .input = ToolSchema().integer("client", clientArg),
+        .thread = ToolThread::Worker,
+        .readOnly = true,
+        .handler = [endpoint](const ToolArgs& args, ToolCall&) { return ToolResult::json(askClient(endpoint(args), {{"op", "status"}})); },
+    });
+
+    tools_.add({
+        .name = "build_client_input",
+        .title = "Input for a built client",
+        .description = "Plays the player in a client of the built game (background): an input action like play_input (action, mode "
+                       "press / hold / value / release / releaseAll, x, y, seconds), or the mouse like play_pointer with pointer = "
+                       "{action: move / click / down / up / drag / scroll / release, x, y (0..1 of the view, or pixels = true), toX, toY, "
+                       "dy, button}.",
+        .input = ToolSchema()
+                     .integer("client", clientArg)
+                     .string("action", "Input action ('Player/Jump' or 'Jump')")
+                     .choice("mode", "press (default), hold, value, release, releaseAll", {"press", "hold", "value", "release", "releaseAll"})
+                     .number("x", "value: X")
+                     .number("y", "value: Y")
+                     .number("seconds", "press / hold / value: how long")
+                     .object("pointer", "The simulated mouse instead (play_pointer's arguments)"),
+        .thread = ToolThread::Worker,
+        .handler =
+            [endpoint](const ToolArgs& args, ToolCall&) {
+                json body = args.has("pointer") ? args.get("pointer") : args.all();
+                body["op"] = args.has("pointer") ? "pointer" : "input";
+                body.erase("client");
+                return ToolResult::json(askClient(endpoint(args), body));
+            },
+    });
+
+    tools_.add({
+        .name = "build_client_ui",
+        .title = "UI of a built client",
+        .description = "The game's UI (package me.ui) in a client of the built game (background). Without action: every element with "
+                       "type, name, rect (view pixels), text, value, checked, visible, focused (like ui_status). With element + action: "
+                       "uses it like ui_interact (click, toggle, setValue, setText with submit, select with option, focus, navigate with "
+                       "direction) through the client's simulated mouse and keyboard, then answers with the element's state and the UI "
+                       "events it caused.",
+        .input = ToolSchema()
+                     .integer("client", clientArg)
+                     .string("element", "Element name or path")
+                     .choice("action", "What to do (omit to list)", {"click", "toggle", "setValue", "setText", "select", "focus", "navigate"})
+                     .number("value", "setValue")
+                     .string("text", "setText")
+                     .boolean("submit", "setText: press Enter afterwards")
+                     .property("option", {{"description", "select: text or index"}})
+                     .choice("direction", "navigate", {"up", "down", "left", "right", "submit", "cancel"})
+                     .integer("entity", "Only this UI document"),
+        .thread = ToolThread::Worker,
+        .timeoutSeconds = 40,
+        .handler =
+            [endpoint](const ToolArgs& args, ToolCall&) {
+                const fs::path file = endpoint(args);
+                if (!args.has("action")) return ToolResult::json(askClient(file, {{"op", "ui_status"}}));
+                json body = args.all();
+                body.erase("client");
+                body["op"] = "ui_interact";
+                json first = askClient(file, body);
+                const uint64_t from = first.value("lastEvent", uint64_t{0});
+                for (int again = 0; first.value("again", false) && again < 3; ++again) {  // a dropdown opened: then its option
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    first = askClient(file, body);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));  // the steps run on the client's frames
+                json status = askClient(file, {{"op", "ui_status"}});
+                json element = nullptr;
+                for (const json& doc : status.value("documents", json::array()))
+                    for (const json& e : doc.value("elements", json::array()))
+                        if (e.value("name", std::string()) == args.string("element", "")) element = e;
+                const json events = askClient(file, {{"op", "ui_events"}, {"after", from}});
+                return ToolResult::json({{"action", args.string("action")}, {"after", element}, {"uiEvents", events.value("events", json::array())}});
+            },
+    });
+
+    tools_.add({
+        .name = "build_client_screenshot",
+        .title = "Screenshot of a built client",
+        .description = "A PNG picture of what a client of the built game (started in the background by game_build) shows: the scene and "
+                       "the game's UI, drawn offscreen.",
+        .input = ToolSchema().integer("client", clientArg).integer("maxWidth", "Scale down to at most this width (default 1280)"),
+        .thread = ToolThread::Worker,
+        .readOnly = true,
+        .handler =
+            [endpoint](const ToolArgs& args, ToolCall&) {
+                const json shot = askClient(endpoint(args), {{"op", "screenshot"}, {"maxWidth", args.integer("maxWidth", 1280)}});
+                const std::string b64 = shot.value("png", std::string());
+                std::string bytes;  // base64 -> bytes
+                bytes.reserve(b64.size() * 3 / 4);
+                uint32_t acc = 0;
+                int bits = 0;
+                for (char c : b64) {
+                    int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+                    if (v < 0) continue;
+                    acc = (acc << 6) | static_cast<uint32_t>(v);
+                    bits += 6;
+                    if (bits >= 8) {
+                        bits -= 8;
+                        bytes.push_back(static_cast<char>((acc >> bits) & 0xFF));
+                    }
+                }
+                return ToolResult::image(std::move(bytes), "image/png",
+                                         std::to_string(shot.value("width", 0)) + "x" + std::to_string(shot.value("height", 0)) + " PNG of client" +
+                                             std::to_string(args.integer("client", 0)) + " of the built game");
+            },
+    });
 }
 
 }  // namespace me::editor
