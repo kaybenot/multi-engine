@@ -1,0 +1,102 @@
+#pragma once
+// Offscreen previews of animations: a skinned model posed by a clip or a blend tree, drawn by a
+// SceneRenderer of its own on a floor (the Animation Preview window, the Inspector's small preview).
+// Like the VFX Graph's preview: draw() puts the image where the cursor is and asks for a frame; the
+// package renders it in renderOffscreen(), and only when it was drawn this frame (a hidden window
+// costs nothing).
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <imgui.h>
+
+#include "me/animation/AnimationSystem.h"
+#include "me/render/SceneRenderer.h"
+
+namespace me::editor {
+
+// What poses a figure: a clip of a model file or of a .clip, or a blend tree (its clips by the
+// parameters), at a time.
+struct PreviewMotion {
+    uint64_t asset = 0;  // a model file (with `clip`), a .clip or a .blendtree
+    std::string clip;
+    float x = 0.0f, y = 0.0f;  // blend tree parameters
+    bool valid() const { return asset != 0; }
+    std::string label() const;
+};
+
+// Samples a motion on a skeleton (no world, no system): the local pose at a time in seconds (a
+// blend tree: its blended cycle, the clips in step). length(): one cycle in seconds.
+class MotionSampler {
+public:
+    void bind(const PreviewMotion& motion, std::shared_ptr<const anim::Skeleton> skeleton);
+    bool ready() const { return clip_ || tree_; }
+    float length() const;
+    void sample(float time, std::vector<anim::BoneTransform>& pose);
+    const anim::AnimationClip* clip() const { return clip_; }
+    const anim::BlendTree* tree() const { return tree_.get(); }
+    const std::vector<float>& weights() const { return weights_; }
+
+private:
+    PreviewMotion motion_;
+    std::shared_ptr<const anim::Skeleton> skeleton_;
+    std::shared_ptr<const anim::AnimationClipSet> set_;
+    const anim::AnimationClip* clip_ = nullptr;
+    std::vector<int> map_;
+    std::shared_ptr<const anim::BlendTree> tree_;
+    std::vector<std::shared_ptr<const anim::AnimationClipSet>> partSets_;
+    std::vector<const anim::AnimationClip*> parts_;
+    std::vector<std::vector<int>> partMaps_;
+    std::vector<float> weights_;
+    std::vector<anim::BoneTransform> scratch_;
+    uint64_t generation_ = 0;
+};
+
+class PosePreview {
+public:
+    ~PosePreview();
+    bool init(rhi::Device& device, render::AssetLoader loader, const char* label);
+    void shutdown();
+    bool ready() const { return renderer_ != nullptr; }
+
+    // A figure to draw this frame: the model, its pose (local, the skeleton's order), where it stands.
+    struct Figure {
+        uint64_t model = 0;
+        std::shared_ptr<const anim::Skeleton> skeleton;
+        std::vector<anim::BoneTransform> pose;
+        Vec3 offset;
+        bool tinted = false;  // drawn tinted (the second of a comparison)
+    };
+    std::vector<Figure> figures;
+
+    // Draws the image at the cursor (orbit: drag, zoom: wheel, middle drag: up / down); overlays are
+    // drawn on it afterwards with project().
+    void draw(ImVec2 size);
+    void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex);
+    // World point -> screen point on the last drawn image (false: behind the camera).
+    bool project(Vec3 p, ImVec2& out) const;
+    // A figure's bone in world space (model space moved by its offset).
+    static Vec3 bonePosition(const Figure& f, const std::vector<anim::Mat34>& model, int bone) { return model[static_cast<size_t>(bone)].translation() + f.offset; }
+    void frame(Vec3 center, float radius);  // the camera looks at this
+    void invalidateAsset(uint64_t asset);
+    float lastRenderMs() const { return renderMs_; }  // CPU time of the last render (recording)
+    uint64_t renders() const { return renders_; }      // frames rendered so far (none while hidden)
+    bool ground = true;
+
+private:
+    render::SceneView makeView() const;
+    rhi::Device* device_ = nullptr;
+    std::unique_ptr<render::SceneRenderer> renderer_;
+    render::MeshHandle plane_ = 0;
+    uint64_t texture_ = 0;
+    uint32_t width_ = 0, height_ = 0;
+    bool wanted_ = false;
+    ImVec2 imageMin_{}, imageSize_{};
+    float yaw_ = 0.6f, pitch_ = -0.25f, distance_ = 4.0f;
+    Vec3 target_{0, 1, 0};
+    std::vector<std::vector<float>> palettes_;  // per figure, kept alive while the frame renders
+    float renderMs_ = 0.0f;
+    uint64_t renders_ = 0;
+};
+
+}  // namespace me::editor

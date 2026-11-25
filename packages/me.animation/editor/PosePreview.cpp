@@ -1,0 +1,255 @@
+#include "PosePreview.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+#include "me/assets/Material.h"
+#include "me/assets/Mesh.h"
+#include "me/core/Log.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/render/AppWindow.h"
+#include "me/render/WorldView.h"
+#include "me/rendering/RenderComponents.h"
+
+namespace me::editor {
+using namespace me::anim;
+
+std::string PreviewMotion::label() const {
+    const AssetDatabase* db = activeAssets();
+    std::string file = db ? db->displayName(asset) : AssetDatabase::idToString(asset);
+    return clip.empty() ? file : clip + "  (" + file + ")";
+}
+
+// ============================================================================ sampling without a world
+
+void MotionSampler::bind(const PreviewMotion& motion, std::shared_ptr<const Skeleton> skeleton) {
+    AnimationAssets& assets = AnimationAssets::instance();
+    motion_ = motion;
+    skeleton_ = std::move(skeleton);
+    generation_ = assets.generation();
+    clip_ = nullptr;
+    set_.reset();
+    tree_.reset();
+    parts_.clear();
+    partSets_.clear();
+    partMaps_.clear();
+    if (!motion.valid()) return;
+    auto clipOf = [&](uint64_t asset, const std::string& name, std::shared_ptr<const AnimationClipSet>& set) -> const AnimationClip* {
+        set = assets.clips(asset, ClipLoad::All);
+        if (!set || set->clips.empty()) return nullptr;
+        return name.empty() ? &set->clips.front() : set->find(name);
+    };
+    if ((tree_ = assets.blendTree(motion.asset))) {
+        for (const BlendMotion& m : tree_->motions) {
+            partSets_.emplace_back();
+            parts_.push_back(clipOf(m.model, m.clip, partSets_.back()));
+            partMaps_.push_back(parts_.back() && skeleton_ ? mapTracks(*parts_.back(), *skeleton_) : std::vector<int>{});
+        }
+        return;
+    }
+    clip_ = clipOf(motion.asset, motion.clip, set_);
+    if (clip_ && skeleton_) map_ = mapTracks(*clip_, *skeleton_);
+}
+
+float MotionSampler::length() const {
+    if (clip_) return clip_->duration;
+    if (!tree_) return 0.0f;
+    std::vector<float> w;
+    blendWeights(*tree_, motion_.x, motion_.y, w);
+    float cycle = 0.0f, used = 0.0f;
+    for (size_t i = 0; i < parts_.size() && i < w.size(); ++i) {
+        if (!parts_[i] || w[i] <= 0.0f) continue;
+        cycle += w[i] * parts_[i]->duration / std::max(std::fabs(tree_->motions[i].speed), 0.01f);
+        used += w[i];
+    }
+    return used > 0.0f ? cycle / used : 0.0f;
+}
+
+void MotionSampler::sample(float time, std::vector<BoneTransform>& pose) {
+    if (AnimationAssets::instance().generation() != generation_) bind(motion_, skeleton_);  // a file changed (a saved .clip)
+    if (!skeleton_) return;
+    if (clip_) {
+        sampleClip(*clip_, map_, *skeleton_, time, true, pose);
+        return;
+    }
+    pose.resize(skeleton_->bones.size());
+    for (size_t b = 0; b < pose.size(); ++b) pose[b] = skeleton_->bones[b].rest;
+    if (!tree_) return;
+    blendWeights(*tree_, motion_.x, motion_.y, weights_);
+    const float cycle = length();
+    const float phase = cycle > 0.0f ? time / cycle - std::floor(time / cycle) : 0.0f;
+    float accumulated = 0.0f;
+    for (size_t i = 0; i < parts_.size() && i < weights_.size(); ++i) {
+        const float w = weights_[i];
+        if (!parts_[i] || w <= 1e-4f) continue;
+        const float p = tree_->motions[i].speed < 0.0f ? 1.0f - phase : phase;
+        sampleClip(*parts_[i], partMaps_[i], *skeleton_, p * parts_[i]->duration, true, accumulated > 0.0f ? scratch_ : pose);
+        if (accumulated > 0.0f) {
+            const float t = w / (accumulated + w);
+            for (size_t b = 0; b < pose.size(); ++b) pose[b] = blend(pose[b], scratch_[b], t);
+        }
+        accumulated += w;
+    }
+}
+
+// ============================================================================ the renderer
+
+PosePreview::~PosePreview() { shutdown(); }
+
+bool PosePreview::init(rhi::Device& device, render::AssetLoader loader, const char* label) {
+    shutdown();
+    device_ = &device;
+    renderer_ = std::make_unique<render::SceneRenderer>();
+#ifdef ME_SHADER_DIR
+    std::string shaderDir = ME_SHADER_DIR;
+#else
+    std::string shaderDir = "shaders";
+#endif
+    if (const auto installed = installedEngineDir(); !installed.empty()) shaderDir = pathToUtf8(installed / "bin" / "shaders");
+    std::string error;
+    if (!renderer_->init(device, shaderDir, &error, 256)) {
+        logError("animation preview: {}", error);
+        renderer_.reset();
+        return false;
+    }
+    renderer_->setLabel(label);
+    renderer_->setAssetLoader(std::move(loader));
+    plane_ = renderer_->addMesh(makePlaneMesh(40.0f));
+    return true;
+}
+
+void PosePreview::shutdown() {
+    if (!renderer_) return;
+    if (texture_) {
+        const uint64_t old = texture_;
+        me::render::uiRemoveTexture(old);
+        texture_ = 0;
+    }
+    renderer_->shutdown();
+    renderer_.reset();
+    width_ = height_ = 0;
+}
+
+void PosePreview::invalidateAsset(uint64_t asset) {
+    if (renderer_) renderer_->invalidateAsset(asset);
+}
+
+void PosePreview::frame(Vec3 center, float radius) {
+    target_ = center;
+    distance_ = std::clamp(radius * 2.6f, 0.8f, 200.0f);
+}
+
+render::SceneView PosePreview::makeView() const {
+    render::SceneView view;
+    const Vec3 eye = target_ + Vec3{std::sin(yaw_) * std::cos(pitch_) * distance_, -std::sin(pitch_) * distance_, std::cos(yaw_) * std::cos(pitch_) * distance_};
+    view.view = lookAt(eye, target_, {0, 1, 0});
+    view.fovY = 0.8f;
+    view.nearPlane = 0.03f;
+    view.farPlane = 400.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(std::max(width_, 1u)) / static_cast<float>(std::max(height_, 1u)), view.nearPlane, view.farPlane);
+    view.cameraPosition = eye;
+    view.drawGrid = true;
+    view.clearColor[0] = view.clearColor[1] = view.clearColor[2] = 0.17f;
+    return view;
+}
+
+void PosePreview::draw(ImVec2 size) {
+    if (!renderer_) {
+        ImGui::Dummy(size);
+        return;
+    }
+    const uint32_t w = static_cast<uint32_t>(std::max(16.0f, size.x)), h = static_cast<uint32_t>(std::max(16.0f, size.y));
+    if (renderer_->ensureTarget(w, h) || !texture_) {
+        if (texture_) {
+            const uint64_t old = texture_;
+            me::render::uiRemoveTexture(old);
+        }
+        texture_ = me::render::uiAddTexture(renderer_->colorView());
+    }
+    width_ = w;
+    height_ = h;
+    imageMin_ = ImGui::GetCursorScreenPos();
+    imageSize_ = ImVec2(static_cast<float>(w), static_cast<float>(h));
+    ImGui::Image(ImTextureRef(static_cast<ImTextureID>(texture_)), imageSize_);
+    if (ImGui::IsItemHovered()) {
+        const ImGuiIO& io = ImGui::GetIO();
+        if (io.MouseWheel != 0) distance_ = std::clamp(distance_ * (io.MouseWheel > 0 ? 0.9f : 1.0f / 0.9f), 0.3f, 300.0f);
+        if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0) || ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0)) {
+            yaw_ -= io.MouseDelta.x * 0.01f;
+            pitch_ = std::clamp(pitch_ - io.MouseDelta.y * 0.01f, -1.5f, 1.5f);
+        }
+        if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0)) target_.y += io.MouseDelta.y * 0.002f * distance_;
+        ImGui::SetItemTooltip("%s", tr("Drag: rotate   Wheel: zoom   Middle drag: up / down"));
+    }
+    wanted_ = true;
+}
+
+bool PosePreview::project(Vec3 p, ImVec2& out) const {
+    float sx, sy, depth;
+    if (!projectToScreen(makeView().viewProj(), p, sx, sy, depth)) return false;
+    out = ImVec2(imageMin_.x + sx * imageSize_.x, imageMin_.y + sy * imageSize_.y);
+    return true;
+}
+
+void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
+    if (!renderer_ || !wanted_) return;  // not drawn this frame (hidden): nothing rendered
+    wanted_ = false;
+    const auto start = std::chrono::steady_clock::now();
+    const render::SceneView view = makeView();
+    std::vector<render::DrawItem> items;
+    if (ground) {
+        render::DrawItem item;
+        item.mesh = plane_;
+        item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 1.0f;
+        for (float& c : item.instance.color) c = 0.5f;
+        item.instance.color[3] = 1.0f;
+        items.push_back(item);
+    }
+    palettes_.resize(figures.size());
+    for (size_t i = 0; i < figures.size(); ++i) {
+        const Figure& f = figures[i];
+        if (!f.model) continue;
+        render::DrawItem item;
+        item.entity = static_cast<uint32_t>(i + 1);  // its own skinning and motion vectors
+        item.mesh = renderer_->meshFor(f.model);
+        item.instance.position[0] = f.offset.x;
+        item.instance.position[1] = f.offset.y;
+        item.instance.position[2] = f.offset.z;
+        item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 1.0f;
+        for (float& c : item.instance.color) c = 1.0f;
+        if (f.tinted) {
+            item.instance.color[0] = 0.55f, item.instance.color[1] = 0.8f, item.instance.color[2] = 1.0f;
+            item.instance.highlight = 0.6f;
+        }
+        if (f.skeleton && f.pose.size() == f.skeleton->bones.size()) {
+            std::vector<Mat34> model;
+            localToModel(*f.skeleton, f.pose, model);
+            std::vector<float>& palette = palettes_[i];
+            palette.resize(model.size() * 12);
+            for (size_t b = 0; b < model.size(); ++b) {
+                const Mat34 skin = model[b] * f.skeleton->bones[b].inverseBind;
+                std::memcpy(&palette[b * 12], skin.m, sizeof(skin.m));
+            }
+            Vec3 mn, mx;
+            if (posedBounds(*f.skeleton, model, mn, mx)) {
+                item.bones = palette.data();
+                item.boneCount = static_cast<uint32_t>(model.size());
+                item.boundsMin = mn;
+                item.boundsMax = mx;
+            }
+        }
+        Model m;
+        m.mesh = f.model;
+        m.material = static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
+        item.material = renderer_->materialFor(m.material);
+        render::appendModelItems(*renderer_, item, &m, items);
+    }
+    renderer_->render(cmd, frameIndex, view, items);
+    renderMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    ++renders_;
+}
+
+}  // namespace me::editor

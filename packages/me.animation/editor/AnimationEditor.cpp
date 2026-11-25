@@ -10,8 +10,11 @@
 
 #include "AnimationWindow.h"
 #include "AnimatorWindow.h"
+#include "InspectorPreview.h"
+#include "PreviewWindow.h"
 #include "ClipTool.h"
 #include "me/animation/ClipSource.h"
+#include "me/animation/ClipTools.h"
 #include "me/editor/EditorUi.h"
 #include "me/animation/AnimationSystem.h"
 #include "me/animation/AnimatorController.h"
@@ -110,8 +113,70 @@ public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
         animation_ = std::make_unique<AnimationWindow>(context);
+        previewWindow_ = std::make_unique<PreviewWindow>(context);
+        inspectorPreview_ = std::make_unique<InspectorPreview>(context);
     }
-    void detach() override { animation_.reset(); }  // the edit world gets its own values back
+    void detach() override {  // the edit world gets its own values back
+        animation_.reset();
+        previewWindow_.reset();
+        inspectorPreview_.reset();
+    }
+    // the previews render only when they were drawn this frame (a hidden window costs nothing)
+    void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override {
+        previewWindow_->renderOffscreen(cmd, frameIndex);
+        inspectorPreview_->renderOffscreen(cmd, frameIndex);
+    }
+    void drawAssetInspectorExtras(const AssetInfo& asset) override {
+        if (asset.type != AssetType::Model) return;
+        inspectorPreview_->drawModel(asset, *previewWindow_, context_->windowOpen("AnimationPreview"));
+        // the clip shown in the preview: corrected without touching the import, or copied out
+        const PreviewMotion& shown = inspectorPreview_->motion();
+        if (shown.asset != asset.id || shown.clip.empty()) return;
+        if (ImGui::Button(tr("Edit (correction layer)"))) editImported(asset, shown.clip);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("A .clip over this clip: its tracks correct the import, and a new import of the file keeps the corrections."));
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Extract as clip"))) extractImported(asset, shown.clip);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A .clip of its own with this clip's keys (reduced), to edit freely."));
+    }
+
+    // A correction layer (.clip with a base) over a clip of an imported model, opened in the Animation window.
+    void editImported(const AssetInfo& model, const std::string& clip) {
+        anim::ClipSource layer;
+        layer.base = {model.id, clip};
+        auto set = anim::AnimationAssets::instance().clips(model.id, anim::ClipLoad::Metadata);
+        const anim::AnimationClip* c = set ? set->find(clip) : nullptr;
+        layer.length = c ? c->duration : 1.0f;
+        layer.loop = c ? c->loops() : true;
+        const fs::path file = uniqueFile(model.path.parent_path(), clip + " (corrected)", ".clip");
+        layer.name = pathToUtf8(file.stem());
+        std::string error;
+        if (!anim::writeClipSource(file, layer, &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        openClip(file);
+    }
+
+    // A clip of an imported model as a .clip of its own (keys reduced).
+    void extractImported(const AssetInfo& model, const std::string& clip) {
+        auto set = anim::AnimationAssets::instance().clips(model.id, anim::ClipLoad::All);
+        const anim::AnimationClip* c = set ? set->find(clip) : nullptr;
+        if (!c) return;
+        anim::ClipSource source = anim::sourceFromClip(*c);
+        const anim::ReduceResult r = anim::reduceKeys(source, anim::ReduceSettings{});
+        const fs::path file = uniqueFile(model.path.parent_path(), clip, ".clip");
+        source.name = pathToUtf8(file.stem());
+        std::string error;
+        if (!anim::writeClipSource(file, source, &error)) {
+            logError("{}", error);
+            return;
+        }
+        logInfo("animation: {} ({} keys of {})", pathToUtf8(file.filename()), r.keysAfter, r.keysBefore);
+        context_->refreshAssets();
+        context_->selectFile(file);
+    }
 
     bool openAsset(const AssetInfo& asset) override {
         if (asset.type != AssetType::Animation) return false;
@@ -147,10 +212,13 @@ public:
     void windows(std::vector<WindowEntry>& out) const override {
         out.push_back({"Animator", tr("Animation"), tr("Animator")});
         out.push_back({"Animation", tr("Animation"), tr("Animation")});
+        out.push_back({"AnimationPreview", tr("Animation"), tr("Animation Preview")});
     }
     void drawWindows() override {
         bool& open = context_->windowOpen("Animator");
         if (open) animator_.drawWindow(*context_, open);
+        bool& preview = context_->windowOpen("AnimationPreview");
+        if (preview) previewWindow_->drawWindow(preview);
         bool& clips = context_->windowOpen("Animation");
         if (clips) animation_->drawWindow(clips);
         else animation_->stopPreview();  // closed: the scene shows its own values
@@ -163,6 +231,8 @@ public:
     bool drawAssetInspector(const AssetInfo& info) override {
         if (info.type != AssetType::Animation) return false;
         if (info.path.extension() == ".animator") return drawControllerInspector(info);
+        if (info.path.extension() == ".clip") return drawClipInspector(info);
+        if (info.path.extension() != ".blendtree") return false;  // .retarget, .poselib: their own windows
         if (path_ != info.path) {  // another file: (re)load it
             path_ = info.path;
             std::string error;
@@ -208,6 +278,7 @@ public:
         ImGui::SeparatorText(tr("Preview"));
         drawPreview();
         if (changed) save(path_, tree_);
+        inspectorPreview_->drawMotion(info, previewX_, previewY_, *previewWindow_, context_->windowOpen("AnimationPreview"));
         return true;
     }
 
@@ -225,7 +296,10 @@ public:
                          .integer("entity", "An entity of the open scene (the clip's self)")
                          .string("path", "The .clip, e.g. 'Assets/Animations/Door.clip'")
                          .number("time", "Seconds into the clip")
-                         .boolean("stop", "End the preview (the fields get their own values back)"),
+                         .boolean("stop", "End the preview (the fields get their own values back)")
+                         .string("previewModel", "Instead: show this skinned model (asset id) in the Animation Preview window; returns its renders so far and the CPU ms of the last one")
+                         .string("previewClip", "With previewModel: a clip of the model (or of previewClipFile)")
+                         .string("previewClipFile", "With previewModel: a .clip / .blendtree / model file (asset id) holding the clip"),
             .handler = [this](const ToolArgs& args, ToolCall&) { return runPreviewTool(args); },
         });
         tools.add({
@@ -283,6 +357,13 @@ private:
     }
 
     ToolResult runPreviewTool(const ToolArgs& args) {
+        if (args.has("previewModel")) {  // the Animation Preview window: a model and a clip, and what it costs
+            const uint64_t model = AssetDatabase::idFromString(args.string("previewModel"));
+            if (args.has("previewClipFile") || args.has("previewClip"))
+                previewWindow_->show(model, {args.has("previewClipFile") ? AssetDatabase::idFromString(args.string("previewClipFile")) : model, args.string("previewClip", "")});
+            context_->windowOpen("AnimationPreview") = true;
+            return ToolResult::json(nlohmann::json{{"renders", previewWindow_->renders()}, {"lastRenderMs", previewWindow_->lastRenderMs()}});
+        }
         if (args.boolean("stop", false)) {
             animation_->stopPreview();
             return ToolResult::json(nlohmann::json{{"stopped", true}});
@@ -405,6 +486,35 @@ private:
         }
         context_->refreshAssets();
         context_->selectFile(file);
+    }
+
+    // A .clip: what it holds, open it, its preview on a model.
+    bool drawClipInspector(const AssetInfo& info) {
+        std::error_code ec;
+        const auto stamp = fs::last_write_time(info.path, ec);
+        if (clipPath_ != info.path || stamp != clipStamp_) {
+            clipPath_ = info.path;
+            clipStamp_ = stamp;
+            clipError_.clear();
+            clipLoaded_ = anim::readClipSource(info.path, clip_, &clipError_);
+        }
+        ImGui::SeparatorText(tr("Animation Clip"));
+        if (!clipLoaded_) {
+            ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", clipError_.c_str());
+            return true;
+        }
+        if (ImGui::Button(tr("Open in the Animation window"))) openClip(info.path);
+        size_t bones = 0, fields = 0, keys = 0;
+        for (const anim::SourceTrack& t : clip_.tracks) {
+            (t.isBone() ? bones : fields) += 1;
+            for (const anim::Curve& c : t.curves) keys += c.keys.size();
+        }
+        ImGui::Text("%s: %.2f s, %s %s", tr("Length"), clip_.length, clip_.loop ? tr("loop") : tr("once"), clip_.base.valid() ? tr("(correction layer)") : "");
+        ImGui::Text("%s: %zu, %s: %zu, %s: %zu, %s: %zu", tr("Bone tracks"), bones, tr("Field tracks"), fields, tr("Keys"), keys, tr("Events"), clip_.events.size());
+        for (const std::string& p : clip_.validate()) ui::helpBox(p.c_str(), 2);
+        ui::hint(tr("Game code: Animation.Play(entity, thisClip); or the clip of an Animator state or a blend tree."));
+        if (bones) inspectorPreview_->drawMotion(info, 0.0f, 0.0f, *previewWindow_, context_->windowOpen("AnimationPreview"));
+        return true;
     }
 
     bool drawControllerInspector(const AssetInfo& info) {
@@ -672,7 +782,14 @@ private:
     std::string error_;
     float previewX_ = 0, previewY_ = 0;
     AnimatorWindow animator_;
+    fs::path clipPath_;
+    fs::file_time_type clipStamp_{};
+    anim::ClipSource clip_;
+    bool clipLoaded_ = false;
+    std::string clipError_;
     std::unique_ptr<AnimationWindow> animation_;
+    std::unique_ptr<PreviewWindow> previewWindow_;
+    std::unique_ptr<InspectorPreview> inspectorPreview_;
     fs::path controllerPath_;
     fs::file_time_type controllerStamp_{};
     anim::AnimatorController controller_;

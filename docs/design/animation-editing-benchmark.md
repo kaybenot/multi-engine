@@ -81,3 +81,16 @@ Bajty wysłane przez serwer w tickach od 3. do 38. po starcie klipu (sam ruch dr
 Kąt drzwi u klientów i u spóźnionego gracza zgadza się z serwerem w czasie interpolacji (największa różnica 0,000°,
 bo obie strony liczą ten sam wzór na tych samych próbkach). Start klipu to jedna wiadomość niezawodna
 `AnimationPlayer` (o 8 B dłuższa niż w 0.4: `startTick`, `startTime`).
+
+## Etap 3: koszt okna Animation Preview
+
+Edytor Release, RTX 3070, okno Preview 760×560 z macką (Waving Tentacles, 8 kości) grającą klip; pomiar przez
+`animation_preview` (`renders`, `lastRenderMs`):
+
+| stan okna | renderów / s | CPU na render (nagranie) |
+|---|---:|---:|
+| widoczne | ≈ 250 (edytor bez limitu klatek) | 0,03–0,05 ms |
+| karta w tle / zamknięte | 0 | 0 |
+
+Renderer okna rysuje tylko w klatce, w której okno wywołało `draw()` (wzór z podglądu VFX), więc zasłonięte okno nic
+nie kosztuje. To samo dotyczy małego podglądu w Inspektorze (rysuje się tylko, gdy zaznaczony jest plik z klipami).

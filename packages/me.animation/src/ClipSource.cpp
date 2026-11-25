@@ -9,6 +9,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
+#include "me/animation/ClipTools.h"
 #include "me/core/Log.h"
 
 namespace me::anim {
@@ -237,6 +238,13 @@ json ClipSource::toJson() const {
             if (t.side != TrackSide::Auto) tj["side"] = trackSideName(t.side);
         }
         if (t.isRotation()) tj["rotation"] = t.rotation == RotationMode::Euler ? "euler" : "quaternion";
+        if (base.valid()) {  // a correction layer's track
+            tj["mode"] = t.mode == LayerMode::Additive ? "additive" : "override";
+            if (t.weight != 1.0f) tj["weight"] = t.weight;
+            if (t.from != 0.0f) tj["from"] = t.from;
+            if (t.to >= 0.0f) tj["to"] = t.to;
+            if (t.blend != 0.2f) tj["blend"] = t.blend;
+        }
         if (t.muted) tj["muted"] = true;
         if (t.locked) tj["locked"] = true;
         if (t.hidden) tj["hidden"] = true;
@@ -261,6 +269,7 @@ json ClipSource::toJson() const {
     for (const ClipMarker& m : markers) markersJson.push_back({{"t", m.time}, {"name", m.name}});
     json j{{"version", 1},
            {"name", name},
+           {"base", base.valid() ? json{{"model", AssetDatabase::idToString(base.model)}, {"clip", base.clip}} : json(nullptr)},
            {"length", length},
            {"sampleRate", sampleRate},
            {"loop", loop},
@@ -270,6 +279,7 @@ json ClipSource::toJson() const {
            {"tracks", std::move(tracksJson)},
            {"events", std::move(eventsJson)},
            {"markers", std::move(markersJson)}};
+    if (!base.valid()) j.erase("base");
     return j;
 }
 
@@ -286,6 +296,10 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
     out.additive = j.value("additive", false);
     out.restoreAfter = j.value("afterEnd", std::string("keep")) == "restore";
     out.eventWeight = j.value("eventWeight", 0.5f);
+    if (const auto b = j.find("base"); b != j.end() && b->is_object()) {
+        out.base.model = AssetDatabase::idFromString(b->value("model", std::string()));
+        out.base.clip = b->value("clip", std::string());
+    }
     for (const json& tj : j.value("tracks", json::array())) {
         if (!tj.is_object()) continue;
         SourceTrack t;
@@ -305,6 +319,11 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
             t.side = trackSideFrom(tj.value("side", std::string("auto")));
         }
         t.rotation = tj.value("rotation", std::string("euler")) == "quaternion" ? RotationMode::Quaternion : RotationMode::Euler;
+        t.mode = tj.value("mode", std::string("additive")) == "override" ? LayerMode::Override : LayerMode::Additive;
+        t.weight = std::clamp(tj.value("weight", 1.0f), 0.0f, 1.0f);
+        t.from = tj.value("from", 0.0f);
+        t.to = tj.value("to", -1.0f);
+        t.blend = std::max(0.0f, tj.value("blend", 0.2f));
         t.muted = tj.value("muted", false);
         t.locked = tj.value("locked", false);
         t.hidden = tj.value("hidden", false);
@@ -467,6 +486,10 @@ void collapse(std::vector<T>& v, Same same) {
 }  // namespace
 
 bool compileClip(const ClipSource& source, AnimationClip& out, std::string* error) {
+    if (source.base.valid()) {
+        if (error) *error = "a correction layer: its base clip is needed (compileLayered)";
+        return false;
+    }
     if (const auto problems = source.validate(); !problems.empty()) {
         if (error) *error = problems.front();
         return false;
@@ -569,7 +592,7 @@ bool compileClipFile(const std::filesystem::path& source, const std::filesystem:
     if (!readClipSource(source, clip, error)) return false;
     AnimationClipSet set;
     set.clips.emplace_back();
-    if (!compileClip(clip, set.clips.back(), error)) {
+    if (!compileLayered(clip, projectBaseResolver(), set.clips.back(), error)) {
         if (error) *error = source.filename().string() + ": " + *error;
         return false;
     }
@@ -584,6 +607,13 @@ std::vector<uint64_t> importOutdatedClips(AssetDatabase& assets, bool force) {
         std::error_code ec;
         bool outdated = force || !std::filesystem::exists(anim, ec) || clipFileVersion(anim) < kClipFileVersion;
         if (!outdated) outdated = std::filesystem::last_write_time(info->path, ec) > std::filesystem::last_write_time(anim, ec);
+        if (!outdated) {  // a correction layer: its base was imported again (the corrections are applied to the new one)
+            ClipSource source;
+            if (readClipSource(info->path, source) && source.base.valid()) {
+                const std::filesystem::path base = assets.importedPath(source.base.model, ".anim");
+                outdated = std::filesystem::exists(base, ec) && std::filesystem::last_write_time(base, ec) > std::filesystem::last_write_time(anim, ec);
+            }
+        }
         if (!outdated) continue;
         std::string error;
         if (compileClipFile(info->path, anim, &error)) {

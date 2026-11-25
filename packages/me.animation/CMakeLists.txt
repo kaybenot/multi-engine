@@ -6,6 +6,7 @@ me_add_package(
         src/Skeleton.cpp
         src/AnimationClip.cpp
         src/ClipSource.cpp
+        src/ClipTools.cpp
         src/PropertyAnimation.cpp
         src/BlendTree.cpp
         src/AnimatorController.cpp
@@ -16,8 +17,12 @@ me_add_package(
         src/AnimationPackage.cpp
     RUNTIME_FACTORY createAnimationPackage
     EDITOR_TARGET me_animation_editor
-    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/ClipTool.cpp editor/ClipPreview.cpp editor/AnimationWindow.cpp
+    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/ClipTool.cpp editor/ClipPreview.cpp editor/AnimationWindow.cpp editor/AnimationWindowTools.cpp editor/PosePreview.cpp editor/PreviewWindow.cpp editor/InspectorPreview.cpp
     EDITOR_FACTORY createAnimationEditor)
+if(TARGET me_animation_editor)
+    # the previews' renderers (Animation Preview window, the Inspector's preview)
+    target_compile_definitions(me_animation_editor PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+endif()
 
 if(ME_BUILD_TESTS)
     add_executable(animation_tests tests/AnimationTests.cpp)

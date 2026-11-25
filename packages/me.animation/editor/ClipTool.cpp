@@ -4,6 +4,8 @@
 #include <cstring>
 
 #include "me/animation/AnimationComponents.h"
+#include "me/animation/AnimationSystem.h"
+#include "me/animation/ClipTools.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
 #include "me/editor/EditorContext.h"
@@ -175,7 +177,12 @@ ToolDesc clipTool(EditorContext*& contextRef) {
         "(auto|client|server|both), curves}; curves are [{keys: [{t, v, interp: constant|linear|cubic, tangent: clamped|auto|free|broken, "
         "in, out}]}] or short [[t, v], ...]; one curve per component (Vec3 and Euler rotations 3). 'entity' (an entity of the open "
         "scene) or 'prefab' (a prefab file) is the tree parts are looked up in. op 'fields' lists what that tree can animate. op "
-        "'sample' returns every track's values at 'time'. op 'read' returns the clip. Game code plays it with Animation.Play(entity, "
+        "'sample' returns every track's values at 'time'. op 'read' returns the clip. op 'tool' runs a tool on the clip: tool 'reduce' "
+        "(fewer keys: positionTolerance m, angleTolerance deg, valueTolerance), 'smooth' (strength 0..1, radius keys, from, to), 'fixLoop' "
+        "(frames: the end meets the start), 'trim' (from, to), 'retime' (from, to, factor), 'bake' (a correction layer or an imported clip "
+        "into a .clip of its own at 'output'). base: {model: a model file, clip: its clip} makes the clip a correction layer over an "
+        "imported clip (tracks then have mode additive|override, weight, from, to, blend); a new import of the model keeps the corrections. "
+        "Game code plays it with Animation.Play(entity, "
         "clipAssetRef) or as a state / blend tree motion; clip events arrive as AnimationEvent.";
     d.input = ToolSchema()
                   .string("path", "The .clip, e.g. 'Assets/Animations/DoorOpen.clip' (created if missing; not needed for op 'fields')")
@@ -192,7 +199,21 @@ ToolDesc clipTool(EditorContext*& contextRef) {
                   .property("addTracks", {{"type", "array"}, {"description", "Adds tracks, replacing ones with the same address"}, {"items", {{"type", "object"}}}})
                   .property("events", {{"type", "array"}, {"description", "Replaces the events"}, {"items", {{"type", "object"}}}})
                   .property("markers", {{"type", "array"}, {"description", "Replaces the markers"}, {"items", {{"type", "object"}}}})
-                  .number("time", "op sample: seconds");
+                  .number("time", "op sample: seconds")
+                  .object("base", "A correction layer: {\"model\": \"Assets/.../Run.fbx\", \"clip\": \"Run\"} (null removes it)")
+                  .choice("tool", "op tool: reduce, smooth, fixLoop, trim, retime, bake", {"reduce", "smooth", "fixLoop", "trim", "retime", "bake"})
+                  .number("positionTolerance", "reduce: meters (default 0.002)")
+                  .number("angleTolerance", "reduce: degrees (default 0.25)")
+                  .number("valueTolerance", "reduce: other values (default 0.001)")
+                  .number("strength", "smooth: 0..1 (default 0.5)")
+                  .integer("radius", "smooth: keys on each side (default 2)")
+                  .integer("frames", "fixLoop: frames the difference is spread over (default 6)")
+                  .number("from", "smooth / trim / retime: seconds (default 0)")
+                  .number("to", "smooth / trim / retime: seconds (default the end)")
+                  .number("factor", "retime: how many times faster (default 1)")
+                  .string("output", "bake: the new .clip (default '<name> (baked).clip' next to it)")
+                  .string("model", "op tool with tool 'bake' and no path: a model file whose clip ('clip') becomes a .clip")
+                  .string("clip", "With model: the clip's name");
     d.handler = [&contextRef](const ToolArgs& args, ToolCall&) -> ToolResult {
         EditorContext& context = *contextRef;
         AssetDatabase& assets = context.assets();
@@ -220,6 +241,22 @@ ToolDesc clipTool(EditorContext*& contextRef) {
             if (created.empty()) throw ToolError("an empty prefab");
             return ToolResult::json(json{{"entities", addressableFields(temp, created.front())}});
         }
+        if (op == "tool" && args.string("tool", "") == "bake" && args.has("model")) {  // an imported clip into a .clip of its own
+            const AssetInfo* info = assets.findByPath(resolvePath(context, args.string("model")));
+            if (!info) info = assets.find(AssetDatabase::idFromString(args.string("model")));
+            if (!info || info->type != AssetType::Model) throw ToolError("'" + args.string("model") + "' is not a model file");
+            auto set = AnimationAssets::instance().clips(info->id, ClipLoad::All);
+            const AnimationClip* c = set ? (args.string("clip", "").empty() ? (set->clips.empty() ? nullptr : &set->clips.front()) : set->find(args.string("clip"))) : nullptr;
+            if (!c) throw ToolError("no clip '" + args.string("clip", "") + "' in " + info->relative);
+            ClipSource baked = sourceFromClip(*c);
+            const ReduceResult r = reduceKeys(baked, ReduceSettings{});
+            const fs::path output = args.has("output") ? resolvePath(context, args.string("output")) : info->path.parent_path() / pathFromUtf8(c->name + ".clip");
+            baked.name = pathToUtf8(output.stem());
+            std::string error;
+            if (!writeClipSource(output, baked, &error)) throw ToolError(error);
+            context.refreshAssets();
+            return ToolResult::json(json{{"path", pathToUtf8(output.lexically_relative(context.project().root).generic_u8string())}, {"keysBefore", r.keysBefore}, {"keys", r.keysAfter}});
+        }
         const fs::path path = resolvePath(context, args.string("path"));
         if (path.extension() != ".clip") throw ToolError("The path must end with .clip.");
         const auto rel = path.lexically_relative(assets.assetsDir().lexically_normal());
@@ -234,6 +271,47 @@ ToolDesc clipTool(EditorContext*& contextRef) {
             throw ToolError("no such clip: " + args.string("path"));
         }
         if (op == "read") return ToolResult::json(clip.toJson());
+        if (op == "tool") {
+            const std::string tool = args.string("tool", "");
+            const float from = static_cast<float>(args.number("from", 0.0)), to = static_cast<float>(args.number("to", clip.length));
+            json out = json::object();
+            if (tool == "reduce") {
+                ReduceSettings rs;
+                rs.positionTolerance = static_cast<float>(args.number("positionTolerance", rs.positionTolerance));
+                rs.angleTolerance = static_cast<float>(args.number("angleTolerance", rs.angleTolerance));
+                rs.valueTolerance = static_cast<float>(args.number("valueTolerance", rs.valueTolerance));
+                const ReduceResult r = reduceKeys(clip, rs);
+                out = {{"keysBefore", r.keysBefore}, {"keysAfter", r.keysAfter}, {"maxPositionError", r.maxPositionError}, {"maxAngleError", r.maxAngleError},
+                       {"maxValueError", r.maxValueError}};
+            } else if (tool == "smooth") {
+                smoothKeys(clip, {}, static_cast<float>(args.number("strength", 0.5)), static_cast<int>(args.integer("radius", 2)), from, to);
+            } else if (tool == "fixLoop") {
+                fixLoop(clip, static_cast<int>(args.integer("frames", 6)));
+            } else if (tool == "trim") {
+                trimClip(clip, from, to);
+            } else if (tool == "retime") {
+                retimeRange(clip, from, to, static_cast<float>(args.number("factor", 1.0)));
+            } else if (tool == "bake") {
+                AnimationClip compiled;
+                std::string error;
+                if (!compileLayered(clip, projectBaseResolver(), compiled, &error)) throw ToolError(error);
+                ClipSource baked = sourceFromClip(compiled);
+                const ReduceResult r = reduceKeys(baked, ReduceSettings{});
+                fs::path output = args.has("output") ? resolvePath(context, args.string("output")) : path.parent_path() / pathFromUtf8(clip.name + " (baked).clip");
+                baked.name = pathToUtf8(output.stem());
+                if (!writeClipSource(output, baked, &error)) throw ToolError(error);
+                context.refreshAssets();
+                return ToolResult::json(json{{"path", pathToUtf8(output.lexically_relative(context.project().root).generic_u8string())}, {"keys", r.keysAfter}, {"tracks", baked.tracks.size()}});
+            } else {
+                throw ToolError("tool is reduce, smooth, fixLoop, trim, retime or bake");
+            }
+            std::string error;
+            if (!writeClipSource(path, clip, &error)) throw ToolError(error);
+            context.refreshAssets();
+            out["tool"] = tool;
+            out["length"] = clip.length;
+            return ToolResult::json(out);
+        }
         if (op == "sample") return ToolResult::json(json{{"time", args.number("time", 0.0)}, {"values", sampleClip(clip, static_cast<float>(args.number("time", 0.0)))}});
 
         // ---- write
@@ -246,6 +324,22 @@ ToolDesc clipTool(EditorContext*& contextRef) {
         if (args.has("afterEnd")) j["afterEnd"] = args.string("afterEnd");
         if (args.has("events")) j["events"] = args.get("events");
         if (args.has("markers")) j["markers"] = args.get("markers");
+        if (args.has("base")) {  // a correction layer over a clip of an imported model
+            const json& b = args.get("base");
+            if (b.is_null()) {
+                j.erase("base");
+            } else {
+                if (!b.is_object()) throw ToolError("base is {\"model\": ..., \"clip\": ...}");
+                const std::string ref = b.value("model", std::string());
+                AssetId model = AssetDatabase::idFromString(ref);
+                if (!model || !assets.find(model)) {
+                    const AssetInfo* info = assets.findByPath(resolvePath(context, ref));
+                    if (!info || info->type != AssetType::Model) throw ToolError("'" + ref + "' is not a model file");
+                    model = info->id;
+                }
+                j["base"] = {{"model", AssetDatabase::idToString(model)}, {"clip", b.value("clip", std::string())}};
+            }
+        }
         bool sceneChanged = false;
         auto prepare = [&](json track) {
             if (!track.is_object()) throw ToolError("Every track is an object.");

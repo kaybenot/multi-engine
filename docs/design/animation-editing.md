@@ -236,6 +236,12 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
 
 ## 9. Otwarte sprawy
 
+* Synchronizacja faz blend trees po markerach (`FootL` / `FootR`): markery są w klipach i w metadanych `.anim`, ale
+  fazy klipów drzewa nadal dzieli tylko znormalizowany czas. Propozycja: przy wiązaniu drzewa mapa faza → faza między
+  klipami z kolejnych par markerów (odcinkami liniowa), liczona raz na drzewo.
+* Porównanie „nałożone” w oknie Preview: druga siatka półprzezroczysta wymaga materiału przezroczystego w rendererze
+  dla siatek ze skinningiem (dziś: szkielet drugiego ruchu). Propozycja: tryb „ghost” w `DrawItem` (alfa + brak zapisu
+  głębi) w me.render.universal, przydatny też dla onion skin.
 * Okno Animation pokazuje klip tylko na encji zaznaczonej w świecie edycji; podgląd na wielu encjach naraz (np.
   wszystkie drzwi z tym klipem) nie jest zrobiony. Propozycja: lista encji sesji podglądu w `ClipPreview`.
 * Nagrywanie pól bez ścieżki porównuje co klatkę wszystkie animowalne pola drzewa encji (koszt edytora rośnie z liczbą
@@ -286,3 +292,29 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
   Zmiany względem planu: zmiana pola podglądanego bez nagrywania staje się jego własną wartością (scena ją zapisze),
   bo inaczej edycja w Inspektorze byłaby gubiona przy następnym kroku undo; pozowanie kości zawsze wstawia klucze
   (kości nie mają „własnej” wartości w scenie).
+* Etap 3: zrobiony — okno Animation Preview (`PreviewWindow`, `PosePreview`: własny `SceneRenderer` jak w
+  podglądzie VFX): model na podłodze z siatką, orbita, prędkość, pętla, pauza / klatka, szkielet na wierzchu,
+  ścieżka i prędkość korzenia (kość ruchu: najpłytsza z animowaną pozycją), porównanie dwóch ruchów obok siebie
+  albo nałożone, suwaki parametrów blend tree z wagami. Inspektor: modelu (nowy hak
+  `EditorPackage::drawAssetInspectorExtras`: lista klipów, gra klip pod kursorem, pauza bez kursora, dwuklik →
+  okno Preview), `.clip` (podsumowanie, otwarcie w oknie Animation, podgląd na wybranym modelu) i `.blendtree`
+  (podgląd z parametrami podglądu wag) — jeden współdzielony renderer. Tryb gry: okno Animation pokazuje klip / stan,
+  czas i wagi (klient: `AnimationSystem::playing`; serwer: czas klipu i stan maszyny z `AnimationServerSystem`), z
+  przełącznikiem „Śledź zaznaczenie”. Koszt okna Preview: patrz benchmark.
+  Zmiana względem planu: tryb „nałożone” rysuje drugi ruch jako półprzezroczysty szkielet na pierwszym, nie
+  półprzezroczystą siatkę — renderer nie ma przezroczystego materiału dla siatek ze skinningiem (dwie nieprzezroczyste
+  siatki w jednym miejscu migotałyby). „Otwarte sprawy”.
+* Etap 4: zrobiony — warstwa poprawek: `ClipSource::base` (model + klip z importu), ścieżki z trybem `additive` /
+  `override`, wagą, zakresem `from`–`to` i przejściem `blend`; `compileLayered` (`ClipTools.h`) próbkuje bazę w tempie
+  klipu i nakłada ścieżki; import `.clip` kompiluje warstwę ponownie, gdy `.anim` bazy jest nowszy (nowy import pliku
+  zachowuje poprawki). Inspektor modelu: „Edytuj (warstwa poprawek)”, „Wyodrębnij jako klip”; okno Animation:
+  ustawienia ścieżki warstwy, pozowanie kości w warstwie wstawia przesunięcia względem bazy, Narzędzia: redukcja
+  kluczy z podglądem liczby kluczy i błędu, wygładzanie, naprawa pętli, przycinanie i zmiana tempa zakresu pętli,
+  kontakty stóp (markery `FootL` / `FootR` i opcjonalny kosmetyczny event), „Zapisz jako nowy klip” (baza + warstwa
+  wypalone i zredukowane). MCP `animation_clip`: `base`, `op: tool` (reduce, smooth, fixLoop, trim, retime, bake,
+  także klip modelu → `.clip`). Testy: ponowny import bazy zachowuje poprawki, redukcja (242 → 11 kluczy, poza
+  najgorzej 0,47° i 0,81 cm przy tolerancji 0,5°), pętla ciągła w wartości i prędkości, przycinanie / tempo /
+  wygładzanie, kontakty stóp na proceduralnym szkielecie.
+  Decyzje: kość warstwy, której baza nie rusza, warstwa ustawia bezwzględnie (pozy spoczynkowej nie ma w klipie);
+  redukcja kluczy jest na krzywą (tolerancja na składową), sprawdzana co pół klatki; synchronizacja faz blend trees
+  po markerach — nie zrobiona („Otwarte sprawy”).

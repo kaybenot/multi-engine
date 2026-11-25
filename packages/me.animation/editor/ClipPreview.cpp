@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "me/animation/ClipTools.h"
 #include "me/editor/EditorContext.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
@@ -54,7 +55,7 @@ void ClipPreview::setClip(const ClipSource& source) {
     auto set = std::make_shared<AnimationClipSet>();
     set->clips.emplace_back();
     std::string error;
-    if (!compileClip(source, set->clips.back(), &error)) {
+    if (!compileLayered(source, projectBaseResolver(), set->clips.back(), &error)) {
         // a clip that does not compile yet (no keys, a bad track): show what compiles of it
         ClipSource lenient = source;
         lenient.tracks.erase(std::remove_if(lenient.tracks.begin(), lenient.tracks.end(),
@@ -62,7 +63,7 @@ void ClipPreview::setClip(const ClipSource& source) {
                              lenient.tracks.end());
         if (!(lenient.length > 0.0f)) lenient.length = 1.0f;
         set->clips.back() = AnimationClip{};
-        if (!compileClip(lenient, set->clips.back(), &error)) set->clips.clear();
+        if (!compileLayered(lenient, projectBaseResolver(), set->clips.back(), &error)) set->clips.clear();
     }
     clip_ = std::move(set);
     boneMap_.clear();

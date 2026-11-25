@@ -54,6 +54,9 @@ struct Curve {
 };
 
 enum class BoneChannel : uint8_t { Position, Rotation, Scale };
+// How a track of a correction layer (a clip with a base) changes the base: Additive adds to it (rotations
+// turn further, positions move by the value, scales multiply), Override replaces it with `weight`.
+enum class LayerMode : uint8_t { Additive, Override };
 enum class RotationMode : uint8_t { Euler, Quaternion };
 const char* boneChannelName(BoneChannel c);  // "position", "rotation", "scale"
 
@@ -74,6 +77,12 @@ struct SourceTrack {
     // x, y, z, w (motion capture).
     RotationMode rotation = RotationMode::Euler;
     std::vector<Curve> curves;  // curveCount() of them; an empty curve is not animated (0, scale 1)
+    // A correction layer's track (ClipSource::base): how it changes the base, how much and when (seconds; `to`
+    // < 0: the end), ramped in and out over `blend` seconds. Ignored by clips without a base.
+    LayerMode mode = LayerMode::Additive;
+    float weight = 1.0f;
+    float from = 0.0f, to = -1.0f;
+    float blend = 0.2f;
     bool muted = false;   // left out when compiled (the editor's mute)
     bool locked = false;  // the editor does not change its keys
     bool hidden = false;  // the editor does not show it
@@ -84,8 +93,19 @@ struct SourceTrack {
     std::string displayName() const;  // "Hips.rotation", "Door/Transform.rotation", "Lamp/PointLight.intensity"
 };
 
+// The clip a correction layer changes: a clip of an imported model file, by name.
+struct ClipBase {
+    uint64_t model = 0;
+    std::string clip;
+    bool valid() const { return model != 0; }
+};
+
 struct ClipSource {
     std::string name;
+    // A correction layer over a clip of an import ("base"): the tracks change that clip, and a new import of
+    // the file (a better version of the FBX) keeps the corrections. Its length is the base's. ClipTools.h:
+    // compileLayered, sourceFromClip (the base and the layer baked into a clip of its own).
+    ClipBase base;
     float length = 1.0f;      // seconds
     float sampleRate = 30.0f; // what the compiled clip is sampled at: 30 or 60
     bool loop = true;
@@ -111,7 +131,8 @@ bool readClipSource(const std::filesystem::path& path, ClipSource& out, std::str
 bool writeClipSource(const std::filesystem::path& path, const ClipSource& clip, std::string* error = nullptr);
 
 // The clip every process plays: curves sampled at sampleRate, rotations as quaternions, stepped keys.
-// Muted tracks are left out. False (and why) when it cannot be compiled.
+// Muted tracks are left out. False (and why) when it cannot be compiled. A correction layer (base) needs
+// its base clip: compileLayered (ClipTools.h); compileClipFile does that for the active project.
 bool compileClip(const ClipSource& source, AnimationClip& out, std::string* error = nullptr);
 // Reads a .clip and writes its compiled .anim (one clip).
 bool compileClipFile(const std::filesystem::path& source, const std::filesystem::path& anim, std::string* error = nullptr);

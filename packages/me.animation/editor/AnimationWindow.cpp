@@ -20,6 +20,8 @@
 #include "me/editor/Undo.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
+#include "me/replication/MapInstance.h"
+#include "me/runtime/PlaySession.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
@@ -424,6 +426,9 @@ void AnimationWindow::drawToolbar() {
         createClipForTarget();
     if (loaded_) {
         if (ui::toolbarButton("##copy", ui::Icon::File, tr("Save Copy"), tr("Saves this clip as a new file"))) saveCopy();
+        if (ui::toolbarButton("##tools", ui::Icon::Tool, tr("Tools"), tr("Key reduction, smoothing, loop repair, trimming, retiming, foot contacts, a clip of its own")))
+            ImGui::OpenPopup("##tools");
+        drawTools();
         ui::toolbarSeparator();
         if (ui::toolbarButton("##start", ui::Icon::Up, nullptr, tr("To the start (Home)"))) time_ = 0.0f;
         if (ui::toolbarButton("##back", ui::Icon::ChevronRight, nullptr, tr("A frame back (,)"))) time_ = snapTime(std::max(0.0f, time_ - 1.0f / clip_.sampleRate));
@@ -707,6 +712,12 @@ int AnimationWindow::addBoneTrack(const std::string& bone, BoneChannel channel) 
     t.curves.resize(t.curveCount());
     clip_.tracks.push_back(std::move(t));
     const int index = static_cast<int>(clip_.tracks.size()) - 1;
+    if (clip_.base.valid()) {  // a correction layer: the first key changes nothing (additive)
+        const float none[3] = {channel == BoneChannel::Scale ? 1.0f : 0.0f, channel == BoneChannel::Scale ? 1.0f : 0.0f, channel == BoneChannel::Scale ? 1.0f : 0.0f};
+        clip_.tracks[static_cast<size_t>(index)].blend = 0.0f;
+        setKeyAtTime(index, none, 3);
+        return index;
+    }
     // the first key: the bone as it is shown now (all curves of the channel: the clip leaves nothing to the rest pose)
     BoneTransform local;
     if (const Skeleton* s = preview_.skeleton()) {
@@ -1536,6 +1547,8 @@ void AnimationWindow::drawSidePanel() {
         name[sizeof(name) - 1] = 0;
         if (ImGui::InputText(tr("Name"), name, sizeof(name))) m.name = name, m.nameHash = nameHash(m.name), edited = true;
         edited |= ImGui::DragFloat(tr("Time (s)"), &m.time, 0.01f, 0.0f, clip_.length, "%.3f");
+    } else if (selection_.empty() && selectedTracks_.size() == 1 && clip_.base.valid() && selectedTracks_[0] < static_cast<int>(clip_.tracks.size())) {
+        drawTrackSettings(selectedTracks_[0]);
     } else if (!selection_.empty()) {
         ImGui::SeparatorText(selection_.size() == 1 ? tr("Key") : tr("Keys"));
         if (selection_.size() > 1) ImGui::Text("%s: %zu", tr("Selected"), selection_.size());
@@ -1588,6 +1601,10 @@ void AnimationWindow::drawSidePanel() {
         }
     } else {
         ImGui::SeparatorText(tr("Clip"));
+        if (clip_.base.valid()) {
+            ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.0f, 1), "%s", trf("Correction layer over {} ({})", clip_.base.clip, context_.assets().displayName(clip_.base.model)).c_str());
+            ui::hint(tr("The tracks change the imported clip; a new import of the file keeps them. Tools > Save as new clip bakes both into a clip of its own."));
+        }
         char name[64];
         std::strncpy(name, clip_.name.c_str(), sizeof(name) - 1);
         name[sizeof(name) - 1] = 0;
@@ -1765,6 +1782,20 @@ void AnimationWindow::drawPlayMode() {
             ImGui::TextUnformatted(name.c_str());
         }
     } else {
+        // the server's view: the clip's time as the server counts it, the animator's state
+        const AnimationServerSystem* system = nullptr;
+        if (PlaySession* session = context_.playSession())
+            for (const auto& instance : session->server().instances())
+                if (&instance->world() == world) system = instance->findSystem<AnimationServerSystem>();
+        if (system) {
+            ImGui::SeparatorText(tr("Now"));
+            if (const double t = system->clipTime(e); t >= 0.0) ImGui::Text("%s %.3f s", tr("clip time (server)"), t);
+            if (const MachineState* m = system->machine(e); m && system->controller(e) && m->state >= 0) {
+                const AnimatorController& c = *system->controller(e);
+                ImGui::Text("%s: %s  (%.2f)", tr("State"), c.states[static_cast<size_t>(m->state)].name.c_str(), m->time);
+                if (m->next >= 0) ImGui::Text("%s %s  (%.0f%%)", tr("fading to"), c.states[static_cast<size_t>(m->next)].name.c_str(), m->fadeDuration > 0 ? m->fade / m->fadeDuration * 100.0f : 100.0f);
+            }
+        }
         ui::hint(tr("The server poses nothing: it knows the clip's time, the animator's state and the fields it computes. Pick a client in the Game view to see poses."));
     }
 }
@@ -1845,7 +1876,15 @@ void AnimationWindow::sceneTool(SceneToolInput& view) {
         // the bone's new local transform: relative to its parent as shown now
         const int parent = bone.parent;
         const Mat34 parentWorld = parent >= 0 ? root * model[static_cast<size_t>(parent)] : root;
-        const BoneTransform local = decompose(inverse(parentWorld) * toMat34(gizmoMatrix_));
+        BoneTransform local = decompose(inverse(parentWorld) * toMat34(gizmoMatrix_));
+        BoneTransform base;
+        const bool layered = baseBone(bone.name, time_, base);  // a correction layer: keys are offsets from the base
+        if (layered) {
+            local.rotation = normalize(conjugate(base.rotation) * local.rotation);
+            local.translation = local.translation - base.translation;
+            local.scale = {base.scale.x != 0 ? local.scale.x / base.scale.x : 1.0f, base.scale.y != 0 ? local.scale.y / base.scale.y : 1.0f,
+                           base.scale.z != 0 ? local.scale.z / base.scale.z : 1.0f};
+        }
         if (op == ImGuizmo::ROTATE) {
             const int t = addBoneTrack(bone.name, BoneChannel::Rotation);
             float near[3];

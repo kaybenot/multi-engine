@@ -12,6 +12,7 @@
 
 #include "ClipPreview.h"
 #include "me/animation/ClipSource.h"
+#include "me/animation/ClipTools.h"
 #include "me/editor/AssetDocument.h"
 #include "me/editor/EditorPackage.h"
 
@@ -86,6 +87,12 @@ private:
     int addFieldTrack(EntityId part, const std::string& component, const std::string& field, int axis, anim::PropertyType type);
     int addBoneTrack(const std::string& bone, anim::BoneChannel channel);
     void createClipForTarget();
+    // tools for imports and motion capture (AnimationWindowTools.cpp)
+    std::vector<int> toolTracks() const;  // the selected tracks (empty: all)
+    void drawTools();
+    void saveBaked();
+    bool baseBone(const std::string& bone, float time, anim::BoneTransform& out) const;
+    void drawTrackSettings(int track);  // a correction layer's track: mode, weight, range
     void saveCopy();
     float snapTime(float t) const;
     bool selected(const KeyRef& k) const;
@@ -171,6 +178,18 @@ private:
     bool gizmoActive_ = false;
     Mat4 gizmoMatrix_ = Mat4::identity();
     bool addPropertyOpen_ = false;
+    struct ToolState {
+        float positionCm = 0.2f, angle = 0.25f, value = 0.001f;
+        anim::ReduceResult preview;
+        bool previewed = false;
+        float strength = 0.5f;
+        int radius = 2;
+        int loopFrames = 6;
+        float factor = 1.0f;
+        float footHeightCm = 4.0f, footSpeed = 0.25f;
+        std::string stepEvent;
+        std::string footReport;
+    } tool_;
 };
 
 }  // namespace me::editor

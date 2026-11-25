@@ -320,6 +320,7 @@ void testStateMachine() {
 }  // namespace
 
 #include "PropertyTests.cpp"
+#include "ToolTests.cpp"
 
 int main() {
     testBlendTrees();
@@ -328,6 +329,7 @@ int main() {
     testSampling();
     testFiles();
     props::run();
+    tools::run();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
