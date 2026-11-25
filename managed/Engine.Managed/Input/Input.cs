@@ -189,7 +189,9 @@ public sealed unsafe class Input
     {
         EnsureSettings();
         var s = State;
-        bool focused = s->Focused != 0;
+        // a tool playing the mouse or keyboard (the editor's play_pointer / ui_interact) counts like a focused view: the
+        // device fields then hold only what it plays
+        bool focused = s->Focused != 0 || s->SimulatedDevices != 0;
         PressedControl = focused ? InputControls.FirstPressed(s) : null;
         Evaluate(s, dt, focused);
     }

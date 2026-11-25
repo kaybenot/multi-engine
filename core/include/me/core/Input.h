@@ -49,6 +49,12 @@ enum InputGamepadAxis : uint32_t {
     kGamepadAxisCount,
 };
 
+// Bits of InputState::simulatedDevices: devices a tool plays instead of the player.
+enum InputSimulatedDevice : uint32_t {
+    kSimulatedPointer = 1u << 0,   // mouseX / mouseY, mouse buttons and their edges, wheel
+    kSimulatedKeyboard = 1u << 1,  // keys and their edges, text
+};
+
 struct InputState {
     static constexpr int kKeyCount = 512;  // SDL scancodes (physical key positions)
     uint8_t keys[kKeyCount];               // 1 while held
@@ -95,6 +101,10 @@ struct InputState {
     static constexpr int kSimulatedCount = 8;
     SimulatedAction simulated[kSimulatedCount];
     uint32_t simulatedCount;
+    // The mouse / keyboard played by a tool (the editor's play_pointer and ui_interact for AI assistants, tests):
+    // InputSimulatedDevice bits. While a bit is set those fields hold the tool's values (ClientHost::queueSimulated)
+    // and count even when the view has no focus.
+    uint32_t simulatedDevices;
 
     void clear() { std::memset(this, 0, sizeof(*this)); }
     // A mouse button went down or up (the window's events). Up always gives a release edge, also when the
@@ -150,6 +160,6 @@ struct InputState {
         for (float& a : gamepadAxes) a = 0.0f;
     }
 };
-static_assert(sizeof(InputState) == 2236, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
+static_assert(sizeof(InputState) == 2240, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
 
 }  // namespace me

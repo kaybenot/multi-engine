@@ -4249,7 +4249,7 @@ static void testFoliageFiles() {
 
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
-    CHECK(sizeof(InputState) == 2236);  // = NativeInput.Size in C# (Devices.cs)
+    CHECK(sizeof(InputState) == 2240);  // = NativeInput.Size in C# (Devices.cs)
     const InputControlInfo* space = findInputControl("Keyboard/Space");
     CHECK(space && space->code == 44 && space->kind == InputControlKind::Button);
     CHECK(keyboardControl(26) && std::string_view(keyboardControl(26)->path) == "Keyboard/W");

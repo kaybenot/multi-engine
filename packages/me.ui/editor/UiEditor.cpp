@@ -232,7 +232,46 @@ public:
     }
 
     // ---- tools for AI assistants
+    // ui_interact: the steps of the simulated mouse / keyboard run on the client's frames; checked here every frame
+    void update(float /*dt*/) override {
+        for (size_t i = 0; i < interactions_.size();) {
+            Interaction& it = interactions_[i];
+            if (it.reply.finished() || !advance(it)) {
+                interactions_.erase(interactions_.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            ++i;
+        }
+    }
+
     void registerTools(ToolRegistry& tools) override {
+        tools.add({
+            .name = "ui_interact",
+            .title = "Use the game's UI in play mode",
+            .description =
+                "Uses an element of the game's UI (package me.ui) in running play mode the way a player does: through the "
+                "simulated mouse and keyboard of the client in the Game view (no real mouse, no focus needed - it works in "
+                "the background), so the same events, actions and bindings run as for a real click (UiClicked, "
+                "UiValueChanged, UiSubmitted, 'on' actions). element: a name from ui_status (or a path 'Panel/Child'). "
+                "action: click (Button, or any element), toggle (Toggle), setValue (Slider: value between its min and max, "
+                "by pressing at that point), setText (InputField: its text replaced by 'text' as typed; submit = true also "
+                "presses Enter), select (Dropdown: 'option' by text or index), focus (keyboard / gamepad focus), navigate "
+                "(direction up / down / left / right / submit / cancel: arrow keys, Enter, Escape). Answers when done "
+                "(a few frames) with the element's state afterwards and the UI events it caused. Coordinates instead of a "
+                "name: play_pointer.",
+            .input = ToolSchema()
+                         .string("element", "Element name or path (from ui_status)")
+                         .choice("action", "What to do (default click)", {"click", "toggle", "setValue", "setText", "select", "focus", "navigate"})
+                         .number("value", "setValue: the slider's value")
+                         .string("text", "setText: the new text")
+                         .boolean("submit", "setText: press Enter afterwards (default false)")
+                         .property("option", {{"description", "select: the option's text or its index (0-based)"}})
+                         .choice("direction", "navigate: where", {"up", "down", "left", "right", "submit", "cancel"})
+                         .integer("entity", "Only the UI document of this entity")
+                         .integer("client", "Client index (default: the one in the Game view; another one is shown there first)"),
+            .timeoutSeconds = 30,
+            .handler = [this](const ToolArgs& args, ToolCall& call) { return startInteraction(args, call); },
+        });
         tools.add({
             .name = "ui_document",
             .title = "Read / write a UI document or style sheet",
@@ -274,6 +313,253 @@ public:
     }
 
 private:
+    // ---- ui_interact
+    struct Interaction {
+        ToolReply reply;
+        nlohmann::json args;
+        std::string action, element;
+        EntityId document = kInvalidEntity;
+        int phase = 0;        // 0: wait for the Game view to show the client, 1: steps queued, 2: the dropdown's option
+        int waitFrames = 0;
+        uint64_t signalsFrom = 0;
+        std::vector<std::string> notes;
+        float want = 0, t = 0;  // setValue: the value asked for, where the slider was pressed (0..1)
+        int corrections = 0;
+    };
+    std::vector<Interaction> interactions_;
+
+    ToolResult startInteraction(const ToolArgs& args, ToolCall& call) {
+        PlaySession* session = context_->playSession();
+        if (!session) throw ToolError("Play mode is not running (play_start): the game's UI lives in the clients.");
+        Interaction it;
+        it.args = args.all();
+        it.action = args.string("action", "click");
+        it.element = args.string("element", "");
+        if (it.action != "navigate" && it.element.empty()) throw ToolError("Give the element's name (ui_status lists them).");
+        if (it.action == "navigate" && !args.has("direction")) throw ToolError("navigate needs a direction.");
+        if (args.has("client")) {
+            const int client = static_cast<int>(args.integer("client"));
+            ClientHost* shown = context_->gameViewClient();
+            if (!shown || shown != &session->client(std::clamp(client, 0, std::max(session->clientCount() - 1, 0)))) {
+                if (!context_->showClientInGameView(client)) throw ToolError("No client " + std::to_string(client) + ".");
+                it.notes.push_back("the Game view shows client" + std::to_string(client) + " now");
+                it.waitFrames = 3;  // its UI is laid out where the Game view draws it
+            }
+        }
+        it.reply = call.defer();
+        interactions_.push_back(std::move(it));
+        return ToolResult{};
+    }
+
+    struct Found {
+        mui::UiWorld* world = nullptr;
+        mui::UiWorld::Doc* doc = nullptr;
+        int node = -1;
+    };
+
+    // The element in the UI of the client in the Game view. Throws ToolError with what is there.
+    Found findElement(const Interaction& it) {
+        ClientHost* client = context_->gameViewClient();
+        if (!client) throw ToolError("No client is shown in the Game view.");
+        auto* system = client->findSystem<mui::UiSystem>();
+        if (!system) throw ToolError("This client has no game UI (package me.ui).");
+        Found f;
+        f.world = &system->ui();
+        const int64_t onlyEntity = ToolArgs(it.args).integer("entity", 0);
+        std::vector<std::string> names;
+        for (auto& d : f.world->docs()) {
+            if (!d.visible() || (onlyEntity && d.entity != static_cast<EntityId>(onlyEntity))) continue;
+            if (it.element.empty()) {  // navigate: the document that has the keyboard focus
+                if (d.ui->focused() >= 0) return {f.world, &d, d.ui->focused()};
+                continue;
+            }
+            const int node = d.ui->find(it.element);
+            if (node >= 0 && f.doc) throw ToolError("'" + it.element + "' is in more than one UI document: give entity.");
+            if (node >= 0) f.doc = &d, f.node = node;
+            for (size_t i = 0; i < d.ui->nodeCount() && names.size() < 40; ++i)
+                if (d.ui->isAlive(static_cast<int>(i)) && !d.ui->node(static_cast<int>(i)).desc.name.empty())
+                    names.push_back(d.ui->node(static_cast<int>(i)).desc.name);
+        }
+        if (it.element.empty() && !f.doc) return f;  // navigate without a focused element: keys still go to the UI
+        if (!f.doc) throw ToolError("No element '" + it.element + "' in the UI shown now. Elements: " + nlohmann::json(names).dump());
+        if (!f.doc->drawn) throw ToolError("The UI document is not drawn yet (the Game view must be open and on top: editor_focus_window Game).");
+        return f;
+    }
+
+    // The middle of a node (or a point inside it, fx / fy 0..1) in the pointer's units (Game view pixels).
+    static void pointOf(const Found& f, int node, float fx, float fy, float& x, float& y) {
+        const mui::Rect r = f.doc->ui->node(node).rect;
+        const float scale = f.world->inputScale();
+        x = (f.doc->origin.x + (r.x + r.w * fx) * f.doc->scale) * scale;
+        y = (f.doc->origin.y + (r.y + r.h * fy) * f.doc->scale) * scale;
+    }
+
+    static void clickAt(ClientHost& host, float x, float y) {
+        using Kind = ClientHost::SimulatedStep::Kind;
+        host.queueSimulated({Kind::Move, x, y});
+        ClientHost::SimulatedStep down{Kind::Button};
+        down.code = kMouseLeft;
+        down.down = true;
+        host.queueSimulated(down);
+        down.down = false;
+        host.queueSimulated(down);
+    }
+
+    static void key(ClientHost& host, int scancode) {
+        ClientHost::SimulatedStep s{ClientHost::SimulatedStep::Kind::Key};
+        s.code = scancode;
+        s.down = true;
+        host.queueSimulated(s);
+        s.down = false;
+        host.queueSimulated(s);
+    }
+
+    // One frame of an interaction; false when it is over (answered).
+    bool advance(Interaction& it) {
+        if (it.waitFrames > 0) {
+            --it.waitFrames;
+            return true;
+        }
+        ClientHost* host = context_->gameViewClient();
+        if (!context_->playSession() || !host) {
+            it.reply.finish(ToolResult::error("Play mode stopped."));
+            return false;
+        }
+        if (it.phase == 1 || it.phase == 3) {  // steps running
+            if (host->simulatedStepsLeft() > 0) return true;
+            if (it.phase == 1 && it.action == "select") {
+                it.phase = 2;
+                it.waitFrames = 1;
+                return true;
+            }
+            // a slider's handle makes the value under the pointer a little off: pressed again nearer
+            if (it.action == "setValue" && it.corrections < 2) {
+                try {
+                    Found f = findElement(it);
+                    const auto& n = f.doc->ui->node(f.node);
+                    const float span = n.desc.max - n.desc.min;
+                    const float tolerance = std::max(n.desc.step * 0.5f, std::fabs(span) * 0.01f);
+                    if (span != 0.0f && std::fabs(n.value - it.want) > tolerance) {
+                        ++it.corrections;
+                        it.t = std::clamp(it.t + (it.want - n.value) / span, 0.0f, 1.0f);
+                        float x = 0, y = 0;
+                        pointOf(f, f.node, it.t, 0.5f, x, y);
+                        clickAt(*host, x, y);
+                        return true;
+                    }
+                } catch (const ToolError&) {
+                }
+            }
+            return finish(it, *host);
+        }
+        try {
+            const ToolArgs args(it.args);
+            Found f = findElement(it);
+            if (it.phase == 2) {  // the dropdown is open: its option
+                const mui::UiInstance& ui = *f.doc->ui;
+                if (ui.openDropdown() != f.node) throw ToolError("The dropdown did not open.");
+                const auto& options = ui.node(f.node).desc.options;
+                const nlohmann::json& want = args.get("option");
+                int index = -1;
+                if (want.is_number_integer()) index = want.get<int>();
+                else if (want.is_string())
+                    for (size_t i = 0; i < options.size(); ++i)
+                        if (options[i] == want.get<std::string>()) index = static_cast<int>(i);
+                if (index < 0 || index >= static_cast<int>(options.size())) {
+                    key(*host, 41);  // Escape: closed again
+                    throw ToolError("No option " + want.dump() + ". Options: " + nlohmann::json(options).dump());
+                }
+                const mui::Rect r = ui.dropdownRect();
+                const float item = ui.dropdownItemHeight();
+                const float scale = f.world->inputScale();
+                const float x = (f.doc->origin.x + (r.x + r.w * 0.5f) * f.doc->scale) * scale;
+                const float y = (f.doc->origin.y + (r.y + item * (static_cast<float>(index) + 0.5f)) * f.doc->scale) * scale;
+                clickAt(*host, x, y);
+                it.notes.push_back("chose '" + options[static_cast<size_t>(index)] + "'");
+                it.phase = 3;
+                return true;
+            }
+            // phase 0: plan the steps
+            it.signalsFrom = f.world->signalSeq();
+            if (f.doc) it.document = f.doc->entity;
+            if (f.node >= 0) {
+                if (!f.doc->ui->isShown(f.node)) throw ToolError("'" + it.element + "' is hidden now.");
+                if (!f.doc->ui->node(f.node).enabled && it.action != "focus") throw ToolError("'" + it.element + "' is disabled now.");
+            }
+            float x = 0, y = 0;
+            if (f.node >= 0) pointOf(f, f.node, 0.5f, 0.5f, x, y);
+            const std::string& a = it.action;
+            if (a == "click" || a == "toggle" || a == "select") {
+                clickAt(*host, x, y);
+            } else if (a == "setValue") {
+                const auto& d = f.doc->ui->node(f.node).desc;
+                if (d.type != mui::ElementType::Slider) throw ToolError("setValue is for a Slider ('" + it.element + "' is a " + mui::elementTypeName(d.type) + ").");
+                if (!args.has("value")) throw ToolError("setValue needs 'value'.");
+                const float span = d.max - d.min;
+                it.want = static_cast<float>(args.number("value"));
+                const float t = span != 0.0f ? std::clamp((it.want - d.min) / span, 0.0f, 1.0f) : 0.0f;
+                it.t = t;
+                pointOf(f, f.node, t, 0.5f, x, y);
+                clickAt(*host, x, y);
+            } else if (a == "setText") {
+                if (f.doc->ui->node(f.node).desc.type != mui::ElementType::InputField) throw ToolError("setText is for an InputField.");
+                clickAt(*host, x, y);  // focus (the caret goes where the click is)
+                key(*host, 77);       // End
+                const size_t chars = f.doc->ui->node(f.node).text.size();
+                for (size_t i = 0; i < chars; ++i) key(*host, 42);  // Backspace (a byte at a time is enough: UTF-8 is removed whole)
+                ClientHost::SimulatedStep text{ClientHost::SimulatedStep::Kind::Text};
+                text.text = args.string("text", "");
+                host->queueSimulated(text);
+                if (args.boolean("submit", false)) key(*host, 40);  // Enter
+            } else if (a == "focus") {
+                f.doc->ui->focus(f.node);
+            } else if (a == "navigate") {
+                const std::string dir = args.string("direction");
+                const int code = dir == "up" ? 82 : dir == "down" ? 81 : dir == "left" ? 80 : dir == "right" ? 79 : dir == "submit" ? 40 : 41;
+                key(*host, code);
+            } else {
+                throw ToolError("Unknown action '" + a + "'.");
+            }
+            it.phase = 1;
+            return true;
+        } catch (const ToolError& e) {
+            host->queueSimulated({ClientHost::SimulatedStep::Kind::Release});
+            it.reply.finish(ToolResult::error(e.what()));
+            return false;
+        }
+    }
+
+    bool finish(Interaction& it, ClientHost& host) {
+        host.queueSimulated({ClientHost::SimulatedStep::Kind::Release});  // the player's devices again
+        nlohmann::json out{{"action", it.action}};
+        if (!it.element.empty()) out["element"] = it.element;
+        if (auto* system = host.findSystem<mui::UiSystem>()) {
+            mui::UiWorld& world = system->ui();
+            if (mui::UiInstance* ui = world.instance(it.document)) {
+                const int node = it.element.empty() ? ui->focused() : ui->find(it.element);
+                if (node >= 0) {
+                    const auto& n = ui->node(node);
+                    nlohmann::json state{{"type", mui::elementTypeName(n.desc.type)}, {"visible", ui->isShown(node)}, {"enabled", n.enabled}};
+                    if (!n.text.empty() || n.desc.type == mui::ElementType::InputField) state["text"] = n.text;
+                    if (n.desc.type == mui::ElementType::Slider || n.desc.type == mui::ElementType::ProgressBar || n.desc.type == mui::ElementType::Dropdown)
+                        state["value"] = n.value;
+                    if (n.desc.type == mui::ElementType::Toggle) state["checked"] = n.checked;
+                    if (ui->focused() == node) state["focused"] = true;
+                    out["after"] = std::move(state);
+                }
+            }
+            nlohmann::json signals = nlohmann::json::array();
+            static const char* kinds[] = {"click", "change", "submit", "cancel"};
+            for (const auto& s : world.signalLog())
+                if (s.seq > it.signalsFrom)
+                    signals.push_back({{"event", kinds[static_cast<int>(s.kind)]}, {"element", s.element}, {"document", s.document}});
+            out["uiEvents"] = std::move(signals);  // UiClicked, UiValueChanged, UiSubmitted, UiCanceled sent to the game
+        }
+        if (!it.notes.empty()) out["notes"] = it.notes;
+        it.reply.finish(ToolResult::json(out));
+        return false;
+    }
+
     void openBuilder(const fs::path& file) {
         context_->windowOpen("UiBuilder") = true;
         context_->focusWindow("UiBuilder");

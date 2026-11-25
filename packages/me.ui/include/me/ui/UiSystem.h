@@ -15,6 +15,7 @@
 // editor's edit mode previews the edited scene's documents with a UiWorld of its own (no input,
 // no events).
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -133,6 +134,7 @@ public:
         inputScale_ = inputScale > 0 ? inputScale : 1.0f;
     }
     float viewWidth() const { return viewWidth_; }
+    float inputScale() const { return inputScale_; }
     float viewHeight() const { return viewHeight_; }
     // Problems worth one log line (unknown event names, missing documents), once each.
     void warnOnce(const std::string& text);
@@ -141,6 +143,15 @@ public:
     bool componentValue(EntityId entity, std::string_view reference, Value& out);
     // The debug HUD of this client's game code (C# DebugHud), drawn over its documents.
     DebugHud& hud() { return hud_; }
+    // The last clicks, changes, submits and cancels (at most 64), for tools that check what an interaction did.
+    struct SignalRecord {
+        uint64_t seq = 0;
+        EntityId document = kInvalidEntity;
+        std::string element;  // its name ("" when it has none)
+        SignalKind kind = SignalKind::Click;
+    };
+    const std::deque<SignalRecord>& signalLog() const { return signalLog_; }
+    uint64_t signalSeq() const { return signalSeq_; }
 
 private:
     DebugHud hud_;
@@ -174,6 +185,8 @@ private:
     float stickX_ = 0.0f, stickY_ = 0.0f;  // gamepad stick last frame (navigation repeats on edges)
     float stickRepeat_ = 0.0f;
     UiPointerHold pointerHold_;  // the left button while the UI keeps it from the game
+    std::deque<SignalRecord> signalLog_;
+    uint64_t signalSeq_ = 0;
 };
 
 // The HostSystem a client world gets (package me.ui).

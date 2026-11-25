@@ -234,7 +234,110 @@ void EditorApp::updateUiWaits() {
     }
 }
 
+bool EditorApp::showClientInGameView(int index) {
+    if (!session_ || index < 0 || index >= session_->clientCount()) return false;
+    gameClient_ = index;
+    return true;
+}
+
+std::string EditorApp::applyPointer(const json& step) {
+    if (!session_) throw ToolError("Play mode is not running (play_start).");
+    if (!step.is_object()) throw ToolError("A pointer step is an object: {\"action\": \"click\", \"x\": 0.5, \"y\": 0.5}.");
+    const int client = static_cast<int>(step.value("client", static_cast<int64_t>(gameClient_)));
+    if (client < 0 || client >= session_->clientCount()) throw ToolError("client must be 0.." + std::to_string(session_->clientCount() - 1));
+    std::string note;
+    if (client != gameClient_) {  // the game's UI and its view size are those of the client in the Game view
+        gameClient_ = client;
+        note = " (the Game view shows client" + std::to_string(client) + " now)";
+    }
+    ClientHost& host = session_->client(client);
+    const std::string action = step.value("action", std::string("click"));
+    const bool pixels = step.value("pixels", false);
+    const float w = std::max(gameSize_.x, 1.0f), h = std::max(gameSize_.y, 1.0f);
+    auto at = [&](const char* kx, const char* ky, float& x, float& y) {
+        if (!step.contains(kx) || !step.contains(ky) || !step[kx].is_number() || !step[ky].is_number())
+            throw ToolError(std::string("give ") + kx + " and " + ky + (pixels ? " (pixels of the Game view)" : " (0..1 across the Game view, 0,0 = top left)"));
+        x = step[kx].get<float>();
+        y = step[ky].get<float>();
+        if (!pixels) x *= w, y *= h;
+    };
+    const std::string buttonName = step.value("button", std::string("left"));
+    const int button = buttonName == "right" ? kMouseRight : buttonName == "middle" ? kMouseMiddle : kMouseLeft;
+    using Step = ClientHost::SimulatedStep;
+    using Kind = Step::Kind;
+    auto move = [&](float x, float y) { host.queueSimulated({Kind::Move, x, y}); };
+    auto press = [&](bool down) {
+        Step s{Kind::Button};
+        s.code = button;
+        s.down = down;
+        host.queueSimulated(s);
+    };
+    const std::string who = "client" + std::to_string(client) + " pointer";
+    char where[64];
+    if (action == "release") {
+        host.queueSimulated({Kind::Release});
+        return who + ": released (the player's mouse again)" + note;
+    }
+    float x = 0, y = 0;
+    at("x", "y", x, y);
+    std::snprintf(where, sizeof(where), " at %.0f, %.0f px", x, y);
+    if (action == "move") {
+        move(x, y);
+    } else if (action == "click") {
+        move(x, y);
+        press(true);
+        press(false);
+    } else if (action == "down" || action == "up") {
+        move(x, y);
+        press(action == "down");
+    } else if (action == "drag") {
+        float tx = 0, ty = 0;
+        at("toX", "toY", tx, ty);
+        const int steps = static_cast<int>(std::clamp<int64_t>(step.value("steps", static_cast<int64_t>(8)), 1, 600));
+        move(x, y);
+        press(true);
+        for (int i = 1; i <= steps; ++i) move(x + (tx - x) * static_cast<float>(i) / static_cast<float>(steps), y + (ty - y) * static_cast<float>(i) / static_cast<float>(steps));
+        press(false);
+    } else if (action == "scroll") {
+        move(x, y);
+        host.queueSimulated({Kind::Wheel, 0.0f, step.value("dy", -1.0f)});
+    } else {
+        throw ToolError("action must be move, click, down, up, drag, scroll or release.");
+    }
+    return who + ": " + action + where + note;
+}
+
 void EditorApp::registerAgentTools() {
+    tools_.add({
+        .name = "play_pointer",
+        .title = "Simulate the mouse in play mode",
+        .description =
+            "Plays the mouse for one client of running play mode, without the real mouse and without the Game view's focus "
+            "(works in the background): the game's code reads it (Input.MousePosition, mouse buttons, input actions bound "
+            "to the mouse - e.g. click-to-move through the screen to the world) and so does the game's UI (package me.ui). "
+            "x, y: 0..1 across the Game view (0,0 = top left), or pixels with pixels = true. action: move, click (press and "
+            "release), down / up (hold a button), drag (to toX, toY in 'steps' frames), scroll (dy notches, + = up), release "
+            "(the player's mouse again; it stays simulated at its last place until then). One step per frame, in order. "
+            "The client is shown in the Game view (its UI and view size count). For a UI element by name use ui_interact; "
+            "for timed scenarios give play_run 'inputs' with {at, pointer: {...these arguments}}.",
+        .input = ToolSchema()
+                     .choice("action", "What to do (default click)", {"move", "click", "down", "up", "drag", "scroll", "release"})
+                     .number("x", "0..1 from the left of the Game view (pixels with pixels = true)")
+                     .number("y", "0..1 from the top")
+                     .number("toX", "drag: where to")
+                     .number("toY", "")
+                     .integer("steps", "drag: frames the move takes (default 8)")
+                     .number("dy", "scroll: notches, + up / away (default -1)")
+                     .choice("button", "left (default), right or middle", {"left", "right", "middle"})
+                     .boolean("pixels", "x / y are pixels of the Game view instead of 0..1")
+                     .integer("client", "Client index 0, 1, ... (default: the client in the Game view)"),
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireProject();
+                return ToolResult::json({{"done", applyPointer(args.all())}, {"viewSize", {gameSize_.x, gameSize_.y}}});
+            },
+    });
+
     tools_.add({
         .name = "editor_window",
         .title = "Editor window and background mode",

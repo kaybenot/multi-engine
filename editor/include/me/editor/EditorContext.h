@@ -121,6 +121,10 @@ public:
     virtual bool nativeDialogsAllowed() const { return true; }
     // Something that would open a native window was not done (the agent's tool call reports it).
     virtual void blockedAction(const std::string& /*what*/) {}
+    // Play mode: the client the Game view shows (it gets the keyboard, the mouse and the simulated pointer), or null.
+    virtual ClientHost* gameViewClient() { return nullptr; }
+    // Shows client `index` (0-based) in the Game view from the next frame; false when there is no such client.
+    virtual bool showClientInGameView(int /*index*/) { return false; }
     virtual void focusWindow(const std::string& id) = 0;
 };
 

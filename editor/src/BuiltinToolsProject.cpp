@@ -221,6 +221,11 @@ void EditorApp::refreshAiFiles() {
 std::string EditorApp::applyPlayInput(const json& step) {
     if (!session_) throw ToolError("Play mode is not running (play_start).");
     if (!step.is_object()) throw ToolError("An input step is an object: {\"action\": \"Player/Jump\", \"mode\": \"press\"}.");
+    if (step.contains("pointer")) {  // a step of the simulated mouse (play_pointer's arguments)
+        json pointer = step["pointer"];
+        if (pointer.is_object() && !pointer.contains("client") && step.contains("client")) pointer["client"] = step["client"];
+        return applyPointer(pointer);
+    }
     const std::string mode = step.value("mode", std::string("press"));
     const int client = static_cast<int>(step.value("client", static_cast<int64_t>(gameClient_)));
     if (client < 0 || client >= session_->clientCount()) throw ToolError("client must be 0.." + std::to_string(session_->clientCount() - 1));
@@ -244,6 +249,17 @@ std::string EditorApp::applyPlayInput(const json& step) {
     const double seconds = step.value("seconds", mode == "press" ? 0.1 : 0.0);
     const float x = static_cast<float>(step.value("x", 1.0)), y = static_cast<float>(step.value("y", 0.0));
     const std::string who = "client" + std::to_string(client) + " " + action;
+    // at most InputState::kSimulatedCount actions at once: a new one would push the oldest out unnoticed
+    if (mode != "release") {
+        const auto& held = host.simulatedActions();
+        const bool already = std::any_of(held.begin(), held.end(), [&](const ClientHost::SimulatedHold& h) { return h.action == action; });
+        if (!already && held.size() >= static_cast<size_t>(InputState::kSimulatedCount)) {
+            std::string names;
+            for (const auto& h : held) names += (names.empty() ? "" : ", ") + h.action;
+            throw ToolError("client" + std::to_string(client) + " already holds " + std::to_string(held.size()) + " actions (" + names +
+                            "), the most at once: release one first (mode 'release' or 'releaseAll').");
+        }
+    }
     if (mode == "press") {
         host.simulateAction(action, 1.0f, 0.0f, std::max(seconds, 0.05));
         return who + ": pressed";

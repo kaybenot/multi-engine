@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <deque>
 #include <vector>
 
 #include "me/core/Input.h"
@@ -215,8 +216,33 @@ public:
     const std::vector<SimulatedHold>& simulatedActions() const { return simulated_; }
     double clientTime() const { return time_; }  // seconds since the client started (SimulatedHold::until)
 
+    // ---- the simulated mouse and keyboard (the editor's play_pointer and ui_interact, tests)
+    // Steps run one per client frame, in order. The pointer is in pixels of the view from its top-left corner (the
+    // units of InputState::mouseX). While the pointer / keyboard is simulated, InputState::simulatedDevices says so and
+    // those fields hold only the simulated values (counted without focus); a held button or key stays down across
+    // frames until its Up step; Release ends the simulation (everything held goes up).
+    struct SimulatedStep {
+        enum class Kind : uint8_t { Move, Button, Wheel, Key, Text, Wait, Release } kind = Kind::Wait;
+        float x = 0, y = 0;  // Move: the position; Wheel: x = horizontal, y = vertical (+ up)
+        int code = 0;        // Button: InputMouseButton; Key: SDL scancode
+        bool down = false;
+        std::string text;    // Text: UTF-8 (at most 63 bytes a frame: longer text is cut into steps)
+    };
+    void queueSimulated(SimulatedStep step);
+    size_t simulatedStepsLeft() const { return simSteps_.size(); }
+    bool simulatingDevices() const { return simPointer_ || simKeyboard_ || !simSteps_.empty(); }
+    float simulatedPointerX() const { return simX_; }
+    float simulatedPointerY() const { return simY_; }
+
 private:
     std::vector<SimulatedHold> simulated_;
+    void advanceSimulatedDevices();  // update(): the next step, this frame's edges
+    std::deque<SimulatedStep> simSteps_;
+    bool simPointer_ = false, simKeyboard_ = false;
+    float simX_ = 0, simY_ = 0, simLastX_ = 0, simLastY_ = 0, simWheel_ = 0, simWheelX_ = 0;
+    uint32_t simButtons_ = 0, simPressed_ = 0, simReleased_ = 0;
+    std::vector<int> simKeys_, simKeysPressed_, simKeysReleased_;
+    std::string simText_;
     void writeSimulated(InputState& state);
     InputState* input_ = nullptr;
     InputState noInput_{};  // what input() gives without input (cleared every frame)

@@ -252,6 +252,8 @@ public:
     bool& windowOpen(const std::string& id, bool openByDefault = false) override;
     void focusWindow(const std::string& id) override;
     bool audioMuted() const override { return agent_.muted; }
+    ClientHost* gameViewClient() override { return gameClient(); }
+    bool showClientInGameView(int index) override;
     bool nativeDialogsAllowed() const override;
     void blockedAction(const std::string& what) override;
     std::string databaseRequest(const std::string& json) override;
@@ -695,6 +697,8 @@ private:
     // play_input / play_run inputs: one step ({action, mode, client, seconds, x, y}) for running play mode.
     // Returns a short description; throws ToolError on bad arguments.
     std::string applyPlayInput(const nlohmann::json& step);
+    // play_pointer / play_run inputs with "pointer": the simulated mouse of a client (AgentTools.cpp)
+    std::string applyPointer(const nlohmann::json& step);
     void updatePlayWatches();
     void finishPlayWatch(PlayWatch& watch, const std::string& reason);
     std::vector<PlayWatch> playWatches_;

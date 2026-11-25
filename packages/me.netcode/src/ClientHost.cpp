@@ -191,6 +191,102 @@ void ClientHost::writeSimulated(InputState& state) {
         slot.y = hold.y;
         hold.seen = true;
     }
+    // the simulated mouse / keyboard: its values replace the device's (written the same way on every call this frame)
+    state.simulatedDevices = (simPointer_ ? kSimulatedPointer : 0u) | (simKeyboard_ ? kSimulatedKeyboard : 0u);
+    if (simPointer_) {
+        state.mouseX = simX_;
+        state.mouseY = simY_;
+        state.mouseDeltaX = simX_ - simLastX_;
+        state.mouseDeltaY = simY_ - simLastY_;
+        state.mouseButtons = simButtons_;
+        state.mousePressed = simPressed_;
+        state.mouseReleased = simReleased_;
+        state.wheel = simWheel_;
+        state.wheelX = simWheelX_;
+    }
+    if (simKeyboard_) {
+        for (int k : simKeys_) state.keys[k] = 1;
+        for (int k : simKeysPressed_) state.pressed[k] = 1;
+        for (int k : simKeysReleased_) state.released[k] = 1, state.keys[k] = 0;
+        state.textLength = 0;
+        state.text[0] = 0;
+        state.addText(simText_.c_str());
+    }
+}
+
+void ClientHost::queueSimulated(SimulatedStep step) {
+    if (step.kind == SimulatedStep::Kind::Text && step.text.size() > 60) {  // InputState::text holds 63 bytes a frame
+        size_t at = 0;
+        while (at < step.text.size()) {
+            size_t n = std::min<size_t>(60, step.text.size() - at);
+            while (at + n < step.text.size() && n > 0 && (static_cast<unsigned char>(step.text[at + n]) & 0xC0) == 0x80) --n;  // whole UTF-8
+            SimulatedStep part = step;
+            part.text = step.text.substr(at, n);
+            simSteps_.push_back(std::move(part));
+            at += n;
+        }
+        return;
+    }
+    simSteps_.push_back(std::move(step));
+}
+
+void ClientHost::advanceSimulatedDevices() {
+    // last frame's edges are over
+    simPressed_ = simReleased_ = 0;
+    simWheel_ = simWheelX_ = 0;
+    simKeysPressed_.clear();
+    simKeysReleased_.clear();
+    simText_.clear();
+    simLastX_ = simX_;
+    simLastY_ = simY_;
+    if (simSteps_.empty()) return;
+    SimulatedStep step = std::move(simSteps_.front());
+    simSteps_.pop_front();
+    using Kind = SimulatedStep::Kind;
+    switch (step.kind) {
+        case Kind::Move:
+            simPointer_ = true;
+            simX_ = step.x;
+            simY_ = step.y;
+            break;
+        case Kind::Button: {
+            simPointer_ = true;
+            const uint32_t bit = 1u << std::clamp(step.code, 0, 31);
+            if (step.down && !(simButtons_ & bit)) simButtons_ |= bit, simPressed_ |= bit;
+            else if (!step.down && (simButtons_ & bit)) simButtons_ &= ~bit, simReleased_ |= bit;
+            break;
+        }
+        case Kind::Wheel:
+            simPointer_ = true;
+            simWheelX_ = step.x;
+            simWheel_ = step.y;
+            break;
+        case Kind::Key: {
+            simKeyboard_ = true;
+            const int k = std::clamp(step.code, 0, InputState::kKeyCount - 1);
+            const bool held = std::find(simKeys_.begin(), simKeys_.end(), k) != simKeys_.end();
+            if (step.down && !held) simKeys_.push_back(k), simKeysPressed_.push_back(k);
+            else if (!step.down && held) std::erase(simKeys_, k), simKeysReleased_.push_back(k);
+            break;
+        }
+        case Kind::Text:
+            simKeyboard_ = true;
+            simText_ = step.text;
+            break;
+        case Kind::Wait:
+            if (step.code == -1) simPointer_ = simKeyboard_ = false;  // the frame after Release: the player's devices again
+            break;
+        case Kind::Release: {
+            simReleased_ = simButtons_;  // whatever was held goes up with a proper edge
+            simButtons_ = 0;
+            simKeysReleased_ = simKeys_;
+            simKeys_.clear();
+            SimulatedStep end;
+            end.code = -1;
+            simSteps_.push_front(end);
+            break;
+        }
+    }
 }
 
 void ClientHost::simulateAction(const std::string& action, float x, float y, double seconds) {
@@ -213,6 +309,7 @@ void ClientHost::releaseSimulated(const std::string& action) {
 
 void ClientHost::update(float dt) {
     time_ += dt;
+    advanceSimulatedDevices();  // the simulated mouse / keyboard: this frame's step
     struct Report {  // on every path out
         ClientHost& host;
         ~Report() { host.reportPerformance(); }

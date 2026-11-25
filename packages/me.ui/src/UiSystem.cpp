@@ -535,6 +535,8 @@ void UiWorld::emitSignal(Doc& doc, SignalKind kind, int node) {
     UiInstance& ui = *doc.ui;
     EventBus& bus = world_.events();
     const std::string name = node >= 0 && ui.isAlive(node) ? ui.node(node).desc.name : std::string();
+    signalLog_.push_back({++signalSeq_, doc.entity, name, kind});  // what happened, for tools (ui_interact)
+    while (signalLog_.size() > 64) signalLog_.pop_front();
     const uint32_t element = node >= 0 ? ui.idOf(node) : 0;
     const int64_t tag = node >= 0 ? ui.tagOf(node) : 0;
     switch (kind) {
@@ -666,11 +668,14 @@ void UiWorld::processInput(InputState& in, float dt) {
     if (!interactive_) return;
     sync();
     const bool focused = in.focused != 0;
+    // a tool playing the mouse / keyboard (the editor's play_pointer, ui_interact) counts without focus
+    const bool pointerIn = focused || (in.simulatedDevices & kSimulatedPointer) != 0;
+    const bool keysIn = focused || (in.simulatedDevices & kSimulatedKeyboard) != 0;
     const float px = in.mouseX / inputScale_, py = in.mouseY / inputScale_;
-    bool pointerFree = focused && in.cursorLocked == 0 && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
+    bool pointerFree = pointerIn && in.cursorLocked == 0 && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
     const bool pressed = (in.mousePressed & (1u << kMouseLeft)) != 0;
     const bool released = (in.mouseReleased & (1u << kMouseLeft)) != 0;
-    if (!focused) pointerHold_ = {};
+    if (!pointerIn) pointerHold_ = {};
     const bool down = pointerHold_.down((in.mouseButtons & (1u << kMouseLeft)) != 0, pressed, released);
 
     // navigation from the gamepad: d-pad presses, and the left stick crossing half way
@@ -701,7 +706,7 @@ void UiWorld::processInput(InputState& in, float dt) {
     base.released = released;
     base.wheel = {in.wheelX, in.wheel};
     base.dt = dt;
-    if (focused) {
+    if (keysIn) {
         base.typed = std::string_view(in.text, in.textLength);
         base.backspace = key(kKeyBackspace);
         base.del = key(kKeyDelete);

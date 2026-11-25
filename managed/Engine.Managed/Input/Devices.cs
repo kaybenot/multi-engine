@@ -172,7 +172,7 @@ public enum GamepadButton
 internal unsafe struct NativeInput
 {
     public const int KeyCount = 512;
-    public const int Size = 2236;  // sizeof(me::InputState)
+    public const int Size = 2240;  // sizeof(me::InputState)
     public const int SimulatedSlots = 8;
     public const int SimulatedNameSize = 56;
     public const int SimulatedSlotSize = SimulatedNameSize + 8;  // name, x, y
@@ -206,6 +206,9 @@ internal unsafe struct NativeInput
     // slots of { name[56] "Map/Action" or "Action", zero terminated; float x; float y }.
     public fixed byte Simulated[SimulatedSlots * SimulatedSlotSize];
     public uint SimulatedCount;
+    // The mouse (bit 0) / keyboard (bit 1) played by a tool (the editor's play_pointer and ui_interact): their fields
+    // count even without focus.
+    public uint SimulatedDevices;
 
     /// <summary>One slot of <see cref="Simulated"/>: the name (without the terminator) and the value.</summary>
     public readonly ref struct SimulatedSlot
