@@ -1,0 +1,247 @@
+# Tryb agenta w tle: edytor bez fokusu, stan UI jako JSON, klikanie przez MCP
+
+Dokument projektowy trybu, w którym asystent AI (przez MCP) pracuje na silniku i go testuje, a użytkownik w tym
+czasie robi na komputerze coś innego, np. gra w grę na pełnym ekranie. Edytor nie kradnie fokusu, nie pokazuje
+okien, nie gra dźwięków i oszczędza CPU/GPU. Zamiast zrzutów pulpitu agent dostaje stan edytora i drzewo widżetów
+jako JSON i klika/pisze w UI edytora oraz gry przez wirtualne wejście, bez prawdziwej myszy i klawiatury. Zrzuty
+ekranu zostają do oceny obrazu (renderowanie, wygląd UI).
+
+Każdy etap to osobny commit („Tryb agenta, etap N: …”). Status: sekcja [Postęp](#9-postęp).
+
+---
+
+## 1. Stan wyjściowy (sprawdzony w kodzie)
+
+| Obszar | Co jest | Gdzie |
+|---|---|---|
+| Serwer MCP | Streamable HTTP na `127.0.0.1:47100` (gdy zajęty: następne 9 portów), plik discovery `<user-dir>/mcp.json` (`url`, `engine`). JSON-RPC bez HTTP: `McpServer::handleMessage` (testy). Tryb read-only i lista wyłączonych narzędzi (okno AI Assistants). | `editor/src/mcp/McpServer.*`, `McpWindow.cpp` |
+| Narzędzia | `ToolRegistry` (ok. 140 narzędzi edytora, pakietów i C#). Wywołania z wątku HTTP trafiają do kolejki; `tools_.pump()` w `EditorApp::update` uruchamia je między klatkami. Narzędzie wielo-klatkowe: `ToolCall::defer()` + `ToolReply::finish()`. | `EditorTools.h`, `ToolRegistryImpl.*` |
+| Most stdio | `Engine.Tools mcp`: przekazuje stdin/stdout do adresu z `%APPDATA%/MultiEngine/Editor/mcp.json`; bez edytora odpowiada „not running” i co 2 s sprawdza, czy edytor wrócił. Nie umie go uruchomić. | `managed/Engine.Tools/Mcp/StdioBridge.cs` |
+| Okno | `main.cpp`: `settings.maximized = true`, po `init` zawsze `window.show()`. `AppWindow` tworzy okno ukryte (`SDL_WINDOW_HIDDEN`) i pokazuje je dopiero w `show()`. Pętla: przy zminimalizowanym oknie `SDL_Delay(16)` i pominięcie `drawUi`/`renderScene`. | `editor/src/main.cpp`, `packages/me.graphics/src/AppWindow.cpp` |
+| Klatki | Rysowanie do swapchaina (`VulkanContext::beginFrame/endFrame`: acquire, submit, present). Brak celu offscreen. Limit klatek tylko przez vsync (FIFO); bez fokusu edytor rysuje dalej 60 FPS. Brak obniżania priorytetu procesu. | `VulkanContext.cpp:637-797`, `VulkanWindow.cpp` |
+| Zrzuty | `view_screenshot`: kopia celu koloru Scene/Game view po dwóch klatkach. Przy zminimalizowanym oknie narzędzie od razu zwraca błąd, a zadania czekające kończą się timeoutem. Zrzutu całego UI edytora nie ma (obrazy swapchaina nie mają `TRANSFER_SRC`). | `Screenshot.cpp`, `BuiltinToolsProject.cpp:1441` |
+| Hooki ImGui | `me_imgui` (imgui.dll, wspólny dla edytora i pakietów) jest kompilowany z `IMGUI_ENABLE_TEST_ENGINE`; `cmake/imgui/ImGuiHooks.cpp` implementuje `ImGuiTestEngineHook_ItemAdd/ItemInfo` i przekazuje je do jednej pary funkcji ustawianej przez `meImGuiSetItemHooks`. Undo używa `ItemInfo` (zawsze włączone: `TestEngineHookItems = true`). | `cmake/imgui/ImGuiHooks.cpp`, `editor/src/Undo.cpp:283` |
+| Stan edytora | Brak narzędzia opisującego otwarte okna, modale, popupy i trwające zadania. `editor_focus_window` przełącza kartę ImGui (nie okno systemu). Modale edytora: `drawModals` (`###mUnsaved` itd.), modale pakietów i kodu C# osobno. | `EditorApp.cpp:1503` |
+| Gra w trybie Play | `play_input`/`play_run.inputs`: akcje wejścia symulowane bez fokusu (`ClientHost::simulateAction`, `InputState::simulated`, 8 slotów, najstarszy wypada po cichu). Mysz i klawiatura czytane tylko przy fokusie Game view (`InputState::focused`); C# (`Input.Evaluate`) i `me.ui` (`UiWorld::processInput`, C++) bez fokusu nie widzą wskaźnika. `ui_status` tylko czyta. | `core/include/me/core/Input.h`, `ClientHost.cpp:173-212`, `Input.cs:197`, `UiSystem.cpp:665` |
+| Zbudowana gra | `runServer`: `ChildProcess::start(..., newConsole = true)` → `CREATE_NEW_CONSOLE` (okno konsoli na wierzchu). `runClient`: zwykłe okno gry (pokazane, z fokusem). Brak kanału automatyzacji w kliencie. | `BuildAndRun.cpp:170-225`, `Platform.cpp:135` |
+
+### 1.1. Miejsca, które mogą ukraść fokus, wyskoczyć albo zablokować pracę
+
+Przeszukane: `SDL_ShowWindow`, `SDL_RaiseWindow`, `SetForegroundWindow`, `ShellExecute`, `MessageBox`,
+`SDL_Show*Dialog`, `CREATE_NEW_CONSOLE`, `std::system`, schowek, dźwięki.
+
+| Miejsce | Co robi | Postępowanie w tle |
+|---|---|---|
+| `main.cpp:119` `window.show()` | pokazuje okno edytora | nie pokazujemy; `editor_window show` na wyraźne polecenie, domyślnie bez aktywacji |
+| `AppWindow.cpp` `SDL_MaximizeWindow` | maksymalizacja (na ukrytym oknie odkładana do pokazania) | w tle okno ma stały rozmiar tła, bez maksymalizacji |
+| `AppWindow.cpp:211`, `runtime/client/main.cpp:170,264` `SDL_ShowSimpleMessageBox` | okno błędu grafiki (z dźwiękiem systemowym) | `errorDialogs = false` w tle: tylko log i kod wyjścia |
+| `CrashHandler.cpp:161` `MessageBoxW(MB_TOPMOST)` | okno „edytor się wysypał” na wierzchu | w tle tylko raport w pliku |
+| `EditorApp.cpp:1045-1063` `SDL_ShowOpen*Dialog` | natywne dialogi (otwórz projekt, import, scena, pakiet) | w tle nie otwieramy; akcja agenta dostaje błąd „podaj ścieżkę w argumencie narzędzia …” |
+| `me.profiler/editor/ProfilerWindow.cpp:100` | natywny dialog wczytania/zapisu nagrania | to samo (przez `EditorContext::nativeDialogsAllowed()`) |
+| `Platform.cpp` `openUrl` (`ShellExecuteW(SW_SHOWNORMAL)`), `revealInFileManager`, `openWithDefaultApp`, `openInScriptEditor` | przeglądarka, Eksplorator, program domyślny, VS Code | w tle nie uruchamiamy; adres/ścieżka idzie do logu i do „zablokowanych akcji” w odpowiedzi narzędzia |
+| `BuildAndRun.cpp:228` „Przebuduj edytor ze źródeł” | okno konsoli `start "Multi Engine build"`, czeka na zamknięcie *każdego* `editor.exe` | w tle niedostępne (błąd); skrypt czeka teraz na PID tego edytora, nie na wszystkie |
+| `ChildProcess::start(newConsole)` | serwer gry z oknem konsoli | etap 6: `CREATE_NO_WINDOW`, log przechwytywany |
+| klient gry (`runClient`) | okno gry na wierzchu | etap 6: `--background` |
+| `me.auth.oidc/Managed/OidcProvider.cs:39` `Process.Start(UseShellExecute)` | logowanie w przeglądarce (gra w trybie Play) | w tle (`ME_BACKGROUND=1`) adres tylko do logu |
+| git (klonowanie, pull z HTTPS) | Git Credential Manager może pokazać okno logowania | w tle `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=Never` w środowisku procesu (dziedziczą dzieci) |
+| `ImGui::SetClipboardText` (kopiuj ścieżkę, wartości komponentu, węzły grafów, …) i wklejanie | systemowy schowek użytkownika | w tle i w czasie akcji agenta prywatny schowek ImGui |
+| `me.audio` w trybie Play | dźwięk gry | w tle wyciszony (`AudioEngine::setMuted`), do włączenia |
+| `gameInput_.applyCursor` / `applyTextInput` (Game view) | tryb względny myszy, IME na oknie | w tle pomijane (prawdziwy kursor nietknięty) |
+| dźwięki powiadomień | brak w kodzie (poza dźwiękiem systemowym okien `MessageBox`, wyżej) | — |
+
+`SDL_RaiseWindow`, `SetForegroundWindow`: nie występują. Inne wywołania `CreateProcess` w edytorze
+(`launchDetached`, `runCaptured`, `PipeProcess`) już mają `CREATE_NO_WINDOW`.
+
+## 2. Architektura
+
+```
+ agent (Claude Code, …)
+   │ stdio                      │ HTTP (Streamable)
+   ▼                            ▼
+ Engine.Tools mcp ──────► editor.exe --background --project P --user-dir U
+ (most: editor_start,          │
+  wybór instancji po P)        ├─ McpServer ── ToolRegistry ── pump() między klatkami
+                               │                  ▲  wake (SDL user event) przy nowym wywołaniu
+                               ├─ AgentMode       │
+                               │   ├ limit klatek (aktywny / bezczynny), priorytet, cisza
+                               │   ├ offscreen: AppWindow → VulkanContext::setOffscreen (bez swapchaina)
+                               │   ├ UiRecorder: hooki ImGui + log tekstu ImGui przez 1 klatkę
+                               │   ├ AgentInput: zdarzenia ImGuiIO przez N klatek, filtr prawdziwych zdarzeń
+                               │   └ prywatny schowek, blokada dialogów / przeglądarki
+                               └─ tryb Play: ClientHost (akcje, wskaźnik, klawiatura symulowane) → C# / me.ui
+                                             zbudowany klient --background --automation → build_client_*
+```
+
+### 2.1. Tryby okna
+
+| Tryb | Okno systemu | Rysowanie | Wejście ImGui |
+|---|---|---|---|
+| zwykły (bez zmian) | pokazane, zmaksymalizowane | swapchain, vsync | prawdziwe zdarzenia SDL |
+| zwykły, zminimalizowany | zminimalizowane | nic — chyba że czeka zapytanie MCP potrzebujące klatki: wtedy offscreen w ostatnim rozmiarze okna | — |
+| tło (`--background`) | ukryte, nigdy nie aktywowane | offscreen w stałym rozmiarze (`--background-size`, domyślnie 1920×1080), bez prezentacji | tylko wirtualne (agent) |
+| tło, pokazane (`editor_window show`) | pokazane bez aktywacji (`SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN=0`) | swapchain, limit klatek tła | prawdziwe; akcja agenta przerywana, gdy użytkownik zaczyna używać okna |
+
+Offscreen to obraz o formacie swapchaina (ImGui ma potoki pod ten format) z `COLOR_ATTACHMENT | TRANSFER_SRC`;
+`VulkanContext::beginFrame` w trybie offscreen pomija acquire, `endFrame` wysyła bez semaforów i bez present.
+Ten sam obraz służy `editor_screenshot` także w trybie zwykłym: jedna klatka jest wtedy rysowana offscreen
+(niepokazana; na ekranie zostaje poprzednia).
+
+### 2.2. Limit klatek i zasoby
+
+- W tle: `activeFps` (domyślnie 30) gdy działa tryb Play, akcja agenta, zadanie edytora albo czeka wywołanie
+  narzędzia; inaczej `idleFps` (domyślnie 8). Flagi `--background-fps <aktywny>[:<bezczynny>]`, ustawienie w
+  Preferences > AI Assistants. Pętla nie śpi „na ślepo”: czeka na zdarzenie SDL z limitem czasu, a rejestr narzędzi
+  budzi ją zdarzeniem użytkownika SDL, gdy przychodzi wywołanie, więc odpowiedź nie czeka na następną klatkę.
+- Symulacja gry ma własny stały krok (serwer: `tickRate`, klient: komendy 60 Hz z akumulatorem); `dt` klatki edytora
+  jest obcinany do 0,1 s, dlatego w trybie Play obowiązuje `activeFps` ≥ 10.
+- Priorytet: `BELOW_NORMAL_PRIORITY_CLASS` (Windows). Procesy potomne (`dotnet build`, kompilator shaderów, serwer i
+  klient gry) dziedziczą tę klasę automatycznie (`CreateProcess` bez flagi priorytetu przy rodzicu BELOW_NORMAL).
+  Opcjonalnie `--eco` = EcoQoS (`ProcessPowerThrottling`, `PROCESS_POWER_THROTTLING_EXECUTION_SPEED`): Windows 11
+  przenosi wątki na rdzenie energooszczędne i obniża zegar; build skryptów trwa wtedy wyraźnie dłużej, więc
+  domyślnie wyłączone.
+- GPU: `--gpu=auto|integrated|discrete` (`ContextSettings::gpuPreference`) — w laptopie z dwiema kartami edytor w
+  tle może rysować na zintegrowanej i nie zabierać dedykowanej grze użytkownika.
+
+### 2.3. Drzewo widżetów (`editor_ui_tree`)
+
+Biblioteka Dear ImGui Test Engine ma własną licencję (darmowa tylko dla części zastosowań) — **nie dołączamy jej**.
+Hooki z rdzenia ImGui (`IMGUI_ENABLE_TEST_ENGINE`) są już w `ImGuiHooks.cpp`; dokładamy drugą, niezależną od undo
+parę funkcji („obserwator”), ustawianą tylko na czas nagrania. Hooki są w imgui.dll, więc obejmują okna edytora,
+pakietów i C# (Editor API) bez rejestracji.
+
+Nagranie trwa jedną pełną klatkę (`beginUiFrame` → koniec `drawUi`):
+
+- `ItemAdd(id, bb)` — każdy element z ID: okno (`CurrentWindow`), prostokąt, flagi elementu (wyłączony), głębokość
+  stosu ID; rodzic = węzeł drzewa / karta, której ID jest na szczycie stosu ID okna (TreePush i BeginTabItem
+  wkładają ID węzła), sekcja = ostatni nagłówek (`CollapsingHeader`) w tym oknie.
+- `ItemInfo(id, label, flags)` — etykieta i stan: `Checkable/Checked`, `Openable/Opened`, `Inputable`, `Edited`.
+- Tekst: na czas klatki włączony jest log ImGui do bufora (`LogToBuffer(0)`: głębokość 0, więc log niczego nie
+  rozwija). Każdy narysowany tekst trafia do `g.LogBuffer`; tekst między dwoma kolejnymi elementami należy do
+  wcześniejszego. Z tego biorą się wartości pól (drag/slider/input: tekst przed etykietą), podgląd combo i teksty
+  modali („Zapisać zmiany?”). Ograniczenie: tekst statyczny narysowany zaraz po elemencie dokleja się do niego.
+- Typ elementu z flag i okna: `checkbox`, `menuItem` (element z flagą Checkable w oknie menu), `menu`
+  (Openable w pasku menu / menu), `treeNode`, `tab` (element karty w `CurrentTabBar`), `field` (Inputable: input,
+  drag, slider), `option` (element w popupie combo), `button` (pozostałe z etykietą: przycisk, selectable, radio,
+  link), `item` (tylko ID i prostokąt: combo, obraz, własny widżet).
+- Ścieżka: `Okno/Sekcja/…/Etykieta` (etykieta bez części `##`), plus `id` (hex ID ImGui). ID jest stabilne między
+  klatkami (hasz etykiet i `PushID`), ścieżka jest czytelna; akcje przyjmują jedno albo drugie.
+
+### 2.4. Wirtualne wejście (`editor_ui_action`)
+
+Akcja to lista kroków po jednym na klatkę, wykonywana w `update()` przed `NewFrame`: `AddMousePosEvent`, (klatka)
+sprawdzenie, czy cel jest pod kursorem (`HoveredId`), `AddMouseButtonEvent(down)`, (klatka) `up`, (1–2 klatki)
+zebranie zmian. Klawisze: `AddKeyEvent` z modyfikatorami (`ImGuiMod_Ctrl` …), tekst: `AddInputCharactersUTF8`.
+`setValue`: dwuklik (Ctrl+klik dla slidera/draga) aktywuje edycję tekstu, Ctrl+A, wpisanie, Enter.
+
+Prawdziwe zdarzenia myszy/klawiatury SDL w czasie akcji nie trafiają do ImGui (`AppWindow::setEventFilter`). W tle
+zawsze. W oknie widocznym ruch myszy, klik albo klawisz użytkownika kończy akcję błędem „użytkownik używa
+edytora” i oddaje mu wejście; pasek „Agent AI steruje edytorem” (z przyciskiem Zatrzymaj) jest widoczny w czasie
+akcji i 3 s po niej.
+
+Odpowiedź akcji: czy cel znaleziono i był aktywny, oraz różnica stanu: nowe/zamknięte popupy i okna, wartość
+elementu przed/po, nowe błędy w konsoli, zablokowane działania (dialog pliku, przeglądarka).
+
+### 2.5. Wskaźnik i UI w grze
+
+`InputState` dostaje pole `simulatedDevices` (bity: wskaźnik, klawiatura). `ClientHost` trzyma kolejkę kroków
+wskaźnika (pozycja w jednostkach widoku, przyciski, kółko, w czasie klienta) i przed każdą klatką klienta wpisuje
+je do pól `mouse*` jego `InputState` oraz ustawia bit. C# (`Input`) i `me.ui` (`UiWorld::processInput`) czytają
+mysz, gdy `focused || bit wskaźnika`, klawiaturę, gdy `focused || bit klawiatury`. Dzięki temu działa i UI, i kod
+gry (click-to-move: ekran → świat), bez fokusu Game view.
+
+`ui_interact` (pakiet me.ui) zamienia polecenie na kroki wskaźnika/klawiatury (klik w środek elementu, przeciągnięcie
+suwaka do wartości, focus + wpisanie tekstu + Enter, wybór opcji dropdownu), więc przechodzi tą samą ścieżką co
+prawdziwe kliknięcie (`processInput` → akcje elementu → EventBus, bindingi).
+
+Sloty akcji: 8 jednocześnie trzymanych akcji wystarcza na typowe scenariusze (ruch, skok, sprint, atak,
+celowanie, interakcja); przepełnienie nie jest już ciche — `play_input` zwraca błąd z listą trzymanych akcji.
+
+### 2.6. Zbudowana gra
+
+Serwer dedykowany: `CREATE_NO_WINDOW`, stdout/stderr przez potok do bufora w edytorze (`game_log`). Klient:
+`--background` (jak edytor: okno ukryte, offscreen, limit klatek, wyciszenie, niższy priorytet) i
+`--automation <plik discovery>`: serwer HTTP na `127.0.0.1:0` z tokenem (plik discovery z portem i tokenem w
+`Saved/`), JSON: `status`, `input`, `pointer`, `ui_status`, `ui_interact`, `screenshot`, `log`. Edytor udostępnia to
+jako narzędzia `build_client_*`. Kanał jest w każdym buildzie klienta, ale bez flagi nie otwiera niczego (koszt:
+jedno sprawdzenie argumentu); gra wydana bez flagi nie słucha na żadnym porcie.
+
+### 2.7. Uruchamianie przez MCP i wiele instancji
+
+- Edytor zapisuje, oprócz `<user-dir>/mcp.json`, plik instancji `%APPDATA%/MultiEngine/Editor/instances/<pid>.json`
+  (`url`, `pid`, `project`, `background`, `userDir`). Most wybiera instancję z danym projektem (`--project` mostu albo
+  projekt z `editor_start`), w przeciwnym razie zwykły edytor użytkownika (`mcp.json`), w ostateczności najnowszą
+  osiągalną instancję. Pliki martwych procesów są usuwane.
+- Edytor w tle: port automatyczny (`0`), domyślnie osobny katalog użytkownika
+  `%APPDATA%/MultiEngine/Editor/agent/<hasz ścieżki projektu>` (układ okien i ustawienia użytkownika nietknięte).
+- Blokada projektu: `Library/editor.lock` otwarty na wyłączność na czas pracy (system zwalnia go po awarii). Drugi
+  edytor dostaje czytelny błąd z PID-em i trybem pierwszego.
+- `editor_start` (most) i `Engine.Tools editor start --background --project <ścieżka>`.
+
+## 3. Narzędzia (nowe i zmienione)
+
+| Narzędzie | Argumenty | Zwraca | Read-only |
+|---|---|---|---|
+| `editor_window` | `action`: `status` \| `show` \| `hide` \| `restore` \| `minimize`; `activate` (bool, dom. false); `idleFps`, `activeFps`; `muted` | tryb okna, rozmiar, limity klatek, wyciszenie | nie |
+| `editor_state` | `writeTo` | tryb okna, projekt, scena + niezapisane, zaznaczenie, Play, okna/karty (widoczne na wierzchu), modale i popupy (tytuł, tekst, przyciski), zadania z postępem, ostatnie ostrzeżenia/błędy, liczba nowych błędów od poprzedniego wywołania | tak |
+| `editor_ui_tree` | `window` (tytuł albo id), `maxDepth`, `maxItems`, `visibleOnly`, `writeTo` | okna z elementami: `path`, `id`, `type`, `label`, `rect`, `value`, `checked`, `open`, `disabled`, `hovered`, `active` | tak |
+| `editor_screenshot` | `window` (opcjonalnie), `maxWidth` | PNG całego UI albo wycięte okno | tak |
+| `editor_wait` | `until`: `tasksDone` \| `popupOpen` \| `popupClosed` \| `log` \| `frames`; `text`, `frames`, `timeoutSeconds` | co zaszło, czas, stan | tak |
+| `editor_ui_action` | `action`: `click` \| `doubleClick` \| `rightClick` \| `hover` \| `drag` \| `scroll` \| `type` \| `key` \| `select` \| `setValue`; cel: `target` (ścieżka/ID/etykieta) albo `x`,`y` (piksele UI); `to` / `toX`,`toY` (drag), `text`, `keys` (`Ctrl+S`), `option`, `value`, `dy` | znaleziony cel, czy aktywny, zmiany (popupy, okna, wartość, błędy, zablokowane działania) | nie |
+| `play_pointer` | `client`, `x`,`y` (0..1 albo `pixels: true`), `action`: `move` \| `click` \| `down` \| `up` \| `drag` \| `scroll`; `button`, `toX`,`toY`, `seconds`, `wheel` | wykonany krok, pozycja | nie |
+| `play_run.inputs` | kroki z `pointer: {...}` obok akcji | jak dotąd | nie |
+| `ui_interact` | `element` (nazwa/ścieżka z `ui_status`), `entity`, `client`, `action`: `click` \| `toggle` \| `setValue` \| `setText` \| `select` \| `focus` \| `navigate`; `value`, `text`, `option`, `direction`, `submit` | stan elementu po akcji, zdarzenia UI (UiClicked …) | nie |
+| `game_build` | `background` (dom. true, gdy edytor w tle) | jak dotąd + procesy | nie |
+| `game_log` | `process`, `lines` | log serwera/klientów zbudowanej gry | tak |
+| `build_client_status`, `build_client_input`, `build_client_pointer`, `build_client_ui`, `build_client_screenshot` | `client` + jak odpowiedniki w Play | | |
+| most: `editor_start` | `project`, `background` (dom. true), `userDir` | instancja, adres, czas startu | nie |
+
+Wszystkie z `writeTo` zapisują wynik jako JSON w `Library/Automation/` (ścieżka względna, bez wychodzenia poza
+folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłączonych narzędzi.
+
+## 4. Decyzje
+
+1. **Offscreen w `VulkanContext`, nie osobny renderer.** ImGui ma potoki pod format swapchaina; obraz offscreen o tym
+   samym formacie pozwala użyć tej samej ścieżki rysowania bez drugiej inicjalizacji backendu. WebGPU (tylko klienci
+   gier) nie ma offscreen — `--background` klienta na WebGPU pokazuje okno bez aktywacji (otwarte sprawy).
+2. **Okno SDL zostaje** (ukryte), bo SDL3 i backend ImGui potrzebują okna (zdarzenia, DPI, IME). Edytor zupełnie bez
+   okna — poza zakresem.
+3. **Tekst przez log ImGui** zamiast łatania źródeł ImGui: log jest częścią publicznego (wewnętrznego) API, działa
+   dla każdego widżetu, a włączony jest tylko w klatce nagrania.
+4. **Wirtualne wejście przez kolejkę `ImGuiIO`**, nie przez `SDL_PushEvent`: nie dotyka kursora systemu, nie
+   wymaga fokusu i nie miesza się ze stanem klawiatury SDL.
+5. **„Użytkownik wygrywa”**: w oknie widocznym pierwsze prawdziwe zdarzenie wejścia przerywa akcję agenta.
+6. **Kanał automatyzacji klienta tylko na flagę**, w każdym buildzie (deweloperskim i wydaniowym): bez flagi nie ma
+   gniazda ani wątku; z flagą słucha tylko `127.0.0.1` i wymaga tokenu z pliku. Osobny wariant builda
+   „deweloperski” nie istnieje dziś w silniku; jego dodanie opisane w otwartych sprawach.
+7. **Blokada projektu** dotyczy też trybu zwykłego (dwa zwykłe edytory na jednym projekcie też się psuły: `Library/`,
+   autosave), komunikat mówi, który proces trzyma projekt.
+
+## 4a. Etapy
+
+| Etap | Zakres |
+|---|---|
+| 0 | rozpoznanie, ten dokument |
+| 1 | `--background`, offscreen, limit klatek, priorytet, GPU, cisza, brak okien, prywatny schowek, `editor_window` |
+| 2 | `editor_start` w moście, `Engine.Tools editor start`, osobny user-dir, port automatyczny, pliki instancji, blokada projektu |
+| 3 | `editor_state`, `editor_ui_tree`, `editor_screenshot`, `editor_wait`, `writeTo` |
+| 4 | `editor_ui_action`, filtr zdarzeń, pasek agenta, odpowiedź ze zmianami |
+| 5 | `play_pointer`, wskaźnik/klawiatura w `InputState`, `ui_interact`, sloty |
+| 6 | serwer bez konsoli + `game_log`, klient `--background --automation`, `build_client_*` |
+| 7 | `--self-test agent` w `build.bat test`, pomiary, instrukcje MCP, dokumentacja PL/EN |
+
+## 5. Pomiary
+
+(etap 7)
+
+## 8. Otwarte sprawy
+
+(uzupełniane w kolejnych etapach)
+
+- Poza zakresem: nagrywanie makr/testów UI z ręcznych działań użytkownika i odtwarzanie ich jako testów regresji;
+  edytor całkowicie bez okna SDL; sterowanie innymi programami poza silnikiem.
+
+## 9. Postęp
+
+| Etap | Stan |
+|---|---|
+| 0 | gotowe |
