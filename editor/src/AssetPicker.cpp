@@ -231,6 +231,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     const float textH = fs * 2.2f;
                     const bool sel = cid == value;
                     if (ImGui::Selectable("##cell", sel, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(tile, tile + textH))) choose(cid);
+                    ui::logItemText(label.c_str());
                     if (a && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", a->relative.c_str());
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     const float inset = fs * 0.4f;
@@ -252,6 +253,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     ImGui::PushID(static_cast<int>(cid ^ (cid >> 32)));
                     const ImVec2 at = ImGui::GetCursorScreenPos();
                     if (ImGui::Selectable("##row", cid == value, ImGuiSelectableFlags_SpanAvailWidth, ImVec2(0, row))) choose(cid);
+                    ui::logItemText(label.c_str());
                     drawAssetPicture(a, ImVec2(at.x, at.y), ImVec2(at.x + row, at.y + row), ui::rounding(ui::Shape::Frame));
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     dl->AddText(ImVec2(at.x + row + 6, at.y + (row - fs) * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label.c_str());

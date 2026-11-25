@@ -1330,6 +1330,7 @@ void EditorApp::update(float dt) {
     if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
     updateScreenshots();
     updatePlayWatches();
+    updateAgentActions();  // editor_ui_action: the next step (AgentInput.cpp)
     if (mcp_) mcp_->update();  // tells clients when the tool list changed
     int state = buildState_.load();
     if (state == 2 || state == 3) {
@@ -1424,6 +1425,7 @@ void EditorApp::sampleStats(float dt) {
 // ============================================================================ frame + menus
 
 void EditorApp::beginUiFrame() {
+    uiRecorder_.beginFrame();  // an agent asked for the UI as data: this frame is recorded (AgentMode.cpp)
     ImGuizmo::BeginFrame();
     // The scene target follows the size the viewport panel asked for last frame.
     uint32_t w = static_cast<uint32_t>(std::max(1.0f, requestedViewportSize_.x));
@@ -1496,6 +1498,7 @@ void EditorApp::drawUi() {
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     guard("Dialogs", [this] { drawModals(); });
     guard("Code editor", [this] { codeEditor_.drawModals(); });
+    drawAgentBar();  // "An AI assistant is using the editor" while it clicks (window on screen only)
     if (loadTask_) {  // the last step of opening: the editor is there, but not usable yet
         guard("Loading screen", [this] { drawLoadingScreen(); });
         return;

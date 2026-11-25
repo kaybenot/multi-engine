@@ -387,4 +387,6 @@ void UndoService::valueEdited(ImGuiWindow* window, const std::string& stepName) 
 namespace me::editor::ui {
 // ui::propertyRow tells which property the next widget edits (its label is often hidden: "##value").
 void undoRowLabel(const char* label) { rowLabel = label ? visibleLabel(label) : std::string(); }
+
+const std::string& undoRowLabelNow() { return rowLabel; }
 }  // namespace me::editor::ui

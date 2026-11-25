@@ -35,6 +35,10 @@ enum class Icon : uint8_t {
 
 // Draws an icon centered at `center`, `size` pixels wide (the line width follows the size).
 void drawIcon(ImDrawList* draw, Icon icon, ImVec2 center, float size, ImU32 color);
+// A widget that draws its text with the draw list (an icon, a custom row) names the item just added with it for the
+// editor's UI recording (editor_ui_tree for AI assistants, docs/design/agent-mode.md). Costs nothing otherwise: the text
+// goes into ImGui's log, which is on only in the recorded frame.
+void logItemText(const char* text);
 // An icon as an item in the current line (the size of the current font by default).
 void icon(Icon icon, ImU32 color = 0, float size = 0.0f);
 // The icon for a kind of file (AssetType as int, see me/assets/AssetDatabase.h) and its color.

@@ -467,6 +467,7 @@ void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<Entity
         clickSelect(e, io.KeyCtrl, io.KeyShift, &order);
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) focusRequested_ = true;
     }
+    ui::logItemText(label.c_str());  // the row's name for an agent's UI recording
     const bool hovered = ImGui::IsItemHovered();
     // drag: onto a folder (move), into the Project window (make a prefab)
     if (ImGui::BeginDragDropSource()) {
@@ -986,6 +987,7 @@ void EditorApp::drawPlayHierarchy() {
                     inspectAsset_ = false;
                     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) focusRequested_ = true;
                 }
+                ui::logItemText(row.label.c_str());
                 const ImVec2 max = ImGui::GetItemRectMax();
                 ImDrawList* d = ImGui::GetWindowDrawList();
                 const float cy = (start.y + max.y) * 0.5f;

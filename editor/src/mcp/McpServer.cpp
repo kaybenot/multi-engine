@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <thread>
 #include <future>
 #include <random>
 
@@ -231,14 +232,24 @@ void McpServer::writeDiscovery() {
         if (file.empty()) continue;
         std::error_code ec;
         fs::create_directories(file.parent_path(), ec);
-        // written next to it and renamed: a reader never sees half a file
+        // written next to it and renamed: a reader never sees half a file. A reader that has it open (the stdio bridge
+        // looking for editors) can make the rename fail for a moment: again, and in the end written in place.
         const fs::path temp = file.parent_path() / (file.filename().string() + ".tmp" + std::to_string(ME_GETPID()));
         {
             std::ofstream out(temp, std::ios::binary | std::ios::trunc);
             out << text;
         }
-        fs::rename(temp, file, ec);
-        if (ec) fs::remove(temp, ec);
+        bool renamed = false;
+        for (int attempt = 0; attempt < 20 && !renamed; ++attempt) {
+            fs::rename(temp, file, ec);
+            renamed = !ec;
+            if (!renamed) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (!renamed) {
+            fs::remove(temp, ec);
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out << text;
+        }
     }
 }
 

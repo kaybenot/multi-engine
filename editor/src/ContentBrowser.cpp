@@ -601,6 +601,7 @@ void EditorApp::drawContentGrid() {
         ImGui::PushID(pathToUtf8(path).c_str());
         ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::InvisibleButton("tile", cell);
+        ui::logItemText(pathToUtf8(path.filename()).c_str());  // the file's name for an agent's UI recording
         const bool hovered = ImGui::IsItemHovered();
         const bool selected = inspectAsset_ && selectedAsset_ == path;
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) selectAsset(path);

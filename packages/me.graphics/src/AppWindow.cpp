@@ -409,6 +409,7 @@ void AppWindow::beginUi() {
         io.DisplaySize = ImVec2(static_cast<float>(offscreenW_), static_cast<float>(offscreenH_));
         io.DisplayFramebufferScale = ImVec2(offscreenScale_, offscreenScale_);
     }
+    if (beforeNewFrame_) beforeNewFrame_();
     ImGui::NewFrame();
 }
 

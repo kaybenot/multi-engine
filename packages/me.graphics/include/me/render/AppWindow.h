@@ -62,6 +62,9 @@ public:
     // Decides which events reach ImGui (false: ImGui does not see it; pollEvents' handler still does).
     // Empty: all. An agent driving the UI with virtual input keeps the real mouse and keyboard out.
     void setUiEventFilter(std::function<bool(const SDL_Event&)> filter) { uiFilter_ = std::move(filter); }
+    // Runs in beginUi() after the platform backend's new frame, right before ImGui::NewFrame: the last word on this
+    // frame's input (virtual input of an agent re-asserts its mouse position over the backend's). Empty: none.
+    void setBeforeNewFrame(std::function<void()> fn) { beforeNewFrame_ = std::move(fn); }
     void requestQuit() { quit_ = true; }
     bool minimized() const;
     bool hidden() const;
@@ -113,6 +116,7 @@ public:
 private:
     int memorySampleIn_ = 0;
     std::function<bool(const SDL_Event&)> uiFilter_;
+    std::function<void()> beforeNewFrame_;
     bool offscreen_ = false;
     int offscreenW_ = 0, offscreenH_ = 0;
     float offscreenScale_ = 1.0f;

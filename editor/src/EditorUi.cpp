@@ -435,6 +435,18 @@ ImU32 assetColor(int type) {
 
 // ============================================================================ buttons
 
+// Widgets that draw their text with the draw list (icons, custom headers) put it into ImGui's log, which is on only while
+// the editor records its UI for an AI assistant (editor_ui_tree, UiRecorder.h): the text is the widget's label there.
+void logItemText(const char* text) {
+    if (!GImGui->LogEnabled || !text || !*text) return;
+    const ImVec2 at = ImGui::GetItemRectMin();
+    ImGui::LogRenderedText(&at, text);
+}
+
+namespace {
+void logLabel(const char* text) { logItemText(text); }
+}  // namespace
+
 bool iconButton(const char* id, Icon which, const char* tooltip, bool active, float size) {
     const float fs = ImGui::GetFontSize();
     const float s = size > 0 ? size : ImGui::GetFrameHeight();
@@ -447,6 +459,7 @@ bool iconButton(const char* id, Icon which, const char* tooltip, bool active, fl
     if (active) ImGui::PopStyleColor(2);
     const ImU32 color = ImGui::GetColorU32(ImGui::IsItemHovered() || active ? ImGuiCol_Text : ImGuiCol_Text, ImGui::GetItemFlags() & ImGuiItemFlags_Disabled ? 0.5f : 1.0f);
     drawIcon(ImGui::GetWindowDrawList(), which, ImVec2(pos.x + s * 0.5f, pos.y + s * 0.5f), std::min(fs, s) * 0.85f, color);
+    logLabel(tooltip);
     if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tooltip);
     return clicked;
 }
@@ -469,6 +482,7 @@ bool button(const char* label, Icon which, const char* tooltip, bool active, flo
     ImGui::PushID(label);
     const bool clicked = ImGui::Button("##button", size);
     ImGui::PopID();
+    logLabel(text.empty() ? tooltip : text.c_str());
     if (active) ImGui::PopStyleColor(2);
     const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
     const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text, disabled ? 0.5f : 1.0f);
@@ -562,6 +576,7 @@ bool toolbarDropdown(const char* id, Icon which, const char* label, const char* 
     const ImVec2 size(iconW + textW + fs * 0.7f + style.FramePadding.x * 2, ImGui::GetFrameHeight());
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::Button("##dropdown", size);
+    logLabel(text.empty() ? tooltip : text.c_str());
     const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
     ImDrawList* d = ImGui::GetWindowDrawList();
     float x = pos.x + style.FramePadding.x;
@@ -740,6 +755,7 @@ HeaderResult sectionHeader(const char* label, Icon which, const char* subtitle, 
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(style.FramePadding.x, style.FramePadding.y + 1.0f));
     result.open = ImGui::TreeNodeEx("##header", flags);
     ImGui::PopStyleVar();
+    logLabel(visibleLabel(label).c_str());
     const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
     ImDrawList* d = ImGui::GetWindowDrawList();
     float x = min.x + style.FramePadding.x + fs + style.ItemInnerSpacing.x;

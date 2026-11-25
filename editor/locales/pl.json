@@ -1374,6 +1374,12 @@
     "Silent in the background": "Bez dźwięku w tle",
     "Limit while this window has no focus": "Limit, gdy to okno nie ma fokusu",
     "no limit": "bez limitu",
-    "A normal editor too: fewer frames while you work in another program (0 = as many as the display shows).": "Także zwykły edytor: mniej klatek, gdy pracujesz w innym programie (0 = tyle, ile pokazuje ekran)."
+    "A normal editor too: fewer frames while you work in another program (0 = as many as the display shows).": "Także zwykły edytor: mniej klatek, gdy pracujesz w innym programie (0 = tyle, ile pokazuje ekran).",
+    "An AI assistant is using the editor": "Asystent AI używa edytora",
+    "another editor": "innym edytorze",
+    "another editor (process {}{})": "innym edytorze (proces {}{})",
+    "in the background for an AI assistant": "w tle dla asystenta AI",
+    "The project {} is already open in {}: close it there first (File > Exit, or the tool editor_quit).": "Projekt {} jest już otwarty w {}: najpierw zamknij go tam (Plik > Zakończ albo narzędzie editor_quit).",
+    "Another editor opened the project meanwhile.": "W międzyczasie projekt otworzył inny edytor."
   }
 }

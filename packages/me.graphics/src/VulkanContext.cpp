@@ -849,8 +849,7 @@ void VulkanContext::setOffscreen(bool on, uint32_t width, uint32_t height) {
         offscreenExtent_ = {width, height};
         offscreenDrawn_ = false;  // made again at the new size in the next beginFrame
     }
-    if (!on) swapchainDirty_ = true;  // the window may have changed while nothing was presented
-    offscreen_ = on;
+    offscreen_ = on;  // back to the window: a swapchain that no longer fits says so when acquired (rebuilt then)
 }
 
 bool VulkanContext::ensureOffscreenTarget() {

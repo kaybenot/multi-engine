@@ -52,7 +52,12 @@ internal static class EditorInstances
     {
         try
         {
-            var j = JsonNode.Parse(File.ReadAllText(file));
+            // shared for writing and deleting: the editor replaces the file (rename) while we may be reading it
+            string text;
+            using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream))
+                text = reader.ReadToEnd();
+            var j = JsonNode.Parse(text);
             string? url = j?["url"]?.GetValue<string>();
             if (url is null) return null;
             return new Instance(url, j?["pid"]?.GetValue<int>() ?? 0, j?["project"]?.GetValue<string>() ?? "", j?["projectName"]?.GetValue<string>() ?? "",

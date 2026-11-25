@@ -100,10 +100,14 @@ std::string EditorApp::captureView(render::SceneRenderer::TargetHandle target, u
     std::vector<uint8_t> rgba(mapped, mapped + bytes);
     ctx_->destroyBuffer(buffer);
     for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;  // opaque picture
+    return encodePng(rgba, width, height, maxWidth, outWidth, outHeight, error);
+}
 
+std::string EditorApp::encodePng(const std::vector<uint8_t>& rgba, uint32_t width, uint32_t height, uint32_t maxWidth, uint32_t& outWidth,
+                                 uint32_t& outHeight, std::string* error) {
     // RGBA8 -> SDL surface -> scaled -> PNG in memory
-    SDL_Surface* surface = SDL_CreateSurfaceFrom(static_cast<int>(width), static_cast<int>(height), SDL_PIXELFORMAT_RGBA32, rgba.data(),
-                                                 static_cast<int>(width * 4));
+    SDL_Surface* surface = SDL_CreateSurfaceFrom(static_cast<int>(width), static_cast<int>(height), SDL_PIXELFORMAT_RGBA32,
+                                                 const_cast<uint8_t*>(rgba.data()), static_cast<int>(width * 4));
     if (!surface) {
         if (error) *error = SDL_GetError();
         return {};

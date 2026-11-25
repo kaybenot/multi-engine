@@ -258,6 +258,36 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
   projekcie, start z czekaniem na plik instancji, log edytora czytany asynchronicznie, żeby pełny potok go nie
   zatrzymał), `StdioBridge` (`--project`, `editor_start` zawsze na liście), `editor start|list`.
 
+## 7. Jak to jest zrobione (etapy 3–4)
+
+- `UiRecorder` (editor/src/UiRecorder.*): na żądanie nagrywa jedną klatkę. W `beginUiFrame` (zaraz po `NewFrame`)
+  ustawia obserwatora hooków (`meImGuiSetItemObserver`, druga para w `ImGuiHooks.cpp`, niezależna od undo) i włącza
+  `ImGui::LogToBuffer(0)`; w `endUiFrame` (przed `Render`) wyłącza oba i składa wynik. Bez żądania: zero pracy (jedno
+  porównanie wskaźnika na element, jak dotąd dla undo).
+- Typy z flag statusu i dekoracji logu ImGui: `[...]` przycisk, `[x]`/`[ ]` checkbox, `(x)` radio, `{...}` pole lub
+  combo (wartość), `>...` węzeł drzewa, `###...###` nagłówek, `/...\` karta; okno `##Menu_*` / `##Combo_*` /
+  popup / modal z flag okna. Otwierający popup: `ImGuiPopupData::PopupId` (menu i menu kontekstowe mają id elementu,
+  combo `ImHashStr("##ComboPopup", 0, id)`).
+- Etykiety: część widoczna etykiety ImGui; w siatce właściwości (`ui::propertyRow`) etykieta wiersza z serwisu undo
+  (`ui::undoRowLabelNow()`, kolumna wartości tabeli) z indeksem `[0]`, `[1]`… dla kilku pól w wierszu; potem tekst
+  z logu; na końcu ukryta część `##nazwa`. Widżety rysujące tekst przez `ImDrawList` (`ui::iconButton`, `ui::button`,
+  `toolbarDropdown`, `sectionHeader`, wiersze Hierarchii, kafelki okna Project, wybór assetu) wpisują swoją etykietę do
+  logu przez `ui::logItemText` (działa tylko w klatce nagrania).
+- Rodzic: węzeł/karta, której id jest na szczycie stosu id (ImGui wkłada id otwartego węzła przed raportem), inaczej
+  ostatni otwarty nagłówek w oknie aż do nagłówka na tym samym poziomie lub elementu płycej na stosie id.
+- Tekst modalu: tekst narysowany po elemencie paska tytułu trafia do okna (`text`).
+- `editor_ui_action` (AgentInput.cpp): kolejka operacji, jedna na klatkę (`uiFrames_`), nagrania asynchroniczne.
+  Ruch, wciśnięcie i puszczenie w osobnych klatkach; `AppWindow::setBeforeNewFrame` ponawia pozycję wirtualnej myszy
+  po `ImGui_ImplSDL3_NewFrame` (backend przy oknie z fokusem i myszą poza nim dokłada globalną pozycję).
+  `hovered` sprawdzane dwa razy (widżety `AllowOverlap` dostają hover klatkę później), a gdy cel nie dostał myszy —
+  `mouseWasOver`: okno, które go przykrywa. `setValue` pola: Ctrl+klik (drag/slider przyjmują wtedy tekst), Ctrl+A,
+  tekst, Enter. `select`: klik, nagranie otwartej listy, klik w opcję (brak opcji: Escape i lista opcji w błędzie).
+- Filtr zdarzeń `AppWindow::setUiEventFilter`: w czasie akcji ruch prawdziwej myszy nie dochodzi do ImGui; klik,
+  klawisz, kółko lub tekst użytkownika kończą akcję błędem i przechodzą dalej. Pasek „Asystent AI używa edytora”
+  z przyciskiem Stop — tylko przy oknie na ekranie, w czasie akcji i 3 s po niej.
+- W czasie akcji: prywatny schowek i blokada natywnych dialogów także w trybie zwykłym (agent nie obsłuży dialogu
+  systemowego; odpowiedź mówi, czego nie otwarto i czym to zastąpić).
+
 ## 8. Otwarte sprawy
 
 - **WebGPU bez offscreen.** `WindowBackend::setOffscreen` jest tylko w backendzie Vulkan. Klient gry na WebGPU z
@@ -273,6 +303,16 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
   wyłączoną — tryb zwykły bez zmian.
 - **Klient OIDC** (`me.auth.oidc`) w trybie Play w tle: proces gry dziedziczy `ME_BACKGROUND=1`; dostawca loguje
   adres zamiast otwierać przeglądarkę (etap 6).
+- **Granice sekcji w drzewie widżetów** są heurystyką (ImGui nie zna końca treści nagłówka bez `TreePush`): element
+  narysowany po ostatniej sekcji okna na tym samym poziomie stosu id dostaje ją w ścieżce (np. `Inspector/Camera/Add
+  Component`). Akcje działają (cel jest jednoznaczny), myli się tylko opis. Propozycja: `ui::endSection()` w miejscach,
+  gdzie treść nagłówka się kończy.
+- **Wartości pól** pochodzą z tekstu, który pole narysowało (np. `0.000`, `-22.9°`): sformatowane, nie surowa liczba.
+  Surowe wartości komponentów dają narzędzia sceny (`scene_get_entity`).
+- **Listy z `ImGuiListClipper`** nagrywają tylko widoczne wiersze (reszta nie jest rysowana): agent przewija (`scroll`).
+- **Combo bez etykiety ImGui** (`BeginCombo` nie raportuje etykiety) dostaje ją z tekstu albo z wiersza właściwości.
+- **Okna pływające zasłaniające cel**: akcja kliknie w okno na wierzchu; odpowiedź mówi to (`hovered: false`,
+  `mouseWasOver`). Agent może przesunąć je (`drag` paska tytułu) albo zamknąć.
 - Poza zakresem: nagrywanie makr/testów UI z ręcznych działań użytkownika i odtwarzanie ich jako testów regresji;
   edytor całkowicie bez okna SDL; sterowanie innymi programami poza silnikiem.
 
@@ -283,3 +323,5 @@ folder). Akcje respektują tryb read-only serwera (niedostępne) i listę wyłą
 | 0 | gotowe |
 | 1 | gotowe: `--background`, offscreen, limit klatek (zmierzone w Debug: 7,9 FPS bezczynnie przy limicie 8, GPU 0,8 ms/klatkę), priorytet BelowNormal, `--eco`, `--gpu`, cisza, blokady okien, prywatny schowek, `editor_window` |
 | 2 | gotowe: `editor_start` w moście, `Engine.Tools editor start/list`, katalog użytkownika agenta per projekt, port automatyczny, pliki instancji, blokada projektu z PID-em i adresem MCP właściciela |
+| 3 | gotowe: `editor_state`, `editor_ui_tree`, `editor_screenshot` (całe UI / okno, offscreen), `editor_wait`, `writeTo` |
+| 4 | gotowe: `editor_ui_action` (click, doubleClick, rightClick, hover z tooltipem, drag, scroll, type, key, select, setValue), filtr wejścia użytkownika, pasek agenta |

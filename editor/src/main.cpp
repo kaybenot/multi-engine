@@ -126,7 +126,12 @@ int main(int argc, char** argv) {
         // the first time: the user's preferences (language, code editor, ...) as a start, not their layout
         if (!std::filesystem::exists(userDirFlag / "settings.json", ec)) {
             std::filesystem::create_directories(userDirFlag, ec);
-            std::filesystem::copy_file(options.userDir / "settings.json", userDirFlag / "settings.json", ec);
+            editor::EditorSettings user;
+            if (user.load(options.userDir / "settings.json")) {
+                user.windows.clear();  // the layout is its own (windows the user left open would float over it)
+                user.openLastProject = false;
+                user.save(userDirFlag / "settings.json");
+            }
         }
     }
     if (!userDirFlag.empty()) {
@@ -214,6 +219,7 @@ int main(int argc, char** argv) {
                 window.beginUi();
                 app.beginUiFrame();
                 app.drawUi();
+                app.endUiFrame();
             }
             {
                 ME_PROFILE_SCOPE("Editor: render + present");

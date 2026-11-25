@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -26,6 +27,7 @@
 #include "ProjectTools.h"
 #include "Thumbnails.h"
 #include "ToolRegistryImpl.h"
+#include "UiRecorder.h"
 #include "code/CodeEditor.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Input.h"
@@ -181,7 +183,9 @@ public:
     // Where the next frame goes (the window, or offscreen while it is hidden / minimized and something needs
     // frames) and how long it should take.
     FramePlan planFrame();
-    // After the frame was submitted: tool calls that read it (editor_screenshot).
+    // After the last window of the frame (before ImGui::Render): a UI recording ends (editor_ui_tree, editor_state).
+    void endUiFrame();
+    // After the frame was submitted: tool calls that read it (editor_screenshot) or wait for frames (editor_wait).
     void afterFrame();
     // The frame limiter's wait: returns early when a tool call comes in.
     void waitForWork(int milliseconds);
@@ -282,6 +286,49 @@ private:
         std::condition_variable wakeCv;
         bool woken = false;
     } agent_;
+    // the UI as data (UiRecorder.h): one frame recorded on request
+    UiRecorder uiRecorder_;
+    // editor_screenshot: the next frame is drawn offscreen (also with the window on screen) and read back
+    struct EditorShot {
+        ToolReply reply;
+        std::string window;  // "" = the whole editor
+        uint32_t maxWidth = 1600;
+        bool resolved = false;  // the window's rectangle is known (recorded in the frame)
+        float x = 0, y = 0, w = 0, h = 0;
+        std::string error;
+    };
+    std::vector<std::shared_ptr<EditorShot>> editorShots_;
+    // editor_wait: conditions checked after every frame
+    struct UiWait {
+        ToolReply reply;
+        std::string until, text;
+        int frames = 0, framesSeen = 0;
+        uint64_t logAfter = 0;
+        std::chrono::steady_clock::time_point start, deadline;
+        std::string writeTo;
+    };
+    std::vector<UiWait> uiWaits_;
+    // editor_ui_action (AgentInput.cpp): virtual mouse and keyboard through ImGui's input queue, one step per frame
+    struct AgentAction;
+    std::deque<std::shared_ptr<AgentAction>> agentActions_;
+    int uiFrames_ = 0;  // frames drawn (an action's step waits for the next one)
+    bool virtualMouse_ = false;
+    float virtualMouseX_ = 0, virtualMouseY_ = 0;
+    std::chrono::steady_clock::time_point agentBarUntil_{};  // "an AI assistant is using the editor" stays a moment after
+    void registerAgentActionTool();
+    void updateAgentActions();       // update(): the next step of the running action
+    void finishAgentAction(AgentAction& a, const std::string& error);
+    bool agentActionRunning() const { return !agentActions_.empty(); }
+    bool userInputEvent(const SDL_Event& event);  // the user's own mouse / keyboard on the editor's window
+    void drawAgentBar();
+    uint64_t stateErrorsSeq_ = 0;  // console errors after this line count as new in the next editor_state
+    nlohmann::json editorState(const UiRecording& recording);
+    nlohmann::json tasksState() const;
+    nlohmann::json popupsState(const UiRecording& recording) const;
+    nlohmann::json windowsState() const;
+    // writeTo of the agent's tools: the result as JSON under Library/Automation/ (the relative path written, "" when not asked)
+    std::string writeAutomation(const ToolArgs& args, const nlohmann::json& value);
+    void updateUiWaits();
     void initAgentMode();       // init(): the background's process settings, the wake-up of tool calls, the blocks
     void registerAgentTools();  // editor_window (and the agent's tools of later stages)
     bool agentBusy() const;     // play mode, a task, a tool call: the background's active frame rate
@@ -614,6 +661,9 @@ private:
         std::string caption;
     };
     void updateScreenshots();
+    // RGBA8 rows (width x height) as PNG, scaled down to at most maxWidth (the size it got in outWidth / outHeight)
+    static std::string encodePng(const std::vector<uint8_t>& rgba, uint32_t width, uint32_t height, uint32_t maxWidth, uint32_t& outWidth,
+                                 uint32_t& outHeight, std::string* error);
     // PNG bytes of the Scene view's (target 0) or the Game view's image
     std::string captureView(render::SceneRenderer::TargetHandle target, uint32_t maxWidth, uint32_t& width, uint32_t& height, std::string* error);
     std::vector<ScreenshotJob> screenshots_;

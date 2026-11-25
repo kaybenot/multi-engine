@@ -1,15 +1,238 @@
 // Tools for an AI assistant that works with the editor in the background (docs/design/agent-mode.md): the window
-// (editor_window), later the editor's state and UI as JSON and virtual input.
+// (editor_window), the editor's state and UI as JSON (editor_state, editor_ui_tree), a picture of the UI
+// (editor_screenshot), waiting on the editor's side (editor_wait).
 #include <algorithm>
+#include <fstream>
 
 #include <SDL3/SDL_video.h>
+#include <imgui.h>
+#include <imgui_internal.h>
 
 #include "EditorApp.h"
+#include "LogBuffer.h"
 #include "me/core/Log.h"
 
 namespace me::editor {
 
+namespace fs = std::filesystem;
 using nlohmann::json;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+std::string lowerText(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool contains(const std::string& haystack, const std::string& needle) {
+    return needle.empty() || lowerText(haystack).find(lowerText(needle)) != std::string::npos;
+}
+
+// The popups open now (ImGui's stack): their visible titles.
+std::vector<std::string> openPopupTitles() {
+    std::vector<std::string> out;
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if (!g) return out;
+    for (const ImGuiPopupData& p : g->OpenPopupStack) {
+        if (!p.Window) continue;
+        std::string name = p.Window->Name;
+        name = name.substr(0, name.find("##"));
+        out.push_back(name.empty() ? std::string(p.Window->Name) : name);
+    }
+    return out;
+}
+
+const char* kWriteToHelp = "Also write the result as JSON to this file under Library/Automation/ of the project (e.g. 'state-before.json'), for "
+                           "reports and comparisons. The answer is the same.";
+
+}  // namespace
+
+std::string EditorApp::writeAutomation(const ToolArgs& args, const json& value) {
+    if (!args.has("writeTo")) return {};
+    requireProject();
+    std::string name = args.string("writeTo");
+    const fs::path rel = pathFromUtf8(name);
+    if (name.empty() || rel.is_absolute() || rel.has_root_name() || name.find("..") != std::string::npos)
+        throw ToolError("writeTo is a file name (or sub/folder/name) inside Library/Automation/, e.g. 'state.json'.");
+    fs::path file = project_.libraryDir() / "Automation" / rel;
+    if (file.extension() != ".json") file += ".json";
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (!out) throw ToolError("Cannot write " + pathToUtf8(file));
+    out << value.dump(2) << "\n";
+    return relativePath(file);
+}
+
+json EditorApp::tasksState() const {
+    json tasks = json::array();
+    if (loadTask_)
+        tasks.push_back({{"task", "Opening the project"}, {"title", loadTask_->title()}, {"step", loadTask_->currentStep()}, {"progress", loadTask_->progress()}});
+    if (buildState_.load() == 1) tasks.push_back({{"task", "Building the scripts (C#)"}});
+    if (packageBuildState_.load() == 1) tasks.push_back({{"task", "Building native packages (C++)"}});
+    if (gameBuildState_.load() == 1) tasks.push_back({{"task", "Building the game"}});
+    if (toolWarmup_) tasks.push_back({{"task", "Shader warm-up"}, {"progress", toolWarmup_->progress()}});
+    if (playWarmup_ && playWarmup_->progress() < 1.0f) tasks.push_back({{"task", "Shader warm-up of play mode"}, {"progress", playWarmup_->progress()}});
+    if (ctx_ && ctx_->pendingPipelines() > 0) tasks.push_back({{"task", "Compiling shaders (pipelines)"}, {"pending", ctx_->pendingPipelines()}});
+    if (registryState_.load() == 1) tasks.push_back({{"task", "Loading the package registry"}});
+    return tasks;
+}
+
+json EditorApp::windowsState() const {
+    json list = json::array();
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if (!g) return list;
+    ImGuiWindow* nav = g->NavWindow ? (g->NavWindow->RootWindow ? g->NavWindow->RootWindow : g->NavWindow) : nullptr;
+    for (ImGuiWindow* w : g->Windows) {
+        if (w->Flags & (ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_Popup | ImGuiWindowFlags_NoInputs)) continue;  // (NoInputs: overlays)
+        if ((w->Flags & ImGuiWindowFlags_ChildWindow) && !w->DockIsActive) continue;  // a docked window is a child of its dock node
+        if (!w->Active || w->DockNodeAsHost) continue;  // not drawn this frame, or the dock space behind the windows
+        const std::string name = w->Name;
+        if (name.rfind("Debug##", 0) == 0 || name == "##MainMenuBar" || name == "##agentBar" || name.rfind("WindowOverViewport_", 0) == 0) continue;
+        const size_t ids = name.find("###");
+        const std::string title = name.substr(0, name.find("##"));
+        json e{{"window", ids == std::string::npos ? title : name.substr(ids + 3)}, {"title", title}};
+        const bool shown = !w->Hidden && !w->SkipItems && !w->Collapsed;
+        e["onTop"] = shown;  // false: a tab behind another one, or collapsed (editor_focus_window brings it to the front)
+        if (w->DockIsActive) e["docked"] = true;
+        if (w == nav) e["focused"] = true;
+        if (w->Collapsed) e["collapsed"] = true;
+        e["rect"] = {std::round(w->Pos.x), std::round(w->Pos.y), std::round(w->Size.x), std::round(w->Size.y)};
+        list.push_back(std::move(e));
+    }
+    return list;
+}
+
+json EditorApp::popupsState(const UiRecording& rec) const {
+    json list = json::array();
+    for (size_t i = 0; i < rec.windows.size(); ++i) {
+        const UiWindow& w = rec.windows[i];
+        if (w.root >= 0 || (w.kind != "modal" && w.kind != "popup" && w.kind != "menu" && w.kind != "combo")) continue;
+        json buttons = json::array(), fields = json::array();
+        std::vector<uint32_t> seen;
+        for (int index : w.items) {
+            const UiItem& it = rec.items[static_cast<size_t>(index)];
+            if (std::find(seen.begin(), seen.end(), it.id) != seen.end() || it.clipped) continue;
+            seen.push_back(it.id);
+            if (it.type == "button" || it.type == "menuItem" || it.type == "option" || it.type == "menu" || it.type == "selectable") {
+                json b{{"label", it.displayLabel}, {"path", it.path}};
+                if (it.disabled) b["disabled"] = true;
+                if (it.status & ImGuiItemStatusFlags_Checkable) b["checked"] = (it.status & ImGuiItemStatusFlags_Checked) != 0;
+                if (buttons.size() < 60) buttons.push_back(std::move(b));
+            } else if (it.type == "field" || it.type == "checkbox" || it.type == "combo") {
+                if (fields.size() < 30) fields.push_back(rec.itemJson(index));
+            }
+        }
+        json p{{"kind", w.kind}, {"title", w.title}, {"window", w.key}};
+        if (!w.opener.empty()) p["openedBy"] = w.opener;
+        if (!w.text.empty()) p["text"] = w.text;
+        p["buttons"] = std::move(buttons);
+        if (!fields.empty()) p["fields"] = std::move(fields);
+        list.push_back(std::move(p));
+    }
+    return list;
+}
+
+json EditorApp::editorState(const UiRecording& rec) {
+    json out;
+    out["window"] = windowStatus();
+    if (loadTask_ || !projectOpen_) {
+        out["project"] = nullptr;
+        if (!projectOpen_ && !loadTask_) out["hint"] = "The project hub is shown: open a project with project_open (or create one with project_create).";
+    }
+    if (projectOpen_) {
+        out["project"] = {{"name", project_.name}, {"folder", pathToUtf8(project_.root)}};
+        json scene{{"file", edit_.file().empty() ? json(nullptr) : json(relativePath(edit_.file()))},
+                   {"unsavedChanges", edit_.dirty()},
+                   {"entities", edit_.world().entityCount()}};
+        out["scene"] = std::move(scene);
+        json selection = json::object();
+        if (!inspectAsset_) {
+            json entities = json::array();
+            for (EntityId e : selectedEntities()) entities.push_back(e);
+            selection["entities"] = std::move(entities);
+        } else if (!selectedAsset_.empty()) {
+            selection["file"] = relativePath(selectedAsset_);
+        }
+        out["selection"] = std::move(selection);
+        json play{{"running", session_ != nullptr}};
+        if (session_) {
+            play["paused"] = paused_;
+            play["clients"] = session_->clientCount();
+            play["time"] = session_->time();
+            play["gameClient"] = gameClient_;
+        }
+        out["playMode"] = std::move(play);
+        out["scripts"] = {{"building", buildState_.load() == 1}, {"lastBuildFailed", lastBuildFailed_}};
+    }
+    out["windows"] = windowsState();
+    out["popups"] = popupsState(rec);
+    out["tasks"] = tasksState();
+    // what the console said: the last warnings / errors, and how many errors are new since the last editor_state
+    json notes = json::array();
+    int newErrors = 0;
+    uint64_t lastSeq = stateErrorsSeq_;
+    std::vector<json> recent;
+    LogBuffer::instance().forEach([&](const LogBuffer::Line& l) {
+        if (l.level >= LogLevel::Error && l.seq > stateErrorsSeq_) ++newErrors;
+        if (l.level >= LogLevel::Warn) recent.push_back({{"level", l.level == LogLevel::Error ? "error" : "warning"}, {"text", l.text.substr(0, 300)}, {"seq", l.seq}});
+        lastSeq = std::max(lastSeq, l.seq);
+    });
+    for (size_t i = recent.size() > 8 ? recent.size() - 8 : 0; i < recent.size(); ++i) notes.push_back(recent[i]);
+    out["notifications"] = std::move(notes);
+    out["newConsoleErrors"] = newErrors;
+    stateErrorsSeq_ = lastSeq;
+    const std::vector<std::string> blocked = takeBlocked();
+    if (!blocked.empty()) out["notOpened"] = blocked;  // native windows the background did not open
+    return out;
+}
+
+void EditorApp::updateUiWaits() {
+    const auto now = Clock::now();
+    const std::vector<std::string> popups = openPopupTitles();
+    for (auto it = uiWaits_.begin(); it != uiWaits_.end();) {
+        UiWait& w = *it;
+        ++w.framesSeen;
+        bool met = false;
+        std::string what;
+        if (w.until == "frames") {
+            met = w.framesSeen >= w.frames;
+        } else if (w.until == "tasksDone") {
+            met = tasksState().empty() && !loadTask_;
+        } else if (w.until == "popupOpen" || w.until == "popupClosed") {
+            const auto match = std::find_if(popups.begin(), popups.end(), [&](const std::string& t) { return contains(t, w.text); });
+            met = (w.until == "popupOpen") == (match != popups.end());
+            if (met && match != popups.end()) what = *match;
+        } else if (w.until == "log") {
+            LogBuffer::instance().forEach([&](const LogBuffer::Line& l) {
+                if (!met && l.seq > w.logAfter && contains(l.text, w.text)) {
+                    met = true;
+                    what = l.text.substr(0, 300);
+                }
+            });
+        } else if (w.until == "windowShown") {
+            for (const json& e : windowsState())
+                if ((contains(e.value("window", std::string()), w.text) || contains(e.value("title", std::string()), w.text)) && e.value("onTop", false))
+                    met = true, what = e.value("window", std::string());
+        }
+        const bool timedOut = !met && now >= w.deadline;
+        if (!met && !timedOut) {
+            ++it;
+            continue;
+        }
+        json result{{"met", met},
+                    {"until", w.until},
+                    {"seconds", std::chrono::duration<double>(now - w.start).count()},
+                    {"frames", w.framesSeen},
+                    {"popups", popups},
+                    {"tasks", tasksState()}};
+        if (!what.empty()) result["matched"] = what;
+        if (timedOut) result["timedOut"] = true;
+        w.reply.finish(ToolResult::json(result));
+        it = uiWaits_.erase(it);
+    }
+}
 
 void EditorApp::registerAgentTools() {
     tools_.add({
@@ -54,6 +277,151 @@ void EditorApp::registerAgentTools() {
                 return ToolResult::json(windowStatus());
             },
     });
+
+    tools_.add({
+        .name = "editor_state",
+        .title = "The editor's state",
+        .description =
+            "What the editor shows and does right now, as JSON - use it instead of a screenshot of the desktop to find out what "
+            "is going on: the window and mode (background or on screen), the project and the open scene (file, unsaved "
+            "changes), the selection, play mode, the editor's windows ('window' is the id other tools take; onTop = false: a "
+            "tab behind another one), open popups and dialogs with their title, text, buttons and fields (e.g. an 'Unsaved "
+            "changes' question: answer it with editor_ui_action click on a button's path), running tasks with progress "
+            "(opening the project, script / game builds, shader compiles), the last warnings and errors of the console and "
+            "how many errors are new since the previous editor_state, and native windows the background did not open "
+            "(notOpened). Records one frame (a few ms). For the widgets of a window: editor_ui_tree.",
+        .input = ToolSchema().string("writeTo", kWriteToHelp),
+        .readOnly = true,
+        .timeoutSeconds = 30,
+        .handler =
+            [this](const ToolArgs& args, ToolCall& call) {
+                ToolReply reply = call.defer();
+                const json argsCopy = args.all();
+                uiRecorder_.request([this, reply, argsCopy](const UiRecording& rec) {
+                    try {
+                        json state = editorState(rec);
+                        const std::string written = writeAutomation(ToolArgs(argsCopy), state);
+                        if (!written.empty()) state["writtenTo"] = written;
+                        reply.finish(ToolResult::json(state));
+                    } catch (const ToolError& e) {
+                        reply.finish(ToolResult::error(e.what()));
+                    }
+                });
+                return ToolResult{};
+            },
+    });
+
+    tools_.add({
+        .name = "editor_ui_tree",
+        .title = "The editor's widgets",
+        .description =
+            "The widgets of the editor's windows as JSON, as they are drawn right now: for every button, check box, field "
+            "(input / drag / slider: 'value' is the text it shows), combo (value = what is chosen), tree node, header, tab, "
+            "menu and menu item its 'path' (Window/Section/.../Label - give it to editor_ui_action), 'id' (stable while the "
+            "window shows the same thing), type, label, rect [x, y, width, height] in UI pixels of the editor (0,0 = top "
+            "left), and its state (checked, open, disabled, hovered, active, clipped = scrolled out of view). Popups, menus "
+            "and combo lists that are open are windows of their own (openedBy). Covers every window: the editor's, the "
+            "packages' and C# editor windows. Ask for one window ('Inspector', 'Hierarchy', 'MainMenu', ... - editor_state "
+            "lists them) to keep the answer small. Windows behind others (tabs) are not drawn and have no widgets: "
+            "editor_focus_window first. Records one frame.",
+        .input = ToolSchema()
+                     .string("window", "Only this window: its id or title (default: every window drawn)")
+                     .integer("maxItems", "At most this many widgets (default 400)")
+                     .integer("maxDepth", "Levels under the window (tree nodes, headers; default 8)")
+                     .boolean("visibleOnly", "Leave out widgets scrolled out of view (default true)")
+                     .string("writeTo", kWriteToHelp),
+        .readOnly = true,
+        .timeoutSeconds = 30,
+        .handler =
+            [this](const ToolArgs& args, ToolCall& call) {
+                ToolReply reply = call.defer();
+                const json argsCopy = args.all();
+                uiRecorder_.request([this, reply, argsCopy](const UiRecording& rec) {
+                    try {
+                        const ToolArgs a(argsCopy);
+                        int window = -1;
+                        if (a.has("window")) {
+                            window = rec.findWindow(a.string("window"));
+                            if (window < 0) {
+                                json names = json::array();
+                                for (const UiWindow& w : rec.windows)
+                                    if (w.root < 0 && w.kind != "tooltip") names.push_back(w.key);
+                                throw ToolError("No window '" + a.string("window") + "' is drawn now. Drawn: " + names.dump() +
+                                                " (a tab behind another one is not drawn: editor_focus_window brings it to the front).");
+                            }
+                        }
+                        json tree = rec.toJson(window, static_cast<int>(std::clamp<int64_t>(a.integer("maxItems", 400), 1, 5000)),
+                                               static_cast<int>(std::clamp<int64_t>(a.integer("maxDepth", 8), 0, 32)), a.boolean("visibleOnly", true));
+                        const std::string written = writeAutomation(a, tree);
+                        if (!written.empty()) tree["writtenTo"] = written;
+                        reply.finish(ToolResult::json(tree));
+                    } catch (const ToolError& e) {
+                        reply.finish(ToolResult::error(e.what()));
+                    }
+                });
+                return ToolResult{};
+            },
+    });
+
+    tools_.add({
+        .name = "editor_screenshot",
+        .title = "Screenshot of the editor's UI",
+        .description =
+            "A PNG picture of the whole editor UI, or of one of its windows ('window': an id or title from editor_state), "
+            "drawn offscreen - it works while the editor runs in the background or is minimized, and never shows anything on "
+            "the user's screen. Use it when the look matters (layout, colors, what a custom window draws); to find out what "
+            "is open or what a widget says, editor_state / editor_ui_tree are faster and exact. The Scene / Game view alone: "
+            "view_screenshot.",
+        .input = ToolSchema()
+                     .string("window", "Only this window (default: the whole editor)")
+                     .integer("maxWidth", "Scale down to at most this width in pixels (default 1600)"),
+        .readOnly = true,
+        .timeoutSeconds = 20,
+        .handler =
+            [this](const ToolArgs& args, ToolCall& call) {
+                auto shot = std::make_shared<EditorShot>();
+                shot->window = args.string("window", "");
+                shot->maxWidth = static_cast<uint32_t>(std::clamp<int64_t>(args.integer("maxWidth", 1600), 64, 4096));
+                shot->reply = call.defer();
+                editorShots_.push_back(std::move(shot));
+                return ToolResult{};
+            },
+    });
+
+    tools_.add({
+        .name = "editor_wait",
+        .title = "Wait in the editor",
+        .description =
+            "Waits on the editor's side until something happens, instead of calling editor_state again and again: "
+            "until = 'tasksDone' (no build, project opening, shader compile or warm-up runs), 'popupOpen' / 'popupClosed' "
+            "(a popup, menu or dialog whose title contains 'text' - any when text is empty), 'log' (a console line "
+            "containing 'text' after this call), 'windowShown' (a window whose id or title contains 'text' is drawn on "
+            "top), 'frames' (this many frames were drawn). Answers with met = true, or met = false and timedOut after "
+            "timeoutSeconds (default 30, at most 600), plus the open popups and running tasks.",
+        .input = ToolSchema()
+                     .choice("until", "What to wait for", {"tasksDone", "popupOpen", "popupClosed", "log", "windowShown", "frames"}, true)
+                     .string("text", "popup / log / windowShown: the text to look for (case-insensitive)")
+                     .integer("frames", "frames: how many (default 1)")
+                     .number("timeoutSeconds", "Give up after this long (default 30)"),
+        .readOnly = true,
+        .timeoutSeconds = 610,
+        .handler =
+            [this](const ToolArgs& args, ToolCall& call) {
+                UiWait w;
+                w.until = args.string("until");
+                w.text = args.string("text", "");
+                w.frames = static_cast<int>(std::clamp<int64_t>(args.integer("frames", 1), 1, 100000));
+                w.logAfter = LogBuffer::instance().lastSeq();
+                w.start = Clock::now();
+                w.deadline = w.start + std::chrono::milliseconds(static_cast<int64_t>(std::clamp(args.number("timeoutSeconds", 30.0), 0.05, 600.0) * 1000.0));
+                if (w.until == "log" && w.text.empty()) throw ToolError("until = 'log' needs the text to wait for.");
+                w.reply = call.defer();
+                uiWaits_.push_back(std::move(w));
+                return ToolResult{};
+            },
+    });
+
+    registerAgentActionTool();  // editor_ui_action (AgentInput.cpp)
 }
 
 }  // namespace me::editor

@@ -245,6 +245,8 @@ namespace ui {
 // The property the next widgets edit, for the names of undo steps when their own labels are hidden ("##value"):
 // ui::propertyRow calls it; a grid of your own calls it with the name it shows.
 void undoRowLabel(const char* label);
+// The label of the property row being drawn now ("" outside one): the UI recorder names hidden-label widgets with it.
+const std::string& undoRowLabelNow();
 }  // namespace ui
 
 }  // namespace me::editor
